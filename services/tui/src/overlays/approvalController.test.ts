@@ -75,7 +75,7 @@ test('approval controller keeps the one-shot resolution gate after a wait timeou
   runTimer(timers, 25);
   const timedOut = controller.getState();
   assert.equal(timedOut.phase, 'resolution-sent');
-  assert.match(timedOut.message ?? '', /authoritative review state/);
+  assert.match(timedOut.message ?? '', /waiting for Host to accept/);
   controller.handle('submit');
   assert.equal(sessionController.submitCalls.length, 2);
   assert.deepEqual(changes, [
@@ -118,7 +118,7 @@ test('approval controller preserves the one-shot resolution gate when connection
   const disconnected = controller.getState();
   assert.equal(disconnected.phase, 'resolution-sent');
   assert.equal(cleared.length, 1);
-  assert.match(disconnected.message ?? '', /connection changed/i);
+  assert.match(disconnected.message ?? '', /submission not yet confirmed/i);
 });
 
 test('approval controller sends canonical cancellation for the pending interrupt', () => {

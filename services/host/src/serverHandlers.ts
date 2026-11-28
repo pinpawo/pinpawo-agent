@@ -22,7 +22,7 @@ import { sendAgentSessionPeerEvent, type ServerPeer } from './wire/peer';
 import type { AgentSessionPeerHandlers } from './wire/messageDispatcher';
 import { SessionAdmission } from './session/sessionAdmission';
 import { SessionCommandQueue } from './session/sessionCommandQueue';
-import { ServerChatHandler, type HostTurnOutcome } from './agent/serverChatHandler';
+import { ServerChatHandler, type HostTurnOutcome, type RunReviewTurn } from './agent/serverChatHandler';
 import type {
   AgentSessionTurnOptions,
   AgentSessionTurnResult,
@@ -57,6 +57,7 @@ export type ServerHandlers = {
     peer: ServerPeer,
     sessionId: string,
     message: InterruptResumeMessage,
+    onReceipt: (error?: string) => void,
   ) => Promise<void>;
   /**
    * Run one Host-initiated turn (a resident dispatch) through the chat
@@ -90,6 +91,7 @@ export type ServerHandlerOptions = {
   runAgentTurn?: (
     options: AgentSessionTurnOptions,
   ) => Promise<AgentSessionTurnResult>;
+  runReviewTurn?: RunReviewTurn;
   /** Publish one run event to every observer of the resident Agent Session. */
   publishRuntimeEvent?: (origin: ServerPeer, event: AgentRuntimeEvent) => void;
   /** Optional Host-owned run control used by resident headless inputs. */
@@ -153,14 +155,18 @@ export function createChatHostHandlers(
     emitOperation: publishRuntimeEvent,
     sendControl: (peer, message) => peer.send(message),
   });
+  const activeRuns = options.activeRuns ?? new ActiveRunRegister();
   const chatHandler = new ServerChatHandler({
     graphService: chatGraphService,
     tuiSessions,
     inflightRequests,
     publishRuntimeEvent,
-    ...(options.interruptHostRun ? { interruptHostRun: options.interruptHostRun } : {}),
+    interruptHostRun: options.interruptHostRun ?? ((requestId) =>
+      activeRuns.read(tuiSessions.getActiveSessionId(runtimeDeps.get().petId))?.requestId === requestId
+      && inflightRequests.interruptById(requestId) !== null),
     ...(options.loadContext ? { loadContext: options.loadContext } : {}),
     ...(options.runAgentTurn ? { runAgentTurn: options.runAgentTurn } : {}),
+    ...(options.runReviewTurn ? { runReviewTurn: options.runReviewTurn } : {}),
   });
   const sessionAdmission = new SessionAdmission();
   const sessionCommands = new SessionCommandQueue();
@@ -189,7 +195,6 @@ export function createChatHostHandlers(
       ...agentNoticeMessage({ code: 'run_in_flight' }),
     });
   };
-  const activeRuns = options.activeRuns ?? new ActiveRunRegister();
 
   /**
    * Read a checkpoint that agrees with the run register.
@@ -217,6 +222,7 @@ export function createChatHostHandlers(
     const checkpoint = await readCheckpointAtRun(
       () => tuiSessions.readSessionCheckpointPoint(requestDeps, session),
     );
+    const pendingInterrupt = chatHandler.buildPendingInterruptSnapshot(requestDeps, checkpoint.pendingInterrupt);
     return buildHostSessionSnapshot({
       sessionId: checkpoint.sessionId,
       kind: 'chat',
@@ -225,8 +231,8 @@ export function createChatHostHandlers(
       modelProfileId: checkpoint.modelProfileId,
       requiredInputModalities: checkpoint.requiredInputModalities,
       sessionTokenUsage: checkpoint.sessionTokenUsage,
-      pendingInterrupt: chatHandler.buildPendingInterruptSnapshot(requestDeps, checkpoint.pendingInterrupt),
-      activeRun: activeRuns.read(checkpoint.sessionId),
+      pendingInterrupt,
+      activeRun: pendingInterrupt ? null : activeRuns.read(checkpoint.sessionId),
       currentPlan: checkpoint.currentPlan,
       timelineLimit,
     });
@@ -241,7 +247,9 @@ export function createChatHostHandlers(
       requestDeps,
       checkpoint.pendingInterrupt,
     );
-    const activeRun = activeRuns.read(checkpoint.sessionId);
+    // Admission holds the register during validation. If a review is still
+    // actionable, that hold is not an accepted/running resume.
+    const activeRun = pendingInterrupt ? null : activeRuns.read(checkpoint.sessionId);
     return buildHostSessionSnapshot({
       sessionId: checkpoint.sessionId,
       kind: 'chat',
@@ -811,14 +819,14 @@ export function createChatHostHandlers(
       () => sendModelSelectionError(client, message, 'run_active', RUN_IN_FLIGHT_MESSAGE),
     ),
     onClose: (client) => {
-      inflightRequests.abortAll(client);
+      inflightRequests.disconnect(client);
     },
   };
 
   return {
     peerHandlers,
     readSessionSnapshot,
-    resumeSessionInterrupt: async (peer, sessionId, message) => {
+    resumeSessionInterrupt: async (peer, sessionId, message, onReceipt) => {
       const requestDeps = runtimeDeps.get();
       const session = tuiSessions.getSession(requestDeps.petId, sessionId);
       if (!session) {
@@ -827,7 +835,7 @@ export function createChatHostHandlers(
       await admitHumanMessage(
         peer,
         message.requestId,
-        () => chatHandler.handleInterruptResume(peer, message, runtimeDeps.get(), session),
+        () => chatHandler.handleInterruptResume(peer, message, runtimeDeps.get(), session, onReceipt),
         session.id,
       );
     },
@@ -848,7 +856,7 @@ export function createChatHostHandlers(
       }
     },
     interruptRun: (requestId: string) => inflightRequests.interruptById(requestId) !== null,
-    close: () => { sessionCommands.close(); chatHandler.close(); },
+    close: () => { sessionCommands.close(); chatHandler.close(); inflightRequests.close(); },
     handleHttpRequest: (req, res, authToken) => handleLocalHttpRequest(req, res, {
       authToken, artifactStore: initialDeps.artifactStore,
     }),

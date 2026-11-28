@@ -85,6 +85,7 @@ for (const source of ['chat', 'host'] as const) {
     const handler = new ServerChatHandler({
       graphService: {} as never,
       tuiSessions: {
+        getActiveSessionId: () => 'sess-active',
         getChatThreadId: () => 'thread-x',
         buildChatSetup: () => ({ graphConfig: {}, input: { messages: [] } }),
         refreshActiveSessionSummary: async () => undefined,
@@ -131,6 +132,7 @@ for (const switchFails of [false, true]) {
     const handler = new ServerChatHandler({
       graphService: {} as never,
       tuiSessions: {
+        getActiveSessionId: () => 'sess-active',
         getChatThreadId: () => 'thread-x',
         buildChatSetup: () => ({ graphConfig: {}, input: { messages: [] } }),
         refreshActiveSessionSummary: async () => undefined,
@@ -178,6 +180,7 @@ test('local server forwards structured local attachments to the chat session', a
   const handler = new ServerChatHandler({
     graphService: {} as never,
     tuiSessions: {
+      getActiveSessionId: () => 'sess-active',
       getChatThreadId: () => 'thread-x',
       buildChatSetup: () => ({
         graphConfig: {},
@@ -249,6 +252,7 @@ test('replacement request waits for the previous thread invocation to settle', a
     // plain interruption.
     graphService: { settleAbortedRun: async () => { enterSettlement(); await settlementReleased; return null; } } as never,
     tuiSessions: {
+      getActiveSessionId: () => 'sess-active',
       getChatThreadId: () => 'thread-x',
       buildChatSetup: () => ({
         graphConfig: {},

@@ -89,7 +89,7 @@ export class ApprovalController {
         next,
         {
           message:
-            'Connection changed; waiting for authoritative review state…',
+            'Reconnecting; approval submission not yet confirmed…',
         },
       );
     }
@@ -176,7 +176,7 @@ export class ApprovalController {
         this.state,
         {
           message:
-            'Still waiting for authoritative review state…',
+            'Still waiting for Host to accept the decision…',
         },
       ));
     }, this.submissionTimeoutMs);

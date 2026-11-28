@@ -807,7 +807,7 @@ function refreshStatus() {
   status.content = formatStatusLines(
     controller.getState(),
     renderer.width,
-    controller.getReviewFailure() ?? localNotice,
+    localNotice,
   ).join('\n');
 }
 
@@ -1104,7 +1104,7 @@ function syncApprovalFromSession() {
   approvalController.sync(
     controller.getActionableReview(),
     controller.getState().connection,
-    controller.getState().session.activeRun !== null,
+    controller.isReviewSubmitting() || controller.getState().session.activeRun !== null,
   );
   const approval = approvalController.getState();
   if (approval.phase !== 'closed') {

@@ -275,17 +275,12 @@ test('only a Host-started review can be interrupted', () => {
     requestId: 'startup',
   });
   assert.equal(controller.getState().session.activeRun?.state, 'interrupting');
-  assert.equal(
-    readHumanReviewPendingInterrupt(
-      controller.getState().session.pendingInterrupt,
-    )?.interruptId,
-    'review-action',
-  );
+  assert.equal(controller.getState().session.pendingInterrupt, null);
   controller.stop();
 });
 
 for (const action of ['cancel', 'approve', 'invalid'] as const) {
-  test(`review ${action} only becomes actionable again for a validation error`, () => {
+  test(`review ${action} ends at Host admission, not at the execution outcome`, () => {
     const requestIds = ['startup', 'submit', 'refresh', 'new-review'];
     let connection!: FakeConnection;
     const controller = new TuiSessionController({
@@ -306,8 +301,12 @@ for (const action of ['cancel', 'approve', 'invalid'] as const) {
       if (action === 'cancel') assert.deepEqual(controller.cancelReview({ interruptId }), { ok: true });
       else assert.equal(controller.submitReviewResponse({ interruptId, responses: [], optionId: 'approve' }).ok, true);
       assert.equal(resolveApprovalKey(beginApprovalSubmission(approval), escape), null);
-      if (action === 'approve') {
+      assert.equal(controller.getState().session.activeRun, null);
+      assert.equal(controller.isReviewSubmitting(), true);
+      if (action !== 'invalid') {
         connection.receive(eventMessage({ type: 'run.started', requestId: 'submit', initiator: 'client' }));
+        assert.equal(controller.getActionableReview(), null);
+        assert.equal(controller.isReviewSubmitting(), false);
       }
       connection.receive(eventMessage({
         type: 'error', requestId: 'submit', message: 'Review could not finish.',
@@ -315,22 +314,23 @@ for (const action of ['cancel', 'approve', 'invalid'] as const) {
       }));
       assert.equal(controller.getState().session.activeRun, null);
       assert.equal(controller.getActionableReview()?.interruptId, action === 'invalid' ? interruptId : undefined);
-      assert.ok(connection.sent.some(message => message.type === 'session.snapshot.get' && message.requestId === 'refresh'));
-      connection.receive(reviewSnapshotResult('refresh', reviews));
-      assert.equal(controller.getState().session.pendingInterrupt?.interruptId, interruptId);
+      assert.equal(connection.sent.some(message => message.type === 'session.snapshot.get' && message.requestId === 'refresh'), action === 'invalid');
+      if (action !== 'invalid') assert.deepEqual(controller.refreshSession(), { ok: true });
+      assert.ok(controller.getState().session.timeline.some(entry =>
+        entry.type === 'message' && entry.role === 'system' && entry.requestId === 'submit'));
+      const refreshed = reviewSnapshotResult('refresh', reviews);
+      if (refreshed.type !== 'session.snapshot.result') assert.fail('expected a snapshot');
+      if (action !== 'invalid') refreshed.snapshot.session.pendingInterrupt = null;
+      connection.receive(refreshed);
       assert.equal(controller.getActionableReview()?.interruptId, action === 'invalid' ? interruptId : undefined);
-      assert.equal(controller.getReviewFailure(), action === 'invalid' ? null : 'Review could not finish.');
       if (action !== 'invalid') {
         assert.deepEqual(controller.cancelReview({ interruptId }), { ok: false, reason: 'closed' });
-        assert.deepEqual(controller.submitChat('new input'), { ok: false, reason: 'busy' });
         assert.deepEqual(controller.refreshSession(), { ok: true });
         const next = reviewSnapshotResult('new-review', reviews);
-        assert.equal(next.type, 'session.snapshot.result');
         if (next.type !== 'session.snapshot.result') assert.fail('expected a snapshot');
         next.snapshot.session.pendingInterrupt = { ...pending, interruptId: 'different-approval' };
         connection.receive(next);
         assert.equal(controller.getActionableReview()?.interruptId, 'different-approval');
-        assert.equal(controller.getReviewFailure(), null);
       }
       assert.equal(connection.sent.filter(message => message.type === 'interrupt.resume').length, 1);
       assert.equal(connection.sent.filter(message => message.type === 'run.interrupt').length, 0);
@@ -340,7 +340,7 @@ for (const action of ['cancel', 'approve', 'invalid'] as const) {
   });
 }
 
-for (const outcome of ['same-pending', 'new-pending', 'still-admitted'] as const) {
+for (const outcome of ['not-admitted', 'new-pending', 'admitted'] as const) {
   test(`reconnect reconciles a submitted review with ${outcome} without replaying it`, () => {
     const requestIds = ['startup', 'submit', 'reconnect'];
     const timers = new Set<() => void>();
@@ -372,20 +372,14 @@ for (const outcome of ['same-pending', 'new-pending', 'still-admitted'] as const
       if (outcome === 'new-pending') {
         message.snapshot.session.pendingInterrupt!.interruptId = 'new-approval';
       }
-      if (outcome === 'still-admitted') {
+      if (outcome === 'admitted') {
+        message.snapshot.session.pendingInterrupt = null;
         message.snapshot.session.activeRun = { requestId: 'submit', state: 'running', activity: 'thinking' };
       }
       connection.receive(message);
-      if (outcome === 'same-pending') {
-        assert.match(controller.getReviewFailure() ?? '', /outcome could not be confirmed/);
-        assert.equal(controller.getActionableReview(), null);
-        assert.equal(controller.getState().session.pendingInterrupt?.interruptId, 'review-action');
-        assert.deepEqual(controller.cancelReview({ interruptId: 'review-action' }), { ok: false, reason: 'closed' });
-      } else if (outcome === 'new-pending') {
-        assert.equal(controller.getActionableReview()?.interruptId, 'new-approval');
-      } else {
-        assert.deepEqual(controller.interruptRun(), { ok: false, reason: 'review-submitting' });
-      }
+      assert.equal(controller.isReviewSubmitting(), false);
+      assert.equal(controller.getActionableReview()?.interruptId,
+        outcome === 'not-admitted' ? 'review-action' : outcome === 'new-pending' ? 'new-approval' : undefined);
       assert.equal(connection.sent.filter(item => item.type === 'interrupt.resume').length, 1);
       assert.equal(connection.sent.filter(item => item.type === 'run.interrupt').length, 0);
     } finally {

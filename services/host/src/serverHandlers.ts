@@ -57,7 +57,7 @@ export type ServerHandlers = {
     peer: ServerPeer,
     sessionId: string,
     message: InterruptResumeMessage,
-    onReceipt: (current: boolean) => void,
+    onReceipt: (error?: string) => void,
   ) => Promise<void>;
   /**
    * Run one Host-initiated turn (a resident dispatch) through the chat
@@ -220,6 +220,7 @@ export function createChatHostHandlers(
     const checkpoint = await readCheckpointAtRun(
       () => tuiSessions.readSessionCheckpointPoint(requestDeps, session),
     );
+    const pendingInterrupt = chatHandler.buildPendingInterruptSnapshot(requestDeps, checkpoint.pendingInterrupt);
     return buildHostSessionSnapshot({
       sessionId: checkpoint.sessionId,
       kind: 'chat',
@@ -228,8 +229,8 @@ export function createChatHostHandlers(
       modelProfileId: checkpoint.modelProfileId,
       requiredInputModalities: checkpoint.requiredInputModalities,
       sessionTokenUsage: checkpoint.sessionTokenUsage,
-      pendingInterrupt: chatHandler.buildPendingInterruptSnapshot(requestDeps, checkpoint.pendingInterrupt),
-      activeRun: activeRuns.read(checkpoint.sessionId),
+      pendingInterrupt,
+      activeRun: pendingInterrupt ? null : activeRuns.read(checkpoint.sessionId),
       currentPlan: checkpoint.currentPlan,
       timelineLimit,
     });
@@ -244,7 +245,9 @@ export function createChatHostHandlers(
       requestDeps,
       checkpoint.pendingInterrupt,
     );
-    const activeRun = activeRuns.read(checkpoint.sessionId);
+    // Admission holds the register during validation. If a review is still
+    // actionable, that hold is not an accepted/running resume.
+    const activeRun = pendingInterrupt ? null : activeRuns.read(checkpoint.sessionId);
     return buildHostSessionSnapshot({
       sessionId: checkpoint.sessionId,
       kind: 'chat',

@@ -80,11 +80,11 @@ export function createResidentPetSessions(runtime: ResidentPetRuntime): PetSessi
             requestId: request.requestId,
             interruptId: request.interruptId,
             value: { decisions: request.value.decisions },
-          }, (current) => {
-            if (!current) {
+          }, (error) => {
+            if (error) {
               throw new PetSessionReviewRefusedError(
                 'review_closed',
-                'This review is no longer current. Reload the session and answer what is pending now.',
+                error,
               );
             }
             admit();

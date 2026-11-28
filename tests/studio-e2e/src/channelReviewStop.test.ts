@@ -157,9 +157,8 @@ for (const decision of ['reject', 'cancel'] as const) {
               }),
             });
           assert.equal((await submit('closed', 'reject', 'closed')).status, 409);
-          assert.equal((await submit('invalid-option', 'no-such-option')).status, 202);
-          await waitFor(() => received.has('invalid-option') && host.resident.dispatch.getQueueSnapshot().queuedConversations === 0);
-          assert.equal(received.get('invalid-option'), 'interrupt_response_invalid');
+          assert.equal((await submit('invalid-option', 'no-such-option')).status, 409);
+          assert.equal(received.has('invalid-option'), false);
           assert.equal((await host.sessions.snapshot(binding.sessionId)).session.pendingInterrupt?.interruptId, pending.interruptId);
           assert.equal((await outputs(id)).length, 1);
           const accepted = await submit('decline', 'reject');

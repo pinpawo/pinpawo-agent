@@ -384,15 +384,11 @@ test('reduceSession keeps review and terminal control scoped to the owning run',
   assert.equal(staleProgress, session);
 
   session = reduceSession(session, {
-    type: 'interrupt.resume.accepted',
-    requestId: 'req-resume',
-    interruptId: 'interrupt-1',
+    type: 'runtime.event',
+    event: { type: 'run.started', requestId: 'req-resume', initiator: 'client' },
   }, { observedAt: 1_250 });
   assert.equal(session.activeRun?.requestId, 'req-resume');
-  assert.equal(
-    readHumanReviewPendingInterrupt(session.pendingInterrupt)?.interruptId,
-    'interrupt-1',
-  );
+  assert.equal(session.pendingInterrupt, null);
 
   session = reduceSession(session, {
     type: 'runtime.event',
@@ -417,7 +413,7 @@ test('reduceSession keeps review and terminal control scoped to the owning run',
   assert.equal(session.activeRun?.state, 'interrupting');
 });
 
-test('a failed interrupt resume keeps the checkpoint wait retryable', () => {
+test('a failed admitted resume appears as a run error, not a new review', () => {
   let session = reduceSession(createDomainSession(), {
     type: 'user.accepted',
     requestId: 'req-initial',
@@ -436,9 +432,8 @@ test('a failed interrupt resume keeps the checkpoint wait retryable', () => {
     },
   }, { observedAt: 1_100 });
   session = reduceSession(session, {
-    type: 'interrupt.resume.accepted',
-    requestId: 'req-resume',
-    interruptId: 'interrupt-retry',
+    type: 'runtime.event',
+    event: { type: 'run.started', requestId: 'req-resume', initiator: 'client' },
   }, { observedAt: 1_200 });
 
   session = reduceSession(session, {
@@ -451,10 +446,8 @@ test('a failed interrupt resume keeps the checkpoint wait retryable', () => {
   }, { observedAt: 1_300 });
 
   assert.equal(session.activeRun, null);
-  assert.equal(
-    readHumanReviewPendingInterrupt(session.pendingInterrupt)?.interruptId,
-    'interrupt-retry',
-  );
+  assert.equal(session.pendingInterrupt, null);
+  assert.ok(session.timeline.some(entry => entry.type === 'message' && entry.text === 'temporary failure'));
 });
 
 test('run completion settles partial assistant output before its terminal notice', () => {
@@ -950,7 +943,7 @@ test('pause usage is applied once and starting another turn keeps the newest spe
   session = reduceSession(session, { type: 'runtime.event', event }, { observedAt: 3 });
   assert.equal(session.sessionTokenUsage?.totalTokens, 120);
   assert.equal(session.sessionTokenUsage?.outputTokensPerSecond, 10);
-  session = reduceSession(session, { type: 'interrupt.resume.accepted', requestId: 'resume', interruptId: 'review' }, { observedAt: 4 });
+  session = reduceSession(session, { type: 'runtime.event', event: { type: 'run.started', requestId: 'resume', initiator: 'client' } }, { observedAt: 4 });
   assert.equal(session.sessionTokenUsage?.totalTokens, 120);
   assert.equal(session.sessionTokenUsage?.outputTokensPerSecond, 10);
 });

@@ -208,11 +208,11 @@ test('review receipt uses one native read and a provider timeout stays failed in
     requestId, interruptId: 'interrupt-1', value: { decisions: [{ interactionId: 'review-1', selectedOptionId }] },
   });
 
-  await answer('invalid-option', 'unknown');
+  await assert.rejects(answer('invalid-option', 'unknown'), PetSessionReviewRefusedError);
   await waitFor(() => host.resident.dispatch.getQueueSnapshot().queuedConversations === 0, 'invalid answer did not settle');
   assert.equal(reads.filter(id => id === threadId).length, 1, 'receipt and validation share one native read');
   assert.equal(turns.length, 1);
-  assert.ok(events(observed).some(event => event.type === 'error' && event.requestId === 'invalid-option'));
+  assert.ok(!events(observed).some(event => event.requestId === 'invalid-option'));
   assert.equal(lifecycle.some(event => event.requestId === 'invalid-option'), false);
 
   gates.resumeFailure = new DOMException('provider timed out', 'TimeoutError');
@@ -222,13 +222,12 @@ test('review receipt uses one native read and a provider timeout stays failed in
   assert.deepEqual(lifecycle.filter(event => event.requestId === 'timeout').map(event => event.state), ['running', 'failed']);
   assert.ok(events(observed).some(event => event.type === 'error' && event.requestId === 'timeout'));
   assert.deepEqual(settlements, [threadId]);
-  assert.equal((await host.sessions.snapshot(sessionId)).session.pendingInterrupt?.interruptId, 'interrupt-1');
+  assert.equal((await host.sessions.snapshot(sessionId)).session.pendingInterrupt, null);
 
   gates.resumeFailure = undefined;
   await waitFor(() => host.resident.dispatch.getQueueSnapshot().queuedConversations === 0, 'timeout did not release the gate');
-  await answer('retry', 'approve');
-  await waitFor(() => lifecycle.some(event => event.requestId === 'retry' && event.state === 'completed'), 'retry did not complete');
-  assert.equal(lifecycle.find(event => event.requestId === 'retry' && event.state === 'completed')?.resumesDispatchId, 'original');
+  await assert.rejects(answer('retry', 'approve'), PetSessionReviewRefusedError);
+  assert.equal(lifecycle.some(event => event.requestId === 'retry'), false);
 });
 
 test('provider snapshots stay scoped across dispatch, mutation, resume and ordinary chat', async () => {
@@ -370,19 +369,30 @@ const approve = (requestId: string) => ({
 
 test('a second answer while the first is resuming is refused as busy, and runs nothing', async () => {
   const waiting = await createWaitingHost();
-  const { host, turns, lifecycle, gates } = waiting;
+  const { host, turns, lifecycle, gates, reads } = waiting;
   let open!: () => void;
+  let finishValidation!: () => void;
   gates.resume = new Promise((resolve) => { open = resolve; });
   try {
     const target = await waitInReview(waiting);
     // Two windows answer the same review together.
+    const readsBefore = reads.length;
+    gates.read = new Promise(resolve => { finishValidation = resolve; });
     const first = host.sessions.review(target, approve('first'));
+    await waitFor(() => reads.length > readsBefore, 'the first answer never entered validation');
+    const beforeAcceptance = await host.sessions.snapshot(target);
+    assert.equal(beforeAcceptance.session.activeRun, null);
+    assert.equal(beforeAcceptance.session.pendingInterrupt?.interruptId, 'interrupt-1');
     await assert.rejects(
       host.sessions.review(target, approve('second')),
       (error) => error instanceof PetSessionReviewRefusedError && error.code === 'session_busy',
     );
+    finishValidation();
     await first;
     await waitFor(() => turns.some((turn) => turn.endsWith(':resume')), 'the first answer did not resume');
+    const duringResume = await host.sessions.snapshot(target);
+    assert.equal(duringResume.session.activeRun?.requestId, 'first');
+    assert.equal(duringResume.session.pendingInterrupt, null, 'an accepted review must not reappear on a new observer');
     await assert.rejects(
       host.sessions.review(target, approve('third')),
       (error) => error instanceof PetSessionReviewRefusedError && error.code === 'session_busy',
@@ -391,6 +401,7 @@ test('a second answer while the first is resuming is refused as busy, and runs n
     await waitFor(() => lifecycle.some((event) => event.state === 'completed'), 'the dispatch did not continue');
     assert.equal(turns.filter((turn) => turn.endsWith(':resume')).length, 1);
   } finally {
+    finishValidation?.();
     open();
     await host.close();
   }

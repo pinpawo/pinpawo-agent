@@ -5,7 +5,9 @@ import {
   readHumanReviewPendingInterrupt,
 } from '@pinpawo/agent-session';
 import { TuiSessionController } from './sessionController';
+import { resolveApprovalKey, createApprovalState, syncApprovalState, beginApprovalSubmission } from '../overlays/approvalModel';
 import {
+  eventMessage,
   FakeConnection,
   reviewSnapshotResult,
   reviewSpec,
@@ -289,3 +291,59 @@ test('a sent review resolution can be followed by an ordered run interrupt', () 
   );
   controller.stop();
 });
+
+for (const action of ['cancel', 'approve', 'invalid'] as const) {
+  test(`review ${action} only becomes actionable again for a validation error`, () => {
+    const requestIds = ['startup', 'submit', 'refresh', 'new-review'];
+    let connection!: FakeConnection;
+    const controller = new TuiSessionController({
+      connectionFactory: handlers => { connection = new FakeConnection(handlers); return connection; },
+      requestIdFactory: () => requestIds.shift() ?? 'unexpected',
+    });
+    const reviews = [reviewSpec('review-1', [{ id: 'approve', label: 'Approve', batchSubmission: 'immediate' }])];
+    controller.start();
+    try {
+      connection.open();
+      connection.receive(reviewSnapshotResult('startup', reviews));
+      const pending = controller.getActionableReview();
+      assert.ok(pending);
+      const { interruptId } = pending;
+      const approval = syncApprovalState(createApprovalState(), pending);
+      const escape = { name: 'escape', ctrl: false, shift: false };
+      assert.equal(resolveApprovalKey(approval, escape), 'cancel');
+      if (action === 'cancel') assert.deepEqual(controller.cancelReview({ interruptId }), { ok: true });
+      else assert.equal(controller.submitReviewResponse({ interruptId, responses: [], optionId: 'approve' }).ok, true);
+      assert.equal(resolveApprovalKey(beginApprovalSubmission(approval), escape), null);
+      if (action === 'approve') {
+        connection.receive(eventMessage({ type: 'run.started', requestId: 'submit', initiator: 'client' }));
+      }
+      connection.receive(eventMessage({
+        type: 'error', requestId: 'submit', message: 'Review could not finish.',
+        ...(action === 'invalid' ? { code: 'interrupt_response_invalid' as const } : {}),
+      }));
+      assert.equal(controller.getState().session.activeRun, null);
+      assert.equal(controller.getActionableReview()?.interruptId, action === 'invalid' ? interruptId : undefined);
+      assert.ok(connection.sent.some(message => message.type === 'session.snapshot.get' && message.requestId === 'refresh'));
+      connection.receive(reviewSnapshotResult('refresh', reviews));
+      assert.equal(controller.getState().session.pendingInterrupt?.interruptId, interruptId);
+      assert.equal(controller.getActionableReview()?.interruptId, action === 'invalid' ? interruptId : undefined);
+      assert.equal(controller.getReviewFailure(), action === 'invalid' ? null : 'Review could not finish.');
+      if (action !== 'invalid') {
+        assert.deepEqual(controller.cancelReview({ interruptId }), { ok: false, reason: 'closed' });
+        assert.deepEqual(controller.submitChat('new input'), { ok: false, reason: 'busy' });
+        assert.deepEqual(controller.refreshSession(), { ok: true });
+        const next = reviewSnapshotResult('new-review', reviews);
+        assert.equal(next.type, 'session.snapshot.result');
+        if (next.type !== 'session.snapshot.result') assert.fail('expected a snapshot');
+        next.snapshot.session.pendingInterrupt = { ...pending, interruptId: 'different-approval' };
+        connection.receive(next);
+        assert.equal(controller.getActionableReview()?.interruptId, 'different-approval');
+        assert.equal(controller.getReviewFailure(), null);
+      }
+      assert.equal(connection.sent.filter(message => message.type === 'interrupt.resume').length, 1);
+      assert.equal(connection.sent.filter(message => message.type === 'run.interrupt').length, 0);
+    } finally {
+      controller.stop();
+    }
+  });
+}

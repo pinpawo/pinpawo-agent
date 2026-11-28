@@ -491,14 +491,6 @@ renderer.keyInput.on('keypress', (key) => {
     handleGlobalInterrupt(approval);
     return;
   }
-  if (key.name === 'escape' && approval.phase === 'resolution-sent') {
-    key.preventDefault();
-    key.stopPropagation();
-    if (!approval.interruptSent) {
-      requestReviewResolutionInterrupt(approval);
-    }
-    return;
-  }
   syncComposerInputOverlays();
   const owner = currentInteractionOwner(approval);
   restoreInteractionInputFocus(owner);
@@ -815,7 +807,7 @@ function refreshStatus() {
   status.content = formatStatusLines(
     controller.getState(),
     renderer.width,
-    localNotice,
+    controller.getReviewFailure() ?? localNotice,
   ).join('\n');
 }
 
@@ -1134,7 +1126,7 @@ function requestRunInterrupt() {
 function syncApprovalFromSession() {
   const previous = approvalController.getState();
   approvalController.sync(
-    controller.getState().session.pendingInterrupt,
+    controller.getActionableReview(),
     controller.getState().connection,
     controller.getState().session.activeRun !== null,
   );

@@ -183,10 +183,24 @@ export class ServerChatHandler {
     onReceipt?: (current: boolean) => void,
   ) {
     const session = target ?? this.tuiSessions.getActiveSession(deps.petId);
-    const pending = await this.tuiSessions.readSessionPendingInterrupt(deps, session);
+    let pending: Awaited<ReturnType<ServerTuiSessionService['readSessionPendingInterrupt']>>;
+    try {
+      pending = await this.tuiSessions.readSessionPendingInterrupt(deps, session);
+    } catch (error) {
+      // The HTTP caller still owns a failure before its receipt. The wire
+      // caller has already sent the request and needs its terminal event.
+      if (onReceipt) throw error;
+      console.error('[chat-host] failed to read pending review:', error);
+      sendAgentSessionPeerEvent(peer, {
+        type: 'error',
+        requestId: msg.requestId,
+        message: 'Could not read the pending review. Your decision was not applied.',
+      });
+      return;
+    }
     const current = pending?.interruptId === msg.interruptId;
     onReceipt?.(current);
-    if (!current) {
+    if (!pending || !current) {
       this.sendClosedReviewError(peer, msg.requestId);
       return;
     }

@@ -388,7 +388,7 @@ export function buildApprovalViewModel(
       title: ` ${truncateTerminalLine(rawTitle, innerWidth)} `,
       bottomTitle: state.interruptSent
         ? ' Interrupt requested '
-        : ' Esc interrupt · Ctrl+C interrupt ',
+        : ' Ctrl+C interrupt ',
       heading: headingRows ? truncateTerminalLine(heading ?? '', innerWidth) : null,
       body: text,
       bodyLines: [{ text, tone: 'default' }],

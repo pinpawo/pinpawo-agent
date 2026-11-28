@@ -6,6 +6,7 @@ import type { HumanReviewResponse, InterruptResumeMessage } from '@pinpawo/agent
 import { isToolProtocolHistoryError, ServerChatHandler } from './serverChatHandler';
 import { InflightRequestController } from '../inflightRequestController';
 import type { ServerPeer } from '../wire/peer';
+import { dispatchAgentSessionMessage } from '../wire/messageDispatcher';
 
 function createFakePeer(
   sent: unknown[] = [],
@@ -442,6 +443,37 @@ test('run interrupt re-announces a review that became pending before the client 
     (item as { event?: { type?: string } }).event?.type === 'interrupt.requested'
   )) as { event?: { pendingInterrupt?: { interruptId?: string } } } | undefined;
   assert.equal(announced?.event?.pendingInterrupt?.interruptId, 'interrupt-race');
+});
+
+test('a pending review read failure ends the wire request without attempting to resume', async () => {
+  const sent: unknown[] = [];
+  const handler = new ServerChatHandler({
+    graphService: {} as never,
+    tuiSessions: {
+      getActiveSession: () => ({ id: 'session', threadId: 'thread' }),
+      readSessionPendingInterrupt: async () => { throw new Error('State unavailable'); },
+    } as never,
+    inflightRequests: new InflightRequestController({ emitOperation: () => {}, sendControl: () => {} }),
+  });
+  const deps = { petId: 'pet-1' } as never;
+  const peer = createFakePeer(sent);
+  const message = reviewCancel('interrupt-1', 'cancel-request');
+  await dispatchAgentSessionMessage(peer, JSON.stringify(message), {
+    onInterruptResume: (source, input) => handler.handleInterruptResume(source, input, deps),
+  });
+  assert.deepEqual(sent, [{
+    type: 'event',
+    requestId: 'cancel-request',
+    event: {
+      type: 'error',
+      requestId: 'cancel-request',
+      message: 'Could not read the pending review. Your decision was not applied.',
+    },
+  }]);
+
+  await assert.rejects(handler.handleInterruptResume(peer, message, deps,
+    { id: 'session', threadId: 'thread' } as never, () => assert.fail('must not acknowledge a failed read')), /State unavailable/);
+  assert.equal(sent.length, 1, 'HTTP pre-receipt failures stay on the HTTP path');
 });
 
 test('a review decision resume rejects a stale canonical interactionId before forwarding', async () => {

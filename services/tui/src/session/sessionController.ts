@@ -83,6 +83,8 @@ export class TuiSessionController {
   private readonly sessionCommands: SessionCommandCoordinator;
   private readonly modelProfiles: ModelProfileCoordinator;
   private readonly runtimeConfig: RuntimeConfigCoordinator;
+  private reviewSubmission?: { requestId: string; sessionId: string; interruptId: string };
+  private readonly failedReviews = new Map<string, { interruptId: string; message: string }>();
   private state: TuiSessionState = {
     connection: 'idle',
     session: createPendingSession(),
@@ -420,6 +422,26 @@ export class TuiSessionController {
     this.modelProfiles.cancelLists();
   }
 
+  getReviewFailure() {
+    const { sessionId, pendingInterrupt } = this.state.session;
+    const failure = this.failedReviews.get(sessionId);
+    return failure && failure.interruptId === pendingInterrupt?.interruptId ? failure.message : null;
+  }
+
+  getActionableReview() {
+    return this.getReviewFailure() ? null : readHumanReviewPendingInterrupt(this.state.session.pendingInterrupt);
+  }
+
+  private beginReviewSubmission(requestId: string, interruptId: string) {
+    this.reviewSubmission = { requestId, sessionId: this.state.session.sessionId, interruptId };
+    this.transport.invalidateCompletionSnapshotState();
+    this.updateSession(reduceSession(this.state.session, {
+      type: 'interrupt.resume.accepted',
+      requestId,
+      interruptId,
+    }, { observedAt: this.now() }));
+  }
+
   submitReviewResponse(params: {
     interruptId: string;
     responses: readonly ReviewResponse[];
@@ -429,9 +451,7 @@ export class TuiSessionController {
     if (!this.reviewTransportReady()) {
       return { ok: false, reason: 'not-ready' };
     }
-    const pendingInterrupt = readHumanReviewPendingInterrupt(
-      this.state.session.pendingInterrupt,
-    );
+    const pendingInterrupt = this.getActionableReview();
     if (!pendingInterrupt || this.state.session.activeRun) {
       return { ok: false, reason: 'closed' };
     }
@@ -464,12 +484,7 @@ export class TuiSessionController {
     })) {
       return { ok: false, reason: 'send-failed' };
     }
-    this.transport.invalidateCompletionSnapshotState();
-    this.updateSession(reduceSession(this.state.session, {
-      type: 'interrupt.resume.accepted',
-      requestId,
-      interruptId: pendingInterrupt.interruptId,
-    }, { observedAt: this.now() }));
+    this.beginReviewSubmission(requestId, pendingInterrupt.interruptId);
     return {
       ok: true,
       status: 'sent',
@@ -484,9 +499,7 @@ export class TuiSessionController {
     if (!this.reviewTransportReady()) {
       return { ok: false, reason: 'not-ready' };
     }
-    const pendingInterrupt = readHumanReviewPendingInterrupt(
-      this.state.session.pendingInterrupt,
-    );
+    const pendingInterrupt = this.getActionableReview();
     if (!pendingInterrupt || this.state.session.activeRun) {
       return { ok: false, reason: 'closed' };
     }
@@ -502,12 +515,7 @@ export class TuiSessionController {
     })) {
       return { ok: false, reason: 'send-failed' };
     }
-    this.transport.invalidateCompletionSnapshotState();
-    this.updateSession(reduceSession(this.state.session, {
-      type: 'interrupt.resume.accepted',
-      requestId,
-      interruptId: pendingInterrupt.interruptId,
-    }, { observedAt: this.now() }));
+    this.beginReviewSubmission(requestId, pendingInterrupt.interruptId);
     return { ok: true };
   }
 
@@ -541,6 +549,24 @@ export class TuiSessionController {
     }
 
     if (message.type === 'event') {
+      const { event } = message;
+      const submission = this.reviewSubmission;
+      if (submission?.requestId === event.requestId) {
+        if (event.type === 'error' && event.code !== 'interrupt_response_invalid'
+          && event.code !== 'interrupt_stale' && event.code !== 'interrupt_closed'
+          && event.code !== 'interrupt_wrong_session') {
+          // A system failure ends this submission. Do not reopen the same
+          // card from a refresh; the pending checkpoint remains untouched.
+          this.failedReviews.set(submission.sessionId, {
+            interruptId: submission.interruptId,
+            message: event.message || 'Review stopped before it could finish.',
+          });
+        }
+        if (event.type === 'error' || event.type === 'interrupt.requested'
+          || event.type === 'message.completed' || event.type === 'run.interrupted') {
+          this.reviewSubmission = undefined;
+        }
+      }
       if (message.event.type === 'interrupt.requested') {
         // A pending interrupt is newer than every completion refresh requested
         // before this runtime boundary. Those older responses may still update
@@ -579,7 +605,7 @@ export class TuiSessionController {
     }
     if (
       this.state.session.activeRun
-      || readHumanReviewPendingInterrupt(this.state.session.pendingInterrupt)
+      || this.getActionableReview()
     ) {
       return 'wait for the current response to finish';
     }

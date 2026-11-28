@@ -23,6 +23,9 @@ test('Host interruption finds the exact run across transports', () => {
   const { controller } = createTestController();
   const tui = controller.start('tui', 'tui-run');
   const http = controller.start('http', 'http-run');
+  controller.keepOnDisconnect(http);
+  controller.disconnect('http');
+  assert.equal(http.controller.signal.aborted, false);
   assert.equal(controller.interruptById('missing'), null);
   assert.equal(controller.interruptById('http-run'), http);
   assert.equal(http.controller.signal.aborted, true);
@@ -79,18 +82,21 @@ test('InflightRequestController only acknowledges an interrupt until the owner c
   assert.equal(controls.length, 1);
 });
 
-test('InflightRequestController abortAll signals every request without clearing ownership', () => {
+test('InflightRequestController disconnect aborts only connection-owned requests', () => {
   const { controller, controls, operations } = createTestController();
   const first = controller.start('client', 'req-1');
   const second = controller.start('client', 'req-2');
 
-  controller.abortAll('client');
+  controller.keepOnDisconnect(second);
+  controller.disconnect('client');
 
   assert.equal(first.controller.signal.aborted, true);
-  assert.equal(second.controller.signal.aborted, true);
+  assert.equal(second.controller.signal.aborted, false);
   assert.equal(controller.get('client'), second);
   assert.deepEqual(controls, []);
   assert.deepEqual(operations, []);
+  controller.close();
+  assert.equal(second.controller.signal.aborted, true);
 });
 
 test('InflightRequestController routes interrupts by requestId', () => {

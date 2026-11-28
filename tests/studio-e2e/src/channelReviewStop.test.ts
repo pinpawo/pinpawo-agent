@@ -1,6 +1,9 @@
 import { channelDispatchInput } from '../../support/channelDispatchInput';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { once } from 'node:events';
+import { WebSocket } from 'ws';
+import type { AgentServerMessage } from '@pinpawo/agent-session';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,6 +25,7 @@ import type { AgentChannelSetup } from '../../../services/host/src/agent/agentCh
 import type { InterruptResume } from '../../../services/host/src/agent/agentGraphService';
 import { createChannelWithPets, createStudioWithPets } from '../../../tests/support/livePets';
 import { createInvocationContextBridge } from './invocationContextBridge';
+import { startResidentPetAgentSessionTransport } from '../../../services/host/src/wire/agentSessionRoute';
 
 /** The local Host token's Studio client, as a Channel member. */
 const me = { kind: 'human' as const, id: 'local' };
@@ -31,7 +35,7 @@ async function waitFor(done: () => boolean | Promise<boolean>) {
   throw new Error('Timed out waiting for review/dispatch completion.');
 }
 
-for (const decision of ['reject', 'cancel'] as const) {
+for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as const) {
   test(`Channel review ${decision} releases queued messages and replyTo on the same binding`, async () => {
     const root = await mkdtemp(join(tmpdir(), 'channel-review-stop-'));
     const runtimeConfig = buildHostRuntimeConfig(join(root, 'one'));
@@ -89,9 +93,23 @@ for (const decision of ['reject', 'cancel'] as const) {
       },
     };
     const contextBridge = createInvocationContextBridge();
+    let holdContext = false;
+    let contextBlocked = false;
+    let releaseContext!: () => void;
+    const contextGate = new Promise<void>(resolve => { releaseContext = resolve; });
     const host = await createResidentPetHost({ petId: 'one', petName: 'One', runtimeConfig,
       resolveInvocationContext: contextBridge.resolveInvocationContext,
       modelProfiles: createTestModelProfiles(), toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
+      ...(decision === 'disconnect after acceptance' ? {
+        loadContext: async () => {
+          if (holdContext) {
+            holdContext = false;
+            contextBlocked = true;
+            await contextGate;
+          }
+          return { pet: { id: 'one', name: 'One' } };
+        },
+      } : {}),
       capabilities: [], toolkitInventory: new HostToolkitInventoryStore(), checkpointer, sessionStatePath: runtimeConfig.tuiSessionPath,
       graphService: graphService as never,
     });
@@ -106,6 +124,8 @@ for (const decision of ['reject', 'cancel'] as const) {
     const outputs = async (id: string) => (await channel.service.readContext(me, id)).messages.filter(message => message.author.kind === 'pet');
     const events: Array<{ type: string; payload?: any }> = [];
     studio.subscribe(event => { events.push(event); });
+    let transport: Awaited<ReturnType<typeof startResidentPetAgentSessionTransport>> | undefined;
+    let socket: WebSocket | undefined;
     try {
       const id = (await createChannelWithPets(studio!, channel.service, me, { title: 'Goal', pets: ['one'] })).channel.channelId;
       const ask = async (body: string, replyTo?: string) => {
@@ -165,6 +185,54 @@ for (const decision of ['reject', 'cancel'] as const) {
           assert.equal(accepted.status, 202);
           assert.deepEqual(await accepted.json(), { requestId: 'decline' });
         } finally { detach(); }
+      } else if (decision === 'disconnect after acceptance') {
+        let disconnected = false;
+        transport = await startResidentPetAgentSessionTransport(0, new Map([['one', {
+          ...host.interaction,
+          async disconnect(peer) {
+            await host.interaction.disconnect(peer);
+            disconnected = true;
+          },
+        }]]), { authToken, log: () => undefined });
+        const connectSocket = async () => {
+          const ws = socket = new WebSocket(`ws://127.0.0.1:${transport!.port}/agent-session/pets/one`, {
+            headers: { Authorization: `Bearer ${authToken}` },
+          });
+          const messages: AgentServerMessage[] = [];
+          ws.on('message', data => { messages.push(JSON.parse(data.toString())); });
+          await once(ws, 'open');
+          return { ws, messages };
+        };
+        const detach = host.interaction.subscribe(message => {
+          if (message.type === 'event' && message.event.type === 'run.started' && message.event.requestId === 'decline') {
+            holdContext = true;
+          }
+        });
+        try {
+          const original = await connectSocket();
+          original.ws.send(JSON.stringify({ type: 'interrupt.resume', requestId: 'decline', interruptId: pending.interruptId,
+            value: { decisions: [{ interactionId: 'tool-review:reviewed_action:reviewed-action', selectedOptionId: 'reject' }] },
+          }));
+          await waitFor(() => contextBlocked && original.messages.some(message =>
+            message.type === 'event' && message.event.type === 'run.started' && message.event.requestId === 'decline'));
+          const closed = once(original.ws, 'close');
+          original.ws.close();
+          await closed;
+          await waitFor(() => disconnected);
+          const reconnected = await connectSocket();
+          reconnected.ws.send(JSON.stringify({ type: 'session.snapshot.get', requestId: 'reconnect' }));
+          await waitFor(() => reconnected.messages.some(message =>
+            message.type === 'session.snapshot.result' && message.requestId === 'reconnect'));
+          const current = reconnected.messages.find(message =>
+            message.type === 'session.snapshot.result' && message.requestId === 'reconnect');
+          if (current?.type !== 'session.snapshot.result') throw new Error('missing reconnect snapshot');
+          assert.equal(current.snapshot.session.activeRun?.requestId, 'decline');
+          assert.equal(current.snapshot.session.pendingInterrupt, null);
+          assert.equal(host.resident.dispatch.getQueueSnapshot().queuedDispatches, 2);
+        } finally {
+          detach();
+          releaseContext();
+        }
       } else {
         await host.interaction.request({ type: 'interrupt.resume', requestId: 'decline', interruptId: pending.interruptId,
           value: { action: 'cancel' },
@@ -186,6 +254,13 @@ for (const decision of ['reject', 'cancel'] as const) {
       if (completed.type !== 'session.snapshot.result') throw Error('snapshot');
       assert.equal(completed.snapshot.session.sessionId, activeSessionId);
       assert.equal((await host.sessions.snapshot(binding.sessionId)).session.pendingInterrupt, null);
-    } finally { await host.close(); await studio.shutdown(); await rm(root, { recursive: true, force: true }); }
+    } finally {
+      socket?.terminate();
+      transport?.close();
+      await transport?.closed;
+      await host.close();
+      await studio.shutdown();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 }

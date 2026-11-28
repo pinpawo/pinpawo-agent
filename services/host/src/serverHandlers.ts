@@ -155,12 +155,15 @@ export function createChatHostHandlers(
     emitOperation: publishRuntimeEvent,
     sendControl: (peer, message) => peer.send(message),
   });
+  const activeRuns = options.activeRuns ?? new ActiveRunRegister();
   const chatHandler = new ServerChatHandler({
     graphService: chatGraphService,
     tuiSessions,
     inflightRequests,
     publishRuntimeEvent,
-    ...(options.interruptHostRun ? { interruptHostRun: options.interruptHostRun } : {}),
+    interruptHostRun: options.interruptHostRun ?? ((requestId) =>
+      activeRuns.read(tuiSessions.getActiveSessionId(runtimeDeps.get().petId))?.requestId === requestId
+      && inflightRequests.interruptById(requestId) !== null),
     ...(options.loadContext ? { loadContext: options.loadContext } : {}),
     ...(options.runAgentTurn ? { runAgentTurn: options.runAgentTurn } : {}),
     ...(options.runReviewTurn ? { runReviewTurn: options.runReviewTurn } : {}),
@@ -192,7 +195,6 @@ export function createChatHostHandlers(
       ...agentNoticeMessage({ code: 'run_in_flight' }),
     });
   };
-  const activeRuns = options.activeRuns ?? new ActiveRunRegister();
 
   /**
    * Read a checkpoint that agrees with the run register.
@@ -817,7 +819,7 @@ export function createChatHostHandlers(
       () => sendModelSelectionError(client, message, 'run_active', RUN_IN_FLIGHT_MESSAGE),
     ),
     onClose: (client) => {
-      inflightRequests.abortAll(client);
+      inflightRequests.disconnect(client);
     },
   };
 
@@ -854,7 +856,7 @@ export function createChatHostHandlers(
       }
     },
     interruptRun: (requestId: string) => inflightRequests.interruptById(requestId) !== null,
-    close: () => { sessionCommands.close(); chatHandler.close(); },
+    close: () => { sessionCommands.close(); chatHandler.close(); inflightRequests.close(); },
     handleHttpRequest: (req, res, authToken) => handleLocalHttpRequest(req, res, {
       authToken, artifactStore: initialDeps.artifactStore,
     }),

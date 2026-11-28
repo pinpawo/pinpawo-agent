@@ -452,9 +452,15 @@ export class ServerChatHandler {
         finalizeInterrupted();
         return { outcome: 'interrupted' };
       }
-      if (request.kind === 'resume' && target) {
+      if (request.kind === 'resume') {
+        // A disconnect before acceptance leaves the review for the next client.
+        if (!peer.isConnected()) {
+          finalizeInterrupted();
+          return { outcome: 'interrupted' };
+        }
+        this.inflightRequests.keepOnDisconnect(inflight);
+        this.acceptedReviews.set(sessionId, request.resume.interruptId);
         onReceipt?.();
-        this.acceptedReviews.set(target.id, request.resume.interruptId);
       }
       // The same run.started event is the client's acknowledgement of a
       // validated, admitted resume. No optimistic approval state is needed.

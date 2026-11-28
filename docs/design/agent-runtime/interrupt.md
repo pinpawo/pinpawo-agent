@@ -17,7 +17,9 @@ Fresh chat input cannot bypass a pending review.
 The Host validates a submitted answer before admitting the resumed turn. TUI
 closes the form on the Host's normal `run.started`; Studio HTTP returns
 `202` at the same boundary. A refusal is a submission error. Once admitted,
-the outcome is a conversation/Dispatch outcome, not a form result. In a
+the outcome is a conversation/Dispatch outcome, not a form result. Losing the
+submitting connection does not stop an admitted review; an explicit Stop or
+Host shutdown still can. A reconnect reads the latest Session snapshot. In a
 running Host process the submitted interrupt is no longer actionable, even
 if execution fails before LangGraph consumes the checkpoint. This does not
 rewrite the checkpoint, automatically retry the answer, or promise recovery

@@ -242,7 +242,7 @@ test('authoritative completion snapshot closes a review rejected by the server',
   controller.stop();
 });
 
-test('a sent review resolution can be followed by an ordered run interrupt', () => {
+test('only a Host-started review can be interrupted', () => {
   let connection!: FakeConnection;
   const controller = new TuiSessionController({
     connectionFactory: (handlers) => {
@@ -261,23 +261,15 @@ test('a sent review resolution can be followed by an ordered run interrupt', () 
     }]),
   ]));
 
-  assert.deepEqual(controller.interruptResolvedReview({
-    interruptId: 'other-interrupt',
-  }), {
-    ok: false,
-    reason: 'stale',
-  });
   controller.submitReviewResponse({
     interruptId: 'review-action',
     responses: [],
     optionId: 'approve',
   });
-  assert.deepEqual(controller.interruptResolvedReview({
-    interruptId: 'review-action',
-  }), {
-    ok: true,
-    requestId: 'startup',
-  });
+  assert.deepEqual(controller.interruptRun(), { ok: false, reason: 'review-submitting' });
+  assert.equal(connection.sent.some(message => message.type === 'run.interrupt'), false);
+  connection.receive(eventMessage({ type: 'run.started', requestId: 'startup', initiator: 'client' }));
+  assert.deepEqual(controller.interruptRun(), { ok: true, requestId: 'startup' });
   assert.deepEqual(connection.sent.at(-1), {
     type: 'run.interrupt',
     requestId: 'startup',
@@ -342,6 +334,60 @@ for (const action of ['cancel', 'approve', 'invalid'] as const) {
       }
       assert.equal(connection.sent.filter(message => message.type === 'interrupt.resume').length, 1);
       assert.equal(connection.sent.filter(message => message.type === 'run.interrupt').length, 0);
+    } finally {
+      controller.stop();
+    }
+  });
+}
+
+for (const outcome of ['same-pending', 'new-pending', 'still-admitted'] as const) {
+  test(`reconnect reconciles a submitted review with ${outcome} without replaying it`, () => {
+    const requestIds = ['startup', 'submit', 'reconnect'];
+    const timers = new Set<() => void>();
+    let connection!: FakeConnection;
+    const controller = new TuiSessionController({
+      connectionFactory: handlers => { connection = new FakeConnection(handlers); return connection; },
+      requestIdFactory: () => requestIds.shift() ?? 'unexpected',
+      snapshotTimeoutMs: null,
+      setTimer: callback => {
+        timers.add(callback);
+        return callback as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimer: handle => { timers.delete(handle as unknown as () => void); },
+    });
+    const reviews = [reviewSpec('review-1', [{ id: 'approve', label: 'Approve', batchSubmission: 'immediate' }])];
+    controller.start();
+    try {
+      connection.open();
+      connection.receive(reviewSnapshotResult('startup', reviews));
+      assert.deepEqual(controller.cancelReview({ interruptId: 'review-action' }), { ok: true });
+      connection.close();
+      assert.equal(timers.size, 1);
+      const reconnect = timers.values().next().value!;
+      timers.delete(reconnect);
+      reconnect();
+      connection.open();
+      const message = reviewSnapshotResult('reconnect', reviews);
+      if (message.type !== 'session.snapshot.result') assert.fail('expected a snapshot');
+      if (outcome === 'new-pending') {
+        message.snapshot.session.pendingInterrupt!.interruptId = 'new-approval';
+      }
+      if (outcome === 'still-admitted') {
+        message.snapshot.session.activeRun = { requestId: 'submit', state: 'running', activity: 'thinking' };
+      }
+      connection.receive(message);
+      if (outcome === 'same-pending') {
+        assert.match(controller.getReviewFailure() ?? '', /outcome could not be confirmed/);
+        assert.equal(controller.getActionableReview(), null);
+        assert.equal(controller.getState().session.pendingInterrupt?.interruptId, 'review-action');
+        assert.deepEqual(controller.cancelReview({ interruptId: 'review-action' }), { ok: false, reason: 'closed' });
+      } else if (outcome === 'new-pending') {
+        assert.equal(controller.getActionableReview()?.interruptId, 'new-approval');
+      } else {
+        assert.deepEqual(controller.interruptRun(), { ok: false, reason: 'review-submitting' });
+      }
+      assert.equal(connection.sent.filter(item => item.type === 'interrupt.resume').length, 1);
+      assert.equal(connection.sent.filter(item => item.type === 'run.interrupt').length, 0);
     } finally {
       controller.stop();
     }

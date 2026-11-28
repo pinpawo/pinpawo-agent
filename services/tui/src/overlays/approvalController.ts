@@ -159,17 +159,6 @@ export class ApprovalController {
     this.state = createApprovalState();
   }
 
-  markInterruptSent() {
-    this.update(updateApprovalResolutionSent(this.state, {
-      interruptSent: true,
-      message: 'Interrupt requested; waiting for the run to stop…',
-    }));
-  }
-
-  noteResolutionWait(message: string) {
-    this.update(updateApprovalResolutionSent(this.state, { message }));
-  }
-
   private beginSubmission(state: ApprovalState) {
     this.clearSubmissionTimers();
     const resolutionSent = beginApprovalSubmission(state);

@@ -136,12 +136,6 @@ test('approval controller sends canonical cancellation for the pending interrupt
     interruptId: 'pendingInterrupt-1',
   }]);
   assert.equal(controller.getState().phase, 'resolution-sent');
-  controller.markInterruptSent();
-  const interrupted = controller.getState();
-  assert.equal(
-    interrupted.phase === 'closed' ? false : interrupted.interruptSent,
-    true,
-  );
   controller.destroy();
   assert.equal(controller.getState().phase, 'closed');
 });

@@ -25,7 +25,6 @@ export type ApprovalState =
       selectedIndex: number;
       contentOffset: number;
       draft: string;
-      interruptSent: boolean;
       submissionFrame: number;
       message?: string;
     };
@@ -153,7 +152,6 @@ export function syncApprovalState(
         ...state,
         phase: 'ready',
         pendingInterrupt: pendingReview,
-        interruptSent: false,
         submissionFrame: 0,
         message: undefined,
       };
@@ -176,7 +174,6 @@ export function syncApprovalState(
     selectedIndex: defaultOptionIndex(pendingReview.payload.interactions[0]),
     contentOffset: 0,
     draft: '',
-    interruptSent: false,
     submissionFrame: 0,
   };
 }
@@ -286,7 +283,6 @@ export function advanceApproval(
     selectedIndex: defaultOptionIndex(review),
     contentOffset: 0,
     draft: '',
-    interruptSent: false,
     submissionFrame: 0,
     message: undefined,
   };
@@ -300,7 +296,6 @@ export function beginApprovalSubmission(
     : {
         ...state,
         phase: 'resolution-sent',
-        interruptSent: false,
         submissionFrame: 0,
         message: undefined,
       };
@@ -321,14 +316,12 @@ export function updateApprovalResolutionSent(
   state: ApprovalState,
   update: {
     message: string;
-    interruptSent?: boolean;
   },
 ): ApprovalState {
   return state.phase !== 'resolution-sent'
     ? state
     : {
         ...state,
-        interruptSent: update.interruptSent ?? state.interruptSent,
         message: update.message,
       };
 }
@@ -386,9 +379,7 @@ export function buildApprovalViewModel(
     const headingRows = heading && dialogRows - 2 >= 2 ? 1 : 0;
     return {
       title: ` ${truncateTerminalLine(rawTitle, innerWidth)} `,
-      bottomTitle: state.interruptSent
-        ? ' Interrupt requested '
-        : ' Ctrl+C interrupt ',
+      bottomTitle: ' Waiting for review result ',
       heading: headingRows ? truncateTerminalLine(heading ?? '', innerWidth) : null,
       body: text,
       bodyLines: [{ text, tone: 'default' }],

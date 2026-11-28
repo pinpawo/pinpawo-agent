@@ -44,15 +44,9 @@ export type InterruptRunResult =
         | 'not-ready'
         | 'idle'
         | 'review-active'
+        | 'review-submitting'
         | 'already-interrupting'
         | 'send-failed';
-    };
-
-export type InterruptResolvedReviewResult =
-  | { ok: true; requestId: string }
-  | {
-      ok: false;
-      reason: 'not-ready' | 'closed' | 'stale' | 'send-failed';
     };
 
 export type SubmitReviewResponseResult =

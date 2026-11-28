@@ -35,7 +35,6 @@ import {
 } from './modelProfileCoordinator';
 import type {
   CancelReviewResult,
-  InterruptResolvedReviewResult,
   InterruptRunResult,
   SubmitChatResult,
   SubmitReviewResponseResult,
@@ -60,7 +59,6 @@ export type {
 } from './modelProfileCoordinator';
 export type {
   CancelReviewResult,
-  InterruptResolvedReviewResult,
   InterruptRunResult,
   SubmitChatResult,
   SubmitReviewResponseResult,
@@ -83,7 +81,7 @@ export class TuiSessionController {
   private readonly sessionCommands: SessionCommandCoordinator;
   private readonly modelProfiles: ModelProfileCoordinator;
   private readonly runtimeConfig: RuntimeConfigCoordinator;
-  private reviewSubmission?: { requestId: string; sessionId: string; interruptId: string };
+  private reviewSubmission?: { requestId: string; sessionId: string; interruptId: string; started: boolean };
   private readonly failedReviews = new Map<string, { interruptId: string; message: string }>();
   private state: TuiSessionState = {
     connection: 'idle',
@@ -134,6 +132,16 @@ export class TuiSessionController {
         );
         if (reason === 'manual' && !liveSession.activeRun && !session.activeRun) {
           options.onManualSnapshotApplied?.(reason);
+        }
+        if (reason === 'reconnect') {
+          const submission = this.reviewSubmission;
+          if (submission && session.activeRun?.requestId !== submission.requestId) {
+            if (session.sessionId === submission.sessionId
+              && session.pendingInterrupt?.interruptId === submission.interruptId) {
+              this.rememberReviewFailure(submission, 'Previous review outcome could not be confirmed. The decision was not resent.');
+            }
+            this.reviewSubmission = undefined;
+          }
         }
         if (reason === 'startup' || reason === 'reconnect') {
           this.state = {
@@ -312,6 +320,9 @@ export class TuiSessionController {
         ? { ok: false, reason: 'review-active' }
         : { ok: false, reason: 'idle' };
     }
+    if (this.reviewSubmission?.requestId === run.requestId && !this.reviewSubmission.started) {
+      return { ok: false, reason: 'review-submitting' };
+    }
     if (run.state === 'interrupting') {
       return { ok: false, reason: 'already-interrupting' };
     }
@@ -329,38 +340,6 @@ export class TuiSessionController {
       },
       { observedAt: this.now() },
     ));
-    return { ok: true, requestId: run.requestId };
-  }
-
-  interruptResolvedReview(params: {
-    interruptId: string;
-  }): InterruptResolvedReviewResult {
-    if (this.state.connection !== 'ready' || !this.transport.isConnected()) {
-      return { ok: false, reason: 'not-ready' };
-    }
-    const run = this.state.session.activeRun;
-    const pendingInterrupt = readHumanReviewPendingInterrupt(
-      this.state.session.pendingInterrupt,
-    );
-    if (!pendingInterrupt) {
-      return { ok: false, reason: 'closed' };
-    }
-    if (
-      !run
-      || pendingInterrupt.interruptId !== params.interruptId
-    ) {
-      return { ok: false, reason: 'stale' };
-    }
-    if (!this.transport.send({
-      type: 'run.interrupt',
-      requestId: run.requestId,
-    })) {
-      return { ok: false, reason: 'send-failed' };
-    }
-    this.updateSession(reduceSession(this.state.session, {
-      type: 'run.interrupting',
-      requestId: run.requestId,
-    }, { observedAt: this.now() }));
     return { ok: true, requestId: run.requestId };
   }
 
@@ -432,8 +411,15 @@ export class TuiSessionController {
     return this.getReviewFailure() ? null : readHumanReviewPendingInterrupt(this.state.session.pendingInterrupt);
   }
 
+  private rememberReviewFailure(
+    { sessionId, interruptId }: { sessionId: string; interruptId: string },
+    message: string,
+  ) {
+    this.failedReviews.set(sessionId, { interruptId, message });
+  }
+
   private beginReviewSubmission(requestId: string, interruptId: string) {
-    this.reviewSubmission = { requestId, sessionId: this.state.session.sessionId, interruptId };
+    this.reviewSubmission = { requestId, sessionId: this.state.session.sessionId, interruptId, started: false };
     this.transport.invalidateCompletionSnapshotState();
     this.updateSession(reduceSession(this.state.session, {
       type: 'interrupt.resume.accepted',
@@ -552,15 +538,13 @@ export class TuiSessionController {
       const { event } = message;
       const submission = this.reviewSubmission;
       if (submission?.requestId === event.requestId) {
+        if (event.type === 'run.started') submission.started = true;
         if (event.type === 'error' && event.code !== 'interrupt_response_invalid'
           && event.code !== 'interrupt_stale' && event.code !== 'interrupt_closed'
           && event.code !== 'interrupt_wrong_session') {
           // A system failure ends this submission. Do not reopen the same
           // card from a refresh; the pending checkpoint remains untouched.
-          this.failedReviews.set(submission.sessionId, {
-            interruptId: submission.interruptId,
-            message: event.message || 'Review stopped before it could finish.',
-          });
+          this.rememberReviewFailure(submission, event.message || 'Review stopped before it could finish.');
         }
         if (event.type === 'error' || event.type === 'interrupt.requested'
           || event.type === 'message.completed' || event.type === 'run.interrupted') {

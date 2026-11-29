@@ -116,7 +116,7 @@ test('only live messages in the owned Channel reach each Head; reactivation neve
   resumed();
 });
 
-test('a Head ignores its own messages and messages in other Channels', async () => {
+test('a Head ignores its own messages, other Channels and automated Head reminders', async () => {
   const events = bus();
   const seen: unknown[] = [];
   const unsubscribe = activate({ pet: pet('a'),
@@ -126,6 +126,8 @@ test('a Head ignores its own messages and messages in other Channels', async () 
   }, events);
   await events.publish(message('1', { author: { kind: 'pet', id: 'a' } }));
   await events.publish(message('2', { channelId: 'other' }));
+  await events.publish(message('3', { author: { kind: 'pet', id: 'peer' }, replyTo: '4',
+    externalRef: 'head-reply:4:review:wait-1', mentions: [{ participantId: 'pet:a' }] }));
   assert.deepEqual(seen, []);
   unsubscribe();
 });

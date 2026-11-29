@@ -369,6 +369,7 @@ export async function buildStudio(input: BuildStudioInput): Promise<BuildStudioR
     channel: channelHead,
     subscribe: prepared.studio.subscribe,
     readExecution: target => runtime.dispatch.readExecution(target),
+    onDispatchLifecycle: listener => runtime.dispatch.onDispatchLifecycle(listener),
     readSession: async sessionId => runtime.sessions?.snapshot(sessionId, { timelineLimit: 0 }),
     resolveModel: () => models.resolve(definitions.get(registration.definitionId)?.config.modelProfileId),
     onDiagnostic: diagnostic => {

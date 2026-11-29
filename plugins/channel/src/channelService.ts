@@ -320,7 +320,7 @@ export class ChannelService {
    * With an externalRef already saved for this author, the earlier message
    * is returned and `created` is false.
    */
-  async postMessage(author: MemberRef, channelId: string, input: unknown, options: { externalRef?: string; headReplyTo?: string; signal?: AbortSignal; preventPetMentions?: boolean } = {}): Promise<{
+  async postMessage(author: MemberRef, channelId: string, input: unknown, options: { externalRef?: string; headReplyTo?: string; headReviewInterruptId?: string; signal?: AbortSignal; preventPetMentions?: boolean } = {}): Promise<{
     message: ChannelMessage; created: boolean; mentionError?: string;
   }> {
     const value = channelMessageSchema.parse(input);
@@ -331,7 +331,12 @@ export class ChannelService {
       || !options.headReplyTo || value.replyTo !== options.headReplyTo)) {
       throw new Error('Invalid Head reply reference.');
     }
-    const dedupeRef = options.headReplyTo !== undefined ? `head-reply:${options.headReplyTo}` : options.externalRef;
+    if (options.headReviewInterruptId !== undefined && !options.headReplyTo) {
+      throw new Error('A Head review reminder must reference its source.');
+    }
+    const dedupeRef = options.headReplyTo !== undefined
+      ? `head-reply:${options.headReplyTo}${options.headReviewInterruptId ? `:review:${options.headReviewInterruptId}` : ''}`
+      : options.externalRef;
     // Only the internal resident-reply path supplies an external reference.
     // Its final event may be handled after close settled; ownership and the
     // Plugin's exact persisted session binding remain valid history authority.

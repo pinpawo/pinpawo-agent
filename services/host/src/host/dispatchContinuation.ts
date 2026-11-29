@@ -21,6 +21,7 @@ export function attributeReviewDispatch(options: {
     return coordinator.runReviewDispatch(
       {
         resumesDispatchId: suspended.dispatchId, scope: suspended.scope,
+        ...(suspended.sourceMessageId ? { sourceMessageId: suspended.sourceMessageId } : {}),
         request: suspended.request, requestId: request.requestId, sessionId: session.id,
       },
       publishLifecycle,

@@ -91,6 +91,7 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
       if (!session) throw new Error('A waiting dispatch has no session to resume from.');
       sessions.setPendingDispatch(session.id, {
         interruptId: pending.interruptId, dispatchId, request, ...(scope ? { scope } : {}),
+        ...(origin?.namespace === 'channel' ? { sourceMessageId: origin.id } : {}),
         ...invocationContext,
       });
     };

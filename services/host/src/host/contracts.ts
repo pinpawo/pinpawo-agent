@@ -49,9 +49,9 @@ export type PetDispatchTarget = { sessionId: string; scope: PetInvocationScope }
 
 /** Scoped execution facts; not an admission check or a durable history. */
 export type PetDispatchExecution = {
-  active?: PetDispatchQueueEntry & Pick<PetDispatchLifecycleEvent, 'resumesDispatchId'>;
+  active?: PetDispatchQueueEntry & Pick<PetDispatchLifecycleEvent, 'resumesDispatchId' | 'sourceMessageId'>;
   queued: PetDispatchQueueEntry[];
-  recent: Array<Pick<PetDispatchLifecycleEvent, 'dispatchId' | 'origin' | 'resumesDispatchId'> & {
+  recent: Array<Pick<PetDispatchLifecycleEvent, 'dispatchId' | 'origin' | 'resumesDispatchId' | 'sourceMessageId'> & {
     state: Exclude<PetDispatchLifecycleState, 'queued' | 'running' | 'message'>;
   }>;
 };
@@ -105,6 +105,8 @@ export function readPetDispatchMessage(event: AgentRuntimeEvent): PetDispatchMes
 export type PetDispatchLifecycleEvent = {
   /** Independent answer to the interrupt left by this earlier dispatch. */
   resumesDispatchId?: string;
+  /** Original public Channel message, not the origin of this approval answer. */
+  sourceMessageId?: string;
   /** Public source identity for read-only correlation, not execution context. */
   origin?: PetInvocationScope;
   dispatchId: string;

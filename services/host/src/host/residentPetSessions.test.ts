@@ -168,7 +168,7 @@ test('an exact session is read, followed and reviewed without changing the activ
     assert.equal(completed.resumesDispatchId, 'd-1');
     assert.equal(completed.requestId, 'approve-b');
     assert.deepEqual(host.resident.dispatch.readExecution(dispatchTarget).recent,
-      [{ dispatchId: completed.dispatchId, state: 'completed', resumesDispatchId: 'd-1' }]);
+      [{ dispatchId: completed.dispatchId, state: 'completed', resumesDispatchId: 'd-1', sourceMessageId: 'original-message' }]);
     assert.equal(completed?.sessionId, target);
     assert.deepEqual(
       events(observed).filter((event) => event.requestId === 'approve-b').map((event) => event.type),

@@ -579,8 +579,9 @@ test('only relevant input reads task facts and a missing Session does not preven
     readExecution: target => {
       assert.deepEqual(target, { sessionId: 'session', scope: { namespace: 'channel', id: source.channelId } });
       calls.push('readExecution');
-      return { active: { dispatchId: 'dispatch-a', enqueuedAt: '', origin: { namespace: 'channel', id: source.messageId } },
-        queued: [], recent: [] };
+      return { active: { dispatchId: 'dispatch-a-answer', enqueuedAt: '', resumesDispatchId: 'dispatch-a', sourceMessageId: source.messageId },
+        queued: [], recent: [{ dispatchId: 'dispatch-b-answer', state: 'completed',
+          resumesDispatchId: 'dispatch-b', sourceMessageId: 'older-message' }] };
     },
     readSession: async id => {
       assert.equal(id, 'session');
@@ -588,7 +589,10 @@ test('only relevant input reads task facts and a missing Session does not preven
       throw new Error('Session unavailable');
     },
     decideDispatch: async input => {
-      assert.deepEqual(input.tasks, [{ messageId: '1', status: 'running' }]);
+      assert.deepEqual(input.tasks, [
+        { messageId: '1', status: 'running', kind: 'review-answer' },
+        { messageId: 'older-message', status: 'completed', kind: 'review-answer' },
+      ]);
       assert.equal(input.activeSource, source);
       assert.equal(input.session, undefined);
       calls.push('decision');

@@ -17,7 +17,7 @@ async function harness() {
   const original = ensureActiveTuiSession(state, 'pet', 'test-profile');
   setTuiSessionPendingDispatch(state, original.id, {
     interruptId: 'review-1', dispatchId: 'dispatch-1', request: 'do it',
-    scope: { namespace: 'channel', id: 'ch-1' },
+    scope: { namespace: 'channel', id: 'ch-1' }, sourceMessageId: 'original-message',
     systemPromptSections: [{ id: 'channel:collaboration', owner: 'channel', content: 'before restart' }],
     hint: { source: 'channel', instruction: 'original instruction', focus: 'original focus' },
   });
@@ -61,6 +61,7 @@ test('attributes a validated resume using the original invocation context after 
   assert.ok(h.events.every(event => event.dispatchId === answer && event.resumesDispatchId === 'dispatch-1'));
   assert.deepEqual(h.events.map(event => event.state), ['running', 'message', 'completed']);
   assert.equal(h.events.at(-1)?.reply, 'reply');
+  assert.ok(h.events.every(event => event.sourceMessageId === 'original-message' && event.origin === undefined));
   assert.equal(h.getSession().pendingDispatch, undefined);
   assert.deepEqual(h.context, [[
     { petId: 'pet', dispatchId: answer, sessionId: h.getSession().id, scope: { namespace: 'channel', id: 'ch-1' } },
@@ -100,6 +101,7 @@ test('waiting links the next approval to the answer Dispatch; failure stays fail
   assert.equal(h.getSession().pendingDispatch?.interruptId, nextPending.interruptId);
   await h.deliver({ outcome: 'interrupted', pendingInterrupt: null }, 'review-2');
   assert.equal(h.events.at(-1)?.resumesDispatchId, answer);
+  assert.equal(h.events.at(-1)?.sourceMessageId, 'original-message');
   assert.equal(h.events.at(-1)?.state, 'interrupted');
   assert.equal(h.getSession().pendingDispatch, undefined);
 });

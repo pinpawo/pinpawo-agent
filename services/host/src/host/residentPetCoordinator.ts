@@ -78,20 +78,20 @@ export class ResidentPetCoordinator {
     };
   }
 
-  observeDispatchLifecycle({ dispatchId, sessionId, scope, origin, state, resumesDispatchId }: PetDispatchLifecycleEvent): void {
+  observeDispatchLifecycle({ dispatchId, sessionId, scope, origin, state, resumesDispatchId, sourceMessageId }: PetDispatchLifecycleEvent): void {
     if (!sessionId || !scope || state === 'queued' || state === 'message') return;
     const previous = this.recent.get(dispatchId);
     this.recent.delete(dispatchId);
     if (state === 'running') {
       if (resumesDispatchId) {
         this.recent.delete(resumesDispatchId);
-        this.activeReview = { dispatchId, sessionId, scope, resumesDispatchId, enqueuedAt: new Date().toISOString() };
+        this.activeReview = { dispatchId, sessionId, scope, resumesDispatchId, ...(sourceMessageId ? { sourceMessageId } : {}), enqueuedAt: new Date().toISOString() };
       } else if (this.activeEntry?.observation?.dispatchId === dispatchId) this.activeLifecycle = { dispatchId, state };
       return;
     }
     if (this.activeReview?.dispatchId === dispatchId) this.activeReview = undefined;
     if (this.activeEntry?.observation?.dispatchId === dispatchId) this.activeLifecycle = { dispatchId, state: 'settled' };
-    this.recent.set(dispatchId, { dispatchId, sessionId, scope, origin: origin ?? previous?.origin, state, resumesDispatchId });
+    this.recent.set(dispatchId, { dispatchId, sessionId, scope, origin: origin ?? previous?.origin, state, resumesDispatchId, sourceMessageId });
     if (this.recent.size > 10) this.recent.delete(this.recent.keys().next().value!);
   }
 
@@ -109,8 +109,9 @@ export class ResidentPetCoordinator {
         ...(selected && selected.dispatchId !== lifecycle?.dispatchId ? [selected] : []),
         ...this.dispatchQueue.flatMap(({ observation }) => observation && matches(observation) ? [observation] : []),
       ],
-      recent: [...this.recent.values()].reverse().filter(matches).map(({ dispatchId, state, origin, resumesDispatchId }) =>
-        ({ dispatchId, state, ...(origin ? { origin } : {}), ...(resumesDispatchId ? { resumesDispatchId } : {}) })),
+      recent: [...this.recent.values()].reverse().filter(matches).map(({ dispatchId, state, origin, resumesDispatchId, sourceMessageId }) =>
+        ({ dispatchId, state, ...(origin ? { origin } : {}), ...(resumesDispatchId ? { resumesDispatchId } : {}),
+          ...(sourceMessageId ? { sourceMessageId } : {}) })),
     });
   }
 
@@ -242,7 +243,7 @@ export class ResidentPetCoordinator {
   }
 
   async runReviewDispatch<T>(
-    source: Pick<PetDispatchLifecycleEvent, 'resumesDispatchId' | 'sessionId' | 'scope' | 'request' | 'requestId'>,
+    source: Pick<PetDispatchLifecycleEvent, 'resumesDispatchId' | 'sourceMessageId' | 'sessionId' | 'scope' | 'request' | 'requestId'>,
     publish: (event: PetDispatchLifecycleEvent) => void,
     resume: (dispatchId: string, report: (update: ReviewDispatchUpdate) => void) => Promise<T>,
   ): Promise<T> {

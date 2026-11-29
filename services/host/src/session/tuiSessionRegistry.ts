@@ -32,6 +32,7 @@ export type TuiSessionPendingDispatch = {
   dispatchId: string;
   request: string;
   scope?: PetInvocationScope;
+  sourceMessageId?: string;
   systemPromptSections?: readonly SystemPromptSection[];
   hint?: AgentInvocationHint;
 };
@@ -365,6 +366,7 @@ function readPendingDispatch(value: unknown): TuiSessionPendingDispatch | null {
     || (scope && (!namespace || !scopeId))) {
     return null;
   }
+  const sourceMessageId = namespace === 'channel' ? readString(record.sourceMessageId) : null;
   let invocationContext;
   try {
     invocationContext = snapshotInvocationContext({
@@ -377,6 +379,7 @@ function readPendingDispatch(value: unknown): TuiSessionPendingDispatch | null {
     dispatchId,
     request,
     ...(namespace && scopeId ? { scope: { namespace, id: scopeId } } : {}),
+    ...(sourceMessageId ? { sourceMessageId } : {}),
     ...invocationContext,
   };
 }

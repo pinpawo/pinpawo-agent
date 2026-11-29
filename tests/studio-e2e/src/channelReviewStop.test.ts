@@ -134,15 +134,17 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
         const binding = previous ?? await channel.service.reserveSession(id, 'one', () => 'one:11111111');
         const original = replyTo ? await channel.service.getMessage(id, replyTo) : undefined;
         const receipt = await studio.dispatch({ petId: 'one', request: channelDispatchInput(message, original),
+          origin: { namespace: 'channel', id: message.messageId },
           session: { id: binding.sessionId, ...(!binding.registered ? { create: true } : {}) }, scope: { namespace: 'channel', id } });
         if (!binding.registered) await channel.service.confirmSession(binding);
-        return receipt;
+        return { ...receipt, messageId: message.messageId };
       };
       await ask('Which destination?');
       await waitFor(async () => (await outputs(id)).length === 1);
       const question = (await outputs(id))[0]!;
       const waiting = await ask('Inspect and report.');
       const binding = (await channel.service.getSession(id, 'one'))!;
+      const target = { sessionId: binding.sessionId, scope: { namespace: 'channel', id } };
       await waitFor(() => events.some(event => event.type === 'dispatch.waiting' && event.payload.invocationId === waiting!.invocationId));
       assert.equal((await outputs(id)).length, 1, 'a waiting review is not a Channel message');
       await ask('Continue with different constraints.');
@@ -228,7 +230,10 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
           if (current?.type !== 'session.snapshot.result') throw new Error('missing reconnect snapshot');
           assert.equal(current.snapshot.session.activeRun?.requestId, 'decline');
           assert.equal(current.snapshot.session.pendingInterrupt, null);
-          assert.equal(host.resident.dispatch.getQueueSnapshot().queuedDispatches, 2);
+          const execution = host.resident.dispatch.readExecution(target);
+          assert.equal(execution.queued.length, 2);
+          assert.equal(execution.active?.sourceMessageId, waiting.messageId);
+          assert.equal(execution.active?.origin, undefined);
         } finally {
           detach();
           releaseContext();
@@ -248,6 +253,9 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
       assert.equal(answer.resumesInvocationId, waiting!.invocationId);
       assert.equal(answer.sessionId, binding.sessionId);
       assert.ok(events.some(event => event.type === 'dispatch.completed' && event.payload.invocationId === answer.invocationId));
+      const completedAnswer = host.resident.dispatch.readExecution(target).recent.find(item => item.dispatchId === answer.invocationId);
+      assert.equal(completedAnswer?.sourceMessageId, waiting.messageId);
+      assert.equal(completedAnswer?.origin, undefined);
       assert.ok((await outputs(id))[2]!.body.includes('Continue with different constraints.'));
       assert.ok((await outputs(id))[3]!.body.includes('Use staging.'));
       const completed = await host.interaction.snapshot();

@@ -168,13 +168,14 @@ export function createPetHead(options: {
       : undefined;
     if (signal.aborted) return;
     const { active, queued, recent } = execution ?? { queued: [], recent: [] };
-    const sourceId = (origin?: { namespace: string; id: string }) => origin?.namespace === 'channel' ? origin.id : undefined;
-    const activeId = sourceId(active?.origin);
+    const taskSourceId = ({ origin, sourceMessageId }: { origin?: { namespace: string; id: string }; sourceMessageId?: string }) =>
+      sourceMessageId ?? (origin?.namespace === 'channel' ? origin.id : undefined);
+    const activeId = active && taskSourceId(active);
     const tasks: HeadTaskFact[] = [
       ...(active ? [{ messageId: activeId, status: 'running' as const,
         ...(active.resumesDispatchId ? { kind: 'review-answer' as const } : {}) }] : []),
-      ...queued.map(item => ({ messageId: sourceId(item.origin), status: 'queued' as const })),
-      ...recent.map(item => ({ messageId: sourceId(item.origin), status: item.state,
+      ...queued.map(item => ({ messageId: taskSourceId(item), status: 'queued' as const })),
+      ...recent.map(item => ({ messageId: taskSourceId(item), status: item.state,
         ...(item.resumesDispatchId ? { kind: 'review-answer' as const } : {}) })),
     ];
     const session = active && boundSessionId && options.readSession

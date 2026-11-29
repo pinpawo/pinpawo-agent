@@ -349,21 +349,21 @@ test('relevance reports its own finite outcomes, not an execution decision or ra
   const mock = mockEndpoint([tool(valid), tool(unrelated),
     new AIMessage({ content: JSON.stringify(valid), response_metadata: { finish_reason: 'length' } }),
     new AIMessage({ content: JSON.stringify(valid), response_metadata: { finish_reason: 'content_filter' } }),
-    new Error('private provider payload')]);
+    tool({ relevant: 'true' }), new Error('private provider payload')]);
   const events: unknown[] = [];
   const { assessRelevance } = createHeadModel(() => mock.endpoint, { onDiagnostic: event => events.push(event) });
   const signal = new AbortController().signal;
   assert.deepEqual(await assessRelevance(decisionInput, signal), valid);
   assert.deepEqual(await assessRelevance(decisionInput, signal), unrelated);
-  for (let i = 0; i < 3; i++) await assert.rejects(assessRelevance(decisionInput, signal), error => {
+  for (let i = 0; i < 4; i++) await assert.rejects(assessRelevance(decisionInput, signal), error => {
     assert.doesNotMatch(String(error), /private provider payload/);
     return true;
   });
   assert.deepEqual(events, [
     { outcome: 'related' }, { outcome: 'unrelated' }, { outcome: 'error', code: 'truncated' },
-    { outcome: 'error', code: 'refusal' }, { outcome: 'error', code: 'provider_error' },
+    { outcome: 'error', code: 'refusal' }, { outcome: 'error', code: 'malformed' }, { outcome: 'error', code: 'provider_error' },
   ].map(outcome => ({ petId: 'a', channelId: 'team', messageId: '1', attempts: 1, ...outcome })));
-  assert.equal(mock.calls.length, 5);
+  assert.equal(mock.calls.length, 6);
 });
 
 test('abort before or during relevance provider work prevents selection', async () => {

@@ -52,14 +52,13 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
   let releaseHeld!: () => void;
   const holdJudgment = new Promise<void>(resolve => { releaseHeld = resolve; });
   type Messages = Array<[string, string]>;
-  type DecisionSchema = { safeParse(input: unknown): { success: boolean } };
   const createModel = () => {
     const client = factoryCalls.length;
     factoryCalls.push(client);
     return {
-      bindTools: (tools: Array<{ name: string; schema: DecisionSchema }>, { tool_choice }: { tool_choice: string }) => {
+      bindTools: (tools: Array<{ name: string }>, { tool_choice }: { tool_choice: string }) => {
         assert.equal(tools.length, 1);
-        const { name, schema } = tools[0]!;
+        const { name } = tools[0]!;
         assert.ok(['pet_head_relevance', 'pet_head_dispatch'].includes(name));
         assert.equal(tool_choice, name);
         return {
@@ -81,9 +80,10 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
             const parsed = name === 'pet_head_relevance'
               ? { relevant: [startA, mixed, held, progress, direct].includes(message.body) }
               : { shouldDispatch: dispatch, reply: reply || null };
-            assert.equal(schema.safeParse(parsed).success, true);
-            if (message.body === invalid) return new AIMessage('upstream details should not be published');
-            return new AIMessage({ content: '', tool_calls: [{ name, args: parsed }] });
+            const args = message.body === invalid
+              ? { shouldDispatch: true, reply: null, unexpected: 'upstream details should not be published' }
+              : parsed;
+            return new AIMessage({ content: '', tool_calls: [{ name, args }] });
           },
         };
       },

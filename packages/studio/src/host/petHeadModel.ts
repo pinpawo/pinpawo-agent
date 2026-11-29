@@ -1,4 +1,5 @@
 import { AIMessage } from '@langchain/core/messages';
+import { tool, ToolInputParsingException } from '@langchain/core/tools';
 import { z } from 'zod';
 import type { StudioModelEndpoint } from '../studioContract';
 import type { HeadDispatchDecision, HeadDispatchInput, HeadInput, HeadRelevance } from './petHead';
@@ -9,20 +10,20 @@ export type HeadRelevanceDiagnostic = {
   outcome: 'related' | 'unrelated' | 'error'; attempts: number; code?: string;
 };
 
-const relevanceTool = {
+const relevanceTool = tool(decision => decision, {
   name: 'pet_head_relevance',
   description: 'Report whether the current message concerns this Pet.',
   schema: z.object({ relevant: z.boolean() }).strict(),
-};
+});
 
-const dispatchTool = {
+const dispatchTool = tool(decision => decision, {
   name: 'pet_head_dispatch',
   description: 'Return how to handle the current message. Submit work for execution when the user needs it done, including continuing or revising earlier work. Answer or report what is known without submitting work if that satisfies the request. If both are needed, do both.',
   schema: z.object({
     shouldDispatch: z.boolean().describe('Whether to submit the original message for execution. True requests submission; it does not confirm acceptance, start, or completion.'),
     reply: z.union([z.string(), z.null()]).describe('What to say to the user now, or null if no reply is needed. A reply can accompany submission.'),
   }).strict(),
-};
+});
 
 class StructuredFailure extends Error {
   constructor(readonly code: string) { super('Invalid Pet Head model output.'); }
@@ -39,23 +40,29 @@ type HeadChatClient = ReturnType<NonNullable<StudioModelEndpoint['createChatMode
 
 async function callDecision<Result>(
   model: HeadChatClient,
-  tool: { name: string; description: string; schema: z.ZodType<Result> },
+  decisionTool: {
+    name: string;
+    description: string;
+    schema: z.ZodType<Result>;
+    invoke(args: NoInfer<Result>, config: { signal: AbortSignal }): Promise<NoInfer<Result>>;
+  },
   messages: Array<[string, string]>,
   signal: AbortSignal,
 ): Promise<Result> {
   if (!model.bindTools) throw new Error('The configured Pet Head model cannot bind tools.');
-  const response = await model.bindTools([tool], { tool_choice: tool.name }).invoke(messages, { signal });
+  const response = await model.bindTools([decisionTool], { tool_choice: decisionTool.name }).invoke(messages, { signal });
   signal.throwIfAborted();
   if (!AIMessage.isInstance(response)) throw new StructuredFailure('malformed');
   const failure = failedFinish(response);
   if (failure) throw new StructuredFailure(failure);
   const calls = response.tool_calls ?? [];
-  if (response.invalid_tool_calls?.length || calls.length !== 1 || calls[0]!.name !== tool.name) {
+  if (response.invalid_tool_calls?.length || calls.length !== 1 || calls[0]!.name !== decisionTool.name) {
     throw new StructuredFailure('invalid_tool');
   }
-  const result = tool.schema.safeParse(calls[0]!.args);
-  if (!result.success) throw new StructuredFailure('malformed');
-  return result.data;
+  // Pass arguments, not the full call: this terminal tool returns the decision, not a ToolMessage.
+  const decision = await decisionTool.invoke(calls[0]!.args as Result, { signal });
+  signal.throwIfAborted();
+  return decision;
 }
 
 /** One lazy client for the active Head. Each stage binds only its own decision tool. */
@@ -83,7 +90,9 @@ export function createHeadModel(resolve: () => StudioModelEndpoint, options: { o
       report({ outcome: result.relevant ? 'related' : 'unrelated' });
       return result;
     } catch (error) {
-      report({ outcome: 'error', code: signal.aborted ? 'aborted' : error instanceof StructuredFailure ? error.code : 'provider_error' });
+      const code = signal.aborted ? 'aborted' : error instanceof StructuredFailure ? error.code
+        : error instanceof ToolInputParsingException ? 'malformed' : 'provider_error';
+      report({ outcome: 'error', code });
       // Provider errors can contain prompts and credentials. Keep them out of event logs.
       throw new Error(signal.aborted ? 'Pet Head relevance check aborted.' : 'Invalid Pet Head relevance result.');
     }

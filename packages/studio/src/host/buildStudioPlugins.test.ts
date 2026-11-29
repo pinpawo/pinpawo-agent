@@ -641,19 +641,21 @@ test('buildStudio connects each Pet Head to its configured model profile and the
   globalThis.fetch = async (url, init) => {
     const request = JSON.parse(String(init?.body));
     assert.equal(request.response_format, undefined);
-    assert.equal(request.tools.length, 1);
-    const schema = request.tools[0].function.parameters;
-    const stage = 'relevant' in schema.properties ? 'relevance' : 'dispatch';
-    const name = `pet_head_${stage}`;
-    assert.deepEqual(Object.keys(schema.properties), stage === 'relevance' ? ['relevant'] : ['shouldDispatch', 'reply']);
-    assert.deepEqual(schema.required, Object.keys(schema.properties));
-    assert.equal(schema.additionalProperties, false);
-    assert.equal(request.tools[0].function.name, name);
-    assert.deepEqual(request.tool_choice, { type: 'function', function: { name } });
+    const names: string[] = request.tools.map((tool: { function: { name: string } }) => tool.function.name);
+    const stage = names.includes('pet_head_ignore') ? 'relevance' : 'dispatch';
+    const name = stage === 'relevance' ? 'pet_head_route_dispatch' : 'pet_head_dispatch';
+    assert.deepEqual(names, stage === 'relevance' ? ['pet_head_ignore', name] : [name]);
+    for (const tool of request.tools) {
+      const schema = tool.function.parameters;
+      assert.deepEqual(Object.keys(schema.properties), stage === 'relevance' ? [] : ['shouldDispatch', 'reply']);
+      assert.deepEqual(schema.required ?? [], Object.keys(schema.properties));
+      assert.equal(schema.additionalProperties, false);
+    }
+    assert.deepEqual(request.tool_choice, stage === 'relevance' ? 'required' : { type: 'function', function: { name } });
     const human = request.messages.find((message: { role: string }) => message.role === 'user');
     const input = JSON.parse(human.content);
     calls.push({ url: String(url), model: request.model, petId: input.pet.petId, thinking: request.thinking, stage });
-    const args = JSON.stringify(stage === 'relevance' ? { relevant: true } : { shouldDispatch: true, reply: null });
+    const args = JSON.stringify(stage === 'relevance' ? {} : { shouldDispatch: true, reply: null });
     const output = { content: null, tool_calls: [{ id: `head-${stage}-${input.pet.petId}`, type: 'function',
       function: { name, arguments: args } }] };
     return Response.json({ id: 'head-test', object: 'chat.completion', created: 0, model: request.model,

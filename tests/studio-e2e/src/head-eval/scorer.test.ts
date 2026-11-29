@@ -1,3 +1,4 @@
+import { AIMessage } from '@langchain/core/messages';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cases } from './cases';
@@ -42,7 +43,7 @@ test('Production routing exercise runs relevance then one Dispatch decision', as
     const item = fixture(id);
     const calls: string[] = [];
     const result = await exercise(item, {
-      assessRelevance: async () => { calls.push('relevance'); return { relevant: id !== 'ignore-unrelated' }; },
+      chooseRoute: async () => { calls.push('relevance'); return new AIMessage({ content: '', tool_calls: [{ name: id === 'ignore-unrelated' ? 'pet_head_ignore' : 'pet_head_route_dispatch', args: {}, id: 'route' }] }); },
       decideDispatch: async () => { calls.push('idle'); return { shouldDispatch: id === 'combined', reply: id === 'combined' ? '收到' : null }; },
     }, new AbortController().signal);
     assert.equal(score(item, result).pass, true, id);

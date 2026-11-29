@@ -1,4 +1,4 @@
-import { headFixtureStage } from './headFixtureStage';
+import { headFixtureStage, headRouteFixture } from './headFixtureStage';
 import './isolateScenarioConfig';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -51,13 +51,13 @@ async function createWorkdirModel() {
         };
         let content = '';
         let call: { name: string; args: Record<string, unknown> } | undefined;
-        if (names.some(name => name === 'pet_head_relevance' || name === 'pet_head_dispatch')) {
+        if (names.some(name => name === 'pet_head_route_dispatch' || name === 'pet_head_dispatch')) {
           assert.equal(input.response_format, undefined);
           const stage = headFixtureStage(input);
           const { pet, message } = JSON.parse(wireText(input.messages.find(message => message.role === 'user')?.content)) as HeadInput;
           assert.equal(message.author.kind, 'human');
           if (stage === 'dispatch') decisions.push({ petId: pet.petId, channelId: message.channelId, messageId: message.messageId });
-          call = { name: `pet_head_${stage}`, args: stage === 'relevance' ? { relevant: true } : { shouldDispatch: true, reply: null } };
+          call = stage === 'relevance' ? headRouteFixture(true) : { name: 'pet_head_dispatch', args: { shouldDispatch: true, reply: null } };
         } else if (names.includes('plan_request')) {
           call = { name: 'plan_request', args: { goal: 'Read marker.txt and report the exact result.' } };
         } else if (names.includes('view_file_chunk')) {

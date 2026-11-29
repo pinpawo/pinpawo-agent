@@ -1,4 +1,4 @@
-import { headFixtureStage } from './headFixtureStage';
+import { headFixtureStage, headRouteFixture } from './headFixtureStage';
 import './isolateScenarioConfig';
 import { readChannelEnvelope, type ChannelEnvelope } from './channelWire';
 import assert from 'node:assert/strict';
@@ -75,14 +75,13 @@ async function scriptedModel(waitForReviewSlot: () => Promise<void>) {
         let call: { name: string; args: Record<string, unknown> } | undefined;
         if (head) {
           const stage = headFixtureStage(input);
-          const name = stage === 'relevance' ? 'pet_head_relevance' : 'pet_head_dispatch';
           const key = `${head.pet.petId}:${head.message.messageId}:${stage}`;
           const attempt = (attempts.get(key) ?? 0) + 1;
           attempts.set(key, attempt);
           assert.equal(attempt, 1, 'One model request per Head decision');
           assert.ok(head.context.messages.every(entry => entry.sequence < head!.message.sequence), 'Current message is not duplicated in Head history');
-          assert.deepEqual(names, [name], 'Only the decision schema tool is bound');
-          assert.deepEqual(input.tool_choice, { type: 'function', function: { name } });
+          assert.deepEqual(names, stage === 'relevance' ? ['pet_head_ignore', 'pet_head_route_dispatch'] : ['pet_head_dispatch']);
+          assert.deepEqual(input.tool_choice, stage === 'relevance' ? 'required' : { type: 'function', function: { name: 'pet_head_dispatch' } });
           assert.equal(input.response_format, undefined);
           if (head.pet.petId === 'roundtable-being' && head.message.body.includes('RESULT_2_roundtable-language')) {
             assert.equal(head.message.body, peerReport);
@@ -98,8 +97,8 @@ async function scriptedModel(waitForReviewSlot: () => Promise<void>) {
           const action = eligible ? 'dispatch' : 'ignore';
           if (stage === 'dispatch' || !eligible) decisions.push({ petId: head.pet.petId, channelId: head.message.channelId, messageId: head.message.messageId, action,
             mentioned: head.addressed === true });
-          const decision = stage === 'relevance' ? { relevant: eligible } : { shouldDispatch: eligible, reply: null };
-          call = { name, args: decision };
+          call = stage === 'relevance' ? headRouteFixture(eligible)
+            : { name: 'pet_head_dispatch', args: { shouldDispatch: eligible, reply: null } };
         } else {
           const all = input.messages.map(message => text(message.content)).join('\n');
           const envelope = readChannelEnvelope(input.messages, text);

@@ -1,9 +1,13 @@
 import { addAbortListener } from 'node:events';
+import { type AIMessage } from '@langchain/core/messages';
+import { ToolInputParsingException } from '@langchain/core/tools';
+import { Annotation, END, START, StateGraph, type LangGraphRunnableConfig } from '@langchain/langgraph';
+import { ToolNode } from '@langchain/langgraph/prebuilt';
 import type { Deliverable } from '@pinpawo/agent-contracts';
 import type { PetDispatchExecution, PetDispatchPort, PetSessionPort } from 'pinpawo/host-runtime';
 import type { Studio, StudioModelEndpoint } from '../studioContract';
 import type { StudioPetRegistration } from '../types';
-import { createHeadModel, type HeadRelevanceDiagnostic } from './petHeadModel';
+import { createHeadModel, headRouteTools, HeadDecisionFailure, type HeadRelevanceDiagnostic } from './petHeadModel';
 
 /** The committed Timeline message as seen by a Pet. */
 export type HeadMessage = {
@@ -25,7 +29,6 @@ export type HeadContext = {
   referencedMessage?: HeadMessage;
   [key: string]: unknown;
 };
-export type HeadRelevance = { relevant: boolean };
 export type HeadDispatchDecision = { shouldDispatch: boolean; reply: string | null };
 export type HeadInput = { pet: StudioPetRegistration; description?: string; message: HeadMessage; context: HeadContext; addressed?: boolean };
 type HeadTaskFact = {
@@ -124,14 +127,15 @@ export function attachPetHead(input: {
   signal.throwIfAborted();
   const { pet, description, subscribe } = input;
   const channel = bindPetHeadChannel(pet.channelId, input.channel, subscribe);
-  const model = createHeadModel(input.resolveModel, { onDiagnostic: input.onDiagnostic });
+  const model = createHeadModel(input.resolveModel);
   const handleMessage = createPetHead({
     pet,
     ...(description ? { description } : {}),
     channel,
     readExecution: input.readExecution,
     readSession: input.readSession,
-    assessRelevance: model.assessRelevance,
+    chooseRoute: model.chooseRoute,
+    onDiagnostic: input.onDiagnostic,
     decideDispatch: model.decideDispatch,
   });
   return channel.subscribe(message => handleMessage(message, signal));
@@ -144,39 +148,47 @@ export function createPetHead(options: {
   channel: PetHeadChannel;
   readExecution: PetDispatchPort['readExecution'];
   readSession?: ReadSession;
-  assessRelevance: (input: HeadInput, signal: AbortSignal) => Promise<HeadRelevance>;
+  chooseRoute: (input: HeadInput, signal: AbortSignal) => Promise<AIMessage>;
+  onDiagnostic?: (event: HeadRelevanceDiagnostic) => void;
   decideDispatch: (input: HeadDispatchInput, signal: AbortSignal) => Promise<HeadDispatchDecision>;
 }): (message: HeadMessage, signal: AbortSignal) => Promise<void> {
-  return async (message, signal) => {
-    if (signal.aborted || message.channelId !== options.pet.channelId || !message.author ||
-      (message.author.kind === 'pet' && message.author.id === options.pet.petId)) return;
-    // Automated Head replies stay in the Timeline but never trigger another Head.
-    if (message.author.kind === 'pet' && message.replyTo &&
-      message.externalRef === `head-reply:${message.replyTo}`) return;
-    // The exclusive bound keeps the current message out of its own history.
-    const context = await options.channel.readContext(options.pet.petId, message.sequence, message.replyTo);
-    if (signal.aborted) return;
-    const base = { pet: options.pet, ...(options.description ? { description: options.description } : {}), message, context };
-    const input = { ...base, addressed: isHeadAddressed(base) };
-    const peer = message.author.kind === 'pet';
-    const decide = async <Result>(kind: 'relevance' | 'dispatch', run: () => Promise<Result>): Promise<Result> => {
-      try {
-        return await run();
-      } catch (error) {
-        // Don't announce a failed relevance check for another Pet's unsolicited message.
-        if (!signal.aborted && (!peer || kind === 'dispatch')) {
-          try {
-            await options.channel.reply(options.pet.petId, message.messageId,
-              '这条消息处理失败，未提交执行。', signal, peer ? { preventPetMentions: true } : undefined);
-          } finally {
-            throw error;
-          }
-        }
-        throw error;
+  const InputState = Annotation.Root({ input: Annotation<HeadInput>() });
+  const State = Annotation.Root({ ...InputState.spec, messages: Annotation<AIMessage[]>() });
+  const routeTools = new ToolNode<typeof State.State>(headRouteTools, { handleToolErrors: false });
+  type State = typeof State.State;
+
+  function reportRoute(input: HeadInput, outcome: HeadRelevanceDiagnostic['outcome'], code?: string) {
+    try {
+      options.onDiagnostic?.({ petId: input.pet.petId, channelId: input.message.channelId,
+        messageId: input.message.messageId, outcome, attempts: 1, ...(code ? { code } : {}) });
+    } catch { /* Diagnostics cannot change behavior. */ }
+  }
+
+  async function withDecisionError<Result>(input: HeadInput, phase: 'relevance' | 'dispatch', signal: AbortSignal, run: () => Promise<Result>): Promise<Result> {
+    try {
+      return await run();
+    } catch (error) {
+      const peer = input.message.author.kind === 'pet';
+      if (phase === 'relevance') {
+        const code = signal.aborted ? 'aborted' : error instanceof HeadDecisionFailure ? error.code
+          : error instanceof ToolInputParsingException ? 'malformed' : 'provider_error';
+        reportRoute(input, 'error', code);
+        error = new Error(signal.aborted ? 'Pet Head relevance check aborted.' : 'Invalid Pet Head relevance result.');
       }
-    };
-    if (!input.addressed && !(await decide('relevance', () => options.assessRelevance(input, signal))).relevant) return;
-    if (signal.aborted) return;
+      if (!signal.aborted && (!peer || phase === 'dispatch')) {
+        try {
+          await options.channel.reply(options.pet.petId, input.message.messageId,
+            '这条消息处理失败，未提交执行。', signal, peer ? { preventPetMentions: true } : undefined);
+        } finally { throw error; }
+      }
+      throw error;
+    }
+  }
+
+  async function dispatch({ input }: State, { signal }: LangGraphRunnableConfig) {
+    const { message, context } = input;
+    const peer = message.author.kind === 'pet';
+    if (!signal || signal.aborted) return;
 
     const boundSessionId = await options.channel.readBoundSessionId?.(options.pet.petId);
     if (signal.aborted) return;
@@ -209,7 +221,7 @@ export function createPetHead(options: {
       }
     }
     if (signal.aborted) return;
-    const decision = await decide('dispatch', () => options.decideDispatch({ ...input, ...(tasks.length ? { tasks } : {}),
+    const decision = await withDecisionError(input, 'dispatch', signal, () => options.decideDispatch({ ...input, ...(tasks.length ? { tasks } : {}),
       ...(activeSource ? { activeSource } : {}), ...(session ? { session } : {}) }, signal));
     if (signal.aborted) return;
     let reply = decision.reply?.trim() ?? '';
@@ -235,5 +247,36 @@ export function createPetHead(options: {
     }
     const failures = [replyFailed ? 'reply' : undefined, dispatchFailure].filter(Boolean);
     if (failures.length) throw new Error(`Pet Head processing failed: ${failures.join(', ')}.`);
+  }
+
+  const graph = new StateGraph({ stateSchema: State, input: InputState })
+    .addNode('relevance', async ({ input }, { signal }) => {
+      const response = await withDecisionError(input, 'relevance', signal!, () => options.chooseRoute(input, signal!));
+      return { messages: [response] };
+    })
+    .addNode('routeTools', async (state: State, config: LangGraphRunnableConfig) => {
+      const output = await withDecisionError(state.input, 'relevance', config.signal!, () => routeTools.invoke(state, config));
+      reportRoute(state.input, state.messages[0]?.tool_calls?.[0]?.name === 'pet_head_ignore' ? 'unrelated' : 'related');
+      return output;
+    }, { ends: ['dispatch', END] })
+    .addNode('dispatch', dispatch)
+    .addConditionalEdges(START, ({ input }) => input.addressed ? 'dispatch' : 'relevance', ['dispatch', 'relevance'])
+    .addEdge('relevance', 'routeTools')
+    .addEdge('dispatch', END)
+    .compile({ name: 'petHead' });
+
+  return async (message, signal) => {
+    if (signal.aborted || message.channelId !== options.pet.channelId || !message.author ||
+      (message.author.kind === 'pet' && message.author.id === options.pet.petId)) return;
+    // Automated Head replies stay in the Timeline but never trigger another Head.
+    if (message.author.kind === 'pet' && message.replyTo &&
+      message.externalRef === `head-reply:${message.replyTo}`) return;
+    // The exclusive bound keeps the current message out of its own history.
+    const context = await options.channel.readContext(options.pet.petId, message.sequence, message.replyTo);
+    if (signal.aborted) return;
+    const base = { pet: options.pet, ...(options.description ? { description: options.description } : {}), message, context };
+    const input = { ...base, addressed: isHeadAddressed(base) };
+    try { await graph.invoke({ input }, { signal }); }
+    catch (error) { if (!signal.aborted) throw error; }
   };
 }

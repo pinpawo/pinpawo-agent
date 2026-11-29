@@ -1,4 +1,4 @@
-import { headFixtureStage } from './headFixtureStage';
+import { headFixtureStage, headRouteFixture } from './headFixtureStage';
 import { readChannelEnvelope } from './channelWire';
 import './isolateScenarioConfig';
 import assert from 'node:assert/strict';
@@ -48,7 +48,7 @@ async function fixture() {
           const source = head.pet.petId === 'target' && head.message.author.kind === 'human' ? head.message.body : '';
           const dispatch = source === 'DISPATCH' || source === 'COMBINED';
           const reply = source === 'DIRECT' || source === 'COMBINED' ? `HEAD_${source}` : '';
-          call = { name: `pet_head_${stage}`, args: stage === 'relevance' ? { relevant: !!source && source !== 'EMPTY' } : { shouldDispatch: dispatch, reply: reply || null } };
+          call = stage === 'relevance' ? headRouteFixture(!!source && source !== 'EMPTY') : { name: 'pet_head_dispatch', args: { shouldDispatch: dispatch, reply: reply || null } };
         } else if (input.messages.some(m => m.role === 'user' && /^\{"message":.*"evidence":/.test(text(m.content)))) {
           assert.equal(input.tools?.length ?? 0, 0);
           assert.equal(input.response_format, undefined);

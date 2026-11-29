@@ -18,7 +18,8 @@ const toolFields: Record<string, readonly string[]> = {
 // Routing is a declaration returned to the Head, never an executable scenario
 // tool or an assistant/tool exchange admitted into execution history.
 const headDeclarations: Record<string, readonly string[]> = {
-  pet_head_relevance: ['relevant'],
+  pet_head_ignore: [],
+  pet_head_route_dispatch: [],
   pet_head_dispatch: ['shouldDispatch', 'reply'],
 };
 function headToolName(tool: unknown): string | undefined {
@@ -145,12 +146,18 @@ function validateRequest(value: unknown, model: string): asserts value is Record
   }
   if (value.tools !== undefined) {
     if (!Array.isArray(value.tools)) blocked();
+    const declarations = value.tools.map(headToolName);
+    if (declarations.some(Boolean)) {
+      if (value.stream === true || value.response_format !== undefined) blocked();
+      const dispatch = declarations.length === 1 && declarations[0] === 'pet_head_dispatch';
+      const route = declarations.length === 2 && declarations.includes('pet_head_ignore') && declarations.includes('pet_head_route_dispatch');
+      if (!dispatch && !route || route && value.tool_choice !== 'required') blocked();
+    }
     for (const tool of value.tools) {
       if (!record(tool) || tool.type !== 'function' || !record(tool.function)) blocked();
       const name = tool.function.name;
       const declaration = headToolName(tool);
-      const isDecision = !!declaration;
-      if (isDecision ? value.tools.length !== 1 || value.stream === true : !safeTool(name)) blocked();
+      if (!declaration && !safeTool(name)) blocked();
       onlyKeys(tool, ['type', 'function']);
       onlyKeys(tool.function, ['name', 'description', 'parameters', 'strict']);
       if (tool.function.description !== undefined && typeof tool.function.description !== 'string') blocked();
@@ -433,8 +440,8 @@ export async function createLiveScenarioGateway(options: LiveScenarioGatewayOpti
           headers: { 'content-type': 'application/json', 'authorization': `Bearer ${options.apiKey}` },
           body: JSON.stringify(clean),
         });
-        const allowedTools = Array.isArray(request.tools) && request.tools.length === 1 && headToolName(request.tools[0])
-          ? [headToolName(request.tools[0])!] : Object.keys(toolFields);
+        const headTools = Array.isArray(request.tools) ? request.tools.map(headToolName).filter((name): name is string => !!name) : [];
+        const allowedTools = headTools.length ? headTools : Object.keys(toolFields);
         await forwardResponse(upstream, res, request.stream === true, options.apiKey, controller.signal, allowedTools);
       } catch (error) {
         const safe = controller.signal.aborted ? new GatewayError(504, 'scenario_gateway_timeout')

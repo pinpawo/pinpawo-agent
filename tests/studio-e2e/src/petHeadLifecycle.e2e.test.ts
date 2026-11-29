@@ -1,3 +1,4 @@
+import { AIMessage } from '@langchain/core/messages';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prepareStudio } from '../../../packages/studio/src/createStudio';
@@ -47,7 +48,7 @@ test('real Channel events follow Pet close, reopen and remove without replay or 
         subscriptionTopics.push(filter.topic);
         return prepared.studio.subscribe(handler, filter);
       });
-      const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, assessRelevance: async () => ({ relevant: true }), decideDispatch });
+      const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, chooseRoute: async () => new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_route_dispatch', args: {}, id: 'route' }] }), decideDispatch });
       return bound.subscribe(message => handle(message, signal));
     },
   });
@@ -97,7 +98,7 @@ test('a live Head consumes Agent output once and a human reply, but not an autom
     }),
     subscribePetTimeline: ({ registration, runtime }, signal) => {
       const bound = bindPetHeadChannel(registration.channelId, channel.head, prepared.studio.subscribe);
-      const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, assessRelevance: async () => ({ relevant: true }),
+      const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, chooseRoute: async () => new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_route_dispatch', args: {}, id: 'route' }] }),
         decideDispatch: async ({ pet, message }) => { if (pet.petId === 'observer') observed.push(message.body); return { shouldDispatch: false, reply: null }; },
       });
       return bound.subscribe(message => handle(message, signal));
@@ -142,7 +143,7 @@ test('response and work both use Host admission without Head final text and pres
     }),
     subscribePetTimeline: ({ registration, runtime }, signal) => {
       const bound = bindPetHeadChannel(registration.channelId, channel.head, prepared.studio.subscribe);
-      const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, assessRelevance: async () => ({ relevant: true }),
+      const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, chooseRoute: async () => new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_route_dispatch', args: {}, id: 'route' }] }),
         decideDispatch: async (input) => {
           const { message } = input;
           observed.push(message.body);

@@ -111,8 +111,21 @@ test('the complete synthetic runtime tool surface and text-only history remain u
   assert.equal(response.status, 200);
 });
 
+test('Head relevance accepts exactly the two no-argument routing tools', async t => {
+  const tools = ['pet_head_ignore', 'pet_head_route_dispatch'].map(name => ({ type: 'function', function: {
+    name, parameters: { type: 'object', properties: {}, additionalProperties: false },
+  } }));
+  const decision = { id: 'route', type: 'function', function: { name: 'pet_head_ignore', arguments: '{}' } };
+  const answer = { ...completion, choices: [{ index: 0,
+    message: { role: 'assistant', content: '', tool_calls: [decision] }, finish_reason: 'tool_calls' }] };
+  const value = await gateway(t, asFetch(async () => Response.json(answer)));
+  assert.equal((await post(value, { ...request(), tools, tool_choice: 'required' })).status, 200);
+  assert.equal((await post(value, { ...request(), tools, tool_choice: 'auto' })).status, 400);
+  assert.equal((await post(value, { ...request(), tools: [tools[0]], tool_choice: 'required' })).status, 400);
+  assert.equal((await post(value, { ...request(), tools: [...tools, lookup()], tool_choice: 'required' })).status, 400);
+});
+
 for (const [name, properties, args] of [
-  ['pet_head_relevance', { relevant: { type: 'boolean' } }, { relevant: false }],
   ['pet_head_dispatch', { shouldDispatch: { type: 'boolean' }, reply: { type: ['string', 'null'] } }, { shouldDispatch: false, reply: null }],
 ] as const) {
   test(`Head ${name} declaration supports configured formats, never execution history`, async t => {

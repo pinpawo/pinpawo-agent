@@ -1,4 +1,4 @@
-import { headFixtureStage } from './headFixtureStage';
+import { headFixtureStage, headRouteFixture } from './headFixtureStage';
 import { readChannelEnvelope } from './channelWire';
 import './isolateScenarioConfig';
 import assert from 'node:assert/strict';
@@ -69,7 +69,7 @@ async function fixture() {
           const action = route ? 'dispatch' : 'ignore';
           const stage = headFixtureStage(input);
           if (stage === 'dispatch' || !route) heads.push({ petId, messageId: head.message.messageId, action, addressed: head.addressed });
-          call = { name: `pet_head_${stage}`, args: stage === 'relevance' ? { relevant: !!route } : { shouldDispatch: !!route, reply: null } };
+          call = stage === 'relevance' ? headRouteFixture(!!route) : { name: 'pet_head_dispatch', args: { shouldDispatch: !!route, reply: null } };
         } else if (composition) {
           assert.deepEqual(names, [], 'reply composition cannot expose scheduling or execution tools');
           assert.equal(input.response_format, undefined);

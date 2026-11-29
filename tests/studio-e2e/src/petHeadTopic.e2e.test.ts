@@ -57,19 +57,18 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     factoryCalls.push(client);
     return {
       bindTools: (tools: Array<{ name: string }>, { tool_choice }: { tool_choice: string }) => {
-        assert.equal(tools.length, 1);
-        const { name } = tools[0]!;
-        assert.ok(['pet_head_relevance', 'pet_head_dispatch'].includes(name));
-        assert.equal(tool_choice, name);
+        const relevance = tools.length === 2;
+        assert.deepEqual(tools.map(t => t.name), relevance ? ['pet_head_ignore', 'pet_head_route_dispatch'] : ['pet_head_dispatch']);
+        assert.equal(tool_choice, relevance ? 'required' : 'pet_head_dispatch');
         return {
           invoke: async (messages: Messages, { signal }: { signal: AbortSignal }) => {
             const input = JSON.parse(messages[1]![1]) as HeadDispatchInput;
             const { pet, message, addressed } = input;
-            if (name === 'pet_head_relevance' || addressed) decisions[pet.petId]!.push(message.body);
+            if (relevance || addressed) decisions[pet.petId]!.push(message.body);
             decisionClients.push({ body: message.body, client });
             if (addressed) canonicalDecisions.push(input);
             if (message.body === held) { heldSignal = signal; await holdJudgment; }
-            if (name === 'pet_head_dispatch' && message.body === becameBusy) duringDecision?.();
+            if (!relevance && message.body === becameBusy) duringDecision?.();
             const dispatch = [startA, held, ...independent].includes(message.body);
             const state = input.tasks?.find(task => task.messageId === (message.replyTo ?? input.activeSource?.messageId))?.status;
             const statusReply = state === 'running' ? 'A is still running.' : state === 'completed' ? 'A completed.' :
@@ -77,13 +76,14 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
             const reply = message.body === direct ? 'Yes, I am.' :
               [progress, mixed, expires, alreadyBusy].includes(message.body) ? statusReply :
               message.body === held ? 'This reply is too late.' : independent.includes(message.body) ? 'I see the request.' : '';
-            const parsed = name === 'pet_head_relevance'
-              ? { relevant: [startA, mixed, held, progress, direct].includes(message.body) }
-              : { shouldDispatch: dispatch, reply: reply || null };
+            const name = relevance
+              ? ([startA, mixed, held, progress, direct].includes(message.body) ? 'pet_head_route_dispatch' : 'pet_head_ignore')
+              : 'pet_head_dispatch';
+            const parsed = relevance ? {} : { shouldDispatch: dispatch, reply: reply || null };
             const args = message.body === invalid
               ? { shouldDispatch: true, reply: null, unexpected: 'upstream details should not be published' }
               : parsed;
-            return new AIMessage({ content: '', tool_calls: [{ name, args }] });
+            return new AIMessage({ content: '', tool_calls: [{ name, args, id: 'head-route' }] });
           },
         };
       },

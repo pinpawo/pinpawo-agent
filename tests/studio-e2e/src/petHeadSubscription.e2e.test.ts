@@ -1,3 +1,4 @@
+import { AIMessage } from '@langchain/core/messages';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prepareStudio } from '../../../packages/studio/src/createStudio';
@@ -47,7 +48,7 @@ test('live Timeline subscriptions isolate slow instances and discard queued and 
         assert.deepEqual(filter, { source: 'channel', topic: registration.channelId });
         return prepared.studio.subscribe(handler, filter);
       });
-      const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, assessRelevance: async () => ({ relevant: true }), decideDispatch });
+      const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, chooseRoute: async () => new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_route_dispatch', args: {}, id: 'route' }] }), decideDispatch });
       return bound.subscribe(message => handle(message, signal));
     },
   });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { headFixtureStage } from './headFixtureStage';
+import { headFixtureStage, headRouteFixture } from './headFixtureStage';
 import './isolateScenarioConfig';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -267,10 +267,10 @@ export async function createDeterministicScenarioModel(): Promise<ScenarioModel 
         const names = input.tools?.map(entry => entry.function.name) ?? [];
         let content = '';
         let toolCall: { name: string; args: Record<string, unknown> } | undefined;
-        if (names.some(name => name === 'pet_head_relevance' || name === 'pet_head_dispatch')) {
+        if (names.some(name => name === 'pet_head_route_dispatch' || name === 'pet_head_dispatch')) {
           assert.equal(input.response_format, undefined);
           const stage = headFixtureStage(input);
-          toolCall = { name: `pet_head_${stage}`, args: stage === 'relevance' ? { relevant: true } : { shouldDispatch: true, reply: null } };
+          toolCall = stage === 'relevance' ? headRouteFixture(true) : { name: 'pet_head_dispatch', args: { shouldDispatch: true, reply: null } };
         } else if (names.includes('plan_request')) {
           toolCall = { name: 'plan_request', args: { goal: 'Read the synthetic cobalt record and report its units and exact verification receipt.' } };
         } else if (names.includes('synthetic_lookup')) {

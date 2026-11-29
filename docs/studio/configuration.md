@@ -311,8 +311,8 @@ Capabilities for duplicated Channel rules. Restart the Host after changing these
 files; editing a Channel announcement uses the next-run behavior described above.
 
 An online Pet Head first establishes relevance. A server-resolved mention of
-this Pet establishes relevance without a model call; otherwise `assessRelevance`
-returns only `{ relevant: boolean }`. Relevance never grants execution admission.
+this Pet establishes relevance without a model call; otherwise the relevance model
+must choose exactly one routing tool. Relevance never grants execution admission.
 After relevance, the Head reads one scoped execution snapshot from Dispatch.
 The snapshot includes the active and queued dispatches and up to ten recent live
 outcomes for the bound Channel and Session, independent of the chat window.
@@ -344,9 +344,10 @@ ignores acknowledgement-only chatter while allowing useful peer contributions.
 
 Pet Head uses Function Calling for both stages, regardless of the resolved
 profile's structured-output method elsewhere. The model must return exactly one
-valid call to the stage's decision tool: `pet_head_relevance` or
-`pet_head_dispatch`. These tools return a decision; Studio validates the arguments
-before it replies or dispatches. On a failed decision, the Head does not dispatch;
+valid call in each stage. The first chooses `pet_head_ignore` or
+`pet_head_route_dispatch`; a verified mention starts at the second stage.
+The second uses `pet_head_dispatch` to return a decision. Studio validates tool
+arguments before it replies or dispatches. The message graph has no checkpointer. On a failed decision, the Head does not dispatch;
 it posts a plain error linked to the original human message or to a relevant Pet
 request whose dispatch decision failed. The Head does not repair output, retry,
 or switch formats. Choose a model that supports named tool calls for the Head.
@@ -485,7 +486,7 @@ See [the operative mechanism and historical diagram link](../design/studio/pet-h
 
 Pet Head inherits its resolved model profile's output budget. It does not
 override the provider's thinking behavior.
-Each structured stage uses the same schema across tool output and JSON mode.
+The Head uses named Function Calling only.
 An explicit acknowledgement request can select both reply and dispatch.
 Registered-Session submissions acknowledge only after Host admission.
 Routine dispatch still need not produce an acknowledgement.

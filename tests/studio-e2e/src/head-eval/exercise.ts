@@ -1,10 +1,11 @@
+import type { HeadRelevanceDiagnostic } from '../../../../packages/studio/src/host/petHeadModel';
 import { createPetHead, isHeadAddressed } from '../../../../packages/studio/src/host/petHead';
 import type { createHeadModel } from '../../../../packages/studio/src/host/petHeadModel';
 import type { EvalCase } from './cases';
 import type { Observation } from './scorer';
 
 /** Production routing with fixed synthetic state and in-memory effect capture. */
-export async function exercise(test: EvalCase, model: ReturnType<typeof createHeadModel>, signal: AbortSignal): Promise<Observation> {
+export async function exercise(test: EvalCase, model: ReturnType<typeof createHeadModel>, signal: AbortSignal, onDiagnostic?: (event: HeadRelevanceDiagnostic) => void): Promise<Observation> {
   const result = { relevant: isHeadAddressed(test.input), dispatched: false, hasReply: false };
   const source = test.input.context.messages[0];
   const head = createPetHead({
@@ -20,10 +21,10 @@ export async function exercise(test: EvalCase, model: ReturnType<typeof createHe
       queued: [], recent: [],
     }),
 
-    assessRelevance: async (input, signal) => {
-      const relevance = await model.assessRelevance(input, signal);
-      result.relevant = isHeadAddressed(input) || relevance.relevant;
-      return relevance;
+    chooseRoute: model.chooseRoute,
+    onDiagnostic: (event) => {
+      result.relevant = event.outcome === 'related';
+      onDiagnostic?.(event);
     },
     decideDispatch: model.decideDispatch,
   });

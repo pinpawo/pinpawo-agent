@@ -651,7 +651,7 @@ test('buildStudio connects each Pet Head to its configured model profile and the
       assert.deepEqual(schema.required ?? [], Object.keys(schema.properties));
       assert.equal(schema.additionalProperties, false);
     }
-    assert.deepEqual(request.tool_choice, stage === 'relevance' ? 'required' : { type: 'function', function: { name } });
+    assert.equal(request.tool_choice, 'auto');
     const human = request.messages.find((message: { role: string }) => message.role === 'user');
     const input = JSON.parse(human.content);
     calls.push({ url: String(url), model: request.model, petId: input.pet.petId, thinking: request.thinking, stage });

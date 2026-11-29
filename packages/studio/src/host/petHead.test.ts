@@ -300,7 +300,7 @@ test('response binds function calling regardless of preset', async () => {
     const model = createHeadModel(() => mock.endpoint);
     assert.deepEqual((await model[contract.invoke](decisionInput, signal, responseTools)).tool_calls?.[0]?.args, contract.value);
     assert.deepEqual(mock.factory(), { maxRetries: 0, preferDeterministic: true, streaming: false });
-    assert.deepEqual(mock.binding(), { names: [contract.name], options: { tool_choice: contract.name } });
+    assert.deepEqual(mock.binding(), { names: [contract.name], options: { tool_choice: 'auto' } });
     assert.deepEqual(mock.calls.map(call => call.mode), ['bound']);
     assert.equal(mock.calls[0]!.signal, signal);
     const schema = mock.schema() as Exclude<ConstructorParameters<typeof Validator>[0], boolean>;
@@ -389,7 +389,7 @@ test('relevance routes through the ToolNode and reports errors without exposing 
     { outcome: 'error', code: 'refusal' }, { outcome: 'error', code: 'malformed' }, { outcome: 'error', code: 'provider_error' },
   ].map(outcome => ({ petId: 'a', channelId: 'team', messageId: '1', attempts: 1, ...outcome })));
   assert.equal(mock.calls.length, 6);
-  assert.deepEqual(mock.binding(), { names: [ignoreName, relevanceName], options: { tool_choice: 'required' } });
+  assert.deepEqual(mock.binding(), { names: [ignoreName, relevanceName], options: { tool_choice: 'auto' } });
 });
 
 test('abort before or during relevance provider work prevents selection', async () => {
@@ -422,7 +422,7 @@ test('A JSON-mode DeepSeek preset still sends only the named Head decision tool'
     assert.equal(body.max_completion_tokens ?? body.max_tokens, 4096);
     assert.equal(body.tools.length, 1);
     assert.equal(body.tools[0].function.name, name);
-    assert.deepEqual(body.tool_choice, { type: 'function', function: { name } });
+    assert.equal(body.tool_choice, 'auto');
     const { description, parameters } = body.tools[0].function;
     if (name === dispatchName) {
       assert.ok(description);
@@ -514,7 +514,7 @@ test('native Anthropic accepts exactly one tool for the stage and does not repai
     }
     for (const body of calls.slice(start)) {
       assert.deepEqual(body.tools.map(entry => entry.name), [contract.name]);
-      assert.deepEqual(body.tool_choice, { type: 'tool', name: contract.name });
+      assert.deepEqual(body.tool_choice, { type: 'auto' });
       assert.equal(body.output_config, undefined);
     }
   }

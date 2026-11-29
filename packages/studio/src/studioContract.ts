@@ -174,7 +174,7 @@ export type StudioModelEndpoint = {
   baseUrl: string;
   apiKey: string;
   model: string;
-  /** Explicit Head transport preference. Host profiles default to jsonMode; custom resolvers may declare their supported method. */
+  /** Structured-output preference for model consumers. Pet Head uses named tool calls independently. */
   structuredOutputMethod?: 'functionCalling' | 'jsonMode' | 'jsonSchema';
   /** Creates a model from the complete Host-resolved profile. */
   createChatModel?: (options: {

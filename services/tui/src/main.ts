@@ -491,14 +491,6 @@ renderer.keyInput.on('keypress', (key) => {
     handleGlobalInterrupt(approval);
     return;
   }
-  if (key.name === 'escape' && approval.phase === 'resolution-sent') {
-    key.preventDefault();
-    key.stopPropagation();
-    if (!approval.interruptSent) {
-      requestReviewResolutionInterrupt(approval);
-    }
-    return;
-  }
   syncComposerInputOverlays();
   const owner = currentInteractionOwner(approval);
   restoreInteractionInputFocus(owner);
@@ -1085,42 +1077,18 @@ function handleGlobalInterrupt(
     return;
   }
   if (action === 'interrupt-run') {
-    if (approval.phase === 'resolution-sent') {
-      requestReviewResolutionInterrupt(approval);
-    } else {
-      requestRunInterrupt();
-    }
+    requestRunInterrupt();
     return;
   }
-  renderer.destroy();
-}
-
-function requestReviewResolutionInterrupt(
-  approval: Exclude<
-    ReturnType<ApprovalController['getState']>,
-    { phase: 'closed' }
-  >,
-) {
-  const result = controller.interruptResolvedReview({
-    interruptId: approval.pendingInterrupt.interruptId,
-  });
-  if (result.ok) {
-    approvalController.markInterruptSent();
-    localNotice = 'interrupt requested · Ctrl+C again to exit';
-  } else {
-    approvalController.noteResolutionWait(
-      reviewResolutionInterruptFailureText(result.reason),
-    );
-  }
-  refreshApproval();
-  refreshLive();
-  refreshStatus();
+  if (action === 'exit') renderer.destroy();
 }
 
 function requestRunInterrupt() {
   const result = controller.interruptRun();
   if (result.ok) {
     localNotice = 'interrupt requested · Ctrl+C again to exit';
+  } else if (result.reason === 'review-submitting') {
+    return;
   } else if (result.reason === 'already-interrupting') {
     renderer.destroy();
     return;
@@ -1134,9 +1102,9 @@ function requestRunInterrupt() {
 function syncApprovalFromSession() {
   const previous = approvalController.getState();
   approvalController.sync(
-    controller.getState().session.pendingInterrupt,
+    controller.getActionableReview(),
     controller.getState().connection,
-    controller.getState().session.activeRun !== null,
+    controller.isReviewSubmitting() || controller.getState().session.activeRun !== null,
   );
   const approval = approvalController.getState();
   if (approval.phase !== 'closed') {
@@ -2034,20 +2002,5 @@ function interruptFailureText(
       return 'close the active review before interrupting';
     case 'send-failed':
       return 'interrupt request could not be sent';
-  }
-}
-
-function reviewResolutionInterruptFailureText(
-  reason: 'not-ready' | 'closed' | 'stale' | 'send-failed',
-) {
-  switch (reason) {
-    case 'not-ready':
-      return 'Connection changed; waiting for authoritative review state…';
-    case 'closed':
-      return 'Review closed; waiting for the refreshed run state…';
-    case 'stale':
-      return 'Review changed; waiting for the refreshed review state…';
-    case 'send-failed':
-      return 'Interrupt could not be sent; press Esc to retry interruption.';
   }
 }

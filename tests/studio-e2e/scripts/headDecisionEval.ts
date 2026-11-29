@@ -99,11 +99,11 @@ async function main() {
           ...(options.maxOutputTokens !== undefined ? { maxOutputTokens: options.maxOutputTokens } : {}),
           maxRetries: options.maxRetries,
         }, options),
-      }), { onDiagnostic: value => { diagnostic = value; } });
+      }));
       let observation;
       try {
         if (controller.signal.aborted || calls >= 20) throw new Error('budget');
-        observation = await exercise(test, model, AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]));
+        observation = await exercise(test, model, AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]), value => { diagnostic = value; });
       } catch { /* No raw provider errors or model reasoning in reports. */ }
       const failure = controller.signal.aborted ? 'cancelled-or-deadline' : calls >= 20 && !observation ? 'call-budget' : diagnostic?.code ?? 'provider-or-transport-error';
       report.rows.push({ case: test.id, kind: test.kind, repeat, attempts: wire.length, elapsedMs: Date.now() - started, wire: [...wire],

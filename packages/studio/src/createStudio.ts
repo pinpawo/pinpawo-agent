@@ -187,10 +187,12 @@ export function prepareStudioWithHead(input: CreateStudioInput, attachHead?: Att
         occurredAt: new Date().toISOString(),
         payload: {
           invocationId: event.dispatchId,
+          ...(event.resumesDispatchId ? { resumesInvocationId: event.resumesDispatchId } : {}),
           petId: pet.registration.petId,
           request: event.request,
           ...(event.requestId ? { requestId: event.requestId } : {}),
           ...(event.sessionId ? { sessionId: event.sessionId } : {}),
+          ...(event.origin ? { origin: { ...event.origin } } : {}),
           ...(event.scope ? { scope: { ...event.scope } } : {}),
           ...(event.pendingInterrupt ? { pendingInterrupt: event.pendingInterrupt } : {}),
           ...(event.reply !== undefined ? { reply: event.reply } : {}),

@@ -311,36 +311,27 @@ Capabilities for duplicated Channel rules. Restart the Host after changing these
 files; editing a Channel announcement uses the next-run behavior described above.
 
 An online Pet Head first establishes relevance. A server-resolved mention of
-this Pet establishes relevance without a model call; otherwise `assessRelevance`
-returns only `{ relevant: boolean }`. Relevance never grants execution admission.
-Only a verified idle slot permits `handleIdle`, whose strict output is
-`{ shouldDispatch: boolean, reply: string | null }`. It interprets the canonical
-source's actual meaning: a direct answer, independent work, acknowledgement plus
-work, or neither. A bare mention does not by itself require work or a reply.
-Busy or unknown state uses factual composition or silence, never idle admission.
+this Pet establishes relevance without a model call; otherwise the relevance model
+must choose exactly one routing tool. Relevance never grants execution admission.
+After relevance, the Head reads one scoped execution snapshot from Dispatch.
+The snapshot includes the active and queued dispatches and up to ten recent live
+outcomes for the bound Channel and Session, independent of the chat window.
+Queue absence is not completion. When there is an active dispatch, the Head also
+samples the existing bound Session snapshot. It passes the Session's run state
+and optional recorded Plan separately, not as facts attributed to a dispatch.
+An unavailable Session snapshot does not affect admission. No Session transcript
+or tool output goes to the model. If needed, the Head fetches the active
+dispatch's single public source message without expanding the history window.
 
-After relevance, the Head uses the owning Pet's live queue slot and run event
-to identify an active ordinary dispatch. To check progress, it needs its
-same-Channel public source to predate the inquiry and match any explicit
-reference. After verifying membership and the exact Session binding, the
-Channel reads one snapshot. The reply model receives the sampled status
-(running or unavailable). From that same snapshot, the Head passes only each
-recorded plan item's status (completed, active or pending) and unchanged task
-description to the reply model. The Pet Agent must keep sensitive details out of
-plan descriptions; the Head does not redact or truncate them. An active item may
-be awaiting review; a completed item does not mean the whole task is complete.
-The recorded plan may predate this execution. Without a plan, the reply reports
-only the checked status. Attachment contents, raw Session messages, and tool
-output are not used as progress evidence. Reviewed work resuming outside the
-ordinary dispatch slot is not sampled. Asking for progress alone
-never dispatches. Busy or unknown state never admits an addition, even when it
-is independent work; it does not interrupt or change the active execution.
-
-Reply and execution are independent: failure of publication does not suppress
-an independent dispatch, and failure of dispatch does not roll back a committed
-reply. Cancellation fences remaining actions. An acknowledgement does not
-prove admission or completion. The Head never executes a model tool;
-explicit scheduler, trigger and Host dispatch remain available.
+The second Head Graph stage receives these facts and the original Channel context in one
+model call, returning { shouldDispatch: boolean, reply: string | null }.
+Status reporting and independent new work can coexist; a bare mention or
+progress question alone does not require execution. The runtime submits the
+original message. Host owns admission, FIFO and Stop waits; the Head does not
+interrupt or change existing work. First-time Session registration retains
+Host's idle-only admission. During the admission wait the Head stays silent;
+a failed submission does not discard a separate factual reply and is not
+reported as admitted. Cancellation fences remaining actions.
 
 Direct Head replies deduplicate durably by Channel/Pet/trigger through a distinct
 internal Head-write option that always checks active membership and the actual
@@ -351,10 +342,17 @@ is no claim of exactly-once dispatch across Host restarts. Events are not replay
 automatically. Peer replies cannot add Pet mentions, and the Head instruction
 ignores acknowledgement-only chatter while allowing useful peer contributions.
 
-Each structured stage uses the resolved profile's `structuredOutputMethod`.
-Function-calling profiles must return one valid named declaration:
-`pet_head_relevance` or `pet_head_idle`, each with its own strict schema. Invalid or failed decisions do not produce a reply
-or dispatch. The Head does not repair output, retry, or switch formats.
+Pet Head uses Function Calling for both stages, regardless of the resolved
+profile's structured-output method elsewhere. The model must return exactly one
+valid call per model request. The first chooses `pet_head_ignore` or
+`pet_head_handle_message`; a verified mention starts at the second stage.
+The second can call `pet_head_read_session` once when more progress evidence is needed,
+then use the result from ephemeral graph state. `pet_head_respond` directly requests
+submission of the original message, posts a reply, or does both or neither. LangGraph
+runs the tools and validates their input. The message graph has no checkpointer. On a failed decision, the Head does not dispatch;
+it posts a plain error linked to the original human message or to a relevant Pet
+request whose dispatch decision failed. The Head does not repair output, retry,
+or switch formats. Choose a model that supports named tool calls for the Head.
 
 Safe `pet.head.relevance` diagnostics identify Pet, Channel, source message,
 outcome (`related`, `unrelated`, `error`), attempt count and a finite error code.
@@ -479,24 +477,20 @@ For dispatch, gate, and event behavior, read the [Studio API](../reference/api/s
 ### Historical timing trial and current routing
 
 The earlier reply/action/intent/timing experiment is historical, not the current
-contract. The current contract separates relevance from semantic idle handling.
-Only a freshly verified idle slot permits admission. A busy/unknown slot permits
-factual composition or silence, not queued additions or model-requested preemption.
+contract. The current contract separates relevance from independent-work decisions
+and factual progress replies. Ordinary Dispatch owns admission for registered
+Sessions; Head does not request preemption.
 Explicit Stop and review retain their own existing interfaces. This does not add
 durable responsibility tracking, restart recovery or autonomous-loop guarantees.
 See [the operative mechanism and historical diagram link](../design/studio/pet-head-mechanism.md).
 
-### Official DeepSeek Head decision budget
+### Pet Head model settings
 
-Only Studio Head calls are tagged with the invocation-local `pet-head` purpose.
-For the official HTTPS `api.deepseek.com` OpenAI-compatible route and the
-`deepseek-flash` / `deepseek-v4-pro` models, this purpose sends
-`thinking: { type: disabled }`. This keeps the Head's bounded 512-token decision
-budget available for its structured answer. It does not edit the saved profile,
-Agent models, gateway routes, other model names or Anthropic-compatible routes.
-Each structured stage uses the same schema across tool output and JSON mode.
-When idle, explicit requests to acknowledge before processing can select both
-reply and dispatch without claiming admission has already succeeded.
+Pet Head inherits its resolved model profile's output budget. It does not
+override the provider's thinking behavior.
+The Head uses named Function Calling only.
+An explicit acknowledgement request can select both reply and dispatch.
+Registered-Session submissions acknowledge only after Host admission.
 Routine dispatch still need not produce an acknowledgement.
 
 A prior six-call isolated synthetic A/B reproduced truncated JSON when default

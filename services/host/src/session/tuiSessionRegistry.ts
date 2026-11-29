@@ -25,13 +25,14 @@ export type TuiSessionRecord = {
 /**
  * A dispatch stopped on a review belongs to whoever resumes that review. The
  * session keeps it beside its pending interrupt: resuming the same interrupt
- * continues the dispatch under its original identity and scope.
+ * continues the Session in the original scope under a new dispatch identity.
  */
 export type TuiSessionPendingDispatch = {
   interruptId: string;
   dispatchId: string;
   request: string;
   scope?: PetInvocationScope;
+  sourceMessageId?: string;
   systemPromptSections?: readonly SystemPromptSection[];
   hint?: AgentInvocationHint;
 };
@@ -365,6 +366,7 @@ function readPendingDispatch(value: unknown): TuiSessionPendingDispatch | null {
     || (scope && (!namespace || !scopeId))) {
     return null;
   }
+  const sourceMessageId = namespace === 'channel' ? readString(record.sourceMessageId) : null;
   let invocationContext;
   try {
     invocationContext = snapshotInvocationContext({
@@ -377,6 +379,7 @@ function readPendingDispatch(value: unknown): TuiSessionPendingDispatch | null {
     dispatchId,
     request,
     ...(namespace && scopeId ? { scope: { namespace, id: scopeId } } : {}),
+    ...(sourceMessageId ? { sourceMessageId } : {}),
     ...invocationContext,
   };
 }

@@ -89,7 +89,7 @@ export class ApprovalController {
         next,
         {
           message:
-            'Connection changed; waiting for authoritative review state…',
+            'Reconnecting; approval submission not yet confirmed…',
         },
       );
     }
@@ -159,17 +159,6 @@ export class ApprovalController {
     this.state = createApprovalState();
   }
 
-  markInterruptSent() {
-    this.update(updateApprovalResolutionSent(this.state, {
-      interruptSent: true,
-      message: 'Interrupt requested; waiting for the run to stop…',
-    }));
-  }
-
-  noteResolutionWait(message: string) {
-    this.update(updateApprovalResolutionSent(this.state, { message }));
-  }
-
   private beginSubmission(state: ApprovalState) {
     this.clearSubmissionTimers();
     const resolutionSent = beginApprovalSubmission(state);
@@ -187,7 +176,7 @@ export class ApprovalController {
         this.state,
         {
           message:
-            'Still waiting for authoritative review state…',
+            'Still waiting for Host to accept the decision…',
         },
       ));
     }, this.submissionTimeoutMs);

@@ -1,9 +1,13 @@
+import { addAbortListener } from 'node:events';
+import { type AIMessage } from '@langchain/core/messages';
+import { ToolInputParsingException } from '@langchain/core/tools';
+import { Annotation, Command, END, START, StateGraph, type LangGraphRunnableConfig } from '@langchain/langgraph';
+import { ToolNode } from '@langchain/langgraph/prebuilt';
 import type { Deliverable } from '@pinpawo/agent-contracts';
-import { PetDispatchRefusedError, type PetDispatchQueueSnapshot } from 'pinpawo/host-runtime';
+import type { PetDispatchExecution, PetDispatchPort, PetSessionPort } from 'pinpawo/host-runtime';
 import type { Studio, StudioModelEndpoint } from '../studioContract';
 import type { StudioPetRegistration } from '../types';
-import { readHeadProgress, type HeadRun, type HeadProgressEvidence, type HeadSessionRunReader } from './petHeadProgress';
-import { createHeadModel, type HeadRelevanceDiagnostic } from './petHeadModel';
+import { createHeadModel, createHeadResponseTools, createHeadRouteTools, HeadDecisionFailure, type HeadRelevanceDiagnostic } from './petHeadModel';
 
 /** The committed Timeline message as seen by a Pet. */
 export type HeadMessage = {
@@ -25,28 +29,42 @@ export type HeadContext = {
   referencedMessage?: HeadMessage;
   [key: string]: unknown;
 };
-export type HeadRelevance = { relevant: boolean };
-/** This contract belongs only to the handler of a verified idle slot. */
-export type HeadIdleResult = { shouldDispatch: boolean; reply: string | null };
-type HeadDispatchRef = { dispatchId: string; sessionId: string; messageId?: string };
-type HeadWorkState = { kind: 'idle' } | { kind: 'unknown' } | { kind: 'active'; dispatch: HeadDispatchRef };
+class HeadResponseFailure extends Error {}
 
-/** Idle means the ordinary resident dispatch slot is clear, not that a historical Session finished. */
-export function readHeadWorkState(channelId: string, queue: PetDispatchQueueSnapshot): HeadWorkState {
-  const entry = queue.activeDispatch;
-  if (queue.state === 'busy' && queue.activeOperation === 'dispatch' && entry?.dispatchId && entry.sessionId &&
-    entry.scope?.namespace === 'channel' && entry.scope.id === channelId) {
-    return { kind: 'active', dispatch: { dispatchId: entry.dispatchId, sessionId: entry.sessionId,
-      messageId: entry.origin?.namespace === 'channel' ? entry.origin.id : undefined } };
-  }
-  if (queue.state === 'open' && queue.activeOperation === null && !entry && queue.queuedConversations === 0 && queue.queuedDispatches === 0) {
-    return { kind: 'idle' };
-  }
-  return { kind: 'unknown' };
-}
+export type HeadResponse = { shouldDispatch: boolean; reply: string | null };
 export type HeadInput = { pet: StudioPetRegistration; description?: string; message: HeadMessage; context: HeadContext; addressed?: boolean };
+type HeadTaskFact = {
+  messageId?: string;
+  kind?: 'review-answer';
+  status: PetDispatchExecution['recent'][number]['state'] | 'running' | 'queued';
+};
+type ReadSession = (sessionId: string) => Promise<Awaited<ReturnType<PetSessionPort['snapshot']>> | undefined>;
+type HeadSession = {
+  activeRunState: 'running' | 'interrupting' | null;
+  recordedPlan?: Array<{ status: string; description: string }>;
+};
+export type HeadDispatchInput = HeadInput & { tasks?: HeadTaskFact[]; activeSource?: HeadMessage; session?: HeadSession | null; canReadSession?: boolean };
 
-export type HeadReplyInput = { message: HeadMessage; evidence: HeadProgressEvidence; source?: Pick<HeadMessage, 'messageId' | 'body'> };
+async function readSessionFacts(read: ReadSession, sessionId: string, signal: AbortSignal): Promise<HeadSession | undefined> {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(2500)]);
+  let listener: Disposable | undefined;
+  try {
+    const result = await Promise.race([
+      new Promise<undefined>(resolve => { listener = addAbortListener(deadline, () => resolve(undefined)); }),
+      read(sessionId),
+    ]);
+    const session = result?.session;
+    if (deadline.aborted || session?.sessionId !== sessionId) return;
+    return {
+      activeRunState: session.activeRun?.state ?? null,
+      ...(session.currentPlan ? { recordedPlan: session.currentPlan.items.map(({ task, status }) => ({ status, description: task })) } : {}),
+    };
+  } catch {
+    // A missing Session sample does not change Dispatch facts or admission.
+  } finally {
+    listener?.[Symbol.dispose]();
+  }
+}
 
 /** Mentions are server-resolved participant IDs on this committed message, not labels or quoted/history text. */
 export function isHeadAddressed(input: Pick<HeadInput, 'pet' | 'context' | 'message'>): boolean {
@@ -54,23 +72,24 @@ export function isHeadAddressed(input: Pick<HeadInput, 'pet' | 'context' | 'mess
   return !!member && input.message.mentions.some(item => item.participantId === member.participantId);
 }
 
-type HeadReplyOptions = { preventPetMentions?: boolean; assertCurrent?: () => void };
-class StaleProgressReply extends Error {}
+type HeadReplyOptions = { preventPetMentions?: boolean };
 
 /** The Head's narrow view of its owner Channel. */
 export type PetHeadChannel = {
   subscribe(handler: (message: HeadMessage) => Promise<void>): () => void;
   readContext(petId: string, before: number, replyTo?: string): Promise<HeadContext>;
   reply(petId: string, messageId: string, body: string, signal: AbortSignal, options?: HeadReplyOptions): Promise<unknown>;
-  dispatch(petId: string, messageId: string, signal: AbortSignal): Promise<unknown>;
-  readProgressSession?: (petId: string, ...args: Parameters<HeadSessionRunReader>) => ReturnType<HeadSessionRunReader>;
+  dispatch(petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string): Promise<unknown>;
+  readBoundSessionId?(petId: string): Promise<string | undefined>;
+  readMessage?(petId: string, messageId: string): Promise<HeadMessage | undefined>;
 };
 
 export type PetHeadChannelOperations = {
   readContext(channelId: string, petId: string, before: number, replyTo?: string): Promise<HeadContext>;
   reply(channelId: string, petId: string, messageId: string, body: string, signal: AbortSignal, options?: HeadReplyOptions): Promise<unknown>;
-  dispatch(channelId: string, petId: string, messageId: string, signal: AbortSignal): Promise<unknown>;
-  readProgressSession?: (channelId: string, ...args: Parameters<NonNullable<PetHeadChannel['readProgressSession']>>) => ReturnType<HeadSessionRunReader>;
+  dispatch(channelId: string, petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string): Promise<unknown>;
+  readBoundSessionId?(channelId: string, petId: string): Promise<string | undefined>;
+  readMessage?(channelId: string, petId: string, messageId: string): Promise<HeadMessage | undefined>;
 };
 
 /** Bind Channel operations and the Studio live bus to this instance's owner Channel. */
@@ -79,7 +98,8 @@ export function bindPetHeadChannel(
   operations: PetHeadChannelOperations,
   subscribe: Studio['subscribe'],
 ): PetHeadChannel {
-  const snapshot = operations.readProgressSession;
+  const readMessage = operations.readMessage;
+  const readBoundSessionId = operations.readBoundSessionId;
   return {
     subscribe: handler => subscribe(async event => {
       if (event.source !== 'channel' || event.topic !== channelId || event.type !== 'channel.message.created') return;
@@ -89,8 +109,9 @@ export function bindPetHeadChannel(
     }, { source: 'channel', topic: channelId }),
     readContext: (petId, before, replyTo) => operations.readContext(channelId, petId, before, replyTo),
     reply: (petId, messageId, body, signal, options) => operations.reply(channelId, petId, messageId, body, signal, options),
-    dispatch: (petId, messageId, signal) => operations.dispatch(channelId, petId, messageId, signal),
-    ...(snapshot ? { readProgressSession: (...args: Parameters<NonNullable<PetHeadChannel['readProgressSession']>>) => snapshot(channelId, ...args) } : {}),
+    dispatch: (...args) => operations.dispatch(channelId, ...args),
+    ...(readBoundSessionId ? { readBoundSessionId: (petId: string) => readBoundSessionId(channelId, petId) } : {}),
+    ...(readMessage ? { readMessage: (petId: string, messageId: string) => readMessage(channelId, petId, messageId) } : {}),
   };
 }
 
@@ -100,70 +121,26 @@ export function attachPetHead(input: {
   description?: string;
   channel: PetHeadChannelOperations;
   subscribe: Studio['subscribe'];
-  getQueueSnapshot: () => PetDispatchQueueSnapshot;
+  readExecution: PetDispatchPort['readExecution'];
+  readSession?: ReadSession;
   resolveModel: () => StudioModelEndpoint;
   onDiagnostic?: (event: HeadRelevanceDiagnostic) => void;
 }, signal: AbortSignal): () => void {
   signal.throwIfAborted();
   const { pet, description, subscribe } = input;
   const channel = bindPetHeadChannel(pet.channelId, input.channel, subscribe);
-  const readProgressSession = channel.readProgressSession;
-  const model = createHeadModel(input.resolveModel, { onDiagnostic: input.onDiagnostic });
-  const observation = observeHeadRun(subscribe, pet.petId, pet.channelId, signal);
-  let unsubscribe: () => void;
-  try {
-    const handleMessage = createPetHead({
-      pet,
-      ...(description ? { description } : {}),
-      channel,
-      readWorkState: () => readHeadWorkState(pet.channelId, input.getQueueSnapshot()),
-      progress: {
-        readRun: observation.read,
-        ...(readProgressSession ? { readSessionRun: (...args: Parameters<HeadSessionRunReader>) =>
-          readProgressSession(pet.petId, ...args) } : {}),
-        compose: model.composeReply,
-      },
-      assessRelevance: model.assessRelevance,
-      handleIdle: model.handleIdle,
-    });
-    unsubscribe = channel.subscribe(message => handleMessage(message, signal));
-  } catch (error) {
-    // PetInstance will abort on activation failure, but never received a
-    // disposer. Release the subscription already registered by the Head.
-    observation.close();
-    throw error;
-  }
-  return () => {
-    try { unsubscribe(); }
-    finally { observation.close(); }
-  };
-}
-
-/** Only correlate the live run on this Pet's own topic. Never publish from an event. */
-export function observeHeadRun(subscribe: Studio['subscribe'], petId: string, channelId: string, signal: AbortSignal) {
-  let current: HeadRun | undefined;
-  const unsubscribe = subscribe(event => {
-    if (signal.aborted || event.source !== 'resident-pet' || event.topic !== petId) return;
-    const payload = event.payload as Partial<{
-      petId: string; invocationId: string; sessionId: string; requestId: string;
-      scope: { namespace: string; id: string };
-    }> | undefined;
-    if (!payload || payload.petId !== petId || payload.scope?.namespace !== 'channel' || payload.scope.id !== channelId ||
-      typeof payload.invocationId !== 'string' || !payload.invocationId || typeof payload.sessionId !== 'string' || !payload.sessionId ||
-      typeof payload.requestId !== 'string' || !payload.requestId) return;
-    const { invocationId, sessionId, requestId } = payload;
-    const matches = current && current.invocationId === invocationId && current.sessionId === sessionId && current.requestId === requestId;
-    if (event.type === 'dispatch.running') {
-      current = { invocationId, sessionId, requestId };
-    } else if (matches && ['dispatch.waiting', 'dispatch.completed', 'dispatch.failed', 'dispatch.interrupted'].includes(event.type)) {
-      current = undefined;
-    }
-  }, { source: 'resident-pet', topic: petId });
-  return {
-    close: () => { current = undefined; unsubscribe(); },
-    read: (active: HeadDispatchRef) => !signal.aborted && current?.invocationId === active.dispatchId && current.sessionId === active.sessionId
-      ? current : undefined,
-  };
+  const model = createHeadModel(input.resolveModel);
+  const handleMessage = createPetHead({
+    pet,
+    ...(description ? { description } : {}),
+    channel,
+    readExecution: input.readExecution,
+    readSession: input.readSession,
+    chooseRoute: model.chooseRoute,
+    onDiagnostic: input.onDiagnostic,
+    chooseResponse: model.chooseResponse,
+  });
+  return channel.subscribe(message => handleMessage(message, signal));
 }
 
 /** Create the judgment for an instance; the instance owns the subscription. */
@@ -171,15 +148,166 @@ export function createPetHead(options: {
   pet: StudioPetRegistration;
   description?: string;
   channel: PetHeadChannel;
-  readWorkState: () => HeadWorkState;
-  progress?: {
-    readRun: (active: HeadDispatchRef) => HeadRun | undefined;
-    readSessionRun?: HeadSessionRunReader;
-    compose: (input: HeadReplyInput, signal: AbortSignal) => Promise<string>;
-  };
-  assessRelevance: (input: HeadInput, signal: AbortSignal) => Promise<HeadRelevance>;
-  handleIdle: (input: HeadInput, signal: AbortSignal) => Promise<HeadIdleResult>;
+  readExecution: PetDispatchPort['readExecution'];
+  readSession?: ReadSession;
+  chooseRoute: ReturnType<typeof createHeadModel>['chooseRoute'];
+  onDiagnostic?: (event: HeadRelevanceDiagnostic) => void;
+  chooseResponse: ReturnType<typeof createHeadModel>['chooseResponse'];
 }): (message: HeadMessage, signal: AbortSignal) => Promise<void> {
+  const InputState = Annotation.Root({ input: Annotation<HeadInput>() });
+  const State = Annotation.Root({
+    ...InputState.spec,
+    messages: Annotation<AIMessage[]>(),
+    boundSessionId: Annotation<string | undefined>(),
+    responseInput: Annotation<HeadDispatchInput>(),
+  });
+  type State = typeof State.State;
+
+  function reportRoute(input: HeadInput, outcome: HeadRelevanceDiagnostic['outcome'], code?: string) {
+    try {
+      options.onDiagnostic?.({ petId: input.pet.petId, channelId: input.message.channelId,
+        messageId: input.message.messageId, outcome, attempts: 1, ...(code ? { code } : {}) });
+    } catch { /* Diagnostics cannot change behavior. */ }
+  }
+
+  async function withDecisionError<Result>(input: HeadInput, phase: 'relevance' | 'dispatch', signal: AbortSignal, run: () => Promise<Result>): Promise<Result> {
+    try {
+      return await run();
+    } catch (error) {
+      const peer = input.message.author.kind === 'pet';
+      if (phase === 'relevance') {
+        const code = signal.aborted ? 'aborted' : error instanceof HeadDecisionFailure ? error.code
+          : error instanceof ToolInputParsingException ? 'malformed' : 'provider_error';
+        reportRoute(input, 'error', code);
+      }
+      // Do not publish or log provider payloads or invalid tool arguments.
+      const failure = new Error(phase === 'relevance' ? 'Invalid Pet Head relevance result.' : 'Invalid Pet Head dispatch judgment.');
+      if (!signal.aborted && (!peer || phase === 'dispatch')) {
+        try {
+          await options.channel.reply(options.pet.petId, input.message.messageId,
+            '这条消息处理失败，未提交执行。', signal, peer ? { preventPetMentions: true } : undefined);
+        } finally { throw failure; }
+      }
+      throw failure;
+    }
+  }
+
+  async function prepareResponse({ input }: State, { signal }: LangGraphRunnableConfig) {
+    const { message, context } = input;
+    if (!signal || signal.aborted) return;
+
+    const boundSessionId = await options.channel.readBoundSessionId?.(options.pet.petId);
+    if (signal.aborted) return;
+    const execution = boundSessionId
+      ? options.readExecution({ sessionId: boundSessionId, scope: { namespace: 'channel', id: message.channelId } })
+      : undefined;
+    if (signal.aborted) return;
+    const { active, queued, recent } = execution ?? { queued: [], recent: [] };
+    const taskSourceId = ({ origin, sourceMessageId }: { origin?: { namespace: string; id: string }; sourceMessageId?: string }) =>
+      sourceMessageId ?? (origin?.namespace === 'channel' ? origin.id : undefined);
+    const activeId = active && taskSourceId(active);
+    const tasks: HeadTaskFact[] = [
+      ...(active ? [{ messageId: activeId, status: 'running' as const,
+        ...(active.resumesDispatchId ? { kind: 'review-answer' as const } : {}) }] : []),
+      ...queued.map(item => ({ messageId: taskSourceId(item), status: 'queued' as const })),
+      ...recent.map(item => ({ messageId: taskSourceId(item), status: item.state,
+        ...(item.resumesDispatchId ? { kind: 'review-answer' as const } : {}) })),
+    ];
+    let activeSource: HeadMessage | undefined;
+    if (activeId && activeId !== message.messageId && !context.messages.some(source => source.messageId === activeId)
+      && context.referencedMessage?.messageId !== activeId && options.channel.readMessage) {
+      try {
+        const source = await options.channel.readMessage(options.pet.petId, activeId);
+        if (source?.channelId === message.channelId && source.messageId === activeId && source.sequence < message.sequence) activeSource = source;
+      } catch {
+        // Missing source text does not invalidate execution facts.
+      }
+    }
+    if (signal.aborted) return;
+    return {
+      boundSessionId,
+      responseInput: {
+        ...input, ...(tasks.length ? { tasks } : {}), ...(activeSource ? { activeSource } : {}),
+        ...(active && boundSessionId && options.readSession ? { canReadSession: true } : {}),
+      },
+    };
+  }
+
+  async function respond({ input, boundSessionId }: State, response: HeadResponse, signal: AbortSignal) {
+    if (signal.aborted) return;
+    const { message } = input;
+    const peer = message.author.kind === 'pet';
+    let reply = response.reply?.trim() ?? '';
+    let dispatchFailure: string | undefined;
+    if (response.shouldDispatch) {
+      try {
+        if (boundSessionId) await options.channel.dispatch(options.pet.petId, message.messageId, signal, boundSessionId);
+        else await options.channel.dispatch(options.pet.petId, message.messageId, signal);
+      } catch (error) {
+        dispatchFailure = error instanceof Error && error.name === 'TimeoutError' ? 'dispatch timed out' : 'dispatch';
+      }
+    }
+    if (signal.aborted) return;
+    if (dispatchFailure) {
+      const note = dispatchFailure === 'dispatch timed out' ? '派发超时，本次没有入队。' : '本次未能确认新任务已提交。';
+      reply = reply ? `${reply}\n\n${note}` : note;
+    }
+    let replyFailed = false;
+    if (reply) {
+      try {
+        await options.channel.reply(options.pet.petId, message.messageId, reply, signal, peer ? { preventPetMentions: true } : undefined);
+      } catch { replyFailed = true; }
+    }
+    const failures = [replyFailed ? 'reply' : undefined, dispatchFailure].filter(Boolean);
+    if (failures.length) throw new HeadResponseFailure(`Pet Head processing failed: ${failures.join(', ')}.`);
+  }
+
+  const routeTools = createHeadRouteTools(reportRoute);
+  const routeToolNode = new ToolNode<State>(routeTools, { handleToolErrors: false });
+  const responseTools = createHeadResponseTools<State>({
+    async readSession({ state: { responseInput, boundSessionId }, signal }) {
+      const session = boundSessionId && options.readSession
+        ? await readSessionFacts(options.readSession, boundSessionId, signal!) : undefined;
+      // A fresh model request sees the same facts plus the read result, not a replay of tool-call history.
+      return new Command({
+        update: { responseInput: { ...responseInput, canReadSession: false, session: session ?? null } },
+        goto: 'chooseResponse',
+      });
+    },
+    respond: (response, { state, signal }) => respond(state, response, signal!),
+  });
+  const responseToolNode = new ToolNode<State>([responseTools.readSession, responseTools.respond], { handleToolErrors: false });
+  const finalToolNode = new ToolNode<State>([responseTools.respond], { handleToolErrors: false });
+
+  const graph = new StateGraph({ stateSchema: State, input: InputState })
+    .addNode('relevance', async ({ input }, { signal }) => {
+      const response = await withDecisionError(input, 'relevance', signal!, () => options.chooseRoute(input, signal!, routeTools));
+      return { messages: [response] };
+    })
+    .addNode('routeTools', (state: State, config: LangGraphRunnableConfig) =>
+      withDecisionError(state.input, 'relevance', config.signal!, () => routeToolNode.invoke(state, config)),
+    { ends: ['prepareResponse', END] })
+    .addNode('prepareResponse', prepareResponse)
+    .addNode('chooseResponse', async ({ input, responseInput }, { signal }) => {
+      const response = await withDecisionError(input, 'dispatch', signal!,
+        () => options.chooseResponse(responseInput, signal!, responseTools));
+      return { messages: [response] };
+    })
+    .addNode('responseTools', async (state: State, config: LangGraphRunnableConfig) => {
+      const node = state.responseInput.canReadSession ? responseToolNode : finalToolNode;
+      try {
+        return await node.invoke(state, config);
+      } catch (error) {
+        if (error instanceof HeadResponseFailure) throw error;
+        return withDecisionError(state.input, 'dispatch', config.signal!, async () => { throw error; });
+      }
+    }, { ends: ['chooseResponse', END] })
+    .addConditionalEdges(START, ({ input }) => input.addressed ? 'prepareResponse' : 'relevance', ['prepareResponse', 'relevance'])
+    .addEdge('relevance', 'routeTools')
+    .addEdge('prepareResponse', 'chooseResponse')
+    .addEdge('chooseResponse', 'responseTools')
+    .compile({ name: 'petHead' });
+
   return async (message, signal) => {
     if (signal.aborted || message.channelId !== options.pet.channelId || !message.author ||
       (message.author.kind === 'pet' && message.author.id === options.pet.petId)) return;
@@ -191,85 +319,7 @@ export function createPetHead(options: {
     if (signal.aborted) return;
     const base = { pet: options.pet, ...(options.description ? { description: options.description } : {}), message, context };
     const input = { ...base, addressed: isHeadAddressed(base) };
-    if (!input.addressed && !(await options.assessRelevance(input, signal)).relevant) return;
-    if (signal.aborted) return;
-
-    const failures: string[] = [];
-    let reply = '';
-    let shouldDispatch = false;
-    let stillCurrent: (() => boolean) | undefined;
-    // Relevance is settled without consulting the runtime. Pin this branch once.
-    const state = options.readWorkState();
-    const progress = options.progress;
-    if (state.kind === 'idle') {
-      const result = await options.handleIdle(input, signal);
-      reply = result.reply ?? '';
-      shouldDispatch = result.shouldDispatch;
-    } else if (progress) {
-      const active = state.kind === 'active' ? state.dispatch : undefined;
-      const run = active && progress.readRun(active);
-      const isCurrent = () => {
-        const now = options.readWorkState();
-        return !!active && !!run && now.kind === 'active' && now.dispatch.dispatchId === active.dispatchId &&
-          now.dispatch.sessionId === active.sessionId && now.dispatch.messageId === active.messageId &&
-          progress.readRun(active)?.requestId === run.requestId;
-      };
-      // An explicit reference to other work never grants access to the current run.
-      const reference = context.referencedMessage;
-      const targetsActive = !message.replyTo || message.replyTo === active?.messageId ||
-        (!!reference && !!active?.messageId && reference.messageId === message.replyTo && reference.channelId === message.channelId &&
-          reference.author.kind === 'pet' && reference.author.id === options.pet.petId &&
-          reference.replyTo === active.messageId && reference.externalRef === `head-reply:${active.messageId}`);
-      try {
-        let source: HeadMessage | undefined;
-        const sourceId = active?.messageId;
-        if (targetsActive && run && progress.readSessionRun && sourceId && isCurrent()) {
-          // A different dispatch can start while relevance is pending. Its source
-          // must predate this question before any Session evidence can be read.
-          const isSource = (candidate: HeadMessage | undefined): candidate is HeadMessage =>
-            candidate?.messageId === sourceId && candidate.channelId === message.channelId && candidate.sequence < message.sequence;
-          source = isSource(reference) ? reference : context.messages.find(isSource);
-          if (!source) {
-            const { referencedMessage } = await options.channel.readContext(options.pet.petId, message.sequence, sourceId);
-            if (isSource(referencedMessage)) source = referencedMessage;
-          }
-        }
-        if (signal.aborted) return;
-        const evidence = source && run && progress.readSessionRun && isCurrent()
-          ? await readHeadProgress({ run, signal, isCurrent, readSessionRun: progress.readSessionRun })
-          : { status: 'unavailable' as const };
-        if (signal.aborted) return;
-        const composed = await progress.compose({ message, evidence,
-          ...(evidence.status === 'running' && source ? { source: { messageId: source.messageId, body: source.body } } : {}) }, signal);
-        if (evidence.status !== 'running' || isCurrent()) {
-          reply = composed;
-          if (evidence.status === 'running') stillCurrent = isCurrent;
-        }
-      } catch {
-        if (!signal.aborted) failures.push('progress reply');
-      }
-    }
-    if (signal.aborted) return;
-    if (reply.trim()) {
-      try {
-        const peer = message.author.kind === 'pet';
-        const guard = stillCurrent;
-        await options.channel.reply(options.pet.petId, message.messageId, reply, signal, peer || guard ? {
-          ...(peer ? { preventPetMentions: true } : {}),
-          ...(guard ? { assertCurrent: () => {
-            if (!guard()) throw new StaleProgressReply();
-          } } : {}),
-        } : undefined);
-      } catch (error) { if (!(error instanceof StaleProgressReply)) failures.push('reply'); }
-    }
-    // Admit the canonical source; Head does not rewrite the work passed to Agent.
-    if (shouldDispatch && !signal.aborted && options.readWorkState().kind === 'idle') {
-      try { await options.channel.dispatch(options.pet.petId, message.messageId, signal); }
-      catch (error) { if (!(error instanceof PetDispatchRefusedError)) failures.push('dispatch'); }
-    }
-    if (signal.aborted) throw new Error('Pet Head processing aborted.');
-    // Do not let a failed publication suppress independent authorized execution,
-    // or imply that a successful acknowledgement proves admission succeeded.
-    if (failures.length) throw new Error('Pet Head processing failed: ' + failures.join(', ') + '.');
+    try { await graph.invoke({ input }, { signal }); }
+    catch (error) { if (!signal.aborted) throw error; }
   };
 }

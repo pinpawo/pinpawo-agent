@@ -1,3 +1,4 @@
+import type { AIMessage } from '@langchain/core/messages';
 import type { AgentModels } from '@pinpawo/pet-agent';
 import type { ChatOpenAIFields } from '@langchain/openai';
 import { AnthropicCompatibleChatModel } from './anthropicCompatibleChatModel';
@@ -6,6 +7,14 @@ import { requiresLlmStreaming } from '../config/llmModelPresets';
 import { createReasoningPassbackChatOpenAI, ReasoningPassbackCompletions } from './reasoningPassback';
 
 export { resolveLlmGenerationReserveTokens } from '../config/llmModelPresets';
+
+/** A provider can return tool arguments even when it did not finish the turn. */
+export function incompleteToolResponse(message: AIMessage): 'truncated' | 'refusal' | undefined {
+  const { finish_reason, stop_reason } = message.response_metadata;
+  const reason = finish_reason ?? stop_reason;
+  if (reason === 'length' || reason === 'max_tokens') return 'truncated';
+  if (reason === 'content_filter' || reason === 'refusal' || reason === 'safety') return 'refusal';
+}
 
 export type HostModelGenerationOptions = {
   /** Explicit experimental override; when omitted the provider chooses. */

@@ -1,7 +1,8 @@
+import { AIMessage } from '@langchain/core/messages';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prepareStudio } from '../../../packages/studio/src/createStudio';
-import { bindPetHeadChannel, createPetHead, type HeadIdleResult, type HeadInput } from '../../../packages/studio/src/host/petHead';
+import { bindPetHeadChannel, createPetHead, type HeadResponse, type HeadInput } from '../../../packages/studio/src/host/petHead';
 import { createChannelPlugin } from '../../../plugins/channel/src/channelPlugin';
 
 const human = { kind: 'human' as const, id: 'local' };
@@ -19,35 +20,39 @@ async function waitFor(predicate: () => boolean) {
   throw new Error('Timed out waiting for a Head decision.');
 }
 
+function response(args: HeadResponse) {
+  return new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_respond', args, id: 'dispatch' }] });
+}
+
 test('real Channel events follow Pet close, reopen and remove without replay or late dispatch', async () => {
   const channel = createChannelPlugin({ httpRoute: false });
   const subscriptionTopics: string[] = [];
   const observed: string[] = [];
   const dispatched: unknown[] = [];
-  const pending = new Map<string, ReturnType<typeof deferred<HeadIdleResult>>>();
-  const handleIdle = async ({ message }: HeadInput): Promise<HeadIdleResult> => {
+  const pending = new Map<string, ReturnType<typeof deferred<HeadResponse>>>();
+  const chooseResponse = async ({ message }: HeadInput): Promise<AIMessage> => {
     observed.push(message.body);
     const wait = pending.get(message.body);
-    return wait ? wait.promise : { shouldDispatch: false, reply: null };
+    return response(wait ? await wait.promise : { shouldDispatch: false, reply: null });
   };
   const prepared = prepareStudio({
     studioId: 'head-lifecycle', definitions: [{ definitionId: 'worker', name: 'Worker' }], plugins: [channel],
     assemblePet: async () => ({
       dispatch: {
+        readExecution: () => ({ queued: [], recent: [] }),
         getQueueSnapshot: () => ({ state: 'open', activeOperation: null, queuedConversations: 0, queuedDispatches: 0 }),
         onQueueChange: () => () => {}, onDispatchLifecycle: () => () => {},
         dispatch: async request => { dispatched.push(request); },
       }, close: async () => {},
     }),
-    subscribePetTimeline: ({ registration }, signal) => {
+    subscribePetTimeline: ({ registration, runtime }, signal) => {
       const bound = bindPetHeadChannel(registration.channelId, channel.head, (handler, filter) => {
         assert.ok(filter);
         assert.deepEqual(filter, { source: 'channel', topic: registration.channelId });
         subscriptionTopics.push(filter.topic);
         return prepared.studio.subscribe(handler, filter);
       });
-      const handle = createPetHead({ pet: registration, channel: bound, readWorkState: () => ({ kind: 'idle' }),
-        assessRelevance: async () => ({ relevant: true }), handleIdle });
+      const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, chooseRoute: async () => new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_handle_message', args: {}, id: 'route' }] }), chooseResponse });
       return bound.subscribe(message => handle(message, signal));
     },
   });
@@ -57,7 +62,7 @@ test('real Channel events follow Pet close, reopen and remove without replay or 
     const { channel: { channelId } } = await channel.service.createChannel(human, { title: 'Lifecycle', pets: [] });
     await studio.pets.create({ petId: 'worker', definitionId: 'worker', name: 'Worker', channelId });
     const post = async (body: string) => channel.service.postMessage(human, channelId, { body });
-    const first = deferred<HeadIdleResult>();
+    const first = deferred<HeadResponse>();
     pending.set('held before close', first);
     await post('held before close');
     await waitFor(() => observed.includes('held before close'));
@@ -70,7 +75,7 @@ test('real Channel events follow Pet close, reopen and remove without replay or 
     await waitFor(() => observed.includes('after reopen'));
     assert.deepEqual(observed, ['held before close', 'after reopen']);
     assert.equal(dispatched.length, 0, 'a decision finishing after Close cannot dispatch');
-    const second = deferred<HeadIdleResult>();
+    const second = deferred<HeadResponse>();
     pending.set('held before remove', second);
     await post('held before remove');
     await waitFor(() => observed.includes('held before remove'));
@@ -90,15 +95,15 @@ test('a live Head consumes Agent output once and a human reply, but not an autom
     studioId: 'head-external-ref', definitions: [{ definitionId: 'worker', name: 'Worker' }], plugins: [channel],
     assemblePet: async () => ({
       dispatch: {
+        readExecution: () => ({ queued: [], recent: [] }),
         getQueueSnapshot: () => ({ state: 'open', activeOperation: null, queuedConversations: 0, queuedDispatches: 0 }),
         onQueueChange: () => () => {}, onDispatchLifecycle: () => () => {}, dispatch: async () => {},
       }, close: async () => {},
     }),
-    subscribePetTimeline: ({ registration }, signal) => {
+    subscribePetTimeline: ({ registration, runtime }, signal) => {
       const bound = bindPetHeadChannel(registration.channelId, channel.head, prepared.studio.subscribe);
-      const handle = createPetHead({ pet: registration, channel: bound, readWorkState: () => ({ kind: 'idle' }),
-        assessRelevance: async () => ({ relevant: true }),
-        handleIdle: async ({ pet, message }) => { if (pet.petId === 'observer') observed.push(message.body); return { shouldDispatch: false, reply: null }; },
+      const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, chooseRoute: async () => new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_handle_message', args: {}, id: 'route' }] }),
+        chooseResponse: async ({ pet, message }) => { if (pet.petId === 'observer') observed.push(message.body); return response({ shouldDispatch: false, reply: null }); },
       });
       return bound.subscribe(message => handle(message, signal));
     },
@@ -134,22 +139,22 @@ test('response and work both use Host admission without Head final text and pres
     studioId: 'head-delivery', definitions: [{ definitionId: 'worker', name: 'Worker' }], plugins: [channel],
     assemblePet: async () => ({
       dispatch: {
+        readExecution: () => ({ queued: [], recent: [] }),
         getQueueSnapshot: () => ({ state: 'open', activeOperation: null, queuedConversations: 0, queuedDispatches: 0 }),
         onQueueChange: () => () => {}, onDispatchLifecycle: () => () => {},
         dispatch: async request => { dispatched.push(request); },
       }, close: async () => {},
     }),
-    subscribePetTimeline: ({ registration }, signal) => {
+    subscribePetTimeline: ({ registration, runtime }, signal) => {
       const bound = bindPetHeadChannel(registration.channelId, channel.head, prepared.studio.subscribe);
-      const handle = createPetHead({ pet: registration, channel: bound, readWorkState: () => ({ kind: 'idle' }),
-        assessRelevance: async () => ({ relevant: true }),
-        handleIdle: async (input) => {
+      const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, chooseRoute: async () => new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_handle_message', args: {}, id: 'route' }] }),
+        chooseResponse: async (input) => {
           const { message } = input;
           observed.push(message.body);
           if (message.body === 'inspect attachment') triggerInput = input;
-          if (message.body === 'short question') return { shouldDispatch: true, reply: null };
-          if (message.body === 'inspect attachment') return { shouldDispatch: true, reply: null };
-          return { shouldDispatch: false, reply: null };
+          if (message.body === 'short question') return response({ shouldDispatch: true, reply: null });
+          if (message.body === 'inspect attachment') return response({ shouldDispatch: true, reply: null });
+          return response({ shouldDispatch: false, reply: null });
         },
       });
       return bound.subscribe(message => handle(message, signal));
@@ -183,7 +188,7 @@ test('response and work both use Host admission without Head final text and pres
     assert.ok(dispatched[1]!.request.includes(referenced.message.messageId), 'dispatch preserves the referenced source');
     assert.deepEqual(dispatched[1]!.scope, { namespace: 'channel', id: channelId });
     assert.ok(dispatched[1]!.session, 'admission uses the Channel session');
-    assert.equal(dispatched[1]!.delivery, 'idle-only', 'Head uses the resident no-queue admission with its binding');
+    assert.equal(dispatched[1]!.delivery, undefined, 'Head uses ordinary admission for a registered Session');
     assert.deepEqual(await channel.service.listSessions(human, channelId), firstSession, 'work after response reuses the same retained session');
     assert.deepEqual(observed, ['short question', 'inspect attachment'], 'own reply does not trigger the Head');
   } finally { await studio.shutdown(); }

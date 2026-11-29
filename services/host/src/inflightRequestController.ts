@@ -27,6 +27,7 @@ type InterruptInflightRequestOptions = {
 
 export class InflightRequestController<TKey> {
   private readonly requests = new Map<TKey, Set<InflightOperationRun>>();
+  private readonly hostOwned = new WeakSet<InflightOperationRun>();
   private readonly emitOperation: (key: TKey, event: AgentOperationEvent) => void;
   private readonly sendControl: (key: TKey, message: InflightInterruptMessage) => void;
   private readonly operationObservers = new WeakMap<
@@ -70,11 +71,21 @@ export class InflightRequestController<TKey> {
     }
   }
 
-  abortAll(key: TKey) {
-    // Abort is only a signal. Each invocation owner clears its request after
-    // the underlying graph output settles.
+  keepOnDisconnect(run: InflightOperationRun) {
+    this.hostOwned.add(run);
+  }
+
+  disconnect(key: TKey) {
+    // The transport has gone away, not the Host's accepted work.
     for (const run of this.requests.get(key) ?? []) {
-      run.controller.abort();
+      if (!this.hostOwned.has(run)) run.controller.abort();
+    }
+  }
+
+  close() {
+    // Each invocation still clears its own request after settlement.
+    for (const runs of this.requests.values()) {
+      for (const run of runs) run.controller.abort();
     }
   }
 

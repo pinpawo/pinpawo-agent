@@ -1,4 +1,4 @@
-import { headFixtureStage } from './headFixtureStage';
+import { headFixtureStage, headRouteFixture } from './headFixtureStage';
 import './isolateScenarioConfig';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -51,11 +51,13 @@ async function createWorkdirModel() {
         };
         let content = '';
         let call: { name: string; args: Record<string, unknown> } | undefined;
-        if (input.response_format?.type === 'json_object' && names.length === 0) {
+        if (names.some(name => name === 'pet_head_handle_message' || name === 'pet_head_respond')) {
+          assert.equal(input.response_format, undefined);
+          const stage = headFixtureStage(input);
           const { pet, message } = JSON.parse(wireText(input.messages.find(message => message.role === 'user')?.content)) as HeadInput;
           assert.equal(message.author.kind, 'human');
-          if (headFixtureStage(input) === 'idle') decisions.push({ petId: pet.petId, channelId: message.channelId, messageId: message.messageId });
-          content = JSON.stringify(headFixtureStage(input) === 'relevance' ? { relevant: true } : { shouldDispatch: true, reply: null });
+          if (stage === 'dispatch') decisions.push({ petId: pet.petId, channelId: message.channelId, messageId: message.messageId });
+          call = stage === 'relevance' ? headRouteFixture(true) : { name: 'pet_head_respond', args: { shouldDispatch: true, reply: null } };
         } else if (names.includes('plan_request')) {
           call = { name: 'plan_request', args: { goal: 'Read marker.txt and report the exact result.' } };
         } else if (names.includes('view_file_chunk')) {
@@ -177,7 +179,7 @@ test('concurrent Channel Heads dispatch real relative file reads in their own wo
         plugins: [channel],
       },
       modelProfiles: createTestModelProfiles({ baseUrl: model.baseUrl, model: model.model, apiKey: model.apiKey,
-        timeoutMs: 5_000, maxRetries: 0, structuredOutputMethod: 'jsonMode' }),
+        timeoutMs: 5_000, maxRetries: 0 }),
       hostCapabilities: [{
         name: GENERAL_CAPABILITY_NAME, description: 'Read a requested text file and report the exact result.', uses: ['marker-files'],
         instructions: defineInstructionDocument({ content: 'Read marker.txt with view_file_chunk and report the exact returned contents.' }),

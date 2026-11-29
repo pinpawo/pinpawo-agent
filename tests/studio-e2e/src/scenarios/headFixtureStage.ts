@@ -1,22 +1,11 @@
-/** Inspect structured contracts, never task wording, to identify a scripted Head stage. */
-export function headFixtureStage(input: {
-  tools?: unknown[];
-  messages: Array<{ role: string; content?: unknown }>;
-}): 'relevance' | 'idle' {
-  const first = input.tools?.[0] as { function?: { name?: string } } | undefined;
-  const name = first?.function?.name;
-  if (name === 'pet_head_relevance') return 'relevance';
-  if (name === 'pet_head_idle') return 'idle';
-  for (const message of input.messages) {
-    if (message.role !== 'system' || typeof message.content !== 'string') continue;
-    for (const line of message.content.split('\n')) {
-      try {
-        const schema = JSON.parse(line);
-        if (schema.type !== 'object') continue;
-        if (schema.properties?.relevant) return 'relevance';
-        if (schema.properties?.shouldDispatch && schema.properties?.reply) return 'idle';
-      } catch { /* Policy prose is not a schema. */ }
-    }
-  }
-  throw new Error('Unknown Head fixture schema');
+/** Inspect tool declarations, never prompt wording, to identify a scripted stage. */
+export function headFixtureStage(input: { tools?: unknown[] }): 'relevance' | 'dispatch' {
+  const names = input.tools?.map(tool => (tool as { function?: { name?: string } }).function?.name);
+  if (names?.length === 2 && names.includes('pet_head_ignore') && names.includes('pet_head_handle_message')) return 'relevance';
+  if (names?.includes('pet_head_respond') && (names.length === 1 || names.length === 2 && names.includes('pet_head_read_session'))) return 'dispatch';
+  throw new Error('Unknown Head tool declaration');
+}
+
+export function headRouteFixture(relevant: boolean) {
+  return { name: relevant ? 'pet_head_handle_message' : 'pet_head_ignore', args: {} };
 }

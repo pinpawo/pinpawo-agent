@@ -1,7 +1,8 @@
+import { AIMessage } from '@langchain/core/messages';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prepareStudio } from '../../../packages/studio/src/createStudio';
-import { bindPetHeadChannel, createPetHead, type HeadIdleResult, type HeadInput } from '../../../packages/studio/src/host/petHead';
+import { bindPetHeadChannel, createPetHead, type HeadResponse, type HeadInput } from '../../../packages/studio/src/host/petHead';
 import { createChannelPlugin } from '../../../plugins/channel/src/channelPlugin';
 
 const human = { kind: 'human' as const, id: 'local' };
@@ -18,36 +19,40 @@ async function waitFor(predicate: () => boolean) {
   throw new Error('Timed out waiting for Timeline delivery.');
 }
 
+function response(args: HeadResponse) {
+  return new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_respond', args, id: 'dispatch' }] });
+}
+
 test('live Timeline subscriptions isolate slow instances and discard queued and offline events on reactivation', async () => {
   const channel = createChannelPlugin({ httpRoute: false });
   const seen: Record<string, string[]> = { slow: [], fast: [], elsewhere: [] };
   const dispatches: string[] = [];
-  const held = deferred<HeadIdleResult>();
+  const held = deferred<HeadResponse>();
   let inFlightSignal: AbortSignal | undefined;
-  const handleIdle = async ({ pet, message }: HeadInput, signal: AbortSignal): Promise<HeadIdleResult> => {
+  const chooseResponse = async ({ pet, message }: HeadInput, signal: AbortSignal): Promise<AIMessage> => {
     seen[pet.petId]!.push(message.body);
     if (pet.petId === 'slow' && message.body === 'first') {
       inFlightSignal = signal;
-      return held.promise;
+      return response(await held.promise);
     }
-    return { shouldDispatch: false, reply: null };
+    return response({ shouldDispatch: false, reply: null });
   };
   const prepared = prepareStudio({
     studioId: 'head-subscription-fifo', definitions: [{ definitionId: 'worker', name: 'Worker' }], plugins: [channel],
     assemblePet: async registration => ({
       dispatch: {
+        readExecution: () => ({ queued: [], recent: [] }),
         getQueueSnapshot: () => ({ state: 'open', activeOperation: null, queuedConversations: 0, queuedDispatches: 0 }),
         onQueueChange: () => () => {}, onDispatchLifecycle: () => () => {},
         dispatch: async () => { dispatches.push(registration.petId); },
       }, close: async () => {},
     }),
-    subscribePetTimeline: ({ registration }, signal) => {
+    subscribePetTimeline: ({ registration, runtime }, signal) => {
       const bound = bindPetHeadChannel(registration.channelId, channel.head, (handler, filter) => {
         assert.deepEqual(filter, { source: 'channel', topic: registration.channelId });
         return prepared.studio.subscribe(handler, filter);
       });
-      const handle = createPetHead({ pet: registration, channel: bound, readWorkState: () => ({ kind: 'idle' }),
-        assessRelevance: async () => ({ relevant: true }), handleIdle });
+      const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, chooseRoute: async () => new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_handle_message', args: {}, id: 'route' }] }), chooseResponse });
       return bound.subscribe(message => handle(message, signal));
     },
   });

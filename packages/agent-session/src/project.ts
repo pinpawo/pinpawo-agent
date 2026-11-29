@@ -45,11 +45,6 @@ export type AgentSessionInput =
       requestId: string;
     }
   | {
-      type: 'interrupt.resume.accepted';
-      requestId: string;
-      interruptId: string;
-    }
-  | {
       type: 'run.finished';
       requestId: string;
       messages?: AgentSessionMessageInput[];
@@ -102,8 +97,6 @@ export function reduceSession(
         state: 'interrupting',
         ...observedAtUpdate(context),
       }));
-    case 'interrupt.resume.accepted':
-      return acceptInterruptResume(session, input, context);
     case 'run.finished':
       return finishOwnedRun(
         session,
@@ -273,7 +266,9 @@ function startObservedRun(
   event: Extract<AgentRuntimeEvent, { type: 'run.started' }>,
   context: AgentSessionReductionContext,
 ): AgentSession {
-  if (ownsRun(session, event.requestId)) return session;
+  if (ownsRun(session, event.requestId)) {
+    return session.pendingInterrupt ? { ...session, pendingInterrupt: null } : session;
+  }
   const withoutUsage = omitRunTokenUsage(session);
   const running: AgentSession = {
     ...withoutUsage,
@@ -605,31 +600,6 @@ function finishOwnedRun(
   if (tokenUsage === undefined) return nextSession;
   if (tokenUsage === null) return omitRunTokenUsage(nextSession);
   return applyTokenUsage(nextSession, tokenUsage);
-}
-
-function acceptInterruptResume(
-  session: AgentSession,
-  input: Extract<AgentSessionInput, { type: 'interrupt.resume.accepted' }>,
-  context: AgentSessionReductionContext,
-): AgentSession {
-  // Any kind resumes the same way: the id must match the pending interrupt and
-  // no run may already be active.
-  if (
-    session.activeRun
-    || session.pendingInterrupt?.interruptId !== input.interruptId
-  ) {
-    return session;
-  }
-  return {
-    ...omitRunTokenUsage(session),
-    activeRun: {
-      requestId: input.requestId,
-      state: 'running',
-      activity: 'thinking',
-      startedAt: context.observedAt,
-      updatedAt: context.observedAt,
-    },
-  };
 }
 
 function appendMessage(

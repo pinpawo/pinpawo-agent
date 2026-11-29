@@ -5,13 +5,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AIMessage } from '@langchain/core/messages';
 import { defineInstructionDocument, GENERAL_CAPABILITY_NAME } from '@pinpawo/pet-agent';
-import { buildHostRuntimeConfig, FileSaver, type PetDispatchQueueSnapshot, type PetDispatchRequest } from 'pinpawo/host-runtime';
+import { buildHostRuntimeConfig, FileSaver, type PetDispatchExecution, type PetDispatchRequest } from 'pinpawo/host-runtime';
 import { buildStudio } from '../../../packages/studio/src/host/buildStudio';
 import { resolveStudio } from '../../../packages/studio/src/host/studioConfig';
-import type { HeadInput, HeadMessage } from '../../../packages/studio/src/host/petHead';
+import type { HeadDispatchInput, HeadMessage } from '../../../packages/studio/src/host/petHead';
 import type { StudioEventSubscriptionFilter, StudioModelEndpoint, StudioPlugin } from '../../../packages/studio/src/studioContract';
 import { createChannelPlugin } from '../../../plugins/channel/src/channelPlugin';
 import { createTestModelProfiles } from '../../../services/host/src/testing/modelProfiles';
+import { ResidentPetCoordinator } from '../../../services/host/src/host/residentPetCoordinator';
 import { HostToolkitInventoryStore } from '../../../services/host/src/toolkits/toolkitInventory';
 
 const human = { kind: 'human' as const, id: 'local' };
@@ -24,61 +25,76 @@ async function waitFor(predicate: () => boolean) {
   throw new Error('Timed out waiting for the owner Head.');
 }
 
-test('production Head stays scoped to its Channel, samples only live runs, and does not republish results', async () => {
+test('production Head stays scoped to its Channel, samples only live runs, and submits new work through ordinary Dispatch', async t => {
   const workdir = await mkdtemp(path.join(tmpdir(), 'head-topic-e2e-'));
   const channel = createChannelPlugin({ httpRoute: false });
   const decisions: Record<string, string[]> = { alpha: [], beta: [] };
   const deliveries: Record<string, string[]> = { alpha: [], beta: [] };
   const published: Array<{ topic: string | undefined; message: HeadMessage }> = [];
-  const composeInputs: unknown[] = [];
   const startA = 'Start work A.';
   const direct = '[@alpha](participant:pet:alpha) Are you the analyst?';
   const progress = '[@alpha](participant:pet:alpha) How is A going?';
-  const mixed = '[@alpha](participant:pet:alpha) How is A going? Also do work B.';
+  const mixed = '[@alpha](participant:pet:alpha) How is A going? If A has failed, switch to B.';
+  const becameBusy = '[@alpha](participant:pet:alpha) Start independent work while the slot changes.';
+  const alreadyBusy = '[@alpha](participant:pet:alpha) How did A go? Also verify the inventory file.';
+  const expires = '[@alpha](participant:pet:alpha) How is A going? Also start a new task whose admission will time out.';
+  const afterStop = '[@alpha](participant:pet:alpha) Start independent work after Stop.';
+  const independent = [becameBusy, alreadyBusy, expires, afterStop];
+  let duringDecision: (() => void) | undefined;
   const finalA = 'This is A’s official result.';
-  const canonicalDecisions: HeadInput[] = [];
+  const canonicalDecisions: HeadDispatchInput[] = [];
+  const invalid = '[@alpha](participant:pet:alpha) Invalid Head decision.';
   const held = '[@alpha](participant:pet:alpha) Hold Head judgment through close.';
   const factoryCalls: number[] = [];
   const decisionClients: Array<{ body: string; client: number }> = [];
-  const replyClients: number[] = [];
   let resolutionCount = 0;
   let heldSignal: AbortSignal | undefined;
   let releaseHeld!: () => void;
   const holdJudgment = new Promise<void>(resolve => { releaseHeld = resolve; });
   type Messages = Array<[string, string]>;
-  type DecisionSchema = { safeParse(input: unknown): { success: boolean } };
   const createModel = () => {
     const client = factoryCalls.length;
     factoryCalls.push(client);
     return {
-      withStructuredOutput: (schema: DecisionSchema, options: { name: string; method: string; includeRaw: boolean }) => {
-        assert.ok(['pet_head_relevance', 'pet_head_idle'].includes(options.name));
-        assert.equal(options.method, 'jsonMode');
-        assert.equal(options.includeRaw, true);
+      bindTools: (tools: Array<{ name: string }>, { tool_choice }: { tool_choice: string }) => {
+        const names = tools.map(t => t.name);
+        const relevance = names.includes('pet_head_ignore');
+        const canRead = names.includes('pet_head_read_session');
+        assert.deepEqual(names, relevance ? ['pet_head_ignore', 'pet_head_handle_message']
+          : canRead ? ['pet_head_read_session', 'pet_head_respond'] : ['pet_head_respond']);
+        assert.equal(tool_choice, names.length === 2 ? 'required' : 'pet_head_respond');
         return {
           invoke: async (messages: Messages, { signal }: { signal: AbortSignal }) => {
-            const input = JSON.parse(messages[1]![1]) as HeadInput;
+            const input = JSON.parse(messages[1]![1]) as HeadDispatchInput;
             const { pet, message, addressed } = input;
-            if (options.name === 'pet_head_relevance' || addressed) decisions[pet.petId]!.push(message.body);
+            if (canRead && [progress, mixed, expires].includes(message.body)) {
+              assert.equal(input.session, undefined);
+              return new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_read_session', args: {}, id: 'head-read' }] });
+            }
+            if (relevance || addressed) decisions[pet.petId]!.push(message.body);
             decisionClients.push({ body: message.body, client });
             if (addressed) canonicalDecisions.push(input);
             if (message.body === held) { heldSignal = signal; await holdJudgment; }
-            const dispatch = [startA, mixed, held].includes(message.body);
-            const reply = message.body === direct ? 'Yes, I am.' : message.body === held ? 'This reply is too late.' : '';
-            const parsed = options.name === 'pet_head_relevance'
-              ? { relevant: [startA, mixed, held, progress, direct].includes(message.body) }
-              : { shouldDispatch: dispatch, reply: reply || null };
-            assert.equal(schema.safeParse(parsed).success, true);
-            return { raw: new AIMessage(JSON.stringify(parsed)), parsed };
+            if (!relevance && message.body === becameBusy) duringDecision?.();
+            const dispatch = [startA, held, ...independent].includes(message.body);
+            const state = input.tasks?.find(task => task.messageId === (message.replyTo ?? input.activeSource?.messageId))?.status;
+            const statusReply = state === 'running' ? 'A is still running.' : state === 'completed' ? 'A completed.' :
+              state === 'queued' ? 'A is queued.' : 'I cannot verify the current status.';
+            const reply = message.body === direct ? 'Yes, I am.' :
+              [progress, mixed, expires, alreadyBusy].includes(message.body) ? statusReply :
+              message.body === held ? 'This reply is too late.' : independent.includes(message.body) ? 'I see the request.' : '';
+            const name = relevance
+              ? ([startA, mixed, held, progress, direct].includes(message.body) ? 'pet_head_handle_message' : 'pet_head_ignore')
+              : 'pet_head_respond';
+            const parsed = relevance ? {} : { shouldDispatch: dispatch, reply: reply || null };
+            const args = message.body === invalid
+              ? { shouldDispatch: true, reply: null, unexpected: 'upstream details should not be published' }
+              : parsed;
+            return new AIMessage({ content: '', tool_calls: [{ name, args, id: 'head-route' }] });
           },
         };
       },
-      invoke: async (messages: Messages) => {
-        const input = JSON.parse(messages[1]![1]);
-        composeInputs.push(input);
-        replyClients.push(client);
-        return new AIMessage(input.evidence.status === 'running' ? 'A is still running.' : 'I cannot verify the current status.');
-      },
+      invoke: async () => assert.fail('No second-stage composition call.'),
     } as unknown as ReturnType<NonNullable<StudioModelEndpoint['createChatModel']>>;
   };
   const scriptedModels: StudioPlugin = {
@@ -124,6 +140,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and d
     const registrations: Array<{ petId: string; filter: StudioEventSubscriptionFilter | undefined }> = [];
     const detachments: Array<typeof registrations[number]> = [];
     const handled: string[] = [];
+    const headFailures = new Map<string, string>();
     studio.subscribe = (handler, filter) => {
       const petId = subscribingPet;
       const registration = { petId, filter };
@@ -135,10 +152,14 @@ test('production Head stays scoped to its Channel, samples only live runs, and d
           ? event.payload as HeadMessage : undefined;
         if (message) deliveries[petId]!.push(message.body);
         try { await handler(event); }
+        catch (error) {
+          if (message) headFailures.set(message.messageId, String(error));
+          throw error;
+        }
         finally { if (message) handled.push(message.messageId); }
       }, filter);
       return () => {
-        if (petId === 'alpha' && heldSignal) assert.equal(heldSignal.aborted, true, 'Pet aborts before either Head unsubscribe');
+        if (petId === 'alpha' && heldSignal) assert.equal(heldSignal.aborted, true, 'Pet aborts before Head unsubscribe');
         detachments.push(registration);
         detach();
       };
@@ -155,14 +176,13 @@ test('production Head stays scoped to its Channel, samples only live runs, and d
       subscribingPet = petId;
       await studio.pets.create({ petId, definitionId: 'worker', name: petId, channelId });
     }
-    assert.equal(registrations.length, 4);
+    assert.equal(registrations.length, 2);
     assert.equal(resolutionCount, 0, 'subscription must not resolve or instantiate an LLM');
     assert.deepEqual(factoryCalls, []);
     for (const petId of ['alpha', 'beta']) {
       assert.deepEqual(registrations.filter(r => r.petId === petId).map(r => r.filter)
         .sort((a, b) => a!.source.localeCompare(b!.source)), [
         { source: 'channel', topic: owners[petId] },
-        { source: 'resident-pet', topic: petId },
       ]);
     }
     const { channel: { channelId: emptyChannelId } } = await channel.service.createChannel(human, { title: 'No Pets', pets: [] });
@@ -186,48 +206,35 @@ test('production Head stays scoped to its Channel, samples only live runs, and d
     const ownerChannelId = owners.alpha!;
     const resident = result.residentPets.get('alpha')!;
     const otherDispatch = result.residentPets.get('beta')!.resident.dispatch;
-    const otherQueue = otherDispatch.getQueueSnapshot.bind(otherDispatch);
-    let otherQueueReads = 0;
-    otherDispatch.getQueueSnapshot = () => { otherQueueReads++; return otherQueue(); };
+    let otherExecutionReads = 0;
+    otherDispatch.readExecution = () => { otherExecutionReads++; return { queued: [], recent: [] }; };
     const admissions: PetDispatchRequest[] = [];
     const sessionReads: string[] = [];
-    let activeDispatch: PetDispatchQueueSnapshot['activeDispatch'];
-    let switchDuringRead: PetDispatchQueueSnapshot['activeDispatch'];
-    let continuingAfterReview = false;
-    let reviewPending = false;
-    resident.resident.dispatch.getQueueSnapshot = () => ({
-      state: activeDispatch || continuingAfterReview ? 'busy' : 'open',
-      activeOperation: activeDispatch ? 'dispatch' : null,
-      queuedConversations: continuingAfterReview ? 1 : 0, queuedDispatches: Math.max(0, admissions.length - 1),
-      ...(activeDispatch ? { activeDispatch } : {}),
-    });
+    let activeDispatch: PetDispatchExecution['active'];
+    let sessionUnavailable = false;
+    let recent: PetDispatchExecution['recent'] = [];
     resident.resident.dispatch.dispatch = async request => { admissions.push(request); };
     const recordedPublicTask = 'Verify public reference:  https://example.com/';
+    resident.resident.dispatch.readExecution = target => {
+      assert.equal(target.scope.id, ownerChannelId);
+      if (activeDispatch) assert.equal(target.sessionId, activeDispatch.sessionId);
+      return { ...(activeDispatch ? { active: activeDispatch } : {}), queued: [], recent };
+    };
     resident.sessions.snapshot = async (sessionId, options) => {
-      assert.deepEqual(options, { timelineLimit: 1 });
       sessionReads.push(sessionId);
-      if (switchDuringRead) activeDispatch = switchDuringRead;
-      return {
-        version: 5,
-        session: {
-          sessionId, kind: 'chat',
-          activeRun: { requestId: 'opaque-live-request', state: 'running', activity: 'thinking' },
-          pendingInterrupt: reviewPending ? { interruptId: 'review-pending', payload: { kind: 'human_review', interactions: [] } } : null,
-          currentPlan: { items: [
-            { id: 'one', capability: 'internal', task: 'Gather inputs.', status: 'completed' },
-            { id: 'two', capability: 'internal', task: 'Check the report.', status: 'active' },
-            { id: 'three', capability: 'internal', task: 'Verify the figures.', status: 'pending' },
-            { id: 'four', capability: 'internal', task: recordedPublicTask, status: 'pending' },
-          ] },
-          timeline: [
-            { type: 'message', id: 'old-text', role: 'assistant', text: 'private checkpoint text', status: 'completed' },
-            {
-              type: 'operation', id: 'private-tool', requestId: 'opaque-live-request', operationKey: 'private-call',
-              kind: 'tool', title: 'Private tool', phase: 'completed', raw: { output: 'private tool output' },
-            },
-          ],
-        },
-      };
+      assert.deepEqual(options, { timelineLimit: 0 });
+      if (sessionUnavailable) throw new Error('Session unavailable');
+      return { version: 5, session: { sessionId, kind: 'chat',
+        activeRun: { requestId: 'opaque-live-request', state: 'running', activity: 'thinking' },
+        pendingInterrupt: null,
+        timeline: [{ type: 'message', id: 'internal', role: 'assistant', text: 'internal transcript', status: 'completed' }],
+        currentPlan: { items: [
+          { id: 'one', capability: 'internal', task: 'Gather inputs.', status: 'completed' },
+          { id: 'two', capability: 'internal', task: 'Check the report.', status: 'active' },
+          { id: 'three', capability: 'internal', task: 'Verify the figures.', status: 'pending' },
+          { id: 'four', capability: 'internal', task: recordedPublicTask, status: 'pending' },
+        ] },
+      } };
     };
     const post = async (body: string, replyTo?: string) => (await channel.service.postMessage(human, ownerChannelId, { body, ...(replyTo ? { replyTo } : {}) })).message;
     const replyFor = (id: string) => published.find(item => item.message.replyTo === id)?.message;
@@ -246,127 +253,178 @@ test('production Head stays scoped to its Channel, samples only live runs, and d
     }
     assert.equal(sessionReads.length, 0, 'idle dispatch does not read Session content');
     const a = admissions[0]!;
+    assert.equal(a.delivery, 'idle-only', 'first binding still uses its original admission policy');
     assert.equal(a.origin?.id, sourceA.messageId);
     assert.ok(a.dispatchId && a.session && a.scope && a.origin);
     activeDispatch = { dispatchId: a.dispatchId, sessionId: a.session.id, scope: a.scope, origin: a.origin, enqueuedAt: new Date().toISOString() };
     const lifecycle = (type: string, extra: object = {}) => studio.notify({
       source: 'resident-pet', topic: 'alpha', type: `dispatch.${type}`, occurredAt: new Date().toISOString(),
       payload: { invocationId: a.dispatchId, petId: 'alpha', sessionId: a.session!.id, scope: a.scope,
-        requestId: 'opaque-live-request', ...extra },
+        requestId: 'opaque-live-request', origin: a.origin, ...extra },
     });
     lifecycle('running');
-    const liveSignal = new AbortController().signal;
-    assert.equal(await channel.head.readProgressSession(ownerChannelId, 'alpha', 'wrong-session', liveSignal, () => true), undefined);
-    await assert.rejects(channel.head.readProgressSession(owners.beta!, 'alpha', a.session.id, liveSignal, () => true), {
+    await assert.rejects(channel.head.readMessage(owners.beta!, 'alpha', sourceA.messageId), {
       message: `pet:alpha is not a member of Channel "${owners.beta}".`,
     });
-    assert.equal(sessionReads.length, 0, 'a foreign Session or Channel must not be read');
+    assert.equal(await channel.head.readMessage(ownerChannelId, 'alpha', '00000000-0000-0000-0000-000000000000'), undefined);
+    assert.equal(sessionReads.length, 0);
     const elsewhere = await post('Unrelated request for another Pet.');
     const directWhileBusy = await post(direct);
     await waitFor(() => handled.includes(elsewhere.messageId) && !!replyFor(directWhileBusy.messageId));
     assert.equal(replyFor(elsewhere.messageId), undefined, 'declining a message is silent even while A is active');
-    assert.equal(replyFor(directWhileBusy.messageId)?.body, 'A is still running.');
-    assert.equal(sessionReads.length, 1, 'the relevant busy question samples A; irrelevant text does not');
+    assert.equal(replyFor(directWhileBusy.messageId)?.body, 'Yes, I am.');
+    assert.equal(sessionReads.length, 0, 'direct answers and unrelated text do not read Session progress');
     assert.equal(admissions.length, 1);
     const check = await post(progress, sourceA.messageId);
     await waitFor(() => !!replyFor(check.messageId));
     assert.equal(replyFor(check.messageId)?.body, 'A is still running.');
-    assert.deepEqual(sessionReads, [a.session.id, a.session.id], 'the progress-only turn reads exact busy A only once');
+    assert.deepEqual(sessionReads, [a.session.id], 'the progress-only turn reads exact busy A only once');
     assert.equal(admissions.length, 1, 'progress-only turns never dispatch');
     const both = await post(mixed, sourceA.messageId);
     await waitFor(() => admissions.length === 1 && !!replyFor(both.messageId));
     assert.equal(replyFor(both.messageId)?.body, 'A is still running.');
-    assert.deepEqual(sessionReads, [a.session.id, a.session.id, a.session.id], 'mixed asks still sample only A once each');
-    assert.deepEqual(canonicalDecisions.map(input => input.message.messageId), [directQuestion.messageId]);
-    assert.equal(composeInputs.length, 3);
+    assert.deepEqual(sessionReads, [a.session.id, a.session.id], 'mixed asks still sample only A once each');
+    assert.deepEqual(canonicalDecisions.map(input => input.message.messageId), [directQuestion, directWhileBusy, check, both].map(message => message.messageId));
     assert.equal(resolutionCount, 2, 'each active Head resolves only one client');
     assert.equal(factoryCalls.length, 2);
     const alphaClient = decisionClients.find(turn => turn.body === startA)!.client;
-    assert.deepEqual(replyClients, [alphaClient, alphaClient, alphaClient], 'unbound composition reuses the deciding client');
-    assert.deepEqual(composeInputs, [directWhileBusy, check, both].map(({ messageId, channelId, sequence, author, body, replyTo, mentions }) => ({
-      message: { messageId, channelId, sequence, author, body, ...(replyTo ? { replyTo } : {}), mentions },
-      evidence: { status: 'running', plan: [
+    assert.deepEqual(canonicalDecisions.slice(1).map(input => input.tasks), [directWhileBusy, check, both].map(() => [{
+      messageId: sourceA.messageId, status: 'running',
+    }]));
+    assert.equal(canonicalDecisions[1]?.session, undefined);
+    assert.deepEqual(canonicalDecisions.slice(2).map(input => input.session), [check, both].map(() => ({
+      activeRunState: 'running', recordedPlan: [
         { status: 'completed', description: 'Gather inputs.' },
         { status: 'active', description: 'Check the report.' },
         { status: 'pending', description: 'Verify the figures.' },
         { status: 'pending', description: recordedPublicTask },
-      ] },
-      source: { messageId: sourceA.messageId, body: sourceA.body },
+      ],
     })));
     for (const input of canonicalDecisions.slice(1)) {
-      assert.doesNotMatch(JSON.stringify(input), /dispatchId|sessionId|queuedDispatches|opaque-live-request/);
+      assert.doesNotMatch(JSON.stringify(input), /dispatchId|sessionId|queuedDispatches|opaque-live-request|internal transcript/);
     }
-    assert.equal(otherQueueReads, 0, 'alpha Head samples only its own dispatch port');
-    assert.equal(admissions.length, 1, 'busy mixed question cannot admit new work');
+    assert.equal(otherExecutionReads, 0, 'alpha Head samples only its own dispatch port');
+    assert.equal(admissions.length, 1, 'a request conditional on unknown progress cannot admit new work');
     assert.equal(activeDispatch.dispatchId, a.dispatchId);
-    const activeA = activeDispatch;
-    const activeB = { ...activeA, dispatchId: 'synthetic-other-dispatch', origin: { namespace: 'channel', id: both.messageId } };
-    const realReply = channel.head.reply;
-    let staleAtWrite = false;
-    channel.head.reply = async (...args) => {
-      staleAtWrite = true;
-      activeDispatch = activeB;
-      await realReply(...args);
-    };
-    try {
-      const raceAtWrite = await post(progress, sourceA.messageId);
-      const fence = (await post('alpha write fence')).body;
-      await waitFor(() => decisions.alpha!.includes(fence));
-      assert.equal(staleAtWrite, true);
-      assert.equal(replyFor(raceAtWrite.messageId), undefined, 'a stale result cannot be committed after the run changes');
-      assert.equal(admissions.length, 1);
-    } finally {
-      channel.head.reply = realReply;
-      activeDispatch = activeA;
+    for (let i = 0; i < 11; i++) {
+      const noise = await post(`unrelated note ${i}`);
+      await waitFor(() => handled.includes(noise.messageId));
     }
-    switchDuringRead = activeB;
-    const race = await post(progress, sourceA.messageId);
-    await waitFor(() => !!replyFor(race.messageId));
-    assert.equal(replyFor(race.messageId)?.body, 'I cannot verify the current status.');
-    assert.deepEqual(sessionReads, [a.session.id, a.session.id, a.session.id, a.session.id, a.session.id], 'each race reads once and never retries on B');
-    assert.deepEqual((composeInputs.at(-1) as { evidence: unknown }).evidence, { status: 'unavailable' });
+    const oldSourceCheck = await post(progress);
+    await waitFor(() => !!replyFor(oldSourceCheck.messageId));
+    const oldSourceInput = canonicalDecisions.at(-1)!;
+    assert.equal(replyFor(oldSourceCheck.messageId)?.body, 'A is still running.');
+    assert.equal(oldSourceInput.context.messages.length, 10);
+    assert.ok(!oldSourceInput.context.messages.some(item => item.messageId === sourceA.messageId));
+    assert.equal(oldSourceInput.activeSource?.messageId, sourceA.messageId);
+    const activeA = activeDispatch;
+    sessionUnavailable = true;
+    const didNotRead = await post(progress, sourceA.messageId);
+    await waitFor(() => !!replyFor(didNotRead.messageId));
+    assert.equal(replyFor(didNotRead.messageId)?.body, 'A is still running.');
+    assert.equal(sessionReads.length, 4);
+    assert.deepEqual(canonicalDecisions.at(-1)!.tasks, [{ messageId: sourceA.messageId, status: 'running' }]);
+    assert.equal(canonicalDecisions.at(-1)!.session, null);
     assert.equal(admissions.length, 1);
 
-    switchDuringRead = undefined;
-    reviewPending = true;
-    activeDispatch = activeA;
-    const duringReview = await post(progress, sourceA.messageId);
-    await waitFor(() => !!replyFor(duringReview.messageId));
-    assert.deepEqual((composeInputs.at(-1) as { evidence: unknown }).evidence, { status: 'running' },
-      'pending review may not expose the recorded plan');
-    assert.equal(admissions.length, 1);
-
-    // A resumed review emits dispatch.running, but executes as a conversation
-    // hold and does not occupy the ordinary dispatch queue slot.
-    reviewPending = false;
-    const readsBeforeApproval = sessionReads.length;
-    lifecycle('waiting');
+    sessionUnavailable = false;
     activeDispatch = undefined;
-    continuingAfterReview = true;
-    lifecycle('running', { requestId: 'resumed-request' });
-    const approvalFollowup = await post(progress, sourceA.messageId);
-    await waitFor(() => !!replyFor(approvalFollowup.messageId));
-    assert.equal(replyFor(approvalFollowup.messageId)?.body, 'I cannot verify the current status.');
-    assert.equal(sessionReads.length, readsBeforeApproval, 'continuation is outside the ordinary dispatch slot');
-    assert.equal(admissions.length, 1);
-
     const beforeOfficial = decisions.alpha!.length;
-    lifecycle('message', { requestId: 'resumed-request', message: { type: 'message.completed', messageId: 'public-a', role: 'assistant', text: finalA } });
-    lifecycle('completed', { requestId: 'resumed-request', reply: finalA });
-    continuingAfterReview = false;
+    lifecycle('message', { message: { type: 'message.completed', messageId: 'public-a', role: 'assistant', text: finalA } });
+    lifecycle('completed', { reply: finalA });
+    recent = [{ dispatchId: a.dispatchId, origin: a.origin, state: 'completed' }];
     await waitFor(() => published.some(({ message }) => message.externalRef === 'public-a'));
     const fence = (await post('alpha fence')).body;
     await waitFor(() => decisions.alpha!.includes(fence));
     assert.equal(decisions.alpha!.length, beforeOfficial + 1, 'resident events or own output must not start another judgment');
     assert.equal(published.filter(({ message }) => message.body === finalA).length, 1, 'official result uses only the existing Channel bridge');
     assert.equal(admissions.length, 1);
+    const completedCheck = await post(progress, sourceA.messageId);
+    await waitFor(() => !!replyFor(completedCheck.messageId));
+    assert.equal(replyFor(completedCheck.messageId)?.body, 'A completed.');
+    assert.deepEqual(canonicalDecisions.at(-1)!.tasks, [{ messageId: sourceA.messageId, status: 'completed' }]);
+
+    // Real Host coordinator, scripted model, and controlled execution settlement.
+    const coordinator = new ResidentPetCoordinator({ readSettledState: () => 'open' });
+    let releaseA!: () => void;
+    const heldA = new Promise<void>(resolve => { releaseA = resolve; });
+    const seen: PetDispatchRequest[] = [];
+    const started: string[] = [];
+    const realExecution = resident.resident.dispatch.readExecution;
+    const realDispatch = resident.resident.dispatch.dispatch;
+    resident.resident.dispatch.readExecution = target => ({ ...coordinator.readExecution(target), recent });
+    resident.resident.dispatch.dispatch = async request => {
+      seen.push(request);
+      let wait;
+      while ((wait = coordinator.dispatchWriteBarrier(request.signal))) await wait;
+      coordinator.submitDispatch(async () => { started.push(request.origin!.id); }, undefined, {
+        dispatchId: request.dispatchId!, origin: request.origin, scope: request.scope,
+        sessionId: request.session?.id, enqueuedAt: new Date().toISOString(),
+      });
+    };
+    const timeout = new AbortController();
+    const normalTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const clock = t.mock.method(AbortSignal, 'timeout', (ms: number) => ms === 30_000 ? timeout.signal : normalTimeout(ms));
+    try {
+      const blocker = { ...activeA, dispatchId: 'controlled-blocker', origin: undefined };
+      duringDecision = () => {
+        coordinator.submitDispatch(async () => { await heldA; }, undefined, blocker, { stop: () => true });
+        assert.equal(coordinator.getQueueSnapshot().activeDispatch?.dispatchId, blocker.dispatchId);
+      };
+      const raceTask = await post(becameBusy);
+      await waitFor(() => !!replyFor(raceTask.messageId));
+      assert.equal(seen[0]?.origin?.id, raceTask.messageId);
+      assert.equal(seen[0]?.session?.id, a.session.id);
+      assert.equal(seen[0]?.delivery, undefined);
+      assert.equal(coordinator.getQueueSnapshot().queuedDispatches, 1, 'Host queues new work if the slot became busy');
+      assert.deepEqual(started, []);
+
+      const queueCheck = await post(progress, raceTask.messageId);
+      await waitFor(() => !!replyFor(queueCheck.messageId));
+      assert.equal(replyFor(queueCheck.messageId)?.body, 'A is queued.');
+      const readsBeforeNewWork = sessionReads.length;
+      const busyTask = await post(alreadyBusy, sourceA.messageId);
+      await waitFor(() => !!replyFor(busyTask.messageId));
+      assert.equal(replyFor(busyTask.messageId)?.body, 'A completed.');
+      assert.equal(seen[1]?.origin?.id, busyTask.messageId);
+      assert.equal(seen[1]?.session?.id, a.session.id);
+      assert.equal(sessionReads.length, readsBeforeNewWork, 'independent new work needs no Session sample');
+      assert.equal(coordinator.getQueueSnapshot().queuedDispatches, 2);
+
+      assert.equal(coordinator.stopDispatch(blocker.dispatchId), true);
+      const timedOut = await post(expires, sourceA.messageId);
+      await waitFor(() => seen.length === 3);
+      assert.equal(seen[2]?.delivery, undefined);
+      assert.equal(replyFor(timedOut.messageId), undefined);
+      timeout.abort(new DOMException('Controlled timeout', 'TimeoutError'));
+      await waitFor(() => handled.includes(timedOut.messageId));
+      assert.match(headFailures.get(timedOut.messageId) ?? '', /dispatch timed out/);
+      assert.match(replyFor(timedOut.messageId)?.body ?? '', /^A completed\.[\s\S]*本次没有入队/);
+      clock.mock.restore();
+
+      const waiting = await post(afterStop);
+      await waitFor(() => seen.length === 4);
+      assert.equal(seen[3]?.session?.id, a.session.id);
+      assert.equal(seen[3]?.delivery, undefined);
+      assert.equal(replyFor(waiting.messageId), undefined, 'no acknowledgement while Stop is unsettled');
+      assert.equal(coordinator.getQueueSnapshot().queuedDispatches, 2, 'Stop waits outside FIFO');
+      releaseA();
+      await waitFor(() => started.length === 3 && !!replyFor(waiting.messageId));
+      assert.deepEqual(started, [raceTask.messageId, busyTask.messageId, waiting.messageId], 'FIFO continues and timed-out work never runs');
+    } finally {
+      clock.mock.restore();
+      releaseA();
+      await coordinator.close();
+      resident.resident.dispatch.readExecution = realExecution;
+      resident.resident.dispatch.dispatch = realDispatch;
+    }
 
     const oldRegistrations = registrations.filter(entry => entry.petId === 'alpha');
     const realClose = resident.close.bind(resident);
     let closed = false;
     resident.close = async () => {
-      assert.equal(detachments.length, 2, 'each owned topic detaches exactly once');
-      assert.deepEqual(new Set(detachments), new Set(oldRegistrations), 'both alpha topics detach before its runtime stops; beta stays active');
+      assert.equal(detachments.length, 1, 'the owned topic detaches exactly once');
+      assert.deepEqual(new Set(detachments), new Set(oldRegistrations), 'the alpha topic detaches before its runtime stops; beta stays active');
       assert.equal(heldSignal?.aborted, true);
       await realClose();
       closed = true;
@@ -386,11 +444,10 @@ test('production Head stays scoped to its Channel, samples only live runs, and d
     // If the old Head incorrectly dispatches into the new activation, capture
     // it locally rather than allowing the resident to call a real endpoint.
     result.residentPets.get('alpha')!.resident.dispatch.dispatch = async request => { admissions.push(request); };
-    const newRegistrations = registrations.filter(entry => entry.petId === 'alpha').slice(2);
-    assert.equal(newRegistrations.length, 2, 'reopening establishes just one fresh subscription pair');
+    const newRegistrations = registrations.filter(entry => entry.petId === 'alpha').slice(1);
+    assert.equal(newRegistrations.length, 1, 'reopening establishes just one fresh subscription');
     assert.deepEqual(newRegistrations.map(entry => entry.filter).sort((a, b) => a!.source.localeCompare(b!.source)), [
       { source: 'channel', topic: ownerChannelId },
-      { source: 'resident-pet', topic: 'alpha' },
     ]);
     const testReopened = await post('alpha receives live traffic after reopen');
     await waitFor(() => handled.includes(testReopened.messageId));
@@ -401,6 +458,14 @@ test('production Head stays scoped to its Channel, samples only live runs, and d
     await waitFor(() => handled.includes(late.messageId));
     assert.equal(admissions.length, 1, 'the canceled decision never dispatches');
     assert.equal(replyFor(late.messageId), undefined, 'the canceled decision never publishes');
+    const failed = await post(invalid);
+    await waitFor(() => handled.includes(failed.messageId) && !!replyFor(failed.messageId));
+    assert.match(headFailures.get(failed.messageId) ?? '', /Invalid Pet Head dispatch judgment/);
+    assert.equal(admissions.length, 1, 'an invalid call never starts or queues work');
+    const failureNotices = (await channel.service.readContext(human, ownerChannelId, { limit: 100 })).messages
+      .filter(item => item.author.kind === 'pet' && item.replyTo === failed.messageId);
+    assert.deepEqual(failureNotices.map(item => ({ body: item.body, externalRef: item.externalRef })),
+      [{ body: '这条消息处理失败，未提交执行。', externalRef: `head-reply:${failed.messageId}` }]);
     for (const offline of ['queued before alpha closes', 'sent while alpha is closed']) {
       assert.ok(!decisions.alpha!.includes(offline), 'no replay into the reopened Head');
       assert.ok(!deliveries.alpha!.includes(offline), 'closed subscription does not receive offline input');

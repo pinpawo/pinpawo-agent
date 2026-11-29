@@ -49,7 +49,7 @@ export function createHeadResponseTools<State>(handlers: {
     return new Command({ goto: END });
   }, {
     name: 'pet_head_respond',
-    description: 'Handle the current message. Submit work for execution when the user needs it done, including continuing or revising earlier work. Answer or report what is known without submitting work if that satisfies the request. If both are needed, do both.',
+    description: 'Handle the current message. Submit work for execution when the user needs a result that requires action or evidence beyond the supplied context, including searching older Channel history or continuing earlier work. Answer or report what is known without submitting work if that satisfies the request. If both are needed, do both.',
     schema: z.object({
       shouldDispatch: z.boolean().describe('Whether to submit the original message for execution. True requests submission; it does not confirm acceptance, start, or completion.'),
       reply: z.union([z.string(), z.null()]).describe('What to say to the user now, or null if no reply is needed. A reply can accompany submission.'),

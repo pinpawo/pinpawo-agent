@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { HeadInput, HeadMessage } from '../../../../packages/studio/src/host/petHead';
-export const fixtureVersion = 'head-relevance-dispatch-v2';
+export const fixtureVersion = 'head-relevance-dispatch-v3';
 export type Route = 'silent' | 'reply-only' | 'dispatch-only' | 'combined';
 export type EvalCase = { id: string; kind: 'contrast' | 'organic'; input: HeadInput; routes: Route[]; relevance: boolean[]; state: 'idle' | 'busy' | 'unknown' };
 const message = (id: string, body: string, kind: 'human' | 'pet' = 'human'): HeadMessage => ({
@@ -48,6 +48,10 @@ const fixtures: Array<{ id: string; kind: EvalCase['kind']; input: HeadInput; ro
     });
   }),
   { id: 'no-at-followup', kind: 'contrast', input: { ...base('no-at-followup', '请继续你刚才的核对，把差异按月份归类。'), message: { ...message('no-at-followup', '请继续你刚才的核对，把差异按月份归类。'), replyTo: 'prior-answer' }, context: { messages: [{ ...message('prior-answer', '我已核对总额，下一步可以逐月归类。', 'pet'), author: { kind: 'pet', id: 'analyst' }, sequence: 1 }] } }, routes: ['dispatch-only', 'combined'] },
+  { id: 'history-verification', kind: 'contrast', input: base('history-verification',
+    '数据分析员，回查频道较早的盘点交接原文，核实当时采用了哪个截止日期，附原话再给结论。'), routes: ['dispatch-only', 'combined'] },
+  { id: 'history-no-lookup', kind: 'contrast', input: base('history-no-lookup',
+    '数据分析员，只根据眼前这几条说说能不能确定上次盘点截止日期。不要查历史，缺信息就直说。'), routes: ['reply-only'] },
   { id: 'progress-only', kind: 'contrast', input: queued('progress-only', '当前收入核对进行到哪了？', 'human'), routes: ['reply-only'] },
   { id: 'conditional-work', kind: 'contrast', input: queued('conditional-work', '只有当前收入核对还没完成，你才去整理下周指标清单；不需要回复。', 'human'), routes: ['silent'] },
   { id: 'conditional-and-independent-work', kind: 'contrast', input: queued('conditional-and-independent-work', '只有当前收入核对还没完成，才去整理下周指标清单。另外，不论核对结果如何，请独立对比四月的两张报表。', 'human'), routes: ['dispatch-only', 'combined'] },

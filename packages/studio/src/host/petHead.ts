@@ -2,7 +2,7 @@ import { addAbortListener } from 'node:events';
 import { type AIMessage } from '@langchain/core/messages';
 import { ToolInputParsingException } from '@langchain/core/tools';
 import { Annotation, Command, END, START, StateGraph, type LangGraphRunnableConfig } from '@langchain/langgraph';
-import { ToolNode } from '@langchain/langgraph/prebuilt';
+import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import type { Deliverable } from '@pinpawo/agent-contracts';
 import type { PetDispatchExecution, PetDispatchPort, PetSessionPort } from 'pinpawo/host-runtime';
 import type { Studio, StudioModelEndpoint } from '../studioContract';
@@ -282,6 +282,7 @@ export function createPetHead(options: {
   const graph = new StateGraph({ stateSchema: State, input: InputState })
     .addNode('relevance', async ({ input }, { signal }) => {
       const response = await withDecisionError(input, 'relevance', signal!, () => options.chooseRoute(input, signal!, routeTools));
+      if (toolsCondition({ messages: [response] }) === END) reportRoute(input, 'unrelated');
       return { messages: [response] };
     })
     .addNode('routeTools', (state: State, config: LangGraphRunnableConfig) =>
@@ -303,9 +304,9 @@ export function createPetHead(options: {
       }
     }, { ends: ['chooseResponse', END] })
     .addConditionalEdges(START, ({ input }) => input.addressed ? 'prepareResponse' : 'relevance', ['prepareResponse', 'relevance'])
-    .addEdge('relevance', 'routeTools')
+    .addConditionalEdges('relevance', toolsCondition, { tools: 'routeTools', [END]: END })
     .addEdge('prepareResponse', 'chooseResponse')
-    .addEdge('chooseResponse', 'responseTools')
+    .addConditionalEdges('chooseResponse', toolsCondition, { tools: 'responseTools', [END]: END })
     .compile({ name: 'petHead' });
 
   return async (message, signal) => {

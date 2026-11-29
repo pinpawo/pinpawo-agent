@@ -250,7 +250,6 @@ test('Head prompt keeps its prefix stable and sends ten prior public messages pl
   assert.equal(JSON.parse(inWindow[1]![1]).context.referencedMessage, undefined);
   assert.equal(JSON.parse(inWindow[1]![1]).addressed, false);
 });
-const raw = (value: unknown) => new AIMessage(JSON.stringify(value));
 const relevanceName = 'pet_head_handle_message';
 const ignoreName = 'pet_head_ignore';
 const dispatchName = 'pet_head_respond';
@@ -312,17 +311,24 @@ test('response binds function calling regardless of preset', async () => {
   }
 });
 
-test('dispatch rejects invalid structured declarations exactly once', async () => {
-  for (const contract of contracts) {
-    const valid = tool(contract.value, contract.name);
-    const bad = [
-      raw(contract.value),
-    ];
-    for (const output of bad) {
-      const mock = mockEndpoint([output, valid]);
+test('normal text-only or empty output ignores the message in either stage', async () => {
+  for (const addressed of [false, true]) {
+    for (const body of ['', JSON.stringify({ shouldDispatch: true, reply: 'Do not parse me' })]) {
+      const mock = mockEndpoint([new AIMessage({ content: body, response_metadata: { finish_reason: 'stop' } })]);
       const model = createHeadModel(() => mock.endpoint);
-      await assert.rejects(model[contract.invoke](decisionInput, new AbortController().signal, responseTools));
+      const events: string[] = [];
+      const head = createPetHead({ pet: pet('a'), readExecution: emptyExecution,
+        chooseRoute: model.chooseRoute, chooseResponse: model.chooseResponse,
+        onDiagnostic: event => events.push(event.outcome),
+        channel: { subscribe: () => () => {}, readContext: async () => ({ messages: [], members: [
+          { kind: 'pet', id: 'a', participantId: 'pet:a' },
+        ] }),
+          dispatch: async () => assert.fail('ignore must not dispatch'),
+          reply: async () => assert.fail('ignore must not reply'),
+        } });
+      await head(message('2', addressed ? { mentions: [{ participantId: 'pet:a' }] } : {}), new AbortController().signal);
       assert.deepEqual(mock.calls.map(call => call.mode), ['bound']);
+      assert.deepEqual(events, addressed ? [] : ['unrelated']);
     }
   }
 });
@@ -330,7 +336,6 @@ test('dispatch rejects invalid structured declarations exactly once', async () =
 test('failure at either model stage publishes a safe error for the originating message without admission', async () => {
   for (const [outputs, expectedCalls] of [
     [[tool({ unexpected: true })], 1],
-    [[raw({ relevant: true })], 1],
     [[new AIMessage({content:'', tool_calls:[{ name: relevanceName, args: {} }, { name: ignoreName, args: {} }]})], 1],
     [[route(true), tool({ shouldDispatch: true, reply: 'Not admitted.', timing: 'interrupt' }, dispatchName)], 2],
     [[route(true), tool({ shouldDispatch: true }, dispatchName)], 2],
@@ -342,6 +347,7 @@ test('failure at either model stage publishes a safe error for the originating m
       tool_calls: [{ name: dispatchName, args: { shouldDispatch: true, reply: null }, id: 'valid' }],
       invalid_tool_calls: [{ name: 'pet_head_read_session', args: '{', id: 'invalid' }],
     })], 2],
+    [[route(true), new AIMessage({ content: '', invalid_tool_calls: [{ name: dispatchName, args: '{', id: 'invalid' }] })], 2],
     [[route(true), tool({ shouldDispatch: true, reply: 42 }, dispatchName)], 2],
     ...([{ finish_reason: 'length' }, { finish_reason: 'content_filter' },
       { stop_reason: 'max_tokens' }, { stop_reason: 'refusal' }].map(response_metadata => [
@@ -484,7 +490,7 @@ test('an addressed human or peer artifact review uses idle admission, but its st
   assert.deepEqual(replies, fixtures.filter(item => !item.work).map(item => [item.incoming.messageId, cannotConfirm]));
 });
 
-test('native Anthropic accepts exactly one tool for the stage and does not repair malformed results', async t => {
+test('native Anthropic accepts zero or one tool call for the stage and does not repair malformed results', async t => {
   const calls: Array<{ tools: Array<{ name: string }>; tool_choice: unknown; output_config?: unknown }> = [];
   let content: unknown[] = [];
   let stopReason = 'tool_use';
@@ -501,9 +507,11 @@ test('native Anthropic accepts exactly one tool for the stage and does not repai
     content = [declaration('valid')];
     stopReason = 'tool_use';
     assert.deepEqual((await head[contract.invoke](decisionInput, signal, responseTools)).tool_calls?.[0]?.args, contract.value);
-    let attempts = 1;
+    content = [{ type: 'text', text: JSON.stringify(contract.value) }];
+    stopReason = 'end_turn';
+    assert.equal((await head[contract.invoke](decisionInput, signal, responseTools)).tool_calls?.length ?? 0, 0);
+    let attempts = 2;
     for (const [blocks, stop] of [
-      [[{ type: 'text', text: JSON.stringify(contract.value) }], 'end_turn'],
       [[declaration('first'), declaration('second')], 'tool_use'],
       [[declaration('refused')], 'refusal'],
       [[declaration('truncated')], 'max_tokens'],
@@ -545,7 +553,7 @@ test('a canonical mention establishes relevance, not dispatch; a label or quotat
 });
 
 test('Session progress is read once, only on request; a missing snapshot does not prevent submission', async () => {
-  for (const mode of ['submit', 'progress', 'both'] as const) {
+  for (const mode of ['submit', 'progress', 'both', 'ignore'] as const) {
     const calls: string[] = [];
     const source = message('1', { body: 'Do A.' });
     const handle = createPetHead({
@@ -586,10 +594,10 @@ test('Session progress is read once, only on request; a missing snapshot does no
           calls.push('choose');
           return mode === 'submit' ? response({ shouldDispatch: true, reply: null }) : tool({}, readSessionName);
         }
-        assert.deepEqual(input.session, mode === 'progress'
+        assert.deepEqual(input.session, mode !== 'both'
           ? { activeRunState: null, recordedPlan: [{ description: 'Verified milestone', status: 'completed' }] } : null);
         calls.push('respond');
-        return response({ shouldDispatch: mode === 'both', reply: 'Progress reply' });
+        return mode === 'ignore' ? new AIMessage('Not a tool call') : response({ shouldDispatch: mode === 'both', reply: 'Progress reply' });
       },
     });
     const signal = new AbortController().signal;
@@ -597,6 +605,6 @@ test('Session progress is read once, only on request; a missing snapshot does no
     await handle(message('3'), signal);
     const prefix = ['relevance', 'relevance', 'binding', 'readExecution', 'source', 'choose'];
     assert.deepEqual(calls, [...prefix, ...(mode === 'submit' ? ['submit']
-      : ['readSession', 'respond', ...(mode === 'both' ? ['submit'] : []), 'reply'])]);
+      : ['readSession', 'respond', ...(mode === 'both' ? ['submit'] : []), ...(mode === 'ignore' ? [] : ['reply'])])]);
   }
 });

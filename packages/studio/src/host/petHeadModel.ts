@@ -78,8 +78,8 @@ async function requestToolCall(
   signal.throwIfAborted();
   const failure = incompleteToolResponse(response);
   if (failure) throw new HeadDecisionFailure(failure);
-  // ToolNode runs all calls it receives. This Graph permits exactly one per turn.
-  if (response.tool_calls?.length !== 1 || response.invalid_tool_calls?.length) {
+  // ToolNode runs all calls it receives. This Graph permits at most one per turn.
+  if ((response.tool_calls?.length ?? 0) > 1 || response.invalid_tool_calls?.length) {
     throw new HeadDecisionFailure('invalid_tool');
   }
   return response;

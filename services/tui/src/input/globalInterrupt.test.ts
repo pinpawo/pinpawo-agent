@@ -17,16 +17,15 @@ test('global Ctrl+C cancels review, interrupts once, then exits', () => {
     },
   }), 'interrupt-run');
   assert.equal(resolveGlobalInterruptAction({
-    approval: {
-      ...approvalState('resolution-sent'),
-      interruptSent: true,
-    },
+    approval: approvalState('resolution-sent'),
     activeRun: {
       requestId: 'review',
-      state: 'running',
-      activity: 'thinking',
+      state: 'interrupting',
     },
   }), 'exit');
+  assert.equal(resolveGlobalInterruptAction({
+    approval: approvalState('resolution-sent'), activeRun: null,
+  }), 'wait');
   assert.equal(resolveGlobalInterruptAction({
     approval: { phase: 'closed' },
     activeRun: {
@@ -60,7 +59,6 @@ function approvalState(phase: 'ready' | 'resolution-sent') {
     selectedIndex: 0,
     contentOffset: 0,
     draft: '',
-    interruptSent: false,
     submissionFrame: 0,
   } satisfies ApprovalState;
 }

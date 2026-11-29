@@ -14,6 +14,17 @@ A valid respond choice supplies new guidance to the reviewed child. Invalid
 responses re-interrupt without executing tools or repeating auto-review.
 Fresh chat input cannot bypass a pending review.
 
+The Host validates a submitted answer before admitting the resumed turn. TUI
+closes the form on the Host's normal `run.started`; Studio HTTP returns
+`202` at the same boundary. A refusal is a submission error. Once admitted,
+the outcome is a conversation/Dispatch outcome, not a form result. Losing the
+submitting connection does not stop an admitted review; an explicit Stop or
+Host shutdown still can. A reconnect reads the latest Session snapshot. In a
+running Host process the submitted interrupt is no longer actionable, even
+if execution fails before LangGraph consumes the checkpoint. This does not
+rewrite the checkpoint, automatically retry the answer, or promise recovery
+across a Host restart.
+
 Rejection or cancellation stops the current round. The reviewed action is not
 executed; rejection retains its paired cancellation tool results, while
 cancellation removes the unexecuted proposed action. A runtime-written final AI

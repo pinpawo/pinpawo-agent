@@ -82,15 +82,13 @@ test('approved batch responses advance locally before transport submission', () 
   assert.equal(nextSubmittingFrame.loadingFrame, 1);
   assert.equal(nextSubmittingFrame.body, submitting.body);
   state = updateApprovalResolutionSent(state, {
-    interruptSent: true,
-    message: 'Interrupt requested',
+    message: 'Connection changed',
   });
-  assert.equal(state.phase === 'closed' ? false : state.interruptSent, true);
   assert.match(
     state.phase === 'closed'
       ? ''
-      : buildApprovalViewModel(state, 80).bottomTitle,
-    /Interrupt requested/,
+      : buildApprovalViewModel(state, 80).body,
+    /Connection changed/,
   );
 });
 

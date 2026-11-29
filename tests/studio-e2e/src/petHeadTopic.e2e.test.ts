@@ -57,19 +57,20 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     const client = factoryCalls.length;
     factoryCalls.push(client);
     return {
-      withStructuredOutput: (schema: DecisionSchema, options: { name: string; method: string; includeRaw: boolean }) => {
-        assert.ok(['pet_head_relevance', 'pet_head_dispatch'].includes(options.name));
-        assert.equal(options.method, 'functionCalling');
-        assert.equal(options.includeRaw, true);
+      bindTools: (tools: Array<{ name: string; schema: DecisionSchema }>, { tool_choice }: { tool_choice: string }) => {
+        assert.equal(tools.length, 1);
+        const { name, schema } = tools[0]!;
+        assert.ok(['pet_head_relevance', 'pet_head_dispatch'].includes(name));
+        assert.equal(tool_choice, name);
         return {
           invoke: async (messages: Messages, { signal }: { signal: AbortSignal }) => {
             const input = JSON.parse(messages[1]![1]) as HeadDispatchInput;
             const { pet, message, addressed } = input;
-            if (options.name === 'pet_head_relevance' || addressed) decisions[pet.petId]!.push(message.body);
+            if (name === 'pet_head_relevance' || addressed) decisions[pet.petId]!.push(message.body);
             decisionClients.push({ body: message.body, client });
             if (addressed) canonicalDecisions.push(input);
             if (message.body === held) { heldSignal = signal; await holdJudgment; }
-            if (options.name === 'pet_head_dispatch' && message.body === becameBusy) duringDecision?.();
+            if (name === 'pet_head_dispatch' && message.body === becameBusy) duringDecision?.();
             const dispatch = [startA, held, ...independent].includes(message.body);
             const state = input.tasks?.find(task => task.messageId === (message.replyTo ?? input.activeSource?.messageId))?.status;
             const statusReply = state === 'running' ? 'A is still running.' : state === 'completed' ? 'A completed.' :
@@ -77,12 +78,12 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
             const reply = message.body === direct ? 'Yes, I am.' :
               [progress, mixed, expires, alreadyBusy].includes(message.body) ? statusReply :
               message.body === held ? 'This reply is too late.' : independent.includes(message.body) ? 'I see the request.' : '';
-            const parsed = options.name === 'pet_head_relevance'
+            const parsed = name === 'pet_head_relevance'
               ? { relevant: [startA, mixed, held, progress, direct].includes(message.body) }
               : { shouldDispatch: dispatch, reply: reply || null };
             assert.equal(schema.safeParse(parsed).success, true);
-            if (message.body === invalid) return { raw: new AIMessage('upstream details should not be published'), parsed };
-            return { raw: new AIMessage({ content: '', tool_calls: [{ name: options.name, args: parsed }] }), parsed };
+            if (message.body === invalid) return new AIMessage('upstream details should not be published');
+            return new AIMessage({ content: '', tool_calls: [{ name, args: parsed }] });
           },
         };
       },

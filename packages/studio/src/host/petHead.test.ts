@@ -218,7 +218,7 @@ test('Head prompt keeps its prefix stable and sends ten prior public messages pl
     referencedMessage: history[1],
     queuedDispatches: 99,
   };
-  const mock = mockEndpoint([structured({ relevant: true }), structured({ relevant: false })]);
+  const mock = mockEndpoint([tool({ relevant: true }), tool({ relevant: false })]);
   const model = createHeadModel(() => mock.endpoint);
   const signal = new AbortController().signal;
   const base = { pet: pet('a'), description: 'Reviewer', message: current, context, addressed: true };
@@ -251,7 +251,6 @@ const raw = (value: unknown) => new AIMessage(JSON.stringify(value));
 const relevanceName = 'pet_head_relevance';
 const dispatchName = 'pet_head_dispatch';
 const tool = (args: Record<string, unknown>, name = relevanceName) => new AIMessage({ content: '', tool_calls: [{ name, args }] });
-const structured = (value: Record<string, unknown>, name = relevanceName) => ({ raw: tool(value, name), parsed: value });
 
 function mockEndpoint(outputs: unknown[], method?: StudioModelEndpoint['structuredOutputMethod']) {
   const calls: Array<{ mode: string; messages: unknown; signal: unknown }> = [];
@@ -268,8 +267,11 @@ function mockEndpoint(outputs: unknown[], method?: StudioModelEndpoint['structur
   };
   const endpoint = { profileId: 'test', baseUrl: 'https://example.test', apiKey: 'secret', model: 'test', structuredOutputMethod: method,
     createChatModel: (options: unknown) => { factory = options; factoryCalls++; return {
-      withStructuredOutput: (value: Parameters<typeof toJsonSchema>[0], options: unknown) => {
-        schema = toJsonSchema(value); binding = options; return { invoke: invoke('structured') };
+      bindTools: (tools: { name: string; schema: Parameters<typeof toJsonSchema>[0] }[], options: unknown) => {
+        assert.equal(tools.length, 1);
+        schema = toJsonSchema(tools[0]!.schema);
+        binding = { name: tools[0]!.name, options };
+        return { invoke: invoke('bound') };
       },
       invoke: invoke('unbound'),
     }; } };
@@ -286,13 +288,13 @@ const contracts = [
 
 test('both structured contracts use only their declared decision tool regardless of preset', async () => {
   for (const contract of contracts) for (const method of [undefined, 'functionCalling', 'jsonMode', 'jsonSchema'] as const) {
-    const mock = mockEndpoint([structured(contract.value, contract.name)], method);
+    const mock = mockEndpoint([tool(contract.value, contract.name)], method);
     const signal = new AbortController().signal;
     const model = createHeadModel(() => mock.endpoint);
     assert.deepEqual(await model[contract.invoke](decisionInput, signal), contract.value);
     assert.deepEqual(mock.factory(), { maxRetries: 0, preferDeterministic: true, streaming: false });
-    assert.deepEqual(mock.binding(), { name: contract.name, method: 'functionCalling', includeRaw: true });
-    assert.deepEqual(mock.calls.map(call => call.mode), ['structured']);
+    assert.deepEqual(mock.binding(), { name: contract.name, options: { tool_choice: contract.name } });
+    assert.deepEqual(mock.calls.map(call => call.mode), ['bound']);
     assert.equal(mock.calls[0]!.signal, signal);
     const schema = mock.schema() as Exclude<ConstructorParameters<typeof Validator>[0], boolean>;
     assert.deepEqual(Object.keys(schema.properties ?? {}), Object.keys(contract.value));
@@ -305,25 +307,25 @@ test('both structured contracts use only their declared decision tool regardless
 
 test('both contracts reject invalid structured declarations exactly once', async () => {
   for (const contract of contracts) {
-    const valid = structured(contract.value, contract.name);
+    const valid = tool(contract.value, contract.name);
     const bad = [
-      ...contract.invalid.map(value => structured(value, contract.name)),
-      { raw: tool(contract.value, 'other'), parsed: contract.value },
-      { raw: raw(contract.value), parsed: contract.value },
+      ...contract.invalid.map(value => tool(value, contract.name)),
+      tool(contract.value, 'other'),
+      raw(contract.value),
     ];
     for (const output of bad) {
       const mock = mockEndpoint([output, valid]);
       const model = createHeadModel(() => mock.endpoint);
       await assert.rejects(model[contract.invoke](decisionInput, new AbortController().signal));
-      assert.deepEqual(mock.calls.map(call => call.mode), ['structured']);
+      assert.deepEqual(mock.calls.map(call => call.mode), ['bound']);
     }
   }
 });
 
 test('failure at either model stage publishes a safe error for the originating message without admission', async () => {
   for (const [outputs, expectedCalls] of [
-    [[structured({ relevant: true, reply: 'Unexpected relevance text' })], 1],
-    [[structured({ relevant: true }), structured({ shouldDispatch: true, reply: 'Not admitted.', timing: 'interrupt' }, dispatchName)], 2],
+    [[tool({ relevant: true, reply: 'Unexpected relevance text' })], 1],
+    [[tool({ relevant: true }), tool({ shouldDispatch: true, reply: 'Not admitted.', timing: 'interrupt' }, dispatchName)], 2],
   ] as const) {
     const mock = mockEndpoint([...outputs]);
     const notices: Array<{ petId: string; sourceId: string; body: string }> = [];
@@ -344,9 +346,9 @@ test('failure at either model stage publishes a safe error for the originating m
 test('relevance reports its own finite outcomes, not an execution decision or raw data', async () => {
   const valid = { relevant: true };
   const unrelated = { relevant: false };
-  const mock = mockEndpoint([structured(valid), structured(unrelated),
-    { raw: new AIMessage({ content: JSON.stringify(valid), response_metadata: { finish_reason: 'length' } }), parsed: valid },
-    { raw: new AIMessage({ content: JSON.stringify(valid), response_metadata: { finish_reason: 'content_filter' } }), parsed: valid },
+  const mock = mockEndpoint([tool(valid), tool(unrelated),
+    new AIMessage({ content: JSON.stringify(valid), response_metadata: { finish_reason: 'length' } }),
+    new AIMessage({ content: JSON.stringify(valid), response_metadata: { finish_reason: 'content_filter' } }),
     new Error('private provider payload')]);
   const events: unknown[] = [];
   const { assessRelevance } = createHeadModel(() => mock.endpoint, { onDiagnostic: event => events.push(event) });
@@ -367,7 +369,7 @@ test('relevance reports its own finite outcomes, not an execution decision or ra
 test('abort before or during relevance provider work prevents selection', async () => {
   for (const before of [true, false]) {
     const controller = new AbortController();
-    const mock = mockEndpoint([() => { controller.abort(); return structured({ relevant: true }); }]);
+    const mock = mockEndpoint([() => { controller.abort(); return tool({ relevant: true }); }]);
     if (before) controller.abort();
     const events: Array<{ outcome: string; code?: string }> = [];
     const model = createHeadModel(() => mock.endpoint, { onDiagnostic: event => events.push(event) });

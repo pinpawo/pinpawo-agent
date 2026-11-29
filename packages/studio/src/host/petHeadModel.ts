@@ -9,13 +9,20 @@ export type HeadRelevanceDiagnostic = {
   outcome: 'related' | 'unrelated' | 'error'; attempts: number; code?: string;
 };
 
-const relevanceSchema = z.object({ relevant: z.boolean() }).strict();
-const dispatchSchema = z.object({
-  shouldDispatch: z.boolean().describe('Whether to submit the original message for execution. True requests submission; it does not confirm acceptance, start, or completion.'),
-  reply: z.union([z.string(), z.null()]).describe('What to say to the user now, or null if no reply is needed. A reply can accompany submission.'),
-}).strict().describe(
-  'Return how to handle the current message. Submit work for execution when the user needs it done, including continuing or revising earlier work. Answer or report what is known without submitting work if that satisfies the request. If both are needed, do both.',
-);
+const relevanceTool = {
+  name: 'pet_head_relevance',
+  description: 'Report whether the current message concerns this Pet.',
+  schema: z.object({ relevant: z.boolean() }).strict(),
+};
+
+const dispatchTool = {
+  name: 'pet_head_dispatch',
+  description: 'Return how to handle the current message. Submit work for execution when the user needs it done, including continuing or revising earlier work. Answer or report what is known without submitting work if that satisfies the request. If both are needed, do both.',
+  schema: z.object({
+    shouldDispatch: z.boolean().describe('Whether to submit the original message for execution. True requests submission; it does not confirm acceptance, start, or completion.'),
+    reply: z.union([z.string(), z.null()]).describe('What to say to the user now, or null if no reply is needed. A reply can accompany submission.'),
+  }).strict(),
+};
 
 class StructuredFailure extends Error {
   constructor(readonly code: string) { super('Invalid Pet Head model output.'); }
@@ -30,7 +37,28 @@ function failedFinish(message: AIMessage): 'truncated' | 'refusal' | undefined {
 
 type HeadChatClient = ReturnType<NonNullable<StudioModelEndpoint['createChatModel']>>;
 
-/** One lazy client for the active Head. Each structured call binds only its own contract. */
+async function callDecision<Result>(
+  model: HeadChatClient,
+  tool: { name: string; description: string; schema: z.ZodType<Result> },
+  messages: Array<[string, string]>,
+  signal: AbortSignal,
+): Promise<Result> {
+  if (!model.bindTools) throw new Error('The configured Pet Head model cannot bind tools.');
+  const response = await model.bindTools([tool], { tool_choice: tool.name }).invoke(messages, { signal });
+  signal.throwIfAborted();
+  if (!AIMessage.isInstance(response)) throw new StructuredFailure('malformed');
+  const failure = failedFinish(response);
+  if (failure) throw new StructuredFailure(failure);
+  const calls = response.tool_calls ?? [];
+  if (response.invalid_tool_calls?.length || calls.length !== 1 || calls[0]!.name !== tool.name) {
+    throw new StructuredFailure('invalid_tool');
+  }
+  const result = tool.schema.safeParse(calls[0]!.args);
+  if (!result.success) throw new StructuredFailure('malformed');
+  return result.data;
+}
+
+/** One lazy client for the active Head. Each stage binds only its own decision tool. */
 export function createHeadModel(resolve: () => StudioModelEndpoint, options: { onDiagnostic?: (event: HeadRelevanceDiagnostic) => void } = {}) {
   let cached: HeadChatClient | undefined;
   function client() {
@@ -40,30 +68,6 @@ export function createHeadModel(resolve: () => StudioModelEndpoint, options: { o
     return cached = endpoint.createChatModel({ maxRetries: 0, preferDeterministic: true, streaming: false });
   }
 
-  async function runStructured<Schema extends typeof relevanceSchema | typeof dispatchSchema>(
-    name: string,
-    schema: Schema,
-    messages: () => Array<[string, string]>,
-    signal: AbortSignal,
-    onInvoke?: () => void,
-  ): Promise<z.infer<Schema>> {
-    signal.throwIfAborted();
-    const structured = client().withStructuredOutput(schema, { name, method: 'functionCalling', includeRaw: true });
-    onInvoke?.();
-    const { raw, parsed } = await structured.invoke(messages(), { signal });
-    signal.throwIfAborted();
-    if (!AIMessage.isInstance(raw)) throw new StructuredFailure('malformed');
-    const failure = failedFinish(raw);
-    if (failure) throw new StructuredFailure(failure);
-    const tools = raw.tool_calls ?? [];
-    if (raw.invalid_tool_calls?.length || tools.length !== 1 || tools[0]!.name !== name) {
-      throw new StructuredFailure('invalid_tool');
-    }
-    const validated = schema.safeParse(parsed);
-    if (!validated.success) throw new StructuredFailure('malformed');
-    return validated.data as z.infer<Schema>;
-  }
-
   async function assessRelevance(input: HeadInput, signal: AbortSignal): Promise<HeadRelevance> {
     let attempts = 0;
     const report = (event: Pick<HeadRelevanceDiagnostic, 'outcome' | 'code'>) => {
@@ -71,8 +75,11 @@ export function createHeadModel(resolve: () => StudioModelEndpoint, options: { o
       catch { /* Diagnostics cannot change behavior. */ }
     };
     try {
-      const result = await runStructured('pet_head_relevance', relevanceSchema, () => headRelevanceMessages(input), signal,
-        () => { attempts = 1; });
+      signal.throwIfAborted();
+      const model = client();
+      const messages = headRelevanceMessages(input);
+      attempts = 1;
+      const result = await callDecision(model, relevanceTool, messages, signal);
       report({ outcome: result.relevant ? 'related' : 'unrelated' });
       return result;
     } catch (error) {
@@ -84,7 +91,8 @@ export function createHeadModel(resolve: () => StudioModelEndpoint, options: { o
 
   async function decideDispatch(input: HeadDispatchInput, signal: AbortSignal): Promise<HeadDispatchDecision> {
     try {
-      return await runStructured('pet_head_dispatch', dispatchSchema, () => headDispatchMessages(input), signal);
+      signal.throwIfAborted();
+      return await callDecision(client(), dispatchTool, headDispatchMessages(input), signal);
     } catch {
       throw new Error(signal.aborted ? 'Pet Head dispatch judgment aborted.' : 'Invalid Pet Head dispatch judgment.');
     }

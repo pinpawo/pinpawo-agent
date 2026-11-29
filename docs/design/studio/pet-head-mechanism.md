@@ -10,10 +10,10 @@
 
 ## 2. 两阶段
 
-1. **相关性判断。** 规范 `@Pet` 直接通过；其他消息由模型调用 `pet_head_ignore` 或 `pet_head_route_dispatch`。忽略时结束，不读 Session。
-2. **派发判断。** 先取得已绑定 Session 的任务事实，再单次调用模型，由 `pet_head_dispatch` 工具把 `{ shouldDispatch, reply }` 写入本次 Graph 状态。回复和提交不是互斥分支。模型不改写原任务，不根据忙闲决定是否允许提交。
+1. **相关性判断。** 规范 `@Pet` 直接通过；其他消息由模型调用 `pet_head_ignore` 或 `pet_head_handle_message`。忽略时结束，不读 Session。
+2. **派发判断。** 先取得协调器的基础派发事实；模型可以直接调用 `pet_head_respond`，也可以先调用一次 `pet_head_read_session` 补充进度。读取结果只写入本次 Graph，随后模型调用 `pet_head_respond`，由工具实际提交或回复。回复和提交不是互斥分支。模型不改写原任务，不根据忙闲决定是否允许提交。
 
-`readExecution` 是运行时准备上下文的只读入口，不增加模型工具。当前执行、队列和最多十项近期生命周期不受聊天窗口限制。原消息 ID 标注来源，不用来匹配或过滤任务；当前执行的原消息不在窗口里时，只补读这条公开消息。存在当前执行时，Head 另外取一次已绑定 Session 的现有快照，只提供执行状态和可选的已记录 Plan。这个快照和 Dispatch 事实独立，不把 Plan 和任何一条派发绑定。不读取 Session 消息给模型。快照不可用时仍可报告已知状态和提交明确请求的工作。完成必须有真实生命周期事件，不从队列消失推断；重启后不重建历史。正式交付仍经原有 Channel 桥接。
+`readExecution` 是运行时准备上下文的只读入口，不增加模型工具。当前执行、队列和最多十项近期生命周期不受聊天窗口限制。原消息 ID 标注来源，不用来匹配或过滤任务；当前执行的原消息不在窗口里时，只补读这条公开消息。存在当前执行且模型需要更多进度证据时，`pet_head_read_session` 最多取一次已绑定 Session 的现有快照，只提供执行状态和可选的已记录 Plan。这个快照和 Dispatch 事实独立，不把 Plan 和任何一条派发绑定。不读取 Session 消息给模型。快照不可用时仍可报告已知状态和提交明确请求的工作。完成必须有真实生命周期事件，不从队列消失推断；重启后不重建历史。正式交付仍经原有 Channel 桥接。
 
 ```mermaid
 sequenceDiagram
@@ -25,17 +25,19 @@ sequenceDiagram
     C->>H: 提交后的消息
     opt 无规范 @
         H->>M: 只判断相关性
-        M-->>H: 调用 ignore 或 route_dispatch
+        M-->>H: 调用 ignore 或 handle_message
     end
     Note over H: 无关则结束
     H->>D: 一次读取当前绑定的执行快照
     D-->>H: 当前执行、排队和近期结果
-    opt 存在当前执行
+    H->>M: 原消息、公开上下文和基础派发事实
+    opt 当前有执行，且模型需要更多进度证据
+        M-->>H: read_session()
         H->>S: 读一次绑定 Session 快照
         S-->>H: 快照状态及可选的已记录 Plan
+        H->>M: 本次 Graph 的上下文 + 一次快照结果
     end
-    H->>M: 原消息、公开上下文和任务事实
-    M-->>H: shouldDispatch, reply
+    M-->>H: respond(shouldDispatch, reply)
     opt 用户明确请求执行
         H->>D: 经 Channel 提交原消息
         D-->>H: 接纳或异常；Stop 期间静默等待
@@ -50,8 +52,8 @@ sequenceDiagram
 | 用户消息 | 处理 |
 | --- | --- |
 | 「A 做到哪了？」 | 只按事实回答。A 排队不说成在跑，已完成不读取新任务的 Plan。 |
-| 「A 到哪了？另外做 B。」 | 一次判断产生 A 的回复和 B 的提交。B 未接纳时不声称已排队。 |
+| 「A 到哪了？另外做 B。」 | 同一个响应工具完成回复和提交；不要求把每个指代绑定到独立任务。B 未接纳时不声称已排队。 |
 | 「如果 A 没做完就换 B。」 | 不是普通独立派发；不把未知当失败，本次不接入 Stop 或替换工具。 |
 | 「你是分析员吗？」 | 直接回复，不因当前有工作而被替换为进度。 |
 
-每条消息调用一次不持久化的 Head Graph。正式提及作为输入直接进入第二阶段；否则第一阶段的 `pet_head_ignore` 结束流程，`pet_head_route_dispatch` 通过 LangGraph 跳到第二阶段。第二阶段使用 `pet_head_dispatch` 提交决定，由 Studio 回复或派发。两个阶段统一使用 Function Calling，不回退到 JSON mode。系统规则和角色前置；Channel 历史保留最近十条和显式引用。不加模型重判、额外回复生成或队列控制。首次 Session 注册仍由 Host 的 idle-only 规则接纳。
+每条消息调用一次不持久化的 Head Graph。正式提及作为输入直接进入第二阶段；否则第一阶段的 `pet_head_ignore` 结束流程，`pet_head_handle_message` 通过 LangGraph 跳到第二阶段。第二阶段的 `pet_head_read_session` 和 `pet_head_respond` 分别读取与处理，由 LangGraph 执行工具。两个阶段统一使用 Function Calling，不回退到 JSON mode。系统规则和角色前置；Channel 历史保留最近十条和显式引用。不加模型重判、额外回复生成或队列控制。首次 Session 注册仍由 Host 的 idle-only 规则接纳。

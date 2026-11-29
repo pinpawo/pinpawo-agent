@@ -1,13 +1,13 @@
 import { addAbortListener } from 'node:events';
 import { type AIMessage } from '@langchain/core/messages';
 import { ToolInputParsingException } from '@langchain/core/tools';
-import { Annotation, END, START, StateGraph, type LangGraphRunnableConfig } from '@langchain/langgraph';
+import { Annotation, Command, END, START, StateGraph, isCommand, type LangGraphRunnableConfig } from '@langchain/langgraph';
 import { ToolNode } from '@langchain/langgraph/prebuilt';
 import type { Deliverable } from '@pinpawo/agent-contracts';
 import type { PetDispatchExecution, PetDispatchPort, PetSessionPort } from 'pinpawo/host-runtime';
 import type { Studio, StudioModelEndpoint } from '../studioContract';
 import type { StudioPetRegistration } from '../types';
-import { createHeadModel, headDispatchTool, headRouteTools, HeadDecisionFailure, type HeadRelevanceDiagnostic } from './petHeadModel';
+import { createHeadModel, createHeadResponseTools, headRouteTools, HeadDecisionFailure, type HeadRelevanceDiagnostic } from './petHeadModel';
 
 /** The committed Timeline message as seen by a Pet. */
 export type HeadMessage = {
@@ -29,7 +29,9 @@ export type HeadContext = {
   referencedMessage?: HeadMessage;
   [key: string]: unknown;
 };
-export type HeadDispatchDecision = { shouldDispatch: boolean; reply: string | null };
+class HeadResponseFailure extends Error {}
+
+export type HeadResponse = { shouldDispatch: boolean; reply: string | null };
 export type HeadInput = { pet: StudioPetRegistration; description?: string; message: HeadMessage; context: HeadContext; addressed?: boolean };
 type HeadTaskFact = {
   messageId?: string;
@@ -41,7 +43,7 @@ type HeadSession = {
   activeRunState: 'running' | 'interrupting' | null;
   recordedPlan?: Array<{ status: string; description: string }>;
 };
-export type HeadDispatchInput = HeadInput & { tasks?: HeadTaskFact[]; activeSource?: HeadMessage; session?: HeadSession };
+export type HeadDispatchInput = HeadInput & { tasks?: HeadTaskFact[]; activeSource?: HeadMessage; session?: HeadSession | null; canReadSession?: boolean };
 
 async function readSessionFacts(read: ReadSession, sessionId: string, signal: AbortSignal): Promise<HeadSession | undefined> {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(2500)]);
@@ -150,17 +152,16 @@ export function createPetHead(options: {
   readSession?: ReadSession;
   chooseRoute: (input: HeadInput, signal: AbortSignal) => Promise<AIMessage>;
   onDiagnostic?: (event: HeadRelevanceDiagnostic) => void;
-  chooseResponse: (input: HeadDispatchInput, signal: AbortSignal) => Promise<AIMessage>;
+  chooseResponse: ReturnType<typeof createHeadModel>['chooseResponse'];
 }): (message: HeadMessage, signal: AbortSignal) => Promise<void> {
   const InputState = Annotation.Root({ input: Annotation<HeadInput>() });
   const State = Annotation.Root({
     ...InputState.spec,
     messages: Annotation<AIMessage[]>(),
     boundSessionId: Annotation<string | undefined>(),
-    decision: Annotation<HeadDispatchDecision>(),
+    responseInput: Annotation<HeadDispatchInput>(),
   });
   const routeTools = new ToolNode<typeof State.State>(headRouteTools, { handleToolErrors: false });
-  const dispatchTool = new ToolNode<typeof State.State>([headDispatchTool], { handleToolErrors: false });
   type State = typeof State.State;
 
   function reportRoute(input: HeadInput, outcome: HeadRelevanceDiagnostic['outcome'], code?: string) {
@@ -192,7 +193,7 @@ export function createPetHead(options: {
     }
   }
 
-  async function readAndChooseResponse({ input }: State, { signal }: LangGraphRunnableConfig) {
+  async function prepareResponse({ input }: State, { signal }: LangGraphRunnableConfig) {
     const { message, context } = input;
     if (!signal || signal.aborted) return;
 
@@ -213,9 +214,6 @@ export function createPetHead(options: {
       ...recent.map(item => ({ messageId: taskSourceId(item), status: item.state,
         ...(item.resumesDispatchId ? { kind: 'review-answer' as const } : {}) })),
     ];
-    const session = active && boundSessionId && options.readSession
-      ? await readSessionFacts(options.readSession, boundSessionId, signal) : undefined;
-    if (signal.aborted) return;
     let activeSource: HeadMessage | undefined;
     if (activeId && activeId !== message.messageId && !context.messages.some(source => source.messageId === activeId)
       && context.referencedMessage?.messageId !== activeId && options.channel.readMessage) {
@@ -227,19 +225,22 @@ export function createPetHead(options: {
       }
     }
     if (signal.aborted) return;
-    const response = await withDecisionError(input, 'dispatch', signal, () => options.chooseResponse({
-      ...input, ...(tasks.length ? { tasks } : {}), ...(activeSource ? { activeSource } : {}), ...(session ? { session } : {}),
-    }, signal));
-    return { messages: [response], boundSessionId };
+    return {
+      boundSessionId,
+      responseInput: {
+        ...input, ...(tasks.length ? { tasks } : {}), ...(activeSource ? { activeSource } : {}),
+        ...(active && boundSessionId && options.readSession ? { canReadSession: true } : {}),
+      },
+    };
   }
 
-  async function applyDispatch({ input, boundSessionId, decision }: State, { signal }: LangGraphRunnableConfig) {
-    if (!signal || signal.aborted) return;
+  async function respond({ input, boundSessionId }: State, response: HeadResponse, signal: AbortSignal) {
+    if (signal.aborted) return;
     const { message } = input;
     const peer = message.author.kind === 'pet';
-    let reply = decision.reply?.trim() ?? '';
+    let reply = response.reply?.trim() ?? '';
     let dispatchFailure: string | undefined;
-    if (decision.shouldDispatch) {
+    if (response.shouldDispatch) {
       try {
         if (boundSessionId) await options.channel.dispatch(options.pet.petId, message.messageId, signal, boundSessionId);
         else await options.channel.dispatch(options.pet.petId, message.messageId, signal);
@@ -259,8 +260,23 @@ export function createPetHead(options: {
       } catch { replyFailed = true; }
     }
     const failures = [replyFailed ? 'reply' : undefined, dispatchFailure].filter(Boolean);
-    if (failures.length) throw new Error(`Pet Head processing failed: ${failures.join(', ')}.`);
+    if (failures.length) throw new HeadResponseFailure(`Pet Head processing failed: ${failures.join(', ')}.`);
   }
+
+  const responseTools = createHeadResponseTools<State>({
+    async readSession({ state: { responseInput, boundSessionId }, signal }) {
+      const session = boundSessionId && options.readSession
+        ? await readSessionFacts(options.readSession, boundSessionId, signal!) : undefined;
+      // A fresh model request sees the same facts plus the read result, not a replay of tool-call history.
+      return new Command({
+        update: { responseInput: { ...responseInput, canReadSession: false, session: session ?? null } },
+        goto: 'chooseResponse',
+      });
+    },
+    respond: (response, { state, signal }) => respond(state, response, signal!),
+  });
+  const responseToolNode = new ToolNode<State>([responseTools.readSession, responseTools.respond], { handleToolErrors: false });
+  const finalToolNode = new ToolNode<State>([responseTools.respond], { handleToolErrors: false });
 
   const graph = new StateGraph({ stateSchema: State, input: InputState })
     .addNode('relevance', async ({ input }, { signal }) => {
@@ -269,17 +285,30 @@ export function createPetHead(options: {
     })
     .addNode('routeTools', async (state: State, config: LangGraphRunnableConfig) => {
       const output = await withDecisionError(state.input, 'relevance', config.signal!, () => routeTools.invoke(state, config));
-      reportRoute(state.input, state.messages[0]?.tool_calls?.[0]?.name === 'pet_head_ignore' ? 'unrelated' : 'related');
+      const ignored = Array.isArray(output) && output.some(command =>
+        isCommand(command) && Array.isArray(command.goto) && command.goto.includes(END));
+      reportRoute(state.input, ignored ? 'unrelated' : 'related');
       return output;
-    }, { ends: ['dispatch', END] })
-    .addNode('dispatch', readAndChooseResponse)
-    .addNode('dispatchTool', (state: State, config: LangGraphRunnableConfig) =>
-      withDecisionError(state.input, 'dispatch', config.signal!, () => dispatchTool.invoke(state, config)), { ends: ['applyDispatch'] })
-    .addNode('applyDispatch', applyDispatch)
-    .addConditionalEdges(START, ({ input }) => input.addressed ? 'dispatch' : 'relevance', ['dispatch', 'relevance'])
+    }, { ends: ['prepareResponse', END] })
+    .addNode('prepareResponse', prepareResponse)
+    .addNode('chooseResponse', async ({ input, responseInput }, { signal }) => {
+      const response = await withDecisionError(input, 'dispatch', signal!,
+        () => options.chooseResponse(responseInput, signal!, responseTools));
+      return { messages: [response] };
+    })
+    .addNode('responseTools', async (state: State, config: LangGraphRunnableConfig) => {
+      const node = state.responseInput.canReadSession ? responseToolNode : finalToolNode;
+      try {
+        return await node.invoke(state, config);
+      } catch (error) {
+        if (error instanceof HeadResponseFailure) throw error;
+        return withDecisionError(state.input, 'dispatch', config.signal!, async () => { throw error; });
+      }
+    }, { ends: ['chooseResponse', END] })
+    .addConditionalEdges(START, ({ input }) => input.addressed ? 'prepareResponse' : 'relevance', ['prepareResponse', 'relevance'])
     .addEdge('relevance', 'routeTools')
-    .addEdge('dispatch', 'dispatchTool')
-    .addEdge('applyDispatch', END)
+    .addEdge('prepareResponse', 'chooseResponse')
+    .addEdge('chooseResponse', 'responseTools')
     .compile({ name: 'petHead' });
 
   return async (message, signal) => {

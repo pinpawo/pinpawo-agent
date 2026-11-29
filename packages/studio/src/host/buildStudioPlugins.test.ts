@@ -643,7 +643,7 @@ test('buildStudio connects each Pet Head to its configured model profile and the
     assert.equal(request.response_format, undefined);
     const names: string[] = request.tools.map((tool: { function: { name: string } }) => tool.function.name);
     const stage = names.includes('pet_head_ignore') ? 'relevance' : 'dispatch';
-    const name = stage === 'relevance' ? 'pet_head_route_dispatch' : 'pet_head_dispatch';
+    const name = stage === 'relevance' ? 'pet_head_handle_message' : 'pet_head_respond';
     assert.deepEqual(names, stage === 'relevance' ? ['pet_head_ignore', name] : [name]);
     for (const tool of request.tools) {
       const schema = tool.function.parameters;

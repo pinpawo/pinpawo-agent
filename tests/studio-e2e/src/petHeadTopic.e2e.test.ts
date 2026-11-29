@@ -57,13 +57,20 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     factoryCalls.push(client);
     return {
       bindTools: (tools: Array<{ name: string }>, { tool_choice }: { tool_choice: string }) => {
-        const relevance = tools.length === 2;
-        assert.deepEqual(tools.map(t => t.name), relevance ? ['pet_head_ignore', 'pet_head_route_dispatch'] : ['pet_head_dispatch']);
-        assert.equal(tool_choice, relevance ? 'required' : 'pet_head_dispatch');
+        const names = tools.map(t => t.name);
+        const relevance = names.includes('pet_head_ignore');
+        const canRead = names.includes('pet_head_read_session');
+        assert.deepEqual(names, relevance ? ['pet_head_ignore', 'pet_head_handle_message']
+          : canRead ? ['pet_head_read_session', 'pet_head_respond'] : ['pet_head_respond']);
+        assert.equal(tool_choice, names.length === 2 ? 'required' : 'pet_head_respond');
         return {
           invoke: async (messages: Messages, { signal }: { signal: AbortSignal }) => {
             const input = JSON.parse(messages[1]![1]) as HeadDispatchInput;
             const { pet, message, addressed } = input;
+            if (canRead && [progress, mixed, expires].includes(message.body)) {
+              assert.equal(input.session, undefined);
+              return new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_read_session', args: {}, id: 'head-read' }] });
+            }
             if (relevance || addressed) decisions[pet.petId]!.push(message.body);
             decisionClients.push({ body: message.body, client });
             if (addressed) canonicalDecisions.push(input);
@@ -77,8 +84,8 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
               [progress, mixed, expires, alreadyBusy].includes(message.body) ? statusReply :
               message.body === held ? 'This reply is too late.' : independent.includes(message.body) ? 'I see the request.' : '';
             const name = relevance
-              ? ([startA, mixed, held, progress, direct].includes(message.body) ? 'pet_head_route_dispatch' : 'pet_head_ignore')
-              : 'pet_head_dispatch';
+              ? ([startA, mixed, held, progress, direct].includes(message.body) ? 'pet_head_handle_message' : 'pet_head_ignore')
+              : 'pet_head_respond';
             const parsed = relevance ? {} : { shouldDispatch: dispatch, reply: reply || null };
             const args = message.body === invalid
               ? { shouldDispatch: true, reply: null, unexpected: 'upstream details should not be published' }
@@ -266,17 +273,17 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     await waitFor(() => handled.includes(elsewhere.messageId) && !!replyFor(directWhileBusy.messageId));
     assert.equal(replyFor(elsewhere.messageId), undefined, 'declining a message is silent even while A is active');
     assert.equal(replyFor(directWhileBusy.messageId)?.body, 'Yes, I am.');
-    assert.equal(sessionReads.length, 1, 'the relevant busy question samples A; irrelevant text does not');
+    assert.equal(sessionReads.length, 0, 'direct answers and unrelated text do not read Session progress');
     assert.equal(admissions.length, 1);
     const check = await post(progress, sourceA.messageId);
     await waitFor(() => !!replyFor(check.messageId));
     assert.equal(replyFor(check.messageId)?.body, 'A is still running.');
-    assert.deepEqual(sessionReads, [a.session.id, a.session.id], 'the progress-only turn reads exact busy A only once');
+    assert.deepEqual(sessionReads, [a.session.id], 'the progress-only turn reads exact busy A only once');
     assert.equal(admissions.length, 1, 'progress-only turns never dispatch');
     const both = await post(mixed, sourceA.messageId);
     await waitFor(() => admissions.length === 1 && !!replyFor(both.messageId));
     assert.equal(replyFor(both.messageId)?.body, 'A is still running.');
-    assert.deepEqual(sessionReads, [a.session.id, a.session.id, a.session.id], 'mixed asks still sample only A once each');
+    assert.deepEqual(sessionReads, [a.session.id, a.session.id], 'mixed asks still sample only A once each');
     assert.deepEqual(canonicalDecisions.map(input => input.message.messageId), [directQuestion, directWhileBusy, check, both].map(message => message.messageId));
     assert.equal(resolutionCount, 2, 'each active Head resolves only one client');
     assert.equal(factoryCalls.length, 2);
@@ -284,7 +291,8 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     assert.deepEqual(canonicalDecisions.slice(1).map(input => input.tasks), [directWhileBusy, check, both].map(() => [{
       messageId: sourceA.messageId, status: 'running',
     }]));
-    assert.deepEqual(canonicalDecisions.slice(1).map(input => input.session), [directWhileBusy, check, both].map(() => ({
+    assert.equal(canonicalDecisions[1]?.session, undefined);
+    assert.deepEqual(canonicalDecisions.slice(2).map(input => input.session), [check, both].map(() => ({
       activeRunState: 'running', recordedPlan: [
         { status: 'completed', description: 'Gather inputs.' },
         { status: 'active', description: 'Check the report.' },
@@ -314,9 +322,9 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     const didNotRead = await post(progress, sourceA.messageId);
     await waitFor(() => !!replyFor(didNotRead.messageId));
     assert.equal(replyFor(didNotRead.messageId)?.body, 'A is still running.');
-    assert.equal(sessionReads.length, 5);
+    assert.equal(sessionReads.length, 4);
     assert.deepEqual(canonicalDecisions.at(-1)!.tasks, [{ messageId: sourceA.messageId, status: 'running' }]);
-    assert.equal(canonicalDecisions.at(-1)!.session, undefined);
+    assert.equal(canonicalDecisions.at(-1)!.session, null);
     assert.equal(admissions.length, 1);
 
     sessionUnavailable = false;
@@ -380,7 +388,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
       assert.equal(replyFor(busyTask.messageId)?.body, 'A completed.');
       assert.equal(seen[1]?.origin?.id, busyTask.messageId);
       assert.equal(seen[1]?.session?.id, a.session.id);
-      assert.ok(sessionReads.length <= readsBeforeNewWork + 1, 'at most one Session sample before the decision');
+      assert.equal(sessionReads.length, readsBeforeNewWork, 'independent new work needs no Session sample');
       assert.equal(coordinator.getQueueSnapshot().queuedDispatches, 2);
 
       assert.equal(coordinator.stopDispatch(blocker.dispatchId), true);

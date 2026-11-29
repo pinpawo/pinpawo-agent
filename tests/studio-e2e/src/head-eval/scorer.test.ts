@@ -43,8 +43,8 @@ test('Production routing exercise runs relevance then one Dispatch decision', as
     const item = fixture(id);
     const calls: string[] = [];
     const result = await exercise(item, {
-      chooseRoute: async () => { calls.push('relevance'); return new AIMessage({ content: '', tool_calls: [{ name: id === 'ignore-unrelated' ? 'pet_head_ignore' : 'pet_head_route_dispatch', args: {}, id: 'route' }] }); },
-      chooseResponse: async () => { calls.push('idle'); return new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_dispatch', id: 'dispatch', args: { shouldDispatch: id === 'combined', reply: id === 'combined' ? '收到' : null } }] }); },
+      chooseRoute: async () => { calls.push('relevance'); return new AIMessage({ content: '', tool_calls: [{ name: id === 'ignore-unrelated' ? 'pet_head_ignore' : 'pet_head_handle_message', args: {}, id: 'route' }] }); },
+      chooseResponse: async () => { calls.push('idle'); return new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_respond', id: 'dispatch', args: { shouldDispatch: id === 'combined', reply: id === 'combined' ? '收到' : null } }] }); },
     }, new AbortController().signal);
     assert.equal(score(item, result).pass, true, id);
     if (id.startsWith('bare-mention')) assert.equal(calls.includes('relevance'), false, 'canonical mention is relevance, not model routing');

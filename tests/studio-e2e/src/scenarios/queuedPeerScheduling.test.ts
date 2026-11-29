@@ -69,7 +69,7 @@ async function fixture() {
           const action = route ? 'dispatch' : 'ignore';
           const stage = headFixtureStage(input);
           if (stage === 'dispatch' || !route) heads.push({ petId, messageId: head.message.messageId, action, addressed: head.addressed });
-          call = stage === 'relevance' ? headRouteFixture(!!route) : { name: 'pet_head_dispatch', args: { shouldDispatch: !!route, reply: null } };
+          call = stage === 'relevance' ? headRouteFixture(!!route) : { name: 'pet_head_respond', args: { shouldDispatch: !!route, reply: null } };
         } else if (composition) {
           assert.deepEqual(names, [], 'reply composition cannot expose scheduling or execution tools');
           assert.equal(input.response_format, undefined);
@@ -195,7 +195,7 @@ for (const activeAuthor of ['human', 'peer'] as const) for (const queuedAuthor o
       assert.deepEqual(model.heads.filter(turn => turn.petId === 'target' && turn.messageId === queued.messageId),
         [{ petId: 'target', messageId: queued.messageId, action: 'dispatch', addressed: true }], 'mention skips relevance, not the work decision');
       assert.deepEqual(sampled, [{ sessionId: binding!.sessionId, sourceId: original.messageId }]);
-      assert.deepEqual(sessionPlans, ['ROUTE_ACTIVE'], 'second stage samples the existing Session snapshot separately');
+      assert.deepEqual(sessionPlans, [], 'independent work does not read the active Session plan');
       assert.deepEqual(model.composed, [], 'independent work does not compose a progress reply');
       assert.equal(model.state().aborted, false);
       assert.equal(model.state().queuedExecutions, 0);

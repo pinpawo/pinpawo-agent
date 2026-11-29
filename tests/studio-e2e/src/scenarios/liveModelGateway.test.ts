@@ -112,7 +112,7 @@ test('the complete synthetic runtime tool surface and text-only history remain u
 });
 
 test('Head relevance accepts exactly the two no-argument routing tools', async t => {
-  const tools = ['pet_head_ignore', 'pet_head_route_dispatch'].map(name => ({ type: 'function', function: {
+  const tools = ['pet_head_ignore', 'pet_head_handle_message'].map(name => ({ type: 'function', function: {
     name, parameters: { type: 'object', properties: {}, additionalProperties: false },
   } }));
   const decision = { id: 'route', type: 'function', function: { name: 'pet_head_ignore', arguments: '{}' } };
@@ -126,7 +126,7 @@ test('Head relevance accepts exactly the two no-argument routing tools', async t
 });
 
 for (const [name, properties, args] of [
-  ['pet_head_dispatch', { shouldDispatch: { type: 'boolean' }, reply: { type: ['string', 'null'] } }, { shouldDispatch: false, reply: null }],
+  ['pet_head_respond', { shouldDispatch: { type: 'boolean' }, reply: { type: ['string', 'null'] } }, { shouldDispatch: false, reply: null }],
 ] as const) {
   test(`Head ${name} declaration supports configured formats, never execution history`, async t => {
     const decision = { id: 'call', type: 'function', function: { name, arguments: JSON.stringify(args) } };

@@ -80,8 +80,7 @@ async function scriptedModel(waitForReviewSlot: () => Promise<void>) {
           attempts.set(key, attempt);
           assert.equal(attempt, 1, 'One model request per Head decision');
           assert.ok(head.context.messages.every(entry => entry.sequence < head!.message.sequence), 'Current message is not duplicated in Head history');
-          assert.deepEqual(names, stage === 'relevance' ? ['pet_head_ignore', 'pet_head_route_dispatch'] : ['pet_head_dispatch']);
-          assert.deepEqual(input.tool_choice, stage === 'relevance' ? 'required' : { type: 'function', function: { name: 'pet_head_dispatch' } });
+          assert.deepEqual(input.tool_choice, names.length > 1 ? 'required' : { type: 'function', function: { name: 'pet_head_respond' } });
           assert.equal(input.response_format, undefined);
           if (head.pet.petId === 'roundtable-being' && head.message.body.includes('RESULT_2_roundtable-language')) {
             assert.equal(head.message.body, peerReport);
@@ -98,7 +97,7 @@ async function scriptedModel(waitForReviewSlot: () => Promise<void>) {
           if (stage === 'dispatch' || !eligible) decisions.push({ petId: head.pet.petId, channelId: head.message.channelId, messageId: head.message.messageId, action,
             mentioned: head.addressed === true });
           call = stage === 'relevance' ? headRouteFixture(eligible)
-            : { name: 'pet_head_dispatch', args: { shouldDispatch: eligible, reply: null } };
+            : { name: 'pet_head_respond', args: { shouldDispatch: eligible, reply: null } };
         } else {
           const all = input.messages.map(message => text(message.content)).join('\n');
           const envelope = readChannelEnvelope(input.messages, text);

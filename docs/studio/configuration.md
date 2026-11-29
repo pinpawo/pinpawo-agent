@@ -344,11 +344,12 @@ ignores acknowledgement-only chatter while allowing useful peer contributions.
 
 Pet Head uses Function Calling for both stages, regardless of the resolved
 profile's structured-output method elsewhere. The model must return exactly one
-valid call in each stage. The first chooses `pet_head_ignore` or
-`pet_head_route_dispatch`; a verified mention starts at the second stage.
-The second uses `pet_head_dispatch` to write the decision into ephemeral graph
-state. LangGraph executes the tool and validates its schema before Studio replies
-or dispatches. The message graph has no checkpointer. On a failed decision, the Head does not dispatch;
+valid call per model request. The first chooses `pet_head_ignore` or
+`pet_head_handle_message`; a verified mention starts at the second stage.
+The second can call `pet_head_read_session` once when more progress evidence is needed,
+then use the result from ephemeral graph state. `pet_head_respond` directly requests
+submission of the original message, posts a reply, or does both or neither. LangGraph
+runs the tools and validates their input. The message graph has no checkpointer. On a failed decision, the Head does not dispatch;
 it posts a plain error linked to the original human message or to a relevant Pet
 request whose dispatch decision failed. The Head does not repair output, retry,
 or switch formats. Choose a model that supports named tool calls for the Head.

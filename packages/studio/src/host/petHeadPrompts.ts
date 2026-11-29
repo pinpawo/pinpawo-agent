@@ -45,7 +45,7 @@ function headMessages(input: HeadInput, rules: string[], execution?: Pick<HeadDi
       addressed: input.addressed === true,
       ...(tasks?.length ? { tasks } : {}),
       ...(activeSource ? { activeSource: publicMessage(activeSource) } : {}),
-      ...(session ? { session } : {}),
+      ...(session !== undefined ? { session } : {}),
     })],
   ];
 }
@@ -61,6 +61,7 @@ export function headDispatchMessages(input: HeadDispatchInput): Array<[string, s
   return headMessages(input, [
     'The current message is relevant. Use the original message, what it references, and the known state of the work to understand what the user expects. Do not replace requested work with a reply just because you can explain it or sketch a result now.',
     'A progress question or background information alone is not a request for more work. Do not submit a stop or wait request as work, or start conditional work before its stated condition is verified.',
+    'Read Session progress only if you need more evidence about ongoing work. If the read returns no snapshot, report only what is already known; a missing snapshot does not prevent submitting requested work.',
     'For progress, report only verified facts about the work the user is asking about. Queued work has not started; waiting for approval and submitting an approval answer are not evidence of completion. A plan may describe earlier work. If you cannot tell which work a fact belongs to, do not use it as evidence about this request.',
     'Reply in the language of the current message. Keep a direct answer or acknowledgement brief; for a bare mention, thanks, acknowledgement or context with no request, use null. Respect explicit requests not to reply. Never claim the requested work was accepted, queued, started, stopped or done in this reply; the runtime handles submission separately. Do not address another Pet in a peer reply.',
   ], input);

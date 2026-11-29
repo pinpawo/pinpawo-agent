@@ -4,7 +4,7 @@ import { toJsonSchema, Validator } from '@langchain/core/utils/json_schema';
 import { buildModel } from 'pinpawo/host-runtime';
 import test from 'node:test';
 import { bindPetHeadChannel, createPetHead, isHeadAddressed, type HeadMessage, type PetHeadChannel } from './petHead';
-import { createHeadModel } from './petHeadModel';
+import { createHeadModel, createHeadResponseTools } from './petHeadModel';
 import type { StudioModelEndpoint } from '../studioContract';
 import type { StudioPetRegistration } from '../types';
 import type { StudioEvent, StudioEventHandler, StudioEventSubscriptionFilter } from '../studioContract';
@@ -251,9 +251,9 @@ test('Head prompt keeps its prefix stable and sends ten prior public messages pl
   assert.equal(JSON.parse(inWindow[1]![1]).addressed, false);
 });
 const raw = (value: unknown) => new AIMessage(JSON.stringify(value));
-const relevanceName = 'pet_head_route_dispatch';
+const relevanceName = 'pet_head_handle_message';
 const ignoreName = 'pet_head_ignore';
-const dispatchName = 'pet_head_dispatch';
+const dispatchName = 'pet_head_respond';
 const route = (relevant: boolean) => tool({}, relevant ? relevanceName : ignoreName);
 const response = (decision: { shouldDispatch: boolean; reply: string | null }) => tool(decision, dispatchName);
 const tool = (args: Record<string, unknown>, name = relevanceName) => new AIMessage({ content: '', tool_calls: [{ name, args, id: 'head-call' }] });
@@ -284,17 +284,20 @@ function mockEndpoint(outputs: unknown[], method?: StudioModelEndpoint['structur
     factory: () => factory, factoryCalls: () => factoryCalls };
 }
 
+const readSessionName = 'pet_head_read_session';
+const responseTools = createHeadResponseTools({ readSession: async () => assert.fail('model must not run tools'), respond: async () => assert.fail('model must not run tools') });
+
 const contracts = [
   { name: dispatchName, invoke: 'chooseResponse', value: { shouldDispatch: true, reply: null },
     invalid: [{ shouldDispatch: true }, { shouldDispatch: true, reply: 42 }, { shouldDispatch: true, reply: null, intent: 'rewritten work' }] },
 ] as const;
 
-test('dispatch binds only its decision tool regardless of preset', async () => {
+test('response binds function calling regardless of preset', async () => {
   for (const contract of contracts) for (const method of [undefined, 'functionCalling', 'jsonMode', 'jsonSchema'] as const) {
     const mock = mockEndpoint([tool(contract.value, contract.name)], method);
     const signal = new AbortController().signal;
     const model = createHeadModel(() => mock.endpoint);
-    assert.deepEqual((await model[contract.invoke](decisionInput, signal)).tool_calls?.[0]?.args, contract.value);
+    assert.deepEqual((await model[contract.invoke](decisionInput, signal, responseTools)).tool_calls?.[0]?.args, contract.value);
     assert.deepEqual(mock.factory(), { maxRetries: 0, preferDeterministic: true, streaming: false });
     assert.deepEqual(mock.binding(), { names: [contract.name], options: { tool_choice: contract.name } });
     assert.deepEqual(mock.calls.map(call => call.mode), ['bound']);
@@ -312,13 +315,12 @@ test('dispatch rejects invalid structured declarations exactly once', async () =
   for (const contract of contracts) {
     const valid = tool(contract.value, contract.name);
     const bad = [
-      tool(contract.value, 'other'),
       raw(contract.value),
     ];
     for (const output of bad) {
       const mock = mockEndpoint([output, valid]);
       const model = createHeadModel(() => mock.endpoint);
-      await assert.rejects(model[contract.invoke](decisionInput, new AbortController().signal));
+      await assert.rejects(model[contract.invoke](decisionInput, new AbortController().signal, responseTools));
       assert.deepEqual(mock.calls.map(call => call.mode), ['bound']);
     }
   }
@@ -331,6 +333,10 @@ test('failure at either model stage publishes a safe error for the originating m
     [[new AIMessage({content:'', tool_calls:[{ name: relevanceName, args: {} }, { name: ignoreName, args: {} }]})], 1],
     [[route(true), tool({ shouldDispatch: true, reply: 'Not admitted.', timing: 'interrupt' }, dispatchName)], 2],
     [[route(true), tool({ shouldDispatch: true }, dispatchName)], 2],
+    [[route(true), tool({ shouldDispatch: true, reply: null }, 'wrong_tool')], 2],
+    [[route(true), new AIMessage({ content: '', tool_calls: [
+      { name: dispatchName, args: { shouldDispatch: true, reply: null } }, { name: readSessionName, args: {} },
+    ] })], 2],
     [[route(true), tool({ shouldDispatch: true, reply: 42 }, dispatchName)], 2],
   ] as const) {
     const mock = mockEndpoint([...outputs]);
@@ -421,7 +427,7 @@ test('A JSON-mode DeepSeek preset still sends only the named Head decision tool'
       usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
   });
   const head = createHeadModel(() => nativeEndpoint('openai-compatible', 'deepseek-flash', 'jsonMode', 'https://gateway.test/v1'));
-  for (const { invoke, value } of contracts) assert.deepEqual((await head[invoke](decisionInput, new AbortController().signal)).tool_calls?.[0]?.args, value);
+  for (const { invoke, value } of contracts) assert.deepEqual((await head[invoke](decisionInput, new AbortController().signal, responseTools)).tool_calls?.[0]?.args, value);
   assert.equal(count, contracts.length);
 });
 
@@ -484,17 +490,16 @@ test('native Anthropic accepts exactly one tool for the stage and does not repai
     const declaration = (id: string, name: string = contract.name) => ({ type: 'tool_use', id, name, input: contract.value });
     content = [declaration('valid')];
     stopReason = 'tool_use';
-    assert.deepEqual((await head[contract.invoke](decisionInput, signal)).tool_calls?.[0]?.args, contract.value);
+    assert.deepEqual((await head[contract.invoke](decisionInput, signal, responseTools)).tool_calls?.[0]?.args, contract.value);
     let attempts = 1;
     for (const [blocks, stop] of [
       [[{ type: 'text', text: JSON.stringify(contract.value) }], 'end_turn'],
-      [[declaration('wrong', 'wrong_tool')], 'tool_use'],
       [[declaration('first'), declaration('second')], 'tool_use'],
       [[declaration('refused')], 'refusal'],
       [[declaration('truncated')], 'max_tokens'],
     ] as const) {
       content = [...blocks]; stopReason = stop;
-      await assert.rejects(head[contract.invoke](decisionInput, signal));
+      await assert.rejects(head[contract.invoke](decisionInput, signal, responseTools));
       assert.equal(calls.length, start + ++attempts);
     }
     for (const body of calls.slice(start)) {
@@ -529,48 +534,59 @@ test('a canonical mention establishes relevance, not dispatch; a label or quotat
   assert.deepEqual(calls, [['dispatch', true], ['relevance', false]]);
 });
 
-test('only relevant input reads task facts and a missing Session does not prevent dispatch', async () => {
-  const calls: string[] = [];
-  const source = message('1', { body: 'Do A.' });
-  const handle = createPetHead({
-    pet: pet('a'),
-    channel: { subscribe: () => () => {},
-      readContext: async () => ({ messages: [] }),
-      readMessage: async (_, id) => { assert.equal(id, source.messageId); calls.push('source'); return source; },
-      readBoundSessionId: async () => { calls.push('binding'); return 'session'; },
-      dispatch: async (_, id, _signal, sessionId) => { assert.equal(id, '3'); assert.equal(sessionId, 'session'); calls.push('submit'); },
-      reply: async (_, _id, text) => { assert.equal(text, 'A is done.'); calls.push('reply'); },
-    },
-    chooseRoute: async input => {
-      assert.equal('tasks' in input, false);
-      calls.push('relevance');
-      return route(input.message.messageId === '3');
-    },
-    readExecution: target => {
-      assert.deepEqual(target, { sessionId: 'session', scope: { namespace: 'channel', id: source.channelId } });
-      calls.push('readExecution');
-      return { active: { dispatchId: 'dispatch-a-answer', enqueuedAt: '', resumesDispatchId: 'dispatch-a', sourceMessageId: source.messageId },
-        queued: [], recent: [{ dispatchId: 'dispatch-b-answer', state: 'completed',
-          resumesDispatchId: 'dispatch-b', sourceMessageId: 'older-message' }] };
-    },
-    readSession: async id => {
-      assert.equal(id, 'session');
-      calls.push('readSession');
-      throw new Error('Session unavailable');
-    },
-    chooseResponse: async input => {
-      assert.deepEqual(input.tasks, [
-        { messageId: '1', status: 'running', kind: 'review-answer' },
-        { messageId: 'older-message', status: 'completed', kind: 'review-answer' },
-      ]);
-      assert.equal(input.activeSource, source);
-      assert.equal(input.session, undefined);
-      calls.push('decision');
-      return response({ shouldDispatch: true, reply: 'A is done.' });
-    },
-  });
-  const signal = new AbortController().signal;
-  await handle(message('2'), signal);
-  await handle(message('3'), signal);
-  assert.deepEqual(calls, ['relevance', 'relevance', 'binding', 'readExecution', 'readSession', 'source', 'decision', 'submit', 'reply']);
+test('Session progress is read once, only on request; a missing snapshot does not prevent submission', async () => {
+  for (const mode of ['submit', 'progress', 'both'] as const) {
+    const calls: string[] = [];
+    const source = message('1', { body: 'Do A.' });
+    const handle = createPetHead({
+      pet: pet('a'),
+      channel: { subscribe: () => () => {},
+        readContext: async () => ({ messages: [] }),
+        readMessage: async (_, id) => { assert.equal(id, source.messageId); calls.push('source'); return source; },
+        readBoundSessionId: async () => { calls.push('binding'); return 'session'; },
+        dispatch: async (_, id, _signal, sessionId) => { assert.equal(id, '3'); assert.equal(sessionId, 'session'); calls.push('submit'); },
+        reply: async (_, _id, text) => { assert.equal(text, 'Progress reply'); calls.push('reply'); },
+      },
+      chooseRoute: async input => {
+        assert.equal('tasks' in input, false);
+        calls.push('relevance');
+        return route(input.message.messageId === '3');
+      },
+      readExecution: target => {
+        assert.deepEqual(target, { sessionId: 'session', scope: { namespace: 'channel', id: source.channelId } });
+        calls.push('readExecution');
+        return { active: { dispatchId: 'dispatch-a-answer', enqueuedAt: '', resumesDispatchId: 'dispatch-a', sourceMessageId: source.messageId },
+          queued: [], recent: [{ dispatchId: 'dispatch-b-answer', state: 'completed',
+            resumesDispatchId: 'dispatch-b', sourceMessageId: 'older-message' }] };
+      },
+      readSession: async id => {
+        assert.equal(id, 'session');
+        calls.push('readSession');
+        if (mode === 'both') throw new Error('Session unavailable');
+        return { session: { sessionId: id, currentPlan: { items: [{ task: 'Verified milestone', status: 'completed' }] } } } as Awaited<ReturnType<import('pinpawo/host-runtime').PetSessionPort['snapshot']>>;
+      },
+      chooseResponse: async input => {
+        assert.deepEqual(input.tasks, [
+          { messageId: '1', status: 'running', kind: 'review-answer' },
+          { messageId: 'older-message', status: 'completed', kind: 'review-answer' },
+        ]);
+        assert.equal(input.activeSource, source);
+        if (input.canReadSession) {
+          assert.equal(input.session, undefined);
+          calls.push('choose');
+          return mode === 'submit' ? response({ shouldDispatch: true, reply: null }) : tool({}, readSessionName);
+        }
+        assert.deepEqual(input.session, mode === 'progress'
+          ? { activeRunState: null, recordedPlan: [{ description: 'Verified milestone', status: 'completed' }] } : null);
+        calls.push('respond');
+        return response({ shouldDispatch: mode === 'both', reply: 'Progress reply' });
+      },
+    });
+    const signal = new AbortController().signal;
+    await handle(message('2'), signal);
+    await handle(message('3'), signal);
+    const prefix = ['relevance', 'relevance', 'binding', 'readExecution', 'source', 'choose'];
+    assert.deepEqual(calls, [...prefix, ...(mode === 'submit' ? ['submit']
+      : ['readSession', 'respond', ...(mode === 'both' ? ['submit'] : []), 'reply'])]);
+  }
 });

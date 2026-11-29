@@ -1,9 +1,9 @@
 import { AIMessage } from '@langchain/core/messages';
-import { tool } from '@langchain/core/tools';
+import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command, END } from '@langchain/langgraph';
 import { z } from 'zod';
 import type { StudioModelEndpoint } from '../studioContract';
-import type { HeadDispatchInput, HeadInput } from './petHead';
+import type { HeadDispatchInput, HeadInput, HeadResponse } from './petHead';
 import { headDispatchMessages, headRelevanceMessages } from './petHeadPrompts';
 
 export type HeadRelevanceDiagnostic = {
@@ -17,24 +17,35 @@ export const headRouteTools = [
     description: 'End without responding when the current message does not concern this Pet.',
     schema: z.object({}).strict(),
   }),
-  tool(() => new Command({ goto: 'dispatch' }), {
-    name: 'pet_head_route_dispatch',
-    description: 'Handle a message that concerns this Pet. Enter the next stage to decide how to respond; this does not enqueue work.',
+  tool(() => new Command({ goto: 'prepareResponse' }), {
+    name: 'pet_head_handle_message',
+    description: 'Handle a message that concerns this Pet. Let this Pet handle the message; this does not submit work.',
     schema: z.object({}).strict(),
   }),
 ];
 
-export const headDispatchTool = tool(decision => new Command({
-  update: { decision },
-  goto: 'applyDispatch',
-}), {
-  name: 'pet_head_dispatch',
-  description: 'Return how to handle the current message. Submit work for execution when the user needs it done, including continuing or revising earlier work. Answer or report what is known without submitting work if that satisfies the request. If both are needed, do both.',
-  schema: z.object({
-    shouldDispatch: z.boolean().describe('Whether to submit the original message for execution. True requests submission; it does not confirm acceptance, start, or completion.'),
-    reply: z.union([z.string(), z.null()]).describe('What to say to the user now, or null if no reply is needed. A reply can accompany submission.'),
-  }).strict(),
-});
+export function createHeadResponseTools<State>(handlers: {
+  readSession: (runtime: ToolRuntime<State>) => Promise<Command>;
+  respond: (response: HeadResponse, runtime: ToolRuntime<State>) => Promise<void>;
+}) {
+  const readSession = tool(async (_, runtime: ToolRuntime<State>) => handlers.readSession(runtime), {
+    name: 'pet_head_read_session',
+    description: 'Read the latest available Session progress for this Pet. Use when the user asks about ongoing work and the provided facts are not enough to answer accurately. This does not submit, stop, or change work.',
+    schema: z.object({}).strict(),
+  });
+  const respond = tool(async (response, runtime: ToolRuntime<State>) => {
+    await handlers.respond(response, runtime);
+    return new Command({ goto: END });
+  }, {
+    name: 'pet_head_respond',
+    description: 'Handle the current message. Submit work for execution when the user needs it done, including continuing or revising earlier work. Answer or report what is known without submitting work if that satisfies the request. If both are needed, do both.',
+    schema: z.object({
+      shouldDispatch: z.boolean().describe('Whether to submit the original message for execution. True requests submission; it does not confirm acceptance, start, or completion.'),
+      reply: z.union([z.string(), z.null()]).describe('What to say to the user now, or null if no reply is needed. A reply can accompany submission.'),
+    }).strict(),
+  });
+  return { readSession, respond };
+}
 
 export class HeadDecisionFailure extends Error {
   constructor(readonly code: string) { super('Invalid Pet Head model output.'); }
@@ -51,7 +62,7 @@ type HeadChatClient = ReturnType<NonNullable<StudioModelEndpoint['createChatMode
 
 async function requestToolCall(
   model: HeadChatClient,
-  tools: (typeof headRouteTools[number] | typeof headDispatchTool)[],
+  tools: (typeof headRouteTools[number] | ReturnType<typeof createHeadResponseTools>[keyof ReturnType<typeof createHeadResponseTools>])[],
   messages: Array<[string, string]>,
   signal: AbortSignal,
 ): Promise<AIMessage> {
@@ -61,8 +72,8 @@ async function requestToolCall(
   if (!AIMessage.isInstance(response)) throw new HeadDecisionFailure('malformed');
   const failure = failedFinish(response);
   if (failure) throw new HeadDecisionFailure(failure);
-  const calls = response.tool_calls ?? [];
-  if (response.invalid_tool_calls?.length || calls.length !== 1 || !tools.some(tool => tool.name === calls[0]!.name)) {
+  // ToolNode runs all calls it receives. This Graph permits exactly one per turn.
+  if (response.tool_calls?.length !== 1 || response.invalid_tool_calls?.length) {
     throw new HeadDecisionFailure('invalid_tool');
   }
   return response;
@@ -83,9 +94,9 @@ export function createHeadModel(resolve: () => StudioModelEndpoint) {
     return requestToolCall(client(), headRouteTools, headRelevanceMessages(input), signal);
   }
 
-  async function chooseResponse(input: HeadDispatchInput, signal: AbortSignal): Promise<AIMessage> {
+  async function chooseResponse(input: HeadDispatchInput, signal: AbortSignal, tools: ReturnType<typeof createHeadResponseTools>): Promise<AIMessage> {
     signal.throwIfAborted();
-    return requestToolCall(client(), [headDispatchTool], headDispatchMessages(input), signal);
+    return requestToolCall(client(), input.canReadSession ? [tools.readSession, tools.respond] : [tools.respond], headDispatchMessages(input), signal);
   }
 
   return { chooseRoute, chooseResponse };

@@ -4,7 +4,7 @@ import { toJsonSchema, Validator } from '@langchain/core/utils/json_schema';
 import { buildModel } from 'pinpawo/host-runtime';
 import test from 'node:test';
 import { bindPetHeadChannel, createPetHead, isHeadAddressed, type HeadMessage, type PetHeadChannel } from './petHead';
-import { createHeadModel, createHeadResponseTools } from './petHeadModel';
+import { createHeadModel, createHeadResponseTools, createHeadRouteTools } from './petHeadModel';
 import type { StudioModelEndpoint } from '../studioContract';
 import type { StudioPetRegistration } from '../types';
 import type { StudioEvent, StudioEventHandler, StudioEventSubscriptionFilter } from '../studioContract';
@@ -225,9 +225,9 @@ test('Head prompt keeps its prefix stable and sends ten prior public messages pl
   const model = createHeadModel(() => mock.endpoint);
   const signal = new AbortController().signal;
   const base = { pet: pet('a'), description: 'Reviewer', message: current, context, addressed: true };
-  await model.chooseRoute(base, signal);
+  await model.chooseRoute(base, signal, routeTools);
   await model.chooseRoute({ ...base, message: { ...current, replyTo: '15' },
-    context: { ...context, referencedMessage: history[14] }, addressed: false }, signal);
+    context: { ...context, referencedMessage: history[14] }, addressed: false }, signal, routeTools);
   const [system, [, wire]] = mock.calls[0]!.messages as Array<[string, string]>;
   const inWindow = mock.calls[1]!.messages as Array<[string, string]>;
   assert.deepEqual(system, inWindow[0], 'a mention and different reference cannot change the system/cache prefix');
@@ -284,6 +284,7 @@ function mockEndpoint(outputs: unknown[], method?: StudioModelEndpoint['structur
     factory: () => factory, factoryCalls: () => factoryCalls };
 }
 
+const routeTools = createHeadRouteTools(() => assert.fail('model must not run tools'));
 const readSessionName = 'pet_head_read_session';
 const responseTools = createHeadResponseTools({ readSession: async () => assert.fail('model must not run tools'), respond: async () => assert.fail('model must not run tools') });
 
@@ -337,7 +338,16 @@ test('failure at either model stage publishes a safe error for the originating m
     [[route(true), new AIMessage({ content: '', tool_calls: [
       { name: dispatchName, args: { shouldDispatch: true, reply: null } }, { name: readSessionName, args: {} },
     ] })], 2],
+    [[route(true), new AIMessage({ content: '',
+      tool_calls: [{ name: dispatchName, args: { shouldDispatch: true, reply: null }, id: 'valid' }],
+      invalid_tool_calls: [{ name: 'pet_head_read_session', args: '{', id: 'invalid' }],
+    })], 2],
     [[route(true), tool({ shouldDispatch: true, reply: 42 }, dispatchName)], 2],
+    ...([{ finish_reason: 'length' }, { finish_reason: 'content_filter' },
+      { stop_reason: 'max_tokens' }, { stop_reason: 'refusal' }].map(response_metadata => [
+      [route(true), new AIMessage({ content: '', response_metadata,
+        tool_calls: [{ name: dispatchName, args: { shouldDispatch: true, reply: null }, id: 'partial' }] })], 2,
+    ] as const)),
   ] as const) {
     const mock = mockEndpoint([...outputs]);
     const notices: Array<{ petId: string; sourceId: string; body: string }> = [];
@@ -388,7 +398,7 @@ test('abort before or during relevance provider work prevents selection', async 
     const mock = mockEndpoint([() => { controller.abort(); return route(true); }]);
     if (before) controller.abort();
     const model = createHeadModel(() => mock.endpoint);
-    await assert.rejects(model.chooseRoute(decisionInput, controller.signal));
+    await assert.rejects(model.chooseRoute(decisionInput, controller.signal, routeTools));
     assert.equal(mock.calls.length, before ? 0 : 1);
   }
 });

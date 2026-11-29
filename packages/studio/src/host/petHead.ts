@@ -1,13 +1,13 @@
 import { addAbortListener } from 'node:events';
 import { type AIMessage } from '@langchain/core/messages';
 import { ToolInputParsingException } from '@langchain/core/tools';
-import { Annotation, Command, END, START, StateGraph, isCommand, type LangGraphRunnableConfig } from '@langchain/langgraph';
+import { Annotation, Command, END, START, StateGraph, type LangGraphRunnableConfig } from '@langchain/langgraph';
 import { ToolNode } from '@langchain/langgraph/prebuilt';
 import type { Deliverable } from '@pinpawo/agent-contracts';
 import type { PetDispatchExecution, PetDispatchPort, PetSessionPort } from 'pinpawo/host-runtime';
 import type { Studio, StudioModelEndpoint } from '../studioContract';
 import type { StudioPetRegistration } from '../types';
-import { createHeadModel, createHeadResponseTools, headRouteTools, HeadDecisionFailure, type HeadRelevanceDiagnostic } from './petHeadModel';
+import { createHeadModel, createHeadResponseTools, createHeadRouteTools, HeadDecisionFailure, type HeadRelevanceDiagnostic } from './petHeadModel';
 
 /** The committed Timeline message as seen by a Pet. */
 export type HeadMessage = {
@@ -150,7 +150,7 @@ export function createPetHead(options: {
   channel: PetHeadChannel;
   readExecution: PetDispatchPort['readExecution'];
   readSession?: ReadSession;
-  chooseRoute: (input: HeadInput, signal: AbortSignal) => Promise<AIMessage>;
+  chooseRoute: ReturnType<typeof createHeadModel>['chooseRoute'];
   onDiagnostic?: (event: HeadRelevanceDiagnostic) => void;
   chooseResponse: ReturnType<typeof createHeadModel>['chooseResponse'];
 }): (message: HeadMessage, signal: AbortSignal) => Promise<void> {
@@ -161,7 +161,6 @@ export function createPetHead(options: {
     boundSessionId: Annotation<string | undefined>(),
     responseInput: Annotation<HeadDispatchInput>(),
   });
-  const routeTools = new ToolNode<typeof State.State>(headRouteTools, { handleToolErrors: false });
   type State = typeof State.State;
 
   function reportRoute(input: HeadInput, outcome: HeadRelevanceDiagnostic['outcome'], code?: string) {
@@ -263,6 +262,8 @@ export function createPetHead(options: {
     if (failures.length) throw new HeadResponseFailure(`Pet Head processing failed: ${failures.join(', ')}.`);
   }
 
+  const routeTools = createHeadRouteTools(reportRoute);
+  const routeToolNode = new ToolNode<State>(routeTools, { handleToolErrors: false });
   const responseTools = createHeadResponseTools<State>({
     async readSession({ state: { responseInput, boundSessionId }, signal }) {
       const session = boundSessionId && options.readSession
@@ -280,16 +281,12 @@ export function createPetHead(options: {
 
   const graph = new StateGraph({ stateSchema: State, input: InputState })
     .addNode('relevance', async ({ input }, { signal }) => {
-      const response = await withDecisionError(input, 'relevance', signal!, () => options.chooseRoute(input, signal!));
+      const response = await withDecisionError(input, 'relevance', signal!, () => options.chooseRoute(input, signal!, routeTools));
       return { messages: [response] };
     })
-    .addNode('routeTools', async (state: State, config: LangGraphRunnableConfig) => {
-      const output = await withDecisionError(state.input, 'relevance', config.signal!, () => routeTools.invoke(state, config));
-      const ignored = Array.isArray(output) && output.some(command =>
-        isCommand(command) && Array.isArray(command.goto) && command.goto.includes(END));
-      reportRoute(state.input, ignored ? 'unrelated' : 'related');
-      return output;
-    }, { ends: ['prepareResponse', END] })
+    .addNode('routeTools', (state: State, config: LangGraphRunnableConfig) =>
+      withDecisionError(state.input, 'relevance', config.signal!, () => routeToolNode.invoke(state, config)),
+    { ends: ['prepareResponse', END] })
     .addNode('prepareResponse', prepareResponse)
     .addNode('chooseResponse', async ({ input, responseInput }, { signal }) => {
       const response = await withDecisionError(input, 'dispatch', signal!,

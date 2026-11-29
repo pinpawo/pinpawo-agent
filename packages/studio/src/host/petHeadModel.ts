@@ -1,7 +1,8 @@
-import { AIMessage } from '@langchain/core/messages';
+import type { AIMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command, END } from '@langchain/langgraph';
 import { z } from 'zod';
+import { incompleteToolResponse } from 'pinpawo/host-runtime';
 import type { StudioModelEndpoint } from '../studioContract';
 import type { HeadDispatchInput, HeadInput, HeadResponse } from './petHead';
 import { headDispatchMessages, headRelevanceMessages } from './petHeadPrompts';
@@ -11,18 +12,28 @@ export type HeadRelevanceDiagnostic = {
   outcome: 'related' | 'unrelated' | 'error'; attempts: number; code?: string;
 };
 
-export const headRouteTools = [
-  tool(() => new Command({ goto: END }), {
-    name: 'pet_head_ignore',
-    description: 'End without responding when the current message does not concern this Pet.',
-    schema: z.object({}).strict(),
-  }),
-  tool(() => new Command({ goto: 'prepareResponse' }), {
-    name: 'pet_head_handle_message',
-    description: 'Handle a message that concerns this Pet. Let this Pet handle the message; this does not submit work.',
-    schema: z.object({}).strict(),
-  }),
-];
+export function createHeadRouteTools(
+  report: (input: HeadInput, outcome: 'unrelated' | 'related') => void,
+) {
+  return [
+    tool((_, { state: { input } }: ToolRuntime<{ input: HeadInput }>) => {
+      report(input, 'unrelated');
+      return new Command({ goto: END });
+    }, {
+      name: 'pet_head_ignore',
+      description: 'End without responding when the current message does not concern this Pet.',
+      schema: z.object({}).strict(),
+    }),
+    tool((_, { state: { input } }: ToolRuntime<{ input: HeadInput }>) => {
+      report(input, 'related');
+      return new Command({ goto: 'prepareResponse' });
+    }, {
+      name: 'pet_head_handle_message',
+      description: 'Handle a message that concerns this Pet. This does not submit work.',
+      schema: z.object({}).strict(),
+    }),
+  ];
+}
 
 export function createHeadResponseTools<State>(handlers: {
   readSession: (runtime: ToolRuntime<State>) => Promise<Command>;
@@ -51,26 +62,20 @@ export class HeadDecisionFailure extends Error {
   constructor(readonly code: string) { super('Invalid Pet Head model output.'); }
 }
 
-function failedFinish(message: AIMessage): 'truncated' | 'refusal' | undefined {
-  const { finish_reason, stop_reason } = message.response_metadata;
-  const reason = finish_reason ?? stop_reason;
-  if (reason === 'length' || reason === 'max_tokens') return 'truncated';
-  if (reason === 'content_filter' || reason === 'refusal' || reason === 'safety') return 'refusal';
-}
-
+type HeadRouteTools = ReturnType<typeof createHeadRouteTools>;
+type HeadResponseTools = ReturnType<typeof createHeadResponseTools>;
 type HeadChatClient = ReturnType<NonNullable<StudioModelEndpoint['createChatModel']>>;
 
 async function requestToolCall(
   model: HeadChatClient,
-  tools: (typeof headRouteTools[number] | ReturnType<typeof createHeadResponseTools>[keyof ReturnType<typeof createHeadResponseTools>])[],
+  tools: (HeadRouteTools[number] | HeadResponseTools[keyof HeadResponseTools])[],
   messages: Array<[string, string]>,
   signal: AbortSignal,
 ): Promise<AIMessage> {
   if (!model.bindTools) throw new Error('The configured Pet Head model cannot bind tools.');
   const response = await model.bindTools(tools, { tool_choice: tools.length === 1 ? tools[0]!.name : 'required' }).invoke(messages, { signal });
   signal.throwIfAborted();
-  if (!AIMessage.isInstance(response)) throw new HeadDecisionFailure('malformed');
-  const failure = failedFinish(response);
+  const failure = incompleteToolResponse(response);
   if (failure) throw new HeadDecisionFailure(failure);
   // ToolNode runs all calls it receives. This Graph permits exactly one per turn.
   if (response.tool_calls?.length !== 1 || response.invalid_tool_calls?.length) {
@@ -89,12 +94,12 @@ export function createHeadModel(resolve: () => StudioModelEndpoint) {
     return cached = endpoint.createChatModel({ maxRetries: 0, preferDeterministic: true, streaming: false });
   }
 
-  async function chooseRoute(input: HeadInput, signal: AbortSignal): Promise<AIMessage> {
+  async function chooseRoute(input: HeadInput, signal: AbortSignal, tools: HeadRouteTools): Promise<AIMessage> {
     signal.throwIfAborted();
-    return requestToolCall(client(), headRouteTools, headRelevanceMessages(input), signal);
+    return requestToolCall(client(), tools, headRelevanceMessages(input), signal);
   }
 
-  async function chooseResponse(input: HeadDispatchInput, signal: AbortSignal, tools: ReturnType<typeof createHeadResponseTools>): Promise<AIMessage> {
+  async function chooseResponse(input: HeadDispatchInput, signal: AbortSignal, tools: HeadResponseTools): Promise<AIMessage> {
     signal.throwIfAborted();
     return requestToolCall(client(), input.canReadSession ? [tools.readSession, tools.respond] : [tools.respond], headDispatchMessages(input), signal);
   }

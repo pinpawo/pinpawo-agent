@@ -158,7 +158,24 @@ export function createPetHead(options: {
     if (signal.aborted) return;
     const base = { pet: options.pet, ...(options.description ? { description: options.description } : {}), message, context };
     const input = { ...base, addressed: isHeadAddressed(base) };
-    if (!input.addressed && !(await options.assessRelevance(input, signal)).relevant) return;
+    const peer = message.author.kind === 'pet';
+    const decide = async <Result>(kind: 'relevance' | 'dispatch', run: () => Promise<Result>): Promise<Result> => {
+      try {
+        return await run();
+      } catch (error) {
+        // Don't announce a failed relevance check for another Pet's unsolicited message.
+        if (!signal.aborted && (!peer || kind === 'dispatch')) {
+          try {
+            await options.channel.reply(options.pet.petId, message.messageId,
+              '这条消息处理失败，未提交执行。', signal, peer ? { preventPetMentions: true } : undefined);
+          } finally {
+            throw error;
+          }
+        }
+        throw error;
+      }
+    };
+    if (!input.addressed && !(await decide('relevance', () => options.assessRelevance(input, signal))).relevant) return;
     if (signal.aborted) return;
 
     const boundSessionId = await options.channel.readBoundSessionId?.(options.pet.petId);
@@ -192,8 +209,8 @@ export function createPetHead(options: {
       }
     }
     if (signal.aborted) return;
-    const decision = await options.decideDispatch({ ...input, ...(tasks.length ? { tasks } : {}),
-      ...(activeSource ? { activeSource } : {}), ...(session ? { session } : {}) }, signal);
+    const decision = await decide('dispatch', () => options.decideDispatch({ ...input, ...(tasks.length ? { tasks } : {}),
+      ...(activeSource ? { activeSource } : {}), ...(session ? { session } : {}) }, signal));
     if (signal.aborted) return;
     let reply = decision.reply?.trim() ?? '';
     let dispatchFailure: string | undefined;
@@ -212,7 +229,6 @@ export function createPetHead(options: {
     }
     let replyFailed = false;
     if (reply) {
-      const peer = message.author.kind === 'pet';
       try {
         await options.channel.reply(options.pet.petId, message.messageId, reply, signal, peer ? { preventPetMentions: true } : undefined);
       } catch { replyFailed = true; }

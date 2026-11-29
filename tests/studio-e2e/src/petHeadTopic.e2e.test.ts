@@ -43,6 +43,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
   let duringDecision: (() => void) | undefined;
   const finalA = 'This is A’s official result.';
   const canonicalDecisions: HeadDispatchInput[] = [];
+  const invalid = '[@alpha](participant:pet:alpha) Invalid Head decision.';
   const held = '[@alpha](participant:pet:alpha) Hold Head judgment through close.';
   const factoryCalls: number[] = [];
   const decisionClients: Array<{ body: string; client: number }> = [];
@@ -80,6 +81,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
               ? { relevant: [startA, mixed, held, progress, direct].includes(message.body) }
               : { shouldDispatch: dispatch, reply: reply || null };
             assert.equal(schema.safeParse(parsed).success, true);
+            if (message.body === invalid) return { raw: new AIMessage('upstream details should not be published'), parsed };
             return { raw: new AIMessage({ content: '', tool_calls: [{ name: options.name, args: parsed }] }), parsed };
           },
         };
@@ -447,6 +449,14 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     await waitFor(() => handled.includes(late.messageId));
     assert.equal(admissions.length, 1, 'the canceled decision never dispatches');
     assert.equal(replyFor(late.messageId), undefined, 'the canceled decision never publishes');
+    const failed = await post(invalid);
+    await waitFor(() => handled.includes(failed.messageId) && !!replyFor(failed.messageId));
+    assert.match(headFailures.get(failed.messageId) ?? '', /Invalid Pet Head dispatch judgment/);
+    assert.equal(admissions.length, 1, 'an invalid call never starts or queues work');
+    const failureNotices = (await channel.service.readContext(human, ownerChannelId, { limit: 100 })).messages
+      .filter(item => item.author.kind === 'pet' && item.replyTo === failed.messageId);
+    assert.deepEqual(failureNotices.map(item => ({ body: item.body, externalRef: item.externalRef })),
+      [{ body: '这条消息处理失败，未提交执行。', externalRef: `head-reply:${failed.messageId}` }]);
     for (const offline of ['queued before alpha closes', 'sent while alpha is closed']) {
       assert.ok(!decisions.alpha!.includes(offline), 'no replay into the reopened Head');
       assert.ok(!deliveries.alpha!.includes(offline), 'closed subscription does not receive offline input');

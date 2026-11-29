@@ -346,8 +346,10 @@ Pet Head uses Function Calling for both stages, regardless of the resolved
 profile's structured-output method elsewhere. The model must return exactly one
 valid call to the stage's decision tool: `pet_head_relevance` or
 `pet_head_dispatch`. These tools return a decision; Studio validates the arguments
-before it replies or dispatches. The Head does not repair output, retry, or switch
-formats. Choose a model that supports named tool calls for the Head.
+before it replies or dispatches. On a failed decision, the Head does not dispatch;
+it posts a plain error linked to the original human message or to a relevant Pet
+request whose dispatch decision failed. The Head does not repair output, retry,
+or switch formats. Choose a model that supports named tool calls for the Head.
 
 Safe `pet.head.relevance` diagnostics identify Pet, Channel, source message,
 outcome (`related`, `unrelated`, `error`), attempt count and a finite error code.

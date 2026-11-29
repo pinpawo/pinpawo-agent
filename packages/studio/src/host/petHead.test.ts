@@ -320,22 +320,24 @@ test('both contracts reject invalid structured declarations exactly once', async
   }
 });
 
-test('failure at either model stage produces no reply or admission', async () => {
+test('failure at either model stage publishes a safe error for the originating message without admission', async () => {
   for (const [outputs, expectedCalls] of [
     [[structured({ relevant: true, reply: 'Unexpected relevance text' })], 1],
     [[structured({ relevant: true }), structured({ shouldDispatch: true, reply: 'Not admitted.', timing: 'interrupt' }, dispatchName)], 2],
   ] as const) {
     const mock = mockEndpoint([...outputs]);
+    const notices: Array<{ petId: string; sourceId: string; body: string }> = [];
     const model = createHeadModel(() => mock.endpoint);
     const handle = createPetHead({ readExecution: emptyExecution, pet: pet('a'),
       channel: { subscribe: () => () => {}, readContext: async () => ({ messages: [] }),
-        reply: async () => assert.fail('invalid output cannot publish'),
+        reply: async (petId, sourceId, body) => { notices.push({ petId, sourceId, body }); },
         dispatch: async () => assert.fail('invalid output cannot admit work'),
       },
       assessRelevance: model.assessRelevance, decideDispatch: model.decideDispatch,
     });
     await assert.rejects(handle(message('2'), new AbortController().signal), /Invalid Pet Head/);
     assert.equal(mock.calls.length, expectedCalls);
+    assert.deepEqual(notices, [{ petId: 'a', sourceId: '2', body: '这条消息处理失败，未提交执行。' }]);
   }
 });
 

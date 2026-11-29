@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+
 import { headFixtureStage } from './headFixtureStage';
 import './isolateScenarioConfig';
 import { randomUUID } from 'node:crypto';
@@ -104,7 +106,7 @@ export async function runPetHeadTimelineTrial(input: {
         ]),
         plugins: [channel],
       },
-      modelProfiles: createTestModelProfiles({ ...input.model, apiKey: input.model.apiKey ?? 'scenario-only', timeoutMs, maxRetries: 0, structuredOutputMethod: 'jsonMode' }),
+      modelProfiles: createTestModelProfiles({ ...input.model, apiKey: input.model.apiKey ?? 'scenario-only', timeoutMs, maxRetries: 0 }),
       hostCapabilities: [{
         name: GENERAL_CAPABILITY_NAME,
         description: 'Read one synthetic record and report its units and verification receipt.',
@@ -265,8 +267,10 @@ export async function createDeterministicScenarioModel(): Promise<ScenarioModel 
         const names = input.tools?.map(entry => entry.function.name) ?? [];
         let content = '';
         let toolCall: { name: string; args: Record<string, unknown> } | undefined;
-        if (input.response_format?.type === 'json_object' && names.length === 0) {
-          content = JSON.stringify(headFixtureStage(input) === 'relevance' ? { relevant: true } : { shouldDispatch: true, reply: null });
+        if (names.some(name => name === 'pet_head_relevance' || name === 'pet_head_dispatch')) {
+          assert.equal(input.response_format, undefined);
+          const stage = headFixtureStage(input);
+          toolCall = { name: `pet_head_${stage}`, args: stage === 'relevance' ? { relevant: true } : { shouldDispatch: true, reply: null } };
         } else if (names.includes('plan_request')) {
           toolCall = { name: 'plan_request', args: { goal: 'Read the synthetic cobalt record and report its units and exact verification receipt.' } };
         } else if (names.includes('synthetic_lookup')) {

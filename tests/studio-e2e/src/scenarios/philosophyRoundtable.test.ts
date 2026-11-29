@@ -35,7 +35,6 @@ const peerReport = [
   '[@海德格尔](participant:pet:roundtable-being) 请独立核查上面完整报告的论证，列出至少一个证据缺口。',
 ].join('\n\n');
 type WireMessage = { role: string; content?: unknown; tool_call_id?: string; tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }> };
-type HeadWireMode = 'tool' | 'json';
 type WireRequest = { model: string; stream?: boolean; response_format?: { type: string }; tool_choice?: unknown; messages: WireMessage[]; tools?: Array<{ function: { name: string } }> };
 function text(content: unknown): string {
   return typeof content === 'string' ? content : Array.isArray(content)
@@ -50,7 +49,7 @@ async function until(predicate: () => boolean | Promise<boolean>) {
 }
 
 /** Script only model decisions/content. Runtime, queues, SQLite and session snapshots are production. */
-async function scriptedModel(mode: HeadWireMode, waitForReviewSlot: () => Promise<void>) {
+async function scriptedModel(waitForReviewSlot: () => Promise<void>) {
   const attempts = new Map<string, number>();
   const decisions: Array<{ petId: string; channelId: string; messageId: string; action: string; mentioned: boolean }> = [];
   const reviewed = new Map<string, ChannelEnvelope>();
@@ -82,13 +81,9 @@ async function scriptedModel(mode: HeadWireMode, waitForReviewSlot: () => Promis
           attempts.set(key, attempt);
           assert.equal(attempt, 1, 'One model request per Head decision');
           assert.ok(head.context.messages.every(entry => entry.sequence < head!.message.sequence), 'Current message is not duplicated in Head history');
-          if (mode === 'tool') {
-            assert.deepEqual(names, [name], 'Only the decision schema tool is bound');
-            assert.deepEqual(input.tool_choice, { type: 'function', function: { name } });
-          } else {
-            assert.deepEqual(names, []);
-            assert.deepEqual(input.response_format, { type: 'json_object' });
-          }
+          assert.deepEqual(names, [name], 'Only the decision schema tool is bound');
+          assert.deepEqual(input.tool_choice, { type: 'function', function: { name } });
+          assert.equal(input.response_format, undefined);
           if (head.pet.petId === 'roundtable-being' && head.message.body.includes('RESULT_2_roundtable-language')) {
             assert.equal(head.message.body, peerReport);
             assert.equal(head.addressed, true, 'Canonical mention survives the resident report Markdown');
@@ -104,8 +99,7 @@ async function scriptedModel(mode: HeadWireMode, waitForReviewSlot: () => Promis
           if (stage === 'dispatch' || !eligible) decisions.push({ petId: head.pet.petId, channelId: head.message.channelId, messageId: head.message.messageId, action,
             mentioned: head.addressed === true });
           const decision = stage === 'relevance' ? { relevant: eligible } : { shouldDispatch: eligible, reply: null };
-          if (mode === 'tool') call = { name, args: decision };
-          else content = JSON.stringify(decision);
+          call = { name, args: decision };
         } else {
           const all = input.messages.map(message => text(message.content)).join('\n');
           const envelope = readChannelEnvelope(input.messages, text);
@@ -174,12 +168,11 @@ async function scriptedModel(mode: HeadWireMode, waitForReviewSlot: () => Promis
     close: () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }) };
 }
 
-for (const mode of ['tool', 'json'] as const) {
-test(`manual three-Pet roundtable retains execution sessions and bounded ${mode} Head decisions`, { timeout: 120_000 }, async () => {
+test('manual three-Pet roundtable retains execution sessions and bounded Head tool decisions', { timeout: 120_000 }, async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'studio-roundtable-eval-'));
   let built: Awaited<ReturnType<typeof buildStudio>> | undefined;
   const completed = new Map<string, string[]>();
-  const model = await scriptedModel(mode, () => until(() => {
+  const model = await scriptedModel(() => until(() => {
     const petId = 'roundtable-being';
     const slot = built?.residentPets.get(petId)?.resident.dispatch.getQueueSnapshot();
     return (completed.get(petId)?.length ?? 0) === 2 && slot?.state === 'open' && slot.activeOperation === null;
@@ -202,7 +195,7 @@ test(`manual three-Pet roundtable retains execution sessions and bounded ${mode}
       configuration: { workdir: root, studioConfigPath: path.join(root, '.pinpawo/studio.json'), petsDir: path.join(root, '.pinpawo/pets'),
         resolved: resolveStudio({ studioId: 'roundtable-eval', definitions: philosophers.map(role => role.definitionId), storage: { kind: 'sqlite', path: 'studio.sqlite' } },
           philosophers.map(role => ({ definitionId: role.definitionId, name: role.name }))), plugins: [channel] },
-      modelProfiles: createTestModelProfiles({ baseUrl: model.baseUrl, model: model.model, apiKey: 'synthetic-only', timeoutMs: 20_000, maxRetries: 0, structuredOutputMethod: mode === 'tool' ? 'functionCalling' : 'jsonMode' }),
+      modelProfiles: createTestModelProfiles({ baseUrl: model.baseUrl, model: model.model, apiKey: 'synthetic-only', timeoutMs: 20_000, maxRetries: 0 }),
       hostCapabilities: [{ name: GENERAL_CAPABILITY_NAME, uses: ['channel'], description: 'Produce a concise synthetic philosophical response.',
         instructions: defineInstructionDocument({ content: 'Answer the current synthetic request as this Pet. No external resources or tools are required.' }) }],
       petDocuments: new Map(philosophers.map(role => [role.definitionId, definePetDocument({ content: `# Synthetic Pet\nSynthetic roundtable identity: ${role.petId}.` })])),
@@ -308,4 +301,3 @@ test(`manual three-Pet roundtable retains execution sessions and bounded ${mode}
     await rm(root, { recursive: true, force: true });
   }
 });
-}

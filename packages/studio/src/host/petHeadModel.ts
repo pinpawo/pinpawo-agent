@@ -1,5 +1,4 @@
 import { AIMessage } from '@langchain/core/messages';
-import { toJsonSchema } from '@langchain/core/utils/json_schema';
 import { z } from 'zod';
 import type { StudioModelEndpoint } from '../studioContract';
 import type { HeadDispatchDecision, HeadDispatchInput, HeadInput, HeadRelevance } from './petHead';
@@ -33,40 +32,31 @@ type HeadChatClient = ReturnType<NonNullable<StudioModelEndpoint['createChatMode
 
 /** One lazy client for the active Head. Each structured call binds only its own contract. */
 export function createHeadModel(resolve: () => StudioModelEndpoint, options: { onDiagnostic?: (event: HeadRelevanceDiagnostic) => void } = {}) {
-  let cached: { method: NonNullable<StudioModelEndpoint['structuredOutputMethod']>; model: HeadChatClient } | undefined;
+  let cached: HeadChatClient | undefined;
   function client() {
     if (cached) return cached;
     const endpoint = resolve();
     if (!endpoint.createChatModel) throw new Error('The configured model cannot create a Pet Head model.');
-    const model = endpoint.createChatModel({ maxRetries: 0, preferDeterministic: true, streaming: false });
-    const method = endpoint.structuredOutputMethod ?? 'jsonMode';
-    return cached = { method, model };
+    return cached = endpoint.createChatModel({ maxRetries: 0, preferDeterministic: true, streaming: false });
   }
 
   async function runStructured<Schema extends typeof relevanceSchema | typeof dispatchSchema>(
     name: string,
     schema: Schema,
-    messages: (format: string) => Array<[string, string]>,
+    messages: () => Array<[string, string]>,
     signal: AbortSignal,
     onInvoke?: () => void,
   ): Promise<z.infer<Schema>> {
     signal.throwIfAborted();
-    const { method, model } = client();
-    const structured = model.withStructuredOutput(schema, { name, method, includeRaw: true });
-    // JSON mode carries no schema on the wire; only this mode needs a prompt copy.
-    const format = method === 'jsonMode'
-      ? 'Return only a JSON object matching this schema:\n' + JSON.stringify(toJsonSchema(schema), (key, value) => key === '$schema' ? undefined : value)
-      : method === 'functionCalling' ? 'Return the result using the provided tool.' : '';
-    const prompt = messages(format);
+    const structured = client().withStructuredOutput(schema, { name, method: 'functionCalling', includeRaw: true });
     onInvoke?.();
-    const { raw, parsed } = await structured.invoke(prompt, { signal });
+    const { raw, parsed } = await structured.invoke(messages(), { signal });
     signal.throwIfAborted();
     if (!AIMessage.isInstance(raw)) throw new StructuredFailure('malformed');
     const failure = failedFinish(raw);
     if (failure) throw new StructuredFailure(failure);
     const tools = raw.tool_calls ?? [];
-    if (raw.invalid_tool_calls?.length ||
-      (method === 'functionCalling' ? tools.length !== 1 || tools[0]!.name !== name : tools.length !== 0)) {
+    if (raw.invalid_tool_calls?.length || tools.length !== 1 || tools[0]!.name !== name) {
       throw new StructuredFailure('invalid_tool');
     }
     const validated = schema.safeParse(parsed);
@@ -81,7 +71,7 @@ export function createHeadModel(resolve: () => StudioModelEndpoint, options: { o
       catch { /* Diagnostics cannot change behavior. */ }
     };
     try {
-      const result = await runStructured('pet_head_relevance', relevanceSchema, format => headRelevanceMessages(input, format), signal,
+      const result = await runStructured('pet_head_relevance', relevanceSchema, () => headRelevanceMessages(input), signal,
         () => { attempts = 1; });
       report({ outcome: result.relevant ? 'related' : 'unrelated' });
       return result;
@@ -94,7 +84,7 @@ export function createHeadModel(resolve: () => StudioModelEndpoint, options: { o
 
   async function decideDispatch(input: HeadDispatchInput, signal: AbortSignal): Promise<HeadDispatchDecision> {
     try {
-      return await runStructured('pet_head_dispatch', dispatchSchema, format => headDispatchMessages(input, format), signal);
+      return await runStructured('pet_head_dispatch', dispatchSchema, () => headDispatchMessages(input), signal);
     } catch {
       throw new Error(signal.aborted ? 'Pet Head dispatch judgment aborted.' : 'Invalid Pet Head dispatch judgment.');
     }

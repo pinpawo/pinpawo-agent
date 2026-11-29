@@ -251,8 +251,7 @@ const raw = (value: unknown) => new AIMessage(JSON.stringify(value));
 const relevanceName = 'pet_head_relevance';
 const dispatchName = 'pet_head_dispatch';
 const tool = (args: Record<string, unknown>, name = relevanceName) => new AIMessage({ content: '', tool_calls: [{ name, args }] });
-const structured = (value: Record<string, unknown>, method: StudioModelEndpoint['structuredOutputMethod'] = 'jsonMode', name = relevanceName) =>
-  ({ raw: method === 'functionCalling' ? tool(value, name) : raw(value), parsed: value });
+const structured = (value: Record<string, unknown>, name = relevanceName) => ({ raw: tool(value, name), parsed: value });
 
 function mockEndpoint(outputs: unknown[], method?: StudioModelEndpoint['structuredOutputMethod']) {
   const calls: Array<{ mode: string; messages: unknown; signal: unknown }> = [];
@@ -285,14 +284,14 @@ const contracts = [
     invalid: [{ shouldDispatch: true }, { shouldDispatch: true, reply: 42 }, { shouldDispatch: true, reply: null, intent: 'rewritten work' }] },
 ] as const;
 
-test('both structured contracts use only their declared schema and configured wire method', async () => {
+test('both structured contracts use only their declared decision tool regardless of preset', async () => {
   for (const contract of contracts) for (const method of [undefined, 'functionCalling', 'jsonMode', 'jsonSchema'] as const) {
-    const mock = mockEndpoint([structured(contract.value, method, contract.name)], method);
+    const mock = mockEndpoint([structured(contract.value, contract.name)], method);
     const signal = new AbortController().signal;
     const model = createHeadModel(() => mock.endpoint);
     assert.deepEqual(await model[contract.invoke](decisionInput, signal), contract.value);
     assert.deepEqual(mock.factory(), { maxRetries: 0, preferDeterministic: true, streaming: false });
-    assert.deepEqual(mock.binding(), { name: contract.name, method: method ?? 'jsonMode', includeRaw: true });
+    assert.deepEqual(mock.binding(), { name: contract.name, method: 'functionCalling', includeRaw: true });
     assert.deepEqual(mock.calls.map(call => call.mode), ['structured']);
     assert.equal(mock.calls[0]!.signal, signal);
     const schema = mock.schema() as Exclude<ConstructorParameters<typeof Validator>[0], boolean>;
@@ -305,15 +304,15 @@ test('both structured contracts use only their declared schema and configured wi
 });
 
 test('both contracts reject invalid structured declarations exactly once', async () => {
-  for (const contract of contracts) for (const method of ['functionCalling', 'jsonMode', 'jsonSchema'] as const) {
-    const valid = structured(contract.value, method, contract.name);
+  for (const contract of contracts) {
+    const valid = structured(contract.value, contract.name);
     const bad = [
-      ...contract.invalid.map(value => structured(value, method, contract.name)),
-      method === 'functionCalling' ? { raw: tool(contract.value, 'other'), parsed: contract.value }
-        : { raw: new AIMessage('Incomplete JSON: {'), parsed: null },
+      ...contract.invalid.map(value => structured(value, contract.name)),
+      { raw: tool(contract.value, 'other'), parsed: contract.value },
+      { raw: raw(contract.value), parsed: contract.value },
     ];
     for (const output of bad) {
-      const mock = mockEndpoint([output, valid], method);
+      const mock = mockEndpoint([output, valid]);
       const model = createHeadModel(() => mock.endpoint);
       await assert.rejects(model[contract.invoke](decisionInput, new AbortController().signal));
       assert.deepEqual(mock.calls.map(call => call.mode), ['structured']);
@@ -324,7 +323,7 @@ test('both contracts reject invalid structured declarations exactly once', async
 test('failure at either model stage produces no reply or admission', async () => {
   for (const [outputs, expectedCalls] of [
     [[structured({ relevant: true, reply: 'Unexpected relevance text' })], 1],
-    [[structured({ relevant: true }), structured({ shouldDispatch: true, reply: 'Not admitted.', timing: 'interrupt' })], 2],
+    [[structured({ relevant: true }), structured({ shouldDispatch: true, reply: 'Not admitted.', timing: 'interrupt' }, dispatchName)], 2],
   ] as const) {
     const mock = mockEndpoint([...outputs]);
     const model = createHeadModel(() => mock.endpoint);
@@ -384,49 +383,34 @@ function nativeEndpoint(protocol: NonNullable<StudioModelEndpoint['protocol']>, 
     { streaming: options.streaming, preferDeterministic: options.preferDeterministic }) };
 }
 
-test('official DeepSeek Flash / Pro sends each contract through actual JSON mode', async t => {
-  const calls: Array<{ url: string; body: { model: string; response_format: unknown; tools?: unknown; thinking?: unknown; max_tokens?: number; max_completion_tokens?: number } }> = [];
-  let content = '';
+test('A JSON-mode DeepSeek preset still sends only the named Head decision tool', async t => {
+  let count = 0;
   t.mock.method(globalThis, 'fetch', async (url: unknown, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body));
-    calls.push({ url: String(url), body });
-    return Response.json({ id: 'fixture', object: 'chat.completion', created: 0, model: body.model,
-      choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content } }],
-      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
-  });
-  const signal = new AbortController().signal;
-  for (const model of ['deepseek-flash', 'deepseek-v4-pro']) {
-    const head = createHeadModel(() => nativeEndpoint('openai-compatible', model, 'jsonMode'));
-    for (const contract of contracts) {
-      content = JSON.stringify(contract.value);
-      assert.deepEqual(await head[contract.invoke](decisionInput, signal), contract.value);
-      content = JSON.stringify(contract.invalid[0]);
-      await assert.rejects(head[contract.invoke](decisionInput, signal));
-    }
-  }
-  assert.equal(calls.length, 8);
-  for (const { url, body } of calls) {
-    assert.equal(url, 'https://api.deepseek.com/v1/chat/completions');
-    assert.deepEqual(body.response_format, { type: 'json_object' });
-    assert.equal(body.tools, undefined);
+    const { name, value } = contracts[count++]!;
+    assert.equal(String(url), 'https://gateway.test/v1/chat/completions');
+    assert.equal(body.response_format, undefined);
     assert.equal(Object.hasOwn(body, 'thinking'), false);
     assert.equal(body.max_completion_tokens ?? body.max_tokens, 4096);
-  }
-});
-
-test('a custom DeepSeek gateway also receives the configured profile output budget', async t => {
-  const requests: number[] = [];
-  t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body));
-    assert.equal(Object.hasOwn(body, 'thinking'), false);
-    requests.push(body.max_completion_tokens ?? body.max_tokens);
+    assert.equal(body.tools.length, 1);
+    assert.equal(body.tools[0].function.name, name);
+    assert.deepEqual(body.tool_choice, { type: 'function', function: { name } });
+    const { description, parameters } = body.tools[0].function;
+    if (name === dispatchName) {
+      assert.ok(description);
+      assert.ok(parameters.properties.shouldDispatch.description);
+      assert.ok(parameters.properties.reply.description);
+    }
+    const validator = new Validator(parameters, '7');
+    assert.equal(validator.validate(value).valid, true);
     return Response.json({ id: 'fixture', object: 'chat.completion', created: 0, model: body.model,
-      choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '{"shouldDispatch":true,"reply":null}' } }],
+      choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null,
+        tool_calls: [{ id: 'decision', type: 'function', function: { name, arguments: JSON.stringify(value) } }] } }],
       usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
   });
   const head = createHeadModel(() => nativeEndpoint('openai-compatible', 'deepseek-flash', 'jsonMode', 'https://gateway.test/v1'));
-  assert.deepEqual(await head.decideDispatch(decisionInput, new AbortController().signal), { shouldDispatch: true, reply: null });
-  assert.deepEqual(requests, [4096]);
+  for (const { invoke, value } of contracts) assert.deepEqual(await head[invoke](decisionInput, new AbortController().signal), value);
+  assert.equal(count, contracts.length);
 });
 
 test('an addressed human or peer artifact review uses idle admission, but its status inquiry does not', async t => {
@@ -448,11 +432,12 @@ test('an addressed human or peer artifact review uses idle admission, but its st
     assert.ok(fixture);
     assert.equal(input.addressed, true);
     assert.deepEqual(input.message.mentions, [{ participantId, kind: 'pet', id: 'a' }]);
-    assert.deepEqual(body.response_format, { type: 'json_object' });
+    assert.equal(body.tools[0].function.name, dispatchName);
     seen.push(fixture.incoming.messageId);
     const content = JSON.stringify({ shouldDispatch: fixture.work, reply: fixture.work ? null : cannotConfirm });
     return Response.json({ id: 'fixture', object: 'chat.completion', created: 0, model: body.model,
-      choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content } }],
+      choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null,
+        tool_calls: [{ id: 'decision', type: 'function', function: { name: dispatchName, arguments: content } }] } }],
       usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
   });
   const model = createHeadModel(() => nativeEndpoint('openai-compatible', 'deepseek-flash'));
@@ -469,66 +454,6 @@ test('an addressed human or peer artifact review uses idle admission, but its st
   assert.deepEqual(seen, fixtures.map(item => item.incoming.messageId));
   assert.deepEqual(admitted, fixtures.filter(item => item.work).map(item => item.incoming.messageId));
   assert.deepEqual(replies, fixtures.filter(item => !item.work).map(item => [item.incoming.messageId, cannotConfirm]));
-});
-
-test('Decision descriptions reach the model in both JSON mode and function calling', async t => {
-  let request: { messages: Array<{ role: string; content: string }>; tools?: Array<{ function: {
-    name: string; description: string; parameters: Record<string, unknown>;
-  } }> };
-  const decision = { shouldDispatch: true, reply: 'I can answer the progress question too.' };
-  t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
-    request = JSON.parse(String(init?.body));
-    return Response.json({ id: 'fixture', object: 'chat.completion', created: 0, model: 'test', choices: [{
-      index: 0, finish_reason: request.tools ? 'tool_calls' : 'stop', message: request.tools
-        ? { role: 'assistant', content: null, tool_calls: [{ type: 'function', id: 'decision', function: {
-          name: dispatchName, arguments: JSON.stringify(decision),
-        } }] }
-        : { role: 'assistant', content: JSON.stringify(decision) },
-    }] });
-  });
-  const signal = new AbortController().signal;
-  const jsonHead = createHeadModel(() => nativeEndpoint('openai-compatible', 'gpt-5.5', 'jsonMode'));
-  assert.deepEqual(await jsonHead.decideDispatch(decisionInput, signal), decision);
-  const jsonPrompt = request!.messages.find(message => message.role === 'system' || message.role === 'developer')!.content;
-  const jsonSchema = JSON.parse(jsonPrompt.slice(jsonPrompt.lastIndexOf('\n') + 1));
-  const toolHead = createHeadModel(() => nativeEndpoint('openai-compatible', 'gpt-5.5', 'functionCalling'));
-  assert.deepEqual(await toolHead.decideDispatch(decisionInput, signal), decision);
-  assert.equal(request!.tools?.length, 1);
-  const binding = request!.tools![0]!.function;
-  assert.equal(binding.name, dispatchName);
-  assert.ok(binding.description);
-  assert.ok(jsonSchema.properties.shouldDispatch.description);
-  assert.ok(jsonSchema.properties.reply.description);
-  assert.equal(binding.description, jsonSchema.description);
-  const parameters = { ...binding.parameters };
-  delete parameters.$schema;
-  assert.deepEqual(parameters, jsonSchema);
-});
-
-test('native OpenAI schema keeps relevance boolean-only and Dispatch reply required nullable', async t => {
-  const outputs = [...contracts.map(contract => ({ ...contract, output: contract.value })),
-    { ...contracts[1], output: { shouldDispatch: false, reply: 'Direct response.' } }];
-  let requests = 0;
-  t.mock.method(globalThis, 'fetch', async (url: unknown, init?: RequestInit) => {
-    const { output, name: expected, invalid } = outputs[requests++]!;
-    assert.equal(String(url), 'https://api.openai.com/v1/chat/completions');
-    const body = JSON.parse(String(init?.body));
-    assert.equal(body.response_format.type, 'json_schema');
-    const { name, strict, schema } = body.response_format.json_schema;
-    assert.equal(name, expected);
-    assert.equal(strict, true);
-    assert.deepEqual(schema.required, Object.keys(output));
-    assert.equal(schema.additionalProperties, false);
-    const validator = new Validator(schema, '7');
-    assert.equal(validator.validate(output).valid, true);
-    for (const value of invalid) assert.equal(validator.validate(value).valid, false);
-    return Response.json({ id: 'fixture', object: 'chat.completion', created: 0, model: body.model,
-      choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(output) } }],
-      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
-  });
-  const head = createHeadModel(() => nativeEndpoint('openai-compatible', 'gpt-5.5', 'jsonSchema'));
-  for (const { invoke, output } of outputs) assert.deepEqual(await head[invoke](decisionInput, new AbortController().signal), output);
-  assert.equal(requests, outputs.length);
 });
 
 test('native Anthropic accepts exactly one tool for the stage and does not repair malformed results', async t => {

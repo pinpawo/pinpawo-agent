@@ -54,4 +54,4 @@ sequenceDiagram
 | 「如果 A 没做完就换 B。」 | 不是普通独立派发；不把未知当失败，本次不接入 Stop 或替换工具。 |
 | 「你是分析员吗？」 | 直接回复，不因当前有工作而被替换为进度。 |
 
-同一个懒加载客户端分别使用 `pet_head_relevance`、`pet_head_dispatch` 两个结构化约定。系统规则和角色前置；Channel 历史保留最近十条和显式引用。不加模型重判、额外回复生成或队列控制。首次 Session 注册仍由 Host 的 idle-only 规则接纳。
+同一个懒加载客户端分别使用 `pet_head_relevance`、`pet_head_dispatch` 两个决策工具，每阶段只绑定一个工具，统一使用 Function Calling。工具只返回决定，由 Studio 校验后回复或派发；不回退到 JSON mode。系统规则和角色前置；Channel 历史保留最近十条和显式引用。不加模型重判、额外回复生成或队列控制。首次 Session 注册仍由 Host 的 idle-only 规则接纳。

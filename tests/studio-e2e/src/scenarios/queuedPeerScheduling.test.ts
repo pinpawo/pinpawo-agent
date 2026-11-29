@@ -59,8 +59,7 @@ async function fixture() {
         let call: { name: string; args: Record<string, unknown> } | undefined;
         let hold = false;
         if (head) {
-          assert.deepEqual(names, [], 'JSON-mode Head never exposes execution tools');
-          assert.deepEqual(input.response_format, { type: 'json_object' });
+          assert.equal(input.response_format, undefined);
           const { petId } = head.pet;
           const source = head.message.body;
           const route = petId === 'origin' && source === 'EMIT_ACTIVE_PEER' ? 'SEED_ACTIVE'
@@ -70,7 +69,7 @@ async function fixture() {
           const action = route ? 'dispatch' : 'ignore';
           const stage = headFixtureStage(input);
           if (stage === 'dispatch' || !route) heads.push({ petId, messageId: head.message.messageId, action, addressed: head.addressed });
-          content = JSON.stringify(stage === 'relevance' ? { relevant: !!route } : { shouldDispatch: !!route, reply: null });
+          call = { name: `pet_head_${stage}`, args: stage === 'relevance' ? { relevant: !!route } : { shouldDispatch: !!route, reply: null } };
         } else if (composition) {
           assert.deepEqual(names, [], 'reply composition cannot expose scheduling or execution tools');
           assert.equal(input.response_format, undefined);
@@ -156,7 +155,7 @@ for (const activeAuthor of ['human', 'peer'] as const) for (const queuedAuthor o
         configuration: { workdir: root, studioConfigPath: path.join(root, '.pinpawo/studio.json'), petsDir: path.join(root, '.pinpawo/pets'),
           resolved: resolveStudio({ studioId: 'queued-peer', definitions: ['origin', 'target'], storage: { kind: 'sqlite', path: 'studio.sqlite' } },
             ['origin', 'target'].map(id => ({ definitionId: id, name: id }))), plugins: [channel] },
-        modelProfiles: createTestModelProfiles({ baseUrl: model.baseUrl, model: 'synthetic-queued-peer', apiKey: 'synthetic-only', structuredOutputMethod: 'jsonMode', timeoutMs: 20_000, maxRetries: 0 }),
+        modelProfiles: createTestModelProfiles({ baseUrl: model.baseUrl, model: 'synthetic-queued-peer', apiKey: 'synthetic-only', timeoutMs: 20_000, maxRetries: 0 }),
         hostCapabilities: [{ name: GENERAL_CAPABILITY_NAME, uses: ['channel'], description: 'Synthetic work', instructions: defineInstructionDocument({ content: 'Execute the synthetic task.' }) }],
         petCapabilities: new Map(), toolkitInventory: createTestHostToolkitInventory(channel.toolkits), checkpoint: new FileSaver(runtimeConfig.checkpointPath), runtimeConfig,
         toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',

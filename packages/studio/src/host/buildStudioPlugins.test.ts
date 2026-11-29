@@ -640,38 +640,24 @@ test('buildStudio connects each Pet Head to its configured model profile and the
   }) as typeof setTimeout;
   globalThis.fetch = async (url, init) => {
     const request = JSON.parse(String(init?.body));
-    const system = request.messages.find((message: { role: string }) => message.role === 'system');
-    const usesTool = request.model === 'default-model';
-    let schema;
-    if (usesTool) {
-      assert.equal(request.response_format, undefined);
-      assert.equal(request.tools.length, 1);
-      schema = request.tools[0].function.parameters;
-    } else {
-      assert.deepEqual(request.response_format, { type: 'json_object' });
-      assert.equal(request.tools, undefined);
-      assert.equal(request.tool_choice, undefined);
-      schema = JSON.parse(system.content.split('\n').at(-1));
-    }
+    assert.equal(request.response_format, undefined);
+    assert.equal(request.tools.length, 1);
+    const schema = request.tools[0].function.parameters;
     const stage = 'relevant' in schema.properties ? 'relevance' : 'dispatch';
     const name = `pet_head_${stage}`;
     assert.deepEqual(Object.keys(schema.properties), stage === 'relevance' ? ['relevant'] : ['shouldDispatch', 'reply']);
     assert.deepEqual(schema.required, Object.keys(schema.properties));
     assert.equal(schema.additionalProperties, false);
-    if (usesTool) {
-      assert.equal(request.tools[0].function.name, name);
-      assert.deepEqual(request.tool_choice, { type: 'function', function: { name } });
-    }
+    assert.equal(request.tools[0].function.name, name);
+    assert.deepEqual(request.tool_choice, { type: 'function', function: { name } });
     const human = request.messages.find((message: { role: string }) => message.role === 'user');
     const input = JSON.parse(human.content);
     calls.push({ url: String(url), model: request.model, petId: input.pet.petId, thinking: request.thinking, stage });
     const args = JSON.stringify(stage === 'relevance' ? { relevant: true } : { shouldDispatch: true, reply: null });
-    const output = usesTool
-      ? { content: null, tool_calls: [{ id: `head-${stage}-${input.pet.petId}`, type: 'function',
-        function: { name, arguments: args } }] }
-      : { content: args };
+    const output = { content: null, tool_calls: [{ id: `head-${stage}-${input.pet.petId}`, type: 'function',
+      function: { name, arguments: args } }] };
     return Response.json({ id: 'head-test', object: 'chat.completion', created: 0, model: request.model,
-      choices: [{ index: 0, message: { role: 'assistant', ...output }, finish_reason: usesTool ? 'tool_calls' : 'stop' }],
+      choices: [{ index: 0, message: { role: 'assistant', ...output }, finish_reason: 'tool_calls' }],
       usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
   };
   const profiles = createTestModelProfileRegistry([

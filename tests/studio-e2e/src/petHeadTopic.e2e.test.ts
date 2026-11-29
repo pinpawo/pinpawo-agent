@@ -58,7 +58,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     return {
       withStructuredOutput: (schema: DecisionSchema, options: { name: string; method: string; includeRaw: boolean }) => {
         assert.ok(['pet_head_relevance', 'pet_head_dispatch'].includes(options.name));
-        assert.equal(options.method, 'jsonMode');
+        assert.equal(options.method, 'functionCalling');
         assert.equal(options.includeRaw, true);
         return {
           invoke: async (messages: Messages, { signal }: { signal: AbortSignal }) => {
@@ -80,7 +80,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
               ? { relevant: [startA, mixed, held, progress, direct].includes(message.body) }
               : { shouldDispatch: dispatch, reply: reply || null };
             assert.equal(schema.safeParse(parsed).success, true);
-            return { raw: new AIMessage(JSON.stringify(parsed)), parsed };
+            return { raw: new AIMessage({ content: '', tool_calls: [{ name: options.name, args: parsed }] }), parsed };
           },
         };
       },

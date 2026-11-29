@@ -3,7 +3,7 @@ import { tool } from '@langchain/core/tools';
 import { Command, END } from '@langchain/langgraph';
 import { z } from 'zod';
 import type { StudioModelEndpoint } from '../studioContract';
-import type { HeadDispatchDecision, HeadDispatchInput, HeadInput } from './petHead';
+import type { HeadDispatchInput, HeadInput } from './petHead';
 import { headDispatchMessages, headRelevanceMessages } from './petHeadPrompts';
 
 export type HeadRelevanceDiagnostic = {
@@ -24,7 +24,10 @@ export const headRouteTools = [
   }),
 ];
 
-const dispatchTool = tool(decision => decision, {
+export const headDispatchTool = tool(decision => new Command({
+  update: { decision },
+  goto: 'applyDispatch',
+}), {
   name: 'pet_head_dispatch',
   description: 'Return how to handle the current message. Submit work for execution when the user needs it done, including continuing or revising earlier work. Answer or report what is known without submitting work if that satisfies the request. If both are needed, do both.',
   schema: z.object({
@@ -48,7 +51,7 @@ type HeadChatClient = ReturnType<NonNullable<StudioModelEndpoint['createChatMode
 
 async function requestToolCall(
   model: HeadChatClient,
-  tools: (typeof headRouteTools[number] | typeof dispatchTool)[],
+  tools: (typeof headRouteTools[number] | typeof headDispatchTool)[],
   messages: Array<[string, string]>,
   signal: AbortSignal,
 ): Promise<AIMessage> {
@@ -65,7 +68,7 @@ async function requestToolCall(
   return response;
 }
 
-/** One lazy client for the active Head. Each stage binds only its own decision tool. */
+/** One lazy client for the active Head. Each stage binds only its own tools. */
 export function createHeadModel(resolve: () => StudioModelEndpoint) {
   let cached: HeadChatClient | undefined;
   function client() {
@@ -80,16 +83,10 @@ export function createHeadModel(resolve: () => StudioModelEndpoint) {
     return requestToolCall(client(), headRouteTools, headRelevanceMessages(input), signal);
   }
 
-  async function decideDispatch(input: HeadDispatchInput, signal: AbortSignal): Promise<HeadDispatchDecision> {
-    try {
-      signal.throwIfAborted();
-      const response = await requestToolCall(client(), [dispatchTool], headDispatchMessages(input), signal);
-      // This terminal tool returns the decision, not a ToolMessage for another model turn.
-      return await dispatchTool.invoke(response.tool_calls![0]!.args as HeadDispatchDecision, { signal });
-    } catch {
-      throw new Error(signal.aborted ? 'Pet Head dispatch judgment aborted.' : 'Invalid Pet Head dispatch judgment.');
-    }
+  async function chooseResponse(input: HeadDispatchInput, signal: AbortSignal): Promise<AIMessage> {
+    signal.throwIfAborted();
+    return requestToolCall(client(), [headDispatchTool], headDispatchMessages(input), signal);
   }
 
-  return { chooseRoute, decideDispatch };
+  return { chooseRoute, chooseResponse };
 }

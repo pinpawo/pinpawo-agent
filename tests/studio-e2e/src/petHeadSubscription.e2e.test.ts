@@ -19,19 +19,23 @@ async function waitFor(predicate: () => boolean) {
   throw new Error('Timed out waiting for Timeline delivery.');
 }
 
+function response(args: HeadDispatchDecision) {
+  return new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_dispatch', args, id: 'dispatch' }] });
+}
+
 test('live Timeline subscriptions isolate slow instances and discard queued and offline events on reactivation', async () => {
   const channel = createChannelPlugin({ httpRoute: false });
   const seen: Record<string, string[]> = { slow: [], fast: [], elsewhere: [] };
   const dispatches: string[] = [];
   const held = deferred<HeadDispatchDecision>();
   let inFlightSignal: AbortSignal | undefined;
-  const decideDispatch = async ({ pet, message }: HeadInput, signal: AbortSignal): Promise<HeadDispatchDecision> => {
+  const chooseResponse = async ({ pet, message }: HeadInput, signal: AbortSignal): Promise<AIMessage> => {
     seen[pet.petId]!.push(message.body);
     if (pet.petId === 'slow' && message.body === 'first') {
       inFlightSignal = signal;
-      return held.promise;
+      return response(await held.promise);
     }
-    return { shouldDispatch: false, reply: null };
+    return response({ shouldDispatch: false, reply: null });
   };
   const prepared = prepareStudio({
     studioId: 'head-subscription-fifo', definitions: [{ definitionId: 'worker', name: 'Worker' }], plugins: [channel],
@@ -48,7 +52,7 @@ test('live Timeline subscriptions isolate slow instances and discard queued and 
         assert.deepEqual(filter, { source: 'channel', topic: registration.channelId });
         return prepared.studio.subscribe(handler, filter);
       });
-      const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, chooseRoute: async () => new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_route_dispatch', args: {}, id: 'route' }] }), decideDispatch });
+      const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, chooseRoute: async () => new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_route_dispatch', args: {}, id: 'route' }] }), chooseResponse });
       return bound.subscribe(message => handle(message, signal));
     },
   });

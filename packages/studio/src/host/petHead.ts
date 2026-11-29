@@ -7,7 +7,7 @@ import type { Deliverable } from '@pinpawo/agent-contracts';
 import type { PetDispatchExecution, PetDispatchPort, PetSessionPort } from 'pinpawo/host-runtime';
 import type { Studio, StudioModelEndpoint } from '../studioContract';
 import type { StudioPetRegistration } from '../types';
-import { createHeadModel, headRouteTools, HeadDecisionFailure, type HeadRelevanceDiagnostic } from './petHeadModel';
+import { createHeadModel, headDispatchTool, headRouteTools, HeadDecisionFailure, type HeadRelevanceDiagnostic } from './petHeadModel';
 
 /** The committed Timeline message as seen by a Pet. */
 export type HeadMessage = {
@@ -136,7 +136,7 @@ export function attachPetHead(input: {
     readSession: input.readSession,
     chooseRoute: model.chooseRoute,
     onDiagnostic: input.onDiagnostic,
-    decideDispatch: model.decideDispatch,
+    chooseResponse: model.chooseResponse,
   });
   return channel.subscribe(message => handleMessage(message, signal));
 }
@@ -150,11 +150,17 @@ export function createPetHead(options: {
   readSession?: ReadSession;
   chooseRoute: (input: HeadInput, signal: AbortSignal) => Promise<AIMessage>;
   onDiagnostic?: (event: HeadRelevanceDiagnostic) => void;
-  decideDispatch: (input: HeadDispatchInput, signal: AbortSignal) => Promise<HeadDispatchDecision>;
+  chooseResponse: (input: HeadDispatchInput, signal: AbortSignal) => Promise<AIMessage>;
 }): (message: HeadMessage, signal: AbortSignal) => Promise<void> {
   const InputState = Annotation.Root({ input: Annotation<HeadInput>() });
-  const State = Annotation.Root({ ...InputState.spec, messages: Annotation<AIMessage[]>() });
+  const State = Annotation.Root({
+    ...InputState.spec,
+    messages: Annotation<AIMessage[]>(),
+    boundSessionId: Annotation<string | undefined>(),
+    decision: Annotation<HeadDispatchDecision>(),
+  });
   const routeTools = new ToolNode<typeof State.State>(headRouteTools, { handleToolErrors: false });
+  const dispatchTool = new ToolNode<typeof State.State>([headDispatchTool], { handleToolErrors: false });
   type State = typeof State.State;
 
   function reportRoute(input: HeadInput, outcome: HeadRelevanceDiagnostic['outcome'], code?: string) {
@@ -173,21 +179,21 @@ export function createPetHead(options: {
         const code = signal.aborted ? 'aborted' : error instanceof HeadDecisionFailure ? error.code
           : error instanceof ToolInputParsingException ? 'malformed' : 'provider_error';
         reportRoute(input, 'error', code);
-        error = new Error(signal.aborted ? 'Pet Head relevance check aborted.' : 'Invalid Pet Head relevance result.');
       }
+      // Do not publish or log provider payloads or invalid tool arguments.
+      const failure = new Error(phase === 'relevance' ? 'Invalid Pet Head relevance result.' : 'Invalid Pet Head dispatch judgment.');
       if (!signal.aborted && (!peer || phase === 'dispatch')) {
         try {
           await options.channel.reply(options.pet.petId, input.message.messageId,
             '这条消息处理失败，未提交执行。', signal, peer ? { preventPetMentions: true } : undefined);
-        } finally { throw error; }
+        } finally { throw failure; }
       }
-      throw error;
+      throw failure;
     }
   }
 
-  async function dispatch({ input }: State, { signal }: LangGraphRunnableConfig) {
+  async function readAndChooseResponse({ input }: State, { signal }: LangGraphRunnableConfig) {
     const { message, context } = input;
-    const peer = message.author.kind === 'pet';
     if (!signal || signal.aborted) return;
 
     const boundSessionId = await options.channel.readBoundSessionId?.(options.pet.petId);
@@ -221,9 +227,16 @@ export function createPetHead(options: {
       }
     }
     if (signal.aborted) return;
-    const decision = await withDecisionError(input, 'dispatch', signal, () => options.decideDispatch({ ...input, ...(tasks.length ? { tasks } : {}),
-      ...(activeSource ? { activeSource } : {}), ...(session ? { session } : {}) }, signal));
-    if (signal.aborted) return;
+    const response = await withDecisionError(input, 'dispatch', signal, () => options.chooseResponse({
+      ...input, ...(tasks.length ? { tasks } : {}), ...(activeSource ? { activeSource } : {}), ...(session ? { session } : {}),
+    }, signal));
+    return { messages: [response], boundSessionId };
+  }
+
+  async function applyDispatch({ input, boundSessionId, decision }: State, { signal }: LangGraphRunnableConfig) {
+    if (!signal || signal.aborted) return;
+    const { message } = input;
+    const peer = message.author.kind === 'pet';
     let reply = decision.reply?.trim() ?? '';
     let dispatchFailure: string | undefined;
     if (decision.shouldDispatch) {
@@ -259,10 +272,14 @@ export function createPetHead(options: {
       reportRoute(state.input, state.messages[0]?.tool_calls?.[0]?.name === 'pet_head_ignore' ? 'unrelated' : 'related');
       return output;
     }, { ends: ['dispatch', END] })
-    .addNode('dispatch', dispatch)
+    .addNode('dispatch', readAndChooseResponse)
+    .addNode('dispatchTool', (state: State, config: LangGraphRunnableConfig) =>
+      withDecisionError(state.input, 'dispatch', config.signal!, () => dispatchTool.invoke(state, config)), { ends: ['applyDispatch'] })
+    .addNode('applyDispatch', applyDispatch)
     .addConditionalEdges(START, ({ input }) => input.addressed ? 'dispatch' : 'relevance', ['dispatch', 'relevance'])
     .addEdge('relevance', 'routeTools')
-    .addEdge('dispatch', END)
+    .addEdge('dispatch', 'dispatchTool')
+    .addEdge('applyDispatch', END)
     .compile({ name: 'petHead' });
 
   return async (message, signal) => {

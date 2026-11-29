@@ -20,16 +20,20 @@ async function waitFor(predicate: () => boolean) {
   throw new Error('Timed out waiting for a Head decision.');
 }
 
+function response(args: HeadDispatchDecision) {
+  return new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_dispatch', args, id: 'dispatch' }] });
+}
+
 test('real Channel events follow Pet close, reopen and remove without replay or late dispatch', async () => {
   const channel = createChannelPlugin({ httpRoute: false });
   const subscriptionTopics: string[] = [];
   const observed: string[] = [];
   const dispatched: unknown[] = [];
   const pending = new Map<string, ReturnType<typeof deferred<HeadDispatchDecision>>>();
-  const decideDispatch = async ({ message }: HeadInput): Promise<HeadDispatchDecision> => {
+  const chooseResponse = async ({ message }: HeadInput): Promise<AIMessage> => {
     observed.push(message.body);
     const wait = pending.get(message.body);
-    return wait ? wait.promise : { shouldDispatch: false, reply: null };
+    return response(wait ? await wait.promise : { shouldDispatch: false, reply: null });
   };
   const prepared = prepareStudio({
     studioId: 'head-lifecycle', definitions: [{ definitionId: 'worker', name: 'Worker' }], plugins: [channel],
@@ -48,7 +52,7 @@ test('real Channel events follow Pet close, reopen and remove without replay or 
         subscriptionTopics.push(filter.topic);
         return prepared.studio.subscribe(handler, filter);
       });
-      const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, chooseRoute: async () => new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_route_dispatch', args: {}, id: 'route' }] }), decideDispatch });
+      const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, chooseRoute: async () => new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_route_dispatch', args: {}, id: 'route' }] }), chooseResponse });
       return bound.subscribe(message => handle(message, signal));
     },
   });
@@ -99,7 +103,7 @@ test('a live Head consumes Agent output once and a human reply, but not an autom
     subscribePetTimeline: ({ registration, runtime }, signal) => {
       const bound = bindPetHeadChannel(registration.channelId, channel.head, prepared.studio.subscribe);
       const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, chooseRoute: async () => new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_route_dispatch', args: {}, id: 'route' }] }),
-        decideDispatch: async ({ pet, message }) => { if (pet.petId === 'observer') observed.push(message.body); return { shouldDispatch: false, reply: null }; },
+        chooseResponse: async ({ pet, message }) => { if (pet.petId === 'observer') observed.push(message.body); return response({ shouldDispatch: false, reply: null }); },
       });
       return bound.subscribe(message => handle(message, signal));
     },
@@ -144,13 +148,13 @@ test('response and work both use Host admission without Head final text and pres
     subscribePetTimeline: ({ registration, runtime }, signal) => {
       const bound = bindPetHeadChannel(registration.channelId, channel.head, prepared.studio.subscribe);
       const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, chooseRoute: async () => new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_route_dispatch', args: {}, id: 'route' }] }),
-        decideDispatch: async (input) => {
+        chooseResponse: async (input) => {
           const { message } = input;
           observed.push(message.body);
           if (message.body === 'inspect attachment') triggerInput = input;
-          if (message.body === 'short question') return { shouldDispatch: true, reply: null };
-          if (message.body === 'inspect attachment') return { shouldDispatch: true, reply: null };
-          return { shouldDispatch: false, reply: null };
+          if (message.body === 'short question') return response({ shouldDispatch: true, reply: null });
+          if (message.body === 'inspect attachment') return response({ shouldDispatch: true, reply: null });
+          return response({ shouldDispatch: false, reply: null });
         },
       });
       return bound.subscribe(message => handle(message, signal));

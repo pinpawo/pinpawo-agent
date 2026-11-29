@@ -26,7 +26,7 @@ export async function exercise(test: EvalCase, model: ReturnType<typeof createHe
       result.relevant = event.outcome === 'related';
       onDiagnostic?.(event);
     },
-    decideDispatch: model.decideDispatch,
+    chooseResponse: model.chooseResponse,
   });
   await head(test.input.message, signal);
   return result;

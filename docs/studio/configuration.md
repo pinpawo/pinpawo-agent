@@ -323,7 +323,7 @@ An unavailable Session snapshot does not affect admission. No Session transcript
 or tool output goes to the model. If needed, the Head fetches the active
 dispatch's single public source message without expanding the history window.
 
-decideDispatch receives these facts and the original Channel context in one
+The second Head Graph stage receives these facts and the original Channel context in one
 model call, returning { shouldDispatch: boolean, reply: string | null }.
 Status reporting and independent new work can coexist; a bare mention or
 progress question alone does not require execution. The runtime submits the
@@ -346,8 +346,9 @@ Pet Head uses Function Calling for both stages, regardless of the resolved
 profile's structured-output method elsewhere. The model must return exactly one
 valid call in each stage. The first chooses `pet_head_ignore` or
 `pet_head_route_dispatch`; a verified mention starts at the second stage.
-The second uses `pet_head_dispatch` to return a decision. Studio validates tool
-arguments before it replies or dispatches. The message graph has no checkpointer. On a failed decision, the Head does not dispatch;
+The second uses `pet_head_dispatch` to write the decision into ephemeral graph
+state. LangGraph executes the tool and validates its schema before Studio replies
+or dispatches. The message graph has no checkpointer. On a failed decision, the Head does not dispatch;
 it posts a plain error linked to the original human message or to a relevant Pet
 request whose dispatch decision failed. The Head does not repair output, retry,
 or switch formats. Choose a model that supports named tool calls for the Head.

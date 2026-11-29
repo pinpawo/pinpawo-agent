@@ -98,7 +98,7 @@ test('only live messages in the owned Channel reach each Head; reactivation neve
   };
   const make = (petId: string, channelId = 'team') => activate({
     pet: pet(petId, channelId), channel,
-    decideDispatch: noDispatchDecision,
+    chooseResponse: noDispatchDecision,
     chooseRoute: async input => { seen.push({ petId: input.pet.petId, message: input.message }); return route(false); },
   }, events);
   await events.publish(message('1')); // no instances are subscribed
@@ -121,7 +121,7 @@ test('a Head ignores its own messages and messages in other Channels', async () 
   const seen: unknown[] = [];
   const unsubscribe = activate({ pet: pet('a'),
     channel: { readContext: async () => ({ messages: [] }), reply: async () => {}, dispatch: async () => {} },
-    decideDispatch: noDispatchDecision,
+    chooseResponse: noDispatchDecision,
     chooseRoute: async input => { seen.push(input.message); return route(false); },
   }, events);
   await events.publish(message('1', { author: { kind: 'pet', id: 'a' } }));
@@ -138,7 +138,7 @@ test('the Dispatch decision can choose publication and dispatch independently wi
     const handler = createPetHead({ readExecution: emptyExecution, pet: pet('a'),
       channel: { subscribe: () => () => {}, readContext: async () => ({ messages: [] }),
         reply: async (...args) => { calls.push(['reply', ...args]); }, dispatch: async (...args) => { calls.push(['dispatch', ...args]); } },
-      chooseRoute: relevant, decideDispatch: async () => ({ shouldDispatch, reply }),
+      chooseRoute: relevant, chooseResponse: async () => response({ shouldDispatch, reply }),
     });
     await handler(source, signal);
     assert.equal(calls.filter(call => call[0] === 'reply').length, reply ? 1 : 0);
@@ -159,7 +159,7 @@ test('publication and admission failures are independent and do not leak provide
         reply: async () => { calls.push('reply'); if (fail !== 'dispatch') throw new Error('private reply detail'); },
         dispatch: async () => { calls.push('dispatch'); if (fail !== 'reply') throw new Error('private dispatch detail'); } },
       chooseRoute: relevant,
-      decideDispatch: async () => ({ shouldDispatch: true, reply: 'I can look into this.' }),
+      chooseResponse: async () => response({ shouldDispatch: true, reply: 'I can look into this.' }),
     });
     await assert.rejects(handler(message('1'), new AbortController().signal), error => {
       assert.equal((error as Error).message, 'Pet Head processing failed: ' + (fail === 'both' ? 'reply, dispatch' : fail) + '.'); return true;
@@ -176,7 +176,7 @@ test('deactivation cancels an in-flight decision and never publishes or dispatch
   const handler = createPetHead({ readExecution: emptyExecution, pet: pet('a'),
     channel: { subscribe: () => () => {}, readContext: async () => ({ messages: [] }),
       reply: async () => { effects.push('reply'); }, dispatch: async () => { effects.push('dispatch'); } },
-    decideDispatch: noDispatchDecision,
+    chooseResponse: noDispatchDecision,
     chooseRoute: async () => { started.resolve(); return pending.promise; },
   });
   const run = handler(message('1'), controller.signal);
@@ -193,7 +193,7 @@ test('cancellation while context is loading never starts a decision', async () =
   let decisions = 0;
   const unsubscribe = activate({ pet: pet('a'),
     channel: { readContext: async () => { started.resolve(); return context.promise; }, reply: async () => {}, dispatch: async () => {} },
-    decideDispatch: noDispatchDecision,
+    chooseResponse: noDispatchDecision,
     chooseRoute: async () => { decisions++; return route(false); },
   }, events);
   const pending = events.publish(message('1'));
@@ -255,6 +255,7 @@ const relevanceName = 'pet_head_route_dispatch';
 const ignoreName = 'pet_head_ignore';
 const dispatchName = 'pet_head_dispatch';
 const route = (relevant: boolean) => tool({}, relevant ? relevanceName : ignoreName);
+const response = (decision: { shouldDispatch: boolean; reply: string | null }) => tool(decision, dispatchName);
 const tool = (args: Record<string, unknown>, name = relevanceName) => new AIMessage({ content: '', tool_calls: [{ name, args, id: 'head-call' }] });
 
 function mockEndpoint(outputs: unknown[], method?: StudioModelEndpoint['structuredOutputMethod']) {
@@ -284,7 +285,7 @@ function mockEndpoint(outputs: unknown[], method?: StudioModelEndpoint['structur
 }
 
 const contracts = [
-  { name: dispatchName, invoke: 'decideDispatch', value: { shouldDispatch: true, reply: null },
+  { name: dispatchName, invoke: 'chooseResponse', value: { shouldDispatch: true, reply: null },
     invalid: [{ shouldDispatch: true }, { shouldDispatch: true, reply: 42 }, { shouldDispatch: true, reply: null, intent: 'rewritten work' }] },
 ] as const;
 
@@ -293,7 +294,7 @@ test('dispatch binds only its decision tool regardless of preset', async () => {
     const mock = mockEndpoint([tool(contract.value, contract.name)], method);
     const signal = new AbortController().signal;
     const model = createHeadModel(() => mock.endpoint);
-    assert.deepEqual(await model[contract.invoke](decisionInput, signal), contract.value);
+    assert.deepEqual((await model[contract.invoke](decisionInput, signal)).tool_calls?.[0]?.args, contract.value);
     assert.deepEqual(mock.factory(), { maxRetries: 0, preferDeterministic: true, streaming: false });
     assert.deepEqual(mock.binding(), { names: [contract.name], options: { tool_choice: contract.name } });
     assert.deepEqual(mock.calls.map(call => call.mode), ['bound']);
@@ -311,7 +312,6 @@ test('dispatch rejects invalid structured declarations exactly once', async () =
   for (const contract of contracts) {
     const valid = tool(contract.value, contract.name);
     const bad = [
-      ...contract.invalid.map(value => tool(value, contract.name)),
       tool(contract.value, 'other'),
       raw(contract.value),
     ];
@@ -330,6 +330,8 @@ test('failure at either model stage publishes a safe error for the originating m
     [[raw({ relevant: true })], 1],
     [[new AIMessage({content:'', tool_calls:[{ name: relevanceName, args: {} }, { name: ignoreName, args: {} }]})], 1],
     [[route(true), tool({ shouldDispatch: true, reply: 'Not admitted.', timing: 'interrupt' }, dispatchName)], 2],
+    [[route(true), tool({ shouldDispatch: true }, dispatchName)], 2],
+    [[route(true), tool({ shouldDispatch: true, reply: 42 }, dispatchName)], 2],
   ] as const) {
     const mock = mockEndpoint([...outputs]);
     const notices: Array<{ petId: string; sourceId: string; body: string }> = [];
@@ -339,7 +341,7 @@ test('failure at either model stage publishes a safe error for the originating m
         reply: async (petId, sourceId, body) => { notices.push({ petId, sourceId, body }); },
         dispatch: async () => assert.fail('invalid output cannot admit work'),
       },
-      chooseRoute: model.chooseRoute, decideDispatch: model.decideDispatch,
+      chooseRoute: model.chooseRoute, chooseResponse: model.chooseResponse,
     });
     await assert.rejects(handle(message('2'), new AbortController().signal), /Invalid Pet Head/);
     assert.equal(mock.calls.length, expectedCalls);
@@ -355,7 +357,7 @@ test('relevance routes through the ToolNode and reports errors without exposing 
   const events: unknown[] = [];
   const model = createHeadModel(() => mock.endpoint);
   const head = createPetHead({ pet: pet('a'), readExecution: emptyExecution, chooseRoute: model.chooseRoute,
-    decideDispatch: async () => ({ shouldDispatch: false, reply: null }),
+    chooseResponse: async () => response({ shouldDispatch: false, reply: null }),
     onDiagnostic: event => events.push(event),
     channel: { subscribe: () => () => {}, readContext: async () => ({ messages: [] }),
       reply: async () => {}, dispatch: async () => assert.fail('unexpected dispatch') } });
@@ -419,7 +421,7 @@ test('A JSON-mode DeepSeek preset still sends only the named Head decision tool'
       usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
   });
   const head = createHeadModel(() => nativeEndpoint('openai-compatible', 'deepseek-flash', 'jsonMode', 'https://gateway.test/v1'));
-  for (const { invoke, value } of contracts) assert.deepEqual(await head[invoke](decisionInput, new AbortController().signal), value);
+  for (const { invoke, value } of contracts) assert.deepEqual((await head[invoke](decisionInput, new AbortController().signal)).tool_calls?.[0]?.args, value);
   assert.equal(count, contracts.length);
 });
 
@@ -458,7 +460,7 @@ test('an addressed human or peer artifact review uses idle admission, but its st
       dispatch: async (_pet, id) => { admitted.push(id); },
     },
     chooseRoute: async () => assert.fail('canonical @ is already relevant'),
-    decideDispatch: model.decideDispatch,
+    chooseResponse: model.chooseResponse,
   });
   for (const { incoming } of fixtures) await handle(incoming, new AbortController().signal);
   assert.deepEqual(seen, fixtures.map(item => item.incoming.messageId));
@@ -482,13 +484,12 @@ test('native Anthropic accepts exactly one tool for the stage and does not repai
     const declaration = (id: string, name: string = contract.name) => ({ type: 'tool_use', id, name, input: contract.value });
     content = [declaration('valid')];
     stopReason = 'tool_use';
-    assert.deepEqual(await head[contract.invoke](decisionInput, signal), contract.value);
+    assert.deepEqual((await head[contract.invoke](decisionInput, signal)).tool_calls?.[0]?.args, contract.value);
     let attempts = 1;
     for (const [blocks, stop] of [
       [[{ type: 'text', text: JSON.stringify(contract.value) }], 'end_turn'],
       [[declaration('wrong', 'wrong_tool')], 'tool_use'],
       [[declaration('first'), declaration('second')], 'tool_use'],
-      [[{ ...declaration('bad_shape'), input: contract.invalid[0] }], 'tool_use'],
       [[declaration('refused')], 'refusal'],
       [[declaration('truncated')], 'max_tokens'],
     ] as const) {
@@ -520,7 +521,7 @@ test('a canonical mention establishes relevance, not dispatch; a label or quotat
       dispatch: async () => assert.fail('bare mention is not admission'),
     },
     chooseRoute: async input => { calls.push(['relevance', input.addressed]); return route(false); },
-    decideDispatch: async input => { calls.push(['dispatch', input.addressed]); return { shouldDispatch: false, reply: null }; },
+    chooseResponse: async input => { calls.push(['dispatch', input.addressed]); return response({ shouldDispatch: false, reply: null }); },
   });
   const signal = new AbortController().signal;
   await handle(named, signal);
@@ -557,7 +558,7 @@ test('only relevant input reads task facts and a missing Session does not preven
       calls.push('readSession');
       throw new Error('Session unavailable');
     },
-    decideDispatch: async input => {
+    chooseResponse: async input => {
       assert.deepEqual(input.tasks, [
         { messageId: '1', status: 'running', kind: 'review-answer' },
         { messageId: 'older-message', status: 'completed', kind: 'review-answer' },
@@ -565,7 +566,7 @@ test('only relevant input reads task facts and a missing Session does not preven
       assert.equal(input.activeSource, source);
       assert.equal(input.session, undefined);
       calls.push('decision');
-      return { shouldDispatch: true, reply: 'A is done.' };
+      return response({ shouldDispatch: true, reply: 'A is done.' });
     },
   });
   const signal = new AbortController().signal;

@@ -73,12 +73,13 @@ async function requestToolCall(
   signal: AbortSignal,
 ): Promise<AIMessage> {
   if (!model.bindTools) throw new Error('The configured Pet Head model cannot bind tools.');
-  const response = await model.bindTools(tools, { tool_choice: tools.length === 1 ? tools[0]!.name : 'required' }).invoke(messages, { signal });
+  // Thinking endpoints can reject forced tool selection; validate the returned call instead.
+  const response = await model.bindTools(tools, { tool_choice: 'auto' }).invoke(messages, { signal });
   signal.throwIfAborted();
   const failure = incompleteToolResponse(response);
   if (failure) throw new HeadDecisionFailure(failure);
-  // ToolNode runs all calls it receives. This Graph permits exactly one per turn.
-  if (response.tool_calls?.length !== 1 || response.invalid_tool_calls?.length) {
+  // ToolNode runs all calls it receives. This Graph permits at most one per turn.
+  if ((response.tool_calls?.length ?? 0) > 1 || response.invalid_tool_calls?.length) {
     throw new HeadDecisionFailure('invalid_tool');
   }
   return response;

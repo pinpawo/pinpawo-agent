@@ -11,7 +11,12 @@ export type HeadRelevanceDiagnostic = {
 };
 
 const relevanceSchema = z.object({ relevant: z.boolean() }).strict();
-const dispatchSchema = z.object({ shouldDispatch: z.boolean(), reply: z.union([z.string(), z.null()]) }).strict();
+const dispatchSchema = z.object({
+  shouldDispatch: z.boolean().describe('Whether to submit the original message for execution. True requests submission; it does not confirm acceptance, start, or completion.'),
+  reply: z.union([z.string(), z.null()]).describe('What to say to the user now, or null if no reply is needed. A reply can accompany submission.'),
+}).strict().describe(
+  'Return how to handle the current message. Submit work for execution when the user needs it done, including continuing or revising earlier work. Answer or report what is known without submitting work if that satisfies the request. If both are needed, do both.',
+);
 
 class StructuredFailure extends Error {
   constructor(readonly code: string) { super('Invalid Pet Head model output.'); }

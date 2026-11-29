@@ -471,6 +471,40 @@ test('an addressed human or peer artifact review uses idle admission, but its st
   assert.deepEqual(replies, fixtures.filter(item => !item.work).map(item => [item.incoming.messageId, cannotConfirm]));
 });
 
+test('Decision descriptions reach the model in both JSON mode and function calling', async t => {
+  let request: { messages: Array<{ role: string; content: string }>; tools?: Array<{ function: {
+    name: string; description: string; parameters: Record<string, unknown>;
+  } }> };
+  const decision = { shouldDispatch: true, reply: 'I can answer the progress question too.' };
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
+    request = JSON.parse(String(init?.body));
+    return Response.json({ id: 'fixture', object: 'chat.completion', created: 0, model: 'test', choices: [{
+      index: 0, finish_reason: request.tools ? 'tool_calls' : 'stop', message: request.tools
+        ? { role: 'assistant', content: null, tool_calls: [{ type: 'function', id: 'decision', function: {
+          name: dispatchName, arguments: JSON.stringify(decision),
+        } }] }
+        : { role: 'assistant', content: JSON.stringify(decision) },
+    }] });
+  });
+  const signal = new AbortController().signal;
+  const jsonHead = createHeadModel(() => nativeEndpoint('openai-compatible', 'gpt-5.5', 'jsonMode'));
+  assert.deepEqual(await jsonHead.decideDispatch(decisionInput, signal), decision);
+  const jsonPrompt = request!.messages.find(message => message.role === 'system' || message.role === 'developer')!.content;
+  const jsonSchema = JSON.parse(jsonPrompt.slice(jsonPrompt.lastIndexOf('\n') + 1));
+  const toolHead = createHeadModel(() => nativeEndpoint('openai-compatible', 'gpt-5.5', 'functionCalling'));
+  assert.deepEqual(await toolHead.decideDispatch(decisionInput, signal), decision);
+  assert.equal(request!.tools?.length, 1);
+  const binding = request!.tools![0]!.function;
+  assert.equal(binding.name, dispatchName);
+  assert.ok(binding.description);
+  assert.ok(jsonSchema.properties.shouldDispatch.description);
+  assert.ok(jsonSchema.properties.reply.description);
+  assert.equal(binding.description, jsonSchema.description);
+  const parameters = { ...binding.parameters };
+  delete parameters.$schema;
+  assert.deepEqual(parameters, jsonSchema);
+});
+
 test('native OpenAI schema keeps relevance boolean-only and Dispatch reply required nullable', async t => {
   const outputs = [...contracts.map(contract => ({ ...contract, output: contract.value })),
     { ...contracts[1], output: { shouldDispatch: false, reply: 'Direct response.' } }];

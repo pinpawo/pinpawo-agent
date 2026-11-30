@@ -3,7 +3,7 @@ import test from 'node:test';
 import { ChatOpenAI } from '@langchain/openai';
 import { ChatModelStream } from '@langchain/core/language_models/stream';
 import type { ChatModelStreamEvent } from '@langchain/core/language_models/event';
-import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, mapStoredMessagesToChatMessages, type BaseMessage } from '@langchain/core/messages';
 import { readMessageTokenUsage } from '../../../../packages/pet-agent/src/agent/tokenUsage';
 import { buildModel } from './agentModels';
 import {
@@ -14,21 +14,30 @@ import {
 
 type RequestBody = { stream?: boolean; tools?: unknown[]; messages: Array<Record<string, unknown>> };
 
-function fakeProvider(requests: RequestBody[], { separateUsageChunk = false } = {}): typeof fetch {
+function fakeProvider(requests: RequestBody[], {
+  separateUsageChunk = false,
+  reasoningContent = 'need the weather',
+  prefixEmptyReasoning = false,
+}: { separateUsageChunk?: boolean; reasoningContent?: string | null; prefixEmptyReasoning?: boolean } = {}): typeof fetch {
   return async (_url, init) => {
     const body: RequestBody = JSON.parse(String(init?.body));
     requests.push(body);
     const usage = { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, prompt_cache_hit_tokens: 60 };
     const delta = {
-      role: 'assistant', content: '', reasoning_content: 'need the weather',
+      role: 'assistant', content: '', ...(reasoningContent === null ? {} : { reasoning_content: reasoningContent }),
       tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'weather', arguments: '{}' } }],
     };
     if (body.stream) {
       const chunk = { id: 'r1', object: 'chat.completion.chunk', created: 0, model: 'deepseek-v4-pro',
-        choices: [{ index: 0, delta, finish_reason: 'tool_calls' }], usage };
-      const chunks = separateUsageChunk
+        choices: [{ index: 0, delta, finish_reason: 'tool_calls' as string | null }], usage };
+      const chunks: Array<Omit<typeof chunk, 'usage'> & { usage: typeof usage | null }> = separateUsageChunk
         ? [{ ...chunk, usage: null }, { ...chunk, choices: [] }]
         : [chunk];
+      if (prefixEmptyReasoning) chunks.unshift({
+        ...chunk,
+        choices: [{ ...chunk.choices[0]!, delta: { ...delta, reasoning_content: '', tool_calls: [] }, finish_reason: null }],
+        usage: null,
+      });
       return new Response(`${chunks.map(part => `data: ${JSON.stringify(part)}\n\n`).join('')}data: [DONE]\n\n`, {
         headers: { 'content-type': 'text/event-stream' },
       });
@@ -62,6 +71,78 @@ test('assistant reasoning is sent back from additional_kwargs and reasoning bloc
   const patched = buildCompletionsMessagesWithReasoning(messages, 'deepseek-v4-pro', { originalMessages: original });
   assert.deepEqual(patched.map(param => (param as { vendor_extension?: number }).vendor_extension), [0, 1, 2, 3, 4, 5]);
 });
+
+test('only the synthetic budget call gets empty reasoning on the DeepSeek wire', async () => {
+  const budget = new AIMessage({
+    content: '',
+    additional_kwargs: { pinpawo: { synthetic: true, runtimeNotice: 'subagent_budget' } },
+    tool_calls: [{ id: 'budget', name: 'runtime_budget_status', args: {} }],
+  });
+  const missing = new AIMessage('model output with no reasoning');
+  const handoff = new ToolMessage({ content: 'deliver now', tool_call_id: 'budget' });
+  const history = [new HumanMessage('work'), missing, budget, handoff];
+  for (const [model, expected] of [
+    ['deepseek-v4.1-flash', ''],
+    ['gpt-4.1', undefined],
+  ] as const) {
+    for (const mode of ['invoke', 'stream', 'v3'] as const) {
+      const bodies: RequestBody[] = [];
+      const act = buildModel({ apiKey: 'test-key', baseUrl: 'https://provider.example.test/v1', model }, { streaming: false });
+      (act as unknown as { completions: ReasoningPassbackCompletions }).completions.clientConfig.fetch = fakeProvider(bodies);
+      const bound = (act as ChatOpenAI).bindTools([{ type: 'function', function: {
+        name: 'runtime_budget_status', description: 'Budget fixture', parameters: { type: 'object', properties: {} },
+      } }]);
+      if (mode === 'stream') {
+        for await (const _ of await bound.stream(history)) { /* drain stream */ }
+      } else if (mode === 'v3') {
+        await new ChatModelStream(bound.streamEvents(history, { version: 'v3' } as never) as unknown as AsyncIterable<ChatModelStreamEvent>)
+          .output;
+      } else {
+        await bound.invoke(history);
+      }
+      const messages = bodies[0]!.messages;
+      assert.deepEqual(messages.map(message => message.role), ['user', 'assistant', 'assistant', 'tool']);
+      assert.equal(messages[1]!.reasoning_content, undefined);
+      assert.equal(messages[2]!.reasoning_content, expected);
+      assert.equal(messages[3]!.tool_call_id, 'budget');
+    }
+  }
+  assert.equal(budget.additional_kwargs.reasoning_content, undefined);
+});
+
+for (const mode of ['invoke', 'stream', 'v3'] as const) {
+  test(`model-supplied empty reasoning remains distinct from an omitted field (${mode})`, async () => {
+    for (const reasoningContent of ['', null, 'actual reasoning'] as const) {
+      const requests: RequestBody[] = [];
+      const model = buildModel({ apiKey: 'test-key', baseUrl: 'https://provider.example.test/v1',
+        model: 'deepseek-v4.1-flash', maxRetries: 0 }, { streaming: false }) as ChatOpenAI;
+      (model as unknown as { completions: ReasoningPassbackCompletions }).completions.clientConfig.fetch = fakeProvider(requests, {
+        reasoningContent, prefixEmptyReasoning: reasoningContent === 'actual reasoning',
+      });
+      const bound = model.bindTools([{ type: 'function', function: {
+        name: 'weather', description: 'Get weather', parameters: { type: 'object', properties: {} },
+      } }]);
+      const input: BaseMessage[] = [new HumanMessage('weather?')];
+      const run = async () => {
+        if (mode === 'stream') {
+          let merged;
+          for await (const chunk of await bound.stream(input)) merged = merged ? merged.concat(chunk) : chunk;
+          return new AIMessage({ ...merged! });
+        }
+        if (mode === 'v3') return new ChatModelStream(bound.streamEvents(input, { version: 'v3' } as never) as unknown as AsyncIterable<ChatModelStreamEvent>).output;
+        return bound.invoke(input);
+      };
+      const first = await run();
+      const [restored] = mapStoredMessagesToChatMessages(JSON.parse(JSON.stringify([first.toDict()])));
+      input.push(restored!, new ToolMessage({ content: 'sunny', tool_call_id: 'call_1' }));
+      await run();
+      const sent = requests[1]!.messages.find(message => message.role === 'assistant')!;
+      assert.equal(Object.hasOwn(sent, 'reasoning_content'), reasoningContent !== null);
+      assert.equal(sent.reasoning_content, reasoningContent ?? undefined);
+      assert.equal(first.contentBlocks.some(block => block.type === 'reasoning'), mode === 'v3' && reasoningContent === 'actual reasoning');
+    }
+  });
+}
 
 test('an ordinary request without reasoning uses the same wire body as the official adapter', async () => {
   const bodies: RequestBody[] = [];

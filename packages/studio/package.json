@@ -34,7 +34,7 @@
     "test": "node --import ../../tests/support/isolateSessions.mjs --import tsx/esm --test $(find src -name '*.test.ts' | sort)"
   },
   "dependencies": {
-    "@langchain/core": "^1.2.1",
+    "@langchain/core": "^1.5.1",
     "@langchain/langgraph": "^1.5.1",
     "@langchain/langgraph-checkpoint": "^1.1.3",
     "@pinpawo/agent-contracts": "^1.0.0",

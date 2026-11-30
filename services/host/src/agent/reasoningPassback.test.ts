@@ -63,6 +63,44 @@ test('assistant reasoning is sent back from additional_kwargs and reasoning bloc
   assert.deepEqual(patched.map(param => (param as { vendor_extension?: number }).vendor_extension), [0, 1, 2, 3, 4, 5]);
 });
 
+test('only the synthetic budget call gets empty reasoning on the DeepSeek wire', async () => {
+  const budget = new AIMessage({
+    content: '',
+    additional_kwargs: { pinpawo: { synthetic: true, runtimeNotice: 'subagent_budget' } },
+    tool_calls: [{ id: 'budget', name: 'runtime_budget_status', args: {} }],
+  });
+  const missing = new AIMessage('model output with no reasoning');
+  const handoff = new ToolMessage({ content: 'deliver now', tool_call_id: 'budget' });
+  const history = [new HumanMessage('work'), missing, budget, handoff];
+  for (const [model, expected] of [
+    ['deepseek-v4.1-flash', ''],
+    ['gpt-4.1', undefined],
+  ] as const) {
+    for (const mode of ['invoke', 'stream', 'v3'] as const) {
+      const bodies: RequestBody[] = [];
+      const act = buildModel({ apiKey: 'test-key', baseUrl: 'https://provider.example.test/v1', model }, { streaming: false });
+      (act as unknown as { completions: ReasoningPassbackCompletions }).completions.clientConfig.fetch = fakeProvider(bodies);
+      const bound = (act as ChatOpenAI).bindTools([{ type: 'function', function: {
+        name: 'runtime_budget_status', description: 'Budget fixture', parameters: { type: 'object', properties: {} },
+      } }]);
+      if (mode === 'stream') {
+        for await (const _ of await bound.stream(history)) { /* drain stream */ }
+      } else if (mode === 'v3') {
+        await new ChatModelStream(bound.streamEvents(history, { version: 'v3' } as never) as unknown as AsyncIterable<ChatModelStreamEvent>)
+          .output;
+      } else {
+        await bound.invoke(history);
+      }
+      const messages = bodies[0]!.messages;
+      assert.deepEqual(messages.map(message => message.role), ['user', 'assistant', 'assistant', 'tool']);
+      assert.equal(messages[1]!.reasoning_content, undefined);
+      assert.equal(messages[2]!.reasoning_content, expected);
+      assert.equal(messages[3]!.tool_call_id, 'budget');
+    }
+  }
+  assert.equal(budget.additional_kwargs.reasoning_content, undefined);
+});
+
 test('an ordinary request without reasoning uses the same wire body as the official adapter', async () => {
   const bodies: RequestBody[] = [];
   const baseUrl = 'https://provider.example.test/v1';

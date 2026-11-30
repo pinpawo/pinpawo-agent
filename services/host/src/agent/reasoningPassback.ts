@@ -8,6 +8,7 @@ import {
   type ChatOpenAIFields,
   convertMessagesToCompletionsMessageParams,
 } from '@langchain/openai';
+import { inferLlmModelPreset } from '../config/llmModelPresets';
 
 // DeepSeek's Chat Completions thinking mode requires previous reasoning_content
 // when tools are supplied. LangChain currently drops it while serializing:
@@ -49,6 +50,16 @@ export function readReasoningContent(message: BaseMessage): string | undefined {
   return fromBlocks.length > 0 ? fromBlocks : undefined;
 }
 
+function readCompletionsReasoning(message: BaseMessage, model: string): string | undefined {
+  const reasoning = readReasoningContent(message);
+  if (reasoning !== undefined || !AIMessage.isInstance(message)) return reasoning;
+  const metadata = message.additional_kwargs?.pinpawo as { synthetic?: unknown; runtimeNotice?: unknown } | undefined;
+  // This assistant tool call was written by the runtime, not by the model.
+  // Encode the absence of reasoning without inventing content or masking a missing model field.
+  if (metadata?.synthetic === true && metadata.runtimeNotice === 'subagent_budget'
+    && inferLlmModelPreset(model)?.provider === 'deepseek') return '';
+}
+
 export function buildCompletionsMessagesWithReasoning(
   messages: BaseMessage[],
   model: string,
@@ -67,8 +78,8 @@ export function buildCompletionsMessagesWithReasoning(
     const first = options.preserveSystemRole && SystemMessage.isInstance(message) && converted?.role === 'developer'
       ? { ...converted, role: 'system' as const }
       : converted;
-    const reasoning = readReasoningContent(message);
-    return first?.role === 'assistant' && reasoning
+    const reasoning = readCompletionsReasoning(message, model);
+    return first?.role === 'assistant' && reasoning !== undefined
       ? [{ ...first, reasoning_content: reasoning }, ...rest]
       : [first, ...rest].filter(Boolean);
   });
@@ -152,7 +163,7 @@ export class ReasoningPassbackCompletions extends ChatOpenAICompletions {
     const source: BaseMessage[] | undefined = requestOptions?.[SOURCE_MESSAGES];
     if (!source) return normalizeCompletionsResponse(super.completionWithRetry(request, requestOptions));
     const { [SOURCE_MESSAGES]: _source, ...rest } = requestOptions;
-    const needsRewrite = source.some(message => readReasoningContent(message) !== undefined)
+    const needsRewrite = source.some(message => readCompletionsReasoning(message, this.model) !== undefined)
       || (this.passbackOptions.preserveSystemRole && source.some(message => SystemMessage.isInstance(message)));
     return normalizeCompletionsResponse(super.completionWithRetry(
       needsRewrite ? { ...request, messages: buildCompletionsMessagesWithReasoning(source, this.model, {

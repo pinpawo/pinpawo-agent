@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { buildOrchestratorRunInput, buildReviewSpec, compileAgentRegistry, createOrchestratorGraph,
   defineInstructionDocument, readPendingInterrupt, type AgentModels } from '@pinpawo/pet-agent';
 import { withScriptedDelegation } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { attachPetHead } from '../../../packages/studio/src/host/petHead';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
 import { createStudioHttpPlugin } from '@pinpawo-plugin/studio-http';
 
@@ -121,11 +122,16 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
       storage: { kind: 'sqlite', path: join(root, 'channel.sqlite') },
       pets: [{ registration: { petId: 'one', name: 'One' }, dispatch: host.resident.dispatch, sessions: host.sessions }],
     });
-    const outputs = async (id: string) => (await channel.service.readContext(me, id)).messages.filter(message => message.author.kind === 'pet');
+    const petMessages = async (id: string) => (await channel.service.readContext(me, id)).messages.filter(message => message.author.kind === 'pet');
+    const isReminder = (message: Awaited<ReturnType<typeof petMessages>>[number]) =>
+      message.externalRef?.startsWith(`head-reply:${message.replyTo}:review:`);
+    const outputs = async (id: string) => (await petMessages(id)).filter(message => !isReminder(message));
     const events: Array<{ type: string; payload?: any }> = [];
     studio.subscribe(event => { events.push(event); });
     let transport: Awaited<ReturnType<typeof startResidentPetAgentSessionTransport>> | undefined;
     let socket: WebSocket | undefined;
+    let detachHead: (() => void) | undefined;
+    const headSignal = new AbortController();
     try {
       const id = (await createChannelWithPets(studio!, channel.service, me, { title: 'Goal', pets: ['one'] })).channel.channelId;
       const ask = async (body: string, replyTo?: string) => {
@@ -142,11 +148,31 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
       await ask('Which destination?');
       await waitFor(async () => (await outputs(id)).length === 1);
       const question = (await outputs(id))[0]!;
+      if (http) {
+        const registration = (await studio.pets.get('one'))!;
+        detachHead = attachPetHead({
+          pet: registration, channel: channel.head,
+          // User dispatches are scripted here; no model decision should be
+          // needed for a real pending-review lifecycle event to reach Channel.
+          subscribe: () => () => {},
+          readExecution: target => host.resident.dispatch.readExecution(target),
+          onDispatchLifecycle: listener => host.resident.dispatch.onDispatchLifecycle(listener),
+          resolveModel: () => assert.fail('A review reminder must not use a model'),
+        }, headSignal.signal);
+      }
       const waiting = await ask('Inspect and report.');
       const binding = (await channel.service.getSession(id, 'one'))!;
       const target = { sessionId: binding.sessionId, scope: { namespace: 'channel', id } };
       await waitFor(() => events.some(event => event.type === 'dispatch.waiting' && event.payload.invocationId === waiting!.invocationId));
-      assert.equal((await outputs(id)).length, 1, 'a waiting review is not a Channel message');
+      assert.equal((await outputs(id)).length, 1, 'a wait is not a resident delivery');
+      if (http) {
+        await waitFor(async () => (await petMessages(id)).some(isReminder));
+        const reminders = (await petMessages(id)).filter(isReminder);
+        assert.equal(reminders.length, 1);
+        assert.equal(reminders[0]?.replyTo, waiting.messageId);
+        assert.deepEqual(reminders[0]?.mentions, []);
+        assert.ok(!reminders[0]?.body.includes('Authorize?'), 'review details stay in the Session');
+      }
       await ask('Continue with different constraints.');
       await ask('Use staging.', question.messageId);
       await waitFor(() => host.resident.dispatch.getQueueSnapshot().queuedDispatches === 2);
@@ -263,6 +289,8 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
       assert.equal(completed.snapshot.session.sessionId, activeSessionId);
       assert.equal((await host.sessions.snapshot(binding.sessionId)).session.pendingInterrupt, null);
     } finally {
+      headSignal.abort();
+      detachHead?.();
       socket?.terminate();
       transport?.close();
       await transport?.closed;

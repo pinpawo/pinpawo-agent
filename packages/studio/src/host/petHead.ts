@@ -72,7 +72,7 @@ export function isHeadAddressed(input: Pick<HeadInput, 'pet' | 'context' | 'mess
   return !!member && input.message.mentions.some(item => item.participantId === member.participantId);
 }
 
-type HeadReplyOptions = { preventPetMentions?: boolean };
+type HeadReplyOptions = { preventPetMentions?: boolean; pendingReview?: { sessionId: string; interruptId: string } };
 
 /** The Head's narrow view of its owner Channel. */
 export type PetHeadChannel = {
@@ -122,6 +122,7 @@ export function attachPetHead(input: {
   channel: PetHeadChannelOperations;
   subscribe: Studio['subscribe'];
   readExecution: PetDispatchPort['readExecution'];
+  onDispatchLifecycle: PetDispatchPort['onDispatchLifecycle'];
   readSession?: ReadSession;
   resolveModel: () => StudioModelEndpoint;
   onDiagnostic?: (event: HeadRelevanceDiagnostic) => void;
@@ -140,7 +141,28 @@ export function attachPetHead(input: {
     onDiagnostic: input.onDiagnostic,
     chooseResponse: model.chooseResponse,
   });
-  return channel.subscribe(message => handleMessage(message, signal));
+  const unsubscribeMessages = channel.subscribe(message => handleMessage(message, signal));
+  const notifyReview: Parameters<PetDispatchPort['onDispatchLifecycle']>[0] = event => {
+    const review = event.pendingInterrupt;
+    if (signal.aborted || event.state !== 'waiting' || review?.payload.kind !== 'human_review'
+      || event.scope?.namespace !== 'channel' || event.scope.id !== pet.channelId || !event.sessionId) return;
+    const source = event.sourceMessageId ?? (event.origin?.namespace === 'channel' ? event.origin.id : undefined);
+    if (!source) return;
+    // Use the authoritative wait, not model output or the global queue status.
+    // The current options and command stay in the existing Session review panel.
+    void channel.reply(pet.petId, source, '任务已暂停，等待你确认。请打开此 Pet 的会话查看审批。', signal, {
+      preventPetMentions: true, pendingReview: { sessionId: event.sessionId, interruptId: review.interruptId },
+    }).catch(() => {
+      if (!signal.aborted) console.warn('[studio] Pet Head could not post a review reminder.');
+    });
+  };
+  try {
+    const unsubscribeDispatch = input.onDispatchLifecycle(notifyReview);
+    return () => { unsubscribeDispatch(); unsubscribeMessages(); };
+  } catch (error) {
+    unsubscribeMessages();
+    throw error;
+  }
 }
 
 /** Create the judgment for an instance; the instance owns the subscription. */
@@ -313,8 +335,10 @@ export function createPetHead(options: {
     if (signal.aborted || message.channelId !== options.pet.channelId || !message.author ||
       (message.author.kind === 'pet' && message.author.id === options.pet.petId)) return;
     // Automated Head replies stay in the Timeline but never trigger another Head.
-    if (message.author.kind === 'pet' && message.replyTo &&
-      message.externalRef === `head-reply:${message.replyTo}`) return;
+    if (message.author.kind === 'pet' && message.replyTo) {
+      const replyRef = `head-reply:${message.replyTo}`;
+      if (message.externalRef === replyRef || message.externalRef?.startsWith(`${replyRef}:review:`)) return;
+    }
     // The exclusive bound keeps the current message out of its own history.
     const context = await options.channel.readContext(options.pet.petId, message.sequence, message.replyTo);
     if (signal.aborted) return;

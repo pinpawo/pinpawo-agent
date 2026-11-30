@@ -107,6 +107,12 @@ Pet or session is `404` and never falls back to the active session or creates on
 | `GET /pet-sessions/events?petId&sessionId` | SSE `agent.session`: first `session.snapshot.result`, then only that session's `AgentServerMessage`s |
 | `POST /pet-sessions/review` | `{ petId, sessionId, requestId, interruptId, value: { decisions } }` → `202 { requestId }` |
 
+While Studio is running, the owning Pet Head posts a short reply to the original
+Channel message when that dispatch pauses for human review. The reply is stored
+once per interrupt, does not trigger other Heads, and carries no review options
+or tool arguments. The Pet Session view still owns the current review and its
+actions; a historical reminder is not proof that a review is still pending.
+
 Observing holds no interactive connection and never changes the active session.
 The review route accepts only a human-review answer; it runs through the same
 admission, checkpoint validation and dispatch continuation as a TUI answer, in

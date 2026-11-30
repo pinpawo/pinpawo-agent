@@ -62,6 +62,16 @@ for (const [backend, config] of backends) {
     assert.equal(duplicate.created, false);
     assert.equal(duplicate.message.messageId, first.message.messageId);
     assert.equal(duplicate.message.replyTo, source.messageId);
+    const reminder = (id: string) => service.postMessage(executor, channelId,
+      { body: 'Waiting for review.', replyTo: source.messageId }, { ...options, headReviewInterruptId: id });
+    const [firstWait, duplicateWait] = await Promise.all([reminder('wait-1'), reminder('wait-1')]);
+    assert.equal(Number(firstWait.created) + Number(duplicateWait.created), 1);
+    assert.equal(firstWait.message.messageId, duplicateWait.message.messageId);
+    assert.notEqual(firstWait.message.messageId, first.message.messageId);
+    const nextWait = await reminder('wait-2');
+    assert.equal(nextWait.created, true);
+    assert.equal(nextWait.message.replyTo, source.messageId);
+    assert.notEqual(nextWait.message.messageId, firstWait.message.messageId);
     assert.equal(await service.getSession(channelId, executor.id), undefined);
     const concurrentSource = (await service.postMessage(owner, channelId, { body: 'Concurrent retry source.' })).message;
     const events: ChannelEvent[] = [];

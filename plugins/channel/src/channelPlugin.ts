@@ -63,7 +63,7 @@ export type ChannelPlugin = StudioPlugin & {
 
 export type ChannelHeadPort = {
   readContext: (channelId: string, petId: string, before: number, replyTo?: string) => Promise<Awaited<ReturnType<ChannelService['readContext']>> & { referencedMessage?: ChannelMessage }>;
-  reply: (channelId: string, petId: string, replyTo: string, body: string, signal: AbortSignal, options?: { preventPetMentions?: boolean }) => Promise<void>;
+  reply: (channelId: string, petId: string, replyTo: string, body: string, signal: AbortSignal, options?: { preventPetMentions?: boolean; pendingReview?: { sessionId: string; interruptId: string } }) => Promise<void>;
   dispatch: (channelId: string, petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string) => Promise<void>;
   readBoundSessionId: (channelId: string, petId: string) => Promise<string | undefined>;
   readMessage: (channelId: string, petId: string, messageId: string) => Promise<ChannelMessage | undefined>;
@@ -255,7 +255,12 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
     },
     reply: async (channelId, petId, replyTo, body, signal, options) => {
       signal.throwIfAborted();
-      await channelService().postMessage({ kind: 'pet', id: petId }, channelId, { replyTo, body }, { signal, ...options, headReplyTo: replyTo });
+      const service = channelService();
+      const { pendingReview, preventPetMentions } = options ?? {};
+      if (pendingReview && (await service.getSession(channelId, petId))?.sessionId !== pendingReview.sessionId) return;
+      await service.postMessage({ kind: 'pet', id: petId }, channelId, { replyTo, body }, {
+        signal, preventPetMentions, headReplyTo: replyTo, headReviewInterruptId: pendingReview?.interruptId,
+      });
     },
     readBoundSessionId: async (channelId, petId) => {
       const service = channelService();

@@ -64,11 +64,18 @@ CREATE TABLE channel_sessions (                   -- 保留：Channel 里的某�
 );
 ```
 
-Channel 只有这四张表。`channel_outputs`、`channel_tool_call_messages`、`channel_tool_calls`、`channel_executions`、
+除上面四张表外，`channel_join_requests` 独立保存每个申请人的最新入群申请。`channel_outputs`、`channel_tool_call_messages`、`channel_tool_calls`、`channel_executions`、
 `channel_interrupt_notifications` 都去掉：它们是 Pet 运行过程（工具调用、dispatch 生命周期、审批）的副本，
 属于 Host 和 Agent Session。
 
 - 成员关系同时决定能否访问、发言、被 @。离开设置 `left_at`；重新加入清空它。历史消息不受影响。
+
+## 申请加入 Channel
+
+- 申请者登录并设置显示名后，使用当前 Host 下的 Channel UUID 作为加入码。它只定位 Channel，不是访问凭据；申请不会出现在成员名单，也不授予历史或发言权限。
+- `GET /channels/join-requests` 读本人申请；加 `channelId` 仅该 Channel 当前仍在群的创建者可读待处理申请。提交、撤回、审批分别使用同一路径的 POST、`/withdraw`、`/decide`。
+- 创建者按具体 `requestId` 决策；批准和写入成员在同一个 Channel 事务内完成，提交后才发送成员加入事件。重新申请生成新的 ID；旧操作不能批准新申请。
+- 直接添加人类成员仅限创建者或 Studio 管理端恢复操作；已有待审申请必须走审批入口。创建者不在群或身份已撤销时不接收新申请，不自动转授给其他成员。
 
 ## 规则
 

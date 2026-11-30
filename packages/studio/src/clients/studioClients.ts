@@ -4,7 +4,7 @@ import type { ClientStore } from './store/clientStore';
 /** Someone allowed to connect to this Studio: a person or a program acting for one. */
 export type StudioClient = {
   clientId: string;
-  label: string;
+  label: string | null;
   createdAt: string;
   revokedAt?: string;
 };
@@ -76,11 +76,19 @@ export class StudioClients {
   }
 
   /** Register a client that connects without a stored key (the local Host token), if it is not there yet. */
-  async ensure(input: { clientId: unknown; label: unknown }): Promise<StudioClient> {
-    const client: StudioClient = { clientId: clientId(input.clientId), label: clientLabel(input.label), createdAt: new Date().toISOString() };
+  async ensure(input: { clientId: unknown; label: string | null }): Promise<StudioClient> {
+    const client: StudioClient = {
+      clientId: clientId(input.clientId), label: input.label === null ? null : clientLabel(input.label), createdAt: new Date().toISOString(),
+    };
     const store = await this.store();
     await store.createClient(client);
     return (await store.getClient(client.clientId))!;
+  }
+
+  async setDisplayName(id: string, name: unknown): Promise<StudioClient> {
+    const updated = await (await this.store()).updateLabel(id, clientLabel(name));
+    if (!updated) throw new StudioClientError('No active client for this profile.', 'not_found');
+    return updated;
   }
 
   /** Add another key to an active client, for rotation or a second device. */

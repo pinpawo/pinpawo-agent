@@ -73,8 +73,9 @@ test('HTTP Plugin accepts JWTs from configured issuers as auto-registered client
   assert.ok(routes);
   routes.register({ method: 'GET', path: '/whoami', authorization: 'client', handle: ({ principal }) => ({ kind: 'json', body: principal }) });
   const port = plugin.address()!.port;
-  const call = (path: string, token: string) => fetch(`http://127.0.0.1:${port.toString()}${path}`, {
-    headers: { Authorization: `Bearer ${token}` },
+  const call = (path: string, token: string, body?: unknown) => fetch(`http://127.0.0.1:${port.toString()}${path}`, {
+    headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
   });
   const status = async (token: string) => (await call('/whoami', token)).status;
   const acmeClaims = { iss: 'https://id.acme.test', aud: 'pinpawo', sub: 'alice', name: 'Alice Liu' };
@@ -89,7 +90,20 @@ test('HTTP Plugin accepts JWTs from configured issuers as auto-registered client
 
   const partnerToken = await sign(partner.privateKey, 'ES256', { iss: 'https://partner.test', aud: 'studio-1', sub: 'svc-7' });
   assert.deepEqual(await (await call('/whoami', partnerToken)).json(), { clientId: 'partner.svc-7', scope: 'client' });
-  assert.equal((await clients.get('partner.svc-7'))?.label, 'svc-7', 'sub is the label without a name claim');
+  assert.equal((await clients.get('partner.svc-7'))?.label, null, 'a subject without a name claim needs a display name');
+
+  assert.deepEqual(await (await call('/me', alice)).json(), {
+    clientId: 'acme.alice', scope: 'client', displayName: 'Alice Liu',
+  });
+  assert.deepEqual(await (await call('/me', partnerToken)).json(), {
+    clientId: 'partner.svc-7', scope: 'client', displayName: null,
+  });
+  assert.equal((await call('/me/profile', partnerToken, { displayName: '  ' })).status, 400);
+  const profile = await call('/me/profile', partnerToken, { displayName: '  访客  ' });
+  assert.equal(profile.status, 200);
+  const named = { clientId: 'partner.svc-7', scope: 'client', displayName: '访客' };
+  assert.deepEqual(await profile.json(), named);
+  assert.deepEqual(await (await call('/me', partnerToken)).json(), named);
 
   const refused: Array<[string, Promise<string>]> = [
     ['wrong audience', sign(acme.privateKey, 'RS256', { ...acmeClaims, aud: 'other' })],

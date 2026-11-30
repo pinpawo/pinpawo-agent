@@ -12,6 +12,23 @@ const backends: Array<[string, () => StudioStorageConfig]> = [
 ];
 
 for (const [backend, config] of backends) {
+  test(`${backend}: migrate stored names and keys without guessing which names were placeholders`, async () => {
+    const storage = createStudioStorage(config());
+    try {
+      const old = await storage.open('studio', { '0001_clients': clientMigrations['0001_clients']! });
+      await sql`insert into studio_clients (client_id, label, created_at) values ('alice', 'Local', 'earlier')`.execute(old);
+      await sql`insert into studio_client_keys (key_hash, client_id, created_at) values ('existing-key-hash', 'alice', 'earlier')`.execute(old);
+      const db = await storage.open<ClientDatabase>('studio', clientMigrations);
+      const store = new KyselyClientStore(db);
+      const clients = new StudioClients(async () => store);
+      assert.equal((await clients.get('alice'))?.label, 'Local');
+      assert.equal((await store.getKey('existing-key-hash'))?.clientId, 'alice');
+      assert.equal((await clients.ensure({ clientId: 'new-user', label: null })).label, null);
+      assert.equal((await clients.setDisplayName('new-user', '  New User  ')).label, 'New User');
+      assert.equal((await clients.ensure({ clientId: 'new-user', label: null })).label, 'New User');
+    } finally { await storage.close(); }
+  });
+
   test(`${backend}: a client connects with any of its keys until it is revoked, and only key hashes are stored`, async () => {
     const storage = createStudioStorage(config());
     try {

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { parseDeliverables } from '@pinpawo/agent-contracts';
 import { channelMentionSchema, channelParticipantId, parseChannelMentions, type ChannelParticipant } from './channelParticipants';
 import type {
-  ChannelMemberRow, ChannelMention, ChannelMessageRow, ChannelRow, ChannelSessionRow, ChannelStore, MemberRef,
+  ChannelJoinRequestRow, ChannelMemberRow, ChannelMention, ChannelMessageRow, ChannelRow, ChannelSessionRow, ChannelStore, MemberRef,
 } from './store/channelStore';
 
 const identifier = z.string().trim().min(1).max(256);
@@ -75,14 +75,13 @@ export type ChannelServiceOptions = {
   /** Immutable owner, including closed records, for trusted resident reply persistence. */
   petOwner?: (petId: string) => Promise<string | undefined>;
   /** A Studio client by id; only active clients can be added as human members. */
-  humans: (clientId: string) => Promise<{ label: string; active: boolean } | undefined>;
+  humans: (clientId: string) => Promise<{ label: string | null; active: boolean } | undefined>;
 };
 
 /**
  * Channel rules over a ChannelStore: membership decides who may read, speak,
- * be addressed and manage members. Any member may add or remove members, but
- * the last human member cannot be removed; the Studio authority may manage
- * every Channel. Who may call at all is Studio's decision.
+ * be addressed and manage members. Human admission belongs to the creator;
+ * the last human member cannot be removed. Who may call at all is Studio's decision.
  * Notifications are best effort after commit, not a durable delivery guarantee.
  * There is no replay for listeners that were absent when an event was published.
  */
@@ -264,12 +263,113 @@ export class ChannelService {
     return this.members((await this.requireManagerIn(this.store, channelId, actor, access)).channelId);
   }
 
+  private async requireCreatorIn(store: ChannelStore, channelId: string, actor: MemberRef): Promise<ChannelRow> {
+    const channel = await this.requireMemberIn(store, channelId, actor);
+    if (actor.kind !== 'human' || channel.createdBy.kind !== 'human' || channel.createdBy.id !== actor.id) {
+      throw new ChannelAccessError('Only the Channel creator may admit people.');
+    }
+    return channel;
+  }
+
+  private async activeApplicant(clientId: string) {
+    const profile = await this.humans(clientId);
+    if (!profile?.active || profile.label === null) {
+      throw new ChannelAccessError('An active profile with a display name is required to join a Channel.');
+    }
+    return profile.label;
+  }
+
+  private async joinRequestView(row: ChannelJoinRequestRow) {
+    const profile = await this.humans(row.clientId);
+    return { ...row, displayName: profile?.label ?? row.clientId };
+  }
+
+  async listJoinRequests(actor: MemberRef, channelId?: string) {
+    if (actor.kind !== 'human') throw new ChannelAccessError('Only humans may use join requests.');
+    const rows = channelId === undefined ? await this.store.listJoinRequests({ clientId: actor.id })
+      : await this.store.transaction(async store => {
+        await this.requireCreatorIn(store, channelId, actor);
+        return store.listJoinRequests({ channelId });
+      });
+    return Promise.all(rows.map(row => this.joinRequestView(row)));
+  }
+
+  async applyToJoin(actor: MemberRef, channelId: string) {
+    if (actor.kind !== 'human') throw new ChannelAccessError('Only humans may apply to join.');
+    const displayName = await this.activeApplicant(actor.id);
+    const channel = await this.requireChannel(this.store, channelId);
+    if (channel.createdBy.kind !== 'human' || !(await this.humans(channel.createdBy.id))?.active) {
+      throw new ChannelAccessError('This Channel cannot accept applications right now.');
+    }
+    const row = await this.store.transaction(async store => {
+      await store.lockChannel(channelId);
+      const members = await store.listMembers(channelId);
+      if (!members.some(member => member.kind === 'human' && member.id === channel.createdBy.id && !member.leftAt)) {
+        throw new ChannelAccessError('This Channel cannot accept applications right now.');
+      }
+      if (members.some(member => member.kind === 'human' && member.id === actor.id && !member.leftAt)) {
+        throw new Error('You are already a member of this Channel.');
+      }
+      const existing = await store.getJoinRequest(channelId, actor.id);
+      if (existing?.status === 'pending') return existing;
+      const next: ChannelJoinRequestRow = { requestId: randomUUID(), channelId, clientId: actor.id, status: 'pending' };
+      await store.upsertJoinRequest(next);
+      return next;
+    });
+    return { ...row, displayName };
+  }
+
+  async withdrawJoinRequest(actor: MemberRef, channelId: string, requestId: string) {
+    if (actor.kind !== 'human') throw new ChannelAccessError('Only humans may withdraw join requests.');
+    const row = await this.store.transaction(async store => {
+      await store.lockChannel(channelId);
+      const previous = await store.getJoinRequest(channelId, actor.id);
+      if (!previous || previous.requestId !== requestId) throw new ChannelNotFoundError('Join request not found.');
+      if (previous.status === 'withdrawn') return previous;
+      if (previous.status !== 'pending') throw new Error('This join request is no longer pending.');
+      const next = { ...previous, status: 'withdrawn' as const };
+      await store.upsertJoinRequest(next);
+      return next;
+    });
+    return this.joinRequestView(row);
+  }
+
+  async decideJoinRequest(actor: MemberRef, channelId: string, requestId: string, decision: 'approve' | 'reject') {
+    await this.requireCreatorIn(this.store, channelId, actor);
+    const candidate = await this.store.getJoinRequestById(channelId, requestId);
+    if (!candidate) throw new ChannelNotFoundError('Join request not found.');
+    if (decision === 'approve' && candidate.status === 'pending') await this.activeApplicant(candidate.clientId);
+    const result = await this.store.transaction(async store => {
+      await store.lockChannel(channelId);
+      await this.requireCreatorIn(store, channelId, actor);
+      const previous = await store.getJoinRequest(channelId, candidate.clientId);
+      if (!previous || previous.requestId !== requestId) throw new ChannelNotFoundError('Join request not found.');
+      const status = decision === 'approve' ? 'approved' : 'rejected';
+      if (previous.status === status) return { row: previous, joined: false };
+      if (previous.status !== 'pending') throw new Error('This join request is no longer pending.');
+      const row: ChannelJoinRequestRow = { ...previous, status };
+      await store.upsertJoinRequest(row);
+      const joined = status === 'approved' && !(await store.listMembers(channelId))
+        .some(member => member.kind === 'human' && member.id === row.clientId && !member.leftAt);
+      if (joined) await store.upsertMember({ kind: 'human', id: row.clientId, channelId, joinedAt: new Date().toISOString() });
+      return { row, joined };
+    });
+    if (result.joined) this.publish({ type: 'channel.member.joined', payload: {
+      channelId, member: { kind: 'human', id: result.row.clientId }, actor,
+    } });
+    return this.joinRequestView(result.row);
+  }
+
   async addMember(actor: MemberRef, channelId: string, value: unknown, access: ChannelManageAccess = {}): Promise<ChannelMember> {
     const member = memberRefSchema.parse(value);
     await this.requireJoinable(member, identifier.parse(channelId));
     const result = await this.store.transaction(async (store) => {
       await store.lockChannel(identifier.parse(channelId));
-      const channel = await this.requireManagerIn(store, channelId, actor, access);
+      // Ordinary members cannot use direct add to bypass the creator. Keep Studio
+      // authority's explicit administrative recovery, outside join decisions.
+      const channel = member.kind === 'human' && !access.studio
+        ? await this.requireCreatorIn(store, channelId, actor)
+        : await this.requireManagerIn(store, channelId, actor, access);
       if (member.kind === 'pet') {
         // Pets are a projection, never raw membership rows. Revalidate after
         // awaited access/locking rather than admitting a Pet that closed meanwhile.
@@ -278,6 +378,9 @@ export class ChannelService {
       }
       const existing = (await this.memberRows(store, channel.channelId)).find(item => item.kind === member.kind && item.id === member.id);
       if (existing && !existing.leftAt) return { row: existing, joined: false };
+      if ((await store.getJoinRequest(channel.channelId, member.id))?.status === 'pending') {
+        throw new Error('Decide the pending join request instead.');
+      }
       const row = { channelId: channel.channelId, ...member, joinedAt: new Date().toISOString() };
       await store.upsertMember(row);
       return { row, joined: true };
@@ -306,6 +409,9 @@ export class ChannelService {
       if (!existing) return null;
       if (existing.kind === 'human' && current.filter(item => item.kind === 'human').length === 1) {
         throw new ChannelLastHumanError(`human:${existing.id} is the last human member of Channel "${channel.channelId}" and cannot be removed.`);
+      }
+      if (existing.id === channel.createdBy.id && (await store.listJoinRequests({ channelId })).length) {
+        throw new Error('Resolve pending join requests before removing the Channel creator.');
       }
       await store.upsertMember({ ...existing, leftAt: new Date().toISOString() });
       return channel.channelId;

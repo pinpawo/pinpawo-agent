@@ -54,6 +54,7 @@ const RESERVED_ROUTE_PATHS = new Set([
   '/pet-credentials/remove',
   '/pet-definitions',
   '/me',
+  '/me/profile',
   '/pet-sessions/snapshot',
   '/pet-sessions/events',
   '/pet-sessions/review',
@@ -63,7 +64,7 @@ const RESERVED_ROUTE_PATHS = new Set([
 ]);
 const DEFAULT_LOCAL_CLIENT_ID = 'local';
 /** Built-in routes every authenticated client may use; the rest are for the local token. */
-const CLIENT_BUILTIN_ROUTES = new Set(['GET /me', 'GET /pets', 'GET /agent-session/artifacts']);
+const CLIENT_BUILTIN_ROUTES = new Set(['GET /me', 'POST /me/profile', 'GET /pets', 'GET /agent-session/artifacts']);
 
 /**
  * Who sent an authenticated request. The local Host token is the client with
@@ -607,11 +608,21 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
     app.all('/dispatch/queues', (requestContext) => methodNotAllowed(requestContext, ['GET']));
 
     // Who this token is, so a client can tell what it may do (Console hides the rest).
-    app.get('/me', (requestContext) => {
-      const { clientId, scope } = requestContext.get('principal')!;
-      return requestContext.json({ clientId, scope });
+    app.get('/me', async (requestContext) => {
+      const principal = requestContext.get('principal')!;
+      const client = await context?.clients?.get(principal.clientId);
+      return requestContext.json({
+        ...principal, displayName: client?.label ?? null,
+      });
+    });
+    app.post('/me/profile', async (requestContext) => {
+      const principal = requestContext.get('principal')!;
+      const body = await readJsonBody(requestContext) as { displayName?: unknown } | null;
+      const client = await clientRequest(() => clients().setDisplayName(principal.clientId, body?.displayName));
+      return requestContext.json({ ...principal, displayName: client.label });
     });
     app.all('/me', (requestContext) => methodNotAllowed(requestContext, ['GET']));
+    app.all('/me/profile', (requestContext) => methodNotAllowed(requestContext, ['POST']));
 
     app.get('/agent-session/artifacts', async (requestContext) => {
       if (!options.artifactStore) throw new HttpRequestError(503, 'Artifact storage is unavailable.');
@@ -921,7 +932,7 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
       if (started || stopped) throw new Error('Studio HTTP Plugin can only be started once.');
       started = true;
       // The local Host token is an ordinary client, so it can be a Channel member like any other.
-      await pluginContext.clients?.ensure({ clientId: localClientId, label: 'Local' });
+      await pluginContext.clients?.ensure({ clientId: localClientId, label: null });
       context = pluginContext;
       const app = createApp();
       const nextServer = createServer(getRequestListener(app.fetch));

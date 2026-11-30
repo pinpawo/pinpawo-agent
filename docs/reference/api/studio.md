@@ -144,9 +144,13 @@ A human joins only as an active Studio client, and its label is the client's lab
 | `POST /channels/update` | `channelId`, optional `title`, optional `description` and `prompt` (`null` clears the corresponding field). Members may edit title and description; only Studio authority may modify or clear prompt, even when the caller created the Channel. Non-member Studio authority may update prompt alone; mixed updates still require membership. |
 | `GET /channels/context?channelId=...` | Channel, current members, a page of messages (the newest by default; `before` reads older, `after` newer), `viewerParticipantId`. |
 | `GET /channels/members?channelId=...` | Current members. The local Host token may read any Channel's members. |
-| `POST /channels/members` | `channelId`, `kind` (`human` \| `pet`), `id`; adds or rejoins an active human client. An already-live Pet in its owner Channel returns its projected membership. Pet creation or reopen uses the lifecycle API; instances cannot join another Channel. Any member, or the local Host token for any Channel. |
+| `POST /channels/members` | `channelId`, `kind` (`human` \| `pet`), `id`; adds or rejoins an active human client. An already-live Pet in its owner Channel returns its projected membership. Pet creation or reopen uses the lifecycle API; instances cannot join another Channel. Human admission requires the creator or the local Host token for recovery; a pending applicant must be decided through the request endpoint. |
 | `POST /channels/members/remove` | `channelId`, `kind`, `id`, optional `confirmStop`; a human leaves, or a Pet instance is permanently removed. Resident Pet removal requires `confirmStop: true` and awaits business stop before final removal. Identity and history remain. `409` for the last human member. Any member, or the local Host token for any Channel. |
 | `GET /channels/sessions?channelId=...` | Each Pet's session in this Channel, for `/pet-sessions/*`. |
+| `GET /channels/join-requests` | Lists your own applications. With `channelId`, lists pending requests only for that Channel’s active creator. |
+| `POST /channels/join-requests` | `channelId` (the creator-shared UUID); submits or returns the current pending application. A named account is required. |
+| `POST /channels/join-requests/withdraw` | `channelId`, `requestId`; withdraws your own pending application. |
+| `POST /channels/join-requests/decide` | `channelId`, `requestId`, `decision` (`approve` or `reject`); creator only. Approval inserts membership atomically. Mutations return `{ requestId, channelId, clientId, displayName, status }`. |
 | `POST /channels/messages` | `channelId`, `body`, optional `replyTo`, `mentions`; saved message. |
 
 `workdir` is an optional Host-side execution directory for every Pet owned by
@@ -267,12 +271,13 @@ before opening an existing database with this version.
 Every HTTP request is authenticated as a Studio client. The local Host token is
 the client `local` and may use every route; other clients authenticate with a
 key and may use only routes registered with `client` authorization (the Channel
-routes) plus `GET /me` and `GET /pets`. Keys are `pps_…`, shown once, stored as
+routes) plus `GET /me`, `POST /me/profile` and `GET /pets`. Keys are `pps_…`, shown once, stored as
 SHA-256 hashes.
 
 | Route | Input / result |
 |---|---|
-| `GET /me` | `{ clientId, scope }` for the token, `scope` is `studio` or `client`. |
+| `GET /me` | `{ clientId, scope, displayName }` for the token. `displayName` is null for a new identity still missing a name. |
+| `POST /me/profile` | `{ displayName }` (1–160 characters after trimming); updates only the caller, returning the same shape as `GET /me`. |
 | `GET /pets` | `{ pets: [{ petId, definitionId, channelId, name, createdAt }] }`, the live Pet instance directory. It does not list closed instances or attach Pets to Channels. |
 
 `/events`, `/dispatch`, `/dispatch/queues` and `/pet-sessions/*` stay with the
@@ -294,7 +299,7 @@ The CLI equivalents are `pinpawo-studio clients list|add|add-key|revoke`.
 With the `jwt` option, a JWT from a configured issuer is also accepted as the
 Bearer token. A valid token (signature, `iss`, `aud`, `nbf`, required `exp` and
 `sub`) is the client `<clientPrefix>.<sub>` with `client` scope, registered on
-first use with the `name` claim (or `sub`) as its label. Revoking that client
+first use with the `name` claim as the display name, or marked as needing a name when the claim is absent. Revoking that client
 with `POST /clients/revoke` refuses its later tokens. See the
 [HTTP Plugin design](../../design/studio/http-plugin.md#外部-jwt) for the options.
 

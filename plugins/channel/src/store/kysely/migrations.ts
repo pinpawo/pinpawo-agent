@@ -62,5 +62,17 @@ export function channelMigrations(dialect: StudioStorageDialect): StudioMigratio
         await db.schema.alterTable('channels').addColumn('workdir', 'text').execute();
       },
     },
+    '0004_channel_join_requests': {
+      async up(db: Kysely<unknown>) {
+        await db.schema.createTable('channel_join_requests')
+          .addColumn('request_id', 'text', column => column.notNull().unique())
+          .addColumn('channel_id', 'text', column => column.notNull().references('channels.channel_id').onDelete('cascade'))
+          .addColumn('client_id', 'text', column => column.notNull())
+          .addColumn('status', 'text', column => column.notNull().check(sql`status in ('pending', 'approved', 'rejected', 'withdrawn')`))
+          .addPrimaryKeyConstraint('channel_join_requests_pk', ['channel_id', 'client_id'])
+          .execute();
+        await db.schema.createIndex('channel_join_requests_by_client').on('channel_join_requests').column('client_id').execute();
+      },
+    },
   };
 }

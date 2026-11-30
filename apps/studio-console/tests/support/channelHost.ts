@@ -96,7 +96,7 @@ const assemblePet: StudioPetAssembler = async ({ petId, name }) => {
       },
       async stream(setup: AgentChannelSetup, resume?: InterruptResume) {
         return graph.stream(resume ? new Command({ resume: { [resume.interruptId]: resume.value } }) : { messages: setup.input.messages },
-          { ...config(setup), streamMode: ['values', 'tools', 'custom', 'messages'], subgraphs: true });
+          { ...config(setup), streamMode: ['updates', 'values', 'tools', 'custom', 'messages'], subgraphs: true });
       },
     } as never,
   });

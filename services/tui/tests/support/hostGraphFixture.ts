@@ -139,6 +139,7 @@ export function createHostGraphFixture() {
           yield rootValues(accumulatedInput, 'fixture-error');
           const partial = new AIMessage({ id: 'assistant-error', content: ERROR_PARTIAL,
             additional_kwargs: { pinpawo: { runId: 'fixture-error' } } });
+          yield [[], 'updates', { runSupervisor: { messages: [partial] } }];
           yield rootValues([...accumulatedInput, partial], 'fixture-error');
           throw new Error(GRAPH_ERROR);
         })();
@@ -149,6 +150,7 @@ export function createHostGraphFixture() {
           yield rootValues(accumulatedInput, 'fixture-interrupt');
           const partial = new AIMessage({ id: 'assistant-interrupt', content: INTERRUPT_PARTIAL,
             additional_kwargs: { pinpawo: { runId: 'fixture-interrupt' } } });
+          yield [[], 'updates', { runSupervisor: { messages: [partial] } }];
           yield rootValues([...accumulatedInput, partial], 'fixture-interrupt');
           await waitForAbort(setup.input.signal);
           observedInterrupt = true;
@@ -173,10 +175,10 @@ export function createHostGraphFixture() {
         const operation = { toolCallId: 'operation-1', name: 'read_fixture' };
         yield rootValues(accumulatedInput, 'fixture-final');
         yield [tools, 'tools', { event: 'on_tool_start', ...operation, input: { path: 'services/tui' } }];
-        yield [child, 'values', { messages: [] }];
-        yield [child, 'values', { messages: [new AIMessage({ id: 'subagent-1', content: 'Found transport evidence.' })] }];
+        yield [child, 'updates', { model_request: { messages: [new AIMessage({ id: 'subagent-1', content: 'Found transport evidence.' })] } }];
         yield [tools, 'tools', { event: 'on_tool_end', ...operation, output: 'host output' }];
         finalReply.additional_kwargs.pinpawo = { runId: 'fixture-final' };
+        yield [[], 'updates', { runSupervisor: { messages: [finalReply] } }];
         yield rootValues(messages, 'fixture-final');
       })();
     },
@@ -195,7 +197,7 @@ async function* reviewInterruptStream(pending: {
   interruptId: string;
   review: ReviewSpec;
 }): HostGraphEventStream {
-  yield [[], 'values', {
+  yield [[], 'updates', {
     __interrupt__: [{ id: pending.interruptId, value: { kind: 'review', review: pending.review } }],
   }];
 }
@@ -204,6 +206,7 @@ async function* assistantReplyStream(reply: AIMessage, messages: BaseMessage[]):
   const runId = 'fixture-review';
   reply.additional_kwargs.pinpawo = { runId };
   yield rootValues(messages.slice(0, -1), runId);
+  yield [[], 'updates', { runSupervisor: { messages: [reply] } }];
   yield rootValues(messages, runId);
 }
 

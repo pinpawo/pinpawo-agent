@@ -36,10 +36,10 @@ test('main tool calls reach the conversation as messages and settle, including c
   const result = (id: string) => new ToolMessage({ tool_call_id: `call:${id}`, content: 'ok' });
   const state = Annotation.Root({ ...MessagesAnnotation.spec, runId: Annotation<string>() });
   const graph = new StateGraph(state)
-    .addNode('resume', () => ({ messages: [result('open'), call('new')] }))
+    .addNode('runSupervisor', () => ({ messages: [result('open'), call('new')] }))
     // A failed result keeps what the tool said, which is the reason.
-    .addNode('tools', () => ({ messages: [new ToolMessage({ tool_call_id: 'call:new', content: 'No plan item to run.', status: 'error' })] }))
-    .addEdge(START, 'resume').addEdge('resume', 'tools').addEdge('tools', END).compile();
+    .addNode('capability', () => ({ messages: [new ToolMessage({ tool_call_id: 'call:new', content: 'No plan item to run.', status: 'error' })] }))
+    .addEdge(START, 'runSupervisor').addEdge('runSupervisor', 'capability').addEdge('capability', END).compile();
   const run = await graph.stream({ runId: 'current', messages: [
     new HumanMessage('Proceed'), call('done'), result('done'), call('open'),
   ] }, { streamMode: [...rootStreamModes], subgraphs: true });
@@ -67,18 +67,18 @@ test('Capability progress uses committed child messages and native tool events',
   const operation = { toolCallId: 'probe-1', name: 'probe' };
   const pause = new GraphInterrupt([{ id: 'approval', value: { kind: 'review' } }]);
   async function* chunks(): AsyncGenerator<RootGraphChunk> {
-    yield [child, 'values', { messages: [previous] }];
     yield [child, 'tools', { event: 'on_tool_start', name: 'delegate_capability' }];
     yield [toolkit, 'tools', { event: 'on_tool_start', ...operation }];
-    yield [child, 'values', { messages: [previous, first] }];
-    yield [child, 'values', { messages: [previous, first] }];
+    yield [child, 'updates', { model_request: { messages: [first] } }];
+    yield [child, 'updates', { middleware: { messages: [previous, first] } }];
+    yield [child, 'updates', { model_request: { messages: [previous] }, __metadata__: { cached: true } }];
     yield [['runSupervisor:root', 'tools:private'], 'tools', { event: 'on_tool_end', name: 'internal' }];
     yield [toolkit, 'tools', { event: 'on_tool_end', ...operation, output: 'ok' }];
-    yield [child, 'values', { messages: [previous, first, second] }];
+    yield [child, 'updates', { model_request: { messages: [second] } }];
     yield [toolkit, 'tools', { event: 'on_tool_error', ...operation, error: new Error('ordinary failure') }];
     yield [toolkit, 'tools', { event: 'on_tool_error', ...operation, error: pause }];
-    yield [child, 'values', { __interrupt__: pause.interrupts }];
-    yield [[], 'values', { __interrupt__: pause.interrupts }];
+    yield [child, 'updates', { __interrupt__: pause.interrupts }];
+    yield [[], 'updates', { __interrupt__: pause.interrupts }];
   }
   const events: RootStreamChatEvent[] = [];
   for await (const event of adaptRootStream(chunks())) events.push(event);

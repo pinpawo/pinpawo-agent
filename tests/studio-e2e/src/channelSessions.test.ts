@@ -61,7 +61,7 @@ async function fixture(root: string, pets = ['one'], reply?: (input: string) => 
       },
       async stream(setup: AgentChannelSetup, resume?: InterruptResume) {
         return graph.stream(resume ? new Command({ resume: { [resume.interruptId]: resume.value } }) : { messages: setup.input.messages },
-          { ...config(setup), streamMode: ['values', 'tools', 'custom', 'messages'], subgraphs: true });
+          { ...config(setup), streamMode: ['updates', 'values', 'tools', 'custom', 'messages'], subgraphs: true });
       },
     };
     hosts.push(await createResidentPetHost({ petId, petName: petId, runtimeConfig,

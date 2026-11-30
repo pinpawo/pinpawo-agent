@@ -119,7 +119,7 @@ export function createPersistentHostGraphService() {
           ? new Command({ resume: { [resume.interruptId]: resume.value } })
           : { messages: setup.input.messages },
         {
-          streamMode: ['values', 'tools', 'custom', 'messages'],
+          streamMode: ['updates', 'values', 'tools', 'custom', 'messages'],
           subgraphs: true,
           signal: setup.input.signal,
           configurable: configurable(setup),

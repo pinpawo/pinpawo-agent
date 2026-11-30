@@ -426,7 +426,7 @@ export async function runAgentSessionTurn(
           if (Array.isArray(messages)) {
             finalMessages = messages;
           }
-          emitCurrentPlan(projectCurrentPlan(chatEvent.values));
+          if (chatEvent.planChanged) emitCurrentPlan(projectCurrentPlan(chatEvent.values));
           break;
         }
         case 'interrupt':

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, AIMessageChunk, HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import type { CallbackManagerForLLMRun } from '@langchain/core/callbacks/manager';
+import { ChatGenerationChunk } from '@langchain/core/outputs';
+import { adaptRootStream } from '../events/rootStreamEventAdapter';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { MemorySaver, interrupt } from '@langchain/langgraph';
 import { buildOrchestratorRunInput, buildReviewSpec, compileAgentRegistry, getAgentRuntimeContext, createOrchestratorGraph, defineInstructionDocument, runAgent, type AgentModels, type OrchestratorGraph, type RunSupervisorRunner } from '@pinpawo/pet-agent';
@@ -331,4 +334,46 @@ test('third-party checkpointers keep live accounting and rebuild a clearly incom
     if (turn === 2) assert.equal(usage?.usageEpoch, firstEpoch);
     if (turn === 3) assert.notEqual(usage?.usageEpoch, firstEpoch);
   }
+});
+
+
+test('a direct Entry reply streams before the model finishes and never replays the committed text', async () => {
+  let letModelFinish!: () => void;
+  const released = new Promise<void>(resolve => { letModelFinish = resolve; });
+  class Entry extends BaseChatModel {
+    _llmType() { return 'entry-delta-fixture'; }
+    bindTools() { return this; }
+    async _generate(): Promise<never> { throw new Error('expected streaming'); }
+    async *_streamResponseChunks(_messages: BaseMessage[], _options: unknown, runManager?: CallbackManagerForLLMRun) {
+      for (const [index, content] of ['First ', 'second.'].entries()) {
+        if (index) await released;
+        const chunk = new ChatGenerationChunk({ text: content, message: new AIMessageChunk({ id: 'direct-reply', content }) });
+        yield chunk;
+        await runManager?.handleLLMNewToken(content, undefined, undefined, undefined, undefined, { chunk });
+      }
+    }
+  }
+  const graphService = new HostGraphService();
+  const model = new Entry({});
+  const setup: AgentChannelSetup = {
+    registry: compileAgentRegistry({ capabilities: [], toolkits: [] }),
+    graphConfig: { models: { act: model }, checkpoint: new MemorySaver() },
+    input: { messages: [new HumanMessage('Reply.')], threadId: 'entry-delta' },
+  };
+  const iterator = adaptRootStream(await graphService.stream(setup));
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const first = await Promise.race([
+      (async () => { for (;;) { const result = await iterator.next(); if (result.done || result.value.type === 'assistant.delta') return result; } })(),
+      new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('no text before model completion')), 1000); }),
+    ]);
+    assert.deepEqual(first.value, { type: 'assistant.delta', messageId: 'direct-reply', text: 'First ' });
+  } finally {
+    clearTimeout(timeout);
+    letModelFinish();
+  }
+  const remaining: string[] = [];
+  for await (const item of iterator) if (item.type === 'assistant.delta') remaining.push(item.text);
+  assert.deepEqual(remaining, ['second.']);
+  assert.equal((await graphService.readThreadState(setup)).messages.at(-1)?.text, 'First second.');
 });

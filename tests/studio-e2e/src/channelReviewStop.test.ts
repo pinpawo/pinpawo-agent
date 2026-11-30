@@ -90,7 +90,7 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
       },
       stream(setup: AgentChannelSetup, resume?: InterruptResume) {
         return graph.stream(resume ? new Command({ resume: { [resume.interruptId]: resume.value } })
-          : buildOrchestratorRunInput(setup.input.messages), { ...config(setup), streamMode: ['values', 'tools', 'custom', 'messages'], subgraphs: true });
+          : buildOrchestratorRunInput(setup.input.messages), { ...config(setup), streamMode: ['updates', 'values', 'tools', 'custom', 'messages'], subgraphs: true });
       },
     };
     const contextBridge = createInvocationContextBridge();

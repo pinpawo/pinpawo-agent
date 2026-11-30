@@ -32,8 +32,8 @@ test('a run ending on the recursion limit lands its notice as the Pet message, n
       const human = new HumanMessage({ id: 'human-1', content: 'Inspect.', additional_kwargs: { pinpawo } });
       const values = (messages: unknown[]) => [[], 'values', { runId, messages }] as const;
       yield values([human]);
-      yield values([human, new AIMessage({ id: 'ai-1', content: '', additional_kwargs: { pinpawo },
-        tool_calls: [{ id: 'call-1', name: 'plan_request', args: { goal: 'Inspect.' } }] })]);
+      yield [[], 'updates', { entryAnswer: { messages: [new AIMessage({ id: 'ai-1', content: '', additional_kwargs: { pinpawo },
+        tool_calls: [{ id: 'call-1', name: 'plan_request', args: { goal: 'Inspect.' } }] })] } }] as const;
       throw Object.assign(new Error('Recursion limit of 135 reached without hitting a stop condition.'),
         { lc_error_code: 'GRAPH_RECURSION_LIMIT' });
     },

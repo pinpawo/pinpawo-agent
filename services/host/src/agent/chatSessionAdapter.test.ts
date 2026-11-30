@@ -32,7 +32,7 @@ function reviewInteractions(event: AgentRuntimeEvent | undefined) {
     : [];
 }
 
-function graphChunk(mode: 'values' | 'tools' | 'custom', data: unknown, namespace: string[] = []) {
+function graphChunk(mode: 'updates' | 'values' | 'tools' | 'custom', data: unknown, namespace: string[] = []) {
   return [namespace, mode, data] as const;
 }
 
@@ -300,6 +300,7 @@ test('runAgentSessionTurn replaces the current plan from root values and clears 
     },
     stream() {
       return (async function* () {
+        yield graphChunk('updates', { runSupervisor: {} });
         yield graphChunk('values', {
           messages: [new AIMessage({ content: '', additional_kwargs: { pinpawo: { runId: 'run', taskId: 'trace',
             source: 'supervisor',
@@ -502,8 +503,7 @@ test('runAgentSessionTurn emits one completed subagent block per child model mes
     stream() {
       return (async function* () {
         const namespace = ['capability:t1'];
-        yield graphChunk('values', { messages: [] }, namespace);
-        yield graphChunk('values', { messages: [new AIMessage({ id: 'child-1', content: '正在整理' })] }, namespace);
+        yield graphChunk('updates', { model_request: { messages: [new AIMessage({ id: 'child-1', content: '正在整理' })] } }, namespace);
         yield graphChunk('values', { messages: [new AIMessage('done')] });
       })();
     },
@@ -619,7 +619,7 @@ test('runAgentSessionTurn projects review interrupts to public interaction contr
     },
     stream() {
       return (async function* () {
-        yield graphChunk('values', {
+        yield graphChunk('updates', {
           __interrupt__: [{
             id: 'interrupt-1',
             value: {
@@ -750,7 +750,7 @@ test('runAgentSessionTurn reports waiting_human when a resume raises a new revie
     },
     stream() {
       return (async function* () {
-        yield graphChunk('values', {
+        yield graphChunk('updates', {
           __interrupt__: [{
             id: 'interrupt-next',
             value: { kind: 'review', review: nextReview },
@@ -1039,8 +1039,8 @@ test('runAgentSessionTurn keeps the streamed reply when GraphRecursionError fire
     stream() {
       return (async function* () {
         yield graphChunk('values', { messages: [], runId: 'current' });
-        yield graphChunk('values', { messages: [new AIMessage({ id: 'main-1', content: '部分进度',
-          additional_kwargs: { pinpawo: { runId: 'current' } } })], runId: 'current' });
+        yield graphChunk('updates', { runSupervisor: { messages: [new AIMessage({ id: 'main-1', content: '部分进度',
+          additional_kwargs: { pinpawo: { runId: 'current' } } })] } });
         throw new Error('GRAPH_RECURSION_LIMIT');
       })();
     },
@@ -1245,7 +1245,7 @@ test('runAgentSessionTurn refuses an unknown interrupt emitted by a graph', asyn
   const graphService = {
     readThreadState: async () => ({ messages: [], pendingInterrupt: null, acceptsResume: true }),
     stream: () => (async function* () {
-      yield graphChunk('values', { __interrupt__: [{ id: 'unknown-review', value: { kind: 'unsupported_review' } }] });
+      yield graphChunk('updates', { __interrupt__: [{ id: 'unknown-review', value: { kind: 'unsupported_review' } }] });
     })(),
   };
   await assert.rejects(runAgentSessionTurn({
@@ -1270,6 +1270,7 @@ test('committed Supervisor reply uses one message identity for delta and complet
     stream() {
       return (async function* () {
         yield graphChunk('values', { messages: [], runId: 'run-current' });
+        yield graphChunk('updates', { runSupervisor: { messages: [reply] } });
         yield graphChunk('values', { messages: [reply], runId: 'run-current' });
         yield graphChunk('values', { messages: [reply], runId: 'run-current' });
       })();
@@ -1343,7 +1344,7 @@ test('live reply references survive FileSaver deserialization in the production 
           persistedReply = snapshot.values.messages?.at(-1);
           return { messages: snapshot.values.messages ?? [], pendingInterrupt: null, acceptsResume: false };
         },
-        stream: (setup: AgentChannelSetup) => graph.stream({ messages: setup.input.messages }, { ...config, streamMode: ['values', 'tools', 'custom', 'messages'], subgraphs: true }),
+        stream: (setup: AgentChannelSetup) => graph.stream({ messages: setup.input.messages }, { ...config, streamMode: ['updates', 'values', 'tools', 'custom', 'messages'], subgraphs: true }),
       } as unknown as HostGraphService,
       isCurrent: () => true, emitEvent: event => events.push(event), emitToolEvent: () => {},
     });
@@ -1371,6 +1372,7 @@ test('native multi-block final reply agrees across committed delta and completio
       async readThreadState() { return { messages: ++reads === 1 ? [] : [reply], pendingInterrupt: null }; },
       stream: () => (async function* () {
         yield graphChunk('values', { messages: [], runId: 'native-run' });
+        yield graphChunk('updates', { runSupervisor: { messages: [reply] } });
         yield graphChunk('values', { messages: [reply], runId: 'native-run' });
       })(),
     } as unknown as HostGraphService,

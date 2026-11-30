@@ -1,15 +1,14 @@
 import { isPublicRunMessage, readMessageToolCalls, readToolResults } from '../agent/agentStreamEvents';
 import type { StreamToolsPayload } from '../agent/agentStreamEvents';
-import { AIMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, AIMessageChunk, type BaseMessage } from '@langchain/core/messages';
 import { isGraphInterrupt } from '@langchain/langgraph';
 import type { AgentMessageToolCall } from '@pinpawo/agent-session';
 import { isSyntheticAgentMessage, readMessageText } from '@pinpawo/pet-agent';
 
-export const rootStreamModes = ['values', 'tools', 'custom', 'messages'] as const;
+export const rootStreamModes = ['updates', 'values', 'tools', 'custom', 'messages'] as const;
 export type RootGraphChunk =
-  | [namespace: string[], mode: 'values', data: unknown]
   | [namespace: string[], mode: 'tools', data: StreamToolsPayload]
-  | [namespace: string[], mode: 'custom' | 'messages', data: unknown];
+  | [namespace: string[], mode: 'updates' | 'values' | 'custom' | 'messages', data: unknown];
 
 export type RootStreamChatEvent =
   | { type: 'assistant.delta'; messageId: string; text: string }
@@ -18,111 +17,115 @@ export type RootStreamChatEvent =
   | { type: 'runtime.custom'; streamSequence: number; name: string; data: unknown }
   | { type: 'tool_calls.message'; messageId: string; text: string; toolCalls: Array<Omit<AgentMessageToolCall, 'status'>> }
   | { type: 'tool_call.settled'; messageId: string; callId: string; status: 'completed' | 'failed'; error?: string }
-  | { type: 'values'; values: Record<string, unknown> }
+  | { type: 'values'; values: Record<string, unknown>; planChanged: boolean }
   | { type: 'interrupt'; interrupts: unknown[] };
 
 function readRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-/** Root values own public conversation; Capability values own completed child messages. */
+function readNodeMessages(value: unknown): BaseMessage[] {
+  const messages = readRecord(value)?.messages;
+  return Array.isArray(messages) ? messages : [];
+}
+
+/** Live messages come from their writer, never from a full-history scan. */
 export async function* adaptRootStream(chunks: AsyncIterable<RootGraphChunk>): AsyncGenerator<RootStreamChatEvent> {
-  const seenMessages = new Set<string>();
-  const childMessages = new Map<string, Set<string>>();
   const openToolCalls = new Map<string, string>();
-  let receivedInitialValues = false;
+  const streamedEntry = new Set<string>();
+  let initialized = false;
+  let planChanged = false;
+  let runId: unknown;
   let sequence = 0;
   for await (const [namespace, mode, data] of chunks) {
     sequence++;
     const inCapability = namespace[0]?.startsWith('capability:') === true;
     if (mode === 'tools') {
-      // The outer delegation is a committed main-conversation tool call, not a
-      // second operation. An interrupt from a child is a pause, not failure.
       if (inCapability && namespace.length > 1
         && !(data.event === 'on_tool_error' && data.error != null && isGraphInterrupt(data.error))) {
         yield { type: 'tool', data };
       }
       continue;
     }
-
-    // Keep model streaming enabled, but publish completed messages from state.
-    if (mode === 'messages') continue;
-    const values = readRecord(data);
-    if (!values) continue;
+    if (mode === 'messages') {
+      // Only Entry's public-facing model streams text. Other model tokens stay private.
+      if (namespace.length !== 2 || !namespace[0]?.startsWith('entryAnswer:') || !Array.isArray(data)) continue;
+      const [chunk, metadata] = data;
+      if (metadata?.langgraph_node !== 'model' || !AIMessageChunk.isInstance(chunk) || !chunk.id) continue;
+      const text = chunk.text;
+      if (!text) continue;
+      streamedEntry.add(chunk.id);
+      yield { type: 'assistant.delta', messageId: chunk.id, text };
+      continue;
+    }
+    const payload = readRecord(data);
+    if (!payload) continue;
     if (mode === 'custom') {
-      if (typeof values.name === 'string') {
-        yield { type: 'runtime.custom', streamSequence: sequence, name: values.name, data: values.data };
+      if (typeof payload.name === 'string') {
+        yield { type: 'runtime.custom', streamSequence: sequence, name: payload.name, data: payload.data };
       }
+      continue;
+    }
+    if (mode === 'values') {
+      if (namespace.length || Array.isArray(payload.__interrupt__)) continue;
+      runId = payload.runId;
+      if (!initialized) {
+        // On resume, the existing delegation is already visible and only needs settlement.
+        const last = readNodeMessages(payload).at(-1);
+        if (last?.id && isPublicRunMessage(last, runId)) {
+          for (const call of readMessageToolCalls(last)) openToolCalls.set(call.id, last.id);
+        }
+      }
+      initialized = true;
+      yield { type: 'values', values: payload, planChanged };
+      planChanged = false;
       continue;
     }
 
-    if (Array.isArray(values.__interrupt__)) {
-      if (namespace.length === 0 && values.__interrupt__.length) {
-        yield { type: 'interrupt', interrupts: values.__interrupt__ };
-      }
+    if (Array.isArray(payload.__interrupt__)) {
+      if (!namespace.length && payload.__interrupt__.length) yield { type: 'interrupt', interrupts: payload.__interrupt__ };
       continue;
     }
-    const messages: unknown[] = Array.isArray(values.messages) ? values.messages : [];
+    if (readRecord(payload.__metadata__)?.cached === true) continue;
     if (namespace.length) {
       if (!inCapability || namespace.length !== 1) continue;
-      const key = namespace.join('|');
-      const seen = childMessages.get(key);
-      const current = seen ?? new Set<string>();
-      childMessages.set(key, current);
-      for (const message of messages) {
-        const id = readRecord(message)?.id;
-        if (typeof id !== 'string' || current.has(id)) continue;
-        current.add(id);
-        if (!seen || !AIMessage.isInstance(message) || isSyntheticAgentMessage(message)) continue;
+      // Middleware may return the whole history as its write; the model node only writes its new output.
+      for (const message of readNodeMessages(payload.model_request)) {
+        if (!AIMessage.isInstance(message) || !message.id || isSyntheticAgentMessage(message)) continue;
         const text = readMessageText(message);
-        if (text) yield { type: 'subagent.message', namespace, messageId: id, text };
+        if (text) yield { type: 'subagent.message', namespace, messageId: message.id, text };
       }
       continue;
     }
 
-    const last = messages.at(-1);
-    if (receivedInitialValues && AIMessage.isInstance(last) && last.id && !seenMessages.has(last.id)
-      && !last.tool_calls?.length && isPublicRunMessage(last, values.runId)) {
-      const text = readMessageText(last);
-      if (text) yield { type: 'assistant.delta', messageId: last.id, text };
-    }
-    yield* projectMainToolCalls(values, messages, seenMessages, openToolCalls, receivedInitialValues);
-    for (const message of messages) {
-      const id = readRecord(message)?.id;
-      if (typeof id === 'string') seenMessages.add(id);
-    }
-    receivedInitialValues = true;
-    yield { type: 'values', values };
-  }
-}
-
-function* projectMainToolCalls(
-  values: Record<string, unknown>,
-  messages: readonly unknown[],
-  seenMessages: ReadonlySet<string>,
-  openToolCalls: Map<string, string>,
-  announce: boolean,
-): Generator<RootStreamChatEvent> {
-  const results = readToolResults(messages);
-  function* settle(): Generator<RootStreamChatEvent> {
-    for (const [callId, messageId] of openToolCalls) {
-      const result = results.get(callId);
-      if (!result) continue;
-      openToolCalls.delete(callId);
-      yield { type: 'tool_call.settled', messageId, callId, ...result };
+    for (const [node, state] of Object.entries(payload)) {
+      if (node !== 'entryAnswer' && node !== 'runSupervisor' && node !== 'capability') continue;
+      planChanged = true;
+      // A normally completed Entry subgraph may return its full state. Only its
+      // current-run suffix is relevant; a Command handoff is already incremental.
+      let messages = readNodeMessages(state);
+      if (node === 'entryAnswer') {
+        let index = messages.length;
+        while (index > 0 && isPublicRunMessage(messages[index - 1], runId)) index--;
+        messages = messages.slice(index);
+      }
+      for (const message of messages) {
+        for (const [callId, result] of readToolResults([message])) {
+          const messageId = openToolCalls.get(callId);
+          if (!messageId) continue;
+          openToolCalls.delete(callId);
+          yield { type: 'tool_call.settled', messageId, callId, ...result };
+        }
+        if (!AIMessage.isInstance(message) || !message.id || !isPublicRunMessage(message, runId)) continue;
+        const toolCalls = readMessageToolCalls(message);
+        const text = readMessageText(message);
+        if (toolCalls.length) {
+          yield { type: 'tool_calls.message', messageId: message.id, text, toolCalls };
+          for (const call of toolCalls) openToolCalls.set(call.id, message.id);
+        } else if (text && !streamedEntry.has(message.id)) {
+          yield { type: 'assistant.delta', messageId: message.id, text };
+        }
+      }
     }
   }
-  // Earlier calls end before the message after them begins.
-  yield* settle();
-  for (const message of messages as BaseMessage[]) {
-    const toolCalls = readMessageToolCalls(message);
-    if (!message.id || !toolCalls.length || !isPublicRunMessage(message, values.runId)) continue;
-    if (announce && !seenMessages.has(message.id)) {
-      yield { type: 'tool_calls.message', messageId: message.id, text: readMessageText(message), toolCalls };
-      for (const call of toolCalls) openToolCalls.set(call.id, message.id);
-    } else if (!announce) {
-      for (const call of toolCalls) if (!results.has(call.id)) openToolCalls.set(call.id, message.id);
-    }
-  }
-  yield* settle();
 }

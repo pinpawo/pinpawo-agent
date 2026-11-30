@@ -27,6 +27,13 @@ export type ChannelMemberRow = {
   leftAt?: string;
 };
 
+export type ChannelJoinRequestRow = {
+  requestId: string;
+  channelId: string;
+  clientId: string;
+  status: 'pending' | 'approved' | 'rejected' | 'withdrawn';
+};
+
 export type ChannelMessageRow = {
   /** Assigned by the store on append; the page cursor. */
   sequence: number;
@@ -90,6 +97,10 @@ export interface ChannelStore {
   /** Current and former members. */
   listMembers(channelId: string): Promise<ChannelMemberRow[]>;
   upsertMember(row: ChannelMemberRow): Promise<void>;
+  listJoinRequests(filter: { channelId: string } | { clientId: string }): Promise<ChannelJoinRequestRow[]>;
+  getJoinRequest(channelId: string, clientId: string): Promise<ChannelJoinRequestRow | undefined>;
+  getJoinRequestById(channelId: string, requestId: string): Promise<ChannelJoinRequestRow | undefined>;
+  upsertJoinRequest(row: ChannelJoinRequestRow): Promise<void>;
   /** With an externalRef the author already recorded, returns that earlier row unchanged. */
   appendMessage(row: Omit<ChannelMessageRow, 'sequence'>): Promise<ChannelMessageRow>;
   getMessage(channelId: string, messageId: string): Promise<ChannelMessageRow | undefined>;

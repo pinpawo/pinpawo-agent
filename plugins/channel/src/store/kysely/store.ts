@@ -1,7 +1,7 @@
 import type { Kysely, Selectable } from 'kysely';
 import { parseDeliverables } from '@pinpawo/agent-contracts';
 import type {
-  ChannelMemberRow, ChannelMessageRow, ChannelRow, ChannelSessionRow, ChannelStore, MemberRef, MessagePage, MessageRange, Page, PageOf,
+  ChannelJoinRequestRow, ChannelMemberRow, ChannelMessageRow, ChannelRow, ChannelSessionRow, ChannelStore, MemberRef, MessagePage, MessageRange, Page, PageOf,
 } from '../channelStore';
 import type { ChannelDatabase } from './schema';
 
@@ -22,6 +22,9 @@ function memberRow(record: Record<'channel_members'>): ChannelMemberRow {
     channelId: record.channel_id, kind: record.member_kind, id: record.member_id, joinedAt: record.joined_at,
     ...(record.left_at === null ? {} : { leftAt: record.left_at }),
   };
+}
+function joinRequestRow(row: Record<'channel_join_requests'>): ChannelJoinRequestRow {
+  return { requestId: row.request_id, channelId: row.channel_id, clientId: row.client_id, status: row.status };
 }
 function messageRow(record: Record<'channel_messages'>): ChannelMessageRow {
   const data = JSON.parse(record.data) as Pick<ChannelMessageRow, 'body' | 'replyTo' | 'mentions' | 'deliverables'>;
@@ -104,6 +107,34 @@ export class KyselyChannelStore implements ChannelStore {
       channel_id: row.channelId, member_kind: row.kind, member_id: row.id, joined_at: row.joinedAt, left_at: row.leftAt ?? null,
     }).onConflict(conflict => conflict.columns(['channel_id', 'member_kind', 'member_id']).doUpdateSet({
       joined_at: eb => eb.ref('excluded.joined_at'), left_at: eb => eb.ref('excluded.left_at'),
+    })).execute();
+  }
+
+  async listJoinRequests(filter: { channelId: string } | { clientId: string }): Promise<ChannelJoinRequestRow[]> {
+    const query = this.db.selectFrom('channel_join_requests').selectAll();
+    const rows = await ('channelId' in filter
+      ? query.where('channel_id', '=', filter.channelId).where('status', '=', 'pending')
+      : query.where('client_id', '=', filter.clientId)).orderBy('channel_id').orderBy('client_id').execute();
+    return rows.map(joinRequestRow);
+  }
+
+  async getJoinRequest(channelId: string, clientId: string): Promise<ChannelJoinRequestRow | undefined> {
+    const row = await this.db.selectFrom('channel_join_requests').selectAll()
+      .where('channel_id', '=', channelId).where('client_id', '=', clientId).executeTakeFirst();
+    return row && joinRequestRow(row);
+  }
+
+  async getJoinRequestById(channelId: string, requestId: string): Promise<ChannelJoinRequestRow | undefined> {
+    const row = await this.db.selectFrom('channel_join_requests').selectAll()
+      .where('channel_id', '=', channelId).where('request_id', '=', requestId).executeTakeFirst();
+    return row && joinRequestRow(row);
+  }
+
+  async upsertJoinRequest(row: ChannelJoinRequestRow): Promise<void> {
+    await this.db.insertInto('channel_join_requests').values({
+      request_id: row.requestId, channel_id: row.channelId, client_id: row.clientId, status: row.status,
+    }).onConflict(conflict => conflict.columns(['channel_id', 'client_id']).doUpdateSet({
+      request_id: row.requestId, status: row.status,
     })).execute();
   }
 

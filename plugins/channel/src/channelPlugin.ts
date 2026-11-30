@@ -299,7 +299,7 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
         petOwner: async petId => (await studio.pets.get(petId))?.channelId,
         humans: async (clientId) => {
           const client = await studio.clients.get(clientId);
-          return client && { label: client.label, active: !client.revokedAt };
+          return client && { label: client.label, active: !client.revokedAt, ...(client.needsDisplayName ? { needsDisplayName: true } : {}) };
         },
       });
       const service = current;
@@ -349,7 +349,23 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
         const channelOf = (url: URL) => url.searchParams.get('channelId') ?? '';
         const withChannel = z.object({ channelId: z.string().min(1) }).passthrough();
         const viewer = (actor: MemberRef) => channelParticipantId(actor.kind, actor.id);
+        const applyJoin = z.object({ channelId: z.string().trim().uuid() }).strict();
+        const joinRequest = applyJoin.extend({ requestId: z.string().trim().uuid() });
         const remove = [
+          register('GET', '/channels/join-requests', async ({ url }, actor) => ({
+            kind: 'json', body: { requests: await service.listJoinRequests(actor, url.searchParams.has('channelId') ? z.string().trim().uuid().parse(channelOf(url)) : undefined) },
+          })),
+          register('POST', '/channels/join-requests', async ({ readJson }, actor) => ({
+            kind: 'json', body: await service.applyToJoin(actor, applyJoin.parse(await readJson()).channelId),
+          })),
+          register('POST', '/channels/join-requests/withdraw', async ({ readJson }, actor) => {
+            const { channelId, requestId } = joinRequest.parse(await readJson());
+            return { kind: 'json', body: await service.withdrawJoinRequest(actor, channelId, requestId) };
+          }),
+          register('POST', '/channels/join-requests/decide', async ({ readJson }, actor) => {
+            const { channelId, requestId, decision } = joinRequest.extend({ decision: z.enum(['approve', 'reject']) }).parse(await readJson());
+            return { kind: 'json', body: await service.decideJoinRequest(actor, channelId, requestId, decision) };
+          }),
           register('GET', '/channels', async ({ url }, actor, access) => ({ kind: 'json', body: {
             ...await service.listChannels(actor, page(url), { ...access, all: url.searchParams.get('all') === 'true' }),
             viewerParticipantId: viewer(actor),

@@ -34,8 +34,8 @@ async function createChannelWithInstances(service: ChannelService, actor: Member
   return { ...result, members: (await service.readContext(actor, result.channel.channelId)).members };
 }
 /** Studio clients as Channel sees them: `retired` is revoked. */
-const clients = new Map([['owner', 'owner'], ['guest', 'guest'], ['retired', 'Retired']]);
-const humans = async (id: string) => clients.has(id) ? { label: clients.get(id)!, active: id !== 'retired' } : undefined;
+const clients = new Map([['owner', 'owner'], ['guest', 'guest'], ['retired', 'Retired'], ['other-human', 'Other'], ['unnamed', 'subject']]);
+const humans = async (id: string) => clients.has(id) ? { label: clients.get(id)!, active: id !== 'retired', needsDisplayName: id === 'unnamed' } : undefined;
 
 const backends: Array<[string, () => StudioStorageConfig]> = [
   ['sqlite', () => ({ kind: 'sqlite', path: ':memory:' })],
@@ -51,6 +51,41 @@ for (const [backend, config] of backends) {
       await run(fixtureService({ store: wrap(store), humans }), store);
     } finally { await storage.close(); }
   }
+
+  test(`${backend}: join requests stay private until the creator approves the exact request once`, () => withService(async service => {
+    const member: MemberRef = { kind: 'human', id: 'other-human' };
+    const { channelId } = (await service.createChannel(owner, { title: 'Private' })).channel;
+    await service.addMember(owner, channelId, member);
+    await assert.rejects(service.addMember(member, channelId, guest), ChannelAccessError);
+    await assert.rejects(service.applyToJoin({ kind: 'human', id: 'unnamed' }, channelId), /display name/);
+    const [first, repeat] = await Promise.all([service.applyToJoin(guest, channelId), service.applyToJoin(guest, channelId)]);
+    assert.deepEqual(first, repeat);
+    assert.equal(first.status, 'pending');
+    assert.deepEqual((await service.listChannels(guest)).channels, []);
+    await assert.rejects(service.readContext(guest, channelId), ChannelAccessError);
+    await assert.rejects(service.postMessage(guest, channelId, { body: 'Not yet' }), ChannelAccessError);
+    await assert.rejects(service.listJoinRequests(member, channelId), ChannelAccessError);
+    await assert.rejects(service.decideJoinRequest(member, channelId, first.requestId, 'approve'), ChannelAccessError);
+    await assert.rejects(service.removeMember(member, channelId, owner), /Resolve pending/);
+    assert.deepEqual(await service.listJoinRequests(guest), [first]);
+    assert.deepEqual(await service.listJoinRequests(owner, channelId), [first]);
+    assert.equal((await service.withdrawJoinRequest(guest, channelId, first.requestId)).status, 'withdrawn');
+    const second = await service.applyToJoin(guest, channelId);
+    assert.notEqual(second.requestId, first.requestId);
+    await assert.rejects(service.decideJoinRequest(owner, channelId, first.requestId, 'approve'), ChannelNotFoundError);
+    assert.equal((await service.decideJoinRequest(owner, channelId, second.requestId, 'reject')).status, 'rejected');
+    const third = await service.applyToJoin(guest, channelId);
+    const joined: ChannelEvent[] = [];
+    service.subscribe(event => joined.push(event));
+    const approvals = await Promise.all(Array.from({ length: 3 }, () => service.decideJoinRequest(owner, channelId, third.requestId, 'approve')));
+    assert.ok(approvals.every(value => value.status === 'approved'));
+    assert.equal(joined.filter(event => event.type === 'channel.member.joined').length, 1);
+    assert.equal((await service.readContext(guest, channelId)).members.filter(value => value.id === guest.id).length, 1);
+    assert.deepEqual(await service.listJoinRequests(owner, channelId), []);
+    await service.removeMember(owner, channelId, owner);
+    await service.removeMember(member, channelId, guest);
+    await assert.rejects(service.applyToJoin(guest, channelId), /cannot accept applications/);
+  }));
 
   test(`${backend}: Head replies deduplicate by exact source without resident membership bypass`, () => withService(async (service, store) => {
     const { channelId } = (await createChannelWithInstances(service, owner, { title: 'Head replies' }, ['executor'])).channel;

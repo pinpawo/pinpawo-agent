@@ -953,8 +953,8 @@ test('HTTP Plugin authenticates Studio clients: the Host token has the global AP
     assert.equal((await call(path, key, { petId: 'local', envName: 'GH_TOKEN', value: 'fake' })).status, 403, path);
   }
   // A client may learn who it is and read the Pet directory (registration only).
-  assert.deepEqual(await (await call('/me', key)).json(), { clientId: 'alice', scope: 'client' });
-  assert.deepEqual(await (await call('/me', AUTH_TOKEN)).json(), { clientId: 'local', scope: 'studio' });
+  assert.deepEqual(await (await call('/me', key)).json(), { clientId: 'alice', scope: 'client', displayName: 'Alice', needsDisplayName: false });
+  assert.deepEqual(await (await call('/me', AUTH_TOKEN)).json(), { clientId: 'local', scope: 'studio', displayName: null, needsDisplayName: true });
   assert.equal((await call('/pets', key)).status, 200);
   assert.equal((await call('/pets', key, {})).status, 403, 'only the listed methods are open');
   assert.equal((await call('/whoami', `${key}x`)).status, 401);

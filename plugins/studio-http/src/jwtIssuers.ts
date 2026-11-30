@@ -24,7 +24,7 @@ export type StudioHttpJwtIssuer = {
 export type StudioHttpJwtOptions = { issuers: readonly StudioHttpJwtIssuer[] };
 
 /** The client a verified token speaks for. */
-export type JwtIdentity = { clientId: string; label: string };
+export type JwtIdentity = { clientId: string; label: string; needsDisplayName?: boolean };
 
 const DEFAULT_ALGORITHMS = ['RS256', 'ES256'] as const;
 const ALLOWED_ALGORITHMS = new Set(['RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512', 'ES256', 'ES384', 'ES512', 'EdDSA']);
@@ -132,7 +132,7 @@ export function createJwtVerifier(options: StudioHttpJwtOptions): (token: string
       const clientId = `${verifier.clientPrefix}.${subject}`;
       if (!CLIENT_ID.test(clientId)) return undefined;
       const name = typeof payload.name === 'string' ? payload.name.trim() : '';
-      return { clientId, label: name && name.length <= 160 ? name : subject };
+      return name && name.length <= 160 ? { clientId, label: name } : { clientId, label: subject, needsDisplayName: true };
     } catch {
       return undefined;
     }

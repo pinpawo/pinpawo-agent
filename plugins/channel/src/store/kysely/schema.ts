@@ -1,5 +1,5 @@
 import type { Generated } from 'kysely';
-import type { MemberRef } from '../channelStore';
+import type { ChannelJoinRequestRow, MemberRef } from '../channelStore';
 
 /** The Channel Plugin's tables in the Studio database. */
 export type ChannelDatabase = {
@@ -21,6 +21,12 @@ export type ChannelDatabase = {
     member_id: string;
     joined_at: string;
     left_at: string | null;
+  };
+  channel_join_requests: {
+    request_id: string;
+    channel_id: string;
+    client_id: string;
+    status: ChannelJoinRequestRow['status'];
   };
   channel_messages: {
     sequence: Generated<number>;

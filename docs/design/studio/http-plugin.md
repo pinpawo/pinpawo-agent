@@ -137,8 +137,8 @@ route 的 `authorization` 有三种：
 
 认证过的请求在 `StudioHttpRouteRequest.principal` 里带上 `{clientId, scope}`：本机 token 是
 `{clientId: 'local', scope: 'studio'}`，其他客户是 `scope: 'client'`。内置路由（`/dispatch`、
-`/events`、`/me`、`/pets*`、`/pet-definitions`、`/pet-credentials*`、`/pet-sessions/*`、`/clients*`）是保留路径，贡献方不能覆盖。其中
-`GET /me`（返回 `{clientId, scope}`）和 `GET /pets`（Studio 的 Pet，只含 `petId`、`name`、`definitionId`）对所有客户开放，其余只接受本机
+`/events`、`/me`、`/me/profile`、`/pets*`、`/pet-definitions`、`/pet-credentials*`、`/pet-sessions/*`、`/clients*`）是保留路径，贡献方不能覆盖。其中
+`GET /me`（返回 `{clientId, scope, displayName, needsDisplayName}`）、`POST /me/profile`（只修改当前身份的 `displayName`）和 `GET /pets`（Studio 的 Pet，只含 `petId`、`name`、`definitionId`）对已认证客户开放。未取名时 `displayName` 为 null，不用身份编号充当名字。其余管理接口只接受本机
 token。Pet 管理（`POST /pets`、`POST /pets/rename`、`GET /pet-definitions`）
 见 [Pet 实例](pet-instance.md)；Pet 凭据（`GET/POST /pet-credentials`、`POST /pet-credentials/remove`）见 [Pet 凭据](pet-credentials.md)。client 没有事件流，靠轮询 Channel 路由（Console 也随轮询刷新 Pet 列表）跟进；Console 用 client key 或 JWT 连接时只显示 Channel 页。
 
@@ -154,7 +154,7 @@ key 只存 SHA-256）。HTTP Plugin 只负责认证和管理入口：
 | `POST /clients/keys` | `{clientId}`，给客户再发一个 key（换 key 或第二台设备），`201 {clientId, key}` |
 | `POST /clients/revoke` | `{clientId}`，客户的所有 key 立即失效；历史数据保留 |
 
-启动时把本机 token 登记为客户 `local`（label `Local`），它不能被吊销，也不发 key。
+启动时把本机 token 登记为客户 `local`（内部暂用 label `Local`，新身份需要取名），它不能被吊销，也不发 key。
 命令行入口是 `pinpawo-studio clients`。
 
 已知限制：`/events` 是全局事件流，`client` 范围的客户不能订阅，只能轮询 Channel 路由。
@@ -173,7 +173,7 @@ HTTP 不读取 Channel 数据库，也不拥有领域状态或恢复机制。
 
 - 客户 id 是 `<clientPrefix>.<sub>`，必须符合客户 id 规则，否则拒绝。前缀里不能有点，所以这个命名空间
   只属于这个签发者；不要手工登记带同样前缀的客户。
-- 第一次收到有效 token 时自动登记这个客户，label 取 `name` claim，没有就用 `sub`；之后 label 不随 token 变。
+- 第一次收到有效 token 时自动登记这个客户，label 取 `name` claim，没有就标记待取名（内部暂用 `sub`）；之后不随 token 变。旧身份没有名字来源记录，保留已存 label 和成员关系。
 - JWT 客户永远是 `client` 范围，和 key 客户一样只能用 `client` 路由。
 - 在本地吊销这个客户后，它之后的 token 一律拒绝，即使签发方仍认为有效。
 - 三段式 token 走 JWT 校验，其他 token 走本机 token 和客户 key；校验失败都返回 `401`。

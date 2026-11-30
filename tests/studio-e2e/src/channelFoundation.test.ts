@@ -53,6 +53,9 @@ test('HTTP acts as the authenticated client: rejects spoofing and non-members, m
   const get = (route: string) => fetch(base + route, { headers });
   try {
     assert.equal((await fetch(base + '/channels')).status, 401);
+    assert.deepEqual(await (await get('/me')).json(), { clientId: 'local', scope: 'studio', displayName: null, needsDisplayName: true });
+    assert.deepEqual(await (await post('/me/profile', { displayName: 'Studio Owner' })).json(),
+      { clientId: 'local', scope: 'studio', displayName: 'Studio Owner', needsDisplayName: false });
     assert.equal((await fetch(base + '/channels', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 401);
     assert.equal((await post('/channels', { title: 'Old shape', goal: 'Long term', scope: 'Round one', pets: [] })).status, 400);
     assert.equal((await post('/channels', { title: '' })).status, 400);
@@ -100,9 +103,18 @@ test('HTTP acts as the authenticated client: rejects spoofing and non-members, m
     const { key: guestKey } = await (await post('/clients', { clientId: 'guest', label: 'Guest' })).json() as { key: string };
     const asGuest = { Authorization: `Bearer ${guestKey}`, 'Content-Type': 'application/json' };
     assert.equal((await fetch(base + `/channels/context?channelId=${channelId}`, { headers: asGuest })).status, 403, 'not a member yet');
-    const guest = await post('/channels/members', { channelId, kind: 'human', id: 'guest' });
-    assert.equal(guest.status, 201);
-    assert.equal((await guest.json() as { participantId: string }).participantId, 'human:guest');
+    const request = await fetch(base + '/channels/join-requests', {
+      method: 'POST', headers: asGuest, body: JSON.stringify({ channelId }),
+    });
+    assert.equal(request.status, 200);
+    const submitted = await request.json() as { requestId: string; status: string; displayName: string };
+    assert.equal(submitted.status, 'pending');
+    assert.equal(submitted.displayName, 'Guest');
+    assert.equal((await fetch(base + `/channels/join-requests?channelId=${channelId}`, { headers: asGuest })).status, 403);
+    assert.equal((await fetch(base + `/channels/context?channelId=${channelId}`, { headers: asGuest })).status, 403);
+    const approval = await post('/channels/join-requests/decide', { channelId, requestId: submitted.requestId, decision: 'approve' });
+    assert.equal(approval.status, 200);
+    assert.equal((await approval.json() as { status: string }).status, 'approved');
     assert.equal((await post('/pets', { petId: 'writer', definitionId: 'writer', name: 'Writer', channelId })).status, 201);
     assert.equal((await post('/channels/members', { channelId, kind: 'pet', id: 'ghost' })).status, 409);
     assert.equal((await post('/channels/members', { channelId, kind: 'bot', id: 'x' })).status, 400);
@@ -119,12 +131,12 @@ test('HTTP acts as the authenticated client: rejects spoofing and non-members, m
       viewerParticipantId: string; members: Array<{ participantId: string; label: string }>;
     };
     assert.equal(guestView.viewerParticipantId, 'human:guest');
-    assert.deepEqual(guestView.members.map(member => member.label), ['Local', 'Guest', 'Writer']);
+    assert.deepEqual(guestView.members.map(member => member.label), ['Studio Owner', 'Guest', 'Writer']);
     const fromGuest = await (await fetch(base + '/channels/messages', { method: 'POST', headers: asGuest,
       body: JSON.stringify({ channelId, body: 'Thanks' }) })).json() as ChannelMessage;
     assert.deepEqual(fromGuest.author, { kind: 'human', id: 'guest' });
     for (const route of ['/events', '/clients', '/dispatch/queues']) assert.equal((await fetch(base + route, { headers: asGuest })).status, 403, route);
-    assert.deepEqual(await (await fetch(base + '/me', { headers: asGuest })).json(), { clientId: 'guest', scope: 'client' });
+    assert.deepEqual(await (await fetch(base + '/me', { headers: asGuest })).json(), { clientId: 'guest', scope: 'client', displayName: 'Guest', needsDisplayName: false });
     assert.equal((await fetch(base + '/pets', { headers: asGuest })).status, 200, 'a client reads the Pet directory to create Channels');
     const guestAll = await (await fetch(base + '/channels?all=true', { headers: asGuest })).json() as { channels: Array<{ channelId: string }> };
     assert.deepEqual(guestAll.channels.map(item => item.channelId), [channelId], 'all is for the local token only');

@@ -20,4 +20,9 @@ export const clientMigrations: StudioMigrations = {
       await db.schema.createIndex('studio_client_keys_by_client').on('studio_client_keys').column('client_id').execute();
     },
   },
+  '0006_client_display_name': {
+    async up(db: Kysely<unknown>) {
+      await db.schema.alterTable('studio_clients').addColumn('needs_display_name', 'integer', column => column.notNull().defaultTo(0)).execute();
+    },
+  },
 };

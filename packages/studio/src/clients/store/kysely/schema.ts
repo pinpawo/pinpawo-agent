@@ -3,6 +3,7 @@ export type ClientDatabase = {
   studio_clients: {
     client_id: string;
     label: string;
+    needs_display_name: number;
     created_at: string;
     revoked_at: string | null;
   };

@@ -57,7 +57,7 @@ test('two users with their own keys share a Channel with two Pets over HTTP and 
           const snapshot = await graph.getState(graphConfig(setup));
           return { messages: snapshot.values.messages ?? [], pendingInterrupt: null, acceptsResume: false, currentPlan: null };
         },
-        async streamEvents(setup: AgentChannelSetup) { return graph.streamEvents({ messages: setup.input.messages }, { ...graphConfig(setup), version: 'v3' }); },
+        async stream(setup: AgentChannelSetup) { return graph.stream({ messages: setup.input.messages }, { ...graphConfig(setup), streamMode: ['values', 'tools', 'custom', 'messages'], subgraphs: true }); },
       } as never,
     }));
   }

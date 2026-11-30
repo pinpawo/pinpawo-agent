@@ -493,7 +493,7 @@ type OperationRegistry = {
 - 新增 `events/HostRuntimeEvent.ts`。
 - 新增 `events/OperationRegistry.ts`。
 - 新增 `events/AgentStreamNormalizer.ts`。
-- 运行链路改为走 root `streamEvents(v3)` protocol tools/custom events -> `HostOperationEvent`。
+- 运行链路消费一条根图 `graph.stream()`（`subgraphs: true`），从 `tools` / `custom` 投影 `HostOperationEvent`；公开回复、子 Agent 消息和计划以已提交的 `values` 为准。
 - 内置 local-machine Toolkits 注册 operation metadata。
 - Toolkit metadata 随 root stream protocol events / runtime metadata announcements 透传，host run registry 作为 fallback。
 

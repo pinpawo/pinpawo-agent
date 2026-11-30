@@ -14,7 +14,8 @@ import {
   type PendingInterrupt,
 } from '@pinpawo/pet-agent';
 import type { BaseMessage } from '@langchain/core/messages';
-import { Command, type GraphRunStream } from '@langchain/langgraph';
+import { Command } from '@langchain/langgraph';
+import { rootStreamModes, type RootGraphChunk } from '../events/rootStreamEventAdapter';
 import type { AgentPlan } from '@pinpawo/agent-session';
 import type { AgentChannelSetup } from './agentChannel';
 import { HOST_INTERFACE_CONFIG_KEY } from '../chatInterface';
@@ -93,11 +94,7 @@ function acceptsResume(snapshot: unknown) {
   return tasks.length > 0;
 }
 
-/**
- * The root v3 run stream. The GraphRunStream projections (raw protocol
- * iteration, subgraphs, interrupts, output) stay available to consumers.
- */
-export type HostGraphEventStream = GraphRunStream<OrchestratorStateType>;
+export type HostGraphEventStream = AsyncIterable<RootGraphChunk>;
 
 function readSnapshotMessages(snapshot: unknown): BaseMessage[] {
   const values = readSnapshotValues(snapshot);
@@ -153,12 +150,8 @@ export class HostGraphService {
     return store;
   }
 
-  /**
-   * Root streamEvents(v3) consumption. Raw protocol events carry every scope's
-   * messages/tools/custom/values with namespaces; consumers adapt them via
-   * `adaptRootStream`.
-   */
-  async streamEvents(
+  /** One native stream for the root graph and its Capability scopes. */
+  async stream(
     setup: AgentChannelSetup,
     resume?: InterruptResume,
     onUsage?: (usage: TokenUsageSnapshot) => void,
@@ -177,16 +170,17 @@ export class HostGraphService {
       ? createSessionUsageTracker({ store, threadId, onUsage,
           baseline: store.readSessionUsage(threadId) ? undefined : await this.readLegacyUsageBaseline(setup),
         }) : null;
-    return await graph.streamEvents(
+    return await graph.stream(
       (resume === undefined
         ? buildOrchestratorRunInput(setup.input.messages, setup.input)
-        : buildResumeCommand(resume)) as Parameters<OrchestratorGraph['streamEvents']>[0],
+        : buildResumeCommand(resume)) as Parameters<OrchestratorGraph['stream']>[0],
       {
-        version: 'v3',
+        streamMode: [...rootStreamModes],
+        subgraphs: true,
         ...buildAgentGraphRunConfig(setup),
         callbacks: [...(callbacks ?? []), ...(tracker ? [tracker.callbacks] : [])],
       },
-    ) as HostGraphEventStream;
+    );
   }
 
   private async readLegacyUsageBaseline(setup: AgentChannelSetup) {

@@ -110,16 +110,17 @@ export function createPersistentHostGraphService() {
   };
 
   return {
-    async streamEvents(
+    async stream(
       setup: AgentChannelSetup,
       resume?: InterruptResume,
     ) {
-      const stream = await graphFor(setup).streamEvents(
+      const stream = await graphFor(setup).stream(
         resume
           ? new Command({ resume: { [resume.interruptId]: resume.value } })
           : { messages: setup.input.messages },
         {
-          version: 'v3',
+          streamMode: ['values', 'tools', 'custom', 'messages'],
+          subgraphs: true,
           signal: setup.input.signal,
           configurable: configurable(setup),
         },
@@ -127,7 +128,7 @@ export function createPersistentHostGraphService() {
       const input = String(setup.input.messages.at(-1)?.content ?? '');
       return input === PERSISTENT_HOST_TIMELINE_INPUT
         ? withTimelineFixtureEvents(
-            stream as unknown as HostGraphEventStream,
+            stream,
           )
         : stream;
     },
@@ -225,80 +226,19 @@ function selectReply(input: string, workdir?: string) {
   return PERSISTENT_HOST_REPLY;
 }
 
-function withTimelineFixtureEvents(stream: HostGraphEventStream) {
-  const wrapped = (async function* () {
-    const toolNamespace = ['general:persistent', 'tools:read'];
-    yield protocolEvent('tools', {
-      event: 'tool-started',
-      tool_call_id: 'persistent-operation-1',
-      tool_name: 'read_fixture',
-      input: { path: 'services/tui' },
-    }, toolNamespace);
-    await timelineFixturePause();
-
-    const subagentNamespace = [
-      'general:persistent',
-      'model_request:timeline',
-    ];
-    yield protocolEvent('messages', {
-      event: 'message-start',
-      id: 'persistent-subagent-1',
-    }, subagentNamespace);
-    yield protocolEvent('messages', {
-      event: 'content-block-delta',
-      delta: {
-        type: 'text-delta',
-        text: PERSISTENT_HOST_TIMELINE_SUBAGENT,
-      },
-    }, subagentNamespace);
-    yield protocolEvent('messages', {
-      event: 'message-finish',
-    }, subagentNamespace);
-    await timelineFixturePause();
-
-    yield protocolEvent('tools', {
-      event: 'tool-output-delta',
-      tool_call_id: 'persistent-operation-1',
-      delta: PERSISTENT_HOST_TIMELINE_TOOL_UPDATE,
-    }, toolNamespace);
-    await timelineFixturePause();
-    yield protocolEvent('tools', {
-      event: 'tool-finished',
-      tool_call_id: 'persistent-operation-1',
-      output: PERSISTENT_HOST_TIMELINE_TOOL_OUTPUT,
-    }, toolNamespace);
-
-    yield protocolEvent('messages', {
-      event: 'message-start',
-      id: 'persistent-assistant-1',
-    });
-    for (const text of [
-      '# Ordered result\n\n',
-      'The **production timeline** ',
-      'is aligned.',
-    ]) {
-      yield protocolEvent('messages', {
-        event: 'content-block-delta',
-        delta: {
-          type: 'text-delta',
-          text,
-        },
-      });
-      await timelineFixturePause();
-    }
-    yield protocolEvent('messages', {
-      event: 'message-finish',
-    });
-
-    for await (const event of stream) {
-      yield event;
-    }
-  })() as unknown as HostGraphEventStream;
-  Object.defineProperty(wrapped, 'output', {
-    configurable: true,
-    value: stream.output,
-  });
-  return wrapped;
+async function* withTimelineFixtureEvents(stream: HostGraphEventStream): HostGraphEventStream {
+  const child = ['capability:persistent'];
+  const tools = [...child, 'tools:read'];
+  const operation = { toolCallId: 'persistent-operation-1', name: 'read_fixture' };
+  yield [tools, 'tools', { event: 'on_tool_start', ...operation, input: { path: 'services/tui' } }];
+  await timelineFixturePause();
+  yield [child, 'values', { messages: [] }];
+  yield [child, 'values', { messages: [new AIMessage({ id: 'persistent-subagent-1', content: PERSISTENT_HOST_TIMELINE_SUBAGENT })] }];
+  await timelineFixturePause();
+  yield [tools, 'tools', { event: 'on_tool_event', ...operation, data: PERSISTENT_HOST_TIMELINE_TOOL_UPDATE }];
+  await timelineFixturePause();
+  yield [tools, 'tools', { event: 'on_tool_end', ...operation, output: PERSISTENT_HOST_TIMELINE_TOOL_OUTPUT }];
+  yield* stream;
 }
 
 function reviewReply(resume: unknown) {
@@ -340,21 +280,6 @@ function readRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function protocolEvent(
-  method: string,
-  data: unknown,
-  namespace: string[] = [],
-) {
-  return {
-    type: 'event' as const,
-    seq: 0,
-    method,
-    params: {
-      namespace,
-      data,
-    },
-  };
-}
 
 async function timelineFixturePause() {
   // Keep each transient state visible across at least two 60 fps frames.

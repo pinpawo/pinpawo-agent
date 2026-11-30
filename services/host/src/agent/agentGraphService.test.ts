@@ -58,9 +58,8 @@ async function runToCompletion(
   setup: AgentChannelSetup,
   resume?: InterruptResume,
 ) {
-  const stream = await service.streamEvents(setup, resume);
+  const stream = await service.stream(setup, resume);
   for await (const _event of stream) { /* Consume the root stream. */ }
-  await stream.output;
 }
 
 test('graphs take current common context through the root stream entry point', async () => {
@@ -162,9 +161,8 @@ test('local stream resume refreshes invocation metadata while preserving the che
     input: { messages: [new HumanMessage('inspect')], threadId: randomUUID(), taskId,
       allowedCapabilityNames: [], context: { workdir: workdirs[0] } },
   };
-  const initial = await service.streamEvents(input);
+  const initial = await service.stream(input);
   for await (const _event of initial) { /* Reach the interrupt. */ }
-  await initial.output;
   assert.equal(seen.length, 1);
   const resumed: AgentChannelSetup = { ...input,
     input: { ...input.input, taskId: randomUUID(), context: { workdir: workdirs[1] } },
@@ -178,12 +176,11 @@ test('local stream resume refreshes invocation metadata while preserving the che
     (task) => task.interrupts ?? [],
   )[0]?.id ?? '';
   assert.ok(interruptId, 'the fixture must leave an interrupt to resume');
-  const stream = await service.streamEvents(resumed, {
+  const stream = await service.stream(resumed, {
     interruptId,
     value: true,
   });
   for await (const _event of stream) { /* Resume through the production streaming path. */ }
-  await stream.output;
   assert.deepEqual(seen, [
     { taskId, workdir: workdirs[0] },
     { taskId, workdir: workdirs[1] },
@@ -292,10 +289,9 @@ test('usage callbacks persist absolute session totals across turns and checkpoin
   };
   const observed: number[] = [];
   for (let turn = 1; turn <= 2; turn++) {
-    const stream = await service.streamEvents(input, undefined, usage => observed.push(usage.totalTokens));
+    const stream = await service.stream(input, undefined, usage => observed.push(usage.totalTokens));
     for await (const _event of stream) { /* Drain a real graph with a local model. */ }
-    await stream.output;
-    const state = await service.readThreadState(input);
+      const state = await service.readThreadState(input);
     assert.equal(state.sessionTokenUsage?.totalTokens, 120 * turn);
     assert.equal(state.sessionTokenUsage?.cachedInputTokens, 50 * turn);
     assert.equal(state.sessionTokenUsage?.outputTokensPerSecond, undefined);
@@ -325,10 +321,9 @@ test('third-party checkpointers keep live accounting and rebuild a clearly incom
   for (let turn = 1; turn <= 3; turn++) {
     if (turn === 3) service = new HostGraphService();
     const observed: number[] = [];
-    const stream = await service.streamEvents(setup, undefined, usage => observed.push(usage.totalTokens));
+    const stream = await service.stream(setup, undefined, usage => observed.push(usage.totalTokens));
     for await (const _event of stream) { /* Local model only. */ }
-    await stream.output;
-    const usage = (await service.readThreadState(setup)).sessionTokenUsage;
+      const usage = (await service.readThreadState(setup)).sessionTokenUsage;
     assert.equal(usage?.totalTokens, turn * 120);
     assert.equal(usage?.incomplete, true);
     assert.equal(observed.at(-1), turn * 120);

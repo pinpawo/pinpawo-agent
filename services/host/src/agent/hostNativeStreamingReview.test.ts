@@ -17,7 +17,7 @@ import type { AgentRuntimeEvent } from '@pinpawo/agent-session';
 import type { AgentChannelSetup } from './agentChannel';
 
 for (const decision of ['respond', 'reject'] as const) {
-  test(`Host v3 uses native ChatOpenAI streaming with localhost SSE and restores ${decision} via FileSaver (#1029)`, async (t) => {
+  test(`Host graph.stream uses ChatOpenAI streaming with localhost SSE and restores ${decision} via FileSaver (#1029)`, async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'pinpawo-host-stream-review-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const path = join(root, 'checkpoints.json');
@@ -112,7 +112,7 @@ for (const decision of ['respond', 'reject'] as const) {
       const action = messages.find(item => item.role === 'assistant' && Array.isArray(item.tool_calls) && item.tool_calls.some(call => call.id === 'call-1'));
       const result = messages.find(item => item.role === 'tool' && item.tool_call_id === 'call-1');
       assert.ok(action);
-      assert.deepEqual(action.content, [{ type: 'text', text: 'Visible text.' }]);
+      assert.equal(action.content, 'Visible text.');
       assert.equal(action.reasoning_content, 'PRIVATE-THOUGHT');
       assert.deepEqual(action.tool_calls, [{ id: 'call-1', type: 'function',
         function: { name: 'reviewed_action', arguments: '{"value":"original"}' } }]);

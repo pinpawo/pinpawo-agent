@@ -11,7 +11,7 @@ import {
 } from '@langchain/langgraph';
 import { createAgent, createMiddleware } from 'langchain';
 import { FileSaver } from './fileSaver';
-import { adaptRootStream } from './events/rootStreamEventAdapter';
+import { readMessageText } from '@pinpawo/pet-agent';
 
 for (const durability of ['async', 'exit'] as const) {
   test(`FileSaver restores concurrent nested tasks once across partial resumes (${durability})`, async (t) => {
@@ -153,7 +153,7 @@ for (const decision of ['reject', 'cancel'] as const) {
   });
 }
 
-for (const mode of ['invoke', 'streamEvents-v2', 'streamEvents-v3'] as const) {
+for (const mode of ['invoke', 'streamEvents-v2', 'graph.stream'] as const) {
   for (const decision of ['reject', 'edit'] as const) {
     test(`FileSaver retains normalized tool calls after ${mode}, ${decision}, and reload (#3038)`, async (t) => {
       const root = mkdtempSync(join(tmpdir(), 'pinpawo-upgrade-message-'));
@@ -224,16 +224,15 @@ for (const mode of ['invoke', 'streamEvents-v2', 'streamEvents-v3'] as const) {
       let agent = makeAgent();
       if (mode === 'invoke') await agent.invoke({ messages: [new HumanMessage('Do the action.')] }, config);
       else {
-        if (mode === 'streamEvents-v3') {
-          const stream = await agent.streamEvents({ messages: [new HumanMessage('Do the action.')] },
-            { ...config, version: 'v3' });
+        if (mode === 'graph.stream') {
+          const stream = await agent.stream({ messages: [new HumanMessage('Do the action.')] },
+            { ...config, streamMode: 'messages' });
           const publicText: string[] = [];
-          for await (const event of adaptRootStream(stream, { isMainAssistantNode: () => true })) {
-            if (event.type === 'assistant.delta') publicText.push(event.text);
+          for await (const [message] of stream) {
+            if (AIMessage.isInstance(message)) publicText.push(readMessageText(message));
           }
           assert.equal(publicText.join(''), 'Visible reply');
           assert.doesNotMatch(publicText.join(''), /private|thought/);
-          await stream.output;
         } else {
           const stream = agent.streamEvents({ messages: [new HumanMessage('Do the action.')] },
             { ...config, version: 'v2' });
@@ -252,9 +251,7 @@ for (const mode of ['invoke', 'streamEvents-v2', 'streamEvents-v3'] as const) {
         assert.match(JSON.stringify(action.content), /Visible reply/);
         assert.match(JSON.stringify(action.content), /private thought/);
       }
-      // v3 projects model output through the standard protocol; v2/invoke
-      // exercise the reducer's preservation of arbitrary additional fields.
-      if (mode !== 'streamEvents-v3') assert.equal(action.additional_kwargs.fixture_marker, 'preserved');
+      assert.equal(action.additional_kwargs.fixture_marker, 'preserved');
       assert.equal(action.usage_metadata?.input_tokens, 3);
       assert.equal(action.usage_metadata?.output_tokens, 2);
       assert.equal(action.usage_metadata?.total_tokens, 5);
@@ -283,8 +280,7 @@ for (const mode of ['invoke', 'streamEvents-v2', 'streamEvents-v3'] as const) {
   }
 }
 
-test('legacy custom-model streaming keeps text and tool chunks with colliding indices',
-  { todo: 'Upstream langchainjs#11074: legacy compat bridge conflates text and tool-call index 0; native ChatOpenAI uses separate events.' },
+test('direct graph streaming keeps text and tool chunks with colliding indices',
   async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'pinpawo-compat-collision-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -305,9 +301,8 @@ test('legacy custom-model streaming keeps text and tool chunks with colliding in
       createMiddleware({ name: 'compatReview', afterModel: { hook: () => { interrupt({ kind: 'review' }); } } }),
     ] });
     const config = { configurable: { thread_id: 'compat-collision' } };
-    const stream = await agent.streamEvents({ messages: [new HumanMessage('Inspect.')] }, { ...config, version: 'v3' });
-    for await (const _event of stream) { /* Consume real v3 callbacks. */ }
-    await stream.output;
+    const stream = await agent.stream({ messages: [new HumanMessage('Inspect.')] }, { ...config, streamMode: 'messages' });
+    for await (const _event of stream) { /* Consume real model callbacks. */ }
     const messages = (await new FileSaver(path).getTuple(config))?.checkpoint.channel_values.messages as BaseMessage[];
     const action = messages.find(message => message.id === 'action');
     assert.ok(AIMessage.isInstance(action));

@@ -9,7 +9,6 @@ import {
   isValidHumanReviewResume,
   isPublicConversationMessage,
   withInvalidReviewResponseNotice,
-  NamespacedProtocolToolEventReader,
   readLatestProviderInputTokens,
   readMessagesTokenUsage,
   readMessageText,
@@ -39,10 +38,7 @@ import { AgentNoticeError } from './agentNoticeError';
 import {
   type StreamToolsPayload,
 } from './agentStreamEvents';
-import {
-  adaptRootStream,
-  type RootProtocolEvent,
-} from '../events/rootStreamEventAdapter';
+import { adaptRootStream } from '../events/rootStreamEventAdapter';
 import { createLocalChatHumanMessage } from '../agent/chatMessageInput';
 import {
   currentPlansEqual,
@@ -87,17 +83,6 @@ export type AgentSessionTurnOptions = {
    */
   prepareUserMessage?: () => Promise<BaseMessage>;
 };
-
-async function waitForGraphRunSettlement(run: HostGraphEventStream | null) {
-  const output = (run as { output?: PromiseLike<unknown> } | null)?.output;
-  if (!output) return;
-  try {
-    await output;
-  } catch {
-    // Event iteration remains the canonical error path. Waiting here only
-    // ensures an early return does not outlive the underlying graph run.
-  }
-}
 
 /**
  * Announce the interrupt the run is waiting on. The Host projects the kind's
@@ -366,17 +351,16 @@ export async function runAgentSessionTurn(
   emitCurrentPlan(initialThreadState.currentPlan ?? null);
   let latestSessionUsage: TokenUsageSnapshot | undefined;
   let run: HostGraphEventStream | null = null;
+  let streamInterrupts: unknown[] | null = null;
   try {
-    run = await graphService.streamEvents(setup, resume, usage => {
+    run = await graphService.stream(setup, resume, usage => {
       if (!isCurrent()) return;
       latestSessionUsage = usage;
       emitEvent({ type: 'usage.updated', requestId, usage: { ...usage, scope: 'session' } });
     });
-    const toolReader = new NamespacedProtocolToolEventReader();
-    for await (const chatEvent of adaptRootStream(run as AsyncIterable<RootProtocolEvent>)) {
-      if (!isCurrent()) {
-        return { status: 'interrupted' };
-      }
+    for await (const chatEvent of adaptRootStream(run)) {
+      // Drain the stream to settlement before reading or collecting checkpoints.
+      if (!isCurrent()) continue;
 
       switch (chatEvent.type) {
         case 'assistant.delta': {
@@ -403,13 +387,9 @@ export async function runAgentSessionTurn(
           });
           break;
         }
-        case 'tool': {
-          const lifecycle = toolReader.readToolsData(chatEvent.namespace, chatEvent.data);
-          if (lifecycle) {
-            emitToolEvent(lifecycle as StreamToolsPayload);
-          }
+        case 'tool':
+          emitToolEvent(chatEvent.data);
           break;
-        }
         case 'runtime.custom': {
           if (chatEvent.name === SUBAGENT_OPERATIONS_EVENT) {
             const operations = readDelegationOperations(chatEvent.data);
@@ -441,9 +421,6 @@ export async function runAgentSessionTurn(
             callId: chatEvent.callId, status: chatEvent.status,
             ...(chatEvent.error !== undefined ? { error: chatEvent.error } : {}) });
           break;
-        case 'guard.decision':
-          // Decision records are observability, not chat surface.
-          break;
         case 'values': {
           const messages = (chatEvent.values as { messages?: BaseMessage[] }).messages;
           if (Array.isArray(messages)) {
@@ -452,25 +429,9 @@ export async function runAgentSessionTurn(
           emitCurrentPlan(projectCurrentPlan(chatEvent.values));
           break;
         }
-        case 'interrupt': {
-          // Decoded by the Runtime, exactly as the settled state is below.
-          const pendingInterrupt = readPendingInterrupt({
-            tasks: [{ interrupts: chatEvent.interrupts }],
-          });
-          if (pendingInterrupt) {
-            return waitOnInterrupt({
-              pendingInterrupt,
-              requestId,
-              usage: latestSessionUsage ?? readRunTokenUsage({
-                initialMessages: initialThreadState.messages,
-                finalMessages,
-                contextWindow,
-              }),
-              emitEvent,
-            });
-          }
+        case 'interrupt':
+          streamInterrupts = chatEvent.interrupts;
           break;
-        }
       }
     }
   } catch (error) {
@@ -504,7 +465,6 @@ export async function runAgentSessionTurn(
     });
     return { status: 'completed', reply };
   } finally {
-    await waitForGraphRunSettlement(run);
     if (run) {
       // Checkpoints pruned during the run leave their objects behind; reclaim
       // them now rather than at the next Host start. Never fails the run.
@@ -529,10 +489,12 @@ export async function runAgentSessionTurn(
     finalMessages: finalThreadState.messages.length > 0 ? finalThreadState.messages : finalMessages,
     contextWindow,
   });
-  if (finalThreadState.pendingInterrupt) {
+  const pendingInterrupt = finalThreadState.pendingInterrupt
+    ?? (streamInterrupts && readPendingInterrupt({ tasks: [{ interrupts: streamInterrupts }] }));
+  if (pendingInterrupt) {
     // A native review remains pending until its explicit approval response.
     return waitOnInterrupt({
-      pendingInterrupt: finalThreadState.pendingInterrupt,
+      pendingInterrupt,
       requestId,
       usage: finalUsage,
       emitEvent,

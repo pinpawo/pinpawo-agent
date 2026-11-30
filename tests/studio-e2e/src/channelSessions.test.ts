@@ -59,9 +59,9 @@ async function fixture(root: string, pets = ['one'], reply?: (input: string) => 
         return { messages: snapshot.values.messages ?? [], pendingInterrupt: readPendingInterrupt(snapshot),
           acceptsResume: snapshot.next.length > 0 || snapshot.tasks.length > 0, currentPlan: null };
       },
-      async streamEvents(setup: AgentChannelSetup, resume?: InterruptResume) {
-        return graph.streamEvents(resume ? new Command({ resume: { [resume.interruptId]: resume.value } }) : { messages: setup.input.messages },
-          { ...config(setup), version: 'v3' });
+      async stream(setup: AgentChannelSetup, resume?: InterruptResume) {
+        return graph.stream(resume ? new Command({ resume: { [resume.interruptId]: resume.value } }) : { messages: setup.input.messages },
+          { ...config(setup), streamMode: ['values', 'tools', 'custom', 'messages'], subgraphs: true });
       },
     };
     hosts.push(await createResidentPetHost({ petId, petName: petId, runtimeConfig,

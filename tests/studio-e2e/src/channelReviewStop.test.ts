@@ -88,9 +88,9 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
         return { messages: snapshot.values.messages ?? [], pendingInterrupt: readPendingInterrupt(snapshot),
           acceptsResume: snapshot.next.length > 0, currentPlan: null };
       },
-      streamEvents(setup: AgentChannelSetup, resume?: InterruptResume) {
-        return graph.streamEvents(resume ? new Command({ resume: { [resume.interruptId]: resume.value } })
-          : buildOrchestratorRunInput(setup.input.messages), { ...config(setup), version: 'v3' });
+      stream(setup: AgentChannelSetup, resume?: InterruptResume) {
+        return graph.stream(resume ? new Command({ resume: { [resume.interruptId]: resume.value } })
+          : buildOrchestratorRunInput(setup.input.messages), { ...config(setup), streamMode: ['values', 'tools', 'custom', 'messages'], subgraphs: true });
       },
     };
     const contextBridge = createInvocationContextBridge();

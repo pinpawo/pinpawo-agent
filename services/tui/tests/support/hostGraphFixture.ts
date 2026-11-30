@@ -10,6 +10,7 @@ import type {
 import type {
   InterruptResume,
   HostGraphService,
+  HostGraphEventStream,
 } from '../../../host/src/agent/agentGraphService';
 
 export const ASSISTANT_MESSAGE = '# Result\n\nThe **host transport** is aligned.';
@@ -74,7 +75,7 @@ export function createHostGraphFixture() {
           pendingInterrupt !== null,
       };
     },
-    streamEvents(setup: AgentChannelSetup, resume?: InterruptResume) {
+    stream(setup: AgentChannelSetup, resume?: InterruptResume) {
       streams += 1;
       const threadKey = readThreadKey(setup);
       if (resume) {
@@ -103,7 +104,7 @@ export function createHostGraphFixture() {
           finalReply,
         ];
         messagesByThread.set(threadKey, messages);
-        return assistantReplyStream(finalReply.id, reply, messages);
+        return assistantReplyStream(finalReply, messages);
       }
 
       inputMessages = [...setup.input.messages];
@@ -135,37 +136,23 @@ export function createHostGraphFixture() {
       if (typeof inputText === 'string' && inputText.includes(ERROR_MESSAGE)) {
         messagesByThread.set(threadKey, accumulatedInput);
         return (async function* () {
-          yield protocolEvent('messages', {
-            event: 'message-start',
-            id: 'assistant-error',
-          });
-          yield protocolEvent('messages', {
-            event: 'content-block-delta',
-            delta: {
-              type: 'text-delta',
-              text: ERROR_PARTIAL,
-            },
-          });
+          yield rootValues(accumulatedInput, 'fixture-error');
+          const partial = new AIMessage({ id: 'assistant-error', content: ERROR_PARTIAL,
+            additional_kwargs: { pinpawo: { runId: 'fixture-error' } } });
+          yield rootValues([...accumulatedInput, partial], 'fixture-error');
           throw new Error(GRAPH_ERROR);
         })();
       }
       if (typeof inputText === 'string' && inputText.includes(INTERRUPT_MESSAGE)) {
         messagesByThread.set(threadKey, accumulatedInput);
         return (async function* () {
-          yield protocolEvent('messages', {
-            event: 'message-start',
-            id: 'assistant-interrupt',
-          });
-          yield protocolEvent('messages', {
-            event: 'content-block-delta',
-            delta: {
-              type: 'text-delta',
-              text: INTERRUPT_PARTIAL,
-            },
-          });
+          yield rootValues(accumulatedInput, 'fixture-interrupt');
+          const partial = new AIMessage({ id: 'assistant-interrupt', content: INTERRUPT_PARTIAL,
+            additional_kwargs: { pinpawo: { runId: 'fixture-interrupt' } } });
+          yield rootValues([...accumulatedInput, partial], 'fixture-interrupt');
           await waitForAbort(setup.input.signal);
           observedInterrupt = true;
-          yield protocolEvent('values', { messages: inputMessages });
+          yield rootValues(inputMessages);
         })();
       }
 
@@ -180,52 +167,17 @@ export function createHostGraphFixture() {
       finalReply.id = 'assistant-final';
       const messages = [...accumulatedInput, finalReply];
       messagesByThread.set(threadKey, messages);
-      return (async function* () {
-        const toolNamespace = ['general:host', 'tools:read'];
-        yield protocolEvent('tools', {
-          event: 'tool-started',
-          tool_call_id: 'operation-1',
-          tool_name: 'read_fixture',
-          input: { path: 'services/tui' },
-        }, toolNamespace);
-
-        const subagentNamespace = ['general:host', 'model_request:explore'];
-        yield protocolEvent('messages', {
-          event: 'message-start',
-          id: 'subagent-1',
-        }, subagentNamespace);
-        yield protocolEvent('messages', {
-          event: 'content-block-delta',
-          delta: {
-            type: 'text-delta',
-            text: 'Found transport evidence.',
-          },
-        }, subagentNamespace);
-        yield protocolEvent('messages', {
-          event: 'message-finish',
-        }, subagentNamespace);
-
-        yield protocolEvent('tools', {
-          event: 'tool-finished',
-          tool_call_id: 'operation-1',
-          output: 'host output',
-        }, toolNamespace);
-
-        yield protocolEvent('messages', {
-          event: 'message-start',
-          id: 'assistant-final',
-        });
-        yield protocolEvent('messages', {
-          event: 'content-block-delta',
-          delta: {
-            type: 'text-delta',
-            text: ASSISTANT_MESSAGE,
-          },
-        });
-        yield protocolEvent('messages', {
-          event: 'message-finish',
-        });
-        yield protocolEvent('values', { messages });
+      return (async function* (): HostGraphEventStream {
+        const child = ['capability:host'];
+        const tools = [...child, 'tools:read'];
+        const operation = { toolCallId: 'operation-1', name: 'read_fixture' };
+        yield rootValues(accumulatedInput, 'fixture-final');
+        yield [tools, 'tools', { event: 'on_tool_start', ...operation, input: { path: 'services/tui' } }];
+        yield [child, 'values', { messages: [] }];
+        yield [child, 'values', { messages: [new AIMessage({ id: 'subagent-1', content: 'Found transport evidence.' })] }];
+        yield [tools, 'tools', { event: 'on_tool_end', ...operation, output: 'host output' }];
+        finalReply.additional_kwargs.pinpawo = { runId: 'fixture-final' };
+        yield rootValues(messages, 'fixture-final');
       })();
     },
   } as unknown as HostGraphService;
@@ -239,45 +191,24 @@ export function createHostGraphFixture() {
   };
 }
 
-function reviewInterruptStream(pending: {
+async function* reviewInterruptStream(pending: {
   interruptId: string;
   review: ReviewSpec;
-}) {
-  return (async function* () {
-    yield protocolEvent('values', {
-      __interrupt__: [{
-        id: pending.interruptId,
-        value: {
-          kind: 'review',
-          review: pending.review,
-        },
-      }],
-    });
-  })();
+}): HostGraphEventStream {
+  yield [[], 'values', {
+    __interrupt__: [{ id: pending.interruptId, value: { kind: 'review', review: pending.review } }],
+  }];
 }
 
-function assistantReplyStream(
-  messageId: string,
-  text: string,
-  messages: BaseMessage[],
-) {
-  return (async function* () {
-    yield protocolEvent('messages', {
-      event: 'message-start',
-      id: messageId,
-    });
-    yield protocolEvent('messages', {
-      event: 'content-block-delta',
-      delta: {
-        type: 'text-delta',
-        text,
-      },
-    });
-    yield protocolEvent('messages', {
-      event: 'message-finish',
-    });
-    yield protocolEvent('values', { messages });
-  })();
+async function* assistantReplyStream(reply: AIMessage, messages: BaseMessage[]): HostGraphEventStream {
+  const runId = 'fixture-review';
+  reply.additional_kwargs.pinpawo = { runId };
+  yield rootValues(messages.slice(0, -1), runId);
+  yield rootValues(messages, runId);
+}
+
+function rootValues(messages: BaseMessage[], runId?: string): [string[], 'values', unknown] {
+  return [[], 'values', { messages, runId }];
 }
 
 function readSelectedOptionId(resolution: unknown) {
@@ -316,20 +247,4 @@ async function waitForAbort(signal: AbortSignal | undefined) {
   await new Promise<void>((resolve) => {
     signal.addEventListener('abort', () => resolve(), { once: true });
   });
-}
-
-function protocolEvent(
-  method: string,
-  data: unknown,
-  namespace: string[] = [],
-) {
-  return {
-    type: 'event' as const,
-    seq: 0,
-    method,
-    params: {
-      namespace,
-      data,
-    },
-  };
 }

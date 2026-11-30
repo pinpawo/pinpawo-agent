@@ -27,10 +27,10 @@ test('a run ending on the recursion limit lands its notice as the Pet message, n
   // The run's stream as Host reads it: a main message announcing a call, then the hard breaker.
   const graphService = {
     async readThreadState() { return { messages: [], pendingInterrupt: null, acceptsResume: false, currentPlan: null }; },
-    async *streamEvents() {
+    async *stream() {
       const runId = 'run-1', pinpawo = { runId };
       const human = new HumanMessage({ id: 'human-1', content: 'Inspect.', additional_kwargs: { pinpawo } });
-      const values = (messages: unknown[]) => ({ type: 'event', seq: 0, method: 'values', params: { namespace: [], data: { runId, messages } } });
+      const values = (messages: unknown[]) => [[], 'values', { runId, messages }] as const;
       yield values([human]);
       yield values([human, new AIMessage({ id: 'ai-1', content: '', additional_kwargs: { pinpawo },
         tool_calls: [{ id: 'call-1', name: 'plan_request', args: { goal: 'Inspect.' } }] })]);

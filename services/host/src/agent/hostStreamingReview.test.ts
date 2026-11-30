@@ -16,7 +16,7 @@ import { adaptRootStream } from '../events/rootStreamEventAdapter';
 import type { AgentChannelSetup } from './agentChannel';
 
 for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
-  test(`Host v3 streams a reviewed multi-chunk action and restores ${decision} via FileSaver (#1029)`, async (t) => {
+  test(`Host graph.stream preserves a reviewed multi-chunk action and restores ${decision} via FileSaver (#1029)`, async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'pinpawo-host-stream-review-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const path = join(root, 'checkpoints.json');
@@ -81,12 +81,13 @@ for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
       interfaceContext: { kind: 'tui', threadId: `host-stream-${decision}`, capabilities: { humanReview: true, sessionAuthorization: false } },
     } as AgentChannelSetup);
     const observed: Array<{ type: string; text?: string }> = [];
+    const operations: string[] = [];
     const consume = async (service: HostGraphService, setup: AgentChannelSetup, resume?: { interruptId: string; value: unknown }) => {
-      const stream = await service.streamEvents(setup, resume);
+      const stream = await service.stream(setup, resume);
       for await (const item of adaptRootStream(stream)) {
         if (item.type === 'assistant.delta' || item.type === 'subagent.message') observed.push(item);
+        if (item.type === 'tool') operations.push(`${item.data.event}:${item.data.name}`);
       }
-      return await stream.output;
     };
     await consume(new HostGraphService(), makeSetup());
     const restartedService = new HostGraphService();
@@ -105,6 +106,8 @@ for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
     });
     assert.equal(policyCalls, 1, 'resume must restore the persisted auto-review model result');
     assert.equal(toolRuns, decision === 'approve' ? 1 : 0);
+    assert.deepEqual(operations.filter(event => event.endsWith(':reviewed_action')),
+      decision === 'approve' ? ['on_tool_start:reviewed_action', 'on_tool_end:reviewed_action'] : []);
     assert.equal(calls, decision === 'approve' || decision === 'respond' ? 2 : 1);
     if (decision === 'respond') {
       const next = inputs.at(-1)!;
@@ -114,7 +117,7 @@ for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
       assert.equal('tool_call_chunks' in action, false);
       assert.ok(Array.isArray(action.content));
       const blocks = action.content as Array<Record<string, unknown>>;
-      assert.deepEqual(blocks.map((block) => block.type), ['reasoning', 'text', 'tool_call']);
+      assert.deepEqual(blocks.filter(block => block.type !== 'tool_call').map(block => block.type), ['reasoning', 'text']);
       assert.equal(blocks[0].reasoning, 'PRIVATE-THOUGHT');
       assert.equal(blocks[1].text, 'Visible text.');
       assert.deepEqual(action.tool_calls?.map(({ id, name, args }) => ({ id, name, args })), [{ id: 'call-1', name: 'reviewed_action', args: { value: 'original' } }]);

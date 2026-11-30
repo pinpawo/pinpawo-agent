@@ -299,7 +299,7 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
         petOwner: async petId => (await studio.pets.get(petId))?.channelId,
         humans: async (clientId) => {
           const client = await studio.clients.get(clientId);
-          return client && { label: client.label, active: !client.revokedAt, ...(client.needsDisplayName ? { needsDisplayName: true } : {}) };
+          return client && { label: client.label, active: !client.revokedAt };
         },
       });
       const service = current;

@@ -935,7 +935,7 @@ test('HTTP Plugin authenticates Studio clients: the Host token has the global AP
   assert.deepEqual(await (await call('/whoami', AUTH_TOKEN)).json(), { clientId: 'local', scope: 'studio' });
   assert.deepEqual(await (await call('/studio-only', AUTH_TOKEN)).json(), { clientId: 'local', scope: 'studio' });
   const listed = await (await call('/clients', AUTH_TOKEN)).json() as { clients: Array<{ clientId: string; label: string }>; localClientId: string };
-  assert.deepEqual([listed.localClientId, listed.clients.map((client) => [client.clientId, client.label])], ['local', [['local', 'Local']]]);
+  assert.deepEqual([listed.localClientId, listed.clients.map((client) => [client.clientId, client.label])], ['local', [['local', null]]]);
 
   const created = await call('/clients', AUTH_TOKEN, { clientId: 'alice', label: 'Alice' });
   assert.equal(created.status, 201);
@@ -953,8 +953,8 @@ test('HTTP Plugin authenticates Studio clients: the Host token has the global AP
     assert.equal((await call(path, key, { petId: 'local', envName: 'GH_TOKEN', value: 'fake' })).status, 403, path);
   }
   // A client may learn who it is and read the Pet directory (registration only).
-  assert.deepEqual(await (await call('/me', key)).json(), { clientId: 'alice', scope: 'client', displayName: 'Alice', needsDisplayName: false });
-  assert.deepEqual(await (await call('/me', AUTH_TOKEN)).json(), { clientId: 'local', scope: 'studio', displayName: null, needsDisplayName: true });
+  assert.deepEqual(await (await call('/me', key)).json(), { clientId: 'alice', scope: 'client', displayName: 'Alice' });
+  assert.deepEqual(await (await call('/me', AUTH_TOKEN)).json(), { clientId: 'local', scope: 'studio', displayName: null });
   assert.equal((await call('/pets', key)).status, 200);
   assert.equal((await call('/pets', key, {})).status, 403, 'only the listed methods are open');
   assert.equal((await call('/whoami', `${key}x`)).status, 401);

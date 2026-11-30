@@ -270,7 +270,7 @@ SHA-256 hashes.
 
 | Route | Input / result |
 |---|---|
-| `GET /me` | `{ clientId, scope, displayName, needsDisplayName }` for the token. `displayName` is null for a new identity still missing a name. |
+| `GET /me` | `{ clientId, scope, displayName }` for the token. `displayName` is null for a new identity still missing a name. |
 | `POST /me/profile` | `{ displayName }` (1–160 characters after trimming); updates only the caller, returning the same shape as `GET /me`. |
 | `GET /pets` | `{ pets: [{ petId, definitionId, channelId, name, createdAt }] }`, the live Pet instance directory. It does not list closed instances or attach Pets to Channels. |
 

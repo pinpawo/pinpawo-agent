@@ -4,8 +4,7 @@ import type { ClientStore } from './store/clientStore';
 /** Someone allowed to connect to this Studio: a person or a program acting for one. */
 export type StudioClient = {
   clientId: string;
-  label: string;
-  needsDisplayName?: boolean;
+  label: string | null;
   createdAt: string;
   revokedAt?: string;
 };
@@ -77,10 +76,9 @@ export class StudioClients {
   }
 
   /** Register a client that connects without a stored key (the local Host token), if it is not there yet. */
-  async ensure(input: { clientId: unknown; label: unknown; needsDisplayName?: boolean }): Promise<StudioClient> {
+  async ensure(input: { clientId: unknown; label: string | null }): Promise<StudioClient> {
     const client: StudioClient = {
-      clientId: clientId(input.clientId), label: clientLabel(input.label), createdAt: new Date().toISOString(),
-      ...(input.needsDisplayName ? { needsDisplayName: true } : {}),
+      clientId: clientId(input.clientId), label: input.label === null ? null : clientLabel(input.label), createdAt: new Date().toISOString(),
     };
     const store = await this.store();
     await store.createClient(client);

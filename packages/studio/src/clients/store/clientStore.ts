@@ -1,7 +1,6 @@
 export type ClientRow = {
   clientId: string;
-  label: string;
-  needsDisplayName?: boolean;
+  label: string | null;
   createdAt: string;
   /** Absent while the client may connect. */
   revokedAt?: string;

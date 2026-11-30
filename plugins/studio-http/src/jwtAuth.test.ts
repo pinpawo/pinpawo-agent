@@ -90,18 +90,18 @@ test('HTTP Plugin accepts JWTs from configured issuers as auto-registered client
 
   const partnerToken = await sign(partner.privateKey, 'ES256', { iss: 'https://partner.test', aud: 'studio-1', sub: 'svc-7' });
   assert.deepEqual(await (await call('/whoami', partnerToken)).json(), { clientId: 'partner.svc-7', scope: 'client' });
-  assert.equal((await clients.get('partner.svc-7'))?.label, 'svc-7', 'sub is the label without a name claim');
+  assert.equal((await clients.get('partner.svc-7'))?.label, null, 'a subject without a name claim needs a display name');
 
   assert.deepEqual(await (await call('/me', alice)).json(), {
-    clientId: 'acme.alice', scope: 'client', displayName: 'Alice Liu', needsDisplayName: false,
+    clientId: 'acme.alice', scope: 'client', displayName: 'Alice Liu',
   });
   assert.deepEqual(await (await call('/me', partnerToken)).json(), {
-    clientId: 'partner.svc-7', scope: 'client', displayName: null, needsDisplayName: true,
+    clientId: 'partner.svc-7', scope: 'client', displayName: null,
   });
   assert.equal((await call('/me/profile', partnerToken, { displayName: '  ' })).status, 400);
   const profile = await call('/me/profile', partnerToken, { displayName: '  访客  ' });
   assert.equal(profile.status, 200);
-  const named = { clientId: 'partner.svc-7', scope: 'client', displayName: '访客', needsDisplayName: false };
+  const named = { clientId: 'partner.svc-7', scope: 'client', displayName: '访客' };
   assert.deepEqual(await profile.json(), named);
   assert.deepEqual(await (await call('/me', partnerToken)).json(), named);
 

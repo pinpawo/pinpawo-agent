@@ -75,7 +75,7 @@ export type ChannelServiceOptions = {
   /** Immutable owner, including closed records, for trusted resident reply persistence. */
   petOwner?: (petId: string) => Promise<string | undefined>;
   /** A Studio client by id; only active clients can be added as human members. */
-  humans: (clientId: string) => Promise<{ label: string; active: boolean; needsDisplayName?: boolean } | undefined>;
+  humans: (clientId: string) => Promise<{ label: string | null; active: boolean } | undefined>;
 };
 
 /**
@@ -273,10 +273,10 @@ export class ChannelService {
 
   private async activeApplicant(clientId: string) {
     const profile = await this.humans(clientId);
-    if (!profile?.active || profile.needsDisplayName) {
+    if (!profile?.active || profile.label === null) {
       throw new ChannelAccessError('An active profile with a display name is required to join a Channel.');
     }
-    return profile;
+    return profile.label;
   }
 
   private async joinRequestView(row: ChannelJoinRequestRow) {
@@ -296,7 +296,7 @@ export class ChannelService {
 
   async applyToJoin(actor: MemberRef, channelId: string) {
     if (actor.kind !== 'human') throw new ChannelAccessError('Only humans may apply to join.');
-    const profile = await this.activeApplicant(actor.id);
+    const displayName = await this.activeApplicant(actor.id);
     const channel = await this.requireChannel(this.store, channelId);
     if (channel.createdBy.kind !== 'human' || !(await this.humans(channel.createdBy.id))?.active) {
       throw new ChannelAccessError('This Channel cannot accept applications right now.');
@@ -316,7 +316,7 @@ export class ChannelService {
       await store.upsertJoinRequest(next);
       return next;
     });
-    return { ...row, displayName: profile.label };
+    return { ...row, displayName };
   }
 
   async withdrawJoinRequest(actor: MemberRef, channelId: string, requestId: string) {

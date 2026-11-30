@@ -612,15 +612,14 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
       const principal = requestContext.get('principal')!;
       const client = await context?.clients?.get(principal.clientId);
       return requestContext.json({
-        ...principal, displayName: client?.needsDisplayName ? null : client?.label ?? principal.clientId,
-        needsDisplayName: client?.needsDisplayName === true,
+        ...principal, displayName: client?.label ?? null,
       });
     });
     app.post('/me/profile', async (requestContext) => {
       const principal = requestContext.get('principal')!;
       const body = await readJsonBody(requestContext) as { displayName?: unknown } | null;
       const client = await clientRequest(() => clients().setDisplayName(principal.clientId, body?.displayName));
-      return requestContext.json({ ...principal, displayName: client.label, needsDisplayName: false });
+      return requestContext.json({ ...principal, displayName: client.label });
     });
     app.all('/me', (requestContext) => methodNotAllowed(requestContext, ['GET']));
     app.all('/me/profile', (requestContext) => methodNotAllowed(requestContext, ['POST']));
@@ -933,7 +932,7 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
       if (started || stopped) throw new Error('Studio HTTP Plugin can only be started once.');
       started = true;
       // The local Host token is an ordinary client, so it can be a Channel member like any other.
-      await pluginContext.clients?.ensure({ clientId: localClientId, label: 'Local', needsDisplayName: true });
+      await pluginContext.clients?.ensure({ clientId: localClientId, label: null });
       context = pluginContext;
       const app = createApp();
       const nextServer = createServer(getRequestListener(app.fetch));

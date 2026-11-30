@@ -35,7 +35,7 @@ async function createChannelWithInstances(service: ChannelService, actor: Member
 }
 /** Studio clients as Channel sees them: `retired` is revoked. */
 const clients = new Map([['owner', 'owner'], ['guest', 'guest'], ['retired', 'Retired'], ['other-human', 'Other'], ['unnamed', 'subject']]);
-const humans = async (id: string) => clients.has(id) ? { label: clients.get(id)!, active: id !== 'retired', needsDisplayName: id === 'unnamed' } : undefined;
+const humans = async (id: string) => clients.has(id) ? { label: id === 'unnamed' ? null : clients.get(id)!, active: id !== 'retired' } : undefined;
 
 const backends: Array<[string, () => StudioStorageConfig]> = [
   ['sqlite', () => ({ kind: 'sqlite', path: ':memory:' })],

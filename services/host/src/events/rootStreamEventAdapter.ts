@@ -1,10 +1,11 @@
 import { isPublicRunMessage, readMessageToolCalls, readToolResults } from '../agent/agentStreamEvents';
 import type { StreamToolsPayload } from '../agent/agentStreamEvents';
-import { AIMessage, AIMessageChunk, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { isGraphInterrupt } from '@langchain/langgraph';
 import type { AgentMessageToolCall } from '@pinpawo/agent-session';
 import { isSyntheticAgentMessage, readMessageText } from '@pinpawo/pet-agent';
 
+// Keep native model streaming enabled, but publish only committed message updates.
 export const rootStreamModes = ['updates', 'values', 'tools', 'custom', 'messages'] as const;
 export type RootGraphChunk =
   | [namespace: string[], mode: 'tools', data: StreamToolsPayload]
@@ -32,7 +33,6 @@ function readNodeMessages(value: unknown): BaseMessage[] {
 /** Live messages come from their writer, never from a full-history scan. */
 export async function* adaptRootStream(chunks: AsyncIterable<RootGraphChunk>): AsyncGenerator<RootStreamChatEvent> {
   const openToolCalls = new Map<string, string>();
-  const streamedEntry = new Set<string>();
   let initialized = false;
   let planChanged = false;
   let runId: unknown;
@@ -47,17 +47,7 @@ export async function* adaptRootStream(chunks: AsyncIterable<RootGraphChunk>): A
       }
       continue;
     }
-    if (mode === 'messages') {
-      // Only Entry's public-facing model streams text. Other model tokens stay private.
-      if (namespace.length !== 2 || !namespace[0]?.startsWith('entryAnswer:') || !Array.isArray(data)) continue;
-      const [chunk, metadata] = data;
-      if (metadata?.langgraph_node !== 'model' || !AIMessageChunk.isInstance(chunk) || !chunk.id) continue;
-      const text = chunk.text;
-      if (!text) continue;
-      streamedEntry.add(chunk.id);
-      yield { type: 'assistant.delta', messageId: chunk.id, text };
-      continue;
-    }
+    if (mode === 'messages') continue;
     const payload = readRecord(data);
     if (!payload) continue;
     if (mode === 'custom') {
@@ -103,6 +93,7 @@ export async function* adaptRootStream(chunks: AsyncIterable<RootGraphChunk>): A
       planChanged = true;
       // A normally completed Entry subgraph may return its full state. Only its
       // current-run suffix is relevant; a Command handoff is already incremental.
+      // Do not publish Entry model tokens: text can precede a routing call.
       let messages = readNodeMessages(state);
       if (node === 'entryAnswer') {
         let index = messages.length;
@@ -122,7 +113,7 @@ export async function* adaptRootStream(chunks: AsyncIterable<RootGraphChunk>): A
         if (toolCalls.length) {
           yield { type: 'tool_calls.message', messageId: message.id, text, toolCalls };
           for (const call of toolCalls) openToolCalls.set(call.id, message.id);
-        } else if (text && !streamedEntry.has(message.id)) {
+        } else if (text) {
           yield { type: 'assistant.delta', messageId: message.id, text };
         }
       }

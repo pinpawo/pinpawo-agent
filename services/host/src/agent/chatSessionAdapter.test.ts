@@ -7,7 +7,7 @@ import { createDeliveryResult, withDeliveryCalls } from '../../../../packages/pe
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  ToolMessage, AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
+  ToolMessage, AIMessage, AIMessageChunk, HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import {
   GLOBAL_REVIEW_POLICY_MODE,
   GLOBAL_REVIEW_POLICY_RUNTIME_EVENT,
@@ -32,7 +32,7 @@ function reviewInteractions(event: AgentRuntimeEvent | undefined) {
     : [];
 }
 
-function graphChunk(mode: 'updates' | 'values' | 'tools' | 'custom', data: unknown, namespace: string[] = []) {
+function graphChunk(mode: 'updates' | 'values' | 'tools' | 'custom' | 'messages', data: unknown, namespace: string[] = []) {
   return [namespace, mode, data] as const;
 }
 
@@ -1023,6 +1023,38 @@ test('runAgentSessionTurn degrades a GraphRecursionError to a completed 待续�
       event.type === 'message.completed',
   ) ?? null;
   assert.match(completed?.text ?? '', /步数已达上限/);
+});
+
+test('an Entry routing preamble cannot replace the graph step-limit notice', async () => {
+  const events: AgentRuntimeEvent[] = [];
+  const setup = { graphConfig: {}, input: { messages: [] } } as unknown as AgentChannelSetup;
+  const graphService = {
+    async readThreadState() {
+      return { messages: [], pendingInterrupt: null, acceptsResume: false };
+    },
+    async *stream() {
+      yield graphChunk('values', { messages: [], runId: 'current' });
+      const scope = ['entryAnswer:entry', 'model:entry-model'];
+      const id = 'routing';
+      yield graphChunk('messages', [new AIMessageChunk({ id, content: 'I will look into this.' }),
+        { langgraph_node: 'model' }], scope);
+      yield graphChunk('messages', [new AIMessageChunk({ id, content: '', tool_call_chunks: [
+        { index: 0, id: 'plan', name: 'plan_request', args: '{}' },
+      ] }), { langgraph_node: 'model' }], scope);
+      throw new Error('GRAPH_RECURSION_LIMIT');
+    },
+  };
+  const result = await runAgentSessionTurn({
+    request: { kind: 'user_message', requestId: 'req-1', message: 'Investigate.' },
+    setup,
+    graphService: graphService as unknown as HostGraphService,
+    isCurrent: () => true,
+    emitEvent: (event) => events.push(event),
+    emitToolEvent: () => {},
+  });
+  assert.equal(result.status, 'completed');
+  assert.match(result.status === 'completed' ? result.reply : '', /步数已达上限/);
+  assert.deepEqual(events.flatMap(event => event.type === 'message.delta' ? [event.messageId] : []), ['req-1']);
 });
 
 test('runAgentSessionTurn keeps the streamed reply when GraphRecursionError fires mid-stream', async () => {

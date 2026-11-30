@@ -16,24 +16,30 @@ import { inferLlmModelPreset } from '../config/llmModelPresets';
 // https://github.com/langchain-ai/langchainjs/issues/10883
 // Remove this workaround when the installed adapter round-trips reasoning in
 // invoke, legacy streaming and native event streaming with the tests passing.
-const SOURCE_MESSAGES = Symbol('pinpawo.reasoningPassback.sourceMessages');
+const SOURCE = Symbol('pinpawo.reasoningPassback.source');
+const EMPTY_REASONING = 'pinpawo_empty_reasoning_content';
 
 type CompletionsMessageParam = ReturnType<typeof convertMessagesToCompletionsMessageParams>[number];
 type ChatModelEvents = ReturnType<ChatOpenAICompletions['_streamChatModelEvents']>;
 
+type CompletionSource = {
+  messages: BaseMessage[];
+  observeChunk?: (chunk: OpenAICompletionChunk) => void;
+};
+type OpenAICompletionChunk = { choices?: Array<{ delta?: { reasoning_content?: unknown; reasoning?: unknown } }> };
 type CallOptions = ChatOpenAICompletionsCallOptions & {
-  [SOURCE_MESSAGES]?: BaseMessage[];
+  [SOURCE]?: CompletionSource;
 };
 
-function withSourceMessages(
+function withSource(
   options: CallOptions,
-  messages: BaseMessage[],
+  source: CompletionSource,
 ): CallOptions {
   return {
     ...options,
-    [SOURCE_MESSAGES]: messages,
+    [SOURCE]: source,
     // The non-streaming path forwards only `options.options` as request options.
-    options: { ...options.options, [SOURCE_MESSAGES]: messages } as CallOptions['options'],
+    options: { ...options.options, [SOURCE]: source } as CallOptions['options'],
   };
 }
 
@@ -41,13 +47,13 @@ export function readReasoningContent(message: BaseMessage): string | undefined {
   if (!AIMessage.isInstance(message)) return undefined;
   const fromKwargs = message.additional_kwargs?.reasoning_content;
   if (typeof fromKwargs === 'string' && fromKwargs.length > 0) return fromKwargs;
-  if (!Array.isArray(message.content)) return undefined;
-  const fromBlocks = message.content
+  const fromBlocks = Array.isArray(message.content) ? message.content
     .map(block => (block as { type?: unknown; reasoning?: unknown }))
     .filter(block => block.type === 'reasoning' && typeof block.reasoning === 'string')
     .map(block => block.reasoning as string)
-    .join('');
-  return fromBlocks.length > 0 ? fromBlocks : undefined;
+    .join('') : '';
+  if (fromBlocks.length > 0) return fromBlocks;
+  if (fromKwargs === '' || message.response_metadata[EMPTY_REASONING] === true) return '';
 }
 
 function readCompletionsReasoning(message: BaseMessage, model: string): string | undefined {
@@ -107,11 +113,17 @@ export function normalizeCompletionsCacheUsage<T>(response: T): T {
   } } };
 }
 
-async function normalizeCompletionsResponse(result: Promise<unknown>) {
+async function normalizeCompletionsResponse(
+  result: Promise<unknown>,
+  observeChunk?: CompletionSource['observeChunk'],
+) {
   const response = await result;
   if (response && typeof response === 'object' && Symbol.asyncIterator in response) {
     return (async function* () {
-      for await (const chunk of response as AsyncIterable<unknown>) yield normalizeCompletionsCacheUsage(chunk);
+      for await (const chunk of response as AsyncIterable<OpenAICompletionChunk>) {
+        observeChunk?.(chunk);
+        yield normalizeCompletionsCacheUsage(chunk);
+      }
     })();
   }
   return normalizeCompletionsCacheUsage(response);
@@ -139,7 +151,7 @@ export class ReasoningPassbackCompletions extends ChatOpenAICompletions {
     options: CallOptions,
     runManager?: CallbackManagerForLLMRun,
   ): Promise<ChatResult> {
-    return super._generate(messages, withSourceMessages(options, messages), runManager);
+    return super._generate(messages, withSource(options, { messages }), runManager);
   }
 
   override _streamResponseChunks(
@@ -147,22 +159,39 @@ export class ReasoningPassbackCompletions extends ChatOpenAICompletions {
     options: CallOptions,
     runManager?: CallbackManagerForLLMRun,
   ): AsyncGenerator<ChatGenerationChunk> {
-    return super._streamResponseChunks(messages, withSourceMessages(options, messages), runManager);
+    return super._streamResponseChunks(messages, withSource(options, { messages }), runManager);
   }
 
-  override _streamChatModelEvents(
+  override async *_streamChatModelEvents(
     messages: BaseMessage[],
     options: CallOptions,
     runManager?: CallbackManagerForLLMRun,
   ): ChatModelEvents {
-    return super._streamChatModelEvents(messages, withSourceMessages(options, messages), runManager);
+    let sawEmptyReasoning = false;
+    let sawReasoningText = false;
+    const source: CompletionSource = { messages, observeChunk: chunk => {
+      const delta = chunk.choices?.[0]?.delta;
+      if (delta?.reasoning_content === '') sawEmptyReasoning = true;
+      const reasoning = delta?.reasoning_content ?? delta?.reasoning;
+      if (typeof reasoning === 'string' && reasoning.length > 0) sawReasoningText = true;
+    } };
+    for await (const event of super._streamChatModelEvents(messages, withSource(options, source), runManager)) {
+      // Core 1.2.13 elides empty reasoning deltas; retain presence as response
+      // metadata without adding an empty block to the visible reasoning stream.
+      if (event.event === 'message-finish' && sawEmptyReasoning && !sawReasoningText) {
+        yield { ...event, responseMetadata: { ...event.responseMetadata, [EMPTY_REASONING]: true } };
+      } else {
+        yield event;
+      }
+    }
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   override completionWithRetry(request: any, requestOptions?: any): any {
-    const source: BaseMessage[] | undefined = requestOptions?.[SOURCE_MESSAGES];
-    if (!source) return normalizeCompletionsResponse(super.completionWithRetry(request, requestOptions));
-    const { [SOURCE_MESSAGES]: _source, ...rest } = requestOptions;
+    const context: CompletionSource | undefined = requestOptions?.[SOURCE];
+    if (!context) return normalizeCompletionsResponse(super.completionWithRetry(request, requestOptions));
+    const { [SOURCE]: _source, ...rest } = requestOptions;
+    const { messages: source, observeChunk } = context;
     const needsRewrite = source.some(message => readCompletionsReasoning(message, this.model) !== undefined)
       || (this.passbackOptions.preserveSystemRole && source.some(message => SystemMessage.isInstance(message)));
     return normalizeCompletionsResponse(super.completionWithRetry(
@@ -170,7 +199,7 @@ export class ReasoningPassbackCompletions extends ChatOpenAICompletions {
         preserveSystemRole: this.passbackOptions.preserveSystemRole, originalMessages: request.messages,
       }) } : request,
       rest,
-    ));
+    ), observeChunk);
   }
 }
 

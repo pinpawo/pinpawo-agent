@@ -20,7 +20,7 @@
     "test": "node --import tsx/esm --test src/*.test.ts"
   },
   "dependencies": {
-    "@langchain/core": "^1.2.1",
+    "@langchain/core": "^1.5.1",
     "@langchain/langgraph": "^1.5.1",
     "@pinpawo/agent-contracts": "^1.0.0",
     "@pinpawo/pet-agent": "^1.0.1",

@@ -39,9 +39,9 @@
     "eval:structured-output": "LANGCHAIN_TRACING_V2=false node --env-file=.env --import tsx/esm src/structured-output-compat.eval.ts"
   },
   "devDependencies": {
-    "@langchain/core": "^1.2.1",
+    "@langchain/core": "^1.5.1",
     "@langchain/langgraph": "^1.5.1",
-    "@langchain/openai": "^1.5.3",
+    "@langchain/openai": "^1.8.5",
     "@langfuse/client": "^5.10.0",
     "@langfuse/otel": "^5.10.0",
     "@langfuse/tracing": "^5.10.0",
@@ -49,7 +49,7 @@
     "@pinpawo/pet-agent": "^1.0.1",
     "@types/node": "^24.0.0",
     "langchain": "^1.5.2",
-    "langsmith": "^0.5.21",
+    "langsmith": "^0.14.0",
     "pinpawo": "^1.0.0",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",

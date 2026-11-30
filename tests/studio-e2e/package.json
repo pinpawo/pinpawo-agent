@@ -12,7 +12,7 @@
     "eval:head": "node --import tsx/esm scripts/headDecisionEval.ts"
   },
   "devDependencies": {
-    "@langchain/core": "^1.2.1",
+    "@langchain/core": "^1.5.1",
     "@pinpawo-plugin/studio-http": "^1.0.0",
     "@pinpawo-plugin/notice": "^1.0.0",
     "@pinpawo-plugin/project-files": "^1.0.0",

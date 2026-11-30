@@ -40,7 +40,7 @@
     "supervisor:context-audit": "npm -w @pinpawo-tests/agent-evals run supervisor:context-audit"
   },
   "overrides": {
-    "langsmith": "^0.7.2",
+    "langsmith": "^0.14.0",
     "uuid": "^11.1.1"
   },
   "engines": {

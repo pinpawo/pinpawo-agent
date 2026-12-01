@@ -53,9 +53,9 @@ test('HTTP acts as the authenticated client: rejects spoofing and non-members, m
   const get = (route: string) => fetch(base + route, { headers });
   try {
     assert.equal((await fetch(base + '/channels')).status, 401);
-    assert.deepEqual(await (await get('/me')).json(), { clientId: 'local', scope: 'studio', displayName: null });
+    assert.deepEqual(await (await get('/me')).json(), { clientId: 'local', scope: 'studio', displayName: null, avatarDataUrl: null });
     assert.deepEqual(await (await post('/me/profile', { displayName: 'Studio Owner' })).json(),
-      { clientId: 'local', scope: 'studio', displayName: 'Studio Owner' });
+      { clientId: 'local', scope: 'studio', displayName: 'Studio Owner', avatarDataUrl: null });
     assert.equal((await fetch(base + '/channels', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 401);
     assert.equal((await post('/channels', { title: 'Old shape', goal: 'Long term', scope: 'Round one', pets: [] })).status, 400);
     assert.equal((await post('/channels', { title: '' })).status, 400);
@@ -136,7 +136,7 @@ test('HTTP acts as the authenticated client: rejects spoofing and non-members, m
       body: JSON.stringify({ channelId, body: 'Thanks' }) })).json() as ChannelMessage;
     assert.deepEqual(fromGuest.author, { kind: 'human', id: 'guest' });
     for (const route of ['/events', '/clients', '/dispatch/queues']) assert.equal((await fetch(base + route, { headers: asGuest })).status, 403, route);
-    assert.deepEqual(await (await fetch(base + '/me', { headers: asGuest })).json(), { clientId: 'guest', scope: 'client', displayName: 'Guest' });
+    assert.deepEqual(await (await fetch(base + '/me', { headers: asGuest })).json(), { clientId: 'guest', scope: 'client', displayName: 'Guest', avatarDataUrl: null });
     assert.equal((await fetch(base + '/pets', { headers: asGuest })).status, 200, 'a client reads the Pet directory to create Channels');
     const guestAll = await (await fetch(base + '/channels?all=true', { headers: asGuest })).json() as { channels: Array<{ channelId: string }> };
     assert.deepEqual(guestAll.channels.map(item => item.channelId), [channelId], 'all is for the local token only');

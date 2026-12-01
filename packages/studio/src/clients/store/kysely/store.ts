@@ -5,6 +5,7 @@ import type { ClientDatabase } from './schema';
 function clientRow(record: Selectable<ClientDatabase['studio_clients']>): ClientRow {
   return {
     clientId: record.client_id, label: record.display_name, createdAt: record.created_at,
+    ...(record.avatar_data_url == null ? {} : { avatarDataUrl: record.avatar_data_url }),
     ...(record.revoked_at === null ? {} : { revokedAt: record.revoked_at }),
   };
 }
@@ -26,7 +27,7 @@ export class KyselyClientStore implements ClientStore {
 
   async createClient(row: ClientRow): Promise<boolean> {
     const inserted = await this.db.insertInto('studio_clients').values({
-      client_id: row.clientId, display_name: row.label, created_at: row.createdAt, revoked_at: row.revokedAt ?? null,
+      client_id: row.clientId, display_name: row.label, avatar_data_url: row.avatarDataUrl ?? null, created_at: row.createdAt, revoked_at: row.revokedAt ?? null,
     }).onConflict(conflict => conflict.column('client_id').doNothing()).executeTakeFirst();
     return Number(inserted.numInsertedOrUpdatedRows ?? 0) === 1;
   }
@@ -40,8 +41,11 @@ export class KyselyClientStore implements ClientStore {
     return (await this.db.selectFrom('studio_clients').selectAll().orderBy('created_at').orderBy('client_id').execute()).map(clientRow);
   }
 
-  async updateLabel(clientId: string, label: string): Promise<ClientRow | undefined> {
-    const row = await this.db.updateTable('studio_clients').set({ display_name: label })
+  async updateProfile(clientId: string, profile: { label: string; avatarDataUrl?: string | null }): Promise<ClientRow | undefined> {
+    const row = await this.db.updateTable('studio_clients').set({
+      display_name: profile.label,
+      ...(profile.avatarDataUrl === undefined ? {} : { avatar_data_url: profile.avatarDataUrl }),
+    })
       .where('client_id', '=', clientId).where('revoked_at', 'is', null).returningAll().executeTakeFirst();
     return row ? clientRow(row) : undefined;
   }

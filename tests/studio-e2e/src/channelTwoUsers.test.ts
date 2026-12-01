@@ -98,7 +98,7 @@ test('two users with their own keys share a Channel with two Pets over HTTP and 
     await writeFile(bobKeyFile, keys.bob! + '\n');
 
     // Alice, over HTTP: who am I, which Pets exist, then a Channel with Alpha.
-    assert.deepEqual(await ok(keys.alice!, '/me'), { clientId: 'alice', scope: 'client', displayName: 'Alice' });
+    assert.deepEqual(await ok(keys.alice!, '/me'), { clientId: 'alice', scope: 'client', displayName: 'Alice', avatarDataUrl: null });
     assert.deepEqual((await ok(keys.alice!, '/pets')).pets, []);
     const channelId = (await ok(keys.alice!, '/channels', { title: 'Launch', pets: [] })).channel.channelId as string;
     await ok(keys.alice!, '/channels/members', { channelId, kind: 'human', id: 'bob' });

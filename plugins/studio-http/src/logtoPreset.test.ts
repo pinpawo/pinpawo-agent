@@ -86,9 +86,9 @@ test('Logto example config verifies resource JWTs through the installed HTTP Plu
     .sign(key.privateKey);
 
   const resourceToken = await sign(issuer.audience);
-  assert.deepEqual(await (await call(resourceToken)).json(), { clientId: `${issuer.clientPrefix}.user123`, scope: 'client', displayName: null });
+  assert.deepEqual(await (await call(resourceToken)).json(), { clientId: `${issuer.clientPrefix}.user123`, scope: 'client', displayName: null, avatarDataUrl: null });
   assert.equal((await call(resourceToken, '/clients')).status, 403);
   assert.equal((await call(await sign('https://wrong.example/api'))).status, 401);
-  assert.deepEqual(await (await call(LOCAL_TOKEN)).json(), { clientId: 'local', scope: 'studio', displayName: null });
+  assert.deepEqual(await (await call(LOCAL_TOKEN)).json(), { clientId: 'local', scope: 'studio', displayName: null, avatarDataUrl: null });
   assert.equal((await call(LOCAL_TOKEN, '/clients')).status, 200);
 });

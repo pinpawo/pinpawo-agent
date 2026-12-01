@@ -24,8 +24,16 @@ for (const [backend, config] of backends) {
       assert.equal((await clients.get('alice'))?.label, 'Local');
       assert.equal((await store.getKey('existing-key-hash'))?.clientId, 'alice');
       assert.equal((await clients.ensure({ clientId: 'new-user', label: null })).label, null);
-      assert.equal((await clients.setDisplayName('new-user', '  New User  ')).label, 'New User');
+      assert.equal((await clients.setProfile('new-user', { displayName: '  New User  ' })).label, 'New User');
       assert.equal((await clients.ensure({ clientId: 'new-user', label: null })).label, 'New User');
+      const avatarDataUrl = 'data:image/jpeg;base64,/9j//9k=';
+      assert.equal((await clients.get('alice'))?.avatarDataUrl, undefined);
+      await clients.setProfile('new-user', { displayName: 'New User', avatarDataUrl });
+      assert.equal((await clients.get('new-user'))?.avatarDataUrl, avatarDataUrl);
+      await clients.setProfile('new-user', { displayName: 'Rename' });
+      assert.equal((await clients.get('new-user'))?.avatarDataUrl, avatarDataUrl);
+      await clients.setProfile('new-user', { displayName: 'Rename', avatarDataUrl: null });
+      assert.equal((await clients.get('new-user'))?.avatarDataUrl, undefined);
     } finally { await storage.close(); }
   });
 

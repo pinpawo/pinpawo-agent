@@ -548,13 +548,15 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
       requestContext.set('principal', principal);
       await next();
     });
-    const limitJsonBody = bodyLimit({
-      maxSize: maxBodyBytes,
+    const limitJsonBody = (maxSize: number) => bodyLimit({
+      maxSize,
       onError: (requestContext) => requestContext.json(
-        { error: `Request body exceeds ${maxBodyBytes.toString()} bytes.` },
+        { error: `Request body exceeds ${maxSize} bytes.` },
         413,
       ),
     });
+    const limitGeneralBody = limitJsonBody(maxBodyBytes);
+    const limitProfileBody = limitJsonBody(Math.min(maxBodyBytes, 96 * 1024));
     app.use('*', async (requestContext, next) => {
       // Hono's generic limiter buffers chunked bodies. The upload route owns a
       // separate streaming limit; every other route retains the existing cap.
@@ -562,7 +564,8 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
         await next();
         return;
       }
-      return limitJsonBody(requestContext, next);
+      const limit = requestContext.req.path === '/me/profile' ? limitProfileBody : limitGeneralBody;
+      return limit(requestContext, next);
     });
 
     app.post('/artifacts/upload', async (requestContext) => {
@@ -612,14 +615,16 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
       const principal = requestContext.get('principal')!;
       const client = await context?.clients?.get(principal.clientId);
       return requestContext.json({
-        ...principal, displayName: client?.label ?? null,
+        ...principal, displayName: client?.label ?? null, avatarDataUrl: client?.avatarDataUrl ?? null,
       });
     });
     app.post('/me/profile', async (requestContext) => {
       const principal = requestContext.get('principal')!;
-      const body = await readJsonBody(requestContext) as { displayName?: unknown } | null;
-      const client = await clientRequest(() => clients().setDisplayName(principal.clientId, body?.displayName));
-      return requestContext.json({ ...principal, displayName: client.label });
+      const body = await readJsonBody(requestContext) as { displayName?: unknown; avatarDataUrl?: unknown } | null;
+      const client = await clientRequest(() => clients().setProfile(principal.clientId, {
+        displayName: body?.displayName, avatarDataUrl: body?.avatarDataUrl,
+      }));
+      return requestContext.json({ ...principal, displayName: client.label, avatarDataUrl: client.avatarDataUrl ?? null });
     });
     app.all('/me', (requestContext) => methodNotAllowed(requestContext, ['GET']));
     app.all('/me/profile', (requestContext) => methodNotAllowed(requestContext, ['POST']));
@@ -855,7 +860,7 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
     };
     const readClientId = (body: unknown): unknown => (body as { clientId?: unknown } | null)?.clientId;
     app.get('/clients', async (requestContext) => requestContext.json({
-      clients: await clients().list(),
+      clients: (await clients().list()).map(({ avatarDataUrl: _avatarDataUrl, ...client }) => client),
       localClientId,
     }));
     app.post('/clients', async (requestContext) => {
@@ -865,7 +870,8 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
     app.post('/clients/revoke', async (requestContext) => {
       const clientId = readClientId(await readJsonBody(requestContext));
       if (clientId === localClientId) throw new HttpRequestError(400, 'The local client cannot be revoked.');
-      return requestContext.json({ client: await clientRequest(() => clients().revoke(clientId)) });
+      const { avatarDataUrl: _avatarDataUrl, ...client } = await clientRequest(() => clients().revoke(clientId));
+      return requestContext.json({ client });
     });
     app.post('/clients/keys', async (requestContext) => {
       const clientId = readClientId(await readJsonBody(requestContext));

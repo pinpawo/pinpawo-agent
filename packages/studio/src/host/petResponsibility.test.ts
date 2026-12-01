@@ -33,7 +33,9 @@ test('untagged and malformed documents cannot accidentally replace their constra
     const document = definePetDocument({ content });
     assert.equal(supportsResponsibilityOverride(document), false);
     assert.equal(resolvePetResponsibility(document, undefined), document);
-    assert.throws(() => resolvePetResponsibility(document, 'Not accepted'), /replaceable responsibility block/);
+    let skipped = 0;
+    assert.equal(resolvePetResponsibility(document, 'Not accepted', () => { skipped++; }), document);
+    assert.equal(skipped, 1);
   }
   assert.equal(supportsResponsibilityOverride(undefined), true);
   assert.deepEqual(resolvePetResponsibility(undefined, 'Only migrate.'), definePetDocument({ content: 'Only migrate.' }));

@@ -283,12 +283,9 @@ export async function buildStudio(input: BuildStudioInput): Promise<BuildStudioR
     const definition = definitions.get(pet.definitionId);
     if (!definition) throw new Error(`Pet "${pet.petId}" uses unknown definition "${pet.definitionId}"`);
     const { config } = definition;
-    let document: PetDocument | undefined;
-    try {
-      document = resolvePetResponsibility(input.petDocuments?.get(pet.definitionId), pet.responsibility);
-    } catch (error) {
-      throw new Error(`Cannot restore the responsibility of Pet "${pet.petId}" (definition "${pet.definitionId}").`, { cause: error });
-    }
+    const document = resolvePetResponsibility(input.petDocuments?.get(pet.definitionId), pet.responsibility, () => {
+      console.warn(`[studio] Pet "${pet.petId}" (definition "${pet.definitionId}") is using its template because PET.md has no replaceable responsibility block.`);
+    });
     const workdir = await resolveChannelWorkdir(
       pet.channelId, await prepared.getChannelWorkdir(pet.channelId), input.runtimeConfig.workdir,
     );

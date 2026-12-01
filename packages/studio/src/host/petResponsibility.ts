@@ -18,11 +18,15 @@ export function supportsResponsibilityOverride(template: PetDocument | undefined
 export function resolvePetResponsibility(
   template: PetDocument | undefined,
   responsibility: string | undefined,
+  onOverrideUnavailable?: () => void,
 ): PetDocument | undefined {
   if (!responsibility) return template;
   if (!template) return definePetDocument({ content: responsibility });
   const block = responsibilityBlock(template.content);
-  if (!block) throw new Error('PET.md no longer has one replaceable responsibility block.');
+  if (!block) {
+    onOverrideUnavailable?.();
+    return template;
+  }
   const prefix = template.content.slice(0, block.start);
   const suffix = template.content.slice(block.end);
   return definePetDocument({ content: prefix + responsibility + suffix });

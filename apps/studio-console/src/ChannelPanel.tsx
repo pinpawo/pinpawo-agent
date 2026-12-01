@@ -497,7 +497,7 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
               </select>
               <button disabled={!connected || pending || !definitionToAdd}>Create Pet here</button>
               {definitionToAdd?.supportsResponsibilityOverride && <textarea aria-label="Channel responsibility (optional)"
-                placeholder="Channel responsibility (optional)" maxLength={2000} rows={2} disabled={!connected || pending}
+                placeholder="Channel responsibility (optional)" maxLength={500} rows={2} disabled={!connected || pending}
                 value={petResponsibility} onChange={event => setPetResponsibility(event.target.value)} />}
             </form>}
             {!clientMode && definitionError && <p className="channel-record-error" role="alert">{definitionError}</p>}

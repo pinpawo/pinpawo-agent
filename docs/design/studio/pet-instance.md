@@ -76,15 +76,16 @@ Host 仍由 `buildStudio.assemblePet` 调用 `createResidentPetHost` 装配；�
 
 ## 实例职责
 
-创建实例时，可以提供可选的 `responsibility`（最多 2000 字符）。为空时使用定义原文。覆盖只替换
-`PET.md` 用独立行 `<!-- studio:responsibility -->` 和 `<!-- /studio:responsibility -->` 标记的唯一一段；
-通用边界和项目规则写在标记外，保留不变。无文档的定义可以直接使用实例职责；已有文档但未声明可替换段的
-定义不接受覆盖，避免把整份文档误当成职责。带覆盖的实例仍在用时，不应从有文档的定义中移除这对标记；
-否则重启恢复或 Reopen 会按无效定义处理并指出实例与定义，而不是悄悄改回默认职责。模板文件和 Capability 配置都不改。
+创建实例时，可以提供可选的 `responsibility`（最多 500 字符），只写这个 Pet 在当前 Channel 负责什么。
+为空时使用定义原文。覆盖只替换 `PET.md` 用独立行 `<!-- studio:responsibility -->` 和
+`<!-- /studio:responsibility -->` 标记的唯一一段；通用边界和项目规则保留在标记外。
+无文档的定义可以直接使用实例职责；有文档但没有有效职责段的定义不接受新的覆盖。
+恢复或 Reopen 时，若当前模板没有有效职责段，保留已存配置，使用当前模板并记录告警，不阻止实例启动。
+模板文件和 Capability 配置都不改。
 
 Studio 装配时为每个实例解析一份文档快照。Head 用它判断是否接手；Pet Agent 通过现有根上下文传给
 Supervisor 和实际执行的 Capability subagent。职责是模型上下文，不增加 Capability、工具或授权。
-职责目前只在创建时设置，存于实例记录，重启及 Reopen 后仍生效，不在公开 Pet 目录和事件里传播。
+职责只在创建时设置，存于实例记录，在模板允许覆盖时于重启及 Reopen 后继续生效，不在公开 Pet 目录和事件里传播。
 Studio Console 的「Create Pet here」和 Studio authority 的 `POST /pets` 共用这个约定。
 
 ## 生命周期

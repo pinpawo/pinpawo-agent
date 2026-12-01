@@ -140,7 +140,7 @@ async function createWorkdirModel() {
   };
 }
 
-test('concurrent Channel Heads dispatch real relative file reads in their own workdirs and sessions', { timeout: 30_000 }, async () => {
+test('concurrent Channel Heads dispatch real relative file reads in their own workdirs and sessions', { timeout: 30_000 }, async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'channel-workdir-timeline-'));
   const originalCwd = process.cwd();
   let built: Awaited<ReturnType<typeof buildStudio>> | undefined;
@@ -161,7 +161,8 @@ test('concurrent Channel Heads dispatch real relative file reads in their own wo
     // A wrong management-root fallback must not accidentally look successful.
     await writeFile(path.join(root, 'marker.txt'), 'management-root-decoy');
     const channel = createChannelPlugin({ httpRoute: false });
-    model = await createWorkdirModel();
+    const localModel = await createWorkdirModel();
+    model = localModel;
     const definition = createFileToolDefinitions().inspection.find(item => item.tool.name === 'view_file_chunk')!;
     const invoke = Reflect.get(definition.tool, '_call', definition.tool);
     const observedTool = new Proxy(definition.tool, {
@@ -193,30 +194,31 @@ test('concurrent Channel Heads dispatch real relative file reads in their own wo
       tuiCheckpointPath: path.join(root, 'sessions', 'tui-checkpoints.json'),
       tuiSessionPath: path.join(root, 'sessions', 'tui-sessions.json'),
     };
-    built = await buildStudio({
+    const startStudio = (currentChannel: typeof channel, document: ReturnType<typeof definePetDocument>) => buildStudio({
       configuration: {
         workdir: root, studioConfigPath: path.join(root, '.pinpawo', 'studio.json'), petsDir: path.join(root, '.pinpawo', 'pets'),
         resolved: resolveStudio({ studioId: 'channel-workdir-timeline', definitions: ['worker'], storage: { kind: 'sqlite', path: 'studio.sqlite' } },
           [{ definitionId: 'worker', name: 'Worker' }]),
-        plugins: [channel],
+        plugins: [currentChannel],
       },
-      modelProfiles: createTestModelProfiles({ baseUrl: model.baseUrl, model: model.model, apiKey: model.apiKey,
+      modelProfiles: createTestModelProfiles({ baseUrl: localModel.baseUrl, model: localModel.model, apiKey: localModel.apiKey,
         timeoutMs: 5_000, maxRetries: 0 }),
       hostCapabilities: [{
         name: GENERAL_CAPABILITY_NAME, description: 'Read a requested text file and report the exact result.', uses: ['marker-files'],
         instructions: defineInstructionDocument({ content: 'Read marker.txt with view_file_chunk and report the exact returned contents.' }),
       }],
       petCapabilities: new Map(),
-      petDocuments: new Map([['worker', definePetDocument({ content: [
-        '# Worker', '<!-- studio:responsibility -->', defaultResponsibility,
-        '<!-- /studio:responsibility -->', sharedConstraint,
-      ].join('\n') })]]),
+      petDocuments: new Map([['worker', document]]),
       toolkitInventory: createTestHostToolkitInventory([{
         name: 'marker-files', description: 'Only the read-only text file tool is available.', tools: [{ ...definition, tool: observedTool }],
       }]),
       checkpoint: new FileSaver(runtimeConfig.checkpointPath), runtimeConfig,
       toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
     });
+    built = await startStudio(channel, definePetDocument({ content: [
+      '# Worker', '<!-- studio:responsibility -->', defaultResponsibility,
+      '<!-- /studio:responsibility -->', sharedConstraint,
+    ].join('\n') }));
     const studio = built.studio;
     const published: HeadMessage[] = [];
     const terminal: Array<{ petId: string; state: string; sessionId?: string }> = [];
@@ -280,6 +282,20 @@ test('concurrent Channel Heads dispatch real relative file reads in their own wo
     assert.equal(new Set(calls.map(call => call.threadId)).size, 2, 'the real tools use independent Agent threads');
     assert.equal(process.cwd(), originalCwd, 'execution never changes the process-global cwd');
     assert.deepEqual(model.errors, []);
+
+    // Removing the opt-in from the template must not prevent Studio or its Pets from restarting.
+    await studio.shutdown();
+    built = undefined;
+    const warning = t.mock.method(console, 'warn', () => {});
+    built = await startStudio(createChannelPlugin({ httpRoute: false }), definePetDocument({
+      content: ['# Worker', defaultResponsibility, sharedConstraint].join('\n'),
+    }));
+    assert.deepEqual([...built.residentPets.keys()].sort(), ['alpha', 'beta']);
+    assert.equal(built.studio.pets.definitions()[0]?.supportsResponsibilityOverride, false);
+    for (const petId of ['alpha', 'beta']) {
+      assert.ok(warning.mock.calls.some(({ arguments: [message] }) => typeof message === 'string'
+        && message.includes(`Pet "${petId}"`) && message.includes('using its template')));
+    }
   } finally {
     release();
     try { await built?.studio.shutdown(); }

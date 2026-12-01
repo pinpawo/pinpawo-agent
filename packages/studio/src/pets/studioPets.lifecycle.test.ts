@@ -138,7 +138,7 @@ test('only an opted-in definition persists instance responsibility; create and r
   const { registry, store, responsibilities } = await setup(t);
   const request = { petId: 'second', definitionId: 'worker', name: 'Worker', channelId: 'two' };
   await assert.rejects(registry.create({ ...request, responsibility: 17 }), /must be text/);
-  await assert.rejects(registry.create({ ...request, responsibility: 'x'.repeat(2001) }), /must be text/);
+  await assert.rejects(registry.create({ ...request, responsibility: 'x'.repeat(501) }), /up to 500 characters/);
   await assert.rejects(registry.create({ ...request, definitionId: 'fixed', responsibility: 'New work' }), /does not allow/);
   assert.equal(await store.getPet('second'), undefined);
   const created = await registry.create({ ...request, responsibility: '  Migrate TS.  ' });

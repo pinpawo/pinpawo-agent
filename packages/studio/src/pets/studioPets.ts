@@ -48,8 +48,8 @@ function readName(value: unknown): string {
 function readResponsibility(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   const responsibility = typeof value === 'string' ? value.trim() : undefined;
-  if (responsibility === undefined || responsibility.length > 2000) {
-    throw new StudioPetError('Pet responsibility must be text up to 2000 characters.', 'invalid');
+  if (responsibility === undefined || responsibility.length > 500) {
+    throw new StudioPetError('Pet responsibility must be text up to 500 characters.', 'invalid');
   }
   return responsibility || undefined;
 }

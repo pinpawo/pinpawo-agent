@@ -128,14 +128,16 @@ export function channelPetSession(petId: string, sessions: ChannelSession[]): Ch
   return sessions.find(item => item.petId === petId && item.registered);
 }
 
-export type ChannelPetDefinition = { definitionId: string; name: string };
+export type ChannelPetDefinition = { definitionId: string; name: string; supportsResponsibilityOverride?: boolean };
 
 /** Only Studio authority creates a fresh instance in an existing Channel. */
 export function channelPetCreateInput(channelId: string, definition: ChannelPetDefinition, clientMode: boolean,
-  newId: () => string = () => crypto.randomUUID()) {
+  newId: () => string = () => crypto.randomUUID(), responsibility?: string) {
   if (clientMode) throw new Error('Only Studio authority can create Pet instances.');
   if (!channelId.trim()) throw new Error('Create or select a Channel first.');
-  return { petId: newId(), channelId, definitionId: definition.definitionId, name: (definition.name.trim() || definition.definitionId).slice(0, 80) };
+  const override = definition.supportsResponsibilityOverride ? responsibility?.trim() : undefined;
+  return { petId: newId(), channelId, definitionId: definition.definitionId, name: (definition.name.trim() || definition.definitionId).slice(0, 80),
+    ...(override ? { responsibility: override } : {}) };
 }
 
 export function channelMessageSummary(message: Pick<ChannelMessage, 'body'>): string {

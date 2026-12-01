@@ -1,3 +1,5 @@
+import type { StudioPet } from '../../types';
+
 /** One credential of a Pet; the value is stored only as an encrypted envelope. */
 export type PetCredentialRow = {
   petId: string;
@@ -6,15 +8,12 @@ export type PetCredentialRow = {
   updatedAt: string;
 };
 
-export type PetRow = {
-  petId: string;
-  definitionId: string;
-  channelId: string;
-  closedAt?: string;
-  removedAt?: string;
-  name: string;
-  createdAt: string;
-};
+export type PetRow = StudioPet & { responsibility?: string };
+
+export function publicPet({ responsibility: _responsibility, ...pet }: PetRow): StudioPet {
+  return pet;
+}
+
 
 /**
  * Pet instance persistence. Data operations only; the rules (id format, which

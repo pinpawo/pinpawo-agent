@@ -666,9 +666,12 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
       }
     };
     app.post('/pets', async (requestContext) => {
-      const body = await readJsonBody(requestContext) as { petId?: unknown; definitionId?: unknown; name?: unknown; channelId?: unknown } | null;
+      const body = await readJsonBody(requestContext) as { petId?: unknown; definitionId?: unknown; name?: unknown; channelId?: unknown; responsibility?: unknown } | null;
       return requestContext.json({
-        pet: await petRequest(() => pets().create({ petId: body?.petId, definitionId: body?.definitionId, name: body?.name, channelId: body?.channelId })),
+        pet: await petRequest(() => pets().create({
+          petId: body?.petId, definitionId: body?.definitionId, name: body?.name, channelId: body?.channelId,
+          ...(body?.responsibility !== undefined ? { responsibility: body.responsibility } : {}),
+        })),
       }, 201);
     });
     app.get('/pets/records', async (requestContext) => requestContext.json({ pets: await petRequest(() => pets().list()) }));

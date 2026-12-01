@@ -409,6 +409,8 @@ footer { min-width: 0; display: flex; align-items: center; gap: 16px; padding: 0
 .channel-member:hover .channel-member-remove, .channel-member:focus-within .channel-member-remove { opacity: 1; }
 .channel-member-adders { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding-top: 12px; border-top: 1px solid var(--line); }
 .channel-member-add { display: flex; gap: 6px; }
+.channel-member-add-pet { flex-wrap: wrap; }
+.channel-member-add-pet textarea { flex: 1 0 100%; min-width: 0; box-sizing: border-box; font-size: var(--text-xs); }
 .channel-member-add select, .channel-member-add input { flex: 1; min-width: 0; height: 30px; border-radius: 6px; font-size: var(--text-xs); }
 .channel-member-add button { flex: none; width: 84px; height: 30px; padding-inline: 9px; border-radius: 6px; font-size: var(--text-xs); }
 .channel-section-label { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }

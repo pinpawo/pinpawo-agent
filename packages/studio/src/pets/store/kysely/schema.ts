@@ -8,6 +8,7 @@ export type PetDatabase = {
     removed_at: string | null;
     name: string;
     created_at: string;
+    responsibility: string | null;
   };
   studio_pet_credentials: {
     pet_id: string;

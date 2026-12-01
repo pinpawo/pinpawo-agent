@@ -7,6 +7,7 @@ function petRow(record: Selectable<PetDatabase['studio_pets']>): PetRow {
     petId: record.pet_id, definitionId: record.definition_id, name: record.name, createdAt: record.created_at,
     channelId: record.channel_id, ...(record.closed_at ? { closedAt: record.closed_at } : {}),
     ...(record.removed_at ? { removedAt: record.removed_at } : {}),
+    ...(record.responsibility !== null ? { responsibility: record.responsibility } : {}),
   };
 }
 
@@ -23,6 +24,7 @@ export class KyselyPetStore implements PetStore {
     const inserted = await this.db.insertInto('studio_pets').values({
       pet_id: row.petId, definition_id: row.definitionId, name: row.name, created_at: row.createdAt,
       channel_id: row.channelId, closed_at: row.closedAt ?? null, removed_at: row.removedAt ?? null,
+      responsibility: row.responsibility ?? null,
     }).onConflict(conflict => conflict.column('pet_id').doNothing()).executeTakeFirst();
     return Number(inserted.numInsertedOrUpdatedRows ?? 0) === 1;
   }

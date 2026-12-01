@@ -39,4 +39,9 @@ export const petMigrations: StudioMigrations = {
       await db.schema.alterTable('studio_pets').addColumn('removed_at', 'text').execute();
     },
   },
+  '0008_pet_responsibility': {
+    async up(db: Kysely<unknown>) {
+      await db.schema.alterTable('studio_pets').addColumn('responsibility', 'text').execute();
+    },
+  },
 };

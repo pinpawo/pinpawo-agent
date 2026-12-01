@@ -3,7 +3,7 @@ import type {
   StudioPetAssembler,
   StudioPetDefinition,
 } from '../types';
-import type { PetRow, PetStore } from './store/petStore';
+import { publicPet, type PetRow, type PetStore } from './store/petStore';
 import type { StudioPetCredentials } from './petCredentials';
 import { PetInstance, StudioPetError, type LiveStudioPet, type AttachPetHead } from './petInstance';
 
@@ -18,7 +18,7 @@ export type StudioPets = {
   /** The definitions this Studio may create Pets from. */
   definitions: () => StudioPetDefinition[];
   /** Record a new Pet and assemble its runtime; it takes work as soon as this resolves. */
-  create: (input: { petId: unknown; definitionId: unknown; name: unknown; channelId: unknown }) => Promise<StudioPet>;
+  create: (input: { petId: unknown; definitionId: unknown; name: unknown; channelId: unknown; responsibility?: unknown }) => Promise<StudioPet>;
   /** Temporarily close one instance; preserve its identity, credentials and sessions. */
   closeInstance: (petId: unknown, options?: { confirmStop?: boolean }) => Promise<StudioPet>;
   reopenInstance: (petId: unknown) => Promise<StudioPet>;
@@ -45,8 +45,13 @@ function readName(value: unknown): string {
   return name;
 }
 
-function toPet(row: PetRow): StudioPet {
-  return { ...row };
+function readResponsibility(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  const responsibility = typeof value === 'string' ? value.trim() : undefined;
+  if (responsibility === undefined || responsibility.length > 2000) {
+    throw new StudioPetError('Pet responsibility must be text up to 2000 characters.', 'invalid');
+  }
+  return responsibility || undefined;
 }
 
 /**
@@ -125,26 +130,31 @@ export class StudioPetRegistry implements StudioPets {
   }
 
   async list(): Promise<StudioPet[]> {
-    return (await (await this.options.store()).listPets()).map(toPet);
+    return (await (await this.options.store()).listPets()).map(publicPet);
   }
 
   async get(petId: string): Promise<StudioPet | undefined> {
     const row = await (await this.options.store()).getPet(petId);
-    return row ? toPet(row) : undefined;
+    return row ? publicPet(row) : undefined;
   }
 
   definitions(): StudioPetDefinition[] {
     return [...this.definitionsById.values()].map(definition => ({ ...definition }));
   }
 
-  async create(input: { petId: unknown; definitionId: unknown; name: unknown; channelId: unknown }): Promise<StudioPet> {
+  async create(input: { petId: unknown; definitionId: unknown; name: unknown; channelId: unknown; responsibility?: unknown }): Promise<StudioPet> {
     const petId = readPetId(input.petId);
     const name = readName(input.name);
     const channelId = typeof input.channelId === 'string' ? input.channelId.trim() : '';
     if (!channelId || channelId.length > 256) throw new StudioPetError('An existing owner Channel is required.', 'invalid');
     const definitionId = typeof input.definitionId === 'string' ? input.definitionId.trim() : '';
-    if (!this.definitionsById.has(definitionId)) {
+    const definition = this.definitionsById.get(definitionId);
+    if (!definition) {
       throw new StudioPetError(`No Pet definition "${definitionId}" in this Studio.`, 'invalid');
+    }
+    const responsibility = readResponsibility(input.responsibility);
+    if (responsibility && !definition.supportsResponsibilityOverride) {
+      throw new StudioPetError('This Pet definition does not allow replacing its default responsibility.', 'invalid');
     }
     // Reserve startup before creation enters the queue. A concurrent restore()
     // must never be queued behind a create that is waiting for that restore.
@@ -155,11 +165,11 @@ export class StudioPetRegistry implements StudioPets {
       await restored;
       const store = await this.options.store();
       await this.options.requireChannel(channelId);
-      const row: PetRow = { petId, definitionId, name, channelId, createdAt: new Date().toISOString() };
+      const row: PetRow = { petId, definitionId, name, channelId, createdAt: new Date().toISOString(), ...(responsibility ? { responsibility } : {}) };
       if (!(await store.createPet(row))) throw new StudioPetError(`Pet "${petId}" already exists.`, 'exists');
       await this.instance(row).create(row, closed => store.closePet(petId, closed.closedAt!));
-      this.options.onChange('pet.created', toPet(row));
-      return toPet(row);
+      this.options.onChange('pet.created', publicPet(row));
+      return publicPet(row);
     });
   }
 
@@ -196,7 +206,7 @@ export class StudioPetRegistry implements StudioPets {
       const row = await store.getPet(target);
       if (!row) throw new StudioPetError(`No Pet "${target}".`, 'not_found');
       const instance = this.instance(row);
-      if (!instance.needsReopen(row)) return { promise: Promise.resolve(toPet(row)) };
+      if (!instance.needsReopen(row)) return { promise: Promise.resolve(publicPet(row)) };
       await this.options.requireChannel(row.channelId);
       if (!this.definitionsById.has(row.definitionId)) throw new StudioPetError(`No Pet definition "${row.definitionId}" in this Studio.`, 'invalid');
       return instance.reopen(row, () => store.reopenPet(target));
@@ -215,8 +225,8 @@ export class StudioPetRegistry implements StudioPets {
       await store.renamePet(target, next);
       const renamed = { ...row, name: next };
       this.instances.get(target)?.rename(next);
-      this.options.onChange('pet.renamed', toPet(renamed));
-      return toPet(renamed);
+      this.options.onChange('pet.renamed', publicPet(renamed));
+      return publicPet(renamed);
     });
   }
 

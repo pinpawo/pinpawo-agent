@@ -8,7 +8,7 @@ import {
 } from '@pinpawo/pet-agent';
 import { prepareStudioWithHead, type PreparedStudio } from '../createStudio';
 import type { Studio, StudioPlugin, StudioModels } from '../studioContract';
-import type { StudioPetRegistration, StudioPetRuntime } from '../types';
+import type { StudioPetAssembler, StudioPetRuntime } from '../types';
 import {
   buildHostRuntimeConfig,
   buildModel,
@@ -30,6 +30,7 @@ import type { StudioStorageSettings } from '../configSchema';
 import type { StudioStorageConfig } from '../storage/studioStorage';
 import { readStudioCredentialsKey } from './credentialsKey';
 import { attachPetHead, type PetHeadChannelOperations } from './petHead';
+import { resolvePetResponsibility, supportsResponsibilityOverride } from './petResponsibility';
 
 /**
  * 当前 workdir 下没有 .pinpawo/studio.json 时抛此错。
@@ -277,11 +278,17 @@ export async function buildStudio(input: BuildStudioInput): Promise<BuildStudioR
   // Pets are restored only after prepareStudio returns; this late-bound bridge
   // keeps Plugin context owned by Studio without extending the dispatch port.
   let prepared: PreparedStudio;
-  const assemblePet = async (pet: StudioPetRegistration): Promise<StudioPetRuntime> => {
+  const effectiveDocuments = new WeakMap<StudioPetRuntime, PetDocument>();
+  const assemblePet: StudioPetAssembler = async (pet) => {
     const definition = definitions.get(pet.definitionId);
     if (!definition) throw new Error(`Pet "${pet.petId}" uses unknown definition "${pet.definitionId}"`);
     const { config } = definition;
-    const document = input.petDocuments?.get(pet.definitionId);
+    let document: PetDocument | undefined;
+    try {
+      document = resolvePetResponsibility(input.petDocuments?.get(pet.definitionId), pet.responsibility);
+    } catch (error) {
+      throw new Error(`Cannot restore the responsibility of Pet "${pet.petId}" (definition "${pet.definitionId}").`, { cause: error });
+    }
     const workdir = await resolveChannelWorkdir(
       pet.channelId, await prepared.getChannelWorkdir(pet.channelId), input.runtimeConfig.workdir,
     );
@@ -318,7 +325,7 @@ export async function buildStudio(input: BuildStudioInput): Promise<BuildStudioR
     });
     residentPets.set(pet.petId, resident);
     residentPetInteractions.set(pet.petId, resident.interaction);
-    return {
+    const runtime: StudioPetRuntime = {
       dispatch: resident.resident.dispatch,
       sessions: resident.sessions,
       close: async () => {
@@ -327,6 +334,8 @@ export async function buildStudio(input: BuildStudioInput): Promise<BuildStudioR
         await resident.close();
       },
     };
+    if (document) effectiveDocuments.set(runtime, document);
+    return runtime;
   };
 
   const models: StudioModels = {
@@ -355,7 +364,9 @@ export async function buildStudio(input: BuildStudioInput): Promise<BuildStudioR
 
   prepared = prepareStudioWithHead({
     studioId: studioConfig.studioId,
-    definitions: resolved.definitions.map(({ definitionId, name }) => ({ definitionId, name })),
+    definitions: resolved.definitions.map(({ definitionId, name }) => ({
+      definitionId, name, supportsResponsibilityOverride: supportsResponsibilityOverride(input.petDocuments?.get(definitionId)),
+    })),
     assemblePet,
     plugins,
     storage: resolveStudioStorage(studioConfig.storage, input.configuration.workdir),
@@ -365,7 +376,7 @@ export async function buildStudio(input: BuildStudioInput): Promise<BuildStudioR
     models,
   }, channelHead ? ({ registration, runtime }, signal) => attachPetHead({
     pet: registration,
-    description: input.petDocuments?.get(registration.definitionId)?.content,
+    description: effectiveDocuments.get(runtime)?.content,
     channel: channelHead,
     subscribe: prepared.studio.subscribe,
     readExecution: target => runtime.dispatch.readExecution(target),

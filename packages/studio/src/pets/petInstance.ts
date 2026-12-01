@@ -1,3 +1,4 @@
+import { publicPet, type PetRow } from './store/petStore';
 import type { StudioPet, StudioPetAssembler, StudioPetRegistration, StudioPetRuntime } from '../types';
 
 /** Thrown for a request that names an unknown Pet or breaks a Pet rule. */
@@ -55,39 +56,39 @@ export class PetInstance {
   }
 
   /** Load an active persisted identity; restoration never inserts or rewrites it. */
-  async restore(row: StudioPet): Promise<void> {
+  async restore(row: PetRow): Promise<void> {
     this.assertActivatable(row);
     await this.begin('restore', async () => {
-      await this.activateRuntime(row.name);
-      return { ...row };
+      await this.activateRuntime(row);
+      return publicPet(row);
     }).promise;
   }
 
   /** The registry must reserve the new identity in storage before calling. */
-  async create(row: StudioPet, persistClosed: (closed: StudioPet) => Promise<void>): Promise<void> {
+  async create(row: PetRow, persistClosed: (closed: StudioPet) => Promise<void>): Promise<void> {
     this.assertActivatable(row);
     await this.begin('create', async () => {
-      try { await this.activateRuntime(row.name); }
+      try { await this.activateRuntime(row); }
       catch (error) {
         // Host history may already exist. Never recycle this identity; recovery
         // is explicit Reopen, and an uncertain cleanup retains its runtime.
         this.unavailable = true;
-        await persistClosed({ ...row, closedAt: new Date().toISOString() });
+        await persistClosed(publicPet({ ...row, closedAt: new Date().toISOString() }));
         throw error;
       }
-      return { ...row };
+      return publicPet(row);
     }).promise;
   }
 
-  private assertActivatable(row: StudioPet): void {
+  private assertActivatable(row: PetRow): void {
     this.assertIdentity(row);
     if (row.closedAt || row.removedAt) throw new StudioPetError(`Pet "${this.petId}" is not active.`, 'invalid');
     if (!this.needsRestore) throw new StudioPetError(`Pet "${this.petId}" already has a resident lifecycle.`, 'busy');
   }
 
-  private async activateRuntime(name: string, withHead = true): Promise<void> {
+  private async activateRuntime({ name, responsibility }: PetRow, withHead = true): Promise<void> {
     const registration = { ...this.identity, name };
-    const live = { registration, runtime: await this.options.assemble({ ...registration }) };
+    const live = { registration, runtime: await this.options.assemble({ ...registration, ...(responsibility ? { responsibility } : {}) }) };
     this.resident = live;
     try {
       if (withHead) this.attachHead(live);
@@ -102,16 +103,16 @@ export class PetInstance {
     }
   }
 
-  end(row: StudioPet, kind: 'close' | 'remove', confirmStop: boolean, persist: (ended: StudioPet) => Promise<void>): { promise: Promise<StudioPet> } {
+  end(row: PetRow, kind: 'close' | 'remove', confirmStop: boolean, persist: (ended: StudioPet) => Promise<void>): { promise: Promise<StudioPet> } {
     this.assertIdentity(row);
     const pending = this.pendingFor(kind);
     if (pending) return pending;
     if (row.removedAt) {
       if (kind === 'close') throw new StudioPetError(`Pet "${this.petId}" was permanently removed.`, 'invalid');
-      return { promise: Promise.resolve({ ...row }) };
+      return { promise: Promise.resolve(publicPet(row)) };
     }
     // An older closed marker does not prove a failed-Reopen runtime stopped.
-    if (kind === 'close' && row.closedAt && !this.resident) return { promise: Promise.resolve({ ...row }) };
+    if (kind === 'close' && row.closedAt && !this.resident) return { promise: Promise.resolve(publicPet(row)) };
     if (this.resident && !confirmStop) {
       throw new StudioPetError(`Confirm ${kind === 'remove' ? 'permanent removal' : 'temporary Close'}: stop current task and cancel unstarted queued tasks, retain history.`, 'confirmation_required');
     }
@@ -126,14 +127,15 @@ export class PetInstance {
       await this.stop();
       const ended = kind === 'remove' ? { ...row, removedAt: new Date().toISOString() }
         : { ...row, closedAt: new Date().toISOString() };
-      await persist(ended);
-      this.options.onChange(kind === 'remove' ? 'pet.removed' : 'pet.closed', { ...ended });
-      return ended;
+      const result = publicPet(ended);
+      await persist(result);
+      this.options.onChange(kind === 'remove' ? 'pet.removed' : 'pet.closed', result);
+      return result;
     });
   }
 
   /** Whether this fresh record needs activation; all other outcomes are final or busy. */
-  needsReopen(row: StudioPet): boolean {
+  needsReopen(row: PetRow): boolean {
     this.assertIdentity(row);
     if (row.removedAt) throw new StudioPetError(`Pet "${this.petId}" was permanently removed and cannot reopen.`, 'invalid');
     if (this.unavailable && this.resident) {
@@ -145,14 +147,14 @@ export class PetInstance {
     return !!row.closedAt;
   }
 
-  reopen(row: StudioPet, persist: () => Promise<void>): { promise: Promise<StudioPet> } {
+  reopen(row: PetRow, persist: () => Promise<void>): { promise: Promise<StudioPet> } {
     this.assertIdentity(row);
     const pending = this.pendingFor('reopen');
     if (pending) return pending;
-    if (!this.needsReopen(row)) return { promise: Promise.resolve({ ...row }) };
+    if (!this.needsReopen(row)) return { promise: Promise.resolve(publicPet(row)) };
     const { closedAt: _closedAt, ...reopened } = row;
     return this.begin('reopen', async () => {
-      await this.activateRuntime(row.name, false);
+      await this.activateRuntime(row, false);
       try {
         await persist();
         // A closed Pet does not observe new messages until its Reopen is
@@ -167,8 +169,9 @@ export class PetInstance {
         throw error;
       }
       this.unavailable = false;
-      this.options.onChange('pet.reopened', { ...reopened });
-      return reopened;
+      const result = publicPet(reopened);
+      this.options.onChange('pet.reopened', result);
+      return result;
     });
   }
 
@@ -194,7 +197,7 @@ export class PetInstance {
     }
   }
 
-  private assertIdentity(row: StudioPet): void {
+  private assertIdentity(row: PetRow): void {
     const { petId, definitionId, channelId, createdAt } = this.identity;
     if (row.petId !== petId || row.definitionId !== definitionId || row.channelId !== channelId || row.createdAt !== createdAt) {
       throw new StudioPetError(`Record does not belong to Pet "${this.petId}".`, 'invalid');

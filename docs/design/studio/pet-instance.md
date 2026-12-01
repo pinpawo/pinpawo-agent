@@ -45,7 +45,8 @@ CREATE TABLE studio_pets (
   name          TEXT NOT NULL,      -- 只用于显示，可改，不要求唯一
   created_at    TEXT NOT NULL,
   closed_at     TEXT,              -- 临时关闭；可恢复
-  removed_at    TEXT               -- 永久移除；保留记录且不能复用 id
+  removed_at    TEXT,              -- 永久移除；保留记录且不能复用 id
+  responsibility TEXT             -- 可选，仅装配读取的 Channel 职责
 );
 ```
 
@@ -72,6 +73,19 @@ Host 仍由 `buildStudio.assemblePet` 调用 `createResidentPetHost` 装配；�
   （当前没有任何使用者）。旧字段名明确报错。
 - 定义在 Host 启动时读成快照。运行中创建 Pet 用的也是这份快照；改了定义要重启 Host 才生效。
   首期不做版本管理，也不做热更新。
+
+## 实例职责
+
+创建实例时，可以提供可选的 `responsibility`（最多 2000 字符）。为空时使用定义原文。覆盖只替换
+`PET.md` 用独立行 `<!-- studio:responsibility -->` 和 `<!-- /studio:responsibility -->` 标记的唯一一段；
+通用边界和项目规则写在标记外，保留不变。无文档的定义可以直接使用实例职责；已有文档但未声明可替换段的
+定义不接受覆盖，避免把整份文档误当成职责。带覆盖的实例仍在用时，不应从有文档的定义中移除这对标记；
+否则重启恢复或 Reopen 会按无效定义处理并指出实例与定义，而不是悄悄改回默认职责。模板文件和 Capability 配置都不改。
+
+Studio 装配时为每个实例解析一份文档快照。Head 用它判断是否接手；Pet Agent 通过现有根上下文传给
+Supervisor 和实际执行的 Capability subagent。职责是模型上下文，不增加 Capability、工具或授权。
+职责目前只在创建时设置，存于实例记录，重启及 Reopen 后仍生效，不在公开 Pet 目录和事件里传播。
+Studio Console 的「Create Pet here」和 Studio authority 的 `POST /pets` 共用这个约定。
 
 ## 生命周期
 
@@ -130,7 +144,7 @@ type StudioPets = {
   list: () => Promise<StudioPet[]>;
   get: (petId: string) => Promise<StudioPet | undefined>;
   definitions: () => StudioPetDefinition[];
-  create: (input: { petId: string; definitionId: string; name: string; channelId: string }) => Promise<StudioPet>;
+  create: (input: { petId: string; definitionId: string; name: string; channelId: string; responsibility?: string }) => Promise<StudioPet>;
   closeInstance: (petId: string, options?: { confirmStop?: boolean }) => Promise<StudioPet>;
   reopenInstance: (petId: string) => Promise<StudioPet>;
   removeInstance: (petId: string, options?: { confirmStop?: boolean }) => Promise<StudioPet>;

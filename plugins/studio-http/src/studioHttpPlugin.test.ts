@@ -953,8 +953,22 @@ test('HTTP Plugin authenticates Studio clients: the Host token has the global AP
     assert.equal((await call(path, key, { petId: 'local', envName: 'GH_TOKEN', value: 'fake' })).status, 403, path);
   }
   // A client may learn who it is and read the Pet directory (registration only).
-  assert.deepEqual(await (await call('/me', key)).json(), { clientId: 'alice', scope: 'client', displayName: 'Alice' });
-  assert.deepEqual(await (await call('/me', AUTH_TOKEN)).json(), { clientId: 'local', scope: 'studio', displayName: null });
+  assert.deepEqual(await (await call('/me', key)).json(), { clientId: 'alice', scope: 'client', displayName: 'Alice', avatarDataUrl: null });
+  assert.deepEqual(await (await call('/me', AUTH_TOKEN)).json(), { clientId: 'local', scope: 'studio', displayName: null, avatarDataUrl: null });
+  const avatar = 'data:image/jpeg;base64,/9j//9k=';
+  const profile = await call('/me/profile', key, { clientId: 'local', displayName: 'Alice', avatarDataUrl: avatar });
+  assert.equal(profile.status, 200);
+  assert.deepEqual(await profile.json(), { clientId: 'alice', scope: 'client', displayName: 'Alice', avatarDataUrl: avatar });
+  assert.equal((await (await call('/me', key)).json() as { avatarDataUrl: string }).avatarDataUrl, avatar);
+  assert.equal((await (await call('/me', AUTH_TOKEN)).json() as { avatarDataUrl: null }).avatarDataUrl, null);
+  assert.ok(!(await (await call('/clients', AUTH_TOKEN)).text()).includes(avatar));
+  for (const invalid of ['https://example.com/avatar.jpg', 'data:image/svg+xml;base64,PHN2Zz4=', 'data:image/jpeg;base64,AAAA']) {
+    assert.equal((await call('/me/profile', key, { displayName: 'Do not save', avatarDataUrl: invalid })).status, 400);
+  }
+  assert.equal((await call('/me/profile', key, { displayName: 'Too large', avatarDataUrl: 'A'.repeat(100_000) })).status, 413);
+  assert.equal((await (await call('/me', key)).json() as { displayName: string }).displayName, 'Alice');
+  assert.equal((await (await call('/me/profile', key, { displayName: 'Alice Renamed' })).json() as { avatarDataUrl: string }).avatarDataUrl, avatar);
+  assert.equal((await (await call('/me/profile', key, { displayName: 'Alice', avatarDataUrl: null })).json() as { avatarDataUrl: null }).avatarDataUrl, null);
   assert.equal((await call('/pets', key)).status, 200);
   assert.equal((await call('/pets', key, {})).status, 403, 'only the listed methods are open');
   assert.equal((await call('/whoami', `${key}x`)).status, 401);

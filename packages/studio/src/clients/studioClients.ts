@@ -5,6 +5,7 @@ import type { ClientStore } from './store/clientStore';
 export type StudioClient = {
   clientId: string;
   label: string | null;
+  avatarDataUrl?: string;
   createdAt: string;
   revokedAt?: string;
 };
@@ -36,6 +37,22 @@ function clientLabel(value: unknown): string {
   const label = typeof value === 'string' ? value.trim() : '';
   if (!label || label.length > 160) throw new StudioClientError('Client label must be 1-160 characters.', 'invalid');
   return label;
+}
+
+const JPEG_DATA_URL = 'data:image/jpeg;base64,';
+const MAX_AVATAR_BYTES = 64 * 1024;
+
+function clientAvatar(value: unknown): string | null | undefined {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string' && value.startsWith(JPEG_DATA_URL)
+      && value.length <= JPEG_DATA_URL.length + Math.ceil(MAX_AVATAR_BYTES / 3) * 4) {
+    const encoded = value.slice(JPEG_DATA_URL.length);
+    const bytes = Buffer.from(encoded, 'base64');
+    if (bytes.length >= 5 && bytes.length <= MAX_AVATAR_BYTES && bytes.toString('base64') === encoded
+        && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+        && bytes.at(-2) === 0xff && bytes.at(-1) === 0xd9) return value;
+  }
+  throw new StudioClientError('Avatar must be a base64 JPEG of at most 64 KiB.', 'invalid');
 }
 
 /**
@@ -85,8 +102,10 @@ export class StudioClients {
     return (await store.getClient(client.clientId))!;
   }
 
-  async setDisplayName(id: string, name: unknown): Promise<StudioClient> {
-    const updated = await (await this.store()).updateLabel(id, clientLabel(name));
+  async setProfile(id: string, input: { displayName: unknown; avatarDataUrl?: unknown }): Promise<StudioClient> {
+    const label = clientLabel(input.displayName);
+    const avatarDataUrl = clientAvatar(input.avatarDataUrl);
+    const updated = await (await this.store()).updateProfile(id, { label, avatarDataUrl });
     if (!updated) throw new StudioClientError('No active client for this profile.', 'not_found');
     return updated;
   }

@@ -138,7 +138,7 @@ route 的 `authorization` 有三种：
 认证过的请求在 `StudioHttpRouteRequest.principal` 里带上 `{clientId, scope}`：本机 token 是
 `{clientId: 'local', scope: 'studio'}`，其他客户是 `scope: 'client'`。内置路由（`/dispatch`、
 `/events`、`/me`、`/me/profile`、`/pets*`、`/pet-definitions`、`/pet-credentials*`、`/pet-sessions/*`、`/clients*`）是保留路径，贡献方不能覆盖。其中
-`GET /me`（返回 `{clientId, scope, displayName}`）、`POST /me/profile`（只修改当前身份的 `displayName`）和 `GET /pets`（Studio 的 Pet，只含 `petId`、`name`、`definitionId`）对已认证客户开放。未取名时 `displayName` 为 null，不用身份编号充当名字。其余管理接口只接受本机
+`GET /me`（返回 `{clientId, scope, displayName, avatarDataUrl}`）、`POST /me/profile`（只修改当前身份的 `displayName` 和可选头像，返回更新后的资料）和 `GET /pets`（Studio 的 Pet，只含 `petId`、`name`、`definitionId`）对已认证客户开放。未取名时 `displayName` 为 null，不用身份编号充当名字。 头像作为当前 Studio 登录身份的资料保存，不写入 Channel 或加入申请。头像未设置时返回 `null`；提交资料时省略 `avatarDataUrl` 保留原头像，传 `null` 移除，传字符串则仅接受不超过 64 KiB 的 JPEG data URL，不处理远程图片地址。其余管理接口只接受本机
 token。Pet 管理（`POST /pets`、`POST /pets/rename`、`GET /pet-definitions`）
 见 [Pet 实例](pet-instance.md)；Pet 凭据（`GET/POST /pet-credentials`、`POST /pet-credentials/remove`）见 [Pet 凭据](pet-credentials.md)。client 没有事件流，靠轮询 Channel 路由（Console 也随轮询刷新 Pet 列表）跟进；Console 用 client key 或 JWT 连接时只显示 Channel 页。
 

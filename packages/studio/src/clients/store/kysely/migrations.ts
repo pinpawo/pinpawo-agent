@@ -28,4 +28,9 @@ export const clientMigrations: StudioMigrations = {
       await db.schema.alterTable('studio_clients').dropColumn('label').execute();
     },
   },
+  '0007_client_avatar': {
+    async up(db: Kysely<unknown>) {
+      await db.schema.alterTable('studio_clients').addColumn('avatar_data_url', 'text').execute();
+    },
+  },
 };

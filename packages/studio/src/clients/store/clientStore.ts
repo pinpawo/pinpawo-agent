@@ -1,6 +1,7 @@
 export type ClientRow = {
   clientId: string;
   label: string | null;
+  avatarDataUrl?: string;
   createdAt: string;
   /** Absent while the client may connect. */
   revokedAt?: string;
@@ -26,7 +27,7 @@ export interface ClientStore {
   getClient(clientId: string): Promise<ClientRow | undefined>;
   /** In creation order. */
   listClients(): Promise<ClientRow[]>;
-  updateLabel(clientId: string, label: string): Promise<ClientRow | undefined>;
+  updateProfile(clientId: string, profile: { label: string; avatarDataUrl?: string | null }): Promise<ClientRow | undefined>;
   revokeClient(clientId: string, revokedAt: string): Promise<void>;
   addKey(row: ClientKeyRow): Promise<void>;
   getKey(keyHash: string): Promise<ClientKeyRow | undefined>;

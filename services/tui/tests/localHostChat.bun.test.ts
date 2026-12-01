@@ -168,7 +168,6 @@ test('production host handlers drive the v2 host vertical slice', async () => {
     'chat-review-continue',
     'snapshot-review-continue',
     'chat-error',
-    'snapshot-error',
     'chat-recovery',
     'snapshot-recovery',
   ];
@@ -268,8 +267,6 @@ test('production host handlers drive the v2 host vertical slice', async () => {
       controller.getState().session.timeline.map(timelineEntryShape),
       [
         'message:user:completed',
-        'operation:runtime.read_fixture:completed',
-        'message:subagent:completed',
         'message:assistant:completed',
       ],
     );
@@ -293,16 +290,23 @@ test('production host handlers drive the v2 host vertical slice', async () => {
       && entry.status === 'streaming'
     ))));
 
+    assert.ok(observedSessions.some(({ timeline }) => timeline.some(
+      (entry) => entry.type === 'operation' && entry.phase === 'completed' && entry.kind === 'runtime.read_fixture'
+        && entry.raw?.output === 'host output',
+    )), 'the capability operation settles before the authoritative completion snapshot');
+    assert.ok(observedSessions.some(({ timeline }) => timeline.some(
+      (entry) => entry.type === 'message' && entry.role === 'subagent' && entry.text === 'Found transport evidence.',
+    )), 'child output reaches the live projection even though terminal scrollback hides it');
+
     const output = committedRows.join('\n');
     assertOrdered(output, [
       USER_MESSAGE,
       ATTACHMENT_NAME,
       'read_fixture',
-      'host output',
-      'Found transport evidence.',
       'Result',
       'The host transport is aligned.',
     ]);
+    assert.doesNotMatch(output, /Found transport evidence\./);
     assert.doesNotMatch(output, /# Result|\*\*host transport\*\*/);
     assert.doesNotMatch(output, new RegExp(escapeRegExp(attachmentPath)));
     assert.doesNotMatch(output, new RegExp(escapeRegExp(ATTACHMENT_CONTENT)));
@@ -421,13 +425,12 @@ test('production host handlers drive the v2 host vertical slice', async () => {
       && snapshotRequestCount === 4
       && controller.getState().session.activeRun === null
     ));
-    const interruptedEntries = controller.getState().session.timeline.filter(
-      (entry): entry is Extract<AgentTimelineEntry, { type: 'message' }> => (
-        entry.type === 'message' && entry.requestId === 'chat-interrupt'
-      ),
-    );
+    const interruption = observedSessions.find(({ timeline }) => timeline.some(
+      (entry) => entry.type === 'message' && entry.requestId === 'chat-interrupt' && entry.role === 'system',
+    ));
+    assert.ok(interruption, 'the live turn reports interruption before the completion snapshot');
     assert.deepEqual(
-      interruptedEntries.map((entry) => `${entry.role}:${entry.status}:${entry.text}`),
+      requestMessageEntries(interruption, 'chat-interrupt').map((entry) => `${entry.role}:${entry.status}:${entry.text}`),
       [
         `user:completed:${INTERRUPT_MESSAGE}`,
         `assistant:completed:${INTERRUPT_PARTIAL}`,
@@ -465,11 +468,11 @@ test('production host handlers drive the v2 host vertical slice', async () => {
     await waitFor(() => (
       snapshotRequestCount === 5
       && controller.getState().session.activeRun === null
-      && hasCompletedRequestMessage(
-        controller.getState().session,
+      && observedSessions.some((session) => hasCompletedRequestMessage(
+        session,
         'review-response-approve',
         REVIEW_APPROVED_REPLY,
-      )
+      ))
     ));
     assert.deepEqual(graphFixture.reviewResumes()[0], {
       'review-interrupt-approve': {
@@ -502,8 +505,7 @@ test('production host handlers drive the v2 host vertical slice', async () => {
     }), {
       ok: true,
     });
-    await waitFor(() => controller.getState().session.activeRun === null);
-    assert.equal(snapshotRequestCount, 6);
+    await waitFor(() => snapshotRequestCount === 6 && controller.getState().session.activeRun === null);
     assert.deepEqual(graphFixture.reviewResumes()[1], {
       'review-interrupt-cancel': {
         action: 'interrupt_run',
@@ -515,11 +517,11 @@ test('production host handlers drive the v2 host vertical slice', async () => {
     });
     await waitFor(() => snapshotRequestCount === 7
       && controller.getState().session.activeRun === null
-      && hasCompletedRequestMessage(controller.getState().session, 'chat-review-continue', ASSISTANT_MESSAGE));
+      && observedSessions.some(session => hasCompletedRequestMessage(session, 'chat-review-continue', ASSISTANT_MESSAGE)));
     assert.equal(graphFixture.reviewResumes().length, 2);
     const cancelledOutput = committedRows.join('\n');
     assertOrdered(cancelledOutput.slice(approvedOutput.length), [
-      REVIEW_CANCEL_MESSAGE, REVIEW_REJECTED_REPLY, REVIEW_CONTINUE_GUIDANCE, ASSISTANT_MESSAGE,
+      REVIEW_CANCEL_MESSAGE, REVIEW_REJECTED_REPLY, REVIEW_CONTINUE_GUIDANCE, 'The host transport is aligned.',
     ]);
 
     assert.deepEqual(controller.submitChat(ERROR_MESSAGE), {
@@ -527,7 +529,7 @@ test('production host handlers drive the v2 host vertical slice', async () => {
       requestId: 'chat-error',
     });
     await waitFor(() => (
-      snapshotRequestCount === 8
+      snapshotRequestCount === 7
       && controller.getState().session.activeRun === null
       && hasCompletedRequestMessage(
         controller.getState().session,
@@ -560,30 +562,21 @@ test('production host handlers drive the v2 host vertical slice', async () => {
       requestId: 'chat-recovery',
     });
     await waitFor(() => (
-      snapshotRequestCount === 9
+      snapshotRequestCount === 8
       && controller.getState().session.activeRun === null
-      && hasCompletedRequestMessage(
-        controller.getState().session,
+      && observedSessions.some((session) => hasCompletedRequestMessage(
+        session,
         'chat-recovery',
         ASSISTANT_MESSAGE,
-      )
+      ))
     ));
-    assert.deepEqual(
-      controller.getState().session.timeline
-        .filter((entry) => entry.requestId === 'chat-recovery')
-        .map(timelineEntryShape),
-      [
-        'message:user:completed',
-        'operation:runtime.read_fixture:completed',
-        'message:subagent:completed',
-        'message:assistant:completed',
-      ],
-    );
+    assert.ok(observedSessions.some(({ timeline }) => timeline.some(
+      (entry) => entry.type === 'operation' && entry.requestId === 'chat-recovery' && entry.phase === 'completed',
+    )));
     const recoveryOutput = committedRows.join('\n');
     assertOrdered(recoveryOutput.slice(errorOutput.length), [
       RECOVERY_MESSAGE,
       'read_fixture',
-      'Found transport evidence.',
       'The host transport is aligned.',
     ]);
     // The final response also schedules OpenTUI's asynchronous Markdown
@@ -591,7 +584,7 @@ test('production host handlers drive the v2 host vertical slice', async () => {
     // sitter client so native test files cannot race its fallback callback.
     await Bun.sleep(200);
     assert.equal(chatRequestCount, 7);
-    assert.equal(graphFixture.streamCount(), 10);
+    assert.equal(graphFixture.streamCount(), chatRequestCount + graphFixture.reviewResumes().length);
   } finally {
     unsubscribe();
     controller.stop();

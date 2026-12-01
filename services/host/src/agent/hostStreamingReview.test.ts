@@ -8,15 +8,15 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { ChatGenerationChunk } from '@langchain/core/outputs';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
-import { buildReviewSpec, compileAgentRegistry, defineInstructionDocument, type AgentModels } from '@pinpawo/pet-agent';
+import { buildReviewSpec, compileAgentRegistry, defineInstructionDocument, mainConversationMessages, type AgentModels } from '@pinpawo/pet-agent';
 import { withScriptedDelegation } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { FileSaver } from '../fileSaver';
 import { HostGraphService } from './agentGraphService';
-import { adaptRootStream } from '../events/rootStreamEventAdapter';
+import { consumeRootStream } from '../events/rootStreamEventAdapter';
 import type { AgentChannelSetup } from './agentChannel';
 
 for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
-  test(`Host v3 streams a reviewed multi-chunk action and restores ${decision} via FileSaver (#1029)`, async (t) => {
+  test(`Host graph.stream preserves a reviewed multi-chunk action and restores ${decision} via FileSaver (#1029)`, async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'pinpawo-host-stream-review-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const path = join(root, 'checkpoints.json');
@@ -37,7 +37,7 @@ for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
         inputs.push(messages);
         calls++;
         if (calls > 1) {
-          yield new ChatGenerationChunk({ text: 'done', message: new AIMessageChunk({ id: 'final', content: 'done' }) });
+          yield new ChatGenerationChunk({ text: 'done', message: new AIMessageChunk({ id: 'final', content: 'Verified evidence 74902.' }) });
           return;
         }
         const chunks = [
@@ -64,9 +64,14 @@ for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
         ] }),
       } }] }],
     });
-    const entry = { bindTools: () => ({ invoke: async () => new AIMessage({ content: '', tool_calls: [{
-      id: 'entry', name: 'plan_request', args: { goal: 'Inspect.' },
-    }] }) }) } as unknown as AgentModels['act'];
+    let nextEntryMessages: BaseMessage[] = [];
+    const entry = { bindTools: () => ({ invoke: async (messages: BaseMessage[]) => {
+      if (messages.some(message => HumanMessage.isInstance(message) && message.text === 'What was the evidence?')) {
+        nextEntryMessages = messages;
+        return new AIMessage('Verified evidence 74902.');
+      }
+      return new AIMessage({ content: '', tool_calls: [{ id: 'entry', name: 'plan_request', args: { goal: 'Inspect.' } }] });
+    } }) } as unknown as AgentModels['act'];
     const makeSetup = () => ({
       registry,
       graphConfig: {
@@ -81,18 +86,27 @@ for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
       interfaceContext: { kind: 'tui', threadId: `host-stream-${decision}`, capabilities: { humanReview: true, sessionAuthorization: false } },
     } as AgentChannelSetup);
     const observed: Array<{ type: string; text?: string }> = [];
+    const operations: string[] = [];
+    const livePlanStatuses: string[] = [];
     const consume = async (service: HostGraphService, setup: AgentChannelSetup, resume?: { interruptId: string; value: unknown }) => {
-      const stream = await service.streamEvents(setup, resume);
-      for await (const item of adaptRootStream(stream)) {
-        if (item.type === 'assistant.delta' || item.type === 'subagent.message') observed.push(item);
-      }
-      return await stream.output;
+      const stream = await service.stream(setup, resume);
+      await consumeRootStream(stream, {
+        requestId: 'req', isCurrent: () => true,
+        emitEvent: (event) => {
+          if (event.type === 'message.delta' || event.type === 'subagent.message.completed') observed.push(event);
+        },
+        onPlan: (plan) => {
+          for (const step of plan?.items ?? []) livePlanStatuses.push(step.status);
+        },
+        projectToolEvent: (event) => { operations.push(`${event.event}:${event.name}`); },
+      }, { messages: [], visibleReply: null, interrupts: null });
     };
     await consume(new HostGraphService(), makeSetup());
     const restartedService = new HostGraphService();
     const restartedSetup = makeSetup();
     const pending = (await restartedService.readThreadState(restartedSetup)).pendingInterrupt;
     assert.ok(pending);
+    assert.ok(livePlanStatuses.includes('active'), 'the live plan marks the delegated item active before approval');
     const reviewId = pending.payload.reviews[0]?.id;
     assert.ok(reviewId);
     assert.equal(calls, 1);
@@ -105,6 +119,8 @@ for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
     });
     assert.equal(policyCalls, 1, 'resume must restore the persisted auto-review model result');
     assert.equal(toolRuns, decision === 'approve' ? 1 : 0);
+    assert.deepEqual(operations.filter(event => event.endsWith(':reviewed_action')),
+      decision === 'approve' ? ['on_tool_start:reviewed_action', 'on_tool_end:reviewed_action'] : []);
     assert.equal(calls, decision === 'approve' || decision === 'respond' ? 2 : 1);
     if (decision === 'respond') {
       const next = inputs.at(-1)!;
@@ -114,7 +130,7 @@ for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
       assert.equal('tool_call_chunks' in action, false);
       assert.ok(Array.isArray(action.content));
       const blocks = action.content as Array<Record<string, unknown>>;
-      assert.deepEqual(blocks.map((block) => block.type), ['reasoning', 'text', 'tool_call']);
+      assert.deepEqual(blocks.filter(block => block.type !== 'tool_call').map(block => block.type), ['reasoning', 'text']);
       assert.equal(blocks[0].reasoning, 'PRIVATE-THOUGHT');
       assert.equal(blocks[1].text, 'Visible text.');
       assert.deepEqual(action.tool_calls?.map(({ id, name, args }) => ({ id, name, args })), [{ id: 'call-1', name: 'reviewed_action', args: { value: 'original' } }]);
@@ -122,7 +138,17 @@ for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
       assert.ok(result, 'the rejected action must have a matching tool result');
       assert.match(String(result.content), /Use read-only/);
     }
-    assert.ok(observed.some((item) => item.type === 'subagent.message' && item.text === 'Visible text.'));
+    assert.equal(observed.filter(item => item.type === 'subagent.message.completed' && item.text === 'Visible text.').length, 1);
+    if (decision === 'respond') {
+      const freshHost = new HostGraphService();
+      const original = makeSetup();
+      const followup = { ...original, input: { ...original.input, messages: [new HumanMessage('What was the evidence?')] } };
+      const isDelivery = (message: BaseMessage) => ToolMessage.isInstance(message) && message.name === 'delegate_capability'
+        && message.text.includes('Verified evidence 74902.');
+      assert.equal(mainConversationMessages((await freshHost.readThreadState(followup)).messages).filter(isDelivery).length, 1);
+      await consume(freshHost, followup);
+      assert.ok(nextEntryMessages.some(isDelivery), 'the next model turn can see the canonical delivery');
+    }
     assert.ok(observed.every((item) => !item.text?.includes('PRIVATE-') && !item.text?.includes('THOUGHT')));
   });
 }

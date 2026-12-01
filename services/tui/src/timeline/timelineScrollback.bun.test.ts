@@ -51,7 +51,7 @@ test('streaming assistant text remains mutable until completion', async () => {
       .join('');
     assert.equal(
       committedText.replaceAll(/\s/g, ''),
-      formatTimelineEntry(completed).replaceAll(/\s/g, ''),
+      grown.text,
     );
     timeline.render(session([completed]));
     assert.deepEqual(setup.externalOutput.take(), []);
@@ -528,7 +528,7 @@ test('an empty subagent entry is ignored without blocking later timeline rows', 
   }
 });
 
-test('a running operation gets a live surface without committing later rows out of order', async () => {
+test('a running operation keeps later public rows uncommitted and hides subagent text', async () => {
   const setup = await createTimelineRenderer(80);
   const timeline = new TimelineScrollback(setup.renderer);
   try {
@@ -567,38 +567,30 @@ test('a running operation gets a live surface without committing later rows out 
       status: 'completed',
       requestId: 'request-1',
     };
-    timeline.render(session([user, operation, subagent], 'request-1'));
+    const reply = assistantMessage('Public result.', 'completed');
+    timeline.render(session([user, operation, subagent, reply], 'request-1'));
     assert.equal(surfaceCount, 1);
     assert.deepEqual(setup.externalOutput.take(), []);
     const liveRoot = liveSurfaces[0]?.root.getRenderable(
       'timeline-live-operation-1',
     );
     assert.ok(liveRoot instanceof BoxRenderable);
-    const [operationSurface, subagentSurface, spacer] = liveRoot.getChildren();
+    const [operationSurface] = liveRoot.getChildren();
     assert.ok(operationSurface instanceof BoxRenderable);
-    assert.ok(subagentSurface instanceof BoxRenderable);
-    assert.ok(spacer instanceof TextRenderable);
-    assert.equal(spacer.plainText, ' ');
     const [operationLine] = operationSurface.getChildren();
     assert.ok(operationLine instanceof TextRenderable);
-    assert.equal(operationLine.plainText, '◌ Read file（开始）');
-    const [subagentMarkdown] = subagentSurface.getChildren();
-    assert.ok(subagentMarkdown instanceof BoxRenderable);
+    assert.equal(operationLine.plainText, '◌ Read file（进行中）');
+    assert.equal(liveRoot.getChildren().some(child => child.id.includes('subagent-1')), false);
 
     const completedOperation = {
       ...operation,
       phase: 'completed' as const,
     };
-    timeline.render(session([user, completedOperation, subagent]));
-    assert.equal(
-      setup.cellOutput.takeText(),
-      [
-        formatTimelineEntry(completedOperation),
-        '',
-        '  | found evidence',
-        '',
-      ].join('\n'),
-    );
+    timeline.render(session([user, completedOperation, subagent, reply]));
+    const text = setup.cellOutput.takeText();
+    assert.ok(text.includes('Read file'));
+    assert.ok(text.indexOf('Public result.') > text.indexOf('Read file'));
+    assert.doesNotMatch(text, /found evidence/);
   } finally {
     timeline.destroy();
     setup.renderer.destroy();

@@ -66,11 +66,11 @@ type ProductionToolkitFixture = {
 export function createProductionToolkitHostGraphService() {
   return new class ProductionToolkitHostGraphService
     extends HostGraphService {
-    override async streamEvents(
+    override async stream(
       setup: AgentChannelSetup,
       resume?: InterruptResume,
     ): Promise<HostGraphEventStream> {
-      return super.streamEvents(buildFixture(setup).setup, resume);
+      return super.stream(buildFixture(setup).setup, resume);
     }
 
     override async readThreadState(

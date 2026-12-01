@@ -85,7 +85,7 @@ for (const finalDecision of ['approve', 'cancel'] as const) {
     const events: AgentRuntimeEvent[] = [];
     const consume = async (request: Parameters<typeof runAgentSessionTurn>[0]['request']) => runAgentSessionTurn({
       request, setup: makeSetup(), graphService: new HostGraphService(), isCurrent: () => true,
-      emitEvent: event => events.push(event), emitToolEvent: () => {},
+      emitEvent: event => events.push(event),
     });
 
     assert.equal((await consume({ kind: 'user_message', requestId: 'initial', message: 'Inspect.' })).status, 'waiting');

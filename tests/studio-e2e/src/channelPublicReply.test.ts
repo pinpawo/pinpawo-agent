@@ -170,9 +170,9 @@ test('capability handoff reaches Channel only through the selected final root re
         capabilities, petDocument, toolkitInventory: new HostToolkitInventoryStore(inventory), checkpointer, sessionStatePath: runtimeConfig.tuiSessionPath,
         graphService: {
           readThreadState: (setup: AgentChannelSetup) => service.readThreadState(modelSetup(setup)),
-          streamEvents: (setup: AgentChannelSetup) => {
+          stream: (setup: AgentChannelSetup) => {
             invocationSetups.set(petId, setup);
-            return service.streamEvents(modelSetup(setup));
+            return service.stream(modelSetup(setup));
           },
         } as never,
       }));

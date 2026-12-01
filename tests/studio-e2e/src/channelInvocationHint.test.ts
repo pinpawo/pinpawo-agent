@@ -95,7 +95,7 @@ test('a separate Channel hint reaches planning and Channel context is read befor
       checkpointer: new FileSaver(config.checkpointPath), sessionStatePath: config.tuiSessionPath,
       graphService: { readThreadState: (setup: AgentChannelSetup) => graph.readThreadState(setupModels(setup)),
         settleAbortedRun: (setup: AgentChannelSetup) => graph.settleAbortedRun(setupModels(setup)),
-        streamEvents: (setup: AgentChannelSetup) => graph.streamEvents(setupModels(setup)) } as never,
+        stream: (setup: AgentChannelSetup) => graph.stream(setupModels(setup)) } as never,
     });
     host.resident.dispatch.onDispatchLifecycle(event => { if (event.state === 'completed') settled = true; });
     studio = await createStudioWithPets({ studioId: 'separate-hint', plugins: [channel], onPreparedContextResolver: bridge.onPreparedContextResolver,

@@ -7,7 +7,7 @@ import { createDeliveryResult, withDeliveryCalls } from '../../../../packages/pe
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  ToolMessage, AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
+  ToolMessage, AIMessage, AIMessageChunk, HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import {
   GLOBAL_REVIEW_POLICY_MODE,
   GLOBAL_REVIEW_POLICY_RUNTIME_EVENT,
@@ -32,27 +32,11 @@ function reviewInteractions(event: AgentRuntimeEvent | undefined) {
     : [];
 }
 
-/**
- * runAgentSessionTurn consumes the ROOT `streamEvents(v3)` protocol stream
- * (#322 Phase 4); the fakes below emit raw protocol events.
- */
-function protocolEvent(method: string, data: unknown, namespace: string[] = []) {
-  return { type: 'event' as const, seq: 0, method, params: { namespace, data } };
+function graphChunk(mode: 'updates' | 'values' | 'tools' | 'custom' | 'messages', data: unknown, namespace: string[] = []) {
+  return [namespace, mode, data] as const;
 }
 
-/** A full model message lifecycle in one namespace. */
-function messageLifecycle(text: string, namespace: string[] = [], id = 'msg-1') {
-  return [
-    protocolEvent('messages', { event: 'message-start', id }, namespace),
-    protocolEvent('messages', {
-      event: 'content-block-delta',
-      delta: { type: 'text-delta', text },
-    }, namespace),
-    protocolEvent('messages', { event: 'message-finish' }, namespace),
-  ];
-}
-
-test('runAgentSessionTurn does not settle before the underlying graph run output', async () => {
+test('runAgentSessionTurn waits for the graph stream before collecting checkpoints', async () => {
   let resolveOutput!: () => void;
   const output = new Promise<void>((resolve) => {
     resolveOutput = resolve;
@@ -74,15 +58,16 @@ test('runAgentSessionTurn does not settle before the underlying graph run output
     },
     input: { messages: [], threadId: 'thread-gc' },
   } as unknown as AgentChannelSetup;
-  const stream = Object.assign((async function* () {
-    yield protocolEvent('values', { messages: [new AIMessage('done')] });
+  const stream = (async function* () {
+    yield graphChunk('values', { messages: [new AIMessage('done')] });
     notifyStreamEnded();
-  })(), { output });
+    await output;
+  })();
   const graphService = {
     async readThreadState() {
       return { messages: [], pendingInterrupt: null, acceptsResume: false };
     },
-    streamEvents() {
+    stream() {
       return stream;
     },
   };
@@ -94,7 +79,6 @@ test('runAgentSessionTurn does not settle before the underlying graph run output
     graphService: graphService as unknown as HostGraphService,
     isCurrent: () => true,
     emitEvent: () => undefined,
-    emitToolEvent: () => undefined,
   }).then((result) => {
     settled = true;
     return result;
@@ -110,7 +94,7 @@ test('runAgentSessionTurn does not settle before the underlying graph run output
   assert.deepEqual(collected, [{ threadId: 'thread-gc', outputSettled: true }]);
 });
 
-test('runAgentSessionTurn defers interrupted terminalization until graph output settles', async () => {
+test('runAgentSessionTurn drains a superseded graph stream before terminalization', async () => {
   let resolveOutput!: () => void;
   const output = new Promise<void>((resolve) => {
     resolveOutput = resolve;
@@ -123,18 +107,16 @@ test('runAgentSessionTurn defers interrupted terminalization until graph output 
     graphConfig: {},
     input: { messages: [] },
   } as unknown as AgentChannelSetup;
-  const stream = Object.assign((async function* () {
-    try {
-      yield protocolEvent('values', { messages: [new AIMessage('late')] });
-    } finally {
-      notifyIteratorClosed();
-    }
-  })(), { output });
+  const stream = (async function* () {
+    yield graphChunk('values', { messages: [new AIMessage('late')] });
+    notifyIteratorClosed();
+    await output;
+  })();
   const graphService = {
     async readThreadState() {
       return { messages: [], pendingInterrupt: null, acceptsResume: false };
     },
-    streamEvents() {
+    stream() {
       return stream;
     },
   };
@@ -150,7 +132,6 @@ test('runAgentSessionTurn defers interrupted terminalization until graph output 
       return currentChecks === 1;
     },
     emitEvent: () => undefined,
-    emitToolEvent: () => undefined,
   }).then((result) => {
     settled = true;
     return result;
@@ -164,6 +145,37 @@ test('runAgentSessionTurn defers interrupted terminalization until graph output 
 
   resolveOutput();
   assert.deepEqual(await run, { status: 'interrupted' });
+});
+
+test('runAgentSessionTurn does not publish a final plan if cancelled while reading it', async () => {
+  const events: AgentRuntimeEvent[] = [];
+  const controller = new AbortController();
+  let reads = 0;
+  const result = await runAgentSessionTurn({
+    request: { kind: 'user_message', requestId: 'req-1', message: 'hello' },
+    setup: { graphConfig: {}, input: { messages: [] } } as unknown as AgentChannelSetup,
+    graphService: {
+      async readThreadState() {
+        const initial = ++reads === 1;
+        if (!initial) controller.abort();
+        return {
+          messages: [], pendingInterrupt: null, acceptsResume: false,
+          currentPlan: initial ? null : {
+            items: [{ id: 'task-1', capability: 'explore', task: 'Inspect code', status: 'pending' }],
+          },
+        };
+      },
+      async stream() {
+        return (async function* () {})();
+      },
+    },
+    isCurrent: () => !controller.signal.aborted,
+    emitEvent: (event) => events.push(event),
+  });
+
+  assert.equal(reads, 2);
+  assert.deepEqual(result, { status: 'interrupted' });
+  assert.deepEqual(events, []);
 });
 
 test('runAgentSessionTurn sources tool operations from the root protocol stream, not the callback', async () => {
@@ -180,20 +192,20 @@ test('runAgentSessionTurn sources tool operations from the root protocol stream,
     async readThreadState() {
       return { messages: [], pendingInterrupt: null, acceptsResume: false };
     },
-    streamEvents() {
+    stream() {
       return (async function* () {
-        yield protocolEvent('tools', {
-          event: 'tool-started',
-          tool_call_id: 'stream-call',
-          tool_name: 'stream_source',
+        yield graphChunk('tools', {
+          event: 'on_tool_start',
+          toolCallId: 'stream-call',
+          name: 'stream_source',
           input: { source: 'stream' },
-        }, ['general:t1', 'tools:t2']);
-        yield protocolEvent('tools', {
-          event: 'tool-finished',
-          tool_call_id: 'stream-call',
-          output: 'ok',
-        }, ['general:t1', 'tools:t2']);
-        yield protocolEvent('values', { messages: [new AIMessage('done')] });
+        }, ['capability:t1', 'tools:t2']);
+        yield graphChunk('tools', {
+          event: 'on_tool_end',
+          toolCallId: 'stream-call',
+          name: 'stream_source', output: 'ok',
+        }, ['capability:t1', 'tools:t2']);
+        yield graphChunk('values', { messages: [new AIMessage('done')] });
       })();
     },
   };
@@ -210,7 +222,7 @@ test('runAgentSessionTurn sources tool operations from the root protocol stream,
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: (event) => {
+    projectToolEvent: (event) => {
       emittedTools.push(event);
     },
   });
@@ -248,7 +260,7 @@ test('runAgentSessionTurn falls back to checkpoint reply and its structured refe
     new HumanMessage('hello'),
     ...withDeliveryCalls([createDeliveryResult({ sourceLane: 'capability:general', delegationId: 'd1',
       runId: 'r1', deliveryId: 'delivery', task: 'Inspect', result: 'Evidence', createdAt: '2026-09-27T00:00:00Z' })]),
-    new AIMessage({ content: 'checkpoint answer', additional_kwargs: { pinpawo: { runId: 'r1' },
+    new AIMessage({ id: 'persisted-reply', content: 'checkpoint answer', additional_kwargs: { pinpawo: { runId: 'r1' },
       deliverables: [{ uri: 'artifact://workspace/session/report.txt', title: 'Report' }] } }),
   ];
   const setup = {
@@ -267,7 +279,7 @@ test('runAgentSessionTurn falls back to checkpoint reply and its structured refe
         pendingInterrupt: null,
       };
     },
-    streamEvents() {
+    stream() {
       return (async function* () {})();
     },
   };
@@ -284,7 +296,6 @@ test('runAgentSessionTurn falls back to checkpoint reply and its structured refe
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: () => {},
   });
 
   assert.deepEqual(result, { status: 'completed', reply: 'checkpoint answer' });
@@ -294,6 +305,8 @@ test('runAgentSessionTurn falls back to checkpoint reply and its structured refe
       event.type === 'message.completed',
   ) ?? null;
   assert.equal(completed?.text, 'checkpoint answer');
+  assert.equal(completed?.messageId, finalMessages.at(-1)?.id);
+  assert.equal(completed?.requestId, 'req-1');
   assert.deepEqual(completed?.resultReferences, [{ id: 'delivery', title: 'Inspect', text: 'Evidence' }]);
   assert.deepEqual(completed?.deliverables, [{ uri: 'artifact://workspace/session/report.txt', title: 'Report' }]);
 });
@@ -315,9 +328,10 @@ test('runAgentSessionTurn replaces the current plan from root values and clears 
         currentPlan: null,
       };
     },
-    streamEvents() {
+    stream() {
       return (async function* () {
-        yield protocolEvent('values', {
+        yield graphChunk('updates', { runSupervisor: {} });
+        yield graphChunk('values', {
           messages: [new AIMessage({ content: '', additional_kwargs: { pinpawo: { runId: 'run', taskId: 'trace',
             source: 'supervisor',
           } }, tool_calls: [{ id: 'execution-call', name: 'delegate_capability', args: { briefing: 'Execute the current objective.' } }] })],
@@ -340,7 +354,6 @@ test('runAgentSessionTurn replaces the current plan from root values and clears 
     graphService: graphService as unknown as HostGraphService,
     isCurrent: () => true,
     emitEvent: (event) => emittedEvents.push(event),
-    emitToolEvent: () => {},
   });
 
   const plans = emittedEvents.filter((event): event is Extract<AgentRuntimeEvent, { type: 'plan.updated' }> =>
@@ -385,11 +398,11 @@ test('runAgentSessionTurn projects global policy authorization as completed oper
     async readThreadState() {
       return { messages: [], pendingInterrupt: null, acceptsResume: false };
     },
-    streamEvents() {
+    stream() {
       return (async function* () {
         // Toolkit authorization runtime events ride the stream writer and
         // arrive as `custom` protocol events (#322).
-        yield protocolEvent('custom', {
+        yield graphChunk('custom', {
           event: 'on_runtime_event',
           name: GLOBAL_REVIEW_POLICY_RUNTIME_EVENT.AUTO_AUTHORIZED,
           data: {
@@ -400,7 +413,7 @@ test('runAgentSessionTurn projects global policy authorization as completed oper
             toolCalls: [{ toolkitName: 'workspace', toolName: 'write_file' }],
           },
         }, ['general:t1']);
-        yield protocolEvent('custom', {
+        yield graphChunk('custom', {
           event: 'on_runtime_event',
           name: GLOBAL_REVIEW_POLICY_RUNTIME_EVENT.CUSTOM_AUTHORIZED,
           data: {
@@ -411,7 +424,7 @@ test('runAgentSessionTurn projects global policy authorization as completed oper
             toolCalls: [{ toolkitName: 'custom', toolName: 'custom_tool' }],
           },
         }, ['general:t1']);
-        yield protocolEvent('custom', {
+        yield graphChunk('custom', {
           event: 'on_runtime_event',
           name: 'tool_authorization_recorded',
           data: {
@@ -421,7 +434,7 @@ test('runAgentSessionTurn projects global policy authorization as completed oper
             scope: 'thread',
           },
         }, ['general:t1']);
-        yield protocolEvent('custom', {
+        yield graphChunk('custom', {
           event: 'on_runtime_event',
           name: 'tool_authorization_recorded',
           data: {
@@ -431,7 +444,7 @@ test('runAgentSessionTurn projects global policy authorization as completed oper
             scope: 'thread',
           },
         }, ['general:t1']);
-        yield protocolEvent('values', { messages: [new AIMessage('done')] });
+        yield graphChunk('values', { messages: [new AIMessage('done')] });
       })();
     },
   };
@@ -448,7 +461,7 @@ test('runAgentSessionTurn projects global policy authorization as completed oper
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: (event) => {
+    projectToolEvent: (event) => {
       emittedTools.push(event);
     },
   });
@@ -462,7 +475,7 @@ test('runAgentSessionTurn projects global policy authorization as completed oper
       requestId: 'req-1',
       phase: 'completed',
       operation: {
-        id: `authorization:${GLOBAL_REVIEW_POLICY_RUNTIME_EVENT.AUTO_AUTHORIZED}:0`,
+        id: `authorization:${GLOBAL_REVIEW_POLICY_RUNTIME_EVENT.AUTO_AUTHORIZED}:1`,
         kind: 'runtime.authorization',
         title: '自动授权',
         summary: 'workspace · write_file',
@@ -477,7 +490,7 @@ test('runAgentSessionTurn projects global policy authorization as completed oper
       requestId: 'req-1',
       phase: 'completed',
       operation: {
-        id: `authorization:${GLOBAL_REVIEW_POLICY_RUNTIME_EVENT.CUSTOM_AUTHORIZED}:0`,
+        id: `authorization:${GLOBAL_REVIEW_POLICY_RUNTIME_EVENT.CUSTOM_AUTHORIZED}:2`,
         kind: 'runtime.authorization',
         title: '按策略授权',
         summary: 'custom · custom_tool',
@@ -516,22 +529,11 @@ test('runAgentSessionTurn emits one completed subagent block per child model mes
     async readThreadState() {
       return { messages: [], pendingInterrupt: null, acceptsResume: false };
     },
-    streamEvents() {
+    stream() {
       return (async function* () {
-        // A child scope (namespace depth >= 2) streams a model message in two
-        // deltas; the consumer gets ONE completed block.
-        const namespace = ['general:t1', 'model_request:t2'];
-        yield protocolEvent('messages', { event: 'message-start', id: 'child-1' }, namespace);
-        yield protocolEvent('messages', {
-          event: 'content-block-delta',
-          delta: { type: 'text-delta', text: '正在' },
-        }, namespace);
-        yield protocolEvent('messages', {
-          event: 'content-block-delta',
-          delta: { type: 'text-delta', text: '整理' },
-        }, namespace);
-        yield protocolEvent('messages', { event: 'message-finish' }, namespace);
-        yield protocolEvent('values', { messages: [new AIMessage('done')] });
+        const namespace = ['capability:t1'];
+        yield graphChunk('updates', { model_request: { messages: [new AIMessage({ id: 'child-1', content: '正在整理' })] } }, namespace);
+        yield graphChunk('values', { messages: [new AIMessage('done')] });
       })();
     },
   };
@@ -548,7 +550,7 @@ test('runAgentSessionTurn emits one completed subagent block per child model mes
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: (event) => {
+    projectToolEvent: (event) => {
       emittedTools.push(event);
     },
   });
@@ -561,7 +563,7 @@ test('runAgentSessionTurn emits one completed subagent block per child model mes
       type: 'subagent.message.completed',
       requestId: 'req-1',
       messageId: 'child-1',
-      namespace: ['general:t1', 'model_request:t2'],
+      namespace: ['capability:t1'],
       text: '正在整理',
     }],
   );
@@ -580,9 +582,9 @@ test('runAgentSessionTurn merges subagent_operations announcements through accep
     async readThreadState() {
       return { messages: [], pendingInterrupt: null, acceptsResume: false };
     },
-    streamEvents() {
+    stream() {
       return (async function* () {
-        yield protocolEvent('custom', {
+        yield graphChunk('custom', {
           event: 'on_runtime_event',
           name: SUBAGENT_OPERATIONS_EVENT,
           data: {
@@ -591,7 +593,7 @@ test('runAgentSessionTurn merges subagent_operations announcements through accep
             },
           },
         }, ['capability:t1']);
-        yield protocolEvent('values', { messages: [new AIMessage('done')] });
+        yield graphChunk('values', { messages: [new AIMessage('done')] });
       })();
     },
   };
@@ -606,7 +608,6 @@ test('runAgentSessionTurn merges subagent_operations announcements through accep
     graphService: graphService as unknown as HostGraphService,
     isCurrent: () => true,
     emitEvent: () => {},
-    emitToolEvent: () => {},
     acceptDelegationOperations: (operations) => {
       accepted.push(operations);
     },
@@ -644,9 +645,9 @@ test('runAgentSessionTurn projects review interrupts to public interaction contr
     async readThreadState() {
       return { messages: [], pendingInterrupt: null, acceptsResume: false };
     },
-    streamEvents() {
+    stream() {
       return (async function* () {
-        yield protocolEvent('values', {
+        yield graphChunk('updates', {
           __interrupt__: [{
             id: 'interrupt-1',
             value: {
@@ -677,7 +678,6 @@ test('runAgentSessionTurn projects review interrupts to public interaction contr
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: () => {},
   });
 
   assert.equal(result.status, 'waiting');
@@ -710,10 +710,10 @@ test('runAgentSessionTurn resumes explicit response after state update clears in
         ? { messages: [], pendingInterrupt: null, acceptsResume: true }
         : { messages: finalMessages, pendingInterrupt: null, acceptsResume: false };
     },
-    streamEvents(_setup: AgentChannelSetup, resume?: unknown) {
+    stream(_setup: AgentChannelSetup, resume?: unknown) {
       return (async function* () {
         streamInputs.push(resume);
-        yield protocolEvent('values', { messages: finalMessages });
+        yield graphChunk('values', { messages: finalMessages });
       })();
     },
   };
@@ -730,7 +730,6 @@ test('runAgentSessionTurn resumes explicit response after state update clears in
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: () => {},
   });
 
   assert.deepEqual(result, { status: 'completed', reply: 'approved' });
@@ -775,9 +774,9 @@ test('runAgentSessionTurn reports waiting_human when a resume raises a new revie
         acceptsResume: true,
         };
     },
-    streamEvents() {
+    stream() {
       return (async function* () {
-        yield protocolEvent('values', {
+        yield graphChunk('updates', {
           __interrupt__: [{
             id: 'interrupt-next',
             value: { kind: 'review', review: nextReview },
@@ -795,7 +794,6 @@ test('runAgentSessionTurn reports waiting_human when a resume raises a new revie
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: () => {},
   });
 
   assert.equal(result.status, 'waiting');
@@ -823,11 +821,11 @@ test('runAgentSessionTurn rejects when graph execution fails during a resume', a
         acceptsResume: true,
       };
     },
-    streamEvents() {
+    stream() {
       return (async function* () {
         throw new Error('resume failed');
         // eslint-disable-next-line no-unreachable
-        yield protocolEvent('values', {});
+        yield graphChunk('values', {});
       })();
     },
   };
@@ -839,7 +837,6 @@ test('runAgentSessionTurn rejects when graph execution fails during a resume', a
       graphService: graphService as unknown as HostGraphService,
       isCurrent: () => true,
       emitEvent: () => {},
-      emitToolEvent: () => {},
     }),
     /resume failed/,
   );
@@ -863,11 +860,11 @@ test('runAgentSessionTurn allows a user message after an aborted non-review run 
         ? { messages: [], pendingInterrupt: null, acceptsResume: true }
         : { messages: finalMessages, pendingInterrupt: null, acceptsResume: false };
     },
-    streamEvents(streamSetup: AgentChannelSetup, inputOverride?: unknown) {
+    stream(streamSetup: AgentChannelSetup, inputOverride?: unknown) {
       return (async function* () {
         streamInputs.push(inputOverride);
         assert.equal(readMessageText(streamSetup.input.messages.at(-1) ?? new HumanMessage('')), 'new request');
-        yield protocolEvent('values', { messages: finalMessages });
+        yield graphChunk('values', { messages: finalMessages });
       })();
     },
   };
@@ -884,7 +881,6 @@ test('runAgentSessionTurn allows a user message after an aborted non-review run 
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: () => {},
   });
 
   assert.deepEqual(result, { status: 'completed', reply: 'continued after abort' });
@@ -906,7 +902,7 @@ test('runAgentSessionTurn rejects stale resume with user-facing message', async 
     async readThreadState() {
       return { messages: [], pendingInterrupt: null, acceptsResume: false };
     },
-    streamEvents() {
+    stream() {
       throw new Error('should not stream');
     },
   };
@@ -925,7 +921,6 @@ test('runAgentSessionTurn rejects stale resume with user-facing message', async 
       graphService: graphService as unknown as HostGraphService,
       isCurrent: () => true,
       emitEvent: () => {},
-      emitToolEvent: () => {},
     }),
     (error: unknown) => error instanceof AgentNoticeError && error.notice.code === 'interrupt_closed',
   );
@@ -968,10 +963,10 @@ test('runAgentSessionTurn does not map pending review free text to review respon
         acceptsResume: true,
       };
     },
-    streamEvents(_setup: AgentChannelSetup, resume?: unknown) {
+    stream(_setup: AgentChannelSetup, resume?: unknown) {
       return (async function* () {
         streamInputs.push(resume);
-        yield protocolEvent('values', { messages: finalMessages });
+        yield graphChunk('values', { messages: finalMessages });
       })();
     },
   };
@@ -988,7 +983,6 @@ test('runAgentSessionTurn does not map pending review free text to review respon
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: () => {},
     prepareUserMessage: async () => {
       preparedUserMessages += 1;
       return new HumanMessage('must not be admitted');
@@ -1023,13 +1017,13 @@ test('runAgentSessionTurn degrades a GraphRecursionError to a completed 待续�
     async readThreadState() {
       return { messages: [], pendingInterrupt: null, acceptsResume: false };
     },
-    streamEvents() {
+    stream() {
       return (async function* () {
         const error = new Error('Recursion limit of 135 reached without hitting a stop condition.');
         (error as { lc_error_code?: string }).lc_error_code = 'GRAPH_RECURSION_LIMIT';
         throw error;
         // eslint-disable-next-line no-unreachable
-        yield protocolEvent('values', { messages: [] });
+        yield graphChunk('values', { messages: [] });
       })();
     },
   };
@@ -1040,7 +1034,6 @@ test('runAgentSessionTurn degrades a GraphRecursionError to a completed 待续�
     graphService: graphService as unknown as HostGraphService,
     isCurrent: () => true,
     emitEvent: (event) => { emittedEvents.push(event); },
-    emitToolEvent: () => {},
   });
 
   assert.equal(result.status, 'completed');
@@ -1050,6 +1043,37 @@ test('runAgentSessionTurn degrades a GraphRecursionError to a completed 待续�
       event.type === 'message.completed',
   ) ?? null;
   assert.match(completed?.text ?? '', /步数已达上限/);
+});
+
+test('an Entry routing preamble cannot replace the graph step-limit notice', async () => {
+  const events: AgentRuntimeEvent[] = [];
+  const setup = { graphConfig: {}, input: { messages: [] } } as unknown as AgentChannelSetup;
+  const graphService = {
+    async readThreadState() {
+      return { messages: [], pendingInterrupt: null, acceptsResume: false };
+    },
+    async *stream() {
+      yield graphChunk('values', { messages: [], runId: 'current' });
+      const scope = ['entryAnswer:entry', 'model:entry-model'];
+      const id = 'routing';
+      yield graphChunk('messages', [new AIMessageChunk({ id, content: 'I will look into this.' }),
+        { langgraph_node: 'model' }], scope);
+      yield graphChunk('messages', [new AIMessageChunk({ id, content: '', tool_call_chunks: [
+        { index: 0, id: 'plan', name: 'plan_request', args: '{}' },
+      ] }), { langgraph_node: 'model' }], scope);
+      throw new Error('GRAPH_RECURSION_LIMIT');
+    },
+  };
+  const result = await runAgentSessionTurn({
+    request: { kind: 'user_message', requestId: 'req-1', message: 'Investigate.' },
+    setup,
+    graphService: graphService as unknown as HostGraphService,
+    isCurrent: () => true,
+    emitEvent: (event) => events.push(event),
+  });
+  assert.equal(result.status, 'completed');
+  assert.match(result.status === 'completed' ? result.reply : '', /步数已达上限/);
+  assert.deepEqual(events.flatMap(event => event.type === 'message.delta' ? [event.messageId] : []), ['req-1']);
 });
 
 test('runAgentSessionTurn keeps the streamed reply when GraphRecursionError fires mid-stream', async () => {
@@ -1063,13 +1087,11 @@ test('runAgentSessionTurn keeps the streamed reply when GraphRecursionError fire
     async readThreadState() {
       return { messages: [], pendingInterrupt: null, acceptsResume: false };
     },
-    streamEvents() {
+    stream() {
       return (async function* () {
-        yield protocolEvent('messages', { event: 'message-start', id: 'main-1' });
-        yield protocolEvent('messages', {
-          event: 'content-block-delta',
-          delta: { type: 'text-delta', text: '部分进度' },
-        });
+        yield graphChunk('values', { messages: [], runId: 'current' });
+        yield graphChunk('updates', { runSupervisor: { messages: [new AIMessage({ id: 'main-1', content: '部分进度',
+          additional_kwargs: { pinpawo: { runId: 'current' } } })] } });
         throw new Error('GRAPH_RECURSION_LIMIT');
       })();
     },
@@ -1081,7 +1103,6 @@ test('runAgentSessionTurn keeps the streamed reply when GraphRecursionError fire
     graphService: graphService as unknown as HostGraphService,
     isCurrent: () => true,
     emitEvent: (event) => { emittedEvents.push(event); },
-    emitToolEvent: () => {},
   });
 
   assert.deepEqual(result, { status: 'completed', reply: '部分进度' });
@@ -1097,11 +1118,11 @@ test('runAgentSessionTurn rethrows non-recursion errors from the stream', async 
     async readThreadState() {
       return { messages: [], pendingInterrupt: null, acceptsResume: false };
     },
-    streamEvents() {
+    stream() {
       return (async function* () {
         throw new Error('some other failure');
         // eslint-disable-next-line no-unreachable
-        yield protocolEvent('values', { messages: [] });
+        yield graphChunk('values', { messages: [] });
       })();
     },
   };
@@ -1113,7 +1134,6 @@ test('runAgentSessionTurn rethrows non-recursion errors from the stream', async 
       graphService: graphService as unknown as HostGraphService,
       isCurrent: () => true,
       emitEvent: () => {},
-      emitToolEvent: () => {},
     }),
     /some other failure/,
   );
@@ -1150,12 +1170,9 @@ test('runAgentSessionTurn omits token usage when provider usage is unavailable',
         pendingInterrupt: null,
       };
     },
-    streamEvents() {
+    stream() {
       return (async function* () {
-        for (const event of messageLifecycle('你好，')) {
-          yield event;
-        }
-        yield protocolEvent('values', { messages: finalMessages });
+        yield graphChunk('values', { messages: finalMessages });
       })();
     },
   };
@@ -1172,7 +1189,6 @@ test('runAgentSessionTurn omits token usage when provider usage is unavailable',
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: () => {},
   });
 
   assert.deepEqual(result, { status: 'completed', reply: '这里是回执。' });
@@ -1233,9 +1249,9 @@ test('runAgentSessionTurn emits provider token usage from new state messages', a
         pendingInterrupt: null,
       };
     },
-    streamEvents() {
+    stream() {
       return (async function* () {
-        yield protocolEvent('values', { messages: finalMessages });
+        yield graphChunk('values', { messages: finalMessages });
       })();
     },
   };
@@ -1252,7 +1268,6 @@ test('runAgentSessionTurn emits provider token usage from new state messages', a
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: () => {},
   });
 
   const completed = (emittedEvents as AgentRuntimeEvent[])
@@ -1276,14 +1291,14 @@ test('runAgentSessionTurn refuses an unknown interrupt emitted by a graph', asyn
   const events: AgentRuntimeEvent[] = [];
   const graphService = {
     readThreadState: async () => ({ messages: [], pendingInterrupt: null, acceptsResume: true }),
-    streamEvents: () => (async function* () {
-      yield protocolEvent('values', { __interrupt__: [{ id: 'unknown-review', value: { kind: 'unsupported_review' } }] });
+    stream: () => (async function* () {
+      yield graphChunk('updates', { __interrupt__: [{ id: 'unknown-review', value: { kind: 'unsupported_review' } }] });
     })(),
   };
   await assert.rejects(runAgentSessionTurn({
     request: { kind: 'resume', requestId: 'r', resume: { interruptId: 'review', value: { action: 'cancel' } } },
     setup, graphService: graphService as unknown as HostGraphService,
-    isCurrent: () => true, emitEvent: event => events.push(event), emitToolEvent: () => {},
+    isCurrent: () => true, emitEvent: event => events.push(event),
   }), UnknownInterruptPayloadError);
 
   assert.equal(events.some(event => event.type === 'interrupt.requested'), false);
@@ -1299,18 +1314,19 @@ test('committed Supervisor reply uses one message identity for delta and complet
     async readThreadState() {
       return { messages: ++reads === 1 ? [] : [reply], pendingInterrupt: null };
     },
-    streamEvents() {
+    stream() {
       return (async function* () {
-        yield protocolEvent('values', { messages: [], runId: 'run-current' });
-        yield protocolEvent('values', { messages: [reply], runId: 'run-current' });
-        yield protocolEvent('values', { messages: [reply], runId: 'run-current' });
+        yield graphChunk('values', { messages: [], runId: 'run-current' });
+        yield graphChunk('updates', { runSupervisor: { messages: [reply] } });
+        yield graphChunk('values', { messages: [reply], runId: 'run-current' });
+        yield graphChunk('values', { messages: [reply], runId: 'run-current' });
       })();
     },
   };
   const result = await runAgentSessionTurn({
     request: { kind: 'user_message', requestId: 'req-supervisor', message: 'Inspect' }, setup,
     graphService: graphService as unknown as HostGraphService,
-    isCurrent: () => true, emitEvent: event => { emittedEvents.push(event); }, emitToolEvent: () => {},
+    isCurrent: () => true, emitEvent: event => { emittedEvents.push(event); },
   });
   assert.deepEqual(result, { status: 'completed', reply: 'Inspection\ncomplete.' });
   const messages = emittedEvents.filter(e => e.type === 'message.delta' || e.type === 'message.completed');
@@ -1337,9 +1353,9 @@ test('final reply accepts a new public AI question but excludes tools, private w
       setup: { graphConfig: {}, input: { messages: [] } } as unknown as AgentChannelSetup,
       graphService: {
         readThreadState: async () => ({ messages: [old], pendingInterrupt: null, acceptsResume: false }),
-        streamEvents: () => (async function* () { yield protocolEvent('values', { messages: [message] }); })(),
+        stream: () => (async function* () { yield graphChunk('values', { messages: [message] }); })(),
       } as unknown as HostGraphService,
-      isCurrent: () => true, emitEvent: event => events.push(event), emitToolEvent: () => {},
+      isCurrent: () => true, emitEvent: event => events.push(event),
     });
     assert.deepEqual(result, { status: 'completed', reply });
     const completed = events.find(event => event.type === 'message.completed');
@@ -1375,9 +1391,9 @@ test('live reply references survive FileSaver deserialization in the production 
           persistedReply = snapshot.values.messages?.at(-1);
           return { messages: snapshot.values.messages ?? [], pendingInterrupt: null, acceptsResume: false };
         },
-        streamEvents: (setup: AgentChannelSetup) => graph.streamEvents({ messages: setup.input.messages }, { ...config, version: 'v3' }),
+        stream: (setup: AgentChannelSetup) => graph.stream({ messages: setup.input.messages }, { ...config, streamMode: ['updates', 'values', 'tools', 'custom', 'messages'], subgraphs: true }),
       } as unknown as HostGraphService,
-      isCurrent: () => true, emitEvent: event => events.push(event), emitToolEvent: () => {},
+      isCurrent: () => true, emitEvent: event => events.push(event),
     });
     assert.notEqual(persistedReply, reply);
     assert.equal((persistedReply as AIMessage).id, reply.id);
@@ -1401,12 +1417,13 @@ test('native multi-block final reply agrees across committed delta and completio
     setup: { graphConfig: {}, input: { messages: [] } } as unknown as AgentChannelSetup,
     graphService: {
       async readThreadState() { return { messages: ++reads === 1 ? [] : [reply], pendingInterrupt: null }; },
-      streamEvents: () => (async function* () {
-        yield protocolEvent('values', { messages: [], runId: 'native-run' });
-        yield protocolEvent('values', { messages: [reply], runId: 'native-run' });
+      stream: () => (async function* () {
+        yield graphChunk('values', { messages: [], runId: 'native-run' });
+        yield graphChunk('updates', { runSupervisor: { messages: [reply] } });
+        yield graphChunk('values', { messages: [reply], runId: 'native-run' });
       })(),
     } as unknown as HostGraphService,
-    isCurrent: () => true, emitEvent: event => events.push(event), emitToolEvent: () => {},
+    isCurrent: () => true, emitEvent: event => events.push(event),
   });
   assert.deepEqual(result, { status: 'completed', reply: 'Hello world' });
   const visible = events.filter(event => event.type === 'message.delta' || event.type === 'message.completed');

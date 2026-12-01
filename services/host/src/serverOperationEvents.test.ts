@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type {
-  AgentOperationEvent,
-} from '@pinpawo/agent-session';
 import {
   configureInflightOperationRegistry,
   createInflightOperationRun,
 } from './inflightOperationRun';
 import {
-  emitToolOperationEvent,
+  projectToolOperationEvent,
   isHumanReviewInterruptError,
 } from './serverOperationEvents';
 import { createOperationRegistryFromToolkits } from './events/operationRegistry';
@@ -23,10 +20,10 @@ test('serialized review batches are interrupted and hide internal error JSON', (
     kind: 'review', review: buildReviewSpec({ id: 'write', view: { kind: 'plain', body: 'Write?' }, options: [{ id: 'approve', label: 'Approve', decision: { type: 'approve' } }] }),
   }] } }];
   for (const error of [batch, JSON.stringify(batch), { interrupts: batch }, { __interrupt__: batch }]) {
-    const event = emitToolOperationEvent({
+    const event = projectToolOperationEvent({
       run: createInflightOperationRun('request'),
       payload: { event: 'on_tool_error', name: 'delegate_capability', error },
-      emit: () => {}, log: () => {},
+      log: () => {},
     });
     assert.equal(event.phase, 'interrupted');
     assert.equal(event.raw?.error, undefined);
@@ -42,43 +39,37 @@ const localToolOperationRegistry = createOperationRegistryFromToolkits([
   createGitToolkit({ shell: sharedShell }),
 ]);
 
-test('emitToolOperationEvent emits one operation for a normal tool event', () => {
+test('projectToolOperationEvent projects a normal tool event', () => {
   const run = createInflightOperationRun('req-1');
   configureInflightOperationRegistry(run, localToolOperationRegistry);
-  const emitted: AgentOperationEvent[] = [];
 
-  const event = emitToolOperationEvent({
+  const event = projectToolOperationEvent({
     run,
     payload: {
       event: 'on_tool_start',
       name: 'read_file',
       input: { path: 'README.md' },
     },
-    emit: (item) => emitted.push(item),
     log: () => undefined,
   });
 
-  assert.equal(emitted.length, 1);
-  assert.equal(emitted[0], event);
-  assert.equal(emitted[0]?.phase, 'started');
-  assert.equal(emitted[0]?.operation.kind, 'files.read_file');
+  assert.equal(event.phase, 'started');
+  assert.equal(event.operation.kind, 'files.read_file');
 });
 
-test('emitToolOperationEvent maps human review tool errors to interrupted operations', () => {
+test('projectToolOperationEvent maps human review tool errors to interrupted operations', () => {
   const run = createInflightOperationRun('req-1');
-  const emitted: AgentOperationEvent[] = [];
 
-  emitToolOperationEvent({
+  const started = projectToolOperationEvent({
     run,
     payload: {
       event: 'on_tool_start',
       name: 'run_shell',
       input: { command: 'git status' },
     },
-    emit: (item) => emitted.push(item),
     log: () => undefined,
   });
-  const interrupted = emitToolOperationEvent({
+  const interrupted = projectToolOperationEvent({
     run,
     payload: {
       event: 'on_tool_error',
@@ -97,15 +88,12 @@ test('emitToolOperationEvent maps human review tool errors to interrupted operat
         }],
       },
     },
-    emit: (item) => emitted.push(item),
     log: () => undefined,
   });
 
-  assert.equal(emitted.length, 2);
   assert.equal(interrupted.phase, 'interrupted');
-  assert.equal(emitted[1]?.phase, 'interrupted');
-  assert.equal(emitted[1]?.operation.id, emitted[0]?.operation.id);
-  assert.equal(emitted[1]?.raw?.input, undefined);
+  assert.equal(interrupted.operation.id, started.operation.id);
+  assert.equal(interrupted.raw?.input, undefined);
 });
 
 test('isHumanReviewInterruptError accepts LangGraph interrupt shapes', () => {

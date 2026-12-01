@@ -120,7 +120,7 @@ for (const delivery of ['boundary', 'interrupt'] as const) {
         graphService: {
           readThreadState: (setup: AgentChannelSetup) => graph.readThreadState(modelSetup(setup)),
           settleAbortedRun: (setup: AgentChannelSetup) => graph.settleAbortedRun(modelSetup(setup)),
-          streamEvents: (setup: AgentChannelSetup) => graph.streamEvents(modelSetup(setup)),
+          stream: (setup: AgentChannelSetup) => graph.stream(modelSetup(setup)),
         } as never,
       });
       host.resident.dispatch.onDispatchLifecycle(event => lifecycle.push({ state: event.state, dispatchId: event.dispatchId }));

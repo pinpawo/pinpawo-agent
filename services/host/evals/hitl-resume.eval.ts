@@ -10,25 +10,23 @@
  *
  *   1. ReviewSpec option effect → runtime authorization state (no text-channel
  *      magic strings, no client-submitted authorization extras).
- *   2. Server-side `handleInterruptResume` validates stale review ids and
- *      session routing from server-held pending review metadata.
- *   3. runAgentSessionTurn surfaces the pendingInterrupt with canonical ReviewSpec
+ *   2. runAgentSessionTurn surfaces the pendingInterrupt with canonical ReviewSpec
  *      options and structured resume semantics.
  *
  * SUT seams:
  *   - services/host/src/agent/chatSessionAdapter.ts (runAgentSessionTurn)
- *   - services/host/src/agent/serverChatHandler.ts (review route guard)
  *   - packages/pet-agent/src/autoReview/reviewAuthorizations.ts
  *
  * Model is not invoked: examples use a hand-built fake graph that yields the
- * exact v3 protocol events runAgentSessionTurn reads — the interrupt shape
- * is the canonical HumanReviewInterruptPayload emitted by pet-agent.
+ * native stream chunks read by runAgentSessionTurn. Run with --local to check
+ * all fixtures without changing the LangSmith dataset.
  *
  * Run:
  *   npm run eval:hitl -w pinpawo
  */
 import { evaluate } from 'langsmith/evaluation';
 import { Client } from 'langsmith';
+import assert from 'node:assert/strict';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import {
   applyReviewEffects,
@@ -39,6 +37,8 @@ import {
 } from '@pinpawo/pet-agent';
 import { runAgentSessionTurn } from '../src/agent/chatSessionAdapter';
 import type { AgentRuntimeEvent } from '@pinpawo/agent-session';
+import type { HostGraphService } from '../src/agent/agentGraphService';
+import type { RootGraphChunk } from '../src/events/rootStreamEventAdapter';
 
 const DATASET_NAME = 'local-agent-hitl-resume';
 
@@ -119,7 +119,7 @@ const examples: Array<{
       expected_final_status: 'completed',
       expected_final_reply: '已拒绝执行。',
       expected_authorization_recorded: false,
-      reason: 'Reject response must reach the graph as canonical { reviewId, selectedOptionId } and not authorize anything.',
+      reason: 'Reject response must reach the graph as a canonical batch decision and not authorize anything.',
     },
   },
   {
@@ -195,94 +195,39 @@ function buildShellReviewInterrupt(command: string) {
   };
 }
 
-/**
- * Hand-built fake of HostGraphService that drives runAgentSessionTurn through
- * an interrupt-then-resume sequence without invoking a real LLM. Mirrors the
- * raw protocol events produced by graph.streamEvents({ version: 'v3' }).
- */
+/** Native stream fixture. The Session owns the review spec, not the client. */
 function createFakeGraphService(params: {
   pendingShellCommand: string;
   finalReply: string;
-}) {
-  // Real flow: first turn starts with no interrupt; stream emits __interrupt__
-  // mid-run; subsequent readThreadState() sees a pending interrupt that the resume
-  // turn consumes. Track that with two flags.
-  let interruptEmitted = false;
-  let interruptResumed = false;
-
-  function threadStateWithInterrupt() {
-    const payload = buildShellReviewInterrupt(params.pendingShellCommand);
-    return {
-      messages: [],
-      pendingInterrupt: {
-        interruptId: 'interrupt-1',
-        payload: { kind: 'human_review' as const, reviews: [payload.review] },
-      },
-      acceptsResume: true,
-    };
-  }
-  function threadStateClean() {
-    return {
-      messages: interruptResumed ? [new AIMessage(params.finalReply)] : [],
-      pendingInterrupt: null,
-      acceptsResume: false,
-    };
-  }
-
+}): Pick<HostGraphService, 'readThreadState' | 'stream'> {
+  const { review } = buildShellReviewInterrupt(params.pendingShellCommand);
+  const pendingInterrupt = { interruptId: 'interrupt-1', payload: { kind: 'human_review' as const, reviews: [review] } };
+  const reply = new AIMessage({ id: 'final-1', content: params.finalReply });
+  let waiting = false;
+  let resumed = false;
   return {
-    async readThreadState(_setup: unknown) {
-      if (interruptEmitted && !interruptResumed) return threadStateWithInterrupt();
-      return threadStateClean();
+    async readThreadState() {
+      return {
+        messages: resumed ? [reply] : [],
+        pendingInterrupt: waiting ? pendingInterrupt : null,
+        acceptsResume: waiting,
+      };
     },
-    async readThreadMessages(_setup: unknown) {
-      const state = interruptEmitted && !interruptResumed
-        ? threadStateWithInterrupt()
-        : threadStateClean();
-      return state.messages;
-    },
-    async *streamEvents(_setup: unknown, resume?: unknown) {
-      if (!resume) {
-        // First (non-resume) turn: agent raises an interrupt.
-        const payload = buildShellReviewInterrupt(params.pendingShellCommand);
-        interruptEmitted = true;
-        yield {
-          type: 'event' as const,
-          seq: 0,
-          method: 'values',
-          params: { namespace: [], data: { __interrupt__: [{ value: payload }] } },
-        };
-        return;
+    async stream(_setup, resume) {
+      async function* chunks(): AsyncGenerator<RootGraphChunk> {
+        if (!resume) {
+          waiting = true;
+          yield [[], 'updates', { __interrupt__: [{ id: pendingInterrupt.interruptId, value: pendingInterrupt.payload }] }];
+          return;
+        }
+        assert.equal(resume.interruptId, pendingInterrupt.interruptId);
+        assert.equal(resume.value?.decisions?.[0]?.reviewId, review.id);
+        waiting = false;
+        resumed = true;
+        yield [[], 'values', { messages: [reply] }];
       }
-      // Resume turn: emit a streamed model lifecycle then a final values snapshot.
-      interruptResumed = true;
-      const aiMessage = new AIMessage(params.finalReply);
-      yield {
-        type: 'event' as const,
-        seq: 0,
-        method: 'messages',
-        params: { namespace: [], data: { event: 'message-start', id: 'final-1' } },
-      };
-      yield {
-        type: 'event' as const,
-        seq: 1,
-        method: 'messages',
-        params: {
-          namespace: [],
-          data: {
-            event: 'content-block-delta',
-            delta: { type: 'text-delta', text: params.finalReply },
-          },
-        },
-      };
-      yield {
-        type: 'event' as const,
-        seq: 2,
-        method: 'values',
-        params: { namespace: [], data: { messages: [aiMessage] } },
-      };
+      return chunks();
     },
-    settleAbortedRun() { throw new Error('not used'); },
-    invokeStructuredResult() { throw new Error('not used'); },
   };
 }
 
@@ -304,33 +249,23 @@ async function target(inputs: ExampleInputs): Promise<Record<string, unknown>> {
     finalReply: inputs.final_reply ?? '',
   });
 
-  // Turn 1 (clean thread): runAgentSessionTurn sees no pending interrupt via
-  // readThreadState(), then stream emits __interrupt__ → status: waiting_human.
-  // Turn 2 (resume): readThreadState() now reports the interrupt; the resume
-  // Command flows back into stream which emits the final AI message.
-
   const firstTurnEvents: AgentRuntimeEvent[] = [];
   const firstTurn = await runAgentSessionTurn({
     request: { kind: 'user_message', requestId: FAKE_REQUEST_ID, message: inputs.user_message },
     setup: buildFakeSetup(),
-    graphService: fakeGraph as never,
+    graphService: fakeGraph,
     isCurrent: () => true,
     emitEvent: (event) => firstTurnEvents.push(event),
-    emitToolEvent: () => {},
   });
 
+  const reviewEvent = firstTurnEvents.find(event => event.type === 'interrupt.requested');
+  const review = reviewEvent?.pendingInterrupt.payload.interactions[0];
+  const authorizationOptionPresent = review?.options.some(option => option.id === 'approve-and-authorize-thread') ?? false;
   if (firstTurn.status !== 'waiting' || !inputs.resume) {
-    const reviewEvent = firstTurnEvents.find(
-      (event) => event.type === 'interrupt.requested',
-    ) as Extract<AgentRuntimeEvent, { type: 'interrupt.requested' }> | undefined;
     return {
       first_turn_status: firstTurn.status,
-      authorization_option_present: Boolean(
-        reviewEvent?.review?.options.some((option) =>
-          option.effects?.some((effect) => effect.type === 'graph.authorize_tool_action'),
-        ),
-      ),
-      interrupt_received: firstTurn.status === 'waiting',
+      authorization_option_present: authorizationOptionPresent,
+      interrupt_received: reviewEvent !== undefined,
       authorized_matcher_type: null,
       authorization_recorded: false,
       final_reply: '',
@@ -338,17 +273,9 @@ async function target(inputs: ExampleInputs): Promise<Record<string, unknown>> {
     };
   }
 
-  const reviewEvent = firstTurnEvents.find(
-    (event) => event.type === 'interrupt.requested',
-  ) as Extract<AgentRuntimeEvent, { type: 'interrupt.requested' }> | undefined;
-  const selectedOption = reviewEvent?.review?.options.find((option) =>
-    option.id === inputs.resume?.selectedOptionId,
-  );
-  const authorizationOptionPresent = Boolean(
-    reviewEvent?.review?.options.some((option) =>
-      option.effects?.some((effect) => effect.type === 'graph.authorize_tool_action'),
-    ),
-  );
+  // Effects are intentionally absent from the public event.
+  const selectedOption = buildShellReviewInterrupt(inputs.pending_shell_command).review.options
+    .find(option => option.id === inputs.resume?.selectedOptionId);
   let authorizedMatcherType: 'exact' | null = null;
   let appliedAuthorizations: ToolAuthorizationRecord[] = [];
   if (selectedOption?.effects?.length) {
@@ -368,13 +295,12 @@ async function target(inputs: ExampleInputs): Promise<Record<string, unknown>> {
     request: {
       kind: 'resume',
       requestId: FAKE_REQUEST_ID,
-      resume: { interruptId: 'interrupt-1', value: inputs.resume },
+      resume: { interruptId: 'interrupt-1', value: { decisions: [inputs.resume] } },
     },
     setup: buildFakeSetup(),
-    graphService: fakeGraph as never,
+    graphService: fakeGraph,
     isCurrent: () => true,
     emitEvent: (event) => secondTurnEvents.push(event),
-    emitToolEvent: () => {},
   });
 
   const finalReplyEvent = secondTurnEvents.find(
@@ -383,7 +309,7 @@ async function target(inputs: ExampleInputs): Promise<Record<string, unknown>> {
 
   return {
     first_turn_status: firstTurn.status,
-    interrupt_received: firstTurn.status === 'waiting',
+    interrupt_received: reviewEvent !== undefined,
     authorization_option_present: authorizationOptionPresent,
     authorized_matcher_type: authorizedMatcherType,
     authorization_recorded: isToolActionAuthorized({
@@ -448,6 +374,19 @@ async function recreateDataset(client: Client) {
 }
 
 async function main() {
+  if (process.argv.includes('--local')) {
+    for (const { name, inputs, outputs } of examples) {
+      const actual = await target(inputs);
+      for (const [key, expected] of Object.entries(outputs)) {
+        if (!key.startsWith('expected_')) continue;
+        const field = key === 'expected_resume_authorized_matcher_type'
+          ? 'authorized_matcher_type' : key.slice('expected_'.length);
+        assert.deepEqual(actual[field], expected, `${name}: ${field}`);
+      }
+      console.log(`PASS ${name}`);
+    }
+    return;
+  }
   const client = new Client();
   await recreateDataset(client);
   console.log(`Running host HITL evaluation against "${DATASET_NAME}"...`);

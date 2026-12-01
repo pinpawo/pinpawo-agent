@@ -64,13 +64,13 @@ async function fixture(store?: ArtifactStore) {
         acceptsResume: reviews.has(input.threadId!),
       }),
       settleAbortedRun: async () => null,
-      streamEvents: async ({ input }: AgentChannelSetup) => {
+      stream: async ({ input }: AgentChannelSetup) => {
         const message = input.messages!.at(-1)!;
         modelInputs.push({ threadId: input.threadId!, message });
         const messages = [...input.messages!, new AIMessage({ id: `reply-${modelInputs.length}`, content: 'Image received' })];
         transcript.set(input.threadId!, messages);
         return Object.assign((async function* () {
-          yield { type: 'event', seq: 0, method: 'values', params: { namespace: [], data: { messages } } };
+          yield [[], 'values', { messages }] as const;
         })(), { output: Promise.resolve({ messages }) });
       },
     } as never,

@@ -566,7 +566,8 @@ export function timelineFingerprint(entry: AgentTimelineEntry) {
       entry.role,
       normalizeText(entry.text),
       entry.status,
-      entry.deliverables,
+      // Live completion can carry [] while a snapshot omits the same empty list.
+      entry.deliverables?.length ? entry.deliverables : undefined,
       // A committed call line holds its title alone; only an outcome row,
       // written once the call has ended, carries the outcome.
       ...(entry.toolCalls ?? []).map(call => normalizeText(toolCallTitle(call))

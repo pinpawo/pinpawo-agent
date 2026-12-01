@@ -1,407 +1,232 @@
 import { isPublicRunMessage, readMessageToolCalls, readToolResults } from '../agent/agentStreamEvents';
+import type { StreamToolsPayload } from '../agent/agentStreamEvents';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
-import type { AgentMessageToolCall } from '@pinpawo/agent-session';
+import { isGraphInterrupt } from '@langchain/langgraph';
+import { agentSystemNoticeEvent, type AgentRuntimeEvent, type AgentOperationEvent, type AgentPlan, type AgentSystemNotice } from '@pinpawo/agent-session';
+import { projectCurrentPlan } from '../conversation/currentPlanProjection';
 import {
-  GUARD_DECISION_EVENT,
-  isOrchestratorInternalAiStreamNode,
-  SUBAGENT_GUARD_DECISION_EVENT,
+  GLOBAL_REVIEW_POLICY_RUNTIME_EVENT,
+  SUBAGENT_OPERATIONS_EVENT,
+  isSyntheticAgentMessage,
   readMessageText,
-  type GuardDecisionRecord,
+  type SubagentToolOperationMetadata,
 } from '@pinpawo/pet-agent';
 
-/**
- * Root event-stream adapter.
- *
- * Translates the RAW protocol events of a root `graph.streamEvents(version:
- * 'v3')` run into the host chat event vocabulary. This is the only stream
- * consumption path; its semantics are pinned by tests.
- *
- * Attribution model:
- * - namespace depth 0/1 = the root graph / a root node's own activity;
- * - namespace depth >= 2 normally = a delegated child scope (subagent model
- *   calls, tool executions run inside a child agent); the `entryAnswer`
- *   subgraph is the one user-facing exception;
- * - the node name is the first segment of a namespace entry (`"runSupervisor:<task>"`).
- *
- * Scope granularities differ on purpose:
- * - Supervisor replies publish from committed root values. Private model streams
- *   remain hidden; unnamed root model scopes may stream directly.
- * - Subagent output is an ambient progress feed with MULTIPLE messages per
- *   run; it is emitted as one completed `subagent.message` per model message
- *   lifecycle. Token-level dedup across messages is unsound there (a legit
- *   new message can extend or repeat earlier text), and depth-1 lane echoes
- *   of child messages are dropped entirely.
- *
- * The adapter deliberately consumes the protocol stream, not the ergonomic
- * projections (`run.messages` etc.), which are sensitive to subscription
- * timing.
- */
+// Keep native model streaming enabled, but publish only committed message updates.
+export const rootStreamModes = ['updates', 'values', 'tools', 'custom', 'messages'] as const;
+export type RootGraphChunk =
+  | [namespace: string[], mode: 'tools', data: StreamToolsPayload]
+  | [namespace: string[], mode: 'updates' | 'values' | 'custom' | 'messages', data: unknown];
 
-/** Structural subset of LangGraph's v3 ProtocolEvent that the adapter reads. */
-export type RootProtocolEvent = {
-  type: 'event';
-  seq: number;
-  method: string;
-  params: {
-    namespace?: string[];
-    data?: unknown;
-    [key: string]: unknown;
-  };
+type RootStreamObserver = {
+  requestId: string;
+  isCurrent: () => boolean;
+  emitEvent: (event: AgentRuntimeEvent) => void;
+  projectToolEvent?: (payload: StreamToolsPayload) => AgentOperationEvent | void;
+  acceptDelegationOperations?: (operations: Record<string, SubagentToolOperationMetadata>) => void;
+  onPlan: (plan: AgentPlan | null) => void;
 };
 
-export type RootStreamChatEvent =
-  /** Main-conversation assistant tokens (the user-facing reply stream). */
-  | { type: 'assistant.delta'; messageId: string; node: string | null; text: string }
-  /** One completed subagent model message (ambient progress, block-level). */
-  | { type: 'subagent.message'; namespace: string[]; messageId: string; text: string }
-  /** Tool lifecycle from any scope, joined with operation metadata. */
-  | { type: 'tool'; namespace: string[]; data: Record<string, unknown> }
-  /** A guard decision record (orchestrator via stream writer, or subagent). */
-  | { type: 'guard.decision'; record: GuardDecisionRecord }
-  /** Raw custom-channel event; known names are projected downstream and unknown names are ignored. */
-  | { type: 'runtime.custom'; streamSequence: number; name: string; data: unknown }
-  /** Root committed a main message that calls tools; the run continues. */
-  | { type: 'tool_calls.message'; messageId: string; text: string; toolCalls: Array<Omit<AgentMessageToolCall, 'status'>> }
-  /** A main tool call announced in this stream, or open when it began, reached its outcome. */
-  | { type: 'tool_call.settled'; messageId: string; callId: string; status: 'completed' | 'failed'; error?: string }
-  /** Root state snapshot (drives final-messages tracking). */
-  | { type: 'values'; values: Record<string, unknown> }
-  /** The run paused on an interrupt (human review etc.). */
-  | { type: 'interrupt'; interrupts: unknown[] };
-
-const ENTRY_ANSWER_NODE_NAME = 'entryAnswer';
-
-export function readNamespaceNode(namespace: string[] | undefined, index = 0): string | null {
-  const segment = namespace?.[index];
-  if (typeof segment !== 'string' || segment.length === 0) {
-    return null;
-  }
-  const separator = segment.indexOf(':');
-  return separator > 0 ? segment.slice(0, separator) : segment;
-}
+export type RootStreamResult = {
+  messages: BaseMessage[];
+  interrupts: unknown[] | null;
+  visibleReply: { messageId: string; text: string } | null;
+};
 
 function readRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function readNodeMessages(value: unknown): BaseMessage[] {
+  const messages = readRecord(value)?.messages;
+  return Array.isArray(messages) ? messages : [];
+}
+
+function readDisplayText(value: unknown, maxLength = 500): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.replace(/\s+/g, ' ').trim();
+  return text ? text.slice(0, maxLength) : null;
+}
+
+function readAuthorizedToolLabels(data: Record<string, unknown> | null) {
+  const toolCalls = Array.isArray(data?.toolCalls) ? data.toolCalls : [];
+  const toolLabels = toolCalls.flatMap((toolCall) => {
+    const entry = readRecord(toolCall);
+    const toolName = readDisplayText(entry?.toolName, 80);
+    if (!toolName) return [];
+    const toolkitName = readDisplayText(entry?.toolkitName, 80);
+    return [toolkitName ? `${toolkitName} · ${toolName}` : toolName];
+  });
+  if (toolLabels.length > 0) return [...new Set(toolLabels)].slice(0, 6);
+  const toolName = readDisplayText(data?.toolName, 80);
+  return toolName ? [toolName] : [];
+}
+
+function projectGlobalPolicyAuthorization(
+  name: string,
+  rawData: unknown,
+  requestId: string,
+  streamSequence: number,
+): Extract<AgentRuntimeEvent, { type: 'operation' }> | null {
+  const isAuto = name === GLOBAL_REVIEW_POLICY_RUNTIME_EVENT.AUTO_AUTHORIZED;
+  const isCustomPolicy = name === GLOBAL_REVIEW_POLICY_RUNTIME_EVENT.CUSTOM_AUTHORIZED;
+  if (!isAuto && !isCustomPolicy) return null;
+
+  const data = readRecord(rawData);
+  const toolLabels = readAuthorizedToolLabels(data);
+  const reason = readDisplayText(data?.reason);
+  const reportedBatchSize = typeof data?.batchSize === 'number'
+    && Number.isInteger(data.batchSize)
+    && data.batchSize > 0
+    ? data.batchSize
     : null;
+  const batchSize = reportedBatchSize ?? Math.max(1, toolLabels.length);
+  const label = isAuto ? '自动授权' : '按策略授权';
+
+  return {
+    type: 'operation',
+    requestId,
+    phase: 'completed',
+    operation: {
+      id: `authorization:${name}:${streamSequence}`,
+      kind: 'runtime.authorization',
+      title: batchSize > 1 ? `${label} · ${batchSize} 项操作` : label,
+      ...(toolLabels.length > 0 ? { summary: toolLabels.join(' · ') } : {}),
+      ...(reason ? { blocks: [{ kind: 'text' as const, label: '原因', text: reason }] } : {}),
+      source: {
+        provider: 'runtime',
+        name: 'global_review_policy',
+      },
+    },
+  };
 }
 
-function readStreamText(data: Record<string, unknown>): string | null {
-  if (data.event === 'content-block-start') {
-    const content = readRecord(data.content);
-    return content?.type === 'text' && typeof content.text === 'string' && content.text.length > 0
-      ? content.text : null;
-  }
-  if (data.event !== 'content-block-delta') {
+/** Keep human-recorded session authorization as a compact notice. */
+function toolAuthorizationNotice(name: string, rawData: unknown): AgentSystemNotice | null {
+  if (name !== 'tool_authorization_recorded') {
     return null;
   }
-  const delta = readRecord(data.delta);
-  if (!delta || delta.type !== 'text-delta') {
+  const data = readRecord(rawData);
+  if (data?.source === 'auto_review') {
     return null;
   }
-  return typeof delta.text === 'string' && delta.text.length > 0 ? delta.text : null;
+  const toolName = typeof data?.toolName === 'string' && data.toolName.trim()
+    ? data.toolName
+    : null;
+  return { code: 'tool_authorized_for_session', params: toolName ? { toolName } : {} };
 }
 
-function isGuardDecisionCustomData(data: Record<string, unknown>): boolean {
-  return data.name === GUARD_DECISION_EVENT || data.name === SUBAGENT_GUARD_DECISION_EVENT;
+function readDelegationOperations(data: unknown): Record<string, SubagentToolOperationMetadata> | null {
+  return readRecord(readRecord(data)?.operations) as Record<string, SubagentToolOperationMetadata> | null;
 }
 
-export type RootStreamAdapterOptions = {
-  /**
-   * Assistant-reply node filter for depth-1 message activity. Defaults to the
-   * production orchestrator contract: named model scopes require explicit opt-in. Internal
-   * nodes can write synthetic AI messages such as delegation briefings, which
-   * stay observable on the raw stream without becoming chat output.
-   */
-  isMainAssistantNode?: (node: string | null) => boolean;
-};
-
-function defaultIsMainAssistantNode(node: string | null): boolean {
-  return node === null;
-}
-
-function isInternalOrchestratorNamespace(namespace: string[]) {
-  const node = readNamespaceNode(namespace);
-  return node !== null && isOrchestratorInternalAiStreamNode(node);
-}
-
-function isEntryAnswerNamespace(namespace: string[]) {
-  return readNamespaceNode(namespace) === ENTRY_ANSWER_NODE_NAME;
-}
-
-/**
- * Per-namespace lifecycle tracking: `content-block-delta` events carry no
- * message id — within one namespace they belong to the message opened by the
- * most recent `message-start` there. Subagent lifecycles additionally buffer
- * their text so the message can be emitted whole on `message-finish`.
- */
-export type RootStreamAdapterState = Map<string, {
-  messageId: string;
-  role: string;
-  buffer: string;
-  lastEmitted: string;
-}>;
-
-export function namespaceKey(namespace: string[]): string {
-  return namespace.join('|');
-}
-
-function currentLifecycle(state: RootStreamAdapterState, key: string) {
-  let entry = state.get(key);
-  if (!entry) {
-    entry = { messageId: '', role: '', buffer: '', lastEmitted: '' };
-    state.set(key, entry);
-  }
-  return entry;
-}
-
-/**
- * Translate one protocol event; returns null for events the chat surface does
- * not consume (checkpoints, tasks, updates, lifecycle, non-AI messages…).
- */
-export function readRootStreamChatEvent(
-  event: RootProtocolEvent,
-  state: RootStreamAdapterState,
-  options: RootStreamAdapterOptions = {},
-): RootStreamChatEvent | null {
-  const namespace = (event.params.namespace ?? []) as string[];
-  const data = readRecord(event.params.data);
-
-  switch (event.method) {
-    case 'messages': {
-      if (!data) {
-        return null;
-      }
-      // Internal decision and Supervisor Agent model activity remains observable
-      // on the raw protocol stream, but it is not assistant output or
-      // delegated-subagent progress. This also covers the Supervisor's nested
-      // private tool loop (namespace depth >= 2).
-      if (isInternalOrchestratorNamespace(namespace)) {
-        return null;
-      }
-      const key = namespaceKey(namespace);
-      if (data.event === 'message-start') {
-        const previous = state.get(key);
-        state.set(key, {
-          messageId: typeof data.id === 'string' ? data.id : '',
-          role: typeof data.role === 'string' ? data.role : '',
-          buffer: '',
-          lastEmitted: previous?.lastEmitted ?? '',
-        });
-        return null;
-      }
-      const current = currentLifecycle(state, key);
-      // Only assistant lifecycles become chat output. Model streams omit
-      // the role on message-start (they are AI-authored by construction), so
-      // only a KNOWN non-assistant role excludes a lifecycle.
-      if (current.role && current.role !== 'ai' && current.role !== 'assistant') {
-        return null;
-      }
-
-      if (namespace.length >= 2 && !isEntryAnswerNamespace(namespace)) {
-        // Subagent scope: buffer deltas, emit the whole message on finish.
-        const text = readStreamText(data);
-        if (text) {
-          current.buffer += text;
-          return null;
-        }
-        if (data.event === 'message-finish') {
-          const message = current.buffer;
-          current.buffer = '';
-          if (!message) {
-            return null;
-          }
-          // A same-namespace state echo replays the message as a second
-          // full-content lifecycle; drop consecutive identical messages.
-          if (message === current.lastEmitted) {
-            return null;
-          }
-          current.lastEmitted = message;
-          return {
-            type: 'subagent.message',
-            namespace,
-            messageId: current.messageId || `${key}:${event.seq}`,
-            text: message,
-          };
-        }
-        return null;
-      }
-
-      const text = readStreamText(data);
-      if (!text) {
-        return null;
-      }
-      const node = readNamespaceNode(namespace);
-      if (isEntryAnswerNamespace(namespace)) {
-        return {
-          type: 'assistant.delta',
-          messageId: current.messageId,
-          node: ENTRY_ANSWER_NODE_NAME,
-          text,
-        };
-      }
-      const isMain = options.isMainAssistantNode ?? defaultIsMainAssistantNode;
-      if (!isMain(node)) {
-        // Internal decision/discovery output and depth-1 lane echoes are
-        // dropped.
-        return null;
-      }
-      return { type: 'assistant.delta', messageId: current.messageId, node, text };
-    }
-
-    case 'tools': {
-      if (!data) {
-        return null;
-      }
-      // Root's own tool node runs the calls of main messages, which reach the
-      // conversation as those messages rather than as operations.
-      if (namespace.length === 1) {
-        return null;
-      }
-      // Supervisor file exploration tools are framework internals, not Capability
-      // Toolkit activity exposed to the chat surface.
-      if (isInternalOrchestratorNamespace(namespace)) {
-        return null;
-      }
-      // `plan_request` is an internal control transition of Entry Answer, not
-      // user-visible Toolkit activity.
-      if (isEntryAnswerNamespace(namespace)) {
-        return null;
-      }
-      return { type: 'tool', namespace, data };
-    }
-
-    case 'custom': {
-      if (!data) {
-        return null;
-      }
-      if (isGuardDecisionCustomData(data)) {
-        const record = readRecord(data.data);
-        return record ? { type: 'guard.decision', record: record as GuardDecisionRecord } : null;
-      }
-      if (typeof data.name === 'string') {
-        return {
-          type: 'runtime.custom',
-          streamSequence: event.seq,
-          name: data.name,
-          data: data.data,
-        };
-      }
-      return {
-        type: 'runtime.custom',
-        streamSequence: event.seq,
-        name: 'unknown',
-        data: data.payload ?? data,
-      };
-    }
-
-    case 'values': {
-      // Only root-level values drive final-messages/interrupt handling —
-      // child values are that child's internal state.
-      if (namespace.length > 0 || !data) {
-        return null;
-      }
-      if ('__interrupt__' in data && Array.isArray(data.__interrupt__)) {
-        return { type: 'interrupt', interrupts: data.__interrupt__ };
-      }
-      return { type: 'values', values: data };
-    }
-
-    default:
-      return null;
-  }
-}
-
-/**
- * Adapt a root v3 protocol stream into chat events. Adapter state is scoped
- * per run; the caller just iterates.
- *
- * The main assistant reply is prefix-deduplicated: a node that streams
- * a model and then writes the resulting message back to state produces a
- * second full-content lifecycle (the state echo); a chunk whose text is a
- * prefix-replay of the accumulated reply contributes nothing new. Subagent
- * messages are deduplicated per lifecycle inside `readRootStreamChatEvent`.
- */
-export async function* adaptRootStream(
-  protocolEvents: AsyncIterable<RootProtocolEvent>,
-  options: RootStreamAdapterOptions = {},
-): AsyncGenerator<RootStreamChatEvent> {
-  const state: RootStreamAdapterState = new Map();
-  let assistantReply = '';
-  const seenMessages = new Set<string>();
-  // Main tool calls whose outcome this stream still owes: announced here, or
-  // already open in the first snapshot (a run resumed after a review).
+/** Live messages come from their writer, never from a full-history scan. */
+export async function consumeRootStream(
+  chunks: AsyncIterable<RootGraphChunk>,
+  observer: RootStreamObserver,
+  result: RootStreamResult,
+): Promise<void> {
+  const { requestId, emitEvent } = observer;
   const openToolCalls = new Map<string, string>();
-  let receivedInitialValues = false;
-  for await (const event of protocolEvents) {
-    const chatEvent = readRootStreamChatEvent(event, state, options);
-    if (!chatEvent) {
-      continue;
-    }
-    if (chatEvent.type === 'assistant.delta') {
-      // Entry replies, like Supervisor replies, are published only after Root commits them.
-      if (chatEvent.node === ENTRY_ANSWER_NODE_NAME) continue;
-      const token = chatEvent.text.startsWith(assistantReply)
-        ? chatEvent.text.slice(assistantReply.length)
-        : chatEvent.text;
-      if (!token) {
-        continue;
+  let initialized = false;
+  let planChanged = false;
+  let runId: unknown;
+  let sequence = 0;
+  for await (const [namespace, mode, data] of chunks) {
+    sequence++;
+    // Drain even after cancellation so the graph can settle before cleanup.
+    if (!observer.isCurrent()) continue;
+    const inCapability = namespace[0]?.startsWith('capability:') === true;
+    if (mode === 'tools') {
+      if (inCapability && namespace.length > 1
+        && !(data.event === 'on_tool_error' && data.error != null && isGraphInterrupt(data.error))) {
+        const operation = observer.projectToolEvent?.(data);
+        if (operation) emitEvent(operation);
       }
-      assistantReply += token;
-      yield { ...chatEvent, text: token };
       continue;
     }
-    if (chatEvent.type === 'values') {
-      const messages = Array.isArray(chatEvent.values.messages) ? chatEvent.values.messages : [];
-      const last = messages.at(-1);
-      // The first snapshot is existing history, including on native resume.
-      // Only a newly committed final AI in the current run is a public reply.
-      if (receivedInitialValues && AIMessage.isInstance(last) && last.id && !seenMessages.has(last.id)
-        && !last.tool_calls?.length) {
-        const text = readMessageText(last);
-        if (text && isPublicRunMessage(last, chatEvent.values.runId)) {
-          yield { type: 'assistant.delta', messageId: last.id, node: null, text };
-          assistantReply += text;
+    if (mode === 'messages') continue;
+    const payload = readRecord(data);
+    if (!payload) continue;
+    if (mode === 'custom') {
+      if (typeof payload.name !== 'string') continue;
+      if (payload.name === SUBAGENT_OPERATIONS_EVENT) {
+        const operations = readDelegationOperations(payload.data);
+        if (operations) observer.acceptDelegationOperations?.(operations);
+      } else {
+        const authorization = projectGlobalPolicyAuthorization(payload.name, payload.data, requestId, sequence);
+        if (authorization) emitEvent(authorization);
+        else {
+          const notice = toolAuthorizationNotice(payload.name, payload.data);
+          if (notice) emitEvent(agentSystemNoticeEvent(requestId, notice));
         }
       }
-      yield* projectMainToolCalls(chatEvent.values, messages, seenMessages, openToolCalls, receivedInitialValues);
-      for (const message of messages) {
-        const id = readRecord(message)?.id;
-        if (typeof id === 'string') seenMessages.add(id);
+      continue;
+    }
+    if (mode === 'values') {
+      if (namespace.length || Array.isArray(payload.__interrupt__)) continue;
+      runId = payload.runId;
+      if (!initialized) {
+        // On resume, the existing delegation is already visible and only needs settlement.
+        const last = readNodeMessages(payload).at(-1);
+        if (last?.id && isPublicRunMessage(last, runId)) {
+          for (const call of readMessageToolCalls(last)) openToolCalls.set(call.id, last.id);
+        }
       }
-      receivedInitialValues = true;
+      initialized = true;
+      if (Array.isArray(payload.messages)) result.messages = payload.messages;
+      if (planChanged) observer.onPlan(projectCurrentPlan(payload));
+      planChanged = false;
+      continue;
     }
-    yield chatEvent;
-  }
-}
 
-function* projectMainToolCalls(
-  values: Record<string, unknown>,
-  messages: readonly unknown[],
-  seenMessages: ReadonlySet<string>,
-  openToolCalls: Map<string, string>,
-  announce: boolean,
-): Generator<RootStreamChatEvent> {
-  const results = readToolResults(messages);
-  function* settle(): Generator<RootStreamChatEvent> {
-    for (const [callId, messageId] of openToolCalls) {
-      const result = results.get(callId);
-      if (!result) continue;
-      openToolCalls.delete(callId);
-      yield { type: 'tool_call.settled', messageId, callId, ...result };
+    if (Array.isArray(payload.__interrupt__)) {
+      if (!namespace.length && payload.__interrupt__.length) result.interrupts = payload.__interrupt__;
+      continue;
+    }
+    if (readRecord(payload.__metadata__)?.cached === true) continue;
+    if (namespace.length) {
+      if (!inCapability || namespace.length !== 1) continue;
+      // Middleware may return the whole history as its write; the model node only writes its new output.
+      for (const message of readNodeMessages(payload.model_request)) {
+        if (!AIMessage.isInstance(message) || !message.id || isSyntheticAgentMessage(message)) continue;
+        const text = readMessageText(message);
+        if (text) emitEvent({ type: 'subagent.message.completed', requestId, namespace, messageId: message.id, text });
+      }
+      continue;
+    }
+
+    for (const [node, state] of Object.entries(payload)) {
+      if (node !== 'entryAnswer' && node !== 'runSupervisor' && node !== 'capability') continue;
+      planChanged = true;
+      // A normally completed Entry subgraph may return its full state. Only its
+      // current-run suffix is relevant; a Command handoff is already incremental.
+      // Do not publish Entry model tokens: text can precede a routing call.
+      let messages = readNodeMessages(state);
+      if (node === 'entryAnswer') {
+        let index = messages.length;
+        while (index > 0 && isPublicRunMessage(messages[index - 1], runId)) index--;
+        messages = messages.slice(index);
+      }
+      for (const message of messages) {
+        for (const [callId, settlement] of readToolResults([message])) {
+          const messageId = openToolCalls.get(callId);
+          if (!messageId) continue;
+          openToolCalls.delete(callId);
+          emitEvent({ type: 'tool_call.settled', requestId, messageId, callId, ...settlement });
+        }
+        if (!AIMessage.isInstance(message) || !message.id || !isPublicRunMessage(message, runId)) continue;
+        const toolCalls = readMessageToolCalls(message);
+        const text = readMessageText(message);
+        if (toolCalls.length) {
+          emitEvent({ type: 'message.tool_calls', requestId, messageId: message.id, text, toolCalls });
+          for (const call of toolCalls) openToolCalls.set(call.id, message.id);
+        } else if (text) {
+          // Keep the live Session message identity for terminal settlement.
+          result.visibleReply = { messageId: message.id, text: (result.visibleReply?.text ?? '') + text };
+          emitEvent({ type: 'message.delta', requestId, messageId: message.id, role: 'assistant', text });
+        }
+      }
     }
   }
-  // Earlier calls end before the message after them begins.
-  yield* settle();
-  for (const message of messages as BaseMessage[]) {
-    const toolCalls = readMessageToolCalls(message);
-    if (!message.id || !toolCalls.length || !isPublicRunMessage(message, values.runId)) continue;
-    if (announce && !seenMessages.has(message.id)) {
-      yield { type: 'tool_calls.message', messageId: message.id, text: readMessageText(message), toolCalls };
-      for (const call of toolCalls) openToolCalls.set(call.id, message.id);
-    } else if (!announce) {
-      for (const call of toolCalls) if (!results.has(call.id)) openToolCalls.set(call.id, message.id);
-    }
-  }
-  yield* settle();
 }

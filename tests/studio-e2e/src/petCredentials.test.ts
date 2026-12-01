@@ -140,7 +140,7 @@ test('real graph review/resume injects the running Pet\'s credential only at She
       toolkitInventory: new HostToolkitInventoryStore(inventory), checkpointer, sessionStatePath: runtimeConfig.tuiSessionPath,
       graphService: {
         readThreadState: (setup: AgentChannelSetup) => graph.readThreadState(withModels(setup)),
-        streamEvents: (setup: AgentChannelSetup, resume?: InterruptResume) => graph.streamEvents(withModels(setup), resume),
+        stream: (setup: AgentChannelSetup, resume?: InterruptResume) => graph.stream(withModels(setup), resume),
         settleAbortedRun: (setup: AgentChannelSetup) => graph.settleAbortedRun(withModels(setup)),
       } as HostGraphService,
     });

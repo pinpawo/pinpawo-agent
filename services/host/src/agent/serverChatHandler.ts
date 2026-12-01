@@ -7,9 +7,6 @@ import {
 } from '../wire/protocol';
 import { projectPendingInterrupt } from '../conversation/pendingInterruptProjection';
 import {
-  type StreamToolsPayload,
-} from './agentStreamEvents';
-import {
   runAgentSessionTurn,
   type AgentSessionTurnRequest,
 } from './chatSessionAdapter';
@@ -19,7 +16,7 @@ import {
   type InflightOperationRun,
 } from '../inflightOperationRun';
 import { InflightRequestController } from '../inflightRequestController';
-import { emitToolOperationEvent } from '../serverOperationEvents';
+import { projectToolOperationEvent } from '../serverOperationEvents';
 import { HostGraphService } from './agentGraphService';
 import {
   ServerTuiSessionService,
@@ -495,10 +492,7 @@ export class ServerChatHandler {
           if (event.type === 'interrupt.requested' && wasSubmitted(event.pendingInterrupt.interruptId)) return;
           this.publishRuntimeEvent(peer, event);
         },
-        emitToolEvent: (event) => {
-          if (!isCurrent()) return;
-          this.sendStreamToolOperationEvent(peer, inflight, event);
-        },
+        projectToolEvent: (payload) => projectToolOperationEvent({ run: inflight, payload }),
         acceptDelegationOperations: (operations) => {
           if (!isCurrent()) return;
           overlayInflightDelegationOperations(inflight, operations);
@@ -562,18 +556,5 @@ export class ServerChatHandler {
     } finally {
       invocation.settle();
     }
-  }
-
-  private sendStreamToolOperationEvent(
-    peer: ServerPeer,
-    inflight: InflightRequest,
-    payload: StreamToolsPayload,
-  ) {
-    emitToolOperationEvent({
-      run: inflight,
-      payload,
-      // Trusted local peer: include raw input/output so the UI can render diffs etc.
-      emit: (event) => this.publishRuntimeEvent(peer, event),
-    });
   }
 }

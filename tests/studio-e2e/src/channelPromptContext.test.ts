@@ -77,7 +77,7 @@ Pet identity marker: ${petMarker}
       checkpointer: new FileSaver(runtimeConfig.checkpointPath), sessionStatePath: runtimeConfig.tuiSessionPath,
       graphService: {
         readThreadState: (setup: AgentChannelSetup) => graph.readThreadState(modelSetup(setup)),
-        streamEvents: (setup: AgentChannelSetup) => graph.streamEvents(modelSetup(setup)),
+        stream: (setup: AgentChannelSetup) => graph.stream(modelSetup(setup)),
       } as never,
       }));
     }

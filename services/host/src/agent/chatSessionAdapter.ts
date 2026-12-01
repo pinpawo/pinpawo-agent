@@ -306,10 +306,10 @@ export async function runAgentSessionTurn(
   }
 
   const finalThreadState = await graphService.readThreadState(setup);
-  emitCurrentPlan(finalThreadState.currentPlan ?? null);
   if (!isCurrent()) {
     return { status: 'interrupted' };
   }
+  emitCurrentPlan(finalThreadState.currentPlan ?? null);
 
   const { messages: finalMessages, interrupts, visibleReply } = streamResult;
   const finalUsage = finalThreadState.sessionTokenUsage ?? latestSessionUsage ?? readRunTokenUsage({
@@ -344,7 +344,7 @@ export async function runAgentSessionTurn(
   emitEvent({
     type: 'message.completed',
     requestId,
-    messageId: visibleReply?.messageId ?? requestId,
+    messageId: visibleReply?.messageId ?? (finalReply && finalMessage ? readMessageId(finalMessage) : null) ?? requestId,
     role: 'assistant',
     text: finalReply,
     resultReferences: finalReply ? readReplyResultReferences(

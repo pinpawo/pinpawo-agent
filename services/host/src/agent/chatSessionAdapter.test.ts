@@ -147,6 +147,37 @@ test('runAgentSessionTurn drains a superseded graph stream before terminalizatio
   assert.deepEqual(await run, { status: 'interrupted' });
 });
 
+test('runAgentSessionTurn does not publish a final plan if cancelled while reading it', async () => {
+  const events: AgentRuntimeEvent[] = [];
+  const controller = new AbortController();
+  let reads = 0;
+  const result = await runAgentSessionTurn({
+    request: { kind: 'user_message', requestId: 'req-1', message: 'hello' },
+    setup: { graphConfig: {}, input: { messages: [] } } as unknown as AgentChannelSetup,
+    graphService: {
+      async readThreadState() {
+        const initial = ++reads === 1;
+        if (!initial) controller.abort();
+        return {
+          messages: [], pendingInterrupt: null, acceptsResume: false,
+          currentPlan: initial ? null : {
+            items: [{ id: 'task-1', capability: 'explore', task: 'Inspect code', status: 'pending' }],
+          },
+        };
+      },
+      async stream() {
+        return (async function* () {})();
+      },
+    },
+    isCurrent: () => !controller.signal.aborted,
+    emitEvent: (event) => events.push(event),
+  });
+
+  assert.equal(reads, 2);
+  assert.deepEqual(result, { status: 'interrupted' });
+  assert.deepEqual(events, []);
+});
+
 test('runAgentSessionTurn sources tool operations from the root protocol stream, not the callback', async () => {
   const emittedTools: StreamToolsPayload[] = [];
   const emittedEvents: unknown[] = [];
@@ -229,7 +260,7 @@ test('runAgentSessionTurn falls back to checkpoint reply and its structured refe
     new HumanMessage('hello'),
     ...withDeliveryCalls([createDeliveryResult({ sourceLane: 'capability:general', delegationId: 'd1',
       runId: 'r1', deliveryId: 'delivery', task: 'Inspect', result: 'Evidence', createdAt: '2026-09-27T00:00:00Z' })]),
-    new AIMessage({ content: 'checkpoint answer', additional_kwargs: { pinpawo: { runId: 'r1' },
+    new AIMessage({ id: 'persisted-reply', content: 'checkpoint answer', additional_kwargs: { pinpawo: { runId: 'r1' },
       deliverables: [{ uri: 'artifact://workspace/session/report.txt', title: 'Report' }] } }),
   ];
   const setup = {
@@ -274,6 +305,8 @@ test('runAgentSessionTurn falls back to checkpoint reply and its structured refe
       event.type === 'message.completed',
   ) ?? null;
   assert.equal(completed?.text, 'checkpoint answer');
+  assert.equal(completed?.messageId, finalMessages.at(-1)?.id);
+  assert.equal(completed?.requestId, 'req-1');
   assert.deepEqual(completed?.resultReferences, [{ id: 'delivery', title: 'Inspect', text: 'Evidence' }]);
   assert.deepEqual(completed?.deliverables, [{ uri: 'artifact://workspace/session/report.txt', title: 'Report' }]);
 });

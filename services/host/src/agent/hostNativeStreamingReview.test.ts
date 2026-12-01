@@ -84,7 +84,7 @@ for (const decision of ['respond', 'reject'] as const) {
     const initial = await runAgentSessionTurn({
       request: { kind: 'user_message', requestId: 'first', message: 'Inspect.' },
       setup: makeSetup(), graphService: new HostGraphService(), isCurrent: () => true,
-      emitEvent: (event) => observed.push(event), emitToolEvent: () => {},
+      emitEvent: (event) => observed.push(event),
     });
     assert.equal(initial.status, 'waiting');
     assert.ok(initial.pendingInterrupt.interruptId);
@@ -103,7 +103,7 @@ for (const decision of ['respond', 'reject'] as const) {
         }] },
       } },
       setup: restartedSetup, graphService: restartedService, isCurrent: () => true,
-      emitEvent: (event) => observed.push(event), emitToolEvent: () => {},
+      emitEvent: (event) => observed.push(event),
     });
     assert.equal(toolRuns, 0);
     assert.equal(calls, decision === 'respond' ? 2 : 1);

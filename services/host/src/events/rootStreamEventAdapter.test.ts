@@ -4,7 +4,20 @@ import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { Annotation, END, GraphInterrupt, MessagesAnnotation, START, StateGraph } from '@langchain/langgraph';
 import { FakeListChatModel } from '@langchain/core/utils/testing';
 import { setAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages';
-import { adaptRootStream, rootStreamModes, type RootGraphChunk, type RootStreamChatEvent } from './rootStreamEventAdapter';
+import type { AgentRuntimeEvent } from '@pinpawo/agent-session';
+import type { StreamToolsPayload } from '../agent/agentStreamEvents';
+import { consumeRootStream, rootStreamModes, type RootGraphChunk, type RootStreamResult } from './rootStreamEventAdapter';
+
+async function observe(chunks: AsyncIterable<RootGraphChunk>) {
+  const events: AgentRuntimeEvent[] = [];
+  const tools: StreamToolsPayload[] = [];
+  const result: RootStreamResult = { messages: [], visibleReply: null, interrupts: null };
+  await consumeRootStream(chunks, {
+    requestId: 'req', isCurrent: () => true, emitEvent: (event) => events.push(event),
+    projectToolEvent: (event) => { tools.push(event); }, onPlan: () => {},
+  }, result);
+  return { events, tools, result };
+}
 
 test('committed Supervisor reply publishes once with its identity while private streams and old history stay hidden', async () => {
   const state = Annotation.Root({ ...MessagesAnnotation.spec, runId: Annotation<string>() });
@@ -22,12 +35,11 @@ test('committed Supervisor reply publishes once with its identity while private 
     setAgentMessageMetadata(new AIMessage({ id: 'old-reply', content: 'Ready to publish.' }), { runId: 'current' }),
     new HumanMessage('Proceed'),
   ] }, { streamMode: [...rootStreamModes], subgraphs: true });
-  const events: RootStreamChatEvent[] = [];
-  for await (const event of adaptRootStream(run)) events.push(event);
-  assert.deepEqual(events.filter(e => e.type === 'assistant.delta'), [
-    { type: 'assistant.delta', messageId: 'final-reply', text: 'Ready to publish.' },
+  const { events } = await observe(run);
+  assert.deepEqual(events.filter(e => e.type === 'message.delta'), [
+    { type: 'message.delta', requestId: 'req', role: 'assistant', messageId: 'final-reply', text: 'Ready to publish.' },
   ]);
-  assert.equal(events.some(e => e.type === 'subagent.message'), false);
+  assert.equal(events.some(e => e.type === 'subagent.message.completed'), false);
 });
 
 test('main tool calls reach the conversation as messages and settle, including calls open when a run resumes', async () => {
@@ -43,14 +55,13 @@ test('main tool calls reach the conversation as messages and settle, including c
   const run = await graph.stream({ runId: 'current', messages: [
     new HumanMessage('Proceed'), call('done'), result('done'), call('open'),
   ] }, { streamMode: [...rootStreamModes], subgraphs: true });
-  const events: RootStreamChatEvent[] = [];
-  for await (const event of adaptRootStream(run)) events.push(event);
+  const { events } = await observe(run);
   // A call ends before the message after it begins, even when one snapshot carries both.
-  assert.deepEqual(events.filter(e => e.type === 'tool_calls.message' || e.type === 'tool_call.settled'), [
-    { type: 'tool_call.settled', messageId: 'open', callId: 'call:open', status: 'completed' },
-    { type: 'tool_calls.message', messageId: 'new', text: 'Looking it up.',
+  assert.deepEqual(events.filter(e => e.type === 'message.tool_calls' || e.type === 'tool_call.settled'), [
+    { type: 'tool_call.settled', requestId: 'req', messageId: 'open', callId: 'call:open', status: 'completed' },
+    { type: 'message.tool_calls', requestId: 'req', messageId: 'new', text: 'Looking it up.',
       toolCalls: [{ id: 'call:new', name: 'lookup', args: { q: 'new' } }] },
-    { type: 'tool_call.settled', messageId: 'new', callId: 'call:new', status: 'failed', error: 'No plan item to run.' },
+    { type: 'tool_call.settled', requestId: 'req', messageId: 'new', callId: 'call:new', status: 'failed', error: 'No plan item to run.' },
   ]);
 
 });
@@ -80,11 +91,39 @@ test('Capability progress uses committed child messages and native tool events',
     yield [child, 'updates', { __interrupt__: pause.interrupts }];
     yield [[], 'updates', { __interrupt__: pause.interrupts }];
   }
-  const events: RootStreamChatEvent[] = [];
-  for await (const event of adaptRootStream(chunks())) events.push(event);
-  assert.deepEqual(events.filter(e => e.type === 'tool').map(e => e.data.event),
+  const { events, tools, result } = await observe(chunks());
+  assert.deepEqual(tools.map(e => e.event),
     ['on_tool_start', 'on_tool_end', 'on_tool_error']);
-  assert.deepEqual(events.filter(e => e.type === 'subagent.message').map(e => [e.messageId, e.text]),
+  assert.deepEqual(events.filter(e => e.type === 'subagent.message.completed').map(e => [e.messageId, e.text]),
     [['first-child', 'Observed.'], ['second-child', 'Observed.']]);
-  assert.equal(events.filter(e => e.type === 'interrupt').length, 1);
+  assert.deepEqual(result.interrupts, pause.interrupts);
+});
+
+test('tool progress uses the Session event sink and superseded turns drain without publishing', async () => {
+  const events: AgentRuntimeEvent[] = [];
+  let current = true;
+  let drained = false;
+  let projectedTools = 0;
+  const namespace = ['capability:invocation', 'tools:step'];
+  async function* chunks(): AsyncGenerator<RootGraphChunk> {
+    yield [namespace, 'tools', { event: 'on_tool_start', name: 'probe' }];
+    current = false;
+    yield [namespace, 'tools', { event: 'on_tool_end', name: 'probe' }];
+    drained = true;
+  }
+  await consumeRootStream(chunks(), {
+    requestId: 'req',
+    isCurrent: () => current,
+    emitEvent: (event) => events.push(event),
+    projectToolEvent: () => {
+      projectedTools++;
+      return { type: 'operation', requestId: 'req', phase: 'started', operation: { kind: 'probe' } };
+    },
+    onPlan: () => {},
+  }, { messages: [], visibleReply: null, interrupts: null });
+  assert.deepEqual(events, [
+    { type: 'operation', requestId: 'req', phase: 'started', operation: { kind: 'probe' } },
+  ]);
+  assert.equal(projectedTools, 1);
+  assert.equal(drained, true);
 });

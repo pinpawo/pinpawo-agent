@@ -1,8 +1,9 @@
+import type { AgentMessageDeltaEvent } from '@pinpawo/agent-session';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
-import { adaptRootStream } from '../events/rootStreamEventAdapter';
+import { consumeRootStream } from '../events/rootStreamEventAdapter';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { MemorySaver, interrupt } from '@langchain/langgraph';
 import { buildOrchestratorRunInput, buildReviewSpec, compileAgentRegistry, getAgentRuntimeContext, createOrchestratorGraph, defineInstructionDocument, runAgent, type AgentModels, type OrchestratorGraph, type RunSupervisorRunner } from '@pinpawo/pet-agent';
@@ -351,10 +352,11 @@ test('a direct Entry reply publishes once and agrees with the committed conversa
     graphConfig: { models: { act: new Entry({}) }, checkpoint: new MemorySaver() },
     input: { messages: [new HumanMessage('Reply.')], threadId: 'direct-entry' },
   };
-  const replies = [];
-  for await (const item of adaptRootStream(await graphService.stream(setup))) {
-    if (item.type === 'assistant.delta') replies.push(item);
-  }
-  assert.deepEqual(replies, [{ type: 'assistant.delta', messageId: 'direct-reply', text: 'First second.' }]);
+  const replies: AgentMessageDeltaEvent[] = [];
+  await consumeRootStream(await graphService.stream(setup), {
+    requestId: 'req', isCurrent: () => true, onPlan: () => {},
+    emitEvent: (event) => { if (event.type === 'message.delta') replies.push(event); },
+  }, { messages: [], visibleReply: null, interrupts: null });
+  assert.deepEqual(replies, [{ type: 'message.delta', requestId: 'req', role: 'assistant', messageId: 'direct-reply', text: 'First second.' }]);
   assert.equal((await graphService.readThreadState(setup)).messages.at(-1)?.text, 'First second.');
 });

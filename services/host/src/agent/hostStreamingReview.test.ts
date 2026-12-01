@@ -12,8 +12,7 @@ import { buildReviewSpec, compileAgentRegistry, defineInstructionDocument, mainC
 import { withScriptedDelegation } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { FileSaver } from '../fileSaver';
 import { HostGraphService } from './agentGraphService';
-import { projectCurrentPlan } from '../conversation/currentPlanProjection';
-import { adaptRootStream } from '../events/rootStreamEventAdapter';
+import { consumeRootStream } from '../events/rootStreamEventAdapter';
 import type { AgentChannelSetup } from './agentChannel';
 
 for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
@@ -91,13 +90,16 @@ for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
     const livePlanStatuses: string[] = [];
     const consume = async (service: HostGraphService, setup: AgentChannelSetup, resume?: { interruptId: string; value: unknown }) => {
       const stream = await service.stream(setup, resume);
-      for await (const item of adaptRootStream(stream)) {
-        if (item.type === 'assistant.delta' || item.type === 'subagent.message') observed.push(item);
-        if (item.type === 'values' && item.planChanged) {
-          for (const step of projectCurrentPlan(item.values)?.items ?? []) livePlanStatuses.push(step.status);
-        }
-        if (item.type === 'tool') operations.push(`${item.data.event}:${item.data.name}`);
-      }
+      await consumeRootStream(stream, {
+        requestId: 'req', isCurrent: () => true,
+        emitEvent: (event) => {
+          if (event.type === 'message.delta' || event.type === 'subagent.message.completed') observed.push(event);
+        },
+        onPlan: (plan) => {
+          for (const step of plan?.items ?? []) livePlanStatuses.push(step.status);
+        },
+        projectToolEvent: (event) => { operations.push(`${event.event}:${event.name}`); },
+      }, { messages: [], visibleReply: null, interrupts: null });
     };
     await consume(new HostGraphService(), makeSetup());
     const restartedService = new HostGraphService();
@@ -136,7 +138,7 @@ for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
       assert.ok(result, 'the rejected action must have a matching tool result');
       assert.match(String(result.content), /Use read-only/);
     }
-    assert.equal(observed.filter(item => item.type === 'subagent.message' && item.text === 'Visible text.').length, 1);
+    assert.equal(observed.filter(item => item.type === 'subagent.message.completed' && item.text === 'Visible text.').length, 1);
     if (decision === 'respond') {
       const freshHost = new HostGraphService();
       const original = makeSetup();

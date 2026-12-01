@@ -1,13 +1,11 @@
+import type { AgentOperationEvent } from '@pinpawo/agent-session';
 import { isHumanReviewInterrupt } from '@pinpawo/pet-agent';
 import type { StreamToolsPayload } from './agent/agentStreamEvents';
-import type { AgentOperationEvent } from '@pinpawo/agent-session';
 import {
   acceptInflightToolEvent,
-  emitInflightOperationEvent,
   type InflightOperationRun,
 } from './inflightOperationRun';
 
-type EmitEvent = (event: AgentOperationEvent) => void;
 type Log = (message: string) => void;
 
 function maybeTrimForLog(value: string | undefined, max = 300) {
@@ -67,13 +65,12 @@ export function isHumanReviewInterruptError(value: unknown): boolean {
   });
 }
 
-export function emitToolOperationEvent(options: {
+export function projectToolOperationEvent(options: {
   run: InflightOperationRun;
   payload: StreamToolsPayload;
-  emit: EmitEvent;
   log?: Log;
 }) {
-  const { run, payload, emit, log = console.log } = options;
+  const { run, payload, log = console.log } = options;
   const event = acceptInflightToolEvent(run, payload);
 
   if (event.phase === 'failed' && isHumanReviewInterruptError(payload.error)) {
@@ -84,14 +81,12 @@ export function emitToolOperationEvent(options: {
         input: event.raw?.input,
       },
     };
-    emitInflightOperationEvent(interruptedEvent, emit);
     log(`[chat-host] operation_interrupted requestId=${run.requestId} kind=${interruptedEvent.operation.kind}`);
     return interruptedEvent;
   }
 
   const input = event.raw?.input !== undefined ? stringifyLogValue(event.raw.input) : undefined;
   const error = event.raw?.error !== undefined ? stringifyLogValue(event.raw.error) : undefined;
-  emitInflightOperationEvent(event, emit);
 
   log(
     `[chat-host] operation_${event.phase} requestId=${run.requestId} kind=${event.operation.kind}`

@@ -79,7 +79,6 @@ test('runAgentSessionTurn waits for the graph stream before collecting checkpoin
     graphService: graphService as unknown as HostGraphService,
     isCurrent: () => true,
     emitEvent: () => undefined,
-    emitToolEvent: () => undefined,
   }).then((result) => {
     settled = true;
     return result;
@@ -133,7 +132,6 @@ test('runAgentSessionTurn drains a superseded graph stream before terminalizatio
       return currentChecks === 1;
     },
     emitEvent: () => undefined,
-    emitToolEvent: () => undefined,
   }).then((result) => {
     settled = true;
     return result;
@@ -193,7 +191,7 @@ test('runAgentSessionTurn sources tool operations from the root protocol stream,
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: (event) => {
+    projectToolEvent: (event) => {
       emittedTools.push(event);
     },
   });
@@ -267,7 +265,6 @@ test('runAgentSessionTurn falls back to checkpoint reply and its structured refe
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: () => {},
   });
 
   assert.deepEqual(result, { status: 'completed', reply: 'checkpoint answer' });
@@ -324,7 +321,6 @@ test('runAgentSessionTurn replaces the current plan from root values and clears 
     graphService: graphService as unknown as HostGraphService,
     isCurrent: () => true,
     emitEvent: (event) => emittedEvents.push(event),
-    emitToolEvent: () => {},
   });
 
   const plans = emittedEvents.filter((event): event is Extract<AgentRuntimeEvent, { type: 'plan.updated' }> =>
@@ -432,7 +428,7 @@ test('runAgentSessionTurn projects global policy authorization as completed oper
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: (event) => {
+    projectToolEvent: (event) => {
       emittedTools.push(event);
     },
   });
@@ -521,7 +517,7 @@ test('runAgentSessionTurn emits one completed subagent block per child model mes
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: (event) => {
+    projectToolEvent: (event) => {
       emittedTools.push(event);
     },
   });
@@ -579,7 +575,6 @@ test('runAgentSessionTurn merges subagent_operations announcements through accep
     graphService: graphService as unknown as HostGraphService,
     isCurrent: () => true,
     emitEvent: () => {},
-    emitToolEvent: () => {},
     acceptDelegationOperations: (operations) => {
       accepted.push(operations);
     },
@@ -650,7 +645,6 @@ test('runAgentSessionTurn projects review interrupts to public interaction contr
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: () => {},
   });
 
   assert.equal(result.status, 'waiting');
@@ -703,7 +697,6 @@ test('runAgentSessionTurn resumes explicit response after state update clears in
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: () => {},
   });
 
   assert.deepEqual(result, { status: 'completed', reply: 'approved' });
@@ -768,7 +761,6 @@ test('runAgentSessionTurn reports waiting_human when a resume raises a new revie
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: () => {},
   });
 
   assert.equal(result.status, 'waiting');
@@ -812,7 +804,6 @@ test('runAgentSessionTurn rejects when graph execution fails during a resume', a
       graphService: graphService as unknown as HostGraphService,
       isCurrent: () => true,
       emitEvent: () => {},
-      emitToolEvent: () => {},
     }),
     /resume failed/,
   );
@@ -857,7 +848,6 @@ test('runAgentSessionTurn allows a user message after an aborted non-review run 
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: () => {},
   });
 
   assert.deepEqual(result, { status: 'completed', reply: 'continued after abort' });
@@ -898,7 +888,6 @@ test('runAgentSessionTurn rejects stale resume with user-facing message', async 
       graphService: graphService as unknown as HostGraphService,
       isCurrent: () => true,
       emitEvent: () => {},
-      emitToolEvent: () => {},
     }),
     (error: unknown) => error instanceof AgentNoticeError && error.notice.code === 'interrupt_closed',
   );
@@ -961,7 +950,6 @@ test('runAgentSessionTurn does not map pending review free text to review respon
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: () => {},
     prepareUserMessage: async () => {
       preparedUserMessages += 1;
       return new HumanMessage('must not be admitted');
@@ -1013,7 +1001,6 @@ test('runAgentSessionTurn degrades a GraphRecursionError to a completed 待续�
     graphService: graphService as unknown as HostGraphService,
     isCurrent: () => true,
     emitEvent: (event) => { emittedEvents.push(event); },
-    emitToolEvent: () => {},
   });
 
   assert.equal(result.status, 'completed');
@@ -1050,7 +1037,6 @@ test('an Entry routing preamble cannot replace the graph step-limit notice', asy
     graphService: graphService as unknown as HostGraphService,
     isCurrent: () => true,
     emitEvent: (event) => events.push(event),
-    emitToolEvent: () => {},
   });
   assert.equal(result.status, 'completed');
   assert.match(result.status === 'completed' ? result.reply : '', /步数已达上限/);
@@ -1084,7 +1070,6 @@ test('runAgentSessionTurn keeps the streamed reply when GraphRecursionError fire
     graphService: graphService as unknown as HostGraphService,
     isCurrent: () => true,
     emitEvent: (event) => { emittedEvents.push(event); },
-    emitToolEvent: () => {},
   });
 
   assert.deepEqual(result, { status: 'completed', reply: '部分进度' });
@@ -1116,7 +1101,6 @@ test('runAgentSessionTurn rethrows non-recursion errors from the stream', async 
       graphService: graphService as unknown as HostGraphService,
       isCurrent: () => true,
       emitEvent: () => {},
-      emitToolEvent: () => {},
     }),
     /some other failure/,
   );
@@ -1172,7 +1156,6 @@ test('runAgentSessionTurn omits token usage when provider usage is unavailable',
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: () => {},
   });
 
   assert.deepEqual(result, { status: 'completed', reply: '这里是回执。' });
@@ -1252,7 +1235,6 @@ test('runAgentSessionTurn emits provider token usage from new state messages', a
     emitEvent: (event) => {
       emittedEvents.push(event);
     },
-    emitToolEvent: () => {},
   });
 
   const completed = (emittedEvents as AgentRuntimeEvent[])
@@ -1283,7 +1265,7 @@ test('runAgentSessionTurn refuses an unknown interrupt emitted by a graph', asyn
   await assert.rejects(runAgentSessionTurn({
     request: { kind: 'resume', requestId: 'r', resume: { interruptId: 'review', value: { action: 'cancel' } } },
     setup, graphService: graphService as unknown as HostGraphService,
-    isCurrent: () => true, emitEvent: event => events.push(event), emitToolEvent: () => {},
+    isCurrent: () => true, emitEvent: event => events.push(event),
   }), UnknownInterruptPayloadError);
 
   assert.equal(events.some(event => event.type === 'interrupt.requested'), false);
@@ -1311,7 +1293,7 @@ test('committed Supervisor reply uses one message identity for delta and complet
   const result = await runAgentSessionTurn({
     request: { kind: 'user_message', requestId: 'req-supervisor', message: 'Inspect' }, setup,
     graphService: graphService as unknown as HostGraphService,
-    isCurrent: () => true, emitEvent: event => { emittedEvents.push(event); }, emitToolEvent: () => {},
+    isCurrent: () => true, emitEvent: event => { emittedEvents.push(event); },
   });
   assert.deepEqual(result, { status: 'completed', reply: 'Inspection\ncomplete.' });
   const messages = emittedEvents.filter(e => e.type === 'message.delta' || e.type === 'message.completed');
@@ -1340,7 +1322,7 @@ test('final reply accepts a new public AI question but excludes tools, private w
         readThreadState: async () => ({ messages: [old], pendingInterrupt: null, acceptsResume: false }),
         stream: () => (async function* () { yield graphChunk('values', { messages: [message] }); })(),
       } as unknown as HostGraphService,
-      isCurrent: () => true, emitEvent: event => events.push(event), emitToolEvent: () => {},
+      isCurrent: () => true, emitEvent: event => events.push(event),
     });
     assert.deepEqual(result, { status: 'completed', reply });
     const completed = events.find(event => event.type === 'message.completed');
@@ -1378,7 +1360,7 @@ test('live reply references survive FileSaver deserialization in the production 
         },
         stream: (setup: AgentChannelSetup) => graph.stream({ messages: setup.input.messages }, { ...config, streamMode: ['updates', 'values', 'tools', 'custom', 'messages'], subgraphs: true }),
       } as unknown as HostGraphService,
-      isCurrent: () => true, emitEvent: event => events.push(event), emitToolEvent: () => {},
+      isCurrent: () => true, emitEvent: event => events.push(event),
     });
     assert.notEqual(persistedReply, reply);
     assert.equal((persistedReply as AIMessage).id, reply.id);
@@ -1408,7 +1390,7 @@ test('native multi-block final reply agrees across committed delta and completio
         yield graphChunk('values', { messages: [reply], runId: 'native-run' });
       })(),
     } as unknown as HostGraphService,
-    isCurrent: () => true, emitEvent: event => events.push(event), emitToolEvent: () => {},
+    isCurrent: () => true, emitEvent: event => events.push(event),
   });
   assert.deepEqual(result, { status: 'completed', reply: 'Hello world' });
   const visible = events.filter(event => event.type === 'message.delta' || event.type === 'message.completed');

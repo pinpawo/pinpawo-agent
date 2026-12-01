@@ -5,6 +5,8 @@ export type StudioPetDefinition = {
   definitionId: string;
   /** The definition's default display name. */
   name: string;
+  /** Whether an instance can replace this definition's default responsibility. */
+  supportsResponsibilityOverride?: boolean;
 };
 
 /** One Pet instance as Studio records it. Its `petId` is the only id work is addressed to. */
@@ -38,4 +40,4 @@ export type StudioPetRuntime = {
 };
 
 /** Build the runtime for one Pet from its definition. Called once per Pet per Studio run. */
-export type StudioPetAssembler = (pet: StudioPetRegistration) => Promise<StudioPetRuntime>;
+export type StudioPetAssembler = (pet: StudioPetRegistration & { responsibility?: string }) => Promise<StudioPetRuntime>;

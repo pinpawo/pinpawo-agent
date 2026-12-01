@@ -322,12 +322,14 @@ test('HTTP Plugin manages Pets through Studio and maps Pet errors to statuses', 
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 
-  const created = await send('/pets', { petId: 'dev-a', definitionId: 'developer', name: 'Dev A', channelId: 'channel-one' });
+  const input = { petId: 'dev-a', definitionId: 'developer', name: 'Dev A', channelId: 'channel-one', responsibility: 'Maintain the TS migration.' };
+  const created = await send('/pets', input);
   assert.equal(created.status, 201);
   const createdPet = (await created.json()).pet;
   assert.equal(createdPet.petId, 'dev-a');
   assert.equal(createdPet.channelId, 'channel-one');
-  assert.deepEqual(calls[0], ['create', { petId: 'dev-a', definitionId: 'developer', name: 'Dev A', channelId: 'channel-one' }]);
+  assert.equal('responsibility' in createdPet, false);
+  assert.deepEqual(calls[0], ['create', input]);
   assert.equal((await send('/pets', { petId: 'dev-a', definitionId: 'developer', name: 'Again', channelId: 'channel-one' })).status, 409);
   assert.equal((await send('/pets/rename', { petId: 'ghost', name: 'X' })).status, 404);
   assert.deepEqual(calls.map(([action]) => action), ['create', 'create', 'rename']);

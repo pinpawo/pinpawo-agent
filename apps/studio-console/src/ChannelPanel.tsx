@@ -65,6 +65,7 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
   const [lifecycleStatus, setLifecycleStatus] = useState('');
   const [body, setBody] = useState('');
   const [joiningPet, setJoiningPet] = useState('');
+  const [petResponsibility, setPetResponsibility] = useState('');
   const [joiningHuman, setJoiningHuman] = useState('');
   const [queues, setQueues] = useState<DispatchQueue[]>([]);
   const [queueError, setQueueError] = useState('');
@@ -219,7 +220,7 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
     // The loader only reruns when the selection changes, so the open Channel keeps its view.
     if (id === selected) { setNavigationOpen(false); return; }
     setSelected(id); setContext(null); setMessages([]); setSessions([]); updateHeld(null);
-    setReply(undefined); setBody(''); setError(''); setMemberError(''); setLifecycleStatus(''); setJoiningHuman('');
+    setReply(undefined); setBody(''); setError(''); setMemberError(''); setLifecycleStatus(''); setJoiningHuman(''); setPetResponsibility('');
     setPromptEditing(false); setPromptDraft(''); setPromptError('');
     setHighlightedMessage(''); setNavigationOpen(false);
     followLatest.current = true; setAtLatest(true);
@@ -483,17 +484,21 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
             </li>;
           })}</ul>
           <div className="channel-member-adders">
-            {!clientMode && <form className="channel-member-add" onSubmit={event => {
+            {!clientMode && <form className="channel-member-add channel-member-add-pet" onSubmit={event => {
               event.preventDefault();
               if (definitionToAdd) void submit(async () => {
-                await post('/pets', channelPetCreateInput(selected, definitionToAdd, clientMode));
+                await post('/pets', channelPetCreateInput(selected, definitionToAdd, clientMode, undefined, petResponsibility));
+                setPetResponsibility('');
               }, message => setMemberError(message + ' Check members before creating another instance.'));
             }}>
-              <select aria-label="Pet definition" disabled={pending || !definitions.length} value={definitionToAdd?.definitionId ?? ''} onChange={event => setJoiningPet(event.target.value)}>
+              <select aria-label="Pet definition" disabled={pending || !definitions.length} value={definitionToAdd?.definitionId ?? ''} onChange={event => { setJoiningPet(event.target.value); setPetResponsibility(''); }}>
                 {!definitions.length && <option value="">No Pet definitions available</option>}
                 {definitions.map(definition => <option key={definition.definitionId} value={definition.definitionId}>{definition.name} ({definition.definitionId})</option>)}
               </select>
               <button disabled={!connected || pending || !definitionToAdd}>Create Pet here</button>
+              {definitionToAdd?.supportsResponsibilityOverride && <textarea aria-label="Channel responsibility (optional)"
+                placeholder="Channel responsibility (optional)" maxLength={500} rows={2} disabled={!connected || pending}
+                value={petResponsibility} onChange={event => setPetResponsibility(event.target.value)} />}
             </form>}
             {!clientMode && definitionError && <p className="channel-record-error" role="alert">{definitionError}</p>}
             <p className="channel-history-hint">Each Pet belongs only to this Channel. Close is temporary and can be reopened. Remove is permanent and retains history.</p>

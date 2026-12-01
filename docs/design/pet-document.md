@@ -19,16 +19,18 @@ Each Host resolves the document according to its Pet topology:
 
 ```text
 Chat:   <workdir>/PET.md
-Studio: <workdir>/.pinpawo/pets/<petId>/PET.md
+Studio: <workdir>/.pinpawo/pets/<definitionId>/PET.md
 ```
 
-The Studio path is derived from the validated Pet id and is not repeated in
+The Studio path is derived from the validated definition ID and is not repeated in
 `pet.json`. Filesystem resolution belongs to each Host. Both modes produce the
 same `PetDocument` contract before constructing the Pet agent.
 
 Each Host reads its document once during initialization. It supplies the
 content snapshot through runtime context on every root invocation. A changed document
-therefore takes effect after the Host is restarted.
+therefore takes effect after the Host is restarted. Studio can replace an opt-in
+default responsibility at assembly, with the rest of the document retained; see
+[instance responsibility](studio/pet-instance.md#实例职责).
 
 ## Prompt scope
 

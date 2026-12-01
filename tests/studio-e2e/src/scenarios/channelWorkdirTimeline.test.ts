@@ -8,7 +8,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
-  defineInstructionDocument, GENERAL_CAPABILITY_NAME, readToolExecutionContext,
+  defineInstructionDocument, definePetDocument, GENERAL_CAPABILITY_NAME, readToolExecutionContext,
 } from '@pinpawo/pet-agent';
 import { buildHostRuntimeConfig, FileSaver, readPetInvocationContext } from 'pinpawo/host-runtime';
 import { buildStudio } from '../../../../packages/studio/src/host/buildStudio';
@@ -25,6 +25,12 @@ type WireMessage = {
 };
 type WireRequest = { model: string; stream?: boolean; response_format?: { type: string }; messages: WireMessage[]; tools?: Array<{ function: { name: string } }> };
 const human = { kind: 'human' as const, id: 'local' };
+const responsibilities = {
+  alpha: 'Responsibility marker ALPHA-1XX.',
+  beta: 'Responsibility marker BETA-1XX.',
+};
+const defaultResponsibility = 'Responsibility marker DEFAULT-1XX.';
+const sharedConstraint = 'Follow the shared read-only constraint READONLY-1XX.';
 
 function wireText(content: unknown): string {
   return typeof content === 'string' ? content : Array.isArray(content)
@@ -35,6 +41,7 @@ function wireText(content: unknown): string {
 async function createWorkdirModel() {
   const decisions: Array<{ petId: string; channelId: string; messageId: string }> = [];
   const errors: unknown[] = [];
+  const promptStages = new Map<string, Set<string>>();
   let sequence = 0;
   const server = createServer((request, response) => {
     let body = '';
@@ -44,6 +51,17 @@ async function createWorkdirModel() {
         assert.equal(request.url, '/v1/chat/completions');
         const input = JSON.parse(body) as WireRequest;
         const names = input.tools?.map(entry => entry.function.name) ?? [];
+        const system = input.messages.filter(message => message.role === 'system').map(message => wireText(message.content)).join(' ');
+        assert.ok(system.includes(sharedConstraint), 'template constraints survive in each model role');
+        assert.ok(!system.includes(defaultResponsibility), 'the default responsibility is not stacked under the override');
+        const matchingRoles = Object.entries(responsibilities).filter(([, role]) => system.includes(role));
+        assert.equal(matchingRoles.length, 1, 'the model sees exactly one instance responsibility');
+        const [roleId] = matchingRoles[0]!;
+        const record = (stage: string) => {
+          const seen = promptStages.get(roleId) ?? new Set<string>();
+          seen.add(stage);
+          promptStages.set(roleId, seen);
+        };
         const resultOf = (name: string) => {
           const ids = new Set(input.messages.flatMap(message => message.tool_calls ?? [])
             .filter(call => call.function.name === name).map(call => call.id));
@@ -56,16 +74,20 @@ async function createWorkdirModel() {
           const stage = headFixtureStage(input);
           const { pet, message } = JSON.parse(wireText(input.messages.find(message => message.role === 'user')?.content)) as HeadInput;
           assert.equal(message.author.kind, 'human');
+          assert.equal(roleId, pet.petId);
+          record('Head');
           if (stage === 'dispatch') decisions.push({ petId: pet.petId, channelId: message.channelId, messageId: message.messageId });
           call = stage === 'relevance' ? headRouteFixture(true) : { name: 'pet_head_respond', args: { shouldDispatch: true, reply: null } };
         } else if (names.includes('plan_request')) {
           call = { name: 'plan_request', args: { goal: 'Read marker.txt and report the exact result.' } };
         } else if (names.includes('view_file_chunk')) {
+          record('Capability subagent');
           // Expected file contents are never supplied by this model fixture.
           const read = resultOf('view_file_chunk');
           if (read) content = wireText(read.content);
           else call = { name: 'view_file_chunk', args: { path: 'marker.txt' } };
         } else if (names.includes('submit_plan') && names.includes('delegate_capability')) {
+          record('Supervisor');
           // Use this request's own history, not a process-global step counter:
           // the two resident graphs are deliberately running concurrently.
           if (!resultOf('submit_plan')) call = { name: 'submit_plan', args: {
@@ -110,7 +132,7 @@ async function createWorkdirModel() {
   assert.ok(address && typeof address !== 'string');
   return {
     baseUrl: `http://127.0.0.1:${address.port}/v1`, model: 'workdir-fixture', apiKey: 'workdir-fixture-only',
-    decisions, errors,
+    decisions, errors, promptStages,
     close: () => new Promise<void>((resolve, reject) => {
       server.close(error => error ? reject(error) : resolve());
       server.closeAllConnections();
@@ -118,7 +140,7 @@ async function createWorkdirModel() {
   };
 }
 
-test('concurrent Channel Heads dispatch real relative file reads in their own workdirs and sessions', { timeout: 30_000 }, async () => {
+test('concurrent Channel Heads dispatch real relative file reads in their own workdirs and sessions', { timeout: 30_000 }, async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'channel-workdir-timeline-'));
   const originalCwd = process.cwd();
   let built: Awaited<ReturnType<typeof buildStudio>> | undefined;
@@ -139,7 +161,8 @@ test('concurrent Channel Heads dispatch real relative file reads in their own wo
     // A wrong management-root fallback must not accidentally look successful.
     await writeFile(path.join(root, 'marker.txt'), 'management-root-decoy');
     const channel = createChannelPlugin({ httpRoute: false });
-    model = await createWorkdirModel();
+    const localModel = await createWorkdirModel();
+    model = localModel;
     const definition = createFileToolDefinitions().inspection.find(item => item.tool.name === 'view_file_chunk')!;
     const invoke = Reflect.get(definition.tool, '_call', definition.tool);
     const observedTool = new Proxy(definition.tool, {
@@ -171,26 +194,31 @@ test('concurrent Channel Heads dispatch real relative file reads in their own wo
       tuiCheckpointPath: path.join(root, 'sessions', 'tui-checkpoints.json'),
       tuiSessionPath: path.join(root, 'sessions', 'tui-sessions.json'),
     };
-    built = await buildStudio({
+    const startStudio = (currentChannel: typeof channel, document: ReturnType<typeof definePetDocument>) => buildStudio({
       configuration: {
         workdir: root, studioConfigPath: path.join(root, '.pinpawo', 'studio.json'), petsDir: path.join(root, '.pinpawo', 'pets'),
         resolved: resolveStudio({ studioId: 'channel-workdir-timeline', definitions: ['worker'], storage: { kind: 'sqlite', path: 'studio.sqlite' } },
           [{ definitionId: 'worker', name: 'Worker' }]),
-        plugins: [channel],
+        plugins: [currentChannel],
       },
-      modelProfiles: createTestModelProfiles({ baseUrl: model.baseUrl, model: model.model, apiKey: model.apiKey,
+      modelProfiles: createTestModelProfiles({ baseUrl: localModel.baseUrl, model: localModel.model, apiKey: localModel.apiKey,
         timeoutMs: 5_000, maxRetries: 0 }),
       hostCapabilities: [{
         name: GENERAL_CAPABILITY_NAME, description: 'Read a requested text file and report the exact result.', uses: ['marker-files'],
         instructions: defineInstructionDocument({ content: 'Read marker.txt with view_file_chunk and report the exact returned contents.' }),
       }],
       petCapabilities: new Map(),
+      petDocuments: new Map([['worker', document]]),
       toolkitInventory: createTestHostToolkitInventory([{
         name: 'marker-files', description: 'Only the read-only text file tool is available.', tools: [{ ...definition, tool: observedTool }],
       }]),
       checkpoint: new FileSaver(runtimeConfig.checkpointPath), runtimeConfig,
       toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
     });
+    built = await startStudio(channel, definePetDocument({ content: [
+      '# Worker', '<!-- studio:responsibility -->', defaultResponsibility,
+      '<!-- /studio:responsibility -->', sharedConstraint,
+    ].join('\n') }));
     const studio = built.studio;
     const published: HeadMessage[] = [];
     const terminal: Array<{ petId: string; state: string; sessionId?: string }> = [];
@@ -198,11 +226,11 @@ test('concurrent Channel Heads dispatch real relative file reads in their own wo
       if (event.source === 'channel' && event.type === 'channel.message.created') published.push(event.payload as HeadMessage);
     });
     const owners = [];
-    for (const [index, petId] of ['alpha', 'beta'].entries()) {
+    for (const [index, petId] of (['alpha', 'beta'] as const).entries()) {
       const channelId = (await channel.service.createChannel(human, {
         title: petId, workdir: index === 0 ? path.relative(root, projects[index]!) : projects[index],
       }, { studio: true })).channel.channelId;
-      await studio.pets.create({ petId, definitionId: 'worker', name: petId, channelId });
+      await studio.pets.create({ petId, definitionId: 'worker', name: petId, channelId, responsibility: responsibilities[petId] });
       built.residentPets.get(petId)!.resident.dispatch.onDispatchLifecycle(event => {
         if (event.state === 'completed' || event.state === 'failed') terminal.push({ petId, state: event.state, sessionId: event.sessionId });
       });
@@ -217,6 +245,9 @@ test('concurrent Channel Heads dispatch real relative file reads in their own wo
       assert.equal(terminal.some(event => event.state === 'failed'), false, 'both resident dispatches must succeed');
       assert.ok(Date.now() < deadline, 'both Heads must produce a public result');
       await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    for (const role of Object.keys(responsibilities)) {
+      assert.deepEqual(model.promptStages.get(role), new Set(['Head', 'Supervisor', 'Capability subagent']));
     }
     assert.equal(calls.length, 2, 'both real tools entered before either was released');
     assert.deepEqual(model.decisions.sort((a, b) => a.petId.localeCompare(b.petId)), owners.map((owner, index) => ({
@@ -251,6 +282,20 @@ test('concurrent Channel Heads dispatch real relative file reads in their own wo
     assert.equal(new Set(calls.map(call => call.threadId)).size, 2, 'the real tools use independent Agent threads');
     assert.equal(process.cwd(), originalCwd, 'execution never changes the process-global cwd');
     assert.deepEqual(model.errors, []);
+
+    // Removing the opt-in from the template must not prevent Studio or its Pets from restarting.
+    await studio.shutdown();
+    built = undefined;
+    const warning = t.mock.method(console, 'warn', () => {});
+    built = await startStudio(createChannelPlugin({ httpRoute: false }), definePetDocument({
+      content: ['# Worker', defaultResponsibility, sharedConstraint].join('\n'),
+    }));
+    assert.deepEqual([...built.residentPets.keys()].sort(), ['alpha', 'beta']);
+    assert.equal(built.studio.pets.definitions()[0]?.supportsResponsibilityOverride, false);
+    for (const petId of ['alpha', 'beta']) {
+      assert.ok(warning.mock.calls.some(({ arguments: [message] }) => typeof message === 'string'
+        && message.includes(`Pet "${petId}"`) && message.includes('using its template')));
+    }
   } finally {
     release();
     try { await built?.studio.shutdown(); }

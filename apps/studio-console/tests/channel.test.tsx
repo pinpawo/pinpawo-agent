@@ -271,6 +271,13 @@ test('Pet creation fixes the owning Channel and allocates a fresh identity per i
 });
 
 
+test('Pet creation sends an optional responsibility only for a definition offering an override', () => {
+  const definition = { definitionId: 'worker', name: 'Worker', supportsResponsibilityOverride: true };
+  assert.equal(channelPetCreateInput('c', definition, false, () => 'one', '  Maintain TS.  ').responsibility, 'Maintain TS.');
+  assert.equal(channelPetCreateInput('c', definition, false, () => 'one', '   ').responsibility, undefined);
+  assert.equal(channelPetCreateInput('c', { ...definition, supportsResponsibilityOverride: false }, false, () => 'one', 'Maintain TS.').responsibility, undefined);
+});
+
 test('Pet creation bounds and normalizes the definition display name', () => {
   assert.equal(channelPetCreateInput('c', { definitionId: 'worker', name: '  Worker  ' }, false, () => 'one').name, 'Worker');
   assert.equal(channelPetCreateInput('c', { definitionId: 'worker', name: '   ' }, false, () => 'two').name, 'worker');

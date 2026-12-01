@@ -21,11 +21,14 @@ async function setup(t: import('node:test').TestContext, close: () => Promise<vo
   const credentials = new StudioPetCredentialVault({ store: async () => store, key: new Uint8Array(32).fill(7) });
   let closes = 0;
   const assembled: string[] = [];
+  const responsibilities: Array<string | undefined> = [];
   const events: string[] = [];
   const registry = new StudioPetRegistry({ studioId: 'lifecycle', store: async () => store, credentials,
-    definitions: [{ definitionId: 'worker', name: 'Worker' }], requireChannel: async id => { assert.equal(id, 'one'); },
-    assemble: async ({ petId }): Promise<StudioPetRuntime> => {
+    definitions: [{ definitionId: 'worker', name: 'Worker', supportsResponsibilityOverride: true }, { definitionId: 'fixed', name: 'Fixed' }],
+    requireChannel: async id => { assert.ok(['one', 'two'].includes(id)); },
+    assemble: async ({ petId, responsibility }): Promise<StudioPetRuntime> => {
       assembled.push(petId);
+      responsibilities.push(responsibility);
       return { close: async () => { closes++; await close(); }, dispatch: {
         readExecution: () => ({ queued: [], recent: [] }),
         getQueueSnapshot: () => ({ state: 'open', activeOperation: null, queuedConversations: 0, queuedDispatches: 0 }),
@@ -35,7 +38,7 @@ async function setup(t: import('node:test').TestContext, close: () => Promise<vo
   });
   t.after(async () => { await registry.close(); await storage.close(); });
   await registry.create({ petId: 'pet', definitionId: 'worker', name: 'Pet', channelId: 'one' });
-  return { registry, store, credentials, events, assembled, closes: () => closes };
+  return { registry, store, credentials, events, assembled, responsibilities, closes: () => closes };
 }
 
 for (const action of ['close', 'remove'] as const) {
@@ -128,4 +131,24 @@ test('an old closed marker cannot report Close success while a failed-Reopen run
   await assert.rejects(registry.closeInstance('pet'), (error: { code?: string }) => error.code === 'confirmation_required');
   await assert.rejects(registry.closeInstance('pet', { confirmStop: true }), /stop unknown/);
   assert.equal(closes(), 3, 'confirmed Close retries the retained runtime teardown rather than trusting closedAt');
+});
+
+
+test('only an opted-in definition persists instance responsibility; create and reopen do not expose it publicly', async t => {
+  const { registry, store, responsibilities } = await setup(t);
+  const request = { petId: 'second', definitionId: 'worker', name: 'Worker', channelId: 'two' };
+  await assert.rejects(registry.create({ ...request, responsibility: 17 }), /must be text/);
+  await assert.rejects(registry.create({ ...request, responsibility: 'x'.repeat(501) }), /up to 500 characters/);
+  await assert.rejects(registry.create({ ...request, definitionId: 'fixed', responsibility: 'New work' }), /does not allow/);
+  assert.equal(await store.getPet('second'), undefined);
+  const created = await registry.create({ ...request, responsibility: '  Migrate TS.  ' });
+  assert.deepEqual(responsibilities, [undefined, 'Migrate TS.']);
+  assert.equal((await store.getPet('second'))?.responsibility, 'Migrate TS.');
+  assert.equal((await store.getPet('pet'))?.responsibility, undefined);
+  for (const publicRecord of [created, await registry.get('second'), registry.getLive('second')?.registration,
+    await registry.closeInstance('second', { confirmStop: true }), await registry.reopenInstance('second')]) {
+    assert.ok(publicRecord);
+    assert.equal('responsibility' in publicRecord, false);
+  }
+  assert.deepEqual(responsibilities, [undefined, 'Migrate TS.', 'Migrate TS.']);
 });

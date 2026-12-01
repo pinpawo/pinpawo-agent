@@ -56,24 +56,30 @@ export function createHostGraphFixture() {
   let inputMessages: BaseMessage[] = [];
   let observedInterrupt = false;
   let streams = 0;
+  async function readThreadState(setup: AgentChannelSetup) {
+    const threadKey = readThreadKey(setup);
+    const pendingInterrupt = pendingInterrupts.get(threadKey) ?? null;
+    return {
+      messages: messagesByThread.get(threadKey) ?? [],
+      pendingInterrupt: pendingInterrupt
+        ? {
+            interruptId: pendingInterrupt.interruptId,
+            payload: {
+              kind: 'human_review' as const,
+              reviews: [pendingInterrupt.review],
+            },
+          }
+        : null,
+      acceptsResume:
+        pendingInterrupt !== null,
+    };
+  }
   const service = {
-    async readThreadState(setup: AgentChannelSetup) {
-      const threadKey = readThreadKey(setup);
-      const pendingInterrupt = pendingInterrupts.get(threadKey) ?? null;
-      return {
-        messages: messagesByThread.get(threadKey) ?? [],
-        pendingInterrupt: pendingInterrupt
-          ? {
-              interruptId: pendingInterrupt.interruptId,
-              payload: {
-                kind: 'human_review' as const,
-                reviews: [pendingInterrupt.review],
-              },
-            }
-          : null,
-        acceptsResume:
-          pendingInterrupt !== null,
-      };
+    readThreadState,
+    async settleAbortedRun(setup: AgentChannelSetup) {
+      assert.ok(setup.input.signal?.aborted, 'settle only after cancellation was requested');
+      assert.ok(observedInterrupt, 'the native stream must drain before settlement');
+      return (await readThreadState(setup)).pendingInterrupt;
     },
     stream(setup: AgentChannelSetup, resume?: InterruptResume) {
       streams += 1;
@@ -166,7 +172,7 @@ export function createHostGraphFixture() {
           total_tokens: 28,
         },
       });
-      finalReply.id = 'assistant-final';
+      finalReply.id = `assistant-final-${streams}`;
       const messages = [...accumulatedInput, finalReply];
       messagesByThread.set(threadKey, messages);
       return (async function* (): HostGraphEventStream {

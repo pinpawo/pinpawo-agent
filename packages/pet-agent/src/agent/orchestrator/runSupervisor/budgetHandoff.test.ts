@@ -1,3 +1,4 @@
+import { createContextCompactionMessage } from '../contextCompaction';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
@@ -187,7 +188,8 @@ class ContextBudgetExecutor extends BaseChatModel {
   }
 }
 
-test('context handoff uses Supervisor review and a fresh delegation for the same pending plan item', async () => {
+async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retained-history') {
+  const compact = mode !== 'disabled';
   let probes = 0;
   const toolkit = defineToolkit({
     name: 'context_probe_toolkit', description: 'Inspect evidence.',
@@ -209,13 +211,19 @@ test('context handoff uses Supervisor review and a fresh delegation for the same
     new AIMessage('Done.'),
   ]);
   const executor = new ContextBudgetExecutor({});
+  const observe = new ScriptedModel(mode === 'fresh-history' ? [new AIMessage('Historical context summarized.')] : []);
   const graph = createOrchestratorGraph({
-    models: { act: supervisor, answer: new ScriptedModel([call('plan_request', { goal: task.objective }, 'context-entry')]), subagent: executor },
+    models: { act: supervisor, answer: new ScriptedModel([call('plan_request', { goal: task.objective }, 'context-entry')]), subagent: executor,
+      ...(compact ? { observe } : {}) },
+    ...(compact ? { contextWindowTokens: 12_000 } : {}),
     subagentContextWindowTokens: 12_000,
     checkpoint: new MemorySaver(),
   });
   const options = { configurable: { thread_id: 'context-budget-handoff', registry } };
-  await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), {
+  const history = mode === 'fresh-history'
+    ? Array.from({ length: 14 }, () => new HumanMessage('Prior transcript history.'))
+    : mode === 'retained-history' ? [createContextCompactionMessage('Durable facts from a prior round.', 30)] : [];
+  await graph.invoke(buildOrchestratorRunInput([...history, new HumanMessage(task.objective)]), {
     ...options, interruptBefore: ['capability'],
   });
   const before = await graph.getState(options);
@@ -263,6 +271,20 @@ test('context handoff uses Supervisor review and a fresh delegation for the same
   assert.equal(executor.inputs.length, 3);
   assert.equal(probes, 1);
   const continuation = executor.inputs[2];
+  if (mode === 'fresh-history') {
+    const beforeCount = executor.inputs[0].filter(message => message.text === 'Prior transcript history.').length;
+    assert.equal(beforeCount, 14);
+    assert.ok(continuation.filter(message => message.text === 'Prior transcript history.').length < beforeCount,
+      'the second delegation receives less inherited history');
+    assert.ok(partial.values.messages.some((message: BaseMessage) => message.text.includes('Historical context summarized.')));
+    assert.ok(continuation.some(message => message.text.includes('Historical context summarized.')));
+  }
+  if (mode === 'retained-history') {
+    const priorSummary = (messages: BaseMessage[]) =>
+      messages.find(message => message.text.includes('Durable facts from a prior round.'));
+    assert.ok(priorSummary(executor.inputs[0])?.id);
+    assert.equal(priorSummary(continuation)?.id, priorSummary(executor.inputs[0])?.id);
+  }
   const prior = continuation.find(message => ToolMessage.isInstance(message)
     && message.name === 'delegate_capability') as ToolMessage | undefined;
   assert.ok(prior);
@@ -272,4 +294,12 @@ test('context handoff uses Supervisor review and a fresh delegation for the same
   assert.ok(continuation.every(message => !AIMessage.isInstance(message)
     || !message.tool_calls?.some(call => call.name === 'probe')));
   assert.ok(executor.inputs.flat().every(message => message.additional_kwargs.lc_source !== 'summarization'));
-});
+}
+
+test('context handoff uses Supervisor review and a fresh delegation for the same pending plan item',
+  () => verifyContextHandoff('disabled'));
+test('Supervisor reuses main compaction after a context-heavy handoff',
+  () => verifyContextHandoff('fresh-history'));
+
+test('Supervisor preserves the existing summary when a context-heavy handoff has no new history to compact',
+  () => verifyContextHandoff('retained-history'));

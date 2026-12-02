@@ -162,7 +162,8 @@ export async function compactOrchestratorMessages(params: {
     if (keptMessageRefs.has(message)) return false;
     return !message.id || !keptIds.has(message.id);
   });
-  if (messagesToSummarize.length === 0) {
+  // Rewriting only existing summaries cannot retire any newly accumulated messages.
+  if (messagesToSummarize.every(isContextCompactionMessage)) {
     return { messages: [], compacted: false, mainMessageCount };
   }
 
@@ -183,7 +184,7 @@ export async function compactOrchestratorMessages(params: {
     signal: callerSignal ? AbortSignal.any([callerSignal, sibling.signal]) : sibling.signal,
   };
   const summaries = (await Promise.all(groups.map(async (group, index) => {
-    if (group.length === 0) return null;
+    if (group.length === 0 || (group.length === 1 && isContextCompactionMessage(group[0]))) return group;
     let summary: string | null;
     try {
       summary = await summarizeMessages({ model, messages: group, runnableConfig });
@@ -191,11 +192,11 @@ export async function compactOrchestratorMessages(params: {
       sibling.abort(error);
       throw error;
     }
-    if (summary === null) return null;
+    if (summary === null) return [];
     const message = createContextCompactionMessage(summary, mainConversationMessages(group).length);
     if (taskId && index === 1) setAgentMessageMetadata(message, { taskId });
-    return message;
-  }))).filter((message): message is AIMessage => message !== null);
+    return [message];
+  }))).flat();
 
   return {
     messages: [

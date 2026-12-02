@@ -1,9 +1,9 @@
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command } from '@langchain/langgraph';
 import { z } from 'zod';
-import type { CapabilityExecutionInput } from './protocol';
+import { delegateOnceDefinition, type CapabilityExecutionInput } from './protocol';
 import { SupervisorDecisionError, identity, type SupervisorControlContext } from './controlContext';
-import { acceptanceGoal, currentSupervisorTask } from './state';
+import { acceptanceGoal, currentSupervisorTask, type SupervisorPlanItem } from './state';
 import type { OrchestratorStateType } from '../state';
 import type { CapabilityExecutionOptions } from '../capabilityExecution';
 import { createSupervisorDelegation, type SupervisorDelegationTask } from './delegation';
@@ -19,9 +19,21 @@ export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;
 export function createDelegateCapabilityTool(options: CapabilityExecutionOptions) {
   const delegate = createSupervisorDelegation(options);
   return tool(async (args, runtime: ToolRuntime<OrchestratorStateType>) => {
-    const plan = runtime.state.runSupervisorState;
-    const { update } = await delegate(runtime, buildPlannedDelegation(plan, args), DELEGATE_CAPABILITY_TOOL_NAME);
-    return new Command({ update });
+    const selection = runtime.state.runDelegationTarget;
+    if (!selection || selection.callId !== runtime.toolCallId) {
+      throw new SupervisorDecisionError('There is no selected task to execute.');
+    }
+    const direct = runtime.state.runDirectDelegation?.phase === 'pending';
+    const task = buildDelegationTask(selection, args);
+    // Resolve the real provider's call with a matching result name. Only the
+    // planned route publishes an item id that can be used for plan acceptance.
+    const { planItemId: _directItemId, ...independent } = task;
+    const { execution, update } = await delegate(runtime, direct ? independent : task,
+      direct ? delegateOnceDefinition.name : DELEGATE_CAPABILITY_TOOL_NAME);
+    const { status, reviewDecision, deliverables, initialInputTokens } = execution;
+    return new Command({ update: { ...update, runDelegationTarget: null,
+      ...(direct ? { runDirectDelegation: { phase: 'settled', status, reviewDecision, deliverables, initialInputTokens } } : {}),
+    } });
   }, {
     name: DELEGATE_CAPABILITY_TOOL_NAME, schema: delegateCapabilitySchema, verboseParsingErrors: true,
     description: 'Prepare a briefing for the current plan item, referring to relevant existing deliveries, and hand it to the Capability to execute. The runtime determines the task identity and the Capability; after it returns, you continue to judge.',
@@ -33,22 +45,33 @@ export function buildCapabilityExecutionInput(
   args: DelegateCapabilityArgs,
   callId: string,
 ): CapabilityExecutionInput {
-  const { userRequest: _userRequest, ...task } = buildPlannedDelegation(context.state, args);
+  const { userRequest: _userRequest, ...task } = buildDelegationTask(selectPlannedDelegation(context.state, callId), args);
   if (!context.allowedCapabilityNames.includes(task.capability)) throw new SupervisorDecisionError('Capability is no longer available.');
   return { ...task, delegationId: identity('delegation', context.runId, callId) };
 }
 
-function buildPlannedDelegation(
-  state: SupervisorControlContext['state'],
+export type DelegationTarget = {
+  callId: string;
+  item: SupervisorPlanItem;
+  userRequest: string;
+};
+
+/** Resolve a planned item at the Supervisor decision boundary, not in the executor. */
+export function selectPlannedDelegation(state: SupervisorControlContext['state'], callId: string): DelegationTarget {
+  const item = currentSupervisorTask(state);
+  if (!item) throw new SupervisorDecisionError('There is no planned task to execute.');
+  return { callId, item, userRequest: acceptanceGoal(state) };
+}
+
+function buildDelegationTask(
+  { item, userRequest }: DelegationTarget,
   args: DelegateCapabilityArgs,
 ): SupervisorDelegationTask & { planItemId: string } {
-  const next = currentSupervisorTask(state);
-  if (!next) throw new SupervisorDecisionError('There is no planned task to execute.');
   return {
-    planItemId: next.id,
-    capability: next.capability,
-    task: next.objective,
+    planItemId: item.id,
+    capability: item.capability,
+    task: item.objective,
     briefing: args.briefing,
-    userRequest: acceptanceGoal(state),
+    userRequest,
   };
 }

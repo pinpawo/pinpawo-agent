@@ -12,6 +12,7 @@ import {
   mergeToolAuthorizations,
   type ToolAuthorizationRecord,
 } from '../../autoReview/reviewAuthorizations';
+import type { DelegationTarget } from './runSupervisor/delegateCapabilityTool';
 import type { RunSupervisorState } from './runSupervisor/state';
 import type { CapabilityDisclosureState } from './runSupervisor/capabilityDisclosure';
 
@@ -29,10 +30,15 @@ export type OrchestratorTerminalErrorState = {
   readonly langChainErrorCode: string | null;
 };
 
-type DirectDelegation = { phase: 'pending' }
+type DirectDelegation = { phase: 'pending'; briefing: string }
   | ({ phase: 'settled' } & Pick<CapabilityExecutionResult, 'status' | 'reviewDecision' | 'deliverables' | 'initialInputTokens'>);
 
 const orchestratorStateChannels = {
+  // One selected item for the pending tool call; cleared when the call settles.
+  runDelegationTarget: Annotation<DelegationTarget | null>({
+    reducer: (_prev, next) => next,
+    default: () => null,
+  }),
   runDirectDelegation: Annotation<DirectDelegation | null>({
     reducer: (_prev, next) => next,
     default: () => null,
@@ -88,6 +94,7 @@ export type OrchestratorStateType = typeof OrchestratorState.State;
 
 export type OrchestratorRunState = Pick<
   OrchestratorStateType,
+  | 'runDelegationTarget'
   | 'runCapabilityDisclosure'
   | 'runDirectDelegation'
   | 'runUserRequest'
@@ -106,6 +113,7 @@ export function buildRunStateReset(
   options: BuildOrchestratorRunOptions = {},
 ): OrchestratorRunState {
   return {
+    runDelegationTarget: null,
     runCapabilityDisclosure: null,
     runDirectDelegation: null,
     runUserRequest: null,

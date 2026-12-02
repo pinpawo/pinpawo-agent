@@ -1,6 +1,7 @@
 import { AIMessage } from '@langchain/core/messages';
 import { setAgentMessageMetadata, stampAgentMessageCreatedAt } from '../../../messages';
-import { Command, END } from '@langchain/langgraph';
+import { Command, END, Send } from '@langchain/langgraph';
+import { DELEGATE_CAPABILITY_TOOL_NAME } from '../../executionMessages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { createCapabilityCatalog } from '../../runSupervisor/capabilityCatalog';
 import { createRunSupervisorAgent } from '../../runSupervisor/agent';
@@ -28,7 +29,18 @@ export function createRunSupervisorNode(config: OrchestratorConfig, delegateCapa
       goto: END,
     });
     // A fully specified handoff is one Supervisor execution, not a planning turn.
-    if (direct?.phase === 'pending') return new Command({ goto: 'capability' });
+    if (direct?.phase === 'pending') {
+      const target = root.runDelegationTarget;
+      if (!target) throw new Error('Direct delegation requires a selected item.');
+      // Use ToolNode's addressed call input. Keep the original Entry call id
+      // and provider message intact; no synthetic assistant turn is persisted.
+      return new Command({ goto: new Send('capability', {
+        ...root,
+        lg_tool_call: {
+          name: DELEGATE_CAPABILITY_TOOL_NAME, id: target.callId, args: { briefing: direct.briefing },
+        },
+      }) });
+    }
     const catalog = createCapabilityCatalog({
       registry: getInvokeRegistry(runnableConfig),
       allowedCapabilityNames: getInvokeOptions(runnableConfig).allowedCapabilityNames,

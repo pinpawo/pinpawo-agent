@@ -23,7 +23,6 @@ import {
   createCompactContextNode,
   createPrepareNode,
 } from './nodes/prepare';
-import { createDelegateOnceExecutionTool } from '../runSupervisor/delegateOnce';
 import { afterCapability } from './routes/afterCapability';
 import { createDelegationBoundary } from './nodes/delegationBoundary';
 import { createRunTerminationHandlers } from './runTermination';
@@ -38,7 +37,6 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
   const compactContext = createCompactContextNode({ config });
   const executionOptions = { ...config, subagentContextWindowTokens, subagentGenerationReserveTokens };
   const delegateCapability = createDelegateCapabilityTool(executionOptions);
-  const delegateOnce = createDelegateOnceExecutionTool(executionOptions);
   const runSupervisor = createRunSupervisorNode(config, delegateCapability);
   const runTermination = createRunTerminationHandlers();
 
@@ -59,7 +57,7 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
       ends: [END, 'capability', 'throwRunFailure'],
       errorHandler: runTermination.onNodeError,
     })
-    .addNode('capability', new ToolNode<typeof OrchestratorState.State>([delegateCapability, delegateOnce], { handleToolErrors: false }), {
+    .addNode('capability', new ToolNode<typeof OrchestratorState.State>([delegateCapability], { handleToolErrors: false }), {
       ends: ['runSupervisor', 'throwRunFailure'],
       errorHandler: (state: typeof OrchestratorState.State, error) => recoverCapabilityError(state, error) ?? runTermination.onNodeError(state, error),
     })

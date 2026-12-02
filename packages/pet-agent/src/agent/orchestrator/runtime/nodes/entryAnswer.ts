@@ -27,6 +27,7 @@ import { getInvokeOptions, getInvokeRegistry } from '../config';
 import { getAgentRuntimeContext } from '../../../../runtime/context';
 import { buildInvocationHintContext } from '../../../../prompts/invocationHint';
 import { delegateOnceDefinition } from '../../runSupervisor/protocol';
+import { identity } from '../../runSupervisor/controlContext';
 import { withReplyDeliverables } from '../../replyDeliverables';
 
 export const PLAN_REQUEST_TOOL_NAME = 'plan_request';
@@ -145,14 +146,22 @@ export function createContinueTool() {
 
 /** Forward the native call to Supervisor; only execution settles its tool result. */
 export function createDelegateOnceHandoffTool() {
-  return tool((_args, runtime: ToolRuntime<OrchestratorStateType>) => {
-    const message = runtime.state.messages.at(-1);
+  return tool(({ capability, objective, briefing }, runtime: ToolRuntime<OrchestratorStateType>) => {
+    const { state, toolCallId } = runtime;
+    const message = state.messages.at(-1);
     if (!AIMessage.isInstance(message) || message.tool_calls?.length !== 1
       || message.tool_calls[0].id !== runtime.toolCallId) {
       throw new Error('Direct delegation requires one exclusive Entry tool call.');
     }
     return new Command({ graph: Command.PARENT, goto: 'runSupervisor', update: {
-      messages: [message], runDirectDelegation: { phase: 'pending' },
+      messages: [message],
+      runDirectDelegation: { phase: 'pending', briefing },
+      // An independent item, never inserted into or adopted by the saved plan.
+      runDelegationTarget: {
+        callId: toolCallId,
+        userRequest: requireRunUserRequest(state),
+        item: { id: identity('direct-item', state.runId, toolCallId), capability, objective, status: 'pending' },
+      },
     } });
   }, delegateOnceDefinition);
 }

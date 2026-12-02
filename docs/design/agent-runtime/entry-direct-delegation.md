@@ -8,11 +8,11 @@ plan (`continue`), or request one self-contained Capability execution
 Requesting current evidence or an action is a separate intent.
 
 Entry passes the Capability name, objective and briefing to Supervisor.
-Supervisor can execute that one request directly, without creating, adopting
-or updating a plan. A planned execution uses the same Supervisor operation:
-the plan identifies the current item and receives the delivery for acceptance;
-the shared operation executes and settles one delegation. Both paths use the
-same Root ToolNode and native approval/resume. A one-off receipt is conversational
+Supervisor prepares one temporary plan item without replacing the saved plan;
+for regular work it selects the current item from that plan. The same
+`delegate_capability` tool executes the selected item in both cases, using the
+same Root ToolNode and native approval/resume. Entry's `delegate_once` is only a
+handoff, not a second execution tool. A one-off receipt is conversational
 evidence, not a plan acceptance record.
 
 Normal completion shares the existing delegation boundary for pending input

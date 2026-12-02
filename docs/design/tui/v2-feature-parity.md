@@ -133,3 +133,32 @@ runId 和消息位置限定范围，不从子图最后一条流消息猜测交�
 messages 或验收协议。完成事件与 checkpoint 回放使用同一提取逻辑，无交付的
 直接回复不带结果。沿用现有 transcript pager 的临时文件及退出清理机制，不另建
 持久文件、链接或详情面板。
+
+### 待评审：移除回复上的委派原文副本
+
+这是清理提案，不改变当前行为。Git 历史中，`5f8e3884` 和 #866
+为 TUI 增加了独立查看委派原文的方式。现在 Agent 已将交付原文保存在
+对应的委派工具结果中。Session 上的 `resultReferences` 不是文件引用：
+它是 Host 从同轮回复之前的执行记录提取的 `id/title/text` 展示副本。
+可打开的附件使用独立的 `deliverables`。
+
+已核对的消费方：
+
+- [TUI /transcript](../../../services/tui/src/transcript/transcriptPager.ts)：在回复后
+  输出委派原文。日常 timeline 不依赖它展示正式回复。
+- [Studio Console](../../../apps/studio-console/src/PetSessionView.tsx)：Session 详情
+  用可展开的 Result 区块展示原文。文件由独立附件组件展示。
+- [Studio macOS App](https://github.com/pinpawo/pinpawo-studio/blob/e4b0fb7675cfa57c77e526acf4540394a4a7ad77/Sources/PinpawoStudio/AgentSessionView.swift#L168-L189)：
+  Session 详情读取同一字段，显示详情和结果计数。Swift 的协议解析、事件归并、
+  快照和展示均需一起评审。
+- [Channel](../../../plugins/channel/src/channelPlugin.ts)：发布正文和
+  `deliverables`，不用这个字段。
+
+建议先决定是否保留「查看委派交付原文」入口。如果不保留，再一起删除
+Host 的实时与历史赋值、Session 协议字段及客户端展示；不要只停掉 Host 赋值。
+如果保留，让工具结果在返回时提供明确可展示的内容，实时与历史走同一结构；
+不把完整内部结果公开，也不把原文复制到最终回复上。
+
+验收分别检查普通回复、计划委派和单次委派：正文和附件不变，失败及审批状态
+不变，实时与刷新后的展示一致，Agent 的原始工具结果和后续上下文不变。
+本提案不要求修改 Agent 执行逻辑。

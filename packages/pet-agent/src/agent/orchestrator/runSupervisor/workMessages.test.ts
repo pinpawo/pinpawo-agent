@@ -8,7 +8,7 @@ import { submitPlan } from './submitPlanTool';
 import { reviewCurrent } from './reviewCurrentTool';
 import { acceptanceGoal } from './state';
 import { adjustPlan } from './adjustPlanTool';
-import { buildCapabilityExecutionInput } from './delegateCapabilityTool';
+import { buildCapabilityExecutionInput } from './testingExecution';
 import { identity, type SupervisorControlContext } from './controlContext';
 import { supervisorWorkMessages } from './workMessages';
 import { createCapabilityExecutionMessage, readCapabilityExecutions, type CapabilityExecutionRecord } from '../executionMessages';

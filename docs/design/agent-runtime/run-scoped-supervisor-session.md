@@ -5,7 +5,7 @@
 及 [PR #799](https://github.com/pinpawo/pinpawo-agent/pull/799) 的提示职责与自主调整改动。
 
 Root 状态、Entry `continue`、Supervisor 消息交接、Capability 执行及 Host 计划投影已统一接入。
-不再保留独立 active delegation、continuation、pending call 或下一次执行临时槽。
+不再保留独立 active delegation 或 continuation。执行交接只保存调用绑定的已选任务，不保留另一套运行状态。
 
 ## 核心结构
 
@@ -52,14 +52,18 @@ type RunSupervisorState = {
 };
 ```
 
-不另设 `activeDelegation`、`proposal`、`pendingCall`、`nextAttempt`、`lastOutcome`
-或嵌套 `run` 容器。调用参数与已有事实能够推导的当前状态，不重复放进 state；实际执行的任务与执行身份作为
-返回 ToolMessage 的 artifact 保存，防止后续计划调整改变历史执行含义。
+Root 持有有序的 `runSupervisorState.plan`，以及无执行顺序的 `runIndependentItems`。
+两个队列共用 `SupervisorPlanItem`。计划取首个待处理项；独立队列只按明确指定的 index 选，
+不按 FIFO 推进。#1125 提供状态和选取边界，不在 Entry 注册独立任务入口。
+
+Supervisor 用队列与 index 选中 item，把已选 item 和调用 ID 随 `Command.PARENT` 交给
+Root。Middleware 不参与选取；执行工具不读队列。审批恢复沿用选中时的 item ID，执行结算后
+清理交接数据。实际执行结果仍保存在配对 ToolMessage 的 artifact，不复制结果历史。
 
 删除独立 active delegation 不等于删除执行身份和进度。计划任务使用稳定 ID，以及
 `pending / completed / superseded` 业务进度，明确尚未验收、已验收或被替换。
 执行中、已返回和执行失败从该任务最新的实际工具调用及结果推导，不写回计划。
-当前任务由计划中首个未完成且未被替换的任务确定。
+计划的当前任务是首个未完成且未被替换的任务。
 delegation ID、调用 ID、交付引用仍用于执行校验与追溯，但不形成另一份当前任务容器。
 
 每次 `delegate_capability` 都是独立执行，身份从本次工具调用 ID 派生。同一个调用的

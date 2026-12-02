@@ -2,9 +2,9 @@ import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messag
 import { z } from 'zod';
 import { isDeliverable, type Deliverable } from '@pinpawo/agent-contracts';
 import { getAgentMessageMetadata, setAgentMessageMetadata, type AgentMessageMetadata } from '../messages';
-import { capabilityExecutionSnapshotSchema, type CapabilityExecutionInput } from './runSupervisor/protocol';
+import { capabilityExecutionSnapshotSchema, DELEGATE_CAPABILITY_TOOL_NAME, type CapabilityExecutionInput } from './runSupervisor/protocol';
 
-export const DELEGATE_CAPABILITY_TOOL_NAME = 'delegate_capability';
+export { DELEGATE_CAPABILITY_TOOL_NAME } from './runSupervisor/protocol';
 
 const executionResultSchema = z.object({
   status: z.enum(['returned', 'missing_deliverable']),

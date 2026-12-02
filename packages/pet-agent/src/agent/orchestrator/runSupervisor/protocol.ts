@@ -1,5 +1,20 @@
 import { z } from 'zod';
 
+export const DELEGATE_CAPABILITY_TOOL_NAME = 'delegate_capability';
+
+export const delegateCapabilitySchema = z.object({
+  briefing: z.string().refine(text => text.trim().length > 0).describe('Execution instructions for the current plan item only. From the user\'s requirements and the deliveries returned so far, state the work to do, reusable conclusions and necessary constraints; do not copy earlier deliveries in full or expand into later tasks.'),
+}).strict();
+
+export const delegateCapabilityDefinition = {
+  name: DELEGATE_CAPABILITY_TOOL_NAME,
+  schema: delegateCapabilitySchema,
+  verboseParsingErrors: true,
+  description: 'Prepare a briefing for the current plan item, referring to relevant existing deliveries, and hand it to the Capability to execute. The runtime determines the task identity and the Capability; after it returns, you continue to judge.',
+};
+
+export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;
+
 export const MAX_OBJECTIVE_CHARS = 120;
 
 export const supervisorTaskSchema = z.object({

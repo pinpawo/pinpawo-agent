@@ -6,7 +6,8 @@ import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/o
 import { supervisorFixture } from './supervisor-fixtures';
 import { supervisorControlContext } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/input';
 import { currentSupervisorTask } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
-import { buildCapabilityExecutionInput, delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/delegateCapabilityTool';
+import { buildCapabilityExecutionInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testingExecution';
+import { delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { readCapabilityExecutionCall } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import type { ClosureExample, ClosureExpected } from './datasets/supervisor-delivery-closure';

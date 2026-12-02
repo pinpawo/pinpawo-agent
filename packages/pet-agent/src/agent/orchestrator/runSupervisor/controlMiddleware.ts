@@ -1,17 +1,11 @@
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { ToolInputParsingException } from '@langchain/core/tools';
 import { createMiddleware, ToolInvocationError } from 'langchain';
-import { currentSupervisorTask, supervisorAgentStateSchema } from './state';
+import { supervisorAgentStateSchema } from './state';
 import { SupervisorDecisionError } from './controlContext';
 import { isSupervisorControlTool } from './protocol';
-import { Command } from '@langchain/langgraph';
-import type { RunSupervisorInput } from './runner';
-import { supervisorControlContext } from './input';
-import { supervisorWorkMessages } from './workMessages';
-import { mergeCapabilityDisclosure } from './capabilityDisclosure';
-import { selectPlannedDelegation } from './delegateCapabilityTool';
 
-export function createSupervisorControlValidationMiddleware(input: RunSupervisorInput, messageCount: number) {
+export function createSupervisorControlValidationMiddleware() {
   return createMiddleware({
     name: 'SupervisorControlValidation',
     stateSchema: supervisorAgentStateSchema,
@@ -24,17 +18,6 @@ export function createSupervisorControlValidationMiddleware(input: RunSupervisor
           content: 'Plan changes and delegation must be called individually. Retry one tool at a time; none of this batch was executed.' });
       }
       try {
-        if (request.toolCall.name === 'delegate_capability') {
-          const callId = request.toolCall.id!;
-          const plan = request.state.runSupervisorState;
-          return new Command({ graph: Command.PARENT, goto: 'capability', update: {
-            runDelegationTarget: selectPlannedDelegation(plan, callId),
-            runSupervisorState: plan,
-            runCapabilityDisclosure: mergeCapabilityDisclosure(input.capabilityDisclosure,
-              request.state.disclosedCapabilityNames ?? []),
-            messages: supervisorWorkMessages(supervisorControlContext(input), request.state.messages.slice(messageCount), true),
-          } });
-        }
         return await handler(request);
       } catch (error) {
         // ToolNode validates arguments before invoking the tool body. Keep its
@@ -44,7 +27,7 @@ export function createSupervisorControlValidationMiddleware(input: RunSupervisor
         const plan = cause instanceof SupervisorDecisionError ? request.state.runSupervisorState : null;
         return new ToolMessage({
           name: request.toolCall.name, tool_call_id: request.toolCall.id!, status: 'error',
-          content: plan ? JSON.stringify({ error: cause.message, currentTask: currentSupervisorTask(plan), plan }) : cause.message,
+          content: plan ? JSON.stringify({ error: cause.message, plan }) : cause.message,
         });
       }
     },

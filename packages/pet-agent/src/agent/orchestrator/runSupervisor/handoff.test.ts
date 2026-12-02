@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { createOrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput, OrchestratorState, type OrchestratorStateType } from '../state';
 import { createDelegateCapabilityTool } from './delegateCapabilityTool';
+import { selectDelegationTarget } from './workQueue';
 import { compileAgentRegistry } from '../registry';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { defineInstructionDocument } from '../../../types/capability';
@@ -121,18 +122,27 @@ test('Supervisor settles an independent delegation without reading or changing a
   const executor = new ScriptedModel([new AIMessage('Independent execution evidence.')]);
   const delegate = createDelegateCapabilityTool({ models: { act: executor, subagent: executor } });
   const graph = new StateGraph(OrchestratorState)
+    .addNode('supervisor', state => {
+      const queues = { plan: state.runSupervisorState.plan, independent: state.runIndependentItems };
+      const request = { callId: 'independent', userRequest: task.objective };
+      assert.equal(selectDelegationTarget(queues, { queue: 'independent', index: 2 }, request), null);
+      return { runDelegationTarget: selectDelegationTarget(queues, { queue: 'independent', index: 1 }, request) };
+    })
     .addNode('capability', new ToolNode([delegate], { handleToolErrors: false }))
-    .addEdge(START, 'capability').addEdge('capability', END).compile();
+    .addEdge(START, 'supervisor').addEdge('supervisor', 'capability').addEdge('capability', END).compile();
   const savedPlan = { runId: 'old-run', goal: 'Another goal', plan: [
     { id: 'unrelated-task', capability: 'unavailable', objective: 'Unrelated task', status: 'pending' as const },
   ] };
   const output = await graph.invoke({
     ...buildOrchestratorRunInput([new HumanMessage(task.objective), call('delegate_capability', { briefing: 'Inspect only the version marker.' }, 'independent')]),
     runSupervisorState: savedPlan,
-    runDelegationTarget: { callId: 'independent', userRequest: task.objective,
-      item: { id: 'independent-item', ...task, status: 'pending' } },
+    runIndependentItems: [
+      { id: 'not-selected', capability: 'unavailable', objective: 'An earlier independent request', status: 'pending' },
+      { id: 'independent-item', ...task, status: 'pending' },
+    ],
   }, { configurable: { thread_id: 'standalone-delegation', registry } });
   assert.deepEqual(output.runSupervisorState, savedPlan);
+  assert.equal(output.runIndependentItems[0]?.id, 'not-selected');
   assert.equal(output.runIterationCount, 1);
   assert.equal(executor.inputs.length, 1);
   const receipt = output.messages.at(-1);
@@ -154,6 +164,7 @@ test('restart after dispatch restores pending call without repeating the plannin
   const checkpoint = await graph.getState(options);
   const dispatched = readCapabilityCall(checkpoint.values);
   assert.ok(dispatched.id);
+  assert.equal(checkpoint.values.runDelegationTarget?.item.id, dispatched.planItemId);
   assert.equal(queryAgentMessages(checkpoint.values.messages).supervisor(checkpoint.values.runId).select().messages
     .some((message) => HumanMessage.isInstance(message)), false);
   assert.equal(executor.inputs.length, 0);

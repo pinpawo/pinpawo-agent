@@ -16,7 +16,8 @@ import { supervisorControlContext } from './input';
 import { submitPlan, submitPlanSchema } from './submitPlanTool';
 import { adjustPlan, adjustPlanSchema } from './adjustPlanTool';
 import { reviewCurrent, reviewCurrentSchema } from './reviewCurrentTool';
-import { buildCapabilityExecutionInput, delegateCapabilitySchema } from './delegateCapabilityTool';
+import { buildCapabilityExecutionInput } from './testingExecution';
+import { delegateCapabilitySchema } from './protocol';
 
 /** Test/eval projection only; production tools own and validate their own schemas. */
 export function parseSupervisorControl(call: { name: string; args: unknown }) {

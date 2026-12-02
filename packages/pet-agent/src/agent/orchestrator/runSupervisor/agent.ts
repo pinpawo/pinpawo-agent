@@ -2,7 +2,7 @@ import { createSupervisorControlValidationMiddleware } from './controlMiddleware
 import { createSubmitPlanTool } from './submitPlanTool';
 import { createReviewCurrentTool } from './reviewCurrentTool';
 import { createAdjustPlanTool } from './adjustPlanTool';
-import { createDelegateCapabilityTool } from './delegateCapabilityTool';
+import { createSupervisorDelegationHandoff } from './delegationHandoff';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { GraphRecursionError } from '@langchain/langgraph';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
@@ -34,7 +34,6 @@ export function createRunSupervisorAgent(params: {
   model: BaseChatModel;
   defaultCapabilityName?: string;
   maxDocumentReadBytes?: number;
-  delegateCapabilityTool?: StructuredTool;
 }): RunSupervisorRunner {
   return {
     async invoke(input: RunSupervisorInput, runnableConfig?: RunnableConfig): Promise<RunSupervisorResult> {
@@ -71,7 +70,7 @@ export function createRunSupervisorAgent(params: {
         createSubmitPlanTool(context),
         createReviewCurrentTool(context),
         createAdjustPlanTool(context),
-        params.delegateCapabilityTool ?? createDelegateCapabilityTool({ models: { act: params.model, subagent: params.model } }),
+        createSupervisorDelegationHandoff(input, agentMessages.length),
       ];
       const agent = createAgent({
         name: 'runSupervisor',
@@ -79,7 +78,7 @@ export function createRunSupervisorAgent(params: {
         tools,
         systemPrompt: buildRunSupervisorAgentSystemPrompt(input.mode),
         middleware: [
-          createSupervisorControlValidationMiddleware(input, agentMessages.length),
+          createSupervisorControlValidationMiddleware(),
           systemPromptMiddleware,
           createToolProtocolMiddleware({ uniqueInHistory: true, reservedToolCallIds }),
         ],

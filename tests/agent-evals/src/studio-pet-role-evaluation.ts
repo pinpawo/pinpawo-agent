@@ -17,7 +17,7 @@ import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/o
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure.ts';
 import { currentSupervisorTask } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state.ts';
 import { identity } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlContext.ts';
-import { buildCapabilityExecutionInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/delegateCapabilityTool.ts';
+import { buildCapabilityExecutionInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testingExecution.ts';
 import { isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
 import { createRunSupervisorProbe, parseSupervisorControl, scriptedSupervisorResult, supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner.ts';

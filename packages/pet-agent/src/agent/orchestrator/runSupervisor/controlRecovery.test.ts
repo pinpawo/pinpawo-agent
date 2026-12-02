@@ -71,7 +71,7 @@ test('reviewing the next unexecuted task returns feedback, retains accepted work
   assert.ok(ToolMessage.isInstance(feedback));
   assert.equal(feedback.status, 'error');
   const facts = JSON.parse(feedback.text);
-  assert.equal(facts.currentTask.objective, tasks[1].objective);
+  assert.equal(facts.plan.plan[1].objective, tasks[1].objective);
   assert.deepEqual(facts.plan.plan.map((t: { status: string }) => t.status), ['completed', 'pending']);
   const executions = readCapabilityExecutions(result.messages);
   assert.deepEqual(executions.map(e => e.execution.task), tasks.map(t => t.objective));

@@ -27,8 +27,12 @@ export const runSupervisorStateSchema = z.object({
 export type SupervisorPlanItem = z.infer<typeof supervisorPlanItemSchema>;
 export type RunSupervisorState = z.infer<typeof runSupervisorStateSchema>;
 
+export function nextPlannedItemIndex(state: RunSupervisorState): number {
+  return state.plan.findIndex(item => item.status === 'pending');
+}
+
 export function currentSupervisorTask(state: RunSupervisorState): SupervisorPlanItem | null {
-  return state.plan.find((task) => task.status !== 'completed' && task.status !== 'superseded') ?? null;
+  return state.plan[nextPlannedItemIndex(state)] ?? null;
 }
 
 /**

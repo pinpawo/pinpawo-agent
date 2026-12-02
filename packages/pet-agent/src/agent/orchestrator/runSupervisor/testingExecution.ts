@@ -2,8 +2,23 @@ import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { getAgentMessageMetadata } from '../../messages';
 import type { OrchestratorStateType } from '../state';
 import { readCapabilityExecutionCall } from '../executionMessages';
-import { buildCapabilityExecutionInput, delegateCapabilitySchema } from './delegateCapabilityTool';
+import { buildDelegationTask } from './delegateCapabilityTool';
+import { delegateCapabilitySchema, type DelegateCapabilityArgs, type CapabilityExecutionInput } from './protocol';
+import { SupervisorDecisionError, identity, type SupervisorControlContext } from './controlContext';
+import { selectPlannedDelegation } from './workQueue';
 import { currentSupervisorTask } from './state';
+
+export function buildCapabilityExecutionInput(
+  context: Pick<SupervisorControlContext, 'state' | 'runId' | 'allowedCapabilityNames'>,
+  args: DelegateCapabilityArgs,
+  callId: string,
+): CapabilityExecutionInput {
+  const target = selectPlannedDelegation(context.state, callId);
+  if (!target) throw new SupervisorDecisionError('There is no planned task to execute.');
+  const { userRequest: _userRequest, ...task } = buildDelegationTask(target, args);
+  if (!context.allowedCapabilityNames.includes(task.capability)) throw new SupervisorDecisionError('Capability is no longer available.');
+  return { ...task, delegationId: identity('delegation', context.runId, callId) };
+}
 
 /** Read the actual checkpointed invocation, not a second pending-call register. */
 export function readCapabilityCall(state: Pick<OrchestratorStateType, 'messages' | 'runId' | 'taskId' | 'runSupervisorState'>) {

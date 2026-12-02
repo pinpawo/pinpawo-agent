@@ -4,7 +4,7 @@ import { MAX_OBJECTIVE_CHARS, capabilityExecutionSnapshotSchema } from './protoc
 import { submitPlanSchema } from './submitPlanTool';
 import { adjustPlanSchema } from './adjustPlanTool';
 import { reviewCurrentSchema } from './reviewCurrentTool';
-import { delegateCapabilitySchema } from './delegateCapabilityTool';
+import { delegateCapabilitySchema } from './protocol';
 
 test('control schemas describe plan, review, adjustment and explicit execution without persisted dispatch state', () => {
   const tasks = [{ capability: 'general', objective: 'Verify the change' }];

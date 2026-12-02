@@ -38,13 +38,14 @@ export type CapabilityExecutionRecord = z.infer<typeof executionRecordSchema>;
 /** The one writer of an executed delegation result, shared by the tool and fixtures. */
 export function createCapabilityExecutionMessage(params: {
   callId: string;
-  execution: CapabilityExecutionInput;
+  execution: Omit<CapabilityExecutionInput, 'planItemId'> & { planItemId?: string };
+  toolName?: string;
   result: CapabilityExecutionResultRecord;
   metadata: AgentMessageMetadata;
 }): ToolMessage {
-  const record: CapabilityExecutionRecord = { kind: 'executed', execution: params.execution, result: params.result };
+  const record = { kind: 'executed' as const, execution: params.execution, result: params.result };
   const message = new ToolMessage({
-    name: DELEGATE_CAPABILITY_TOOL_NAME, tool_call_id: params.callId,
+    name: params.toolName ?? DELEGATE_CAPABILITY_TOOL_NAME, tool_call_id: params.callId,
     status: params.result.status === 'missing_deliverable' ? 'error' : 'success',
     content: JSON.stringify(params.result),
     artifact: record,

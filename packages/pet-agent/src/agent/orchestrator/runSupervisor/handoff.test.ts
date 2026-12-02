@@ -1,5 +1,5 @@
 import { isDelegationBriefingMessage } from '../delegation';
-import { readDelegationDeliveries, readCapabilityExecutions } from '../executionMessages';
+import { readDelegationDeliveries, readCapabilityExecutions, readCapabilityExecutionCall } from '../executionMessages';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
@@ -561,4 +561,62 @@ test('Supervisor progressively discloses each independent invocation through its
   assert.ok(supervisor.inputs[1].some(message => ToolMessage.isInstance(message)
     && message.name === 'delegate_capability' && JSON.parse(message.text).delivery.text === 'Source verified.'));
   assert.equal(output.runSupervisorState.plan[0].status, 'completed');
+});
+
+test('direct delegation resumes a native tool approval without invoking the Supervisor planner', async () => {
+  let effects = 0;
+  const checked = tool(() => {
+    effects++;
+    return 'Checked once.';
+  }, { name: 'check_repository', description: 'Check with approval.', schema: z.object({}) });
+  const reviewedRegistry = compileAgentRegistry({
+    toolkits: [{ name: 'checks', description: 'Checks.', tools: [{ tool: checked, review: { request: () => buildReviewSpec({
+      view: { kind: 'plain', body: 'Approve inspection?' },
+      options: [{ id: 'approve', label: 'Approve', decision: { type: 'approve' } }],
+    }) } }] }],
+    capabilities: [{ name: 'general', description: 'Inspect.', uses: ['checks'],
+      instructions: defineInstructionDocument({ content: 'Inspect with check_repository.' }) }],
+  });
+  const answer = new ScriptedModel([
+    call('delegate_once', { ...task, briefing: 'Check this repository once.' }, 'direct-review'),
+    new AIMessage('Approved inspection complete.'),
+  ]);
+  const supervisor = new ScriptedModel([]);
+  const executor = new ScriptedModel([
+    call('check_repository', {}, 'inner-check'), new AIMessage('Approved inspection evidence.'),
+  ]);
+  const config = { models: { act: supervisor, answer, subagent: executor }, checkpoint: new MemorySaver() };
+  const graph = createOrchestratorGraph(config);
+  const options = { configurable: { thread_id: 'direct-review', registry: reviewedRegistry, reviewCapabilities: { humanReview: true, sessionAuthorization: false },
+    globalReviewPolicy: { mode: 'require_authorization' } } };
+  const savedPlan = { runId: 'old-run', goal: 'Independent old goal', plan: [
+    { id: 'old-task', ...task, status: 'pending' as const },
+  ] };
+  await graph.invoke({ ...buildOrchestratorRunInput([new HumanMessage(task.objective)]), runSupervisorState: savedPlan }, options);
+  const paused = await graph.getState(options);
+  assert.equal(readCapabilityExecutionCall(paused.values.messages.at(-1))?.call.name, 'delegate_once');
+  assert.deepEqual(paused.values.runSupervisorState, savedPlan);
+  assert.equal(effects, 0);
+  const output = await createOrchestratorGraph(config).invoke(new Command({ resume: { decisions: [{ reviewId: 'tool-review:check_repository:inner-check', selectedOptionId: 'approve' }] } }), options);
+  assert.equal(effects, 1);
+  assert.deepEqual(output.runSupervisorState, savedPlan);
+  assert.equal(supervisor.modelTurns.length, 0);
+  assert.equal(answer.modelTurns.length, 2);
+  assert.equal(readDelegationDeliveries(output.messages).length, 1);
+  assert.equal(output.messages.at(-1)?.text, 'Approved inspection complete.');
+});
+
+test('direct delegation cannot call a Capability outside the current catalog', async () => {
+  const answer = new ScriptedModel([call('delegate_once', { ...task, briefing: 'Check this repository.' }, 'forbidden')]);
+  const supervisor = new ScriptedModel([]);
+  const executor = new ScriptedModel([]);
+  const graph = createOrchestratorGraph({
+    models: { act: supervisor, answer, subagent: executor },
+  });
+  await assert.rejects(graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), {
+    configurable: { thread_id: 'direct-forbidden', registry, allowedCapabilityNames: [] },
+  }), /Capability is no longer available/);
+  assert.equal(answer.modelTurns.length, 1);
+  assert.equal(supervisor.modelTurns.length, 0);
+  assert.equal(executor.modelTurns.length, 0);
 });

@@ -8,7 +8,8 @@ import { acceptanceGoal, currentSupervisorTask } from './state';
 import type { OrchestratorStateType } from '../state';
 import { createCapabilityExecutor, type CapabilityExecutionOptions } from '../capabilityExecution';
 import { getInvokeOptions, getInvokeRegistry } from '../runtime/config';
-import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME } from '../executionMessages';
+import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME, DELEGATE_ONCE_TOOL_NAME } from '../executionMessages';
+import { MAX_OBJECTIVE_CHARS, supervisorTaskSchema } from './protocol';
 import { createCapabilityCatalog } from './capabilityCatalog';
 
 export const delegateCapabilitySchema = z.object({
@@ -18,19 +19,58 @@ export const delegateCapabilitySchema = z.object({
 export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;
 
 /** One executable tool definition, exposed by Supervisor and run by Root ToolNode. */
-export function createDelegateCapabilityTool(options: CapabilityExecutionOptions) {
+export function createDelegateCapabilityTool(options: CapabilityExecutionOptions, execute = createDelegationExecutor(options)) {
+  return tool((args, runtime: ToolRuntime<OrchestratorStateType, Record<string, unknown>>) =>
+    execute(runtime, DELEGATE_CAPABILITY_TOOL_NAME, (capabilityNames) => ({
+      input: buildCapabilityExecutionInput({
+        state: runtime.state.runSupervisorState, runId: runtime.state.runId, allowedCapabilityNames: capabilityNames,
+      }, args, runtime.toolCallId),
+      userRequest: acceptanceGoal(runtime.state.runSupervisorState),
+    })), {
+    name: DELEGATE_CAPABILITY_TOOL_NAME, schema: delegateCapabilitySchema, verboseParsingErrors: true,
+    description: 'Prepare a briefing for the current plan item, referring to relevant existing deliveries, and hand it to the Capability to execute. The runtime determines the task identity and the Capability; after it returns, you continue to judge.',
+  });
+}
+
+export const delegateOnceSchema = supervisorTaskSchema.extend({
+  objective: z.string().trim().min(1).max(MAX_OBJECTIVE_CHARS)
+    .describe('What this single execution should verify or deliver for the latest request.'),
+  briefing: z.string().trim().min(1)
+    .describe('Instructions, relevant evidence and constraints for this execution.'),
+});
+
+export const delegateOnceToolDefinition = {
+  name: DELEGATE_ONCE_TOOL_NAME,
+  schema: delegateOnceSchema,
+  description: 'Carry out one self-contained check or action for the latest user request. Provide the capability, objective and briefing. Its result comes back for a direct reply; work that needs a managed plan uses plan_request.',
+};
+
+export function createDelegateOnceExecutionTool(execute: ReturnType<typeof createDelegationExecutor>) {
+  return tool((args, runtime: ToolRuntime<OrchestratorStateType, Record<string, unknown>>) =>
+    execute(runtime, DELEGATE_ONCE_TOOL_NAME, () => ({
+      input: {
+        delegationId: identity('delegation', runtime.state.runId, runtime.toolCallId),
+        capability: args.capability, task: args.objective, briefing: args.briefing,
+      },
+      userRequest: runtime.state.runUserRequest ?? args.objective,
+    })), delegateOnceToolDefinition);
+}
+
+export function createDelegationExecutor(options: CapabilityExecutionOptions) {
   const executeCapability = createCapabilityExecutor(options);
-  return tool(async (args, runtime: ToolRuntime<OrchestratorStateType, Record<string, unknown>>) => {
+  return async (
+    runtime: ToolRuntime<OrchestratorStateType, Record<string, unknown>>,
+    toolName: typeof DELEGATE_CAPABILITY_TOOL_NAME | typeof DELEGATE_ONCE_TOOL_NAME,
+    resolve: (capabilityNames: readonly string[]) => { input: CapabilityExecutionInput; userRequest: string },
+  ) => {
     const state = runtime.state;
     const registry = getInvokeRegistry(runtime.config);
     const invokeOptions = getInvokeOptions(runtime.config);
-    // The same catalog the Supervisor planned from decides what may execute.
     const catalog = createCapabilityCatalog({ registry, allowedCapabilityNames: invokeOptions.allowedCapabilityNames });
-    // Plan checks first: delegating without an executable task is a correctable decision.
-    const input = buildCapabilityExecutionInput({
-      state: state.runSupervisorState, runId: state.runId, allowedCapabilityNames: catalog.capabilityNames,
-    }, args, runtime.toolCallId);
-    const userRequest = acceptanceGoal(state.runSupervisorState);
+    const { input, userRequest } = resolve(catalog.capabilityNames);
+    if (!catalog.capabilityNames.includes(input.capability)) {
+      throw new SupervisorDecisionError('Capability is no longer available.');
+    }
     const compiledCapability = registry.capabilities.find(({ capability }) => capability.name === input.capability)!;
     const execution = await executeCapability({
       capability: compiledCapability,
@@ -48,6 +88,7 @@ export function createDelegateCapabilityTool(options: CapabilityExecutionOptions
     // Native Command tool pattern: use the injected call ID for the actual result.
     const result = createCapabilityExecutionMessage({
       callId: runtime.toolCallId,
+      toolName,
       execution: input,
       result: { status: execution.status, delivery: execution.delivery,
         ...(execution.deliverables.length ? { deliverables: execution.deliverables } : {}),
@@ -65,17 +106,14 @@ export function createDelegateCapabilityTool(options: CapabilityExecutionOptions
       runIterationCount: state.runIterationCount + 1,
       sessionToolAuthorizations: { generation: registry.authorizationGeneration, records: execution.toolAuthorizations },
     } });
-  }, {
-    name: DELEGATE_CAPABILITY_TOOL_NAME, schema: delegateCapabilitySchema, verboseParsingErrors: true,
-    description: 'Prepare a briefing for the current plan item, referring to relevant existing deliveries, and hand it to the Capability to execute. The runtime determines the task identity and the Capability; after it returns, you continue to judge.',
-  });
+  };
 }
 
 export function buildCapabilityExecutionInput(
   context: Pick<SupervisorControlContext, 'state' | 'runId' | 'allowedCapabilityNames'>,
   args: DelegateCapabilityArgs,
   callId: string,
-): CapabilityExecutionInput {
+): CapabilityExecutionInput & { planItemId: string } {
   const state = context.state;
   const next = currentSupervisorTask(state);
   if (!next) throw new SupervisorDecisionError('There is no planned task to execute.');

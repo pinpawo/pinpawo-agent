@@ -66,7 +66,7 @@ test('Entry commits selected references on the final reply and ignores model-aut
   ] };
   for (const runId of ['run', 'next-run']) {
     const result = await graph.invoke({ runId, messages: [new HumanMessage('Report'), ...execution('accepted', 'report', 'artifact://thread/report')],
-      runSupervisorState: plan });
+      runSupervisorState: plan }, { configurable: { registry: compileAgentRegistry({ capabilities: [], toolkits: [] }) } });
     const reply = result.messages.at(-1)!;
     assert.equal(reply.additional_kwargs.provider, 'retained');
     assert.deepEqual(readReplyDeliverables(reply), runId === 'run' ? [{ uri: 'artifact://thread/report' }] : []);

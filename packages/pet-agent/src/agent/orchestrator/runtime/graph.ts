@@ -11,19 +11,20 @@ import {
   readSubagentContextWindowTokens,
   readSubagentGenerationReserveTokens,
 } from './config';
-import { createDelegateCapabilityTool } from '../runSupervisor/delegateCapabilityTool';
+import { createDelegateCapabilityTool, createDelegateOnceExecutionTool, createDelegationExecutor } from '../runSupervisor/delegateCapabilityTool';
 import { ToolNode } from '@langchain/langgraph/prebuilt';
 import { recoverCapabilityError } from './capabilityError';
 import { createRunSupervisorNode } from './nodes/runSupervisor';
 import {
   captureRunUserRequest,
   createEntryAnswerSubgraph,
+  createFinishDelegationOnce,
 } from './nodes/entryAnswer';
 import {
   createCompactContextNode,
   createPrepareNode,
 } from './nodes/prepare';
-import { afterCapability } from './routes/afterCapability';
+import { afterCapability, afterDelegationBoundary } from './routes/afterCapability';
 import { createDelegationBoundary } from './nodes/delegationBoundary';
 import { createRunTerminationHandlers } from './runTermination';
 import { validateCheckpointInterrupts } from '../interrupt/validateCheckpointInterrupts';
@@ -35,9 +36,10 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
   const subagentGenerationReserveTokens = readSubagentGenerationReserveTokens(config);
   const prepare = createPrepareNode();
   const compactContext = createCompactContextNode({ config });
-  const delegateCapability = createDelegateCapabilityTool({
-    ...config, subagentContextWindowTokens, subagentGenerationReserveTokens,
-  });
+  const executionOptions = { ...config, subagentContextWindowTokens, subagentGenerationReserveTokens };
+  const execute = createDelegationExecutor(executionOptions);
+  const delegateCapability = createDelegateCapabilityTool(executionOptions, execute);
+  const delegateOnce = createDelegateOnceExecutionTool(execute);
   const runSupervisor = createRunSupervisorNode(config, delegateCapability);
   const runTermination = createRunTerminationHandlers();
 
@@ -51,18 +53,22 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
     .addNode('compactContext', compactContext, { ends: ['throwRunFailure'], errorHandler: runTermination.onNodeError })
     .addNode('captureUserRequest', captureRunUserRequest, { ends: ['throwRunFailure'], errorHandler: runTermination.onNodeError })
     .addNode('entryAnswer', entryAnswer, {
-      ends: ['runSupervisor', 'throwRunFailure'],
+      ends: ['runSupervisor', 'capability', 'throwRunFailure'],
       errorHandler: runTermination.onNodeError,
     })
     .addNode('runSupervisor', runSupervisor, {
       ends: [END, 'capability', 'throwRunFailure'],
       errorHandler: runTermination.onNodeError,
     })
-    .addNode('capability', new ToolNode<typeof OrchestratorState.State>([delegateCapability], { handleToolErrors: false }), {
+    .addNode('capability', new ToolNode<typeof OrchestratorState.State>([delegateCapability, delegateOnce], { handleToolErrors: false }), {
       ends: ['runSupervisor', 'throwRunFailure'],
       errorHandler: (state: typeof OrchestratorState.State, error) => recoverCapabilityError(state, error) ?? runTermination.onNodeError(state, error),
     })
     .addNode('delegationBoundary', createDelegationBoundary(compactContext), {
+      ends: ['throwRunFailure'],
+      errorHandler: runTermination.onNodeError,
+    })
+    .addNode('finishDelegationOnce', createFinishDelegationOnce(config), {
       ends: ['throwRunFailure'],
       errorHandler: runTermination.onNodeError,
     })
@@ -76,7 +82,11 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
       [END]: END,
       delegationBoundary: 'delegationBoundary',
     })
-    .addEdge('delegationBoundary', 'runSupervisor');
+    .addConditionalEdges('delegationBoundary', afterDelegationBoundary, {
+      runSupervisor: 'runSupervisor',
+      finishDelegationOnce: 'finishDelegationOnce',
+    })
+    .addEdge('finishDelegationOnce', END);
 
   return graph.compile({
     checkpointer: config.checkpoint ? validateCheckpointInterrupts(config.checkpoint) : undefined,

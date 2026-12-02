@@ -71,8 +71,8 @@ envelope。Studio dispatch 不增加 hint 参数。
 Host 在 admission 前冻结本次 hint，通过 invocation runtime context 传递。Entry 的 goal
 与外部 hint 分开，`plan_request`、`continue` 参数不变；Supervisor 在 request 旁读取准备
 提示，可按已有 Capability 边界安排上下文分析，再根据返回证据推进或校准剩余工作。
-Entry 只看到有准备事项的通用提示，不看到提示原文、建议或历史委派工具协议；历史交付以事实提供，不修改主消息。
-没有 hint 时不新增提示段落。Entry 对未绑定的工具调用在进入工具节点前报错，不把它当作正常直答。子任务继承原始
+Entry 只收到是否需要补充证据的提示，不收到具体准备指令。已有执行结果可作为回复依据；
+需要执行或核实时，由 Entry 路由给 Supervisor。没有 hint 时不新增提示段落。子任务继承原始
 runtime hint，但不重复渲染整轮准备提示，避免业务子任务再次启动准备工作。
 
 schedule/trigger 使用 `channel_task` 请求，指令不另存为 Channel 消息；显式派发通过

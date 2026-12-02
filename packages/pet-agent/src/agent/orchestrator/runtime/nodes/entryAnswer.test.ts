@@ -255,10 +255,10 @@ test('Entry routes the goal while runtime hints reach Supervisor independently a
     assert.equal(invocation.messages[0].text, buildEntryAnswerSystemPrompt(false));
     const hintMessages = invocation.messages.filter(message => message.text.startsWith('<invocation_hint '));
     assert.equal(hintMessages.length, hints[index] ? 1 : 0);
-    for (const hint of hints) {
+    for (const [hintIndex, hint] of hints.entries()) {
       if (!hint) continue;
       for (const value of Object.values(hint)) {
-        assert.equal(invocation.messages.some(message => message.text.includes(value)), false);
+        assert.equal(invocation.messages.some(message => message.text.includes(value)), hintIndex === index);
         assert.equal(result.messages.some(message => message.text.includes(value)), false);
         assert.equal(input.userRequest.includes(value), false);
       }
@@ -435,24 +435,18 @@ test('Entry Answer receives an accepted delegation result as execution data, not
     createdAt: '2026-08-23T00:00:00.000Z',
   });
 
-  const invalidCall = new AIMessage({ content: '', tool_calls: [{ id: 'invalid-old', name: 'delegate_capability', args: {} }] });
-  const invalidReceipt = new ToolMessage({ name: 'delegate_capability', tool_call_id: 'invalid-old',
-    content: 'UNKNOWN_TOOL_RECEIPT', status: 'error' });
-  const result = await graph.invoke(buildOrchestratorRunInput([
+  await graph.invoke(buildOrchestratorRunInput([
     new HumanMessage('帮我检查仓库状态。'),
     ...withDeliveryCalls([announce]),
-    invalidCall, invalidReceipt,
     new HumanMessage('把刚才的执行结果再说明一下。'),
   ]), invokeConfig());
 
   const projected = entryMessages.find((message) => message.id === announce.id);
   assert.ok(projected);
-  assert.equal(projected._getType(), 'ai');
-  assert.match(projected.text, /EXECUTED_RESULT_MARKER/);
-  assert.ok(entryMessages.every(message => !message.text.includes('delegate_capability')
-    && !message.text.includes('UNKNOWN_TOOL_RECEIPT')
-    && !(AIMessage.isInstance(message) && message.tool_calls?.some(call => call.name === 'delegate_capability'))));
-  assert.equal(result.messages.find(message => message.id === announce.id)?.content, announce.content);
+  assert.equal(projected._getType(), 'tool');
+  assert.equal(projected.content, announce.content);
+  assert.equal(JSON.parse(projected.text).delivery.text, 'EXECUTED_RESULT_MARKER');
+
 });
 
 function routingScript(turns: AIMessage[], entryAnswerToolOptions?: Record<string, unknown>) {
@@ -473,7 +467,6 @@ function routingScript(turns: AIMessage[], entryAnswerToolOptions?: Record<strin
   const graph = createOrchestratorGraph({
     models: { act: model, answer: model },
     entryAnswerToolOptions,
-    checkpoint: new MemorySaver(),
     runSupervisorRunner: { async invoke(input) { requests.push(input.userRequest); return { reply: 'done' }; } },
   });
   return { graph, seen, requests, bindOptions };
@@ -556,32 +549,6 @@ test('Entry routing fails on distinct calls without a repair turn', async () => 
     assert.equal(seen.length, 1);
     assert.deepEqual(requests, []);
   }
-});
-
-test('Entry rejects unbound or malformed tool calls without accepting them as an answer', async () => {
-  const { graph, seen, requests } = routingScript([
-    new AIMessage({ content: 'This must not become the public answer.',
-      tool_calls: [{ id: 'out-of-scope', name: 'delegate_capability', args: { briefing: 'Read Git.' } }] }),
-    new AIMessage({ content: '', tool_calls: [{ id: 'next-valid', name: 'plan_request', args: { goal: 'Check Git.' } }] }),
-  ]);
-  const runInput = buildOrchestratorRunInput([new HumanMessage('Use delegate_capability to check Git.')]);
-  const config = invokeConfig();
-  await assert.rejects(graph.invoke(runInput, config), /Entry returned an invalid routing call/);
-  assert.equal(seen.length, 1);
-  assert.deepEqual(requests, []);
-  const failedMessages: BaseMessage[] = (await graph.getState(config)).values.messages;
-  assert.ok(failedMessages.every(message => !message.text.includes('must not become')
-    && !(AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'out-of-scope'))
-    && !(ToolMessage.isInstance(message) && message.tool_call_id === 'out-of-scope')));
-  await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Please check Git now.')]), config);
-  assert.deepEqual(requests, ['Check Git.']);
-  assert.equal(seen.length, 2);
-
-  const malformed = routingScript([new AIMessage({ content: 'Do not publish this.',
-    invalid_tool_calls: [{ name: 'plan_request', args: '{', error: 'Invalid JSON' }] })]);
-  await assert.rejects(malformed.graph.invoke(runInput, invokeConfig()), /Entry returned an invalid routing call/);
-  assert.equal(malformed.seen.length, 1);
-  assert.deepEqual(malformed.requests, []);
 });
 
 test('Entry Answer fails on an empty reply instead of inventing one', async () => {

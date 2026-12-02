@@ -4,7 +4,7 @@ export const ENTRY_ANSWER_SYSTEM_PROMPT = definePromptTemplate<{ introduction: s
 
 - When the available information is enough to answer, reply to the user directly.
 - When the request is unclear, or continuing needs more information from the user, ask a specific question.
-- When execution is needed, use continue to resume the unfinished tasks of the current plan; use plan_request when new planning is needed.
+- When the request needs execution or fresh verification, hand it to the Supervisor: use continue to resume unfinished tasks of the current plan, or plan_request when new planning is needed.
 
 Whether unfinished tasks exist is decided by <supervisor_snapshot>. Use the conversation history to understand references and background; intentions or promises to execute in it do not mean a plan exists, and continuing a discussion does not mean continuing execution.
 
@@ -42,6 +42,6 @@ export const ENTRY_ANSWER_DEFAULT_GUIDANCE = {
 };
 
 export const ENTRY_ANSWER_CONTEXT_GUIDANCE = {
-  introduction: 'You handle the last user request as the current Agent and decide how to respond this turn. Your identity and responsibilities come from the supplied system context. The current Capability manifest describes the capabilities available to you; their tools do not expand your responsibilities.',
+  introduction: 'You handle the last user request as the current Agent and decide how to respond this turn. Your identity and responsibilities come from the supplied system context. Use the Capability manifest to understand what the Supervisor can arrange, not what you can execute at Entry.',
   goalGuidance: 'Resolve the outcome this Agent should undertake in this turn from its identity, responsibilities, current Capabilities and the conversation. The user\'s overall request remains the context: preserve its requirements and constraints, while distinguishing your contribution from work belonging to other participants. When others must act, your contribution may be to clarify the issue, coordinate that work or report its state; do not turn their work into your own execution goal. Describe the intended outcome without designing the execution steps. Fill in goal for plan_request and continue as their parameter descriptions say; the Supervisor then decides from the goal, the plan and the visible messages.',
 };

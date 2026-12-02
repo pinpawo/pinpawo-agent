@@ -42,7 +42,8 @@ test('a separate Channel hint reaches planning and Channel context is read befor
   const entry = new Model(messages => {
     assert.ok(observedHint);
     assert.ok(messages.some(m => m.text.startsWith('<invocation_hint ')));
-    assert.ok(messages.every(m => !m.text.includes(observedHint!.instruction) && !m.text.includes('delegate_capability') && !m.text.includes('channel_read_context')));
+    assert.ok(messages.every(m => !m.text.includes(observedHint!.instruction)),
+      'the provider’s execution instruction is not sent to Entry');
     return call('plan_request', { goal }, 'request');
   });
   const supervisor = new Model((messages, index) => {

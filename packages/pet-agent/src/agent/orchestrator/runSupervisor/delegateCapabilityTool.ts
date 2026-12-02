@@ -6,10 +6,9 @@ import type { CapabilityExecutionInput } from './protocol';
 import { SupervisorDecisionError, identity, type SupervisorControlContext } from './controlContext';
 import { acceptanceGoal, currentSupervisorTask } from './state';
 import type { OrchestratorStateType } from '../state';
-import { createCapabilityExecutor, type CapabilityExecutionOptions } from '../capabilityExecution';
-import { getInvokeOptions, getInvokeRegistry } from '../runtime/config';
+import type { CapabilityExecutionOptions } from '../capabilityExecution';
+import { createRootCapabilityExecutor } from '../capabilityExecution/rootExecutor';
 import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME } from '../executionMessages';
-import { createCapabilityCatalog } from './capabilityCatalog';
 
 export const delegateCapabilitySchema = z.object({
   briefing: z.string().refine(text => text.trim().length > 0).describe('Execution instructions for the current plan item only. From the user\'s requirements and the deliveries returned so far, state the work to do, reusable conclusions and necessary constraints; do not copy earlier deliveries in full or expand into later tasks.'),
@@ -19,31 +18,14 @@ export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;
 
 /** One executable tool definition, exposed by Supervisor and run by Root ToolNode. */
 export function createDelegateCapabilityTool(options: CapabilityExecutionOptions) {
-  const executeCapability = createCapabilityExecutor(options);
+  const executeCapability = createRootCapabilityExecutor(options);
   return tool(async (args, runtime: ToolRuntime<OrchestratorStateType, Record<string, unknown>>) => {
     const state = runtime.state;
-    const registry = getInvokeRegistry(runtime.config);
-    const invokeOptions = getInvokeOptions(runtime.config);
-    // The same catalog the Supervisor planned from decides what may execute.
-    const catalog = createCapabilityCatalog({ registry, allowedCapabilityNames: invokeOptions.allowedCapabilityNames });
-    // Plan checks first: delegating without an executable task is a correctable decision.
-    const input = buildCapabilityExecutionInput({
-      state: state.runSupervisorState, runId: state.runId, allowedCapabilityNames: catalog.capabilityNames,
-    }, args, runtime.toolCallId);
-    const userRequest = acceptanceGoal(state.runSupervisorState);
-    const compiledCapability = registry.capabilities.find(({ capability }) => capability.name === input.capability)!;
-    const execution = await executeCapability({
-      capability: compiledCapability,
-      delegation: { id: input.delegationId, runId: state.runId, taskId: state.taskId,
-        userRequest, task: input.task, briefing: input.briefing },
-      history: state.messages,
-    }, {
-      review: {
-        authorizations: state.sessionToolAuthorizations.generation === registry.authorizationGeneration
-          ? state.sessionToolAuthorizations.records : [],
-        hostCapabilities: invokeOptions.reviewCapabilities, policy: invokeOptions.globalReviewPolicy,
-      },
-      runnableConfig: runtime.config,
+    const { input, execution, authorizationGeneration } = await executeCapability(state, runtime.config, (capabilityNames) => {
+      const input = buildCapabilityExecutionInput({
+        state: state.runSupervisorState, runId: state.runId, allowedCapabilityNames: capabilityNames,
+      }, args, runtime.toolCallId);
+      return { input, userRequest: acceptanceGoal(state.runSupervisorState) };
     });
     // Native Command tool pattern: use the injected call ID for the actual result.
     const result = createCapabilityExecutionMessage({
@@ -63,7 +45,7 @@ export function createDelegateCapabilityTool(options: CapabilityExecutionOptions
         runId: state.runId, taskId: state.taskId,
       })] : [])],
       runIterationCount: state.runIterationCount + 1,
-      sessionToolAuthorizations: { generation: registry.authorizationGeneration, records: execution.toolAuthorizations },
+      sessionToolAuthorizations: { generation: authorizationGeneration, records: execution.toolAuthorizations },
     } });
   }, {
     name: DELEGATE_CAPABILITY_TOOL_NAME, schema: delegateCapabilitySchema, verboseParsingErrors: true,

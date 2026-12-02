@@ -195,20 +195,20 @@ test('summarizeTuiCheckpointMessages derives title from first user message', () 
   assert.equal(summarizeTuiCheckpointMessages([], '2026-06-02T00:00:00.000Z').title, '空会话');
 });
 
-test('checkpoint projection reads reply-owned results without deriving them from tool history', () => {
+test('checkpoint projection keeps reply attachments without copying execution detail', () => {
   const delivery = (runId: string, id: string) => withDeliveryCalls([createDeliveryResult({
     sourceLane: 'capability:general', delegationId: `delegation-${id}`, runId,
     deliveryId: id, task: `Task ${id}`, result: `Evidence ${id}`, createdAt: '2026-09-27T00:00:00Z',
   })]);
-  const refs = [{ id: 'one-off', title: 'Single check', text: 'Evidence from this execution' }];
+  const attachments = [{ uri: 'artifact://workspace/session/report.txt', title: 'Report' }];
   const reply = setAgentMessageMetadata(new AIMessage({ content: 'final reply',
-    additional_kwargs: { resultReferences: refs } }), { runId: 'current' });
-  const withoutRefs = setAgentMessageMetadata(new AIMessage('no declared result'), { runId: 'current' });
-  const messages = [...delivery('current', 'old'), reply, withoutRefs];
+    additional_kwargs: { deliverables: attachments } }), { runId: 'current' });
+  const messages = [...delivery('current', 'old'), reply];
   const projected = readTuiCheckpointMessages(messages);
   const final = projected.find(message => message.text === 'final reply');
-  assert.deepEqual(final?.resultReferences, refs);
-  assert.equal(projected.find(message => message.text === 'no declared result')?.resultReferences, undefined);
+  assert.ok(final);
+  assert.deepEqual(final.deliverables, attachments);
+  assert.equal(Object.hasOwn(final, 'resultReferences'), false);
   assert.equal(projected.some(message => message.text === 'Evidence old'), false);
   assert.deepEqual(readTuiCheckpointMessages(messages), projected);
 });

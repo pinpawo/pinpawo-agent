@@ -6,10 +6,9 @@ import {
   readMessagesTokenUsage,
   readMessageText,
   readReplyDeliverables,
-  readReplyResultReferences,
   type TokenUsageSnapshot,
 } from '@pinpawo/pet-agent';
-import type { AgentInputModality, AgentMessageToolCall, AgentResultReference } from '@pinpawo/agent-session';
+import type { AgentInputModality, AgentMessageToolCall } from '@pinpawo/agent-session';
 import type { Deliverable } from '@pinpawo/agent-contracts';
 import { readLocalChatDisplayText } from './chatDisplayText';
 import { isDisplayConversationMessage, readMessageToolCalls, readToolResults } from '../agent/agentStreamEvents';
@@ -27,7 +26,6 @@ export type TuiCheckpointMessage = {
   /** The checkpoint message id; live events name the same message by it. */
   id?: string;
   role: 'user' | 'assistant';
-  resultReferences?: AgentResultReference[];
   deliverables?: Deliverable[];
   /** Tools Root called in this main message; `running` means no result is checkpointed yet. */
   toolCalls?: AgentMessageToolCall[];
@@ -56,15 +54,12 @@ export function readTuiCheckpointMessages(messages: BaseMessage[]): TuiCheckpoin
     const metadata = message.additional_kwargs?.pinpawo;
     const runId = metadata && typeof metadata === 'object' && 'runId' in metadata && typeof metadata.runId === 'string'
       ? metadata.runId : undefined;
-    const resultReferences = source.role === 'assistant' && AIMessage.isInstance(message) && !message.tool_calls?.length
-      ? readReplyResultReferences(message) : [];
     const deliverables = source.role === 'assistant' && AIMessage.isInstance(message) && !message.tool_calls?.length
       ? readReplyDeliverables(message) : [];
     return [{
       ...(message.id ? { id: message.id } : {}),
       ...source,
       text,
-      ...(resultReferences.length ? { resultReferences } : {}),
       ...(deliverables.length ? { deliverables } : {}),
       ...(toolCalls.length ? { toolCalls } : {}),
       ...(runId ? { runId } : {}),

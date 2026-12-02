@@ -27,7 +27,7 @@ import { getInvokeOptions, getInvokeRegistry } from '../config';
 import { getAgentRuntimeContext } from '../../../../runtime/context';
 import { buildInvocationHintContext } from '../../../../prompts/invocationHint';
 import { delegateOnceDefinition } from '../../runSupervisor/protocol';
-import { withPlannedReplyOutput } from '../../replyDeliverables';
+import { withReplyDeliverables } from '../../replyDeliverables';
 
 export const PLAN_REQUEST_TOOL_NAME = 'plan_request';
 
@@ -310,7 +310,7 @@ export function createEntryAnswerSubgraph(config: OrchestratorConfig) {
     if (!toolCalls?.length) {
       // Capture acceptance while this run's plan is available; later projections
       // read the reply itself rather than reinterpreting a future plan snapshot.
-      committed = withPlannedReplyOutput(committed, state.messages, state.runSupervisorState, state.runId);
+      committed = withReplyDeliverables(committed, state.messages, state.runSupervisorState, state.runId);
     }
     return {
       messages: [setAgentMessageMetadata(stampAgentMessageCreatedAt(committed), { taskId: state.taskId, runId: state.runId })],

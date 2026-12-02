@@ -30,7 +30,7 @@ export type OrchestratorTerminalErrorState = {
 };
 
 type DirectDelegation = { phase: 'pending' }
-  | ({ phase: 'settled' } & Pick<CapabilityExecutionResult, 'status' | 'reviewDecision' | 'delivery' | 'deliverables' | 'initialInputTokens'>);
+  | ({ phase: 'settled' } & Pick<CapabilityExecutionResult, 'status' | 'reviewDecision' | 'deliverables' | 'initialInputTokens'>);
 
 const orchestratorStateChannels = {
   runDirectDelegation: Annotation<DirectDelegation | null>({

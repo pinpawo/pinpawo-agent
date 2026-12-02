@@ -11,7 +11,6 @@ import {
   readMessagesTokenUsage,
   readMessageText,
   readReplyDeliverables,
-  readReplyResultReferences,
   readPendingInterrupt,
   type PendingInterrupt,
   type SubagentToolOperationMetadata,
@@ -338,7 +337,7 @@ export async function runAgentSessionTurn(
     && !finalMessage.tool_calls?.length && isPublicConversationMessage(finalMessage) && !isOldMessage
     ? readMessageText(finalMessage) : '';
   // FileSaver reloads different objects. Resolve the same reply by stable ID
-  // inside the checkpoint collection before reading its structured metadata.
+  // inside the checkpoint collection before reading its declared attachments.
   const checkpointReply = finalThreadState.messages.find(message =>
     message === finalMessage || (!!finalMessage?.id && message.id === finalMessage.id));
   emitEvent({
@@ -347,7 +346,6 @@ export async function runAgentSessionTurn(
     messageId: visibleReply?.messageId ?? (finalReply && finalMessage ? readMessageId(finalMessage) : null) ?? requestId,
     role: 'assistant',
     text: finalReply,
-    resultReferences: finalReply ? readReplyResultReferences(checkpointReply ?? finalMessage) : [],
     ...(finalReply ? { deliverables: readReplyDeliverables(checkpointReply ?? finalMessage) } : {}),
     ...(finalUsage ? { usage: finalUsage } : {}),
   });

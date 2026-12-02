@@ -1,9 +1,7 @@
-import type { BaseMessage } from '@langchain/core/messages';
 import type { ToolRuntime } from '@langchain/core/tools';
 import { createCapabilityExecutor, type CapabilityExecutionOptions } from '../capabilityExecution';
 import { createCapabilityExecutionMessage } from '../executionMessages';
 import { buildReviewStopMessage } from '../interrupt/reviewStop';
-import { withPlannedReviewStopOutput } from '../replyDeliverables';
 import { getInvokeOptions, getInvokeRegistry } from '../runtime/config';
 import type { OrchestratorStateType } from '../state';
 import { createCapabilityCatalog } from './capabilityCatalog';
@@ -54,13 +52,8 @@ export function createSupervisorDelegation(options: CapabilityExecutionOptions) 
         ...(execution.tokenUsage ? { capabilityTokenUsage: execution.tokenUsage } : {}),
         ...(execution.initialInputTokens !== undefined ? { capabilityInitialInputTokens: execution.initialInputTokens } : {}) },
     });
-    const messages: BaseMessage[] = [receipt];
-    if (execution.reviewDecision) {
-      const stop = buildReviewStopMessage(execution.reviewDecision, { runId, taskId });
-      messages.push(input.planItemId ? withPlannedReviewStopOutput(stop, state.messages, runId) : stop);
-    }
     return { execution, update: {
-      messages,
+      messages: [receipt, ...(execution.reviewDecision ? [buildReviewStopMessage(execution.reviewDecision, { runId, taskId })] : [])],
       runIterationCount: state.runIterationCount + 1,
       sessionToolAuthorizations: { generation, records: execution.toolAuthorizations },
     } };

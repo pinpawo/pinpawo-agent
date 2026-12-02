@@ -12,7 +12,7 @@ import type { OrchestratorConfig } from '../../types';
 import { getInvokeOptions, getInvokeRegistry } from '../config';
 import { runIterationBudgetReached } from '../guards/runIterationBudget';
 import { getAgentRuntimeContext } from '../../../../runtime/context';
-import { withPlannedReplyOutput } from '../../replyDeliverables';
+import { withReplyDeliverables } from '../../replyDeliverables';
 import { createFinishDirectDelegation } from '../../runSupervisor/delegateOnce';
 
 export function createRunSupervisorNode(config: OrchestratorConfig, delegateCapabilityTool?: StructuredTool) {
@@ -22,7 +22,7 @@ export function createRunSupervisorNode(config: OrchestratorConfig, delegateCapa
   const finishDirectDelegation = createFinishDirectDelegation(config);
   return async (root: OrchestratorStateType, runnableConfig?: RunnableConfig) => {
     if (runIterationBudgetReached(root, runnableConfig)) return new Command({
-      update: { messages: [setAgentMessageMetadata(stampAgentMessageCreatedAt(withPlannedReplyOutput(new AIMessage(
+      update: { messages: [setAgentMessageMetadata(stampAgentMessageCreatedAt(withReplyDeliverables(new AIMessage(
         '主流程循环已达到上限，任务尚未验收完成。你可以继续当前任务。',
       ), root.messages, root.runSupervisorState, root.runId)), { runId: root.runId, taskId: root.taskId })], runTerminalError: null },
       goto: END,
@@ -47,7 +47,7 @@ export function createRunSupervisorNode(config: OrchestratorConfig, delegateCapa
     const messages = [...result.messages];
     const reply = messages.at(-1);
     if (AIMessage.isInstance(reply) && !reply.tool_calls?.length) {
-      messages[messages.length - 1] = withPlannedReplyOutput(reply, [...root.messages, ...messages], plan, root.runId);
+      messages[messages.length - 1] = withReplyDeliverables(reply, [...root.messages, ...messages], plan, root.runId);
     }
     // Execution leaves through native Command.PARENT; normal return is the final reply.
     return new Command({

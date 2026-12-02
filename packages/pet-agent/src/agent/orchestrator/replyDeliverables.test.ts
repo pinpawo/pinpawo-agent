@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { z as stateZod } from 'zod/v4';
 import { setAgentMessageMetadata } from '../messages';
 import { createCapabilityExecutionMessage } from './executionMessages';
-import { readReplyDeliverables, readReplyResultReferences, withPlannedReplyOutput, withPlannedReviewStopOutput } from './replyDeliverables';
+import { readReplyDeliverables, selectReplyDeliverables } from './replyDeliverables';
 import type { RunSupervisorState } from './runSupervisor/state';
 import { createEntryAnswerSubgraph } from './runtime/nodes/entryAnswer';
 import { createRunSupervisorNode } from './runtime/nodes/runSupervisor';
@@ -47,33 +47,18 @@ test('reply selects only latest accepted executions from its own run and dedupli
     ...execution('superseded', 'c', 'artifact://superseded/report'),
     ...execution('duplicate', 'd', 'artifact://accepted/report'),
   ];
-  const reply = withPlannedReplyOutput(new AIMessage('Done'), messages, plan, 'run');
-  const otherRun = withPlannedReplyOutput(new AIMessage('Done'), messages, plan, 'new-run');
-  assert.deepEqual(readReplyDeliverables(otherRun), []);
-  assert.deepEqual(readReplyResultReferences(otherRun), []);
-  assert.deepEqual(readReplyResultReferences(reply).map(reference => reference.id), [
-    'delivery:rejected-attempt', 'delivery:accepted-attempt', 'delivery:pending', 'delivery:superseded', 'delivery:duplicate',
-  ]);
+  assert.deepEqual(selectReplyDeliverables(messages, plan, 'run'), [{ uri: 'artifact://accepted/report' }]);
+  assert.deepEqual(selectReplyDeliverables(messages, plan, 'new-run'), []);
+  const reply = new AIMessage({ content: 'Done', additional_kwargs: { deliverables: selectReplyDeliverables(messages, plan, 'run') } });
   assert.deepEqual(readReplyDeliverables(reply), [{ uri: 'artifact://accepted/report' }]);
   assert.deepEqual(readReplyDeliverables(undefined), []);
   assert.deepEqual(readReplyDeliverables(new AIMessage('https://example.com/undeclared')), []);
   assert.throws(() => readReplyDeliverables(new AIMessage({ content: 'Invalid', additional_kwargs: { deliverables: [{}] } })), /Invalid deliverables/);
 });
 
-test('approval stop retains prior same-turn evidence without publishing attachments', () => {
-  const history = [...execution('another-run', 'old', 'artifact://old/report', 'old'),
-    ...execution('earlier-this-run', 'current', 'artifact://current/report')];
-  const reply = withPlannedReviewStopOutput(new AIMessage('Review declined.'), history, 'run');
-  assert.deepEqual(readReplyDeliverables(reply), []);
-  assert.deepEqual(readReplyResultReferences(reply), [
-    { id: 'delivery:earlier-this-run', title: 'Write report', text: 'Ready' },
-  ]);
-});
-
 test('Entry commits selected references on the final reply and ignores model-authored declarations', async () => {
   const model = { bindTools: () => ({ invoke: async () => new AIMessage({ content: 'Done',
-    additional_kwargs: { deliverables: [{ uri: 'https://example.com/model-invention' }],
-      resultReferences: [{ id: 'invented', title: 'Invented', text: 'Not a runtime result' }], provider: 'retained' },
+    additional_kwargs: { deliverables: [{ uri: 'https://example.com/model-invention' }], provider: 'retained' },
   }) }) } as unknown as BaseChatModel;
   const graph = createEntryAnswerSubgraph({ models: { act: model } });
   const plan: RunSupervisorState = { runId: 'run', goal: 'Report', plan: [
@@ -85,8 +70,6 @@ test('Entry commits selected references on the final reply and ignores model-aut
     const reply = result.messages.at(-1)!;
     assert.equal(reply.additional_kwargs.provider, 'retained');
     assert.deepEqual(readReplyDeliverables(reply), runId === 'run' ? [{ uri: 'artifact://thread/report' }] : []);
-    assert.deepEqual(readReplyResultReferences(reply), runId === 'run'
-      ? [{ id: 'delivery:accepted', title: 'Write report', text: 'Ready' }] : []);
   }
 });
 
@@ -166,7 +149,6 @@ test('delegate_once attaches only this execution’s references without plan acc
     }) }),
     invoke: async () => new AIMessage({ content: 'Published.', additional_kwargs: {
       deliverables: [{ uri: 'https://example.com/invented' }],
-      resultReferences: [{ id: 'invented', title: 'Invented', text: 'Not a runtime result' }],
     } }),
   } as unknown as BaseChatModel;
   const subagent = new FakeToolCallingModel({ toolCalls: [[{ id: 'publish', name: 'publish_artifact', args: {} }], []] });
@@ -181,12 +163,6 @@ test('delegate_once attaches only this execution’s references without plan acc
     runSupervisorState: plan,
   }, { configurable: { registry } });
   assert.deepEqual(readReplyDeliverables(result.messages.at(-1)), [{ uri: directURI }]);
-  const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.name === 'delegate_once');
-  assert.ok(receipt);
-  const { delivery } = JSON.parse(receipt.text);
-  assert.deepEqual(readReplyResultReferences(result.messages.at(-1)), [
-    { id: delivery.id, title: delivery.task, text: delivery.text },
-  ]);
   assert.deepEqual(result.runSupervisorState, plan);
   assert.equal(result.runDirectDelegation, null);
 });

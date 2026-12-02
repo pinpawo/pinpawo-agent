@@ -41,7 +41,8 @@ test('a separate Channel hint reaches planning and Channel context is read befor
   let read = false, business = false, settled = false;
   const entry = new Model(messages => {
     assert.ok(observedHint);
-    assert.ok(messages.some(m => m.text.includes(observedHint!.instruction)));
+    assert.ok(messages.some(m => m.text.startsWith('<invocation_hint ')));
+    assert.ok(messages.every(m => !m.text.includes(observedHint!.instruction) && !m.text.includes('delegate_capability') && !m.text.includes('channel_read_context')));
     return call('plan_request', { goal }, 'request');
   });
   const supervisor = new Model((messages, index) => {

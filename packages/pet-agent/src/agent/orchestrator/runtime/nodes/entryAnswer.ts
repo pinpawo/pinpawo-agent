@@ -7,6 +7,7 @@ import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
 import {
   ENTRY_ROUTING_LANE,
+  getAgentMessageRunId,
   mainConversationMessages,
   observeAgentMessageSelection,
   queryAgentMessages,
@@ -27,6 +28,7 @@ import { getInvokeOptions, getInvokeRegistry } from '../config';
 import { getAgentRuntimeContext } from '../../../../runtime/context';
 import { buildInvocationHintContext } from '../../../../prompts/invocationHint';
 import { withReplyDeliverables } from '../../replyDeliverables';
+import { DELEGATE_CAPABILITY_TOOL_NAME, readCapabilityExecutions } from '../../executionMessages';
 
 export const PLAN_REQUEST_TOOL_NAME = 'plan_request';
 
@@ -225,6 +227,27 @@ function withoutRepeatedCalls(message: AIMessage, kept: ToolCall[]) {
   });
 }
 
+/** Entry reads execution evidence, not Supervisor's previous tool protocol. */
+function entryHistory(messages: readonly BaseMessage[]): BaseMessage[] {
+  const executions = new Map(readCapabilityExecutions(messages)
+    .map(record => [`${record.metadata.runId}:${record.call.id}`, record]));
+  return messages.flatMap((message): BaseMessage[] => {
+    if (AIMessage.isInstance(message) && message.tool_calls?.some(call => call.name === DELEGATE_CAPABILITY_TOOL_NAME)) {
+      return [];
+    }
+    if (!ToolMessage.isInstance(message) || message.name !== DELEGATE_CAPABILITY_TOOL_NAME) return [message];
+    const record = executions.get(`${getAgentMessageRunId(message)}:${message.tool_call_id}`);
+    if (!record) return [];
+    const { delivery, deliverables, reviewDecision } = record.result;
+    return [new AIMessage({ id: message.id, content: xmlTextBlock('previous_execution', JSON.stringify({
+      task: delivery?.task ?? record.execution.task,
+      ...(delivery ? { result: delivery.text } : { status: record.result.status }),
+      ...(deliverables?.length ? { deliverables } : {}),
+      ...(reviewDecision ? { reviewDecision } : {}),
+    }), ' role="data"') })];
+  });
+}
+
 export function createEntryAnswerSubgraph(config: OrchestratorConfig) {
   const planRequest = createPlanRequestTool();
   const continuePlan = createContinueTool();
@@ -236,8 +259,9 @@ export function createEntryAnswerSubgraph(config: OrchestratorConfig) {
   // calls fails the protocol check below; the hint is not paired with a repair turn.
   const routingOptions: Parameters<NonNullable<typeof answerModel.bindTools>>[1] =
     config.entryAnswerToolOptions ?? { parallel_tool_calls: false };
-  const model = answerModel.bindTools([planRequest, continuePlan], routingOptions);
-  const routingTools = new ToolNode<typeof OrchestratorState.State>([planRequest, continuePlan]);
+  const tools = [planRequest, continuePlan];
+  const model = answerModel.bindTools(tools, routingOptions);
+  const routingTools = new ToolNode<typeof OrchestratorState.State>(tools);
 
   const invokeModel = async (
     state: OrchestratorStateType,
@@ -271,7 +295,7 @@ export function createEntryAnswerSubgraph(config: OrchestratorConfig) {
       systemMessage,
       messages: [snapshot,
         ...(runtimeContext.hint ? [new HumanMessage(buildInvocationHintContext(runtimeContext.hint, 'entry'))] : []),
-        ...mainSelection.messages],
+        ...entryHistory(mainSelection.messages)],
       history: state.messages,
     }, runnableConfig);
     if (!AIMessage.isInstance(response)) {
@@ -284,6 +308,9 @@ export function createEntryAnswerSubgraph(config: OrchestratorConfig) {
     // route, so they collapse to the first. Calls that differ in either fail.
     const toolCalls = response.tool_calls?.filter((call, index, calls) => calls.findIndex((other) =>
       other.name === call.name && isDeepStrictEqual(other.args, call.args)) === index);
+    if (response.invalid_tool_calls?.length || toolCalls?.some(call => !tools.some(tool => tool.name === call.name))) {
+      throw new Error('Entry returned an invalid routing call. Only plan_request and continue are available.');
+    }
     if ((toolCalls?.length ?? 0) > 1) {
       const names = toolCalls!.map((call) => call.name).join(', ');
       throw new Error(`Entry routing requires one tool call, got ${toolCalls!.length} distinct: ${names}.`);

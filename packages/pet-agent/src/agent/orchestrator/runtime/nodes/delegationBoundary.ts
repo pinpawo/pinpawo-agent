@@ -17,6 +17,11 @@ export function createDelegationBoundary(compactContext: ReturnType<typeof creat
     await getInvokeOptions(config).onDelegationComplete?.();
     config?.signal?.throwIfAborted();
 
+    const direct = state.runDirectDelegation;
+    if (direct) {
+      if (direct.phase !== 'settled') throw new Error('Direct delegation reached its boundary without a result.');
+      return compactContext(state, config, direct.initialInputTokens);
+    }
     const settled = [...state.messages].reverse().find(message => ToolMessage.isInstance(message)
       && message.name === DELEGATE_CAPABILITY_TOOL_NAME
       && getAgentMessageMetadata(message).runId === state.runId);

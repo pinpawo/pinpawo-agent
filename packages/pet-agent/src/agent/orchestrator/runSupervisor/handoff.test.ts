@@ -597,3 +597,88 @@ test('Supervisor progressively discloses each independent invocation through its
     && message.name === 'delegate_capability' && JSON.parse(message.text).delivery.text === 'Source verified.'));
   assert.equal(output.runSupervisorState.plan[0].status, 'completed');
 });
+
+for (const decision of ['approve', 'reject'] as const) {
+  test(`Supervisor settles a direct delegation with native review: ${decision}`, async () => {
+    let effects = 0;
+    const checked = tool(() => {
+      effects++;
+      return 'Checked once.';
+    }, { name: 'check_repository', description: 'Check with approval.', schema: z.object({}) });
+    const reviewedRegistry = compileAgentRegistry({
+      toolkits: [{ name: 'checks', description: 'Checks.', tools: [{ tool: checked, review: { request: () => buildReviewSpec({
+        view: { kind: 'plain', body: 'Approve inspection?' },
+        options: [
+          { id: 'approve', label: 'Approve', decision: { type: 'approve' } },
+          { id: 'reject', label: 'Reject', decision: { type: 'reject' } },
+        ],
+      }) } }] }],
+      capabilities: [{ name: 'general', description: 'Inspect.', uses: ['checks'],
+        instructions: defineInstructionDocument({ content: 'Inspect with check_repository.' }) }],
+    });
+    const answer = new ScriptedModel([
+      call('delegate_once', { ...task, briefing: 'Check this repository once.' }, 'direct-review'),
+      new AIMessage('Approved inspection complete.'),
+    ]);
+    const supervisor = new ScriptedModel([]);
+    const executor = new ScriptedModel([
+      call('check_repository', {}, 'inner-check'), new AIMessage('Approved inspection evidence.'),
+    ]);
+    const config = { models: { act: supervisor, answer, subagent: executor }, checkpoint: new MemorySaver() };
+    const graph = createOrchestratorGraph(config);
+    let boundaryCalls = 0;
+    const options = { configurable: { thread_id: 'direct-review', registry: reviewedRegistry, reviewCapabilities: { humanReview: true, sessionAuthorization: false },
+      globalReviewPolicy: { mode: 'require_authorization' }, onDelegationComplete: () => { boundaryCalls++; } } };
+    const savedPlan = { runId: 'old-run', goal: 'Independent old goal', plan: [
+      { id: 'old-task', ...task, status: 'pending' as const },
+    ] };
+    const updates = await graph.stream({
+      ...buildOrchestratorRunInput([new HumanMessage(task.objective)]), runSupervisorState: savedPlan,
+    }, { ...options, streamMode: 'updates' });
+    const steps: string[] = [];
+    for await (const event of updates) steps.push(...Object.keys(event));
+    assert.ok(steps.includes('runSupervisor'), 'Entry always hands off through the Supervisor node');
+    assert.ok(steps.indexOf('entryAnswer') < steps.indexOf('runSupervisor'));
+    const paused = await graph.getState(options);
+    const pendingCall = paused.values.messages.at(-1);
+    assert.ok(AIMessage.isInstance(pendingCall));
+    assert.equal(pendingCall.tool_calls?.[0].name, 'delegate_once');
+    assert.deepEqual(paused.values.runDirectDelegation, { phase: 'pending' });
+    assert.deepEqual(paused.values.runSupervisorState, savedPlan);
+    assert.equal(effects, 0);
+    const output = await createOrchestratorGraph(config).invoke(new Command({ resume: { decisions: [{ reviewId: 'tool-review:check_repository:inner-check', selectedOptionId: decision }] } }), options);
+    const approved = decision === 'approve';
+    assert.equal(effects, approved ? 1 : 0);
+    assert.equal(boundaryCalls, approved ? 1 : 0);
+    assert.deepEqual(output.runSupervisorState, savedPlan);
+    assert.equal(supervisor.modelTurns.length, 0);
+    assert.equal(answer.modelTurns.length, approved ? 2 : 1);
+    assert.equal(readDelegationDeliveries(output.messages).length, 0, 'Unplanned receipt must not count toward plan acceptance');
+    assert.equal(output.messages.filter(message => ToolMessage.isInstance(message) && message.name === 'delegate_once').length, 1);
+    if (approved) {
+      assert.equal(output.runDirectDelegation, null);
+      assert.ok(answer.modelTurns[1].some(message => ToolMessage.isInstance(message)
+        && message.name === 'delegate_once' && JSON.parse(message.text).delivery?.text === 'Approved inspection evidence.'));
+      assert.equal(output.messages.at(-1)?.text, 'Approved inspection complete.');
+    } else {
+      const receipt = output.messages.find(message => ToolMessage.isInstance(message) && message.name === 'delegate_once');
+      assert.equal(JSON.parse(receipt!.text).reviewDecision, 'reject');
+      assert.notEqual(output.messages.at(-1)?.text, 'Approved inspection complete.');
+    }
+  });
+}
+
+test('direct delegation cannot call a Capability outside the current catalog', async () => {
+  const answer = new ScriptedModel([call('delegate_once', { ...task, briefing: 'Check this repository.' }, 'forbidden')]);
+  const supervisor = new ScriptedModel([]);
+  const executor = new ScriptedModel([]);
+  const graph = createOrchestratorGraph({
+    models: { act: supervisor, answer, subagent: executor },
+  });
+  await assert.rejects(graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), {
+    configurable: { thread_id: 'direct-forbidden', registry, allowedCapabilityNames: [] },
+  }), /Capability is no longer available/);
+  assert.equal(answer.modelTurns.length, 1);
+  assert.equal(supervisor.modelTurns.length, 0);
+  assert.equal(executor.modelTurns.length, 0);
+});

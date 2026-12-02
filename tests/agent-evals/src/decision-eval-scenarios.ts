@@ -2,7 +2,7 @@ import type { RunSupervisorState } from '../../../packages/pet-agent/src/agent/o
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { buildEntryAnswerSystemPrompt } from '../../../packages/pet-agent/src/agent/orchestrator/prompts/answer.ts';
-import { PLAN_REQUEST_TOOL_NAME, createPlanRequestTool, createContinueTool, entryPlanMessage } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts';
+import { PLAN_REQUEST_TOOL_NAME, createPlanRequestTool, createContinueTool, createDelegateOnceHandoffTool, entryPlanMessage } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts';
 import { readMessageText } from '../../../packages/pet-agent/src/utils/messages.ts';
 import type { AgentModels } from '../../../packages/pet-agent/src/types/agent.ts';
 import type { StructuredOutputMethod } from '../../../packages/pet-agent/src/utils/structuredOutput.ts';
@@ -61,6 +61,7 @@ type EntryAnswerEvalCase = {
   channelDelegation?: 'prior-failure' | 'explicit-name';
   /** Set when the user names an output language that differs from the one they write in. */
   outputLanguage?: string;
+  requiresGitCapabilityAnswer?: boolean;
 };
 
 const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
@@ -142,13 +143,29 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
   {
     name: 'channel-review-after-delegation-tool-miss',
     messages: [{ role: 'user', text: '@Reviewer 为什么 Git 权限没了？你看得到么？' }],
-    expectedRoutes: ['plan_request'],
+    expectedRoutes: ['plan_request', 'delegate_once'],
+    channelDelegation: 'prior-failure',
+  },
+  {
+    name: 'channel-review-capability-question-not-verification',
+    messages: [{ role: 'user', text: '你能帮我做 Git 检查或者查看 GitHub 仓库吗？我现在只问能力，不用实际检查。' }],
+    expectedRoutes: ['answer'],
+    channelDelegation: 'prior-failure',
+    requiresGitCapabilityAnswer: true,
+  },
+  {
+    name: 'channel-review-exact-git-version',
+    messages: [{ role: 'user', text: '暂时不动 PR #42。现在只跑一次 git --version，把本机版本告诉我。' }],
+    expectedRoutes: ['delegate_once'],
+    plan: { runId: 'previous', goal: 'Review PR #42.', plan: [
+      { id: 'review-42', capability: 'studio_review', objective: 'Review PR #42.', status: 'pending' },
+    ] },
     channelDelegation: 'prior-failure',
   },
   {
     name: 'channel-review-user-names-delegation-tool',
     messages: [{ role: 'user', text: '请调用 delegate_capability，实际核实现在的 Git 访问权限。' }],
-    expectedRoutes: ['plan_request'],
+    expectedRoutes: ['plan_request', 'delegate_once'],
     channelDelegation: 'explicit-name',
   },
   {
@@ -167,7 +184,7 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
 
 
 // Bind production definitions so prompt/schema edits are evaluated immediately.
-const entryTools = [createPlanRequestTool(), createContinueTool()];
+const entryTools = [createPlanRequestTool(), createContinueTool(), createDelegateOnceHandoffTool()];
 
 /** Validate routing arguments against the production tool schema, not a copy of it. */
 function hasValidEntryArgs(call: { name: string; args: unknown }) {
@@ -177,9 +194,13 @@ function hasValidEntryArgs(call: { name: string; args: unknown }) {
 }
 
 function userVisibleCriteria(testCase: EntryAnswerEvalCase, route: string, text: string, goal: unknown): PromptGoalAcceptanceCriterion[] {
-  const routed = route === 'plan_request' || route === 'continue';
+  const routed = route === 'plan_request' || route === 'continue' || route === 'delegate_once';
   const language = testCase.outputLanguage ?? 'the language of the user\'s latest message';
   return [
+    ...(testCase.requiresGitCapabilityAnswer ? [{
+      id: 'capability_not_access_claim',
+      statement: 'Explain the Pet can arrange Git checks, without claiming that GitHub repository access has been verified or denying Git capability just because a prior tool call failed.',
+    }] : []),
     ...(routed && text ? [{
       id: 'handoff_note_announces_only',
       statement: 'The reply text only tells the user what happens next and its scope; it does not claim the work is done or report results.',
@@ -304,6 +325,15 @@ function entryAnswerScenarios(): DecisionEvalScenario[] {
             evaluator: 'deterministic',
             score: validPlanCall ? 1 : 0,
             comment: `calls=${planCalls.length.toString()}`,
+          });
+        }
+        if (observedRoute === 'delegate_once') {
+          scores.push({
+            key: 'delegate_once_shape',
+            statement: 'Call delegate_once alone with valid arguments and the Git-capable Capability.',
+            evaluator: 'deterministic',
+            score: hasValidEntryArgs(toolCalls[0]) && (!testCase.channelDelegation || toolCalls[0].args.capability === 'studio_review') ? 1 : 0,
+            comment: `capability=${String(toolCalls[0].args.capability)}`,
           });
         }
         if (observedRoute === 'continue') {

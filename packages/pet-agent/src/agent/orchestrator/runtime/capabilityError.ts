@@ -8,6 +8,7 @@ import { createRejectedCapabilityExecutionMessage } from '../executionMessages';
 
 /** Recover only correctable tool errors; other failures use Root termination. */
 export function recoverCapabilityError(state: OrchestratorStateType, { error }: NodeError) {
+  if (state.runDirectDelegation) return;
   if (!(error instanceof ToolInputParsingException) && !(error instanceof SupervisorDecisionError)) return;
   const message = state.messages.at(-1);
   if (!AIMessage.isInstance(message) || message.tool_calls?.length !== 1) return;

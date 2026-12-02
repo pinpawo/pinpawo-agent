@@ -1,5 +1,6 @@
 import { HumanMessage } from '@langchain/core/messages';
 import { setAgentMessageMetadata } from '../messages';
+import type { CapabilityExecutionResult } from './capabilityExecution';
 import type { BaseMessage } from '@langchain/core/messages';
 import { Annotation, messagesStateReducer } from '@langchain/langgraph';
 import { randomUUID } from 'node:crypto';
@@ -28,7 +29,14 @@ export type OrchestratorTerminalErrorState = {
   readonly langChainErrorCode: string | null;
 };
 
+type DirectDelegation = { phase: 'pending' }
+  | ({ phase: 'settled' } & Pick<CapabilityExecutionResult, 'status' | 'reviewDecision' | 'deliverables' | 'initialInputTokens'>);
+
 const orchestratorStateChannels = {
+  runDirectDelegation: Annotation<DirectDelegation | null>({
+    reducer: (_prev, next) => next,
+    default: () => null,
+  }),
   runSupervisorState: Annotation<RunSupervisorState>({
     reducer: (_prev, next) => next,
     default: () => ({ runId: null, goal: null, plan: [] }),
@@ -81,6 +89,7 @@ export type OrchestratorStateType = typeof OrchestratorState.State;
 export type OrchestratorRunState = Pick<
   OrchestratorStateType,
   | 'runCapabilityDisclosure'
+  | 'runDirectDelegation'
   | 'runUserRequest'
   | 'runIterationCount'
   | 'runTerminalError'
@@ -98,6 +107,7 @@ export function buildRunStateReset(
 ): OrchestratorRunState {
   return {
     runCapabilityDisclosure: null,
+    runDirectDelegation: null,
     runUserRequest: null,
     runIterationCount: 0,
     runTerminalError: null,

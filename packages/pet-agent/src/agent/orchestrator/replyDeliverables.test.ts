@@ -66,7 +66,7 @@ test('Entry commits selected references on the final reply and ignores model-aut
   ] };
   for (const runId of ['run', 'next-run']) {
     const result = await graph.invoke({ runId, messages: [new HumanMessage('Report'), ...execution('accepted', 'report', 'artifact://thread/report')],
-      runSupervisorState: plan });
+      runSupervisorState: plan }, { configurable: { registry: compileAgentRegistry({ capabilities: [], toolkits: [] }) } });
     const reply = result.messages.at(-1)!;
     assert.equal(reply.additional_kwargs.provider, 'retained');
     assert.deepEqual(readReplyDeliverables(reply), runId === 'run' ? [{ uri: 'artifact://thread/report' }] : []);
@@ -119,4 +119,50 @@ test('delegated execution delivers accepted references through the Supervisor fi
   const stopped = await limitNode({ ...result, runIterationCount: 1_000_000 } as OrchestratorStateType);
   const messages = (stopped.update as { messages: BaseMessage[] }).messages;
   assert.deepEqual(readReplyDeliverables(messages.at(-1)), [{ uri: uris[1] }]);
+});
+
+test('delegate_once attaches only this execution’s references without plan acceptance', async () => {
+  const directURI = 'artifact://thread/direct/report';
+  const oldURI = 'artifact://thread/old/report';
+  const toolkit = defineToolkit({ name: 'artifacts', description: 'Publish files.',
+    stateSchema: new StateSchema({ publishedRefs: new ReducedValue<Deliverable[], Deliverable[]>(
+      stateZod.array(stateZod.object({ uri: stateZod.string() })).default([]) as never,
+      { reducer: (current, next) => [...current, ...next] },
+    ) }),
+    getResult: state => ({ deliverables: parseDeliverables(state.publishedRefs) }),
+    tools: [{ tool: tool(
+      async (_args, runtime: ToolRuntime) => new Command({ update: {
+        publishedRefs: [{ uri: directURI }],
+        messages: [new ToolMessage({ name: 'publish_artifact', tool_call_id: runtime.toolCallId, content: 'Published' })],
+      } }),
+      { name: 'publish_artifact', description: 'Publish.', schema: z.object({}) },
+    ) }],
+  });
+  const registry = compileAgentRegistry({ toolkits: [toolkit], capabilities: [{ name: 'general',
+    description: 'Prepare reports.', uses: ['artifacts'], instructions: defineInstructionDocument({ content: 'Publish report.' }),
+  }] });
+  const answer = {
+    bindTools: () => ({ invoke: async () => new AIMessage({ content: '',
+      tool_calls: [{ id: 'direct-report', name: 'delegate_once', args: {
+        capability: 'general', objective: 'Publish this report', briefing: 'Publish only this report.',
+      } }],
+    }) }),
+    invoke: async () => new AIMessage({ content: 'Published.', additional_kwargs: {
+      deliverables: [{ uri: 'https://example.com/invented' }],
+    } }),
+  } as unknown as BaseChatModel;
+  const subagent = new FakeToolCallingModel({ toolCalls: [[{ id: 'publish', name: 'publish_artifact', args: {} }], []] });
+  const graph = createOrchestratorGraph({ models: { act: answer, subagent },
+    runSupervisorRunner: { async invoke() { throw new Error('Unexpected Supervisor call'); } },
+  });
+  const plan: RunSupervisorState = { runId: 'old', goal: 'Old report', plan: [
+    { id: 'old-item', capability: 'general', objective: 'Old report', status: 'completed' },
+  ] };
+  const result = await graph.invoke({
+    ...buildOrchestratorRunInput([...execution('old-call', 'old-item', oldURI, 'old'), new HumanMessage('Publish this report')]),
+    runSupervisorState: plan,
+  }, { configurable: { registry } });
+  assert.deepEqual(readReplyDeliverables(result.messages.at(-1)), [{ uri: directURI }]);
+  assert.deepEqual(result.runSupervisorState, plan);
+  assert.equal(result.runDirectDelegation, null);
 });

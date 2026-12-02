@@ -22,3 +22,13 @@ export const capabilityExecutionSnapshotSchema = z.object({
 }).strict();
 
 export type CapabilityExecutionInput = z.infer<typeof capabilityExecutionSnapshotSchema>;
+
+export const delegateOnceDefinition = {
+  name: 'delegate_once',
+  schema: z.object({
+    capability: z.string().trim().min(1).max(200).describe('An exact name from the current Capability catalog.'),
+    objective: z.string().trim().min(1).max(MAX_OBJECTIVE_CHARS).describe('What this one execution should verify or deliver.'),
+    briefing: z.string().trim().min(1).describe('The instructions, relevant evidence and constraints for this request.'),
+  }).strict(),
+  description: 'Perform one self-contained check or action for the latest request, then answer from its result. Keep the saved plan unchanged. Use plan_request for work that needs a managed plan.',
+};

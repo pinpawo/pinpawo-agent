@@ -26,6 +26,7 @@ import { buildCapabilityRoutingManifest } from '../../prompts/capabilityRoutingM
 import { getInvokeOptions, getInvokeRegistry } from '../config';
 import { getAgentRuntimeContext } from '../../../../runtime/context';
 import { buildInvocationHintContext } from '../../../../prompts/invocationHint';
+import { delegateOnceDefinition } from '../../runSupervisor/protocol';
 import { withReplyDeliverables } from '../../replyDeliverables';
 
 export const PLAN_REQUEST_TOOL_NAME = 'plan_request';
@@ -142,6 +143,20 @@ export function createContinueTool() {
   });
 }
 
+/** Forward the native call to Supervisor; only execution settles its tool result. */
+export function createDelegateOnceHandoffTool() {
+  return tool((_args, runtime: ToolRuntime<OrchestratorStateType>) => {
+    const message = runtime.state.messages.at(-1);
+    if (!AIMessage.isInstance(message) || message.tool_calls?.length !== 1
+      || message.tool_calls[0].id !== runtime.toolCallId) {
+      throw new Error('Direct delegation requires one exclusive Entry tool call.');
+    }
+    return new Command({ graph: Command.PARENT, goto: 'runSupervisor', update: {
+      messages: [message], runDirectDelegation: { phase: 'pending' },
+    } });
+  }, delegateOnceDefinition);
+}
+
 /** Shared by runtime and evaluations. */
 export function createPlanRequestTool() {
   return tool(
@@ -228,6 +243,7 @@ function withoutRepeatedCalls(message: AIMessage, kept: ToolCall[]) {
 export function createEntryAnswerSubgraph(config: OrchestratorConfig) {
   const planRequest = createPlanRequestTool();
   const continuePlan = createContinueTool();
+  const tools = [planRequest, continuePlan, createDelegateOnceHandoffTool()];
   const answerModel = config.models.answer ?? config.models.act;
   if (!answerModel.bindTools) {
     throw new Error('Entry Answer model must support tool binding.');
@@ -236,8 +252,8 @@ export function createEntryAnswerSubgraph(config: OrchestratorConfig) {
   // calls fails the protocol check below; the hint is not paired with a repair turn.
   const routingOptions: Parameters<NonNullable<typeof answerModel.bindTools>>[1] =
     config.entryAnswerToolOptions ?? { parallel_tool_calls: false };
-  const model = answerModel.bindTools([planRequest, continuePlan], routingOptions);
-  const routingTools = new ToolNode<typeof OrchestratorState.State>([planRequest, continuePlan]);
+  const model = answerModel.bindTools(tools, routingOptions);
+  const routingTools = new ToolNode<typeof OrchestratorState.State>(tools);
 
   const invokeModel = async (
     state: OrchestratorStateType,
@@ -256,13 +272,12 @@ export function createEntryAnswerSubgraph(config: OrchestratorConfig) {
     const runtimeContext = getAgentRuntimeContext(runnableConfig);
     const hasExternalContext = runtimeContext.systemPromptSections.length > 0;
     const prompt = [buildEntryAnswerSystemPrompt(hasExternalContext)];
-    if (hasExternalContext) {
-      const catalog = createCapabilityCatalog({
-        registry: getInvokeRegistry(runnableConfig),
-        allowedCapabilityNames: getInvokeOptions(runnableConfig).allowedCapabilityNames,
-      });
+    const catalog = createCapabilityCatalog({
+      registry: getInvokeRegistry(runnableConfig),
+      allowedCapabilityNames: getInvokeOptions(runnableConfig).allowedCapabilityNames,
+    });
+    if (hasExternalContext || catalog.capabilityNames.length) {
       const manifest = createCapabilityRoutingManifest({ catalog, defaultCapabilityName: config.defaultCapabilityName });
-      // Read this invocation's registry without adding summaries to history.
       prompt.push(buildCapabilityRoutingManifest(manifest));
     }
     const systemMessage = new SystemMessage(prompt.join('\n\n'));

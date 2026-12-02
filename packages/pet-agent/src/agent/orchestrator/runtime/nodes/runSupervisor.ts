@@ -13,11 +13,13 @@ import { getInvokeOptions, getInvokeRegistry } from '../config';
 import { runIterationBudgetReached } from '../guards/runIterationBudget';
 import { getAgentRuntimeContext } from '../../../../runtime/context';
 import { withReplyDeliverables } from '../../replyDeliverables';
+import { createFinishDirectDelegation } from '../../runSupervisor/delegateOnce';
 
 export function createRunSupervisorNode(config: OrchestratorConfig, delegateCapabilityTool?: StructuredTool) {
   const runner = config.runSupervisorRunner ?? createRunSupervisorAgent({
     model: config.models.act, defaultCapabilityName: config.defaultCapabilityName, delegateCapabilityTool,
   });
+  const finishDirectDelegation = createFinishDirectDelegation(config);
   return async (root: OrchestratorStateType, runnableConfig?: RunnableConfig) => {
     if (runIterationBudgetReached(root, runnableConfig)) return new Command({
       update: { messages: [setAgentMessageMetadata(stampAgentMessageCreatedAt(withReplyDeliverables(new AIMessage(
@@ -25,6 +27,13 @@ export function createRunSupervisorNode(config: OrchestratorConfig, delegateCapa
       ), root.messages, root.runSupervisorState, root.runId)), { runId: root.runId, taskId: root.taskId })], runTerminalError: null },
       goto: END,
     });
+    // A fully specified handoff is one Supervisor execution, not a planning turn.
+    switch (root.runDirectDelegation?.phase) {
+      case 'pending':
+        return new Command({ goto: 'capability' });
+      case 'settled':
+        return finishDirectDelegation(root, runnableConfig);
+    }
     const catalog = createCapabilityCatalog({
       registry: getInvokeRegistry(runnableConfig),
       allowedCapabilityNames: getInvokeOptions(runnableConfig).allowedCapabilityNames,

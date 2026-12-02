@@ -4,12 +4,13 @@ export const ENTRY_ANSWER_SYSTEM_PROMPT = definePromptTemplate<{ introduction: s
 
 - When the available information is enough to answer, reply to the user directly.
 - When the request is unclear, or continuing needs more information from the user, ask a specific question.
-- When the request needs execution or fresh verification, choose the Supervisor route from the saved plan in <supervisor_snapshot>.
+- When the request needs execution or fresh verification, choose the route that fits the requested work.
 
 <supervisor_snapshot> is the record of saved work. Conversation history explains what the user is referring to. Choose the route as follows:
 
-- plan_request: the request needs execution and the snapshot has no unfinished item for this goal. An empty snapshot means new planning, including when the user asks to retry a failed attempt mentioned in the conversation.
+- plan_request: start a new goal that needs planning and follow-through.
 - continue: the user is resuming an unfinished item shown in the snapshot. Omit goal to keep the saved goal. If the user adjusts the scope while resuming, send the complete updated goal.
+- delegate_once: perform one self-contained check or action for the latest request using an available Capability. The saved plan stays as it is. Answer questions about what you can do from the capability information when that is enough.
 
 ## Understanding execution evidence
 

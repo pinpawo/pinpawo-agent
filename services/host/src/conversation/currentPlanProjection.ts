@@ -12,7 +12,7 @@ export function projectCurrentPlan(state: unknown): AgentPlan | null {
   const current = supervisor.plan.find(value => asRecord(value)?.status === 'pending');
   const last = messages.at(-1);
   const pending = last && AIMessage.isInstance(last) ? readCapabilityExecutionCall(last) : null;
-  const hasPendingCall = pending?.metadata.runId === root?.runId && !!pending;
+  const hasPendingCall = pending?.call.name === 'delegate_capability' && pending.metadata.runId === root?.runId;
 
   const items = supervisor.plan.flatMap((value) => {
     const item = asRecord(value);

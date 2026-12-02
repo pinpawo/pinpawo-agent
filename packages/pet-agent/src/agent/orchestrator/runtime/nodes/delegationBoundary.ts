@@ -1,6 +1,6 @@
 import { ToolMessage } from '@langchain/core/messages';
 import { getAgentMessageMetadata } from '../../../messages';
-import { DELEGATE_CAPABILITY_TOOL_NAME } from '../../executionMessages';
+import { isDelegationToolName } from '../../executionMessages';
 import type { createCompactContextNode } from './prepare';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import type { OrchestratorStateType } from '../../state';
@@ -18,7 +18,7 @@ export function createDelegationBoundary(compactContext: ReturnType<typeof creat
     config?.signal?.throwIfAborted();
 
     const settled = [...state.messages].reverse().find(message => ToolMessage.isInstance(message)
-      && message.name === DELEGATE_CAPABILITY_TOOL_NAME
+      && isDelegationToolName(message.name)
       && getAgentMessageMetadata(message).runId === state.runId);
     const tokens = settled && getAgentMessageMetadata(settled).capabilityInitialInputTokens;
     return compactContext(state, config, typeof tokens === 'number' ? tokens : undefined);

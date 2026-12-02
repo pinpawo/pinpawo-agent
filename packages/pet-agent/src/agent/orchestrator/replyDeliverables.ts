@@ -11,11 +11,15 @@ export function selectReplyDeliverables(
 ): Deliverable[] {
   if (plan.runId !== runId) return [];
   const completed = new Set(plan.plan.filter(item => item.status === 'completed').map(item => item.id));
-  const executions = readCapabilityExecutions(messages).filter(record => record.metadata.runId === runId
-    && completed.has(record.execution.planItemId));
-  const latest = new Map(executions.map(record => [record.execution.planItemId, record]));
-  return executions.flatMap(record => latest.get(record.execution.planItemId) === record
-    && record.result.status === 'returned' ? record.result.deliverables ?? [] : [])
+  const latest = new Map<string, ReturnType<typeof readCapabilityExecutions>[number]>();
+  for (const record of readCapabilityExecutions(messages)) {
+    const item = record.execution.planItemId;
+    if (record.metadata.runId !== runId || !item || !completed.has(item)) continue;
+    latest.delete(item); // Preserve the order of the latest accepted attempts.
+    latest.set(item, record);
+  }
+  return [...latest.values()].flatMap(record =>
+    record.result.status === 'returned' ? record.result.deliverables ?? [] : [])
     .filter((reference, index, references) => references.findIndex(other => other.uri === reference.uri) === index);
 }
 
@@ -32,7 +36,10 @@ export function withReplyDeliverables(
   plan: RunSupervisorState,
   runId: string,
 ): AIMessage {
-  const deliverables = selectReplyDeliverables(messages, plan, runId);
+  return attachReplyDeliverables(reply, selectReplyDeliverables(messages, plan, runId));
+}
+
+export function attachReplyDeliverables(reply: AIMessage, deliverables: readonly Deliverable[]): AIMessage {
   const { deliverables: _modelDeclarations, ...additionalKwargs } = reply.additional_kwargs;
   return new AIMessage({ ...reply,
     additional_kwargs: { ...additionalKwargs, ...(deliverables.length ? { deliverables } : {}) },

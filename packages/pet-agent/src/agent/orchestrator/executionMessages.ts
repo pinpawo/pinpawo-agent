@@ -5,6 +5,12 @@ import { getAgentMessageMetadata, setAgentMessageMetadata, type AgentMessageMeta
 import { capabilityExecutionSnapshotSchema, type CapabilityExecutionInput } from './runSupervisor/protocol';
 
 export const DELEGATE_CAPABILITY_TOOL_NAME = 'delegate_capability';
+export const DELEGATE_ONCE_TOOL_NAME = 'delegate_once';
+type DelegationToolName = typeof DELEGATE_CAPABILITY_TOOL_NAME | typeof DELEGATE_ONCE_TOOL_NAME;
+
+export function isDelegationToolName(name: string | undefined): name is DelegationToolName {
+  return name === DELEGATE_CAPABILITY_TOOL_NAME || name === DELEGATE_ONCE_TOOL_NAME;
+}
 
 const executionResultSchema = z.object({
   status: z.enum(['returned', 'missing_deliverable']),
@@ -23,7 +29,7 @@ const executionResultSchema = z.object({
 });
 
 /**
- * The typed record a delegate_capability result carries in its artifact. The
+ * The typed record a delegation result carries in its artifact. The
  * content is only the model-facing rendering of `result`; readers never parse it.
  * `rejected` marks a call refused before execution (a correctable decision error).
  */
@@ -38,13 +44,14 @@ export type CapabilityExecutionRecord = z.infer<typeof executionRecordSchema>;
 /** The one writer of an executed delegation result, shared by the tool and fixtures. */
 export function createCapabilityExecutionMessage(params: {
   callId: string;
+  toolName?: DelegationToolName;
   execution: CapabilityExecutionInput;
   result: CapabilityExecutionResultRecord;
   metadata: AgentMessageMetadata;
 }): ToolMessage {
   const record: CapabilityExecutionRecord = { kind: 'executed', execution: params.execution, result: params.result };
   const message = new ToolMessage({
-    name: DELEGATE_CAPABILITY_TOOL_NAME, tool_call_id: params.callId,
+    name: params.toolName ?? DELEGATE_CAPABILITY_TOOL_NAME, tool_call_id: params.callId,
     status: params.result.status === 'missing_deliverable' ? 'error' : 'success',
     content: JSON.stringify(params.result),
     artifact: record,
@@ -68,9 +75,9 @@ export function createRejectedCapabilityExecutionMessage(params: {
   return message;
 }
 
-/** The typed record of a delegate_capability result, or null for other messages. */
+/** The typed record of a delegation result, or null for other messages. */
 export function readCapabilityExecutionRecord(message: ToolMessage): CapabilityExecutionRecord | null {
-  if (message.name !== DELEGATE_CAPABILITY_TOOL_NAME) return null;
+  if (!isDelegationToolName(message.name)) return null;
   const parsed = executionRecordSchema.safeParse(message.artifact);
   if (!parsed.success) corrupted(message, 'artifact is not an execution record');
   return parsed.data;
@@ -81,12 +88,12 @@ export function readCapabilityExecutionCall(message: BaseMessage) {
   if (!AIMessage.isInstance(message) || message.tool_calls?.length !== 1) return null;
   const metadata = getAgentMessageMetadata(message);
   const call = message.tool_calls[0];
-  if (metadata.lane || !metadata.runId || !metadata.taskId || call.name !== DELEGATE_CAPABILITY_TOOL_NAME || !call.id) return null;
+  if (metadata.lane || !metadata.runId || !metadata.taskId || !isDelegationToolName(call.name) || !call.id) return null;
   return { call, metadata };
 }
 
 function corrupted(resultMessage: ToolMessage, reason: string): never {
-  throw new Error(`Corrupted ${DELEGATE_CAPABILITY_TOOL_NAME} record for call ${resultMessage.tool_call_id}: ${reason}.`);
+  throw new Error(`Corrupted ${resultMessage.name} record for call ${resultMessage.tool_call_id}: ${reason}.`);
 }
 
 /**
@@ -100,7 +107,7 @@ export function readCapabilityExecutions(messages: readonly unknown[]) {
   for (const message of messages) {
     if (message && ToolMessage.isInstance(message as BaseMessage)
       && !getAgentMessageMetadata(message as BaseMessage).lane
-      && (message as ToolMessage).name === DELEGATE_CAPABILITY_TOOL_NAME) {
+      && isDelegationToolName((message as ToolMessage).name)) {
       results.set(`${getAgentMessageMetadata(message as BaseMessage).runId}:${(message as ToolMessage).tool_call_id}`, message as ToolMessage);
     }
   }
@@ -114,6 +121,10 @@ export function readCapabilityExecutions(messages: readonly unknown[]) {
     const record = readCapabilityExecutionRecord(resultMessage)!;
     if (record.kind === 'rejected') return [];
     const { execution, result } = record;
+    if (resultMessage.name !== call.name) corrupted(resultMessage, 'tool name does not match its call');
+    if ((call.name === DELEGATE_CAPABILITY_TOOL_NAME) !== (execution.planItemId !== undefined)) {
+      corrupted(resultMessage, 'plan item ownership does not match the delegation kind');
+    }
     if (getAgentMessageMetadata(resultMessage).taskId !== metadata.taskId) corrupted(resultMessage, 'task does not match its call');
     if ((resultMessage.status === 'error') !== (result.status === 'missing_deliverable')) {
       corrupted(resultMessage, `message status ${resultMessage.status ?? 'success'} contradicts ${result.status}`);

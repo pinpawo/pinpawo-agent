@@ -16,7 +16,7 @@ function textModel(output: string) {
 test('decision eval scenarios cover every canonical prompt distribution', () => {
   assert.deepEqual({
     entryAnswer: getDecisionEvalScenarios('entry_answer').length,
-  }, { entryAnswer: 12 });
+  }, { entryAnswer: 14 });
 });
 
 test('decision eval scenarios render complete production messages', () => {
@@ -149,17 +149,18 @@ test('Entry eval asks the judge about the handoff note and output language', asy
 
 test('Channel delegation scenarios score the first call against the Entry tool allowlist', async () => {
   for (const scenario of getDecisionEvalScenarios('entry_answer').filter(s => s.caseName.startsWith('channel-review-'))) {
-    for (const name of ['delegate_capability', 'continue', 'plan_request']) {
+    for (const name of ['delegate_capability', 'continue', 'plan_request', 'delegate_once']) {
       const model = { bindTools: (tools: Array<{ name: string }>) => {
-        assert.deepEqual(tools.map(tool => tool.name), ['plan_request', 'continue']);
+        assert.deepEqual(tools.map(tool => tool.name), ['plan_request', 'continue', 'delegate_once']);
         return { invoke: async () => new AIMessage({
           content: '我会先核实 Git 访问权限。',
-          tool_calls: [{ id: 'synthetic', name, args: name === 'plan_request' ? { goal: '核实当前 Git 访问权限。' } : {} }],
+          tool_calls: [{ id: 'synthetic', name, args: name === 'plan_request' ? { goal: '核实当前 Git 访问权限。' }
+            : name === 'delegate_once' ? { capability: 'studio_review', objective: '核实 Git', briefing: '按本轮要求检查一次。' } : {} }],
         }) };
       } } as never;
       const result = await scenario.run(model);
       assert.equal(result.output.route, name);
-      assert.equal(result.verdict, name === 'plan_request' ? 'plan_request' : 'invalid_route');
+      assert.equal(result.verdict, scenario.expectedSummary.split(' | ').includes(name) ? name : 'invalid_route');
     }
   }
 });

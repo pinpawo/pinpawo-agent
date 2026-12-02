@@ -72,3 +72,21 @@ test('native pending handoff marks only the current task active, including inter
   assert.deepEqual(projectCurrentPlan(state)?.items.map(item => item.status), ['active', 'pending']);
   assert.deepEqual(projectCurrentPlan({ ...state, runId: 'other' })?.items.map(item => item.status), ['pending', 'pending']);
 });
+
+test('a standalone delegation does not mark the saved plan active', () => {
+  const [request] = execution('old-item', 'general');
+  const onceCall = new AIMessage({ ...request, tool_calls: [{
+    id: 'once', name: 'delegate_once', args: { capability: 'general', objective: 'Check Git', briefing: 'Verify Git version' },
+  }] });
+  const onceReceipt = createCapabilityExecutionMessage({
+    callId: 'once', toolName: 'delegate_once', metadata: { runId: 'run', taskId: 'trace' },
+    execution: { delegationId: 'standalone', capability: 'general', task: 'Check Git', briefing: 'Verify Git version' },
+    result: { status: 'missing_deliverable', delivery: null },
+  });
+  const saved = { runId: 'run', runSupervisorState: { plan: [
+    { id: 'old-item', capability: 'general', objective: 'Review another PR', status: 'pending' },
+  ] } };
+  for (const messages of [[onceCall], [onceCall, onceReceipt]]) {
+    assert.equal(projectCurrentPlan({ ...saved, messages })?.items[0]?.status, 'pending');
+  }
+});

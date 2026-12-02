@@ -10,7 +10,6 @@ import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { defineInstructionDocument, type AgentCapability } from '../../../../types/capability';
 import type { AgentRuntimeContext } from '../../../../runtime/context';
-import { composeSystemPrompt } from '../../../../prompts/systemPrompt';
 import { compileAgentRegistry } from '../../registry';
 import { buildEntryAnswerSystemPrompt } from '../../prompts';
 import type { RunSupervisorInput } from '../../runSupervisor/runner';
@@ -24,6 +23,9 @@ function createOrchestratorGraph(config: Omit<OrchestratorConfig, 'runSupervisor
   return createRuntimeGraph({ ...config, runSupervisorRunner: config.runSupervisorRunner ? withScriptedDelegation(config.runSupervisorRunner) : undefined });
 }
 import { captureRunUserRequest, createContinueTool, createPlanRequestTool, entryPlanMessage, PLAN_REQUEST_TOOL_NAME } from './entryAnswer';
+import { delegateOnceToolDefinition } from '../../runSupervisor/delegateCapabilityTool';
+import { DELEGATE_ONCE_TOOL_NAME, readCapabilityExecutions } from '../../executionMessages';
+import { FakeListChatModel } from '@langchain/core/utils/testing';
 import { createContextCompactionMessage } from '../../contextCompaction';
 import {
   mainConversationMessages,
@@ -68,9 +70,9 @@ function entryCapability(): AgentCapability {
 
 type EntryRoutingTool = ReturnType<typeof createPlanRequestTool> | ReturnType<typeof createContinueTool>;
 
-function entryToolDescriptions(tools: readonly EntryRoutingTool[]) {
+function entryToolDescriptions(tools: readonly (EntryRoutingTool | typeof delegateOnceToolDefinition)[]) {
   return tools.map(({ name, description, schema }) => ({
-    name, description, goalDescription: schema.shape.goal.description,
+    name, description, goalDescription: 'goal' in schema.shape ? schema.shape.goal.description : undefined,
   }));
 }
 
@@ -250,7 +252,7 @@ test('Entry routes the goal while runtime hints reach Supervisor independently a
     assert.equal(result.runUserRequest, goals[index]);
     const invocation = observed.invocations[index];
     assert.deepEqual(entryToolDescriptions(invocation.tools), entryToolDescriptions([
-      createPlanRequestTool(), createContinueTool(),
+      createPlanRequestTool(), createContinueTool(), delegateOnceToolDefinition,
     ]));
     assert.equal(invocation.messages[0].text, buildEntryAnswerSystemPrompt(false));
     const hintMessages = invocation.messages.filter(message => message.text.startsWith('<invocation_hint '));
@@ -649,21 +651,16 @@ test('external system sections select role-aware Entry input while sharing the s
     const { messages, tools, options } = observed.invocations[0];
     assert.deepEqual(options, { parallel_tool_calls: false });
     assert.deepEqual(entryToolDescriptions(tools), entryToolDescriptions([
-      createPlanRequestTool(), createContinueTool(),
+      createPlanRequestTool(), createContinueTool(), delegateOnceToolDefinition,
     ]));
     const systems = messages.filter(message => message._getType() === 'system');
     assert.equal(systems.length, 1);
     const system = systems[0].text;
-    if (scenario.scoped) {
-      assert.ok(system.startsWith(buildEntryAnswerSystemPrompt(true)));
-      assert.deepEqual(readCapabilityManifest(system), {
-        defaultCapabilityName: capability.name,
-        capabilities: [{ name: capability.name, purpose: capability.description, toolkits: [] }],
-      });
-    } else {
-      assert.equal(system, composeSystemPrompt(new SystemMessage(buildEntryAnswerSystemPrompt(false)), scenario.context).text);
-      for (const hidden of [capability.name, capability.description]) assert.equal(system.includes(hidden), false);
-    }
+    assert.ok(system.startsWith(buildEntryAnswerSystemPrompt(scenario.scoped)));
+    assert.deepEqual(readCapabilityManifest(system), {
+      defaultCapabilityName: capability.name,
+      capabilities: [{ name: capability.name, purpose: capability.description, toolkits: [] }],
+    });
     for (const injected of scenario.context?.systemPromptSections ?? []) {
       assert.equal(system.split(injected.content).length - 1, 1);
     }
@@ -699,17 +696,14 @@ test('one Entry graph switches external context on, off and on without retaining
     const system = messages[0].text;
     const scoped = index !== 1;
     assert.deepEqual(entryToolDescriptions(tools), entryToolDescriptions([
-      createPlanRequestTool(), createContinueTool(),
+      createPlanRequestTool(), createContinueTool(), delegateOnceToolDefinition,
     ]));
-    if (scoped) {
-      assert.deepEqual(readCapabilityManifest(system).capabilities, [{
-        name: capabilities[index].name, purpose: capabilities[index].description, toolkits: [],
-      }]);
-    } else {
-      assert.equal(system, buildEntryAnswerSystemPrompt(false));
-    }
+    assert.ok(system.startsWith(buildEntryAnswerSystemPrompt(scoped)));
+    assert.deepEqual(readCapabilityManifest(system).capabilities, [{
+      name: capabilities[index].name, purpose: capabilities[index].description, toolkits: [],
+    }]);
     for (const [otherIndex, capability] of capabilities.entries()) {
-      assert.equal(system.includes(capability.description), scoped && otherIndex === index);
+      assert.equal(system.includes(capability.description), otherIndex === index);
       assert.equal(system.includes(capability.instructions.content), false);
     }
     assert.equal(system.includes(firstSection.content), index === 0);
@@ -819,7 +813,7 @@ for (const { status, hasExternalContext } of (['empty', 'completed', 'superseded
     ] };
     let turns = 0;
     const model = { bindTools: (tools: Array<{ name: string }>) => {
-      assert.deepEqual(tools.map(tool => tool.name), ['plan_request', 'continue']);
+      assert.deepEqual(tools.map(tool => tool.name), ['plan_request', 'continue', 'delegate_once']);
       return { invoke: async (messages: BaseMessage[]) => {
         assert.deepEqual(readSnapshot(messages[1].text), {
           origin: status === 'empty' ? 'none' : 'previous_run',
@@ -861,4 +855,48 @@ test('snapshot origin separates no plan from a run that owns one and a run that 
 
   // Plan item ids are content hashes the model never cites, so they stay out.
   assert.doesNotMatch(entryPlanMessage({ runId: 'r0', goal: 'Inspect.', plan }, 'r1').text, /task:hash/);
+});
+
+test('delegate_once uses the shared execution boundary without adopting or changing an old plan', async () => {
+  const capability = entryCapability();
+  const saved = { runId: 'old', goal: 'Review PR 42', plan: [
+    { id: 'old-item', capability: capability.name, objective: 'Review PR 42', status: 'pending' as const },
+  ] };
+  const receipt = 'Verified: git version 2.54.0';
+  let callbacks = 0;
+  let answers = 0;
+  const answer = {
+    bindTools: () => ({ invoke: async () => new AIMessage({
+      content: 'I will check the local Git version.',
+      tool_calls: [{ id: 'check-git', name: DELEGATE_ONCE_TOOL_NAME,
+        args: { capability: capability.name, objective: 'Check Git version', briefing: 'For this request only.' } }],
+    }) }),
+    invoke: async (messages: BaseMessage[]) => {
+      answers++;
+      assert.equal(callbacks, 1);
+      assert.ok(messages.some(message => ToolMessage.isInstance(message) && message.text.includes(receipt)));
+      return new AIMessage(receipt);
+    },
+  } as unknown as BaseChatModel;
+  const graph = createRuntimeGraph({
+    models: { act: answer, answer, subagent: new FakeListChatModel({ responses: [receipt], sleep: 0 }) },
+    runSupervisorRunner: { async invoke() { assert.fail('A one-off task must not run the Supervisor plan loop'); } },
+  });
+  const result = await graph.invoke({
+    ...buildOrchestratorRunInput([new HumanMessage('Check Git version now')]),
+    runSupervisorState: saved,
+  }, { configurable: {
+    thread_id: 'delegate-once',
+    registry: compileAgentRegistry({ capabilities: [capability], toolkits: [] }),
+    allowedCapabilityNames: [capability.name],
+    onDelegationComplete: () => { callbacks++; },
+  } });
+  assert.equal(answers, 1);
+  assert.deepEqual(result.runSupervisorState, saved);
+  const executions = readCapabilityExecutions(result.messages);
+  assert.equal(executions.length, 1);
+  assert.equal(executions[0].execution.planItemId, undefined);
+  assert.equal(executions[0].execution.task, 'Check Git version');
+  assert.equal(executions[0].result.delivery?.text, receipt);
+  assert.equal(result.messages.at(-1)?.text, receipt);
 });

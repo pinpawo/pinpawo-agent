@@ -48,7 +48,8 @@ export function createRunSupervisorAgent(params: {
         catalog: input.catalog,
         defaultCapabilityName: params.defaultCapabilityName,
       });
-      const disclosedDocuments = documents.readCapabilities(input.capabilityDisclosure.disclosedCapabilityNames, signal);
+      const replyOnly = input.mode === 'direct';
+      const disclosedDocuments = replyOnly ? [] : documents.readCapabilities(input.capabilityDisclosure.disclosedCapabilityNames, signal);
       const selected = queryAgentMessages(input.messages).main().supervisor(input.runId).select().messages;
       // Supervisor writes its calls back to Root, where Entry's IDs are still in use.
       const reservedToolCallIds = input.messages.filter(isEntryRoutingMessage).flatMap(readMessageToolCallIds);
@@ -66,7 +67,7 @@ export function createRunSupervisorAgent(params: {
         content: buildRunSupervisorTurnInput(input),
       });
       const agentMessages = [...selected.slice(0, at), runContext, ...selected.slice(at), turn];
-      const tools: StructuredTool[] = [
+      const tools: StructuredTool[] = replyOnly ? [] : [
         createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames }),
         createSubmitPlanTool(context),
         createReviewCurrentTool(context),
@@ -133,7 +134,7 @@ export function createRunSupervisorAgent(params: {
       const capabilityDisclosure = mergeCapabilityDisclosure(input.capabilityDisclosure, result.disclosedCapabilityNames ?? []);
       const records = supervisorWorkMessages(context, work);
       const last = records.at(-1);
-      if (AIMessage.isInstance(last) && !last.tool_calls?.length && last.text.trim()) {
+      if (AIMessage.isInstance(last) && !last.tool_calls?.length && !last.invalid_tool_calls?.length && last.text.trim()) {
         // Publish the final message itself; private tool-loop work stays in its lane.
         delete getAgentMessageMetadata(last).lane;
         stampAgentMessageCreatedAt(last);

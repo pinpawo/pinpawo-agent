@@ -26,6 +26,7 @@ import { readCapabilityCall } from './testingExecution';
 
 class ScriptedModel extends BaseChatModel {
   readonly inputs: BaseMessage[][] = [];
+  readonly bindings: unknown[][] = [];
   readonly modelTurns: BaseMessage[][] = [];
   private index = 0;
   private readonly responses: AIMessage[];
@@ -45,7 +46,7 @@ class ScriptedModel extends BaseChatModel {
     });
   }
   _llmType() { return 'handoff-scripted'; }
-  bindTools() { return this; }
+  bindTools(tools: unknown[]) { this.bindings.push(tools); return this; }
   async _generate(messages: BaseMessage[]) {
     this.modelTurns.push([...messages]);
     const message = this.responses[this.index++];
@@ -618,9 +619,8 @@ for (const decision of ['approve', 'reject'] as const) {
     });
     const answer = new ScriptedModel([
       call('delegate_once', { ...task, briefing: 'Check this repository once.' }, 'direct-review'),
-      new AIMessage('Approved inspection complete.'),
     ]);
-    const supervisor = new ScriptedModel([]);
+    const supervisor = new ScriptedModel([new AIMessage('Approved inspection complete.')]);
     const executor = new ScriptedModel([
       call('check_repository', {}, 'inner-check'), new AIMessage('Approved inspection evidence.'),
     ]);
@@ -651,15 +651,20 @@ for (const decision of ['approve', 'reject'] as const) {
     assert.equal(effects, approved ? 1 : 0);
     assert.equal(boundaryCalls, approved ? 1 : 0);
     assert.deepEqual(output.runSupervisorState, savedPlan);
-    assert.equal(supervisor.modelTurns.length, 0);
-    assert.equal(answer.modelTurns.length, approved ? 2 : 1);
+    assert.equal(supervisor.modelTurns.length, approved ? 1 : 0);
+    assert.equal(answer.modelTurns.length, 1);
+    assert.deepEqual(supervisor.bindings.flat(), [], 'The settled turn must not expose execution or plan tools');
     assert.equal(readDelegationDeliveries(output.messages).length, 0, 'Unplanned receipt must not count toward plan acceptance');
     assert.equal(output.messages.filter(message => ToolMessage.isInstance(message) && message.name === 'delegate_once').length, 1);
     if (approved) {
       assert.equal(output.runDirectDelegation, null);
-      assert.ok(answer.modelTurns[1].some(message => ToolMessage.isInstance(message)
+      assert.ok(supervisor.modelTurns[0].some(message => ToolMessage.isInstance(message)
         && message.name === 'delegate_once' && JSON.parse(message.text).delivery?.text === 'Approved inspection evidence.'));
-      assert.equal(output.messages.at(-1)?.text, 'Approved inspection complete.');
+      assert.ok(supervisor.modelTurns[0].every(message => !message.text.includes(savedPlan.goal)), 'Do not project the old plan into this turn');
+      const reply = output.messages.at(-1);
+      assert.equal(reply?.text, 'Approved inspection complete.');
+      assert.equal(getAgentMessageLane(reply!), null);
+      assert.equal(getAgentMessageMetadata(reply!).runId, output.runId);
     } else {
       const receipt = output.messages.find(message => ToolMessage.isInstance(message) && message.name === 'delegate_once');
       assert.equal(JSON.parse(receipt!.text).reviewDecision, 'reject');

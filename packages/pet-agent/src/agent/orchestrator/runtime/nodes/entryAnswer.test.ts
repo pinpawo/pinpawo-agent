@@ -863,22 +863,22 @@ test('delegate_once uses the shared execution boundary without adopting or chang
   const receipt = 'Verified: git version 2.54.0';
   let callbacks = 0;
   let answers = 0;
-  const answer = {
+  const entry = {
     bindTools: () => ({ invoke: async () => new AIMessage({
       content: 'I will check the local Git version.',
       tool_calls: [{ id: 'check-git', name: 'delegate_once',
         args: { capability: capability.name, objective: 'Check Git version', briefing: 'For this request only.' } }],
     }) }),
-    invoke: async (messages: BaseMessage[]) => {
-      answers++;
-      assert.equal(callbacks, 1);
-      assert.ok(messages.some(message => ToolMessage.isInstance(message) && message.text.includes(receipt)));
-      return new AIMessage(receipt);
-    },
   } as unknown as BaseChatModel;
   const graph = createRuntimeGraph({
-    models: { act: answer, answer, subagent: new FakeListChatModel({ responses: [receipt], sleep: 0 }) },
-    runSupervisorRunner: { async invoke() { assert.fail('A one-off task must not run the Supervisor plan loop'); } },
+    models: { act: entry, answer: entry, subagent: new FakeListChatModel({ responses: [receipt], sleep: 0 }) },
+    runSupervisorRunner: { async invoke(input) {
+      answers++;
+      assert.equal(input.mode, 'direct');
+      assert.equal(callbacks, 1);
+      assert.ok(input.messages.some(message => ToolMessage.isInstance(message) && message.text.includes(receipt)));
+      return { messages: [new AIMessage(receipt)], capabilityDisclosure: input.capabilityDisclosure, runSupervisorState: input.state };
+    } },
   });
   const result = await graph.invoke({
     ...buildOrchestratorRunInput([new HumanMessage('Check Git version now')]),

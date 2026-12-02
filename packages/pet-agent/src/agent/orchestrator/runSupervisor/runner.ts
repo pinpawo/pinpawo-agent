@@ -5,7 +5,7 @@ import type { CapabilityDisclosureState } from './capabilityDisclosure';
 import type { RunSupervisorState } from './state';
 import type { AgentInvocationHint } from '../../../types/invocationHint';
 
-export type RunSupervisorMode = 'entry' | 'boundary';
+export type RunSupervisorMode = 'entry' | 'boundary' | 'direct';
 
 export type RunSupervisorInput = {
   readonly mode: RunSupervisorMode;

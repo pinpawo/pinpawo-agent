@@ -32,7 +32,10 @@ export function withReplyDeliverables(
   plan: RunSupervisorState,
   runId: string,
 ): AIMessage {
-  const deliverables = selectReplyDeliverables(messages, plan, runId);
+  return attachReplyDeliverables(reply, selectReplyDeliverables(messages, plan, runId));
+}
+
+export function attachReplyDeliverables(reply: AIMessage, deliverables: readonly Deliverable[]): AIMessage {
   const { deliverables: _modelDeclarations, ...additionalKwargs } = reply.additional_kwargs;
   return new AIMessage({ ...reply,
     additional_kwargs: { ...additionalKwargs, ...(deliverables.length ? { deliverables } : {}) },

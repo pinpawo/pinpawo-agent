@@ -147,13 +147,16 @@ test('delegate_once attaches only this execution’s references without plan acc
         capability: 'general', objective: 'Publish this report', briefing: 'Publish only this report.',
       } }],
     }) }),
-    invoke: async () => new AIMessage({ content: 'Published.', additional_kwargs: {
-      deliverables: [{ uri: 'https://example.com/invented' }],
-    } }),
   } as unknown as BaseChatModel;
   const subagent = new FakeToolCallingModel({ toolCalls: [[{ id: 'publish', name: 'publish_artifact', args: {} }], []] });
   const graph = createOrchestratorGraph({ models: { act: answer, subagent },
-    runSupervisorRunner: { async invoke() { throw new Error('Unexpected Supervisor call'); } },
+    runSupervisorRunner: { async invoke(input) {
+      assert.equal(input.mode, 'direct');
+      return { runSupervisorState: input.state, capabilityDisclosure: input.capabilityDisclosure,
+        messages: [new AIMessage({ content: 'Published.', additional_kwargs: {
+          deliverables: [{ uri: 'https://example.com/invented' }],
+        } })] };
+    } },
   });
   const plan: RunSupervisorState = { runId: 'old', goal: 'Old report', plan: [
     { id: 'old-item', capability: 'general', objective: 'Old report', status: 'completed' },

@@ -10,6 +10,7 @@ import type { SupervisorControlContext } from './controlContext';
  * source of truth.
  */
 export function readSupervisorMode(root: OrchestratorStateType): RunSupervisorInput['mode'] {
+  if (root.runDirectDelegation?.phase === 'settled') return 'direct';
   return root.runSupervisorState.runId === root.runId ? 'boundary' : 'entry';
 }
 

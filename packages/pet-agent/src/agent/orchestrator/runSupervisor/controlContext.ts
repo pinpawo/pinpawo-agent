@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { BaseMessage } from '@langchain/core/messages';
+import type { RunSupervisorMode } from './runner';
 import type { RunSupervisorState } from './state';
 
 export type SupervisorControlContext = {
@@ -7,7 +8,7 @@ export type SupervisorControlContext = {
   runId: string;
   taskId: string;
   userRequest: string;
-  mode: 'entry' | 'boundary';
+  mode: RunSupervisorMode;
   allowedCapabilityNames: readonly string[];
   /** Root-owned records, never the model's proposed transcript. */
   messages: readonly BaseMessage[];

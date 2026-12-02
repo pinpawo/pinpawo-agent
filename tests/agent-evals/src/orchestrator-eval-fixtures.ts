@@ -1,7 +1,7 @@
 import { HumanMessage } from '@langchain/core/messages';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { createCapabilityExecutionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import { runSupervisorStateSchema, type SupervisorPlanItem } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import { runSupervisorStateSchema, type SupervisorWorkItem } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
 import { withDeliveryCalls } from '../../../packages/pet-agent/src/testing/capabilityDelivery';
 
@@ -9,7 +9,7 @@ import { withDeliveryCalls } from '../../../packages/pet-agent/src/testing/capab
 export function buildRouteEvalInput(inputs: Record<string, unknown>) {
   const userMessage = String(inputs.user_message ?? '');
   const input = buildOrchestratorRunInput([new HumanMessage(userMessage)]);
-  const plan: SupervisorPlanItem[] = [];
+  const plan: SupervisorWorkItem[] = [];
   const lane = typeof inputs.resume_progress_lane === 'string' ? inputs.resume_progress_lane.trim() : '';
   if (lane && (!lane.startsWith('capability:') || !lane.slice('capability:'.length))) {
     throw new Error('resume_progress_lane must identify a Capability.');
@@ -23,7 +23,7 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
   }));
 
   let evidenceCount = 0;
-  function addEvidence(item: SupervisorPlanItem, text: string) {
+  function addEvidence(item: SupervisorWorkItem, text: string) {
     const id = `fixture-execution:${++evidenceCount}`;
     const scope = { runId: evidenceRunId, taskId: evidenceTaskId, delegationId: id,
       lane: `capability:${item.capability}` as const };
@@ -41,7 +41,7 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
   const completedTasks = Array.isArray(inputs.completed_tasks) ? inputs.completed_tasks : [];
   completed.forEach((text, index) => {
     if (typeof text !== 'string' || !text.trim()) return;
-    const item: SupervisorPlanItem = { id: `fixture-completed:${index}`, capability: 'general',
+    const item: SupervisorWorkItem = { id: `fixture-completed:${index}`, capability: 'general',
       objective: typeof completedTasks[index] === 'string' && completedTasks[index].trim()
         ? completedTasks[index] : userMessage, status: 'completed' };
     plan.push(item);
@@ -51,14 +51,14 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
   const progress = (Array.isArray(inputs.progress_results) ? inputs.progress_results : [])
     .filter((text): text is string => typeof text === 'string' && !!text.trim());
   if (previousRun) {
-    const item: SupervisorPlanItem = { id: 'fixture-retained', capability: lane.slice('capability:'.length),
+    const item: SupervisorWorkItem = { id: 'fixture-retained', capability: lane.slice('capability:'.length),
       objective: String(inputs.resume_progress_task ?? goal), status: 'pending' };
     plan.push(item);
     const text = inputs.resume_progress_result;
     if (typeof text === 'string' && text.trim()) addEvidence(item, text);
   }
   if (progress.length) {
-    const item: SupervisorPlanItem = { id: 'fixture-progress', capability: 'general',
+    const item: SupervisorWorkItem = { id: 'fixture-progress', capability: 'general',
       objective: userMessage, status: 'pending' };
     plan.push(item);
     for (const text of progress) addEvidence(item, text);

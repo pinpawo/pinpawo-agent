@@ -11,7 +11,8 @@ import { z } from 'zod';
 import { createOrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput, OrchestratorState, type OrchestratorStateType } from '../state';
 import { createDelegateCapabilityTool } from './delegateCapabilityTool';
-import { selectDelegationTarget } from './workQueue';
+import { selectWorkItem } from './state';
+import { bindDelegationRequest } from './delegationRequest';
 import { compileAgentRegistry } from '../registry';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { defineInstructionDocument } from '../../../types/capability';
@@ -118,15 +119,21 @@ test('real control handoff returns evidence to main and retains separate Supervi
   assert.equal(childOutputSaved, true, 'native child namespace owns the execution transcript');
 });
 
-test('Supervisor settles an independent delegation without reading or changing a saved plan', async () => {
+test('Supervisor executes a local independent item through the native Capability tool', async () => {
   const executor = new ScriptedModel([new AIMessage('Independent execution evidence.')]);
   const delegate = createDelegateCapabilityTool({ models: { act: executor, subagent: executor } });
   const graph = new StateGraph(OrchestratorState)
     .addNode('supervisor', state => {
-      const queues = { plan: state.runSupervisorState.plan, independent: state.runIndependentItems };
-      const request = { callId: 'independent', userRequest: task.objective };
-      assert.equal(selectDelegationTarget(queues, { queue: 'independent', index: 2 }, request), null);
-      return { runDelegationTarget: selectDelegationTarget(queues, { queue: 'independent', index: 1 }, request) };
+      const candidates = [
+        { id: 'not-selected', capability: 'unavailable', objective: 'Another independent request', status: 'pending' as const },
+        { id: 'independent-item', ...task, status: 'pending' as const },
+      ];
+      assert.equal(selectWorkItem(candidates, 2), null);
+      const callMessage = setAgentMessageMetadata(
+        call('delegate_capability', { briefing: 'Inspect only the version marker.' }, 'independent'),
+        { runId: state.runId, taskId: state.taskId },
+      );
+      return { messages: [bindDelegationRequest(callMessage, selectWorkItem(candidates, 1)!, task.objective, false)] };
     })
     .addNode('capability', new ToolNode([delegate], { handleToolErrors: false }))
     .addEdge(START, 'supervisor').addEdge('supervisor', 'capability').addEdge('capability', END).compile();
@@ -134,25 +141,20 @@ test('Supervisor settles an independent delegation without reading or changing a
     { id: 'unrelated-task', capability: 'unavailable', objective: 'Unrelated task', status: 'pending' as const },
   ] };
   const output = await graph.invoke({
-    ...buildOrchestratorRunInput([new HumanMessage(task.objective), call('delegate_capability', { briefing: 'Inspect only the version marker.' }, 'independent')]),
+    ...buildOrchestratorRunInput([new HumanMessage(task.objective)]),
     runSupervisorState: savedPlan,
-    runIndependentItems: [
-      { id: 'not-selected', capability: 'unavailable', objective: 'An earlier independent request', status: 'pending' },
-      { id: 'independent-item', ...task, status: 'pending' },
-    ],
   }, { configurable: { thread_id: 'standalone-delegation', registry } });
   assert.deepEqual(output.runSupervisorState, savedPlan);
-  assert.equal(output.runIndependentItems[0]?.id, 'not-selected');
   assert.equal(output.runIterationCount, 1);
   assert.equal(executor.inputs.length, 1);
   const receipt = output.messages.at(-1);
   assert.ok(ToolMessage.isInstance(receipt));
   assert.equal(receipt.tool_call_id, 'independent');
   assert.equal(receipt.name, 'delegate_capability');
-  assert.equal(output.runDelegationTarget, null);
   assert.equal(JSON.parse(receipt.text).delivery.text, 'Independent execution evidence.');
-  assert.equal(receipt.artifact.execution.planItemId, 'independent-item');
+  assert.equal(receipt.artifact.execution.planItemId, undefined);
   assert.equal(receipt.artifact.execution.delegationId, getAgentMessageMetadata(receipt).delegationId);
+  assert.equal(readCapabilityExecutions(output.messages).length, 1);
 });
 
 test('restart after dispatch restores pending call without repeating the planning model', async () => {
@@ -164,7 +166,8 @@ test('restart after dispatch restores pending call without repeating the plannin
   const checkpoint = await graph.getState(options);
   const dispatched = readCapabilityCall(checkpoint.values);
   assert.ok(dispatched.id);
-  assert.equal(checkpoint.values.runDelegationTarget?.item.id, dispatched.planItemId);
+  assert.equal(checkpoint.values.runSupervisorState.plan[0].id, dispatched.planItemId);
+  assert.deepEqual(dispatched.briefing, 'Execute the current objective.');
   assert.equal(queryAgentMessages(checkpoint.values.messages).supervisor(checkpoint.values.runId).select().messages
     .some((message) => HumanMessage.isInstance(message)), false);
   assert.equal(executor.inputs.length, 0);

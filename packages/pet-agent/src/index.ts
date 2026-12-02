@@ -137,7 +137,7 @@ export type {
   RunSupervisorResult,
   RunSupervisorRunner,
   RunSupervisorState,
-  SupervisorPlanItem,
+  SupervisorWorkItem,
   CompiledAgentRegistry,
   ExecutorCompilationIssue,
 } from './agent/createAgentRuntime';

@@ -264,7 +264,7 @@ export async function runBudgetHandoffCase(params: {
   }
   const executionRecords = readCapabilityExecutions(output?.messages ?? []);
   const executions = executionRecords.map(({ metadata, execution, result }) => ({
-    taskId: typeof metadata.taskId === 'string' ? metadata.taskId : '', planItemId: execution.planItemId, delegationId: execution.delegationId,
+    taskId: typeof metadata.taskId === 'string' ? metadata.taskId : '', planItemId: execution.planItemId ?? '', delegationId: execution.delegationId,
     status: result.status, delivery: result.delivery?.text ?? null,
   }));
   const notices = new Map<string, BudgetHandoffObservation['notices'][number]>();

@@ -18,6 +18,8 @@ import { adjustPlan, adjustPlanSchema } from './adjustPlanTool';
 import { reviewCurrent, reviewCurrentSchema } from './reviewCurrentTool';
 import { buildCapabilityExecutionInput } from './testingExecution';
 import { delegateCapabilitySchema } from './protocol';
+import { bindDelegationRequest } from './delegationRequest';
+import { acceptanceGoal, currentSupervisorTask } from './state';
 
 /** Test/eval projection only; production tools own and validate their own schemas. */
 export function parseSupervisorControl(call: { name: string; args: unknown }) {
@@ -92,8 +94,9 @@ export function scriptedSupervisorSequence(input: RunSupervisorInput,
     else call(decision);
   }
   if (reply !== undefined) messages.push(new AIMessage({ id: `${id}:reply`, content: reply }));
-  return { runSupervisorState: state, capabilityDisclosure: input.capabilityDisclosure,
-    messages: supervisorWorkMessages(supervisorControlContext(input), messages, dispatching) };
+  const records = supervisorWorkMessages(supervisorControlContext(input), messages, dispatching);
+  if (dispatching) bindDelegationRequest(records.at(-1)!, currentSupervisorTask(state)!, acceptanceGoal(state), true);
+  return { runSupervisorState: state, capabilityDisclosure: input.capabilityDisclosure, messages: records };
 }
 
 /** Script only model outputs; real agent tools and parent handoff perform all state changes. */
@@ -153,7 +156,7 @@ export function createRunSupervisorProbe(params: Parameters<typeof createRunSupe
 
 /** Fixture for an actual returned execution, matching the native tool's result artifact. */
 export function capabilityResultMessage(state: { runId: string; taskId: string },
-  call: { id: string; planItemId: string; delegationId: string; capability: string; task: string; briefing?: string },
+  call: { id: string; planItemId?: string; delegationId: string; capability: string; task: string; briefing?: string },
   result: { status: string; delivery: unknown }) {
   const { id, ...input } = call;
   return createCapabilityExecutionMessage({ callId: id,

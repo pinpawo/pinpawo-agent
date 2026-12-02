@@ -2,7 +2,7 @@ import { z } from 'zod/v4';
 import { ReducedValue, StateSchema } from '@langchain/langgraph';
 
 /** Supervisor owns goals and plan progress; execution results live in ToolMessages. */
-export const supervisorPlanItemSchema = z.object({
+export const supervisorWorkItemSchema = z.object({
   id: z.string().min(1),
   capability: z.string().min(1),
   objective: z.string().min(1),
@@ -21,18 +21,18 @@ export const runSupervisorStateSchema = z.object({
   goal: z.string().nullable(),
   /** Supervisor's calibration of the goal from execution evidence; acceptance follows it. */
   adjustedGoal: z.string().optional(),
-  plan: z.array(supervisorPlanItemSchema),
+  plan: z.array(supervisorWorkItemSchema),
 }).strict();
 
-export type SupervisorPlanItem = z.infer<typeof supervisorPlanItemSchema>;
+export type SupervisorWorkItem = z.infer<typeof supervisorWorkItemSchema>;
 export type RunSupervisorState = z.infer<typeof runSupervisorStateSchema>;
 
 export function nextPlannedItemIndex(state: RunSupervisorState): number {
   return state.plan.findIndex(item => item.status === 'pending');
 }
 
-export function currentSupervisorTask(state: RunSupervisorState): SupervisorPlanItem | null {
-  return state.plan[nextPlannedItemIndex(state)] ?? null;
+export function currentSupervisorTask(state: RunSupervisorState): SupervisorWorkItem | null {
+  return selectWorkItem(state.plan, nextPlannedItemIndex(state));
 }
 
 /**
@@ -61,7 +61,7 @@ export function acceptanceGoal(state: RunSupervisorState): string {
 export function updateSupervisorTask(
   state: RunSupervisorState,
   planItemId: string,
-  status: SupervisorPlanItem['status'],
+  status: SupervisorWorkItem['status'],
 ): RunSupervisorState {
   if (!state.plan.some((task) => task.id === planItemId)) {
     throw new Error('Supervisor task is not part of the plan.');
@@ -82,3 +82,10 @@ export type SupervisorAgentState = {
   runSupervisorState: RunSupervisorState;
   disclosedCapabilityNames: string[];
 };
+
+/** Select from the caller's work list. An independent list is local to its request. */
+export function selectWorkItem(items: readonly SupervisorWorkItem[], index: number): SupervisorWorkItem | null {
+  if (!Number.isInteger(index) || index < 0) return null;
+  const item = items[index];
+  return item?.status === 'pending' ? item : null;
+}

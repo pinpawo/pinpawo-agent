@@ -5,7 +5,7 @@
 及 [PR #799](https://github.com/pinpawo/pinpawo-agent/pull/799) 的提示职责与自主调整改动。
 
 Root 状态、Entry `continue`、Supervisor 消息交接、Capability 执行及 Host 计划投影已统一接入。
-不再保留独立 active delegation 或 continuation。执行交接只保存调用绑定的已选任务，不保留另一套运行状态。
+不再保留独立 active delegation 或 continuation。已选任务附在原生委派调用上，不增加 Root 状态字段。
 
 ## 核心结构
 
@@ -52,13 +52,15 @@ type RunSupervisorState = {
 };
 ```
 
-Root 持有有序的 `runSupervisorState.plan`，以及无执行顺序的 `runIndependentItems`。
-两个队列共用 `SupervisorPlanItem`。计划取首个待处理项；独立队列只按明确指定的 index 选，
-不按 FIFO 推进。#1125 提供状态和选取边界，不在 Entry 注册独立任务入口。
+Root 只持有现有的有序计划 `runSupervisorState.plan`。独立候选项是 Supervisor
+当次选取的局部输入，不写入 Root，也不进入计划。两者共用 `SupervisorWorkItem`。
+计划取首个待处理项；独立候选项在需要时按明确指定的 index 取，不按 FIFO 推进。
+#1125 不给 Entry 新增工具。
 
-Supervisor 用队列与 index 选中 item，把已选 item 和调用 ID 随 `Command.PARENT` 交给
-Root。Middleware 不参与选取；执行工具不读队列。审批恢复沿用选中时的 item ID，执行结算后
-清理交接数据。实际执行结果仍保存在配对 ToolMessage 的 artifact，不复制结果历史。
+Supervisor 将已选项绑定到原有 `delegate_capability` 调用，随 `Command.PARENT`
+交给 Root。工具只读取这次调用，不读队列；Middleware 不参与选取。LangGraph 从
+同一个调用恢复审批，不重选 item。执行结果仍保存在配对的 ToolMessage artifact。
+只有计划来源的回执才带 `planItemId`，供验收使用。
 
 删除独立 active delegation 不等于删除执行身份和进度。计划任务使用稳定 ID，以及
 `pending / completed / superseded` 业务进度，明确尚未验收、已验收或被替换。

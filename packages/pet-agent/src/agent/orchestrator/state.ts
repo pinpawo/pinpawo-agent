@@ -11,8 +11,7 @@ import {
   mergeToolAuthorizations,
   type ToolAuthorizationRecord,
 } from '../../autoReview/reviewAuthorizations';
-import type { DelegationTarget } from './runSupervisor/workQueue';
-import type { RunSupervisorState, SupervisorPlanItem } from './runSupervisor/state';
+import type { RunSupervisorState } from './runSupervisor/state';
 import type { CapabilityDisclosureState } from './runSupervisor/capabilityDisclosure';
 
 export type SessionToolAuthorizationState = {
@@ -30,16 +29,6 @@ export type OrchestratorTerminalErrorState = {
 };
 
 const orchestratorStateChannels = {
-  // Unordered items scoped to this run; unlike the plan, not adopted by continue.
-  runIndependentItems: Annotation<SupervisorPlanItem[]>({
-    reducer: (_prev, next) => next,
-    default: () => [],
-  }),
-  // One selected item for the pending tool call; cleared when the call settles.
-  runDelegationTarget: Annotation<DelegationTarget | null>({
-    reducer: (_prev, next) => next,
-    default: () => null,
-  }),
   runSupervisorState: Annotation<RunSupervisorState>({
     reducer: (_prev, next) => next,
     default: () => ({ runId: null, goal: null, plan: [] }),
@@ -91,8 +80,6 @@ export type OrchestratorStateType = typeof OrchestratorState.State;
 
 export type OrchestratorRunState = Pick<
   OrchestratorStateType,
-  | 'runIndependentItems'
-  | 'runDelegationTarget'
   | 'runCapabilityDisclosure'
   | 'runUserRequest'
   | 'runIterationCount'
@@ -110,8 +97,6 @@ export function buildRunStateReset(
   options: BuildOrchestratorRunOptions = {},
 ): OrchestratorRunState {
   return {
-    runIndependentItems: [],
-    runDelegationTarget: null,
     runCapabilityDisclosure: null,
     runUserRequest: null,
     runIterationCount: 0,

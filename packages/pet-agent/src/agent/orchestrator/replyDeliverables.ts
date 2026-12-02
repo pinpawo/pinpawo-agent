@@ -12,7 +12,7 @@ export function selectReplyDeliverables(
   if (plan.runId !== runId) return [];
   const completed = new Set(plan.plan.filter(item => item.status === 'completed').map(item => item.id));
   const executions = readCapabilityExecutions(messages).filter(record => record.metadata.runId === runId
-    && completed.has(record.execution.planItemId));
+    && record.execution.planItemId !== undefined && completed.has(record.execution.planItemId));
   const latest = new Map(executions.map(record => [record.execution.planItemId, record]));
   return executions.flatMap(record => latest.get(record.execution.planItemId) === record
     && record.result.status === 'returned' ? record.result.deliverables ?? [] : [])

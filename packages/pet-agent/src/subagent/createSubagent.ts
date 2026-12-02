@@ -1,5 +1,6 @@
-import { readMessagesTokenUsage } from '../agent/tokenUsage';
-import { SystemMessage, type BaseMessage } from '@langchain/core/messages';
+import { getAgentMessageMetadata } from '../agent/messages/metadata';
+import { readLatestProviderInputTokens, readMessagesTokenUsage } from '../agent/tokenUsage';
+import { AIMessage, SystemMessage, type BaseMessage } from '@langchain/core/messages';
 import { getInteropZodObjectShape, isInteropZodObject } from '@langchain/core/utils/types';
 import { getAgentRuntimeContext } from '../runtime/context';
 import {
@@ -200,10 +201,14 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   ensureSubagentMessageIds(latestMessages);
   const invocationMessages = latestMessages.filter(message => !inputMessageIds.has(message.id!));
   const tokenUsage = readMessagesTokenUsage(invocationMessages);
+  const firstResponse = invocationMessages.find(message => AIMessage.isInstance(message)
+    && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget');
+  const initialInputTokens = firstResponse ? readLatestProviderInputTokens([firstResponse]) : null;
   const reviewDecision = readReviewStopDecision(invocationMessages.at(-1));
   return {
     state: result,
     messages: latestMessages, tokenUsage,
+    ...(initialInputTokens !== null ? { initialInputTokens } : {}),
     output: reviewDecision ? null : readInvocationOutput(invocationMessages),
     ...(reviewDecision ? { reviewDecision } : {}),
   };

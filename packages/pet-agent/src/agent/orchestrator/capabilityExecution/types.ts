@@ -57,6 +57,7 @@ export type CapabilityExecutionResult = {
   readonly deliverables: Deliverable[];
   /** Provider usage reported by this invocation. */
   readonly tokenUsage: ProviderTokenUsage | null;
+  readonly initialInputTokens?: number;
   /** Execution-local snapshot; a future parallel caller must merge, not overwrite. */
   readonly toolAuthorizations: ToolAuthorizationRecord[];
 };

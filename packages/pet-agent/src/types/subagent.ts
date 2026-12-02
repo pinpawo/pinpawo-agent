@@ -95,6 +95,8 @@ export type SubagentResult = {
   reviewDecision?: 'reject' | 'cancel';
   /** Usage reported by this invocation, independent of transcript storage. */
   tokenUsage?: ProviderTokenUsage | null;
+  /** Measured first model request, before this invocation adds its own tool history. */
+  initialInputTokens?: number;
   messages: BaseMessage[];
   /** This invocation's textual output for the parent tool result, not a history-message reference. */
   output: string | null;

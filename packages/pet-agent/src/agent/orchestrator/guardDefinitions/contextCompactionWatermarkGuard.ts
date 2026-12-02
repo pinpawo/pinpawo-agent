@@ -20,7 +20,10 @@ export const CONTEXT_COMPACTION_REQUIRED = 'context_compaction_required';
 
 const DEFAULT_KEEP_MESSAGES = 10;
 
-export type ContextCompactionWatermarkGuardState = Pick<OrchestratorStateType, 'messages'>;
+export type ContextCompactionWatermarkGuardState = Pick<OrchestratorStateType, 'messages'> & {
+  /** The settled delegation's first request, if the caller is at a Supervisor boundary. */
+  initialInputTokens?: number;
+};
 
 export const contextCompactionWatermarkGuard = defineGuard<
   ContextCompactionWatermarkGuardState,
@@ -33,7 +36,7 @@ export const contextCompactionWatermarkGuard = defineGuard<
     const keepMessages = config.keepMessages ?? DEFAULT_KEEP_MESSAGES;
     const triggerMessages = mainConversationMessages(state.messages);
     const watermark = checkProviderInputWatermark(
-      readLatestProviderInputTokens(triggerMessages),
+      state.initialInputTokens ?? readLatestProviderInputTokens(triggerMessages),
       config.contextWindowTokens,
       config.generationReserveTokens,
     );

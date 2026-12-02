@@ -187,7 +187,7 @@ class ContextBudgetExecutor extends BaseChatModel {
   }
 }
 
-test('context handoff uses Supervisor review and a fresh delegation for the same pending plan item', async () => {
+async function verifyContextHandoff(compact: boolean) {
   let probes = 0;
   const toolkit = defineToolkit({
     name: 'context_probe_toolkit', description: 'Inspect evidence.',
@@ -210,12 +210,15 @@ test('context handoff uses Supervisor review and a fresh delegation for the same
   ]);
   const executor = new ContextBudgetExecutor({});
   const graph = createOrchestratorGraph({
-    models: { act: supervisor, answer: new ScriptedModel([call('plan_request', { goal: task.objective }, 'context-entry')]), subagent: executor },
+    models: { act: supervisor, answer: new ScriptedModel([call('plan_request', { goal: task.objective }, 'context-entry')]), subagent: executor,
+      ...(compact ? { observe: new ScriptedModel([new AIMessage('Historical context summarized.')]) } : {}) },
+    ...(compact ? { contextWindowTokens: 12_000 } : {}),
     subagentContextWindowTokens: 12_000,
     checkpoint: new MemorySaver(),
   });
   const options = { configurable: { thread_id: 'context-budget-handoff', registry } };
-  await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), {
+  const history = compact ? Array.from({ length: 14 }, () => new HumanMessage('Prior transcript history.')) : [];
+  await graph.invoke(buildOrchestratorRunInput([...history, new HumanMessage(task.objective)]), {
     ...options, interruptBefore: ['capability'],
   });
   const before = await graph.getState(options);
@@ -263,6 +266,14 @@ test('context handoff uses Supervisor review and a fresh delegation for the same
   assert.equal(executor.inputs.length, 3);
   assert.equal(probes, 1);
   const continuation = executor.inputs[2];
+  if (compact) {
+    const beforeCount = executor.inputs[0].filter(message => message.text === 'Prior transcript history.').length;
+    assert.equal(beforeCount, 14);
+    assert.ok(continuation.filter(message => message.text === 'Prior transcript history.').length < beforeCount,
+      'the second delegation receives less inherited history');
+    assert.ok(partial.values.messages.some((message: BaseMessage) => message.text.includes('Historical context summarized.')));
+    assert.ok(continuation.some(message => message.text.includes('Historical context summarized.')));
+  }
   const prior = continuation.find(message => ToolMessage.isInstance(message)
     && message.name === 'delegate_capability') as ToolMessage | undefined;
   assert.ok(prior);
@@ -272,4 +283,9 @@ test('context handoff uses Supervisor review and a fresh delegation for the same
   assert.ok(continuation.every(message => !AIMessage.isInstance(message)
     || !message.tool_calls?.some(call => call.name === 'probe')));
   assert.ok(executor.inputs.flat().every(message => message.additional_kwargs.lc_source !== 'summarization'));
-});
+}
+
+test('context handoff uses Supervisor review and a fresh delegation for the same pending plan item',
+  () => verifyContextHandoff(false));
+test('Supervisor reuses main compaction after a context-heavy handoff',
+  () => verifyContextHandoff(true));

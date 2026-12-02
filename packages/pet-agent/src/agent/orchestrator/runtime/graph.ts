@@ -24,7 +24,7 @@ import {
   createPrepareNode,
 } from './nodes/prepare';
 import { afterCapability } from './routes/afterCapability';
-import { delegationBoundary } from './nodes/delegationBoundary';
+import { createDelegationBoundary } from './nodes/delegationBoundary';
 import { createRunTerminationHandlers } from './runTermination';
 import { validateCheckpointInterrupts } from '../interrupt/validateCheckpointInterrupts';
 
@@ -62,7 +62,7 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
       ends: ['runSupervisor', 'throwRunFailure'],
       errorHandler: (state: typeof OrchestratorState.State, error) => recoverCapabilityError(state, error) ?? runTermination.onNodeError(state, error),
     })
-    .addNode('delegationBoundary', delegationBoundary, {
+    .addNode('delegationBoundary', createDelegationBoundary(compactContext), {
       ends: ['throwRunFailure'],
       errorHandler: runTermination.onNodeError,
     })

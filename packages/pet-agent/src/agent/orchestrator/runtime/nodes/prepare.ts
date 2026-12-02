@@ -37,9 +37,11 @@ export function createPrepareNode() {
 export function createCompactContextNode(params: {
   config: OrchestratorConfig;
 }) {
-  return async function compactContext(state: OrchestratorStateType, runnableConfig?: RunnableConfig) {
+  return async function compactContext(
+    state: OrchestratorStateType, runnableConfig?: RunnableConfig, initialInputTokens?: number,
+  ) {
     const outcome = evaluateGuard(contextCompactionWatermarkGuard, {
-      state,
+      state: { messages: state.messages, initialInputTokens },
       config: {
         contextWindowTokens: params.config.contextWindowTokens,
         generationReserveTokens: params.config.generationReserveTokens,

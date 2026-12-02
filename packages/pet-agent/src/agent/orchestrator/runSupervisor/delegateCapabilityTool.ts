@@ -54,7 +54,9 @@ export function createDelegateCapabilityTool(options: CapabilityExecutionOptions
         ...(execution.reviewDecision ? { reviewDecision: execution.reviewDecision } : {}) },
       metadata: { runId: state.runId, taskId: state.taskId, delegationId: input.delegationId,
         sourceCapability: input.capability, runtimeGenerated: true,
-        ...(execution.tokenUsage ? { capabilityTokenUsage: execution.tokenUsage } : {}) },
+        ...(execution.tokenUsage ? { capabilityTokenUsage: execution.tokenUsage } : {}),
+        ...(execution.initialInputTokens !== undefined
+          ? { capabilityInitialInputTokens: execution.initialInputTokens } : {}) },
     });
     return new Command({ update: {
       messages: [result, ...(execution.reviewDecision ? [buildReviewStopMessage(execution.reviewDecision, {

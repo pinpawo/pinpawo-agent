@@ -17,7 +17,7 @@ import { withScriptedDelegation } from '../runSupervisor/testing';
 import { buildOrchestratorRunInput, type OrchestratorStateType } from '../state';
 import { getInvokeOptions } from './config';
 import { createOrchestratorGraph } from './graph';
-import { delegationBoundary } from './nodes/delegationBoundary';
+import { createDelegationBoundary } from './nodes/delegationBoundary';
 
 function fixture() {
   const objective = randomUUID();
@@ -140,6 +140,7 @@ test('delegation boundary checks cancellation before invoking and after awaiting
   const before = new AbortController();
   before.abort();
   let calls = 0;
+  const delegationBoundary = createDelegationBoundary(async () => { throw new Error('aborted boundary cannot compact'); });
   await assert.rejects(delegationBoundary(state, { signal: before.signal,
     configurable: { onDelegationComplete: () => { calls++; } },
   }), { name: 'AbortError' });

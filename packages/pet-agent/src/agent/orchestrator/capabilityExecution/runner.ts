@@ -202,6 +202,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       delivery,
       deliverables: [...deliverables.values()],
       tokenUsage: result.tokenUsage ?? null,
+      ...(result.initialInputTokens !== undefined ? { initialInputTokens: result.initialInputTokens } : {}),
       toolAuthorizations: [...authorizationRecorder.active],
     };
   };

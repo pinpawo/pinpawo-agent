@@ -255,10 +255,10 @@ test('Entry routes the goal while runtime hints reach Supervisor independently a
     assert.equal(invocation.messages[0].text, buildEntryAnswerSystemPrompt(false));
     const hintMessages = invocation.messages.filter(message => message.text.startsWith('<invocation_hint '));
     assert.equal(hintMessages.length, hints[index] ? 1 : 0);
-    for (const [hintIndex, hint] of hints.entries()) {
+    for (const hint of hints) {
       if (!hint) continue;
       for (const value of Object.values(hint)) {
-        assert.equal(invocation.messages.some(message => message.text.includes(value)), hintIndex === index);
+        assert.equal(invocation.messages.some(message => message.text.includes(value)), false);
         assert.equal(result.messages.some(message => message.text.includes(value)), false);
         assert.equal(input.userRequest.includes(value), false);
       }

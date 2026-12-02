@@ -27,7 +27,6 @@ import { getInvokeOptions, getInvokeRegistry } from '../config';
 import { getAgentRuntimeContext } from '../../../../runtime/context';
 import { buildInvocationHintContext } from '../../../../prompts/invocationHint';
 import { delegateOnceDefinition } from '../../runSupervisor/protocol';
-import { identity } from '../../runSupervisor/controlContext';
 import { withReplyDeliverables } from '../../replyDeliverables';
 
 export const PLAN_REQUEST_TOOL_NAME = 'plan_request';
@@ -155,13 +154,7 @@ export function createDelegateOnceHandoffTool() {
     }
     return new Command({ graph: Command.PARENT, goto: 'runSupervisor', update: {
       messages: [message],
-      runDirectDelegation: { phase: 'pending', briefing },
-      // An independent item, never inserted into or adopted by the saved plan.
-      runDelegationTarget: {
-        callId: toolCallId,
-        userRequest: requireRunUserRequest(state),
-        item: { id: identity('direct-item', state.runId, toolCallId), capability, objective, status: 'pending' },
-      },
+      runDirectDelegation: { phase: 'pending', callId: toolCallId, capability, objective, briefing },
     } });
   }, delegateOnceDefinition);
 }

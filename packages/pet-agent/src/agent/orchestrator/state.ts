@@ -30,7 +30,7 @@ export type OrchestratorTerminalErrorState = {
   readonly langChainErrorCode: string | null;
 };
 
-type DirectDelegation = { phase: 'pending'; briefing: string }
+type DirectDelegation = { phase: 'pending'; callId: string; capability: string; objective: string; briefing: string }
   | ({ phase: 'settled' } & Pick<CapabilityExecutionResult, 'status' | 'reviewDecision' | 'deliverables' | 'initialInputTokens'>);
 
 const orchestratorStateChannels = {

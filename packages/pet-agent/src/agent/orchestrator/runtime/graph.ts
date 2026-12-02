@@ -12,6 +12,7 @@ import {
   readSubagentGenerationReserveTokens,
 } from './config';
 import { createDelegateCapabilityTool } from '../runSupervisor/delegateCapabilityTool';
+import { DELEGATE_CAPABILITY_TOOL_NAME } from '../executionMessages';
 import { ToolNode } from '@langchain/langgraph/prebuilt';
 import { recoverCapabilityError } from './capabilityError';
 import { createRunSupervisorNode } from './nodes/runSupervisor';
@@ -37,6 +38,7 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
   const compactContext = createCompactContextNode({ config });
   const executionOptions = { ...config, subagentContextWindowTokens, subagentGenerationReserveTokens };
   const delegateCapability = createDelegateCapabilityTool(executionOptions);
+  const capabilityTools = new ToolNode<typeof OrchestratorState.State>([delegateCapability], { handleToolErrors: false });
   const runSupervisor = createRunSupervisorNode(config, delegateCapability);
   const runTermination = createRunTerminationHandlers();
 
@@ -57,7 +59,16 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
       ends: [END, 'capability', 'throwRunFailure'],
       errorHandler: runTermination.onNodeError,
     })
-    .addNode('capability', new ToolNode<typeof OrchestratorState.State>([delegateCapability], { handleToolErrors: false }), {
+    .addNode('capability', (state, config) => {
+      const direct = state.runDirectDelegation;
+      // Adapt Entry's real provider call for this invocation only. Preserve its
+      // original transcript/tool id, and checkpoint only ordinary Graph state.
+      return capabilityTools.invoke(direct?.phase === 'pending' ? {
+        ...state, lg_tool_call: {
+          name: DELEGATE_CAPABILITY_TOOL_NAME, id: direct.callId, args: { briefing: direct.briefing },
+        },
+      } : state, config);
+    }, {
       ends: ['runSupervisor', 'throwRunFailure'],
       errorHandler: (state: typeof OrchestratorState.State, error) => recoverCapabilityError(state, error) ?? runTermination.onNodeError(state, error),
     })

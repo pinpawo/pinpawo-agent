@@ -1,7 +1,7 @@
 import { AIMessage } from '@langchain/core/messages';
 import { setAgentMessageMetadata, stampAgentMessageCreatedAt } from '../../../messages';
-import { Command, END, Send } from '@langchain/langgraph';
-import { DELEGATE_CAPABILITY_TOOL_NAME } from '../../executionMessages';
+import { Command, END } from '@langchain/langgraph';
+import { identity } from '../../runSupervisor/controlContext';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { createCapabilityCatalog } from '../../runSupervisor/capabilityCatalog';
 import { createRunSupervisorAgent } from '../../runSupervisor/agent';
@@ -30,16 +30,13 @@ export function createRunSupervisorNode(config: OrchestratorConfig, delegateCapa
     });
     // A fully specified handoff is one Supervisor execution, not a planning turn.
     if (direct?.phase === 'pending') {
-      const target = root.runDelegationTarget;
-      if (!target) throw new Error('Direct delegation requires a selected item.');
-      // Use ToolNode's addressed call input. Keep the original Entry call id
-      // and provider message intact; no synthetic assistant turn is persisted.
-      return new Command({ goto: new Send('capability', {
-        ...root,
-        lg_tool_call: {
-          name: DELEGATE_CAPABILITY_TOOL_NAME, id: target.callId, args: { briefing: direct.briefing },
+      if (!root.runUserRequest) throw new Error('Direct delegation requires the current user request.');
+      const { callId, capability, objective } = direct;
+      return new Command({ goto: 'capability', update: {
+        runDelegationTarget: { callId, userRequest: root.runUserRequest,
+          item: { id: identity('direct-item', root.runId, callId), capability, objective, status: 'pending' },
         },
-      }) });
+      } });
     }
     const catalog = createCapabilityCatalog({
       registry: getInvokeRegistry(runnableConfig),

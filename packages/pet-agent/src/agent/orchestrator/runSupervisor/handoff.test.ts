@@ -638,7 +638,9 @@ for (const decision of ['approve', 'reject'] as const) {
     const pendingCall = paused.values.messages.at(-1);
     assert.ok(AIMessage.isInstance(pendingCall));
     assert.equal(pendingCall.tool_calls?.[0].name, 'delegate_once');
-    assert.deepEqual(paused.values.runDirectDelegation, { phase: 'pending', briefing: 'Check this repository once.' });
+    assert.deepEqual(paused.values.runDirectDelegation, {
+      phase: 'pending', callId: 'direct-review', ...task, briefing: 'Check this repository once.',
+    });
     assert.equal(paused.values.runDelegationTarget.item.objective, task.objective);
     assert.notEqual(paused.values.runDelegationTarget.item.id, savedPlan.plan[0].id);
     assert.deepEqual(paused.values.runSupervisorState, savedPlan);

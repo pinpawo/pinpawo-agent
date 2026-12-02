@@ -254,10 +254,12 @@ test('runAgentSessionTurn sources tool operations from the root protocol stream,
   );
 });
 
-test('runAgentSessionTurn falls back to checkpoint reply and its attachments when stream values omit messages', async () => {
+test('runAgentSessionTurn falls back to checkpoint reply and its structured references when stream values omit messages', async () => {
   const emittedEvents: AgentRuntimeEvent[] = [];
   const finalMessages = [
     new HumanMessage('hello'),
+    ...withDeliveryCalls([createDeliveryResult({ sourceLane: 'capability:general', delegationId: 'd1',
+      runId: 'r1', deliveryId: 'delivery', task: 'Inspect', result: 'Evidence', createdAt: '2026-09-27T00:00:00Z' })]),
     new AIMessage({ id: 'persisted-reply', content: 'checkpoint answer', additional_kwargs: { pinpawo: { runId: 'r1' },
       deliverables: [{ uri: 'artifact://workspace/session/report.txt', title: 'Report' }] } }),
   ];
@@ -305,7 +307,7 @@ test('runAgentSessionTurn falls back to checkpoint reply and its attachments whe
   assert.equal(completed?.text, 'checkpoint answer');
   assert.equal(completed?.messageId, finalMessages.at(-1)?.id);
   assert.equal(completed?.requestId, 'req-1');
-  assert.equal(completed?.resultReferences, undefined);
+  assert.deepEqual(completed?.resultReferences, [{ id: 'delivery', title: 'Inspect', text: 'Evidence' }]);
   assert.deepEqual(completed?.deliverables, [{ uri: 'artifact://workspace/session/report.txt', title: 'Report' }]);
 });
 
@@ -1361,19 +1363,18 @@ test('final reply accepts a new public AI question but excludes tools, private w
   }
 });
 
-test('live reply attachments survive FileSaver deserialization without copying tool output', async () => {
+test('live reply references survive FileSaver deserialization in the production turn runner', async () => {
   const root = await mkdtemp(join(tmpdir(), 'reply-references-'));
   try {
     const checkpointPath = join(root, 'checkpoints');
     const reply = new AIMessage({ id: 'public-reply', content: 'Inspection complete.',
-      additional_kwargs: { pinpawo: { runId: 'reference-run' },
-        deliverables: [{ uri: 'artifact://workspace/session/report.txt', title: 'Report' }] } });
+      additional_kwargs: { pinpawo: { runId: 'reference-run' } } });
     const State = Annotation.Root({ messages: Annotation<BaseMessage[]>({
       reducer: (previous, next) => [...previous, ...next], default: () => [],
     }) });
     const buildGraph = (saver: FileSaver) => new StateGraph(State).addNode('reply', () => ({ messages: [
       ...withDeliveryCalls([createDeliveryResult({ sourceLane: 'capability:general', delegationId: 'delegation',
-        runId: 'reference-run', deliveryId: 'ignored-history', task: 'Earlier task', result: 'Not selected by Agent', createdAt: '2026-10-03T00:00:00Z' })]),
+        runId: 'reference-run', deliveryId: 'delivery', task: 'Inspect', result: 'Evidence', createdAt: '2026-10-03T00:00:00Z' })]),
       reply,
     ] })).addEdge(START, 'reply').addEdge('reply', END).compile({ checkpointer: saver });
     const graph = buildGraph(new FileSaver(checkpointPath));
@@ -1398,9 +1399,8 @@ test('live reply attachments survive FileSaver deserialization without copying t
     assert.equal((persistedReply as AIMessage).id, reply.id);
     assert.deepEqual(result, { status: 'completed', reply: 'Inspection complete.' });
     const completed = events.find(event => event.type === 'message.completed');
-    assert.equal(completed?.type, 'message.completed');
-    assert.equal(completed.resultReferences, undefined);
-    assert.deepEqual(completed.deliverables, [{ uri: 'artifact://workspace/session/report.txt', title: 'Report' }]);
+    assert.deepEqual(completed?.type === 'message.completed' ? completed.resultReferences : undefined,
+      [{ id: 'delivery', title: 'Inspect', text: 'Evidence' }]);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

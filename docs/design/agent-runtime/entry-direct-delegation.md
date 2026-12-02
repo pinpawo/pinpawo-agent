@@ -19,6 +19,4 @@ Normal completion shares the existing delegation boundary for pending input
 and compaction, then returns to Supervisor to close the direct request with
 one tool-free reply. This does not invoke the planner. A run-scoped result
 carries the delivery outcome and attachments, then clears at reply or the
-next fresh run. Pet Agent records selected attachments on the final message;
-Host forwards them without walking earlier
-Capability tool results. Review rejection and cancellation stop the run as before.
+next fresh run. Review rejection and cancellation stop the run as before.

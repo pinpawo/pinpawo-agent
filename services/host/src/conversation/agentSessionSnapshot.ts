@@ -142,6 +142,7 @@ function timelineFromCheckpointMessages(messages: TuiCheckpointMessage[], runOpe
       type: 'message',
       role: message.role,
       text,
+      ...(message.resultReferences?.length ? { resultReferences: message.resultReferences } : {}),
       ...(message.deliverables?.length ? { deliverables: message.deliverables } : {}),
       ...(toolCalls?.length ? { toolCalls } : {}),
       status: 'completed',

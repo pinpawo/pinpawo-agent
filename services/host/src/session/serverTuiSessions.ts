@@ -8,6 +8,7 @@ import type {
 } from '@pinpawo/agent-session';
 import {
   readAgentMessageCreatedAt,
+  readCapabilityExecutions,
   readLatestProviderInputTokens,
   readMessagesTokenUsage,
   mainConversationMessages,

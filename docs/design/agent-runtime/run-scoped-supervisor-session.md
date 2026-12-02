@@ -193,7 +193,7 @@ ToolRuntime 注入当前 state，工具接收模型生成的 briefing、注入�
 | `capability_details` | 返回能力详情，继续模型循环 |
 
 控制工具均不使用 `returnDirect`。模型可以连续调整、验收，之后选择执行、提问或
-自然回复。`delegate_capability` 通过 Command.PARENT 交接原调用，Root ToolNode 校验参数并注入执行上下文；
+自然回复。Supervisor 的工具选定当前计划项，再通过 Command.PARENT 交接原调用。Root ToolNode 只执行随该调用传入的工作项，不读计划。
 参数错误返回 Supervisor 自纠，不启动 Capability。
 
 Supervisor 优先沿用适用的现有计划，非必要不重排。未完成原因通过 `review_current(false)` 记录，下一次 briefing 由 Supervisor 自行准备；只有新要求
@@ -222,8 +222,9 @@ schema 与业务约束校验。无交付验收、非法能力等可纠正的决�
 
 invoke 结束时，Root 接收工具更新后的最终计划 state，并验证交接身份。无论模型最终选择执行还是
 自然回复，都提交计划更新与工作消息。执行时将 Supervisor 的 `delegate_capability`
-请求交接为主会话记录，保持模型原始参数并规范化调用 ID；briefing 放入运行时执行快照，不创建第二条
-调用。执行快照写入内部元数据，Capability 仍在 Root 节点执行并返回实际结果。
+请求交接为主会话记录，保留原生 tool call ID 与 briefing。已选工作项随调用的内部元数据传递，
+原生 checkpoint 恢复时读取同一调用，无需重新选项。计划项 ID 只用于把结果归到现有计划；独立输入
+不写入计划或 Root 队列，也不占用计划验收。本改动不增加 Entry 的独立执行入口。
 
 ```text
 Supervisor: review_current → ToolMessage(更新后的计划)

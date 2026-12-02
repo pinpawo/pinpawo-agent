@@ -5,7 +5,6 @@ import type { RunnableConfig } from '@langchain/core/runnables';
 import { createCapabilityCatalog } from '../../runSupervisor/capabilityCatalog';
 import { createRunSupervisorAgent } from '../../runSupervisor/agent';
 import { resolveCapabilityDisclosureState } from '../../runSupervisor/capabilityDisclosure';
-import type { StructuredTool } from '@langchain/core/tools';
 import { buildRunSupervisorInput } from '../../runSupervisor/input';
 import type { OrchestratorStateType } from '../../state';
 import type { OrchestratorConfig } from '../../types';
@@ -14,9 +13,9 @@ import { runIterationBudgetReached } from '../guards/runIterationBudget';
 import { getAgentRuntimeContext } from '../../../../runtime/context';
 import { withReplyDeliverables } from '../../replyDeliverables';
 
-export function createRunSupervisorNode(config: OrchestratorConfig, delegateCapabilityTool?: StructuredTool) {
+export function createRunSupervisorNode(config: OrchestratorConfig) {
   const runner = config.runSupervisorRunner ?? createRunSupervisorAgent({
-    model: config.models.act, defaultCapabilityName: config.defaultCapabilityName, delegateCapabilityTool,
+    model: config.models.act, defaultCapabilityName: config.defaultCapabilityName,
   });
   return async (root: OrchestratorStateType, runnableConfig?: RunnableConfig) => {
     if (runIterationBudgetReached(root, runnableConfig)) return new Command({

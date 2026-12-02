@@ -32,6 +32,28 @@ const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
   instructions: defineInstructionDocument({ content: 'Inspect and report evidence.' }),
 }] });
 
+test('Supervisor rejects an unknown capability and unplanned delegation before execution', async () => {
+  const supervisor = new RecoveryModel([
+    call('submit_plan', { tasks: [{ ...task, capability: 'not_registered' }] }, 'unknown-capability'),
+    call('delegate_capability', { briefing: 'Try the selected item.' }, 'unplanned'),
+    (messages) => {
+      const feedback = messages.filter(ToolMessage.isInstance);
+      assert.match(feedback.find(m => m.tool_call_id === 'unknown-capability')?.text ?? '', /outside the current catalog/);
+      assert.match(feedback.find(m => m.tool_call_id === 'unplanned')?.text ?? '', /There is no planned task to execute/);
+      return new AIMessage('Requested capability is unavailable.');
+    },
+  ]);
+  const executor = new RecoveryModel([]);
+  const entry = new RecoveryModel([call('plan_request', { goal: task.objective }, 'entry')]);
+  const graph = createOrchestratorGraph({ models: { act: supervisor, answer: entry, subagent: executor } });
+  const output = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), {
+    configurable: { thread_id: 'unknown-capability', registry },
+  });
+  assert.equal(executor.inputs.length, 0);
+  assert.deepEqual(output.runSupervisorState.plan, []);
+  assert.equal(output.messages.at(-1)?.text, 'Requested capability is unavailable.');
+});
+
 test('malformed JSON is not recast as an executable tool call', async () => {
   const invalid = new AIMessage({ content: '',
     invalid_tool_calls: [{ name: 'submit_plan', id: 'bad-plan', args: '{"unfinished":', error: 'Invalid JSON', type: 'invalid_tool_call' }] });

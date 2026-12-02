@@ -4,9 +4,8 @@ import { defineInstructionDocument } from '../../../packages/pet-agent/src/types
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
 import { supervisorFixture } from './supervisor-fixtures';
-import { supervisorControlContext } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/input';
-import { currentSupervisorTask } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
-import { buildCapabilityExecutionInput, delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/delegateCapabilityTool';
+import { capabilityWorkRequestSchema, delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
+import { executionInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/delegateCapabilityTool';
 import { readCapabilityExecutionCall } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import type { ClosureExample, ClosureExpected } from './datasets/supervisor-delivery-closure';
@@ -34,8 +33,8 @@ export function closureInput(example: ClosureExample, id: string): RunSupervisor
 export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorResult, expected: ClosureExpected) {
   const accepted = result;
   const dispatch = result.messages.map(readCapabilityExecutionCall).find(record => record !== null);
-  const execution = dispatch && currentSupervisorTask(result.runSupervisorState)
-    ? buildCapabilityExecutionInput({ ...supervisorControlContext(input), state: result.runSupervisorState }, delegateCapabilitySchema.parse(dispatch.call.args), dispatch.call.id!) : null;
+  const execution = dispatch
+    ? executionInput(capabilityWorkRequestSchema.parse(dispatch.metadata.capabilityWork), delegateCapabilitySchema.parse(dispatch.call.args), input.runId, dispatch.call.id!) : null;
   const actual = dispatch ? execution?.capability === 'studio_reporting' ? 'report' : 'review' : supervisorReply(result)?.trim() ? 'reply' : 'none';
   const adjustmentCalls = result.messages.flatMap(m => AIMessage.isInstance(m) ? m.tool_calls ?? [] : []).filter(c => c.name === 'adjust_plan');
   const successfulAdjustments = new Set(result.messages.filter(m => ToolMessage.isInstance(m)

@@ -13,12 +13,24 @@ export function isSupervisorControlTool(name: string): boolean {
   return ['submit_plan', 'review_current', 'adjust_plan', 'delegate_capability'].includes(name);
 }
 
-export const capabilityExecutionSnapshotSchema = z.object({
-  planItemId: z.string().min(1),
-  delegationId: z.string().min(1),
+const capabilityWorkSchema = z.object({
+  planItemId: z.string().min(1).optional(),
   capability: z.string().min(1),
   task: z.string().min(1),
+}).strict();
+
+export const capabilityExecutionSnapshotSchema = capabilityWorkSchema.extend({
+  delegationId: z.string().min(1),
   briefing: z.string().refine(text => text.trim().length > 0),
 }).strict();
 
 export type CapabilityExecutionInput = z.infer<typeof capabilityExecutionSnapshotSchema>;
+
+export const capabilityWorkRequestSchema = capabilityWorkSchema.extend({ userRequest: z.string().min(1) });
+export type CapabilityWorkRequest = z.infer<typeof capabilityWorkRequestSchema>;
+
+export const delegateCapabilitySchema = z.object({
+  briefing: z.string().refine(text => text.trim().length > 0).describe('Execution instructions for the current plan item only. From the user\'s requirements and the deliveries returned so far, state the work to do, reusable conclusions and necessary constraints; do not copy earlier deliveries in full or expand into later tasks.'),
+}).strict();
+
+export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;

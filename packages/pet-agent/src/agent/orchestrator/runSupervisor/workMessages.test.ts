@@ -8,7 +8,8 @@ import { submitPlan } from './submitPlanTool';
 import { reviewCurrent } from './reviewCurrentTool';
 import { acceptanceGoal } from './state';
 import { adjustPlan } from './adjustPlanTool';
-import { buildCapabilityExecutionInput } from './delegateCapabilityTool';
+import { executionInput } from './delegateCapabilityTool';
+import { selectPlannedWork } from './requestCapabilityTool';
 import { identity, type SupervisorControlContext } from './controlContext';
 import { supervisorWorkMessages } from './workMessages';
 import { createCapabilityExecutionMessage, readCapabilityExecutions, type CapabilityExecutionRecord } from '../executionMessages';
@@ -31,7 +32,7 @@ function dispatchResult(input: SupervisorControlContext, id = 'execute-first') {
   return { runSupervisorState: input.state, messages: supervisorWorkMessages(input, [control('delegate_capability', { briefing: 'Execute the current objective.' }, id)], true) };
 }
 function resultFor(input: SupervisorControlContext, dispatch: AIMessage) {
-  const execution = buildCapabilityExecutionInput(input, { briefing: 'Execute current objective.' }, dispatch.tool_calls![0].id!);
+  const execution = executionInput(selectPlannedWork(input.state), { briefing: 'Execute current objective.' }, input.runId, dispatch.tool_calls![0].id!);
   const metadata = getAgentMessageMetadata(dispatch);
   return createCapabilityExecutionMessage({ callId: dispatch.tool_calls![0].id!, execution, metadata,
     result: { status: 'returned', delivery: {
@@ -76,11 +77,11 @@ test('acceptance ignores results that are not this call\'s main record and rejec
   const dispatch = retry.messages.at(-1) as AIMessage;
   for (const status of ['missing_deliverable'] as const) {
     const failure = createCapabilityExecutionMessage({ callId: dispatch.tool_calls![0].id!,
-      execution: buildCapabilityExecutionInput(first, { briefing: 'Execute current objective.' }, dispatch.tool_calls![0].id!),
+      execution: executionInput(selectPlannedWork(first.state), { briefing: 'Execute current objective.' }, first.runId, dispatch.tool_calls![0].id!),
       result: { status, delivery: null }, metadata: getAgentMessageMetadata(dispatch) });
     const input = { ...first, messages: [...first.messages, ...retry.messages, failure] };
     assert.throws(() => reviewCurrent(input, { completed: true, reason: 'Old evidence' }), /returned delivery/);
-    assert.ok(buildCapabilityExecutionInput(input, { briefing: 'Execute current objective.' }, 'next-call'));
+    assert.ok(executionInput(selectPlannedWork(input.state), { briefing: 'Execute current objective.' }, input.runId, 'next-call'));
   }
 });
 
@@ -88,9 +89,9 @@ test('each tool call has its own execution identity and preserves the model brie
   const input = returned();
   const before = readCapabilityExecutions(input.messages)[0].execution;
   const args = { briefing: 'Use the returned evidence; verify the missing detail only.' };
-  const next = buildCapabilityExecutionInput(input, args, 'next-call');
-  const retry = buildCapabilityExecutionInput(input, args, 'next-call');
-  const fresh = buildCapabilityExecutionInput({ ...input, runId: 'r2' }, args, 'next-call');
+  const next = executionInput(selectPlannedWork(input.state), args, input.runId, 'next-call');
+  const retry = executionInput(selectPlannedWork(input.state), args, input.runId, 'next-call');
+  const fresh = executionInput(selectPlannedWork(input.state), args, 'r2', 'next-call');
   assert.notEqual(next.delegationId, before.delegationId);
   assert.equal(retry.delegationId, next.delegationId, 'native replay of the same call preserves identity');
   assert.notEqual(fresh.delegationId, next.delegationId);

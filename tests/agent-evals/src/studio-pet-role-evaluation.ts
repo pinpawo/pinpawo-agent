@@ -17,7 +17,8 @@ import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/o
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure.ts';
 import { currentSupervisorTask } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state.ts';
 import { identity } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlContext.ts';
-import { buildCapabilityExecutionInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/delegateCapabilityTool.ts';
+import { selectPlannedWork } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/requestCapabilityTool.ts';
+import { executionInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/delegateCapabilityTool.ts';
 import { isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
 import { createRunSupervisorProbe, parseSupervisorControl, scriptedSupervisorResult, supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner.ts';
@@ -112,7 +113,7 @@ export function buildStudioPetBoundaryInput(testCase: StudioPetRoleCase, catalog
   const state: RunSupervisorInput['state'] = { runId, goal: boundary.goal, plan: [
     { objective: boundary.task, capability: boundary.capability }, ...(boundary.remaining ?? []),
   ].map((task, index) => ({ ...task, id: identity('task', runId, planCallId, String(index)), status: 'pending' })) };
-  const execution = buildCapabilityExecutionInput({ state, runId, allowedCapabilityNames: catalog.capabilityNames }, { briefing }, callId);
+  const execution = executionInput(selectPlannedWork(state), { briefing }, runId, callId);
   const delegationId = execution.delegationId;
   return {
     mode: 'boundary', inputId: opaque('boundary'), ...metadata, userRequest: boundary.goal,

@@ -4,11 +4,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { Command, MemorySaver } from '@langchain/langgraph';
+import { Command, MemorySaver, StateGraph, START, END } from '@langchain/langgraph';
+import { ToolNode } from '@langchain/langgraph/prebuilt';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { createOrchestratorGraph } from '../runtime/graph';
-import { buildOrchestratorRunInput } from '../state';
+import { buildOrchestratorRunInput, OrchestratorState } from '../state';
 import { compileAgentRegistry } from '../registry';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { defineInstructionDocument } from '../../../types/capability';
@@ -21,6 +22,9 @@ import {
   setAgentMessageMetadata,
 } from '../../messages';
 import { readCapabilityCall } from './testingExecution';
+
+import { delegationMessages } from './requestCapabilityTool';
+import { createDelegateCapabilityTool } from './delegateCapabilityTool';
 
 class ScriptedModel extends BaseChatModel {
   readonly inputs: BaseMessage[][] = [];
@@ -308,6 +312,35 @@ test('Capability interrupt resumes the same pending tool call through a rebuilt 
   assert.equal(readDelegationDeliveries(output.messages).length, 1);
   assert.equal(supervisor.inputs[1].filter((message) => ToolMessage.isInstance(message)
     && message.name === 'delegate_capability').length, 1);
+});
+
+test('a selected standalone item uses the same Capability node without modifying the saved plan', async () => {
+  const { config } = setup();
+  const executor = new ScriptedModel([new AIMessage('Standalone evidence.')]);
+  const savedPlan = { runId: 'earlier-run', goal: 'Original goal', plan: [
+    { id: 'old-item', capability: 'general', objective: 'Original planned item.', status: 'pending' as const },
+  ] };
+  const delegate = createDelegateCapabilityTool({ ...config, models: { ...config.models, subagent: executor } });
+  const graph = new StateGraph(OrchestratorState)
+    .addNode('capability', new ToolNode<typeof OrchestratorState.State>([delegate], { handleToolErrors: false }))
+    .addEdge(START, 'capability').addEdge('capability', END).compile();
+  const items = [
+    { capability: 'general', task: 'Unselected candidate.', userRequest: 'Independent request.' },
+    { capability: 'general', task: 'Selected independent item.', userRequest: 'Independent request.' },
+  ];
+  const context = { state: savedPlan, runId: 'standalone-run', taskId: 'standalone-task', userRequest: 'Independent request.',
+    mode: 'entry' as const, messages: [], allowedCapabilityNames: ['general'] };
+  const [request] = delegationMessages(context,
+    [call('delegate_capability', { briefing: 'Verify the selected item.' }, 'standalone-call')], items[1]);
+  const output = await graph.invoke({ messages: [request], runId: context.runId, taskId: context.taskId, runSupervisorState: savedPlan },
+    { configurable: { thread_id: 'standalone-handoff', registry } });
+  assert.equal(executor.inputs.length, 1);
+  assert.deepEqual(output.runSupervisorState.plan, savedPlan.plan);
+  assert.equal(output.runSupervisorState.goal, savedPlan.goal);
+  const records = readCapabilityExecutions(output.messages);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].execution.task, 'Selected independent item.');
+  assert.equal(records[0].execution.planItemId, undefined);
 });
 
 test('multiple attempts keep both actual main tool results in one run', async () => {

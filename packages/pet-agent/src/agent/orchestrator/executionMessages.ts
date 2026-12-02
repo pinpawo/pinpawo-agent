@@ -77,8 +77,8 @@ export function readCapabilityExecutionRecord(message: ToolMessage): CapabilityE
 }
 
 /** Read native tool-call identity; execution data lives in the actual tool result artifact. */
-export function readCapabilityExecutionCall(message: BaseMessage) {
-  if (!AIMessage.isInstance(message) || message.tool_calls?.length !== 1) return null;
+export function readCapabilityExecutionCall(message: BaseMessage | undefined) {
+  if (!message || !AIMessage.isInstance(message) || message.tool_calls?.length !== 1) return null;
   const metadata = getAgentMessageMetadata(message);
   const call = message.tool_calls[0];
   if (metadata.lane || !metadata.runId || !metadata.taskId || call.name !== DELEGATE_CAPABILITY_TOOL_NAME || !call.id) return null;

@@ -27,10 +27,8 @@ export function createSupervisorControlValidationMiddleware(input: RunSupervisor
         if (request.toolCall.name === 'delegate_capability') {
           const callId = request.toolCall.id!;
           const plan = request.state.runSupervisorState;
-          // Keep rejected calls on the existing Root feedback path.
-          const target = currentSupervisorTask(plan) ? selectPlannedDelegation(plan, callId) : null;
           return new Command({ graph: Command.PARENT, goto: 'capability', update: {
-            runDelegationTarget: target,
+            runDelegationTarget: selectPlannedDelegation(plan, callId),
             runSupervisorState: plan,
             runCapabilityDisclosure: mergeCapabilityDisclosure(input.capabilityDisclosure,
               request.state.disclosedCapabilityNames ?? []),

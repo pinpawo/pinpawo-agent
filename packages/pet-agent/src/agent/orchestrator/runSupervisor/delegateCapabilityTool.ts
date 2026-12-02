@@ -20,9 +20,8 @@ export function createDelegateCapabilityTool(options: CapabilityExecutionOptions
   const delegate = createSupervisorDelegation(options);
   return tool(async (args, runtime: ToolRuntime<OrchestratorStateType>) => {
     const selection = runtime.state.runDelegationTarget;
-    if (!selection || selection.callId !== runtime.toolCallId) {
-      throw new SupervisorDecisionError('There is no selected task to execute.');
-    }
+    if (!selection) throw new SupervisorDecisionError('There is no planned task to execute.');
+    if (selection.callId !== runtime.toolCallId) throw new Error('Delegation target does not match the current tool call.');
     const { update } = await delegate(runtime, buildDelegationTask(selection, args), DELEGATE_CAPABILITY_TOOL_NAME);
     return new Command({ update: { ...update, runDelegationTarget: null } });
   }, {
@@ -36,7 +35,9 @@ export function buildCapabilityExecutionInput(
   args: DelegateCapabilityArgs,
   callId: string,
 ): CapabilityExecutionInput {
-  const { userRequest: _userRequest, ...task } = buildDelegationTask(selectPlannedDelegation(context.state, callId), args);
+  const target = selectPlannedDelegation(context.state, callId);
+  if (!target) throw new SupervisorDecisionError('There is no planned task to execute.');
+  const { userRequest: _userRequest, ...task } = buildDelegationTask(target, args);
   if (!context.allowedCapabilityNames.includes(task.capability)) throw new SupervisorDecisionError('Capability is no longer available.');
   return { ...task, delegationId: identity('delegation', context.runId, callId) };
 }
@@ -48,10 +49,9 @@ export type DelegationTarget = {
 };
 
 /** Resolve a planned item at the Supervisor decision boundary, not in the executor. */
-export function selectPlannedDelegation(state: SupervisorControlContext['state'], callId: string): DelegationTarget {
+export function selectPlannedDelegation(state: SupervisorControlContext['state'], callId: string): DelegationTarget | null {
   const item = currentSupervisorTask(state);
-  if (!item) throw new SupervisorDecisionError('There is no planned task to execute.');
-  return { callId, item, userRequest: acceptanceGoal(state) };
+  return item ? { callId, item, userRequest: acceptanceGoal(state) } : null;
 }
 
 function buildDelegationTask(

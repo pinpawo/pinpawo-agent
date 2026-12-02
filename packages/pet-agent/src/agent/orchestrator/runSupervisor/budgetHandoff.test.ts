@@ -1,3 +1,4 @@
+import { createContextCompactionMessage } from '../contextCompaction';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
@@ -187,7 +188,8 @@ class ContextBudgetExecutor extends BaseChatModel {
   }
 }
 
-async function verifyContextHandoff(compact: boolean) {
+async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retained-history') {
+  const compact = mode !== 'disabled';
   let probes = 0;
   const toolkit = defineToolkit({
     name: 'context_probe_toolkit', description: 'Inspect evidence.',
@@ -209,15 +211,18 @@ async function verifyContextHandoff(compact: boolean) {
     new AIMessage('Done.'),
   ]);
   const executor = new ContextBudgetExecutor({});
+  const observe = new ScriptedModel(mode === 'fresh-history' ? [new AIMessage('Historical context summarized.')] : []);
   const graph = createOrchestratorGraph({
     models: { act: supervisor, answer: new ScriptedModel([call('plan_request', { goal: task.objective }, 'context-entry')]), subagent: executor,
-      ...(compact ? { observe: new ScriptedModel([new AIMessage('Historical context summarized.')]) } : {}) },
+      ...(compact ? { observe } : {}) },
     ...(compact ? { contextWindowTokens: 12_000 } : {}),
     subagentContextWindowTokens: 12_000,
     checkpoint: new MemorySaver(),
   });
   const options = { configurable: { thread_id: 'context-budget-handoff', registry } };
-  const history = compact ? Array.from({ length: 14 }, () => new HumanMessage('Prior transcript history.')) : [];
+  const history = mode === 'fresh-history'
+    ? Array.from({ length: 14 }, () => new HumanMessage('Prior transcript history.'))
+    : mode === 'retained-history' ? [createContextCompactionMessage('Durable facts from a prior round.', 30)] : [];
   await graph.invoke(buildOrchestratorRunInput([...history, new HumanMessage(task.objective)]), {
     ...options, interruptBefore: ['capability'],
   });
@@ -266,13 +271,19 @@ async function verifyContextHandoff(compact: boolean) {
   assert.equal(executor.inputs.length, 3);
   assert.equal(probes, 1);
   const continuation = executor.inputs[2];
-  if (compact) {
+  if (mode === 'fresh-history') {
     const beforeCount = executor.inputs[0].filter(message => message.text === 'Prior transcript history.').length;
     assert.equal(beforeCount, 14);
     assert.ok(continuation.filter(message => message.text === 'Prior transcript history.').length < beforeCount,
       'the second delegation receives less inherited history');
     assert.ok(partial.values.messages.some((message: BaseMessage) => message.text.includes('Historical context summarized.')));
     assert.ok(continuation.some(message => message.text.includes('Historical context summarized.')));
+  }
+  if (mode === 'retained-history') {
+    const priorSummary = (messages: BaseMessage[]) =>
+      messages.find(message => message.text.includes('Durable facts from a prior round.'));
+    assert.ok(priorSummary(executor.inputs[0])?.id);
+    assert.equal(priorSummary(continuation)?.id, priorSummary(executor.inputs[0])?.id);
   }
   const prior = continuation.find(message => ToolMessage.isInstance(message)
     && message.name === 'delegate_capability') as ToolMessage | undefined;
@@ -286,6 +297,9 @@ async function verifyContextHandoff(compact: boolean) {
 }
 
 test('context handoff uses Supervisor review and a fresh delegation for the same pending plan item',
-  () => verifyContextHandoff(false));
+  () => verifyContextHandoff('disabled'));
 test('Supervisor reuses main compaction after a context-heavy handoff',
-  () => verifyContextHandoff(true));
+  () => verifyContextHandoff('fresh-history'));
+
+test('Supervisor preserves the existing summary when a context-heavy handoff has no new history to compact',
+  () => verifyContextHandoff('retained-history'));

@@ -163,6 +163,38 @@ test('orchestrator context compaction is a no-op when there is nothing outside t
   assert.deepEqual(result.messages, []);
 });
 
+test('compaction does not rewrite a prior summary when all other messages must be kept', async () => {
+  const prior = createContextCompactionMessage('Previously verified facts.', 30);
+  prior.name = undefined; // Persisted messages can identify summaries by metadata alone.
+  let calls = 0;
+  const result = await compactOrchestratorMessages({
+    messages: [prior, ...Array.from({ length: 10 }, (_, index) =>
+      new HumanMessage({ id: `kept-${index}`, content: `Recent evidence ${index}` }))],
+    model: fakeSummaryModel('Unexpected rewrite.', () => { calls++; }),
+  });
+
+  assert.equal(calls, 0);
+  assert.equal(result.compacted, false);
+  assert.deepEqual(result.messages, []);
+});
+
+test('compaction keeps a prior summary unchanged when only the other task group has new history', async () => {
+  const prior = createContextCompactionMessage('Previously verified facts.', 30);
+  const current = (content: string) =>
+    setAgentMessageMetadata(new HumanMessage(content), { taskId: 'current' });
+  let calls = 0;
+  const result = await compactOrchestratorMessages({
+    messages: [prior, current('Older fact in the current task.'), current('Keep this message.')],
+    model: fakeSummaryModel('Current task summary.', () => { calls++; }),
+    options: { taskId: 'current', keepMessages: 1 },
+  });
+
+  assert.equal(calls, 1);
+  assert.equal(result.compacted, true);
+  assert.equal(result.messages[1], prior);
+  assert.equal(getAgentMessageMetadata(result.messages[2]).taskId, 'current');
+});
+
 test('orchestrator context compaction summarizes old messages and keeps recent suffix', async () => {
   const messages: BaseMessage[] = Array.from({ length: 14 }, (_, index) => longMessage(index));
   messages.push(usageMessage('模型已经看到了较长主线。', 900));
@@ -439,7 +471,7 @@ test('aggressive compaction keeps all main attempts of unfinished work and summa
   assert.equal(summaryInput.includes('Evidence other'), true);
 });
 
-test('compaction separates current-task evidence from older history and folds each summary on resume', async () => {
+test('compaction separates current-task evidence and refreshes only the changed summary on resume', async () => {
   const task = (message: BaseMessage) => setAgentMessageMetadata(message, { taskId: 'current-goal' });
   const call = task(executionCall('active-evidence', 'active'));
   const evidence = executionResult('active-evidence', 'active', 'KEEP_VERBATIM', 'current-goal');
@@ -464,7 +496,8 @@ test('compaction separates current-task evidence from older history and folds ea
     assert.doesNotMatch(String(currentSummary.content), /UNRELATED_TASK_FACT/);
     messages.push(task(new HumanMessage('Additional current-task input.')));
   }
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 3);
+  assert.equal(requests.filter(request => request.includes('UNRELATED_TASK_FACT')).length, 1);
   for (const request of requests) {
     assert.equal(request.includes('CURRENT_TASK_FACT') && request.includes('UNRELATED_TASK_FACT'), false);
     assert.equal(request.includes('KEEP_VERBATIM'), false);

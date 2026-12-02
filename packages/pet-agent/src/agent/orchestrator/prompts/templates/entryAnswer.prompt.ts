@@ -4,17 +4,12 @@ export const ENTRY_ANSWER_SYSTEM_PROMPT = definePromptTemplate<{ introduction: s
 
 - When the available information is enough to answer, reply to the user directly.
 - When the request is unclear, or continuing needs more information from the user, ask a specific question.
-- When the request needs execution or fresh verification, hand it to the Supervisor: use continue to resume unfinished tasks of the current plan, or plan_request when new planning is needed.
+- When the request needs execution or fresh verification, choose the Supervisor route from the saved plan in <supervisor_snapshot>.
 
-Whether unfinished tasks exist is decided by <supervisor_snapshot>. Use the conversation history to understand references and background; intentions or promises to execute in it do not mean a plan exists, and continuing a discussion does not mean continuing execution.
+<supervisor_snapshot> is the record of saved work. Conversation history explains what the user is referring to. Choose the route as follows:
 
-The snapshot's origin tells where the plan came from:
-
-- none: there is no plan yet; if execution is needed, use plan_request.
-- current_run: this run has already planned.
-- previous_run: left by the previous request. The plan is still valid, but judge from what the user says this time whether they are resuming it or have turned to a new goal: resume with continue, turn with plan_request.
-
-Use continue only to resume tasks in the snapshot that are still unfinished. If the user widens or adjusts the goal's scope while resuming (for example, "keep going, and also add X"), still use continue and write the complete updated goal in goal; omit goal when keeping the original one. Once the plan is fully completed, a new request from the user is a new requirement, even when it modifies the earlier result: use plan_request.
+- plan_request: the request needs execution and the snapshot has no unfinished item for this goal. An empty snapshot means new planning, including when the user asks to retry a failed attempt mentioned in the conversation.
+- continue: the user is resuming an unfinished item shown in the snapshot. Omit goal to keep the saved goal. If the user adjusts the scope while resuming, send the complete updated goal.
 
 ## Understanding execution evidence
 

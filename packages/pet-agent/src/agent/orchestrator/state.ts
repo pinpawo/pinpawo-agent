@@ -11,6 +11,7 @@ import {
   mergeToolAuthorizations,
   type ToolAuthorizationRecord,
 } from '../../autoReview/reviewAuthorizations';
+import type { DelegationTarget } from './runSupervisor/delegateCapabilityTool';
 import type { RunSupervisorState } from './runSupervisor/state';
 import type { CapabilityDisclosureState } from './runSupervisor/capabilityDisclosure';
 
@@ -29,6 +30,11 @@ export type OrchestratorTerminalErrorState = {
 };
 
 const orchestratorStateChannels = {
+  // One selected item for the pending tool call; cleared when the call settles.
+  runDelegationTarget: Annotation<DelegationTarget | null>({
+    reducer: (_prev, next) => next,
+    default: () => null,
+  }),
   runSupervisorState: Annotation<RunSupervisorState>({
     reducer: (_prev, next) => next,
     default: () => ({ runId: null, goal: null, plan: [] }),
@@ -80,6 +86,7 @@ export type OrchestratorStateType = typeof OrchestratorState.State;
 
 export type OrchestratorRunState = Pick<
   OrchestratorStateType,
+  | 'runDelegationTarget'
   | 'runCapabilityDisclosure'
   | 'runUserRequest'
   | 'runIterationCount'
@@ -97,6 +104,7 @@ export function buildRunStateReset(
   options: BuildOrchestratorRunOptions = {},
 ): OrchestratorRunState {
   return {
+    runDelegationTarget: null,
     runCapabilityDisclosure: null,
     runUserRequest: null,
     runIterationCount: 0,

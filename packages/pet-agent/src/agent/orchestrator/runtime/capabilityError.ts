@@ -19,6 +19,7 @@ export function recoverCapabilityError(state: OrchestratorStateType, { error }: 
       content: JSON.stringify({ error: error.message, currentTask: currentSupervisorTask(plan), plan }),
       metadata: { runId: state.runId, taskId: state.taskId },
     })],
+    runDelegationTarget: null,
     runIterationCount: state.runIterationCount + 1,
     // This path returns to Supervisor without passing through its node, so it
     // carries the same "this run has entered" stamp. A rejected decision still

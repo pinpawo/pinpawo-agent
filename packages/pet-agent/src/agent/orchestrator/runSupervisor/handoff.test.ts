@@ -6,11 +6,11 @@ import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langcha
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { Command, END, MemorySaver, START, StateGraph } from '@langchain/langgraph';
 import { ToolNode } from '@langchain/langgraph/prebuilt';
-import { tool, type ToolRuntime } from '@langchain/core/tools';
+import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { createOrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput, OrchestratorState, type OrchestratorStateType } from '../state';
-import { createSupervisorDelegation } from './delegation';
+import { createDelegateCapabilityTool } from './delegateCapabilityTool';
 import { compileAgentRegistry } from '../registry';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { defineInstructionDocument } from '../../../types/capability';
@@ -119,23 +119,18 @@ test('real control handoff returns evidence to main and retains separate Supervi
 
 test('Supervisor settles an independent delegation without reading or changing a saved plan', async () => {
   const executor = new ScriptedModel([new AIMessage('Independent execution evidence.')]);
-  const delegate = createSupervisorDelegation({ models: { act: executor, subagent: executor } });
-  const standalone = tool(async (_args, runtime: ToolRuntime<OrchestratorStateType>) => {
-    const { update } = await delegate(runtime, {
-      capability: task.capability, task: task.objective, userRequest: task.objective,
-      briefing: 'Inspect only the version marker.',
-    }, 'standalone');
-    return new Command({ update });
-  }, { name: 'standalone', schema: z.object({}) });
+  const delegate = createDelegateCapabilityTool({ models: { act: executor, subagent: executor } });
   const graph = new StateGraph(OrchestratorState)
-    .addNode('capability', new ToolNode([standalone], { handleToolErrors: false }))
+    .addNode('capability', new ToolNode([delegate], { handleToolErrors: false }))
     .addEdge(START, 'capability').addEdge('capability', END).compile();
   const savedPlan = { runId: 'old-run', goal: 'Another goal', plan: [
     { id: 'unrelated-task', capability: 'unavailable', objective: 'Unrelated task', status: 'pending' as const },
   ] };
   const output = await graph.invoke({
-    ...buildOrchestratorRunInput([new HumanMessage(task.objective), call('standalone', {}, 'independent')]),
+    ...buildOrchestratorRunInput([new HumanMessage(task.objective), call('delegate_capability', { briefing: 'Inspect only the version marker.' }, 'independent')]),
     runSupervisorState: savedPlan,
+    runDelegationTarget: { callId: 'independent', userRequest: task.objective,
+      item: { id: 'independent-item', ...task, status: 'pending' } },
   }, { configurable: { thread_id: 'standalone-delegation', registry } });
   assert.deepEqual(output.runSupervisorState, savedPlan);
   assert.equal(output.runIterationCount, 1);
@@ -143,11 +138,11 @@ test('Supervisor settles an independent delegation without reading or changing a
   const receipt = output.messages.at(-1);
   assert.ok(ToolMessage.isInstance(receipt));
   assert.equal(receipt.tool_call_id, 'independent');
-  assert.equal(receipt.name, 'standalone');
+  assert.equal(receipt.name, 'delegate_capability');
+  assert.equal(output.runDelegationTarget, null);
   assert.equal(JSON.parse(receipt.text).delivery.text, 'Independent execution evidence.');
-  assert.equal('planItemId' in receipt.artifact.execution, false);
+  assert.equal(receipt.artifact.execution.planItemId, 'independent-item');
   assert.equal(receipt.artifact.execution.delegationId, getAgentMessageMetadata(receipt).delegationId);
-  assert.equal(readCapabilityExecutions(output.messages).length, 0, 'A standalone delivery is not plan acceptance evidence');
 });
 
 test('restart after dispatch restores pending call without repeating the planning model', async () => {

@@ -135,8 +135,9 @@ test('real Entry goal and full Supervisor briefing reach the judge without execu
   assert.deepEqual(context.systemPromptSections.map(section => section.id), [
     'pet:document', 'host:runtime-environment', 'channel:protocol', 'channel:metadata', 'channel:context',
   ]);
-  for (const messages of model.inputs) {
-    assert.equal(messages.filter(message => message.text.includes(context.runtimeContext.hint!.instruction)).length, 1);
+  for (const [index, messages] of model.inputs.entries()) {
+    const instructions = messages.filter(message => message.text.includes(context.runtimeContext.hint!.instruction));
+    assert.equal(instructions.length, index === 0 ? 0 : 1, 'only Supervisor receives the execution instruction');
     const systems = messages.filter(message => message._getType() === 'system');
     assert.equal(systems.length, 1);
     const system = systems[0]!.text;

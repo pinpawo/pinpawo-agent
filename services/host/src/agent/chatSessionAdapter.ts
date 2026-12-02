@@ -1,5 +1,4 @@
 import { projectPendingInterrupt } from '../conversation/pendingInterruptProjection';
-import { readReplyResultReferences } from '../conversation/transcriptProjection';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import type { Deliverable } from '@pinpawo/agent-contracts';
 import {
@@ -12,6 +11,7 @@ import {
   readMessagesTokenUsage,
   readMessageText,
   readReplyDeliverables,
+  readReplyResultReferences,
   readPendingInterrupt,
   type PendingInterrupt,
   type SubagentToolOperationMetadata,
@@ -338,7 +338,7 @@ export async function runAgentSessionTurn(
     && !finalMessage.tool_calls?.length && isPublicConversationMessage(finalMessage) && !isOldMessage
     ? readMessageText(finalMessage) : '';
   // FileSaver reloads different objects. Resolve the same reply by stable ID
-  // inside the checkpoint collection before projecting its preceding deliveries.
+  // inside the checkpoint collection before reading its structured metadata.
   const checkpointReply = finalThreadState.messages.find(message =>
     message === finalMessage || (!!finalMessage?.id && message.id === finalMessage.id));
   emitEvent({
@@ -347,10 +347,7 @@ export async function runAgentSessionTurn(
     messageId: visibleReply?.messageId ?? (finalReply && finalMessage ? readMessageId(finalMessage) : null) ?? requestId,
     role: 'assistant',
     text: finalReply,
-    resultReferences: finalReply ? readReplyResultReferences(
-      checkpointReply ? finalThreadState.messages : finalMessages,
-      checkpointReply ?? finalMessage,
-    ) : [],
+    resultReferences: finalReply ? readReplyResultReferences(checkpointReply ?? finalMessage) : [],
     ...(finalReply ? { deliverables: readReplyDeliverables(checkpointReply ?? finalMessage) } : {}),
     ...(finalUsage ? { usage: finalUsage } : {}),
   });

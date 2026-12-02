@@ -1,12 +1,12 @@
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import {
   mainConversationMessages,
-  readCapabilityExecutions,
   readAgentMessageCreatedAt,
   readLatestProviderInputTokens,
   readMessagesTokenUsage,
   readMessageText,
   readReplyDeliverables,
+  readReplyResultReferences,
   type TokenUsageSnapshot,
 } from '@pinpawo/pet-agent';
 import type { AgentInputModality, AgentMessageToolCall, AgentResultReference } from '@pinpawo/agent-session';
@@ -57,7 +57,7 @@ export function readTuiCheckpointMessages(messages: BaseMessage[]): TuiCheckpoin
     const runId = metadata && typeof metadata === 'object' && 'runId' in metadata && typeof metadata.runId === 'string'
       ? metadata.runId : undefined;
     const resultReferences = source.role === 'assistant' && AIMessage.isInstance(message) && !message.tool_calls?.length
-      ? readReplyResultReferences(messages, message) : [];
+      ? readReplyResultReferences(message) : [];
     const deliverables = source.role === 'assistant' && AIMessage.isInstance(message) && !message.tool_calls?.length
       ? readReplyDeliverables(message) : [];
     return [{
@@ -130,17 +130,4 @@ export function summarizeTuiCheckpointMessages(
     messageCount: messages.length,
     updatedAt,
   };
-}
-
-/** Associate only preceding, validated deliveries from the reply's own run. */
-export function readReplyResultReferences(messages: BaseMessage[], reply: BaseMessage | undefined): AgentResultReference[] {
-  if (!reply) return [];
-  const metadata = reply.additional_kwargs?.pinpawo;
-  const runId = metadata && typeof metadata === 'object' && 'runId' in metadata ? metadata.runId : null;
-  if (!runId) return [];
-  const index = messages.indexOf(reply);
-  if (index < 0) return [];
-  return readCapabilityExecutions(messages.slice(0, index)).flatMap(({ metadata, result }) =>
-    metadata.runId === runId && result?.status === 'returned' && result.delivery
-      ? [{ id: result.delivery.id, title: result.delivery.task, text: result.delivery.text }] : []);
 }

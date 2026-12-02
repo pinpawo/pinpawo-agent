@@ -258,9 +258,8 @@ test('runAgentSessionTurn falls back to checkpoint reply and its structured refe
   const emittedEvents: AgentRuntimeEvent[] = [];
   const finalMessages = [
     new HumanMessage('hello'),
-    ...withDeliveryCalls([createDeliveryResult({ sourceLane: 'capability:general', delegationId: 'd1',
-      runId: 'r1', deliveryId: 'delivery', task: 'Inspect', result: 'Evidence', createdAt: '2026-09-27T00:00:00Z' })]),
     new AIMessage({ id: 'persisted-reply', content: 'checkpoint answer', additional_kwargs: { pinpawo: { runId: 'r1' },
+      resultReferences: [{ id: 'delivery', title: 'Inspect', text: 'Evidence' }],
       deliverables: [{ uri: 'artifact://workspace/session/report.txt', title: 'Report' }] } }),
   ];
   const setup = {
@@ -1368,13 +1367,14 @@ test('live reply references survive FileSaver deserialization in the production 
   try {
     const checkpointPath = join(root, 'checkpoints');
     const reply = new AIMessage({ id: 'public-reply', content: 'Inspection complete.',
-      additional_kwargs: { pinpawo: { runId: 'reference-run' } } });
+      additional_kwargs: { pinpawo: { runId: 'reference-run' },
+        resultReferences: [{ id: 'delivery', title: 'Inspect', text: 'Evidence' }] } });
     const State = Annotation.Root({ messages: Annotation<BaseMessage[]>({
       reducer: (previous, next) => [...previous, ...next], default: () => [],
     }) });
     const buildGraph = (saver: FileSaver) => new StateGraph(State).addNode('reply', () => ({ messages: [
       ...withDeliveryCalls([createDeliveryResult({ sourceLane: 'capability:general', delegationId: 'delegation',
-        runId: 'reference-run', deliveryId: 'delivery', task: 'Inspect', result: 'Evidence', createdAt: '2026-10-03T00:00:00Z' })]),
+        runId: 'reference-run', deliveryId: 'ignored-history', task: 'Earlier task', result: 'Not selected by Agent', createdAt: '2026-10-03T00:00:00Z' })]),
       reply,
     ] })).addEdge(START, 'reply').addEdge('reply', END).compile({ checkpointer: saver });
     const graph = buildGraph(new FileSaver(checkpointPath));

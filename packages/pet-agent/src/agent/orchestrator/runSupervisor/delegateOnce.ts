@@ -8,6 +8,7 @@ import type { OrchestratorStateType } from '../state';
 import type { OrchestratorConfig } from '../types';
 import type { CapabilityExecutionOptions } from '../capabilityExecution';
 import { createSupervisorDelegation } from './delegation';
+import { withReplyOutput } from '../replyDeliverables';
 import { delegateOnceDefinition } from './protocol';
 
 /** Root ToolNode executes the handoff with the same Supervisor operation used for a planned item. */
@@ -22,9 +23,9 @@ export function createDelegateOnceExecutionTool(options: CapabilityExecutionOpti
       capability: args.capability, task: args.objective, briefing: args.briefing,
       userRequest: state.runUserRequest,
     }, delegateOnceDefinition.name);
-    const { status, reviewDecision, deliverables, initialInputTokens } = execution;
+    const { status, reviewDecision, delivery, deliverables, initialInputTokens } = execution;
     return new Command({ update: { ...update,
-      runDirectDelegation: { phase: 'settled', status, reviewDecision, deliverables, initialInputTokens },
+      runDirectDelegation: { phase: 'settled', status, reviewDecision, delivery, deliverables, initialInputTokens },
     } });
   }, delegateOnceDefinition);
 }
@@ -46,11 +47,9 @@ export function createFinishDirectDelegation(config: OrchestratorConfig) {
     if (!AIMessage.isInstance(reply) || reply.tool_calls?.length || reply.invalid_tool_calls?.length || !reply.text.trim()) {
       throw new Error('Direct delegation requires an ordinary final reply.');
     }
-    const { deliverables: _modelDeclarations, ...additionalKwargs } = reply.additional_kwargs;
-    const deliverables = result.status === 'returned' ? result.deliverables : [];
-    const message = new AIMessage({ ...reply,
-      additional_kwargs: { ...additionalKwargs, ...(deliverables.length ? { deliverables } : {}) },
-    });
+    const message = withReplyOutput(reply,
+      result.status === 'returned' ? result.deliverables : [],
+      result.status === 'returned' && result.delivery ? [result.delivery] : []);
     return new Command({ goto: END, update: { runDirectDelegation: null,
       messages: [setAgentMessageMetadata(stampAgentMessageCreatedAt(message), { runId: state.runId, taskId: state.taskId })] } });
   };

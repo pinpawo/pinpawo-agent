@@ -9,7 +9,7 @@ import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { buildReviewSpec, compileAgentRegistry, defineInstructionDocument, type AgentModels } from '@pinpawo/pet-agent';
-import { withScriptedDelegation } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { withScriptedDelegation } from '../../../../packages/pet-agent/tests/support/runSupervisor/runner';
 import { FileSaver } from '../fileSaver';
 import { HostGraphService } from './agentGraphService';
 import { runAgentSessionTurn } from './chatSessionAdapter';

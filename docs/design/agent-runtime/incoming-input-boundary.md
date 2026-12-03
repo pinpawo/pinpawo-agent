@@ -89,7 +89,7 @@ provider 获得 Channel 准备提示。hint 不写入 canonical 对话历史；�
 验证普通 delegation 返回后接入、立即取消、同目标连续输入、跨 session/scope 隔离、
 原生审批竞态、公开回复归属，以及 continuation 后真实结果可验收、工具不重放。
 跨包测试使用真实 Host、Channel provider、checkpoint 和 graph，只替换模型响应。
-实现证据见 [Root 边界测试](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.test.ts)、
+实现证据见 [Root 边界测试](../../../packages/pet-agent/tests/agent/orchestrator/runtime/graph.test.ts)、
 [Host 输入与审批竞态测试](../../../services/host/src/host/residentPetIncomingInput.test.ts)
 和 [Channel 跨包测试](../../../tests/studio-e2e/src/channelIncomingInput.test.ts)。
 Channel 跨包测试使用测试专属的合成消息 envelope 并显式调用 Studio dispatch；它验证

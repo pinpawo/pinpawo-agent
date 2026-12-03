@@ -1,0 +1,324 @@
+import { supervisorReply } from '../../../support/runSupervisor/runner';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { getAgentMessageMetadata, setAgentMessageMetadata, queryAgentMessages } from '../../../../src/agent/messages';
+import { submitPlan } from '../../../../src/agent/orchestrator/runSupervisor/submitPlanTool';
+import { reviewCurrent } from '../../../../src/agent/orchestrator/runSupervisor/reviewCurrentTool';
+import { acceptanceGoal } from '../../../../src/agent/orchestrator/runSupervisor/state';
+import { adjustPlan } from '../../../../src/agent/orchestrator/runSupervisor/adjustPlanTool';
+import { selectWork, delegationMessages } from '../../../../src/agent/orchestrator/runSupervisor/requestCapabilityTool';
+import { executionForFixture } from '../../../support/runSupervisor/execution';
+import { planDelegateArgs, withPlanSelection } from '../../../support/runSupervisor/runner';
+
+function buildFixtureExecution(input: SupervisorControlContext, { briefing }: { briefing: string }, id: string) {
+  const work = selectWork({ ...input, work: 'plan', catalog }, { runSupervisorState: input.state, independentItems: [] }, planDelegateArgs(input.state, briefing));
+  return executionForFixture(work, input.runId, id);
+}
+import { identity, type SupervisorControlContext } from '../../../../src/agent/orchestrator/runSupervisor/controlContext';
+import { supervisorWorkMessages } from '../../../../src/agent/orchestrator/runSupervisor/workMessages';
+import { createCapabilityExecutionMessage, readCapabilityExecutions, type CapabilityExecutionRecord } from '../../../../src/agent/orchestrator/executionMessages';
+import { createRunSupervisorProbe } from '../../../support/runSupervisor/runner';
+import { createCapabilityCatalog } from '../../../../src/agent/orchestrator/runSupervisor/capabilityCatalog';
+import { createCapabilityDisclosureState } from '../../../../src/agent/orchestrator/runSupervisor/capabilityDisclosure';
+import { compileAgentRegistry } from '../../../../src/agent/orchestrator/registry';
+import { defineInstructionDocument } from '../../../../src/types/capability';
+
+const taskA = { capability: 'general', objective: 'Inspect A.' };
+const taskB = { capability: 'general', objective: 'Inspect B.' };
+function context(overrides: Partial<SupervisorControlContext> = {}): SupervisorControlContext {
+  return { state: { runId: null, goal: null, plan: [] }, runId: 'r1', taskId: 't1', userRequest: 'Inspect the project.',
+    mode: 'entry', allowedCapabilityNames: ['general'], messages: [], ...overrides };
+}
+function control(name: string, args: Record<string, unknown>, id: string) {
+  return new AIMessage({ id: `request:${id}`, content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
+}
+function dispatchResult(input: SupervisorControlContext, id = 'execute-first') {
+  return { runSupervisorState: input.state, messages: delegationMessages(input, [control('delegate_capability', { briefing: 'Execute the current objective.' }, id)],
+    selectWork({ ...input, work: 'plan', catalog }, { runSupervisorState: input.state, independentItems: [] }, planDelegateArgs(input.state, 'Execute the current objective.')), id) };
+}
+function resultFor(input: SupervisorControlContext, dispatch: AIMessage) {
+  const execution = buildFixtureExecution(input, { briefing: 'Execute current objective.' }, dispatch.tool_calls![0].id!);
+  const metadata = getAgentMessageMetadata(dispatch);
+  return createCapabilityExecutionMessage({ callId: dispatch.tool_calls![0].id!, execution, metadata,
+    result: { status: 'returned', delivery: {
+      id: 'delivery', task: execution.task, text: 'Verified execution evidence.', scope: {
+        runId: metadata.runId as string, taskId: metadata.taskId as string, delegationId: execution.delegationId, lane: `capability:${execution.capability}`,
+      },
+    } } });
+}
+function returned() {
+  const initial = context();
+  const input = { ...initial, state: submitPlan(initial, { tasks: [taskA, taskB] }, 'plan') };
+  const dispatch = dispatchResult(input).messages[0] as AIMessage;
+  return { ...input, mode: 'boundary' as const, messages: [dispatch, resultFor(input, dispatch)] };
+}
+
+test('acceptance ignores results that are not this call\'s main record and rejects corrupted ones', () => {
+  const first = returned();
+  const original = first.messages.at(-1) as ToolMessage;
+  const withResult = (mutate: (m: ToolMessage) => void) => {
+    const message = new ToolMessage({ ...original });
+    mutate(message);
+    return { ...first, messages: [...first.messages.slice(0, -1), message] };
+  };
+  for (const mutate of [
+    (m: ToolMessage) => { setAgentMessageMetadata(m, { lane: 'capability:general' }); },
+    (m: ToolMessage) => { setAgentMessageMetadata(m, { runId: 'other-run' }); },
+    (m: ToolMessage) => { m.tool_call_id = 'other-call'; },
+  ]) {
+    assert.throws(() => reviewCurrent(withResult(mutate), { completed: true, reason: 'Accept' }), /returned delivery/);
+  }
+  const record = original.artifact as CapabilityExecutionRecord & { kind: 'executed' };
+  for (const mutate of [
+    (m: ToolMessage) => { m.status = 'error'; },
+    (m: ToolMessage) => { m.artifact = { ...record, execution: { ...record.execution, delegationId: 'other' } }; },
+    (m: ToolMessage) => { m.artifact = record.execution; },
+  ]) {
+    assert.throws(() => reviewCurrent(withResult(mutate), { completed: true, reason: 'Accept' }), /Corrupted delegate_capability record/);
+  }
+  // Content is only the model-facing rendering; readers never depend on it.
+  assert.ok(reviewCurrent(withResult((m) => { m.content = '{invalid'; }), { completed: true, reason: 'Accept' }));
+  const retry = dispatchResult(first, 'retry');
+  const dispatch = retry.messages.at(-1) as AIMessage;
+  for (const status of ['missing_deliverable'] as const) {
+    const failure = createCapabilityExecutionMessage({ callId: dispatch.tool_calls![0].id!,
+      execution: buildFixtureExecution(first, { briefing: 'Execute current objective.' }, dispatch.tool_calls![0].id!),
+      result: { status, delivery: null }, metadata: getAgentMessageMetadata(dispatch) });
+    const input = { ...first, messages: [...first.messages, ...retry.messages, failure] };
+    assert.throws(() => reviewCurrent(input, { completed: true, reason: 'Old evidence' }), /returned delivery/);
+    assert.ok(buildFixtureExecution(input, { briefing: 'Execute current objective.' }, 'next-call'));
+  }
+});
+
+test('each tool call has its own execution identity and preserves the model briefing verbatim', () => {
+  const input = returned();
+  const before = readCapabilityExecutions(input.messages)[0].execution;
+  const args = { briefing: 'Use the returned evidence; verify the missing detail only.' };
+  const next = buildFixtureExecution(input, args, 'next-call');
+  const retry = buildFixtureExecution(input, args, 'next-call');
+  const fresh = buildFixtureExecution({ ...input, runId: 'r2' }, args, 'next-call');
+  assert.notEqual(next.delegationId, before.delegationId);
+  assert.equal(retry.delegationId, next.delegationId, 'native replay of the same call preserves identity');
+  assert.notEqual(fresh.delegationId, next.delegationId);
+  assert.equal(next.briefing, args.briefing);
+  assert.equal('mode' in next, false);
+});
+
+test('adjustment preserves completed work, supersedes replaced executions and calibrates beside the goal', () => {
+  const input = returned();
+  const completed = reviewCurrent(input, { completed: true, reason: 'Verified' });
+  const next = { ...input, state: completed };
+  const args = { reason: 'Use A evidence', currentTask: 'keep' as const, tasks: [taskB] };
+  const revised = adjustPlan(next, args, 'adjust');
+  assert.equal(revised.plan[0].status, 'completed');
+  assert.equal(revised.plan[1].id, completed.plan[1].id);
+  assert.equal(revised.goal, completed.goal);
+  assert.equal('adjustedGoal' in revised, false);
+  const calibrated = adjustPlan(next, { ...args, adjustedGoal: 'Inspect B only.' }, 'calibrate');
+  assert.equal(calibrated.goal, completed.goal, 'the authorized goal never changes');
+  assert.equal(calibrated.adjustedGoal, 'Inspect B only.');
+  assert.equal(acceptanceGoal(calibrated), 'Inspect B only.');
+  assert.equal(adjustPlan({ ...next, state: calibrated }, args, 'later').adjustedGoal, 'Inspect B only.',
+    'a later adjustment keeps the calibration unless it recalibrates');
+  assert.equal(reviewCurrent({ ...input, state: { ...input.state, adjustedGoal: 'Inspect B only.' } },
+    { completed: true, reason: 'Verified' }).adjustedGoal, 'Inspect B only.');
+  const replaced = adjustPlan(input, { ...args, currentTask: 'replace' }, 'replace');
+  assert.deepEqual(replaced.plan.map(t => t.status), ['superseded', 'pending']);
+  assert.equal(replaced.plan[0].id, input.state.plan[0].id);
+});
+
+test('a plan takes the cleared run request, keeps an established goal and never replaces unfinished work', () => {
+  // plan_request clears the snapshot, so the plan takes this run's resolved request.
+  assert.equal(submitPlan(context(), { tasks: [taskB] }, 'entry').goal, 'Inspect the project.');
+  // After continue the run request is just the continuation utterance.
+  const carried = { runId: 'r1', goal: 'Refactor the parser.', plan: [{ ...taskA, id: 'old', status: 'completed' as const }] };
+  const continued = context({ state: carried, mode: 'boundary', userRequest: '继续' });
+  assert.equal(submitPlan(continued, { tasks: [taskB] }, 'boundary').goal, 'Refactor the parser.');
+  const unfinished = { ...carried, plan: [{ ...taskA, id: 'open', status: 'pending' as const }] };
+  assert.throws(() => submitPlan(context({ state: unfinished, mode: 'boundary' }), { tasks: [taskB] }, 'replace'), /use adjust_plan/);
+});
+
+test('review fails the run when a planned task has lost its goal', () => {
+  const input = returned();
+  assert.throws(() => reviewCurrent({ ...input, state: { ...input.state, goal: null } }, { completed: false, reason: 'Retry' }),
+    /no goal/);
+  assert.throws(() => reviewCurrent({ ...input, state: { runId: 'r1', goal: null, plan: [] } }, { completed: false, reason: 'Retry' }),
+    /no task to review/, 'a missing plan stays a correctable decision');
+});
+
+test('work projection keeps the delegation call as the model produced it', () => {
+  const request = control('delegate_capability', { briefing: 'Execute the current objective.' }, 'native-call');
+  const projected = supervisorWorkMessages(context(), [request], true);
+  const projectedCall = (projected[0] as AIMessage).tool_calls![0];
+  assert.equal(projectedCall.id, 'native-call');
+  assert.deepEqual(projectedCall.args, request.tool_calls![0].args);
+  assert.equal(request.tool_calls![0].id, 'native-call');
+  assert.equal(getAgentMessageMetadata(projected[0]).execution, undefined);
+  assert.equal(queryAgentMessages(projected).main().select().messages.length, 1);
+});
+
+test('normalized Root handoff preserves native call identity and unrelated reasoning metadata', () => {
+  const input = context();
+  const args = { selection: { source: 'plan', index: 0 }, briefing: 'Verify A.' };
+  const raw = { id: 'native-call', type: 'function' as const, function: { name: 'delegate_capability', arguments: JSON.stringify(args) } };
+  const request = control('delegate_capability', args, 'native-call');
+  const call = { ...request.tool_calls![0], type: 'tool_call' as const };
+  const reasoning = { type: 'reasoning' as const, reasoning: 'Keep signed thinking.', signature: 'signature' };
+  const usage = { input_tokens: 10, output_tokens: 3, total_tokens: 13 };
+  const original = new AIMessage({ ...request,
+    content: [reasoning, call], response_metadata: { output_version: 'v1', model_provider: 'anthropic' }, usage_metadata: usage,
+    additional_kwargs: { tool_calls: [raw], reasoning_content: 'reasoning kept with provider history' } });
+  const work = { item: taskA, goal: input.userRequest, briefing: 'Verify A.',
+    origin: { source: 'plan' as const, planItemId: 'plan-a' } };
+  const [handoff] = delegationMessages(input, [original], work, 'native-call');
+  assert.ok(AIMessage.isInstance(handoff));
+  assert.deepEqual(handoff.tool_calls, [{ ...call, args: work }]);
+  assert.deepEqual(handoff.contentBlocks, [reasoning, { ...call, args: work }]);
+  assert.deepEqual(handoff.response_metadata, original.response_metadata);
+  assert.deepEqual(handoff.usage_metadata, usage);
+  assert.equal(handoff.additional_kwargs.reasoning_content, original.additional_kwargs.reasoning_content);
+  assert.equal(getAgentMessageMetadata(handoff).source, 'supervisor');
+  assert.equal(handoff.additional_kwargs.tool_calls, undefined);
+  assert.doesNotMatch(JSON.stringify(handoff.toJSON()), /"selection":/);
+  assert.deepEqual(original.additional_kwargs.tool_calls, [raw]);
+  assert.deepEqual(original.contentBlocks, [reasoning, call]);
+});
+
+test('normalized Root handoff drops the legacy provider block and its streamed arguments', () => {
+  const input = context();
+  const args = { selection: { source: 'plan', index: 0 }, briefing: 'Verify A.' };
+  const request = control('delegate_capability', args, 'native-call');
+  const thinking = { type: 'thinking', thinking: 'Keep this thinking.', signature: 'signature', index: 0 };
+  const original = new AIMessage({ ...request, response_metadata: { model_provider: 'anthropic' }, content: [
+    thinking,
+    { type: 'tool_use', id: 'native-call', name: 'delegate_capability', input: '', index: 1 },
+    { type: 'input_json_delta', input: JSON.stringify(args), index: 1 },
+  ] });
+  const work = { item: taskA, goal: input.userRequest, briefing: 'Verify A.',
+    origin: { source: 'plan' as const, planItemId: 'plan-a' } };
+  const [handoff] = delegationMessages(input, [original], work, 'native-call');
+  assert.ok(AIMessage.isInstance(handoff));
+  assert.deepEqual(handoff.tool_calls, [{ ...request.tool_calls![0], args: work }]);
+  assert.deepEqual(handoff.content, [thinking]);
+  assert.doesNotMatch(JSON.stringify(handoff.toJSON()), /"selection":/);
+});
+
+class Model extends BaseChatModel {
+  readonly inputs: BaseMessage[][] = [];
+  constructor(private readonly responses: AIMessage[]) { super({}); }
+  _llmType() { return 'native-supervisor-decisions'; }
+  bindTools() { return this; }
+  async _generate(messages: BaseMessage[]) {
+    const message = this.responses[this.inputs.length];
+    assert.ok(message, 'unexpected extra model turn');
+    this.inputs.push(messages);
+    return { generations: [{ message: withPlanSelection(message, messages), text: message.text }] };
+  }
+}
+const catalog = createCapabilityCatalog({ registry: compileAgentRegistry({ toolkits: [], capabilities: [{
+  name: 'general', description: 'Inspect', uses: [], instructions: defineInstructionDocument({ content: 'Inspect and report.' }),
+}] }) });
+async function probe(input: SupervisorControlContext, responses: AIMessage[]) {
+  const model = new Model(responses);
+  const result = await createRunSupervisorProbe({ model }).invoke({
+    ...input, work: 'plan', inputId: `${input.mode}:input`, catalog,
+    capabilityDisclosure: createCapabilityDisclosureState({ catalog }),
+  });
+  return { result, model };
+}
+
+test('native parent handoff carries updated plan and model briefing without a fake result', async () => {
+  const input = returned();
+  const { result, model } = await probe(input, [
+    control('review_current', { completed: false, reason: 'Verify missing evidence' }, 'review'),
+    control('delegate_capability', { briefing: 'Execute the current objective.' }, 'execute'),
+  ]);
+  assert.equal(model.inputs.length, 2);
+  assert.ok(model.inputs.at(-1)!.some(message => AIMessage.isInstance(message)
+    && message.tool_calls?.some(call => call.name === 'review_current' && call.args.reason === 'Verify missing evidence')));
+  assert.deepEqual(result.runSupervisorState, input.state);
+  assert.equal(result.messages.some(m => ToolMessage.isInstance(m) && m.name === 'delegate_capability'), false);
+  assert.equal(getAgentMessageMetadata(result.messages.at(-1)!).execution, undefined);
+});
+
+test('review then adjustment shares current plan state before native handoff', async () => {
+  const input = returned();
+  const [first, second] = input.state.plan;
+  const superseded = { ...taskB, objective: 'Prior scope for B.', id: 'superseded-b', status: 'superseded' as const };
+  input.state.plan = [first, superseded, second];
+  const { result } = await probe(input, [
+    control('review_current', { completed: true, reason: 'A verified' }, 'review'),
+    control('adjust_plan', { reason: 'Use A evidence', currentTask: 'keep', tasks: [taskB] }, 'adjust'),
+    control('delegate_capability', { selection: { source: 'plan', index: 1 }, briefing: 'Cannot rerun superseded work.' }, 'superseded'),
+    control('delegate_capability', { selection: { source: 'plan', index: 2 }, briefing: 'Execute the current objective.' }, 'execute'),
+  ]);
+  assert.ok(result.work === 'plan');
+  assert.deepEqual(result.runSupervisorState.plan, [{ ...first, status: 'completed' }, superseded, second]);
+  for (const name of ['review_current', 'adjust_plan']) {
+    const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.name === name);
+    assert.ok(receipt);
+    assert.deepEqual(JSON.parse(receipt.text), {
+      runId: input.runId, goal: input.state.goal, source: 'plan',
+      items: [{ ...first, status: 'completed', index: 0 }, { ...superseded, index: 1 }, { ...second, index: 2 }],
+    });
+  }
+  const rejected = result.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'superseded');
+  assert.ok(ToolMessage.isInstance(rejected) && rejected.status === 'error');
+  const dispatch = result.messages.at(-1);
+  assert.ok(AIMessage.isInstance(dispatch));
+  assert.deepEqual(dispatch.tool_calls?.[0].args.origin, { source: 'plan', planItemId: second.id });
+});
+
+test('a natural question commits the plan without dispatching it', async () => {
+  const { result } = await probe(context(), [control('submit_plan', { tasks: [taskA] }, 'plan'), new AIMessage('Which destination?')]);
+  assert.equal(supervisorReply(result), 'Which destination?');
+  assert.ok(result.work === 'plan');
+  assert.equal(result.runSupervisorState.plan[0].status, 'pending');
+  const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.name === 'submit_plan');
+  assert.ok(receipt);
+  assert.deepEqual(JSON.parse(receipt.text), {
+    runId: context().runId, goal: context().userRequest, source: 'plan',
+    items: [{ ...result.runSupervisorState.plan[0], index: 0 }],
+  });
+  assert.deepEqual(queryAgentMessages(result.messages).main().select().messages.map(m => m.text), ['Which destination?']);
+});
+
+test('correcting delegation arguments preserves the review conversation', async () => {
+  const { result, model } = await probe(returned(), [
+    control('review_current', { completed: false, reason: 'Verify missing evidence' }, 'review'),
+    control('delegate_capability', { planItemId: 'invented' }, 'invalid'),
+    control('delegate_capability', { briefing: 'Execute the current objective.' }, 'corrected'),
+  ]);
+  assert.equal(model.inputs.length, 3);
+  assert.ok(model.inputs.at(-1)!.some(message => AIMessage.isInstance(message)
+    && message.tool_calls?.some(call => call.name === 'review_current' && call.args.reason === 'Verify missing evidence')));
+  const error = result.messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'invalid') as ToolMessage;
+  assert.equal(error.status, 'error');
+});
+
+
+test('final publication preserves structured model content and usage without a private reply copy', async () => {
+  const content = [{ type: 'text' as const, text: '  Choose a destination.  ' }];
+  const usage = { input_tokens: 12, output_tokens: 4, total_tokens: 16 };
+  const { result } = await probe(context(), [new AIMessage({ id: 'final-model', content, usage_metadata: usage })]);
+  assert.equal(result.messages.length, 1);
+  const message = result.messages[0] as AIMessage;
+  assert.deepEqual(message.content, content);
+  assert.deepEqual(message.usage_metadata, usage);
+  assert.equal(message.id, identity('supervisor-message', context().runId, 'final-model'));
+  assert.equal(queryAgentMessages(result.messages).main().select().messages[0], message);
+  assert.equal(queryAgentMessages(result.messages).supervisor(context().runId).select().messages.length, 0);
+});
+
+test('dispatch keeps a streamed call as one call', () => {
+  const call = { name: 'delegate_capability', args: { briefing: 'Execute the current objective.' }, id: 'call-A', type: 'tool_call' as const };
+  const streamed = new AIMessage({
+    id: 'request:call-A', content: [{ type: 'reasoning', reasoning: 'think' }, { ...call }], tool_calls: [call],
+    response_metadata: { output_version: 'v1' },
+  });
+  const [dispatch] = supervisorWorkMessages(context(), [streamed], true) as AIMessage[];
+  const rebuilt = new AIMessage({ ...dispatch });
+  assert.deepEqual(rebuilt.tool_calls?.map((item) => item.id), ['call-A']);
+});

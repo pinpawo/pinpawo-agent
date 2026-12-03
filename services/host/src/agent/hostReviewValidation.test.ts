@@ -15,7 +15,7 @@ import {
   type AgentModels,
 } from '@pinpawo/pet-agent';
 import type { AgentRuntimeEvent } from '@pinpawo/agent-session';
-import { withScriptedDelegation } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { withScriptedDelegation } from '../../../../packages/pet-agent/tests/support/runSupervisor/runner';
 import { FileSaver } from '../fileSaver';
 import type { AgentChannelSetup } from './agentChannel';
 import { HostGraphService } from './agentGraphService';

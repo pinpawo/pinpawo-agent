@@ -1,4 +1,4 @@
-import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { supervisorReply } from '../../../packages/pet-agent/tests/support/runSupervisor/runner';
 
 import assert from 'node:assert/strict';
 import { tool } from '@langchain/core/tools';
@@ -13,7 +13,7 @@ import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/o
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure.ts';
 import { supervisorFixture, readSupervisorDecision, type SupervisorDecision } from './supervisor-fixtures';
 import { supervisorControlContext } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/input';
-import { createRunSupervisorProbe as createRunSupervisorAgent } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
+import { createRunSupervisorProbe as createRunSupervisorAgent } from '../../../packages/pet-agent/tests/support/runSupervisor/runner.ts';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner.ts';
 import { createDecisionEvalModel } from './scripts/decision-eval-model.ts';
 

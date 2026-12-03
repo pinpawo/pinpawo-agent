@@ -10,7 +10,7 @@ import { defineInstructionDocument } from '../../../packages/pet-agent/src/types
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog.ts';
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure.ts';
 import { supervisorFixture, readSupervisorDecision, type SupervisorDecision } from './supervisor-fixtures';
-import { createRunSupervisorProbe as createRunSupervisorAgent } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
+import { createRunSupervisorProbe as createRunSupervisorAgent } from '../../../packages/pet-agent/tests/support/runSupervisor/runner.ts';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner.ts';
 import { createDecisionEvalModel } from './scripts/decision-eval-model.ts';
 import { createSupervisorDetailsDiagnostics } from './supervisor-details-diagnostics.ts';

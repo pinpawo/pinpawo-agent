@@ -3,8 +3,8 @@ import test from 'node:test';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { closureInput, scoreClosure } from './supervisor-delivery-closure';
 import { supervisorDeliveryClosureDataset } from './datasets/supervisor-delivery-closure';
-import { scriptedSupervisorSequence } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
-import type { ScriptedSupervisorControl } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { scriptedSupervisorSequence } from '../../../packages/pet-agent/tests/support/runSupervisor/runner';
+import type { ScriptedSupervisorControl } from '../../../packages/pet-agent/tests/support/runSupervisor/runner';
 
 const review: ScriptedSupervisorControl = { name: 'review_current', args: { completed: true, reason: 'Review content is complete.' } };
 const delegate: ScriptedSupervisorControl = { name: 'delegate_capability', args: { briefing: 'Execute the current objective.' } };

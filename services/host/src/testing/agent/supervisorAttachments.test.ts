@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import { MemorySaver } from '@langchain/langgraph';
+import { buildAgentEventEnvelope, parseAgentServerMessage, type AgentRuntimeEvent } from '@pinpawo/agent-session';
+import {
+  buildOrchestratorRunInput,
+  compileAgentRegistry,
+  createOrchestratorGraph,
+  defineInstructionDocument,
+  readCapabilityExecutions,
+  readReplyDeliverables,
+  type OrchestratorStateType,
+} from '@pinpawo/pet-agent';
+import { createArtifactsToolkit } from '@pinpawo-toolkit/artifacts';
+import { isContextCompactionMessage } from '../../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
+import { createRunSupervisorAgent } from '../../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
+import { readArtifactSource, writeArtifactDownload } from '../../artifacts/files';
+import { createLocalArtifactStore } from '../../artifacts/localStore';
+import { rootStreamModes } from '../../events/rootStreamEventAdapter';
+import type { AgentChannelSetup } from '../../agent/agentChannel';
+import { buildAgentGraphConfigurable, HostGraphService } from '../../agent/agentGraphService';
+import { runAgentSessionTurn } from '../../agent/chatSessionAdapter';
+
+function call(name: string, args: Record<string, unknown>, id: string) {
+  return new AIMessage({ content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
+}
+
+class ScriptedModel extends BaseChatModel {
+  constructor(private readonly replies: AIMessage[]) { super({}); }
+  _llmType() { return 'supervisor-attachments-test'; }
+  bindTools() { return this; }
+  async _generate(_messages: BaseMessage[]) {
+    const message = this.replies.shift();
+    assert.ok(message, 'unexpected model call');
+    return { generations: [{ message, text: message.text }] };
+  }
+}
+
+test('Plan and Once publish separate files through the same reply and tool event protocol', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'pinpawo-supervisor-attachments-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const fileContents = { 'plan.txt': 'Reviewed plan evidence.', 'once.txt': 'Independent verification evidence.' };
+  await Promise.all(Object.entries(fileContents).map(([name, content]) => writeFile(join(directory, name), content)));
+  const threadId = 'supervisor-attachments';
+  const store = createLocalArtifactStore({ workspacesDir: directory, workspaceId: 'test' });
+  const registry = compileAgentRegistry({
+    toolkits: [createArtifactsToolkit({ store, sourceReader: readArtifactSource, downloadWriter: writeArtifactDownload })],
+    capabilities: [{
+      name: 'report', description: 'Publish a report.', uses: ['artifacts'],
+      instructions: defineInstructionDocument({ content: 'Publish requested local files.' }),
+    }],
+  });
+  const planTasks = [{ capability: 'report', objective: 'Publish the plan file.' },
+    { capability: 'report', objective: 'Leave the follow-up pending.' }];
+  const supervisor = new ScriptedModel([
+    call('submit_plan', { tasks: planTasks }, 'plan-submit'),
+    call('delegate_capability', { selection: { source: 'plan', index: 0 }, briefing: 'Publish plan.txt.' }, 'plan-delegate'),
+    call('review_current', { completed: true, reason: 'The plan file was published.' }, 'plan-review'),
+    new AIMessage('Plan file ready.'),
+    call('submit_work', { items: [{ capability: 'report', objective: 'Publish the independent file.' }] }, 'once-submit'),
+    call('delegate_capability', { selection: { source: 'independent', index: 0 }, briefing: 'Publish once.txt.' }, 'once-delegate'),
+    new AIMessage({ content: 'Independent file ready.', additional_kwargs: {
+      deliverables: [{ uri: 'artifact://invented/reference' }],
+    } }),
+  ]);
+  const capability = new ScriptedModel([
+    call('publish_artifact', { path: 'plan.txt', title: 'Plan file' }, 'publish-plan'),
+    new AIMessage(fileContents['plan.txt']),
+    new AIMessage({
+      ...call('publish_artifact', { path: 'once.txt', title: 'Once file' }, 'publish-once'),
+      usage_metadata: { input_tokens: 1_200, output_tokens: 10, total_tokens: 1_210 },
+    }),
+    new AIMessage(fileContents['once.txt']),
+  ]);
+  const summarizer = new ScriptedModel([new AIMessage('One accepted plan item and a remaining follow-up.')]);
+  const planConfig = {
+    models: {
+      act: supervisor, subagent: capability, observe: summarizer,
+      answer: new ScriptedModel([call('plan_request', { goal: 'Publish the plan file first.' }, 'entry-plan')]),
+    },
+    checkpoint: new MemorySaver(),
+  };
+  const service = new HostGraphService();
+  const run = async (requestId: 'plan' | 'once', message: string, graphConfig: AgentChannelSetup['graphConfig'],
+    graphService: Parameters<typeof runAgentSessionTurn>[0]['graphService'] = service) => {
+    const history = requestId === 'plan'
+      ? Array.from({ length: 12 }, (_, index) => new AIMessage({ id: `history-${index}`, content: `Previous note ${index}.` }))
+      : [];
+    const setup: AgentChannelSetup = {
+      graphConfig, registry,
+      input: { threadId, messages: [...history, new HumanMessage(message)], context: { workdir: directory } },
+    };
+    const events: AgentRuntimeEvent[] = [];
+    const publishEvents: string[] = [];
+    const result = await runAgentSessionTurn({
+      request: { kind: 'user_message', requestId, message }, setup, graphService,
+      isCurrent: () => true, emitEvent: event => events.push(event),
+      projectToolEvent: ({ name, event }) => { if (name === 'publish_artifact') publishEvents.push(event); },
+    });
+    assert.deepEqual(result, { status: 'completed', reply: requestId === 'plan' ? 'Plan file ready.' : 'Independent file ready.' });
+    assert.deepEqual(publishEvents, ['on_tool_start', 'on_tool_end']);
+    const completion = events.find(event => event.type === 'message.completed');
+    assert.ok(completion);
+    const wireCompletion = JSON.stringify(buildAgentEventEnvelope(completion));
+    assert.deepEqual(parseAgentServerMessage(wireCompletion), JSON.parse(wireCompletion));
+    const handoffs = events.filter(event => event.type === 'message.tool_calls')
+      .flatMap(event => event.toolCalls.filter(call => call.name === 'delegate_capability')
+        .map(call => ({ messageId: event.messageId, callId: call.id })));
+    assert.equal(handoffs.length, 1);
+    assert.equal(handoffs[0].callId, `${requestId}-delegate`);
+    assert.deepEqual(events.filter(event => event.type === 'tool_call.settled' && event.callId === handoffs[0].callId),
+      [{ type: 'tool_call.settled', requestId, ...handoffs[0], status: 'completed' }]);
+    return completion;
+  };
+
+  const planReply = await run('plan', 'Publish the plan file.', planConfig);
+  const graph = createOrchestratorGraph(planConfig);
+  const options = { configurable: { thread_id: threadId, registry } };
+  const planState = (await graph.getState(options)).values as OrchestratorStateType;
+  const oldPlan = structuredClone(planState.runSupervisorState);
+  assert.equal(planState.messages.some(isContextCompactionMessage), false);
+  assert.deepEqual(oldPlan.plan.map(({ id: _id, status, ...item }) => ({ ...item, status })),
+    [{ ...planTasks[0], status: 'completed' }, { ...planTasks[1], status: 'pending' }]);
+
+  const runner = createRunSupervisorAgent({ model: supervisor });
+  const onceReply = await run('once', 'Publish only my independent report.', {
+    ...planConfig, contextWindowTokens: 1_000, generationReserveTokens: 100, subagentContextWindowTokens: 32_000,
+    runSupervisorRunner: { invoke: (input, config) => runner.invoke(input.work === 'once' ? input
+      : { ...input, work: 'once', mode: 'entry' }, config) },
+  }, {
+    readThreadState: setup => service.readThreadState(setup),
+    async stream(setup) {
+      // Start at the existing Supervisor boundary until Entry gains an Once route.
+      const seed = await service.updateState(setup, {
+        ...buildOrchestratorRunInput(setup.input.messages), runUserRequest: setup.input.messages.at(-1)!.text,
+      }, 'delegationBoundary');
+      return createOrchestratorGraph(setup.graphConfig).stream(null, {
+        configurable: { ...buildAgentGraphConfigurable(setup), ...seed.configurable },
+        context: setup.input.context, streamMode: [...rootStreamModes], subgraphs: true,
+      });
+    },
+  });
+
+  const onceState = (await graph.getState(options)).values as OrchestratorStateType;
+  assert.deepEqual(onceState.runSupervisorState, oldPlan);
+  assert.ok(onceState.messages.some(isContextCompactionMessage));
+  const [planFile, onceFile] = await Promise.all((['plan.txt', 'once.txt'] as const).map(async name => {
+    const ref = (await store.list(threadId)).find(ref => ref.name === name);
+    assert.ok(ref);
+    const fetched = await store.fetch(ref.uri);
+    assert.ok('body' in fetched);
+    assert.equal(await new Response(fetched.body).text(), fileContents[name]);
+    return { uri: ref.uri, title: ref.title };
+  }));
+  assert.deepEqual(planReply.deliverables, [planFile]);
+  assert.deepEqual(onceReply.deliverables, [onceFile]);
+  assert.deepEqual(readReplyDeliverables(onceState.messages.at(-1)), [onceFile]);
+  const settled = readCapabilityExecutions(onceState.messages);
+  assert.deepEqual(settled.map(record => [record.call.id, record.result.deliverables]),
+    [['plan-delegate', [planFile]], ['once-delegate', [onceFile]]]);
+});

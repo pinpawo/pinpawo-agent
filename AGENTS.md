@@ -29,6 +29,8 @@ Before changing a module, read any nested `AGENTS.md` files on the path from the
 
 ## Testing
 
+- Put Pet Agent tests in `packages/pet-agent/tests/`, mirroring the relevant `src/` folders. Put internal test helpers shared across workspaces in `packages/pet-agent/tests/support/`.
+- `packages/pet-agent/src/testing/index.ts` defines the fixtures published through `@pinpawo/pet-agent/testing`. Changes to its exports affect the published package.
 - Do not add tests that only compare prompt prose with literal strings or regular expressions. Prompt wording is not a stable unit-test contract.
 - Test prompt-related changes through observable behavior, structured schemas, dynamic data boundaries, or dedicated model evaluations instead.
 

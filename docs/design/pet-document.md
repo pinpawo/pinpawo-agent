@@ -135,7 +135,7 @@ these deterministic checks.
 
 - [Context schema and root accessor](../../packages/pet-agent/src/runtime/context.ts)
 - [Shared SystemMessage composer and middleware](../../packages/pet-agent/src/prompts/systemPrompt.ts)
-- [Root context propagation into dynamic children](../../packages/pet-agent/src/subagent/systemContext.test.ts)
+- [Root context propagation into dynamic children](../../packages/pet-agent/tests/subagent/systemContext.test.ts)
 - [Host invocation and graph reuse tests](../../services/host/src/agent/agentGraphService.test.ts)
 
 Validation on 2026-09-05: pet-agent 482 tests passed; Studio 90 passed;

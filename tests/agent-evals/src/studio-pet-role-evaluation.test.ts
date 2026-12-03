@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
-import { withPlanSelection } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
+import { withPlanSelection } from '../../../packages/pet-agent/tests/support/runSupervisor/runner.ts';
 import { studioPetRoleCases, type StudioPetRoleCase } from './datasets/studio-pet-roles.ts';
 import { buildStudioPetBoundaryInput, defaultStudioPetTemplateRoot, loadStudioPetRoleContext, runStudioPetRoleCase, StudioPetRoleInvocationError } from './studio-pet-role-evaluation.ts';
 import type { StudioPetModelObservation } from './studio-pet-model-observer.ts';

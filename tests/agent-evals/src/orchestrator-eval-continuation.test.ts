@@ -1,4 +1,4 @@
-import { withPlanSelection } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { withPlanSelection } from '../../../packages/pet-agent/tests/support/runSupervisor/runner';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';

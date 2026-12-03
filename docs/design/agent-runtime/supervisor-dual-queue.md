@@ -23,7 +23,7 @@ flowchart TD
 | --- | --- | --- |
 | 计划队列 | 现有 `runSupervisorState.plan` | Supervisor 只可选择当前可推进的第一项。要改顺序，走现有计划调整路径；验收仍走现有计划机制。 |
 | 独立队列 | Supervisor 本轮输入或私有工作视图 | 只有显式指定 index 才选择一项，不走 FIFO，不把候选登记为持续待办，不写入 Root 或 `plan`。 |
-| 已选工作项 | 既有原生工具调用 | 两个来源共用工作项结构和执行器。稳定的计划项身份只用于计划关联；独立项不借用计划项 ID。 |
+| 已选工作项 | 既有原生工具调用 | 两个来源共用 `WorkItem` 和执行器。稳定的计划项身份只用于计划关联；独立项不借用计划项 ID。 |
 
 - **选择由 Supervisor 负责。** `(来源, index)` 只在当前候选列表有效。Supervisor 在发起委派前完成解析；无效索引或试图跳过计划当前项时，不执行，不静默回退到另一队列。
 - **执行器接收已选定的项。** `delegate_capability` 不再通过计划或历史消息重选任务。不新增 Root 队列、转交状态字段、选队列 middleware 或第二套 delegation 工具/节点。
@@ -90,17 +90,80 @@ flowchart TD
 
 <a id="supervisor-structure-proposal"></a>
 
-## 提案：按职责收口 Supervisor
+## 提案：Supervisor 的接口定义
 
-不重写 Supervisor，也不把 Plan 和 Once 拆成两个模型循环。先把「选哪一项」「执行选中的项」「如何响应结果」分清楚，再决定文件怎么归并。
+Supervisor 由三部分组成：**本轮可用的 tools、tools 返回的 LangGraph `Command`、供 tools 操作的任务队列**。
+以下是提议的接口，不是当前代码已经实现的形状。
 
-| 边界 | 现状 | 提议 |
+### 1. 任务项和队列
+
+```ts
+type WorkItem = {
+  capability: string;
+  objective: string;
+};
+
+type PlanItem = WorkItem & {
+  id: string;
+  status: 'pending' | 'completed' | 'superseded';
+};
+
+type PlanState = {
+  runId: string | null;
+  goal: string | null;
+  adjustedGoal?: string;
+  plan: readonly PlanItem[];
+};
+
+type SupervisorInput = RunSupervisorInput & (
+  | { work: 'plan' }
+  | { work: 'once'; independentItems: readonly WorkItem[] }
+);
+
+type QueueSelection = { source: 'plan' | 'independent'; index: number };
+```
+
+- **计划队列**就是现有的 `runSupervisorState.plan`，不再复制一份。计划项额外携带跨轮识别的 ID 和计划进度。Supervisor 只能选第一个仍待处理的项；要改顺序，先调用 `adjust_plan`。
+- **独立队列**只属于本轮 Supervisor 的输入或私有状态。它和计划队列交给执行器的是同一种 `WorkItem`；独立项不需要计划 ID 或计划进度。集合用数组提供 index，不表示执行顺序；只执行显式选中的一项，不自动消费余项，也不写回 Root。
+- **index 的口径只有一个**：从 0 起，指工具当下看到的对应队列，计划队列包含原有已完成和已替换的项。因此 `[completed, pending, pending]` 的当前项是 index 1；独立队列 `[A, B]` 传 index 1 则选 B。计划创建或调整的工具结果应返回同一份索引视图；不得用过滤后的显示序号去查原队列。越界、选已完成项或选错队列都不产生执行；index 不跨轮、不作为持久 ID。
+
+`SupervisorInput.work` 表示本轮哪类工作，由入口或已配对的本次调用确定，不读旧计划的 `runId` 来猜。Once 回程从本次调用得知来源，不再需要独立候选，`independentItems` 为空。保留的 `RunSupervisorInput` 是现有运行上下文，不代表新增另一份计划快照。
+
+### 2. Tools → Command → 可写状态
+
+模型仍只看到现有五个 Supervisor tool 名称。通用读取能力和计划写入分开；Once 不暴露三个计划写工具，执行完也不再暴露委派入口。直接回复仍是原生 AIMessage，不新增 finish tool。
+
+| Tool | 模型输入 | 成功返回的 Command 与写入边界 |
 | --- | --- | --- |
-| 运行入口 | [`agent.ts`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts) 同时装配 Agent、组装历史与提示、整理结果；[`runtime/nodes/runSupervisor.ts`](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/runSupervisor.ts) 接 Root 的状态和最终回复 | 保留一处 Agent 装配、一处 Root 适配。复用 `input.ts` 和 `workMessages.ts` 整理输入与工作消息，不另造 runner、收尾节点或模型调用。 |
-| 计划与选项 | [`delegateCapabilityTool.ts`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/delegateCapabilityTool.ts) 在工具执行时读计划，既选当前项又取验收目标 | 计划状态和转换仍归 Supervisor。选项逻辑放在 Supervisor 的选择/委派工具边界：根据 `(来源, index)` 取项；Plan 带稳定计划项 ID 和计划验收目标，Once 带本轮目标，不读旧计划目标。复用同一工作项结构，不复制成两套。 |
-| 工具交接 | [`controlMiddleware.ts`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlMiddleware.ts) 按工具名拦截委派，越过工具 handler 发 `Command.PARENT` | 交接由 Supervisor 的委派入口在框架校验参数后发出，沿用同一个原生调用 ID，把已选项和 briefing 交给 Root。Root 仍只有一个 `capability` ToolNode 和一个实际执行器。middleware 只保留串行约束、通用错误反馈等框架适配；不选队、不拼计划、不专门拦截委派。不新增公开工具名。 |
+| `capability_details` | `{ names: string[] }` | 本地 `update: { messages, disclosedCapabilityNames }`，新增已披露的名称与配对结果；无 `goto`，不写计划。 |
+| `submit_plan` | `{ tasks: WorkItem[] }` | 本地 `update: { messages, runSupervisorState }`，建立计划项；已有待处理计划不能覆盖，无 `goto`。 |
+| `review_current` | `{ completed: boolean, reason: string }` | 本地 `update: { messages, runSupervisorState }`。保留现有验收条件；只有接受当前项才把它标为完成。无 `goto`。 |
+| `adjust_plan` | `{ tasks: WorkItem[], currentTask: 'keep' \| 'replace', reason: string, adjustedGoal?: string }` | 本地 `update: { messages, runSupervisorState }`；按现有规则更新剩余计划并保留应留的项和证据。不执行任务，无 `goto`。 |
+| `delegate_capability` | `{ selection: QueueSelection, briefing: string }`（现有工具名；参数从仅 `briefing` 扩展） | Supervisor 解析选中的项，返回 `Command.PARENT`，`goto: 'capability'`。提交现有消息和披露增量，必要时提交已发生的 Plan 变更；**委派自身不改计划进度，Once 不提交计划字段**。 |
 
-调用索引只对 Supervisor 当时的候选有效。跨到 Root 的是已解析的工作项，不是让 Root 再解释的索引；优先用这次原生调用承载，不加 `runDelegationTarget` 或复制队列。不改模型返回的通用格式，不额外手拆一遍模型输出来驱动流程。第一阶段必须验证这个交接能保留原始调用身份及事件配对，不把工具参数里的选项和 Root 的执行参数反复来回转换。
+本地 Command 不跳 Root，由原有 Supervisor 循环接收配对结果。无效选择在 Supervisor 返回配对错误，既不 `goto capability`，也不转到另一队列。串行和通用错误反馈可留在 middleware；**选择队列、解析 index、生成委派 Command 均不放到 middleware**。
+
+### 3. Supervisor 交给执行器的接口
+
+```ts
+type SelectedWork = {
+  item: WorkItem;
+  goal: string;
+  briefing: string;
+  origin:
+    | { source: 'plan'; planItemId: string }
+    | { source: 'independent' };
+};
+```
+
+这个结构放在**原生工具调用交接**上，和同一个 `toolCallId` 一起进入 Root；模型输入里的 index 到此为止。Plan 传实际验收目标和计划项 ID；Once 传本轮目标，不借用旧计划目标或 ID。执行器校验运行时授权后，按 `item` 执行；它不读队列、不重选项、不读计划决定执行目标。它的 `Command.update` 只写 `messages`、`runIterationCount`、`sessionToolAuthorizations`。结果用原调用 ID 配对，保留明确的来源，供现有回程消费；不另建执行结果表。
+
+代码归属：[`state.ts`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state.ts) 管计划状态，
+[`protocol.ts`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts) 定义共享任务项与交接结构，
+[`agent.ts`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts) 装配 Supervisor tools，
+[`delegateCapabilityTool.ts`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/delegateCapabilityTool.ts) 留 Root 执行；
+当前 [`controlMiddleware.ts`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlMiddleware.ts) 中按工具名拦截委派的分支不再承担交接。
+Supervisor 模型和 Root ToolNode 各看到自己边界的参数，但只有一个公开工具名和一次真实执行，不增加第二个委派节点或手拆模型输出。如果原生交接不能同时保留调用 ID 和正确的事件配对，先验证并带回评审，不偷偷加 Root 暂存字段。
 
 ### delegate_capability 返回后，谁可以写状态
 

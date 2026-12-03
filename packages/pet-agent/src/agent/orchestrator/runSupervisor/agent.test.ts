@@ -1,3 +1,4 @@
+import { withPlanSelection } from './testing';
 import { supervisorReply } from './testing';
 import { createDeliveryResult, readFixtureDelivery } from '../../../testing/capabilityDelivery';
 
@@ -188,7 +189,7 @@ class ScriptedSupervisorModel extends BaseChatModel {
     if (this.#followUp) {
       const message = this.#followUp;
       this.#followUp = undefined;
-      return { generations: [{ message, text: message.text }] };
+      return { generations: [{ message: withPlanSelection(message, messages), text: message.text }] };
     }
     this.invocations.push([...messages]);
     const response = this.responses[this.#responseIndex] ?? { content: 'done' };
@@ -216,7 +217,7 @@ class ScriptedSupervisorModel extends BaseChatModel {
       }] });
       if (control.name === 'review_current' && control.args.completed === undefined) {
         const message = this.#followUp; this.#followUp = undefined;
-        return { generations: [{ message, text: message.text }] };
+        return { generations: [{ message: withPlanSelection(message, messages), text: message.text }] };
       }
     }
     const message = new AIMessage({
@@ -226,7 +227,7 @@ class ScriptedSupervisorModel extends BaseChatModel {
         type: 'tool_call' as const,
       })),
     });
-    return { generations: [{ message, text: String(message.content) }] };
+    return { generations: [{ message: withPlanSelection(message, messages), text: String(message.content) }] };
   }
 }
 

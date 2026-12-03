@@ -98,7 +98,7 @@ async function fixture() {
               call = { name: 'plan_request', args: { goal: 'ROUTE_ACTIVE' } };
             } else if (names.includes('submit_plan')) {
               if (!resultOf('submit_plan')) call = { name: 'submit_plan', args: { tasks: [{ capability: 'general', objective: 'ROUTE_ACTIVE' }] } };
-              else if (!resultOf('delegate_capability')) call = { name: 'delegate_capability', args: { briefing: 'ROUTE_ACTIVE' } };
+              else if (!resultOf('delegate_capability')) call = { name: 'delegate_capability', args: { selection: { source: 'plan', index: 0 }, briefing: 'ROUTE_ACTIVE' } };
               else if (!resultOf('review_current')) { parentResumes++; call = { name: 'review_current', args: { completed: true, reason: 'Original synthetic subject completed.' } }; }
               else content = 'RESULT_ACTIVE';
             } else {

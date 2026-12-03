@@ -2,7 +2,8 @@ import { createSupervisorControlValidationMiddleware } from './controlMiddleware
 import { createSubmitPlanTool } from './submitPlanTool';
 import { createReviewCurrentTool } from './reviewCurrentTool';
 import { createAdjustPlanTool } from './adjustPlanTool';
-import { createDelegateCapabilityTool } from './delegateCapabilityTool';
+import { createRequestCapabilityTool } from './requestCapabilityTool';
+import { createSubmitWorkTool } from './submitWorkTool';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { GraphRecursionError } from '@langchain/langgraph';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
@@ -34,7 +35,6 @@ export function createRunSupervisorAgent(params: {
   model: BaseChatModel;
   defaultCapabilityName?: string;
   maxDocumentReadBytes?: number;
-  delegateCapabilityTool?: StructuredTool;
 }): RunSupervisorRunner {
   return {
     async invoke(input: RunSupervisorInput, runnableConfig?: RunnableConfig): Promise<RunSupervisorResult> {
@@ -68,18 +68,18 @@ export function createRunSupervisorAgent(params: {
       const agentMessages = [...selected.slice(0, at), runContext, ...selected.slice(at), turn];
       const tools: StructuredTool[] = [
         createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames }),
-        createSubmitPlanTool(context),
-        createReviewCurrentTool(context),
-        createAdjustPlanTool(context),
-        params.delegateCapabilityTool ?? createDelegateCapabilityTool({ models: { act: params.model, subagent: params.model } }),
+        ...(input.work === 'once'
+          ? (input.onceSettled ? [] : [createSubmitWorkTool(input.catalog.capabilityNames)])
+          : [createSubmitPlanTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context)]),
+        ...(!input.onceSettled ? [createRequestCapabilityTool(input, agentMessages.length)] : []),
       ];
       const agent = createAgent({
         name: 'runSupervisor',
         model: params.model,
         tools,
-        systemPrompt: buildRunSupervisorAgentSystemPrompt(input.mode),
+        systemPrompt: buildRunSupervisorAgentSystemPrompt(input.mode, input.work),
         middleware: [
-          createSupervisorControlValidationMiddleware(input, agentMessages.length),
+          createSupervisorControlValidationMiddleware(input.work),
           systemPromptMiddleware,
           createToolProtocolMiddleware({ uniqueInHistory: true, reservedToolCallIds }),
         ],
@@ -92,6 +92,7 @@ export function createRunSupervisorAgent(params: {
       try {
         result = await agent.invoke({
           messages: agentMessages,
+          independentItems: [],
           runSupervisorState: input.state,
           disclosedCapabilityNames: [...input.capabilityDisclosure.disclosedCapabilityNames],
         }, {
@@ -131,13 +132,14 @@ export function createRunSupervisorAgent(params: {
       // never retag canonical main messages or the temporary catalog frame.
       const work = result.messages.slice(agentMessages.length);
       const capabilityDisclosure = mergeCapabilityDisclosure(input.capabilityDisclosure, result.disclosedCapabilityNames ?? []);
-      const records = supervisorWorkMessages(context, work);
+      const records = supervisorWorkMessages(context, input.work === 'once' ? work.slice(-1) : work);
       const last = records.at(-1);
       if (AIMessage.isInstance(last) && !last.tool_calls?.length && last.text.trim()) {
         // Publish the final message itself; private tool-loop work stays in its lane.
         delete getAgentMessageMetadata(last).lane;
         stampAgentMessageCreatedAt(last);
-        return { runSupervisorState: result.runSupervisorState, capabilityDisclosure, messages: records };
+        return { ...(input.work === 'once' ? { work: 'once' as const } : {}),
+          runSupervisorState: result.runSupervisorState, capabilityDisclosure, messages: records };
       }
       throw new Error('Supervisor must reply or explicitly request execution.');
     },

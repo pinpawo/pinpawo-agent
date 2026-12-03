@@ -29,7 +29,7 @@ const executionResultSchema = z.object({
  */
 const executionRecordSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('executed'), execution: capabilityExecutionSnapshotSchema, result: executionResultSchema }).strict(),
-  z.object({ kind: z.literal('rejected') }).strict(),
+  z.object({ kind: z.literal('rejected'), independent: z.literal(true).optional() }).strict(),
 ]);
 
 export type CapabilityExecutionResultRecord = z.infer<typeof executionResultSchema>;
@@ -58,8 +58,9 @@ export function createRejectedCapabilityExecutionMessage(params: {
   callId: string;
   content: string;
   metadata: AgentMessageMetadata;
+  independent?: true;
 }): ToolMessage {
-  const record: CapabilityExecutionRecord = { kind: 'rejected' };
+  const record: CapabilityExecutionRecord = { kind: 'rejected', ...(params.independent && { independent: true }) };
   const message = new ToolMessage({
     name: DELEGATE_CAPABILITY_TOOL_NAME, tool_call_id: params.callId, status: 'error',
     content: params.content, artifact: record,
@@ -133,4 +134,25 @@ export function executionsForPlanItem(context: { messages: readonly BaseMessage[
 
 export function readDelegationDeliveries(messages: readonly unknown[]) {
   return readCapabilityExecutions(messages).flatMap(({ result }) => result.delivery ? [result.delivery] : []);
+}
+
+/** Current native receipt only; a prior run cannot switch Supervisor's work mode. */
+export function currentIndependentReceipt(
+  messages: readonly BaseMessage[], runId: string, taskId: string,
+) {
+  const message = messages.filter((entry): entry is ToolMessage => {
+    const metadata = getAgentMessageMetadata(entry);
+    return ToolMessage.isInstance(entry) && entry.name === DELEGATE_CAPABILITY_TOOL_NAME
+      && !metadata.lane && metadata.runId === runId && metadata.taskId === taskId;
+  }).at(-1);
+  if (!message) return;
+  const record = readCapabilityExecutionRecord(message);
+  if (!record || (record.kind === 'rejected' ? !record.independent : !record.execution.independent)) return;
+  const request = messages.some(entry => {
+    const invocation = readCapabilityExecutionCall(entry);
+    return invocation?.call.id === message.tool_call_id && invocation.metadata.runId === runId
+      && invocation.metadata.taskId === taskId && invocation.call.args.origin?.source === 'independent';
+  });
+  if (!request) corrupted(message, 'independent result has no matching current request');
+  return { callId: message.tool_call_id, record };
 }

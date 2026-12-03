@@ -10,15 +10,38 @@ export const supervisorTaskSchema = z.object({
 
 /** Only classifies state-changing tools for sequential invocation and message identity. */
 export function isSupervisorControlTool(name: string): boolean {
-  return ['submit_plan', 'review_current', 'adjust_plan', 'delegate_capability'].includes(name);
+  return ['submit_plan', 'submit_work', 'review_current', 'adjust_plan', 'delegate_capability'].includes(name);
 }
 
+export type WorkItem = z.infer<typeof supervisorTaskSchema>;
+
+export const delegateCapabilitySchema = z.object({
+  selection: z.object({
+    source: z.enum(['plan', 'independent']),
+    index: z.number().int().nonnegative(),
+  }).strict(),
+  briefing: z.string().refine(text => text.trim().length > 0).describe('Instructions for this item: reusable conclusions, remaining work and constraints.'),
+}).strict();
+export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;
+
+export const selectedWorkSchema = z.object({
+  item: supervisorTaskSchema,
+  goal: z.string().min(1),
+  briefing: z.string().min(1),
+  origin: z.discriminatedUnion('source', [
+    z.object({ source: z.literal('plan'), planItemId: z.string().min(1) }).strict(),
+    z.object({ source: z.literal('independent') }).strict(),
+  ]),
+}).strict();
+export type SelectedWork = z.infer<typeof selectedWorkSchema>;
+
 export const capabilityExecutionSnapshotSchema = z.object({
-  planItemId: z.string().min(1),
+  planItemId: z.string().min(1).optional(),
+  independent: z.literal(true).optional(),
   delegationId: z.string().min(1),
   capability: z.string().min(1),
   task: z.string().min(1),
   briefing: z.string().refine(text => text.trim().length > 0),
-}).strict();
+}).strict().refine(work => work.independent === true ? work.planItemId === undefined : work.planItemId !== undefined);
 
 export type CapabilityExecutionInput = z.infer<typeof capabilityExecutionSnapshotSchema>;

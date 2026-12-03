@@ -35,7 +35,9 @@ function buildSupervisionBoundary(input: RunSupervisorInput) {
 
 export function buildRunSupervisorAgentSystemPrompt(
   mode: RunSupervisorInput['mode'],
+  work?: RunSupervisorInput['work'],
 ) {
+  if (work === 'once') return 'You are Supervisor for one independent execution. Use the resolved user goal and the actual available Capability catalog. If execution is needed, define its deliverable and choose a Capability with submit_work. Use the returned index to call delegate_capability with one selected item and a concise briefing. After it returns, use the actual result to answer in the user’s language. Report missing evidence instead of claiming completion.';
   return mode === 'entry'
     ? RUN_SUPERVISOR_ENTRY_SYSTEM_PROMPT.render({})
     : RUN_SUPERVISOR_BOUNDARY_SYSTEM_PROMPT.render({});
@@ -47,7 +49,7 @@ export function buildRunSupervisorContextInput(
   disclosedCapabilities: readonly RunSupervisorCapabilityDocument[],
   routingManifest: CapabilityRoutingManifest,
 ) {
-  const resolvedGoal = input.mode === 'entry' ? input.userRequest : planGoal(input);
+  const resolvedGoal = input.work === 'once' || input.mode === 'entry' ? input.userRequest : planGoal(input);
   return RUN_SUPERVISOR_CONTEXT_PROMPT.render({
     userRequest: [buildEntryResolvedGoalContext(resolvedGoal),
       ...(input.hint ? [buildInvocationHintContext(input.hint, 'supervisor')] : []),
@@ -59,6 +61,9 @@ export function buildRunSupervisorContextInput(
 
 /** Facts and instructions for this invocation only. */
 export function buildRunSupervisorTurnInput(input: RunSupervisorInput) {
+  if (input.work === 'once') return xmlTextBlock('invocation', input.onceSettled
+    ? 'The independent execution has returned. Give the user the result or explain the missing delivery.'
+    : 'Submit independent work for the current goal, then explicitly select one candidate.');
   const turnContext = xmlTextBlock('invocation', input.mode === 'entry'
     ? 'This run has no plan yet. Interpret the user request, then call submit_plan before any delegate_capability; delegations in earlier runs followed plans of their own and are not a pattern to repeat. Ask the user directly when only they can supply missing information, a choice or an authorization. Preserve established requirements unless the user requests a change.'
     : 'Keep the goal and its authorization scope. Adjust pending work, and calibrate adjustedGoal within that scope, when the latest user message or execution evidence warrants it. Ask the user before going beyond the goal.');

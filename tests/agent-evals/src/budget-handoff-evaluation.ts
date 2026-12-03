@@ -22,7 +22,7 @@ import { createPromptEvalUsageCollector, readLlmResultTokenUsage } from './promp
 import type { BudgetHandoffInput, BudgetHandoffExpected } from './datasets/budget-handoff.ts';
 
 export type BudgetHandoffObservation = {
-  executions: Array<{ taskId: string; planItemId: string; delegationId: string; status: string; delivery: string | null }>;
+  executions: Array<{ taskId: string; planItemId?: string; delegationId: string; status: string; delivery: string | null }>;
   toolCalls: Array<{ name: string; delegationId: string; success: boolean }>;
   notices: Array<{ reason: string; phase: string; paired: boolean; delegationId: string | null }>;
   continuationInputs: Array<{ delegationId: string; taskMatches: boolean; briefingMatches: boolean;
@@ -64,7 +64,7 @@ export function evaluateBudgetHandoffInvariants(
     { key: 'expected_delivery_statuses', passed: executions.length > 0 && executions.every((item, index) => overflow && index === 0
       ? item.status === 'missing_deliverable' && item.delivery === null
       : item.status === 'returned' && Boolean(item.delivery?.trim())) },
-    { key: 'same_task_and_plan', passed: Boolean(first?.taskId.trim() && first.planItemId.trim())
+    { key: 'same_task_and_plan', passed: Boolean(first?.taskId.trim() && first.planItemId?.trim())
       && executions.every(item => item.taskId === first.taskId && item.planItemId === first.planItemId) },
     { key: 'fresh_delegations', passed: executions.every(item => Boolean(item.delegationId.trim()))
       && new Set(executions.map(item => item.delegationId)).size === executions.length },

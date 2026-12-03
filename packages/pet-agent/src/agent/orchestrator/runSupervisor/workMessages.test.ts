@@ -8,7 +8,14 @@ import { submitPlan } from './submitPlanTool';
 import { reviewCurrent } from './reviewCurrentTool';
 import { acceptanceGoal } from './state';
 import { adjustPlan } from './adjustPlanTool';
-import { buildCapabilityExecutionInput } from './delegateCapabilityTool';
+import { selectWork, delegationMessages } from './requestCapabilityTool';
+import { executionForFixture } from './testingExecution';
+import { planDelegateArgs, withPlanSelection } from './testing';
+
+function buildFixtureExecution(input: SupervisorControlContext, { briefing }: { briefing: string }, id: string) {
+  const work = selectWork({ ...input, catalog }, { runSupervisorState: input.state, independentItems: [] }, planDelegateArgs(input.state, briefing));
+  return executionForFixture(work, input.runId, id);
+}
 import { identity, type SupervisorControlContext } from './controlContext';
 import { supervisorWorkMessages } from './workMessages';
 import { createCapabilityExecutionMessage, readCapabilityExecutions, type CapabilityExecutionRecord } from '../executionMessages';
@@ -28,10 +35,11 @@ function control(name: string, args: Record<string, unknown>, id: string) {
   return new AIMessage({ id: `request:${id}`, content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
 }
 function dispatchResult(input: SupervisorControlContext, id = 'execute-first') {
-  return { runSupervisorState: input.state, messages: supervisorWorkMessages(input, [control('delegate_capability', { briefing: 'Execute the current objective.' }, id)], true) };
+  return { runSupervisorState: input.state, messages: delegationMessages(input, [control('delegate_capability', { briefing: 'Execute the current objective.' }, id)],
+    selectWork({ ...input, catalog }, { runSupervisorState: input.state, independentItems: [] }, planDelegateArgs(input.state, 'Execute the current objective.')), id) };
 }
 function resultFor(input: SupervisorControlContext, dispatch: AIMessage) {
-  const execution = buildCapabilityExecutionInput(input, { briefing: 'Execute current objective.' }, dispatch.tool_calls![0].id!);
+  const execution = buildFixtureExecution(input, { briefing: 'Execute current objective.' }, dispatch.tool_calls![0].id!);
   const metadata = getAgentMessageMetadata(dispatch);
   return createCapabilityExecutionMessage({ callId: dispatch.tool_calls![0].id!, execution, metadata,
     result: { status: 'returned', delivery: {
@@ -76,11 +84,11 @@ test('acceptance ignores results that are not this call\'s main record and rejec
   const dispatch = retry.messages.at(-1) as AIMessage;
   for (const status of ['missing_deliverable'] as const) {
     const failure = createCapabilityExecutionMessage({ callId: dispatch.tool_calls![0].id!,
-      execution: buildCapabilityExecutionInput(first, { briefing: 'Execute current objective.' }, dispatch.tool_calls![0].id!),
+      execution: buildFixtureExecution(first, { briefing: 'Execute current objective.' }, dispatch.tool_calls![0].id!),
       result: { status, delivery: null }, metadata: getAgentMessageMetadata(dispatch) });
     const input = { ...first, messages: [...first.messages, ...retry.messages, failure] };
     assert.throws(() => reviewCurrent(input, { completed: true, reason: 'Old evidence' }), /returned delivery/);
-    assert.ok(buildCapabilityExecutionInput(input, { briefing: 'Execute current objective.' }, 'next-call'));
+    assert.ok(buildFixtureExecution(input, { briefing: 'Execute current objective.' }, 'next-call'));
   }
 });
 
@@ -88,9 +96,9 @@ test('each tool call has its own execution identity and preserves the model brie
   const input = returned();
   const before = readCapabilityExecutions(input.messages)[0].execution;
   const args = { briefing: 'Use the returned evidence; verify the missing detail only.' };
-  const next = buildCapabilityExecutionInput(input, args, 'next-call');
-  const retry = buildCapabilityExecutionInput(input, args, 'next-call');
-  const fresh = buildCapabilityExecutionInput({ ...input, runId: 'r2' }, args, 'next-call');
+  const next = buildFixtureExecution(input, args, 'next-call');
+  const retry = buildFixtureExecution(input, args, 'next-call');
+  const fresh = buildFixtureExecution({ ...input, runId: 'r2' }, args, 'next-call');
   assert.notEqual(next.delegationId, before.delegationId);
   assert.equal(retry.delegationId, next.delegationId, 'native replay of the same call preserves identity');
   assert.notEqual(fresh.delegationId, next.delegationId);
@@ -151,6 +159,23 @@ test('work projection keeps the delegation call as the model produced it', () =>
   assert.equal(queryAgentMessages(projected).main().select().messages.length, 1);
 });
 
+test('normalized Root handoff preserves native call identity and unrelated reasoning metadata', () => {
+  const input = context();
+  const raw = { id: 'native-call', type: 'function' as const, function: { name: 'delegate_capability', arguments: '{"selection":{"source":"plan","index":0}}' } };
+  const original = new AIMessage({ ...control('delegate_capability',
+    { selection: { source: 'plan', index: 0 }, briefing: 'Verify A.' }, 'native-call'),
+    additional_kwargs: { tool_calls: [raw], reasoning_content: 'reasoning kept with provider history' } });
+  const work = { item: taskA, goal: input.userRequest, briefing: 'Verify A.',
+    origin: { source: 'plan' as const, planItemId: 'plan-a' } };
+  const [handoff] = delegationMessages(input, [original], work, 'native-call');
+  assert.ok(AIMessage.isInstance(handoff));
+  assert.equal(handoff.tool_calls![0].id, 'native-call');
+  assert.deepEqual(handoff.tool_calls![0].args, work);
+  assert.equal(handoff.additional_kwargs.reasoning_content, original.additional_kwargs.reasoning_content);
+  assert.equal(handoff.additional_kwargs.tool_calls, undefined);
+  assert.deepEqual(original.additional_kwargs.tool_calls, [raw]);
+});
+
 class Model extends BaseChatModel {
   readonly inputs: BaseMessage[][] = [];
   constructor(private readonly responses: AIMessage[]) { super({}); }
@@ -160,7 +185,7 @@ class Model extends BaseChatModel {
     const message = this.responses[this.inputs.length];
     assert.ok(message, 'unexpected extra model turn');
     this.inputs.push(messages);
-    return { generations: [{ message, text: message.text }] };
+    return { generations: [{ message: withPlanSelection(message, messages), text: message.text }] };
   }
 }
 const catalog = createCapabilityCatalog({ registry: compileAgentRegistry({ toolkits: [], capabilities: [{

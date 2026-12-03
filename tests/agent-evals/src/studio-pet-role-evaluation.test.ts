@@ -1,3 +1,4 @@
+import { selectedWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
@@ -7,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
-import { parseSupervisorControl } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
+import { withPlanSelection } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
 import { studioPetRoleCases, type StudioPetRoleCase } from './datasets/studio-pet-roles.ts';
 import { buildStudioPetBoundaryInput, defaultStudioPetTemplateRoot, loadStudioPetRoleContext, runStudioPetRoleCase, StudioPetRoleInvocationError } from './studio-pet-role-evaluation.ts';
 import type { StudioPetModelObservation } from './studio-pet-model-observer.ts';
@@ -24,7 +25,7 @@ class ScriptedModel extends BaseChatModel {
     this.inputs.push([...messages]);
     const message = this.responses.shift();
     if (!message) throw new Error('Unexpected model call: this suite must not execute a Capability.');
-    return { generations: [{ message, text: message.text }] };
+    return { generations: [{ message: withPlanSelection(message, messages), text: message.text }] };
   }
 }
 
@@ -178,7 +179,7 @@ test('Boundary uses a valid native delivery and can finish its own review despit
   const context = await loadStudioPetRoleContext('reviewer');
   const input = buildStudioPetBoundaryInput(testCase, context.catalog);
   const previousCall = (input.messages.find(message => AIMessage.isInstance(message)) as AIMessage).tool_calls![0]!;
-  assert.doesNotThrow(() => parseSupervisorControl(previousCall));
+  assert.doesNotThrow(() => selectedWorkSchema.parse(previousCall.args));
   const records = readCapabilityExecutions(input.messages);
   assert.equal(records.length, 1);
   assert.equal(records[0]!.result.delivery?.text, delivery);

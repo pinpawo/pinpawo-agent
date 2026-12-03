@@ -2,8 +2,17 @@ import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { getAgentMessageMetadata } from '../../messages';
 import type { OrchestratorStateType } from '../state';
 import { readCapabilityExecutionCall } from '../executionMessages';
-import { buildCapabilityExecutionInput, delegateCapabilitySchema } from './delegateCapabilityTool';
-import { currentSupervisorTask } from './state';
+import { selectedWorkSchema, type SelectedWork } from './protocol';
+import { identity } from './controlContext';
+
+/** Test-only projection of the already resolved native call. */
+export function executionForFixture(work: SelectedWork, runId: string, callId: string) {
+  return {
+    ...(work.origin.source === 'plan' ? { planItemId: work.origin.planItemId } : { independent: true as const }),
+    delegationId: identity('delegation', runId, callId),
+    capability: work.item.capability, task: work.item.objective, briefing: work.briefing,
+  };
+}
 
 /** Read the actual checkpointed invocation, not a second pending-call register. */
 export function readCapabilityCall(state: Pick<OrchestratorStateType, 'messages' | 'runId' | 'taskId' | 'runSupervisorState'>) {
@@ -18,14 +27,10 @@ export function readCapabilityCall(state: Pick<OrchestratorStateType, 'messages'
   const call = message.tool_calls[0];
   const invocation = readCapabilityExecutionCall(message);
   if (!invocation) throw new Error('Expected a current Capability tool call.');
-  const current = currentSupervisorTask(state.runSupervisorState);
-  if (!call.id || !current) throw new Error('Capability call has no current plan task.');
+  if (!call.id) throw new Error('Capability call has no identity.');
   if (state.messages.some((message) => ToolMessage.isInstance(message)
     && !getAgentMessageMetadata(message).lane && message.tool_call_id === call.id)) {
     throw new Error('Capability call already has a result.');
   }
-  return { id: call.id, ...buildCapabilityExecutionInput({
-    state: state.runSupervisorState, runId: state.runId,
-    allowedCapabilityNames: state.runSupervisorState.plan.map(task => task.capability),
-  }, delegateCapabilitySchema.parse(call.args), call.id) };
+  return { id: call.id, ...executionForFixture(selectedWorkSchema.parse(call.args), state.runId, call.id) };
 }

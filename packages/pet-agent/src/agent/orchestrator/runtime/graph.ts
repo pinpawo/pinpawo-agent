@@ -38,7 +38,7 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
   const delegateCapability = createDelegateCapabilityTool({
     ...config, subagentContextWindowTokens, subagentGenerationReserveTokens,
   });
-  const runSupervisor = createRunSupervisorNode(config, delegateCapability);
+  const runSupervisor = createRunSupervisorNode(config);
   const runTermination = createRunTerminationHandlers();
 
   const entryAnswer = createEntryAnswerSubgraph(config);

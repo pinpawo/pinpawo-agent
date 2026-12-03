@@ -4,13 +4,13 @@ import { MAX_OBJECTIVE_CHARS, capabilityExecutionSnapshotSchema } from './protoc
 import { submitPlanSchema } from './submitPlanTool';
 import { adjustPlanSchema } from './adjustPlanTool';
 import { reviewCurrentSchema } from './reviewCurrentTool';
-import { delegateCapabilitySchema } from './delegateCapabilityTool';
+import { delegateCapabilitySchema } from './protocol';
 
 test('control schemas describe plan, review, adjustment and explicit execution without persisted dispatch state', () => {
   const tasks = [{ capability: 'general', objective: 'Verify the change' }];
   for (const control of [
     { schema: submitPlanSchema, args: { tasks } },
-    { schema: delegateCapabilitySchema, args: { briefing: 'Execute current objective.' } },
+    { schema: delegateCapabilitySchema, args: { selection: { source: 'plan', index: 0 }, briefing: 'Execute current objective.' } },
     { schema: reviewCurrentSchema, args: { completed: false, reason: 'Missing verification' } },
     { schema: reviewCurrentSchema, args: { completed: true, reason: 'Verified' } },
     { schema: adjustPlanSchema, args: { adjustedGoal: 'Calibrated goal', reason: 'New request', currentTask: 'replace', tasks } },
@@ -46,7 +46,7 @@ test('plan objectives and delegation briefings have distinct schemas', () => {
   const tasks = [{ capability: 'general', objective: 'Verify the change' }];
   assert.deepEqual(submitPlanSchema.parse({ tasks }).tasks, tasks);
   assert.equal(submitPlanSchema.safeParse({ tasks: [{ ...tasks[0], briefing: 'Premature detail' }] }).success, false);
-  const args = { briefing: '  # Current work\nUse prior evidence.  ' };
+  const args = { selection: { source: 'plan', index: 0 }, briefing: '  # Current work\nUse prior evidence.  ' };
   assert.deepEqual(delegateCapabilitySchema.parse(args), args);
   assert.equal(delegateCapabilitySchema.safeParse({ ...args, capability: 'model-selected' }).success, false);
 });

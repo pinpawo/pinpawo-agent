@@ -937,44 +937,37 @@ test('allowedCapabilityNames scopes the immutable Supervisor catalog', async () 
 });
 
 test('Run Supervisor materializer rejects selections outside the catalog', async () => {
-  const model = {
-    invoke: async () => new AIMessage('answered'),
-  } as unknown as AgentModels['act'];
-  const graph = createOrchestratorGraph({
-    models: {
-      act: model,
-      observe: model,
-      subagent: new FakeToolCallingModel({ toolCalls: [[]] }),
-    },
-    runSupervisorRunner: {
-      async invoke(input) {
-        if (input.mode === 'boundary') {
-          assert.ok(input.messages.some(m => ToolMessage.isInstance(m) && m.status === 'error'));
-          return { reply: 'Requested capability is unavailable.' };
-        }
-        return {
-          name: 'submit_plan', args: {
-            tasks: [{
-              capability: 'not_registered',
-              objective: '读取 src/index.ts。',
-            }]
-          }
-        };
-      },
+  let supervisorCalls = 0;
+  class SupervisorModel extends BaseChatModel {
+    _llmType() { return 'catalog-selection-regression'; }
+    bindTools() { return this; }
+    async _generate(messages: BaseMessage[]) {
+      const response = supervisorCalls++ === 0 ? new AIMessage({ content: '', tool_calls: [{
+        id: 'outside', name: 'submit_plan', args: { tasks: [{
+          capability: 'not_registered', objective: '读取 src/index.ts。',
+        }] },
+      }] }) : new AIMessage('Requested capability is unavailable.');
+      if (supervisorCalls > 1) {
+        assert.ok(messages.some(m => ToolMessage.isInstance(m) && m.status === 'error' && m.tool_call_id === 'outside'));
+      }
+      return { generations: [{ message: response, text: response.text }] };
+    }
+  }
+  const supervisor = new SupervisorModel({});
+  const entry = { bindTools: () => ({ invoke: async () => new AIMessage({
+    content: '', tool_calls: [{ name: 'plan_request', args: { goal: '帮我读取 src/index.ts' }, id: 'entry' }],
+  }) }) } as unknown as AgentModels['act'];
+  const graph = createRuntimeOrchestratorGraph({
+    models: { act: supervisor, answer: entry, subagent: new FakeToolCallingModel({ toolCalls: [[]] }) },
+  });
+  const output = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('帮我读取 src/index.ts')]), {
+    configurable: {
+      thread_id: 'supervisor-selection-outside-workspace',
+      registry: compileAgentRegistry({ capabilities: [capability('general', '普通代码任务。')], toolkits: [] }),
     },
   });
-
-  const output = await graph.invoke(
-      buildOrchestratorRunInput([new HumanMessage('帮我读取 src/index.ts')]),
-      {
-        configurable: {
-          thread_id: 'supervisor-selection-outside-workspace',
-          capabilities: [capability('general', '普通代码任务。')],
-          tools: [],
-        },
-      },
-    );
   assert.equal(output.runSupervisorState.plan.length, 0);
+  assert.equal(output.runIterationCount, 0);
   assert.equal(output.messages.at(-1)?.text, 'Requested capability is unavailable.');
 });
 

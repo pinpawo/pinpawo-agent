@@ -1,3 +1,4 @@
+import { withPlanSelection } from './testing';
 import { isDelegationBriefingMessage } from '../delegation';
 import { readDelegationDeliveries, readCapabilityExecutions } from '../executionMessages';
 import assert from 'node:assert/strict';
@@ -49,7 +50,7 @@ class ScriptedModel extends BaseChatModel {
     const message = this.responses[this.index++];
     if (message && !this.continuations.has(message)) this.inputs.push(messages);
     if (!message) throw new Error('Unexpected extra model invocation');
-    return { generations: [{ message, text: message.text }] };
+    return { generations: [{ message: withPlanSelection(message, messages), text: message.text }] };
   }
 }
 const task = { capability: 'general', objective: 'Inspect the repository.' };

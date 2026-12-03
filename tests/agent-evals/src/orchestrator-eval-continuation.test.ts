@@ -1,3 +1,4 @@
+import { withPlanSelection } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
@@ -19,7 +20,7 @@ class ScriptedModel extends BaseChatModel {
     this.inputs.push([...messages]);
     const message = this.responses.shift();
     if (!message) throw new Error('Unexpected extra model call.');
-    return { generations: [{ message, text: message.text }] };
+    return { generations: [{ message: withPlanSelection(message, messages), text: message.text }] };
   }
 }
 const call = (name: string, args: Record<string, unknown>, id = name) =>

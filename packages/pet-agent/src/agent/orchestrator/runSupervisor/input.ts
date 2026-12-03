@@ -26,12 +26,16 @@ export function buildRunSupervisorInput(params: {
   catalog: RunSupervisorInput['catalog'];
   capabilityDisclosure: RunSupervisorInput['capabilityDisclosure'];
   hint?: RunSupervisorInput['hint'];
+  onceSettled?: boolean;
 }): RunSupervisorInput {
   const { root, catalog, capabilityDisclosure } = params;
   if (!root.runUserRequest) throw new Error('Supervisor requires the current user request.');
-  const mode = readSupervisorMode(root);
+  const onceSettled = params.onceSettled;
+  const mode = onceSettled ? 'boundary' : readSupervisorMode(root);
+
   return {
     mode,
+    ...(onceSettled ? { work: 'once' as const, onceSettled } : {}),
     inputId: `${mode}:${root.runId}:${root.runIterationCount}`,
     runId: root.runId, taskId: root.taskId, userRequest: root.runUserRequest,
     ...(params.hint === undefined ? {} : { hint: params.hint }),

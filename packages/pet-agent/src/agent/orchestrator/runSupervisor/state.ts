@@ -1,5 +1,6 @@
 import { z } from 'zod/v4';
 import { ReducedValue, StateSchema } from '@langchain/langgraph';
+import type { WorkItem } from './protocol';
 
 /** Supervisor owns goals and plan progress; execution results live in ToolMessages. */
 export const supervisorPlanItemSchema = z.object({
@@ -67,6 +68,7 @@ export function updateSupervisorTask(
 
 /** Native agent state; parallel detail reads merge while decisions replace plan facts. */
 export const supervisorAgentStateSchema = new StateSchema({
+  independentItems: z.array(supervisorPlanItemSchema.pick({ capability: true, objective: true })).default([]) as never,
   runSupervisorState: new ReducedValue<RunSupervisorState, RunSupervisorState>(runSupervisorStateSchema as never, {
     inputSchema: runSupervisorStateSchema as never, reducer: (_, next) => next,
   }),
@@ -77,4 +79,5 @@ export const supervisorAgentStateSchema = new StateSchema({
 export type SupervisorAgentState = {
   runSupervisorState: RunSupervisorState;
   disclosedCapabilityNames: string[];
+  independentItems: WorkItem[];
 };

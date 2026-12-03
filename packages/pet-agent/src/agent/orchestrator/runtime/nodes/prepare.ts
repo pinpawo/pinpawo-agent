@@ -3,6 +3,7 @@ import { Command } from '@langchain/langgraph';
 import { getAgentMessageLane, getAgentMessageRunId, setAgentMessageMetadata } from '../../../messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { evaluateGuard } from '../../../../guards';
+import { currentIndependentReceipt } from '../../executionMessages';
 import { compactOrchestratorMessages } from '../../contextCompaction';
 import {
   contextCompactionWatermarkGuard,
@@ -56,6 +57,7 @@ export function createCompactContextNode(params: {
       model: params.config.models.observe ?? params.config.models.act,
       options: {
         taskId: state.taskId,
+        preserveCallId: currentIndependentReceipt(state.messages, state.runId, state.taskId)?.callId,
         preservePlanItemIds: state.runSupervisorState.plan
           .filter((task) => task.status !== 'completed' && task.status !== 'superseded').map((task) => task.id),
       },

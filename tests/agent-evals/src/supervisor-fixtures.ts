@@ -1,3 +1,4 @@
+import { selectedWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { createCapabilityExecutionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
@@ -18,8 +19,7 @@ export function readSupervisorDecision(result: RunSupervisorResult) {
     const execute = result.messages.flatMap((message) => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
       .find((call) => call.name === 'delegate_capability');
     if (execute) {
-      const control = parseSupervisorControl({ name: execute.name, args: execute.args });
-      if (control.name === 'delegate_capability') return control;
+      return { name: 'delegate_capability' as const, args: selectedWorkSchema.parse(execute.args) };
     }
     throw new Error('Evaluation result has no internal control decision.');
   }

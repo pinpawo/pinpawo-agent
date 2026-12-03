@@ -1,3 +1,5 @@
+import { readCapabilityExecutionCall } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
+import { selectedWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +19,7 @@ import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/o
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure.ts';
 import { currentSupervisorTask } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state.ts';
 import { identity } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlContext.ts';
-import { buildCapabilityExecutionInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/delegateCapabilityTool.ts';
+import { executionForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testingExecution.ts';
 import { isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
 import { createRunSupervisorProbe, parseSupervisorControl, scriptedSupervisorResult, supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner.ts';
@@ -112,7 +114,9 @@ export function buildStudioPetBoundaryInput(testCase: StudioPetRoleCase, catalog
   const state: RunSupervisorInput['state'] = { runId, goal: boundary.goal, plan: [
     { objective: boundary.task, capability: boundary.capability }, ...(boundary.remaining ?? []),
   ].map((task, index) => ({ ...task, id: identity('task', runId, planCallId, String(index)), status: 'pending' })) };
-  const execution = buildCapabilityExecutionInput({ state, runId, allowedCapabilityNames: catalog.capabilityNames }, { briefing }, callId);
+  const work = { item: { capability: boundary.capability, objective: boundary.task }, goal: boundary.goal,
+    briefing, origin: { source: 'plan' as const, planItemId: state.plan[0].id } };
+  const execution = executionForFixture(work, runId, callId);
   const delegationId = execution.delegationId;
   return {
     mode: 'boundary', inputId: opaque('boundary'), ...metadata, userRequest: boundary.goal,
@@ -121,7 +125,7 @@ export function buildStudioPetBoundaryInput(testCase: StudioPetRoleCase, catalog
     state,
     messages: [...messages,
       setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
-        id: callId, type: 'tool_call', name: 'delegate_capability', args: { briefing },
+        id: callId, type: 'tool_call', name: 'delegate_capability', args: work,
       }] }), { ...metadata, source: 'supervisor' }),
       createCapabilityExecutionMessage({ callId, metadata,
         execution,
@@ -274,9 +278,14 @@ export async function runStudioPetRoleCase(params: {
     }, scores: [], contextHash, evaluationSummary: null });
   }
 
+  const controls = (result?.messages ?? []).flatMap(message => AIMessage.isInstance(message)
+    ? (message.tool_calls ?? []).filter(call => isSupervisorControlTool(call.name))
+      .map(call => ({ call, handoff: Boolean(readCapabilityExecutionCall(message)) })) : []);
+  const invalidControls = controls.filter(({ call, handoff }) => {
+    if (handoff) return !selectedWorkSchema.safeParse(call.args).success;
+    try { parseSupervisorControl(call); return false; } catch { return true; }
+  }).map(({ call }) => call);
   const calls = (result?.messages ?? []).flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : []);
-  const controls = calls.filter(call => isSupervisorControlTool(call.name));
-  const invalidControls = controls.filter(call => { try { parseSupervisorControl(call); return false; } catch { return true; } });
   // Rejected attempts remain in the history. Only the final pending native
   // handoff is an accepted delegation captured by createRunSupervisorProbe.
   const last = result?.messages.at(-1);

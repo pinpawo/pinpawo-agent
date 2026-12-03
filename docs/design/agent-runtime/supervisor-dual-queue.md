@@ -11,11 +11,12 @@
 
 ## 设计
 
-```text
-plan.items           有序，取首个有效待处理项 ─┐
-independent items    无序，显式指定 index      ─┴─→ Supervisor 选 (来源, index)
-                                                   → delegate_capability(已选工作项)
-                                                   → 既有 Supervisor 回程
+```mermaid
+flowchart TD
+  P["计划队列 · 有序，取当前待处理项"] --> S["Supervisor · 选来源和 index"]
+  O["独立队列 · 本轮持有，显式选项"] --> S
+  S -->|"传完整工作项"| D["delegate_capability · 只执行"]
+  D --> R["现有 Supervisor · 按来源收尾"]
 ```
 
 | 对象 | 谁持有 | 如何选取与结束 |
@@ -33,12 +34,54 @@ independent items    无序，显式指定 index      ─┴─→ Supervisor �
 
 ## 正常路径与执行中切换
 
-| 场景 | 流程 | 结束后的状态 |
-| --- | --- | --- |
-| 新计划 | Entry → `plan_request` → Supervisor `submit_plan` → 选计划当前项 → `delegate_capability` → Supervisor 验收 | 保留所验收的进度；需要时按计划推进下一项。 |
-| 一次性任务（第二阶段） | Entry → `delegate_once` → Supervisor 选本轮独立项 → 同一 `delegate_capability` → Supervisor 交付 | 本轮结束，不提交计划，不验收或推进旧计划。 |
-| **Plan → Once** | 显式打断当前 run → 等结算 → 新输入进入 Entry → `delegate_once` | 旧计划和已验收项保留，打断项不会被标为已完成。Once 不自动续旧计划；之后明确 `continue` 时才重新评估计划当前项。 |
-| **Once → Plan** | 显式打断当前 run → 等结算 → 新输入进入 Entry → `plan_request` 或 `continue` | Once 不形成待恢复任务。新目标走现有新建计划路径；明确继续原计划则复用它，不因为 Once 被取消而重建。 |
+### Plan：建计划并顺序执行
+
+```mermaid
+flowchart TD
+  E["Entry · plan_request"] --> P["Supervisor · submit_plan"]
+  P --> S["选计划队列当前项"]
+  S --> D["delegate_capability · 执行单项"]
+  D --> R["回 Supervisor · review_current 验收"]
+  R --> Q{"本轮继续计划？"}
+  Q -->|"继续"| S
+  Q -->|"结束本轮"| A["交付结果 · 保留计划进度"]
+```
+
+### Once：执行一个独立项
+
+```mermaid
+flowchart TD
+  E["Entry · delegate_once（第二阶段接入）"] --> S["Supervisor · 从本轮独立队列显式选项"]
+  S --> D["同一个 delegate_capability · 执行单项"]
+  D --> R["回同一个 Supervisor · 交付并结束本轮"]
+  R --> P["旧计划不变 · 不自动继续"]
+```
+
+Once 不调用 `submit_plan` 或 `review_current`，也不为本次执行造一个临时计划。
+
+### 打断 Plan，改跑 Once
+
+```mermaid
+flowchart TD
+  P["旧 run · 正在执行一个计划项"] -->|"显式打断"| S["停止旧 run，等它结算"]
+  S --> K["保留旧计划和已验收进度；不把打断项标为完成"]
+  K -->|"开始新 run"| E["Entry · delegate_once"]
+  E --> O["Supervisor 选独立项 → delegate_capability"]
+  O --> R["交付 Once 结果；旧计划等待明确 continue"]
+```
+
+### 打断 Once，改跑 Plan
+
+```mermaid
+flowchart TD
+  O["旧 run · 正在执行独立项"] -->|"显式打断"| S["停止旧 run，等它结算"]
+  S --> K["不保留待恢复的 Once"]
+  K -->|"开始新 run"| E{"Entry · 新计划还是继续旧计划？"}
+  E -->|"plan_request"| P["Supervisor · submit_plan"]
+  E -->|"continue"| C["Supervisor · 读原计划"]
+  P --> D["选计划当前项 → delegate_capability → 走计划验收"]
+  C --> D
+```
 
 **切换不是在同一个 run 里换队列。** 复用[现有新输入、取消与结算边界](incoming-input-boundary.md)。普通新消息不等于立即取消；确实要求打断时才走现有显式取消入口。当前 run 未结算时，不启动同一 Session 的下一轮。若已有原生审批等待，则按现有规则处理，普通新输入不能绕过它。双队列不实现另一套 stop、pause 或 resume。
 

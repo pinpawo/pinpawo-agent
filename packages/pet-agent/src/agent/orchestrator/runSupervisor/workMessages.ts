@@ -1,7 +1,7 @@
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { setAgentMessageMetadata } from '../../messages';
 import { identity, type SupervisorControlContext } from './controlContext';
-import { capabilityDetailsWorkRecord } from './detailsTool';
+import { capabilityDetailsWorkRecord } from './tools/detailsTool';
 
 /**
  * Select the main delegation request and preserve private Supervisor work.

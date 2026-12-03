@@ -2,7 +2,7 @@ import { ToolMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { z } from 'zod';
 import { Command } from '@langchain/langgraph';
-import { SupervisorDocumentError, type SupervisorDocumentReader } from './capabilityDocuments';
+import { SupervisorDocumentError, type SupervisorDocumentReader } from '../capabilityDocuments';
 
 export const RUN_SUPERVISOR_CAPABILITY_DETAILS_TOOL_NAME = 'capability_details';
 

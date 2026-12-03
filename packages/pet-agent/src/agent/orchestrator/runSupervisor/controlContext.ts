@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import type { BaseMessage } from '@langchain/core/messages';
-import type { SelectedWork } from './protocol';
 import { planQueueView, type RunSupervisorState } from './state';
 
 export type SupervisorControlContext = {
@@ -21,13 +20,6 @@ export function planDecisionFeedback(state: RunSupervisorState, error: string): 
   const plan = planQueueView(state);
   const currentTask = plan.items.find(({ status }) => status === 'pending') ?? null;
   return JSON.stringify({ error, currentTask, plan });
-}
-
-/** Root rechecks availability using the already validated execution origin. */
-export class CapabilityUnavailableError extends SupervisorDecisionError {
-  constructor(readonly origin: SelectedWork['origin']) {
-    super('Capability is no longer available.');
-  }
 }
 
 export function identity(kind: string, ...parts: string[]) {

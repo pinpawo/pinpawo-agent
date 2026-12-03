@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MAX_OBJECTIVE_CHARS, capabilityExecutionSnapshotSchema } from './protocol';
-import { submitPlanSchema } from './submitPlanTool';
-import { adjustPlanSchema } from './adjustPlanTool';
-import { reviewCurrentSchema } from './reviewCurrentTool';
+import { submitPlanSchema } from './tools/submitPlanTool';
+import { adjustPlanSchema } from './tools/adjustPlanTool';
+import { reviewCurrentSchema } from './tools/reviewCurrentTool';
 import { delegateCapabilitySchema } from './protocol';
 
 test('control schemas describe plan, review, adjustment and explicit execution without persisted dispatch state', () => {

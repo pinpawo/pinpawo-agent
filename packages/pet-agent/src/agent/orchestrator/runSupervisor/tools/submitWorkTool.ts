@@ -2,9 +2,9 @@ import { ToolMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command } from '@langchain/langgraph';
 import { z } from 'zod';
-import { SupervisorDecisionError } from './controlContext';
-import { supervisorTaskSchema, workQueueView } from './protocol';
-import type { SupervisorAgentState } from './state';
+import { SupervisorDecisionError } from '../controlContext';
+import { supervisorTaskSchema, workQueueView } from '../protocol';
+import type { SupervisorAgentState } from '../state';
 
 export function createSubmitWorkTool(allowedCapabilityNames: readonly string[]) {
   return tool(({ items }, runtime: ToolRuntime<SupervisorAgentState>) => {

@@ -1,4 +1,4 @@
-import { createSupervisorCapabilityDetailsTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/detailsTool.ts';
+import { createSupervisorCapabilityDetailsTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/detailsTool.ts';
 import {
   AIMessage,
   HumanMessage,
@@ -22,10 +22,10 @@ import {
 } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/routingManifest.ts';
 import { supervisorFixture } from '../supervisor-fixtures';
 import { supervisorControlContext } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/input';
-import { createSubmitPlanTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/submitPlanTool';
-import { createReviewCurrentTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/reviewCurrentTool';
-import { createAdjustPlanTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/adjustPlanTool';
-import { createRequestCapabilityTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/requestCapabilityTool';
+import { createSubmitPlanTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/submitPlanTool';
+import { createReviewCurrentTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/reviewCurrentTool';
+import { createAdjustPlanTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/adjustPlanTool';
+import { createDelegateCapabilityTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool';
 
 import {
   queryAgentMessages,
@@ -133,7 +133,7 @@ async function renderMode(mode: RunSupervisorMode) {
     createSubmitPlanTool(context),
     createReviewCurrentTool(context),
     createAdjustPlanTool(context),
-    createRequestCapabilityTool(input, 0),
+    createDelegateCapabilityTool(input, 0),
   ];
   console.log(`\n## ${mode.toUpperCase()} MODE`);
   console.log(`\nProjection: ${String(input.messages.length)} canonical messages -> ${String(projectedMessages.length)} provider history messages.`);

@@ -171,15 +171,12 @@ task 是计划任务，delegation 是一次工具调用的执行身份。Supervi
 
 ### 工具职责
 
-四个控制工具分别定义在 submitPlanTool、reviewCurrentTool、adjustPlanTool 和
-delegateCapabilityTool 中，各自直接定义参数 schema、说明、回调和对应的业务函数，
-Supervisor 显式注册。工具直接执行自己的变更函数，不经过统一业务分支。
+Supervisor 从 `runSupervisor/tools/` 显式注册模型工具。三个计划工具用本地 Command 更新本次 LangGraph state，
+并返回模型可读的计划事实。
 
-三个计划工具通过 Command 直接更新本次 LangGraph state，并返回模型可读的计划事实；
-delegateCapabilityTool 是 Supervisor 和 Root 共享的同一个可执行工具。controlMiddleware
-通过 Command.PARENT 把计划与工作消息提交给 Root，Root 的 ToolNode 校验并执行原调用。
-ToolRuntime 注入当前 state，工具接收模型生成的 briefing、注入执行身份并运行 Capability。workMessages 仅标注
-消息可见性与身份，不参与工具定义、参数搬运或执行协议。
+Supervisor 的 `tools/delegateCapabilityTool.ts` 解析选项，将工作绑定到原生调用，通过 Command.PARENT 提交给 Root。
+Root 的 `runtime/executeSelectedWorkTool.ts` 注册同名工具，复核授权并执行已绑定的工作。两端沿用同一个原生调用 ID。
+`controlMiddleware.ts` 处理串行约束和通用错误回执。`workMessages.ts` 保留消息的可见性与身份。
 
 本次调整依据 [Studio E2E #803](https://github.com/pinpawo/pinpawo-agent/issues/803)：
 验收与下一步行动分离，由 Supervisor 模型在工具结果返回后继续决定。
@@ -287,7 +284,8 @@ messages 的摘要或保留选择。Capability 消息压缩留在子图的 names
 [工作消息](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages.ts)、
 [Supervisor agent](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts)、
 [Root 适配](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/runSupervisor.ts)、
-[Capability 节点](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)（`runSupervisor/delegateCapabilityTool.ts` 提供其工具）、
+[Supervisor 委派工具](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool.ts)、
+[Capability 节点](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)及其[执行工具](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts)、
 [状态定义](../../../packages/pet-agent/src/agent/orchestrator/state.ts)。
 
 ## LangChain 参考

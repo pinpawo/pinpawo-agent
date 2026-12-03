@@ -13,11 +13,11 @@ import type { RunSupervisorInput, RunSupervisorResult, RunSupervisorRunner } fro
 import { supervisorWorkMessages } from './workMessages';
 import { createCapabilityExecutionMessage, type CapabilityExecutionResultRecord } from '../executionMessages';
 import { supervisorControlContext } from './input';
-import { submitPlan, submitPlanSchema } from './submitPlanTool';
-import { adjustPlan, adjustPlanSchema } from './adjustPlanTool';
-import { reviewCurrent, reviewCurrentSchema } from './reviewCurrentTool';
+import { submitPlan, submitPlanSchema } from './tools/submitPlanTool';
+import { adjustPlan, adjustPlanSchema } from './tools/adjustPlanTool';
+import { reviewCurrent, reviewCurrentSchema } from './tools/reviewCurrentTool';
 import { delegateCapabilitySchema, selectedWorkSchema, type DelegateCapabilityArgs } from './protocol';
-import { selectWork, delegationMessages } from './requestCapabilityTool';
+import { selectWork, delegationMessages } from './tools/delegateCapabilityTool';
 import type { planQueueView } from './state';
 
 /** Existing scenario shorthand is translated into a concrete model-facing selection. */

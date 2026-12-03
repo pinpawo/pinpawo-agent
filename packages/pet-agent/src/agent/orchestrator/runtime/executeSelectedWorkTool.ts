@@ -1,16 +1,17 @@
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command } from '@langchain/langgraph';
 import { buildReviewStopMessage } from '../interrupt/reviewStop';
-import { selectedWorkSchema, type CapabilityExecutionInput } from './protocol';
-import { CapabilityUnavailableError, identity } from './controlContext';
+import { selectedWorkSchema, type CapabilityExecutionInput } from '../runSupervisor/protocol';
+import { identity } from '../runSupervisor/controlContext';
 import type { OrchestratorStateType } from '../state';
 import { createCapabilityExecutor, type CapabilityExecutionOptions } from '../capabilityExecution';
-import { getInvokeOptions, getInvokeRegistry } from '../runtime/config';
+import { getInvokeOptions, getInvokeRegistry } from './config';
 import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME } from '../executionMessages';
-import { createCapabilityCatalog } from './capabilityCatalog';
+import { createCapabilityCatalog } from '../runSupervisor/capabilityCatalog';
+import { CapabilityUnavailableError } from './capabilityError';
 
 /** Root executes the work already selected by Supervisor. */
-export function createDelegateCapabilityTool(options: CapabilityExecutionOptions) {
+export function createExecuteSelectedWorkTool(options: CapabilityExecutionOptions) {
   const executeCapability = createCapabilityExecutor(options);
   return tool(async (args, runtime: ToolRuntime<OrchestratorStateType, Record<string, unknown>>) => {
     const state = runtime.state;

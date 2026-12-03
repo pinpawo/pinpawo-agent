@@ -24,7 +24,7 @@ import {
 import { z } from 'zod';
 import {
   RUN_SUPERVISOR_CAPABILITY_DETAILS_TOOL_NAME,
-} from './detailsTool';
+} from './tools/detailsTool';
 import type { CapabilityCatalog } from './capabilityCatalog';
 import { createRunSupervisorProbe as createRunSupervisorAgent } from './testing';
 import { RUN_SUPERVISOR_RECURSION_LIMIT, RUN_SUPERVISOR_STEP_LIMIT_NOTICE } from './agent';

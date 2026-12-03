@@ -1,9 +1,9 @@
 import { createSupervisorControlValidationMiddleware } from './controlMiddleware';
-import { createSubmitPlanTool } from './submitPlanTool';
-import { createReviewCurrentTool } from './reviewCurrentTool';
-import { createAdjustPlanTool } from './adjustPlanTool';
-import { createRequestCapabilityTool } from './requestCapabilityTool';
-import { createSubmitWorkTool } from './submitWorkTool';
+import { createSubmitPlanTool } from './tools/submitPlanTool';
+import { createReviewCurrentTool } from './tools/reviewCurrentTool';
+import { createAdjustPlanTool } from './tools/adjustPlanTool';
+import { createDelegateCapabilityTool } from './tools/delegateCapabilityTool';
+import { createSubmitWorkTool } from './tools/submitWorkTool';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { GraphRecursionError } from '@langchain/langgraph';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
@@ -18,7 +18,7 @@ import { readMessageToolCallIds } from '../../../utils/messages';
 import { createToolProtocolMiddleware } from '../modelInvocation';
 import { systemPromptMiddleware } from '../../../prompts/systemPrompt';
 import { mergeCapabilityDisclosure } from './capabilityDisclosure';
-import { createSupervisorCapabilityDetailsTool } from './detailsTool';
+import { createSupervisorCapabilityDetailsTool } from './tools/detailsTool';
 import { createCapabilityRoutingManifest } from './routingManifest';
 import { supervisorWorkMessages } from './workMessages';
 import { supervisorControlContext } from './input';
@@ -72,7 +72,7 @@ export function createRunSupervisorAgent(params: {
         ...(input.work === 'once'
           ? (onceSettled ? [] : [createSubmitWorkTool(input.catalog.capabilityNames)])
           : [createSubmitPlanTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context)]),
-        ...(!onceSettled ? [createRequestCapabilityTool(input, agentMessages.length)] : []),
+        ...(!onceSettled ? [createDelegateCapabilityTool(input, agentMessages.length)] : []),
       ];
       const agent = createAgent({
         name: 'runSupervisor',

@@ -132,7 +132,7 @@ async function scriptedModel(waitForReviewSlot: () => Promise<void>) {
           if (names.includes('plan_request')) call = { name: 'plan_request', args: { goal: marker } };
           else if (names.includes('submit_plan') && names.includes('delegate_capability')) {
             if (!resultOf('submit_plan')) call = { name: 'submit_plan', args: { tasks: [{ capability: 'general', objective: marker }] } };
-            else if (!resultOf('delegate_capability')) call = { name: 'delegate_capability', args: { selection: { source: 'plan', index: 0 }, briefing: marker } };
+            else if (!resultOf('delegate_capability')) call = { name: 'delegate_capability', args: { briefing: marker } };
             else if (!resultOf('review_current')) call = { name: 'review_current', args: { completed: true, reason: 'The synthetic philosophical response is complete.' } };
             else content = answer;
           } else content = answer;

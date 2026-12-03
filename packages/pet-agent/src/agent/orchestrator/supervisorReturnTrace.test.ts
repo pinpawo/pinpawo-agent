@@ -72,9 +72,7 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
         // The Supervisor catalog has already been read. Revoke the invocation's
         // authorization before the tool reaches the Root runtime check.
         if (unavailable) allowedCapabilityNames.length = 0;
-        return call('delegate_capability', delegationId, {
-          selection: { source: 'plan', index: 0 }, briefing: 'Verify the finding.',
-        });
+        return call('delegate_capability', delegationId, { briefing: 'Verify the finding.' });
       },
       ...(!stopped ? [
         (messages: BaseMessage[]) => {

@@ -2,10 +2,10 @@ import { z } from 'zod';
 
 export const MAX_OBJECTIVE_CHARS = 120;
 
-export const supervisorTaskSchema = z.object({
+export const workItemSchema = z.object({
   capability: z.string().trim().min(1).max(200),
   // Plan items are displayed as a task list; the full instructions belong to the briefing.
-  objective: z.string().trim().min(1).max(MAX_OBJECTIVE_CHARS).describe('The deliverable of this item in one short sentence, like a task title (ideally under 30 Chinese characters or 15 English words). Background, steps, constraints and delivery requirements go into the briefing when delegating.'),
+  objective: z.string().trim().min(1).max(MAX_OBJECTIVE_CHARS).describe('The deliverable of this item in one short sentence, like a task title (ideally under 30 Chinese characters or 15 English words). Put background, steps, constraints and delivery requirements in the briefing.'),
 }).strict();
 
 /** Only classifies state-changing tools for sequential invocation and message identity. */
@@ -13,29 +13,25 @@ export function isSupervisorControlTool(name: string): boolean {
   return ['submit_plan', 'submit_work', 'review_current', 'adjust_plan', 'delegate_capability'].includes(name);
 }
 
-export type WorkItem = z.infer<typeof supervisorTaskSchema>;
+export type WorkItem = z.infer<typeof workItemSchema>;
 
-const queueSelectionSchema = z.object({
-  source: z.enum(['plan', 'independent']),
-  index: z.number().int().nonnegative(),
-}).strict();
-export type QueueSelection = z.infer<typeof queueSelectionSchema>;
+const briefingSchema = z.string().refine(text => text.trim().length > 0)
+  .describe('Instructions for this item: reusable conclusions, remaining work and constraints.');
 
 export const delegateCapabilitySchema = z.object({
-  selection: queueSelectionSchema,
-  briefing: z.string().refine(text => text.trim().length > 0).describe('Instructions for this item: reusable conclusions, remaining work and constraints.'),
+  briefing: briefingSchema,
 }).strict();
 export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;
 
-/** Model-facing indexes always refer to positions in the full source queue. */
-export function workQueueView<T extends WorkItem>(source: QueueSelection['source'], items: readonly T[]) {
-  return { source, items: items.map((item, index) => ({ ...item, index })) };
-}
+export const delegateOnceCapabilitySchema = z.object({}).strict();
+
+export const submitWorkSchema = workItemSchema.extend({ briefing: briefingSchema });
+export type IndependentWork = z.infer<typeof submitWorkSchema>;
 
 export const selectedWorkSchema = z.object({
-  item: supervisorTaskSchema,
+  item: workItemSchema,
   goal: z.string().min(1),
-  briefing: z.string().min(1),
+  briefing: briefingSchema,
   origin: z.discriminatedUnion('source', [
     z.object({ source: z.literal('plan'), planItemId: z.string().min(1) }).strict(),
     z.object({ source: z.literal('independent') }).strict(),

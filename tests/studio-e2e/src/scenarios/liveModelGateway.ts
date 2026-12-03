@@ -11,7 +11,7 @@ const toolFields: Record<string, readonly string[]> = {
   submit_plan: ['tasks', 'capability', 'objective'],
   adjust_plan: ['adjustedGoal', 'reason', 'currentTask', 'tasks', 'capability', 'objective'],
   review_current: ['completed', 'reason'],
-  delegate_capability: ['briefing', 'selection', 'source', 'index'],
+  delegate_capability: ['briefing'],
   runtime_budget_status: [],
   synthetic_lookup: ['recordId'],
 };
@@ -102,7 +102,7 @@ function validateCall(value: unknown) {
   try { args = JSON.parse(value.function.arguments); } catch { blocked(); }
   if (!record(args)) blocked();
   if (value.function.name === 'delegate_capability' && args.origin !== undefined) {
-    // Canonical Root history carries resolved work, not a mutable queue index.
+    // Root history contains the work resolved by Supervisor.
     onlyKeys(args, ['item', 'goal', 'briefing', 'origin']);
     if (!record(args.item) || typeof args.item.capability !== 'string' || typeof args.item.objective !== 'string'
       || typeof args.goal !== 'string' || typeof args.briefing !== 'string' || !record(args.origin)
@@ -111,12 +111,7 @@ function validateCall(value: unknown) {
     onlyKeys(args.origin, ['source', 'planItemId']);
     return;
   }
-  onlyKeys(args, value.function.name === 'delegate_capability' ? ['briefing', 'selection'] : toolFields[value.function.name]);
-  if (args.selection !== undefined) {
-    if (value.function.name !== 'delegate_capability' || !record(args.selection) || args.selection.source !== 'plan'
-      || !Number.isSafeInteger(args.selection.index) || (args.selection.index as number) < 0) blocked();
-    onlyKeys(args.selection, ['source', 'index']);
-  }
+  onlyKeys(args, toolFields[value.function.name]);
   const stringFields = ['goal', 'adjustedGoal', 'reason', 'currentTask', 'briefing', 'recordId'];
   if (stringFields.some(key => args[key] !== undefined && typeof args[key] !== 'string')) blocked();
   if (args.completed !== undefined && typeof args.completed !== 'boolean') blocked();

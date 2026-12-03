@@ -8,12 +8,11 @@ import { submitPlan } from './tools/submitPlanTool';
 import { reviewCurrent } from './tools/reviewCurrentTool';
 import { acceptanceGoal } from './state';
 import { adjustPlan } from './tools/adjustPlanTool';
-import { selectWork, delegationMessages } from './tools/delegateCapabilityTool';
+import { selectPlanWork, delegationMessages } from './tools/delegateCapabilityTool';
 import { executionForFixture } from './testingExecution';
-import { planDelegateArgs, withPlanSelection } from './testing';
 
 function buildFixtureExecution(input: SupervisorControlContext, { briefing }: { briefing: string }, id: string) {
-  const work = selectWork({ ...input, work: 'plan', catalog }, { runSupervisorState: input.state, independentItems: [] }, planDelegateArgs(input.state, briefing));
+  const work = selectPlanWork(input.state, input.allowedCapabilityNames, briefing);
   return executionForFixture(work, input.runId, id);
 }
 import { identity, type SupervisorControlContext } from './controlContext';
@@ -35,8 +34,9 @@ function control(name: string, args: Record<string, unknown>, id: string) {
   return new AIMessage({ id: `request:${id}`, content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
 }
 function dispatchResult(input: SupervisorControlContext, id = 'execute-first') {
-  return { runSupervisorState: input.state, messages: delegationMessages(input, [control('delegate_capability', { briefing: 'Execute the current objective.' }, id)],
-    selectWork({ ...input, work: 'plan', catalog }, { runSupervisorState: input.state, independentItems: [] }, planDelegateArgs(input.state, 'Execute the current objective.')), id) };
+  const briefing = 'Execute the current objective.';
+  const work = selectPlanWork(input.state, input.allowedCapabilityNames, briefing);
+  return { runSupervisorState: input.state, messages: delegationMessages(input, [control('delegate_capability', { briefing }, id)], work, id) };
 }
 function resultFor(input: SupervisorControlContext, dispatch: AIMessage) {
   const execution = buildFixtureExecution(input, { briefing: 'Execute current objective.' }, dispatch.tool_calls![0].id!);
@@ -161,7 +161,7 @@ test('work projection keeps the delegation call as the model produced it', () =>
 
 test('normalized Root handoff preserves native call identity and unrelated reasoning metadata', () => {
   const input = context();
-  const args = { selection: { source: 'plan', index: 0 }, briefing: 'Verify A.' };
+  const args = { briefing: 'Verify A.' };
   const raw = { id: 'native-call', type: 'function' as const, function: { name: 'delegate_capability', arguments: JSON.stringify(args) } };
   const request = control('delegate_capability', args, 'native-call');
   const call = { ...request.tool_calls![0], type: 'tool_call' as const };
@@ -181,14 +181,16 @@ test('normalized Root handoff preserves native call identity and unrelated reaso
   assert.equal(handoff.additional_kwargs.reasoning_content, original.additional_kwargs.reasoning_content);
   assert.equal(getAgentMessageMetadata(handoff).source, 'supervisor');
   assert.equal(handoff.additional_kwargs.tool_calls, undefined);
-  assert.doesNotMatch(JSON.stringify(handoff.toJSON()), /"selection":/);
+  const serialized = handoff.toJSON();
+  assert.equal(serialized.type, 'constructor');
+  assert.deepEqual(serialized.kwargs.tool_calls, [{ ...call, args: work }]);
   assert.deepEqual(original.additional_kwargs.tool_calls, [raw]);
   assert.deepEqual(original.contentBlocks, [reasoning, call]);
 });
 
 test('normalized Root handoff drops the legacy provider block and its streamed arguments', () => {
   const input = context();
-  const args = { selection: { source: 'plan', index: 0 }, briefing: 'Verify A.' };
+  const args = { briefing: 'Verify A.' };
   const request = control('delegate_capability', args, 'native-call');
   const thinking = { type: 'thinking', thinking: 'Keep this thinking.', signature: 'signature', index: 0 };
   const original = new AIMessage({ ...request, response_metadata: { model_provider: 'anthropic' }, content: [
@@ -202,7 +204,9 @@ test('normalized Root handoff drops the legacy provider block and its streamed a
   assert.ok(AIMessage.isInstance(handoff));
   assert.deepEqual(handoff.tool_calls, [{ ...request.tool_calls![0], args: work }]);
   assert.deepEqual(handoff.content, [thinking]);
-  assert.doesNotMatch(JSON.stringify(handoff.toJSON()), /"selection":/);
+  const serialized = handoff.toJSON();
+  assert.equal(serialized.type, 'constructor');
+  assert.deepEqual(serialized.kwargs.content, [thinking]);
 });
 
 class Model extends BaseChatModel {
@@ -214,7 +218,7 @@ class Model extends BaseChatModel {
     const message = this.responses[this.inputs.length];
     assert.ok(message, 'unexpected extra model turn');
     this.inputs.push(messages);
-    return { generations: [{ message: withPlanSelection(message, messages), text: message.text }] };
+    return { generations: [{ message, text: message.text }] };
   }
 }
 const catalog = createCapabilityCatalog({ registry: compileAgentRegistry({ toolkits: [], capabilities: [{
@@ -251,21 +255,15 @@ test('review then adjustment shares current plan state before native handoff', a
   const { result } = await probe(input, [
     control('review_current', { completed: true, reason: 'A verified' }, 'review'),
     control('adjust_plan', { reason: 'Use A evidence', currentTask: 'keep', tasks: [taskB] }, 'adjust'),
-    control('delegate_capability', { selection: { source: 'plan', index: 1 }, briefing: 'Cannot rerun superseded work.' }, 'superseded'),
-    control('delegate_capability', { selection: { source: 'plan', index: 2 }, briefing: 'Execute the current objective.' }, 'execute'),
+    control('delegate_capability', { briefing: 'Execute the current objective.' }, 'execute'),
   ]);
   assert.ok(result.work === 'plan');
   assert.deepEqual(result.runSupervisorState.plan, [{ ...first, status: 'completed' }, superseded, second]);
   for (const name of ['review_current', 'adjust_plan']) {
     const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.name === name);
     assert.ok(receipt);
-    assert.deepEqual(JSON.parse(receipt.text), {
-      runId: input.runId, goal: input.state.goal, source: 'plan',
-      items: [{ ...first, status: 'completed', index: 0 }, { ...superseded, index: 1 }, { ...second, index: 2 }],
-    });
+    assert.deepEqual(JSON.parse(receipt.text), { plan: result.runSupervisorState });
   }
-  const rejected = result.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'superseded');
-  assert.ok(ToolMessage.isInstance(rejected) && rejected.status === 'error');
   const dispatch = result.messages.at(-1);
   assert.ok(AIMessage.isInstance(dispatch));
   assert.deepEqual(dispatch.tool_calls?.[0].args.origin, { source: 'plan', planItemId: second.id });
@@ -278,10 +276,7 @@ test('a natural question commits the plan without dispatching it', async () => {
   assert.equal(result.runSupervisorState.plan[0].status, 'pending');
   const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.name === 'submit_plan');
   assert.ok(receipt);
-  assert.deepEqual(JSON.parse(receipt.text), {
-    runId: context().runId, goal: context().userRequest, source: 'plan',
-    items: [{ ...result.runSupervisorState.plan[0], index: 0 }],
-  });
+  assert.deepEqual(JSON.parse(receipt.text), { plan: result.runSupervisorState });
   assert.deepEqual(queryAgentMessages(result.messages).main().select().messages.map(m => m.text), ['Which destination?']);
 });
 

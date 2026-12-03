@@ -66,14 +66,16 @@ export function createRunSupervisorAgent(params: {
         content: buildRunSupervisorTurnInput(input),
       });
       const agentMessages = [...selected.slice(0, at), runContext, ...selected.slice(at), turn];
-      const onceSettled = input.work === 'once' && input.mode === 'boundary';
-      const tools: StructuredTool[] = [
-        createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames }),
-        ...(input.work === 'once'
-          ? (onceSettled ? [] : [createSubmitWorkTool(input.catalog.capabilityNames)])
-          : [createSubmitPlanTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context)]),
-        ...(!onceSettled ? [createDelegateCapabilityTool(input, agentMessages.length)] : []),
-      ];
+      const details = createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames });
+      let tools: StructuredTool[];
+      if (input.work === 'plan') {
+        tools = [details, createSubmitPlanTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context),
+          createDelegateCapabilityTool(input, agentMessages.length)];
+      } else if (input.mode === 'entry') {
+        tools = [details, createSubmitWorkTool(input.catalog.capabilityNames), createDelegateCapabilityTool(input, agentMessages.length)];
+      } else {
+        tools = [details];
+      }
       const agent = createAgent({
         name: 'runSupervisor',
         model: params.model,
@@ -93,7 +95,7 @@ export function createRunSupervisorAgent(params: {
       try {
         result = await agent.invoke({
           messages: agentMessages,
-          independentItems: [],
+          independentWork: null,
           runSupervisorState: input.state,
           disclosedCapabilityNames: [...input.capabilityDisclosure.disclosedCapabilityNames],
         }, {

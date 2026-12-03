@@ -1,4 +1,3 @@
-import { withPlanSelection } from './testing';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
@@ -21,7 +20,7 @@ class RecoveryModel extends BaseChatModel {
     const response = this.responses.shift();
     const message = typeof response === 'function' ? response(messages) : response;
     if (!message) throw new Error('Unexpected model invocation');
-    return { generations: [{ message: withPlanSelection(message, messages), text: message.text }] };
+    return { generations: [{ message, text: message.text }] };
   }
 }
 function call(name: string, args: Record<string, unknown>, id: string) {
@@ -53,7 +52,6 @@ test('reviewing the next unexecuted task returns feedback, retains accepted work
   const tasks = [task, { ...task, objective: 'Prepare the review.' }];
   const supervisor = new RecoveryModel([
     call('submit_plan', { tasks }, 'plan'),
-    call('delegate_capability', { selection: { source: 'plan', index: 1 }, briefing: 'Do not skip A.' }, 'skip-a'),
     call('delegate_capability', { briefing: 'Execute the current objective.' }, 'execute-A'),
     call('review_current', { completed: true, reason: 'A returned the requested result.' }, 'review-A'),
     call('review_current', { completed: true, reason: 'Reuse A for B.' }, 'review-B-too-early'),
@@ -74,19 +72,15 @@ test('reviewing the next unexecuted task returns feedback, retains accepted work
   assert.equal(feedback.status, 'error');
   const facts = JSON.parse(feedback.text);
   assert.equal(facts.currentTask.objective, tasks[1].objective);
-  assert.equal(facts.currentTask.index, 1);
-  assert.equal(facts.plan.source, 'plan');
-  assert.deepEqual(facts.plan.items.map(({ index, status }: { index: number; status: string }) => [index, status]),
-    [[0, 'completed'], [1, 'pending']]);
+  assert.deepEqual(facts.plan.plan.map((t: { status: string }) => t.status), ['completed', 'pending']);
   const executions = readCapabilityExecutions(result.messages);
   assert.deepEqual(executions.map(e => e.execution.task), tasks.map(t => t.objective));
   assert.equal(executor.inputs.length, 2);
-  assert.ok(supervisor.inputs.flat().some(m => ToolMessage.isInstance(m) && m.tool_call_id === 'skip-a' && m.status === 'error'));
   assert.ok(executor.inputs[1].some(m => ToolMessage.isInstance(m) && m.text.includes('Repository inspected.')),
     'the next executor can read the previous delivery without copying it into its task');
   assert.ok(executor.inputs[1].some(m => m._getType() === 'system' && m.text.includes(executions[0].execution.delegationId)));
   const historicalCalls = supervisor.inputs.at(-1)!.flatMap(m => AIMessage.isInstance(m)
-    ? (m.tool_calls ?? []).filter(c => c.name === 'delegate_capability' && c.args.origin) : []);
+    ? (m.tool_calls ?? []).filter(c => c.name === 'delegate_capability') : []);
   assert.equal(historicalCalls.length, 2);
   assert.deepEqual(historicalCalls[1].args, executions[1].call.args);
   assert.deepEqual(result.runSupervisorState.plan.map(t => t.status), ['completed', 'completed']);

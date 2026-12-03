@@ -3,7 +3,7 @@ import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command } from '@langchain/langgraph';
 import { z } from 'zod';
 import { SupervisorDecisionError, type SupervisorControlContext } from '../controlContext';
-import { currentSupervisorTask, planQueueView, requirePlanGoal, updateSupervisorTask, type RunSupervisorState, type SupervisorAgentState } from '../state';
+import { currentSupervisorTask, requirePlanGoal, updateSupervisorTask, type RunSupervisorState, type SupervisorAgentState } from '../state';
 import { executionsForPlanItem } from '../../executionMessages';
 
 export const reviewCurrentSchema = z.object({
@@ -17,7 +17,7 @@ export function createReviewCurrentTool(context: SupervisorControlContext) {
     return new Command({ update: {
       runSupervisorState: state,
       messages: [new ToolMessage({ name: 'review_current', tool_call_id: runtime.toolCallId,
-        content: JSON.stringify(planQueueView(state)),
+        content: JSON.stringify({ plan: state }),
       })],
     } });
   }, {

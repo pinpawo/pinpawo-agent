@@ -282,7 +282,7 @@ export async function createDeterministicScenarioModel(): Promise<ScenarioModel 
         } else if (names.includes('submit_plan') || names.includes('review_current') || names.includes('delegate_capability')) {
           const step = supervisorStep++ % 4;
           if (step === 0) toolCall = { name: 'submit_plan', args: { tasks: [{ capability: 'general', objective: 'Read the synthetic cobalt record.' }] } };
-          else if (step === 1) toolCall = { name: 'delegate_capability', args: { selection: { source: 'plan', index: 0 }, briefing: 'Read the synthetic cobalt record with synthetic_lookup and report units and the exact receipt.' } };
+          else if (step === 1) toolCall = { name: 'delegate_capability', args: { briefing: 'Read the synthetic cobalt record with synthetic_lookup and report units and the exact receipt.' } };
           else if (step === 2) toolCall = { name: 'review_current', args: { completed: true, reason: 'The read-only lookup returned a synthetic record.' } };
           else {
             const delivery = [...input.messages].reverse().find(message => message.role === 'tool' && input.messages.some(item => item.tool_calls?.some(call => call.id === message.tool_call_id && call.function.name === 'delegate_capability')));

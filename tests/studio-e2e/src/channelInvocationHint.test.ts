@@ -53,11 +53,11 @@ test('a separate Channel hint reaches planning and Channel context is read befor
       { capability: 'channel_context', objective: 'Read current conversation background.' },
       { capability: 'review', objective: 'Review the requested evidence.' },
     ] }, 'plan');
-    if (index === 1) return call('delegate_capability', { selection: { source: 'plan', index: 0 }, briefing: 'Read the latest relevant Channel background.' }, 'read');
+    if (index === 1) return call('delegate_capability', { briefing: 'Read the latest relevant Channel background.' }, 'read');
     if (index === 2) { assert.equal(read, true); return call('review_current', { completed: true, reason: 'Background returned.' }, 'accept-context'); }
     if (index === 3) {
       assert.ok(messages.some(m => ToolMessage.isInstance(m) && m.name === 'delegate_capability' && m.text.includes(evidence)));
-      return call('delegate_capability', { selection: { source: 'plan', index: 1 }, briefing: 'Use the returned background to review the evidence.' }, 'review');
+      return call('delegate_capability', { briefing: 'Use the returned background to review the evidence.' }, 'review');
     }
     if (index === 4) { assert.equal(business, true); return call('review_current', { completed: true, reason: 'Review returned.' }, 'accept-review'); }
     assert.equal(index, 5);

@@ -137,7 +137,7 @@ test('capability handoff reaches Channel only through the selected final root re
         const run = Math.floor(index / 4), turn = index % 4;
         observeContext(messages, petId, turn < 2 ? 'supervisor-entry' : 'supervisor-boundary');
         if (turn === 0) return call('submit_plan', { tasks: [{ capability: 'studio_execution', objective: 'Produce a plan.' }] }, `plan-${run}`);
-        if (turn === 1) return call('delegate_capability', { selection: { source: 'plan', index: 0 }, briefing: 'Produce a plan with the chosen handoff.' }, `delegate-${run}`);
+        if (turn === 1) return call('delegate_capability', { briefing: 'Produce a plan with the chosen handoff.' }, `delegate-${run}`);
         const result = [...messages].reverse().find(message => ToolMessage.isInstance(message) && message.name === 'delegate_capability');
         assert.ok(result, 'the final responder receives the real Capability delivery');
         assert.equal(JSON.parse(result.text).delivery.text, privateDelivery);

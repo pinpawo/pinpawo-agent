@@ -2,12 +2,12 @@ import { ToolMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command } from '@langchain/langgraph';
 import { z } from 'zod';
-import { supervisorTaskSchema } from '../protocol';
+import { workItemSchema } from '../protocol';
 import { SupervisorDecisionError, identity, type SupervisorControlContext } from '../controlContext';
-import { currentSupervisorTask, planGoal, planQueueView, type RunSupervisorState, type SupervisorAgentState } from '../state';
+import { currentSupervisorTask, planGoal, type RunSupervisorState, type SupervisorAgentState } from '../state';
 
 export const submitPlanSchema = z.object({
-  tasks: z.array(supervisorTaskSchema).min(1).max(24),
+  tasks: z.array(workItemSchema).min(1).max(24),
 }).strict();
 
 export function createSubmitPlanTool(context: SupervisorControlContext) {
@@ -16,7 +16,7 @@ export function createSubmitPlanTool(context: SupervisorControlContext) {
     return new Command({ update: {
       runSupervisorState: state,
       messages: [new ToolMessage({ name: 'submit_plan', tool_call_id: runtime.toolCallId,
-        content: JSON.stringify(planQueueView(state)),
+        content: JSON.stringify({ plan: state }),
       })],
     } });
   }, {

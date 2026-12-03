@@ -8,7 +8,7 @@ import {
   RUN_SUPERVISOR_TURN_PROMPT,
 } from './templates/runSupervisorAgent.prompt';
 import { buildEntryResolvedGoalContext } from './context';
-import { planGoal, planQueueView } from '../runSupervisor/state';
+import { planGoal } from '../runSupervisor/state';
 import { buildCapabilityRoutingManifest } from './capabilityRoutingManifest';
 import { escapeXmlAttribute, indentXmlBlock, xmlTextBlock } from '../../../prompts/xml';
 import { buildInvocationHintContext } from '../../../prompts/invocationHint';
@@ -30,7 +30,7 @@ function buildCapabilityContext(
 }
 
 function buildSupervisionBoundary(input: RunSupervisorInput) {
-  return xmlTextBlock('supervisor_plan', JSON.stringify(planQueueView(input.state)));
+  return xmlTextBlock('supervisor_plan', JSON.stringify(input.state));
 }
 
 export function buildRunSupervisorAgentSystemPrompt(
@@ -39,7 +39,7 @@ export function buildRunSupervisorAgentSystemPrompt(
 ) {
   if (work === 'once') {
     return mode === 'entry'
-      ? 'You are Supervisor for one independent execution. Use the resolved user goal and available Capability catalog. If execution is needed, define its deliverable and choose a Capability with submit_work. Use the returned index to call delegate_capability with one selected item and a concise briefing.'
+      ? 'You are Supervisor for one independent execution. Use the resolved user goal and available Capability catalog. Prepare one independent task with submit_work: specify its capability, objective and complete briefing. Then call delegate_capability with no arguments to execute the submitted task.'
       : 'Use this run’s independent execution result to answer in the user’s language. Report unavailable execution or missing evidence. Use earlier messages for context only.';
   }
   return mode === 'entry'
@@ -67,7 +67,7 @@ export function buildRunSupervisorContextInput(
 export function buildRunSupervisorTurnInput(input: RunSupervisorInput) {
   if (input.work === 'once') return xmlTextBlock('invocation', input.mode === 'boundary'
     ? 'The independent execution has returned. Give the user the result or explain the missing delivery.'
-    : 'Submit independent work for the current goal, then explicitly select one candidate.');
+    : 'Prepare and delegate one task for the current goal.');
   const turnContext = xmlTextBlock('invocation', input.mode === 'entry'
     ? 'This run has no plan yet. Interpret the user request, then call submit_plan before any delegate_capability; delegations in earlier runs followed plans of their own and are not a pattern to repeat. Ask the user directly when only they can supply missing information, a choice or an authorization. Preserve established requirements unless the user requests a change.'
     : 'Keep the goal and its authorization scope. Adjust pending work, and calibrate adjustedGoal within that scope, when the latest user message or execution evidence warrants it. Ask the user before going beyond the goal.');

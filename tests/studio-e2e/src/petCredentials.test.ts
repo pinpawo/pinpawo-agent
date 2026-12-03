@@ -108,7 +108,7 @@ test('real graph review/resume injects the running Pet\'s credential only at She
     const supervisor = new ScriptedModel((messages, index) => {
       observe(messages);
       if (index === 0) return call('submit_plan', { tasks: [{ capability: 'general', objective: 'Run the credential check.' }] }, 'plan');
-      if (index === 1) return call('delegate_capability', { selection: { source: 'plan', index: 0 }, briefing: 'Run the credential check.' }, 'delegate');
+      if (index === 1) return call('delegate_capability', { briefing: 'Run the credential check.' }, 'delegate');
       const delivery = [...messages].reverse().find(message => ToolMessage.isInstance(message) && message.name === 'delegate_capability');
       assert.ok(delivery, 'the real capability delivery returns after resume');
       if (index === 2) return call('review_current', { completed: true, reason: 'Credential check completed.' }, 'review');

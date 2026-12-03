@@ -1,6 +1,6 @@
 import { z } from 'zod/v4';
 import { ReducedValue, StateSchema } from '@langchain/langgraph';
-import { workQueueView, type WorkItem } from './protocol';
+import type { IndependentWork } from './protocol';
 
 /** Supervisor owns goals and plan progress; execution results live in ToolMessages. */
 export const supervisorPlanItemSchema = z.object({
@@ -27,10 +27,6 @@ export const runSupervisorStateSchema = z.object({
 
 export type SupervisorPlanItem = z.infer<typeof supervisorPlanItemSchema>;
 export type RunSupervisorState = z.infer<typeof runSupervisorStateSchema>;
-
-export function planQueueView({ plan, ...facts }: RunSupervisorState) {
-  return { ...facts, ...workQueueView('plan', plan) };
-}
 
 export function currentSupervisorTask(state: RunSupervisorState): SupervisorPlanItem | null {
   return state.plan.find((task) => task.status !== 'completed' && task.status !== 'superseded') ?? null;
@@ -72,7 +68,8 @@ export function updateSupervisorTask(
 
 /** Native agent state; parallel detail reads merge while decisions replace plan facts. */
 export const supervisorAgentStateSchema = new StateSchema({
-  independentItems: z.array(supervisorPlanItemSchema.pick({ capability: true, objective: true })).default([]) as never,
+  independentWork: supervisorPlanItemSchema.pick({ capability: true, objective: true })
+    .extend({ briefing: z.string().min(1) }).nullable().default(null) as never,
   runSupervisorState: new ReducedValue<RunSupervisorState, RunSupervisorState>(runSupervisorStateSchema as never, {
     inputSchema: runSupervisorStateSchema as never, reducer: (_, next) => next,
   }),
@@ -83,6 +80,6 @@ export const supervisorAgentStateSchema = new StateSchema({
 export type SupervisorAgentState = {
   runSupervisorState: RunSupervisorState;
   disclosedCapabilityNames: string[];
-  /** Candidates are replaced by submit_work and never written to Root state. */
-  independentItems: readonly WorkItem[];
+  /** The submitted work and briefing are local to this invocation. */
+  independentWork: IndependentWork | null;
 };

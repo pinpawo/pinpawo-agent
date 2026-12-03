@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MAX_OBJECTIVE_CHARS, capabilityExecutionSnapshotSchema } from './protocol';
+import {
+  MAX_OBJECTIVE_CHARS, capabilityExecutionSnapshotSchema, delegateCapabilitySchema,
+  delegateOnceCapabilitySchema, submitWorkSchema,
+} from './protocol';
 import { submitPlanSchema } from './tools/submitPlanTool';
 import { adjustPlanSchema } from './tools/adjustPlanTool';
 import { reviewCurrentSchema } from './tools/reviewCurrentTool';
-import { delegateCapabilitySchema } from './protocol';
 
 test('control schemas describe plan, review, adjustment and explicit execution without persisted dispatch state', () => {
   const tasks = [{ capability: 'general', objective: 'Verify the change' }];
   for (const control of [
     { schema: submitPlanSchema, args: { tasks } },
-    { schema: delegateCapabilitySchema, args: { selection: { source: 'plan', index: 0 }, briefing: 'Execute current objective.' } },
+    { schema: delegateCapabilitySchema, args: { briefing: 'Execute current objective.' } },
     { schema: reviewCurrentSchema, args: { completed: false, reason: 'Missing verification' } },
     { schema: reviewCurrentSchema, args: { completed: true, reason: 'Verified' } },
     { schema: adjustPlanSchema, args: { adjustedGoal: 'Calibrated goal', reason: 'New request', currentTask: 'replace', tasks } },
@@ -32,6 +34,7 @@ test('control schemas reject unknown fields, empty tasks and invalid review valu
     { schema: delegateCapabilitySchema, args: { planItemId: 'model-selected-task' } },
     { schema: delegateCapabilitySchema, args: { briefing: ' ' } },
     { schema: delegateCapabilitySchema, args: { control: {}, execution: {} } },
+    { schema: delegateCapabilitySchema, args: { briefing: 'Verify.', selection: { source: 'plan', index: 1 } } },
   ]) assert.equal(control.schema.safeParse(control.args).success, false);
 });
 
@@ -46,7 +49,20 @@ test('plan objectives and delegation briefings have distinct schemas', () => {
   const tasks = [{ capability: 'general', objective: 'Verify the change' }];
   assert.deepEqual(submitPlanSchema.parse({ tasks }).tasks, tasks);
   assert.equal(submitPlanSchema.safeParse({ tasks: [{ ...tasks[0], briefing: 'Premature detail' }] }).success, false);
-  const args = { selection: { source: 'plan', index: 0 }, briefing: '  # Current work\nUse prior evidence.  ' };
+  const args = { briefing: '  # Current work\nUse prior evidence.  ' };
   assert.deepEqual(delegateCapabilitySchema.parse(args), args);
   assert.equal(delegateCapabilitySchema.safeParse({ ...args, capability: 'model-selected' }).success, false);
+});
+
+test('Once submits one complete item and delegates without model-supplied arguments', () => {
+  const briefing = '  # Current work\nPreserve the original evidence.  ';
+  const work = { capability: 'general', objective: 'Verify the change', briefing };
+  assert.deepEqual(submitWorkSchema.parse(work), work);
+  assert.deepEqual(delegateOnceCapabilitySchema.parse({}), {});
+  for (const args of [{ ...work, briefing: ' \n ' }, { ...work, planItemId: 'external' }, { items: [work] }]) {
+    assert.equal(submitWorkSchema.safeParse(args).success, false);
+  }
+  for (const args of [{ briefing }, { selection: { source: 'independent', index: 0 } }, work]) {
+    assert.equal(delegateOnceCapabilitySchema.safeParse(args).success, false);
+  }
 });

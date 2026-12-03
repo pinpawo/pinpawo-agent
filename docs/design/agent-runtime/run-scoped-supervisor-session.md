@@ -171,12 +171,10 @@ task 是计划任务，delegation 是一次工具调用的执行身份。Supervi
 
 ### 工具职责
 
-Supervisor 从 `runSupervisor/tools/` 显式注册模型工具。三个计划工具用本地 Command 更新本次 LangGraph state，
-并返回模型可读的计划事实。
+Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 按本轮工作方式装配。Plan 工具在本地更新计划；Once 的 `submit_work` 只保存本次调用的一份独立工作。两者都把已经确定的 `WorkItem` 随原生 `delegate_capability` 调用交给 Root。
 
-Supervisor 的 `tools/delegateCapabilityTool.ts` 解析选项，将工作绑定到原生调用，通过 Command.PARENT 提交给 Root。
-Root 的 `runtime/executeSelectedWorkTool.ts` 注册同名工具，复核授权并执行已绑定的工作。两端沿用同一个原生调用 ID。
-`controlMiddleware.ts` 处理串行约束和通用错误回执。`workMessages.ts` 保留消息的可见性与身份。
+`tools/delegateCapabilityTool.ts` 返回 `Command.PARENT`，让 Root 的 `runtime/executeSelectedWorkTool.ts` 执行 `SelectedWork`，并用原调用 ID 提交结果。
+`controlMiddleware` 负责串行约束和通用错误回执，`workMessages` 标注消息身份及可见范围。
 
 本次调整依据 [Studio E2E #803](https://github.com/pinpawo/pinpawo-agent/issues/803)：
 验收与下一步行动分离，由 Supervisor 模型在工具结果返回后继续决定。
@@ -186,7 +184,8 @@ Root 的 `runtime/executeSelectedWorkTool.ts` 注册同名工具，复核授权�
 | `submit_plan` | 建立计划，返回计划事实；不派发执行 |
 | `review_current` | 验收当前交付或记录需要补做，返回更新后的计划；不要求 reply，不派发执行 |
 | `adjust_plan` | 调整未完成计划并保留已完成进度，返回计划事实；不派发执行 |
-| `delegate_capability` | 模型为当前项提供 briefing；运行时注入身份并交接给 Root |
+| `submit_work` | Once 提交 capability、objective、briefing，等待显式委派 |
+| `delegate_capability` | Plan 用本次 briefing 委派首个待处理项。Once 用空参数委派已提交的工作 |
 | `capability_details` | 返回能力详情，继续模型循环 |
 
 控制工具均不使用 `returnDirect`。模型可以连续调整、验收，之后选择执行、提问或
@@ -217,10 +216,7 @@ schema 与业务约束校验。无交付验收、非法能力等可纠正的决�
 内部工具读取最新 state 并通过 Command 更新它，在 ToolMessage 中返回计划事实供模型决策。
 这份 state 仅属于本次 invoke；不创建另一套持久会话、proposal 或 nextExecution 槽。
 
-invoke 结束时，Root 接收工具更新后的最终计划 state，并验证交接身份。无论模型最终选择执行还是
-自然回复，都提交计划更新与工作消息。执行时将 Supervisor 的 `delegate_capability`
-请求交接为主会话记录，保持模型原始参数并规范化调用 ID；briefing 放入运行时执行快照，不创建第二条
-调用。执行快照写入内部元数据，Capability 仍在 Root 节点执行并返回实际结果。
+委派时，Supervisor 将 `SelectedWork` 写入原调用参数，并随交接提交已发生的计划变更和披露。Root 复核授权、执行，将实际结果写入配对的 ToolMessage。Once 只交出本次工作，旧计划保留。普通结果经原结算边界回到 Supervisor，Plan 可继续验收或调整，Once 根据本次回执回复。
 
 ```text
 Supervisor: review_current → ToolMessage(更新后的计划)

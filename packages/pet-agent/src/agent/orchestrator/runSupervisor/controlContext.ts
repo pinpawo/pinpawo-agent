@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { BaseMessage } from '@langchain/core/messages';
-import { planQueueView, type RunSupervisorState } from './state';
+import { currentSupervisorTask, type RunSupervisorState } from './state';
 
 export type SupervisorControlContext = {
   state: RunSupervisorState;
@@ -16,10 +16,8 @@ export type SupervisorControlContext = {
 /** A valid tool call whose requested transition is not available in the current plan. */
 export class SupervisorDecisionError extends Error {}
 
-export function planDecisionFeedback(state: RunSupervisorState, error: string): string {
-  const plan = planQueueView(state);
-  const currentTask = plan.items.find(({ status }) => status === 'pending') ?? null;
-  return JSON.stringify({ error, currentTask, plan });
+export function planDecisionFeedback(plan: RunSupervisorState, error: string): string {
+  return JSON.stringify({ error, currentTask: currentSupervisorTask(plan), plan });
 }
 
 export function identity(kind: string, ...parts: string[]) {

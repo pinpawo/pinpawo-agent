@@ -7,30 +7,16 @@ import { DELEGATE_CAPABILITY_TOOL_NAME } from '../../executionMessages';
 import { mergeCapabilityDisclosure } from '../capabilityDisclosure';
 import { SupervisorDecisionError, type SupervisorControlContext } from '../controlContext';
 import { supervisorControlContext } from '../input';
-import { delegateCapabilitySchema, type DelegateCapabilityArgs, type SelectedWork } from '../protocol';
+import { delegateCapabilitySchema, delegateOnceCapabilitySchema, type SelectedWork } from '../protocol';
 import type { RunSupervisorInput } from '../runner';
-import { acceptanceGoal, currentSupervisorTask, type SupervisorAgentState } from '../state';
+import { acceptanceGoal, currentSupervisorTask, type RunSupervisorState, type SupervisorAgentState } from '../state';
 import { supervisorWorkMessages } from '../workMessages';
 
-export function selectWork(input: Pick<RunSupervisorInput, 'work' | 'userRequest' | 'catalog'>,
-  state: Pick<SupervisorAgentState, 'runSupervisorState' | 'independentItems'>,
-  { selection, briefing }: DelegateCapabilityArgs): SelectedWork {
-  if (input.work === 'once') {
-    if (selection.source !== 'independent') throw new SupervisorDecisionError('Select an independent item for this invocation.');
-    const item = state.independentItems[selection.index];
-    if (!item) throw new SupervisorDecisionError('Submit work and select an existing independent item index.');
-    return { item, goal: input.userRequest, briefing, origin: { source: 'independent' } };
-  }
-  if (selection.source !== 'plan') throw new SupervisorDecisionError('Select a plan item for this invocation.');
-  const plan = state.runSupervisorState;
+export function selectPlanWork(plan: RunSupervisorState, allowedCapabilityNames: readonly string[], briefing: string): SelectedWork {
   const current = currentSupervisorTask(plan);
   if (!current) throw new SupervisorDecisionError('There is no planned task to execute.');
-  const item = plan.plan[selection.index];
-  if (item !== current) {
-    throw new SupervisorDecisionError('Select the index of the current pending plan item.');
-  }
-  const { capability, objective, id: planItemId } = item;
-  if (!input.catalog.capabilityNames.includes(capability)) throw new SupervisorDecisionError('Capability is no longer available.');
+  const { capability, objective, id: planItemId } = current;
+  if (!allowedCapabilityNames.includes(capability)) throw new SupervisorDecisionError('Capability is no longer available.');
   return { item: { capability, objective }, goal: acceptanceGoal(plan), briefing, origin: { source: 'plan', planItemId } };
 }
 
@@ -56,8 +42,8 @@ export function delegationMessages(context: SupervisorControlContext, messages: 
         && 'index' in block && block.index === streamIndex));
   }
   const { tool_calls: _rawToolCalls, ...additional_kwargs } = request.additional_kwargs;
-  // Copy message fields, not LangChain's internal constructor arguments,
-  // which still contain the original selection when the message is serialized.
+  // Copy message fields so serialized constructor arguments contain only the
+  // resolved work and preserved message metadata.
   records[records.length - 1] = new AIMessage({
     id: request.id,
     name: request.name,
@@ -71,22 +57,42 @@ export function delegationMessages(context: SupervisorControlContext, messages: 
   return records;
 }
 
-/** Select one entry. Root sees the resolved execution arguments, not an index. */
+type DelegationRuntime = ToolRuntime<SupervisorAgentState & { messages: BaseMessage[] }>;
+
+/** Bind the current work to the original native call and send it to Root. */
 export function createDelegateCapabilityTool(input: RunSupervisorInput, messageCount: number) {
-  return tool((args, runtime: ToolRuntime<SupervisorAgentState & { messages: BaseMessage[] }>) => {
+  const handoff = (runtime: DelegationRuntime, work: SelectedWork) => {
     const state = runtime.state;
-    const work = selectWork(input, state, args);
+    const fromPlan = work.origin.source === 'plan';
     return new Command({ graph: Command.PARENT, goto: 'capability', update: {
-      ...(input.work === 'plan' && !isDeepStrictEqual(state.runSupervisorState, input.state)
+      ...(fromPlan && !isDeepStrictEqual(state.runSupervisorState, input.state)
         ? { runSupervisorState: state.runSupervisorState } : {}),
       runCapabilityDisclosure: mergeCapabilityDisclosure(input.capabilityDisclosure, state.disclosedCapabilityNames),
-      // Independent candidates and their submit_work ToolMessages are local.
-      // Only the selected native call is needed at the Root boundary.
+      // The independent submission and its confirmation stay local.
       messages: delegationMessages(supervisorControlContext(input),
-        state.messages.slice(input.work === 'once' ? -1 : messageCount), work, runtime.toolCallId),
+        state.messages.slice(fromPlan ? messageCount : -1), work, runtime.toolCallId),
     } });
+  };
+  const options = { name: DELEGATE_CAPABILITY_TOOL_NAME, verboseParsingErrors: true };
+
+  if (input.work === 'once') {
+    return tool((_args, runtime: DelegationRuntime) => {
+      const work = runtime.state.independentWork;
+      if (!work) throw new SupervisorDecisionError('Call submit_work before delegating independent work.');
+      const { capability, objective, briefing } = work;
+      return handoff(runtime, { item: { capability, objective }, goal: input.userRequest, briefing, origin: { source: 'independent' } });
+    }, {
+      ...options,
+      schema: delegateOnceCapabilitySchema,
+      description: 'Execute the independent work already prepared with submit_work.',
+    });
+  }
+
+  return tool(({ briefing }, runtime: DelegationRuntime) => {
+    return handoff(runtime, selectPlanWork(runtime.state.runSupervisorState, input.catalog.capabilityNames, briefing));
   }, {
-    name: DELEGATE_CAPABILITY_TOOL_NAME, schema: delegateCapabilitySchema, verboseParsingErrors: true,
-    description: 'Select one item by its source and zero-based index, write its briefing, and hand off execution.',
+    ...options,
+    schema: delegateCapabilitySchema,
+    description: 'Brief the current pending plan item and hand it off for execution.',
   });
 }

@@ -1,26 +1,26 @@
 import { ToolMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command } from '@langchain/langgraph';
-import { z } from 'zod';
 import { SupervisorDecisionError } from '../controlContext';
-import { supervisorTaskSchema, workQueueView } from '../protocol';
+import { submitWorkSchema } from '../protocol';
 import type { SupervisorAgentState } from '../state';
 
 export function createSubmitWorkTool(allowedCapabilityNames: readonly string[]) {
-  return tool(({ items }, runtime: ToolRuntime<SupervisorAgentState>) => {
-    if (items.some(({ capability }) => !allowedCapabilityNames.includes(capability))) {
+  return tool((work, runtime: ToolRuntime<SupervisorAgentState>) => {
+    if (!allowedCapabilityNames.includes(work.capability)) {
       throw new SupervisorDecisionError('Work selects a capability outside the current catalog.');
     }
     return new Command({ update: {
-      independentItems: items,
+      independentWork: work,
       messages: [new ToolMessage({
         name: 'submit_work', tool_call_id: runtime.toolCallId,
-        content: JSON.stringify(workQueueView('independent', items)),
+        content: JSON.stringify(work),
       })],
     } });
   }, {
     name: 'submit_work',
-    schema: z.object({ items: z.array(supervisorTaskSchema).min(1).max(24) }).strict(),
-    description: 'Define this invocation’s independent work candidates. Usually submit one item. The list replaces previous unselected candidates; it does not start execution or change a plan.',
+    schema: submitWorkSchema,
+    verboseParsingErrors: true,
+    description: 'Prepare one independent work item and its full briefing for this invocation. Then call delegate_capability to execute it.',
   });
 }

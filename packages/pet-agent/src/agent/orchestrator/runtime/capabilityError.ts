@@ -1,12 +1,12 @@
 import { AIMessage } from '@langchain/core/messages';
 import { Command, type NodeError } from '@langchain/langgraph';
 import type { OrchestratorStateType } from '../state';
-import { planDecisionFeedback, SupervisorDecisionError } from '../runSupervisor/controlContext';
+import { planDecisionFeedback } from '../runSupervisor/controlContext';
 import type { SelectedWork } from '../runSupervisor/protocol';
 import { createRejectedCapabilityExecutionMessage } from '../executionMessages';
 
 /** Root rechecks availability using the already validated execution origin. */
-export class CapabilityUnavailableError extends SupervisorDecisionError {
+export class CapabilityUnavailableError extends Error {
   constructor(readonly origin: SelectedWork['origin']) {
     super('Capability is no longer available.');
   }

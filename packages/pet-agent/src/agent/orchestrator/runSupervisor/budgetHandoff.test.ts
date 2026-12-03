@@ -1,4 +1,3 @@
-import { withPlanSelection } from './testing';
 import { createContextCompactionMessage } from '../contextCompaction';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -24,10 +23,10 @@ class ScriptedModel extends BaseChatModel {
   constructor(private readonly responses: AIMessage[]) { super({}); }
   _llmType() { return 'budget-handoff-script'; }
   bindTools() { return this; }
-  async _generate(messages: BaseMessage[]) {
+  async _generate() {
     const message = this.responses[this.index++];
     if (!message) throw new Error('Unexpected Supervisor invocation');
-    return { generations: [{ message: withPlanSelection(message, messages), text: message.text }] };
+    return { generations: [{ message, text: message.text }] };
   }
 }
 
@@ -48,7 +47,7 @@ class BudgetExecutor extends BaseChatModel {
       && message.name === 'runtime_budget_status' && JSON.parse(message.text).phase === 'finalize');
     const message = finalNotice ? new AIMessage('Inspection partially complete; verification remains.')
       : turn <= 100 ? call('probe', {}, `probe-${turn}`) : new AIMessage('Verification complete.');
-    return { generations: [{ message: withPlanSelection(message, messages), text: message.text }] };
+    return { generations: [{ message, text: message.text }] };
   }
 }
 
@@ -185,7 +184,7 @@ class ContextBudgetExecutor extends BaseChatModel {
       assert.equal(turn, 3, 'continuation needs one final model call and no separate summarizer');
       message = new AIMessage('Verification complete.');
     }
-    return { generations: [{ message: withPlanSelection(message, messages), text: message.text }] };
+    return { generations: [{ message, text: message.text }] };
   }
 }
 

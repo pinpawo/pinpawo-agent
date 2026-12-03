@@ -31,6 +31,19 @@ independent items    无序，显式指定 index      ─┴─→ Supervisor �
 独立队列描述本轮可选项，不承诺存下所有未选项或自动做完它们。需要跨轮推进的多步工作仍走计划。
 这两个队列在 Agent 内部，不是 Studio Dispatch 队列，不改 Host、TUI 或 Studio 协议。
 
+## 正常路径与执行中切换
+
+| 场景 | 流程 | 结束后的状态 |
+| --- | --- | --- |
+| 新计划 | Entry → `plan_request` → Supervisor `submit_plan` → 选计划当前项 → `delegate_capability` → Supervisor 验收 | 保留所验收的进度；需要时按计划推进下一项。 |
+| 一次性任务（第二阶段） | Entry → `delegate_once` → Supervisor 选本轮独立项 → 同一 `delegate_capability` → Supervisor 交付 | 本轮结束，不提交计划，不验收或推进旧计划。 |
+| **Plan → Once** | 显式打断当前 run → 等结算 → 新输入进入 Entry → `delegate_once` | 旧计划和已验收项保留，打断项不会被标为已完成。Once 不自动续旧计划；之后明确 `continue` 时才重新评估计划当前项。 |
+| **Once → Plan** | 显式打断当前 run → 等结算 → 新输入进入 Entry → `plan_request` 或 `continue` | Once 不形成待恢复任务。新目标走现有新建计划路径；明确继续原计划则复用它，不因为 Once 被取消而重建。 |
+
+**切换不是在同一个 run 里换队列。** 复用[现有新输入、取消与结算边界](incoming-input-boundary.md)。普通新消息不等于立即取消；确实要求打断时才走现有显式取消入口。当前 run 未结算时，不启动同一 Session 的下一轮。若已有原生审批等待，则按现有规则处理，普通新输入不能绕过它。双队列不实现另一套 stop、pause 或 resume。
+
+停止不撤销已发生的工具副作用。旧轮次已经产生的真实交付保留原归属；未确认的动作不能当作完成，也不能因切换自动重放。旧轮次的结果不能当成新轮次的验收依据，或在后台推动另一个队列。
+
 ## 推进计划
 
 ### 1. 先让两种来源都经过真实 Supervisor
@@ -49,6 +62,8 @@ independent items    无序，显式指定 index      ─┴─→ Supervisor �
 ### 2. 再从 Entry 接一次性委派
 
 在第一阶段过审并合并后，另开 PR。Entry 的 `delegate_once` 只把本轮意图交给 Supervisor，不直接执行 Capability，也不提交单项临时计划。直接回答、`plan_request`、`continue` 保持现有职责。真实模型 eval 要覆盖一次执行、原计划继续、多步新计划、拒绝或取消审批，验证已有 Reviewer 场景也能经过明确的入口和正常回程。
+
+验收两个方向各一次：在第一项工作仍在执行时发出显式打断。记录旧 run 结算与新 run 进入 Entry 的先后；确认一次性任务不被自动续跑，旧计划不被误验收，新计划不读取旧调用作验收依据。另用普通新消息验证不会触发立即取消。
 
 上线前在测试 Host 走完整链路。若要切换仍有旧版待审批的 Host，先确认并处理它们，不假设旧版等待现场能由新版本续跑。
 

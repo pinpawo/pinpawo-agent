@@ -94,6 +94,7 @@ async function createWorkdirModel() {
             tasks: [{ capability: 'general', objective: 'Read marker.txt with view_file_chunk.' }],
           } };
           else if (!resultOf('delegate_capability')) call = { name: 'delegate_capability', args: {
+            selection: { source: 'plan', index: 0 },
             briefing: 'Read the relative marker.txt file with view_file_chunk. Return its exact contents.',
           } };
           else if (!resultOf('review_current')) call = { name: 'review_current', args: {

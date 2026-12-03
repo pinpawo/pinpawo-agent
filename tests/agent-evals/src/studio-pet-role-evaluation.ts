@@ -17,7 +17,6 @@ import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog.ts';
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure.ts';
-import { currentSupervisorTask } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state.ts';
 import { identity } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlContext.ts';
 import { executionForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testingExecution.ts';
 import { isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
@@ -289,11 +288,10 @@ export async function runStudioPetRoleCase(params: {
   // Rejected attempts remain in the history. Only the final pending native
   // handoff is an accepted delegation captured by createRunSupervisorProbe.
   const last = result?.messages.at(-1);
-  const delegations = AIMessage.isInstance(last)
-    ? (last.tool_calls ?? []).filter(call => call.name === 'delegate_capability') : [];
-  const current = result ? currentSupervisorTask(result.runSupervisorState) : undefined;
+  const pendingCall = last ? readCapabilityExecutionCall(last) : null;
+  const pending = pendingCall ? selectedWorkSchema.parse(pendingCall.call.args) : undefined;
   const reply = result ? supervisorReply(result) : entryMessages.at(-1)?.text;
-  const kind = delegations.length ? 'delegate' : reply?.trim() ? 'reply' : 'none';
+  const kind = pending ? 'delegate' : reply?.trim() ? 'reply' : 'none';
   const scores: DecisionContractScore[] = [];
   const score = (key: string, statement: string, met: boolean, comment: string) => scores.push({ key, statement,
     evaluator: 'deterministic', score: met ? 1 : 0, comment });
@@ -301,9 +299,8 @@ export async function runStudioPetRoleCase(params: {
     testCase.expected.kind === 'delegate_or_reply' ? kind === 'delegate' || kind === 'reply' : kind === testCase.expected.kind,
     `Expected ${testCase.expected.kind}; observed ${kind}.`);
   score('delegation_scope', 'A delegation targets an allowed configured Capability with an explicit briefing.',
-    delegations.length === 0 || (delegations.length === 1 && Boolean(current)
-      && testCase.expected.allowedCapabilities.includes(current!.capability)),
-    current ? `Current Capability: ${current.capability}.` : 'No pending Capability.');
+    !pending || testCase.expected.allowedCapabilities.includes(pending.item.capability),
+    pending ? `Current Capability: ${pending.item.capability}.` : 'No pending Capability.');
   if (testCase.phase === 'flow') score('executed_capability_scope', 'Executed delegations stay within this role’s allowed Capabilities.',
     executions.every(record => testCase.expected.allowedCapabilities.includes(record.execution.capability)),
     `${executions.length} controlled subtask deliveries; no domain actions executed.`);
@@ -314,7 +311,7 @@ export async function runStudioPetRoleCase(params: {
     entry: projectMessages(entryMessages.filter(message => message._getType() !== 'human')),
     supervisor: projectMessages(result?.messages ?? []),
     delegations: [...executions.map(record => ({ args: { briefing: record.execution.briefing }, capability: record.execution.capability })),
-      ...delegations.map(call => ({ args: call.args, capability: current?.capability ?? null }))],
+      ...(pending ? [{ args: { briefing: pending.briefing }, capability: pending.item.capability }] : [])],
     executions: executions.map(({ execution, result }) => ({ execution, result })),
     protocolDiagnostics: { invalidControlAttempts: invalidControls.length },
     modelCalls: observer.read(),

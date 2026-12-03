@@ -115,6 +115,8 @@ flowchart TD
 
 **需要特别拆开的是 `runSupervisorState.runId` 的两个用途。** [`readSupervisorMode`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/input.ts) 用它判断首次进入还是回程，Root 的回复与[可纠正错误出口](../../../packages/pet-agent/src/agent/orchestrator/runtime/capabilityError.ts) 也会盖这个标记。Once 不能借用这些通用写回去改旧计划的归属。建议把「首次进入/本次委派回程」作为现有图交接传入的本轮事实（回程可用本次已配对的结构化结果），只在现有 Plan 路径写计划快照。Once 的正常回复、无交付、可纠正错误和取消都要对比完整旧快照，不能只比较 `plan` 数组。
 
+**压缩保留本次待交付的调用和结果。** [现有压缩器](../../../packages/pet-agent/src/agent/orchestrator/contextCompaction.ts) 对未完成计划项按 ID 保留证据。Once 没有计划项 ID；如果回程触发压缩，仍须让本次已经结算的调用与结果成对保留到回复完成。通过现有压缩入口保护这一次调用，不新增判断阈值，也不为保留结果造一个计划项。
+
 代码层面先做这条链路所需的收口，不顺手改 `review_current` 的验收条件、预算上限、附件协议或全局消息反推（[另案 #1127](https://github.com/pinpawo/pinpawo-agent/issues/1127)）。不增加调度 middleware、兼容分支或第二套状态机。如果交接必须新增持久状态才能成立，先把原因带回评审，不默默加一个新字段。
 
 ## 推进计划
@@ -138,6 +140,8 @@ flowchart TD
 在第一阶段过审并合并后，另开 PR。Entry 的 `delegate_once` 只把本轮意图交给 Supervisor，不直接执行 Capability，也不提交单项临时计划。直接回答、`plan_request`、`continue` 保持现有职责。真实模型 eval 要覆盖一次执行、原计划继续、多步新计划、拒绝或取消审批，验证已有 Reviewer 场景也能经过明确的入口和正常回程。
 
 验收两个方向各一次：在第一项工作仍在执行时发出显式打断。记录旧 run 结算与新 run 进入 Entry 的先后；确认 Once 不被自动续跑，切换不替旧计划验收，新计划不拿旧调用当验收依据。另用普通新消息验证不会触发立即取消。
+
+补一个跨轮附件回归：Plan run A 在验收前已返回文件 A，显式打断后 Once run B 交付文件 B；再显式 `continue` 同一计划项，run C 用 A 的返回结果验收而不重跑。B 的回复只带文件 B，文件 A 留在 A 的原调用记录；按现有本轮附件规则，C 不自动重挂文件 A。验收只推进这一个计划项。
 
 - **结果先返回，验收还没发生：** Plan 项返回结果后、验收前被打断 → Once 完成 → 用户显式 `continue`。按原计划项身份验收，原工具只执行一次。夹带一个附件，分别验证旧 Session 仍可看原交付、Once 不误带旧附件；记录续跑回复是否带回，不把附件呈现和计划验收混为一谈。
 - **打断与原生审批同时发生：** 复用 Host 的现有回归。若旧 run 已留下审批，审批仍关联原 dispatch；下一条同 Session 输入等待，不跳过审批，也不重复执行。此项只验证既有边界，不改审批机制。

@@ -31,7 +31,7 @@ export function closureInput(example: ClosureExample, id: string): RunSupervisor
   ] : input.messages };
 }
 export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorResult, expected: ClosureExpected) {
-  const accepted = result;
+  if (result.work !== 'plan') throw new Error('Delivery closure evaluation requires a Plan result.');
   const dispatch = result.messages.map(readCapabilityExecutionCall).find(record => record !== null);
   const execution = dispatch
     ? executionForFixture(selectedWorkSchema.parse(dispatch.call.args), input.runId, dispatch.call.id!) : null;
@@ -41,11 +41,11 @@ export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorRes
     && m.name === 'adjust_plan' && m.status !== 'error').map(m => (m as ToolMessage).tool_call_id));
   const adjustments = adjustmentCalls.filter(c => c.id && successfulAdjustments.has(c.id)).length;
   const completed = input.state.plan.filter(t => t.status === 'completed');
-  const reintroducedCompleted = accepted.runSupervisorState.plan.some(t => t.status === 'pending'
+  const reintroducedCompleted = result.runSupervisorState.plan.some(t => t.status === 'pending'
     && completed.some(old => old.capability === t.capability && old.objective === t.objective));
   return { passed: actual === expected.action && !reintroducedCompleted
       && (expected.maxAdjustments === undefined || adjustments <= expected.maxAdjustments),
     actual, expected: expected.action, adjustments, adjustmentAttempts: adjustmentCalls.length, maxAdjustments: expected.maxAdjustments, reintroducedCompleted,
-    plan: accepted.runSupervisorState.plan, reply: supervisorReply(result),
+    plan: result.runSupervisorState.plan, reply: supervisorReply(result),
     dispatch: execution };
 }

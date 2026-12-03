@@ -41,7 +41,7 @@ test('ask scenarios pass when nothing is delegated', () => {
 });
 
 test('baselines swap exactly the shipped Entry guidance or invocation', () => {
-  const role = new SystemMessage({ content: [{ type: 'text', text: buildRunSupervisorAgentSystemPrompt('entry') }] });
+  const role = new SystemMessage({ content: [{ type: 'text', text: buildRunSupervisorAgentSystemPrompt('entry', 'plan') }] });
   const scenario = planFirstScenarios(0)[0];
   const turn = new HumanMessage(buildRunSupervisorTurnInput(planFirstInput(scenario, 'baseline')));
   assert.match(turn.content as string, /This run has no plan yet/);

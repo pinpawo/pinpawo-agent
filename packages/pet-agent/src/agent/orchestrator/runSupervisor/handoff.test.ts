@@ -190,7 +190,8 @@ test('unfinished task resumes in a new run from Root evidence, not the old Super
   assert.deepEqual(entryRoutingRecords(messages), [], 'Supervisor sees neither previous plan_request nor current continue');
   const planFacts = messages.at(-1)?.text.match(/<supervisor_plan>\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*<\/supervisor_plan>/)?.[1];
   assert.ok(planFacts);
-  assert.deepEqual(JSON.parse(planFacts), second.runSupervisorState);
+  const { plan, ...facts } = second.runSupervisorState;
+  assert.deepEqual(JSON.parse(planFacts), { ...facts, source: 'plan', items: [{ ...plan[0], index: 0 }] });
   const routing = entryRoutingRecords(second.messages);
   assert.deepEqual(routing.slice(0, 2).map(message => message.toDict()), entryRoutingRecords(first.messages).map(message => message.toDict()));
   const [callToContinue, continueReceipt] = routing.slice(2);

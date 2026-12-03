@@ -1,6 +1,6 @@
 import { z } from 'zod/v4';
 import { ReducedValue, StateSchema } from '@langchain/langgraph';
-import type { WorkItem } from './protocol';
+import { workQueueView, type WorkItem } from './protocol';
 
 /** Supervisor owns goals and plan progress; execution results live in ToolMessages. */
 export const supervisorPlanItemSchema = z.object({
@@ -27,6 +27,10 @@ export const runSupervisorStateSchema = z.object({
 
 export type SupervisorPlanItem = z.infer<typeof supervisorPlanItemSchema>;
 export type RunSupervisorState = z.infer<typeof runSupervisorStateSchema>;
+
+export function planQueueView({ plan, ...facts }: RunSupervisorState) {
+  return { ...facts, ...workQueueView('plan', plan) };
+}
 
 export function currentSupervisorTask(state: RunSupervisorState): SupervisorPlanItem | null {
   return state.plan.find((task) => task.status !== 'completed' && task.status !== 'superseded') ?? null;
@@ -79,5 +83,6 @@ export const supervisorAgentStateSchema = new StateSchema({
 export type SupervisorAgentState = {
   runSupervisorState: RunSupervisorState;
   disclosedCapabilityNames: string[];
-  independentItems: WorkItem[];
+  /** Candidates are replaced by submit_work and never written to Root state. */
+  independentItems: readonly WorkItem[];
 };

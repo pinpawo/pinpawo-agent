@@ -15,14 +15,22 @@ export function isSupervisorControlTool(name: string): boolean {
 
 export type WorkItem = z.infer<typeof supervisorTaskSchema>;
 
+const queueSelectionSchema = z.object({
+  source: z.enum(['plan', 'independent']),
+  index: z.number().int().nonnegative(),
+}).strict();
+export type QueueSelection = z.infer<typeof queueSelectionSchema>;
+
 export const delegateCapabilitySchema = z.object({
-  selection: z.object({
-    source: z.enum(['plan', 'independent']),
-    index: z.number().int().nonnegative(),
-  }).strict(),
+  selection: queueSelectionSchema,
   briefing: z.string().refine(text => text.trim().length > 0).describe('Instructions for this item: reusable conclusions, remaining work and constraints.'),
 }).strict();
 export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;
+
+/** Model-facing indexes always refer to positions in the full source queue. */
+export function workQueueView<T extends WorkItem>(source: QueueSelection['source'], items: readonly T[]) {
+  return { source, items: items.map((item, index) => ({ ...item, index })) };
+}
 
 export const selectedWorkSchema = z.object({
   item: supervisorTaskSchema,

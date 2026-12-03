@@ -118,7 +118,7 @@ export function buildStudioPetBoundaryInput(testCase: StudioPetRoleCase, catalog
   const execution = executionForFixture(work, runId, callId);
   const delegationId = execution.delegationId;
   return {
-    mode: 'boundary', inputId: opaque('boundary'), ...metadata, userRequest: boundary.goal,
+    work: 'plan', mode: 'boundary', inputId: opaque('boundary'), ...metadata, userRequest: boundary.goal,
     catalog,
     capabilityDisclosure: createCapabilityDisclosureState({ catalog, seedCapabilityNames: boundary.disclosedCapabilities ?? [] }),
     state,
@@ -228,7 +228,7 @@ export async function runStudioPetRoleCase(params: {
   const contextHash = createHash('sha256').update(JSON.stringify({ evidence, config: context.config, flow: testCase.flow })).digest('hex');
   let input: RunSupervisorInput | undefined;
   let entryMessages: BaseMessage[] = [];
-  let result: RunSupervisorResult | undefined;
+  let result: Extract<RunSupervisorResult, { work: 'plan' }> | undefined;
   let goal: string | null = null;
   let executions: ReturnType<typeof readCapabilityExecutions> = [];
   try {
@@ -262,7 +262,7 @@ export async function runStudioPetRoleCase(params: {
       // The graph captures raw user input before Entry. It becomes a model-set
       // goal only after Entry actually hands off to Supervisor.
       goal = flow.runSupervisorState.runId === flow.runId ? flow.runUserRequest : null;
-      result = { messages: flow.messages, runSupervisorState: flow.runSupervisorState,
+      result = { work: 'plan', messages: flow.messages, runSupervisorState: flow.runSupervisorState,
         capabilityDisclosure: flow.runCapabilityDisclosure ?? createCapabilityDisclosureState({ catalog: context.catalog }) };
       executions = readCapabilityExecutions(flow.messages);
     }

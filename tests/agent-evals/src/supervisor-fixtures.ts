@@ -42,6 +42,7 @@ export function supervisorFixture(params: {
   const capability = params.capability ?? 'general';
   const messages = [new HumanMessage(params.goal)];
   const input: RunSupervisorInput = {
+    work: 'plan',
     mode: params.task ? 'boundary' : 'entry',
     inputId: `${params.task ? 'boundary' : 'entry'}:${params.runId}`,
     runId: params.runId, taskId: params.runId, userRequest: params.goal, messages,

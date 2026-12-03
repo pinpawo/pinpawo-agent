@@ -1,8 +1,7 @@
 import { AIMessage } from '@langchain/core/messages';
 import { Command, type NodeError } from '@langchain/langgraph';
 import type { OrchestratorStateType } from '../state';
-import { CapabilityUnavailableError } from '../runSupervisor/controlContext';
-import { currentSupervisorTask } from '../runSupervisor/state';
+import { CapabilityUnavailableError, planDecisionFeedback } from '../runSupervisor/controlContext';
 import { createRejectedCapabilityExecutionMessage } from '../executionMessages';
 
 /** Recover only correctable tool errors; other failures use Root termination. */
@@ -19,7 +18,7 @@ export function recoverCapabilityError(state: OrchestratorStateType, { error }: 
   return new Command({ goto: 'runSupervisor', update: {
     messages: [createRejectedCapabilityExecutionMessage({
       callId: call.id!,
-      content: independent ? error.message : JSON.stringify({ error: error.message, currentTask: currentSupervisorTask(plan), plan }),
+      content: independent ? error.message : planDecisionFeedback(plan, error.message),
       ...(independent ? { independent: true as const } : {}),
       metadata: { runId: state.runId, taskId: state.taskId },
     })],

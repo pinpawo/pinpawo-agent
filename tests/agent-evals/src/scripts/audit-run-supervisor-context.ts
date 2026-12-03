@@ -1,4 +1,3 @@
-import { FakeListChatModel } from '@langchain/core/utils/testing';
 import { createSupervisorCapabilityDetailsTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/detailsTool.ts';
 import {
   AIMessage,
@@ -26,7 +25,7 @@ import { supervisorControlContext } from '../../../../packages/pet-agent/src/age
 import { createSubmitPlanTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/submitPlanTool';
 import { createReviewCurrentTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/reviewCurrentTool';
 import { createAdjustPlanTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/adjustPlanTool';
-import { createDelegateCapabilityTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/delegateCapabilityTool';
+import { createRequestCapabilityTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/requestCapabilityTool';
 
 import {
   queryAgentMessages,
@@ -121,8 +120,6 @@ async function captureProviderHistory(messages: readonly BaseMessage[]) {
   return invocation.slice(1);
 }
 
-const auditModel = new FakeListChatModel({ responses: ['audit'] });
-
 async function renderMode(mode: RunSupervisorMode) {
   const input = buildInput(mode);
   const mainSelection = queryAgentMessages(input.messages).main().select();
@@ -132,16 +129,16 @@ async function renderMode(mode: RunSupervisorMode) {
   });
   const context = supervisorControlContext(input);
   const tools = [
-    ...(mode === 'entry' ? [detailsTool] : []),
+    detailsTool,
     createSubmitPlanTool(context),
     createReviewCurrentTool(context),
     createAdjustPlanTool(context),
-    createDelegateCapabilityTool({ models: { act: auditModel, subagent: auditModel } }),
+    createRequestCapabilityTool(input, 0),
   ];
   console.log(`\n## ${mode.toUpperCase()} MODE`);
   console.log(`\nProjection: ${String(input.messages.length)} canonical messages -> ${String(projectedMessages.length)} provider history messages.`);
   console.log('\n### SYSTEM');
-  console.log(buildRunSupervisorAgentSystemPrompt(mode));
+  console.log(buildRunSupervisorAgentSystemPrompt(mode, input.work));
   console.log('\n### CLEAN PROVIDER HISTORY');
   projectedMessages.forEach((message, index) => {
     console.log(`\n[${String(index + 1)}] ${message._getType()}`);

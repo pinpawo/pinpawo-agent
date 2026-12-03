@@ -66,12 +66,13 @@ export function createRunSupervisorAgent(params: {
         content: buildRunSupervisorTurnInput(input),
       });
       const agentMessages = [...selected.slice(0, at), runContext, ...selected.slice(at), turn];
+      const onceSettled = input.work === 'once' && input.mode === 'boundary';
       const tools: StructuredTool[] = [
         createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames }),
         ...(input.work === 'once'
-          ? (input.onceSettled ? [] : [createSubmitWorkTool(input.catalog.capabilityNames)])
+          ? (onceSettled ? [] : [createSubmitWorkTool(input.catalog.capabilityNames)])
           : [createSubmitPlanTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context)]),
-        ...(!input.onceSettled ? [createRequestCapabilityTool(input, agentMessages.length)] : []),
+        ...(!onceSettled ? [createRequestCapabilityTool(input, agentMessages.length)] : []),
       ];
       const agent = createAgent({
         name: 'runSupervisor',
@@ -138,8 +139,9 @@ export function createRunSupervisorAgent(params: {
         // Publish the final message itself; private tool-loop work stays in its lane.
         delete getAgentMessageMetadata(last).lane;
         stampAgentMessageCreatedAt(last);
-        return { ...(input.work === 'once' ? { work: 'once' as const } : {}),
-          runSupervisorState: result.runSupervisorState, capabilityDisclosure, messages: records };
+        const reply = { capabilityDisclosure, messages: records };
+        return input.work === 'once' ? { ...reply, work: 'once' }
+          : { ...reply, work: 'plan', runSupervisorState: result.runSupervisorState };
       }
       throw new Error('Supervisor must reply or explicitly request execution.');
     },

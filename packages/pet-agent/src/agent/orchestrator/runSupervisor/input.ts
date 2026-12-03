@@ -3,11 +3,8 @@ import type { RunSupervisorInput } from './runner';
 import type { SupervisorControlContext } from './controlContext';
 
 /**
- * Entry means this run has not reached Supervisor yet; Boundary means it is
- * returning to its own turn. The snapshot records the run that entered it, so
- * this is a state read rather than a reconstruction from message shape — a
- * routing pair in the transcript is a consequence of the decision, not its
- * source of truth.
+ * Plan starts at a boundary when Entry has adopted a saved plan through
+ * continue, or after this run has established its own plan.
  */
 export function readSupervisorMode(root: OrchestratorStateType): RunSupervisorInput['mode'] {
   return root.runSupervisorState.runId === root.runId ? 'boundary' : 'entry';
@@ -26,16 +23,16 @@ export function buildRunSupervisorInput(params: {
   catalog: RunSupervisorInput['catalog'];
   capabilityDisclosure: RunSupervisorInput['capabilityDisclosure'];
   hint?: RunSupervisorInput['hint'];
-  onceSettled?: boolean;
+  work: RunSupervisorInput['work'];
 }): RunSupervisorInput {
-  const { root, catalog, capabilityDisclosure } = params;
+  const { root, catalog, capabilityDisclosure, work } = params;
   if (!root.runUserRequest) throw new Error('Supervisor requires the current user request.');
-  const onceSettled = params.onceSettled;
-  const mode = onceSettled ? 'boundary' : readSupervisorMode(root);
+  // Through Root, Once reaches Supervisor again only with its paired receipt.
+  const mode = work === 'once' ? 'boundary' : readSupervisorMode(root);
 
   return {
     mode,
-    ...(onceSettled ? { work: 'once' as const, onceSettled } : {}),
+    work,
     inputId: `${mode}:${root.runId}:${root.runIterationCount}`,
     runId: root.runId, taskId: root.taskId, userRequest: root.runUserRequest,
     ...(params.hint === undefined ? {} : { hint: params.hint }),

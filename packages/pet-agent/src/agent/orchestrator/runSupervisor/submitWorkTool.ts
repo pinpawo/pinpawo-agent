@@ -3,7 +3,7 @@ import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command } from '@langchain/langgraph';
 import { z } from 'zod';
 import { SupervisorDecisionError } from './controlContext';
-import { supervisorTaskSchema } from './protocol';
+import { supervisorTaskSchema, workQueueView } from './protocol';
 import type { SupervisorAgentState } from './state';
 
 export function createSubmitWorkTool(allowedCapabilityNames: readonly string[]) {
@@ -15,7 +15,7 @@ export function createSubmitWorkTool(allowedCapabilityNames: readonly string[]) 
       independentItems: items,
       messages: [new ToolMessage({
         name: 'submit_work', tool_call_id: runtime.toolCallId,
-        content: JSON.stringify({ items: items.map((item, index) => ({ index, ...item })) }),
+        content: JSON.stringify(workQueueView('independent', items)),
       })],
     } });
   }, {

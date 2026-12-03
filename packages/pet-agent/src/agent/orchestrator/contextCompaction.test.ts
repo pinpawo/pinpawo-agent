@@ -99,6 +99,38 @@ test('declared references follow ordinary compaction of completed execution grou
   assert.ok(summarized.includes('artifact://thread/report'));
 });
 
+test('compaction holds the current independent call and result outside the recent window', async () => {
+  const independentPair = (callId: string, runId: string): BaseMessage[] => {
+    const metadata = { runId, taskId: 'independent' };
+    const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
+      id: callId, name: 'delegate_capability', args: {
+        item: { capability: 'general', objective: 'Write report' },
+        goal: 'Write report', briefing: 'Use local evidence', origin: { source: 'independent' },
+      },
+    }] }), metadata);
+    const result = createCapabilityExecutionMessage({ callId, metadata,
+      execution: { independent: true, delegationId: callId, capability: 'general',
+        task: 'Write report', briefing: 'Use local evidence' },
+      result: { status: 'returned',
+        delivery: { id: callId, task: 'Write report', text: 'Report ready',
+          scope: { ...metadata, lane: 'capability:general', delegationId: callId },
+        },
+        deliverables: [{ uri: `artifact://thread/${callId}` }],
+      },
+    });
+    return [call, result];
+  };
+  const previous = independentPair('previous-report', 'old-run');
+  const current = independentPair('current-report', 'this-run');
+  const compacted = await compactOrchestratorMessages({
+    messages: [...previous, ...current, new HumanMessage('Latest context')],
+    model: fakeSummaryModel(),
+    options: { keepMessages: 1, preserveCallId: 'current-report' },
+  });
+  assert.equal(compacted.compacted, true);
+  assert.deepEqual(compacted.messages.filter(message => [...previous, ...current].includes(message)), current);
+});
+
 test('compaction includes completed main tool results in the summary input', async () => {
   let summarized = '';
   const call = new AIMessage({ content: '', tool_calls: [{ id: 'done', name: 'delegate_capability', args: { briefing: 'Execute the current objective.' } }] });

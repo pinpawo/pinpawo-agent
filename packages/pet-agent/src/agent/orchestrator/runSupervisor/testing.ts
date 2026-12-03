@@ -18,9 +18,10 @@ import { adjustPlan, adjustPlanSchema } from './adjustPlanTool';
 import { reviewCurrent, reviewCurrentSchema } from './reviewCurrentTool';
 import { delegateCapabilitySchema, selectedWorkSchema, type DelegateCapabilityArgs } from './protocol';
 import { selectWork, delegationMessages } from './requestCapabilityTool';
+import type { planQueueView } from './state';
 
 /** Existing scenario shorthand is translated into a concrete model-facing selection. */
-export function planDelegateArgs(state: RunSupervisorInput['state'], briefing: string): DelegateCapabilityArgs {
+export function planDelegateArgs(state: Pick<RunSupervisorInput['state'], 'plan'>, briefing: string): DelegateCapabilityArgs {
   return { selection: { source: 'plan', index: Math.max(0, state.plan.findIndex(item => item.status === 'pending')) }, briefing };
 }
 
@@ -28,10 +29,10 @@ function modelDelegateArgs(messages: readonly BaseMessage[], briefing: string, f
   const context = messages.filter(message => message.text.includes('<supervisor_plan')).at(-1);
   const planMessage = messages.filter(ToolMessage.isInstance)
     .filter(message => message.status !== 'error' && ['submit_plan', 'adjust_plan', 'review_current'].includes(message.name ?? '')).at(-1);
-  const state = planMessage ? JSON.parse(planMessage.text).plan
-    : context ? JSON.parse(context.text.match(/<supervisor_plan>\s*<!\[CDATA\[([\s\S]*?)\]\]>/)?.[1] ?? '{"plan":[]}')
-      : fallback ?? { plan: [] };
-  return planDelegateArgs(state, briefing);
+  const planFacts = planMessage?.text ?? context?.text.match(/<supervisor_plan>\s*<!\[CDATA\[([\s\S]*?)\]\]>/)?.[1];
+  if (!planFacts) return planDelegateArgs(fallback ?? { plan: [] }, briefing);
+  const { items } = JSON.parse(planFacts) as ReturnType<typeof planQueueView>;
+  return { selection: { source: 'plan', index: items.find(item => item.status === 'pending')?.index ?? 0 }, briefing };
 }
 
 /** Populate a plan selection in compact scripted scenarios, never in production. */
@@ -86,13 +87,16 @@ function scriptedSupervisorDecisions(decision: ScriptedSupervisorDecision) {
   return decisions;
 }
 
-export function scriptedSupervisorResult(input: RunSupervisorInput, decision: ScriptedSupervisorDecision): RunSupervisorResult {
+type ScriptedPlanResult = Extract<RunSupervisorResult, { work: 'plan' }>;
+
+export function scriptedSupervisorResult(input: RunSupervisorInput, decision: ScriptedSupervisorDecision): ScriptedPlanResult {
   return scriptedSupervisorSequence(input, scriptedSupervisorDecisions(decision));
 }
 
 /** Test-only decisions invoke the same transitions as tools; no transcript replay. */
 export function scriptedSupervisorSequence(input: RunSupervisorInput,
-  decisions: readonly (ScriptedSupervisorControl | { reply: string })[]): RunSupervisorResult {
+  decisions: readonly (ScriptedSupervisorControl | { reply: string })[]): ScriptedPlanResult {
+  if (input.work !== 'plan') throw new Error('Scripted plan controls require Plan input.');
   const id = `scripted:${randomUUID()}`;
   const messages: BaseMessage[] = [];
   const context = supervisorControlContext(input);
@@ -120,7 +124,7 @@ export function scriptedSupervisorSequence(input: RunSupervisorInput,
     else call(decision);
   }
   if (reply !== undefined) messages.push(new AIMessage({ id: `${id}:reply`, content: reply }));
-  return { runSupervisorState: state, capabilityDisclosure: input.capabilityDisclosure,
+  return { work: 'plan', runSupervisorState: state, capabilityDisclosure: input.capabilityDisclosure,
     messages: dispatched
       ? delegationMessages(context, messages, dispatched.work, dispatched.id)
       : supervisorWorkMessages(context, messages) };
@@ -150,9 +154,12 @@ export function withScriptedDelegation(runner: ScriptedSupervisorRunner): RunSup
 }
 
 /** Real native parent graph for decision-only tests/evals; Capability is deliberately not executed. */
-export function createRunSupervisorProbe(params: Parameters<typeof createRunSupervisorAgent>[0]): RunSupervisorRunner {
+export function createRunSupervisorProbe(params: Parameters<typeof createRunSupervisorAgent>[0]): {
+  invoke(input: RunSupervisorInput, config?: RunnableConfig): Promise<ScriptedPlanResult>;
+} {
   const runner = createRunSupervisorAgent(params);
   return { invoke: async (input, config) => {
+    if (input.work !== 'plan') throw new Error('Plan probe requires Plan input.');
     const capture = tool(() => new Command({ update: {} }), {
       name: 'delegate_capability', description: 'Capture valid selected work without executing Capability.', schema: selectedWorkSchema,
     });
@@ -160,6 +167,7 @@ export function createRunSupervisorProbe(params: Parameters<typeof createRunSupe
       .addNode('runSupervisor', async (_state, runtime) => {
         const result = await runner.invoke({ ...input, state: _state.runSupervisorState,
           messages: [...input.messages, ..._state.messages] }, runtime);
+        if (result.work !== 'plan') throw new Error('Plan probe expected a Plan response.');
         return new Command({ update: { messages: result.messages, runSupervisorState: result.runSupervisorState,
           runCapabilityDisclosure: result.capabilityDisclosure }, goto: END });
       }, { ends: ['capability', END] })
@@ -175,7 +183,7 @@ export function createRunSupervisorProbe(params: Parameters<typeof createRunSupe
         ToolMessage.isInstance(state.messages.at(-1)) ? 'runSupervisor' : END, ['runSupervisor', END]).compile();
     const result = await graph.invoke({ runId: input.runId, taskId: input.taskId,
       runSupervisorState: input.state, runUserRequest: input.userRequest, runCapabilityDisclosure: input.capabilityDisclosure }, config);
-    return { messages: result.messages, runSupervisorState: result.runSupervisorState,
+    return { work: 'plan', messages: result.messages, runSupervisorState: result.runSupervisorState,
       capabilityDisclosure: result.runCapabilityDisclosure! };
   } };
 }

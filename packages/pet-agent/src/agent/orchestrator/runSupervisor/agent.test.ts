@@ -305,7 +305,7 @@ function supervisorInput(
   } = {},
 ): RunSupervisorInput {
   const input: RunSupervisorInput = {
-    mode: 'entry', inputId: 'trace_started:trace-test', taskId: 'trace-test', runId: 'run-test',
+    work: 'plan', mode: 'entry', inputId: 'trace_started:trace-test', taskId: 'trace-test', runId: 'run-test',
     userRequest: 'Research the repository and then prepare a review.', messages: [],
     state: { runId: null, goal: null, plan: [] }, catalog,
     capabilityDisclosure: createCapabilityDisclosureState({ catalog }), ...overrides,
@@ -689,6 +689,7 @@ test('an oversized objective returns feedback and a concise plan can be committe
   const result = await createRunSupervisorAgent({ model })
     .invoke(supervisorInput(catalog));
   assert.ok(result.messages.some(m => ToolMessage.isInstance(m) && m.status === 'error'));
+  assert.equal(result.work, 'plan');
   assert.equal(result.runSupervisorState.plan[0].objective, 'Review the repository.');
   assert.equal(model.invocations.length, 2);
 });
@@ -1354,6 +1355,7 @@ test('an unknown Capability returns feedback and a corrected plan can be committ
     supervisorInput(catalog),
   );
   assert.ok(result.messages.some(m => ToolMessage.isInstance(m) && m.status === 'error'));
+  assert.equal(result.work, 'plan');
   assert.equal(result.runSupervisorState.plan[0].capability, 'general');
   assert.equal(model.invocations.length, 2);
 });
@@ -1452,6 +1454,7 @@ test('review rejects a plan mutation before discovery or dispatch', async (t) =>
   );
   const error = result.messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'invalid-review') as ToolMessage;
   assert.equal(error.status, 'error');
+  assert.equal(result.work, 'plan');
   assert.ok(result.runSupervisorState.plan.every(task => task.status === 'pending'));
   assert.equal(result.messages.some(m => AIMessage.isInstance(m) && m.tool_calls?.some(call => call.name === 'delegate_capability')), false);
 });
@@ -1890,6 +1893,7 @@ test('conflicting controls return tool errors without changing state and allow c
     const errors = model.invocations[1].filter(m => ToolMessage.isInstance(m) && toolCalls.some(call => call.id === m.tool_call_id));
     assert.equal(errors.length, toolCalls.length);
     assert.ok(errors.every(m => ToolMessage.isInstance(m) && m.status === 'error'));
+    assert.equal(result.work, 'plan');
     assert.equal(result.runSupervisorState.plan.length, 1);
     assert.equal(result.runSupervisorState.plan[0].objective, 'Execute work.');
     assert.deepEqual(result.capabilityDisclosure.disclosedCapabilityNames, []);
@@ -1916,6 +1920,7 @@ test('a runaway Supervisor tool loop stops with a notice and keeps the invocatio
   assert.equal(supervisorReply(result), RUN_SUPERVISOR_STEP_LIMIT_NOTICE);
   assert.ok(model.invocations.length >= 10, `expected a usable turn budget, got ${model.invocations.length}`);
   assert.ok(model.invocations.length < RUN_SUPERVISOR_RECURSION_LIMIT);
+  assert.equal(result.work, 'plan');
   assert.deepEqual(result.runSupervisorState, input.state);
   assert.deepEqual(result.capabilityDisclosure, input.capabilityDisclosure);
   assert.equal(result.messages.length, 1);

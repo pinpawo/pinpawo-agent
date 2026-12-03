@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { tool } from '@langchain/core/tools';
+import { Command, MemorySaver } from '@langchain/langgraph';
+import { z } from 'zod';
+import { exactAuthorization } from '../../autoReview/reviewAuthorizations';
+import { ReviewPolicies } from '../../autoReview/reviewPolicies';
+import { defineInstructionDocument } from '../../types/capability';
+import { setAgentMessageMetadata } from '../messages';
+import { isContextCompactionMessage } from './contextCompaction';
+import { readCapabilityExecutionRecord, readCapabilityExecutions } from './executionMessages';
+import { compileAgentRegistry } from './registry';
+import { readReviewStopDecision } from './interrupt/reviewStop';
+import { createOrchestratorGraph } from './runtime/graph';
+import { buildOrchestratorRunInput, type OrchestratorStateType } from './state';
+
+type ModelStep = (messages: BaseMessage[]) => AIMessage;
+
+class ScriptedModel extends BaseChatModel {
+  constructor(private readonly steps: ModelStep[]) { super({}); }
+  _llmType() { return 'supervisor-return-trace'; }
+  bindTools() { return this; }
+  async _generate(messages: BaseMessage[]) {
+    const step = this.steps.shift();
+    assert.ok(step, 'Unexpected model invocation');
+    const message = step(messages);
+    return { generations: [{ message, text: message.text }] };
+  }
+}
+
+function call(name: string, id: string, args: Record<string, unknown>, usage?: AIMessage['usage_metadata']) {
+  return new AIMessage({ content: '', tool_calls: [{ name, id, args, type: 'tool_call' }], usage_metadata: usage });
+}
+
+const goal = 'Verify the first finding, then document the follow-up.';
+const tasks = [
+  { capability: 'verification', objective: 'Verify the first finding.' },
+  { capability: 'verification', objective: 'Document the follow-up.' },
+];
+const delegationId = 'delegate-first';
+const capabilityErrorNode = '__error_handler__capability';
+const rootReturnNodes = ['capability', capabilityErrorNode, 'delegationBoundary', 'runSupervisor'];
+
+for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 'reject', 'cancel'] as const) {
+  test(`Plan return trace: ${scenario}`, async (t) => {
+    const approved = scenario === 'approve and compact';
+    const unavailable = scenario === 'unavailable';
+    const noDelivery = scenario === 'no delivery';
+    const stopped = scenario === 'reject' || scenario === 'cancel';
+    const needsApproval = approved || stopped;
+    const timeline: string[] = [];
+    let effects = 0;
+    const allowedCapabilityNames = ['verification'];
+    const verification = tool(() => {
+      effects += 1;
+      timeline.push('tool effect');
+      return 'Finding confirmed.';
+    }, { name: 'verify_finding', description: 'Verify the first finding.', schema: z.object({}) });
+    const registry = compileAgentRegistry({
+      toolkits: [{ name: 'local', description: 'Local fixture', tools: [{
+        tool: verification, review: ReviewPolicies.required({ authorization: 'exact' }),
+      }] }],
+      capabilities: [{ name: 'verification', description: 'Verification', uses: ['local'],
+        instructions: defineInstructionDocument({ content: 'Verify the finding.' }) }],
+    });
+
+    const supervisor = new ScriptedModel([
+      () => call('submit_plan', 'submit-two-items', { tasks }),
+      () => {
+        // The Supervisor catalog has already been read. Revoke the invocation's
+        // authorization before the tool reaches the Root runtime check.
+        if (unavailable) allowedCapabilityNames.length = 0;
+        return call('delegate_capability', delegationId, {
+          selection: { source: 'plan', index: 0 }, briefing: 'Verify the finding.',
+        });
+      },
+      ...(!stopped ? [
+        (messages: BaseMessage[]) => {
+          timeline.push('Supervisor receives result');
+          const receipt = messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === delegationId);
+          assert.ok(receipt && ToolMessage.isInstance(receipt));
+          assert.equal(readCapabilityExecutionRecord(receipt)?.kind, unavailable ? 'rejected' : 'executed');
+          assert.equal(messages.some(isContextCompactionMessage), approved);
+          return unavailable ? new AIMessage('Verification capability is unavailable.')
+            : call('review_current', 'review-first', { completed: true, reason: 'Check returned evidence.' });
+        },
+      ] : []),
+      ...(!stopped && !unavailable ? [
+        (messages: BaseMessage[]) => {
+          const review = messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'review-first');
+          assert.ok(review && ToolMessage.isInstance(review));
+          assert.equal(review.status === 'error', noDelivery);
+          timeline.push(noDelivery ? 'Supervisor review refused' : 'Supervisor review accepted');
+          return new AIMessage(noDelivery ? 'No verified delivery.' : 'First finding verified.');
+        },
+      ] : []),
+    ]);
+    const executor = new ScriptedModel([
+      ...(needsApproval ? [() => {
+        timeline.push('Capability requests review');
+        return call('verify_finding', 'verify-action', {}, approved
+          ? { input_tokens: 950, output_tokens: 10, total_tokens: 960 } : undefined);
+      }] : []),
+      ...(!stopped && !unavailable ? [() => {
+        timeline.push('Capability returns');
+        return new AIMessage(noDelivery ? '' : 'Finding confirmed.');
+      }] : []),
+    ]);
+    const graph = createOrchestratorGraph({
+      models: { act: supervisor, answer: new ScriptedModel([() => call('plan_request', 'start-plan', { goal })]),
+        subagent: executor, observe: new ScriptedModel(approved ? [() => {
+          timeline.push('Root compacts');
+          return new AIMessage('Earlier background compacted.');
+        }] : []) },
+      checkpoint: new MemorySaver(),
+      contextWindowTokens: 1000, generationReserveTokens: 100,
+      subagentContextWindowTokens: 10000, subagentGenerationReserveTokens: 100,
+    });
+    const config = { configurable: {
+      thread_id: scenario, registry, allowedCapabilityNames, onDelegationComplete: () => { timeline.push('Root settles'); },
+      reviewCapabilities: { humanReview: true, sessionAuthorization: true },
+      globalReviewPolicy: { mode: 'require_authorization' },
+    } };
+    const updates: Array<{ node: string; fields: string[] }> = [];
+    const run = async (input: Parameters<typeof graph.stream>[0]) => {
+      const stream = await graph.stream(input, { ...config, streamMode: 'updates' });
+      for await (const chunk of stream) {
+        for (const node of rootReturnNodes) {
+          const update = (chunk as Record<string, unknown>)[node];
+          if (update && typeof update === 'object' && !Array.isArray(update)) {
+            updates.push({ node, fields: Object.keys(update).sort() });
+          }
+        }
+      }
+    };
+
+    const background = approved ? Array.from({ length: 14 }, (_, index) =>
+      new AIMessage({ id: `old-${index}`, content: `Background fact ${index}.` })) : [];
+    const input = buildOrchestratorRunInput([...background, new HumanMessage(goal)], { taskId: 'plan-trace-task' });
+    input.runId = 'plan-trace-run';
+    setAgentMessageMetadata(input.messages.at(-1)!, { runId: input.runId });
+    await run(input);
+    if (needsApproval) {
+      const paused = await graph.getState(config);
+      assert.deepEqual(paused.next, ['capability']);
+      assert.equal(paused.values.runIterationCount, 0);
+      assert.equal(readCapabilityExecutions(paused.values.messages).length, 0);
+      assert.equal(effects, 0);
+      assert.deepEqual(timeline, ['Capability requests review']);
+      const reviewResume = scenario === 'cancel' ? { action: 'interrupt_run' } : { decisions: [{
+        reviewId: 'tool-review:verify_finding:verify-action',
+        selectedOptionId: approved ? 'approve-and-authorize-thread' : 'reject',
+      }] };
+      await run(new Command({ resume: reviewResume }));
+    }
+
+    const history = [];
+    for await (const checkpoint of graph.getStateHistory(config)) history.unshift(checkpoint);
+    const beforeReturn = history.find(step => step.next.includes('capability'));
+    const afterReturn = history.find(step => step.values.runIterationCount === 1);
+    const final = history.at(-1);
+    assert.ok(beforeReturn && afterReturn && final);
+    const pending = beforeReturn.values.runSupervisorState as OrchestratorStateType['runSupervisorState'];
+    assert.equal(pending.runId, input.runId);
+    assert.equal(pending.goal, goal);
+    assert.deepEqual(pending.plan.map(({ id, ...item }) => item), tasks.map(task => ({ ...task, status: 'pending' })));
+    assert.notEqual(pending.plan[0].id, pending.plan[1].id);
+    assert.deepEqual(afterReturn.values.runSupervisorState, pending);
+    assert.deepEqual(afterReturn.next, stopped ? [] : unavailable ? ['runSupervisor'] : ['delegationBoundary']);
+    const receipt = afterReturn.values.messages.find((m: BaseMessage) => ToolMessage.isInstance(m) && m.tool_call_id === delegationId);
+    assert.ok(receipt);
+    const result = readCapabilityExecutionRecord(receipt);
+    if (unavailable) {
+      assert.deepEqual(result, { kind: 'rejected' });
+    } else {
+      assert.ok(result?.kind === 'executed');
+      assert.equal(result.execution.planItemId, pending.plan[0].id);
+      assert.equal(result.result.status, approved ? 'returned' : 'missing_deliverable');
+      assert.equal(result.result.delivery?.text, approved ? 'Finding confirmed.' : undefined);
+      assert.equal(result.result.reviewDecision, stopped ? scenario : undefined);
+    }
+    const grants = afterReturn.values.sessionToolAuthorizations.records.map(({ createdAt, ...grant }: { createdAt: string }) => grant);
+    assert.deepEqual(grants, approved ? [{ toolName: 'verify_finding', matcher: exactAuthorization({}), source: 'human' }] : []);
+    if (approved || noDelivery) {
+      const afterBoundary = history.find(step => step.values.runIterationCount === 1 && step.next.includes('runSupervisor'));
+      assert.ok(afterBoundary);
+      assert.deepEqual(afterBoundary.values.runSupervisorState, pending);
+      assert.deepEqual(afterBoundary.values.sessionToolAuthorizations, afterReturn.values.sessionToolAuthorizations);
+      assert.equal(readCapabilityExecutions(afterBoundary.values.messages).at(-1)?.call.id, delegationId);
+      assert.equal(afterBoundary.values.messages.some(isContextCompactionMessage), approved);
+      if (approved) assert.ok(!afterBoundary.values.messages.some((m: BaseMessage) => m.id === 'old-0'));
+    }
+    assert.deepEqual(final.next, []);
+    assert.equal(final.values.runIterationCount, 1);
+    assert.equal(readReviewStopDecision(final.values.messages.at(-1)), stopped ? scenario : null);
+    assert.deepEqual(final.values.runSupervisorState, approved ? {
+      ...pending, plan: [{ ...pending.plan[0], status: 'completed' }, pending.plan[1]],
+    } : pending);
+    assert.equal(effects, approved ? 1 : 0);
+
+    const expectedTimeline = approved ? ['Capability requests review', 'tool effect', 'Capability returns',
+      'Root settles', 'Root compacts', 'Supervisor receives result', 'Supervisor review accepted']
+      : noDelivery ? ['Capability returns', 'Root settles', 'Supervisor receives result', 'Supervisor review refused']
+        : unavailable ? ['Supervisor receives result'] : ['Capability requests review'];
+    assert.deepEqual(timeline, expectedTimeline);
+    const returnNode = unavailable ? capabilityErrorNode : 'capability';
+    const capabilityUpdate = updates.find(({ node }) => node === returnNode);
+    assert.ok(capabilityUpdate);
+    assert.deepEqual(capabilityUpdate.fields, unavailable ? ['messages', 'runIterationCount', 'runSupervisorState']
+      : ['messages', 'runIterationCount', 'sessionToolAuthorizations']);
+    const returnWrites = updates.slice(updates.indexOf(capabilityUpdate));
+    assert.deepEqual(returnWrites.map(({ node }) => node), stopped ? ['capability'] : unavailable ? [capabilityErrorNode, 'runSupervisor']
+      : ['capability', 'delegationBoundary', 'runSupervisor']);
+    const boundaryWrites = returnWrites.find(({ node }) => node === 'delegationBoundary')?.fields;
+    assert.deepEqual(boundaryWrites, approved ? ['messages'] : noDelivery ? [] : undefined);
+    t.diagnostic(JSON.stringify({ writes: returnWrites, timeline, count: final.values.runIterationCount,
+      grants, returnedPlan: afterReturn.values.runSupervisorState, finalPlan: final.values.runSupervisorState }));
+  });
+}

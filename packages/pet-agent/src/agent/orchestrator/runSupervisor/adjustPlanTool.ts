@@ -4,7 +4,7 @@ import { Command } from '@langchain/langgraph';
 import { z } from 'zod';
 import { supervisorTaskSchema } from './protocol';
 import { SupervisorDecisionError, identity, type SupervisorControlContext } from './controlContext';
-import { currentSupervisorTask, planGoal, type RunSupervisorState, type SupervisorAgentState } from './state';
+import { currentSupervisorTask, planGoal, planQueueView, type RunSupervisorState, type SupervisorAgentState } from './state';
 import { executionsForPlanItem } from '../executionMessages';
 
 export const adjustPlanSchema = z.object({
@@ -20,7 +20,7 @@ export function createAdjustPlanTool(context: SupervisorControlContext) {
     return new Command({ update: {
       runSupervisorState: state,
       messages: [new ToolMessage({ name: 'adjust_plan', tool_call_id: runtime.toolCallId,
-        content: JSON.stringify({ plan: state }),
+        content: JSON.stringify(planQueueView(state)),
       })],
     } });
   }, {

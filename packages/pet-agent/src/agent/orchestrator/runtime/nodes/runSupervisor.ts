@@ -31,17 +31,18 @@ export function createRunSupervisorNode(config: OrchestratorConfig) {
       registry: getInvokeRegistry(runnableConfig),
       allowedCapabilityNames: getInvokeOptions(runnableConfig).allowedCapabilityNames,
     });
-    const input = buildRunSupervisorInput({ root, catalog, onceSettled: Boolean(independentReceipt),
+    const input = buildRunSupervisorInput({ root, catalog, work: independentReceipt ? 'once' : 'plan',
       capabilityDisclosure: resolveCapabilityDisclosureState({ current: root.runCapabilityDisclosure, catalog }),
       hint: getAgentRuntimeContext(runnableConfig).hint,
     });
     const result = await runner.invoke(input, runnableConfig);
-    const isOnce = input.work === 'once' || result.work === 'once';
-    const plan = isOnce ? root.runSupervisorState : { ...result.runSupervisorState, runId: root.runId };
+    const plan = input.work === 'plan' && result.work === 'plan'
+      ? { ...result.runSupervisorState, runId: root.runId } : undefined;
     const messages = [...result.messages];
     const reply = messages.at(-1);
     if (AIMessage.isInstance(reply) && !reply.tool_calls?.length) {
-      messages[messages.length - 1] = withReplyDeliverables(reply, [...root.messages, ...messages], plan, root.runId, isOnce ? independentReceipt?.record ?? null : undefined);
+      messages[messages.length - 1] = withReplyDeliverables(reply, [...root.messages, ...messages],
+        plan ?? root.runSupervisorState, root.runId, plan ? undefined : independentReceipt?.record ?? null);
     }
     // Execution leaves through native Command.PARENT; normal return is the final reply.
     return new Command({
@@ -50,7 +51,7 @@ export function createRunSupervisorNode(config: OrchestratorConfig) {
         // Entering is what the mode records, not committing a plan: a rejected
         // decision still spent this run's Supervisor turn, and re-entering at
         // Entry would repeat it.
-        ...(isOnce ? {} : { runSupervisorState: plan }),
+        ...(plan && { runSupervisorState: plan }),
         messages,
       },
       goto: END,

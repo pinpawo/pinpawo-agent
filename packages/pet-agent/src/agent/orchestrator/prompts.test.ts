@@ -65,7 +65,7 @@ function renderSupervisorInput(
 
 test('run context carries only run-stable facts; the turn carries plan and invocation', () => {
   const input: RunSupervisorInput = {
-    mode: 'boundary', inputId: 'boundary:run-1:1', taskId: 'trace-1', runId: 'run-1',
+    work: 'plan', mode: 'boundary', inputId: 'boundary:run-1:1', taskId: 'trace-1', runId: 'run-1',
     catalog: plannerPromptCatalog, userRequest: 'Stable request.', messages: [],
     state: { runId: 'run-1', goal: 'Stable request.', plan: [
       { id: 'task-1', capability: 'browser', objective: 'Volatile objective', status: 'pending' },
@@ -91,7 +91,7 @@ test('Supervisor projects an optional hint beside the unchanged request and omit
   const userRequest = randomUUID();
   const hint = { source: randomUUID(), instruction: randomUUID(), focus: randomUUID() };
   const input: RunSupervisorInput = {
-    mode: 'entry', inputId: randomUUID(), taskId: randomUUID(), runId: randomUUID(),
+    work: 'plan', mode: 'entry', inputId: randomUUID(), taskId: randomUUID(), runId: randomUUID(),
     catalog: plannerPromptCatalog, userRequest, messages: [],
     state: { runId: null, goal: null, plan: [] }, capabilityDisclosure: plannerDisclosure,
   };
@@ -113,7 +113,7 @@ test('Supervisor projects an optional hint beside the unchanged request and omit
 
 test('Run Supervisor entry input represents an empty disclosure explicitly', () => {
   const input = renderSupervisorInput({
-    mode: 'entry',
+    work: 'plan', mode: 'entry',
     inputId: 'trace_started:trace-1',
     taskId: 'trace-1',
     runId: 'run-1',
@@ -131,7 +131,7 @@ test('Run Supervisor entry input represents an empty disclosure explicitly', () 
 test('dynamic capability documents remain data and do not enter the system prompt', () => {
   const request = 'Inspect target <external> & retain constraints';
   const input: RunSupervisorInput = {
-    mode: 'entry', inputId: 'human:test', taskId: 'trace-1', runId: 'run-1',
+    work: 'plan', mode: 'entry', inputId: 'human:test', taskId: 'trace-1', runId: 'run-1',
     catalog: plannerPromptCatalog, userRequest: request, messages: [],
     state: { runId: null, goal: null, plan: [] }, capabilityDisclosure: plannerDisclosure,
   };
@@ -141,7 +141,7 @@ test('dynamic capability documents remain data and do not enter the system promp
   assert.ok(rendered.includes(routingManifest.capabilities[1].purpose));
   for (const document of disclosedDocuments) {
     assert.ok(rendered.includes(document.capabilityName));
-    assert.ok(!buildRunSupervisorAgentSystemPrompt('entry').includes(document.content));
+    assert.ok(!buildRunSupervisorAgentSystemPrompt('entry', 'plan').includes(document.content));
   }
   const escaped = renderSupervisorInput(input, [{
     capabilityName: 'name\"<>&', content: 'unique capability data',
@@ -152,7 +152,7 @@ test('dynamic capability documents remain data and do not enter the system promp
 
 test('Run Supervisor boundary input carries the run user request and boundary facts', () => {
   const input = renderSupervisorInput({
-    mode: 'boundary',
+    work: 'plan', mode: 'boundary',
     inputId: 'announce:delegation-1:1',
     taskId: 'trace-1',
     runId: 'run-1',
@@ -181,7 +181,7 @@ test('Run Supervisor boundary input carries the run user request and boundary fa
 
 test('Run Supervisor boundary input omits the follow-up section once the plan is exhausted', () => {
   const input = renderSupervisorInput({
-    mode: 'boundary',
+    work: 'plan', mode: 'boundary',
     inputId: 'announce:delegation-1:1',
     taskId: 'trace-1',
     runId: 'run-1',

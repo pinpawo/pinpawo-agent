@@ -129,7 +129,7 @@ export function planFirstInput(scenario: PlanFirstScenario, runId: string): RunS
   const metadata = { runId, taskId: runId };
   const planCall = `plan-request:${runId}`;
   return {
-    mode: 'entry', inputId: `entry:${runId}:0`, runId, taskId: runId, userRequest: scenario.goal,
+    work: 'plan', mode: 'entry', inputId: `entry:${runId}:0`, runId, taskId: runId, userRequest: scenario.goal,
     catalog: planFirstCatalog,
     capabilityDisclosure: { ...createCapabilityDisclosureState({ catalog: planFirstCatalog }), disclosedCapabilityNames: ['general'] },
     state: { runId: null, goal: null, plan: [] },

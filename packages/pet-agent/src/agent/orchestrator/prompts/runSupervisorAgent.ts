@@ -8,7 +8,7 @@ import {
   RUN_SUPERVISOR_TURN_PROMPT,
 } from './templates/runSupervisorAgent.prompt';
 import { buildEntryResolvedGoalContext } from './context';
-import { planGoal } from '../runSupervisor/state';
+import { planGoal, planQueueView } from '../runSupervisor/state';
 import { buildCapabilityRoutingManifest } from './capabilityRoutingManifest';
 import { escapeXmlAttribute, indentXmlBlock, xmlTextBlock } from '../../../prompts/xml';
 import { buildInvocationHintContext } from '../../../prompts/invocationHint';
@@ -30,14 +30,18 @@ function buildCapabilityContext(
 }
 
 function buildSupervisionBoundary(input: RunSupervisorInput) {
-  return xmlTextBlock('supervisor_plan', JSON.stringify(input.state));
+  return xmlTextBlock('supervisor_plan', JSON.stringify(planQueueView(input.state)));
 }
 
 export function buildRunSupervisorAgentSystemPrompt(
   mode: RunSupervisorInput['mode'],
-  work?: RunSupervisorInput['work'],
+  work: RunSupervisorInput['work'],
 ) {
-  if (work === 'once') return 'You are Supervisor for one independent execution. Use the resolved user goal and the actual available Capability catalog. If execution is needed, define its deliverable and choose a Capability with submit_work. Use the returned index to call delegate_capability with one selected item and a concise briefing. After it returns, use the actual result to answer in the user’s language. Report missing evidence instead of claiming completion.';
+  if (work === 'once') {
+    return mode === 'entry'
+      ? 'You are Supervisor for one independent execution. Use the resolved user goal and available Capability catalog. If execution is needed, define its deliverable and choose a Capability with submit_work. Use the returned index to call delegate_capability with one selected item and a concise briefing.'
+      : 'Use this run’s independent execution result to answer in the user’s language. Report unavailable execution or missing evidence. Use earlier messages for context only.';
+  }
   return mode === 'entry'
     ? RUN_SUPERVISOR_ENTRY_SYSTEM_PROMPT.render({})
     : RUN_SUPERVISOR_BOUNDARY_SYSTEM_PROMPT.render({});
@@ -61,7 +65,7 @@ export function buildRunSupervisorContextInput(
 
 /** Facts and instructions for this invocation only. */
 export function buildRunSupervisorTurnInput(input: RunSupervisorInput) {
-  if (input.work === 'once') return xmlTextBlock('invocation', input.onceSettled
+  if (input.work === 'once') return xmlTextBlock('invocation', input.mode === 'boundary'
     ? 'The independent execution has returned. Give the user the result or explain the missing delivery.'
     : 'Submit independent work for the current goal, then explicitly select one candidate.');
   const turnContext = xmlTextBlock('invocation', input.mode === 'entry'

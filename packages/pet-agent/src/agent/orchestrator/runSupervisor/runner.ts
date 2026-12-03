@@ -6,13 +6,12 @@ import type { RunSupervisorState } from './state';
 import type { AgentInvocationHint } from '../../../types/invocationHint';
 
 export type RunSupervisorMode = 'entry' | 'boundary';
+export type SupervisorWork = 'plan' | 'once';
 
 export type RunSupervisorInput = {
   readonly mode: RunSupervisorMode;
-  /** Once is a Supervisor invocation, not a different Root queue or executor. */
-  readonly work?: 'once';
-  /** The current independent execution has settled. Only reply tools are available. */
-  readonly onceSettled?: boolean;
+  /** Queue chosen for the current invocation; a saved plan does not choose it. */
+  readonly work: SupervisorWork;
   readonly inputId: string;
   readonly taskId: string;
   readonly runId: string;
@@ -26,12 +25,13 @@ export type RunSupervisorInput = {
 };
 
 export type RunSupervisorResult = {
-  readonly work?: 'once';
-  readonly runSupervisorState: RunSupervisorState;
-  /** New work records and, when executing, the Supervisor's request handed to Root. */
+  /** New work records and the final reply. Delegation uses Command.PARENT. */
   readonly messages: readonly BaseMessage[];
   readonly capabilityDisclosure: CapabilityDisclosureState;
-};
+} & (
+  | { readonly work: 'plan'; readonly runSupervisorState: RunSupervisorState }
+  | { readonly work: 'once' }
+);
 
 export interface RunSupervisorRunner {
   invoke(input: RunSupervisorInput, runnableConfig?: RunnableConfig): Promise<RunSupervisorResult>;

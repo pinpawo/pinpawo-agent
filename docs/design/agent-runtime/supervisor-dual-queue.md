@@ -88,6 +88,35 @@ flowchart TD
 
 停止不撤销已发生的工具副作用。未返回的执行不算完成，也不因切换自动重放。如果旧 run 已经返回结果、但还没验收，之后显式 `continue` 同一个计划项时，`review_current` 可以验收这个结果，不重新执行工具；结果仍归属原 run。这沿用[现有跨轮继续约定](incoming-input-boundary.md)，不适用于新计划、不同计划项或 Once，也不触发后台继续。
 
+<a id="supervisor-structure-proposal"></a>
+
+## 提案：按职责收口 Supervisor
+
+不重写 Supervisor，也不把 Plan 和 Once 拆成两个模型循环。先把「选哪一项」「执行选中的项」「如何响应结果」分清楚，再决定文件怎么归并。
+
+| 边界 | 现状 | 提议 |
+| --- | --- | --- |
+| 运行入口 | [`agent.ts`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts) 同时装配 Agent、组装历史与提示、整理结果；[`runtime/nodes/runSupervisor.ts`](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/runSupervisor.ts) 接 Root 的状态和最终回复 | 保留一处 Agent 装配、一处 Root 适配。复用 `input.ts` 和 `workMessages.ts` 整理输入与工作消息，不另造 runner、收尾节点或模型调用。 |
+| 计划与选项 | [`delegateCapabilityTool.ts`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/delegateCapabilityTool.ts) 在工具执行时读计划，既选当前项又取验收目标 | 计划状态和转换仍归 Supervisor。选项逻辑放在 Supervisor 的选择/委派工具边界：根据 `(来源, index)` 取项；Plan 带稳定计划项 ID 和计划验收目标，Once 带本轮目标，不读旧计划目标。复用同一工作项结构，不复制成两套。 |
+| 工具交接 | [`controlMiddleware.ts`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlMiddleware.ts) 按工具名拦截委派，越过工具 handler 发 `Command.PARENT` | 交接由 Supervisor 的委派入口在框架校验参数后发出，沿用同一个原生调用 ID，把已选项和 briefing 交给 Root。Root 仍只有一个 `capability` ToolNode 和一个实际执行器。middleware 只保留串行约束、通用错误反馈等框架适配；不选队、不拼计划、不专门拦截委派。不新增公开工具名。 |
+
+调用索引只对 Supervisor 当时的候选有效。跨到 Root 的是已解析的工作项，不是让 Root 再解释的索引；优先用这次原生调用承载，不加 `runDelegationTarget` 或复制队列。不改模型返回的通用格式，不额外手拆一遍模型输出来驱动流程。第一阶段必须验证这个交接能保留原始调用身份及事件配对，不把工具参数里的选项和 Root 的执行参数反复来回转换。
+
+### delegate_capability 返回后，谁可以写状态
+
+现有回程不是简单的「工具返回 → 下一项」。工具先结算本次调用；普通返回经过 Root 的结算边界才重进 Supervisor；只有 `review_current` 接受后，计划才往前走。**本次保持回程的顺序与写入归属，变化只发生在选项，以及 Once 不走计划验收。**
+
+| 时点 | 现有行为（以 main 为准） | 本次边界 |
+| --- | --- | --- |
+| Capability 结束 | [委派工具](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/delegateCapabilityTool.ts) 写配对 ToolMessage（交付、附件、用量等）、本轮委派计数和已有会话授权记录；不改计划项状态。无交付不等于验收通过。 | 两个来源都执行这些既有写入。不能因为 Once 不写计划就跳过计数或授权写回；也不能在工具返回时自动把 Plan 标为完成。 |
+| Root 决定是否回 Supervisor | [`afterCapability`](../../../packages/pet-agent/src/agent/orchestrator/runtime/routes/afterCapability.ts) 遇审批拒绝/取消直接结束；其它正常工具结果经 [`delegationBoundary`](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/delegationBoundary.ts) 通知、检查中断并走现有上下文压缩，然后回 Supervisor。执行前可纠正错误和运行异常另有现行出口。 | 不新增恢复路径，不改变结算、压缩、取消及错误语义。审批暂停/批准仍作用于同一原生调用。Once 的正常结果也不绕过结算边界。 |
+| Supervisor 处理结果 | [`review_current`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/reviewCurrentTool.ts) 才能按当前计划项的有效交付将其标为完成；或继续补做、调整计划、回复。 | Plan 保持现行验收规则。Once 从本次调用的明确来源和结果进入同一 Supervisor 回复，不能验收、调整或推进旧计划；无交付按既有结果反馈，不能拿旧计划成果补成成功。 |
+| 最终回复和附件 | [`replyDeliverables.ts`](../../../packages/pet-agent/src/agent/orchestrator/replyDeliverables.ts) 目前按本轮已完成计划项选附件。 | Plan 原样保留；Once 只取本次已配对结果的结构化附件，仍写到现有回复结构，不为拿附件伪造完成的计划项，也不改客户端读取方式。 |
+
+**需要特别拆开的是 `runSupervisorState.runId` 的两个用途。** [`readSupervisorMode`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/input.ts) 用它判断首次进入还是回程，Root 的回复与[可纠正错误出口](../../../packages/pet-agent/src/agent/orchestrator/runtime/capabilityError.ts) 也会盖这个标记。Once 不能借用这些通用写回去改旧计划的归属。建议把「首次进入/本次委派回程」作为现有图交接传入的本轮事实（回程可用本次已配对的结构化结果），只在现有 Plan 路径写计划快照。Once 的正常回复、无交付、可纠正错误和取消都要对比完整旧快照，不能只比较 `plan` 数组。
+
+代码层面先做这条链路所需的收口，不顺手改 `review_current` 的验收条件、预算上限、附件协议或全局消息反推（[另案 #1127](https://github.com/pinpawo/pinpawo-agent/issues/1127)）。不增加调度 middleware、兼容分支或第二套状态机。如果交接必须新增持久状态才能成立，先把原因带回评审，不默默加一个新字段。
+
 ## 推进计划
 
 ### 1. 先让两种来源都经过真实 Supervisor
@@ -101,7 +130,8 @@ flowchart TD
 1. **计划路径：** 用真实 Supervisor 路径执行当前项并验收；确认原顺序和交付保留。显式选后续计划项不能执行。
 2. **独立路径：** 留一个未完成的旧计划，给 Supervisor 两个独立候选，显式选第二项。只执行第二项，旧计划、状态和原顺序不变，结果从现有回程交付。越界或缺少选择时没有工具副作用。
 3. **审批回归（不改审批）：** 若第二项的内部工具触发审批，沿用[现有 LangGraph 审批链路](review.md)恢复同版本的内部暂停点。确认不回查双队列、不重新委派，实际动作仅发生一次，旧计划未动。不能把测试直接向 ToolNode 注入任务当作双队列验收。
-4. **可见性：** 与现有计划路径比较工具事件、审批结果和附件/交付，检查外层 API 无需适配。跑 Agent 回归和相关 eval；脚本模型与真实模型结果分开报告。
+4. **回程对照：** 同一个 Plan 用例，对比改造前后按顺序发生的状态变化：Capability 返回时只写调用结果、计数和授权；Root 先结算；Supervisor 验收才推进计划。覆盖无交付、可纠正错误、审批拒绝/取消和压缩被触发。不能只对最终文本做断言。
+5. **Once 不写计划：** 对比旧快照的 `runId`、目标、调整目标、项 ID、顺序和状态，在成功、无交付及异常路径都不得改变。让 Plan 和 Once 各产出一个真实附件，验证最终回复只带对应来源的附件，消息、工具事件与外层 API 的形状保留。跑 Agent 回归和相关 eval；脚本模型与真实模型结果分开报告。
 
 ### 2. 再从 Entry 接一次性委派
 

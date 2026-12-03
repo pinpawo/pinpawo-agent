@@ -14,7 +14,7 @@ import { FakeToolCallingModel } from 'langchain';
 import { z } from 'zod';
 import { buildOrchestratorRunInput, buildReviewSpec, compileAgentRegistry, createOrchestratorGraph,
   defineInstructionDocument, readPendingInterrupt, type AgentModels } from '@pinpawo/pet-agent';
-import { withScriptedDelegation } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { withScriptedDelegation } from '../../../packages/pet-agent/tests/support/runSupervisor/runner';
 import { attachPetHead } from '../../../packages/studio/src/host/petHead';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
 import { createStudioHttpPlugin } from '@pinpawo-plugin/studio-http';

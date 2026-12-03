@@ -1,4 +1,4 @@
-import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { supervisorReply } from '../../../packages/pet-agent/tests/support/runSupervisor/runner';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -8,7 +8,7 @@ import { defineInstructionDocument } from '../../../packages/pet-agent/src/types
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry.ts';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog.ts';
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure.ts';
-import { createRunSupervisorProbe as createRunSupervisorAgent } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
+import { createRunSupervisorProbe as createRunSupervisorAgent } from '../../../packages/pet-agent/tests/support/runSupervisor/runner.ts';
 import { supervisorControlContext } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/input.ts';
 import { supervisorFixture, readSupervisorDecision } from './supervisor-fixtures';
 import type { RunSupervisorInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner.ts';

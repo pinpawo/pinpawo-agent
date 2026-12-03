@@ -3,12 +3,12 @@ import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { MemorySaver } from '@langchain/langgraph';
-import { createOrchestratorGraph } from '../runtime/graph';
-import { buildOrchestratorRunInput } from '../state';
-import { compileAgentRegistry } from '../registry';
-import { defineInstructionDocument } from '../../../types/capability';
-import { identity } from './controlContext';
-import { readCapabilityExecutions } from '../executionMessages';
+import { createOrchestratorGraph } from '../../../../src/agent/orchestrator/runtime/graph';
+import { buildOrchestratorRunInput } from '../../../../src/agent/orchestrator/state';
+import { compileAgentRegistry } from '../../../../src/agent/orchestrator/registry';
+import { defineInstructionDocument } from '../../../../src/types/capability';
+import { identity } from '../../../../src/agent/orchestrator/runSupervisor/controlContext';
+import { readCapabilityExecutions } from '../../../../src/agent/orchestrator/executionMessages';
 
 class RecoveryModel extends BaseChatModel {
   readonly inputs: BaseMessage[][] = [];

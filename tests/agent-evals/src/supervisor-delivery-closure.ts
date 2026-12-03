@@ -1,11 +1,11 @@
-import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { supervisorReply } from '../../../packages/pet-agent/tests/support/runSupervisor/runner';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
 import { supervisorFixture } from './supervisor-fixtures';
 import { selectedWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
-import { executionForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testingExecution';
+import { executionForFixture } from '../../../packages/pet-agent/tests/support/runSupervisor/execution';
 import { readCapabilityExecutionCall } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import type { ClosureExample, ClosureExpected } from './datasets/supervisor-delivery-closure';

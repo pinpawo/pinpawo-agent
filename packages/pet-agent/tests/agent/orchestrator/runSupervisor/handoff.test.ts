@@ -1,5 +1,5 @@
-import { isDelegationBriefingMessage } from '../delegation';
-import { readDelegationDeliveries, readCapabilityExecutions } from '../executionMessages';
+import { isDelegationBriefingMessage } from '../../../../src/agent/orchestrator/delegation';
+import { readDelegationDeliveries, readCapabilityExecutions } from '../../../../src/agent/orchestrator/executionMessages';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
@@ -7,11 +7,11 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { Command, MemorySaver } from '@langchain/langgraph';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
-import { createOrchestratorGraph } from '../runtime/graph';
-import { buildOrchestratorRunInput } from '../state';
-import { compileAgentRegistry } from '../registry';
-import { buildReviewSpec } from '../../../types/reviewSpec';
-import { defineInstructionDocument } from '../../../types/capability';
+import { createOrchestratorGraph } from '../../../../src/agent/orchestrator/runtime/graph';
+import { buildOrchestratorRunInput } from '../../../../src/agent/orchestrator/state';
+import { compileAgentRegistry } from '../../../../src/agent/orchestrator/registry';
+import { buildReviewSpec } from '../../../../src/types/reviewSpec';
+import { defineInstructionDocument } from '../../../../src/types/capability';
 
 import {
   ENTRY_ROUTING_LANE,
@@ -19,8 +19,8 @@ import {
   getAgentMessageLane,
   queryAgentMessages,
   setAgentMessageMetadata,
-} from '../../messages';
-import { readCapabilityCall } from './testingExecution';
+} from '../../../../src/agent/messages';
+import { readCapabilityCall } from '../../../support/runSupervisor/execution';
 
 class ScriptedModel extends BaseChatModel {
   readonly inputs: BaseMessage[][] = [];

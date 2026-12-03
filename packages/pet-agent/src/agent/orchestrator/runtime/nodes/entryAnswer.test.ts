@@ -18,7 +18,7 @@ import { buildOrchestratorRunInput } from '../../state';
 import type { OrchestratorStateType } from '../../state';
 import type { OrchestratorConfig } from '../../types';
 import { createOrchestratorGraph as createRuntimeGraph } from '../graph';
-import { withScriptedDelegation, type ScriptedSupervisorRunner } from '../../runSupervisor/testing';
+import { withScriptedDelegation, type ScriptedSupervisorRunner } from '../../../../../tests/support/runSupervisor/runner';
 
 function createOrchestratorGraph(config: Omit<OrchestratorConfig, 'runSupervisorRunner'> & { runSupervisorRunner?: ScriptedSupervisorRunner }) {
   return createRuntimeGraph({ ...config, runSupervisorRunner: config.runSupervisorRunner ? withScriptedDelegation(config.runSupervisorRunner) : undefined });

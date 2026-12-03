@@ -4,8 +4,8 @@ import {
   mergeCapabilityDisclosure,
   createCapabilityDisclosureState,
   resolveCapabilityDisclosureState,
-} from './capabilityDisclosure';
-import type { CapabilityCatalog } from './capabilityCatalog';
+} from '../../../../src/agent/orchestrator/runSupervisor/capabilityDisclosure';
+import type { CapabilityCatalog } from '../../../../src/agent/orchestrator/runSupervisor/capabilityCatalog';
 
 function catalog(
   registryDigest = 'a'.repeat(64),

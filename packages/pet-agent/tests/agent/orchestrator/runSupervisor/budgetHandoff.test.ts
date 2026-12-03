@@ -1,4 +1,4 @@
-import { createContextCompactionMessage } from '../contextCompaction';
+import { createContextCompactionMessage } from '../../../../src/agent/orchestrator/contextCompaction';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
@@ -6,13 +6,13 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { MemorySaver } from '@langchain/langgraph';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
-import { defineInstructionDocument } from '../../../types/capability';
-import { defineToolkit } from '../../../types/toolkit';
-import { SUBAGENT_BUDGET_HANDOFF_EVENT } from '../../../subagent/createSubagent';
-import { readCapabilityExecutions } from '../executionMessages';
-import { compileAgentRegistry } from '../registry';
-import { createOrchestratorGraph } from '../runtime/graph';
-import { buildOrchestratorRunInput } from '../state';
+import { defineInstructionDocument } from '../../../../src/types/capability';
+import { defineToolkit } from '../../../../src/types/toolkit';
+import { SUBAGENT_BUDGET_HANDOFF_EVENT } from '../../../../src/subagent/createSubagent';
+import { readCapabilityExecutions } from '../../../../src/agent/orchestrator/executionMessages';
+import { compileAgentRegistry } from '../../../../src/agent/orchestrator/registry';
+import { createOrchestratorGraph } from '../../../../src/agent/orchestrator/runtime/graph';
+import { buildOrchestratorRunInput } from '../../../../src/agent/orchestrator/state';
 
 function call(name: string, args: Record<string, unknown>, id: string) {
   return new AIMessage({ content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });

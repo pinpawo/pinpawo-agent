@@ -19,7 +19,7 @@ import { buildOrchestratorRunInput, type OrchestratorStateType } from './state';
 import { compileAgentRegistry } from './registry';
 import { defineToolkit } from '../../types/toolkit';
 import { defineInstructionDocument } from '../../types/capability';
-import { withScriptedDelegation } from './runSupervisor/testing';
+import { withScriptedDelegation } from '../../../tests/support/runSupervisor/runner';
 import { readCapabilityExecutions } from './executionMessages';
 
 function execution(id: string, planItemId: string, uri: string, runId = 'run'): BaseMessage[] {

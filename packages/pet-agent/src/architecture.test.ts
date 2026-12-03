@@ -9,6 +9,7 @@ import ts from 'typescript';
 // reverse, and anything that touches the machine belongs to a Host.
 const sourceRoot = dirname(fileURLToPath(import.meta.url));
 const packageRoot = resolve(sourceRoot, '..');
+const testRoot = resolve(packageRoot, 'tests');
 
 const HOST_SIDE_PACKAGES = [/^pinpawo(\/|$)/, /^@pinpawo\/(studio|tui)(\/|$)/, /^@pinpawo-(toolkit|plugin|tests)\//];
 const MACHINE_MODULES = /^(node:)?(fs|fs\/promises|child_process|os|net|http|https)$/;
@@ -26,7 +27,7 @@ function importsOf(file: string) {
 }
 
 test('pet-agent source stays inside its package and never imports Host-side packages', () => {
-  for (const file of listSourceFiles(sourceRoot)) {
+  for (const file of [...listSourceFiles(sourceRoot), ...listSourceFiles(testRoot)]) {
     const where = relative(packageRoot, file);
     for (const specifier of importsOf(file)) {
       if (specifier.startsWith('.')) {

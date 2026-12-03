@@ -1,23 +1,23 @@
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { tool } from '@langchain/core/tools';
 import { ToolNode } from '@langchain/langgraph/prebuilt';
-import { recoverCapabilityError } from '../runtime/capabilityError';
+import { recoverCapabilityError } from '../../../src/agent/orchestrator/runtime/capabilityError';
 import { Command, StateGraph, START, END } from '@langchain/langgraph';
-import { createRunSupervisorAgent } from './agent';
-import { OrchestratorState } from '../state';
-import { setAgentMessageMetadata } from '../../messages';
+import { createRunSupervisorAgent } from '../../../src/agent/orchestrator/runSupervisor/agent';
+import { OrchestratorState } from '../../../src/agent/orchestrator/state';
+import { setAgentMessageMetadata } from '../../../src/agent/messages';
 import { randomUUID } from 'node:crypto';
 import { AIMessage, AIMessageChunk, ToolMessage, BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
-import type { RunSupervisorInput, RunSupervisorResult, RunSupervisorRunner } from './runner';
-import { supervisorWorkMessages } from './workMessages';
-import { createCapabilityExecutionMessage, type CapabilityExecutionResultRecord } from '../executionMessages';
-import { supervisorControlContext } from './input';
-import { submitPlan, submitPlanSchema } from './tools/submitPlanTool';
-import { adjustPlan, adjustPlanSchema } from './tools/adjustPlanTool';
-import { reviewCurrent, reviewCurrentSchema } from './tools/reviewCurrentTool';
-import { delegateCapabilitySchema, selectedWorkSchema } from './protocol';
-import { selectPlanWork, delegationMessages } from './tools/delegateCapabilityTool';
+import type { RunSupervisorInput, RunSupervisorResult, RunSupervisorRunner } from '../../../src/agent/orchestrator/runSupervisor/runner';
+import { supervisorWorkMessages } from '../../../src/agent/orchestrator/runSupervisor/workMessages';
+import { createCapabilityExecutionMessage, type CapabilityExecutionResultRecord } from '../../../src/agent/orchestrator/executionMessages';
+import { supervisorControlContext } from '../../../src/agent/orchestrator/runSupervisor/input';
+import { submitPlan, submitPlanSchema } from '../../../src/agent/orchestrator/runSupervisor/tools/submitPlanTool';
+import { adjustPlan, adjustPlanSchema } from '../../../src/agent/orchestrator/runSupervisor/tools/adjustPlanTool';
+import { reviewCurrent, reviewCurrentSchema } from '../../../src/agent/orchestrator/runSupervisor/tools/reviewCurrentTool';
+import { delegateCapabilitySchema, selectedWorkSchema } from '../../../src/agent/orchestrator/runSupervisor/protocol';
+import { selectPlanWork, delegationMessages } from '../../../src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool';
 
 /** Test/eval projection only; production tools own and validate their own schemas. */
 export function parseSupervisorControl(call: { name: string; args: unknown }) {

@@ -13,7 +13,7 @@ import { readCapabilityExecutions } from '../executionMessages';
 import { settleAbortedRun } from '../interrupt';
 import { compileAgentRegistry } from '../registry';
 import type { RunSupervisorInput } from '../runSupervisor/runner';
-import { withScriptedDelegation } from '../runSupervisor/testing';
+import { withScriptedDelegation } from '../../../../tests/support/runSupervisor/runner';
 import { buildOrchestratorRunInput, type OrchestratorStateType } from '../state';
 import { getInvokeOptions } from './config';
 import { createOrchestratorGraph } from './graph';

@@ -86,7 +86,7 @@ import {
   type RunSupervisorInput,
 } from './runSupervisor/runner';
 import { withScriptedDelegation, type ScriptedSupervisorDecision as RunSupervisorResult,
-  type ScriptedSupervisorRunner as RunSupervisorRunner } from './runSupervisor/testing';
+  type ScriptedSupervisorRunner as RunSupervisorRunner } from '../../../tests/support/runSupervisor/runner';
 import { currentSupervisorTask } from './runSupervisor/state';
 import { executionsForPlanItem, readCapabilityExecutions, readDelegationDeliveries } from './executionMessages';
 import type { DelegationDelivery } from './delegation/delivery';

@@ -14,8 +14,8 @@ import {
 } from '../../../../packages/pet-agent/src/types/capability.ts';
 import { defineToolkit } from '../../../../packages/pet-agent/src/types/toolkit.ts';
 import type { AgentModels } from '../../../../packages/pet-agent/src/types/agent.ts';
-import type { ScriptedSupervisorRunner as RunSupervisorRunner } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
-import { withScriptedDelegation } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
+import type { ScriptedSupervisorRunner as RunSupervisorRunner } from '../../../../packages/pet-agent/tests/support/runSupervisor/runner.ts';
+import { withScriptedDelegation } from '../../../../packages/pet-agent/tests/support/runSupervisor/runner.ts';
 import { PLAN_REQUEST_TOOL_NAME } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts';
 import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/orchestrator/registry.ts';
 import { multiTaskFlowBasicsDataset } from '../datasets/multi-task-flow-basics.ts';

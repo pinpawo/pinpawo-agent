@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { currentSupervisorTask, runSupervisorStateSchema, updateSupervisorTask } from './state';
+import { currentSupervisorTask, runSupervisorStateSchema, updateSupervisorTask } from '../../../../src/agent/orchestrator/runSupervisor/state';
 
 test('current work is derived from plan progress without a second active task record', () => {
   const state = runSupervisorStateSchema.parse({ runId: 'run-1', goal: 'Deliver', plan: [

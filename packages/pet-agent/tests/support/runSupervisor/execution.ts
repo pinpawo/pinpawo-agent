@@ -1,9 +1,9 @@
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
-import { getAgentMessageMetadata } from '../../messages';
-import type { OrchestratorStateType } from '../state';
-import { readCapabilityExecutionCall } from '../executionMessages';
-import { selectedWorkSchema, type SelectedWork } from './protocol';
-import { identity } from './controlContext';
+import { getAgentMessageMetadata } from '../../../src/agent/messages';
+import type { OrchestratorStateType } from '../../../src/agent/orchestrator/state';
+import { readCapabilityExecutionCall } from '../../../src/agent/orchestrator/executionMessages';
+import { selectedWorkSchema, type SelectedWork } from '../../../src/agent/orchestrator/runSupervisor/protocol';
+import { identity } from '../../../src/agent/orchestrator/runSupervisor/controlContext';
 
 /** Test-only projection of the already resolved native call. */
 export function executionForFixture(work: SelectedWork, runId: string, callId: string) {

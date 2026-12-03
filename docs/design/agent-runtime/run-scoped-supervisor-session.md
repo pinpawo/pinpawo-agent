@@ -317,9 +317,9 @@ messages 的摘要或保留选择。Capability 消息压缩留在子图的 names
   最新失败不能被旧成功结果掩盖，授权与产物事实仍独立提交。
 - 当前拓扑内恢复正确；不要求跨协议或跨拓扑兼容旧 checkpoint，不静默迁移或重跑副作用。
 
-[工作消息测试](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages.test.ts)
+[工作消息测试](../../../packages/pet-agent/tests/agent/orchestrator/runSupervisor/workMessages.test.ts)
 覆盖控制校验、单次委派配对和计划推进；
-[生产图调用与恢复测试](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/handoff.test.ts)
+[生产图调用与恢复测试](../../../packages/pet-agent/tests/agent/orchestrator/runSupervisor/handoff.test.ts)
 使用真实 createAgent、Root 图与 Capability executor，覆盖显式执行后的直接交接、
 原生 interrupt、执行前后 checkpoint、跨 run 的 Entry `continue` 和工作 lane 隔离。
 脚本模型测试不等同于真实模型 eval；两者的验证结果分别记录。

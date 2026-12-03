@@ -3,7 +3,7 @@ import { buildRunSupervisorAgentSystemPrompt } from '../../../packages/pet-agent
 import { readFileSync, mkdirSync, writeFileSync, appendFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { createRunSupervisorProbe as createRunSupervisorAgent } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { createRunSupervisorProbe as createRunSupervisorAgent } from '../../../packages/pet-agent/tests/support/runSupervisor/runner';
 import { createDecisionEvalModel } from './scripts/decision-eval-model';
 import { supervisorDeliveryClosureDataset } from './datasets/supervisor-delivery-closure';
 import { closureInput, scoreClosure } from './supervisor-delivery-closure';

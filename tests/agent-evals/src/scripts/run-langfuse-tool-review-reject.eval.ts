@@ -4,7 +4,7 @@ import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langcha
 import { tool } from '@langchain/core/tools';
 import { Command, MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
-import { withScriptedDelegation } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { withScriptedDelegation } from '../../../../packages/pet-agent/tests/support/runSupervisor/runner';
 import { PLAN_REQUEST_TOOL_NAME } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer';
 import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/orchestrator/registry';
 import type { AgentModels } from '../../../../packages/pet-agent/src/types/agent';

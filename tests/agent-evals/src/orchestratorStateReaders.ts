@@ -1,7 +1,7 @@
 import type { OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { currentSupervisorTask, runSupervisorStateSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { executionsForPlanItem } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import { readCapabilityCall } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testingExecution';
+import { readCapabilityCall } from '../../../packages/pet-agent/tests/support/runSupervisor/execution';
 
 export type EvalOrchestratorStateSnapshot = Partial<OrchestratorStateType> & Record<string, unknown>;
 

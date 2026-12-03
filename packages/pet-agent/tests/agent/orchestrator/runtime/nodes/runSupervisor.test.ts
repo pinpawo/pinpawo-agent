@@ -1,20 +1,20 @@
-import { getAgentMessageMetadata } from '../../../messages';
+import { getAgentMessageMetadata } from '../../../../../src/agent/messages';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { Command, messagesStateReducer, StateGraph, START, END } from '@langchain/langgraph';
-import type { AgentModels } from '../../../../types/agent';
-import { defineInstructionDocument } from '../../../../types/capability';
-import { setAgentMessageMetadata, queryAgentMessages } from '../../../messages';
-import { compileAgentRegistry } from '../../registry';
-import { OrchestratorState, buildRunStateReset, type OrchestratorStateType } from '../../state';
-import { createRunSupervisorNode } from './runSupervisor';
-import { buildRunSupervisorInput } from '../../runSupervisor/input';
-import { createCapabilityCatalog } from '../../runSupervisor/capabilityCatalog';
-import { createCapabilityDisclosureState } from '../../runSupervisor/capabilityDisclosure';
-import { withScriptedDelegation, scriptedSupervisorResult } from '../../runSupervisor/testing';
-import { readCapabilityCall } from '../../runSupervisor/testingExecution';
-import { capabilityResultMessage } from '../../runSupervisor/testing';
+import type { AgentModels } from '../../../../../src/types/agent';
+import { defineInstructionDocument } from '../../../../../src/types/capability';
+import { setAgentMessageMetadata, queryAgentMessages } from '../../../../../src/agent/messages';
+import { compileAgentRegistry } from '../../../../../src/agent/orchestrator/registry';
+import { OrchestratorState, buildRunStateReset, type OrchestratorStateType } from '../../../../../src/agent/orchestrator/state';
+import { createRunSupervisorNode } from '../../../../../src/agent/orchestrator/runtime/nodes/runSupervisor';
+import { buildRunSupervisorInput } from '../../../../../src/agent/orchestrator/runSupervisor/input';
+import { createCapabilityCatalog } from '../../../../../src/agent/orchestrator/runSupervisor/capabilityCatalog';
+import { createCapabilityDisclosureState } from '../../../../../src/agent/orchestrator/runSupervisor/capabilityDisclosure';
+import { withScriptedDelegation, scriptedSupervisorResult } from '../../../../support/runSupervisor/runner';
+import { readCapabilityCall } from '../../../../support/runSupervisor/execution';
+import { capabilityResultMessage } from '../../../../support/runSupervisor/runner';
 
 const models = { act: { invoke: () => { throw new Error('Unexpected model call'); } } } as unknown as AgentModels;
 const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
@@ -33,7 +33,7 @@ function state(): OrchestratorStateType {
     sessionToolAuthorizations: { generation: '', records: [] },
   };
 }
-function node(decision: import('../../runSupervisor/testing').ScriptedSupervisorDecision) {
+function node(decision: import('../../../../support/runSupervisor/runner').ScriptedSupervisorDecision) {
   const supervisor = createRunSupervisorNode({ models, runSupervisorRunner: withScriptedDelegation({ invoke: async () => decision }) });
   return async (input: OrchestratorStateType, config: typeof options) => {
     let destination: string = END;

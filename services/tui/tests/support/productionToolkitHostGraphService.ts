@@ -15,7 +15,7 @@ import {
   type RunSupervisorRunner,
 } from '@pinpawo/pet-agent';
 import { z } from 'zod';
-import { withScriptedDelegation } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { withScriptedDelegation } from '../../../../packages/pet-agent/tests/support/runSupervisor/runner';
 import type {
   AgentChannelSetup,
 } from '../../../host/src/agent/agentChannel';

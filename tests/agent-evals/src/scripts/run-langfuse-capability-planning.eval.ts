@@ -1,8 +1,8 @@
-import { supervisorReply } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { supervisorReply } from '../../../../packages/pet-agent/tests/support/runSupervisor/runner';
 
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
-import { createRunSupervisorProbe as createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
+import { createRunSupervisorProbe as createRunSupervisorAgent } from '../../../../packages/pet-agent/tests/support/runSupervisor/runner.ts';
 import { createCapabilityDisclosureState } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure.ts';
 import {
   type RunSupervisorInput,

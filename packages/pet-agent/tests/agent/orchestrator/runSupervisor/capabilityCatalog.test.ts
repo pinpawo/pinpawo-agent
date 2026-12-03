@@ -3,11 +3,11 @@ import test from 'node:test';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import { defineInstructionDocument, type AgentCapability } from '../../../types/capability';
-import { compileAgentRegistry } from '../registry';
-import { createCapabilityCatalog } from './capabilityCatalog';
-import { createCapabilityRoutingManifest } from './routingManifest';
-import { createSupervisorDocumentReader, SupervisorDocumentError } from './capabilityDocuments';
+import { defineInstructionDocument, type AgentCapability } from '../../../../src/types/capability';
+import { compileAgentRegistry } from '../../../../src/agent/orchestrator/registry';
+import { createCapabilityCatalog } from '../../../../src/agent/orchestrator/runSupervisor/capabilityCatalog';
+import { createCapabilityRoutingManifest } from '../../../../src/agent/orchestrator/runSupervisor/routingManifest';
+import { createSupervisorDocumentReader, SupervisorDocumentError } from '../../../../src/agent/orchestrator/runSupervisor/capabilityDocuments';
 
 function capability(name: string, content = name): AgentCapability {
   return { name, description: `${name} responsibility`, uses: [], instructions: defineInstructionDocument({ content }) };

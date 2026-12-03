@@ -5,16 +5,16 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { tool } from '@langchain/core/tools';
 import { Command, MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
-import { exactAuthorization } from '../../autoReview/reviewAuthorizations';
-import { ReviewPolicies } from '../../autoReview/reviewPolicies';
-import { defineInstructionDocument } from '../../types/capability';
-import { setAgentMessageMetadata } from '../messages';
-import { isContextCompactionMessage } from './contextCompaction';
-import { readCapabilityExecutionRecord, readCapabilityExecutions } from './executionMessages';
-import { compileAgentRegistry } from './registry';
-import { readReviewStopDecision } from './interrupt/reviewStop';
-import { createOrchestratorGraph } from './runtime/graph';
-import { buildOrchestratorRunInput, type OrchestratorStateType } from './state';
+import { exactAuthorization } from '../../../src/autoReview/reviewAuthorizations';
+import { ReviewPolicies } from '../../../src/autoReview/reviewPolicies';
+import { defineInstructionDocument } from '../../../src/types/capability';
+import { setAgentMessageMetadata } from '../../../src/agent/messages';
+import { isContextCompactionMessage } from '../../../src/agent/orchestrator/contextCompaction';
+import { readCapabilityExecutionRecord, readCapabilityExecutions } from '../../../src/agent/orchestrator/executionMessages';
+import { compileAgentRegistry } from '../../../src/agent/orchestrator/registry';
+import { readReviewStopDecision } from '../../../src/agent/orchestrator/interrupt/reviewStop';
+import { createOrchestratorGraph } from '../../../src/agent/orchestrator/runtime/graph';
+import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../src/agent/orchestrator/state';
 
 type ModelStep = (messages: BaseMessage[]) => AIMessage;
 

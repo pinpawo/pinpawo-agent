@@ -3,7 +3,7 @@ import { BaseChatModel, type BaseChatModelCallOptions } from '@langchain/core/la
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { createRunSupervisorProbe } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { createRunSupervisorProbe } from '../../../packages/pet-agent/tests/support/runSupervisor/runner';
 import { createDecisionEvalModel } from './scripts/decision-eval-model';
 import { GUIDANCE_VARIANTS, planFirstInput, planFirstScenarios, scorePlanFirst, withGuidance, type GuidanceVariant as Variant } from './supervisor-plan-first';
 

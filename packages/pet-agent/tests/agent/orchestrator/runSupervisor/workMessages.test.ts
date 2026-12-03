@@ -1,28 +1,28 @@
-import { supervisorReply } from './testing';
+import { supervisorReply } from '../../../support/runSupervisor/runner';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { getAgentMessageMetadata, setAgentMessageMetadata, queryAgentMessages } from '../../messages';
-import { submitPlan } from './tools/submitPlanTool';
-import { reviewCurrent } from './tools/reviewCurrentTool';
-import { acceptanceGoal } from './state';
-import { adjustPlan } from './tools/adjustPlanTool';
-import { selectPlanWork, delegationMessages } from './tools/delegateCapabilityTool';
-import { executionForFixture } from './testingExecution';
+import { getAgentMessageMetadata, setAgentMessageMetadata, queryAgentMessages } from '../../../../src/agent/messages';
+import { submitPlan } from '../../../../src/agent/orchestrator/runSupervisor/tools/submitPlanTool';
+import { reviewCurrent } from '../../../../src/agent/orchestrator/runSupervisor/tools/reviewCurrentTool';
+import { acceptanceGoal } from '../../../../src/agent/orchestrator/runSupervisor/state';
+import { adjustPlan } from '../../../../src/agent/orchestrator/runSupervisor/tools/adjustPlanTool';
+import { selectPlanWork, delegationMessages } from '../../../../src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool';
+import { executionForFixture } from '../../../support/runSupervisor/execution';
 
 function buildFixtureExecution(input: SupervisorControlContext, { briefing }: { briefing: string }, id: string) {
   const work = selectPlanWork(input.state, input.allowedCapabilityNames, briefing);
   return executionForFixture(work, input.runId, id);
 }
-import { identity, type SupervisorControlContext } from './controlContext';
-import { supervisorWorkMessages } from './workMessages';
-import { createCapabilityExecutionMessage, readCapabilityExecutions, type CapabilityExecutionRecord } from '../executionMessages';
-import { createRunSupervisorProbe } from './testing';
-import { createCapabilityCatalog } from './capabilityCatalog';
-import { createCapabilityDisclosureState } from './capabilityDisclosure';
-import { compileAgentRegistry } from '../registry';
-import { defineInstructionDocument } from '../../../types/capability';
+import { identity, type SupervisorControlContext } from '../../../../src/agent/orchestrator/runSupervisor/controlContext';
+import { supervisorWorkMessages } from '../../../../src/agent/orchestrator/runSupervisor/workMessages';
+import { createCapabilityExecutionMessage, readCapabilityExecutions, type CapabilityExecutionRecord } from '../../../../src/agent/orchestrator/executionMessages';
+import { createRunSupervisorProbe } from '../../../support/runSupervisor/runner';
+import { createCapabilityCatalog } from '../../../../src/agent/orchestrator/runSupervisor/capabilityCatalog';
+import { createCapabilityDisclosureState } from '../../../../src/agent/orchestrator/runSupervisor/capabilityDisclosure';
+import { compileAgentRegistry } from '../../../../src/agent/orchestrator/registry';
+import { defineInstructionDocument } from '../../../../src/types/capability';
 
 const taskA = { capability: 'general', objective: 'Inspect A.' };
 const taskB = { capability: 'general', objective: 'Inspect B.' };

@@ -3,10 +3,10 @@ import test from 'node:test';
 import {
   MAX_OBJECTIVE_CHARS, capabilityExecutionSnapshotSchema, delegateCapabilitySchema,
   delegateOnceCapabilitySchema, submitWorkSchema,
-} from './protocol';
-import { submitPlanSchema } from './tools/submitPlanTool';
-import { adjustPlanSchema } from './tools/adjustPlanTool';
-import { reviewCurrentSchema } from './tools/reviewCurrentTool';
+} from '../../../../src/agent/orchestrator/runSupervisor/protocol';
+import { submitPlanSchema } from '../../../../src/agent/orchestrator/runSupervisor/tools/submitPlanTool';
+import { adjustPlanSchema } from '../../../../src/agent/orchestrator/runSupervisor/tools/adjustPlanTool';
+import { reviewCurrentSchema } from '../../../../src/agent/orchestrator/runSupervisor/tools/reviewCurrentTool';
 
 test('control schemas describe plan, review, adjustment and explicit execution without persisted dispatch state', () => {
   const tasks = [{ capability: 'general', objective: 'Verify the change' }];

@@ -1,8 +1,8 @@
-import { supervisorReply } from './testing';
-import { createDeliveryResult, readFixtureDelivery } from '../../../testing/capabilityDelivery';
+import { supervisorReply } from '../../../support/runSupervisor/runner';
+import { createDeliveryResult, readFixtureDelivery } from '../../../../src/testing/capabilityDelivery';
 
 import assert from 'node:assert/strict';
-import { createCapabilityExecutionMessage, readCapabilityExecutionCall } from '../executionMessages';
+import { createCapabilityExecutionMessage, readCapabilityExecutionCall } from '../../../../src/agent/orchestrator/executionMessages';
 import { createHash, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import {
@@ -23,21 +23,21 @@ import {
 import { z } from 'zod';
 import {
   RUN_SUPERVISOR_CAPABILITY_DETAILS_TOOL_NAME,
-} from './tools/detailsTool';
-import type { CapabilityCatalog } from './capabilityCatalog';
-import { createRunSupervisorProbe as createRunSupervisorAgent } from './testing';
-import { RUN_SUPERVISOR_RECURSION_LIMIT, RUN_SUPERVISOR_STEP_LIMIT_NOTICE } from './agent';
-import { ORCHESTRATOR_RECURSION_LIMIT } from '../controlPrimitives';
-import type { RunSupervisorInput } from './runner';
-import { createCapabilityDisclosureState } from './capabilityDisclosure';
-import { parseSupervisorControl } from './testing';
-import { MAX_OBJECTIVE_CHARS } from './protocol';
+} from '../../../../src/agent/orchestrator/runSupervisor/tools/detailsTool';
+import type { CapabilityCatalog } from '../../../../src/agent/orchestrator/runSupervisor/capabilityCatalog';
+import { createRunSupervisorProbe as createRunSupervisorAgent } from '../../../support/runSupervisor/runner';
+import { RUN_SUPERVISOR_RECURSION_LIMIT, RUN_SUPERVISOR_STEP_LIMIT_NOTICE } from '../../../../src/agent/orchestrator/runSupervisor/agent';
+import { ORCHESTRATOR_RECURSION_LIMIT } from '../../../../src/agent/orchestrator/controlPrimitives';
+import type { RunSupervisorInput } from '../../../../src/agent/orchestrator/runSupervisor/runner';
+import { createCapabilityDisclosureState } from '../../../../src/agent/orchestrator/runSupervisor/capabilityDisclosure';
+import { parseSupervisorControl } from '../../../support/runSupervisor/runner';
+import { MAX_OBJECTIVE_CHARS } from '../../../../src/agent/orchestrator/runSupervisor/protocol';
 type SupervisorDelegationInput = { delegationId: string; runId: string; capability: string; task: string };
 type CapabilityPlanTask = { capability: string; objective: string };
 import {
   setAgentMessageDelegationScope,
   setAgentMessageMetadata,
-} from '../../messages';
+} from '../../../../src/agent/messages';
 
 function commandOnly(value: unknown) {
   const result = value as { reply?: string; messages: BaseMessage[] };

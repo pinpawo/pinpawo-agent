@@ -165,6 +165,20 @@ type SelectedWork = {
 当前 [`controlMiddleware.ts`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlMiddleware.ts) 中按工具名拦截委派的分支不再承担交接。
 Supervisor 模型和 Root ToolNode 各看到自己边界的参数，但只有一个公开工具名和一次真实执行，不增加第二个委派节点或手拆模型输出。如果原生交接不能同时保留调用 ID 和正确的事件配对，先验证并带回评审，不偷偷加 Root 暂存字段。
 
+<a id="delegate-argument-origin"></a>
+
+### delegate_capability 的入参从哪里来
+
+**建议不是 Entry 直接构造委派调用，也不是再加一次 LLM 专门组参数。** Entry 确定「用户要做哪件事」，Supervisor 用**本来就要做的那次决策**选择工作项、写执行说明并主动调用工具，程序负责解析索引和构造已选工作项。
+
+| 产生方 | 交给下一层的内容 | 不负责什么 |
+| --- | --- | --- |
+| Entry（第二个实现 PR） | `delegate_once({ objective })` 把这一次要做的事带给 Supervisor；完整用户请求、引用和约束仍来自现有本轮输入，不因一句简短目标而丢失。 | 不选 Capability、不产出执行 briefing、不生成已选工作项或直接调用执行器。一般问「有没有 Git 能力」仍可直接答；「去跑一下 Git 实际确认」才是执行请求。 |
+| Supervisor 模型 | 看现有计划或本轮独立候选、可用 Capability 及必要上下文，调用 `delegate_capability({ selection: { source, index }, briefing })`。briefing 只补本项可执行说明、已知证据和必要约束。 | 不重写已选项的 capability、objective 或验收目标，不生成 planItemId、toolCallId 或授权。 |
+| Supervisor 工具代码 | 用当前候选表校验 `source/index` 并取出同一个 `WorkItem`。Plan 从计划取验收目标和计划项 ID；Once 用本轮目标。程序把这些事实与 briefing 组成 `SelectedWork`，用同一个原生调用交给 Root。 | 不再问一次模型、不猜缺失索引、不静默换队列。Root 仍执行运行时授权检查。 |
+
+Once 从 Entry 来时，通常只有**一个用户目标**，并不需要模型再造一轮计划。建议 Supervisor 用这个目标和当前可用的 Capability 清单生成本轮候选：例如同一个目标出现在索引 0、1，对应两种不同的可用能力。候选只是可选组合，不表示要执行两次。模型在已有调用里选一个，不需要额外的「生成候选」工具；候选为空时不委派。第一阶段不依赖 Entry，可直接给真实 Supervisor 两个不同候选验证选择，不向执行器直接注入结果。
+
 ### delegate_capability 返回后，谁可以写状态
 
 现有回程不是简单的「工具返回 → 下一项」。工具先结算本次调用；普通返回经过 Root 的结算边界才重进 Supervisor；只有 `review_current` 接受后，计划才往前走。**本次保持回程的顺序与写入归属，变化只发生在选项，以及 Once 不走计划验收。**
@@ -184,11 +198,12 @@ Supervisor 模型和 Root ToolNode 各看到自己边界的参数，但只有一
 
 ## 推进计划
 
-### 1. 先让两种来源都经过真实 Supervisor
+### PR 1：先落实 Supervisor 的结构提案
 
-从当时的 `main` 单独起实现 PR，不复用已关闭的分支。保持
-[现有 Supervisor runner](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner.ts)
-为入口。在该入口提供本轮独立候选，复用现有计划状态；接同一执行器和同一回程。本阶段不注册 Entry 的独立工具。
+从当时的 `main` 单独起实现 PR，不复用已关闭的分支，不改 Entry 的工具和路由。
+
+1. **先落实工具和状态边界。** 保留[现有 Supervisor runner](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner.ts)，明确五个工具的输入、原生 Command 及可写字段。用现有 Plan 路径收敛选择和委派，把选项从 Root 执行器移到 Supervisor 工具，把工具交接从 middleware 移出。先对照旧 Plan 回程和状态写入。
+2. **再验证同一结构可执行独立项。** 在同一个实现 PR 内，从 runner 入口提供本轮独立候选，让真实 Supervisor 选择并用同一个工具执行、返回。此处验证的是结构，生产入口仍不注册 `delegate_once`；不得靠绕开 Supervisor 或加一套临时接口通过验收。
 
 合并门槛：
 
@@ -198,15 +213,14 @@ Supervisor 模型和 Root ToolNode 各看到自己边界的参数，但只有一
 4. **回程对照：** 同一个 Plan 用例，对比改造前后按顺序发生的状态变化：Capability 返回时只写调用结果、计数和授权；Root 先结算；Supervisor 验收才推进计划。覆盖无交付、可纠正错误、审批拒绝/取消和压缩被触发。不能只对最终文本做断言。
 5. **Once 不写计划：** 对比旧快照的 `runId`、目标、调整目标、项 ID、顺序和状态，在成功、无交付及异常路径都不得改变。让 Plan 和 Once 各产出一个真实附件，验证最终回复只带对应来源的附件，消息、工具事件与外层 API 的形状保留。跑 Agent 回归和相关 eval；脚本模型与真实模型结果分开报告。
 
-### 2. 再从 Entry 接一次性委派
+### PR 2：Supervisor 结构合并后，再接 Entry 的 Once 入口
 
-在第一阶段过审并合并后，另开 PR。Entry 的 `delegate_once` 只把本轮意图交给 Supervisor，不直接执行 Capability，也不提交单项临时计划。直接回答、`plan_request`、`continue` 保持现有职责。真实模型 eval 要覆盖一次执行、原计划继续、多步新计划、拒绝或取消审批，验证已有 Reviewer 场景也能经过明确的入口和正常回程。
+Entry 的 `delegate_once({ objective })` 只把目标交给 Supervisor。按[入参来源](#delegate-argument-origin)用本轮目标和可用能力形成独立候选，复用 PR 1 的工具与回程；不为拼参数追加模型调用。直接回答、`plan_request`、`continue` 保持现有职责。真实模型 eval 要覆盖一次执行、原计划继续、多步新计划、拒绝或取消审批，验证已有 Reviewer 场景也能经过明确的入口和正常回程。
 
 验收两个方向各一次：在第一项工作仍在执行时发出显式打断。记录旧 run 结算与新 run 进入 Entry 的先后；确认 Once 不被自动续跑，切换不替旧计划验收，新计划不拿旧调用当验收依据。另用普通新消息验证不会触发立即取消。
 
 补一个跨轮附件回归：Plan run A 在验收前已返回文件 A，显式打断后 Once run B 交付文件 B；再显式 `continue` 同一计划项，run C 用 A 的返回结果验收而不重跑。B 的回复只带文件 B，文件 A 留在 A 的原调用记录；按现有本轮附件规则，C 不自动重挂文件 A。验收只推进这一个计划项。
 
-- **结果先返回，验收还没发生：** Plan 项返回结果后、验收前被打断 → Once 完成 → 用户显式 `continue`。按原计划项身份验收，原工具只执行一次。夹带一个附件，分别验证旧 Session 仍可看原交付、Once 不误带旧附件；记录续跑回复是否带回，不把附件呈现和计划验收混为一谈。
 - **打断与原生审批同时发生：** 复用 Host 的现有回归。若旧 run 已留下审批，审批仍关联原 dispatch；下一条同 Session 输入等待，不跳过审批，也不重复执行。此项只验证既有边界，不改审批机制。
 
 上线前在测试 Host 走完整链路。若要切换仍有旧版待审批的 Host，先确认并处理它们，不假设旧版等待现场能由新版本续跑。

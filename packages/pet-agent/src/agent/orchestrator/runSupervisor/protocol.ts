@@ -4,7 +4,7 @@ export const MAX_OBJECTIVE_CHARS = 120;
 
 function createWorkItemInputSchema() {
   return z.object({
-    capability: z.string().trim().min(1).max(200),
+    capability: z.string().trim().min(1).max(200).describe('The exact name of the Capability selected for this work item.'),
     // Plan items are displayed as a task list; the full instructions belong to the briefing.
     objective: z.string().trim().min(1).max(MAX_OBJECTIVE_CHARS).describe('The deliverable of this item in one short sentence, like a task title (ideally under 30 Chinese characters or 15 English words). Put background, steps, constraints and delivery requirements in the briefing.'),
   }).strict();
@@ -22,7 +22,7 @@ export const workItemSchema = workItemInputSchema.extend({ id: z.string().min(1)
 export type WorkItem = z.infer<typeof workItemSchema>;
 
 const briefingSchema = z.string().refine(text => text.trim().length > 0)
-  .describe('Instructions for this item: reusable conclusions, remaining work and constraints.');
+  .describe('The complete instructions for this execution, including relevant context, remaining work, and constraints.');
 
 export const delegateCapabilitySchema = workItemInputSchema.extend({ briefing: briefingSchema });
 export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;

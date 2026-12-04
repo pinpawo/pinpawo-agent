@@ -94,10 +94,6 @@ export function createDelegateCapabilityTool(input: RunSupervisorInput, messageC
   }, {
     name: DELEGATE_CAPABILITY_TOOL_NAME, verboseParsingErrors: true,
     schema: delegateCapabilitySchema,
-    description: [
-      'Delegate one prepared work item.',
-      'Provide the capability you selected, the objective it should achieve, and the full briefing for this execution.',
-      'Use the returned result to decide the next step.',
-    ].join(' '),
+    description: 'Hand off a prepared work item for execution. Use the returned result to decide the next step.',
   });
 }

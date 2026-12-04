@@ -91,9 +91,7 @@ export function createDelegateCapabilityTool(input: RunSupervisorInput, messageC
       ...(input.work === 'plan' && !isDeepStrictEqual(state.runSupervisorState, input.state)
         ? { runSupervisorState: state.runSupervisorState } : {}),
       runCapabilityDisclosure: mergeCapabilityDisclosure(input.capabilityDisclosure, state.disclosedCapabilityNames),
-      // The independent submission and its confirmation stay local.
-      messages: delegationMessages(supervisorControlContext(input),
-        state.messages.slice(input.work === 'plan' ? messageCount : -1), work, runtime.toolCallId),
+      messages: delegationMessages(supervisorControlContext(input), state.messages.slice(messageCount), work, runtime.toolCallId),
     } });
   }, {
     name: DELEGATE_CAPABILITY_TOOL_NAME, verboseParsingErrors: true,

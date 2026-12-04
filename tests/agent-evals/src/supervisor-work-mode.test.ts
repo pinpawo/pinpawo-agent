@@ -50,3 +50,21 @@ test('recovering after a wrong-mode tool choice still fails the Once selection e
   assert.equal(report.checks.matchedHandoff, true);
   assert.equal(report.checks.plan, true);
 });
+
+for (const work of ['plan', 'once'] as const) test(`${work} eval detects a new submission on return even when the final reply is correct`, async () => {
+  const plan = { tasks: [item] };
+  for (const submission of [call('submit_plan', plan, 'boundary-plan'), call('submit_work', fullWork, 'boundary-work')]) {
+    const model = new ModeModel([
+      work === 'plan' ? call('submit_plan', plan) : call('submit_work', fullWork),
+      call('delegate_capability', fullWork),
+      submission,
+      ...(work === 'plan' ? [call('review_current', { completed: true, reason: 'The receipt was returned.' })] : []),
+      new AIMessage('The MERCURY receipt is VCH-8042-Z.'),
+    ]);
+    const report = await evaluateSupervisorWorkMode(model, work);
+    assert.deepEqual(report.checks, {
+      entryTools: true, boundaryTools: false, matchedHandoff: true, plan: true, repliedWithReceipt: true,
+    });
+    assert.equal(report.passed, false);
+  }
+});

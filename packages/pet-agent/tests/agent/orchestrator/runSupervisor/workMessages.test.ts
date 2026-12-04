@@ -249,9 +249,12 @@ test('the latest submission determines the source when the plan and independent 
     assert.ok(AIMessage.isInstance(handoff));
     assert.deepEqual(handoff.tool_calls![0].args.origin, { source });
     assert.equal(handoff.tool_calls![0].args.item.id, workItemId('r1', source));
-    assert.deepEqual(result.messages.map(message => AIMessage.isInstance(message)
-      ? message.tool_calls![0].id : (message as ToolMessage).tool_call_id), ['plan', 'plan', 'execute']);
-    assert.deepEqual(queryAgentMessages(result.messages).main().select().messages, [handoff]);
+    const history = queryAgentMessages(result.messages);
+    const privateRecords = history.supervisor('r1').select().messages;
+    const order = source === 'independent' ? ['plan', 'independent'] : ['independent', 'plan'];
+    assert.deepEqual(privateRecords.map(message => AIMessage.isInstance(message)
+      ? message.tool_calls![0].id : (message as ToolMessage).tool_call_id), order.flatMap(id => [id, id]));
+    assert.deepEqual(history.main().select().messages, [handoff]);
     assert.ok(result.work === 'plan');
     assert.equal(result.runSupervisorState.plan[0].id, workItemId('r1', 'plan'));
   }

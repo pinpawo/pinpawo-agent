@@ -129,7 +129,7 @@ export function createRunSupervisorAgent(params: {
       // never retag canonical main messages or the temporary catalog frame.
       const work = result.messages.slice(agentMessages.length);
       const capabilityDisclosure = mergeCapabilityDisclosure(input.capabilityDisclosure, result.disclosedCapabilityNames ?? []);
-      const records = supervisorWorkMessages(context, input.work === 'once' ? work.slice(-1) : work);
+      const records = supervisorWorkMessages(context, work);
       const last = records.at(-1);
       if (AIMessage.isInstance(last) && !last.tool_calls?.length && last.text.trim()) {
         // Publish the final message itself; private tool-loop work stays in its lane.

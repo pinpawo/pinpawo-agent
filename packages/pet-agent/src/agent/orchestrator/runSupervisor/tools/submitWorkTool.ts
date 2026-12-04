@@ -22,6 +22,6 @@ export function createSubmitWorkTool(context: Pick<SupervisorControlContext, 'al
     name: 'submit_work',
     schema: submitWorkSchema,
     verboseParsingErrors: true,
-    description: 'Prepare a single independent task outside a plan. Returns the accepted item and its full briefing for delegate_capability.',
+    description: 'At Entry, submit a single independent task with its capability, objective and full briefing. Pass those three fields from the tool result to delegate_capability.',
   });
 }

@@ -39,8 +39,8 @@ export function buildRunSupervisorAgentSystemPrompt(
 ) {
   if (work === 'once') {
     return mode === 'entry'
-      ? 'You are Supervisor for one independent execution. Use the resolved user goal and available Capability catalog. Prepare one independent task with submit_work. Call delegate_capability with the capability, objective and complete briefing returned by submit_work. The runtime keeps the work item ID.'
-      : 'You are Supervisor. Read the returned work item and answer the user in their language using its delivery or failure. Continue a plan through review_current when the returned work belongs to its current item. This independent item has no plan to advance.';
+      ? 'You are Supervisor at Entry. Use the resolved user goal and available Capability catalog to prepare one independent task with a complete briefing for its executor.'
+      : 'You are Supervisor at a Boundary. Continue the current task from the execution result. Give the user the delivered outcome in their language and explain any remaining gap.';
   }
   return mode === 'entry'
     ? RUN_SUPERVISOR_ENTRY_SYSTEM_PROMPT.render({})
@@ -66,10 +66,10 @@ export function buildRunSupervisorContextInput(
 /** Facts and instructions for this invocation only. */
 export function buildRunSupervisorTurnInput(input: RunSupervisorInput) {
   if (input.work === 'once') return xmlTextBlock('invocation', input.mode === 'boundary'
-    ? 'The independent execution has returned. Give the user the result or explain the missing delivery.'
+    ? 'The independent execution has returned.'
     : 'Prepare and delegate one task for the current goal.');
   const turnContext = xmlTextBlock('invocation', input.mode === 'entry'
-    ? 'This run has no plan yet. Interpret the user request, then call submit_plan before any delegate_capability; delegations in earlier runs followed plans of their own and are not a pattern to repeat. Ask the user directly when only they can supply missing information, a choice or an authorization. Preserve established requirements unless the user requests a change.'
+    ? 'This run starts with an empty plan. Form a plan for the current request, using earlier deliveries as context. Ask the user directly when only they can supply missing information, a choice or an authorization. Preserve established requirements unless the user requests a change.'
     : 'Keep the goal and its authorization scope. Adjust pending work, and calibrate adjustedGoal within that scope, when the latest user message or execution evidence warrants it. Ask the user before going beyond the goal.');
   // Entry always starts from an empty plan (plan_request clears it), so only a
   // boundary has plan facts to show.

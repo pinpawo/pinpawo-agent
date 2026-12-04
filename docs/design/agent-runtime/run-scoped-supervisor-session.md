@@ -212,11 +212,11 @@ schema 与业务约束校验。无交付验收、非法能力等可纠正的决�
 
 ### 工具状态与 Root 提交
 
-Plan 从 Root 采用当前计划。Once 的局部工具状态以空计划开始，保留在 Root 的旧计划可供以后继续。工具回执直接进入本轮对话。
+Plan 从 Root 采用当前计划。Once 的局部工具状态以空计划开始，保留在 Root 的旧计划可供以后继续。两种提交的调用与回执都保留在当前 run 的 Supervisor 私有消息中。每次调用的独立待执行项从空开始，只有本次成功的 `submit_work` 才会设置它。
 内部工具读取最新 state 并通过 Command 更新它，在 ToolMessage 中返回计划事实供模型决策。
 这份 state 仅属于本次 invoke；不创建另一套持久会话、proposal 或 nextExecution 槽。
 
-委派时，Supervisor 将 `SelectedWork` 写入原调用参数，并随交接提交已发生的计划变更和披露。Root 复核授权、执行，将实际结果写入配对的 ToolMessage。Once 只交出本次工作，旧计划保留。普通结果经同一结算边界回到 Supervisor。属于当前计划的交付可通过 `review_current` 验收，有后续工作时继续推进。独立项根据本次交付回复。
+委派时，Supervisor 将 `SelectedWork` 写入原调用参数，并随交接提交已发生的计划变更和披露。Root 复核授权、执行，将实际结果写入配对的 ToolMessage。Once 委派本次独立项，Root 保留旧计划。普通结果经同一结算边界回到 Supervisor。属于当前计划的交付可通过 `review_current` 验收，有后续工作时继续推进。独立项根据本次交付回复。
 
 `submit_plan` 和 `submit_work` 接受工作时由运行时生成稳定的项 ID，交接时是 `SelectedWork.item.id`，回执里是 `workItemId`。同一项补做沿用工作项 ID，每次委派各有自己的原生 `toolCallId`。压缩按工作项 ID 保留所需证据，调用与回执仍用 `toolCallId` 配对。
 

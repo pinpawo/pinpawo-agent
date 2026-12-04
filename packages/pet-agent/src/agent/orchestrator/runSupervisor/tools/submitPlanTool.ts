@@ -24,7 +24,7 @@ export function createSubmitPlanTool(context: SupervisorControlContext) {
     name: 'submit_plan',
     schema: submitPlanSchema,
     verboseParsingErrors: true,
-    description: 'Create an ordered plan for work that needs tracked progress and acceptance. Returns the plan for your next decision.',
+    description: 'At Entry, create an ordered plan for work that needs tracked progress and acceptance. The returned plan identifies the first pending item when you are ready to delegate.',
   });
 }
 

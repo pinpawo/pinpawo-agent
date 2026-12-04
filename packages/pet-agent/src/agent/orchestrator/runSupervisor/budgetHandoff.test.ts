@@ -86,7 +86,7 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
   }] });
   const task = { capability: 'general', objective: 'Inspect the repository.' };
   const supervisor = new ScriptedModel([
-    call('submit_plan', { tasks: [task] }, 'plan'),
+    call('submit_work', { source: 'plan', tasks: [task] }, 'plan'),
     call('delegate_capability', { ...task, briefing: 'Inspect the repository.' }, 'first'),
     call('review_current', { completed: false, reason: 'Verification remains.' }, 'retry'),
     call('delegate_capability', { ...task, briefing: 'Finish verification.' }, 'second'),
@@ -204,7 +204,7 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   }] });
   const task = { capability: 'general', objective: 'Inspect the repository.' };
   const supervisor = new ScriptedModel([
-    call('submit_plan', { tasks: [task] }, 'context-plan'),
+    call('submit_work', { source: 'plan', tasks: [task] }, 'context-plan'),
     call('delegate_capability', { ...task, briefing: 'Inspect the repository.' }, 'context-first'),
     call('review_current', { completed: false, reason: 'Verification remains.' }, 'context-retry'),
     call('delegate_capability', { ...task, briefing: 'Reuse the inspection and finish verification.' }, 'context-second'),

@@ -44,8 +44,8 @@ const cases: Array<{ name: string; goal: string; task?: string; evidence?: strin
   checkFollowUp?: (result: SupervisorDecision) => void;
   check: (result: SupervisorDecision) => void }> = [
   { name: 'entry-execution', goal: 'Inspect the repository and fix the failing unit test.', check: (result) => {
-    assert.equal(result.name, 'submit_plan');
-    if (result.name === 'submit_plan') { assert.ok(result.args.tasks.length > 0); }
+    assert.ok(result.name === 'submit_work' && result.args.source === 'plan');
+    assert.ok(result.args.tasks.length > 0);
   } },
   { name: 'continue-missing-verification', goal: 'Fix the bug and confirm the tests pass.',
     task: 'Fix the bug and run the test suite.', evidence: 'The patch is saved. Tests have not been run. Test tools are available; no user input or permission is needed.',

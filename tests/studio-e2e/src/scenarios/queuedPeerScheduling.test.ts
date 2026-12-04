@@ -96,9 +96,9 @@ async function fixture() {
             };
             if (names.includes('plan_request')) {
               call = { name: 'plan_request', args: { goal: 'ROUTE_ACTIVE' } };
-            } else if (names.includes('submit_plan')) {
+            } else if (names.includes('submit_work')) {
               const item = { capability: 'general', objective: 'ROUTE_ACTIVE' };
-              if (!resultOf('submit_plan')) call = { name: 'submit_plan', args: { tasks: [item] } };
+              if (!resultOf('submit_work')) call = { name: 'submit_work', args: { source: 'plan', tasks: [item] } };
               else if (!resultOf('delegate_capability')) call = { name: 'delegate_capability', args: { ...item, briefing: 'ROUTE_ACTIVE' } };
               else if (!resultOf('review_current')) { parentResumes++; call = { name: 'review_current', args: { completed: true, reason: 'Original synthetic subject completed.' } }; }
               else content = 'RESULT_ACTIVE';

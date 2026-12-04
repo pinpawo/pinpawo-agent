@@ -9,7 +9,7 @@ import { GUIDANCE_VARIANTS, planFirstInput, planFirstScenarios, scorePlanFirst, 
 
 /**
  * Real-model eval: after plan_request, does a new run's Supervisor call
- * submit_plan before delegating, even when every earlier run in main history
+ * submit_work with source plan before delegating, even when every earlier run in main history
  * reads "plan_request → delegate_capability"? `ask` scenarios guard the other
  * side: a request only the user can unblock must not be delegated.
  *
@@ -17,7 +17,7 @@ import { GUIDANCE_VARIANTS, planFirstInput, planFirstScenarios, scorePlanFirst, 
  * also systemOnly), PROMPT_EVAL_REPEATS (default 3), PLAN_FIRST_CONCURRENCY (default 4),
  * EVAL_CASES (scenario names), PROMPT_EVAL_OUTPUT_DIR.
  * Baselines swap in other Entry wording: `systemOnly` drops the plan-first invocation,
- * `previous` restores both the system prompt and the invocation from before plan-first.
+ * `previous` restores the earlier Entry guidance and invocation, using the current tool name and arguments.
  */
 
 const configPath = process.env.PROMPT_EVAL_CONFIG_PATH ?? join(homedir(), '.pinpawo', 'config.json');

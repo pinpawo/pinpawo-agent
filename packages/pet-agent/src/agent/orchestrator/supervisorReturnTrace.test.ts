@@ -68,7 +68,7 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
 
     const dispatch = call('delegate_capability', delegationId, { ...tasks[0], briefing: 'Verify the finding.' });
     const supervisor = new ScriptedModel([
-      () => call('submit_plan', 'submit-two-items', { tasks }),
+      () => call('submit_work', 'submit-two-items', { source: 'plan', tasks }),
       () => {
         // The Supervisor catalog has already been read. Revoke the invocation's
         // authorization before the tool reaches the Root runtime check.

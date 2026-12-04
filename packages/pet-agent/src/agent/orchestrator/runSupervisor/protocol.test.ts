@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { convertToOpenAITool } from '@langchain/core/utils/function_calling';
 import {
   MAX_OBJECTIVE_CHARS, capabilityExecutionSnapshotSchema, delegateCapabilitySchema,
   submitWorkSchema,
 } from './protocol';
-import { submitPlanSchema } from './tools/submitPlanTool';
 import { adjustPlanSchema } from './tools/adjustPlanTool';
 import { reviewCurrentSchema } from './tools/reviewCurrentTool';
 
 test('control schemas describe plan, review, adjustment and explicit execution without persisted dispatch state', () => {
   const tasks = [{ capability: 'general', objective: 'Verify the change' }];
   for (const control of [
-    { schema: submitPlanSchema, args: { tasks } },
+    { schema: submitWorkSchema, args: { source: 'plan', tasks } },
     { schema: delegateCapabilitySchema, args: { ...tasks[0], briefing: 'Execute current objective.' } },
     { schema: reviewCurrentSchema, args: { completed: false, reason: 'Missing verification' } },
     { schema: reviewCurrentSchema, args: { completed: true, reason: 'Verified' } },
@@ -22,8 +22,8 @@ test('control schemas describe plan, review, adjustment and explicit execution w
 test('control schemas reject unknown fields, empty tasks and invalid review values', () => {
   const item = { capability: 'general', objective: 'Verify the change' };
   for (const control of [
-    { schema: submitPlanSchema, args: { tasks: [] } },
-    { schema: submitPlanSchema, args: { tasks: [{ capability: 'general', objective: 'x'.repeat(MAX_OBJECTIVE_CHARS + 1) }] } },
+    { schema: submitWorkSchema, args: { source: 'plan', tasks: [] } },
+    { schema: submitWorkSchema, args: { source: 'plan', tasks: [{ capability: 'general', objective: 'x'.repeat(MAX_OBJECTIVE_CHARS + 1) }] } },
     { schema: reviewCurrentSchema, args: { reason: ' ' } },
     { schema: reviewCurrentSchema, args: { reason: 'Review', completed: 'false' } },
     { schema: reviewCurrentSchema, args: { reason: 'Review', reply: ' ' } },
@@ -49,20 +49,43 @@ test('execution snapshot is internal and does not duplicate model arguments', ()
 
 test('plan objectives and delegation briefings have distinct schemas', () => {
   const tasks = [{ capability: 'general', objective: 'Verify the change' }];
-  assert.deepEqual(submitPlanSchema.parse({ tasks }).tasks, tasks);
-  assert.equal(submitPlanSchema.safeParse({ tasks: [{ ...tasks[0], briefing: 'Premature detail' }] }).success, false);
+  const plan = { source: 'plan', tasks };
+  assert.deepEqual(submitWorkSchema.parse(plan), plan);
+  assert.equal(submitWorkSchema.safeParse({ ...plan, tasks: [{ ...tasks[0], briefing: 'Premature detail' }] }).success, false);
   const args = { ...tasks[0], briefing: '  # Current work\nUse prior evidence.  ' };
   assert.deepEqual(delegateCapabilitySchema.parse(args), args);
   assert.equal(delegateCapabilitySchema.safeParse({ ...args, planItemId: 'model-supplied' }).success, false);
 });
 
-test('submission and delegation both require one complete work item and its briefing', () => {
+test('submit_work validates its source and delegate_capability takes only the three work fields', () => {
   const briefing = '  # Current work\nPreserve the original evidence.  ';
-  const work = { capability: 'general', objective: 'Verify the change', briefing };
-  for (const schema of [submitWorkSchema, delegateCapabilitySchema]) {
-    assert.deepEqual(schema.parse(work), work);
-    for (const args of [{}, { briefing }, { ...work, briefing: ' \n ' }, { ...work, id: 'external' }, { items: [work] }]) {
-      assert.equal(schema.safeParse(args).success, false);
-    }
+  const item = { capability: 'general', objective: 'Verify the change' };
+  const work = { ...item, briefing };
+  const plan = { source: 'plan', tasks: [item] };
+  const independent = { source: 'independent', ...work };
+  assert.deepEqual(submitWorkSchema.parse(independent), independent);
+  assert.deepEqual(delegateCapabilitySchema.parse(work), work);
+  for (const args of [work, { tasks: [item] }, { ...plan, source: 'once' }, { ...plan, ...work },
+    { ...independent, tasks: [item] }, { source: 'independent', ...item }, { ...independent, id: 'external' }]) {
+    assert.equal(submitWorkSchema.safeParse(args).success, false);
   }
+  for (const args of [{}, { briefing }, { ...work, briefing: ' \n ' }, { ...work, id: 'external' }, { items: [work] }]) {
+    assert.equal(delegateCapabilitySchema.safeParse(args).success, false);
+    assert.equal(submitWorkSchema.safeParse({ source: 'independent', ...args }).success, false);
+  }
+  assert.equal(delegateCapabilitySchema.safeParse(independent).success, false);
+  assert.equal(delegateCapabilitySchema.safeParse(plan).success, false);
+});
+
+test('the model receives an object schema with a required source for submit_work', () => {
+  const parameters = convertToOpenAITool({
+    name: 'submit_work', description: 'Submit work.', schema: submitWorkSchema,
+  }).function.parameters;
+  assert.partialDeepStrictEqual(parameters, {
+    type: 'object', required: ['source'], additionalProperties: false,
+    properties: {
+      source: { enum: ['plan', 'independent'] }, tasks: { type: 'array' },
+      capability: { type: 'string' }, objective: { type: 'string' }, briefing: { type: 'string' },
+    },
+  });
 });

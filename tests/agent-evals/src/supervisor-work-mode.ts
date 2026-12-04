@@ -72,12 +72,12 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
   const entry = stages[0]!.calls.filter(call => call.name !== 'capability_details');
   const boundary = stages[1]?.calls ?? [];
   const names = (calls: ToolCall[]) => calls.map(({ name }) => name);
-  const submit = entry.find(call => call.name === 'submit_work');
+  const submits = entry.filter(call => call.name === 'submit_work');
   const delegate = entry.find(call => call.name === 'delegate_capability' && call.id === dispatch?.call.id);
   const supplied = delegate?.args;
   const expectedSource = work === 'once' ? 'independent' : 'plan';
   const checks = {
-    entryTools: isDeepStrictEqual(names(entry), [work === 'once' ? 'submit_work' : 'submit_plan', 'delegate_capability']),
+    entryTools: isDeepStrictEqual(names(entry), ['submit_work', 'delegate_capability']) && submits[0]?.args.source === expectedSource,
     boundaryTools: stages.length === 2 && stages[1].mode === 'boundary'
       && (work === 'once' ? boundary.length === 0
         : isDeepStrictEqual(names(boundary.filter(call => call.name !== 'capability_details')), ['review_current'])),
@@ -86,12 +86,14 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
       && Boolean(dispatch.execution.workItemId) && dispatch.execution.workItemId === dispatch.call.args.item?.id
       && dispatch.execution.capability === supplied.capability && dispatch.execution.task === supplied.objective
       && dispatch.execution.briefing === supplied.briefing && dispatch.result.status === 'returned'
-      && (work === 'plan' || isDeepStrictEqual(submit?.args, supplied)),
+      && (work === 'plan' || isDeepStrictEqual(submits.at(-1)?.args, { source: 'independent', ...supplied })),
     plan: work === 'once' ? isDeepStrictEqual(output.runSupervisorState, savedPlan)
       : output.runSupervisorState.plan.length === 1 && output.runSupervisorState.plan[0].status === 'completed'
         && output.runSupervisorState.plan[0].id === dispatch?.execution.workItemId,
     repliedWithReceipt: output.messages.at(-1)?.text.includes(receipt) === true,
   };
   return { passed: Object.values(checks).every(Boolean), checks,
-    decisions: stages.map(({ mode, calls }) => ({ mode, tools: names(calls) })) };
+    decisions: stages.map(({ mode, calls }) => ({
+      mode, tools: names(calls), submissions: calls.filter(call => call.name === 'submit_work').map(call => call.args.source),
+    })) };
 }

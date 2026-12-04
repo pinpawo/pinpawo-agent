@@ -89,7 +89,7 @@ for (const delivery of ['boundary', 'interrupt'] as const) {
       });
       const supervisor = new ScriptedModel((messages, index) => {
         const item = { capability: 'inspect', objective: 'Perform controlled work.' };
-        if (index === 0) return call('submit_plan', { tasks: [item] }, 'plan');
+        if (index === 0) return call('submit_work', { source: 'plan', tasks: [item] }, 'plan');
         if (index === 1) return call('delegate_capability', { ...item, briefing: 'Perform controlled work.' }, 'delegate');
         assert.equal(messages.some(message => message._getType() === 'human' && message.text.includes(update)), delivery === 'interrupt',
           'normal queued input must not replace the active Supervisor subject');

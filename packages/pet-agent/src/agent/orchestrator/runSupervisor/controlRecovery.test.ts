@@ -34,7 +34,7 @@ const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
 
 test('malformed JSON is not recast as an executable tool call', async () => {
   const invalid = new AIMessage({ content: '',
-    invalid_tool_calls: [{ name: 'submit_plan', id: 'bad-plan', args: '{"unfinished":', error: 'Invalid JSON', type: 'invalid_tool_call' }] });
+    invalid_tool_calls: [{ name: 'submit_work', id: 'bad-plan', args: '{"unfinished":', error: 'Invalid JSON', type: 'invalid_tool_call' }] });
   const supervisor = new RecoveryModel([invalid]);
   const executor = new RecoveryModel([]);
   const entry = new RecoveryModel([call('plan_request', { goal: task.objective }, 'entry')]);
@@ -51,7 +51,7 @@ test('malformed JSON is not recast as an executable tool call', async () => {
 test('reviewing the next unexecuted task returns feedback, retains accepted work and executes only the next task', async () => {
   const tasks = [task, { ...task, objective: 'Prepare the review.' }];
   const supervisor = new RecoveryModel([
-    call('submit_plan', { tasks }, 'plan'),
+    call('submit_work', { source: 'plan', tasks }, 'plan'),
     call('delegate_capability', { ...task, briefing: 'Execute the current objective.' }, 'execute-A'),
     call('review_current', { completed: true, reason: 'A returned the requested result.' }, 'review-A'),
     call('review_current', { completed: true, reason: 'Reuse A for B.' }, 'review-B-too-early'),
@@ -88,13 +88,13 @@ test('reviewing the next unexecuted task returns feedback, retains accepted work
   assert.equal(executions[1].execution.task, tasks[1].objective);
 });
 
-for (const name of ['submit_plan', 'adjust_plan', 'review_current', 'delegate_capability']) {
+for (const name of ['submit_work', 'adjust_plan', 'review_current', 'delegate_capability']) {
   test(`${name} schema error reaches the model and correction executes exactly once`, async () => {
-    const badArgs = name === 'submit_plan' ? { tasks: [{ ...task, id: 'external-task' }] }
+    const badArgs = name === 'submit_work' ? { source: 'plan', tasks: [{ ...task, id: 'external-task' }] }
       : name === 'adjust_plan' ? { reason: 'Correct the plan.', currentTask: 'replace', tasks: [{ ...task, id: 'external-task' }] }
       : name === 'review_current' ? { completed: 'yes', reason: 'Evidence returned.' }
       : { ...task, briefing: 123 };
-    const goodPlan = call('submit_plan', { tasks: [task] }, 'plan');
+    const goodPlan = call('submit_work', { source: 'plan', tasks: [task] }, 'plan');
     const execute = call('delegate_capability', { ...task, briefing: 'Execute the current objective.' }, 'execute');
     const review = call('review_current', { completed: true, reason: 'Evidence returned.' }, 'review');
     const bad = call(name, badArgs, 'bad');
@@ -123,9 +123,9 @@ for (const name of ['submit_plan', 'adjust_plan', 'review_current', 'delegate_ca
   });
 }
 
-for (const name of ['submit_plan', 'unknown_tool']) test(`repeated ${name} errors respect the caller loop limit without executing work`, async () => {
+for (const name of ['submit_work', 'unknown_tool']) test(`repeated ${name} errors respect the caller loop limit without executing work`, async () => {
   const supervisor = new RecoveryModel(Array.from({ length: 30 }, (_, i) =>
-    call(name, { tasks: [{ ...task, id: 'unexpected' }] }, `bad-${i}`)));
+    call(name, { source: 'plan', tasks: [{ ...task, id: 'unexpected' }] }, `bad-${i}`)));
   const executor = new RecoveryModel([]);
   const entry = new RecoveryModel([call('plan_request', { goal: task.objective }, 'entry')]);
   const graph = createOrchestratorGraph({ models: { act: supervisor, answer: entry, subagent: executor }, checkpoint: new MemorySaver() });
@@ -139,7 +139,7 @@ for (const name of ['submit_plan', 'unknown_tool']) test(`repeated ${name} error
 for (const phase of ['entry', 'boundary']) {
   for (const name of ['unknown_tool', 'capability_details']) {
     test(`${phase}: ${name} is corrected in the same run with exactly one delegation`, async () => {
-      const plan = call('submit_plan', { tasks: [task] }, 'plan');
+      const plan = call('submit_work', { source: 'plan', tasks: [task] }, 'plan');
       const execute = call('delegate_capability', { ...task, briefing: 'Execute the current objective.' }, 'execute');
       const review = call('review_current', { completed: true, reason: 'Evidence returned.' }, 'review');
       const bad = call(name, {}, 'unknown');
@@ -166,7 +166,7 @@ for (const phase of ['entry', 'boundary']) {
 
 test('copied internal handoff parameters are corrected before a single Supervisor delegation', async () => {
   const supervisor = new RecoveryModel([
-    call('submit_plan', { tasks: [task] }, 'plan'),
+    call('submit_work', { source: 'plan', tasks: [task] }, 'plan'),
     call('delegate_capability', { control: { name: 'execute_current', args: {} },
       execution: { workItemId: 'invented', capability: 'unauthorized' } }, 'copied-history'),
     call('delegate_capability', { ...task, briefing: 'Inspect the repository.' }, 'delegate'),
@@ -195,7 +195,7 @@ test('copied internal handoff parameters are corrected before a single Superviso
 test('briefing is prepared at delegation time while the plan retains its objective', async () => {
   const briefing = '  # Work request\n\n' + 'Keep this evidence and its formatting.\n'.repeat(100) + '\nReturn verified results.  ';
   const supervisor = new RecoveryModel([
-    call('submit_plan', { tasks: [task] }, 'plan'),
+    call('submit_work', { source: 'plan', tasks: [task] }, 'plan'),
     call('delegate_capability', { ...task, priorDelegationIds: ['unknown'], briefing }, 'overridden'),
     call('delegate_capability', { ...task, briefing: ' \n ' }, 'blank'),
     call('delegate_capability', { guidance: 'Old optional argument.' }, 'legacy'),
@@ -226,7 +226,7 @@ test('briefing is prepared at delegation time while the plan retains its objecti
 test('a follow-up run plans fresh work after a rejected delegation instead of asking the user again', async () => {
   const followUp = { capability: 'general', objective: 'Update the readme.' };
   const supervisor = new RecoveryModel([
-    call('submit_plan', { tasks: [task] }, 'plan'),
+    call('submit_work', { source: 'plan', tasks: [task] }, 'plan'),
     call('delegate_capability', { ...task, briefing: 'Execute the current objective.' }, 'execute'),
     call('review_current', { completed: true, reason: 'Evidence returned.' }, 'review'),
     new AIMessage('Inspection complete.'),

@@ -4,7 +4,7 @@ import test from 'node:test';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { getAgentMessageMetadata, setAgentMessageMetadata, queryAgentMessages } from '../../messages';
-import { submitPlan } from './tools/submitPlanTool';
+import { submitPlan } from './tools/submitWorkTool';
 import { reviewCurrent } from './tools/reviewCurrentTool';
 import { acceptanceGoal } from './state';
 import { adjustPlan } from './tools/adjustPlanTool';
@@ -236,22 +236,22 @@ async function probe(input: SupervisorControlContext, responses: AIMessage[]) {
   return { result, model };
 }
 
-test('the latest submission determines the source when the plan and independent objective match', async () => {
+test('submitting a plan preserves the independent item when its confirmed briefing is delegated', async () => {
   const args = { ...taskA, briefing: 'Inspect A separately.' };
-  for (const source of ['independent', 'plan'] as const) {
-    const plan = control('submit_plan', { tasks: [taskA] }, 'plan');
-    const independent = control('submit_work', args, 'independent');
+  for (const lastSubmission of ['independent', 'plan'] as const) {
+    const plan = control('submit_work', { source: 'plan', tasks: [taskA] }, 'plan');
+    const independent = control('submit_work', { source: 'independent', ...args }, 'independent');
     const { result } = await probe(context(), [
-      ...(source === 'independent' ? [plan, independent] : [independent, plan]),
+      ...(lastSubmission === 'independent' ? [plan, independent] : [independent, plan]),
       control('delegate_capability', args, 'execute'),
     ]);
     const handoff = result.messages.at(-1);
     assert.ok(AIMessage.isInstance(handoff));
-    assert.deepEqual(handoff.tool_calls![0].args.origin, { source });
-    assert.equal(handoff.tool_calls![0].args.item.id, workItemId('r1', source));
+    assert.deepEqual(handoff.tool_calls![0].args.origin, { source: 'independent' });
+    assert.equal(handoff.tool_calls![0].args.item.id, workItemId('r1', 'independent'));
     const history = queryAgentMessages(result.messages);
     const privateRecords = history.supervisor('r1').select().messages;
-    const order = source === 'independent' ? ['plan', 'independent'] : ['independent', 'plan'];
+    const order = lastSubmission === 'independent' ? ['plan', 'independent'] : ['independent', 'plan'];
     assert.deepEqual(privateRecords.map(message => AIMessage.isInstance(message)
       ? message.tool_calls![0].id : (message as ToolMessage).tool_call_id), order.flatMap(id => [id, id]));
     assert.deepEqual(history.main().select().messages, [handoff]);
@@ -317,11 +317,13 @@ test('Supervisor rejects an incomplete or different Plan item before the native 
 });
 
 test('a natural question commits the plan without dispatching it', async () => {
-  const { result } = await probe(context(), [control('submit_plan', { tasks: [taskA] }, 'plan'), new AIMessage('Which destination?')]);
+  const { result } = await probe(context(), [
+    control('submit_work', { source: 'plan', tasks: [taskA] }, 'plan'), new AIMessage('Which destination?'),
+  ]);
   assert.equal(supervisorReply(result), 'Which destination?');
   assert.ok(result.work === 'plan');
   assert.equal(result.runSupervisorState.plan[0].status, 'pending');
-  const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.name === 'submit_plan');
+  const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.name === 'submit_work');
   assert.ok(receipt);
   assert.deepEqual(JSON.parse(receipt.text), { plan: result.runSupervisorState });
   assert.deepEqual(queryAgentMessages(result.messages).main().select().messages.map(m => m.text), ['Which destination?']);

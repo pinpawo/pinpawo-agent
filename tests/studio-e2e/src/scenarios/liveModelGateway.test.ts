@@ -71,6 +71,10 @@ test('unknown tools, unsafe schemas, images, attachments, URLs and encoded crede
   unsafeSchema.function.parameters.properties = { command: { type: 'string', const: 'cobalt' } } as never;
   const cases: unknown[] = [
     ...['run_shell', 'read_file', 'http_get', 'browser', 'transfer_to_parent', 'unknown_tool'].map(name => ({ ...request(), tools: [badTool(name)] })),
+    ...[{ tasks: [] }, { source: 'plan', tasks: [], briefing: 'unused' }, { source: 'independent', tasks: [] }].map(args => ({
+      model, messages: [{ role: 'assistant', content: '', tool_calls: [{ id: 'submit', type: 'function',
+        function: { name: 'submit_work', arguments: JSON.stringify(args) } }] }],
+    })),
     { ...request(), tools: [unsafeSchema] },
     { ...request(), tools: [{ ...lookup(), function: { ...lookup().function,
       parameters: { type: 'object', $ref: 'https://private.invalid/schema' } } }] },
@@ -97,8 +101,9 @@ test('unknown tools, unsafe schemas, images, attachments, URLs and encoded crede
 test('the complete synthetic runtime tool surface and text-only history remain usable', async t => {
   const value = await gateway(t, asFetch(async () => Response.json(completion)));
   const fields: Record<string, string[]> = { plan_request: ['goal'], continue: ['goal'], capability_details: ['names'],
-    submit_plan: ['tasks'], adjust_plan: ['adjustedGoal', 'reason', 'currentTask', 'tasks'], review_current: ['completed', 'reason'],
-    submit_work: ['capability', 'objective', 'briefing'], delegate_capability: ['capability', 'objective', 'briefing'], runtime_budget_status: [] };
+    adjust_plan: ['adjustedGoal', 'reason', 'currentTask', 'tasks'], review_current: ['completed', 'reason'],
+    submit_work: ['source', 'tasks', 'capability', 'objective', 'briefing'], delegate_capability: ['capability', 'objective', 'briefing'],
+    runtime_budget_status: [] };
   const tools = Object.entries(fields).map(([name, keys]) => ({ type: 'function', function: { name, parameters: {
     type: 'object', properties: Object.fromEntries(keys.map(key => [key, { type: 'string' }])), additionalProperties: false,
   } } }));
@@ -107,6 +112,12 @@ test('the complete synthetic runtime tool surface and text-only history remain u
     { role: 'assistant', content: null, reasoning_content: 'Use the supplied synthetic tool.', tool_calls: [{ id: 'call', type: 'function',
       function: { name: 'synthetic_lookup', arguments: '{"recordId":"cobalt"}' } }] },
     { role: 'tool', name: 'synthetic_lookup', tool_call_id: 'call', content: '{"recordId":"cobalt","units":7,"receipt":"synthetic-receipt"}' },
+    ...[{ source: 'plan', tasks: [{ capability: 'general', objective: 'Read the record.' }] },
+      { source: 'independent', capability: 'general', objective: 'Read the record.', briefing: 'Return its receipt.' }].flatMap(args => [
+      { role: 'assistant', content: null, tool_calls: [{ id: `submit-${args.source}`, type: 'function',
+        function: { name: 'submit_work', arguments: JSON.stringify(args) } }] },
+      { role: 'tool', name: 'submit_work', tool_call_id: `submit-${args.source}`, content: 'Submitted.' },
+    ]),
     { role: 'assistant', content: null, tool_calls: [{ id: 'delegate', type: 'function',
       function: { name: 'delegate_capability', arguments: JSON.stringify({
         capability: 'general', objective: 'Summarize the record.', briefing: 'Return its units and receipt.',

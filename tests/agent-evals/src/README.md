@@ -500,9 +500,9 @@ PROMPT_EVAL_CASES=agent-entry-answer-routing.trace-pr-review-follow-up npm run e
 ## Supervisor tool choice
 
 The boundary eval uses the configured model as Supervisor. The two work-mode
-cases offer all six Supervisor tools, run the selected capability through Root
-with a synthetic inspection receipt, and score the tools chosen before and
-after the receipt. The Once case starts with an unrelated unfinished plan.
+cases offer the same five Supervisor tools and run the selected capability through
+Root with a synthetic inspection receipt. They check the source passed to
+`submit_work`, the delegation arguments, and the decisions made after the receipt. The Once case starts with an unrelated unfinished plan.
 
 ```sh
 EVAL_CASES=plan-select-tools-and-review,once-with-unfinished-plan \

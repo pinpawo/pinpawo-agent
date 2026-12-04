@@ -16,10 +16,10 @@ export const adjustPlanSchema = z.object({
 
 export function createAdjustPlanTool(context: SupervisorControlContext) {
   return tool((args, runtime: ToolRuntime<SupervisorAgentState>) => {
+    if (!runtime.state.runSupervisorState) throw new SupervisorDecisionError('There is no active plan to adjust.');
     const state = adjustPlan({ ...context, state: runtime.state.runSupervisorState }, args, runtime.toolCallId);
     return new Command({ update: {
       runSupervisorState: state,
-      independentWork: null,
       messages: [new ToolMessage({ name: 'adjust_plan', tool_call_id: runtime.toolCallId,
         content: JSON.stringify({ plan: state }),
       })],

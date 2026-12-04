@@ -66,7 +66,7 @@ const work = {
   briefing: '  # Evidence to verify\n\nKeep the source format.\nReturn a single verified attachment.  ',
 };
 const request = 'Verify only the current finding.';
-const supervisorTools = ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_plan', 'submit_work'];
+const supervisorTools = ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_work'];
 
 function enterOnce(supervisor: Model): RunSupervisorRunner {
   const runner = createRunSupervisorAgent({ model: supervisor });
@@ -74,7 +74,7 @@ function enterOnce(supervisor: Model): RunSupervisorRunner {
     : { ...input, work: 'once', mode: 'entry' }, config) };
 }
 
-test('Once can reply after preparing work without executing it', async () => {
+for (const hint of ['plan', 'once'] as const) test(`The ${hint} hint allows a reply after preparing independent work without adopting the saved plan`, async () => {
   const registry = compileAgentRegistry({
     toolkits: [],
     capabilities: [{
@@ -82,14 +82,14 @@ test('Once can reply after preparing work without executing it', async () => {
       instructions: defineInstructionDocument({ content: 'Verify.' }),
     }],
   });
-  const supervisor = new Model([call('submit_work', work, 'prepare-only'), new AIMessage('Which finding should I verify?')]);
+  const supervisor = new Model([call('submit_work', { source: 'independent', ...work }, 'prepare-only'), new AIMessage('Which finding should I verify?')]);
   const executor = new Model([]);
   const graph = createOrchestratorGraph({
     models: { act: supervisor, answer: new Model([]), subagent: executor },
     checkpoint: new MemorySaver(),
-    runSupervisorRunner: enterOnce(supervisor),
+    runSupervisorRunner: hint === 'once' ? enterOnce(supervisor) : undefined,
   });
-  const options = { configurable: { thread_id: 'once-prepare-only', registry } };
+  const options = { configurable: { thread_id: `once-prepare-only-${hint}`, registry } };
   await graph.updateState(options, { ...buildOrchestratorRunInput([new HumanMessage(request)]),
     runUserRequest: request, runSupervisorState: structuredClone(oldPlan) }, 'delegationBoundary');
   const output = await graph.invoke(null, options);
@@ -112,10 +112,10 @@ test('Plan and Once can submit independent work until the shared Root execution 
   }] });
   const followUp = { capability: work.capability, objective: 'Verify the follow-up.', briefing: 'Check the second finding.' };
   const supervisor = new Model([
-    call('submit_work', work, 'provider-submit'), call('delegate_capability', work, 'plan-call'),
+    call('submit_work', { source: 'independent', ...work }, 'provider-submit'), call('delegate_capability', work, 'plan-call'),
     call('delegate_capability', work, 'stale-work'),
-    call('submit_work', followUp, 'provider-submit'), call('delegate_capability', followUp, 'once-call'),
-    call('submit_work', work, 'last-submit'), call('delegate_capability', work, 'over-budget'),
+    call('submit_work', { source: 'independent', ...followUp }, 'provider-submit'), call('delegate_capability', followUp, 'once-call'),
+    call('submit_work', { source: 'independent', ...work }, 'last-submit'), call('delegate_capability', work, 'over-budget'),
     new AIMessage('Two verifications completed.'),
   ]);
   const executor = new Model([new AIMessage('First verification.'), new AIMessage('Second verification.')]);
@@ -168,6 +168,133 @@ test('Plan and Once can submit independent work until the shared Root execution 
   assert.equal(output.messages.at(-1)?.text, 'Two verifications completed.');
 });
 
+const verificationRegistry = compileAgentRegistry({ toolkits: [], capabilities: [{
+  name: work.capability, description: 'Verification', uses: [],
+  instructions: defineInstructionDocument({ content: 'Verify evidence.' }),
+}] });
+
+for (const { outcome, reply } of [
+  { outcome: 'execute a plan', reply: 'Both verifications are complete.' },
+  { outcome: 'prepare a plan and ask for clarification', reply: 'Which source should I use for the follow-up?' },
+  { outcome: 'keep an unfinished plan parked', reply: 'The finding was verified. The old plan is still pending.' },
+] as const) test(`Supervisor can start from Plan, execute independent work, and ${outcome}`, async () => {
+  const plannedTask = { capability: work.capability, objective: 'Verify the follow-up under a tracked plan.' };
+  const parkedPlan = outcome === 'keep an unfinished plan parked';
+  const executePlan = outcome === 'execute a plan';
+  const supervisor = new Model([
+    call('submit_work', { source: 'independent', ...work }, 'submit-finding'),
+    call('delegate_capability', work, 'execute-finding'),
+    call('submit_work', { source: 'plan', tasks: [plannedTask] }, 'submit-follow-up'),
+    ...(executePlan ? [
+      call('delegate_capability', { ...plannedTask, briefing: 'Check the follow-up.' }, 'execute-follow-up'),
+      call('review_current', { completed: true, reason: 'The follow-up was verified.' }, 'accept-follow-up'),
+    ] : []),
+    new AIMessage(reply),
+  ]);
+  const executor = new Model([
+    new AIMessage('Finding verified.'),
+    ...(executePlan ? [new AIMessage('Follow-up verified.')] : []),
+  ]);
+  const runner = createRunSupervisorAgent({ model: supervisor });
+  const turns: string[] = [];
+  const graph = createOrchestratorGraph({
+    models: { act: supervisor, answer: new Model([]), subagent: executor },
+    checkpoint: new MemorySaver(),
+    runSupervisorRunner: { invoke: (input, config) => {
+      turns.push(input.work);
+      return runner.invoke(input, config);
+    } },
+  });
+  const options = { configurable: { thread_id: outcome, registry: verificationRegistry } };
+  const savedPlan: RunSupervisorState = parkedPlan ? structuredClone(oldPlan) : {
+    runId: 'completed-run', goal: 'Earlier goal',
+    plan: [{ ...plannedTask, id: 'completed-work', status: 'completed' }],
+  };
+  await graph.updateState(options, {
+    ...buildOrchestratorRunInput([new HumanMessage(request)]), runUserRequest: request,
+    runSupervisorState: savedPlan,
+  }, 'delegationBoundary');
+  const output = await graph.invoke(null, options);
+
+  assert.deepEqual(turns, executePlan ? ['plan', 'once', 'plan'] : ['plan', 'once']);
+  const executions = readCapabilityExecutions(output.messages).map(({ call, execution }) => [
+    call.id, call.args.origin, execution.workItemId,
+  ]);
+  const finding = ['execute-finding', { source: 'independent' }, workItemId(output.runId, 'submit-finding')];
+  const followUp = ['execute-follow-up', { source: 'plan' }, workItemId(output.runId, 'submit-follow-up')];
+  assert.deepEqual(executions, executePlan ? [finding, followUp] : [finding]);
+  const receipt = supervisor.seen[3].find(message => ToolMessage.isInstance(message)
+    && message.tool_call_id === 'submit-follow-up');
+  assert.ok(ToolMessage.isInstance(receipt));
+  if (parkedPlan) {
+    assert.equal(receipt.status, 'error');
+    assert.deepEqual(output.runSupervisorState, oldPlan);
+  } else {
+    assert.notEqual(receipt.status, 'error');
+    assert.deepEqual(output.runSupervisorState, {
+      runId: output.runId, goal: request,
+      plan: [{ ...plannedTask, id: workItemId(output.runId, 'submit-follow-up'),
+        status: executePlan ? 'completed' : 'pending' }],
+    });
+  }
+  assert.equal(output.messages.at(-1)?.text, reply);
+});
+
+test('accepting and adjusting a plan keeps the separately submitted work with the same capability and objective', async () => {
+  const first = { capability: work.capability, objective: 'Validate the source records.' };
+  const remaining = { capability: work.capability, objective: work.objective };
+  const adjustedGoal = 'Verify the finding using the validated source records.';
+  const supervisor = new Model([
+    call('submit_work', { source: 'plan', tasks: [first, remaining] }, 'submit-plan'),
+    call('delegate_capability', { ...first, briefing: 'Validate the original sources.' }, 'execute-plan'),
+    call('submit_work', { source: 'independent', ...work }, 'submit-independent'),
+    call('review_current', { completed: true, reason: 'The returned sources were validated.' }, 'accept-first'),
+    call('adjust_plan', {
+      currentTask: 'keep', tasks: [remaining], adjustedGoal, reason: 'Verified the source records.',
+    }, 'adjust-follow-up'),
+    call('delegate_capability', { ...remaining, briefing: 'Use the plan briefing.' }, 'different-briefing'),
+    call('delegate_capability', work, 'execute-independent'),
+    new AIMessage('The independent finding is verified.'),
+  ]);
+  const executor = new Model([new AIMessage('Source records verified.'), new AIMessage('Independent finding verified.')]);
+  const graph = createOrchestratorGraph({
+    models: {
+      act: supervisor, answer: new Model([call('plan_request', { goal: request }, 'entry-plan')]), subagent: executor,
+    },
+    checkpoint: new MemorySaver(),
+  });
+  const output = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(request)]), {
+    configurable: { thread_id: 'same-objective-different-work', registry: verificationRegistry },
+  });
+
+  const firstId = workItemId(output.runId, 'submit-plan');
+  const remainingId = workItemId(output.runId, 'submit-plan', 1);
+  const independentId = workItemId(output.runId, 'submit-independent');
+  assert.deepEqual(output.runSupervisorState, {
+    runId: output.runId, goal: request, adjustedGoal,
+    plan: [
+      { ...first, id: firstId, status: 'completed' },
+      { ...remaining, id: remainingId, status: 'pending' },
+    ],
+  });
+  const executions = readCapabilityExecutions(output.messages);
+  assert.equal(executions.length, 2);
+  const [planned, independent] = executions;
+  assert.equal(planned.call.id, 'execute-plan');
+  assert.equal(planned.execution.workItemId, firstId);
+  assert.equal(independent.call.id, 'execute-independent');
+  assert.deepEqual(independent.call.args, {
+    item: { ...remaining, id: independentId }, goal: request, briefing: work.briefing, origin: { source: 'independent' },
+  });
+  assert.equal(independent.execution.workItemId, independentId);
+  const rejected = supervisor.seen[6].find(message => ToolMessage.isInstance(message)
+    && message.tool_call_id === 'different-briefing');
+  assert.ok(ToolMessage.isInstance(rejected));
+  assert.equal(rejected.status, 'error');
+  assert.equal(executor.seen.length, 2);
+  assert.equal(output.messages.at(-1)?.text, 'The independent finding is verified.');
+});
+
 for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: explicitly delegates prepared work and settles approval with ${decision}`, async () => {
   const approve = decision === 'approve';
   let executions = 0;
@@ -197,9 +324,9 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: exp
   const dispatch = call('delegate_capability', work, 'native-once');
   const supervisor = new Model([
     call('delegate_capability', { ...work, objective: 'Old task' }, 'before-submit'),
-    call('submit_work', work, 'submit'),
-    call('submit_work', { ...work, capability: 'unlisted' }, 'unavailable-work'),
-    call('submit_work', work, 'resubmit-before-handoff'),
+    call('submit_work', { source: 'independent', ...work }, 'submit'),
+    call('submit_work', { source: 'independent', ...work, capability: 'unlisted' }, 'unavailable-work'),
+    call('submit_work', { source: 'independent', ...work }, 'resubmit-before-handoff'),
     call('delegate_capability', {}, 'empty-args'),
     call('delegate_capability', { ...work, capability: 'inspection' }, 'wrong-capability'),
     call('delegate_capability', { ...work, objective: 'Use another objective.' }, 'wrong-objective'),
@@ -305,7 +432,7 @@ for (const resume of ['missing-delivery', 'capability-unavailable'] as const) te
     }],
   });
   const supervisor = new Model([
-    call('submit_work', work, 'submit'),
+    call('submit_work', { source: 'independent', ...work }, 'submit'),
     call('delegate_capability', work, 'once-failure'),
     new AIMessage({ content: 'Could not verify this finding.',
       additional_kwargs: { deliverables: [{ uri: 'artifact://invented/result.txt' }] } }),

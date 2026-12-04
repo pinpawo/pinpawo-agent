@@ -6,7 +6,9 @@ import { evaluateSupervisorWorkMode } from './supervisor-work-mode';
 
 const item = { capability: 'inspection', objective: 'Read the MERCURY receipt.' };
 const fullWork = { ...item, briefing: 'Check the MERCURY sample and return the receipt code.' };
-const tools = ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_plan', 'submit_work'];
+const plan = { source: 'plan', tasks: [item] };
+const independent = { source: 'independent', ...fullWork };
+const tools = ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_work'];
 function call(name: string, args: Record<string, unknown>, id = name) {
   return new AIMessage({ content: '', tool_calls: [{ name, args, id }] });
 }
@@ -27,7 +29,7 @@ class ModeModel extends BaseChatModel {
 
 for (const work of ['plan', 'once'] as const) test(`${work} eval scores the actual Supervisor decisions through Root and receipt`, async () => {
   const model = new ModeModel([
-    work === 'plan' ? call('submit_plan', { tasks: [item] }) : call('submit_work', fullWork),
+    call('submit_work', work === 'plan' ? plan : independent),
     call('delegate_capability', fullWork),
     ...(work === 'plan' ? [call('review_current', { completed: true, reason: 'The requested receipt was returned.' })] : []),
     new AIMessage('The MERCURY receipt is VCH-8042-Z.'),
@@ -36,10 +38,10 @@ for (const work of ['plan', 'once'] as const) test(`${work} eval scores the actu
   assert.equal(report.passed, true, JSON.stringify(report));
 });
 
-test('recovering after a wrong-mode tool choice still fails the Once selection eval', async () => {
+test('recovering after choosing the wrong submission source still fails the Once selection eval', async () => {
   const model = new ModeModel([
-    call('submit_plan', { tasks: [item] }),
-    call('submit_work', fullWork), call('delegate_capability', fullWork),
+    call('submit_work', plan, 'wrong-source'),
+    call('submit_work', independent), call('delegate_capability', fullWork),
     call('review_current', { completed: true, reason: 'Mistakenly reviewing independent work.' }),
     new AIMessage('The MERCURY receipt is VCH-8042-Z.'),
   ]);
@@ -52,10 +54,9 @@ test('recovering after a wrong-mode tool choice still fails the Once selection e
 });
 
 for (const work of ['plan', 'once'] as const) test(`${work} eval detects a new submission on return even when the final reply is correct`, async () => {
-  const plan = { tasks: [item] };
-  for (const submission of [call('submit_plan', plan, 'boundary-plan'), call('submit_work', fullWork, 'boundary-work')]) {
+  for (const submission of [call('submit_work', plan, 'boundary-plan'), call('submit_work', independent, 'boundary-work')]) {
     const model = new ModeModel([
-      work === 'plan' ? call('submit_plan', plan) : call('submit_work', fullWork),
+      call('submit_work', work === 'plan' ? plan : independent),
       call('delegate_capability', fullWork),
       submission,
       ...(work === 'plan' ? [call('review_current', { completed: true, reason: 'The receipt was returned.' })] : []),

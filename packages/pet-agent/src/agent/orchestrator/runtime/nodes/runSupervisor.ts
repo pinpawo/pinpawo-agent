@@ -36,13 +36,13 @@ export function createRunSupervisorNode(config: OrchestratorConfig) {
       hint: getAgentRuntimeContext(runnableConfig).hint,
     });
     const result = await runner.invoke(budgetReached ? { ...input, delegationBudgetReached: true } : input, runnableConfig);
-    const plan = input.work === 'plan' && result.work === 'plan'
+    const plan = result.work === 'plan'
       ? { ...result.runSupervisorState, runId: root.runId } : undefined;
     const messages = [...result.messages];
     const reply = messages.at(-1);
     if (AIMessage.isInstance(reply) && !reply.tool_calls?.length) {
       messages[messages.length - 1] = withReplyDeliverables(reply, [...root.messages, ...messages],
-        plan ?? root.runSupervisorState, root.runId, plan ? undefined : independentReceipt?.record ?? null);
+        plan ?? root.runSupervisorState, root.runId, independentReceipt?.record ?? (plan ? undefined : null));
     }
     // Execution leaves through native Command.PARENT; normal return is the final reply.
     return new Command({

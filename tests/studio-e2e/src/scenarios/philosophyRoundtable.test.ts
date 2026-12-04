@@ -130,9 +130,9 @@ async function scriptedModel(waitForReviewSlot: () => Promise<void>) {
             return [...input.messages].reverse().find(message => message.role === 'tool' && !!message.tool_call_id && ids.has(message.tool_call_id));
           };
           if (names.includes('plan_request')) call = { name: 'plan_request', args: { goal: marker } };
-          else if (names.includes('submit_plan') && names.includes('delegate_capability')) {
+          else if (names.includes('submit_work') && names.includes('delegate_capability')) {
             const item = { capability: 'general', objective: marker };
-            if (!resultOf('submit_plan')) call = { name: 'submit_plan', args: { tasks: [item] } };
+            if (!resultOf('submit_work')) call = { name: 'submit_work', args: { source: 'plan', tasks: [item] } };
             else if (!resultOf('delegate_capability')) call = { name: 'delegate_capability', args: { ...item, briefing: marker } };
             else if (!resultOf('review_current')) call = { name: 'review_current', args: { completed: true, reason: 'The synthetic philosophical response is complete.' } };
             else content = answer;

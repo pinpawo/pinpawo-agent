@@ -1,5 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
 import { createSupervisorControlValidationMiddleware } from './controlMiddleware';
-import { createSubmitPlanTool } from './tools/submitPlanTool';
 import { createReviewCurrentTool } from './tools/reviewCurrentTool';
 import { createAdjustPlanTool } from './tools/adjustPlanTool';
 import { createDelegateCapabilityTool } from './tools/delegateCapabilityTool';
@@ -70,8 +70,8 @@ export function createRunSupervisorAgent(params: {
         model: params.model,
         tools: [
           createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames }),
-          createSubmitPlanTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context),
-          createSubmitWorkTool(context), createDelegateCapabilityTool(input, agentMessages.length),
+          createSubmitWorkTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context),
+          createDelegateCapabilityTool(input, agentMessages.length),
         ],
         systemPrompt: buildRunSupervisorAgentSystemPrompt(input.mode, input.work),
         middleware: [
@@ -84,13 +84,13 @@ export function createRunSupervisorAgent(params: {
       // invocation's own limit is a runtime stop with a notice.
       const callerRecursionLimit = runnableConfig?.recursionLimit;
       const ownsRecursionLimit = callerRecursionLimit === undefined || RUN_SUPERVISOR_RECURSION_LIMIT < callerRecursionLimit;
+      const initialPlan = input.work === 'plan' ? input.state : null;
       let result;
       try {
         result = await agent.invoke({
           messages: agentMessages,
           independentWork: null,
-          // An independent request has not adopted the saved plan.
-          runSupervisorState: input.work === 'plan' ? input.state : { runId: null, goal: null, plan: [] },
+          runSupervisorState: initialPlan,
           disclosedCapabilityNames: [...input.capabilityDisclosure.disclosedCapabilityNames],
         }, {
           ...runnableConfig,
@@ -116,7 +116,8 @@ export function createRunSupervisorAgent(params: {
         // A runtime stop, like the Root iteration limit: keep the facts this
         // invocation started from and hand the user a deterministic notice.
         result = {
-          runSupervisorState: input.state,
+          runSupervisorState: initialPlan,
+          independentWork: null,
           disclosedCapabilityNames: [],
           messages: [...agentMessages, new AIMessage({
             id: `supervisor-step-limit:${input.runId}:${input.inputId}`,
@@ -136,8 +137,12 @@ export function createRunSupervisorAgent(params: {
         delete getAgentMessageMetadata(last).lane;
         stampAgentMessageCreatedAt(last);
         const reply = { capabilityDisclosure, messages: records };
-        return input.work === 'once' ? { ...reply, work: 'once' }
-          : { ...reply, work: 'plan', runSupervisorState: result.runSupervisorState };
+        const plan = result.runSupervisorState;
+        // An independent clarification can leave a previously saved plan untouched.
+        if (plan && (!result.independentWork || !isDeepStrictEqual(plan, initialPlan))) {
+          return { ...reply, work: 'plan', runSupervisorState: plan };
+        }
+        return { ...reply, work: 'once' };
       }
       throw new Error('Supervisor must reply or explicitly request execution.');
     },

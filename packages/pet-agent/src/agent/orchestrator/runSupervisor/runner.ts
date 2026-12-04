@@ -10,7 +10,7 @@ export type SupervisorWork = 'plan' | 'once';
 
 export type RunSupervisorInput = {
   readonly mode: RunSupervisorMode;
-  /** Queue chosen for the current invocation; a saved plan does not choose it. */
+  /** Work guidance at Entry, or the source of the settled delegation at a boundary. */
   readonly work: SupervisorWork;
   /** A final reply may still consume the last receipt when Root's execution budget is exhausted. */
   readonly delegationBudgetReached?: true;

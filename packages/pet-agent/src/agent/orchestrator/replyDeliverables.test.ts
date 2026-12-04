@@ -105,7 +105,7 @@ test('delegated execution delivers accepted references through the Supervisor fi
   let reviews = 0;
   const graph = createOrchestratorGraph({ models: { act: entryModel, subagent },
     runSupervisorRunner: withScriptedDelegation({ invoke: async input => input.mode === 'entry'
-      ? { name: 'submit_plan', args: { tasks: [{ capability: 'general', objective: 'Prepare report' }] } }
+      ? { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Prepare report' }] } }
       : { name: 'review_current', args: ++reviews === 1
         ? { completed: false, reason: 'The first report needs rework.' }
         : { completed: true, reason: 'The revised report is ready.', reply: 'Report complete.' } },

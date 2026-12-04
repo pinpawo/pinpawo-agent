@@ -113,7 +113,7 @@ test('real Entry goal and full Supervisor briefing reach the judge without execu
   const model = new ScriptedModel([
     call('plan_request', { goal }),
     call('capability_details', { names: ['studio_issue'] }),
-    call('submit_plan', { tasks: [item] }),
+    call('submit_work', { source: 'plan', tasks: [item] }),
     call('delegate_capability', { ...item, briefing }),
   ]);
   const { judge, received } = recordingJudge();
@@ -270,7 +270,7 @@ test('a rejected delegation followed by a reply is not counted as a successful h
   const model = new ScriptedModel([
     call('plan_request', { goal: 'Repair the authorized pagination defect.' }),
     call('delegate_capability', { capability: 'studio_execution', objective: 'Repair the authorized pagination defect.', briefing: 'Implement before a task has been planned.' }),
-    call('submit_plan', { tasks: [{ capability: 'studio_execution', objective: 'Repair the authorized pagination defect.' }] }),
+    call('submit_work', { source: 'plan', tasks: [{ capability: 'studio_execution', objective: 'Repair the authorized pagination defect.' }] }),
     new AIMessage('Will implement.'),
   ]);
   const { judge } = recordingJudge();
@@ -329,7 +329,7 @@ test('a continuous run preserves the model goal, actual briefing, disclosure and
   const item = { capability: 'studio_review', objective: goal };
   const model = new ScriptedModel([
     call('plan_request', { goal }),
-    call('submit_plan', { tasks: [item] }),
+    call('submit_work', { source: 'plan', tasks: [item] }),
     call('delegate_capability', { ...item, briefing }),
     call('review_current', { completed: true, reason: 'Review delivery is complete; the defect belongs to implementation.' }),
     new AIMessage('Review completed with a concrete finding for Executor.'),

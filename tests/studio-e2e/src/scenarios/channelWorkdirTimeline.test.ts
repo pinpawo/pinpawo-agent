@@ -86,12 +86,12 @@ async function createWorkdirModel() {
           const read = resultOf('view_file_chunk');
           if (read) content = wireText(read.content);
           else call = { name: 'view_file_chunk', args: { path: 'marker.txt' } };
-        } else if (names.includes('submit_plan') && names.includes('delegate_capability')) {
+        } else if (names.includes('submit_work') && names.includes('delegate_capability')) {
           record('Supervisor');
           // Use this request's own history, not a process-global step counter:
           // the two resident graphs are deliberately running concurrently.
           const item = { capability: 'general', objective: 'Read marker.txt with view_file_chunk.' };
-          if (!resultOf('submit_plan')) call = { name: 'submit_plan', args: { tasks: [item] } };
+          if (!resultOf('submit_work')) call = { name: 'submit_work', args: { source: 'plan', tasks: [item] } };
           else if (!resultOf('delegate_capability')) call = { name: 'delegate_capability', args: {
             ...item, briefing: 'Read the relative marker.txt file with view_file_chunk. Return its exact contents.',
           } };

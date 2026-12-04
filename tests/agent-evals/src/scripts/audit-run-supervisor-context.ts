@@ -152,7 +152,7 @@ tool descriptions, and argument schemas. No external model is called.
 Audit in this order:
 1. Goal: the system message names one clear decision objective for this mode.
 2. Evidence: history and input distinguish accepted facts, current evidence, and prior proposals.
-3. Actions: the same six tools are exposed; their descriptions and the mode guidance explain which action applies.
+3. Actions: the same five tools are exposed; their descriptions and the mode guidance explain which action applies.
 4. Arguments: schemas describe data to serialize, without adding competing decision policy.
 5. Scope: private executor-lane messages are absent; accepted main-history conclusions remain visible.
 6. Runtime: code validates identities and shapes only; semantic completion remains the Supervisor's decision.`);

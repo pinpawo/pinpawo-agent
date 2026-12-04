@@ -73,11 +73,13 @@ await Promise.all(Array.from({ length: 2 }, async () => {
       score = scoreClosure(input, result, expected);
     } catch (failure) { error = failure instanceof Error ? failure.message : String(failure); }
     if (!turns.length) throw new Error('Evaluation did not observe model input/output');
-    const calls = turns.flatMap(t => (t.calls ?? []) as Array<{ name: string }>);
-    const allowed = new Set(['submit_plan', 'adjust_plan', 'review_current', 'delegate_capability', 'capability_details']);
-    const passed = !error && score?.passed === true && calls.every(c => allowed.has(c.name));
+    const calls = turns.flatMap(t => (t.calls ?? []) as Array<{ name: string; args: { source?: string } }>);
+    const allowed = new Set(['submit_work', 'adjust_plan', 'review_current', 'delegate_capability', 'capability_details']);
+    const illegal = calls.filter(call => !allowed.has(call.name)
+      || (call.name === 'submit_work' && call.args?.source !== 'plan'));
+    const passed = !error && score?.passed === true && illegal.length === 0;
     const row = { id, passed, protocol: 'supervisor-runtime-briefing-v3', ...spec, model: subject.metadata.model, profileFingerprint: subject.metadata.fingerprint, elapsedMs: Date.now() - started,
-      firstCalls: turns[0]?.calls, illegalCalls: calls.filter(c => !allowed.has(c.name)),
+      firstCalls: turns[0]?.calls, illegalCalls: illegal,
       delegateCalls: calls.filter(c => c.name === 'delegate_capability').length, score, error, turns };
     rows.push(row);
     writeFileSync(join(output, `${id}.json`), JSON.stringify(row, null, 2));

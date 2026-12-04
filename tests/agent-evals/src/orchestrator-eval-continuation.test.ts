@@ -93,7 +93,7 @@ test('flow target stops at the real Root budget, then explicit chat continues wi
   const entry = new ScriptedModel([call('plan_request', { goal: fixture.input.user_message }), call('continue', {})]);
   const item = { capability: 'explore', objective: fixture.input.user_message };
   const supervisor = new ScriptedModel([
-    call('submit_plan', { tasks: [item] }),
+    call('submit_work', { source: 'plan', tasks: [item] }),
     ...Array.from({ length: ORCHESTRATOR_MAX_ITERATIONS }, (_, i) => call('delegate_capability', { ...item, briefing: 'Collect the missing evidence.' }, `first:${i}`)),
     call('delegate_capability', { ...item, briefing: 'Reuse prior evidence and finish the investigation.' }, 'new-run'),
     call('review_current', { completed: true, reason: 'All registration evidence verified.' }),
@@ -117,7 +117,7 @@ test('flow target also preserves the single-round completion path', async () => 
   const result = await flowTarget({ user_message: 'Inspect.', subagent_response: 'Inspection evidence.' }, {
     answer: new ScriptedModel([call('plan_request', { goal: 'Inspect.' })]),
     act: new ScriptedModel([
-      call('submit_plan', { tasks: [{ capability: 'general', objective: 'Inspect.' }] }),
+      call('submit_work', { source: 'plan', tasks: [{ capability: 'general', objective: 'Inspect.' }] }),
       call('delegate_capability', { capability: 'general', objective: 'Inspect.', briefing: 'Inspect.' }),
       call('review_current', { completed: true, reason: 'Inspection verified.' }), new AIMessage('Done.'),
     ]),

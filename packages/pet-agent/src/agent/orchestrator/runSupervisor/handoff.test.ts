@@ -70,7 +70,7 @@ const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
 }] });
 function setup(checkpointer = new MemorySaver()) {
   const supervisor = new ScriptedModel([
-    [call('submit_plan', { tasks: [task] }, 'plan-call'),
+    [call('submit_work', { source: 'plan', tasks: [task] }, 'plan-call'),
       delegate(task, 'plan-call:execute')],
     [call('review_current', { completed: true, reason: 'Inspected.' }, 'review-call'),
       new AIMessage('Inspection complete.')],
@@ -162,7 +162,7 @@ test('fresh run preserves Root facts without inheriting Supervisor work or dedup
 test('unfinished task resumes in a new run from Root evidence, not the old Supervisor transcript', async () => {
   const { config } = setup();
   const firstSupervisor = new ScriptedModel([
-    [call('submit_plan', { tasks: [task] }, 'plan-question'),
+    [call('submit_work', { source: 'plan', tasks: [task] }, 'plan-question'),
       delegate(task, 'plan-question:execute')],
     new AIMessage({ content: 'Which detail should be checked next?' }),
   ]);
@@ -207,7 +207,7 @@ test('unfinished task resumes in a new run from Root evidence, not the old Super
 test('Entry continue executes unfinished work in a fresh private scope', async () => {
   const { config } = setup();
   const firstSupervisor = new ScriptedModel([
-    [call('submit_plan', { tasks: [task] }, 'plan-first'),
+    [call('submit_work', { source: 'plan', tasks: [task] }, 'plan-first'),
       delegate(task, 'plan-first:execute')],
     new AIMessage('Verification remains; waiting for your input.'),
   ]);
@@ -316,7 +316,7 @@ test('Capability interrupt resumes the same pending tool call through a rebuilt 
 test('multiple attempts keep both actual main tool results in one run', async () => {
   const { config } = setup();
   const supervisor = new ScriptedModel([
-    [call('submit_plan', { tasks: [task] }, 'plan-attempts'),
+    [call('submit_work', { source: 'plan', tasks: [task] }, 'plan-attempts'),
       delegate(task, 'plan-attempts:execute')],
     [call('review_current', { completed: false, reason: 'Verify the missing detail.' }, 'review-incomplete'),
       delegate(task, 'review-incomplete:execute')],
@@ -343,7 +343,7 @@ test('multiple attempts keep both actual main tool results in one run', async ()
 test('missing delivery checkpoints an error result, leaves the plan untouched and lets Supervisor retry', async () => {
   const { config } = setup();
   const supervisor = new ScriptedModel([
-    [call('submit_plan', { tasks: [task] }, 'plan-missing'),
+    [call('submit_work', { source: 'plan', tasks: [task] }, 'plan-missing'),
       delegate(task, 'plan-missing:execute')],
     [call('review_current', { completed: false, reason: 'Produce the missing inspection report.' }, 'retry-missing'),
       delegate(task, 'retry-missing:execute')],
@@ -383,7 +383,7 @@ test('Supervisor restarts from the resolved goal and selects only history withou
   const supervisor = new ScriptedModel([
     // This provider reuses the current Entry ID. Hiding it from the model
     // must not free it for use by a new Supervisor call in canonical history.
-    [call('submit_plan', { tasks: [task] }, 'entry-call'),
+    [call('submit_work', { source: 'plan', tasks: [task] }, 'entry-call'),
       delegate(task, 'entry-call:execute')],
     [call('review_current', { completed: true, reason: 'Inspected.' }, 'review-call'),
       new AIMessage('Inspection complete.')],
@@ -448,10 +448,10 @@ test('Supervisor restarts from the resolved goal and selects only history withou
   assert.ok(supervisor.inputs[0].some(message => HumanMessage.isInstance(message) && message.text === rawRequest));
   assert.doesNotMatch(supervisor.inputs[0].at(-1)!.text, /<supervisor_plan>/);
   const planCall = supervisor.modelTurns[1].flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
-    .find(call => call.name === 'submit_plan');
+    .find(call => call.name === 'submit_work');
   assert.ok(planCall?.id);
   assert.notEqual(planCall.id, confirmation.tool_call_id);
-  assert.ok(supervisor.modelTurns[1].some(message => ToolMessage.isInstance(message) && message.name === 'submit_plan'
+  assert.ok(supervisor.modelTurns[1].some(message => ToolMessage.isInstance(message) && message.name === 'submit_work'
     && message.tool_call_id === planCall.id));
 });
 
@@ -529,7 +529,7 @@ test('each task receives an independent execution and earlier results through To
   const { config } = setup();
   const compatibility = { ...task, objective: 'Verify compatibility.' };
   const supervisor = new ScriptedModel([
-    [call('submit_plan', { tasks: [task, compatibility] }, 'two-tasks'),
+    [call('submit_work', { source: 'plan', tasks: [task, compatibility] }, 'two-tasks'),
       delegate(task, 'two-tasks:execute')],
     [call('review_current', { completed: true, reason: 'Inspection verified.' }, 'accept-first'),
       delegate(compatibility, 'accept-first:execute')],
@@ -557,7 +557,7 @@ test('Supervisor progressively discloses each independent invocation through its
   const { config } = setup();
   const nextStep = 'The source is verified. Check only the compatibility gap and return the comparison.';
   const supervisor = new ScriptedModel([
-    [call('submit_plan', { tasks: [task] }, 'plan'),
+    [call('submit_work', { source: 'plan', tasks: [task] }, 'plan'),
       delegate(task, 'plan:execute')],
     call('delegate_capability', { ...task, briefing: nextStep }, 'next-step'),
     [call('review_current', { completed: true, reason: 'Comparison checked.' }, 'accept'),

@@ -51,7 +51,7 @@ test('a separate Channel hint reaches planning and Channel context is read befor
       'goal and provider hint arrive together in the Supervisor frame');
     const readItem = { capability: 'channel_context', objective: 'Read current conversation background.' };
     const reviewItem = { capability: 'review', objective: 'Review the requested evidence.' };
-    if (index === 0) return call('submit_plan', { tasks: [readItem, reviewItem] }, 'plan');
+    if (index === 0) return call('submit_work', { source: 'plan', tasks: [readItem, reviewItem] }, 'plan');
     if (index === 1) return call('delegate_capability', { ...readItem, briefing: 'Read the latest relevant Channel background.' }, 'read');
     if (index === 2) { assert.equal(read, true); return call('review_current', { completed: true, reason: 'Background returned.' }, 'accept-context'); }
     if (index === 3) {

@@ -279,10 +279,10 @@ export async function createDeterministicScenarioModel(): Promise<ScenarioModel 
           const lookupResult = [...input.messages].reverse().find(message => message.role === 'tool' && !!message.tool_call_id && lookupIds.has(message.tool_call_id));
           if (!lookupResult) toolCall = { name: 'synthetic_lookup', args: { recordId: 'cobalt' } };
           else content = wireText(lookupResult.content);
-        } else if (names.includes('submit_plan') || names.includes('review_current') || names.includes('delegate_capability')) {
+        } else if (names.includes('submit_work') || names.includes('review_current') || names.includes('delegate_capability')) {
           const step = supervisorStep++ % 4;
           const item = { capability: 'general', objective: 'Read the synthetic cobalt record.' };
-          if (step === 0) toolCall = { name: 'submit_plan', args: { tasks: [item] } };
+          if (step === 0) toolCall = { name: 'submit_work', args: { source: 'plan', tasks: [item] } };
           else if (step === 1) toolCall = { name: 'delegate_capability', args: { ...item, briefing: 'Read the synthetic cobalt record with synthetic_lookup and report units and the exact receipt.' } };
           else if (step === 2) toolCall = { name: 'review_current', args: { completed: true, reason: 'The read-only lookup returned a synthetic record.' } };
           else {

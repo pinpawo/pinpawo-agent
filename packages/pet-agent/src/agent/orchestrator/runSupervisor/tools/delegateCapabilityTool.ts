@@ -27,7 +27,7 @@ export function planDelegationContext(
 function independentDelegationContext(
   submitted: SupervisorAgentState['independentWork'], work: DelegateCapabilityArgs, goal: string,
 ): Pick<SelectedWork, 'goal' | 'origin'> & { workItemId: string } {
-  if (!submitted) throw new SupervisorDecisionError('Call submit_work before delegating independent work.');
+  if (!submitted) throw new SupervisorDecisionError('Submit work before delegating it.');
   const { id, ...accepted } = submitted;
   if (!isDeepStrictEqual(accepted, work)) {
     throw new SupervisorDecisionError('Use the exact capability, objective and briefing returned by submit_work.');
@@ -81,14 +81,13 @@ export function createDelegateCapabilityTool(input: RunSupervisorInput, messageC
     if (input.delegationBudgetReached) {
       throw new SupervisorDecisionError('The run has reached its execution limit. Answer using the available results.');
     }
-    const fromPlan = input.work === 'plan' && !state.independentWork;
-    const { workItemId, goal, origin } = fromPlan
+    const { workItemId, goal, origin } = state.runSupervisorState && !state.independentWork
       ? planDelegationContext(state.runSupervisorState, input.catalog.capabilityNames, args)
       : independentDelegationContext(state.independentWork, args, input.userRequest);
     const { capability, objective, briefing } = args;
     const work: SelectedWork = { item: { id: workItemId, capability, objective }, briefing, goal, origin };
     return new Command({ graph: Command.PARENT, goto: 'capability', update: {
-      ...(input.work === 'plan' && !isDeepStrictEqual(state.runSupervisorState, input.state)
+      ...(state.runSupervisorState && !isDeepStrictEqual(state.runSupervisorState, input.state)
         ? { runSupervisorState: state.runSupervisorState } : {}),
       runCapabilityDisclosure: mergeCapabilityDisclosure(input.capabilityDisclosure, state.disclosedCapabilityNames),
       messages: delegationMessages(supervisorControlContext(input), state.messages.slice(messageCount), work, runtime.toolCallId),

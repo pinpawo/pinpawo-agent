@@ -27,7 +27,7 @@ export function createSupervisorControlValidationMiddleware() {
         const plan = request.state.runSupervisorState;
         return new ToolMessage({
           name: request.toolCall.name, tool_call_id: request.toolCall.id!, status: 'error',
-          content: cause instanceof SupervisorDecisionError && plan.plan.length > 0 ? planDecisionFeedback(plan, cause.message) : cause.message,
+          content: cause instanceof SupervisorDecisionError && plan && plan.plan.length > 0 ? planDecisionFeedback(plan, cause.message) : cause.message,
         });
       }
     },

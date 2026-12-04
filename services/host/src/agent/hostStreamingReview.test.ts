@@ -78,7 +78,7 @@ for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
         models: { act: entry, answer: entry, decision: policyModel, subagent: model }, checkpoint: new FileSaver(path),
         runSupervisorRunner: withScriptedDelegation({ invoke: async () => {
           supervisorCalls++;
-          if (supervisorCalls === 1) return { name: 'submit_plan', args: { tasks: [{ capability: 'general', objective: 'Inspect.' }] } };
+          if (supervisorCalls === 1) return { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Inspect.' }] } };
           return { reply: 'Done.' };
         } }),
       },

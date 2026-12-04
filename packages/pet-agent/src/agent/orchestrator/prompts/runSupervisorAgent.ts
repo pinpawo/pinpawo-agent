@@ -5,6 +5,7 @@ import {
   RUN_SUPERVISOR_BOUNDARY_SYSTEM_PROMPT,
   RUN_SUPERVISOR_CONTEXT_PROMPT,
   RUN_SUPERVISOR_ENTRY_SYSTEM_PROMPT,
+  RUN_SUPERVISOR_INDEPENDENT_ENTRY_SYSTEM_PROMPT,
   RUN_SUPERVISOR_TURN_PROMPT,
 } from './templates/runSupervisorAgent.prompt';
 import { buildEntryResolvedGoalContext } from './context';
@@ -38,8 +39,7 @@ export function buildRunSupervisorAgentSystemPrompt(
   work: RunSupervisorInput['work'],
 ) {
   if (work === 'once') {
-    return mode === 'entry'
-      ? 'You are Supervisor at Entry. Use the resolved user goal and available Capability catalog to prepare one independent task with a complete briefing for its executor.'
+    return mode === 'entry' ? RUN_SUPERVISOR_INDEPENDENT_ENTRY_SYSTEM_PROMPT.render({})
       : 'You are Supervisor at a Boundary. Continue the current task from the execution result. Give the user the delivered outcome in their language and explain any remaining gap.';
   }
   return mode === 'entry'
@@ -67,9 +67,9 @@ export function buildRunSupervisorContextInput(
 export function buildRunSupervisorTurnInput(input: RunSupervisorInput) {
   if (input.work === 'once') return xmlTextBlock('invocation', input.mode === 'boundary'
     ? 'The independent execution has returned.'
-    : 'Prepare and delegate one task for the current goal.');
+    : 'The current goal suggests an independent task. Decide whether to submit work or reply.');
   const turnContext = xmlTextBlock('invocation', input.mode === 'entry'
-    ? 'This run starts with an empty plan. Form a plan for the current request, using earlier deliveries as context. Ask the user directly when only they can supply missing information, a choice or an authorization. Preserve established requirements unless the user requests a change.'
+    ? 'This run starts with an empty plan. Prefer a plan when the current request needs separately accepted items. Use earlier deliveries as context. Ask the user directly when only they can supply missing information, a choice or an authorization. Preserve established requirements unless the user requests a change.'
     : 'Keep the goal and its authorization scope. Adjust pending work, and calibrate adjustedGoal within that scope, when the latest user message or execution evidence warrants it. Ask the user before going beyond the goal.');
   // Entry always starts from an empty plan (plan_request clears it), so only a
   // boundary has plan facts to show.

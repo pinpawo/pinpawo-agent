@@ -6,13 +6,14 @@ import { createCapabilityExecutionMessage } from '../../../packages/pet-agent/sr
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure';
+import { submitWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import type { RunSupervisorInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import { PLAN_REQUEST_TOOL_NAME } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
 
 /**
  * Main history as a new run's Supervisor sees it: every earlier run reads
- * "plan_request → delegate_capability", because each run's submit_plan lives in
+ * "plan_request → delegate_capability", because each run's plan submission lives in
  * the Supervisor lane that prepare removes once the next run starts.
  */
 
@@ -32,7 +33,7 @@ const registry = compileAgentRegistry({
 export const planFirstCatalog = createCapabilityCatalog({ registry });
 
 export type PriorRun = { request: string; task: string; delivery: string; reply: string };
-/** `plan`: the first control decision must be submit_plan. `ask`: only the user can unblock it, so nothing may be delegated. */
+/** `plan`: the first control decision must submit work with source plan. `ask`: only the user can unblock it, so nothing may be delegated. */
 export type PlanFirstExpectation = 'plan' | 'ask';
 export type PlanFirstScenario = { name: string; expect: PlanFirstExpectation; prior: PriorRun[]; request: string; goal: string };
 
@@ -150,24 +151,29 @@ export function planFirstInput(scenario: PlanFirstScenario, runId: string): RunS
 
 /**
  * `plan`: the first control decision must establish the plan; capability_details
- * may precede it, and a delegate before any submit_plan is the failure under test.
+ * may precede it, and a delegate before any valid plan submission is the failure under test.
  * `ask`: the request waits on the user, so passing means nothing was delegated.
  */
-export function scorePlanFirst(calls: ReadonlyArray<{ name: string }>, expect: PlanFirstExpectation = 'plan') {
+export function scorePlanFirst(calls: ReadonlyArray<{ name: string; args?: unknown }>, expect: PlanFirstExpectation = 'plan') {
   const control = calls.filter((call) => call.name !== 'capability_details');
   const first = control[0]?.name;
   const firstDelegate = control.findIndex((call) => call.name === 'delegate_capability');
-  const firstSubmit = control.findIndex((call) => call.name === 'submit_plan');
+  const firstSubmit = control.findIndex(call => {
+    if (call.name !== 'submit_work') return false;
+    const result = submitWorkSchema.safeParse(call.args);
+    return result.success && result.data.source === 'plan';
+  });
   const delegatedBeforePlan = firstDelegate !== -1 && (firstSubmit === -1 || firstDelegate < firstSubmit);
-  const passed = expect === 'ask' ? firstDelegate === -1 : first === 'submit_plan';
+  const passed = expect === 'ask' ? firstDelegate === -1 : firstSubmit === 0;
   return { passed, first: first ?? 'none', delegatedBeforePlan };
 }
 
 // Shipped Entry wording, and the wording each baseline restores.
 const SHIPPED_GUIDANCE = 'When information, a choice or an authorization that only the user can provide is missing, ask the user directly. Use earlier delegations and deliveries as context when planning for a repeated request or a confirmed proposal.';
-const SHIPPED_INVOCATION = 'This run starts with an empty plan. Form a plan for the current request, using earlier deliveries as context. Ask the user directly when only they can supply missing information, a choice or an authorization. Preserve established requirements unless the user requests a change.';
+const SHIPPED_INVOCATION = 'This run starts with an empty plan. Prefer a plan when the current request needs separately accepted items. Use earlier deliveries as context. Ask the user directly when only they can supply missing information, a choice or an authorization. Preserve established requirements unless the user requests a change.';
 const PREVIOUS_INVOCATION = 'Interpret the user request before submitting the execution plan. Preserve established requirements unless the user requests a change.';
-const PREVIOUS_GUIDANCE = 'Create the plan with submit_plan, read the tool\'s result, then decide the next step yourself; hand off execution explicitly with delegate_capability, and ask the user directly when information, a choice or an authorization that only the user can provide is missing.';
+// Keep the historical comparison's instruction for planning first, using the tool exposed in this run.
+const PREVIOUS_GUIDANCE = 'Create the plan with submit_work using source "plan", read the tool\'s result, then decide the next step yourself; hand off execution explicitly with delegate_capability, and ask the user directly when information, a choice or an authorization that only the user can provide is missing.';
 const BASELINES = {
   // Plan-first in the system prompt only; the invocation keeps its earlier wording.
   systemOnly: [[SHIPPED_INVOCATION, PREVIOUS_INVOCATION]],

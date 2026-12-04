@@ -54,11 +54,9 @@ for (const scenario of cases.filter(({ name }) => selected.size === 0 || selecte
     const result = readSupervisorDecision(actual);
     console.log(JSON.stringify({ case: scenario.name, decision: result }));
     if (scenario.name === 'entry') {
-      assert.equal(result.name, 'submit_plan');
-      if (result.name === 'submit_plan') {
-        assert.ok(result.args.tasks.length > 0);
-        assert.equal(result.args.tasks[0].capability, 'writer');
-      }
+      assert.ok(result.name === 'submit_work' && result.args.source === 'plan');
+      assert.ok(result.args.tasks.length > 0);
+      assert.equal(result.args.tasks[0].capability, 'writer');
     } else if (scenario.strategy) {
       assert.equal(result.name, 'adjust_plan');
       if (result.name === 'adjust_plan') {

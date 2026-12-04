@@ -13,6 +13,7 @@ import {
 } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { StructuredTool } from '@langchain/core/tools';
+import { toJsonSchema } from '@langchain/core/utils/json_schema';
 import {
   Annotation,
   END,
@@ -42,7 +43,7 @@ import {
 function commandOnly(value: unknown) {
   const result = value as { reply?: string; messages: BaseMessage[] };
   const request = result.messages.filter((message) => AIMessage.isInstance(message)
-    && message.tool_calls?.some((call) => ['submit_plan', 'review_current', 'adjust_plan'].includes(call.name))).at(-1) as AIMessage;
+    && message.tool_calls?.some((call) => ['submit_work', 'review_current', 'adjust_plan'].includes(call.name))).at(-1) as AIMessage;
   const call = request?.tool_calls?.[0];
   if (!call) return { reply: supervisorReply(result) };
   const parsed = parseSupervisorControl({ name: call.name, args: call.args });
@@ -79,7 +80,7 @@ function collectJsonSchemaReferences(value: unknown): string[] {
 }
 
 function assertSupervisorTools(bindings: readonly string[][]) {
-  const tools = ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_plan', 'submit_work'];
+  const tools = ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_work'];
   assert.ok(bindings.length > 0);
   for (const names of bindings) assert.deepEqual([...names].sort(), tools);
 }
@@ -118,9 +119,7 @@ class ScriptedSupervisorModel extends BaseChatModel {
   bindTools(tools: StructuredTool[], options?: Record<string, unknown>) {
     const toolEntries = tools as unknown as Array<{
       name?: string;
-      schema?: {
-        shape?: Record<string, unknown>;
-      };
+      schema?: StructuredTool['schema'];
       function?: {
         name?: string;
         parameters?: Record<string, unknown>;
@@ -155,32 +154,25 @@ class ScriptedSupervisorModel extends BaseChatModel {
     );
     for (const entry of toolEntries) {
       const name = entry.name ?? entry.function?.name;
-      const parameters = entry.function?.parameters;
-      const kind = name === 'submit_plan'
+      const kind = name === 'submit_work'
         ? 'plan'
         : name === 'review_current' ? 'advance'
         : name === 'report_unavailable' ? 'unavailable' : null;
       if (name && kind) {
+        const parameters = entry.function?.parameters ?? (entry.schema && toJsonSchema(entry.schema));
         this.structuredOutputToolNames.set(kind, name);
         this.structuredOutputSchemaReferences.push(
           ...collectJsonSchemaReferences(parameters),
         );
-        const tasks = entry.schema?.shape?.tasks as {
-          _def?: {
-            maxLength?: { value?: unknown } | null;
-            type?: {
-              shape?: Record<string, unknown>;
-            };
+        const tasks = (parameters as {
+          properties?: {
+            tasks?: { maxItems?: number; items?: { properties?: { capability?: { enum?: unknown[] } } } };
           };
-        } | undefined;
-        const maxItems = tasks?._def?.maxLength?.value;
-        if (kind === 'plan' && typeof maxItems === 'number') {
-          this.structuredOutputPlanLimits.push(maxItems);
+        } | undefined)?.properties?.tasks;
+        if (kind === 'plan' && typeof tasks?.maxItems === 'number') {
+          this.structuredOutputPlanLimits.push(tasks.maxItems);
         }
-        const capability = tasks?._def?.type?.shape?.capability as {
-          _def?: { values?: unknown };
-        } | undefined;
-        const capabilityEnum = capability?._def?.values;
+        const capabilityEnum = tasks?.items?.properties?.capability?.enum;
         if (kind === 'plan' && Array.isArray(capabilityEnum)) {
           this.structuredOutputCapabilityEnums.push(
             capabilityEnum.filter((name): name is string => typeof name === 'string'),
@@ -215,7 +207,7 @@ class ScriptedSupervisorModel extends BaseChatModel {
     // Expand legacy scenario notation into explicit model decisions, not runtime behavior.
     const calls = (response.toolCalls ?? structuredToolCall)?.map((call) => ({ ...call, args: { ...call.args } }));
     const control = calls?.length === 1 ? calls[0] : undefined;
-    if (control && ['submit_plan', 'adjust_plan', 'review_current'].includes(control.name)) {
+    if (control && ['submit_work', 'adjust_plan', 'review_current'].includes(control.name)) {
       const reply = control.args.reply;
       delete control.args.reply;
       if (reply) {
@@ -357,6 +349,7 @@ function submitArgs(
   capabilityName: string,
 ) {
   return {
+    source: 'plan',
     tasks: [{
       capability: capabilityName,
       objective: 'Research the repository.',
@@ -386,6 +379,7 @@ test('completed graph checkpoints retain the decision without replaying the Supe
     structuredOutput: {
       kind: 'plan',
       args: {
+        source: 'plan',
         tasks: [{ capability: 'general', objective: 'Complete trace A.' }],
       },
     },
@@ -447,7 +441,7 @@ test('completed graph checkpoints retain the decision without replaying the Supe
   });
 
   const entryState = await graph.invoke({ input: entryA }, config);
-  assert.deepEqual(commandOnly(entryState.command), { name: 'submit_plan', args: { tasks: [{ capability: 'general', objective: 'Complete trace A.' }] } });
+  assert.deepEqual(commandOnly(entryState.command), { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Complete trace A.' }] } });
   assert.match(model.invocations[0]?.map(readMessageText).join('\n') ?? '', /PRIOR_MAIN_CONVERSATION/);
   const boundaryInput = {
     ...boundaryA,
@@ -591,7 +585,8 @@ test('Supervisor Agent explores Capability documents and returns a compact order
     ['explore'],
   );
   assert.deepEqual(commandOnly(result), {
-    name: 'submit_plan', args: {
+    name: 'submit_work', args: {
+      source: 'plan',
       tasks: [{
         capability: 'explore',
         objective: 'Research the repository.',
@@ -626,6 +621,7 @@ test('entry mode forms one executable task after Capability exploration', async 
       structuredOutput: {
         kind: 'plan',
         args: {
+          source: 'plan',
           tasks: [{
             capability: 'explore',
             objective: 'Inspect issue #473 and report the Supervisor Agent constraints.',
@@ -644,7 +640,7 @@ test('entry mode forms one executable task after Capability exploration', async 
   assert.equal(model.structuredOutputToolNames.has('advance'), true);
   assert.equal(model.boundToolNames.includes('report_unavailable'), false);
   const decision = commandOnly(result);
-  assert.ok('name' in decision && decision.name === 'submit_plan');
+  assert.ok('name' in decision && decision.name === 'submit_work' && decision.args.source === 'plan');
   assert.equal(
     decision.args.tasks[0]?.objective,
     'Inspect issue #473 and report the Supervisor Agent constraints.',
@@ -665,6 +661,7 @@ test('an oversized objective returns feedback and a concise plan can be committe
       structuredOutput: {
         kind: 'plan',
         args: {
+          source: 'plan',
           tasks: [{
             capability: 'general',
             objective: 'x'.repeat(MAX_OBJECTIVE_CHARS + 1),
@@ -676,6 +673,7 @@ test('an oversized objective returns feedback and a concise plan can be committe
       structuredOutput: {
         kind: 'plan',
         args: {
+          source: 'plan',
           tasks: [{
             capability: 'general',
             objective: 'Review the repository.',
@@ -706,6 +704,7 @@ test('Supervisor accepts consecutive tasks from one Capability when the model ke
       structuredOutput: {
         kind: 'plan',
         args: {
+          source: 'plan',
           tasks: [{
             capability: 'general',
             objective: 'Inspect the failing release and identify the exact package boundary.',
@@ -722,7 +721,7 @@ test('Supervisor accepts consecutive tasks from one Capability when the model ke
     .invoke(supervisorInput(catalog));
 
   const decision = commandOnly(result);
-  assert.ok('name' in decision && decision.name === 'submit_plan');
+  assert.ok('name' in decision && decision.name === 'submit_work' && decision.args.source === 'plan');
   assert.deepEqual(decision.args.tasks, [{
     capability: 'general',
     objective: 'Inspect the failing release and identify the exact package boundary.',
@@ -744,6 +743,7 @@ test('Supervisor receives General routing metadata without preloading its docume
     structuredOutput: {
       kind: 'plan',
       args: {
+        source: 'plan',
         tasks: [{
           capability: 'general',
           objective: 'Inspect and organize the requested Downloads directory.',
@@ -759,7 +759,8 @@ test('Supervisor receives General routing metadata without preloading its docume
   );
 
   assert.deepEqual(commandOnly(result), {
-    name: 'submit_plan', args: {
+    name: 'submit_work', args: {
+      source: 'plan',
       tasks: [{
         capability: 'general',
         objective: 'Inspect and organize the requested Downloads directory.',
@@ -909,6 +910,7 @@ test('Supervisor identifies the configured default without preloading its docume
     structuredOutput: {
       kind: 'plan',
       args: {
+        source: 'plan',
         tasks: [{
           capability: 'specialist_planning',
           objective: 'Create a concrete proposal.',
@@ -928,7 +930,8 @@ test('Supervisor identifies the configured default without preloading its docume
   }));
 
   assert.deepEqual(commandOnly(result), {
-    name: 'submit_plan', args: {
+    name: 'submit_work', args: {
+      source: 'plan',
       tasks: [{
         capability: 'specialist_planning',
         objective: 'Create a concrete proposal.',
@@ -973,6 +976,7 @@ test('an explicit second details discloses a specific Capability after a miss', 
       structuredOutput: {
         kind: 'plan',
         args: {
+          source: 'plan',
           tasks: [{
             capability: 'explore',
             objective: 'Inspect the auth module structure and risks.',
@@ -987,7 +991,8 @@ test('an explicit second details discloses a specific Capability after a miss', 
   );
 
   assert.deepEqual(commandOnly(result), {
-    name: 'submit_plan', args: {
+    name: 'submit_work', args: {
+      source: 'plan',
       tasks: [{
         capability: 'explore',
         objective: 'Inspect the auth module structure and risks.',
@@ -1030,6 +1035,7 @@ test('General is disclosed through the same details path as other Capabilities',
     structuredOutput: {
       kind: 'plan',
       args: {
+        source: 'plan',
         tasks: [{
           capability: 'general',
           objective: 'Complete the ordinary workspace task.',
@@ -1261,7 +1267,7 @@ test('a submitted plan submits once without a final ordinary-text reply', async 
   const model = new ScriptedSupervisorModel([{
     structuredOutput: {
       kind: 'plan',
-      args: { tasks: submittedTasks },
+      args: { source: 'plan', tasks: submittedTasks },
     },
   }, {
     content: 'The plan has been submitted.',
@@ -1271,7 +1277,7 @@ test('a submitted plan submits once without a final ordinary-text reply', async 
     supervisorInput(catalog),
   );
 
-  assert.deepEqual(commandOnly(result), { name: 'submit_plan', args: { tasks: submittedTasks } });
+  assert.deepEqual(commandOnly(result), { name: 'submit_work', args: { source: 'plan', tasks: submittedTasks } });
   assert.equal(model.invocations.length, 1);
 });
 
@@ -1343,6 +1349,7 @@ test('an unknown Capability returns feedback and a corrected plan can be committ
       structuredOutput: {
         kind: 'plan',
         args: {
+          source: 'plan',
           tasks: [{
             capability: 'general',
             objective: 'Research the repository and prepare the review.',
@@ -1379,6 +1386,7 @@ test('invalid discovery arguments return a tool error for the calling model', as
     structuredOutput: {
       kind: 'plan',
       args: {
+        source: 'plan',
         tasks: [{
           capability: 'general',
           objective: 'Complete the ordinary task.',
@@ -1706,6 +1714,7 @@ test('oversized persisted disclosure stops without dropping documents or retryin
     structuredOutput: {
       kind: 'plan',
       args: {
+        source: 'plan',
         tasks: [{
           capability: 'general',
           objective: 'Complete the requested work.',
@@ -1880,7 +1889,8 @@ test('conflicting controls return tool errors without changing state and allow c
     name: 'general', description: 'Execute work.', instructions: 'Execute work.',
   }) });
   const proposal = {
-    id: 'plan', name: 'submit_plan', args: {
+    id: 'plan', name: 'submit_work', args: {
+      source: 'plan',
       tasks: [{ capability: 'general', objective: 'Execute work.' }],
     }
   };

@@ -75,7 +75,7 @@ for (const finalDecision of ['approve', 'cancel'] as const) {
         checkpoint: new FileSaver(path),
         runSupervisorRunner: withScriptedDelegation({ invoke: async () => {
           supervisorCalls++;
-          if (supervisorCalls === 1) return { name: 'submit_plan', args: { tasks: [{ capability: 'general', objective: 'Inspect.' }] } };
+          if (supervisorCalls === 1) return { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Inspect.' }] } };
           return { reply: 'Done.' };
         } }),
       },

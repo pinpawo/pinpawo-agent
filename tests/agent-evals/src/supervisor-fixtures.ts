@@ -1,5 +1,5 @@
 import { selectedWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
-import { createCapabilityExecutionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
+import { createCapabilityExecutionMessage, readCapabilityExecutionCall } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
@@ -16,10 +16,11 @@ export function readSupervisorDecision(result: RunSupervisorResult) {
   if (!call) {
     if (supervisorReply(result) !== undefined) return { reply: supervisorReply(result), name: undefined };
     // A resumed pending task can be executed without another plan/review decision.
-    const execute = result.messages.flatMap((message) => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
-      .find((call) => call.name === 'delegate_capability');
-    if (execute) {
-      return { name: 'delegate_capability' as const, args: selectedWorkSchema.parse(execute.args) };
+    const last = result.messages.at(-1);
+    const dispatch = last && readCapabilityExecutionCall(last);
+    if (dispatch) {
+      const { item, briefing } = selectedWorkSchema.parse(dispatch.call.args);
+      return { name: 'delegate_capability' as const, args: { ...item, briefing } };
     }
     throw new Error('Evaluation result has no internal control decision.');
   }
@@ -55,12 +56,14 @@ export function supervisorFixture(params: {
   if (!params.task || !params.evidence) return input;
   const id = `execute-fixture:${params.runId}`;
   const metadata = { runId: params.runId, taskId: params.runId };
+  const briefing = 'Execute the confirmed task.';
   return { ...input, messages: [...messages,
     setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
-      id, name: 'delegate_capability', type: 'tool_call', args: {},
+      id, name: 'delegate_capability', type: 'tool_call',
+      args: { item: { capability, objective: params.task }, goal: params.goal, briefing, origin: { source: 'plan', planItemId: 'current' } },
     }] }), { ...metadata, source: 'supervisor' }),
     createCapabilityExecutionMessage({ callId: id, metadata,
-      execution: { planItemId: 'current', delegationId: 'delegation-fixture', capability, task: params.task, briefing: 'Execute the confirmed task.' },
+      execution: { planItemId: 'current', delegationId: 'delegation-fixture', capability, task: params.task, briefing },
       result: { status: 'returned', delivery: { id: `delivery:${id}`, task: params.task, text: params.evidence,
         scope: { ...metadata, lane: `capability:${capability}`, delegationId: 'delegation-fixture' } } } }),
   ] };

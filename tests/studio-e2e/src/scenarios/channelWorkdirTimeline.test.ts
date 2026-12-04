@@ -90,11 +90,10 @@ async function createWorkdirModel() {
           record('Supervisor');
           // Use this request's own history, not a process-global step counter:
           // the two resident graphs are deliberately running concurrently.
-          if (!resultOf('submit_plan')) call = { name: 'submit_plan', args: {
-            tasks: [{ capability: 'general', objective: 'Read marker.txt with view_file_chunk.' }],
-          } };
+          const item = { capability: 'general', objective: 'Read marker.txt with view_file_chunk.' };
+          if (!resultOf('submit_plan')) call = { name: 'submit_plan', args: { tasks: [item] } };
           else if (!resultOf('delegate_capability')) call = { name: 'delegate_capability', args: {
-            briefing: 'Read the relative marker.txt file with view_file_chunk. Return its exact contents.',
+            ...item, briefing: 'Read the relative marker.txt file with view_file_chunk. Return its exact contents.',
           } };
           else if (!resultOf('review_current')) call = { name: 'review_current', args: {
             completed: true, reason: 'The read-only file tool returned the requested content.',

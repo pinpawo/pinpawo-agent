@@ -2,16 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { closureInput, scoreClosure } from './supervisor-delivery-closure';
+import { readSupervisorDecision } from './supervisor-fixtures';
 import { supervisorDeliveryClosureDataset } from './datasets/supervisor-delivery-closure';
 import { scriptedSupervisorSequence } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import type { ScriptedSupervisorControl } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 
 const review: ScriptedSupervisorControl = { name: 'review_current', args: { completed: true, reason: 'Review content is complete.' } };
-const delegate: ScriptedSupervisorControl = { name: 'delegate_capability', args: { briefing: 'Execute the current objective.' } };
+const reporting = { capability: 'studio_reporting', objective: 'Submit the complete review.' };
+const delegate: ScriptedSupervisorControl = { name: 'delegate_capability', args: { ...reporting, briefing: 'Execute the current objective.' } };
 const example = supervisorDeliveryClosureDataset.cases.find(c => c.name === 'review-text-is-not-submission')!;
 function adjustment(goal: string): ScriptedSupervisorControl {
   return { name: 'adjust_plan', args: { adjustedGoal: goal, reason: 'Submission remains.', currentTask: 'replace',
-    tasks: [{ capability: 'studio_reporting', objective: 'Submit the complete review.' }] } };
+    tasks: [reporting] } };
 }
 
 test('a completion claim without reporting fails the outcome evaluator', () => {
@@ -52,4 +54,17 @@ test('a rejected adjustment followed by correction counts as one actual plan cha
   assert.equal(score.passed, true);
   assert.equal(score.adjustments, 1);
   assert.equal(score.adjustmentAttempts, 2);
+});
+
+test('a corrected delegation projects the accepted model arguments after an incomplete attempt', () => {
+  const input = closureInput(example.input, 'corrected-delegation');
+  const { capability, objective } = input.state.plan[0];
+  const args = { capability, objective, briefing: 'Execute the current objective.' };
+  const result = scriptedSupervisorSequence(input, [{ name: 'delegate_capability', args }]);
+  const decision = readSupervisorDecision({ ...result, messages: [
+    new AIMessage({ content: '', tool_calls: [{ id: 'incomplete', name: 'delegate_capability', args: {} }] }),
+    new ToolMessage({ name: 'delegate_capability', tool_call_id: 'incomplete', status: 'error', content: 'Incomplete work.' }),
+    ...result.messages,
+  ] });
+  assert.deepEqual(decision, { name: 'delegate_capability', args });
 });

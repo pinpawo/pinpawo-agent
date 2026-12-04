@@ -65,7 +65,7 @@ test('route target answers from completed evidence without executing a Capabilit
 test('progress-only route target continues a pending plan without the old undefined summaries', async () => {
   const result = await routeTarget({ user_message: 'Finish verification.', progress_results: ['Partial evidence.'] }, {
     answer: new ScriptedModel([call('continue', {})]),
-    act: new ScriptedModel([call('delegate_capability', { briefing: 'Complete the missing verification.' })]),
+    act: new ScriptedModel([call('delegate_capability', { capability: 'general', objective: 'Finish verification.', briefing: 'Complete the missing verification.' })]),
   });
   assert.equal(result.route, 'delegate');
   assert.equal(result.active_capability, 'general');
@@ -80,7 +80,7 @@ test('explicit prior-run continuation reaches Entry continue and retains the exp
   assert.notEqual(input.runSupervisorState.runId, input.runId);
   assert.equal(input.runSupervisorState.plan[0].status, 'pending');
   const result = await routeTarget(fixture, { answer: new ScriptedModel([call('continue', {})]),
-    act: new ScriptedModel([call('delegate_capability', { briefing: 'Complete registration evidence.' })]),
+    act: new ScriptedModel([call('delegate_capability', { capability: 'explore', objective: fixture.resume_progress_task, briefing: 'Complete registration evidence.' })]),
   });
   assert.equal(result.route, 'delegate');
   assert.equal(result.active_capability, 'explore');
@@ -91,10 +91,11 @@ test('flow target stops at the real Root budget, then explicit chat continues wi
   const fixture = orchestratorFlowMockSubagentDataset.cases
     .find(item => item.name === 'capability-budget-stop-explicit-input-continues-plan')!;
   const entry = new ScriptedModel([call('plan_request', { goal: fixture.input.user_message }), call('continue', {})]);
+  const item = { capability: 'explore', objective: fixture.input.user_message };
   const supervisor = new ScriptedModel([
-    call('submit_plan', { tasks: [{ capability: 'explore', objective: fixture.input.user_message }] }),
-    ...Array.from({ length: ORCHESTRATOR_MAX_ITERATIONS }, (_, i) => call('delegate_capability', { briefing: 'Collect the missing evidence.' }, `first:${i}`)),
-    call('delegate_capability', { briefing: 'Reuse prior evidence and finish the investigation.' }, 'new-run'),
+    call('submit_plan', { tasks: [item] }),
+    ...Array.from({ length: ORCHESTRATOR_MAX_ITERATIONS }, (_, i) => call('delegate_capability', { ...item, briefing: 'Collect the missing evidence.' }, `first:${i}`)),
+    call('delegate_capability', { ...item, briefing: 'Reuse prior evidence and finish the investigation.' }, 'new-run'),
     call('review_current', { completed: true, reason: 'All registration evidence verified.' }),
     new AIMessage('Investigation complete.'),
   ]);
@@ -117,7 +118,7 @@ test('flow target also preserves the single-round completion path', async () => 
     answer: new ScriptedModel([call('plan_request', { goal: 'Inspect.' })]),
     act: new ScriptedModel([
       call('submit_plan', { tasks: [{ capability: 'general', objective: 'Inspect.' }] }),
-      call('delegate_capability', { briefing: 'Inspect.' }),
+      call('delegate_capability', { capability: 'general', objective: 'Inspect.', briefing: 'Inspect.' }),
       call('review_current', { completed: true, reason: 'Inspection verified.' }), new AIMessage('Done.'),
     ]),
   });

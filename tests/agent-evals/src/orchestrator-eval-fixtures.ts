@@ -1,9 +1,8 @@
-import { HumanMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { createCapabilityExecutionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { runSupervisorStateSchema, type SupervisorPlanItem } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
-import { withDeliveryCalls } from '../../../packages/pet-agent/src/testing/capabilityDelivery';
 
 /** Seed factual plans and native call/result pairs, never obsolete scheduling fields. */
 export function buildRouteEvalInput(inputs: Record<string, unknown>) {
@@ -27,13 +26,20 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
     const id = `fixture-execution:${++evidenceCount}`;
     const scope = { runId: evidenceRunId, taskId: evidenceTaskId, delegationId: id,
       lane: `capability:${item.capability}` as const };
-    input.messages.push(createCapabilityExecutionMessage({
-      callId: `call:${id}`,
+    const callId = `call:${id}`;
+    const metadata = { runId: evidenceRunId, taskId: evidenceTaskId };
+    const briefing = 'Execute the fixture plan item.';
+    const request = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
+      id: callId, name: 'delegate_capability', args: { item: { capability: item.capability, objective: item.objective },
+        goal, briefing, origin: { source: 'plan', planItemId: item.id } },
+    }] }), { ...metadata, source: 'supervisor' });
+    input.messages.push(request, createCapabilityExecutionMessage({
+      callId,
       execution: { planItemId: item.id, delegationId: id, capability: item.capability,
-        task: item.objective, briefing: 'Execute the fixture plan item.' },
+        task: item.objective, briefing },
       result: { status: 'returned', delivery: { id: `delivery:${id}`,
         task: item.objective, text, scope } },
-      metadata: { runId: evidenceRunId, taskId: evidenceTaskId },
+      metadata,
     }));
   }
 
@@ -63,7 +69,6 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
     plan.push(item);
     for (const text of progress) addEvidence(item, text);
   }
-  input.messages = withDeliveryCalls(input.messages);
   return { ...input, runSupervisorState: runSupervisorStateSchema.parse({
     runId: plan.length ? evidenceRunId : null, goal: plan.length ? goal : null, plan,
   }) };

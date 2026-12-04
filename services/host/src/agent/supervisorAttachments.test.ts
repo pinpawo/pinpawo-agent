@@ -57,13 +57,14 @@ test('Plan and Once publish separate files through the same reply and tool event
   });
   const planTasks = [{ capability: 'report', objective: 'Publish the plan file.' },
     { capability: 'report', objective: 'Leave the follow-up pending.' }];
+  const independentWork = { capability: 'report', objective: 'Publish the independent file.', briefing: 'Publish once.txt.' };
   const supervisor = new ScriptedModel([
     call('submit_plan', { tasks: planTasks }, 'plan-submit'),
-    call('delegate_capability', { briefing: 'Publish plan.txt.' }, 'plan-delegate'),
+    call('delegate_capability', { ...planTasks[0], briefing: 'Publish plan.txt.' }, 'plan-delegate'),
     call('review_current', { completed: true, reason: 'The plan file was published.' }, 'plan-review'),
     new AIMessage('Plan file ready.'),
-    call('submit_work', { capability: 'report', objective: 'Publish the independent file.', briefing: 'Publish once.txt.' }, 'once-submit'),
-    call('delegate_capability', {}, 'once-delegate'),
+    call('submit_work', independentWork, 'once-submit'),
+    call('delegate_capability', independentWork, 'once-delegate'),
     new AIMessage({ content: 'Independent file ready.', additional_kwargs: {
       deliverables: [{ uri: 'artifact://invented/reference' }],
     } }),

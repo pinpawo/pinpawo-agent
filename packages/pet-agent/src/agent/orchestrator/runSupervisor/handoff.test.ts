@@ -28,18 +28,12 @@ class ScriptedModel extends BaseChatModel {
   private index = 0;
   private readonly responses: AIMessage[];
   private readonly continuations = new Set<AIMessage>();
-  constructor(responses: AIMessage[]) {
+  constructor(responses: (AIMessage | [AIMessage, AIMessage])[]) {
     super({});
-    // Existing scenarios describe a decision plus its chosen next action.
-    // Expand that notation into actual separate model turns.
-    this.responses = responses.flatMap((message) => {
-      const control = message.tool_calls?.[0];
-      if (!control || !['submit_plan', 'adjust_plan', 'review_current'].includes(control.name)) return [message];
-      const { reply, ...args } = control.args;
-      const followUp = reply ? new AIMessage(String(reply)) : call('delegate_capability', { briefing: 'Execute the current objective.' }, `${control.id}:execute`);
-      this.continuations.add(followUp);
-      if (control.name === 'review_current' && args.completed === undefined) return [followUp];
-      return [call(control.name, args, control.id!), followUp];
+    this.responses = responses.flatMap((step) => {
+      if (!Array.isArray(step)) return [step];
+      this.continuations.add(step[1]);
+      return step;
     });
   }
   _llmType() { return 'handoff-scripted'; }
@@ -55,6 +49,9 @@ class ScriptedModel extends BaseChatModel {
 const task = { capability: 'general', objective: 'Inspect the repository.' };
 function call(name: string, args: Record<string, unknown>, id: string) {
   return new AIMessage({ content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
+}
+function delegate(item: typeof task, id: string) {
+  return call('delegate_capability', { ...item, briefing: 'Execute the current objective.' }, id);
 }
 function entryRoutingRecords(messages: readonly BaseMessage[]) {
   const isRoutingTool = (name?: string) => name === 'plan_request' || name === 'continue';
@@ -73,8 +70,10 @@ const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
 }] });
 function setup(checkpointer = new MemorySaver()) {
   const supervisor = new ScriptedModel([
-    call('submit_plan', { tasks: [task] }, 'plan-call'),
-    call('review_current', { completed: true, reason: 'Inspected.', reply: 'Inspection complete.' }, 'review-call'),
+    [call('submit_plan', { tasks: [task] }, 'plan-call'),
+      delegate(task, 'plan-call:execute')],
+    [call('review_current', { completed: true, reason: 'Inspected.' }, 'review-call'),
+      new AIMessage('Inspection complete.')],
   ]);
   const executor = new ScriptedModel([new AIMessage({ content: 'Repository inspection evidence.' })]);
   const entry = new ScriptedModel([call('plan_request', { goal: task.objective }, 'entry-call')]);
@@ -163,7 +162,8 @@ test('fresh run preserves Root facts without inheriting Supervisor work or dedup
 test('unfinished task resumes in a new run from Root evidence, not the old Supervisor transcript', async () => {
   const { config } = setup();
   const firstSupervisor = new ScriptedModel([
-    call('submit_plan', { tasks: [task] }, 'plan-question'),
+    [call('submit_plan', { tasks: [task] }, 'plan-question'),
+      delegate(task, 'plan-question:execute')],
     new AIMessage({ content: 'Which detail should be checked next?' }),
   ]);
   const options = { configurable: { thread_id: 'unfinished-new-run', registry } };
@@ -207,15 +207,18 @@ test('unfinished task resumes in a new run from Root evidence, not the old Super
 test('Entry continue executes unfinished work in a fresh private scope', async () => {
   const { config } = setup();
   const firstSupervisor = new ScriptedModel([
-    call('submit_plan', { tasks: [task] }, 'plan-first'),
+    [call('submit_plan', { tasks: [task] }, 'plan-first'),
+      delegate(task, 'plan-first:execute')],
     new AIMessage('Verification remains; waiting for your input.'),
   ]);
   const options = { configurable: { thread_id: 'continue-fresh-executor', registry } };
   const first = await createOrchestratorGraph({ ...config, models: { ...config.models, act: firstSupervisor } })
     .invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
   const nextSupervisor = new ScriptedModel([
-    call('review_current', { completed: false, reason: 'Finish verification.' }, 'retry-next-run'),
-    call('review_current', { completed: true, reason: 'Verification passed.', reply: 'Done.' }, 'accept-next-run'),
+    [call('review_current', { completed: false, reason: 'Finish verification.' }, 'retry-next-run'),
+      delegate(task, 'retry-next-run:execute')],
+    [call('review_current', { completed: true, reason: 'Verification passed.' }, 'accept-next-run'),
+      new AIMessage('Done.')],
   ]);
   const executor = new ScriptedModel([new AIMessage('Fresh verification passed.')]);
   const second = await createOrchestratorGraph({ ...config, models: {
@@ -313,9 +316,12 @@ test('Capability interrupt resumes the same pending tool call through a rebuilt 
 test('multiple attempts keep both actual main tool results in one run', async () => {
   const { config } = setup();
   const supervisor = new ScriptedModel([
-    call('submit_plan', { tasks: [task] }, 'plan-attempts'),
-    call('review_current', { completed: false, reason: 'Verify the missing detail.' }, 'review-incomplete'),
-    call('review_current', { completed: true, reason: 'Both results verified.', reply: 'Done.' }, 'review-complete'),
+    [call('submit_plan', { tasks: [task] }, 'plan-attempts'),
+      delegate(task, 'plan-attempts:execute')],
+    [call('review_current', { completed: false, reason: 'Verify the missing detail.' }, 'review-incomplete'),
+      delegate(task, 'review-incomplete:execute')],
+    [call('review_current', { completed: true, reason: 'Both results verified.' }, 'review-complete'),
+      new AIMessage('Done.')],
   ]);
   const executor = new ScriptedModel([
     new AIMessage({ content: 'First attempt evidence.' }), new AIMessage({ content: 'Second attempt evidence.' }),
@@ -337,9 +343,12 @@ test('multiple attempts keep both actual main tool results in one run', async ()
 test('missing delivery checkpoints an error result, leaves the plan untouched and lets Supervisor retry', async () => {
   const { config } = setup();
   const supervisor = new ScriptedModel([
-    call('submit_plan', { tasks: [task] }, 'plan-missing'),
-    call('review_current', { completed: false, reason: 'Produce the missing inspection report.' }, 'retry-missing'),
-    call('review_current', { completed: true, reason: 'New report verified.', reply: 'Done.' }, 'accept-retry'),
+    [call('submit_plan', { tasks: [task] }, 'plan-missing'),
+      delegate(task, 'plan-missing:execute')],
+    [call('review_current', { completed: false, reason: 'Produce the missing inspection report.' }, 'retry-missing'),
+      delegate(task, 'retry-missing:execute')],
+    [call('review_current', { completed: true, reason: 'New report verified.' }, 'accept-retry'),
+      new AIMessage('Done.')],
   ]);
   const executor = new ScriptedModel([new AIMessage(''), new AIMessage('Fresh inspection evidence.')]);
   const graph = createOrchestratorGraph({ ...config, models: { ...config.models, act: supervisor, subagent: executor } });
@@ -374,8 +383,10 @@ test('Supervisor restarts from the resolved goal and selects only history withou
   const supervisor = new ScriptedModel([
     // This provider reuses the current Entry ID. Hiding it from the model
     // must not free it for use by a new Supervisor call in canonical history.
-    call('submit_plan', { tasks: [task] }, 'entry-call'),
-    call('review_current', { completed: true, reason: 'Inspected.', reply: 'Inspection complete.' }, 'review-call'),
+    [call('submit_plan', { tasks: [task] }, 'entry-call'),
+      delegate(task, 'entry-call:execute')],
+    [call('review_current', { completed: true, reason: 'Inspected.' }, 'review-call'),
+      new AIMessage('Inspection complete.')],
   ]);
   const graphConfig = { ...config, models: { ...config.models, act: supervisor } };
   const graph = createOrchestratorGraph(graphConfig);
@@ -481,7 +492,8 @@ test('Entry continue adopts the saved plan and its earlier evidence instead of r
   const executor = new ScriptedModel([]);
   const entry = new ScriptedModel([call('continue', {}, 'entry-continue')]);
   const supervisor = new ScriptedModel([
-    call('review_current', { completed: true, reason: 'Previous evidence verified.', reply: 'Done.' }, 'accept-old-evidence'),
+    [call('review_current', { completed: true, reason: 'Previous evidence verified.' }, 'accept-old-evidence'),
+      new AIMessage('Done.')],
   ]);
   const output = await createOrchestratorGraph({ ...config, models: { act: supervisor, answer: entry, subagent: executor } })
     .invoke(buildOrchestratorRunInput([new HumanMessage('Continue.')]), options);
@@ -515,10 +527,14 @@ test('Entry retries a failed tool with the same provider call ID using full nati
 
 test('each task receives an independent execution and earlier results through ToolMessages', async () => {
   const { config } = setup();
+  const compatibility = { ...task, objective: 'Verify compatibility.' };
   const supervisor = new ScriptedModel([
-    call('submit_plan', { tasks: [task, { ...task, objective: 'Verify compatibility.' }] }, 'two-tasks'),
-    call('review_current', { completed: true, reason: 'Inspection verified.' }, 'accept-first'),
-    call('review_current', { completed: true, reason: 'Compatibility verified.', reply: 'Done.' }, 'accept-second'),
+    [call('submit_plan', { tasks: [task, compatibility] }, 'two-tasks'),
+      delegate(task, 'two-tasks:execute')],
+    [call('review_current', { completed: true, reason: 'Inspection verified.' }, 'accept-first'),
+      delegate(compatibility, 'accept-first:execute')],
+    [call('review_current', { completed: true, reason: 'Compatibility verified.' }, 'accept-second'),
+      new AIMessage('Done.')],
   ]);
   const executor = new ScriptedModel([new AIMessage('Inspection evidence.'), new AIMessage('Compatibility evidence.')]);
   const output = await createOrchestratorGraph({ ...config, models: { ...config.models, act: supervisor, subagent: executor } })
@@ -541,9 +557,11 @@ test('Supervisor progressively discloses each independent invocation through its
   const { config } = setup();
   const nextStep = 'The source is verified. Check only the compatibility gap and return the comparison.';
   const supervisor = new ScriptedModel([
-    call('submit_plan', { tasks: [task] }, 'plan'),
-    call('delegate_capability', { briefing: nextStep }, 'next-step'),
-    call('review_current', { completed: true, reason: 'Comparison checked.', reply: 'Done.' }, 'accept'),
+    [call('submit_plan', { tasks: [task] }, 'plan'),
+      delegate(task, 'plan:execute')],
+    call('delegate_capability', { ...task, briefing: nextStep }, 'next-step'),
+    [call('review_current', { completed: true, reason: 'Comparison checked.' }, 'accept'),
+      new AIMessage('Done.')],
   ]);
   const executor = new ScriptedModel([new AIMessage('Source verified.'), new AIMessage('Comparison complete.')]);
   const output = await createOrchestratorGraph({ ...config, models: { ...config.models, act: supervisor, subagent: executor } })

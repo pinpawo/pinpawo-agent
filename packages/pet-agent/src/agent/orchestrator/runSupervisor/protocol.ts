@@ -18,14 +18,10 @@ export type WorkItem = z.infer<typeof workItemSchema>;
 const briefingSchema = z.string().refine(text => text.trim().length > 0)
   .describe('Instructions for this item: reusable conclusions, remaining work and constraints.');
 
-export const delegateCapabilitySchema = z.object({
-  briefing: briefingSchema,
-}).strict();
+export const delegateCapabilitySchema = workItemSchema.extend({ briefing: briefingSchema });
 export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;
 
-export const delegateOnceCapabilitySchema = z.object({}).strict();
-
-export const submitWorkSchema = workItemSchema.extend({ briefing: briefingSchema });
+export const submitWorkSchema = delegateCapabilitySchema;
 export type IndependentWork = z.infer<typeof submitWorkSchema>;
 
 export const selectedWorkSchema = z.object({

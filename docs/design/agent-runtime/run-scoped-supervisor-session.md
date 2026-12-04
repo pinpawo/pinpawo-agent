@@ -171,7 +171,7 @@ task 是计划任务，delegation 是一次工具调用的执行身份。Supervi
 
 ### 工具职责
 
-Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 按本轮工作方式装配。Plan 按计划顺序推进，Supervisor 结合已有交付，为当前项写本次执行说明（briefing）。Once 的 `submit_work` 一次提交独立任务及其完整 briefing。
+Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 按本轮工作方式装配。Plan 按计划顺序推进。模型取当前项的 capability 和 objective，结合已有交付写本次 briefing。Once 直接沿用 `submit_work` 确认的三个字段。两种方式都调用 `delegate_capability({ capability, objective, briefing })`。
 
 `tools/delegateCapabilityTool.ts` 返回 `Command.PARENT`，让 Root 的 `runtime/executeSelectedWorkTool.ts` 执行 `SelectedWork`，并用原调用 ID 提交结果。
 `controlMiddleware` 负责串行约束和通用错误回执，`workMessages` 标注消息身份及可见范围。
@@ -185,7 +185,7 @@ Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 按本轮工
 | `review_current` | 验收当前交付或记录需要补做，返回更新后的计划；不要求 reply，不派发执行 |
 | `adjust_plan` | 调整未完成计划并保留已完成进度，返回计划事实；不派发执行 |
 | `submit_work` | Once 提交 capability、objective、briefing，等待显式委派 |
-| `delegate_capability` | 把本次要执行的工作项和完整 briefing 随原生工具调用交给 Root。Root 执行后，用同一 toolCallId 返回结果。 |
+| `delegate_capability` | 核对调用参数与当前计划项或已提交的独立工作，补入目标和来源，随原生调用交给 Root。Root 按参数执行，用同一个 toolCallId 返回结果。 |
 | `capability_details` | 返回能力详情，继续模型循环 |
 
 控制工具均不使用 `returnDirect`。模型可以连续调整、验收，之后选择执行、提问或

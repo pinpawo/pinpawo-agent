@@ -11,7 +11,7 @@ const toolFields: Record<string, readonly string[]> = {
   submit_plan: ['tasks', 'capability', 'objective'],
   adjust_plan: ['adjustedGoal', 'reason', 'currentTask', 'tasks', 'capability', 'objective'],
   review_current: ['completed', 'reason'],
-  delegate_capability: ['briefing'],
+  delegate_capability: ['capability', 'objective', 'briefing'],
   runtime_budget_status: [],
   synthetic_lookup: ['recordId'],
 };
@@ -112,7 +112,7 @@ function validateCall(value: unknown) {
     return;
   }
   onlyKeys(args, toolFields[value.function.name]);
-  const stringFields = ['goal', 'adjustedGoal', 'reason', 'currentTask', 'briefing', 'recordId'];
+  const stringFields = ['goal', 'adjustedGoal', 'reason', 'currentTask', 'capability', 'objective', 'briefing', 'recordId'];
   if (stringFields.some(key => args[key] !== undefined && typeof args[key] !== 'string')) blocked();
   if (args.completed !== undefined && typeof args.completed !== 'boolean') blocked();
   if (args.names !== undefined && (!Array.isArray(args.names) || args.names.some(name => typeof name !== 'string'))) blocked();

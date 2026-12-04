@@ -80,5 +80,5 @@ test('native pending handoff marks only its matching plan item active, including
   }
   const legacy = new AIMessage({ content: '', additional_kwargs: { pinpawo: { runId: 'run', taskId: 'trace' } },
     tool_calls: [{ id: 'legacy', name: 'delegate_capability', args: { briefing: 'Inspect the current plan item.' } }] });
-  assert.deepEqual(projectCurrentPlan({ ...state, messages: [legacy] })?.items.map(item => item.status), ['active', 'pending']);
+  assert.deepEqual(projectCurrentPlan({ ...state, messages: [legacy] })?.items.map(item => item.status), ['pending', 'pending']);
 });

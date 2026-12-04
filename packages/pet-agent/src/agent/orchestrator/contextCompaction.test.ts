@@ -139,8 +139,8 @@ test('compaction holds returned and rejected pairs for the current independent w
 
 test('compaction includes completed main tool results in the summary input', async () => {
   let summarized = '';
-  const call = new AIMessage({ content: '', tool_calls: [{ id: 'done', name: 'delegate_capability', args: { briefing: 'Execute the current objective.' } }] });
-  const result = new ToolMessage({ tool_call_id: 'done', name: 'delegate_capability', content: 'deployed revision abc123' });
+  const call = executionCall('done', 'completed');
+  const result = executionResult('done', 'completed', 'deployed revision abc123');
   const compacted = await compactOrchestratorMessages({
     messages: [call, result, new HumanMessage('next request')],
     model: fakeSummaryModel('summary', (messages) => { summarized = JSON.stringify(messages); }),

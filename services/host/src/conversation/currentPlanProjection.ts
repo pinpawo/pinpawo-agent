@@ -12,10 +12,7 @@ export function projectCurrentPlan(state: unknown): AgentPlan | null {
   const last = messages.at(-1);
   const pending = last && AIMessage.isInstance(last) ? readCapabilityExecutionCall(last) : null;
   const args = pending && pending.metadata.runId === root?.runId ? pending.call.args : undefined;
-  // Earlier plan-only checkpoints carried just the briefing for their current pending item.
-  const pendingItem = args?.origin?.source === 'plan' ? args.item
-    : args && typeof args.briefing === 'string' && args.briefing.trim() && Object.keys(args).length === 1
-      ? supervisor.plan.find(value => asRecord(value)?.status === 'pending') : undefined;
+  const pendingItem = args?.origin?.source === 'plan' ? args.item : undefined;
 
   const items = supervisor.plan.flatMap((value) => {
     const item = asRecord(value);

@@ -40,10 +40,11 @@ test('control schemas reject unknown fields, empty tasks and invalid review valu
 });
 
 test('execution snapshot is internal and does not duplicate model arguments', () => {
-  const snapshot = { planItemId: 'task', delegationId: 'delegation', capability: 'general',
+  const snapshot = { workItemId: 'task', delegationId: 'delegation', capability: 'general',
     task: 'Verify the change', briefing: 'Verify the change' };
   assert.deepEqual(capabilityExecutionSnapshotSchema.parse(snapshot), snapshot);
   assert.equal(capabilityExecutionSnapshotSchema.safeParse({ ...snapshot, briefing: undefined }).success, false);
+  assert.equal(capabilityExecutionSnapshotSchema.safeParse({ ...snapshot, workItemId: undefined }).success, false);
 });
 
 test('plan objectives and delegation briefings have distinct schemas', () => {
@@ -60,7 +61,7 @@ test('submission and delegation both require one complete work item and its brie
   const work = { capability: 'general', objective: 'Verify the change', briefing };
   for (const schema of [submitWorkSchema, delegateCapabilitySchema]) {
     assert.deepEqual(schema.parse(work), work);
-    for (const args of [{}, { briefing }, { ...work, briefing: ' \n ' }, { ...work, planItemId: 'external' }, { items: [work] }]) {
+    for (const args of [{}, { briefing }, { ...work, briefing: ' \n ' }, { ...work, id: 'external' }, { items: [work] }]) {
       assert.equal(schema.safeParse(args).success, false);
     }
   }

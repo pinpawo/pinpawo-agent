@@ -41,7 +41,7 @@ test('route fixtures pair current plan IDs with real public call/result evidence
   assert.equal(records.length, 3);
   assert.deepEqual(input.runSupervisorState.plan.map(item => item.status), ['completed', 'pending']);
   for (const record of records) {
-    assert.ok(input.runSupervisorState.plan.some(item => item.id === record.execution.planItemId));
+    assert.ok(input.runSupervisorState.plan.some(item => item.id === record.execution.workItemId));
     assert.equal(record.metadata.runId, input.runId);
     assert.equal(record.metadata.taskId, input.taskId);
     assert.equal(record.result.delivery?.scope.taskId, input.taskId);

@@ -78,6 +78,12 @@ function collectJsonSchemaReferences(value: unknown): string[] {
   });
 }
 
+function assertSupervisorTools(bindings: readonly string[][]) {
+  const tools = ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_plan', 'submit_work'];
+  assert.ok(bindings.length > 0);
+  for (const names of bindings) assert.deepEqual([...names].sort(), tools);
+}
+
 function readMessageText(message: BaseMessage): string {
   return message.text;
 }
@@ -328,11 +334,11 @@ function supervisorInput(
     const metadata = { runId: report.runId, taskId: input.taskId };
     messages.push(setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
       id: callId, name: 'delegate_capability', type: 'tool_call',
-      args: { item: { capability: current!.capability, objective: current!.task }, goal: input.userRequest,
-        briefing: 'Execute the confirmed task.', origin: { source: 'plan', planItemId: current!.delegationId } },
+      args: { item: { id: current!.delegationId, capability: current!.capability, objective: current!.task }, goal: input.userRequest,
+        briefing: 'Execute the confirmed task.', origin: { source: 'plan' } },
     }] }), { ...metadata, source: 'supervisor' }));
     messages.push(createCapabilityExecutionMessage({ callId, metadata,
-      execution: { planItemId: current!.delegationId, delegationId: current!.delegationId,
+      execution: { workItemId: current!.delegationId, delegationId: current!.delegationId,
         capability: current!.capability, task: current!.task, briefing: 'Execute the confirmed task.' },
       result: { status: 'returned', delivery: { id: `delivery:${callId}`, task: current!.task, text: report.result, scope: {
         runId: report.runId, taskId: input.taskId, delegationId: report.delegationId, lane: report.sourceLane,
@@ -552,18 +558,7 @@ test('Supervisor Agent explores Capability documents and returns a compact order
   const result = await createRunSupervisorAgent({ model })
     .invoke(supervisorInput(catalog));
 
-  assert.deepEqual(model.boundToolNameHistory[0]?.slice(0, 1), [
-    RUN_SUPERVISOR_CAPABILITY_DETAILS_TOOL_NAME,
-  ]);
-  assert.equal(model.boundToolNameHistory[0]?.includes('request_user_input'), false);
-  assert.equal(model.boundToolNameHistory[0]?.includes('submit_plan'), true);
-  assert.equal(model.boundToolNameHistory[0]?.includes('review_current'), true);
-  assert.equal(model.boundToolNameHistory[0]?.includes('advance_plan'), false);
-  assert.equal(model.boundToolNameHistory[0]?.includes('complete_goal'), false);
-  assert.equal(model.boundToolNameHistory[1]?.includes(
-    RUN_SUPERVISOR_CAPABILITY_DETAILS_TOOL_NAME,
-  ), true);
-  assert.equal(model.boundToolNameHistory[1]?.includes('request_user_input'), false);
+  assertSupervisorTools(model.boundToolNameHistory);
   assert.equal(model.structuredOutputToolNames.size, 2);
   assert.ok(model.structuredOutputToolNames.has('plan'));
   assert.equal(model.structuredOutputToolNames.has('advance'), true);
@@ -1657,9 +1652,7 @@ test('boundary Supervisor exposes plan, review, adjustment and execution tools',
     }
   });
   assert.equal(model.invocations.length, 1);
-  assert.equal(model.boundToolNameHistory[0]?.includes('submit_plan'), true);
-  assert.equal(model.boundToolNameHistory[0]?.includes('review_current'), true);
-  assert.equal(model.boundToolNameHistory[0]?.includes('advance_plan'), false);
+  assertSupervisorTools(model.boundToolNameHistory);
 });
 
 test('oversized discovery returns a tool error and the Supervisor continues from the manifest', async (t) => {

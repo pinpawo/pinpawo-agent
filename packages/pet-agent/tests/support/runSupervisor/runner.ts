@@ -93,8 +93,8 @@ export function scriptedSupervisorSequence(input: RunSupervisorInput,
     let work: SelectedWork | undefined;
     if (control.name === 'delegate_capability') {
       const { capability, objective, briefing } = control.args;
-      work = { item: { capability, objective }, briefing,
-        ...planDelegationContext(state, input.catalog.capabilityNames, control.args) };
+      const { workItemId, goal, origin } = planDelegationContext(state, input.catalog.capabilityNames, control.args);
+      work = { item: { id: workItemId, capability, objective }, briefing, goal, origin };
     }
     if (control.name === 'submit_plan') state = submitPlan(current, control.args, callId);
     else if (control.name === 'adjust_plan') state = adjustPlan(current, control.args, callId);
@@ -184,7 +184,7 @@ export function createRunSupervisorProbe(params: Parameters<typeof createRunSupe
 
 /** Fixture for an actual returned execution, matching the native tool's result artifact. */
 export function capabilityResultMessage(state: { runId: string; taskId: string },
-  call: { id: string; planItemId?: string; independent?: true; delegationId: string; capability: string; task: string; briefing?: string },
+  call: { id: string; workItemId: string; independent?: true; delegationId: string; capability: string; task: string; briefing?: string },
   result: { status: string; delivery: unknown }) {
   const { id, ...input } = call;
   return createCapabilityExecutionMessage({ callId: id,

@@ -1,4 +1,5 @@
-import { createSupervisorCapabilityDetailsTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/detailsTool.ts';
+import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
 import {
   AIMessage,
   HumanMessage,
@@ -9,10 +10,7 @@ import { toJsonSchema } from '@langchain/core/utils/json_schema';
 import type { StructuredTool } from '@langchain/core/tools';
 import { createCapabilityDisclosureState } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure.ts';
 import type { CapabilityCatalog } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog.ts';
-import {
-  createSupervisorDocumentReader,
-  type RunSupervisorCapabilityDocument,
-} from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDocuments.ts';
+import type { RunSupervisorCapabilityDocument } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDocuments.ts';
 import type {
   RunSupervisorInput,
   RunSupervisorMode,
@@ -21,12 +19,6 @@ import {
   createCapabilityRoutingManifest,
 } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/routingManifest.ts';
 import { supervisorFixture } from '../supervisor-fixtures';
-import { supervisorControlContext } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/input';
-import { createSubmitPlanTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/submitPlanTool';
-import { createReviewCurrentTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/reviewCurrentTool';
-import { createAdjustPlanTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/adjustPlanTool';
-import { createDelegateCapabilityTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool';
-
 import {
   queryAgentMessages,
   setAgentMessageMetadata,
@@ -124,17 +116,16 @@ async function renderMode(mode: RunSupervisorMode) {
   const input = buildInput(mode);
   const mainSelection = queryAgentMessages(input.messages).main().select();
   const projectedMessages = await captureProviderHistory(mainSelection.messages);
-  const detailsTool = createSupervisorCapabilityDetailsTool({
-    documents: createSupervisorDocumentReader(catalog), capabilityNames: catalog.capabilityNames,
-  });
-  const context = supervisorControlContext(input);
-  const tools = [
-    detailsTool,
-    createSubmitPlanTool(context),
-    createReviewCurrentTool(context),
-    createAdjustPlanTool(context),
-    createDelegateCapabilityTool(input, 0),
-  ];
+  let tools: StructuredTool[] = [];
+  class CaptureTools extends BaseChatModel {
+    _llmType() { return 'context-audit'; }
+    bindTools(bound: StructuredTool[]) { tools = bound; return this; }
+    async _generate() {
+      const message = new AIMessage('Audit complete.');
+      return { generations: [{ message, text: message.text }] };
+    }
+  }
+  await createRunSupervisorAgent({ model: new CaptureTools({}) }).invoke(input);
   console.log(`\n## ${mode.toUpperCase()} MODE`);
   console.log(`\nProjection: ${String(input.messages.length)} canonical messages -> ${String(projectedMessages.length)} provider history messages.`);
   console.log('\n### SYSTEM');
@@ -161,7 +152,7 @@ tool descriptions, and argument schemas. No external model is called.
 Audit in this order:
 1. Goal: the system message names one clear decision objective for this mode.
 2. Evidence: history and input distinguish accepted facts, current evidence, and prior proposals.
-3. Actions: only actions valid for this mode are exposed, and their effects are mutually exclusive.
+3. Actions: the same six tools are exposed; their descriptions and the mode guidance explain which action applies.
 4. Arguments: schemas describe data to serialize, without adding competing decision policy.
 5. Scope: private executor-lane messages are absent; accepted main-history conclusions remain visible.
 6. Runtime: code validates identities and shapes only; semantic completion remains the Supervisor's decision.`);

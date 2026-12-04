@@ -43,6 +43,7 @@ class RecordingModel extends BaseChatModel {
 function acceptedAnnounce() {
   return createDeliveryResult({
     id: 'accepted-1',
+    workItemId: 'inspect-history',
     sourceLane: 'capability:explore',
     delegationId: 'delegation-accepted',
     runId: 'run-old',
@@ -65,6 +66,9 @@ test('direct invocation keeps system ownership separate and projects Agent messa
 
   const invoked = model.invocations[0] ?? [];
   assert.equal(invoked[0], systemMessage);
+  const request = invoked.find(message => AIMessage.isInstance(message) && message.tool_calls?.[0]?.id === accepted.tool_call_id);
+  assert.ok(AIMessage.isInstance(request));
+  assert.deepEqual(request.tool_calls?.[0].args.item, { id: 'inspect-history', capability: 'explore', objective: '检查历史实现' });
   const projected = invoked.find((message) => message.id === accepted.id);
   assert.ok(projected);
   assert.equal(projected, accepted);
@@ -103,7 +107,10 @@ test('direct invocation repairs invalid tool protocol before the model call', as
 
 test('Agent invocation applies after earlier middleware without mutating state', async () => {
   const call = new AIMessage({ id: 'call', content: '',
-    tool_calls: [{ name: 'delegate_capability', args: { briefing: 'Execute the current objective.' }, id: 'execution' }] });
+    tool_calls: [{ name: 'delegate_capability', id: 'execution', args: {
+      item: { id: 'item-1', capability: 'general', objective: 'Inspect the change.' },
+      goal: 'Verify the change.', briefing: 'Inspect the change and return evidence.', origin: { source: 'plan' },
+    } }] });
   const delivery = new ToolMessage({ id: 'delivery', name: 'delegate_capability',
     tool_call_id: 'execution', content: 'Execution evidence' });
   const orphan = new ToolMessage({ id: 'orphan', tool_call_id: 'missing', content: 'orphan' });

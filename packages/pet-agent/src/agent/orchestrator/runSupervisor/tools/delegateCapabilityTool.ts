@@ -14,24 +14,25 @@ import { supervisorWorkMessages } from '../workMessages';
 
 export function planDelegationContext(
   plan: RunSupervisorState, allowedCapabilityNames: readonly string[], work: DelegateCapabilityArgs,
-): Pick<SelectedWork, 'goal' | 'origin'> {
+): Pick<SelectedWork, 'goal' | 'origin'> & { workItemId: string } {
   const current = currentSupervisorTask(plan);
   if (!current) throw new SupervisorDecisionError('There is no planned task to execute.');
   if (work.capability !== current.capability || work.objective !== current.objective) {
     throw new SupervisorDecisionError('Use the exact capability and objective of the current pending plan item.');
   }
   if (!allowedCapabilityNames.includes(work.capability)) throw new SupervisorDecisionError('Capability is no longer available.');
-  return { goal: acceptanceGoal(plan), origin: { source: 'plan', planItemId: current.id } };
+  return { workItemId: current.id, goal: acceptanceGoal(plan), origin: { source: 'plan' } };
 }
 
 function independentDelegationContext(
   submitted: SupervisorAgentState['independentWork'], work: DelegateCapabilityArgs, goal: string,
-): Pick<SelectedWork, 'goal' | 'origin'> {
+): Pick<SelectedWork, 'goal' | 'origin'> & { workItemId: string } {
   if (!submitted) throw new SupervisorDecisionError('Call submit_work before delegating independent work.');
-  if (!isDeepStrictEqual(submitted, work)) {
+  const { id, ...accepted } = submitted;
+  if (!isDeepStrictEqual(accepted, work)) {
     throw new SupervisorDecisionError('Use the exact capability, objective and briefing returned by submit_work.');
   }
-  return { goal, origin: { source: 'independent' } };
+  return { workItemId: id, goal, origin: { source: 'independent' } };
 }
 
 export function delegationMessages(context: SupervisorControlContext, messages: BaseMessage[], work: SelectedWork, callId: string) {
@@ -77,23 +78,26 @@ type DelegationRuntime = ToolRuntime<SupervisorAgentState & { messages: BaseMess
 export function createDelegateCapabilityTool(input: RunSupervisorInput, messageCount: number) {
   return tool((args, runtime: DelegationRuntime) => {
     const state = runtime.state;
-    const fromPlan = input.work === 'plan';
-    const context = fromPlan
+    if (input.delegationBudgetReached) {
+      throw new SupervisorDecisionError('The run has reached its execution limit. Answer using the available results.');
+    }
+    const fromPlan = input.work === 'plan' && !state.independentWork;
+    const { workItemId, goal, origin } = fromPlan
       ? planDelegationContext(state.runSupervisorState, input.catalog.capabilityNames, args)
       : independentDelegationContext(state.independentWork, args, input.userRequest);
     const { capability, objective, briefing } = args;
-    const work: SelectedWork = { item: { capability, objective }, briefing, ...context };
+    const work: SelectedWork = { item: { id: workItemId, capability, objective }, briefing, goal, origin };
     return new Command({ graph: Command.PARENT, goto: 'capability', update: {
-      ...(fromPlan && !isDeepStrictEqual(state.runSupervisorState, input.state)
+      ...(input.work === 'plan' && !isDeepStrictEqual(state.runSupervisorState, input.state)
         ? { runSupervisorState: state.runSupervisorState } : {}),
       runCapabilityDisclosure: mergeCapabilityDisclosure(input.capabilityDisclosure, state.disclosedCapabilityNames),
       // The independent submission and its confirmation stay local.
       messages: delegationMessages(supervisorControlContext(input),
-        state.messages.slice(fromPlan ? messageCount : -1), work, runtime.toolCallId),
+        state.messages.slice(input.work === 'plan' ? messageCount : -1), work, runtime.toolCallId),
     } });
   }, {
     name: DELEGATE_CAPABILITY_TOOL_NAME, verboseParsingErrors: true,
     schema: delegateCapabilitySchema,
-    description: 'Delegate the specified capability, objective and full briefing for execution.',
+    description: 'Execute the current plan item or the independent item prepared with submit_work. Pass its exact capability, objective and full briefing.',
   });
 }

@@ -23,3 +23,7 @@ export function planDecisionFeedback(plan: RunSupervisorState, error: string): s
 export function identity(kind: string, ...parts: string[]) {
   return `${kind}:${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32)}`;
 }
+
+export function workItemId(runId: string, submissionCallId: string, index = 0): string {
+  return identity('task', runId, submissionCallId, String(index));
+}

@@ -20,8 +20,8 @@ export function createRunSupervisorNode(config: OrchestratorConfig) {
   });
   return async (root: OrchestratorStateType, runnableConfig?: RunnableConfig) => {
     const independentReceipt = currentIndependentReceipt(root.messages, root.runId, root.taskId);
-    // A settled independent invocation can only reply, not spend another delegation.
-    if (!independentReceipt && runIterationBudgetReached(root, runnableConfig)) return new Command({
+    const budgetReached = runIterationBudgetReached(root, runnableConfig);
+    if (!independentReceipt && budgetReached) return new Command({
       update: { messages: [setAgentMessageMetadata(stampAgentMessageCreatedAt(withReplyDeliverables(new AIMessage(
         '主流程循环已达到上限，任务尚未验收完成。你可以继续当前任务。',
       ), root.messages, root.runSupervisorState, root.runId)), { runId: root.runId, taskId: root.taskId })], runTerminalError: null },
@@ -35,7 +35,7 @@ export function createRunSupervisorNode(config: OrchestratorConfig) {
       capabilityDisclosure: resolveCapabilityDisclosureState({ current: root.runCapabilityDisclosure, catalog }),
       hint: getAgentRuntimeContext(runnableConfig).hint,
     });
-    const result = await runner.invoke(input, runnableConfig);
+    const result = await runner.invoke(budgetReached ? { ...input, delegationBudgetReached: true } : input, runnableConfig);
     const plan = input.work === 'plan' && result.work === 'plan'
       ? { ...result.runSupervisorState, runId: root.runId } : undefined;
     const messages = [...result.messages];

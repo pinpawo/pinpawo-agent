@@ -38,13 +38,13 @@ function priorExecution(status: 'returned' | 'missing_deliverable' = 'returned',
   const callId = 'previous-call';
   const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
     id: callId, name: 'delegate_capability', args: {
-      item: { capability: 'general', objective: inputExpectation.task }, goal: 'Read and verify one report.',
-      briefing: 'Previous execution instructions.', origin: { source: 'plan', planItemId: 'plan-1' },
+      item: { id: 'plan-1', capability: 'general', objective: inputExpectation.task }, goal: 'Read and verify one report.',
+      briefing: 'Previous execution instructions.', origin: { source: 'plan' },
     },
   }] }), metadata);
   const result = createCapabilityExecutionMessage({
     callId,
-    execution: { planItemId: 'plan-1', delegationId: previousExpectation.delegationId,
+    execution: { workItemId: 'plan-1', delegationId: previousExpectation.delegationId,
       capability: 'general', task: inputExpectation.task, briefing: 'Previous execution instructions.' },
     result: { status, delivery: delivery === null ? null : {
       id: 'delivery-1', task: inputExpectation.task, text: delivery,
@@ -162,9 +162,9 @@ test('checkpoint guard scope survives reuse of a provider tool-call ID in a fres
 function completedHandoff(): BudgetHandoffObservation {
   return {
     executions: [
-      { taskId: 'task-1', planItemId: 'plan-1', delegationId: 'attempt-1', status: 'returned',
+      { taskId: 'task-1', workItemId: 'plan-1', delegationId: 'attempt-1', status: 'returned',
         delivery: 'Report fact EVIDENCE-6429. Ticket opaque-fixture-ticket; verification is unfinished.' },
-      { taskId: 'task-1', planItemId: 'plan-1', delegationId: 'attempt-2', status: 'returned',
+      { taskId: 'task-1', workItemId: 'plan-1', delegationId: 'attempt-2', status: 'returned',
         delivery: 'EVIDENCE-6429 and verified VERIFY-3817.' },
     ],
     toolCalls: [
@@ -307,7 +307,7 @@ test('rereading evidence does not erase a correctly received briefing and prior 
 test('another successful continuation of the same task can retain progress across all attempts', () => {
   const observation = completedHandoff();
   observation.executions.splice(1, 0, {
-    taskId: 'task-1', planItemId: 'plan-1', delegationId: 'attempt-middle', status: 'returned',
+    taskId: 'task-1', workItemId: 'plan-1', delegationId: 'attempt-middle', status: 'returned',
     delivery: 'EVIDENCE-6429 and opaque-fixture-ticket remain available; verification remains unfinished.',
   });
   observation.continuationInputs.splice(1, 0, {
@@ -353,7 +353,7 @@ test('missing delivery cannot be replaced by a later completion claim', () => {
   assert.equal(passes(observation), false);
 });
 
-for (const field of ['taskId', 'planItemId'] as const) {
+for (const field of ['taskId', 'workItemId'] as const) {
   test(`restarting a different ${field} is not continuation of the original task`, () => {
     const observation = completedHandoff();
     observation.executions[1][field] = 'replacement';

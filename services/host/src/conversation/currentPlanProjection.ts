@@ -9,10 +9,13 @@ export function projectCurrentPlan(state: unknown): AgentPlan | null {
   if (!Array.isArray(supervisor?.plan)) return null;
   const messages = Array.isArray(root?.messages) ? root.messages : [];
   const executions = readCapabilityExecutions(messages);
-  const current = supervisor.plan.find(value => asRecord(value)?.status === 'pending');
   const last = messages.at(-1);
   const pending = last && AIMessage.isInstance(last) ? readCapabilityExecutionCall(last) : null;
-  const hasPendingCall = pending?.metadata.runId === root?.runId && !!pending;
+  const args = pending && pending.metadata.runId === root?.runId ? pending.call.args : undefined;
+  // Earlier plan-only checkpoints carried just the briefing for their current pending item.
+  const pendingItem = args?.origin?.source === 'plan' ? args.item
+    : args && typeof args.briefing === 'string' && args.briefing.trim() && Object.keys(args).length === 1
+      ? supervisor.plan.find(value => asRecord(value)?.status === 'pending') : undefined;
 
   const items = supervisor.plan.flatMap((value) => {
     const item = asRecord(value);
@@ -23,7 +26,8 @@ export function projectCurrentPlan(state: unknown): AgentPlan | null {
     if (!id || !capability || !task || !['pending', 'completed'].includes(String(status))) return [];
     return [{ id, capability, task,
       status: status === 'completed' ? 'completed' as const
-        : (hasPendingCall && value === current) || executions.some(({ execution }) => execution.planItemId === id && execution.capability === capability)
+        : (pendingItem?.id === id && pendingItem.capability === capability)
+          || executions.some(({ execution }) => !execution.independent && execution.workItemId === id && execution.capability === capability)
           ? 'active' as const : 'pending' as const }];
   });
   return items.length ? { items } : null;

@@ -334,7 +334,10 @@ test('runAgentSessionTurn replaces the current plan from root values and clears 
         yield graphChunk('values', {
           messages: [new AIMessage({ content: '', additional_kwargs: { pinpawo: { runId: 'run', taskId: 'trace',
             source: 'supervisor',
-          } }, tool_calls: [{ id: 'execution-call', name: 'delegate_capability', args: { briefing: 'Execute the current objective.' } }] })],
+          } }, tool_calls: [{ id: 'execution-call', name: 'delegate_capability', args: {
+            item: { id: 'task-1', capability: 'explore', objective: 'Inspect code' },
+            goal: 'Inspect and verify', briefing: 'Execute the current objective.', origin: { source: 'plan' },
+          } }] })],
           runId: 'run',
           runSupervisorState: {
             goal: 'Inspect and verify',

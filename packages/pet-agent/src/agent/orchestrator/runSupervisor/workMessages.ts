@@ -16,10 +16,19 @@ export function supervisorWorkMessages(
   messages: readonly BaseMessage[],
   dispatching = false,
 ) {
-  return messages.map((message, index) => {
+  // A submit_work call and its responses are private to this invocation,
+  // including when the model submits independent work during a Plan turn.
+  let privateSubmission = false;
+  const records = messages.filter(message => {
+    if (!ToolMessage.isInstance(message)) {
+      privateSubmission = AIMessage.isInstance(message) && Boolean(message.tool_calls?.some(call => call.name === 'submit_work'));
+    }
+    return !privateSubmission;
+  });
+  return records.map((message, index) => {
     const copy = AIMessage.isInstance(message) ? new AIMessage({ ...message })
       : ToolMessage.isInstance(message) ? capabilityDetailsWorkRecord(new ToolMessage({ ...message })) : message;
-    const dispatch = dispatching && index === messages.length - 1
+    const dispatch = dispatching && index === records.length - 1
       && AIMessage.isInstance(copy) && Boolean(copy.tool_calls?.length);
     copy.id = identity('supervisor-message', context.runId, message.id ?? (ToolMessage.isInstance(message) ? message.tool_call_id : String(index)));
     return setAgentMessageMetadata(copy, { lane: dispatch ? undefined : 'supervisor',

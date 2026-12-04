@@ -4,9 +4,8 @@ import { createMiddleware, ToolInvocationError } from 'langchain';
 import { supervisorAgentStateSchema } from './state';
 import { planDecisionFeedback, SupervisorDecisionError } from './controlContext';
 import { isSupervisorControlTool } from './protocol';
-import type { SupervisorWork } from './runner';
 
-export function createSupervisorControlValidationMiddleware(work: SupervisorWork) {
+export function createSupervisorControlValidationMiddleware() {
   return createMiddleware({
     name: 'SupervisorControlValidation',
     stateSchema: supervisorAgentStateSchema,
@@ -25,10 +24,10 @@ export function createSupervisorControlValidationMiddleware(work: SupervisorWork
         // feedback, but mark failures explicitly so they cannot commit controls.
         const cause = error instanceof ToolInvocationError ? error.toolError : error;
         if (!(cause instanceof ToolInputParsingException) && !(cause instanceof SupervisorDecisionError)) throw error;
-        const plan = cause instanceof SupervisorDecisionError && work !== 'once' ? request.state.runSupervisorState : null;
+        const plan = request.state.runSupervisorState;
         return new ToolMessage({
           name: request.toolCall.name, tool_call_id: request.toolCall.id!, status: 'error',
-          content: plan ? planDecisionFeedback(plan, cause.message) : cause.message,
+          content: cause instanceof SupervisorDecisionError && plan.plan.length > 0 ? planDecisionFeedback(plan, cause.message) : cause.message,
         });
       }
     },

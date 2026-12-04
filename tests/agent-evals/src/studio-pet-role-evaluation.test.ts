@@ -183,7 +183,7 @@ test('Boundary uses a valid native delivery and can finish its own review despit
   const records = readCapabilityExecutions(input.messages);
   assert.equal(records.length, 1);
   assert.equal(records[0]!.result.delivery?.text, delivery);
-  assert.equal(records[0]!.execution.planItemId, input.state.plan[0]!.id);
+  assert.equal(records[0]!.execution.workItemId, input.state.plan[0]!.id);
   assert.equal(records[0]!.result.delivery?.scope.runId, input.runId);
   assert.equal(records[0]!.result.delivery?.scope.taskId, input.taskId);
   assert.equal(records[0]!.result.delivery?.scope.delegationId, records[0]!.execution.delegationId);

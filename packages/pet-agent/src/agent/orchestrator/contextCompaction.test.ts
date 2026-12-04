@@ -1,4 +1,4 @@
-import { createCapabilityExecutionMessage } from './executionMessages';
+import { createCapabilityExecutionMessage, createRejectedCapabilityExecutionMessage } from './executionMessages';
 import { createDeliveryResult, withDeliveryCalls } from '../../testing/capabilityDelivery';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -34,14 +34,17 @@ function longMessage(index: number) {
 
 function executionCall(id: string, planItemId: string) {
   return setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
-    id, name: 'delegate_capability', args: { briefing: 'Execute the current objective.' },
+    id, name: 'delegate_capability', args: {
+      item: { id: planItemId, capability: 'general', objective: `Work on ${planItemId}` },
+      goal: 'Execute the plan', briefing: 'Execute the confirmed task.', origin: { source: 'plan' },
+    },
   }] }), { runId: 'run', taskId: 'trace', source: 'supervisor' });
 }
 function executionResult(id: string, planItemId: string, text: string, taskId = 'trace') {
   const delegationId = `delegation:${planItemId}`;
   const task = `Work on ${planItemId}`;
   return createCapabilityExecutionMessage({ callId: id,
-    execution: { planItemId, delegationId, capability: 'general', task, briefing: 'Execute the confirmed task.' },
+    execution: { workItemId: planItemId, delegationId, capability: 'general', task, briefing: 'Execute the confirmed task.' },
     result: { status: 'returned', delivery: { id: `delivery:${id}`, task, text,
       scope: { lane: 'capability:general', runId: 'run', taskId, delegationId } } },
     metadata: { runId: 'run', taskId } });
@@ -69,7 +72,7 @@ test('compaction retains unfinished execution, private work and Entry handoff re
     messages: [new HumanMessage('old request'), routeCall, routeReceipt, call, result,
       privateMessage, workMessage, new HumanMessage('latest')],
     model: fakeSummaryModel('summary', (messages) => { summarized = JSON.stringify(messages); }),
-    options: { keepMessages: 1, preservePlanItemIds: ['task-1'] },
+    options: { keepMessages: 1, preserveWorkItemIds: ['task-1'] },
   });
   assert.equal(compacted.compacted, true);
   for (const message of [routeCall, routeReceipt, call, result, privateMessage, workMessage]) {
@@ -99,17 +102,19 @@ test('declared references follow ordinary compaction of completed execution grou
   assert.ok(summarized.includes('artifact://thread/report'));
 });
 
-test('compaction holds the current independent call and result outside the recent window', async () => {
-  const independentPair = (callId: string, runId: string): BaseMessage[] => {
+test('compaction holds returned and rejected pairs for the current independent work item', async () => {
+  const independentPair = (callId: string, workItemId: string, runId: string, rejected = false): BaseMessage[] => {
     const metadata = { runId, taskId: 'independent' };
     const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
       id: callId, name: 'delegate_capability', args: {
-        item: { capability: 'general', objective: 'Write report' },
+        item: { id: workItemId, capability: 'general', objective: 'Write report' },
         goal: 'Write report', briefing: 'Use local evidence', origin: { source: 'independent' },
       },
     }] }), metadata);
-    const result = createCapabilityExecutionMessage({ callId, metadata,
-      execution: { independent: true, delegationId: callId, capability: 'general',
+    const result = rejected ? createRejectedCapabilityExecutionMessage({
+      callId, workItemId, metadata, content: 'Capability unavailable.', independent: true,
+    }) : createCapabilityExecutionMessage({ callId, metadata,
+      execution: { workItemId, independent: true, delegationId: callId, capability: 'general',
         task: 'Write report', briefing: 'Use local evidence' },
       result: { status: 'returned',
         delivery: { id: callId, task: 'Write report', text: 'Report ready',
@@ -120,12 +125,13 @@ test('compaction holds the current independent call and result outside the recen
     });
     return [call, result];
   };
-  const previous = independentPair('previous-report', 'old-run');
-  const current = independentPair('current-report', 'this-run');
+  const previous = independentPair('previous-attempt', 'previous-report', 'old-run');
+  const current = [...independentPair('rejected-attempt', 'current-report', 'this-run', true),
+    ...independentPair('returned-attempt', 'current-report', 'this-run')];
   const compacted = await compactOrchestratorMessages({
     messages: [...previous, ...current, new HumanMessage('Latest context')],
     model: fakeSummaryModel(),
-    options: { keepMessages: 1, preserveCallId: 'current-report' },
+    options: { keepMessages: 1, preserveWorkItemIds: ['current-report'] },
   });
   assert.equal(compacted.compacted, true);
   assert.deepEqual(compacted.messages.filter(message => [...previous, ...current].includes(message)), current);
@@ -495,7 +501,7 @@ test('aggressive compaction keeps all main attempts of unfinished work and summa
   const result = await compactOrchestratorMessages({
     messages: [...first, ...other, ...Array.from({ length: 12 }, (_, i) => longMessage(i)), ...second, recent],
     model: fakeSummaryModel('Summary of other work.', (messages) => { summaryInput = String((messages.at(-1) as BaseMessage | undefined)?.content); }),
-    options: { keepMessages: 1, preservePlanItemIds: ['active'] },
+    options: { keepMessages: 1, preserveWorkItemIds: ['active'] },
   });
   assert.deepEqual(result.messages.slice(2), [...first, ...second, recent]);
   assert.equal(summaryInput.includes('Evidence first'), false);
@@ -513,7 +519,7 @@ test('compaction separates current-task evidence and refreshes only the changed 
     return new AIMessage(text.includes('CURRENT_TASK_FACT') ? 'CURRENT_TASK_FACT summary' : 'UNRELATED_TASK_FACT summary');
   } } as unknown as BaseChatModel;
   const options = { taskId: 'current-goal', keepMessages: 1,
-    preservePlanItemIds: ['active'] };
+    preserveWorkItemIds: ['active'] };
   let messages: BaseMessage[] = [new HumanMessage('UNRELATED_TASK_FACT'), task(new HumanMessage('CURRENT_TASK_FACT')),
     call, evidence, task(new HumanMessage('Continue.'))];
   for (let round = 0; round < 2; round += 1) {

@@ -170,8 +170,8 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
     assert.ok(AIMessage.isInstance(rootMessage));
     const [native] = dispatch.tool_calls!;
     assert.deepEqual(rootMessage.tool_calls, [{ ...native, args: {
-      item: { capability: native.args.capability, objective: native.args.objective }, briefing: native.args.briefing,
-      goal, origin: { source: 'plan', planItemId: pending.plan[0].id },
+      item: { id: pending.plan[0].id, capability: native.args.capability, objective: native.args.objective }, briefing: native.args.briefing,
+      goal, origin: { source: 'plan' },
     } }]);
     assert.deepEqual(afterReturn.values.runSupervisorState, pending);
     assert.deepEqual(afterReturn.next, stopped ? [] : unavailable ? ['runSupervisor'] : ['delegationBoundary']);
@@ -179,10 +179,10 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
     assert.ok(receipt);
     const result = readCapabilityExecutionRecord(receipt);
     if (unavailable) {
-      assert.deepEqual(result, { kind: 'rejected' });
+      assert.deepEqual(result, { kind: 'rejected', workItemId: pending.plan[0].id });
     } else {
       assert.ok(result?.kind === 'executed');
-      assert.equal(result.execution.planItemId, pending.plan[0].id);
+      assert.equal(result.execution.workItemId, pending.plan[0].id);
       assert.equal(result.result.status, approved ? 'returned' : 'missing_deliverable');
       assert.equal(result.result.delivery?.text, approved ? 'Finding confirmed.' : undefined);
       assert.equal(result.result.reviewDecision, stopped ? scenario : undefined);

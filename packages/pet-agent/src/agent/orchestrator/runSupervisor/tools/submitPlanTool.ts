@@ -2,12 +2,12 @@ import { ToolMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command } from '@langchain/langgraph';
 import { z } from 'zod';
-import { workItemSchema } from '../protocol';
-import { SupervisorDecisionError, identity, type SupervisorControlContext } from '../controlContext';
+import { workItemInputSchema } from '../protocol';
+import { SupervisorDecisionError, workItemId, type SupervisorControlContext } from '../controlContext';
 import { currentSupervisorTask, planGoal, type RunSupervisorState, type SupervisorAgentState } from '../state';
 
 export const submitPlanSchema = z.object({
-  tasks: z.array(workItemSchema).min(1).max(24),
+  tasks: z.array(workItemInputSchema).min(1).max(24),
 }).strict();
 
 export function createSubmitPlanTool(context: SupervisorControlContext) {
@@ -15,6 +15,7 @@ export function createSubmitPlanTool(context: SupervisorControlContext) {
     const state = submitPlan({ ...context, state: runtime.state.runSupervisorState }, args, runtime.toolCallId);
     return new Command({ update: {
       runSupervisorState: state,
+      independentWork: null,
       messages: [new ToolMessage({ name: 'submit_plan', tool_call_id: runtime.toolCallId,
         content: JSON.stringify({ plan: state }),
       })],
@@ -23,7 +24,7 @@ export function createSubmitPlanTool(context: SupervisorControlContext) {
     name: 'submit_plan',
     schema: submitPlanSchema,
     verboseParsingErrors: true,
-    description: 'Create the plan and return the plan facts; you then decide the next step.',
+    description: 'Create an ordered plan for work that needs tracked progress and acceptance. Returns the plan for your next decision.',
   });
 }
 
@@ -41,6 +42,6 @@ export function submitPlan(
     throw new SupervisorDecisionError('The plan still has unfinished work; use adjust_plan to change it.');
   }
   return { runId: context.runId, goal: planGoal(context), plan: args.tasks.map((task, index) => ({
-    ...task, id: identity('task', context.runId, callId, String(index)), status: 'pending',
+    ...task, id: workItemId(context.runId, callId, index), status: 'pending',
   })) };
 }

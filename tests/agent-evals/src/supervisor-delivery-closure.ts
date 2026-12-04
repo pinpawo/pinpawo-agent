@@ -15,8 +15,8 @@ const registry = compileAgentRegistry({ toolkits: [], capabilities: [
   { name: 'studio_reporting', description: '将已检查的完整交付或明确阻塞反馈到看板，供用户及后续工作读取。', uses: [], instructions: defineInstructionDocument({ content: '使用 task_list 确认目标，使用 task_complete 提交完整结果或 task_block 报告阻塞。按实际回执报告写入结果。不执行文件核验。' }) },
 ] });
 const catalog = createCapabilityCatalog({ registry });
-export function closureInput(example: ClosureExample, id: string): RunSupervisorInput {
-  const input = supervisorFixture({ catalog, runId: id, ...example });
+export function closureInput(example: ClosureExample, id: string, itemId?: string): RunSupervisorInput {
+  const input = supervisorFixture({ catalog, runId: id, ...example, itemId });
   // All responsibilities are disclosed: isolates goal closure from document retrieval.
   return { ...input, capabilityDisclosure: { ...input.capabilityDisclosure, disclosedCapabilityNames: example.disclosure === 'manifest' ? [] : [...catalog.capabilityNames] },
     state: { ...input.state, plan: [

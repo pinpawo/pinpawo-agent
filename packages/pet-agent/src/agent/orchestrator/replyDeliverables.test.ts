@@ -22,11 +22,15 @@ import { defineInstructionDocument } from '../../types/capability';
 import { withScriptedDelegation } from './runSupervisor/testing';
 import { readCapabilityExecutions } from './executionMessages';
 
-function execution(id: string, planItemId: string, uri: string, runId = 'run'): BaseMessage[] {
+function execution(id: string, workItemId: string, uri: string, runId = 'run', independent?: true): BaseMessage[] {
   const metadata = { runId, taskId: 'task' };
-  return [setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{ id, name: 'delegate_capability', args: {} }] }), metadata),
+  return [setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{ id, name: 'delegate_capability', args: {
+    item: { id: workItemId, capability: 'general', objective: 'Write report' },
+    goal: 'Write report', briefing: 'Prepare it', origin: { source: independent ? 'independent' : 'plan' },
+  } }] }), metadata),
     createCapabilityExecutionMessage({ callId: id, metadata,
-      execution: { planItemId, delegationId: id, capability: 'general', task: 'Write report', briefing: 'Prepare it' },
+      execution: { workItemId, delegationId: id, capability: 'general', task: 'Write report', briefing: 'Prepare it',
+        ...(independent && { independent }) },
       result: { status: 'returned', deliverables: [{ uri }], delivery: { id: `delivery:${id}`, task: 'Write report', text: 'Ready',
         scope: { lane: 'capability:general', runId, taskId: 'task', delegationId: id } } },
     })];
@@ -46,6 +50,7 @@ test('reply selects only latest accepted executions from its own run and dedupli
     ...execution('pending', 'b', 'artifact://pending/report'),
     ...execution('superseded', 'c', 'artifact://superseded/report'),
     ...execution('duplicate', 'd', 'artifact://accepted/report'),
+    ...execution('independent', 'a', 'artifact://independent/report', 'run', true),
   ];
   assert.deepEqual(selectReplyDeliverables(messages, plan, 'run'), [{ uri: 'artifact://accepted/report' }]);
   assert.deepEqual(selectReplyDeliverables(messages, plan, 'new-run'), []);

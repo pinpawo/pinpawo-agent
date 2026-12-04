@@ -116,6 +116,12 @@ test('Plan and Once publish separate files through the same reply and tool event
     assert.equal(handoffs[0].callId, `${requestId}-delegate`);
     assert.deepEqual(events.filter(event => event.type === 'tool_call.settled' && event.callId === handoffs[0].callId),
       [{ type: 'tool_call.settled', requestId, ...handoffs[0], status: 'completed' }]);
+    if (requestId === 'once') {
+      const followUp = events.flatMap(event => event.type === 'plan.updated' ? event.plan?.items ?? [] : [])
+        .filter(item => item.task === planTasks[1].objective);
+      assert.ok(followUp.length > 0);
+      assert.ok(followUp.every(item => item.status === 'pending'), 'independent work must not activate the saved follow-up');
+    }
     return completion;
   };
 
@@ -164,4 +170,7 @@ test('Plan and Once publish separate files through the same reply and tool event
   const settled = readCapabilityExecutions(onceState.messages);
   assert.deepEqual(settled.map(record => [record.call.id, record.result.deliverables]),
     [['plan-delegate', [planFile]], ['once-delegate', [onceFile]]]);
+  assert.equal(settled[0].execution.workItemId, oldPlan.plan[0].id);
+  for (const record of settled) assert.equal(record.call.args.item.id, record.execution.workItemId);
+  assert.ok(!oldPlan.plan.some(item => item.id === settled[1].execution.workItemId));
 });

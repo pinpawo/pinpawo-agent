@@ -12,9 +12,9 @@ export function selectReplyDeliverables(
   if (plan.runId !== runId) return [];
   const completed = new Set(plan.plan.filter(item => item.status === 'completed').map(item => item.id));
   const executions = readCapabilityExecutions(messages).filter(record => record.metadata.runId === runId
-    && record.execution.planItemId !== undefined && completed.has(record.execution.planItemId));
-  const latest = new Map(executions.map(record => [record.execution.planItemId, record]));
-  return executions.flatMap(record => latest.get(record.execution.planItemId) === record
+    && !record.execution.independent && completed.has(record.execution.workItemId));
+  const latest = new Map(executions.map(record => [record.execution.workItemId, record]));
+  return executions.flatMap(record => latest.get(record.execution.workItemId) === record
     && record.result.status === 'returned' ? record.result.deliverables ?? [] : [])
     .filter((reference, index, references) => references.findIndex(other => other.uri === reference.uri) === index);
 }
@@ -34,7 +34,7 @@ export function withReplyDeliverables(
   independentReceipt?: CapabilityExecutionRecord | null,
 ): AIMessage {
   const deliverables = independentReceipt !== undefined
-    ? (independentReceipt?.kind === 'executed' && independentReceipt.result.status === 'returned'
+    ? (independentReceipt?.kind === 'executed' && independentReceipt.execution.independent && independentReceipt.result.status === 'returned'
       ? independentReceipt.result.deliverables ?? [] : [])
     : selectReplyDeliverables(messages, plan, runId);
   const { deliverables: _modelDeclarations, ...additionalKwargs } = reply.additional_kwargs;

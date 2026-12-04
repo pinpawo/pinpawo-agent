@@ -147,7 +147,8 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
   assert.equal(executions.length, 2);
   assert.deepEqual(executions.map(({ result }) => result.status), ['returned', 'returned']);
   assert.equal(executions[0].metadata.taskId, executions[1].metadata.taskId);
-  assert.equal(executions[0].execution.planItemId, executions[1].execution.planItemId);
+  assert.equal(executions[0].execution.workItemId, output.runSupervisorState.plan[0].id);
+  assert.equal(executions[1].execution.workItemId, executions[0].execution.workItemId);
   assert.notEqual(executions[0].execution.delegationId, executions[1].execution.delegationId);
   assert.equal(output.runSupervisorState.plan[0].status, 'completed');
   assert.equal(executor.inputs.length, 101);
@@ -265,7 +266,8 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   assert.equal(executions.length, 2);
   assert.deepEqual(executions.map(({ result }) => result.status), ['returned', 'returned']);
   assert.equal(executions[0].metadata.taskId, executions[1].metadata.taskId);
-  assert.equal(executions[0].execution.planItemId, executions[1].execution.planItemId);
+  assert.equal(executions[0].execution.workItemId, output.runSupervisorState.plan[0].id);
+  assert.equal(executions[1].execution.workItemId, executions[0].execution.workItemId);
   assert.notEqual(executions[0].execution.delegationId, executions[1].execution.delegationId);
   assert.equal(output.runSupervisorState.plan[0].status, 'completed');
   assert.equal(executor.inputs.length, 3);

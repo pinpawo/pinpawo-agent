@@ -571,7 +571,9 @@ test('Supervisor progressively discloses each independent invocation through its
   const executions = readCapabilityExecutions(output.messages);
   assert.equal(executions.length, 2);
   assert.notEqual(executions[0].execution.delegationId, executions[1].execution.delegationId);
-  assert.equal(executions[1].execution.planItemId, executions[0].execution.planItemId);
+  assert.equal(executions[0].execution.workItemId, output.runSupervisorState.plan[0].id);
+  assert.equal(executions[1].execution.workItemId, executions[0].execution.workItemId);
+  assert.deepEqual(executions.map(({ call }) => call.id), ['plan:execute', 'next-step']);
   assert.equal(executions[1].execution.briefing, nextStep);
   assert.equal(executor.inputs[0].some(message => message.text.includes(nextStep)), false);
   assert.equal(executor.inputs[1].filter(message => message.text.includes(nextStep)).length, 1);

@@ -113,8 +113,8 @@ export function buildStudioPetBoundaryInput(testCase: StudioPetRoleCase, catalog
   const state: RunSupervisorInput['state'] = { runId, goal: boundary.goal, plan: [
     { objective: boundary.task, capability: boundary.capability }, ...(boundary.remaining ?? []),
   ].map((task, index) => ({ ...task, id: identity('task', runId, planCallId, String(index)), status: 'pending' })) };
-  const work = { item: { capability: boundary.capability, objective: boundary.task }, goal: boundary.goal,
-    briefing, origin: { source: 'plan' as const, planItemId: state.plan[0].id } };
+  const work = { item: { id: state.plan[0].id, capability: boundary.capability, objective: boundary.task }, goal: boundary.goal,
+    briefing, origin: { source: 'plan' as const } };
   const execution = executionForFixture(work, runId, callId);
   const delegationId = execution.delegationId;
   return {
@@ -312,7 +312,7 @@ export async function runStudioPetRoleCase(params: {
     supervisor: projectMessages(result?.messages ?? []),
     delegations: [...executions.map(({ execution }) => ({
       args: { capability: execution.capability, objective: execution.task, briefing: execution.briefing }, capability: execution.capability,
-    })), ...(pending ? [{ args: { ...pending.item, briefing: pending.briefing }, capability: pending.item.capability }] : [])],
+    })), ...(pending ? [{ args: { capability: pending.item.capability, objective: pending.item.objective, briefing: pending.briefing }, capability: pending.item.capability }] : [])],
     executions: executions.map(({ execution, result }) => ({ execution, result })),
     protocolDiagnostics: { invalidControlAttempts: invalidControls.length },
     modelCalls: observer.read(),

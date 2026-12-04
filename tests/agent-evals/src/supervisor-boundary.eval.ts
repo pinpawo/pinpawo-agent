@@ -1,3 +1,4 @@
+import { evaluateSupervisorWorkMode, workModeCases } from './supervisor-work-mode';
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 
 import assert from 'node:assert/strict';
@@ -133,7 +134,19 @@ const cases: Array<{ name: string; goal: string; task?: string; evidence?: strin
     } },
 ];
 const selected = new Set(process.env.EVAL_CASES?.split(',').filter(Boolean) ?? []);
-assert.ok(selected.size === 0 || [...selected].every((name) => cases.some((scenario) => scenario.name === name)), 'Unknown EVAL_CASES entry.');
+const caseNames = [...cases.map(({ name }) => name), ...Object.keys(workModeCases)];
+assert.ok([...selected].every(name => caseNames.includes(name)), 'Unknown EVAL_CASES entry.');
+for (const [name, work] of Object.entries(workModeCases)) {
+  if (selected.size && !selected.has(name)) continue;
+  try {
+    const report = await evaluateSupervisorWorkMode(subject.model, work);
+    if (!report.passed) failures++;
+    console.log(JSON.stringify({ case: name, ...report }));
+  } catch (error) {
+    failures++;
+    console.log(JSON.stringify({ case: name, passed: false, error: error instanceof Error ? error.name : 'UnknownError' }));
+  }
+}
 for (const scenario of cases.filter(({ name }) => selected.size === 0 || selected.has(name))) {
   const input: RunSupervisorInput = { ...supervisorFixture({ catalog, runId: scenario.name, goal: scenario.goal,
     task: scenario.task, evidence: scenario.evidence, remaining: scenario.remaining,

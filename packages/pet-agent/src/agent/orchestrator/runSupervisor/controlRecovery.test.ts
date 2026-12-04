@@ -90,8 +90,8 @@ test('reviewing the next unexecuted task returns feedback, retains accepted work
 
 for (const name of ['submit_plan', 'adjust_plan', 'review_current', 'delegate_capability']) {
   test(`${name} schema error reaches the model and correction executes exactly once`, async () => {
-    const badArgs = name === 'submit_plan' ? { tasks: [{ ...task, planItemId: 'external-task' }] }
-      : name === 'adjust_plan' ? { reason: 'Correct the plan.', currentTask: 'replace', tasks: [{ ...task, planItemId: 'external-task' }] }
+    const badArgs = name === 'submit_plan' ? { tasks: [{ ...task, id: 'external-task' }] }
+      : name === 'adjust_plan' ? { reason: 'Correct the plan.', currentTask: 'replace', tasks: [{ ...task, id: 'external-task' }] }
       : name === 'review_current' ? { completed: 'yes', reason: 'Evidence returned.' }
       : { ...task, briefing: 123 };
     const goodPlan = call('submit_plan', { tasks: [task] }, 'plan');
@@ -112,20 +112,20 @@ for (const name of ['submit_plan', 'adjust_plan', 'review_current', 'delegate_ca
     assert.ok(ToolMessage.isInstance(feedback));
     assert.equal(feedback.status, 'error');
     assert.equal(feedback.name, name);
-    assert.match(feedback.text, new RegExp(name === 'review_current' ? 'completed' : name === 'delegate_capability' ? 'briefing' : 'planItemId'));
+    assert.match(feedback.text, new RegExp(name === 'review_current' ? 'completed' : name === 'delegate_capability' ? 'briefing' : 'id'));
     assert.equal(executor.inputs.length, 1);
     assert.equal(readCapabilityExecutions(result.messages).length, 1);
     assert.equal(result.runSupervisorState.plan.length, 1);
     assert.equal(result.runSupervisorState.plan[0].status, 'completed');
     assert.equal(result.runSupervisorState.plan[0].objective, task.objective);
-    assert.equal('planItemId' in result.runSupervisorState.plan[0], false);
+    assert.notEqual(result.runSupervisorState.plan[0].id, 'external-task');
     assert.equal(result.messages.at(-1)?.text, 'Inspection complete.');
   });
 }
 
 for (const name of ['submit_plan', 'unknown_tool']) test(`repeated ${name} errors respect the caller loop limit without executing work`, async () => {
   const supervisor = new RecoveryModel(Array.from({ length: 30 }, (_, i) =>
-    call(name, { tasks: [{ ...task, planItemId: 'unexpected' }] }, `bad-${i}`)));
+    call(name, { tasks: [{ ...task, id: 'unexpected' }] }, `bad-${i}`)));
   const executor = new RecoveryModel([]);
   const entry = new RecoveryModel([call('plan_request', { goal: task.objective }, 'entry')]);
   const graph = createOrchestratorGraph({ models: { act: supervisor, answer: entry, subagent: executor }, checkpoint: new MemorySaver() });
@@ -138,8 +138,6 @@ for (const name of ['submit_plan', 'unknown_tool']) test(`repeated ${name} error
 
 for (const phase of ['entry', 'boundary']) {
   for (const name of ['unknown_tool', 'capability_details']) {
-    // capability_details is unavailable only at Boundary without new input.
-    if (phase === 'entry' && name === 'capability_details') continue;
     test(`${phase}: ${name} is corrected in the same run with exactly one delegation`, async () => {
       const plan = call('submit_plan', { tasks: [task] }, 'plan');
       const execute = call('delegate_capability', { ...task, briefing: 'Execute the current objective.' }, 'execute');
@@ -170,7 +168,7 @@ test('copied internal handoff parameters are corrected before a single Superviso
   const supervisor = new RecoveryModel([
     call('submit_plan', { tasks: [task] }, 'plan'),
     call('delegate_capability', { control: { name: 'execute_current', args: {} },
-      execution: { planItemId: 'invented', capability: 'unauthorized' } }, 'copied-history'),
+      execution: { workItemId: 'invented', capability: 'unauthorized' } }, 'copied-history'),
     call('delegate_capability', { ...task, briefing: 'Inspect the repository.' }, 'delegate'),
     call('review_current', { completed: true, reason: 'Evidence returned.' }, 'review'),
     new AIMessage('Inspection complete.'),

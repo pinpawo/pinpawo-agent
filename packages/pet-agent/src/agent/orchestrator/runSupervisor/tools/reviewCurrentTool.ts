@@ -16,6 +16,7 @@ export function createReviewCurrentTool(context: SupervisorControlContext) {
     const state = reviewCurrent({ ...context, state: runtime.state.runSupervisorState }, args);
     return new Command({ update: {
       runSupervisorState: state,
+      independentWork: null,
       messages: [new ToolMessage({ name: 'review_current', tool_call_id: runtime.toolCallId,
         content: JSON.stringify({ plan: state }),
       })],
@@ -24,7 +25,7 @@ export function createReviewCurrentTool(context: SupervisorControlContext) {
     name: 'review_current',
     schema: reviewCurrentSchema,
     verboseParsingErrors: true,
-    description: 'Review the current delivery and record the conclusion. Returns the plan facts and does not trigger execution; you then decide whether to execute, adjust or reply directly.',
+    description: 'Review a delivery for the current plan item and record whether it meets its objective. Use the returned plan to decide whether to continue, adjust or reply.',
   });
 }
 

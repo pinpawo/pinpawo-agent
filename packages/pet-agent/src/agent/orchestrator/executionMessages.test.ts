@@ -4,19 +4,25 @@ import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { setAgentMessageMetadata } from '../messages';
 import {
   createCapabilityExecutionMessage,
+  createRejectedCapabilityExecutionMessage,
+  currentIndependentReceipt,
+  executionsForPlanItem,
   readCapabilityExecutionRecord,
   readCapabilityExecutions,
 } from './executionMessages';
 
-const execution = { planItemId: 'item', delegationId: 'delegation', capability: 'general',
+const execution = { workItemId: 'item', delegationId: 'delegation', capability: 'general',
   task: 'Prepare a report.', briefing: 'Prepare the requested report.' };
 const metadata = { runId: 'run', taskId: 'task', delegationId: execution.delegationId };
 const result = { status: 'returned' as const, delivery: { id: 'delivery', task: execution.task, text: 'Report prepared.',
   scope: { lane: 'capability:general' as const, ...metadata } } };
 
-function invocation() {
+function invocation(source: 'plan' | 'independent' = 'plan') {
   return setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
-    id: 'call', name: 'delegate_capability', args: execution,
+    id: 'call', name: 'delegate_capability', args: {
+      item: { id: execution.workItemId, capability: execution.capability, objective: execution.task },
+      goal: execution.task, briefing: execution.briefing, origin: { source },
+    },
   }] }), metadata);
 }
 
@@ -29,6 +35,45 @@ test('delegation records round-trip the current execution result and native call
   assert.deepEqual(record.execution, execution);
   assert.deepEqual(record.result, result);
   assert.equal(readCapabilityExecutions([invocation(), message])[0]?.result.delivery?.text, 'Report prepared.');
+});
+
+test('independent results are evidence for their paired work and cannot satisfy Plan review', () => {
+  const message = createCapabilityExecutionMessage({ callId: 'call', execution: { ...execution, independent: true }, result, metadata });
+  const messages = [invocation('independent'), message];
+  assert.equal(currentIndependentReceipt(messages, 'run', 'task')?.workItemId, execution.workItemId);
+  assert.deepEqual(executionsForPlanItem({ messages }, execution.workItemId), []);
+});
+
+test('normalized calls must agree with their receipt on work item and origin', () => {
+  for (const mismatched of [{ ...execution, workItemId: 'another-item' }, { ...execution, independent: true as const }]) {
+    const message = createCapabilityExecutionMessage({ callId: 'call', execution: mismatched, result, metadata });
+    assert.throws(() => readCapabilityExecutions([invocation(), message]), /work item or origin does not match its call/);
+  }
+});
+
+test('legacy Plan evidence resolves to the shared work ID without retaining both fields', () => {
+  const { workItemId, ...facts } = execution;
+  const legacyExecution = { ...facts, planItemId: workItemId };
+  const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
+    id: 'call', name: 'delegate_capability', args: { briefing: execution.briefing },
+  }] }), metadata);
+  const oldReceipt = setAgentMessageMetadata(new ToolMessage({ name: 'delegate_capability', tool_call_id: 'call',
+    content: JSON.stringify(result), status: 'success', artifact: { kind: 'executed', execution: legacyExecution, result } }), metadata);
+  assert.deepEqual(executionsForPlanItem({ messages: [call, oldReceipt] }, workItemId)[0]?.execution, execution);
+});
+
+test('rejected independent work settles its item without becoming execution evidence', () => {
+  const message = createRejectedCapabilityExecutionMessage({ callId: 'call', workItemId: execution.workItemId,
+    content: 'Capability unavailable.', metadata, independent: true });
+  const messages = [invocation('independent'), message];
+  assert.deepEqual(currentIndependentReceipt(messages, 'run', 'task'), {
+    workItemId: execution.workItemId, record: { kind: 'rejected', workItemId: execution.workItemId, independent: true },
+  });
+  assert.deepEqual(readCapabilityExecutions(messages), []);
+  assert.equal(currentIndependentReceipt(messages, 'another-run', 'task'), undefined);
+  const mismatched = createRejectedCapabilityExecutionMessage({ callId: 'call', workItemId: 'another-item',
+    content: 'Capability unavailable.', metadata, independent: true });
+  assert.throws(() => currentIndependentReceipt([messages[0], mismatched], 'run', 'task'), /no matching current request/);
 });
 
 test('execution records reject malformed fields and unknown result properties', () => {

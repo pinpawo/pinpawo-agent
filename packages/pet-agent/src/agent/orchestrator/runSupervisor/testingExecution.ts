@@ -8,7 +8,8 @@ import { identity } from './controlContext';
 /** Test-only projection of the already resolved native call. */
 export function executionForFixture(work: SelectedWork, runId: string, callId: string) {
   return {
-    ...(work.origin.source === 'plan' ? { planItemId: work.origin.planItemId } : { independent: true as const }),
+    workItemId: work.item.id,
+    ...(work.origin.source === 'independent' ? { independent: true as const } : {}),
     delegationId: identity('delegation', runId, callId),
     capability: work.item.capability, task: work.item.objective, briefing: work.briefing,
   };

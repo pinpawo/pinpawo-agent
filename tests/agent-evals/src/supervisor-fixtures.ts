@@ -20,7 +20,7 @@ export function readSupervisorDecision(result: RunSupervisorResult) {
     const dispatch = last && readCapabilityExecutionCall(last);
     if (dispatch) {
       const { item, briefing } = selectedWorkSchema.parse(dispatch.call.args);
-      return { name: 'delegate_capability' as const, args: { ...item, briefing } };
+      return { name: 'delegate_capability' as const, args: { capability: item.capability, objective: item.objective, briefing } };
     }
     throw new Error('Evaluation result has no internal control decision.');
   }
@@ -38,8 +38,10 @@ export function supervisorFixture(params: {
   task?: string;
   capability?: string;
   evidence?: string;
+  itemId?: string;
   remaining?: Array<{ capability: string; objective: string }>;
 }): RunSupervisorInput {
+  const itemId = params.itemId ?? 'current';
   const capability = params.capability ?? 'general';
   const messages = [new HumanMessage(params.goal)];
   const input: RunSupervisorInput = {
@@ -49,7 +51,7 @@ export function supervisorFixture(params: {
     runId: params.runId, taskId: params.runId, userRequest: params.goal, messages,
     catalog: params.catalog, capabilityDisclosure: createCapabilityDisclosureState({ catalog: params.catalog }),
     state: { runId: params.task ? params.runId : null, goal: params.goal, plan: [
-      ...(params.task ? [{ id: 'current', objective: params.task, capability, status: 'pending' as const }] : []),
+      ...(params.task ? [{ id: itemId, objective: params.task, capability, status: 'pending' as const }] : []),
       ...(params.remaining ?? []).map((task, i) => ({ ...task, id: `next:${i}`, status: 'pending' as const })),
     ] },
   };
@@ -60,10 +62,10 @@ export function supervisorFixture(params: {
   return { ...input, messages: [...messages,
     setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
       id, name: 'delegate_capability', type: 'tool_call',
-      args: { item: { capability, objective: params.task }, goal: params.goal, briefing, origin: { source: 'plan', planItemId: 'current' } },
+      args: { item: { id: itemId, capability, objective: params.task }, goal: params.goal, briefing, origin: { source: 'plan' } },
     }] }), { ...metadata, source: 'supervisor' }),
     createCapabilityExecutionMessage({ callId: id, metadata,
-      execution: { planItemId: 'current', delegationId: 'delegation-fixture', capability, task: params.task, briefing },
+      execution: { workItemId: itemId, delegationId: 'delegation-fixture', capability, task: params.task, briefing },
       result: { status: 'returned', delivery: { id: `delivery:${id}`, task: params.task, text: params.evidence,
         scope: { ...metadata, lane: `capability:${capability}`, delegationId: 'delegation-fixture' } } } }),
   ] };

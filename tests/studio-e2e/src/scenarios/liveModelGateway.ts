@@ -9,6 +9,7 @@ const toolFields: Record<string, readonly string[]> = {
   continue: ['goal'],
   capability_details: ['names'],
   submit_plan: ['tasks', 'capability', 'objective'],
+  submit_work: ['capability', 'objective', 'briefing'],
   adjust_plan: ['adjustedGoal', 'reason', 'currentTask', 'tasks', 'capability', 'objective'],
   review_current: ['completed', 'reason'],
   delegate_capability: ['capability', 'objective', 'briefing'],
@@ -104,11 +105,11 @@ function validateCall(value: unknown) {
   if (value.function.name === 'delegate_capability' && args.origin !== undefined) {
     // Root history contains the work resolved by Supervisor.
     onlyKeys(args, ['item', 'goal', 'briefing', 'origin']);
-    if (!record(args.item) || typeof args.item.capability !== 'string' || typeof args.item.objective !== 'string'
+    if (!record(args.item) || typeof args.item.id !== 'string' || typeof args.item.capability !== 'string' || typeof args.item.objective !== 'string'
       || typeof args.goal !== 'string' || typeof args.briefing !== 'string' || !record(args.origin)
-      || args.origin.source !== 'plan' || typeof args.origin.planItemId !== 'string') blocked();
-    onlyKeys(args.item, ['capability', 'objective']);
-    onlyKeys(args.origin, ['source', 'planItemId']);
+      || (args.origin.source !== 'plan' && args.origin.source !== 'independent')) blocked();
+    onlyKeys(args.item, ['id', 'capability', 'objective']);
+    onlyKeys(args.origin, ['source']);
     return;
   }
   onlyKeys(args, toolFields[value.function.name]);

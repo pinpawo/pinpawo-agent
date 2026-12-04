@@ -68,7 +68,7 @@ export function updateSupervisorTask(
 
 /** Native agent state; parallel detail reads merge while decisions replace plan facts. */
 export const supervisorAgentStateSchema = new StateSchema({
-  independentWork: supervisorPlanItemSchema.pick({ capability: true, objective: true })
+  independentWork: supervisorPlanItemSchema.pick({ id: true, capability: true, objective: true })
     .extend({ briefing: z.string().min(1) }).nullable().default(null) as never,
   runSupervisorState: new ReducedValue<RunSupervisorState, RunSupervisorState>(runSupervisorStateSchema as never, {
     inputSchema: runSupervisorStateSchema as never, reducer: (_, next) => next,

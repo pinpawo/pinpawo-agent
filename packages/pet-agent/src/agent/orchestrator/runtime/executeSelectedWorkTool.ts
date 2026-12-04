@@ -20,7 +20,8 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     // The same catalog the Supervisor planned from decides what may execute.
     const catalog = createCapabilityCatalog({ registry, allowedCapabilityNames: invokeOptions.allowedCapabilityNames });
     const input: CapabilityExecutionInput = {
-      ...(args.origin.source === 'plan' ? { planItemId: args.origin.planItemId } : { independent: true }),
+      workItemId: args.item.id,
+      ...(args.origin.source === 'independent' ? { independent: true } : {}),
       delegationId: identity('delegation', state.runId, runtime.toolCallId),
       capability: args.item.capability,
       task: args.item.objective,
@@ -28,7 +29,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     };
     const compiledCapability = registry.capabilities.find(({ capability }) => capability.name === input.capability);
     if (!compiledCapability || !catalog.capabilityNames.includes(input.capability)) {
-      throw new CapabilityUnavailableError(args.origin);
+      throw new CapabilityUnavailableError(args.item.id, args.origin);
     }
     const execution = await executeCapability({
       capability: compiledCapability,

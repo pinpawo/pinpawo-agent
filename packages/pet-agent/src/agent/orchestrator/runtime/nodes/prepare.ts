@@ -52,14 +52,16 @@ export function createCompactContextNode(params: {
     if (outcome.kind !== 'maintain') {
       return {};
     }
+    const preserveWorkItemIds = state.runSupervisorState.plan
+      .filter((task) => task.status !== 'completed' && task.status !== 'superseded').map((task) => task.id);
+    const independent = currentIndependentReceipt(state.messages, state.runId, state.taskId);
+    if (independent) preserveWorkItemIds.push(independent.workItemId);
     const compacted = await compactOrchestratorMessages({
       messages: state.messages,
       model: params.config.models.observe ?? params.config.models.act,
       options: {
         taskId: state.taskId,
-        preserveCallId: currentIndependentReceipt(state.messages, state.runId, state.taskId)?.callId,
-        preservePlanItemIds: state.runSupervisorState.plan
-          .filter((task) => task.status !== 'completed' && task.status !== 'superseded').map((task) => task.id),
+        preserveWorkItemIds,
       },
       runnableConfig,
     });

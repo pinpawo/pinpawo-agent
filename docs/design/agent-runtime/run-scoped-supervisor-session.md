@@ -161,7 +161,7 @@ Boundary 不以独立 active delegation 非空作为前提。例如 A 已验收�
 不复活 A、不重复验收 A，也不重交整份计划。
 Entry/Boundary 的校验以计划事实为准，不依赖旧 active delegation 字段。
 
-task 是计划任务，delegation 是一次工具调用的执行身份。Supervisor 可以为同一任务
+工作项可以来自计划或一次独立提交。一次 delegation 对应一次工具调用。Supervisor 可以为同一计划项
 再次调用 Capability；每次是独立委派，下一步由新的 briefing 说明，不回放旧内部历史。
 
 入口不由 AIMessage/ToolMessage 是否存在或是否配对决定。原生 interrupt 可发生在不同位置；
@@ -171,7 +171,7 @@ task 是计划任务，delegation 是一次工具调用的执行身份。Supervi
 
 ### 工具职责
 
-Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 按本轮工作方式装配。Plan 按计划顺序推进。模型取当前项的 capability 和 objective，结合已有交付写本次 briefing。Once 直接沿用 `submit_work` 确认的三个字段。两种方式都调用 `delegate_capability({ capability, objective, briefing })`。
+Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 为 Plan、Once 及回程注册同样的六个工具。本轮目标、工具说明与回执引导模型决定下一步。Plan 按计划顺序推进。模型取当前项的 capability 和 objective，结合已有交付写本次 briefing。Once 直接沿用 `submit_work` 确认的三个字段。两种方式都调用 `delegate_capability({ capability, objective, briefing })`。
 
 `tools/delegateCapabilityTool.ts` 返回 `Command.PARENT`，让 Root 的 `runtime/executeSelectedWorkTool.ts` 执行 `SelectedWork`，并用原调用 ID 提交结果。
 `controlMiddleware` 负责串行约束和通用错误回执，`workMessages` 标注消息身份及可见范围。
@@ -184,8 +184,8 @@ Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 按本轮工
 | `submit_plan` | 建立计划，返回计划事实；不派发执行 |
 | `review_current` | 验收当前交付或记录需要补做，返回更新后的计划；不要求 reply，不派发执行 |
 | `adjust_plan` | 调整未完成计划并保留已完成进度，返回计划事实；不派发执行 |
-| `submit_work` | Once 提交 capability、objective、briefing，等待显式委派 |
-| `delegate_capability` | 核对调用参数与当前计划项或已提交的独立工作，补入目标和来源，随原生调用交给 Root。Root 按参数执行，用同一个 toolCallId 返回结果。 |
+| `submit_work` | 提交单个独立工作项的 capability、objective 和完整 briefing，返回带 ID 的工作项供显式委派 |
+| `delegate_capability` | 核对调用参数与当前计划项或已提交的独立工作，附上工作项 ID、目标和来源，随原生调用交给 Root。Root 按参数执行，用同一个 toolCallId 返回结果。 |
 | `capability_details` | 返回能力详情，继续模型循环 |
 
 控制工具均不使用 `returnDirect`。模型可以连续调整、验收，之后选择执行、提问或
@@ -205,18 +205,20 @@ Supervisor 优先沿用适用的现有计划，非必要不重排。未完成原
 连续错误由原有 recursionLimit 截断，不在 middleware 内另起无限重试循环。
 未知或本轮未提供的工具使用框架原生错误回执（含可用工具名），让模型沿正常工具循环
 在同轮修正。错误调用不执行工具、不提交计划或派发 Capability；成功调用仍按原有
-schema 与业务约束校验。无交付验收、非法能力等可纠正的决策错误也返回错误回执和当前计划，
+schema 与业务约束校验。无交付验收、非法能力等可纠正的决策错误返回错误回执，有计划时附上当前计划，
 让模型继续判断；成功的前序控制仍参与最终提交。纠错遵守调用方 recursionLimit，取消、
 中断、缺失执行身份与协议完整性错误继续传播。
 没有待执行任务不构成失败，也不自动生成答案；Supervisor 通过普通 AIMessage 回复。
 
 ### 工具状态与 Root 提交
 
-每次 Supervisor invoke 用 Root 计划初始化内部 runSupervisorState；反馈直接保留在工具对话中。
+Plan 从 Root 采用当前计划。Once 的局部工具状态以空计划开始，保留在 Root 的旧计划可供以后继续。工具回执直接进入本轮对话。
 内部工具读取最新 state 并通过 Command 更新它，在 ToolMessage 中返回计划事实供模型决策。
 这份 state 仅属于本次 invoke；不创建另一套持久会话、proposal 或 nextExecution 槽。
 
-委派时，Supervisor 将 `SelectedWork` 写入原调用参数，并随交接提交已发生的计划变更和披露。Root 复核授权、执行，将实际结果写入配对的 ToolMessage。Once 只交出本次工作，旧计划保留。普通结果经原结算边界回到 Supervisor，Plan 可继续验收或调整，Once 根据本次回执回复。
+委派时，Supervisor 将 `SelectedWork` 写入原调用参数，并随交接提交已发生的计划变更和披露。Root 复核授权、执行，将实际结果写入配对的 ToolMessage。Once 只交出本次工作，旧计划保留。普通结果经同一结算边界回到 Supervisor。属于当前计划的交付可通过 `review_current` 验收，有后续工作时继续推进。独立项根据本次交付回复。
+
+`submit_plan` 和 `submit_work` 接受工作时由运行时生成稳定的项 ID，交接时是 `SelectedWork.item.id`，回执里是 `workItemId`。同一项补做沿用工作项 ID，每次委派各有自己的原生 `toolCallId`。压缩按工作项 ID 保留所需证据，调用与回执仍用 `toolCallId` 配对。
 
 ```text
 Supervisor: review_current → ToolMessage(更新后的计划)
@@ -228,7 +230,7 @@ Root:      原生 Command 提交最终计划 + 消息
 
 业务更新由独立工具写入 LangGraph state；模型不能直接提供计划状态或执行快照。
 工具通过 Command 更新本次调用的计划 state；Root 接收最终 state，不重放控制消息。委派调用 ID 在本 run 只接纳一次。
-非法能力、无交付验收、未返回的重复执行等仍属于状态一致性检查；下一步做什么由模型决定。
+工具检查能力是否可用，并按工作项 ID 校验验收证据。下一步做什么由模型决定。
 单次模型响应中的控制调用保持顺序明确，避免并行修改同一计划。
 
 ### 生命周期与恢复

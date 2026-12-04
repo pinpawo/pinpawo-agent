@@ -8,7 +8,6 @@ import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { GraphRecursionError } from '@langchain/langgraph';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { RunnableConfig } from '@langchain/core/runnables';
-import type { StructuredTool } from '@langchain/core/tools';
 import { createAgent } from 'langchain';
 import { createSupervisorDocumentReader } from './capabilityDocuments';
 import { buildRunSupervisorAgentSystemPrompt, buildRunSupervisorContextInput, buildRunSupervisorTurnInput } from '../prompts/runSupervisorAgent';
@@ -66,23 +65,17 @@ export function createRunSupervisorAgent(params: {
         content: buildRunSupervisorTurnInput(input),
       });
       const agentMessages = [...selected.slice(0, at), runContext, ...selected.slice(at), turn];
-      const details = createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames });
-      let tools: StructuredTool[];
-      if (input.work === 'plan') {
-        tools = [details, createSubmitPlanTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context),
-          createDelegateCapabilityTool(input, agentMessages.length)];
-      } else if (input.mode === 'entry') {
-        tools = [details, createSubmitWorkTool(input.catalog.capabilityNames), createDelegateCapabilityTool(input, agentMessages.length)];
-      } else {
-        tools = [details];
-      }
       const agent = createAgent({
         name: 'runSupervisor',
         model: params.model,
-        tools,
+        tools: [
+          createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames }),
+          createSubmitPlanTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context),
+          createSubmitWorkTool(context), createDelegateCapabilityTool(input, agentMessages.length),
+        ],
         systemPrompt: buildRunSupervisorAgentSystemPrompt(input.mode, input.work),
         middleware: [
-          createSupervisorControlValidationMiddleware(input.work),
+          createSupervisorControlValidationMiddleware(),
           systemPromptMiddleware,
           createToolProtocolMiddleware({ uniqueInHistory: true, reservedToolCallIds }),
         ],
@@ -96,7 +89,8 @@ export function createRunSupervisorAgent(params: {
         result = await agent.invoke({
           messages: agentMessages,
           independentWork: null,
-          runSupervisorState: input.state,
+          // An independent request has not adopted the saved plan.
+          runSupervisorState: input.work === 'plan' ? input.state : { runId: null, goal: null, plan: [] },
           disclosedCapabilityNames: [...input.capabilityDisclosure.disclosedCapabilityNames],
         }, {
           ...runnableConfig,

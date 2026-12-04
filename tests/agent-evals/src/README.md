@@ -497,13 +497,20 @@ PROMPT_EVAL_REPEATS=5 npm run eval:entry-answer
 PROMPT_EVAL_CASES=agent-entry-answer-routing.trace-pr-review-follow-up npm run eval:entry-answer
 ```
 
-The local worktree adds `npm run eval:supervisor-boundary` in `packages/pet-agent`
-for four synthetic real-model checks of the single-proposal protocol. The script
-and command registration are pending code submission and are not included in the
-documentation-only commit. Once available, it uses the configured default profile
-(override with `PROMPT_EVAL_PROFILE_ID`) and disables tracing. It sends framework
-prompts and synthetic Capability documents to that model. The proposed checks
-remain unverified.
+## Supervisor tool choice
+
+The boundary eval uses the configured model as Supervisor. The two work-mode
+cases offer all six Supervisor tools, run the selected capability through Root
+with a synthetic inspection receipt, and score the tools chosen before and
+after the receipt. The Once case starts with an unrelated unfinished plan.
+
+```sh
+EVAL_CASES=plan-select-tools-and-review,once-with-unfinished-plan \
+  npm run eval:supervisor-boundary -w @pinpawo-tests/agent-evals
+```
+
+Set `PROMPT_EVAL_CONFIG_PATH` and `PROMPT_EVAL_PROFILE_ID` to select an eval
+model profile. The command disables tracing.
 
 ## Git shell tool selection
 

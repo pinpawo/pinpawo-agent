@@ -94,6 +94,10 @@ export function createDelegateCapabilityTool(input: RunSupervisorInput, messageC
   }, {
     name: DELEGATE_CAPABILITY_TOOL_NAME, verboseParsingErrors: true,
     schema: delegateCapabilitySchema,
-    description: 'Execute the current plan item or the independent item prepared with submit_work. Pass its exact capability, objective and full briefing.',
+    description: [
+      'Hand off one work item to its Capability.',
+      'When an independent item is pending, pass the capability, objective, and briefing exactly as confirmed by the latest successful independent submit_work receipt.',
+      'Otherwise, use the capability and objective of the first pending plan item. Write a complete briefing for this execution using the request, current progress, and relevant prior results.',
+    ].join(' '),
   });
 }

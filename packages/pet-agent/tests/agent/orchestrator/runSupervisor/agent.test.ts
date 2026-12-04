@@ -99,6 +99,7 @@ class ScriptedSupervisorModel extends BaseChatModel {
       content?: string;
       toolCalls?: readonly ScriptedToolCall[];
       structuredOutput?: ScriptedStructuredOutput;
+      nextTask?: CapabilityPlanTask;
     }>,
   ) {
     super({});
@@ -211,12 +212,14 @@ class ScriptedSupervisorModel extends BaseChatModel {
     if (control && ['submit_plan', 'adjust_plan', 'review_current'].includes(control.name)) {
       const reply = control.args.reply;
       delete control.args.reply;
-      this.#followUp = reply ? new AIMessage(String(reply)) : new AIMessage({ content: '', tool_calls: [{
-        id: `${control.id}:execute`, name: 'delegate_capability', args: { briefing: 'Execute the current objective.' }, type: 'tool_call',
-      }] });
-      if (control.name === 'review_current' && control.args.completed === undefined) {
-        const message = this.#followUp; this.#followUp = undefined;
-        return { generations: [{ message, text: message.text }] };
+      if (reply) {
+        this.#followUp = new AIMessage(String(reply));
+      } else {
+        const item = response.nextTask ?? (Array.isArray(control.args.tasks) ? control.args.tasks[0] : undefined);
+        if (item) this.#followUp = new AIMessage({ content: '', tool_calls: [{
+          id: `${control.id}:execute`, name: 'delegate_capability', type: 'tool_call',
+          args: { capability: item.capability, objective: item.objective, briefing: 'Execute the current objective.' },
+        }] });
       }
     }
     const message = new AIMessage({
@@ -324,7 +327,9 @@ function supervisorInput(
     const callId = `fixture:${report.delegationId}:${i}`;
     const metadata = { runId: report.runId, taskId: input.taskId };
     messages.push(setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
-      id: callId, name: 'delegate_capability', type: 'tool_call', args: {},
+      id: callId, name: 'delegate_capability', type: 'tool_call',
+      args: { item: { capability: current!.capability, objective: current!.task }, goal: input.userRequest,
+        briefing: 'Execute the confirmed task.', origin: { source: 'plan', planItemId: current!.delegationId } },
     }] }), { ...metadata, source: 'supervisor' }));
     messages.push(createCapabilityExecutionMessage({ callId, metadata,
       execution: { planItemId: current!.delegationId, delegationId: current!.delegationId,
@@ -836,6 +841,7 @@ test('boundary projects the current lane announce into the standard model-visibl
       name: 'review_current',
       args: { completed: false, reason: 'Complete the missing current-task work.', },
     }],
+    nextTask: { capability: 'explore', objective: 'Inspect repository dependencies.' },
   }]);
 
   await createRunSupervisorAgent({ model }).invoke(
@@ -1185,6 +1191,7 @@ test('a Boundary details does not redisclose its seeded active General', async (
       name: 'review_current',
       args: { completed: false, reason: 'Complete the missing current-task work.', },
     }],
+    nextTask: { capability: 'general', objective: 'Complete the ordinary workspace task.' },
   }]);
 
   const result = await createRunSupervisorAgent({ model }).invoke(
@@ -1516,6 +1523,7 @@ test('boundary Supervisor continues without replacing the active task', async (t
       name: 'review_current',
       args: { completed: false, reason: 'Complete the missing current-task work.', },
     }],
+    nextTask: { capability: 'explore', objective: 'Inspect the repository.' },
   }]);
 
   const result = await createRunSupervisorAgent({ model }).invoke(
@@ -1621,6 +1629,7 @@ test('boundary Supervisor exposes plan, review, adjustment and execution tools',
       kind: 'advance',
       args: { tasks },
     },
+    nextTask: tasks[0],
   }]);
 
   const result = await createRunSupervisorAgent({ model }).invoke(
@@ -1821,7 +1830,8 @@ test('one Supervisor runner reads each invocation context in entry and boundary 
   const catalog = createTestCatalog({ explore: 'Execute repository exploration.' });
   const model = new ScriptedSupervisorModel([
     { content: 'No execution available.' },
-    { toolCalls: [{ id: 'continue', name: 'review_current', args: { completed: false, reason: 'Complete the missing current-task work.', } }] },
+    { toolCalls: [{ id: 'continue', name: 'review_current', args: { completed: false, reason: 'Complete the missing current-task work.' } }],
+      nextTask: { capability: 'explore', objective: 'Continue.' } },
   ]);
   const runner = createRunSupervisorAgent({ model });
   const first = [{ id: 'host:pet', content: randomUUID() }];
@@ -1884,7 +1894,7 @@ test('conflicting controls return tool errors without changing state and allow c
   for (const toolCalls of [
     [proposal, { ...proposal, id: 'second' }],
     [{ id: 'details', name: 'capability_details', args: { names: ['general'] } }, proposal],
-    [proposal, { id: 'delegate', name: 'delegate_capability', args: { briefing: 'Execute the current objective.' } }],
+    [proposal, { id: 'delegate', name: 'delegate_capability', args: { ...proposal.args.tasks[0], briefing: 'Execute the current objective.' } }],
   ]) {
     const model = new ScriptedSupervisorModel([{ toolCalls }, { toolCalls: [{ ...proposal, id: 'corrected', args: { ...proposal.args, reply: 'Plan ready.' } }] }]);
     const result = await createRunSupervisorAgent({ model }).invoke(supervisorInput(catalog));

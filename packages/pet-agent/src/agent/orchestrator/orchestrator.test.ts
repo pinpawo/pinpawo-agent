@@ -4239,7 +4239,7 @@ for (const decision of ['reject', 'cancel'] as const) {
           { capability: 'general', objective: 'Inspect.' }, { capability: 'general', objective: 'Report.' },
         ] } };
         assert.deepEqual(input.state.plan.map(item => item.objective), ['Inspect.', 'Report.']);
-        if (supervisorCalls === 2) return { name: 'delegate_capability', args: { briefing: 'Use the new constraints.' } };
+        if (supervisorCalls === 2) return { name: 'delegate_capability', args: { capability: 'general', objective: 'Inspect.', briefing: 'Use the new constraints.' } };
         return { reply: 'Continued under the new instructions.' };
       } }),
     });

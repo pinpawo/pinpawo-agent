@@ -52,11 +52,11 @@ test('reviewing the next unexecuted task returns feedback, retains accepted work
   const tasks = [task, { ...task, objective: 'Prepare the review.' }];
   const supervisor = new RecoveryModel([
     call('submit_plan', { tasks }, 'plan'),
-    call('delegate_capability', { briefing: 'Execute the current objective.' }, 'execute-A'),
+    call('delegate_capability', { ...task, briefing: 'Execute the current objective.' }, 'execute-A'),
     call('review_current', { completed: true, reason: 'A returned the requested result.' }, 'review-A'),
     call('review_current', { completed: true, reason: 'Reuse A for B.' }, 'review-B-too-early'),
     call('delegate_capability', {
-      briefing: 'Prepare the review using the returned inspection.',
+      ...tasks[1], briefing: 'Prepare the review using the returned inspection.',
     }, 'execute-B'),
     call('review_current', { completed: true, reason: 'B returned the requested result.' }, 'review-B'),
     new AIMessage('Both tasks complete.'),
@@ -93,9 +93,9 @@ for (const name of ['submit_plan', 'adjust_plan', 'review_current', 'delegate_ca
     const badArgs = name === 'submit_plan' ? { tasks: [{ ...task, planItemId: 'external-task' }] }
       : name === 'adjust_plan' ? { reason: 'Correct the plan.', currentTask: 'replace', tasks: [{ ...task, planItemId: 'external-task' }] }
       : name === 'review_current' ? { completed: 'yes', reason: 'Evidence returned.' }
-      : { briefing: 123 };
+      : { ...task, briefing: 123 };
     const goodPlan = call('submit_plan', { tasks: [task] }, 'plan');
-    const execute = call('delegate_capability', { briefing: 'Execute the current objective.' }, 'execute');
+    const execute = call('delegate_capability', { ...task, briefing: 'Execute the current objective.' }, 'execute');
     const review = call('review_current', { completed: true, reason: 'Evidence returned.' }, 'review');
     const bad = call(name, badArgs, 'bad');
     const responses = name === 'review_current' ? [goodPlan, execute, bad, review]
@@ -142,7 +142,7 @@ for (const phase of ['entry', 'boundary']) {
     if (phase === 'entry' && name === 'capability_details') continue;
     test(`${phase}: ${name} is corrected in the same run with exactly one delegation`, async () => {
       const plan = call('submit_plan', { tasks: [task] }, 'plan');
-      const execute = call('delegate_capability', { briefing: 'Execute the current objective.' }, 'execute');
+      const execute = call('delegate_capability', { ...task, briefing: 'Execute the current objective.' }, 'execute');
       const review = call('review_current', { completed: true, reason: 'Evidence returned.' }, 'review');
       const bad = call(name, {}, 'unknown');
       const responses = phase === 'entry' ? [bad, plan, execute, review] : [plan, execute, bad, review];
@@ -171,7 +171,7 @@ test('copied internal handoff parameters are corrected before a single Superviso
     call('submit_plan', { tasks: [task] }, 'plan'),
     call('delegate_capability', { control: { name: 'execute_current', args: {} },
       execution: { planItemId: 'invented', capability: 'unauthorized' } }, 'copied-history'),
-    call('delegate_capability', { briefing: 'Inspect the repository.' }, 'delegate'),
+    call('delegate_capability', { ...task, briefing: 'Inspect the repository.' }, 'delegate'),
     call('review_current', { completed: true, reason: 'Evidence returned.' }, 'review'),
     new AIMessage('Inspection complete.'),
   ]);
@@ -198,10 +198,10 @@ test('briefing is prepared at delegation time while the plan retains its objecti
   const briefing = '  # Work request\n\n' + 'Keep this evidence and its formatting.\n'.repeat(100) + '\nReturn verified results.  ';
   const supervisor = new RecoveryModel([
     call('submit_plan', { tasks: [task] }, 'plan'),
-    call('delegate_capability', { priorDelegationIds: ['unknown'], briefing }, 'overridden'),
-    call('delegate_capability', { briefing: ' \n ' }, 'blank'),
+    call('delegate_capability', { ...task, priorDelegationIds: ['unknown'], briefing }, 'overridden'),
+    call('delegate_capability', { ...task, briefing: ' \n ' }, 'blank'),
     call('delegate_capability', { guidance: 'Old optional argument.' }, 'legacy'),
-    call('delegate_capability', { briefing }, 'delegate'),
+    call('delegate_capability', { ...task, briefing }, 'delegate'),
     call('review_current', { completed: true, reason: 'Evidence returned.' }, 'review'),
     new AIMessage('Inspection complete.'),
   ]);
@@ -229,14 +229,14 @@ test('a follow-up run plans fresh work after a rejected delegation instead of as
   const followUp = { capability: 'general', objective: 'Update the readme.' };
   const supervisor = new RecoveryModel([
     call('submit_plan', { tasks: [task] }, 'plan'),
-    call('delegate_capability', { briefing: 'Execute the current objective.' }, 'execute'),
+    call('delegate_capability', { ...task, briefing: 'Execute the current objective.' }, 'execute'),
     call('review_current', { completed: true, reason: 'Evidence returned.' }, 'review'),
     new AIMessage('Inspection complete.'),
     // The follow-up run delegates before registering any new work.
-    call('delegate_capability', { briefing: 'Update the readme.' }, 'premature'),
+    call('delegate_capability', { ...followUp, briefing: 'Update the readme.' }, 'premature'),
     call('adjust_plan', { reason: 'User asked for new work.', currentTask: 'replace',
       tasks: [followUp] }, 'adjust'),
-    call('delegate_capability', { briefing: 'Update the readme.' }, 'execute-follow-up'),
+    call('delegate_capability', { ...followUp, briefing: 'Update the readme.' }, 'execute-follow-up'),
     call('review_current', { completed: true, reason: 'Readme updated.' }, 'review-follow-up'),
     new AIMessage('Readme updated.'),
   ]);

@@ -88,8 +88,9 @@ for (const delivery of ['boundary', 'interrupt'] as const) {
         return delivery === 'boundary' ? new AIMessage(final) : call('continue', {}, 'continue-input');
       });
       const supervisor = new ScriptedModel((messages, index) => {
-        if (index === 0) return call('submit_plan', { tasks: [{ capability: 'inspect', objective: 'Perform controlled work.' }] }, 'plan');
-        if (index === 1) return call('delegate_capability', { briefing: 'Perform controlled work.' }, 'delegate');
+        const item = { capability: 'inspect', objective: 'Perform controlled work.' };
+        if (index === 0) return call('submit_plan', { tasks: [item] }, 'plan');
+        if (index === 1) return call('delegate_capability', { ...item, briefing: 'Perform controlled work.' }, 'delegate');
         assert.equal(messages.some(message => message._getType() === 'human' && message.text.includes(update)), delivery === 'interrupt',
           'normal queued input must not replace the active Supervisor subject');
         const result = [...messages].reverse().find(message => ToolMessage.isInstance(message) && message.name === 'delegate_capability');

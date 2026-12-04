@@ -16,8 +16,9 @@ import { supervisorControlContext } from '../../../src/agent/orchestrator/runSup
 import { submitPlan, submitPlanSchema } from '../../../src/agent/orchestrator/runSupervisor/tools/submitPlanTool';
 import { adjustPlan, adjustPlanSchema } from '../../../src/agent/orchestrator/runSupervisor/tools/adjustPlanTool';
 import { reviewCurrent, reviewCurrentSchema } from '../../../src/agent/orchestrator/runSupervisor/tools/reviewCurrentTool';
-import { delegateCapabilitySchema, selectedWorkSchema } from '../../../src/agent/orchestrator/runSupervisor/protocol';
-import { selectPlanWork, delegationMessages } from '../../../src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool';
+import { delegateCapabilitySchema, selectedWorkSchema, type SelectedWork } from '../../../src/agent/orchestrator/runSupervisor/protocol';
+import { currentSupervisorTask, type RunSupervisorState } from '../../../src/agent/orchestrator/runSupervisor/state';
+import { planDelegationContext, delegationMessages } from '../../../src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool';
 
 /** Test/eval projection only; production tools own and validate their own schemas. */
 export function parseSupervisorControl(call: { name: string; args: unknown }) {
@@ -39,9 +40,20 @@ export type ScriptedSupervisorRunner = {
   invoke(input: RunSupervisorInput, config?: RunnableConfig): Promise<ScriptedSupervisorDecision>;
 };
 
+/** The shorthand models a second, explicit tool call after reading the plan tool's result. */
+function delegateCurrent(plan: RunSupervisorState): ScriptedSupervisorControl {
+  const item = currentSupervisorTask(plan);
+  if (!item) throw new Error('Scripted delegation requires a pending plan item.');
+  return { name: 'delegate_capability', args: {
+    capability: item.capability, objective: item.objective, briefing: 'Execute the current objective.',
+  } };
+}
+
+type ScriptedStep = ScriptedSupervisorControl | { reply: string } | typeof delegateCurrent;
+
 /** Compact scenario shorthand; explicit sequence fixtures can choose every model step. */
 function scriptedSupervisorDecisions(decision: ScriptedSupervisorDecision) {
-  const decisions: Array<ScriptedSupervisorControl | { reply: string }> = [];
+  const decisions: ScriptedStep[] = [];
   let reply: string | undefined;
   if ('reply' in decision) reply = decision.reply;
   else if (decision.name === 'review_current') {
@@ -50,11 +62,11 @@ function scriptedSupervisorDecisions(decision: ScriptedSupervisorDecision) {
     } });
     reply = 'reply' in decision.args ? decision.args.reply : undefined;
     if (!reply) {
-      decisions.push({ name: 'delegate_capability', args: { briefing: 'Execute the current objective.' } });
+      decisions.push(delegateCurrent);
     }
   } else {
     decisions.push(decision);
-    if (decision.name !== 'delegate_capability') decisions.push({ name: 'delegate_capability', args: { briefing: 'Execute the current objective.' } });
+    if (decision.name !== 'delegate_capability') decisions.push(delegateCurrent);
   }
   if (reply !== undefined) decisions.push({ reply });
   return decisions;
@@ -68,18 +80,22 @@ export function scriptedSupervisorResult(input: RunSupervisorInput, decision: Sc
 
 /** Test-only decisions invoke the same transitions as tools; no transcript replay. */
 export function scriptedSupervisorSequence(input: RunSupervisorInput,
-  decisions: readonly (ScriptedSupervisorControl | { reply: string })[]): ScriptedPlanResult {
+  decisions: readonly ScriptedStep[]): ScriptedPlanResult {
   if (input.work !== 'plan') throw new Error('Scripted plan controls require Plan input.');
   const id = `scripted:${randomUUID()}`;
   const messages: BaseMessage[] = [];
   const context = supervisorControlContext(input);
   let state = input.state;
-  let dispatched: { work: ReturnType<typeof selectPlanWork>; id: string } | undefined;
+  let dispatched: { work: SelectedWork; id: string } | undefined;
   const call = (control: ScriptedSupervisorControl) => {
     const callId = `${id}:${messages.length}`;
     const current = { ...context, state };
-    const work = control.name === 'delegate_capability'
-      ? selectPlanWork(state, input.catalog.capabilityNames, control.args.briefing) : undefined;
+    let work: SelectedWork | undefined;
+    if (control.name === 'delegate_capability') {
+      const { capability, objective, briefing } = control.args;
+      work = { item: { capability, objective }, briefing,
+        ...planDelegationContext(state, input.catalog.capabilityNames, control.args) };
+    }
     if (control.name === 'submit_plan') state = submitPlan(current, control.args, callId);
     else if (control.name === 'adjust_plan') state = adjustPlan(current, control.args, callId);
     else if (control.name === 'review_current') state = reviewCurrent(current, control.args);
@@ -91,7 +107,8 @@ export function scriptedSupervisorSequence(input: RunSupervisorInput,
 
   };
   let reply: string | undefined;
-  for (const decision of decisions) {
+  for (const step of decisions) {
+    const decision = typeof step === 'function' ? step(state) : step;
     if ('reply' in decision) reply = decision.reply;
     else call(decision);
   }
@@ -106,17 +123,23 @@ export function scriptedSupervisorSequence(input: RunSupervisorInput,
 export function withScriptedDelegation(runner: ScriptedSupervisorRunner): RunSupervisorRunner {
   return { invoke: async (input, config) => {
     const decision = await runner.invoke(input, config);
-    const responses = scriptedSupervisorDecisions(decision).map((step, index) => 'reply' in step
-      ? new AIMessageChunk(step.reply)
-      : new AIMessageChunk({ content: '', tool_calls: [{ id: `scripted:${randomUUID()}:${index}`, name: step.name, args: step.args }] }));
+    const responses = scriptedSupervisorDecisions(decision);
     class ScriptedModel extends BaseChatModel {
       _llmType() { return 'scripted-supervisor'; }
       bindTools() { return this; }
       async _generate(): Promise<never> { throw new Error('Scripted model uses explicit responses.'); }
-      async invoke() {
-        const response = responses.shift();
+      async invoke(modelInput: Parameters<BaseChatModel['invoke']>[0]) {
+        let response = responses.shift();
         if (!response) throw new Error('Unexpected Supervisor model turn.');
-        return response;
+        if (typeof response === 'function') {
+          const receipt = ScriptedModel._convertInputToPromptValue(modelInput).toChatMessages().at(-1);
+          const plan = ToolMessage.isInstance(receipt) && receipt.status !== 'error'
+            && ['submit_plan', 'adjust_plan', 'review_current'].includes(receipt.name ?? '')
+            ? JSON.parse(receipt.text).plan : input.state;
+          response = response(plan);
+        }
+        return 'reply' in response ? new AIMessageChunk(response.reply)
+          : new AIMessageChunk({ content: '', tool_calls: [{ id: `scripted:${randomUUID()}`, name: response.name, args: response.args }] });
       }
     }
     return createRunSupervisorAgent({ model: new ScriptedModel({}) }).invoke({ ...input,

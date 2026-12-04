@@ -66,13 +66,14 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
         instructions: defineInstructionDocument({ content: 'Verify the finding.' }) }],
     });
 
+    const dispatch = call('delegate_capability', delegationId, { ...tasks[0], briefing: 'Verify the finding.' });
     const supervisor = new ScriptedModel([
       () => call('submit_plan', 'submit-two-items', { tasks }),
       () => {
         // The Supervisor catalog has already been read. Revoke the invocation's
         // authorization before the tool reaches the Root runtime check.
         if (unavailable) allowedCapabilityNames.length = 0;
-        return call('delegate_capability', delegationId, { briefing: 'Verify the finding.' });
+        return dispatch;
       },
       ...(!stopped ? [
         (messages: BaseMessage[]) => {
@@ -165,6 +166,13 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
     assert.equal(pending.goal, goal);
     assert.deepEqual(pending.plan.map(({ id, ...item }) => item), tasks.map(task => ({ ...task, status: 'pending' })));
     assert.notEqual(pending.plan[0].id, pending.plan[1].id);
+    const rootMessage = beforeReturn.values.messages.at(-1) as BaseMessage;
+    assert.ok(AIMessage.isInstance(rootMessage));
+    const [native] = dispatch.tool_calls!;
+    assert.deepEqual(rootMessage.tool_calls, [{ ...native, args: {
+      item: { capability: native.args.capability, objective: native.args.objective }, briefing: native.args.briefing,
+      goal, origin: { source: 'plan', planItemId: pending.plan[0].id },
+    } }]);
     assert.deepEqual(afterReturn.values.runSupervisorState, pending);
     assert.deepEqual(afterReturn.next, stopped ? [] : unavailable ? ['runSupervisor'] : ['delegationBoundary']);
     const receipt = afterReturn.values.messages.find((m: BaseMessage) => ToolMessage.isInstance(m) && m.tool_call_id === delegationId);

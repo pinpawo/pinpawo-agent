@@ -116,12 +116,16 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: exp
       { name: 'verification', description: 'Verification', uses: ['reviewed'], instructions: defineInstructionDocument({ content: 'Verify.' }) },
     ],
   });
+  const dispatch = call('delegate_capability', work, 'native-once');
   const supervisor = new Model([
-    call('delegate_capability', {}, 'before-submit'),
+    call('delegate_capability', work, 'before-submit'),
     call('submit_work', work, 'submit'),
     call('submit_work', { ...work, capability: 'unlisted' }, 'unavailable-work'),
-    call('delegate_capability', { briefing: 'Override the submitted briefing.' }, 'incorrect-args'),
-    call('delegate_capability', {}, 'native-once'),
+    call('delegate_capability', {}, 'empty-args'),
+    call('delegate_capability', { ...work, capability: 'inspection' }, 'wrong-capability'),
+    call('delegate_capability', { ...work, objective: 'Use another objective.' }, 'wrong-objective'),
+    call('delegate_capability', { ...work, briefing: 'Override the submitted briefing.' }, 'wrong-briefing'),
+    dispatch,
     ...(approve ? [new AIMessage('Verified once.')] : []),
   ]);
   const executor = new Model([call('verify_finding', {}, 'inner-check'), ...(approve ? [new AIMessage('Evidence verified.')] : [])]);
@@ -147,7 +151,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: exp
   assert.ok(!JSON.stringify(paused.values.messages).includes('submit_work'), 'preparation stays private');
   assert.equal(executions, 0);
   assert.equal(boundaries, 0);
-  assert.equal(supervisor.seen.length, 5);
+  assert.equal(supervisor.seen.length, 8);
   assert.ok(supervisor.toolNames[0].includes('submit_work'));
   assert.ok(!supervisor.toolNames[0].includes('submit_plan'));
   assert.ok(!supervisor.toolNames[0].includes('review_current'));
@@ -156,15 +160,16 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: exp
     && message.tool_call_id === 'submit');
   assert.ok(submitted);
   assert.deepEqual(JSON.parse(submitted.text), work);
-  const invalidCalls = supervisor.seen[4].filter((message): message is ToolMessage =>
+  const invalidCalls = supervisor.seen.at(-1)!.filter((message): message is ToolMessage =>
     ToolMessage.isInstance(message) && message.status === 'error');
   assert.deepEqual(invalidCalls.map(message => message.tool_call_id),
-    ['before-submit', 'unavailable-work', 'incorrect-args']);
+    ['before-submit', 'unavailable-work', 'empty-args', 'wrong-capability', 'wrong-objective', 'wrong-briefing']);
   const pending = readCapabilityCall(paused.values);
-  assert.equal(pending.id, 'native-once');
-  assert.equal(pending.task, work.objective);
-  assert.equal(pending.capability, work.capability);
-  assert.equal(pending.briefing, work.briefing);
+  const [native] = dispatch.tool_calls!;
+  assert.equal(pending.id, native.id);
+  assert.equal(pending.task, native.args.objective);
+  assert.equal(pending.capability, native.args.capability);
+  assert.equal(pending.briefing, native.args.briefing);
   assert.ok(!('planItemId' in pending));
   assert.equal(executor.seen.length, 1);
   assert.ok(executor.seen[0].some(m => m.text.includes(request) && !m.text.includes(oldPlan.adjustedGoal!)));
@@ -194,7 +199,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: exp
   });
   assert.equal(result.result.reviewDecision, approve ? undefined : decision);
   if (approve) {
-    assert.equal(supervisor.seen.length, 6);
+    assert.equal(supervisor.seen.length, 9);
     assert.ok(!supervisor.toolNames.at(-1)!.includes('delegate_capability'));
     assert.ok(!supervisor.toolNames.at(-1)!.includes('submit_work'));
     const receipt = supervisor.seen.at(-1)!.find(message => ToolMessage.isInstance(message)
@@ -205,7 +210,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: exp
     assert.equal(output.messages.at(-1)?.text, 'Verified once.');
     assert.deepEqual(readReplyDeliverables(output.messages.at(-1)), deliverables);
   } else {
-    assert.equal(supervisor.seen.length, 5);
+    assert.equal(supervisor.seen.length, 8);
     assert.deepEqual(readReplyDeliverables(output.messages.at(-1)), []);
   }
 });
@@ -220,7 +225,7 @@ for (const resume of ['missing-delivery', 'capability-unavailable'] as const) te
   });
   const supervisor = new Model([
     call('submit_work', work, 'submit'),
-    call('delegate_capability', {}, 'once-failure'),
+    call('delegate_capability', work, 'once-failure'),
     new AIMessage({ content: 'Could not verify this finding.',
       additional_kwargs: { deliverables: [{ uri: 'artifact://invented/result.txt' }] } }),
   ]);

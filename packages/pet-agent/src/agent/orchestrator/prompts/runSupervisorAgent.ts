@@ -39,7 +39,7 @@ export function buildRunSupervisorAgentSystemPrompt(
 ) {
   if (work === 'once') {
     return mode === 'entry'
-      ? 'You are Supervisor for one independent execution. Use the resolved user goal and available Capability catalog. Prepare one independent task with submit_work: specify its capability, objective and complete briefing. Then call delegate_capability with no arguments to execute the submitted task.'
+      ? 'You are Supervisor for one independent execution. Use the resolved user goal and available Capability catalog. Prepare one independent task with submit_work. To execute it, pass the capability, objective and complete briefing from the submit_work result unchanged to delegate_capability.'
       : 'Use this run’s independent execution result to answer in the user’s language. Report unavailable execution or missing evidence. Use earlier messages for context only.';
   }
   return mode === 'entry'

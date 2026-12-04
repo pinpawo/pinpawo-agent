@@ -310,8 +310,9 @@ export async function runStudioPetRoleCase(params: {
     plan: result?.runSupervisorState ?? null, reply: reply ?? null,
     entry: projectMessages(entryMessages.filter(message => message._getType() !== 'human')),
     supervisor: projectMessages(result?.messages ?? []),
-    delegations: [...executions.map(record => ({ args: { briefing: record.execution.briefing }, capability: record.execution.capability })),
-      ...(pending ? [{ args: { briefing: pending.briefing }, capability: pending.item.capability }] : [])],
+    delegations: [...executions.map(({ execution }) => ({
+      args: { capability: execution.capability, objective: execution.task, briefing: execution.briefing }, capability: execution.capability,
+    })), ...(pending ? [{ args: { ...pending.item, briefing: pending.briefing }, capability: pending.item.capability }] : [])],
     executions: executions.map(({ execution, result }) => ({ execution, result })),
     protocolDiagnostics: { invalidControlAttempts: invalidControls.length },
     modelCalls: observer.read(),

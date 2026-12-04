@@ -37,7 +37,10 @@ function priorExecution(status: 'returned' | 'missing_deliverable' = 'returned',
   const metadata = { runId: 'run-1', taskId: 'task-1', delegationId: previousExpectation.delegationId };
   const callId = 'previous-call';
   const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
-    id: callId, name: 'delegate_capability', args: { briefing: 'Previous execution instructions.' },
+    id: callId, name: 'delegate_capability', args: {
+      item: { capability: 'general', objective: inputExpectation.task }, goal: 'Read and verify one report.',
+      briefing: 'Previous execution instructions.', origin: { source: 'plan', planItemId: 'plan-1' },
+    },
   }] }), metadata);
   const result = createCapabilityExecutionMessage({
     callId,

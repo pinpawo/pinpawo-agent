@@ -98,7 +98,7 @@ test('the complete synthetic runtime tool surface and text-only history remain u
   const value = await gateway(t, asFetch(async () => Response.json(completion)));
   const fields: Record<string, string[]> = { plan_request: ['goal'], continue: ['goal'], capability_details: ['names'],
     submit_plan: ['tasks'], adjust_plan: ['adjustedGoal', 'reason', 'currentTask', 'tasks'], review_current: ['completed', 'reason'],
-    delegate_capability: ['briefing'], runtime_budget_status: [] };
+    delegate_capability: ['capability', 'objective', 'briefing'], runtime_budget_status: [] };
   const tools = Object.entries(fields).map(([name, keys]) => ({ type: 'function', function: { name, parameters: {
     type: 'object', properties: Object.fromEntries(keys.map(key => [key, { type: 'string' }])), additionalProperties: false,
   } } }));
@@ -107,6 +107,11 @@ test('the complete synthetic runtime tool surface and text-only history remain u
     { role: 'assistant', content: null, reasoning_content: 'Use the supplied synthetic tool.', tool_calls: [{ id: 'call', type: 'function',
       function: { name: 'synthetic_lookup', arguments: '{"recordId":"cobalt"}' } }] },
     { role: 'tool', name: 'synthetic_lookup', tool_call_id: 'call', content: '{"recordId":"cobalt","units":7,"receipt":"synthetic-receipt"}' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'delegate', type: 'function',
+      function: { name: 'delegate_capability', arguments: JSON.stringify({
+        capability: 'general', objective: 'Summarize the record.', briefing: 'Return its units and receipt.',
+      }) } }] },
+    { role: 'tool', name: 'delegate_capability', tool_call_id: 'delegate', content: '7 units, synthetic-receipt.' },
   ] });
   assert.equal(response.status, 200);
 });

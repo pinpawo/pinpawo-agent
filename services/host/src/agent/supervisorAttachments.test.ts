@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
@@ -41,12 +41,12 @@ class ScriptedModel extends BaseChatModel {
   }
 }
 
-test('Plan and Once publish separate files through the same reply and tool event protocol', async (t) => {
+const fileContents = { 'plan.txt': 'Reviewed plan evidence.', 'once.txt': 'Independent verification evidence.' };
+
+async function attachmentFixture(t: TestContext, threadId: string) {
   const directory = await mkdtemp(join(tmpdir(), 'pinpawo-supervisor-attachments-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const fileContents = { 'plan.txt': 'Reviewed plan evidence.', 'once.txt': 'Independent verification evidence.' };
   await Promise.all(Object.entries(fileContents).map(([name, content]) => writeFile(join(directory, name), content)));
-  const threadId = 'supervisor-attachments';
   const store = createLocalArtifactStore({ workspacesDir: directory, workspaceId: 'test' });
   const registry = compileAgentRegistry({
     toolkits: [createArtifactsToolkit({ store, sourceReader: readArtifactSource, downloadWriter: writeArtifactDownload })],
@@ -55,6 +55,23 @@ test('Plan and Once publish separate files through the same reply and tool event
       instructions: defineInstructionDocument({ content: 'Publish requested local files.' }),
     }],
   });
+  const readFiles = async () => {
+    const published = await store.list(threadId);
+    return Promise.all((['plan.txt', 'once.txt'] as const).map(async name => {
+      const ref = published.find(ref => ref.name === name);
+      assert.ok(ref);
+      const fetched = await store.fetch(ref.uri);
+      assert.ok('body' in fetched);
+      assert.equal(await new Response(fetched.body).text(), fileContents[name]);
+      return { uri: ref.uri, title: ref.title };
+    }));
+  };
+  return { directory, registry, readFiles };
+}
+
+test('Plan and Once publish separate files through the same reply and tool event protocol', async (t) => {
+  const threadId = 'supervisor-attachments';
+  const { directory, registry, readFiles } = await attachmentFixture(t, threadId);
   const planTasks = [{ capability: 'report', objective: 'Publish the plan file.' },
     { capability: 'report', objective: 'Leave the follow-up pending.' }];
   const independentWork = { capability: 'report', objective: 'Publish the independent file.', briefing: 'Publish once.txt.' };
@@ -156,14 +173,7 @@ test('Plan and Once publish separate files through the same reply and tool event
   const onceState = (await graph.getState(options)).values as OrchestratorStateType;
   assert.deepEqual(onceState.runSupervisorState, oldPlan);
   assert.ok(onceState.messages.some(isContextCompactionMessage));
-  const [planFile, onceFile] = await Promise.all((['plan.txt', 'once.txt'] as const).map(async name => {
-    const ref = (await store.list(threadId)).find(ref => ref.name === name);
-    assert.ok(ref);
-    const fetched = await store.fetch(ref.uri);
-    assert.ok('body' in fetched);
-    assert.equal(await new Response(fetched.body).text(), fileContents[name]);
-    return { uri: ref.uri, title: ref.title };
-  }));
+  const [planFile, onceFile] = await readFiles();
   assert.deepEqual(planReply.deliverables, [planFile]);
   assert.deepEqual(onceReply.deliverables, [onceFile]);
   assert.deepEqual(readReplyDeliverables(onceState.messages.at(-1)), [onceFile]);
@@ -173,4 +183,72 @@ test('Plan and Once publish separate files through the same reply and tool event
   assert.equal(settled[0].execution.workItemId, oldPlan.plan[0].id);
   for (const record of settled) assert.equal(record.call.args.item.id, record.execution.workItemId);
   assert.ok(!oldPlan.plan.some(item => item.id === settled[1].execution.workItemId));
+});
+
+for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Plan and Once files after ${first} runs first and context compacts`, async (t) => {
+  const threadId = `mixed-attachments-${first}`;
+  const { directory, registry, readFiles } = await attachmentFixture(t, threadId);
+  const request = 'Publish the plan file and the independent verification file. Attach both files to your reply.';
+  const planTask = { capability: 'report', objective: 'Publish the plan file.' };
+  const independentWork = { capability: 'report', objective: 'Publish the independent file.', briefing: 'Publish once.txt.' };
+  const plan = [
+    call('submit_work', { source: 'plan', tasks: [planTask] }, 'submit-plan'),
+    call('delegate_capability', { ...planTask, briefing: 'Publish plan.txt.' }, 'delegate-plan'),
+    call('review_current', { completed: true, reason: 'The plan file was published.' }, 'review-plan'),
+  ];
+  const once = [
+    call('submit_work', { source: 'independent', ...independentWork }, 'submit-once'),
+    call('delegate_capability', independentWork, 'delegate-once'),
+  ];
+  // Keep the first settled execution outside the compactor's recent suffix.
+  const discovery = Array.from({ length: 3 }, (_, i) => call('capability_details', { names: ['report'] }, `details-${i}`));
+  const sources = first === 'plan' ? ['plan', 'once'] : ['once', 'plan'];
+  const supervisor = new ScriptedModel([
+    ...(first === 'plan' ? [...plan, ...discovery, ...once] : [...once, ...discovery, ...plan]),
+    new AIMessage({ content: 'Both files are ready.',
+      additional_kwargs: { deliverables: [{ uri: 'artifact://invented/reference' }] } }),
+  ]);
+  const capability = new ScriptedModel(sources.flatMap((source, index) => {
+    const fileName = source === 'plan' ? 'plan.txt' : 'once.txt';
+    const publication = call('publish_artifact', {
+      path: fileName, title: source === 'plan' ? 'Plan file' : 'Once file',
+    }, `publish-${source}`);
+    return [
+      index === 0 ? publication : new AIMessage({ ...publication, usage_metadata: {
+        input_tokens: 1_200, output_tokens: 10, total_tokens: 1_210,
+      } }),
+      new AIMessage(fileContents[fileName]),
+    ];
+  }));
+  const graphConfig = {
+    models: {
+      act: supervisor, subagent: capability,
+      answer: new ScriptedModel([call('plan_request', { goal: request }, 'entry-plan')]),
+      observe: new ScriptedModel([new AIMessage('Earlier publication context.')]),
+    },
+    checkpoint: new MemorySaver(),
+    contextWindowTokens: 1_000, generationReserveTokens: 100, subagentContextWindowTokens: 32_000,
+  };
+  const setup: AgentChannelSetup = {
+    graphConfig, registry, input: { threadId, messages: [new HumanMessage(request)], context: { workdir: directory } },
+  };
+  const events: AgentRuntimeEvent[] = [];
+  const result = await runAgentSessionTurn({
+    request: { kind: 'user_message', requestId: threadId, message: request },
+    setup, graphService: new HostGraphService(), isCurrent: () => true, emitEvent: event => events.push(event),
+  });
+  assert.deepEqual(result, { status: 'completed', reply: 'Both files are ready.' });
+  const state = (await createOrchestratorGraph(graphConfig).getState({ configurable: {
+    thread_id: threadId, registry,
+  } })).values as OrchestratorStateType;
+  assert.ok(state.messages.some(isContextCompactionMessage));
+  const files = await readFiles();
+  const expected = first === 'plan' ? files : [...files].reverse();
+  const completion = events.find(event => event.type === 'message.completed');
+  assert.ok(completion);
+  assert.deepEqual(completion.deliverables, expected);
+  assert.deepEqual(readReplyDeliverables(state.messages.at(-1)), expected);
+  assert.deepEqual(readCapabilityExecutions(state.messages).map(({ call, metadata, result }) =>
+    [call.id, metadata.runId, result.deliverables]), sources.map((source, index) =>
+    [`delegate-${source}`, state.runId, [expected[index]]]));
 });

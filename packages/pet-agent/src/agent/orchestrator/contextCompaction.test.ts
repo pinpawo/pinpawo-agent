@@ -1,5 +1,7 @@
 import { createCapabilityExecutionMessage, createRejectedCapabilityExecutionMessage } from './executionMessages';
 import { createDeliveryResult, withDeliveryCalls } from '../../testing/capabilityDelivery';
+import { createCompactContextNode } from './runtime/nodes/prepare';
+import { buildRunStateReset, type OrchestratorStateType } from './state';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
@@ -102,9 +104,9 @@ test('declared references follow ordinary compaction of completed execution grou
   assert.ok(summarized.includes('artifact://thread/report'));
 });
 
-test('compaction holds returned and rejected pairs for the current independent work item', async () => {
+test('boundary compaction keeps pending Plan evidence across runs and releases old independent files', async () => {
   const independentPair = (callId: string, workItemId: string, runId: string, rejected = false): BaseMessage[] => {
-    const metadata = { runId, taskId: 'independent' };
+    const metadata = { runId, taskId: 'trace' };
     const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
       id: callId, name: 'delegate_capability', args: {
         item: { id: workItemId, capability: 'general', objective: 'Write report' },
@@ -128,13 +130,19 @@ test('compaction holds returned and rejected pairs for the current independent w
   const previous = independentPair('previous-attempt', 'previous-report', 'old-run');
   const current = [...independentPair('rejected-attempt', 'current-report', 'this-run', true),
     ...independentPair('returned-attempt', 'current-report', 'this-run')];
-  const compacted = await compactOrchestratorMessages({
-    messages: [...previous, ...current, new HumanMessage('Latest context')],
-    model: fakeSummaryModel(),
-    options: { keepMessages: 1, preserveWorkItemIds: ['current-report'] },
-  });
-  assert.equal(compacted.compacted, true);
-  assert.deepEqual(compacted.messages.filter(message => [...previous, ...current].includes(message)), current);
+  const pending = [executionCall('prior-plan-call', 'pending'), executionResult('prior-plan-call', 'pending', 'Prior Plan evidence.')];
+  const pairs = [...pending, ...previous, ...current];
+  const state: OrchestratorStateType = { ...buildRunStateReset({ taskId: 'trace' }), runId: 'this-run',
+    messages: [...pairs, ...Array.from({ length: 11 }, (_, i) => new HumanMessage(`Recent note ${i}`))],
+    runSupervisorState: { runId: 'run', goal: 'Review the report', plan: [
+      { id: 'pending', capability: 'general', objective: 'Work on pending', status: 'pending' },
+    ] }, sessionToolAuthorizations: { generation: '', records: [] } };
+  const compact = createCompactContextNode({ config: { models: { act: fakeSummaryModel() },
+    contextWindowTokens: 1_000, generationReserveTokens: 100 } });
+  const { messages } = await compact(state, undefined, 1_200);
+  assert.ok(messages);
+  assert.ok(messages.some(isContextCompactionMessage));
+  assert.deepEqual(messages.filter(message => pairs.includes(message)), [...pending, ...current]);
 });
 
 test('compaction includes completed main tool results in the summary input', async () => {

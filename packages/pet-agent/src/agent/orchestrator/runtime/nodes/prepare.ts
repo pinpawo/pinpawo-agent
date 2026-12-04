@@ -5,6 +5,7 @@ import type { RunnableConfig } from '@langchain/core/runnables';
 import { evaluateGuard } from '../../../../guards';
 import { currentIndependentReceipt } from '../../executionMessages';
 import { compactOrchestratorMessages } from '../../contextCompaction';
+import { replyDeliverableExecutions } from '../../replyDeliverables';
 import {
   contextCompactionWatermarkGuard,
   ORCHESTRATOR_GUARD_POSITION,
@@ -56,6 +57,8 @@ export function createCompactContextNode(params: {
       .filter((task) => task.status !== 'completed' && task.status !== 'superseded').map((task) => task.id);
     const independent = currentIndependentReceipt(state.messages, state.runId, state.taskId);
     if (independent) preserveWorkItemIds.push(independent.workItemId);
+    const replyExecutions = replyDeliverableExecutions(state.messages, state.runSupervisorState, state.runId, state.taskId);
+    preserveWorkItemIds.push(...replyExecutions.map(({ execution }) => execution.workItemId));
     const compacted = await compactOrchestratorMessages({
       messages: state.messages,
       model: params.config.models.observe ?? params.config.models.act,

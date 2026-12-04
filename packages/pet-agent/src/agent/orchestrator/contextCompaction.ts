@@ -17,7 +17,7 @@ const DEFAULT_KEEP_MESSAGES = 10;
 export const CONTEXT_COMPACTION_MESSAGE_NAME = 'context_compaction';
 
 export type ContextCompactionOptions = {
-  /** Call/result records for unfinished Plan items and the current independent work. */
+  /** Call/result records needed for review, the current independent return, or final reply attachments. */
   preserveWorkItemIds?: readonly string[];
   keepMessages?: number;
   /** Keep the current logical task summary separate from older conversations. */

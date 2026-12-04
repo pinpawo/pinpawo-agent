@@ -24,7 +24,7 @@ export function createRunSupervisorNode(config: OrchestratorConfig) {
     if (!independentReceipt && budgetReached) return new Command({
       update: { messages: [setAgentMessageMetadata(stampAgentMessageCreatedAt(withReplyDeliverables(new AIMessage(
         '主流程循环已达到上限，任务尚未验收完成。你可以继续当前任务。',
-      ), root.messages, root.runSupervisorState, root.runId)), { runId: root.runId, taskId: root.taskId })], runTerminalError: null },
+      ), root.messages, root.runSupervisorState, root.runId, root.taskId)), { runId: root.runId, taskId: root.taskId })], runTerminalError: null },
       goto: END,
     });
     const catalog = createCapabilityCatalog({
@@ -42,7 +42,7 @@ export function createRunSupervisorNode(config: OrchestratorConfig) {
     const reply = messages.at(-1);
     if (AIMessage.isInstance(reply) && !reply.tool_calls?.length) {
       messages[messages.length - 1] = withReplyDeliverables(reply, [...root.messages, ...messages],
-        plan ?? root.runSupervisorState, root.runId, independentReceipt?.record ?? (plan ? undefined : null));
+        plan ?? root.runSupervisorState, root.runId, root.taskId);
     }
     // Execution leaves through native Command.PARENT; normal return is the final reply.
     return new Command({

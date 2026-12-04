@@ -7,6 +7,7 @@ import { Command, MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { defineInstructionDocument } from '../../../types/capability';
+import { queryAgentMessages } from '../../messages';
 import { readCapabilityExecutionRecord, readCapabilityExecutions } from '../executionMessages';
 import { readPendingInterrupt } from '../interrupt';
 import { readReplyDeliverables } from '../replyDeliverables';
@@ -22,6 +23,15 @@ import { readCapabilityCall } from './testingExecution';
 
 function call(name: string, args: Record<string, unknown>, id: string) {
   return new AIMessage({ content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
+}
+
+function submissionIds(messages: readonly BaseMessage[]) {
+  return messages.flatMap(message => {
+    if (AIMessage.isInstance(message)) {
+      return (message.tool_calls ?? []).filter(call => call.name === 'submit_work').map(call => call.id);
+    }
+    return ToolMessage.isInstance(message) && message.name === 'submit_work' ? [message.tool_call_id] : [];
+  });
 }
 
 class Model extends BaseChatModel {
@@ -84,6 +94,9 @@ test('Once can reply after preparing work without executing it', async () => {
     runUserRequest: request, runSupervisorState: structuredClone(oldPlan) }, 'delegationBoundary');
   const output = await graph.invoke(null, options);
 
+  const history = queryAgentMessages(output.messages);
+  assert.deepEqual(submissionIds(history.supervisor(output.runId).select().messages), ['prepare-only', 'prepare-only']);
+  assert.deepEqual(submissionIds(history.main().select().messages), []);
   assert.equal(output.messages.at(-1)?.text, 'Which finding should I verify?');
   assert.deepEqual(output.runSupervisorState, oldPlan);
   assert.equal('independentWork' in output, false);
@@ -97,9 +110,11 @@ test('Plan and Once can submit independent work until the shared Root execution 
     name: work.capability, description: 'Verification', uses: [],
     instructions: defineInstructionDocument({ content: 'Verify.' }),
   }] });
+  const followUp = { capability: work.capability, objective: 'Verify the follow-up.', briefing: 'Check the second finding.' };
   const supervisor = new Model([
-    call('submit_work', work, 'plan-submit'), call('delegate_capability', work, 'plan-call'),
-    call('submit_work', work, 'once-submit'), call('delegate_capability', work, 'once-call'),
+    call('submit_work', work, 'provider-submit'), call('delegate_capability', work, 'plan-call'),
+    call('delegate_capability', work, 'stale-work'),
+    call('submit_work', followUp, 'provider-submit'), call('delegate_capability', followUp, 'once-call'),
     call('submit_work', work, 'last-submit'), call('delegate_capability', work, 'over-budget'),
     new AIMessage('Two verifications completed.'),
   ]);
@@ -124,11 +139,29 @@ test('Plan and Once can submit independent work until the shared Root execution 
   assert.equal(output.runIterationCount, ORCHESTRATOR_MAX_ITERATIONS);
   assert.equal(executor.seen.length, 2);
   const executions = readCapabilityExecutions(output.messages);
-  assert.deepEqual(executions.map(({ call, execution }) => [call.id, execution.workItemId, execution.independent]), [
-    ['plan-call', workItemId(output.runId, 'plan-submit'), true],
-    ['once-call', workItemId(output.runId, 'once-submit'), true],
-  ]);
+  assert.equal(executions.length, 2);
   assert.notEqual(executions[0].execution.workItemId, executions[1].execution.workItemId);
+  const history = queryAgentMessages(output.messages);
+  const ids = submissionIds(history.supervisor(output.runId).select().messages);
+  const [firstId, , secondId] = ids;
+  assert.ok(firstId && secondId);
+  assert.equal(firstId, 'provider-submit');
+  assert.notEqual(secondId, firstId);
+  assert.deepEqual(ids, [firstId, firstId, secondId, secondId, 'last-submit', 'last-submit']);
+  assert.deepEqual(submissionIds(history.main().select().messages), []);
+  assert.deepEqual(submissionIds(executor.seen.flat()), []);
+  assert.equal('independentWork' in output, false);
+  // The next invocation sees the submission pair but has no prepared item to execute.
+  assert.deepEqual(submissionIds(supervisor.seen[2]), [firstId, firstId]);
+  const stale = supervisor.seen[3].find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'stale-work');
+  assert.ok(ToolMessage.isInstance(stale));
+  assert.equal(stale.status, 'error');
+  assert.deepEqual(executions.map(({ call, execution }) => [
+    call.id, execution.workItemId, execution.task, execution.briefing, execution.independent,
+  ]), [
+    ['plan-call', workItemId(output.runId, firstId), work.objective, work.briefing, true],
+    ['once-call', workItemId(output.runId, secondId), followUp.objective, followUp.briefing, true],
+  ]);
   const refused = supervisor.seen.at(-1)!.find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'over-budget');
   assert.ok(ToolMessage.isInstance(refused));
   assert.equal(refused.status, 'error');
@@ -193,7 +226,10 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: exp
   const paused = await graph.getState(opts);
   assert.deepEqual(paused.values.runSupervisorState, oldPlan);
   assert.equal('independentWork' in paused.values, false);
-  assert.ok(!JSON.stringify(paused.values.messages).includes('submit_work'), 'preparation stays private');
+  const pausedHistory = queryAgentMessages(paused.values.messages);
+  assert.deepEqual(submissionIds(pausedHistory.main().select().messages), []);
+  assert.deepEqual(submissionIds(pausedHistory.supervisor(paused.values.runId).select().messages),
+    ['submit', 'submit', 'unavailable-work', 'unavailable-work']);
   assert.equal(executions, 0);
   assert.equal(boundaries, 0);
   assert.equal(supervisor.seen.length, 8);

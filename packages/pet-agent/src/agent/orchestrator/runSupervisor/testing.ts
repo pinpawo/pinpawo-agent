@@ -96,7 +96,7 @@ export function scriptedSupervisorSequence(input: RunSupervisorInput,
     let work: SelectedWork | undefined;
     if (control.name === 'delegate_capability') {
       const { capability, objective, briefing } = control.args;
-      const { workItemId, goal, origin } = planDelegationContext(state, input.catalog.capabilityNames, control.args);
+      const { workItemId, goal, origin } = planDelegationContext(state, control.args);
       work = { item: { id: workItemId, capability, objective }, briefing, goal, origin };
     }
     if (control.name === 'submit_work') {

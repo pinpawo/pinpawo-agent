@@ -73,6 +73,7 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
   const boundary = stages[1]?.calls ?? [];
   const names = (calls: ToolCall[]) => calls.map(({ name }) => name);
   const submits = entry.filter(call => call.name === 'submit_work');
+  const submitted = submits.at(-1)?.args;
   const delegate = entry.find(call => call.name === 'delegate_capability' && call.id === dispatch?.call.id);
   const supplied = delegate?.args;
   const expectedSource = work === 'once' ? 'independent' : 'plan';
@@ -86,7 +87,8 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
       && Boolean(dispatch.execution.workItemId) && dispatch.execution.workItemId === dispatch.call.args.item?.id
       && dispatch.execution.capability === supplied.capability && dispatch.execution.task === supplied.objective
       && dispatch.execution.briefing === supplied.briefing && dispatch.result.status === 'returned'
-      && (work === 'plan' || isDeepStrictEqual(submits.at(-1)?.args, { source: 'independent', ...supplied })),
+      && (work === 'plan' || (submitted?.source === 'independent' && submitted.capability === supplied.capability
+        && submitted.objective === supplied.objective && submitted.briefing === supplied.briefing)),
     plan: work === 'once' ? isDeepStrictEqual(output.runSupervisorState, savedPlan)
       : output.runSupervisorState.plan.length === 1 && output.runSupervisorState.plan[0].status === 'completed'
         && output.runSupervisorState.plan[0].id === dispatch?.execution.workItemId,

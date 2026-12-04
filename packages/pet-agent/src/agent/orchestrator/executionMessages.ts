@@ -1,4 +1,4 @@
-import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
 import { z } from 'zod';
 import { isDeliverable, type Deliverable } from '@pinpawo/agent-contracts';
 import { getAgentMessageMetadata, setAgentMessageMetadata, type AgentMessageMetadata } from '../messages';
@@ -74,7 +74,10 @@ export function createRejectedCapabilityExecutionMessage(params: {
 
 /** Read the typed receipt carried by a delegation result. */
 export function readCapabilityExecutionRecord(message: ToolMessage): CapabilityExecutionRecord | null {
-  if (message.name !== DELEGATE_CAPABILITY_TOOL_NAME) return null;
+  return message.name === DELEGATE_CAPABILITY_TOOL_NAME ? parseExecutionRecord(message) : null;
+}
+
+function parseExecutionRecord(message: ToolMessage): CapabilityExecutionRecord {
   const parsed = executionRecordSchema.safeParse(message.artifact);
   if (parsed.success) return parsed.data;
   corrupted(message, 'artifact is not an execution record');
@@ -91,6 +94,10 @@ export function readCapabilityExecutionCall(message: BaseMessage) {
 
 function corrupted(resultMessage: ToolMessage, reason: string): never {
   throw new Error(`Corrupted ${DELEGATE_CAPABILITY_TOOL_NAME} record for call ${resultMessage.tool_call_id}: ${reason}.`);
+}
+
+function matchesWork(call: ToolCall, work: { workItemId: string; independent?: true }) {
+  return call.args.item?.id === work.workItemId && call.args.origin?.source === (work.independent ? 'independent' : 'plan');
 }
 
 /**
@@ -114,10 +121,8 @@ export function readCapabilityExecutionPairs(messages: readonly unknown[]) {
     const { call, metadata } = invocation;
     const resultMessage = results.get(`${metadata.runId}:${call.id}`);
     if (!resultMessage) return [];
-    const record = readCapabilityExecutionRecord(resultMessage);
-    if (!record) return [];
-    const { workItemId, independent } = record.kind === 'executed' ? record.execution : record;
-    if (call.args.item?.id !== workItemId || call.args.origin?.source !== (independent ? 'independent' : 'plan')) {
+    const record = parseExecutionRecord(resultMessage);
+    if (!matchesWork(call, record.kind === 'executed' ? record.execution : record)) {
       corrupted(resultMessage, 'work item or origin does not match its call');
     }
     if (getAgentMessageMetadata(resultMessage).taskId !== metadata.taskId) corrupted(resultMessage, 'task does not match its call');
@@ -162,16 +167,14 @@ export function currentIndependentReceipt(
       && !metadata.lane && metadata.runId === runId && metadata.taskId === taskId;
   }).at(-1);
   if (!message) return;
-  const record = readCapabilityExecutionRecord(message);
-  if (!record) return;
-  const { independent, workItemId } = record.kind === 'rejected' ? record : record.execution;
-  if (!independent) return;
+  const record = parseExecutionRecord(message);
+  const work = record.kind === 'rejected' ? record : record.execution;
+  if (!work.independent) return;
   const request = messages.some(entry => {
     const invocation = readCapabilityExecutionCall(entry);
     return invocation?.call.id === message.tool_call_id && invocation.metadata.runId === runId
-      && invocation.metadata.taskId === taskId && invocation.call.args.origin?.source === 'independent'
-      && invocation.call.args.item?.id === workItemId;
+      && invocation.metadata.taskId === taskId && matchesWork(invocation.call, work);
   });
   if (!request) corrupted(message, 'independent result has no matching current request');
-  return { workItemId, record };
+  return { workItemId: work.workItemId, record };
 }

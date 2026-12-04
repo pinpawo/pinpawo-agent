@@ -41,9 +41,10 @@ test('control schemas reject unknown fields, empty tasks and invalid review valu
 
 test('execution snapshot is internal and does not duplicate model arguments', () => {
   const snapshot = { workItemId: 'task', delegationId: 'delegation', capability: 'general',
-    task: 'Verify the change', briefing: 'Verify the change' };
+    task: 'Verify the change', briefing: '  Verify the change.\n  Preserve evidence.  ' };
   assert.deepEqual(capabilityExecutionSnapshotSchema.parse(snapshot), snapshot);
   assert.equal(capabilityExecutionSnapshotSchema.safeParse({ ...snapshot, briefing: undefined }).success, false);
+  assert.equal(capabilityExecutionSnapshotSchema.safeParse({ ...snapshot, briefing: ' \n ' }).success, false);
   assert.equal(capabilityExecutionSnapshotSchema.safeParse({ ...snapshot, workItemId: undefined }).success, false);
 });
 
@@ -65,8 +66,8 @@ test('submit_work validates its source and delegate_capability takes only the th
   const independent = { source: 'independent', ...work };
   assert.deepEqual(submitWorkSchema.parse(independent), independent);
   assert.deepEqual(delegateCapabilitySchema.parse(work), work);
-  for (const args of [work, { tasks: [item] }, { ...plan, source: 'once' }, { ...plan, ...work },
-    { ...independent, tasks: [item] }, { source: 'independent', ...item }, { ...independent, id: 'external' }]) {
+  for (const args of [work, { tasks: [item] }, { ...plan, source: 'once' },
+    { ...plan, id: 'external' }, { ...independent, workItemId: 'external' }]) {
     assert.equal(submitWorkSchema.safeParse(args).success, false);
   }
   for (const args of [{}, { briefing }, { ...work, briefing: ' \n ' }, { ...work, id: 'external' }, { items: [work] }]) {
@@ -77,14 +78,39 @@ test('submit_work validates its source and delegate_capability takes only the th
   assert.equal(delegateCapabilitySchema.safeParse(plan).success, false);
 });
 
+test('submit_work forwards only the fields for the selected source', () => {
+  const task = { capability: 'general', objective: 'Verify the change' };
+  const work = { capability: 'other', objective: 'Write the report', briefing: '  Use the verified evidence.  ' };
+  const input = { tasks: [{ capability: ' general ', objective: task.objective }],
+    ...work, objective: ' Write the report ' };
+  assert.deepEqual(submitWorkSchema.parse({ source: 'plan', ...input }), { source: 'plan', tasks: [task] });
+  assert.deepEqual(submitWorkSchema.parse({ source: 'independent', ...input }), { source: 'independent', ...work });
+});
+
+test('submit_work requires the fields for the chosen source', () => {
+  const task = { capability: 'general', objective: 'Verify the change' };
+  for (const args of [
+    { source: 'plan', ...task, briefing: 'Verify.' },
+    { source: 'independent', tasks: [task] },
+    { source: 'independent', ...task },
+  ]) assert.equal(submitWorkSchema.safeParse(args).success, false);
+});
+
 test('the model receives an object schema with a required source for submit_work', () => {
   const parameters = convertToOpenAITool({
     name: 'submit_work', description: 'Submit work.', schema: submitWorkSchema,
   }).function.parameters;
+  assert.ok(parameters && 'required' in parameters && 'properties' in parameters);
+  assert.deepEqual(parameters.required, ['source']);
+  assert.deepEqual(Object.keys(parameters.properties ?? {}).sort(), ['briefing', 'capability', 'objective', 'source', 'tasks']);
   assert.partialDeepStrictEqual(parameters, {
-    type: 'object', required: ['source'], additionalProperties: false,
+    type: 'object', additionalProperties: false,
     properties: {
-      source: { enum: ['plan', 'independent'] }, tasks: { type: 'array' },
+      source: { enum: ['plan', 'independent'] },
+      tasks: { type: 'array', minItems: 1, maxItems: 24, items: {
+        type: 'object', required: ['capability', 'objective'], additionalProperties: false,
+        properties: { capability: { type: 'string', maxLength: 200 }, objective: { type: 'string', maxLength: MAX_OBJECTIVE_CHARS } },
+      } },
       capability: { type: 'string' }, objective: { type: 'string' }, briefing: { type: 'string' },
     },
   });

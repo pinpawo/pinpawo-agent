@@ -182,9 +182,9 @@ for (const { outcome, reply } of [
   const parkedPlan = outcome === 'keep an unfinished plan parked';
   const executePlan = outcome === 'execute a plan';
   const supervisor = new Model([
-    call('submit_work', { source: 'independent', ...work }, 'submit-finding'),
+    call('submit_work', { source: 'independent', ...work, tasks: [plannedTask] }, 'submit-finding'),
     call('delegate_capability', work, 'execute-finding'),
-    call('submit_work', { source: 'plan', tasks: [plannedTask] }, 'submit-follow-up'),
+    call('submit_work', { source: 'plan', tasks: [plannedTask], ...work }, 'submit-follow-up'),
     ...(executePlan ? [
       call('delegate_capability', { ...plannedTask, briefing: 'Check the follow-up.' }, 'execute-follow-up'),
       call('review_current', { completed: true, reason: 'The follow-up was verified.' }, 'accept-follow-up'),

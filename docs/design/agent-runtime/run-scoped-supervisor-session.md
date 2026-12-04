@@ -178,7 +178,7 @@ Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 为 Plan、O
 - `submit_work({ source: 'plan', tasks })` 建立有序计划。模型从首个待处理项取 capability 和 objective，结合已有交付写本次 briefing。
 - `submit_work({ source: 'independent', capability, objective, briefing })` 准备一项独立工作。委派时直接沿用回执确认的三个字段。
 
-两种来源都调用 `delegate_capability({ capability, objective, briefing })`。
+`source` 决定写入哪一条队列。同时提供两组合法字段时，只采用所选来源的字段。两种来源都调用 `delegate_capability({ capability, objective, briefing })`。
 
 `tools/delegateCapabilityTool.ts` 返回 `Command.PARENT`，让 Root 的 `runtime/executeSelectedWorkTool.ts` 执行 `SelectedWork`，并用原调用 ID 提交结果。
 `controlMiddleware` 负责串行约束和通用错误回执，`workMessages` 标注消息身份及可见范围。
@@ -224,7 +224,7 @@ Supervisor 每次进入时，`independentWork` 为空。它只保存最近一次
 内部工具读取最新 state 并通过 Command 更新它，在 ToolMessage 中返回计划事实供模型决策。
 这份 state 仅属于本次 invoke；不创建另一套持久会话、proposal 或 nextExecution 槽。
 
-委派时，Supervisor 按已接纳的来源构造 `SelectedWork`，写入原调用参数，并随交接提交已发生的计划变更和披露。Root 复核授权、执行，将实际结果写入配对的 ToolMessage。普通结果经同一结算边界回到 Supervisor。计划来源的交付可通过 `review_current` 验收，有后续工作时继续推进。独立工作保留旧计划，按本次结果回复或决定是否还需要执行。
+委派时，Supervisor 按已接纳的来源构造 `SelectedWork`，写入原调用参数，并随交接提交已发生的计划变更和披露。Root 根据执行时的能力目录和授权决定是否执行，用原调用 ID 返回结果。普通结果经同一结算边界回到 Supervisor。计划来源的交付可通过 `review_current` 验收，有后续工作时继续推进。独立工作保留旧计划，按本次结果回复或决定是否还需要执行。
 
 `submit_work` 接受工作时由运行时生成稳定的项 ID，交接时是 `SelectedWork.item.id`，回执里是 `workItemId`。同一计划项补做沿用工作项 ID，每次委派各有自己的原生 `toolCallId`。压缩按工作项 ID 保留所需证据，调用与回执仍用 `toolCallId` 配对。
 

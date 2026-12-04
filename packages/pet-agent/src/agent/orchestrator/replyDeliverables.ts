@@ -34,7 +34,7 @@ export function withReplyDeliverables(
   independentReceipt?: CapabilityExecutionRecord | null,
 ): AIMessage {
   const deliverables = independentReceipt !== undefined
-    ? (independentReceipt?.kind === 'executed' && independentReceipt.execution.independent && independentReceipt.result.status === 'returned'
+    ? (independentReceipt?.kind === 'executed' && independentReceipt.result.status === 'returned'
       ? independentReceipt.result.deliverables ?? [] : [])
     : selectReplyDeliverables(messages, plan, runId);
   const { deliverables: _modelDeclarations, ...additionalKwargs } = reply.additional_kwargs;

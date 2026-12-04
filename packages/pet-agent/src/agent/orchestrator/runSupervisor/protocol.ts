@@ -27,21 +27,22 @@ const briefingSchema = z.string().refine(text => text.trim().length > 0)
 export const delegateCapabilitySchema = workItemInputSchema.extend({ briefing: briefingSchema });
 export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;
 
-// Use distinct field instances so provider tool schemas inline the task fields.
-const planTasksSchema = z.array(createWorkItemInputSchema()).min(1).max(24);
-const planSubmission = z.object({ source: z.literal('plan'), tasks: planTasksSchema }).strict();
-const independentSubmission = delegateCapabilitySchema.extend({ source: z.literal('independent') });
-
-// Providers need a top-level object for tool parameters. Validate the exact
-// source-specific payload before the tool can write either queue.
+// Providers need a top-level object for tool parameters. The source determines
+// which parsed fields are required and forwarded to the queue.
 export const submitWorkSchema = delegateCapabilitySchema.partial().extend({
   source: z.enum(['plan', 'independent']),
-  tasks: planTasksSchema.optional(),
-}).transform((args, ctx) => {
-  const branch = args.source === 'plan' ? planSubmission : independentSubmission;
-  const parsed = branch.safeParse(args);
-  if (parsed.success) return parsed.data;
-  for (const issue of parsed.error.issues) ctx.addIssue(issue);
+  // Distinct field instances keep each task's fields inline in tool schemas.
+  tasks: z.array(createWorkItemInputSchema()).min(1).max(24).optional(),
+}).transform(({ source, tasks, capability, objective, briefing }, ctx) => {
+  if (source === 'plan' && tasks) {
+    return { source, tasks } as const;
+  }
+  if (source === 'independent' && capability && objective && briefing) {
+    return { source, capability, objective, briefing } as const;
+  }
+  ctx.addIssue({ code: 'custom', message: source === 'plan'
+    ? 'Provide tasks for source="plan".'
+    : 'Provide capability, objective and briefing for source="independent".' });
   return z.NEVER;
 });
 export type IndependentWork = WorkItem & { briefing: string };
@@ -60,7 +61,7 @@ export const capabilityExecutionSnapshotSchema = z.object({
   delegationId: z.string().min(1),
   capability: z.string().min(1),
   task: z.string().min(1),
-  briefing: z.string().refine(text => text.trim().length > 0),
+  briefing: briefingSchema,
 }).strict();
 
 export type CapabilityExecutionInput = z.infer<typeof capabilityExecutionSnapshotSchema>;

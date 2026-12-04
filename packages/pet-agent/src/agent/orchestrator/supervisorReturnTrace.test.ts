@@ -10,7 +10,7 @@ import { ReviewPolicies } from '../../autoReview/reviewPolicies';
 import { defineInstructionDocument } from '../../types/capability';
 import { setAgentMessageMetadata } from '../messages';
 import { isContextCompactionMessage } from './contextCompaction';
-import { readCapabilityExecutionRecord, readCapabilityExecutions } from './executionMessages';
+import { readCapabilityExecutionPairs, readCapabilityExecutionRecord, readCapabilityExecutions } from './executionMessages';
 import { compileAgentRegistry } from './registry';
 import { readReviewStopDecision } from './interrupt/reviewStop';
 import { createOrchestratorGraph } from './runtime/graph';
@@ -225,3 +225,39 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
       grants, returnedPlan: afterReturn.values.runSupervisorState, finalPlan: final.values.runSupervisorState }));
   });
 }
+
+test('Plan return trace: a continued plan with an unavailable capability receives a Root rejection', async () => {
+  const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
+    name: 'verification', description: 'Verification', uses: [],
+    instructions: defineInstructionDocument({ content: 'Verify the finding.' }),
+  }] });
+  const act = new ScriptedModel([
+    () => call('submit_work', 'save-plan', { source: 'plan', tasks }),
+    () => new AIMessage('The plan is ready to continue.'),
+    () => call('delegate_capability', delegationId, { ...tasks[0], briefing: 'Verify the finding.' }),
+    () => new AIMessage('Verification capability is unavailable.'),
+  ]);
+  const answer = new ScriptedModel([
+    () => call('plan_request', 'start-plan', { goal }),
+    () => call('continue', 'continue-plan', {}),
+  ]);
+  const graph = createOrchestratorGraph({ models: { act, answer, subagent: new ScriptedModel([]) },
+    checkpoint: new MemorySaver() });
+  const configurable = { thread_id: 'continued-unavailable-plan', registry };
+  const first = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(goal)]), { configurable });
+  const saved = first.runSupervisorState;
+  assert.equal(saved.plan.length, tasks.length);
+  assert.equal(first.runIterationCount, 0);
+
+  const continuation = buildOrchestratorRunInput([new HumanMessage('Continue the saved plan.')]);
+  const result = await graph.invoke(continuation, { configurable: { ...configurable, allowedCapabilityNames: [] } });
+  const [pair] = readCapabilityExecutionPairs(result.messages);
+  assert.ok(pair);
+  assert.equal(pair.call.id, delegationId);
+  assert.equal(pair.resultMessage.tool_call_id, delegationId);
+  assert.equal(pair.resultMessage.status, 'error');
+  assert.deepEqual(pair.record, { kind: 'rejected', workItemId: saved.plan[0].id });
+  assert.equal(result.runIterationCount, 1);
+  assert.deepEqual(result.runSupervisorState, { ...saved, runId: continuation.runId });
+  assert.equal(result.messages.at(-1)?.text, 'Verification capability is unavailable.');
+});

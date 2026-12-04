@@ -3,7 +3,7 @@ import { tool, type StructuredToolInterface, type ToolRuntime } from '@langchain
 import { Command } from '@langchain/langgraph';
 import { SupervisorDecisionError, workItemId, type SupervisorControlContext } from '../controlContext';
 import { submitWorkSchema, type WorkItemInput } from '../protocol';
-import { currentSupervisorTask, planGoal, type RunSupervisorState, type SupervisorAgentState } from '../state';
+import { currentSupervisorTask, type RunSupervisorState, type SupervisorAgentState } from '../state';
 
 export function createSubmitWorkTool(context: SupervisorControlContext): StructuredToolInterface {
   return tool((args, runtime: ToolRuntime<SupervisorAgentState>) => {
@@ -11,12 +11,7 @@ export function createSubmitWorkTool(context: SupervisorControlContext): Structu
       name: 'submit_work', tool_call_id: runtime.toolCallId, content: JSON.stringify(payload),
     });
     if (args.source === 'plan') {
-      const localPlan = runtime.state.runSupervisorState;
-      if (!localPlan && currentSupervisorTask(context.state)) {
-        throw new SupervisorDecisionError('An unfinished plan is saved. Leave it available to continue and submit independent work for this request.');
-      }
-      const state = localPlan ?? { runId: null, goal: null, plan: [] };
-      const plan = submitPlan({ ...context, state }, args, runtime.toolCallId);
+      const plan = submitPlan(context, args, runtime.toolCallId, runtime.state.runSupervisorState);
       return new Command({ update: { runSupervisorState: plan, messages: [confirmation({ plan })] } });
     }
     if (!context.allowedCapabilityNames.includes(args.capability)) {
@@ -35,14 +30,15 @@ export function submitPlan(
   context: SupervisorControlContext,
   args: { tasks: WorkItemInput[] },
   callId: string,
+  activePlan: RunSupervisorState | null = context.state,
 ): RunSupervisorState {
   if (args.tasks.some(task => !context.allowedCapabilityNames.includes(task.capability))) {
     throw new SupervisorDecisionError('Plan selects a capability outside the current catalog.');
   }
-  if (currentSupervisorTask(context.state)) {
-    throw new SupervisorDecisionError('The plan still has unfinished work; use adjust_plan to change it.');
+  if (currentSupervisorTask(activePlan ?? context.state)) {
+    throw new SupervisorDecisionError('The saved plan has unfinished work. To change an active plan, use adjust_plan.');
   }
-  return { runId: context.runId, goal: planGoal(context), plan: args.tasks.map((task, index) => ({
+  return { runId: context.runId, goal: activePlan?.goal ?? context.userRequest, plan: args.tasks.map((task, index) => ({
     ...task, id: workItemId(context.runId, callId, index), status: 'pending',
   })) };
 }

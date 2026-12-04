@@ -13,14 +13,13 @@ import { acceptanceGoal, currentSupervisorTask, type RunSupervisorState, type Su
 import { supervisorWorkMessages } from '../workMessages';
 
 export function planDelegationContext(
-  plan: RunSupervisorState, allowedCapabilityNames: readonly string[], work: DelegateCapabilityArgs,
+  plan: RunSupervisorState, work: DelegateCapabilityArgs,
 ): Pick<SelectedWork, 'goal' | 'origin'> & { workItemId: string } {
   const current = currentSupervisorTask(plan);
   if (!current) throw new SupervisorDecisionError('There is no planned task to execute.');
   if (work.capability !== current.capability || work.objective !== current.objective) {
     throw new SupervisorDecisionError('Use the exact capability and objective of the current pending plan item.');
   }
-  if (!allowedCapabilityNames.includes(work.capability)) throw new SupervisorDecisionError('Capability is no longer available.');
   return { workItemId: current.id, goal: acceptanceGoal(plan), origin: { source: 'plan' } };
 }
 
@@ -82,7 +81,7 @@ export function createDelegateCapabilityTool(input: RunSupervisorInput, messageC
       throw new SupervisorDecisionError('The run has reached its execution limit. Answer using the available results.');
     }
     const { workItemId, goal, origin } = state.runSupervisorState && !state.independentWork
-      ? planDelegationContext(state.runSupervisorState, input.catalog.capabilityNames, args)
+      ? planDelegationContext(state.runSupervisorState, args)
       : independentDelegationContext(state.independentWork, args, input.userRequest);
     const { capability, objective, briefing } = args;
     const work: SelectedWork = { item: { id: workItemId, capability, objective }, briefing, goal, origin };

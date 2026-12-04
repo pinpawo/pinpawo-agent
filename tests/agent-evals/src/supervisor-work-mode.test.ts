@@ -29,7 +29,7 @@ class ModeModel extends BaseChatModel {
 
 for (const work of ['plan', 'once'] as const) test(`${work} eval scores the actual Supervisor decisions through Root and receipt`, async () => {
   const model = new ModeModel([
-    call('submit_work', work === 'plan' ? plan : independent),
+    call('submit_work', work === 'plan' ? plan : { ...independent, tasks: plan.tasks }),
     call('delegate_capability', fullWork),
     ...(work === 'plan' ? [call('review_current', { completed: true, reason: 'The requested receipt was returned.' })] : []),
     new AIMessage('The MERCURY receipt is VCH-8042-Z.'),

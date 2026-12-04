@@ -23,7 +23,7 @@ import { defineInstructionDocument } from '../../../types/capability';
 const taskA = { capability: 'general', objective: 'Inspect A.' };
 const taskB = { capability: 'general', objective: 'Inspect B.' };
 function buildFixtureExecution(input: SupervisorControlContext, args: typeof taskA & { briefing: string }, id: string) {
-  const { workItemId, goal, origin } = planDelegationContext(input.state, input.allowedCapabilityNames, args);
+  const { workItemId, goal, origin } = planDelegationContext(input.state, args);
   const work = { item: { id: workItemId, capability: args.capability, objective: args.objective }, briefing: args.briefing, goal, origin };
   return executionForFixture(work, input.runId, id);
 }
@@ -37,7 +37,7 @@ function control(name: string, args: Record<string, unknown>, id: string) {
 function dispatchResult(input: SupervisorControlContext, id = 'execute-first') {
   const briefing = 'Execute the current objective.';
   const args = { ...taskA, briefing };
-  const { workItemId, goal, origin } = planDelegationContext(input.state, input.allowedCapabilityNames, args);
+  const { workItemId, goal, origin } = planDelegationContext(input.state, args);
   const work = { item: { id: workItemId, ...taskA }, briefing, goal, origin };
   return { runSupervisorState: input.state, messages: delegationMessages(input, [control('delegate_capability', args, id)], work, id) };
 }

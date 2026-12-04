@@ -22,7 +22,7 @@ export function createSubmitWorkTool(context: SupervisorControlContext): Structu
     return new Command({ update: { independentWork: work, messages: [confirmation(work)] } });
   }, {
     name: 'submit_work', schema: submitWorkSchema, verboseParsingErrors: true,
-    description: 'At Entry, submit work for the current goal. For source="plan", provide tasks in execution order (capability and objective for each). For source="independent", provide one capability, objective and full briefing. The latest successful independent submission replaces any pending one. Use the confirmed item for delegate_capability.',
+    description: 'Prepare an ordered plan or a single independent work item for the current goal.',
   });
 }
 

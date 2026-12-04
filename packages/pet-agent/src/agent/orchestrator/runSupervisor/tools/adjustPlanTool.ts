@@ -8,10 +8,14 @@ import { currentSupervisorTask, planGoal, type RunSupervisorState, type Supervis
 import { executionsForPlanItem } from '../../executionMessages';
 
 export const adjustPlanSchema = z.object({
-  adjustedGoal: z.string().trim().min(1).max(4_000).optional().describe('The calibrated goal, filled in when execution evidence shows the acceptance target needs calibration; later delegation and acceptance follow it. It must stay within the authorized scope of goal. Omit it when no calibration is needed; the existing adjusted goal stays.'),
-  reason: z.string().trim().min(1).max(2_000).describe('The concrete execution evidence or new user requirement that makes the original plan no longer fit, and the minimal change needed now.'),
-  currentTask: z.enum(['keep', 'replace']).describe('keep: keep the current plan item and its acceptance basis; the objective may change but the Capability stays. replace: create a new plan item. Every delegation runs independently.'),
-  tasks: z.array(workItemInputSchema).min(1).max(24).describe('The remaining work after the adjustment. The runtime keeps completed items, so do not resubmit them; with keep, the first item is the current task, which keeps its identity and deliveries.'),
+  adjustedGoal: z.string().trim().min(1).max(4_000).optional()
+    .describe('An updated acceptance target within the authorized goal, when warranted by execution evidence. Omit to keep the existing target.'),
+  reason: z.string().trim().min(1).max(2_000)
+    .describe('The execution evidence or new user requirement that justifies the change, and the change needed.'),
+  currentTask: z.enum(['keep', 'replace'])
+    .describe('"keep" retains the current item, its Capability, and its deliveries while allowing its objective to change. "replace" starts a new item with its own acceptance evidence.'),
+  tasks: z.array(workItemInputSchema).min(1).max(24)
+    .describe('The remaining items in execution order. With "keep", list the revised current item first. Completed items are retained.'),
 }).strict();
 
 export function createAdjustPlanTool(context: SupervisorControlContext) {
@@ -28,7 +32,7 @@ export function createAdjustPlanTool(context: SupervisorControlContext) {
     name: 'adjust_plan',
     schema: adjustPlanSchema,
     verboseParsingErrors: true,
-    description: 'Adjust the plan and return the updated facts; you then decide the next step.',
+    description: 'Revise the remaining work in the active plan.',
   });
 }
 

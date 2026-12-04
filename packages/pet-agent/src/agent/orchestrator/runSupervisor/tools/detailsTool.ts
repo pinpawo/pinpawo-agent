@@ -68,7 +68,9 @@ export function createSupervisorCapabilityDetailsTool(params: {
     } });
   }, {
     name: RUN_SUPERVISOR_CAPABILITY_DETAILS_TOOL_NAME,
-    description: 'Fetch Capability details by their full names in the manifest; exact match only, no search. Returns new documents, already disclosed names and unknown names; documents already disclosed are not returned again.',
-    schema: z.object({ names: z.array(z.string().trim().min(1).max(200)).min(1) }).strict(),
+    description: 'Read additional Capability documentation.',
+    schema: z.object({
+      names: z.array(z.string().trim().min(1).max(200)).min(1).describe('Exact Capability names from the manifest.'),
+    }).strict(),
   });
 }

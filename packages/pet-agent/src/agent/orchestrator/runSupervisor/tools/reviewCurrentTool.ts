@@ -7,8 +7,8 @@ import { currentSupervisorTask, requirePlanGoal, updateSupervisorTask, type RunS
 import { executionsForPlanItem } from '../../executionMessages';
 
 export const reviewCurrentSchema = z.object({
-  completed: z.boolean().describe('Whether to accept the current task\'s latest delivery. false keeps the task for further work; the tool does not trigger execution.'),
-  reason: z.string().trim().min(1).max(2_000).describe('The basis for acceptance, or the work still missing.'),
+  completed: z.boolean().describe('True accepts the delivery from the latest execution of the current item. False leaves the item pending.'),
+  reason: z.string().trim().min(1).max(2_000).describe('The evidence for acceptance or the work that remains.'),
 }).strict();
 
 export function createReviewCurrentTool(context: SupervisorControlContext) {
@@ -25,7 +25,7 @@ export function createReviewCurrentTool(context: SupervisorControlContext) {
     name: 'review_current',
     schema: reviewCurrentSchema,
     verboseParsingErrors: true,
-    description: 'Review a delivery for the current plan item and record whether it meets its objective. Use the returned plan to decide whether to continue, adjust or reply.',
+    description: 'Record your acceptance decision for the current item in the active plan.',
   });
 }
 

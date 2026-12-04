@@ -94,6 +94,6 @@ export function createDelegateCapabilityTool(input: RunSupervisorInput, messageC
   }, {
     name: DELEGATE_CAPABILITY_TOOL_NAME, verboseParsingErrors: true,
     schema: delegateCapabilitySchema,
-    description: 'Hand off a prepared work item for execution. Use the returned result to decide the next step.',
+    description: 'Hand off a prepared work item for execution.',
   });
 }

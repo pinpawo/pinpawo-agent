@@ -6,7 +6,7 @@ function createWorkItemInputSchema() {
   return z.object({
     capability: z.string().trim().min(1).max(200).describe('The exact name of the Capability selected for this work item.'),
     // Plan items are displayed as a task list; the full instructions belong to the briefing.
-    objective: z.string().trim().min(1).max(MAX_OBJECTIVE_CHARS).describe('The deliverable of this item in one short sentence, like a task title (ideally under 30 Chinese characters or 15 English words). Put background, steps, constraints and delivery requirements in the briefing.'),
+    objective: z.string().trim().min(1).max(MAX_OBJECTIVE_CHARS).describe('The expected deliverable in one short sentence, like a task title (ideally under 30 Chinese characters or 15 English words).'),
   }).strict();
 }
 
@@ -22,7 +22,7 @@ export const workItemSchema = workItemInputSchema.extend({ id: z.string().min(1)
 export type WorkItem = z.infer<typeof workItemSchema>;
 
 const briefingSchema = z.string().refine(text => text.trim().length > 0)
-  .describe('The complete instructions for this execution, including relevant context, remaining work, and constraints.');
+  .describe('The complete instructions for this execution, including relevant context, remaining work, constraints, and delivery requirements.');
 
 export const delegateCapabilitySchema = workItemInputSchema.extend({ briefing: briefingSchema });
 export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;
@@ -30,9 +30,12 @@ export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;
 // Providers need a top-level object for tool parameters. The source determines
 // which parsed fields are required and forwarded to the queue.
 export const submitWorkSchema = delegateCapabilitySchema.partial().extend({
-  source: z.enum(['plan', 'independent']),
+  source: z.enum(['plan', 'independent']).describe(
+    'Choose "plan" to provide tasks, or "independent" to provide a single capability, objective, and briefing. A successful independent submission replaces the pending independent item.',
+  ),
   // Distinct field instances keep each task's fields inline in tool schemas.
-  tasks: z.array(createWorkItemInputSchema()).min(1).max(24).optional(),
+  tasks: z.array(createWorkItemInputSchema()).min(1).max(24).optional()
+    .describe('Plan items in execution order. Required for source="plan".'),
 }).transform(({ source, tasks, capability, objective, briefing }, ctx) => {
   if (source === 'plan' && tasks) {
     return { source, tasks } as const;

@@ -22,15 +22,12 @@ export function createSubmitWorkTool(context: SupervisorControlContext): Structu
     if (!context.allowedCapabilityNames.includes(args.capability)) {
       throw new SupervisorDecisionError('Work selects a capability outside the current catalog.');
     }
-    if (runtime.state.independentWork) {
-      throw new SupervisorDecisionError('One independent task is already prepared. Use its confirmed briefing to delegate it.');
-    }
     const { capability, objective, briefing } = args;
     const work = { id: workItemId(context.runId, runtime.toolCallId), capability, objective, briefing };
     return new Command({ update: { independentWork: work, messages: [confirmation(work)] } });
   }, {
     name: 'submit_work', schema: submitWorkSchema, verboseParsingErrors: true,
-    description: 'At Entry, submit work for the current goal. For source="plan", provide tasks in execution order (capability and objective for each). For source="independent", provide one capability, objective and full briefing. Use the confirmed work item for delegate_capability.',
+    description: 'At Entry, submit work for the current goal. For source="plan", provide tasks in execution order (capability and objective for each). For source="independent", provide one capability, objective and full briefing. The latest successful independent submission replaces any pending one. Use the confirmed item for delegate_capability.',
   });
 }
 

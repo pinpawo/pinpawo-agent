@@ -295,7 +295,7 @@ test('accepting and adjusting a plan keeps the separately submitted work with th
   assert.equal(output.messages.at(-1)?.text, 'The independent finding is verified.');
 });
 
-for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: explicitly delegates prepared work and settles approval with ${decision}`, async () => {
+for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: delegates the latest prepared work and settles approval with ${decision}`, async () => {
   const approve = decision === 'approve';
   let executions = 0;
   let boundaries = 0;
@@ -321,19 +321,21 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: exp
       { name: 'verification', description: 'Verification', uses: ['reviewed'], instructions: defineInstructionDocument({ content: 'Verify.' }) },
     ],
   });
+  const earlierDraft = { ...work, briefing: 'Check the preliminary notes before the final instructions are known.' };
   const dispatch = call('delegate_capability', work, 'native-once');
-  const supervisor = new Model([
+  const preparation = [
     call('delegate_capability', { ...work, objective: 'Old task' }, 'before-submit'),
-    call('submit_work', { source: 'independent', ...work }, 'submit'),
+    call('submit_work', { source: 'independent', ...earlierDraft }, 'submit-draft'),
+    call('submit_work', { source: 'independent', ...work }, 'submit-revision'),
+    call('submit_work', { source: 'independent', ...work }, 'submit-identical-revision'),
     call('submit_work', { source: 'independent', ...work, capability: 'unlisted' }, 'unavailable-work'),
-    call('submit_work', { source: 'independent', ...work }, 'resubmit-before-handoff'),
     call('delegate_capability', {}, 'empty-args'),
     call('delegate_capability', { ...work, capability: 'inspection' }, 'wrong-capability'),
     call('delegate_capability', { ...work, objective: 'Use another objective.' }, 'wrong-objective'),
-    call('delegate_capability', { ...work, briefing: 'Override the submitted briefing.' }, 'wrong-briefing'),
+    call('delegate_capability', earlierDraft, 'delegate-old-draft'),
     dispatch,
-    ...(approve ? [new AIMessage('Verified once.')] : []),
-  ]);
+  ];
+  const supervisor = new Model([...preparation, ...(approve ? [new AIMessage('Verified once.')] : [])]);
   const executor = new Model([call('verify_finding', {}, 'inner-check'), ...(approve ? [new AIMessage('Evidence verified.')] : [])]);
   const entry = new Model([]);
   const config = {
@@ -356,21 +358,28 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: exp
   assert.equal('independentWork' in paused.values, false);
   const pausedHistory = queryAgentMessages(paused.values.messages);
   assert.deepEqual(submissionIds(pausedHistory.main().select().messages), []);
-  assert.deepEqual(submissionIds(pausedHistory.supervisor(paused.values.runId).select().messages),
-    ['submit', 'submit', 'unavailable-work', 'unavailable-work', 'resubmit-before-handoff', 'resubmit-before-handoff']);
+  assert.deepEqual(submissionIds(pausedHistory.supervisor(paused.values.runId).select().messages), [
+    'submit-draft', 'submit-draft', 'submit-revision', 'submit-revision',
+    'submit-identical-revision', 'submit-identical-revision', 'unavailable-work', 'unavailable-work',
+  ]);
   assert.equal(executions, 0);
   assert.equal(boundaries, 0);
-  assert.equal(supervisor.seen.length, 9);
+  assert.equal(supervisor.seen.length, preparation.length);
   assert.deepEqual([...supervisor.toolNames[0]].sort(), supervisorTools);
-  const submitted = supervisor.seen[2].find((message): message is ToolMessage => ToolMessage.isInstance(message)
-    && message.tool_call_id === 'submit');
-  assert.ok(submitted);
-  const submittedId = workItemId(paused.values.runId, submitted.tool_call_id);
-  assert.deepEqual(JSON.parse(submitted.text), { id: submittedId, ...work });
-  const invalidCalls = supervisor.seen.at(-1)!.filter((message): message is ToolMessage =>
-    ToolMessage.isInstance(message) && message.status === 'error');
+  const beforeDispatch = supervisor.seen.at(-1)!;
+  const acceptedSubmissions = [
+    ['submit-draft', earlierDraft], ['submit-revision', work], ['submit-identical-revision', work],
+  ] as const;
+  for (const [callId, submitted] of acceptedSubmissions) {
+    const receipt = beforeDispatch.find(message => ToolMessage.isInstance(message) && message.tool_call_id === callId);
+    assert.ok(ToolMessage.isInstance(receipt));
+    assert.notEqual(receipt.status, 'error');
+    assert.deepEqual(JSON.parse(receipt.text), { id: workItemId(paused.values.runId, callId), ...submitted });
+  }
+  const submittedId = workItemId(paused.values.runId, 'submit-identical-revision');
+  const invalidCalls = beforeDispatch.filter((message): message is ToolMessage => ToolMessage.isInstance(message) && message.status === 'error');
   assert.deepEqual(invalidCalls.map(message => message.tool_call_id),
-    ['before-submit', 'unavailable-work', 'resubmit-before-handoff', 'empty-args', 'wrong-capability', 'wrong-objective', 'wrong-briefing']);
+    ['before-submit', 'unavailable-work', 'empty-args', 'wrong-capability', 'wrong-objective', 'delegate-old-draft']);
   const pending = readCapabilityCall(paused.values);
   const [native] = dispatch.tool_calls!;
   assert.equal(pending.id, native.id);
@@ -382,6 +391,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: exp
   assert.equal(executor.seen.length, 1);
   assert.ok(executor.seen[0].some(m => m.text.includes(request) && !m.text.includes(oldPlan.adjustedGoal!)));
   assert.ok(executor.seen[0].some(m => m.text.includes(work.briefing)));
+  assert.ok(executor.seen[0].every(m => !m.text.includes(earlierDraft.briefing)));
 
   const review = readPendingInterrupt(paused);
   assert.ok(review);
@@ -408,7 +418,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: exp
   });
   assert.equal(result.result.reviewDecision, approve ? undefined : decision);
   if (approve) {
-    assert.equal(supervisor.seen.length, 10);
+    assert.equal(supervisor.seen.length, preparation.length + 1);
     assert.deepEqual([...supervisor.toolNames.at(-1)!].sort(), supervisorTools);
     const receipt = supervisor.seen.at(-1)!.find(message => ToolMessage.isInstance(message)
       && message.tool_call_id === pending.id);
@@ -418,7 +428,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: exp
     assert.equal(output.messages.at(-1)?.text, 'Verified once.');
     assert.deepEqual(readReplyDeliverables(output.messages.at(-1)), deliverables);
   } else {
-    assert.equal(supervisor.seen.length, 9);
+    assert.equal(supervisor.seen.length, preparation.length);
     assert.deepEqual(readReplyDeliverables(output.messages.at(-1)), []);
   }
 });

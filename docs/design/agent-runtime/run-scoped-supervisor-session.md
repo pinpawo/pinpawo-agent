@@ -239,7 +239,7 @@ Root:      原生 Command 提交最终计划 + 消息
 在自然回复或 Command.PARENT 提交前发生取消或异常，不提交部分内存状态，也不会执行 Capability。
 Root 提交后沿用现有 checkpoint / Capability interrupt 恢复，不重放已提交的执行副作用。
 delegation 交接只接受 delegate_capability 协议，回复只读取 Supervisor 的自然 AIMessage。
-不为旧 review.reply 或旧 delegation 参数增加兼容读取；协议变化不承诺恢复旧 checkpoint。
+Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后的会话与 v6 隔离，旧目录保留在原处。
 当前协议内的原生 interrupt、checkpoint 恢复和执行去重继续保留。
 
 ### 提示与校验

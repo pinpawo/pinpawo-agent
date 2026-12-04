@@ -51,7 +51,7 @@ test('normalized calls must agree with their receipt on work item and origin', (
   }
 });
 
-test('legacy Plan evidence resolves to the shared work ID without retaining both fields', () => {
+test('Plan evidence requires the current request and receipt shapes', () => {
   const { workItemId, ...facts } = execution;
   const legacyExecution = { ...facts, planItemId: workItemId };
   const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
@@ -59,7 +59,12 @@ test('legacy Plan evidence resolves to the shared work ID without retaining both
   }] }), metadata);
   const oldReceipt = setAgentMessageMetadata(new ToolMessage({ name: 'delegate_capability', tool_call_id: 'call',
     content: JSON.stringify(result), status: 'success', artifact: { kind: 'executed', execution: legacyExecution, result } }), metadata);
-  assert.deepEqual(executionsForPlanItem({ messages: [call, oldReceipt] }, workItemId)[0]?.execution, execution);
+  assert.throws(() => readCapabilityExecutions([invocation(), oldReceipt]), /artifact is not an execution record/);
+  const oldRejection = setAgentMessageMetadata(new ToolMessage({ name: 'delegate_capability', tool_call_id: 'call',
+    content: 'Capability unavailable.', status: 'error', artifact: { kind: 'rejected' } }), metadata);
+  assert.throws(() => readCapabilityExecutions([invocation(), oldRejection]), /artifact is not an execution record/);
+  const receipt = createCapabilityExecutionMessage({ callId: 'call', execution, result, metadata });
+  assert.throws(() => readCapabilityExecutions([call, receipt]), /work item or origin does not match its call/);
 });
 
 test('rejected independent work settles its item without becoming execution evidence', () => {

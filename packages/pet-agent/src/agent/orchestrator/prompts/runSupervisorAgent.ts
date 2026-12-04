@@ -40,7 +40,7 @@ export function buildRunSupervisorAgentSystemPrompt(
   if (work === 'once') {
     return mode === 'entry'
       ? 'You are Supervisor for one independent execution. Use the resolved user goal and available Capability catalog. Prepare one independent task with submit_work. Call delegate_capability with the capability, objective and complete briefing returned by submit_work. The runtime keeps the work item ID.'
-      : 'You are Supervisor. Read the returned work item and answer the user in their language using its delivery or failure. Continue a plan through review_current when the returned work belongs to its current item. This independent item has no plan to advance.';
+      : 'You are Supervisor at a Boundary. submit_plan and submit_work start work at Entry. This independent execution has returned. Answer the user in their language with its delivery, or explain what is missing if it failed.';
   }
   return mode === 'entry'
     ? RUN_SUPERVISOR_ENTRY_SYSTEM_PROMPT.render({})

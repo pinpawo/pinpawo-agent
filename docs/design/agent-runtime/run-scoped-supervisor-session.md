@@ -212,7 +212,9 @@ schema 与业务约束校验。无交付验收、非法能力等可纠正的决�
 
 ### 工具状态与 Root 提交
 
-Plan 从 Root 采用当前计划。Once 的局部工具状态以空计划开始，保留在 Root 的旧计划可供以后继续。两种提交的调用与回执都保留在当前 run 的 Supervisor 私有消息中。每次调用的独立待执行项从空开始，只有本次成功的 `submit_work` 才会设置它。
+Plan 使用 Root 传入的计划，委派队列中第一项待处理的工作。Once 的局部计划从空开始，Root 保留原计划及其进度。
+
+Supervisor 每次进入时，`independentWork` 为空。一次 `submit_work` 放入一个带完整 briefing 的工作项，`delegate_capability` 将该项交给 Root。交接前再次提交会收到工具错误，先前确认的工作项仍可委派。执行结果回到 Supervisor 时，待执行项已为空。两种提交的调用与回执都记入当前 run 的 Supervisor 私有消息。
 内部工具读取最新 state 并通过 Command 更新它，在 ToolMessage 中返回计划事实供模型决策。
 这份 state 仅属于本次 invoke；不创建另一套持久会话、proposal 或 nextExecution 槽。
 

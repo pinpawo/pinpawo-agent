@@ -10,6 +10,9 @@ export function createSubmitWorkTool(context: Pick<SupervisorControlContext, 'al
     if (!context.allowedCapabilityNames.includes(args.capability)) {
       throw new SupervisorDecisionError('Work selects a capability outside the current catalog.');
     }
+    if (runtime.state.independentWork) {
+      throw new SupervisorDecisionError('One independent task is already prepared. Use its confirmed briefing to delegate it.');
+    }
     const work = { ...args, id: workItemId(context.runId, runtime.toolCallId) };
     return new Command({ update: {
       independentWork: work,

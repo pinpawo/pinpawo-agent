@@ -7,7 +7,7 @@ import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { GraphRecursionError } from '@langchain/langgraph';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { RunnableConfig } from '@langchain/core/runnables';
-import { createAgent } from 'langchain';
+import { createAgent, createMiddleware } from 'langchain';
 import { createSupervisorDocumentReader } from './capabilityDocuments';
 import { buildRunSupervisorAgentSystemPrompt, buildRunSupervisorContextInput } from '../prompts/runSupervisorAgent';
 import type { RunSupervisorInput, RunSupervisorResult, RunSupervisorRunner } from './runner';
@@ -64,10 +64,12 @@ export function createRunSupervisorAgent(params: {
         plan: initialPlan, messages: selected, runId: input.runId, taskId: input.taskId,
       });
       const agentMessages = [...selected.slice(0, at), runContext, ...selected.slice(at)];
+      const progressId = `supervisor-progress:${input.runId}:${input.inputId}`;
       if (progress) agentMessages.push(new HumanMessage({
-        id: `supervisor-progress:${input.runId}:${input.inputId}`,
+        id: progressId,
         content: renderWorkProgress(progress),
       }));
+      let firstModelRequest = true;
       const agent = createAgent({
         name: 'runSupervisor',
         model: params.model,
@@ -80,6 +82,17 @@ export function createRunSupervisorAgent(params: {
         middleware: [
           createSupervisorControlValidationMiddleware(),
           systemPromptMiddleware,
+          ...(progress ? [createMiddleware({
+            name: 'InitialWorkProgress',
+            wrapModelCall: (request, handler) => {
+              if (firstModelRequest) {
+                firstModelRequest = false;
+                return handler(request);
+              }
+              // Leave the graph input in place for native handoff and output slicing.
+              return handler({ ...request, messages: request.messages.filter(message => message.id !== progressId) });
+            },
+          })] : []),
           createToolProtocolMiddleware({ uniqueInHistory: true, reservedToolCallIds }),
         ],
       });

@@ -254,7 +254,7 @@ Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后�
 
 [基础 system prompt](../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/runSupervisorAgent.prompt.ts)说明 Supervisor 的一贯职责。用户目标由原有请求前缀提供，工具描述和 schema 说明各动作的用途与参数。
 
-每次进入 Supervisor 时，运行时读取本轮采用的计划和可见回执。有计划项可报告时，在模型输入末尾追加一条临时 `HumanMessage`，用纯文本说明进度。每次进入最多生成一条，同一工具循环中的提交、修订和验收继续返回各自的原生回执。进度说明不写入 Root 历史，后续调用继续沿用稳定的 system 与请求前缀。[进度计算与呈现](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workProgress.ts)
+每次进入 Supervisor 时，运行时读取本轮采用的计划和可见回执。有计划项可报告时，只在首个模型请求末尾展示一条临时 `HumanMessage`，用纯文本说明接手时的进度。同一工具循环中的后续请求使用提交、修订和验收的原生回执获取进展。进度说明不写入 Root 历史，后续调用继续沿用稳定的 system 与请求前缀。[进度计算与呈现](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workProgress.ts)
 
 已被替换的项退出统计。其余工作项按项汇总总数、已验收、已执行、已交付待验收的数量，同时列出首个待处理项的 capability 和 objective。委派与回执按原生调用 ID 配对，再按工作项 ID 对应到计划项。同一项补做多次仍按一项计算，待验收以最近一次执行的交付为准。如果可见历史里缺少与当前计划一致的回执，按执行顺序补列其余待处理项的能力与目标，供续办或修订时使用。
 

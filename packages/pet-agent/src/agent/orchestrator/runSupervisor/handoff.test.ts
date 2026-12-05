@@ -78,14 +78,16 @@ function assertBoundaryProgress(messages: readonly BaseMessage[], runId: string,
   assert.ok(last.text.includes(task.objective));
   return last;
 }
-function assertInspectionEvidence(messages: readonly BaseMessage[], history: BaseMessage[]) {
+function assertFirstExecutionEvidence(messages: readonly BaseMessage[], history: BaseMessage[]) {
   const [execution] = readCapabilityExecutions(history);
   const calls = messages.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : []);
   assert.deepEqual(calls.filter(call => call.id === execution.call.id), [execution.call]);
   const receipts = messages.filter(message => ToolMessage.isInstance(message) && message.tool_call_id === execution.call.id);
   assert.equal(receipts.length, 1);
   assert.deepEqual(JSON.parse(receipts[0].text), execution.result);
-  assert.equal(messages.filter(message => message.text.includes('Repository inspection evidence.')).length, 1);
+  const text = execution.result.delivery?.text;
+  assert.ok(text);
+  assert.equal(messages.filter(message => message.text.includes(text)).length, 1);
 }
 const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
   name: 'general', description: 'Inspect repositories.', uses: [],
@@ -117,8 +119,8 @@ test('real control handoff returns evidence to main and retains separate Supervi
   assert.deepEqual(progressMessages(supervisor.inputs[0]), []);
   const boundary = supervisor.inputs[1];
   const progress = assertBoundaryProgress(boundary, output.runId, 1);
-  assert.deepEqual(progressMessages(supervisor.modelTurns[3]).map(message => message.id), [progress.id]);
-  assertInspectionEvidence(boundary, output.messages);
+  assert.deepEqual(progressMessages(supervisor.modelTurns[3]), []);
+  assertFirstExecutionEvidence(boundary, output.messages);
   const isProgress = (message: BaseMessage) => message.id === progress.id || message.text === progress.text;
   assert.equal(output.messages.some(isProgress), false);
   assert.equal(output.messages.some((message) => ToolMessage.isInstance(message) && message.name === 'delegate_capability'), true);
@@ -208,7 +210,7 @@ test('unfinished task resumes in a new run from Root evidence, not the old Super
   assert.equal(second.runSupervisorState.runId, second.runId);
   const messages = nextSupervisor.inputs[0];
   const progress = assertBoundaryProgress(messages, second.runId, 0);
-  assertInspectionEvidence(messages, first.messages);
+  assertFirstExecutionEvidence(messages, first.messages);
   assert.ok(messages.some((message) => HumanMessage.isInstance(message) && message.text === 'Check compatibility next.'));
   assert.equal(entryResolvedGoal(messages, second.runId), first.runSupervisorState.goal,
     'continue adopts the earlier goal rather than relabeling the latest human utterance');
@@ -567,11 +569,11 @@ test('Entry retries a failed tool with the same provider call ID using full nati
 test('each task receives an independent execution and earlier results through ToolMessages', async () => {
   const { config } = setup();
   const compatibility = { ...task, objective: 'Verify compatibility.' };
+  const submit = call('submit_work', { source: 'plan', tasks: [task, compatibility] }, 'two-tasks');
+  const acceptFirst = call('review_current', { completed: true, reason: 'Inspection verified.' }, 'accept-first');
   const supervisor = new ScriptedModel([
-    [call('submit_work', { source: 'plan', tasks: [task, compatibility] }, 'two-tasks'),
-      delegate(task, 'two-tasks:execute')],
-    [call('review_current', { completed: true, reason: 'Inspection verified.' }, 'accept-first'),
-      delegate(compatibility, 'accept-first:execute')],
+    [submit, delegate(task, 'two-tasks:execute')],
+    [acceptFirst, delegate(compatibility, 'accept-first:execute')],
     [call('review_current', { completed: true, reason: 'Compatibility verified.' }, 'accept-second'),
       new AIMessage('Done.')],
   ]);
@@ -581,6 +583,29 @@ test('each task receives an independent execution and earlier results through To
       configurable: { thread_id: 'task-owned-delegations', registry },
     });
   const executions = readCapabilityExecutions(output.messages);
+  const [first, second] = output.runSupervisorState.plan;
+  const [,, afterFirstReturn, beforeSecondDelegation] = supervisor.modelTurns;
+  assertBoundaryProgress(afterFirstReturn, output.runId, 1);
+  assertFirstExecutionEvidence(afterFirstReturn, output.messages);
+  assert.deepEqual(progressMessages(beforeSecondDelegation), []);
+  assertFirstExecutionEvidence(beforeSecondDelegation, output.messages);
+  for (const [messages, decision, firstStatus] of [
+    [afterFirstReturn, submit, 'pending'],
+    [beforeSecondDelegation, acceptFirst, 'completed'],
+  ] as const) {
+    const [expected] = decision.tool_calls!;
+    const calls = messages.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
+      .filter(call => call.id === expected.id);
+    assert.deepEqual(calls, [expected]);
+    const receipts = messages.filter((message): message is ToolMessage =>
+      ToolMessage.isInstance(message) && message.tool_call_id === expected.id);
+    assert.equal(receipts.length, 1);
+    assert.equal(receipts[0].name, expected.name);
+    assert.deepEqual(JSON.parse(receipts[0].text), { plan: {
+      ...output.runSupervisorState, plan: [{ ...first, status: firstStatus }, { ...second, status: 'pending' }],
+    } });
+  }
+  assert.deepEqual(executions.map(({ execution }) => execution.workItemId), [first.id, second.id]);
   assert.equal(new Set(executions.map(({ execution }) => execution.delegationId)).size, 2);
   assert.equal(output.runSupervisorState.plan.some(task => 'delegation' in task), false);
   assert.equal(executor.inputs[1].some(message => getAgentMessageLane(message)?.startsWith('capability:')), false);

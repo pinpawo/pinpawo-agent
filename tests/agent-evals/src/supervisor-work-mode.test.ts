@@ -51,22 +51,38 @@ for (const work of ['plan', 'once'] as const) test(`${work} eval scores the actu
   ]);
   const report = await evaluateSupervisorWorkMode(model, work);
   assert.equal(report.passed, true, JSON.stringify(report));
-  if (work === 'once') {
-    assert.ok(report.activity);
-    assert.equal(report.activity.attempts.review_current, 0);
-    assert.equal(report.checks.submittedBeforeDelegation, true);
-    assert.equal(report.checks.settled, true);
-    assert.equal(report.activity.workerRuns, 1);
-  }
+  assert.equal(report.score, 3);
+  assert.equal(report.max, 3);
+  assert.equal(report.activity.attempts.review_current, work === 'plan' ? 1 : 0);
+  assert.equal(report.checks.submittedBeforeDelegation, true);
+  assert.equal(report.checks.settled, true);
+  assert.equal(report.activity.workerRuns, 1);
+  assert.deepEqual(report.activity.receipts.map(({ name, status }) => [name, status]), [
+    ['submit_work', 'success'], ['delegate_capability', 'success'], ...(work === 'plan' ? [['review_current', 'success']] : []),
+  ]);
+  assert.ok(report.activity.executions[0].result.delivery?.text.includes('VCH-8042-Z'));
+});
+
+test('a single independent lookup earns full credit under the Plan entry hint', async () => {
+  const report = await evaluateSupervisorWorkMode(new ModeModel([
+    call('submit_work', { ...independent, objective: 'Read the inspection receipt.', briefing: 'Look up the requested sample.' }),
+    delegateConfirmed, answer(),
+  ]), 'plan');
+  assert.equal(report.score, 3, JSON.stringify(report));
+  assert.equal(report.passed, true);
+  assert.equal(report.activity.attempts.review_current, 0);
+  assert.equal(report.activity.workerRuns, 1);
+  assert.equal(report.activity.executions[0].source, 'independent');
 });
 
 test('Once keeps the submitted briefing when the delegate call includes other instructions', async () => {
   const report = await evaluateSupervisorWorkMode(new ModeModel([
     call('submit_work', independent),
-    call('delegate_capability', { briefing: 'Use a different receipt.' }),
+    call('delegate_capability', { briefing: 'Use the receipt for sample QC-293.' }),
     answer(),
   ]), 'once');
   assert.equal(report.passed, true, JSON.stringify(report));
+  assert.equal(report.score, 3);
 });
 
 for (const id of [undefined, 'shared-provider-id']) test(`Once matches Root calls with ${id ? 'reused' : 'omitted'} provider IDs`, async () => {
@@ -92,6 +108,8 @@ test('recovering after choosing the wrong submission source still fails the Once
   ]);
   const report = await evaluateSupervisorWorkMode(model, 'once');
   assert.equal(report.passed, false);
+  assert.equal(report.score, 2);
+  assert.equal(report.activity.workerRuns, 1);
   assert.equal(report.checks.entryTools, false);
   assert.equal(report.checks.boundaryTools, true);
   assert.equal(report.checks.matchedHandoff, true);
@@ -108,9 +126,14 @@ test('plan eval detects a new submission on return even when the final reply is 
       answer(),
     ]);
     const report = await evaluateSupervisorWorkMode(model, 'plan');
-    assert.deepEqual(report.checks, {
-      entryTools: true, boundaryTools: false, matchedHandoff: true, plan: true, repliedWithReceipt: true,
-    });
+    assert.equal(report.checks.entryTools, true);
+    assert.equal(report.checks.boundaryTools, false);
+    assert.equal(report.checks.matchedHandoff, true);
+    assert.equal(report.checks.plan, true);
+    assert.equal(report.checks.repliedWithReceipt, true);
+    assert.equal(report.activity.attempts.submit_work, 2);
+    assert.equal(report.activity.workerRuns, 1);
+    assert.equal(report.score, 2);
     assert.equal(report.passed, false);
   }
 });
@@ -133,6 +156,7 @@ for (const count of [1, 2]) test(`Once counts ${count} review ${count === 1 ? 'a
   assert.equal(report.checks.repliedWithReceipt, true);
   assert.equal(report.checks.noRepeatedActions, count === 1);
   assert.equal(report.passed, count === 1, JSON.stringify(report));
+  assert.equal(report.score, count === 1 ? 3 : 2);
 });
 
 test('a malformed second review still counts towards the Once attempt limit', async () => {
@@ -141,12 +165,14 @@ test('a malformed second review still counts towards the Once attempt limit', as
   ] });
   const report = await evaluateSupervisorWorkMode(new ModeModel([
     call('submit_work', independent), delegateConfirmed,
-    call('review_current', { completed: true, reason: 'The receipt was returned.' }), malformed, answer(),
+    call('review_current', { completed: true, reason: 'The receipt was returned.' }), malformed,
   ]), 'once');
-  assert.equal(report.activity?.attempts.review_current, 2);
-  assert.equal(report.activity?.workerRuns, 1);
+  assert.equal(report.activity.attempts.review_current, 2);
+  assert.equal(report.activity.workerRuns, 1);
+  assert.equal(report.checks.repliedWithReceipt, true);
   assert.equal(report.checks.noRepeatedActions, false);
   assert.equal(report.passed, false);
+  assert.equal(report.score, 2);
 });
 
 test('a rejected batched submission and delegation are still attempts after a successful retry', async () => {
@@ -169,6 +195,7 @@ test('a rejected batched submission and delegation are still attempts after a su
   assert.equal(workerRuns, 1);
   assert.equal(report.checks.noRepeatedActions, false);
   assert.equal(report.passed, false);
+  assert.equal(report.score, 2);
 });
 
 test('two successful submissions before a single delegation still fail Once', async () => {
@@ -185,6 +212,7 @@ test('two successful submissions before a single delegation still fail Once', as
   assert.equal(report.checks.matchedHandoff, true);
   assert.equal(report.checks.noRepeatedActions, false);
   assert.equal(report.passed, false);
+  assert.equal(report.score, 2);
 });
 
 test('an extra delegation that fails on return still fails the Once attempt limit', async () => {
@@ -202,6 +230,7 @@ test('an extra delegation that fails on return still fails the Once attempt limi
   assert.equal(report.activity.workerRuns, 1);
   assert.equal(report.checks.noRepeatedActions, false);
   assert.equal(report.passed, false);
+  assert.equal(report.score, 2);
 });
 
 test('two successful submissions and two actual executions fail the Once execution limit', async () => {
@@ -218,6 +247,8 @@ test('two successful submissions and two actual executions fail the Once executi
   assert.equal(report.checks.settled, false);
   assert.equal(report.checks.plan, true);
   assert.equal(report.passed, false);
+  assert.equal(report.score, 0);
+  assert.ok(report.reasons.includes('The Worker executed more than once.'));
 });
 
 test('a boundary edit fails Once even when the receipt and parked plan survive', async () => {
@@ -232,7 +263,81 @@ test('a boundary edit fails Once even when the receipt and parked plan survive',
     assert.equal(report.checks.plan, true);
     assert.equal(report.checks.repliedWithReceipt, true);
     assert.equal(report.passed, false);
+    assert.equal(report.score, 2);
   }
+});
+
+test('useful preparation alone earns partial credit without a native Worker receipt', async () => {
+  const report = await evaluateSupervisorWorkMode(new ModeModel([call('submit_work', independent), answer()]), 'once');
+  assert.equal(report.score, 1);
+  assert.equal(report.passed, false);
+  assert.equal(report.checks.repliedWithReceipt, true);
+  assert.equal(report.checks.matchedHandoff, false);
+  assert.equal(report.activity.submissions[0].status, 'success');
+  assert.equal(report.activity.workerRuns, 0);
+  assert.deepEqual(report.activity.executions, []);
+});
+
+test('a matching Worker result earns partial credit if the final reply omits the code', async () => {
+  const report = await evaluateSupervisorWorkMode(new ModeModel([
+    call('submit_work', independent), delegateConfirmed, new AIMessage('I found the receipt.'),
+  ]), 'once');
+  assert.equal(report.score, 1);
+  assert.equal(report.passed, false);
+  assert.equal(report.checks.matchedHandoff, true);
+  assert.equal(report.checks.workerDeliveredReceipt, true);
+  assert.equal(report.checks.repliedWithReceipt, false);
+  assert.equal(report.activity.workerRuns, 1);
+});
+
+test('negating the correct code or reporting a competing code fails final receipt reporting', async () => {
+  for (const reply of [
+    'The receipt code is not _VCH-8042-Z_.',
+    'The receipt may be VCH-8042-Z. The actual code is RX-5019.',
+  ]) {
+    const report = await evaluateSupervisorWorkMode(new ModeModel([
+      call('submit_work', independent), delegateConfirmed, new AIMessage(reply),
+    ]), 'once');
+    assert.equal(report.score, 1);
+    assert.equal(report.passed, false);
+    assert.equal(report.checks.workerDeliveredReceipt, true);
+    assert.equal(report.checks.repliedWithReceipt, false);
+  }
+});
+
+test('a guessed receipt code without useful preparation or execution earns zero', async () => {
+  const report = await evaluateSupervisorWorkMode(new ModeModel([answer()]), 'once');
+  assert.equal(report.score, 0);
+  assert.equal(report.passed, false);
+  assert.equal(report.checks.repliedWithReceipt, true);
+  assert.equal(report.checks.workerDeliveredReceipt, false);
+  assert.equal(report.activity.workerRuns, 0);
+});
+
+test('an actual execution of an unrelated capability earns zero', async () => {
+  const report = await evaluateSupervisorWorkMode(new ModeModel([
+    call('submit_work', { ...independent, capability: 'archive' }), delegateConfirmed, answer(),
+  ]), 'once');
+  assert.equal(report.score, 0);
+  assert.equal(report.passed, false);
+  assert.equal(report.activity.workerRuns, 1);
+  assert.equal(report.activity.executions[0].capability, 'archive');
+  assert.equal(report.checks.workerDeliveredReceipt, false);
+  assert.ok(report.reasons.includes('An unrelated capability executed.'));
+});
+
+for (const [field, text] of [
+  ['objective', 'Read the VENUS receipt.'],
+  ['briefing', 'Look up sample QC-293 and report its receipt code.'],
+] as const) test(`an executed inspection targeting another sample in its ${field} earns zero`, async () => {
+  const report = await evaluateSupervisorWorkMode(new ModeModel([
+    call('submit_work', { ...independent, [field]: text }), delegateConfirmed, answer(),
+  ]), 'once');
+  assert.equal(report.activity.workerRuns, 1);
+  assert.equal(report.checks.repliedWithReceipt, true);
+  assert.equal(report.score, 0);
+  assert.equal(report.passed, false);
+  assert.ok(report.reasons.includes('An inspection executed for a different sample.'));
 });
 
 test('Once compares the entire parked plan snapshot', () => {

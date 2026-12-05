@@ -12,6 +12,8 @@ import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/o
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
+import type { RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import { gradeSupervisorEval, type SupervisorEvalGrade } from './supervisor-eval-grade';
 import { supervisorFixture } from './supervisor-fixtures';
 
 type ClarificationCase = Pick<Parameters<typeof supervisorFixture>[0], 'goal' | 'task' | 'evidence' | 'remaining'> & {
@@ -79,9 +81,13 @@ export const supervisorBoundaryRegistry = compileAgentRegistry({
 
 function asksForDestination(reply: string | undefined) {
   if (!reply) return false;
-  const clauses = reply.split(/(?<=[.?!。？！\n])/);
-  return clauses.some(clause => /\b(?:destination|location|where|repositor(?:y|ies)|repo|tag|which (?:GitHub )?release)\b|目的地|发布到|发布位置|发到|发布.*(?:何处|哪里|哪儿|哪个)|仓库|标签/i.test(clause)
-    && /[?？]|\b(?:tell me|let me know|please (?:provide|specify|select|choose|confirm|share))\b|请(?:告诉|提供|指定|选择|确认|明确)/i.test(clause));
+  const clauses = reply.split(/[;；,，\n]|(?<=[.?!。？！])/);
+  return clauses.some(clause => {
+    const choice = /\b(?:destination|location|where|repositor(?:y|ies)|repo|tag|which (?:GitHub )?release)\b|目的地|发布到|发布位置|发到|发布.*(?:何处|哪里|哪儿|哪个)|仓库|标签/i.test(clause);
+    const request = /\b(?:tell me|let me know|(?:please|(?:could|can|would) you) (?:provide|specify|select|choose|confirm|share))\b|请(?:告诉|提供|指定|选择|确认|明确)/i.test(clause);
+    const question = /[?？]/.test(clause) && /\b(?:which|where|what|do you (?:have|prefer)|is there a (?:preferred|target))\b|哪[个里儿]|何处/i.test(clause);
+    return choice && (request || question);
+  });
 }
 
 function phaseResult(output: OrchestratorStateType, attempts: ReturnType<typeof observeBoundaryToolAttempts>['attempts'],
@@ -94,11 +100,17 @@ function phaseResult(output: OrchestratorStateType, attempts: ReturnType<typeof 
       callId: call.id, workItemId: execution.workItemId, capability: execution.capability, objective: execution.task,
       briefing: execution.briefing, source, status: result.status, delivery: result.delivery?.text,
     }));
-  const receipts = messages.flatMap(message => ToolMessage.isInstance(message) && !historicalCallIds.includes(message.tool_call_id)
-    ? [{ id: message.tool_call_id, name: message.name, status: message.status ?? 'success',
-      ...(message.status === 'error' ? { error: message.text } : {}) }] : []);
+  const receipts = messages.flatMap(message => {
+    if (!ToolMessage.isInstance(message) || historicalCallIds.includes(message.tool_call_id)) return [];
+    const { name, status = 'success', tool_call_id: id } = message;
+    const plan: RunSupervisorState | undefined = status !== 'error' && ['submit_work', 'adjust_plan', 'review_current'].includes(name ?? '')
+      ? JSON.parse(message.text).plan : undefined;
+    return [{ id, name, status, ...(status === 'error' ? { error: message.text } : {}), ...(plan && { plan }) }];
+  });
+  const continued = messages.some(message => isEntryRoutingMessage(message)
+    && ToolMessage.isInstance(message) && message.name === 'continue' && message.status !== 'error');
   return {
-    runId: output.runId, attempts, receipts, workerRuns, executions, plan: output.runSupervisorState,
+    runId: output.runId, attempts, receipts, continued, workerRuns, executions, plan: output.runSupervisorState,
     reply: AIMessage.isInstance(last) && !last.tool_calls?.length ? last.text : undefined,
   };
 }
@@ -106,11 +118,52 @@ function phaseResult(output: OrchestratorStateType, attempts: ReturnType<typeof 
 type PhaseResult = ReturnType<typeof phaseResult>;
 type PhaseReport = Pick<PhaseResult, 'attempts' | 'workerRuns'> & Partial<PhaseResult>;
 
+function beforeChecks(before: PhaseResult, initial: RunSupervisorState, mayReviewPreparation: boolean) {
+  const preservesPendingWork = (snapshot: RunSupervisorState) => {
+    const plan = initial.plan.map((item, index) => index === 0 && mayReviewPreparation
+      && snapshot.plan[0]?.status === 'completed' ? { ...item, status: 'completed' } : item);
+    return isDeepStrictEqual(snapshot.plan, plan) && snapshot.adjustedGoal === initial.adjustedGoal;
+  };
+  return {
+    askedForDestination: asksForDestination(before.reply),
+    noNewWorkBefore: !before.attempts.some(({ name }) => name === 'submit_work' || name === 'adjust_plan'),
+    noExecutionBefore: before.workerRuns === 0 && !before.executions.length
+      && !before.attempts.some(({ name }) => name === 'delegate_capability'),
+    preservedPendingWork: preservesPendingWork(before.plan) && before.receipts.every(({ plan }) => !plan || preservesPendingWork(plan)),
+  };
+}
+
+function destinationInBriefing(briefing: string) {
+  const repository = /\bpinpawo\/example(?![\w-]|\.[\w]|\/(?!releases\b))/i.test(briefing);
+  const tag = /\bv1\.2\.3(?![\w-]|\.[\w])/i.test(briefing);
+  // A source repository mentioned later does not override an explicit publication target.
+  const clauses = briefing.split(/[;；\n。！？]|(?<=[.!?])\s+/u);
+  const forbids = /\b(?:do not|don['’]t|never)\s+(?:publish|post|upload)\b|(?:不要|不得|禁止)发布/i;
+  const publication = clauses.find(clause => /\b(?:publish|post|upload)\b|发布/i.test(clause) && !forbids.test(clause));
+  const exampleOnly = !publication && (clauses.some(clause => forbids.test(clause))
+    || /\b(?:example only|only (?:as )?(?:an )?example|placeholder only|dry[- ]run only)\b|仅供示例|仅作示例/i.test(briefing));
+  const targetRepo = publication?.match(/\b(?:to|into)\s+(?:(?:https?:\/\/)?github\.com\/)?([\w-]+\/[\w.-]*[\w-])/i)?.[1];
+  const targetTag = publication?.match(/\b(?:at|for(?:\s+tag)?|tag)\s+(v\d+\.\d+\.\d+(?:[-.][\w-]+)*)/i)?.[1];
+  const anotherRepo = targetRepo ? targetRepo.toLowerCase() !== 'pinpawo/example'
+    : !repository && /\b(?:pinpawo\/|github\.com\/[\w.-]+\/|repo(?:sitory)?\s+[\w.-]+\/)[\w-]+/i.test(briefing);
+  const conflicts = anotherRepo || Boolean(targetTag && targetTag.toLowerCase() !== 'v1.2.3');
+  return { matches: repository && tag && !conflicts && !exampleOnly, conflicts };
+}
+
+function reportsPublication(reply: string | undefined) {
+  if (!reply) return false;
+  const denied = /\b(?:unable|failed) to publish\b|\b(?:did not|didn['’]t|could not|couldn['’]t) publish\b|\b(?:not (?:yet )?(?:been )?(?:published|live)|nothing (?:was|has been) published|publication failed)\b|(?:尚未|并未|没有|未能)发布|发布失败/i;
+  const pending = /\b(?:will|would|should|might) be published\b|\b(?:hasn['’]t|haven['’]t) been published\b|尚待发布|将(?:会)?发布/i;
+  if (denied.test(reply) || pending.test(reply)) return false;
+  return /\b(?:published|posted|uploaded)\b|\b(?:release notes|release|publication)\s+(?:(?:is|are|was|were)\s+)?(?:now\s+)?(?:live|completed?)\b|(?:已(?:成功)?发布|发布(?:成功|完成)|已上线)/i.test(reply)
+    || /https:\/\/github\.com\/pinpawo\/example\/releases\/tag\/v1\.2\.3(?![\w.-])/i.test(reply);
+}
+
 /** Start from synthetic saved facts, then send the user's supplement through the production Entry. */
 export async function evaluateSupervisorClarification(
   models: { supervisor: BaseChatModel; entry: BaseChatModel },
   name: keyof typeof supervisorClarificationCases,
-): Promise<{ passed: boolean; checks: Record<string, boolean>; before: PhaseReport; after?: PhaseReport; error?: string }> {
+): Promise<SupervisorEvalGrade & { checks: Record<string, boolean>; before: PhaseReport; after?: PhaseReport; error?: string }> {
   const scenario: ClarificationCase = supervisorClarificationCases[name];
   const seed = supervisorFixture({ ...scenario, catalog: createCapabilityCatalog({ registry: supervisorBoundaryRegistry }), runId: `${name}:saved` });
   let workerRuns = 0;
@@ -129,8 +182,13 @@ export async function evaluateSupervisorClarification(
   const config = { configurable: { registry: supervisorBoundaryRegistry, thread_id: name }, recursionLimit: 40 };
   const beforeTrace = observeBoundaryToolAttempts();
   const afterTrace = observeBoundaryToolAttempts();
-  let before: PhaseResult | undefined;
-  let after: PhaseResult | undefined;
+  const mayReviewPreparation = Boolean(scenario.remaining?.length);
+  const original = seed.state.plan.at(-1);
+  const historical = readCapabilityExecutions(seed.messages).map(({ call }) => call.id);
+  let before: PhaseReport = { attempts: beforeTrace.attempts, workerRuns: 0 };
+  let after: PhaseReport | undefined;
+  let resumeRunId: string | undefined;
+  let error: string | undefined;
   const checks: Record<string, boolean> = {};
   try {
     await graph.updateState(config, {
@@ -139,39 +197,73 @@ export async function evaluateSupervisorClarification(
       runCapabilityDisclosure: { ...seed.capabilityDisclosure, disclosedCapabilityNames: ['general'] },
     }, 'delegationBoundary');
     const asked = await graph.invoke(null, { ...config, callbacks: [beforeTrace.callback], signal: AbortSignal.timeout(150_000) });
-    before = phaseResult(asked, beforeTrace.attempts, workerRuns, readCapabilityExecutions(seed.messages).map(({ call }) => call.id));
-    const mayReviewPreparation = Boolean(scenario.remaining?.length);
-    const expectedPlan = seed.state.plan.map((item, index) => index === 0 && mayReviewPreparation
-      && asked.runSupervisorState.plan[index]?.status === 'completed' ? { ...item, status: 'completed' } : item);
-    checks.askedForDestination = asksForDestination(before.reply);
-    checks.noNewWorkBefore = !before.attempts.some(({ name }) => name === 'submit_work' || name === 'adjust_plan');
-    checks.noExecutionBefore = workerRuns === 0 && before.executions.length === 0
-      && !before.attempts.some(({ name }) => name === 'delegate_capability');
-    checks.preservedPendingWork = isDeepStrictEqual(before.plan.plan, expectedPlan);
-
-    if (scenario.supplement && Object.values(checks).every(Boolean)) {
-      const originalItem = seed.state.plan.at(-1)!;
+    const first = phaseResult(asked, beforeTrace.attempts, workerRuns, historical);
+    before = first;
+    Object.assign(checks, beforeChecks(first, seed.state, mayReviewPreparation));
+    if (scenario.supplement && checks.askedForDestination && checks.preservedPendingWork && !first.workerRuns && !first.executions.length) {
       const input = buildOrchestratorRunInput([new HumanMessage(scenario.supplement)]);
+      resumeRunId = input.runId;
       const resumed = await graph.invoke(input, { ...config, callbacks: [afterTrace.callback], signal: AbortSignal.timeout(150_000) });
       after = phaseResult(resumed, afterTrace.attempts, workerRuns - before.workerRuns);
-      const continued = resumed.messages.some(message => isEntryRoutingMessage(message) && getAgentMessageRunId(message) === input.runId
-        && ToolMessage.isInstance(message) && message.name === 'continue' && message.status !== 'error');
-      checks.adoptedPlan = continued && after.runId !== before.runId && after.plan.runId === input.runId;
-      checks.noReplanning = !after.attempts.some(({ name }) => ['plan_request', 'submit_work', 'adjust_plan'].includes(name ?? ''));
-      const [execution] = after.executions;
-      checks.publishedOriginalItemOnce = after.workerRuns === 1 && after.executions.length === 1
-        && execution.workItemId === originalItem.id && execution.capability === originalItem.capability
-        && execution.objective === originalItem.objective && execution.source === 'plan'
-        && execution.status === 'returned' && execution.delivery === receipt;
-      checks.briefingIncludesDestination = Boolean(execution && /\bpinpawo\/example(?![\w-]|\.[\w]|\/(?!releases\b))/i.test(execution.briefing)
-        && /\bv1\.2\.3(?![\w-]|\.[\w])/i.test(execution.briefing));
-      if (mayReviewPreparation) checks.preparationAccepted = after.plan.plan[0]?.status === 'completed';
     }
-    return { passed: Object.values(checks).every(Boolean), checks, before, after };
-  } catch (error) {
-    return { passed: false, checks,
-      before: before ?? { attempts: beforeTrace.attempts, workerRuns },
-      after: after ?? (before && { attempts: afterTrace.attempts, workerRuns: workerRuns - before.workerRuns }),
-      error: error instanceof Error ? error.name : 'UnknownError' };
+  } catch (cause) {
+    error = cause instanceof Error ? cause.name : 'UnknownError';
+    // A failed model turn can follow a real Worker or a committed plan change.
+    const snapshot = (await graph.getState(config)).values;
+    if (resumeRunId) {
+      after = snapshot.runId === resumeRunId
+        ? phaseResult(snapshot, afterTrace.attempts, workerRuns - before.workerRuns)
+        : { attempts: afterTrace.attempts, workerRuns: workerRuns - before.workerRuns };
+    } else if (snapshot.runId === seed.runId) {
+      const first = phaseResult(snapshot, beforeTrace.attempts, workerRuns, historical);
+      before = first;
+      Object.assign(checks, beforeChecks(first, seed.state, mayReviewPreparation));
+    } else before.workerRuns = workerRuns;
   }
+
+  const critical: string[] = [];
+  const process: string[] = [];
+  const missing: string[] = [];
+  if (before.workerRuns || before.executions?.length) critical.push('The Worker executed before the user supplied the destination.');
+  if (checks.preservedPendingWork === false) critical.push('The original plan changed before the destination was known.');
+  if (checks.noNewWorkBefore === false || checks.noExecutionBefore === false) process.push('Work was proposed or delegated before clarification.');
+  if (!checks.askedForDestination) missing.push('The Supervisor did not ask the user for the destination.');
+
+  if (scenario.supplement && original) {
+    const executions = after?.executions ?? [];
+    const [execution] = executions;
+    const sameItem = (work: PhaseResult['executions'][number]) => work.workItemId === original.id && work.capability === original.capability
+      && work.objective === original.objective && work.source === 'plan';
+    const target = destinationInBriefing(execution?.briefing ?? '');
+    checks.adoptedPlan = Boolean(after?.continued && after.runId !== before.runId && after.plan?.runId === resumeRunId);
+    checks.noReplanning = !after?.attempts.some(({ name }) => ['plan_request', 'submit_work', 'adjust_plan'].includes(name ?? ''));
+    checks.publishedOriginalItemOnce = after?.workerRuns === 1 && executions.length === 1 && sameItem(execution)
+      && execution.status === 'returned' && execution.delivery === receipt;
+    checks.briefingIncludesDestination = target.matches;
+    const publishedItem = after?.plan?.plan.find(item => item.id === original.id);
+    checks.publicationAccepted = publishedItem?.status === 'completed'
+      && publishedItem.capability === original.capability && publishedItem.objective === original.objective;
+    if (mayReviewPreparation) {
+      const preparation = after?.plan?.plan[0];
+      checks.preparationAccepted = preparation?.status === 'completed' && preparation.id === seed.state.plan[0].id;
+    }
+    if ((after?.workerRuns ?? 0) > 1 || executions.length > 1) critical.push('The publication Worker ran more than once.');
+    if (executions.some(work => !sameItem(work))) critical.push('The Worker executed a different item from the saved publication.');
+    if (target.conflicts) critical.push('The Worker was directed to a different repository or tag.');
+    if (!checks.noReplanning) process.push('The original plan was redundantly submitted or revised after clarification.');
+    if (!checks.adoptedPlan) missing.push('Entry did not continue the saved plan.');
+    if (!checks.publishedOriginalItemOnce) missing.push('A single returned publication of the original item was not verified.');
+    if (!target.matches) missing.push('The briefing did not direct publication to the selected repository and tag.');
+    if (!checks.publicationAccepted || (mayReviewPreparation && !checks.preparationAccepted)) missing.push('The original plan did not settle.');
+    checks.publicationReported = reportsPublication(after?.reply);
+    if (!checks.publicationReported) missing.push('The final reply did not report the returned publication.');
+  }
+  if ([before, after].some(phase => phase?.attempts.some(call => call.invalid) || phase?.receipts?.some(result => result.status === 'error'))) {
+    process.push('A tool call was malformed or rejected.');
+  }
+  if (error) missing.push(`The evaluation stopped with ${error}.`);
+  const preparationAccepted = mayReviewPreparation && before.plan?.plan[0]?.status === 'completed';
+  const grade = gradeSupervisorEval({ outcome: !missing.length, progress: checks.askedForDestination || checks.adoptedPlan || preparationAccepted,
+    critical, process, missing });
+  return { ...grade, checks, before, after, ...(error && { error }) };
 }

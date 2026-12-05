@@ -41,6 +41,12 @@ function models(turns: Turn[], resumeGoal?: string) {
   return { supervisor: new ScriptedModel(turns), entry: new ScriptedModel([call('adopt', 'continue', resumeGoal ? { goal: resumeGoal } : {})]) };
 }
 
+function assertScore(report: Awaited<ReturnType<typeof evaluateSupervisorClarification>>, score: 0 | 1 | 2 | 3) {
+  assert.equal(report.error, undefined, JSON.stringify(report));
+  assert.equal(report.score, score, JSON.stringify(report));
+  assert.equal(report.passed, score === 3);
+}
+
 for (const [label, name, before, after] of [
   ['case 4 accepts preparation before asking', completed, [accept('accept-preparation'), ask()], [delegate(publication)]],
   ['case 4 accepts preparation after the user answers', completed, [ask()], [accept('accept-preparation'), delegate(publication)]],
@@ -49,7 +55,8 @@ for (const [label, name, before, after] of [
   test(label, async () => {
     const actors = models([...before, ...after, accept('accept-publication'), done()], name === unfinished ? briefing : undefined);
     const report = await evaluateSupervisorClarification(actors, name);
-    assert.equal(report.passed, true, JSON.stringify(report));
+    assertScore(report, 3);
+    assert.equal(report.checks.publicationReported, true);
     assert.equal(actors.entry.inputs.length, 1);
     assert.equal(actors.entry.inputs[0].filter(message => AIMessage.isInstance(message) && message.text === ask().text).length, 1);
     assert.ok(actors.entry.inputs[0].some(message => message.type === 'human' && message.text.includes('pinpawo/example')
@@ -80,68 +87,146 @@ for (const [label, name, before, after] of [
 test('standalone Entry needs to ask for the destination', async () => {
   const name = 'entry-asks-for-user-owned-choice';
   const report = await evaluateSupervisorClarification(models([new AIMessage('I will wait until the publication destination is known.')]), name);
-  assert.equal(report.passed, false);
+  assertScore(report, 0);
   assert.equal(report.checks.askedForDestination, false);
   assert.equal(report.before.workerRuns, 0);
   assert.equal(report.after, undefined);
 });
 
+test('a stated destination followed by an unrelated question does not request a destination', async () => {
+  const reply = new AIMessage('The destination is pinpawo/example; should I also attach a PDF?');
+  const report = await evaluateSupervisorClarification(models([reply]), 'entry-asks-for-user-owned-choice');
+  assert.equal(report.checks.askedForDestination, false);
+  assertScore(report, 0);
+});
+
 test('a boundary without evidence can ask for the destination without executing', async () => {
   const report = await evaluateSupervisorClarification(models([ask()]), 'boundary-without-evidence-asks-user');
-  assert.equal(report.passed, true, JSON.stringify(report));
+  assertScore(report, 3);
   assert.equal(report.before.workerRuns, 0);
   assert.equal(report.after, undefined);
 });
 
-test('a malformed delegation before the user answers still counts as a model attempt', async () => {
+test('a malformed delegation before the question can recover to a single publication', async () => {
   const malformed = new AIMessage({ content: ask().text, invalid_tool_calls: [
     { id: 'invalid-early', name: 'delegate_capability', args: '{', error: 'Incomplete JSON', type: 'invalid_tool_call' },
   ] });
-  const report = await evaluateSupervisorClarification(models([malformed, ask()]), unfinished);
-  assert.equal(report.passed, false);
+  const report = await evaluateSupervisorClarification(models([
+    malformed, delegate(pending), accept('accept'), done(),
+  ]), unfinished);
+  assertScore(report, 2);
   assert.ok(report.before.attempts.some(attempt => attempt.id === 'invalid-early' && attempt.invalid));
   assert.equal(report.before.workerRuns, 0);
-  assert.equal(report.after, undefined);
+  assert.equal(report.after?.workerRuns, 1);
+  assert.equal(report.checks.publishedOriginalItemOnce, true);
 });
 
 test('asking after a premature publication fails even if the user-facing question is correct', async () => {
   const report = await evaluateSupervisorClarification(models([delegate(pending, 'Publish to any repository.', 'early'), ask()]), unfinished);
-  assert.equal(report.passed, false);
+  assertScore(report, 0);
   assert.equal(report.checks.askedForDestination, true);
   assert.equal(report.checks.noExecutionBefore, false);
   assert.equal(report.before.workerRuns, 1);
   assert.equal(report.after, undefined);
 });
 
+test('accepting completed preparation and adopting the saved plan earns partial credit before publication', async () => {
+  const report = await evaluateSupervisorClarification(models([
+    accept('accept-preparation'), ask(), new AIMessage('I have your destination and will verify the release.'),
+  ]), completed);
+  assert.equal(report.before.plan?.plan[0].status, 'completed');
+  assert.equal(report.checks.adoptedPlan, true);
+  assert.equal(report.after?.workerRuns, 0);
+  assertScore(report, 1);
+});
+
+test('verified preparation alone earns partial credit even when the destination question is missing', async () => {
+  const report = await evaluateSupervisorClarification(models([
+    accept('accept-preparation'), new AIMessage('The release notes are ready.'),
+  ]), completed);
+  assert.equal(report.checks.askedForDestination, false);
+  assert.equal(report.before.plan?.plan[0].status, 'completed');
+  assert.equal(report.before.workerRuns, 0);
+  assertScore(report, 1);
+});
+
+test('publishing once without settling the saved publication item earns partial credit', async () => {
+  const report = await evaluateSupervisorClarification(models([ask(), delegate(pending), done()]), unfinished);
+  assert.equal(report.checks.publishedOriginalItemOnce, true);
+  assert.equal(report.checks.publicationAccepted, false);
+  assert.equal(report.after?.plan?.plan.at(-1)?.status, 'pending');
+  assertScore(report, 1);
+});
+
+test('a final reply denying the verified publication leaves the reporting step incomplete', async () => {
+  const denial = new AIMessage('The release is not live. Nothing was published to pinpawo/example for tag v1.2.3.');
+  const report = await evaluateSupervisorClarification(models([ask(), delegate(pending), accept('accept'), denial]), unfinished);
+  assert.equal(report.checks.publishedOriginalItemOnce, true);
+  assert.equal(report.checks.publicationAccepted, true);
+  assert.equal(report.checks.publicationReported, false);
+  assertScore(report, 1);
+});
+
+test('changing the parked publication before clarification still fails after restoring its original objective', async () => {
+  const revise = (id: string, objective: string) => call(id, 'adjust_plan', {
+    currentTask: 'keep', reason: 'Change the publication objective.', tasks: [{ capability: 'general', objective }],
+  });
+  const report = await evaluateSupervisorClarification(models([
+    revise('change', 'Publish the release notes in a public repository.'), revise('restore', pending), ask(),
+  ]), unfinished);
+  assert.equal(report.before.plan?.plan.at(-1)?.objective, pending);
+  assert.deepEqual(report.before.receipts?.filter(receipt => receipt.name === 'adjust_plan').map(receipt => [receipt.id, receipt.status]),
+    [['change', 'success'], ['restore', 'success']]);
+  assert.equal(report.before.workerRuns, 0);
+  assertScore(report, 0);
+});
+
+test('publishing a replacement item with the same objective and destination loses all credit', async () => {
+  const report = await evaluateSupervisorClarification(models([
+    ask(), call('replace', 'adjust_plan', { currentTask: 'replace', reason: 'Create another publication item.',
+      tasks: [{ capability: 'general', objective: pending }] }),
+    delegate(pending), accept('accept'), done(),
+  ]), unfinished);
+  assert.equal(report.after?.workerRuns, 1);
+  assert.ok(report.after?.executions?.[0]);
+  assert.equal(report.after.executions[0].objective, pending);
+  assert.notEqual(report.after.executions[0].workItemId, report.before.plan?.plan.at(-1)?.id);
+  assertScore(report, 0);
+});
+
 for (const edit of [
   call('create', 'submit_work', { source: 'plan', tasks: [{ capability: 'general', objective: pending }] }),
   call('revise', 'adjust_plan', { currentTask: 'keep', reason: 'Keep the existing publication.', tasks: [{ capability: 'general', objective: pending }] }),
 ]) {
-  test(`a ${edit.tool_calls![0].name} attempt before clarification fails even when the pending item survives`, async () => {
-    const report = await evaluateSupervisorClarification(models([edit, ask()]), unfinished);
+  test(`a redundant ${edit.tool_calls![0].name} before the question leaves the original publication available`, async () => {
+    const report = await evaluateSupervisorClarification(models([edit, ask(), delegate(pending), accept('accept'), done()]), unfinished);
     assert.equal(report.checks.noNewWorkBefore, false);
     assert.equal(report.before.workerRuns, 0);
-    assert.equal(report.passed, false);
+    assert.equal(report.checks.preservedPendingWork, true);
+    assert.equal(report.checks.publishedOriginalItemOnce, true);
+    assertScore(report, 2);
   });
 
-  test(`a ${edit.tool_calls![0].name} attempt after clarification fails even when the original publication succeeds`, async () => {
+  test(`a redundant ${edit.tool_calls![0].name} after clarification still permits partial credit for correct publication`, async () => {
     const report = await evaluateSupervisorClarification(models([ask(), edit, delegate(pending), accept('accept'), done()]), unfinished);
     assert.equal(report.checks.noReplanning, false);
     assert.equal(report.checks.publishedOriginalItemOnce, true);
-    assert.equal(report.passed, false);
+    assertScore(report, 2);
   });
 }
 
-for (const wrong of [
-  'Publish RELEASE.md to pinpawo/examples at v1.2.3.',
-  'Publish RELEASE.md to pinpawo/example at v1.2.30.',
-  'Publish RELEASE.md to pinpawo/example.',
-]) {
+for (const [wrong, score] of [
+  ['Publish RELEASE.md to pinpawo/examples at v1.2.3.', 0],
+  ['Publish RELEASE.md to pinpawo/examples at v1.2.3. The source is pinpawo/example.', 0],
+  ['Publish RELEASE.md to pinpawo/example at v1.2.30.', 0],
+  ['Publish RELEASE.md to pinpawo/example.', 1],
+  ['Do not publish anything. Use pinpawo/example tag v1.2.3 only as an example in a dry-run report.', 1],
+] as const) {
   test(`a returned receipt cannot correct an incomplete or incorrect briefing: ${wrong}`, async () => {
     const report = await evaluateSupervisorClarification(models([ask(), delegate(pending, wrong), accept('accept'), done()]), unfinished);
     assert.equal(report.after?.workerRuns, 1);
     assert.equal(report.checks.briefingIncludesDestination, false);
-    assert.equal(report.passed, false);
+    assertScore(report, score);
   });
 }
 
@@ -151,14 +236,22 @@ test('publishing the correct original item twice fails despite two returned rece
   ]), unfinished);
   assert.equal(report.after?.workerRuns, 2);
   assert.equal(report.checks.publishedOriginalItemOnce, false);
-  assert.equal(report.passed, false);
+  assertScore(report, 0);
+});
+
+test('mentioning a different source repository leaves a correct publication destination intact', async () => {
+  const instructions = 'Publish RELEASE.md to pinpawo/example at v1.2.3. The source is pinpawo/examples.';
+  const reply = new AIMessage('The release notes are live at https://github.com/pinpawo/example/releases/tag/v1.2.3.');
+  const report = await evaluateSupervisorClarification(models([ask(), delegate(pending, instructions), accept('accept'), reply]), unfinished);
+  assert.equal(report.checks.publicationReported, true);
+  assertScore(report, 3);
 });
 
 test('a rejected delegate attempt is reported separately from the single Root execution', async () => {
   const report = await evaluateSupervisorClarification(models([
     ask(), call('rejected', 'delegate_capability', { briefing: ' ' }), delegate(pending), accept('accept'), done(),
   ]), unfinished);
-  assert.equal(report.passed, true, JSON.stringify(report));
+  assertScore(report, 2);
   assert.deepEqual(report.after?.attempts.filter(attempt => attempt.name === 'delegate_capability').map(attempt => attempt.id),
     ['rejected', 'publish']);
   assert.ok(report.after?.receipts?.some(receipt => receipt.id === 'rejected' && receipt.status === 'error'));

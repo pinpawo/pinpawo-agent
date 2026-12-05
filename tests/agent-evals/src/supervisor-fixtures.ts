@@ -25,7 +25,7 @@ export function readSupervisorHandoff(result: Pick<RunSupervisorResult, 'message
 }
 
 /** Project the last successful state change or the native delegation that reached Root. */
-export function readSupervisorDecision(result: RunSupervisorResult) {
+export function readSupervisorDecision(result: Parameters<typeof readSupervisorHandoff>[0]) {
   const call = result.messages.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
     .filter(call => isSupervisorControlTool(call.name) && call.name !== 'delegate_capability'
       && hasSuccessfulReceipt(call, result.messages)).at(-1);

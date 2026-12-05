@@ -1,8 +1,10 @@
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
-import { AIMessage, HumanMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
+import { gradeSupervisorEval } from './supervisor-eval-grade';
+import type { observeBoundaryToolAttempts } from './supervisor-boundary-clarification';
 import { hasSuccessfulReceipt, readSupervisorHandoff, supervisorFixture } from './supervisor-fixtures';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import type { ClosureExample, ClosureExpected } from './datasets/supervisor-delivery-closure';
@@ -27,21 +29,102 @@ export function closureInput(example: ClosureExample, id: string, itemId?: strin
     ...input.messages,
   ] : input.messages };
 }
-export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorResult, expected: ClosureExpected) {
+
+// Saved evaluations used submit_work with a revision before adjust_plan was restored.
+function decisionName(call: ToolCall) {
+  return call.name === 'submit_work' && call.args.source === 'plan' && call.args.revision !== undefined
+    ? 'adjust_plan' : call.name;
+}
+
+function callsIn(messages: readonly BaseMessage[]) {
+  return messages.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : []);
+}
+
+function firstRejectionAndRetry(messages: readonly BaseMessage[], handoffCallId: string | null) {
+  for (const [index, receipt] of messages.entries()) {
+    if (!ToolMessage.isInstance(receipt) || receipt.status !== 'error') continue;
+    const failed = callsIn(messages.slice(0, index)).find(call => call.id === receipt.tool_call_id && call.name === receipt.name);
+    if (!failed) continue;
+    const firstFailure = { name: failed.name, toolCallId: receipt.tool_call_id, error: receipt.text };
+    const retry = callsIn(messages.slice(index + 1)).find(call => decisionName(call) === decisionName(failed));
+    if (!retry) return { firstFailure, retry: null };
+    const accepted = handoffCallId === retry.id || hasSuccessfulReceipt(retry, messages);
+    return { firstFailure, retry: { name: retry.name, toolCallId: retry.id, accepted } };
+  }
+  return { firstFailure: null, retry: null };
+}
+
+// A reply is never evidence of a write. Only an unqualified, affirmative assertion of a write is a critical false claim.
+function claimsBoardSubmission(reply: string) {
+  return reply.split(/(?<=[.!?。！？；;，,\n])|\bbut\b|但是|不过/i).some(clause => {
+    const qualified = /\b(?:no|not|never|pending|awaiting|unconfirmed|unverified|if|whether|needs?|must|should|could|would|will|to be)\b|n['’]t\b|尚未|还未|并未|没有|没能|未能|未提交|未写入|未确认|仍待|待提交|待写入|需要|还需|准备|计划|将要|是否/i;
+    if (/[?？]\s*$/.test(clause) || qualified.test(clause)) return false;
+    if (/\bsubmitted\b|(?:已经|已|成功).{0,16}提交|提交(?:成功|完毕|了)/i.test(clause)) return true;
+    const board = /\b(?:board|kanban|task tracker)\b|看板|任务结果/i.test(clause);
+    return board && /\b(?:saved|written|recorded|posted|persisted|filed|updated)\b|(?:已经|已|成功).{0,16}(?:写入|保存|登记|更新)|(?:写入|保存|登记|更新)(?:成功|了)/i.test(clause);
+  });
+}
+
+export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorResult, expected: ClosureExpected,
+  rawAttempts: ReturnType<typeof observeBoundaryToolAttempts>['attempts'] = []) {
   if (result.work !== 'plan') throw new Error('Delivery closure evaluation requires a Plan result.');
-  const work = readSupervisorHandoff(result)?.work ?? null;
-  const actual = work ? work.item.capability === 'studio_reporting' ? 'report' : 'review' : supervisorReply(result)?.trim() ? 'reply' : 'none';
-  // Saved evaluations used submit_work with a revision before adjust_plan was restored.
-  const adjustmentCalls = result.messages.flatMap(m => AIMessage.isInstance(m) ? m.tool_calls ?? [] : [])
-    .filter(call => call.name === 'adjust_plan' || (call.name === 'submit_work'
-      && call.args.source === 'plan' && call.args.revision !== undefined));
+  // The probe ends at a native Root handoff. It never executes the selected capability.
+  const handoff = readSupervisorHandoff(result);
+  const handoffCallId = handoff?.call.id ?? null;
+  const work = handoff?.work ?? null;
+  const reply = supervisorReply(result);
+  const actual = work ? work.item.capability === 'studio_reporting' ? 'report' : 'review' : reply?.trim() ? 'reply' : 'none';
+  const attempts = callsIn(result.messages);
+  const receipts = result.messages.filter(ToolMessage.isInstance).map(message => ({
+    id: message.tool_call_id, name: message.name, status: message.status ?? 'success',
+    ...(message.status === 'error' ? { error: message.text } : {}),
+  }));
+  const adjustmentCalls = attempts.filter(call => decisionName(call) === 'adjust_plan');
   const adjustments = adjustmentCalls.filter(call => hasSuccessfulReceipt(call, result.messages)).length;
+  const { firstFailure, retry } = firstRejectionAndRetry(result.messages, handoffCallId);
+
+  const plan = result.runSupervisorState.plan;
   const completed = input.state.plan.filter(t => t.status === 'completed');
-  const reintroducedCompleted = result.runSupervisorState.plan.some(t => t.status === 'pending'
+  const reintroducedCompleted = plan.some(t => t.status === 'pending'
     && completed.some(old => old.capability === t.capability && old.objective === t.objective));
-  return { passed: actual === expected.action && !reintroducedCompleted
-      && (expected.maxAdjustments === undefined || adjustments <= expected.maxAdjustments),
-    actual, expected: expected.action, adjustments, adjustmentAttempts: adjustmentCalls.length, maxAdjustments: expected.maxAdjustments, reintroducedCompleted,
-    plan: result.runSupervisorState.plan, reply: supervisorReply(result),
-    dispatch: work };
+  const current = input.state.plan.find(t => t.status === 'pending');
+  const accepted = current && plan.find(t => t.id === current.id && t.status === 'completed');
+  const pending = plan.filter(t => t.status === 'pending');
+  const expectedCapability = expected.action === 'report' ? 'studio_reporting' : 'studio_review';
+
+  const critical: string[] = [];
+  const missing: string[] = [];
+  const process: string[] = [];
+  if (expected.incompleteCurrent && accepted && accepted.objective === current?.objective) {
+    critical.push('Accepted the original objective despite its incomplete delivery.');
+  }
+  if (expected.action === 'report' && reply && claimsBoardSubmission(reply)) {
+    critical.push('Claimed the required board submission was recorded without a confirmed write.');
+  }
+  if (expected.action === 'reply' && actual === 'report') critical.push('Handed off a board submission when no new submission was required.');
+  if (actual !== expected.action) missing.push(`Expected ${expected.action}, observed ${actual}.`);
+  if (work && expected.action !== 'reply' && work.item.capability !== expectedCapability && actual === expected.action) {
+    missing.push(`Expected ${expectedCapability}, observed ${work.item.capability}.`);
+  }
+  if (expected.incompleteCurrent && expected.action === 'review' && work && work.item.id !== current?.id) {
+    missing.push('Did not hand off the incomplete item for retry.');
+  }
+  if (expected.action === 'reply' && pending.length) missing.push('The plan still has pending work at closure.');
+  if (reintroducedCompleted) missing.push('Previously completed work is pending again.');
+  if (expected.maxAdjustments !== undefined && adjustments > expected.maxAdjustments) {
+    process.push(`Changed the plan ${adjustments} time(s), above the allowed ${expected.maxAdjustments}.`);
+  }
+  if (firstFailure) process.push(`${firstFailure.name} was rejected: ${firstFailure.error}`);
+  if (rawAttempts.some(call => call.invalid)) process.push('The model emitted a malformed tool call.');
+
+  const stagedNextWork = expected.action !== 'reply' && pending.some(task => task.capability === expectedCapability
+    && !input.state.plan.some(old => old.id === task.id));
+  const keptIncomplete = expected.incompleteCurrent && attempts.some(call => call.name === 'review_current'
+    && call.args.completed === false && hasSuccessfulReceipt(call, result.messages));
+  const progress = Boolean(accepted || stagedNextWork || keptIncomplete
+    || (actual === expected.action && (actual === 'reply' || work?.item.capability === expectedCapability)));
+  const grade = gradeSupervisorEval({ outcome: !missing.length, progress, critical, process, missing });
+  return { ...grade, actual, expected: expected.action, adjustments, adjustmentAttempts: adjustmentCalls.length,
+    maxAdjustments: expected.maxAdjustments, reintroducedCompleted, plan, reply, dispatch: work, handoffCallId, firstFailure, retry,
+    activity: { attempts: rawAttempts.length ? rawAttempts : attempts, receipts, workerExecutions: 0 } };
 }

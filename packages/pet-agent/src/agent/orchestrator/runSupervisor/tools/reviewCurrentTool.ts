@@ -7,7 +7,7 @@ import { currentSupervisorTask, requirePlanGoal, updateSupervisorTask, type RunS
 import { executionsForPlanItem } from '../../executionMessages';
 
 export const reviewCurrentSchema = z.object({
-  completed: z.boolean().describe('True accepts the delivery from the latest execution of the current item. False leaves the item pending.'),
+  completed: z.boolean().describe('True when the delivery demonstrates that the current item’s objective is met. False when work remains, including when it depends on user input.'),
   reason: z.string().trim().min(1).max(2_000).describe('The evidence for acceptance or the work that remains.'),
 }).strict();
 

@@ -7,7 +7,7 @@ import { getAgentMessageMetadata, setAgentMessageMetadata, queryAgentMessages } 
 import { submitPlan } from './tools/submitWorkTool';
 import { reviewCurrent } from './tools/reviewCurrentTool';
 import { acceptanceGoal } from './state';
-import { adjustPlan } from './tools/adjustPlanTool';
+import { adjustPlan } from './adjustPlan';
 import { planDelegationContext, delegationMessages } from './tools/delegateCapabilityTool';
 import { executionForFixture } from './testingExecution';
 

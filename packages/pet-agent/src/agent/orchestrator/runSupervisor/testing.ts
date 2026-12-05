@@ -14,7 +14,7 @@ import { supervisorWorkMessages } from './workMessages';
 import { createCapabilityExecutionMessage, type CapabilityExecutionResultRecord } from '../executionMessages';
 import { supervisorControlContext } from './input';
 import { submitPlan } from './tools/submitWorkTool';
-import { adjustPlan, adjustPlanSchema } from './tools/adjustPlanTool';
+import { adjustPlan, adjustPlanSchema } from './adjustPlan';
 import { reviewCurrent, reviewCurrentSchema } from './tools/reviewCurrentTool';
 import { delegateCapabilitySchema, selectedWorkSchema, submitWorkSchema, type SelectedWork } from './protocol';
 import { currentSupervisorTask, type RunSupervisorState } from './state';

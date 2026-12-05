@@ -143,7 +143,7 @@ test('the model receives separate object schemas for submission and adjustment',
   assert.deepEqual(Object.keys(adjustment.properties ?? {}).sort(), ['adjustedGoal', 'currentTask', 'reason', 'tasks']);
 });
 
-test('Supervisor accepts an optional briefing and Root accepts both older invocation shapes', () => {
+test('Supervisor and Root accept the same native delegation arguments', () => {
   const supervisor = convertToOpenAITool(createDelegateCapabilityTool({
     work: 'plan', mode: 'entry', inputId: 'input', runId: 'run', taskId: 'task', userRequest: 'Verify the change',
     state: { runId: null, goal: null, plan: [] }, messages: [],
@@ -153,10 +153,9 @@ test('Supervisor accepts an optional briefing and Root accepts both older invoca
   const root = createExecuteSelectedWorkTool({ models: { act: new FakeToolCallingModel({ toolCalls: [] }) } });
   assert.equal(supervisor.name, 'delegate_capability');
   assert.equal(root.name, supervisor.name);
+  assert.equal(root.schema, delegateCapabilitySchema);
   assert.deepEqual(root.schema.parse({}), {});
-  assert.deepEqual(root.schema.parse(delegation), delegation);
-  assert.deepEqual(root.schema.parse(selected), selected);
-  assert.equal(delegateCapabilitySchema.safeParse(selected).success, false);
+  assert.deepEqual(root.schema.parse({ briefing: selected.briefing }), { briefing: selected.briefing });
   const parameters = supervisor.parameters;
   assert.ok(parameters && 'properties' in parameters);
   assert.deepEqual(parameters.required ?? [], []);

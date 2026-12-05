@@ -1,7 +1,7 @@
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command } from '@langchain/langgraph';
 import { buildReviewStopMessage } from '../interrupt/reviewStop';
-import { delegateCapabilitySchema, legacyDelegationArgsSchema, legacySelectedWorkSchema, type CapabilityExecutionInput } from '../runSupervisor/protocol';
+import { delegateCapabilitySchema, type CapabilityExecutionInput } from '../runSupervisor/protocol';
 import { identity } from '../runSupervisor/controlContext';
 import type { OrchestratorStateType } from '../state';
 import { createCapabilityExecutor, type CapabilityExecutionOptions } from '../capabilityExecution';
@@ -73,7 +73,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     } });
   }, {
     name: DELEGATE_CAPABILITY_TOOL_NAME,
-    schema: delegateCapabilitySchema.or(legacyDelegationArgsSchema).or(legacySelectedWorkSchema), verboseParsingErrors: true,
+    schema: delegateCapabilitySchema, verboseParsingErrors: true,
     description: 'Execute the work selected by Supervisor.',
   });
 }

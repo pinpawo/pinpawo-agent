@@ -219,8 +219,10 @@ export function capabilityResultMessage(state: Pick<OrchestratorStateType, 'runI
   call: { id: string; workItemId: string; independent?: true; delegationId: string; capability: string; task: string; briefing?: string },
   result: { status: string; delivery: unknown }) {
   const { id, ...input } = call;
-  return createCapabilityExecutionMessage({ callId: id, goal: state.runPendingDelegation?.goal,
-    execution: { ...input, briefing: input.briefing ?? state.runPendingDelegation?.briefing ?? 'Execute the current objective.' },
+  const pending = state.runPendingDelegation;
+  if (!pending) throw new Error('A fixture result requires a pending delegation.');
+  return createCapabilityExecutionMessage({ callId: id, goal: pending.goal,
+    execution: { ...input, briefing: input.briefing ?? pending.briefing },
     result: result as CapabilityExecutionResultRecord,
     metadata: { runId: state.runId, taskId: state.taskId } });
 }

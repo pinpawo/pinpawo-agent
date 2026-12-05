@@ -25,21 +25,12 @@ test('a private handoff is valid only for the current native request, run and ta
   }
   assert.equal(readDelegationHandoff({ ...state, runPendingDelegation: handoff }, 'another-call'), null);
   assert.equal(readDelegationHandoff({ ...state, messages: [request(args)], runPendingDelegation: handoff }, toolCallId), null);
+  const privateAttempt = setAgentMessageMetadata(request({}), { ...scope, lane: 'supervisor' });
+  assert.equal(readDelegationHandoff({ ...state, messages: [privateAttempt], runPendingDelegation: handoff }, toolCallId), null);
 });
 
-test('a prior two-field native request requires its matching partial handoff', () => {
-  const state = { ...scope, messages: [request(args)] };
+test('work is resolved only from a complete handoff in Root state', () => {
   const partial = { ...scope, toolCallId, goal: work.goal, origin: work.origin };
-  assert.deepEqual(readDelegationHandoff({ ...state, runPendingDelegation: partial }, toolCallId), work);
-  assert.equal(readDelegationHandoff(state, toolCallId), null);
-  assert.equal(readDelegationHandoff({ ...state, messages: [request({})], runPendingDelegation: partial }, toolCallId), null);
-});
-
-test('only a previously accepted full native request can supply a legacy handoff', () => {
-  const message = request(work);
-  assert.deepEqual(readDelegationHandoff({ ...scope, messages: [message] }, toolCallId), work);
-  assert.equal(readDelegationHandoff({ ...scope, messages: [message], runPendingDelegation: {} }, toolCallId), null);
-  assert.equal(readDelegationHandoff({ ...scope, runId: 'other-run', messages: [message] }, toolCallId), null);
-  const privateAttempt = setAgentMessageMetadata(new AIMessage(message), { ...scope, lane: 'supervisor' });
-  assert.equal(readDelegationHandoff({ ...scope, messages: [privateAttempt] }, toolCallId), null);
+  assert.equal(readDelegationHandoff({ ...scope, messages: [request(args)], runPendingDelegation: partial }, toolCallId), null);
+  assert.equal(readDelegationHandoff({ ...scope, messages: [request(work)] }, toolCallId), null);
 });

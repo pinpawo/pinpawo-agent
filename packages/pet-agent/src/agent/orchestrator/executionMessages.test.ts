@@ -31,10 +31,6 @@ function invocation(args: Record<string, unknown> = {},
   }] }), requestMetadata);
 }
 
-function historicalArgs(source: 'plan' | 'independent' = 'plan') {
-  return { ...work, goal: 'Earlier confirmed work goal.', origin: { source } };
-}
-
 test('delegation records round-trip the trusted goal, current result and native call identity', () => {
   const message = createCapabilityExecutionMessage({ callId: 'call', execution, result, metadata, goal });
   assert.deepEqual(JSON.parse(message.content as string), result);
@@ -45,6 +41,8 @@ test('delegation records round-trip the trusted goal, current result and native 
   assert.deepEqual(record.result, result);
   assert.equal(record.goal, goal);
   const request = invocation({ briefing: execution.briefing });
+  const otherCall = createCapabilityExecutionMessage({ callId: 'other-call', execution, result, metadata, goal });
+  assert.deepEqual(readCapabilityExecutions([request, otherCall]), []);
   const [settled] = readCapabilityExecutions([request, message]);
   assert.equal(settled.call.id, 'call');
   assert.deepEqual(settled.call.args, { briefing: execution.briefing });
@@ -73,9 +71,7 @@ test('executed work can have an empty internal briefing even when the native cal
   assert.deepEqual(settled.work, { ...work, briefing: '' });
 });
 
-test('settled work checks historical item identity and current request scope', () => {
-  const otherItem = createCapabilityExecutionMessage({ callId: 'call', execution: { ...execution, workItemId: 'another-item' }, result, metadata, goal });
-  assert.throws(() => readCapabilityExecutions([invocation(work, metadata), otherItem]), /work item or origin does not match its call/);
+test('settled work validates request and delivery scope', () => {
   const otherTask = createCapabilityExecutionMessage({ callId: 'call', execution, result,
     metadata: { ...metadata, taskId: 'another-task' }, goal });
   assert.throws(() => readCapabilityExecutions([invocation(), otherTask]), /task does not match its call/);
@@ -88,32 +84,20 @@ test('settled work checks historical item identity and current request scope', (
   assert.deepEqual(readCapabilityExecutions([invocation(), otherRun]), []);
 });
 
-test('historical accepted calls supply a missing goal and still agree with their receipt on origin', () => {
-  const oldReceipt = createCapabilityExecutionMessage({ callId: 'call', execution, result, metadata });
-  const newReceipt = createCapabilityExecutionMessage({ callId: 'call', execution, result, metadata, goal });
-  const oldArgs = historicalArgs();
-  assert.deepEqual(readCapabilityExecutions([invocation(oldArgs, metadata), oldReceipt])[0]?.work, work);
-  assert.equal(readCapabilityExecutions([invocation(oldArgs, metadata), oldReceipt])[0]?.goal, oldArgs.goal);
-  assert.equal(readCapabilityExecutions([invocation(oldArgs, metadata), newReceipt])[0]?.goal, goal);
-  assert.deepEqual(readCapabilityExecutions([invocation(work, metadata), newReceipt])[0]?.work, work);
-  assert.throws(() => readCapabilityExecutions([invocation({ ...oldArgs, dispatch: true }), newReceipt]), /work item or origin does not match its call/);
-  assert.throws(() => readCapabilityExecutions([invocation(historicalArgs('independent')), oldReceipt]), /work item or origin does not match its call/);
-  assert.throws(() => readCapabilityExecutions([invocation(work, metadata), oldReceipt]), /receipt does not record the work goal/);
-  assert.throws(() => readCapabilityExecutions([invocation(), oldReceipt]), /receipt does not record the work goal/);
-});
-
 test('Plan evidence requires the current request and receipt shapes', () => {
   const { workItemId, ...facts } = execution;
   const legacyExecution = { ...facts, planItemId: workItemId };
   const oldReceipt = setAgentMessageMetadata(new ToolMessage({ name: 'delegate_capability', tool_call_id: 'call',
-    content: JSON.stringify(result), status: 'success', artifact: { kind: 'executed', execution: legacyExecution, result } }), metadata);
+    content: JSON.stringify(result), status: 'success', artifact: { kind: 'executed', execution: legacyExecution, result, goal } }), metadata);
   assert.throws(() => readCapabilityExecutions([invocation({ briefing: execution.briefing }), oldReceipt]), /artifact is not an execution record/);
   const oldRejection = setAgentMessageMetadata(new ToolMessage({ name: 'delegate_capability', tool_call_id: 'call',
-    content: 'Capability unavailable.', status: 'error', artifact: { kind: 'rejected' } }), metadata);
+    content: 'Capability unavailable.', status: 'error', artifact: { kind: 'rejected', goal } }), metadata);
   assert.throws(() => readCapabilityExecutions([invocation(), oldRejection]), /artifact is not an execution record/);
   const receipt = createCapabilityExecutionMessage({ callId: 'call', execution, result, metadata, goal });
   assert.throws(() => readCapabilityExecutions([invocation({ briefing: execution.briefing }, metadata), receipt]), /request was not sent by Supervisor/);
-  assert.throws(() => readCapabilityExecutions([invocation({ briefing: ' ' }), receipt]), /work item or origin does not match its call/);
+  for (const args of [{ briefing: ' ' }, work]) {
+    assert.throws(() => readCapabilityExecutions([invocation(args), receipt]), /Corrupted delegate_capability record/);
+  }
 });
 
 test('rejected independent work settles its item without becoming execution evidence', () => {
@@ -128,15 +112,8 @@ test('rejected independent work settles its item without becoming execution evid
   assert.equal(pair?.goal, goal);
   assert.equal(Object.hasOwn(pair, 'work'), false);
   assert.deepEqual(readCapabilityExecutions(messages), []);
-  const oldArgs = historicalArgs('independent');
-  const oldReceipt = createRejectedCapabilityExecutionMessage({ callId: 'call', workItemId: execution.workItemId,
-    content: 'Capability unavailable.', metadata, independent: true });
-  assert.equal(readCapabilityExecutionPairs([invocation(oldArgs), oldReceipt])[0]?.goal, oldArgs.goal);
   assert.equal(currentIndependentReceipt(messages, 'another-run', 'task'), undefined);
   assert.throws(() => currentIndependentReceipt([message], 'run', 'task'), /no matching current request/);
-  const mismatched = createRejectedCapabilityExecutionMessage({ callId: 'call', workItemId: 'another-item',
-    content: 'Capability unavailable.', metadata, independent: true, goal });
-  assert.throws(() => currentIndependentReceipt([invocation(work), mismatched], 'run', 'task'), /work item or origin does not match its call/);
 });
 
 test('execution records reject malformed fields and unknown result properties', () => {
@@ -144,7 +121,28 @@ test('execution records reject malformed fields and unknown result properties', 
     { ...result, delivery: { ...result.delivery, text: ' ' } },
     { ...result, unexpected: true }]) {
     const message = new ToolMessage({ name: 'delegate_capability', tool_call_id: 'call', status: 'success',
-      content: 'Invalid.', artifact: { kind: 'executed', execution, result: invalid } });
+      content: 'Invalid.', artifact: { kind: 'executed', execution, result: invalid, goal } });
     assert.throws(() => readCapabilityExecutionRecord(message), /Corrupted delegate_capability record/);
   }
+});
+
+test('executed and rejected receipts require an explicit work goal in the artifact', () => {
+  const messages = [
+    new ToolMessage({ name: 'delegate_capability', tool_call_id: 'call', status: 'success', content: JSON.stringify(result),
+      artifact: { kind: 'executed', execution, result } }),
+    new ToolMessage({ name: 'delegate_capability', tool_call_id: 'call', status: 'error', content: 'Capability unavailable.',
+      artifact: { kind: 'rejected', workItemId: execution.workItemId } }),
+  ];
+  for (const message of messages) {
+    assert.throws(() => readCapabilityExecutionRecord(message), /artifact is not an execution record/);
+  }
+});
+
+test('an error receipt for missing delivery still pairs with the execution', () => {
+  const missing = { status: 'missing_deliverable' as const, delivery: null };
+  const message = createCapabilityExecutionMessage({ callId: 'call', execution, result: missing, metadata, goal });
+  assert.equal(message.status, 'error');
+  const [settled] = readCapabilityExecutions([invocation(), message]);
+  assert.deepEqual(settled.result, missing);
+  assert.equal(settled.goal, goal);
 });

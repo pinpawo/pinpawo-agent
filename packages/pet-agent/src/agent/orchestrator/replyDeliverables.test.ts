@@ -30,11 +30,10 @@ function execution(id: string, workItemId: string, uri: string, options: {
 } = {}): BaseMessage[] {
   const { runId = 'run', taskId = 'task', independent, status = 'returned' } = options;
   const metadata = { runId, taskId };
-  return [setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{ id, name: 'delegate_capability', args: {
-    item: { id: workItemId, capability: 'general', objective: 'Write report' },
-    goal: 'Write report', briefing: 'Prepare it', origin: { source: independent ? 'independent' : 'plan' },
-  } }] }), metadata),
-    createCapabilityExecutionMessage({ callId: id, metadata,
+  return [setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
+    id, name: 'delegate_capability', args: independent ? {} : { briefing: 'Prepare it' },
+  }] }), { ...metadata, source: 'supervisor' }),
+    createCapabilityExecutionMessage({ callId: id, metadata, goal: 'Write report',
       execution: { workItemId, delegationId: id, capability: 'general', task: 'Write report', briefing: 'Prepare it',
         ...(independent && { independent }) },
       result: { status, deliverables: [{ uri }], delivery: status === 'returned'

@@ -88,20 +88,7 @@ test('native pending handoff marks only its matching plan item active, including
     } })?.items.map(item => item.status), ['pending', 'pending']);
   }
 
-  const oldState = { ...state, runPendingDelegation: null };
-  const oldItemCall = new AIMessage({ content: '', additional_kwargs: { pinpawo: { runId: 'run', taskId: 'trace', source: 'supervisor' } },
-    tool_calls: [{ id: 'call:a', name: 'delegate_capability', args: { item, briefing: 'Plan' } }] });
-  assert.deepEqual(projectCurrentPlan({ ...oldState, messages: [oldItemCall], runPendingDelegation: identity })?.items.map(item => item.status),
-    ['active', 'pending']);
-  const oldCall = { id: 'call:a', name: 'delegate_capability', args: {
-    item: { id: 'a', capability: 'general', objective: 'Inspect' }, briefing: 'Plan', goal: 'Deliver work', origin: { source: 'plan' },
-  } };
-  const trusted = new AIMessage({ content: '', additional_kwargs: { pinpawo: { runId: 'run', taskId: 'trace', source: 'supervisor' } },
-    tool_calls: [oldCall] });
-  assert.deepEqual(projectCurrentPlan({ ...oldState, messages: [trusted] })?.items.map(item => item.status), ['active', 'pending']);
-  const untrusted = new AIMessage({ content: '', additional_kwargs: { pinpawo: { runId: 'run', taskId: 'trace' } }, tool_calls: [oldCall] });
-  assert.deepEqual(projectCurrentPlan({ ...oldState, messages: [untrusted] })?.items.map(item => item.status), ['pending', 'pending']);
-  const legacy = new AIMessage({ content: '', additional_kwargs: { pinpawo: { runId: 'run', taskId: 'trace', source: 'supervisor' } },
-    tool_calls: [{ id: 'legacy', name: 'delegate_capability', args: { briefing: 'Inspect the current plan item.' } }] });
-  assert.deepEqual(projectCurrentPlan({ ...oldState, messages: [legacy] })?.items.map(item => item.status), ['pending', 'pending']);
+  const untrusted = new AIMessage({ content: '', additional_kwargs: { pinpawo: { runId: 'run', taskId: 'trace' } },
+    tool_calls: [{ id: 'call:a', name: 'delegate_capability', args: { briefing: 'Plan' } }] });
+  assert.deepEqual(projectCurrentPlan({ ...state, messages: [untrusted] })?.items.map(item => item.status), ['pending', 'pending']);
 });

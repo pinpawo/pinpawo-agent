@@ -10,20 +10,23 @@ import type { CapabilityExecutionInput } from '../agent/orchestrator/runSupervis
 type LegacyPlanExecution = Omit<CapabilityExecutionInput, 'workItemId' | 'independent'> & { planItemId: string };
 
 /** Older test callers supplied the plan identity under its previous name. */
-export function createCapabilityExecutionMessage(params: Omit<Parameters<typeof executedMessage>[0], 'execution'> & {
+export function createCapabilityExecutionMessage(params: Omit<Parameters<typeof executedMessage>[0], 'execution' | 'goal'> & {
   execution: CapabilityExecutionInput | LegacyPlanExecution;
+  goal?: string;
 }) {
+  const goal = params.goal ?? params.execution.task;
   if ('planItemId' in params.execution) {
     const { planItemId, ...execution } = params.execution;
-    return executedMessage({ ...params, execution: { ...execution, workItemId: planItemId } });
+    return executedMessage({ ...params, goal, execution: { ...execution, workItemId: planItemId } });
   }
-  return executedMessage({ ...params, execution: params.execution });
+  return executedMessage({ ...params, goal, execution: params.execution });
 }
 
-export function createRejectedCapabilityExecutionMessage(params: Omit<Parameters<typeof rejectedMessage>[0], 'workItemId'> & {
+export function createRejectedCapabilityExecutionMessage(params: Omit<Parameters<typeof rejectedMessage>[0], 'workItemId' | 'goal'> & {
   workItemId?: string;
+  goal?: string;
 }) {
-  return rejectedMessage({ ...params, workItemId: params.workItemId ?? params.callId });
+  return rejectedMessage({ ...params, workItemId: params.workItemId ?? params.callId, goal: params.goal ?? 'Fixture task' });
 }
 
 /** Native Capability result fixture; pair it with a call before using as main history. */
@@ -58,16 +61,11 @@ export function withDeliveryCalls(messages: BaseMessage[]): BaseMessage[] {
   return messages.flatMap(message => {
     if (!ToolMessage.isInstance(message) || message.name !== 'delegate_capability' || ids.has(message.tool_call_id)) return [message];
     const record = message.artifact == null ? null : readCapabilityExecutionRecord(message);
-    let args: Record<string, unknown> = { briefing: 'Fixture plan' };
-    if (record) {
-      const { workItemId, independent, capability, task, briefing } = record.kind === 'executed'
-        ? record.execution : { ...record, capability: 'fixture', task: 'Fixture task', briefing: 'Fixture plan' };
-      args = { item: { id: workItemId, capability, objective: task }, goal: task, briefing,
-        origin: { source: independent ? 'independent' : 'plan' } };
-    }
+    const briefing = record?.kind === 'executed' ? record.execution.briefing : 'Fixture plan';
+    const args = briefing ? { briefing } : {};
     const request = setAgentMessageMetadata(new AIMessage({ id: `request:${message.id ?? message.tool_call_id}`, content: '',
       tool_calls: [{ id: message.tool_call_id, name: message.name, args }],
-    }), getAgentMessageMetadata(message));
+    }), { ...getAgentMessageMetadata(message), source: 'supervisor' });
     return [request, message];
   });
 }

@@ -16,20 +16,33 @@ test('public execution fixtures retain the work identity supplied by earlier Pla
     const [pair] = readCapabilityExecutionPairs(withDeliveryCalls([message]));
     assert.ok(pair.record.kind === 'executed');
     assert.equal(pair.record.execution.workItemId, id);
-    assert.equal(pair.call.args.item.id, id);
+    assert.deepEqual(pair.call.args, { briefing: pair.record.execution.briefing });
+    assert.equal(pair.metadata.source, 'supervisor');
+    assert.equal(pair.record.goal, pair.record.execution.task);
   }
+});
+
+test('an empty execution briefing yields empty native arguments and preserves an explicit execution goal', () => {
+  const message = createCapabilityExecutionMessage({ callId: 'call', goal: 'Finish the audit.', metadata: { runId: 'run', taskId: 'trace' },
+    execution: { workItemId: 'item', delegationId: 'delegation', capability: 'general', task: 'Inspect.', briefing: '' },
+    result: { status: 'missing_deliverable', delivery: null } });
+  const [pair] = readCapabilityExecutionPairs(withDeliveryCalls([message]));
+  assert.deepEqual(pair.call.args, {});
+  assert.equal(pair.record.goal, 'Finish the audit.');
 });
 
 test('public fixtures pair rejected and bare delegate receipts without a supplied request', () => {
   const metadata = { runId: 'run', taskId: 'trace' };
   const rejected = createRejectedCapabilityExecutionMessage({ callId: 'call', content: 'Unavailable.', metadata });
   const explicit = createRejectedCapabilityExecutionMessage({ callId: 'other', workItemId: 'independent-item',
-    independent: true, content: 'Unavailable.', metadata });
+    independent: true, goal: 'Independent goal.', content: 'Unavailable.', metadata });
   for (const [message, id] of [[rejected, 'call'], [explicit, 'independent-item']] as const) {
     const [pair] = readCapabilityExecutionPairs(withDeliveryCalls([message]));
     assert.ok(pair.record.kind === 'rejected');
     assert.equal(pair.record.workItemId, id);
     assert.equal(pair.resultMessage, message);
+    assert.equal(pair.record.goal, message === explicit ? 'Independent goal.' : 'Fixture task');
+    assert.equal(pair.metadata.source, 'supervisor');
   }
   const bare = new ToolMessage({ name: 'delegate_capability', tool_call_id: 'bare', content: 'Recorded.' });
   const [request, result] = withDeliveryCalls([bare]);

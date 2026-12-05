@@ -23,7 +23,6 @@ import { supervisorWorkMessages } from './workMessages';
 import { supervisorControlContext } from './input';
 import { buildWorkProgress, hasPlanConfirmation, renderWorkProgress } from './workProgress';
 import { currentSupervisorTask, supervisorAgentStateSchema, type SupervisorAgentState } from './state';
-import { projectLegacyDelegation } from './legacyDelegationHistory';
 
 /**
  * Graph steps, roughly 20 model turns. A healthy invocation uses 2-6 turns; this
@@ -102,12 +101,12 @@ export function createRunSupervisorAgent(params: {
             stateSchema: supervisorAgentStateSchema,
             wrapModelCall: (request, handler) => {
               const { runSupervisorState: plan, independentWork } = request.state as typeof request.state & SupervisorAgentState;
-              const messages = request.messages.map(projectLegacyDelegation);
+              const { messages } = request;
               if (independentWork || !plan || plan.runId !== input.runId || hasPlanConfirmation(messages, plan)) {
-                return handler({ ...request, messages });
+                return handler(request);
               }
               const current = currentSupervisorTask(plan);
-              if (!current) return handler({ ...request, messages });
+              if (!current) return handler(request);
               const { id, capability, objective } = current;
               const facts = new HumanMessage({
                 id: `supervisor-current-work:${input.runId}:${input.inputId}`,

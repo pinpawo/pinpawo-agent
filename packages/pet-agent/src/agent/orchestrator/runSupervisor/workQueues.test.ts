@@ -3,11 +3,11 @@ import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { tool } from '@langchain/core/tools';
-import { Command, MemorySaver, START, StateGraph, StateSchema } from '@langchain/langgraph';
+import { Command, MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { defineInstructionDocument } from '../../../types/capability';
-import { queryAgentMessages, setAgentMessageMetadata } from '../../messages';
+import { queryAgentMessages } from '../../messages';
 import { readCapabilityExecutionRecord, readCapabilityExecutions } from '../executionMessages';
 import { readPendingInterrupt } from '../interrupt';
 import { readReplyDeliverables } from '../replyDeliverables';
@@ -517,89 +517,6 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
     assert.equal(supervisor.seen.length, preparation.length);
     assert.deepEqual(readReplyDeliverables(output.messages.at(-1)), []);
   }
-});
-
-for (const format of ['full call', 'partial handoff'] as const) test(`a legacy ${format} resumes Once approval and replays in the public schema`, async () => {
-  let executions = 0;
-  const verify = tool(() => { executions += 1; return 'Verified.'; }, {
-    name: 'verify_finding', description: 'Verify finding', schema: z.object({}),
-  });
-  const registry = compileAgentRegistry({
-    toolkits: [{
-      name: 'reviewed', description: 'Reviewed work',
-      tools: [{ tool: verify, review: { request: () => buildReviewSpec({
-        view: { kind: 'plain', body: 'Verify this finding?' },
-        options: [
-          { id: 'approve', label: 'Approve', decision: { type: 'approve' } },
-          { id: 'reject', label: 'Reject', decision: { type: 'reject' } },
-        ],
-      }) } }],
-    }],
-    capabilities: [{
-      name: work.capability, description: 'Verification', uses: ['reviewed'],
-      instructions: defineInstructionDocument({ content: 'Verify.' }),
-    }],
-  });
-  const { runPendingDelegation: _notInLegacyState, ...input } = buildOrchestratorRunInput([new HumanMessage(request)]);
-  const nativeId = 'legacy-once';
-  const submitted = submittedWork(workItemId(input.runId, 'legacy-submit'), work);
-  const context = { goal: request, origin: { source: 'independent' } };
-  const legacyWork = format === 'full call' ? { ...submitted, ...context } : submitted;
-  const partialHandoff = format === 'partial handoff'
-    ? { runId: input.runId, taskId: input.taskId, toolCallId: nativeId, ...context }
-    : null;
-  const legacyCall = setAgentMessageMetadata(call('delegate_capability', legacyWork, nativeId), {
-    source: 'supervisor', runId: input.runId, taskId: input.taskId,
-  });
-  // Start with each historical handoff shape before the current Capability node.
-  const legacyHandoff = new StateGraph(new StateSchema({}))
-    .addNode('legacyHandoff', () => new Command({ graph: Command.PARENT, goto: 'capability', update: {
-      messages: [legacyCall], ...(partialHandoff && { runPendingDelegation: partialHandoff }),
-    } }))
-    .addEdge(START, 'legacyHandoff')
-    .compile();
-  const supervisor = new Model([new AIMessage('Verified after reloading.')]);
-  const executor = new Model([call('verify_finding', {}, 'legacy-check'), new AIMessage('Evidence verified.')]);
-  const config = {
-    models: { act: supervisor, answer: new Model([]), subagent: executor },
-    checkpoint: new MemorySaver(),
-  };
-  const graph = createOrchestratorGraph({ ...config, runSupervisorRunner: { async invoke(_input, options) {
-    await legacyHandoff.invoke({}, options);
-    throw new Error('Expected the legacy native handoff.');
-  } } });
-  const options = { configurable: { thread_id: `once-legacy-approval-${format}`, registry,
-    reviewCapabilities: { humanReview: true, sessionAuthorization: false },
-    globalReviewPolicy: { mode: 'require_authorization' } } };
-  await graph.updateState(options, { ...input, runUserRequest: request, runSupervisorState: structuredClone(oldPlan) }, 'delegationBoundary');
-  await graph.invoke(null, options);
-  const paused = await graph.getState(options);
-  assert.deepEqual(paused.values.runPendingDelegation ?? null, partialHandoff);
-  assert.equal(executions, 0);
-  const review = readPendingInterrupt(paused);
-  assert.ok(review);
-  const before = delegationRequest(paused.values.messages, nativeId);
-  assert.deepEqual(before.tool_calls?.[0]?.args, legacyWork);
-
-  const output = await createOrchestratorGraph(config).invoke(new Command({
-    resume: { [review.interruptId]: { decisions: [{ reviewId: 'tool-review:verify_finding:legacy-check', selectedOptionId: 'approve' }] } },
-  }), options);
-  assert.equal(executions, 1);
-  assert.equal(output.runPendingDelegation, null);
-  assert.deepEqual(output.runSupervisorState, oldPlan);
-  assert.equal(output.messages.at(-1)?.text, 'Verified after reloading.');
-  const canonical = delegationRequest(output.messages, nativeId);
-  assert.deepEqual(canonical.toDict(), before.toDict());
-  const replayed = delegationRequest(supervisor.seen[0], nativeId);
-  assert.equal(replayed.id, canonical.id);
-  assert.deepEqual(replayed.tool_calls?.[0]?.args, { briefing: submitted.briefing });
-  const executionsRecorded = readCapabilityExecutions(output.messages);
-  assert.equal(executionsRecorded.length, 1);
-  const [execution] = executionsRecorded;
-  assert.equal(execution.call.id, nativeId);
-  assert.equal(execution.goal, request);
-  assert.equal(execution.execution.independent, true);
-  assert.equal(execution.execution.workItemId, submitted.item.id);
 });
 
 for (const resume of ['missing-delivery', 'capability-unavailable'] as const) test(`Once: ${resume} preserves the old plan and returns a paired failure`, async () => {

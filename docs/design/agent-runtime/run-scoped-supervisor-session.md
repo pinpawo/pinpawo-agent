@@ -55,7 +55,7 @@ type RunSupervisorState = {
 };
 ```
 
-原生调用携带工作项和 briefing。Root 的私有交接字段只保存本次调用身份、目标与来源，配对回执的 artifact 保存已结算的执行事实。
+原生 `delegate_capability` 调用的参数是 `{ briefing?: string }`。Supervisor 将选中的工作项、实际执行的 briefing、目标和来源写入 Root 的私有交接快照，并绑定本次调用身份。执行结束后，配对回执的 artifact 保存执行事实。
 
 删除独立 active delegation 不等于删除执行身份和进度。计划任务使用稳定 ID，以及
 `pending / completed / superseded` 业务进度，明确尚未验收、已验收或被替换。
@@ -247,7 +247,7 @@ Root:      原生 Command 提交最终计划 + 消息
 Root 提交后沿用现有 checkpoint / Capability interrupt 恢复，不重放已提交的执行副作用。
 delegation 交接只接受 delegate_capability 协议，回复只读取 Supervisor 的自然 AIMessage。
 Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后的会话与 v6 隔离，旧目录保留在原处。
-原生审批暂停时，checkpoint 保留这次调用和私有交接快照。恢复时，Root 对齐 `runId`、`taskId` 和 `toolCallId` 后按原快照继续执行。结算时，结果 artifact 记录实际工单、briefing、`goal` 和区分来源的 `independent` 标记，同时清空私有交接字段。原有 v7 checkpoint 中已接纳的四字段调用，或已有匹配私有交接的 `{ item, briefing }` 调用，仍可读取和恢复。
+原生审批暂停时，checkpoint 保存这次调用和完整的 `runPendingDelegation`。恢复时，Root 校验原生参数，并核对调用与快照的 `runId`、`taskId` 和 `toolCallId`。三者匹配后，Root 使用原快照继续执行。结算时，结果 artifact 记录实际工单、briefing、`goal` 和区分来源的 `independent` 标记，同时清空私有交接字段。
 
 执行前拒绝和终止错误也清空交接字段。外层取消如果打断了结算，Host 仍只恢复已经存在的原生审批。新 run 经 Entry 开始时会重置该字段。
 
@@ -271,7 +271,7 @@ Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后�
 }
 ```
 
-没有补充时可传 `{}`。Root 历史和 checkpoint 保存模型发出的原生参数。旧调用在模型视图中只保留原 briefing，保存的原生调用与回执仍用同一 ID 配对。[委派与交接](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool.ts)
+没有补充时可传 `{}`。Root 历史和 checkpoint 保存模型发出的原生调用。后续模型请求沿用这条调用的参数，回执通过同一 `toolCallId` 与它配对。[委派与交接](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool.ts)
 
 本地适配器测试通过模拟响应，检查从 A 的空参数委派推进到使用 A 回执的 B 委派。测试核对原参数、原生调用 ID、执行工单及回执。Mac mini 上的真实模型表现需另行验证。[适配器回归测试](../../../tests/agent-evals/src/supervisor-provider-replay.test.ts)
 
@@ -346,7 +346,7 @@ messages 的摘要或保留选择。Capability 消息压缩留在子图的 names
   检查模型轮数、attempt 预算和图步数，避免额外路由耗尽递归限制。
 - Capability 返回不改业务计划；缺失交付返回错误 ToolMessage 后可由 Supervisor 重试，
   最新失败不能被旧成功结果掩盖，授权与产物事实仍独立提交。
-- 当前拓扑内恢复正确。兼容上文列出的两种 v7 native 调用形状，原 checkpoint 原样读取。
+- 原生审批恢复时，Root 只执行与完整交接快照匹配的委派调用。缺少快照或调用身份不匹配时，Capability 不启动。
 
 [工作消息测试](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages.test.ts)
 覆盖控制校验、单次委派配对和计划推进；

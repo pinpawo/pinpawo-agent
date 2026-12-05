@@ -1,5 +1,4 @@
-import { createCapabilityExecutionMessage } from '@pinpawo/pet-agent/testing';
-import { createDeliveryResult, withDeliveryCalls } from '../../../../packages/pet-agent/src/testing/capabilityDelivery';
+import { createCapabilityExecutionMessage, createDeliveryResult, withDeliveryCalls } from '@pinpawo/pet-agent/testing';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from '@langchain/core/messages';
@@ -38,8 +37,7 @@ test('readTuiCheckpointMessages keeps visible conversation and delegations witho
   assert.deepEqual(messages, [
     { role: 'user', text: 'hello', createdAt: '2026-06-01T01:00:00.000Z' },
     { id: 'request:call:delivery-1', role: 'assistant', text: '', createdAt: '2026-06-01T01:00:00.000Z', runId: 'run-1', toolCalls: [{ id: 'call:delivery-1',
-      name: 'delegate_capability', args: { item: { id: 'delegation-1', capability: 'general', objective: 'Close issue' },
-        goal: 'Close issue', briefing: 'Fixture plan', origin: { source: 'plan' } }, status: 'completed' }] },
+      name: 'delegate_capability', args: { briefing: 'Fixture plan' }, status: 'completed' }] },
     { role: 'assistant', text: 'assistant reply', createdAt: '2026-06-01T01:00:01.000Z' },
   ]);
 });
@@ -48,8 +46,7 @@ test('readTuiCheckpointMessages hides paired, private and unmatched Capability d
   const execution = { workItemId: 'task-1', delegationId: 'delegation-1', capability: 'general',
     task: 'Inspect files', briefing: 'Execute the confirmed task.' };
   const metadata = { runId: 'run-1', taskId: 'trace-1' };
-  const args = { item: { id: execution.workItemId, capability: execution.capability, objective: execution.task },
-    goal: 'Inspect files', briefing: execution.briefing, origin: { source: 'plan' } };
+  const args = { briefing: execution.briefing };
   const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
     id: 'dispatch-1', name: 'delegate_capability', args,
   }] }), { ...metadata, source: 'supervisor' });

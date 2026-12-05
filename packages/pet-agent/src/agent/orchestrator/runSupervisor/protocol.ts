@@ -87,14 +87,6 @@ export const pendingDelegationSchema = selectedWorkSchema.extend({
 });
 export type PendingDelegation = z.infer<typeof pendingDelegationSchema>;
 
-export const legacyDelegationArgsSchema = selectedWorkSchema.pick({ item: true }).extend({ briefing: briefingSchema });
-export const legacySelectedWorkSchema = selectedWorkSchema.extend({ briefing: briefingSchema });
-
-/** The oldest accepted native calls carried the entire trusted handoff in their args. */
-export function readLegacySelectedWork(args: unknown) {
-  return legacySelectedWorkSchema.safeParse(args).data;
-}
-
 export const capabilityExecutionSnapshotSchema = z.object({
   workItemId: z.string().min(1),
   independent: z.literal(true).optional(),

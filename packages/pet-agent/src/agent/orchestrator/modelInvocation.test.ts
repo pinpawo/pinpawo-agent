@@ -15,6 +15,7 @@ import { createAgent, createMiddleware } from 'langchain';
 import { z } from 'zod';
 import { createSubagent } from '../../subagent/createSubagent';
 import { markToolResultAttachment } from '../messages';
+import { readCapabilityExecutionRecord } from './executionMessages';
 
 import {
   assignToolCallIds,
@@ -68,11 +69,14 @@ test('direct invocation keeps system ownership separate and projects Agent messa
   assert.equal(invoked[0], systemMessage);
   const request = invoked.find(message => AIMessage.isInstance(message) && message.tool_calls?.[0]?.id === accepted.tool_call_id);
   assert.ok(AIMessage.isInstance(request));
-  assert.deepEqual(request.tool_calls?.[0].args.item, { id: 'inspect-history', capability: 'explore', objective: '检查历史实现' });
+  assert.deepEqual(request.tool_calls?.[0].args, { briefing: 'Fixture plan' });
   const projected = invoked.find((message) => message.id === accepted.id);
   assert.ok(projected);
   assert.equal(projected, accepted);
   assert.ok(ToolMessage.isInstance(projected));
+  const record = readCapabilityExecutionRecord(projected);
+  assert.ok(record?.kind === 'executed');
+  assert.partialDeepStrictEqual(record.execution, { workItemId: 'inspect-history', capability: 'explore', task: '检查历史实现' });
   assert.equal(JSON.parse(projected.text).delivery.text, '历史实现已检查。');
 
 });
@@ -108,8 +112,7 @@ test('direct invocation repairs invalid tool protocol before the model call', as
 test('Agent invocation applies after earlier middleware without mutating state', async () => {
   const call = new AIMessage({ id: 'call', content: '',
     tool_calls: [{ name: 'delegate_capability', id: 'execution', args: {
-      item: { id: 'item-1', capability: 'general', objective: 'Inspect the change.' },
-      goal: 'Verify the change.', briefing: 'Inspect the change and return evidence.', origin: { source: 'plan' },
+      briefing: 'Inspect the change and return evidence.',
     } }] });
   const delivery = new ToolMessage({ id: 'delivery', name: 'delegate_capability',
     tool_call_id: 'execution', content: 'Execution evidence' });

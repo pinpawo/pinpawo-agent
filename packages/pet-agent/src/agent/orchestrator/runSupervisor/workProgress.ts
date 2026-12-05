@@ -69,10 +69,14 @@ export function buildWorkProgress({ plan, messages, runId, taskId }: {
   };
 }
 
+export function renderCurrentWorkItem({ capability, objective }: ItemDescription): string {
+  return `Current item (${capability}): ${objective}`;
+}
+
 export function renderWorkProgress(progress: WorkProgress): string {
   const { total, accepted, executed, awaitingAcceptance, current, remaining } = progress;
   const lines = [`Work progress at this handoff: ${accepted} of ${total} accepted, ${executed} executed, ${awaitingAcceptance} awaiting acceptance.`];
-  if (current) lines.push(`Current item (${current.capability}): ${current.objective}`);
+  if (current) lines.push(renderCurrentWorkItem(current));
   if (current?.delivery === 'current') lines.push('Delivery returned this time.');
   if (current?.delivery === 'earlier') lines.push('Earlier delivery available.');
   if (remaining.length) lines.push('Other pending items, in order:',

@@ -11,12 +11,13 @@ import { AIMessage, AIMessageChunk, HumanMessage, ToolMessage, BaseMessage } fro
 import type { RunnableConfig } from '@langchain/core/runnables';
 import type { RunSupervisorInput, RunSupervisorResult, RunSupervisorRunner } from './runner';
 import { supervisorWorkMessages } from './workMessages';
+import { renderCurrentWorkItem } from './workProgress';
 import { createCapabilityExecutionMessage, type CapabilityExecutionResultRecord } from '../executionMessages';
 import { supervisorControlContext } from './input';
 import { submitWorkPlan } from './tools/submitWorkTool';
 import { adjustPlan } from './tools/adjustPlanTool';
 import { reviewCurrent, reviewCurrentSchema } from './tools/reviewCurrentTool';
-import { adjustPlanSchema, delegateCapabilitySchema, submitWorkSchema, workItemSchema, type DelegateCapabilityArgs, type PendingDelegation, type WorkItemInput } from './protocol';
+import { adjustPlanSchema, delegateCapabilitySchema, submitWorkSchema, type DelegateCapabilityArgs, type PendingDelegation, type WorkItemInput } from './protocol';
 import { currentSupervisorTask, runSupervisorStateSchema, type RunSupervisorState } from './state';
 import { delegationMessages, selectDelegation } from './tools/delegateCapabilityTool';
 
@@ -48,7 +49,7 @@ export function currentPlanWorkForFixture(plan: RunSupervisorState, briefing?: s
 /** Check the current Plan work visible to a scripted model before issuing the delegation. */
 export function planWorkForFixture(messages: readonly BaseMessage[], task: WorkItemInput, briefing?: string): DelegateCapabilityArgs {
   for (const message of [...messages].reverse()) {
-    let item: WorkItemInput | null;
+    let matchesCurrent: boolean;
     if (ToolMessage.isInstance(message) && message.status !== 'error'
       && ['submit_work', 'adjust_plan', 'review_current'].includes(message.name ?? '')) {
       let payload;
@@ -59,14 +60,14 @@ export function planWorkForFixture(messages: readonly BaseMessage[], task: WorkI
       }
       const parsed = runSupervisorStateSchema.safeParse(payload?.plan);
       if (!parsed.success) continue;
-      item = currentSupervisorTask(parsed.data);
-    } else if (HumanMessage.isInstance(message) && message.id?.startsWith('supervisor-current-work:')) {
-      const details = message.text.slice(message.text.indexOf('\n') + 1);
-      item = workItemSchema.parse(JSON.parse(details).item);
+      const item = currentSupervisorTask(parsed.data);
+      matchesCurrent = item?.capability === task.capability && item.objective === task.objective;
+    } else if (HumanMessage.isInstance(message) && message.id?.startsWith('supervisor-progress:')) {
+      matchesCurrent = `\n${message.text}\n`.includes(`\n${renderCurrentWorkItem(task)}\n`);
     } else {
       continue;
     }
-    if (item?.capability !== task.capability || item.objective !== task.objective) {
+    if (!matchesCurrent) {
       throw new Error(`Expected ${task.capability}: ${task.objective} to be the current plan item.`);
     }
     return briefing === undefined ? {} : { briefing };

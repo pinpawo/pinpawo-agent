@@ -21,6 +21,7 @@ import {
   setAgentMessageMetadata,
 } from '../../messages';
 import { readCapabilityCall } from './testingExecution';
+import { renderCurrentWorkItem } from './workProgress';
 
 class ScriptedModel extends BaseChatModel {
   readonly inputs: BaseMessage[][] = [];
@@ -246,8 +247,9 @@ test('Entry continue executes unfinished work in a fresh private scope', async (
   const options = { configurable: { thread_id: 'continue-fresh-executor', registry } };
   const first = await createOrchestratorGraph({ ...config, models: { ...config.models, act: firstSupervisor } })
     .invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
+  const details = call('capability_details', { names: [task.capability] }, 'continue-details');
   const nextSupervisor = new ScriptedModel([
-    call('delegate_capability', {}, 'retry-next-run:execute'),
+    [details, call('delegate_capability', {}, 'retry-next-run:execute')],
     [call('review_current', { completed: true, reason: 'Verification passed.' }, 'accept-next-run'),
       new AIMessage('Done.')],
   ]);
@@ -255,17 +257,28 @@ test('Entry continue executes unfinished work in a fresh private scope', async (
   const second = await createOrchestratorGraph({ ...config, models: {
     act: nextSupervisor, subagent: executor, answer: new ScriptedModel([call('continue', {}, 'entry-continue')]),
   } }).invoke(buildOrchestratorRunInput([new HumanMessage(supplement)]), options);
-  const resumed = nextSupervisor.modelTurns[0];
+  const [resumed, afterDetails] = nextSupervisor.modelTurns;
   assert.equal(resumed.some(message => ToolMessage.isInstance(message)
     && ['submit_work', 'adjust_plan', 'review_current'].includes(message.name ?? '')), false);
-  assertBoundaryProgress(resumed, second.runId, 0);
-  const facts = resumed.filter(message => message.id?.startsWith('supervisor-current-work:'));
-  assert.equal(facts.length, 1);
-  const [fact] = facts;
-  assert.ok(HumanMessage.isInstance(fact));
-  assert.equal(fact.id, `supervisor-current-work:${second.runId}:boundary:${second.runId}:0`);
-  assert.deepEqual(JSON.parse(fact.text.slice(fact.text.indexOf('\n') + 1)), { item: { id: first.runSupervisorState.plan[0].id, ...task } });
-  assert.equal(second.messages.some(message => message.id === fact.id || message.text === fact.text), false);
+  const initialProgress = assertBoundaryProgress(resumed, second.runId, 0);
+  const currentItem = assertBoundaryProgress(afterDetails, second.runId, 0);
+  assert.equal(currentItem.text, renderCurrentWorkItem(task));
+  assert.notEqual(currentItem.text, initialProgress.text);
+  const itemId = first.runSupervisorState.plan[0].id;
+  for (const request of [resumed, afterDetails]) {
+    assert.equal(request.some(message => HumanMessage.isInstance(message) && message.text.includes(itemId)), false);
+  }
+  const index = afterDetails.findIndex(message => AIMessage.isInstance(message)
+    && message.tool_calls?.some(call => call.id === 'continue-details'));
+  assert.ok(index >= 0);
+  assert.deepEqual((afterDetails[index] as AIMessage).tool_calls, details.tool_calls);
+  const receipt = afterDetails[index + 1];
+  assert.ok(ToolMessage.isInstance(receipt));
+  assert.equal(receipt.tool_call_id, 'continue-details');
+  assert.notEqual(receipt.status, 'error');
+  assert.deepEqual(progressMessages(nextSupervisor.modelTurns.at(-1)!), []);
+  assert.equal(second.messages.some(message => message.id === currentItem.id
+    || message.text === currentItem.text || message.text === initialProgress.text), false);
   assert.deepEqual(nextSupervisor.emittedDelegations, call('delegate_capability', {}, 'retry-next-run:execute').tool_calls);
   const settled = readCapabilityExecutionPairs(second.messages).at(-1);
   assert.deepEqual(settled?.call, nextSupervisor.emittedDelegations[0]);

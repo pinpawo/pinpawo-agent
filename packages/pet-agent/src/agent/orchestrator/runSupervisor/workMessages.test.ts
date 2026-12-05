@@ -339,7 +339,8 @@ test('review then plan revision shares current plan state before native handoff'
   assert.deepEqual(result.runPendingDelegation?.item, { id: second.id, ...remaining });
   const nextRequest = model.inputs.at(-1)!;
   assert.deepEqual(planWorkForFixture(nextRequest, remaining, work.briefing), work);
-  assert.equal(nextRequest.some(message => message.id?.startsWith('supervisor-current-work:')), false);
+  assert.deepEqual(planWorkForFixture(model.inputs[1], taskB, work.briefing), work);
+  assert.ok(model.inputs.slice(1).every(messages => messages.every(message => !message.id?.startsWith('supervisor-progress:'))));
 });
 
 test('Supervisor rejects supplied selection fields and blank briefing before handing off the first pending item', async () => {
@@ -350,8 +351,18 @@ test('Supervisor rejects supplied selection fields and blank briefing before han
     control('delegate_capability', { briefing: '   ' }, 'blank-briefing'),
   ];
   const { result, model } = await probe(input, [
-    ...wrongCalls, control('delegate_capability', {}, 'current-item'),
+    control('capability_details', { names: ['general'] }, 'details'), ...wrongCalls, control('delegate_capability', {}, 'current-item'),
   ]);
+  const firstProgress = model.inputs[0].at(-1)!;
+  assert.ok(firstProgress.id?.startsWith('supervisor-progress:'));
+  assert.ok(firstProgress.text.includes(taskB.objective));
+  for (const messages of model.inputs.slice(1)) {
+    const progress = messages.filter(message => message.id === firstProgress.id);
+    assert.equal(progress.length, 1);
+    assert.deepEqual(planWorkForFixture(messages, taskA), {});
+    assert.ok(!progress[0].text.includes(taskB.objective));
+    assert.ok(!progress[0].text.includes(input.state.plan[0].id));
+  }
   const errors = model.inputs.at(-1)!.filter((message): message is ToolMessage =>
     ToolMessage.isInstance(message) && message.status === 'error');
   assert.deepEqual(errors.map(message => message.tool_call_id), wrongCalls.map(message => message.tool_calls![0].id));

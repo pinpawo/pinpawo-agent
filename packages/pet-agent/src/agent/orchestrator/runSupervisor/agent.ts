@@ -21,8 +21,8 @@ import { createSupervisorCapabilityDetailsTool } from './tools/detailsTool';
 import { createCapabilityRoutingManifest } from './routingManifest';
 import { supervisorWorkMessages } from './workMessages';
 import { supervisorControlContext } from './input';
-import { buildWorkProgress, hasPlanConfirmation, renderWorkProgress } from './workProgress';
-import { currentSupervisorTask, supervisorAgentStateSchema, type SupervisorAgentState } from './state';
+import { buildWorkProgress, hasPlanConfirmation, renderCurrentWorkItem, renderWorkProgress } from './workProgress';
+import { currentSupervisorTask, supervisorAgentStateSchema } from './state';
 
 /**
  * Graph steps, roughly 20 model turns. A healthy invocation uses 2-6 turns; this
@@ -84,40 +84,25 @@ export function createRunSupervisorAgent(params: {
         middleware: [
           createSupervisorControlValidationMiddleware(),
           systemPromptMiddleware,
+          createToolProtocolMiddleware({ uniqueInHistory: true, reservedToolCallIds }),
           ...(progress ? [createMiddleware({
-            name: 'InitialWorkProgress',
+            name: 'SupervisorWorkProgress',
+            stateSchema: supervisorAgentStateSchema,
             wrapModelCall: (request, handler) => {
               if (firstModelRequest) {
                 firstModelRequest = false;
                 return handler(request);
               }
+              // Later requests use fresh plan receipts or a compact current-item reminder.
               // Leave the graph input in place for native handoff and output slicing.
-              return handler({ ...request, messages: request.messages.filter(message => message.id !== progressId) });
+              const { runSupervisorState: plan, independentWork } = request.state;
+              const messages = request.messages.filter(message => message.id !== progressId);
+              const current = !independentWork && plan?.runId === input.runId && !hasPlanConfirmation(messages, plan)
+                ? currentSupervisorTask(plan) : null;
+              if (current) messages.push(new HumanMessage({ id: progressId, content: renderCurrentWorkItem(current) }));
+              return handler({ ...request, messages });
             },
           })] : []),
-          createToolProtocolMiddleware({ uniqueInHistory: true, reservedToolCallIds }),
-          createMiddleware({
-            name: 'SupervisorCurrentWork',
-            stateSchema: supervisorAgentStateSchema,
-            wrapModelCall: (request, handler) => {
-              const { runSupervisorState: plan, independentWork } = request.state as typeof request.state & SupervisorAgentState;
-              const { messages } = request;
-              if (independentWork || !plan || plan.runId !== input.runId || hasPlanConfirmation(messages, plan)) {
-                return handler(request);
-              }
-              const current = currentSupervisorTask(plan);
-              if (!current) return handler(request);
-              const { id, capability, objective } = current;
-              const facts = new HumanMessage({
-                id: `supervisor-current-work:${input.runId}:${input.inputId}`,
-                content: `Current work details\n${JSON.stringify({
-                  item: { id, capability, objective },
-                })}`,
-              });
-              const end = messages.length - (messages.at(-1)?.id === progressId ? 1 : 0);
-              return handler({ ...request, messages: [...messages.slice(0, end), facts, ...messages.slice(end)] });
-            },
-          }),
         ],
       });
       // A stricter caller limit stays the caller's hard breaker; only this

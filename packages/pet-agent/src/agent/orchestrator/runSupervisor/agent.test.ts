@@ -2052,7 +2052,7 @@ test('empty Entry and active Plan share the same system, tools and run context',
   const entry = supervisorInput(catalog, { messages: [prior, current] });
   const boundary = { ...entry, inputId: 'boundary:run-test:1', mode: 'boundary' as const,
     state: { runId: entry.runId, goal: entry.userRequest, plan: [
-      { id: 'item', capability: 'general', objective: 'Inspect the latest evidence.', status: 'pending' as const },
+      { id: 'identity-only-in-state', capability: 'general', objective: 'Inspect the latest evidence.', status: 'pending' as const },
     ] } };
   await runner.invoke(entry);
   await runner.invoke(boundary);
@@ -2068,8 +2068,10 @@ test('empty Entry and active Plan share the same system, tools and run context',
   assert.deepEqual(first.map(message => message.id), [prior.id, `supervisor-context:${entry.runId}`, current.id]);
   assert.equal(readMessageText(first[1]), readMessageText(second[1]));
   assert.deepEqual(second.map(message => message.id), [...first.map(message => message.id),
-    `supervisor-current-work:${boundary.runId}:${boundary.inputId}`,
     `supervisor-progress:${boundary.runId}:${boundary.inputId}`]);
+  const [item] = boundary.state.plan;
+  assert.ok(second.at(-1)!.text.includes(item.objective));
+  assert.ok(!second.at(-1)!.text.includes(item.id));
 });
 
 test('persisted details work keeps disclosed names, not a second copy of the documents', async (t) => {

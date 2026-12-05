@@ -164,7 +164,8 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
         : isDeepStrictEqual(boundary, ['review_current']) && reviews.some(review => review.status === 'success')),
     matchedHandoff: !!(dispatch && prepared && supplied && prepared.item.capability === 'inspection' && !wrongSample
       && (work !== 'once' || dispatch.source === 'independent') && dispatch.goal === request
-      && isDeepStrictEqual(dispatch.call.args, supplied) && isDeepStrictEqual(dispatch.work.item, prepared.item)
+      && isDeepStrictEqual(dispatch.call.args, supplied)
+      && dispatch.execution.capability === prepared.item.capability && dispatch.execution.task === prepared.item.objective
       && dispatch.execution.briefing === (prepared.briefing ?? supplied.briefing ?? '')),
     plan: work === 'once' ? preserved
       : dispatch?.source === 'independent' ? output.runSupervisorState.plan.length === 0 : planCompletion,

@@ -84,10 +84,7 @@ test('unknown tools, unsafe schemas, images, attachments, URLs and encoded crede
     ...[{ tasks: [] }, { source: 'plan', tasks: [], briefing: 'unused' }, { source: 'independent', tasks: [] },
       { source: 'independent', ...tasks[0], briefing: 'Return its receipt.', revision },
       { source: 'plan', tasks, revision }, { source: 'plan', tasks, reason: 'Use the updated record.' }, { source: 'plan', tasks, version: 1 },
-      { source: 'plan', tasks: [{ ...tasks[0], id: 'provided-by-model' }], revision },
-      ...[null, {}, { ...revision, reason: ' ' }, { ...revision, currentTask: 'append' },
-        { ...revision, adjustedGoal: 42 }, { ...revision, version: 1 }, { ...revision, id: 'not-a-model-input' }]
-        .map(invalidRevision => ({ source: 'plan', tasks, revision: invalidRevision })),
+      { source: 'plan', tasks: [{ ...tasks[0], id: 'provided-by-model' }] },
     ].map(args => ({
       model, messages: [{ role: 'assistant', content: '', tool_calls: [{ id: 'submit', type: 'function',
         function: { name: 'submit_work', arguments: JSON.stringify(args) } }] }],
@@ -97,11 +94,15 @@ test('unknown tools, unsafe schemas, images, attachments, URLs and encoded crede
       { ...revision, tasks, version: 1 }, { ...revision, tasks: [{ ...tasks[0], id: 'model-id' }] },
     ].map(args => ({ model, messages: [{ role: 'assistant', content: '', tool_calls: [{ id: 'adjust', type: 'function',
       function: { name: 'adjust_plan', arguments: JSON.stringify(args) } }] }] })),
-    { model, messages: [
-      { role: 'assistant', content: null, tool_calls: [{ id: 'historical-submit', type: 'function',
-        function: { name: 'submit_work', arguments: JSON.stringify({ source: 'plan', tasks, revision }) } }] },
-      { role: 'tool', tool_call_id: 'another-call', content: 'Unrelated result.' },
-    ] },
+    ...[
+      { name: 'submit_work', args: { source: 'plan', tasks, revision }, result: 'Plan adjusted.' },
+      { name: 'delegate_capability', args: { item: { id: 'work-1', ...tasks[0] }, briefing: 'Return its units.' },
+        result: '{"error":"Unrecognized key: item"}' },
+    ].map(({ name, args, result }) => ({ model, messages: [
+      { role: 'assistant', content: null, tool_calls: [{ id: 'call', type: 'function',
+        function: { name, arguments: JSON.stringify(args) } }] },
+      { role: 'tool', name, tool_call_id: 'call', content: result },
+    ] })),
     { ...request(), tools: [unsafeSchema] },
     { ...request(), tools: [{ ...delegate, function: { ...delegate.function, parameters: { type: 'object',
       properties: { briefing: { type: 'string' } }, required: ['briefing'], additionalProperties: false } } }] },
@@ -152,18 +153,7 @@ test('the complete synthetic runtime tool surface and text-only history remain u
     type: 'object', properties: Object.fromEntries(keys.map(key => [key, { type: 'string' }])), additionalProperties: false,
   } } }));
   const tasks = [{ capability: 'general', objective: 'Read the record.' }];
-  const historicalArgs = { source: 'plan', tasks, revision: { currentTask: 'keep', reason: 'Confirm the units.' } };
-  const historicalPairs = ['Plan adjusted.', '{"error":"Unrecognized key: revision"}'].flatMap((result, index) => [
-    { role: 'assistant', content: null, tool_calls: [{ id: `old-submit-${index}`, type: 'function',
-      function: { name: 'submit_work', arguments: JSON.stringify(historicalArgs) } }] },
-    { role: 'tool', name: 'submit_work', tool_call_id: `old-submit-${index}`, content: result },
-  ]);
-  historicalPairs.push(
-    { role: 'assistant', content: null, tool_calls: [{ id: 'old-delegate', type: 'function',
-      function: { name: 'delegate_capability', arguments: JSON.stringify({ item: { ...tasks[0], id: 'old-item' }, briefing: 'Return its receipt.' }) } }] },
-    { role: 'tool', name: 'delegate_capability', tool_call_id: 'old-delegate', content: 'Unrecognized key: item' },
-  );
-  const response = await post(value, { ...request(), tools: [...tools, submitWork, adjustPlan, delegate, lookup()], response_format: { type: 'json_object' }, messages: [
+  const messages = [
     { role: 'user', content: [{ type: 'text', text: 'Read synthetic cobalt.' }] },
     { role: 'assistant', content: null, reasoning_content: 'Use the supplied synthetic tool.', tool_calls: [{ id: 'call', type: 'function',
       function: { name: 'synthetic_lookup', arguments: '{"recordId":"cobalt"}' } }] },
@@ -173,6 +163,8 @@ test('the complete synthetic runtime tool surface and text-only history remain u
       { name: 'adjust_plan', args: { tasks, currentTask: 'keep', reason: 'Confirm the units.' }, result: 'Plan adjusted.' },
       { name: 'adjust_plan', args: { tasks, currentTask: 'replace', reason: 'The record changed.', adjustedGoal: 'Use the updated record.' }, result: 'Plan adjusted.' },
       { name: 'submit_work', args: { source: 'independent', ...tasks[0], briefing: 'Return its receipt.' }, result: 'Submitted.' },
+      { name: 'review_current', args: { completed: true, reason: 'Assess the current result.' },
+        result: '{"error":"No delivery is available."}' },
     ].flatMap(({ name, args, result }, index) => [
       { role: 'assistant', content: null, tool_calls: [{ id: `control-${index}`, type: 'function',
         function: { name, arguments: JSON.stringify(args) } }] },
@@ -183,10 +175,11 @@ test('the complete synthetic runtime tool surface and text-only history remain u
         function: { name: 'delegate_capability', arguments: JSON.stringify(args) } }] },
       { role: 'tool', name: 'delegate_capability', tool_call_id: `delegate-${index}`, content: 'synthetic-receipt' },
     ]),
-    ...historicalPairs,
-  ] });
+  ];
+  const response = await post(value, { ...request(), tools: [...tools, submitWork, adjustPlan, delegate, lookup()],
+    response_format: { type: 'json_object' }, messages });
   assert.equal(response.status, 200);
-  assert.deepEqual(JSON.parse(forwarded).messages.slice(-historicalPairs.length), historicalPairs);
+  assert.deepEqual(JSON.parse(forwarded).messages, messages);
 });
 
 test('Head relevance accepts exactly the two no-argument routing tools', async t => {

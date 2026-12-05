@@ -100,11 +100,7 @@ function validateAdjustment(args: Record<string, unknown>) {
     || (args.adjustedGoal !== undefined && (typeof args.adjustedGoal !== 'string'
       || !args.adjustedGoal.trim() || args.adjustedGoal.trim().length > 4000))) blocked();
 }
-function isPairedToolResult(message: unknown, callId: string, name: string) {
-  return record(message) && message.role === 'tool' && message.tool_call_id === callId
-    && (message.name === undefined || message.name === name);
-}
-function validateCall(value: unknown, nextMessage: unknown) {
+function validateCall(value: unknown) {
   if (!record(value) || value.type !== 'function' || typeof value.id !== 'string' || !record(value.function)) blocked();
   onlyKeys(value, ['id', 'type', 'function']);
   onlyKeys(value.function, ['name', 'arguments']);
@@ -113,28 +109,14 @@ function validateCall(value: unknown, nextMessage: unknown) {
   try { args = JSON.parse(value.function.arguments); } catch { blocked(); }
   if (!record(args)) blocked();
   if (value.function.name === 'delegate_capability') {
-    // A rejected model attempt may retain the preceding protocol's item.
-    if (args.item !== undefined && isPairedToolResult(nextMessage, value.id, value.function.name)) {
-      onlyKeys(args, ['item', 'briefing']);
-      if (!record(args.item) || typeof args.item.id !== 'string' || typeof args.item.capability !== 'string'
-        || typeof args.item.objective !== 'string' || typeof args.briefing !== 'string' || !args.briefing.trim()) blocked();
-      onlyKeys(args.item, ['id', 'capability', 'objective']);
-      return;
-    }
     onlyKeys(args, toolFields.delegate_capability);
     if (args.briefing !== undefined && (typeof args.briefing !== 'string' || !args.briefing.trim())) blocked();
     return;
   }
   if (value.function.name === 'submit_work') {
     if (args.source === 'plan') {
-      onlyKeys(args, ['source', 'tasks', 'revision']);
+      onlyKeys(args, ['source', 'tasks']);
       if (!Array.isArray(args.tasks) || args.tasks.length === 0) blocked();
-      if (args.revision !== undefined) {
-        // Checkpoints can retain this older call beside its native receipt.
-        if (!isPairedToolResult(nextMessage, value.id, value.function.name) || !record(args.revision)) blocked();
-        onlyKeys(args.revision, adjustmentFields);
-        validateAdjustment(args.revision);
-      }
     } else if (args.source === 'independent') {
       onlyKeys(args, ['source', 'capability', 'objective', 'briefing']);
       if (typeof args.capability !== 'string' || typeof args.objective !== 'string' || typeof args.briefing !== 'string') blocked();
@@ -167,7 +149,7 @@ function validateRequest(value: unknown, model: string): asserts value is Record
   for (const key of ['reasoning_effort', 'verbosity']) if (value[key] !== undefined && value[key] !== null && typeof value[key] !== 'string') blocked();
   if (value.stop !== undefined && value.stop !== null && typeof value.stop !== 'string'
     && !(Array.isArray(value.stop) && value.stop.every(item => typeof item === 'string'))) blocked();
-  for (const [index, message] of value.messages.entries()) {
+  for (const message of value.messages) {
     if (!record(message) || !['system', 'developer', 'user', 'assistant', 'tool'].includes(String(message.role))) blocked();
     onlyKeys(message, ['role', 'content', 'name', 'tool_call_id', 'tool_calls', 'refusal', 'reasoning_content']);
     if (message.reasoning_content !== undefined && typeof message.reasoning_content !== 'string') blocked();
@@ -184,7 +166,7 @@ function validateRequest(value: unknown, model: string): asserts value is Record
     }
     if (message.tool_calls !== undefined) {
       if (!Array.isArray(message.tool_calls)) blocked();
-      for (const call of message.tool_calls) validateCall(call, value.messages[index + 1]);
+      for (const call of message.tool_calls) validateCall(call);
     }
   }
   if (value.tools !== undefined) {

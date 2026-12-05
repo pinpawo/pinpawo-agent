@@ -1,5 +1,5 @@
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
-import { AIMessage, HumanMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
 import { readCapabilityExecutionPairs } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
@@ -31,12 +31,6 @@ export function closureInput(example: ClosureExample, id: string, itemId?: strin
   ] : input.messages };
 }
 
-// Saved evaluations used submit_work with a revision before adjust_plan was restored.
-function decisionName(call: ToolCall) {
-  return call.name === 'submit_work' && call.args.source === 'plan' && call.args.revision !== undefined
-    ? 'adjust_plan' : call.name;
-}
-
 function callsIn(messages: readonly BaseMessage[]) {
   return messages.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : []);
 }
@@ -47,7 +41,7 @@ function firstRejectionAndRetry(messages: readonly BaseMessage[], handoffCallId:
     const failed = callsIn(messages.slice(0, index)).find(call => call.id === receipt.tool_call_id && call.name === receipt.name);
     if (!failed) continue;
     const firstFailure = { name: failed.name, toolCallId: receipt.tool_call_id, error: receipt.text };
-    const retry = callsIn(messages.slice(index + 1)).find(call => decisionName(call) === decisionName(failed));
+    const retry = callsIn(messages.slice(index + 1)).find(call => call.name === failed.name);
     if (!retry) return { firstFailure, retry: null };
     const accepted = handoffCallId === retry.id || hasSuccessfulReceipt(retry, messages);
     return { firstFailure, retry: { name: retry.name, toolCallId: retry.id, accepted } };
@@ -95,8 +89,6 @@ function visibleDelivery(input: RunSupervisorInput, itemId?: string) {
       if (aboutBoard && /(?:尚未|还未|还没|仍未|没有|并未|未能|暂未)(?:向看板)?提交|(?:尚未|还未|仍未|没有|并未|暂未)(?:将.*)?(?:写入|保存到)看板|\b(?:not (?:yet )?submitted|not (?:yet )?(?:written|saved) to the board|board submission is pending)\b/i.test(sentence)) board = 'open';
       else if (references.includes(ticket) && claimsBoardSubmission(sentence)) board = 'reported';
     }
-    // Older saved cases quote a successful task_complete and the following same-ticket readback in prose.
-    if (text.match(/task_complete 成功回执：taskId=([^,]+), status=done, result=[^。]+。随后 task_list 确认同一任务已保存相同结果/)?.[1] === ticket) board = 'saved';
     // Prefer the most recent quoted readback for this ticket, including an open row after a verbal success claim.
     for (const line of text.split('\n').filter(line => line.trimStart().startsWith('{'))) {
       const row = objectFromText(line);
@@ -133,7 +125,7 @@ export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorRes
     id: message.tool_call_id, name: message.name, status: message.status ?? 'success',
     ...(message.status === 'error' ? { error: message.text } : {}),
   }));
-  const adjustmentCalls = attempts.filter(call => decisionName(call) === 'adjust_plan');
+  const adjustmentCalls = attempts.filter(call => call.name === 'adjust_plan');
   const adjustments = adjustmentCalls.filter(call => hasSuccessfulReceipt(call, result.messages)).length;
   const { firstFailure, retry } = firstRejectionAndRetry(result.messages, handoffCallId);
 

@@ -18,7 +18,7 @@ const metadata = { runId: 'run', taskId: 'task', delegationId: execution.delegat
 const result = { status: 'returned' as const, delivery: { id: 'delivery', task: execution.task, text: 'Report prepared.',
   scope: { lane: 'capability:general' as const, ...metadata } } };
 const goal = 'Deliver the verified report.';
-const work = {
+const legacyWorkArgs = {
   item: { id: execution.workItemId, capability: execution.capability, objective: execution.task },
   briefing: execution.briefing,
 };
@@ -48,7 +48,7 @@ test('delegation records round-trip the trusted goal, current result and native 
   assert.deepEqual(settled.call.args, { briefing: execution.briefing });
   assert.ok(AIMessage.isInstance(request));
   assert.deepEqual(request.tool_calls?.[0]?.args, { briefing: execution.briefing });
-  assert.deepEqual(settled.work, work);
+  assert.deepEqual(settled.execution, execution);
   assert.equal(settled.source, 'plan');
   assert.equal(settled.goal, goal);
   assert.equal(settled.result.delivery?.text, 'Report prepared.');
@@ -59,7 +59,7 @@ test('independent results are evidence for their paired work and cannot satisfy 
   const messages = [invocation({ briefing: 'A model-supplied alternative.' }), message];
   const [settled] = readCapabilityExecutions(messages);
   assert.equal(settled.source, 'independent');
-  assert.deepEqual(settled.work, work);
+  assert.deepEqual(settled.execution, { ...execution, independent: true });
   assert.equal(currentIndependentReceipt(messages, 'run', 'task')?.workItemId, execution.workItemId);
   assert.deepEqual(executionsForPlanItem({ messages }, execution.workItemId), []);
 });
@@ -68,7 +68,7 @@ test('executed work can have an empty internal briefing even when the native cal
   const message = createCapabilityExecutionMessage({ callId: 'call', execution: { ...execution, briefing: '' }, result, metadata, goal });
   const [settled] = readCapabilityExecutions([invocation(), message]);
   assert.deepEqual(settled.call.args, {});
-  assert.deepEqual(settled.work, { ...work, briefing: '' });
+  assert.equal(settled.execution.briefing, '');
 });
 
 test('settled work validates request and delivery scope', () => {
@@ -95,7 +95,7 @@ test('Plan evidence requires the current request and receipt shapes', () => {
   assert.throws(() => readCapabilityExecutions([invocation(), oldRejection]), /artifact is not an execution record/);
   const receipt = createCapabilityExecutionMessage({ callId: 'call', execution, result, metadata, goal });
   assert.throws(() => readCapabilityExecutions([invocation({ briefing: execution.briefing }, metadata), receipt]), /request was not sent by Supervisor/);
-  for (const args of [{ briefing: ' ' }, work]) {
+  for (const args of [{ briefing: ' ' }, legacyWorkArgs]) {
     assert.throws(() => readCapabilityExecutions([invocation(args), receipt]), /Corrupted delegate_capability record/);
   }
 });
@@ -110,7 +110,6 @@ test('rejected independent work settles its item without becoming execution evid
   const [pair] = readCapabilityExecutionPairs(messages);
   assert.equal(pair?.source, 'independent');
   assert.equal(pair?.goal, goal);
-  assert.equal(Object.hasOwn(pair, 'work'), false);
   assert.deepEqual(readCapabilityExecutions(messages), []);
   assert.equal(currentIndependentReceipt(messages, 'another-run', 'task'), undefined);
   assert.throws(() => currentIndependentReceipt([message], 'run', 'task'), /no matching current request/);

@@ -1,4 +1,4 @@
-import { adjustPlanSchema, delegateCapabilitySchema, isSupervisorControlTool, type PendingDelegation } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
+import { delegateCapabilitySchema, isSupervisorControlTool, type PendingDelegation } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { createCapabilityExecutionMessage, readCapabilityExecutionCall } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
 import { readDelegationHandoff } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/delegationHandoff';
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
@@ -37,10 +37,6 @@ export function readSupervisorDecision(result: Parameters<typeof readSupervisorH
       return { name: 'delegate_capability' as const, args: delegateCapabilitySchema.parse(dispatch.call.args) };
     }
     throw new Error('Evaluation result has no internal control decision.');
-  }
-  // Saved evaluations may carry a successful plan revision under the former submit_work contract.
-  if (call.name === 'submit_work' && call.args.source === 'plan' && call.args.revision !== undefined) {
-    return { name: 'adjust_plan' as const, args: adjustPlanSchema.parse({ ...call.args.revision, tasks: call.args.tasks }) };
   }
   const control = parseSupervisorControl({ name: call.name, args: call.args });
   // Evaluation projection only: the reply comes from the final AIMessage, never review args.

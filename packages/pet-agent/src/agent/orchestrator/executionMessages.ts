@@ -154,9 +154,7 @@ export function readCapabilityExecutions(messages: readonly unknown[]) {
   return readCapabilityExecutionPairs(messages).flatMap(({ call, metadata, record, source, goal }) => {
     if (record.kind !== 'executed') return [];
     const { execution, result } = record;
-    const { workItemId: id, capability, task: objective, briefing } = execution;
-    const work = { item: { id, capability, objective }, briefing };
-    return [{ call, metadata, execution, result, work, source, goal }];
+    return [{ call, metadata, execution, result, source, goal }];
   });
 }
 

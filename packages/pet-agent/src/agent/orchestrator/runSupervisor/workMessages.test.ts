@@ -157,20 +157,19 @@ test('a revision requires an active plan adopted by the current run', () => {
   }
 });
 
-test('current controls reject nested revisions while Supervisor can replay a successful historical pair', async () => {
-  const revision = { reason: 'Use A evidence', currentTask: 'keep' as const, adjustedGoal: 'Inspect B only.' };
-  const args = { ...revision, tasks: [taskB] };
-  const decision = { name: 'adjust_plan', args };
-  assert.deepEqual(parseSupervisorControl(decision), decision);
+test('Supervisor sees the original plan adjustment call and its paired receipt', async () => {
   const input = returned();
-  const plan = adjustPlan(input, args, 'old-adjustment', input.state);
-  const request = control('submit_work', { source: 'plan', tasks: [taskB], revision }, 'old-adjustment');
-  const receipt = new ToolMessage({ name: 'submit_work', tool_call_id: 'old-adjustment', content: JSON.stringify({ plan }) });
-  assert.throws(() => parseSupervisorControl(request.tool_calls![0]));
-  const pair = supervisorWorkMessages(input, [request, receipt]);
-  const { model } = await probe({ ...input, state: plan, messages: [...input.messages, ...pair] }, [new AIMessage('Ready.')]);
-  assert.deepEqual(model.inputs[0].filter(m => pair.some(saved => saved.id === m.id)).map(m => m.toDict()),
-    pair.map(m => m.toDict()));
+  const args = { tasks: [taskB], reason: 'Use A evidence', currentTask: 'keep' as const, adjustedGoal: 'Inspect B only.' };
+  const { result } = await probe(input, [control('adjust_plan', args, 'revise'), new AIMessage('Ready.')]);
+  const [request, receipt] = result.messages;
+  assert.ok(AIMessage.isInstance(request) && ToolMessage.isInstance(receipt));
+  assert.deepEqual(parseSupervisorControl(request.tool_calls![0]), { name: 'adjust_plan', args });
+  assert.equal(receipt.tool_call_id, request.tool_calls![0].id);
+  assert.deepEqual(JSON.parse(receipt.text), { plan: result.runSupervisorState });
+  const { model } = await probe({ ...input, state: result.runSupervisorState, messages: [...input.messages, ...result.messages] },
+    [new AIMessage('Continue.')]);
+  const pair = model.inputs[0].filter(message => message.id === request.id || message.id === receipt.id);
+  assert.deepEqual(pair.map(message => message.toDict()), [request.toDict(), receipt.toDict()]);
 });
 
 test('review fails the run when a planned task has lost its goal', () => {

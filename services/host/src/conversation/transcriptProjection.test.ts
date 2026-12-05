@@ -50,7 +50,7 @@ test('readTuiCheckpointMessages hides paired, private and unmatched Capability d
   const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
     id: 'dispatch-1', name: 'delegate_capability', args,
   }] }), { ...metadata, source: 'supervisor' });
-  const result = createCapabilityExecutionMessage({ callId: 'dispatch-1', execution, metadata,
+  const result = createCapabilityExecutionMessage({ callId: 'dispatch-1', execution, metadata, goal: execution.task,
     result: { status: 'returned', delivery: { id: 'delivery-1', task: execution.task,
       text: 'Verified delivery', scope: { ...metadata, delegationId: execution.delegationId, lane: 'capability:general' } } } });
   // The delegation is the call itself; its delivery never replays as text.

@@ -216,7 +216,7 @@ schema 与业务约束校验。无交付验收、非法能力等可纠正的决�
 
 ### 工具状态与 Root 提交
 
-继续已接纳的计划时，从 Root 传入的计划推进第一项待处理的工作。Once 从尚未采用计划的工作现场开始，Root 保留旧计划及其进度。停放中的计划仍有待处理项时，创建新计划会返回错误。`adjust_plan` 可以操作本次工作视图中的计划，包括 Entry 提供的初始空计划，停放中的计划必须先经 `continue` 采用。旧版 `submit_work` 嵌套 `revision` 会在新调用中返回配对的参数错误，历史原生调用与回执继续原样配对。
+继续已接纳的计划时，从 Root 传入的计划推进第一项待处理的工作。Once 从尚未采用计划的工作现场开始，Root 保留旧计划及其进度。停放中的计划仍有待处理项时，创建新计划会返回错误。`adjust_plan` 可以操作本次工作视图中的计划，包括 Entry 提供的初始空计划，停放中的计划必须先经 `continue` 采用。
 
 Supervisor 每次进入时，`independentWork` 为空。它只保存最近一次成功提交的独立项及其完整 briefing。交给 Root 之前，新的独立提交会替换原项，包括它的工作项 ID。提交校验失败时，原项仍可委派。计划工具保留当前独立项。Supervisor 委派时引用最近确认的独立项，执行结果返回后，待执行位置重新为空。提交调用与回执保留在当前 run 的 Supervisor 私有消息中。
 内部工具读取最新 state 并通过 Command 更新它，在 ToolMessage 中返回计划事实供模型决策。
@@ -337,7 +337,7 @@ messages 的摘要或保留选择。Capability 消息压缩留在子图的 names
 - 新 run 重置 Supervisor 工作视图，但 Entry Answer 仍能参考业务状态和主会话结果；
   原生 interrupt 保留原身份、预算与调用现场。
 - A 返回交付、B 已覆盖剩余工作时，验收 A 后沿原计划委派 B。保留 B 的 ID，只执行一次。
-- 新证据改变剩余工作时可以直接调用 `adjust_plan`。运行图测试检查保留或替换当前项后的身份与验收依据，以及旧 `submit_work.revision` 调用的配对错误回执。
+- 新证据改变剩余工作时可以直接调用 `adjust_plan`。运行图测试检查保留或替换当前项后的身份与验收依据，以及无效参数的配对错误回执和纠正后的调用。
 - 主会话执行记录、Supervisor 工作消息、Capability 子图消息的可见边界正确，
   不自动继承旧 run 私有现场，不生成 Announce XML。
 - 交接提交、执行前后 checkpoint、审核拒绝、暂停、取消、失败及无执行分支正确；
@@ -363,18 +363,9 @@ messages 的摘要或保留选择。Capability 消息压缩留在子图的 names
 已完成迁移清单、旧协议和阶段性测试结果不再内嵌，见
 [历史版本](https://github.com/pinpawo/pinpawo-agent/blob/c6f55ee196f00849fe8b9565eaa5bb4aaa6444cf/docs/design/agent-runtime/run-scoped-supervisor-session.md)。
 
+工具协议过滤维持模型请求中的工具调用与回执配对。子图历史由原生 checkpoint 保存。Toolkit Review 通过 LangGraph `task` 保存审核决策，审批恢复时沿用该决策。[Toolkit Review](../../../packages/pet-agent/src/agent/orchestrator/toolkitReviewMiddleware.ts)
+
 下文是早期实现和验证记录。工具名、参数及真实模型评估结果对应各自记录的版本。#1131 当前绑定的工具见上文「工具职责」。
-
-## 遗留项（2026-09-12 核对）
-
-以下是当前实现与上述简化方向的差距，不表示这些行为已修改。
-
-| 项目 | 当前事实与整理方向 |
-| --- | --- |
-| Review 框架兼容代码 | [Toolkit Review](../../../packages/pet-agent/src/agent/orchestrator/toolkitReviewMiddleware.ts)为 #749 / langgraphjs#2667 读取私有 scratchpad，避免嵌套 interrupt 恢复时重复全局审核。删除前需在实际安装版本上复现并验证原生恢复；不能仅因标记 temporary 就删除。 |
-
-历史 Announce 读取已移除；工具协议输入过滤仍承担模型输入配对安全职责；子图历史由原生 checkpoint 保存。
-是否缩短留存周期应单独决定，不混入 Supervisor 调度重构。
 
 
 ## 回复与 Root 提交合并（2026-09-15 实施）

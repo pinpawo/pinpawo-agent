@@ -1,33 +1,6 @@
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { getAgentMessageMetadata, setAgentMessageMetadata } from '../agent/messages';
-import {
-  createCapabilityExecutionMessage as executedMessage,
-  createRejectedCapabilityExecutionMessage as rejectedMessage,
-  readCapabilityExecutionRecord,
-} from '../agent/orchestrator/executionMessages';
-import type { CapabilityExecutionInput } from '../agent/orchestrator/runSupervisor/protocol';
-
-type LegacyPlanExecution = Omit<CapabilityExecutionInput, 'workItemId' | 'independent'> & { planItemId: string };
-
-/** Older test callers supplied the plan identity under its previous name. */
-export function createCapabilityExecutionMessage(params: Omit<Parameters<typeof executedMessage>[0], 'execution' | 'goal'> & {
-  execution: CapabilityExecutionInput | LegacyPlanExecution;
-  goal?: string;
-}) {
-  const goal = params.goal ?? params.execution.task;
-  if ('planItemId' in params.execution) {
-    const { planItemId, ...execution } = params.execution;
-    return executedMessage({ ...params, goal, execution: { ...execution, workItemId: planItemId } });
-  }
-  return executedMessage({ ...params, goal, execution: params.execution });
-}
-
-export function createRejectedCapabilityExecutionMessage(params: Omit<Parameters<typeof rejectedMessage>[0], 'workItemId' | 'goal'> & {
-  workItemId?: string;
-  goal?: string;
-}) {
-  return rejectedMessage({ ...params, workItemId: params.workItemId ?? params.callId, goal: params.goal ?? 'Fixture task' });
-}
+import { createCapabilityExecutionMessage, readCapabilityExecutionRecord } from '../agent/orchestrator/executionMessages';
 
 /** Native Capability result fixture; pair it with a call before using as main history. */
 export function createDeliveryResult(data: {
@@ -37,7 +10,7 @@ export function createDeliveryResult(data: {
   const task = data.task ?? 'Fixture task';
   const scope = { lane: data.sourceLane, delegationId: data.delegationId, runId: data.runId, taskId: data.runId };
   const message = createCapabilityExecutionMessage({
-    callId: `call:${data.deliveryId}`,
+    callId: `call:${data.deliveryId}`, goal: task,
     execution: { workItemId: data.workItemId ?? data.delegationId, delegationId: data.delegationId,
       capability: data.sourceLane.slice(11), task, briefing: 'Fixture plan' },
     result: { status: 'returned', delivery: { id: data.deliveryId, task, text: data.result, scope } },

@@ -547,6 +547,28 @@ npm run eval:supervisor-plan-adjustment -w @pinpawo-tests/agent-evals
 Set `PROMPT_EVAL_CONFIG_PATH` and `PROMPT_EVAL_PROFILE_ID` to select an eval
 model profile. Both commands disable tracing.
 
+## Supervisor delivery closure and tool history
+
+Delivery Closure sends each fixture through Supervisor and records its public reply
+or pending Root handoff. A reporting handoff that uses the available review findings
+can earn full credit through an existing plan item, a plan adjustment, or an
+independent item. A separate judge reads the visible delivery, any quoted board
+record, and the actual reply or reporting instructions. The probe stops before the
+Worker runs. Tool History applies the same closure scorer while varying the amount
+and presentation of prior tool history.
+
+```sh
+export PROMPT_EVAL_PROFILE_ID=subject-profile
+export PROMPT_EVAL_JUDGE_PROFILE_ID=judge-profile
+npm run eval:supervisor-delivery-closure -w @pinpawo-tests/agent-evals
+npm run eval:supervisor-tool-history -w @pinpawo-tests/agent-evals
+```
+
+The runners require distinct resolved subject and judge profiles. Use
+`PROMPT_EVAL_CONFIG_PATH` to select the profile configuration. A judge failure is
+recorded as `evaluationError` alongside the subject trajectory. That case receives
+no score and the command exits nonzero.
+
 ## Git shell tool selection
 
 The existing `eval:subagent` runner includes eight real-model cases. Each run

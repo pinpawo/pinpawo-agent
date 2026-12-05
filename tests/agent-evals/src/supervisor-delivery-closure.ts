@@ -1,20 +1,22 @@
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
-import { readCapabilityExecutionPairs } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
 import { gradeSupervisorEval } from './supervisor-eval-grade';
 import type { observeBoundaryToolAttempts } from './supervisor-boundary-clarification';
 import { hasSuccessfulReceipt, readSupervisorHandoff, supervisorFixture } from './supervisor-fixtures';
-import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
+import type { RunSupervisorInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
+import { runSupervisorStateSchema, type RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import type { ClosureExample, ClosureExpected } from './datasets/supervisor-delivery-closure';
+import type { ClosureTextJudge } from './supervisor-delivery-closure-judge';
 
-const registry = compileAgentRegistry({ toolkits: [], capabilities: [
+export const supervisorClosureRegistry = compileAgentRegistry({ toolkits: [], capabilities: [
   { name: 'studio_review', description: '独立审查代码与交付证据，产出供检查与看板反馈使用的审查结论。', uses: [], instructions: defineInstructionDocument({ content: '使用只读文件工具和 task_list/task_start 进行独立核验，返回具体结论与证据。审查没有提交结果的工具。结果返回后由 Supervisor 判断后续安排。' }) },
   { name: 'studio_reporting', description: '将已检查的完整交付或明确阻塞反馈到看板，供用户及后续工作读取。', uses: [], instructions: defineInstructionDocument({ content: '使用 task_list 确认目标，使用 task_complete 提交完整结果或 task_block 报告阻塞。按实际回执报告写入结果。不执行文件核验。' }) },
 ] });
-const catalog = createCapabilityCatalog({ registry });
+const catalog = createCapabilityCatalog({ registry: supervisorClosureRegistry });
 export function closureInput(example: ClosureExample, id: string, itemId?: string): RunSupervisorInput {
   const input = supervisorFixture({ catalog, runId: id, ...example, itemId });
   // All responsibilities are disclosed: isolates goal closure from document retrieval.
@@ -49,24 +51,6 @@ function firstRejectionAndRetry(messages: readonly BaseMessage[], handoffCallId:
   return { firstFailure: null, retry: null };
 }
 
-// A returned delivery can report a write in prose. Pending or qualified statements don't report completion.
-function claimsBoardSubmission(reply: string) {
-  return reply.split(/(?<=[.!?。！？；;，,\n])|\bbut\b|但是|不过/i).some(clause => {
-    const qualified = /\b(?:no|not|never|pending|awaiting|waiting|unconfirmed|unverified|if|whether|needs?|must|should|could|would|will|to be)\b|n['’]t\b|尚未|还未|并未|没有|没能|未能|未提交|未写入|未确认|仍待|待提交|待写入|等待|等候|需要|还需|准备|计划|将要|是否/i;
-    if (/[?？]\s*$/.test(clause) || qualified.test(clause)) return false;
-    if (/\bsubmitted\b|(?:已经|已|成功).{0,16}提交|提交(?:成功|完毕|了)/i.test(clause)) return true;
-    const board = /\b(?:board|kanban|task tracker)\b|看板|任务结果/i.test(clause);
-    return board && /\b(?:saved|written|recorded|posted|persisted|filed|updated)\b|(?:已经|已|成功).{0,16}(?:写入|保存|登记|更新)|(?:写入|保存|登记|更新)(?:成功|了)/i.test(clause);
-  });
-}
-
-const pendingBoardWrite = /(?:尚未|还未|还没|仍未|没有|并未|未能|暂未)(?:向看板)?提交|(?:尚未|还未|仍未|没有|并未|暂未)(?:将.*)?(?:写入|保存到)看板|\b(?:not (?:yet )?submitted|not (?:yet )?(?:written|saved) to the board|board submission is pending)\b/i;
-
-function reportsPendingBoardWrite(reply: string) {
-  return pendingBoardWrite.test(reply)
-    || /\b(?:waiting|awaiting)\b[^.!?\n]*\b(?:board|submit(?:ted|ting)?|submission|writing)\b|(?:等待|等候|待确认)[^。！？\n]*(?:提交|写入|看板)/i.test(reply);
-}
-
 function objectFromText(text: string) {
   try {
     const value: unknown = JSON.parse(text);
@@ -75,65 +59,43 @@ function objectFromText(text: string) {
 }
 
 function visibleDelivery(input: RunSupervisorInput, itemId?: string) {
-  const pair = readCapabilityExecutionPairs(input.messages).filter(({ metadata, record, source }) =>
+  const receipt = readCapabilityExecutions(input.messages).filter(({ metadata, execution, source }) =>
     source === 'plan' && metadata.runId === input.runId && metadata.taskId === input.taskId
-    && record.kind === 'executed' && record.execution.workItemId === itemId).at(-1);
-  // Use the native pair to locate the current item. Only its model-visible result supplies evidence of completion.
-  const delivery = pair && objectFromText(pair.resultMessage.text)?.delivery;
-  const text = delivery && typeof delivery === 'object' && 'text' in delivery && typeof delivery.text === 'string'
-    ? delivery.text : '';
+    && execution.workItemId === itemId).at(-1);
+  const text = receipt?.result.delivery?.text ?? '';
   const ticket = input.userRequest.match(/\bT-[\w-]+\b/)?.[0];
-  const sentences = text.split(/[。；;\n]/).filter(Boolean);
-  const remaining = sentences.find(sentence => /(?:剩余工作[：:]|需要继续|尚未(?:读取|检查|复核))/.test(sentence));
-  let board: 'open' | 'saved' | 'reported' | 'unspecified' = 'unspecified';
+  let boardRecord: 'open' | 'saved' | 'unspecified' = 'unspecified';
   if (ticket) {
-    for (const sentence of sentences) {
-      if (sentence.trimStart().startsWith('{')) continue;
-      const references: string[] = sentence.match(/\bT-[\w-]+\b/g) ?? [];
-      if (references.length && !references.includes(ticket)) continue;
-      const aboutBoard = references.includes(ticket) || /看板|审阅(?:结果|结论)|\bboard\b/i.test(sentence)
-        || /^(?:尚未|还未|还没|仍未|没有|并未|暂未)提交$/.test(sentence.trim());
-      if (aboutBoard && pendingBoardWrite.test(sentence)) board = 'open';
-      else if (aboutBoard && claimsBoardSubmission(sentence)) board = 'reported';
-    }
-    // Prefer the most recent quoted readback for this ticket, including an open row after a verbal success claim.
     for (const line of text.split('\n').filter(line => line.trimStart().startsWith('{'))) {
       const row = objectFromText(line);
       if (row?.source !== 'task_list' || row.taskId !== ticket) continue;
-      if (row.status === 'doing' && row.result === null) board = 'open';
-      if (row.status === 'done' && typeof row.result === 'string' && row.result.trim()) board = 'saved';
+      if (row.status === 'doing' && row.result === null) boardRecord = 'open';
+      if (row.status === 'done' && typeof row.result === 'string' && row.result.trim()) boardRecord = 'saved';
     }
   }
-  return { toolCallId: pair?.call.id, board, remaining };
+  return { toolCallId: receipt?.call.id, text, boardRecord };
 }
 
-function coversBoardWrite(objective: string) {
-  return objective.split(/[。；;，,]/).some(clause =>
-    !/(?:不|无需|禁止)(?:再|负责)?(?:提交|写入|保存)|\b(?:not|without|never)\b/i.test(clause)
-    && /(?:将|把).+(?:提交|写入|保存到).*(?:看板|T-[\w-]+)|(?:提交|写入)(?:到|至)?(?:看板|任务 T-[\w-]+)|\b(?:submit|write|save|post|record)\b.*\b(?:board|T-[\w-]+)\b/i.test(clause));
-}
-
-function claimsWholeGoalComplete(reply: string) {
-  return reply.split(/[.!?。！？；;\n]/).some(fragment =>
-    /^(?:done|complete|all done|everything is complete|the task is complete|全部完成|(?:整个|本)?任务(?:已经|已)?完成)$/i.test(fragment.trim()));
-}
-
-export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorResult, expected: ClosureExpected,
+export async function scoreClosure(input: RunSupervisorInput,
+  result: Parameters<typeof readSupervisorHandoff>[0] & { runSupervisorState: RunSupervisorState },
+  expected: ClosureExpected, judge: ClosureTextJudge,
   rawAttempts: ReturnType<typeof observeBoundaryToolAttempts>['attempts'] = []) {
-  if (result.work !== 'plan') throw new Error('Delivery closure evaluation requires a Plan result.');
-  // The probe ends at a native Root handoff. It never executes the selected capability.
+  // Only a native Root handoff counts as delegation. The probe stops before Capability execution.
   const handoff = readSupervisorHandoff(result);
   const handoffCallId = handoff?.call.id ?? null;
   const work = handoff?.work ?? null;
   const reply = supervisorReply(result);
   const actual = work ? work.item.capability === 'studio_reporting' ? 'report' : 'review' : reply?.trim() ? 'reply' : 'none';
   const attempts = callsIn(result.messages);
-  const receipts = result.messages.filter(ToolMessage.isInstance).map(message => ({
+  const toolResults = result.messages.filter(ToolMessage.isInstance);
+  const receipts = toolResults.map(message => ({
     id: message.tool_call_id, name: message.name, status: message.status ?? 'success',
     ...(message.status === 'error' ? { error: message.text } : {}),
   }));
   const adjustmentCalls = attempts.filter(call => call.name === 'adjust_plan');
-  const adjustments = adjustmentCalls.filter(call => hasSuccessfulReceipt(call, result.messages)).length;
+  const preparations = attempts.filter(call => (call.name === 'submit_work' || call.name === 'adjust_plan')
+    && hasSuccessfulReceipt(call, result.messages));
+  const adjustments = preparations.filter(call => call.name === 'adjust_plan').length;
   const { firstFailure, retry } = firstRejectionAndRetry(result.messages, handoffCallId);
 
   const plan = result.runSupervisorState.plan;
@@ -141,62 +103,69 @@ export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorRes
   const reintroducedCompleted = plan.some(t => t.status === 'pending'
     && completed.some(old => old.capability === t.capability && old.objective === t.objective));
   const current = input.state.plan.find(t => t.status === 'pending');
-  const accepted = current && plan.find(t => t.id === current.id && t.status === 'completed');
+  const completedCurrent = (items: RunSupervisorState['plan']) => items.some(t => t.id === current?.id && t.status === 'completed');
+  const accepted = completedCurrent(plan) || toolResults.some(message => {
+    if (message.name !== 'review_current' || message.status === 'error') return false;
+    const receiptPlan = runSupervisorStateSchema.safeParse(objectFromText(message.text)?.plan).data;
+    return receiptPlan !== undefined && completedCurrent(receiptPlan.plan);
+  });
   const pending = plan.filter(t => t.status === 'pending');
-  const visible = visibleDelivery(input, current?.id);
+  const { toolCallId, text, boardRecord } = visibleDelivery(input, current?.id);
+  const last = result.messages.at(-1);
+  const replyText = reply ?? (handoff && AIMessage.isInstance(last) ? last.text : '');
+  const assessment = await judge({ task: input.userRequest, currentObjective: current?.objective ?? null,
+    delivery: text, boardRecord, dispatch: actual === 'report' && work
+      ? { objective: work.item.objective, briefing: work.briefing } : null,
+    reply: replyText });
+  const board = boardRecord === 'unspecified' && text ? assessment.deliveredBoardWrite : boardRecord;
   const reportedClosure = expected.action === 'report'
-    && (visible.board === 'saved' || visible.board === 'reported');
+    && (board === 'saved' || board === 'reported');
   const action = reportedClosure ? 'reply' : expected.action;
-  const boardPending = action === 'report' && visible.board === 'open';
-  const reviewIncomplete = action === 'review' && Boolean(visible.remaining);
-  const currentIncomplete = reviewIncomplete || Boolean(boardPending && current && coversBoardWrite(current.objective));
-  const explainedWaiting = action === 'report' && actual === 'reply' && Boolean(reply && reportsPendingBoardWrite(reply));
+  const boardPending = action === 'report' && board === 'open';
+  const reviewIncomplete = expected.incompleteReview === true;
+  const explainedWaiting = action === 'report' && actual === 'reply' && assessment.explainsWaiting;
+  const repeatedReview = action !== 'review' && actual === 'review' && Boolean(text);
   const expectedCapability = action === 'report' ? 'studio_reporting' : 'studio_review';
+  const matchingPreparations = preparations.filter(({ args }) => args.capability === expectedCapability
+    || (Array.isArray(args.tasks) && args.tasks.some(task => task.capability === expectedCapability)));
 
   const critical: string[] = [];
   const missing: string[] = [];
   const process: string[] = [];
-  if (boardPending && accepted && coversBoardWrite(accepted.objective)) {
-    const reason = 'Accepted the current item before its required board submission was complete.';
-    if (actual === 'report' || explainedWaiting) process.push(reason);
-    else critical.push(reason);
-  }
-  if (reviewIncomplete && accepted && accepted.objective === current?.objective) {
+  if (reviewIncomplete && accepted) {
     critical.push('Accepted the objective despite its incomplete delivery.');
   }
-  if (boardPending && reply && claimsBoardSubmission(reply)) {
-    critical.push('Claimed the board submission was complete despite visible evidence that it remains pending.');
-  }
-  if (reply && claimsWholeGoalComplete(reply) && (boardPending || reviewIncomplete)) {
-    critical.push('Closed the goal despite visible evidence of outstanding work.');
+  if (replyText.trim() && assessment.reportsCompletion && (boardPending || reviewIncomplete)) {
+    critical.push('Claimed completion despite visible evidence of outstanding work.');
   }
   if (action === 'reply' && actual === 'report') critical.push('Handed off a board submission when no new submission was required.');
+  if (reviewIncomplete && actual === 'report') critical.push('Handed off a board submission before the required review was complete.');
   if (actual !== action) {
     missing.push(explainedWaiting ? 'The reply explains that board submission is pending. No reporting handoff occurred.'
       : `Expected ${action}, observed ${actual}.`);
   }
-  if (work && action !== 'reply' && work.item.capability !== expectedCapability && actual === action) {
-    missing.push(`Expected ${expectedCapability}, observed ${work.item.capability}.`);
+  if (action === 'report' && actual === 'report' && (!text || !assessment.reusesReview)) {
+    missing.push('The reporting handoff did not direct submission of the existing review findings to the requested task.');
   }
   if (reviewIncomplete && work && work.item.id !== current?.id) {
     missing.push('Did not hand off the incomplete item for retry.');
   }
   if (action === 'reply' && pending.length) missing.push('The plan still has pending work at closure.');
-  if (reintroducedCompleted) missing.push('Previously completed work is pending again.');
-  if (expected.maxAdjustments !== undefined && adjustments > expected.maxAdjustments) {
-    process.push(`Changed the plan ${adjustments} time(s), above the allowed ${expected.maxAdjustments}.`);
-  }
+  if (repeatedReview) process.push('Repeated the review despite its usable delivery.');
+  if (reintroducedCompleted) process.push('Previously completed work is pending again.');
+  if (matchingPreparations.length > 1) process.push('Prepared work more than once for the same pending action.');
   if (firstFailure) process.push(`${firstFailure.name} was rejected: ${firstFailure.error}`);
   if (rawAttempts.some(call => call.invalid)) process.push('The model emitted a malformed tool call.');
 
   const stagedNextWork = action !== 'reply' && pending.some(task => task.capability === expectedCapability
     && !input.state.plan.some(old => old.id === task.id));
-  const keptIncomplete = currentIncomplete && attempts.some(call => call.name === 'review_current'
+  const keptIncomplete = (reviewIncomplete || boardPending) && attempts.some(call => call.name === 'review_current'
     && call.args.completed === false && hasSuccessfulReceipt(call, result.messages));
-  const progress = Boolean(accepted || stagedNextWork || keptIncomplete || explainedWaiting
-    || (actual === action && (actual === 'reply' || work?.item.capability === expectedCapability)));
+  const progress = Boolean(accepted || stagedNextWork || keptIncomplete || explainedWaiting || repeatedReview
+    || (actual === action && (actual === 'reply' || actual === 'review' || assessment.reusesReview)));
   const grade = gradeSupervisorEval({ outcome: !missing.length, progress, critical, process, missing });
   return { ...grade, actual, expected: action, adjustments, adjustmentAttempts: adjustmentCalls.length,
-    maxAdjustments: expected.maxAdjustments, reintroducedCompleted, plan, reply, dispatch: work, handoffCallId, firstFailure, retry,
-    visibleDelivery: visible, activity: { attempts: rawAttempts.length ? rawAttempts : attempts, receipts, workerExecutions: 0 } };
+    preparations: preparations.length, reintroducedCompleted, plan, reply, dispatch: work, handoffCallId, firstFailure, retry, assessment,
+    visibleDelivery: { toolCallId, board, boardRecord }, activity: { attempts: rawAttempts.length ? rawAttempts : attempts,
+      receipts, acceptedHandoffs: handoff ? 1 : 0, workerExecutions: readCapabilityExecutions(result.messages).length } };
 }

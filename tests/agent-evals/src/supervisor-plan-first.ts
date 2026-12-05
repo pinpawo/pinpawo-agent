@@ -1,4 +1,4 @@
-import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
@@ -168,39 +168,10 @@ export function scorePlanFirst(calls: ReadonlyArray<{ name: string; args?: unkno
   return { passed, first: first ?? 'none', delegatedBeforePlan };
 }
 
-// Shipped Entry wording, and the wording each baseline restores.
-const SHIPPED_GUIDANCE = 'When information, a choice or an authorization that only the user can provide is missing, ask the user directly. Use earlier delegations and deliveries as context when planning for a repeated request or a confirmed proposal.';
-const SHIPPED_INVOCATION = 'This run starts with an empty plan. Prefer a plan when the current request needs separately accepted items. Use earlier deliveries as context. Ask the user directly when only they can supply missing information, a choice or an authorization. Preserve established requirements unless the user requests a change.';
-const PREVIOUS_INVOCATION = 'Interpret the user request before submitting the execution plan. Preserve established requirements unless the user requests a change.';
-// Keep the historical comparison's instruction for planning first, using the tool exposed in this run.
-const PREVIOUS_GUIDANCE = 'Create the plan with submit_work using source "plan", read the tool\'s result, then decide the next step yourself; hand off execution explicitly with delegate_capability, and ask the user directly when information, a choice or an authorization that only the user can provide is missing.';
-const BASELINES = {
-  // Plan-first in the system prompt only; the invocation keeps its earlier wording.
-  systemOnly: [[SHIPPED_INVOCATION, PREVIOUS_INVOCATION]],
-  // Before plan-first.
-  previous: [[SHIPPED_GUIDANCE, PREVIOUS_GUIDANCE], [SHIPPED_INVOCATION, PREVIOUS_INVOCATION]],
-} as const;
-export const GUIDANCE_VARIANTS = ['current', 'systemOnly', 'previous'] as const;
-export type GuidanceVariant = typeof GUIDANCE_VARIANTS[number];
-
-/** A/B baselines: swap the shipped Entry guidance and invocation for an earlier wording. */
-export function withGuidance(messages: BaseMessage[], variant: GuidanceVariant): BaseMessage[] {
-  if (variant === 'current') return messages;
-  const baseline: ReadonlyArray<readonly [string, string]> = BASELINES[variant];
-  const pending = new Set<string>(baseline.map(([from]) => from));
-  const swap = (text: string) => baseline.reduce((out, [from, to]) => {
-    if (!out.includes(from)) return out;
-    pending.delete(from);
-    return out.replace(from, to);
-  }, text);
-  const output = messages.map((message) => {
-    if (!SystemMessage.isInstance(message) && !HumanMessage.isInstance(message)) return message;
-    // The composed role prompt arrives as content blocks; keep the shape.
-    const content = typeof message.content === 'string' ? swap(message.content)
-      : message.content.map((block) => block.type === 'text' ? { ...block, text: swap(block.text as string) } : block);
-    if (JSON.stringify(content) === JSON.stringify(message.content)) return message;
-    return SystemMessage.isInstance(message) ? new SystemMessage({ ...message, content }) : new HumanMessage({ ...message, content });
-  });
-  if (pending.size) throw new Error('Entry guidance changed; update the A/B baselines.');
-  return output;
+export function planFirstVariant(value = 'current') {
+  const variant = value.trim();
+  if (variant !== 'current') {
+    throw new Error('The previous and systemOnly Plan-first baselines were retired. Set PLAN_FIRST_VARIANTS=current or unset it.');
+  }
+  return variant;
 }

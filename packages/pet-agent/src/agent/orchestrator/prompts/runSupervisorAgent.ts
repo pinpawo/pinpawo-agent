@@ -2,10 +2,8 @@ import type { RunSupervisorCapabilityDocument } from '../runSupervisor/capabilit
 import type { RunSupervisorInput } from '../runSupervisor/runner';
 import type { CapabilityRoutingManifest } from '../runSupervisor/routingManifest';
 import {
-  RUN_SUPERVISOR_BOUNDARY_SYSTEM_PROMPT,
   RUN_SUPERVISOR_CONTEXT_PROMPT,
-  RUN_SUPERVISOR_ENTRY_SYSTEM_PROMPT,
-  RUN_SUPERVISOR_INDEPENDENT_ENTRY_SYSTEM_PROMPT,
+  RUN_SUPERVISOR_SYSTEM_PROMPT,
   RUN_SUPERVISOR_TURN_PROMPT,
 } from './templates/runSupervisorAgent.prompt';
 import { buildEntryResolvedGoalContext } from './context';
@@ -34,17 +32,8 @@ function buildSupervisionBoundary(input: RunSupervisorInput) {
   return xmlTextBlock('supervisor_plan', JSON.stringify(input.state));
 }
 
-export function buildRunSupervisorAgentSystemPrompt(
-  mode: RunSupervisorInput['mode'],
-  work: RunSupervisorInput['work'],
-) {
-  if (work === 'once') {
-    return mode === 'entry' ? RUN_SUPERVISOR_INDEPENDENT_ENTRY_SYSTEM_PROMPT.render({})
-      : 'You are Supervisor at a Boundary. Continue the current task from the execution result. Give the user the delivered outcome in their language and explain any remaining gap.';
-  }
-  return mode === 'entry'
-    ? RUN_SUPERVISOR_ENTRY_SYSTEM_PROMPT.render({})
-    : RUN_SUPERVISOR_BOUNDARY_SYSTEM_PROMPT.render({});
+export function buildRunSupervisorAgentSystemPrompt() {
+  return RUN_SUPERVISOR_SYSTEM_PROMPT.render({});
 }
 
 /** Facts stable for the run: the request, the routing manifest and disclosed documents. */
@@ -66,11 +55,11 @@ export function buildRunSupervisorContextInput(
 /** Facts and instructions for this invocation only. */
 export function buildRunSupervisorTurnInput(input: RunSupervisorInput) {
   if (input.work === 'once') return xmlTextBlock('invocation', input.mode === 'boundary'
-    ? 'The independent execution has returned.'
-    : 'The current goal suggests an independent task. Decide whether to submit work or reply.');
+    ? 'The latest result is for independent work.'
+    : 'Consider one independent task for this request.');
   const turnContext = xmlTextBlock('invocation', input.mode === 'entry'
-    ? 'This run starts with an empty plan. Prefer a plan when the current request needs separately accepted items. Use earlier deliveries as context. Ask the user directly when only they can supply missing information, a choice or an authorization. Preserve established requirements unless the user requests a change.'
-    : 'When only the user can supply information needed to proceed, ask them directly and keep the unfinished work.');
+    ? 'Prefer a plan when the work needs separately accepted items.'
+    : 'Use the active plan to track progress.');
   // Entry always starts from an empty plan (plan_request clears it), so only a
   // boundary has plan facts to show.
   return RUN_SUPERVISOR_TURN_PROMPT.render({

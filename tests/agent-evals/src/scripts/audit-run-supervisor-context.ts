@@ -129,7 +129,7 @@ async function renderMode(mode: RunSupervisorMode) {
   console.log(`\n## ${mode.toUpperCase()} MODE`);
   console.log(`\nProjection: ${String(input.messages.length)} canonical messages -> ${String(projectedMessages.length)} provider history messages.`);
   console.log('\n### SYSTEM');
-  console.log(buildRunSupervisorAgentSystemPrompt(mode, input.work));
+  console.log(buildRunSupervisorAgentSystemPrompt());
   console.log('\n### CLEAN PROVIDER HISTORY');
   projectedMessages.forEach((message, index) => {
     console.log(`\n[${String(index + 1)}] ${message._getType()}`);

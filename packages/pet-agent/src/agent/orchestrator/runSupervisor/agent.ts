@@ -73,7 +73,7 @@ export function createRunSupervisorAgent(params: {
           createSubmitWorkTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context),
           createDelegateCapabilityTool(input, agentMessages.length),
         ],
-        systemPrompt: buildRunSupervisorAgentSystemPrompt(input.mode, input.work),
+        systemPrompt: buildRunSupervisorAgentSystemPrompt(),
         middleware: [
           createSupervisorControlValidationMiddleware(),
           systemPromptMiddleware,

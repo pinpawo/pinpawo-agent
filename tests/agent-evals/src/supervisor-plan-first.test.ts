@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage, HumanMessage, SystemMessage } from '@langchain/core/messages';
-import { buildRunSupervisorAgentSystemPrompt, buildRunSupervisorTurnInput } from '../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent';
-import { planFirstInput, planFirstScenarios, scorePlanFirst, withGuidance } from './supervisor-plan-first';
+import { AIMessage } from '@langchain/core/messages';
+import { planFirstInput, planFirstScenarios, planFirstVariant, scorePlanFirst } from './supervisor-plan-first';
 
 test('fixture reproduces main history: plan_request then delegate per earlier run, no private plan submission', () => {
   for (const scenario of planFirstScenarios(3)) {
@@ -44,18 +43,10 @@ test('ask scenarios pass when nothing is delegated', () => {
   assert.equal(scorePlanFirst([plan, { name: 'delegate_capability' }], 'ask').passed, false);
 });
 
-test('baselines swap exactly the shipped Entry guidance or invocation', () => {
-  const role = new SystemMessage({ content: [{ type: 'text', text: buildRunSupervisorAgentSystemPrompt('entry', 'plan') }] });
-  const scenario = planFirstScenarios(0)[0];
-  const turn = new HumanMessage(buildRunSupervisorTurnInput(planFirstInput(scenario, 'baseline')));
-  const [keptRole, systemOnlyTurn] = withGuidance([role, turn], 'systemOnly');
-  assert.equal(keptRole, role);
-  assert.notDeepEqual(systemOnlyTurn.content, turn.content);
-  assert.match(systemOnlyTurn.content as string, /Interpret the user request before submitting the execution plan\./);
-  const [previousRole, previousTurn] = withGuidance([role, turn], 'previous');
-  assert.notDeepEqual(previousRole.content, role.content);
-  assert.match(previousRole.text, /Create the plan with submit_work using source "plan"/);
-  assert.deepEqual(previousTurn.content, systemOnlyTurn.content);
-  assert.deepEqual(withGuidance([role, turn], 'current'), [role, turn]);
-  assert.throws(() => withGuidance([turn], 'previous'), /update the A\/B baselines/);
+test('the diagnostic defaults to current guidance and rejects retired variants', () => {
+  assert.equal(planFirstVariant(), 'current');
+  assert.equal(planFirstVariant('current'), 'current');
+  for (const retired of ['previous', 'systemOnly', 'current,previous']) {
+    assert.throws(() => planFirstVariant(retired), /PLAN_FIRST_VARIANTS=current/);
+  }
 });

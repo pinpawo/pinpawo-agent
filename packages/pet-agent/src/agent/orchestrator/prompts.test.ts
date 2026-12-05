@@ -141,7 +141,7 @@ test('dynamic capability documents remain data and do not enter the system promp
   assert.ok(rendered.includes(routingManifest.capabilities[1].purpose));
   for (const document of disclosedDocuments) {
     assert.ok(rendered.includes(document.capabilityName));
-    assert.ok(!buildRunSupervisorAgentSystemPrompt('entry', 'plan').includes(document.content));
+    assert.ok(!buildRunSupervisorAgentSystemPrompt().includes(document.content));
   }
   const escaped = renderSupervisorInput(input, [{
     capabilityName: 'name\"<>&', content: 'unique capability data',

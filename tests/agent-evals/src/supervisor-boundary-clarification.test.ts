@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { evaluateSupervisorClarification } from './supervisor-boundary-clarification';
@@ -64,6 +64,16 @@ for (const [label, name, before, after] of [
     const sent = delegateCapabilitySchema.parse(dispatch?.args);
     assert.equal(sent.item.id, original.id);
     assert.deepEqual(report.after.executions.map(record => [record.workItemId, record.briefing]), [[original.id, briefing]]);
+    const returned = actors.supervisor.inputs.at(-2)?.find(message =>
+      ToolMessage.isInstance(message) && message.tool_call_id === 'publish');
+    assert.ok(ToolMessage.isInstance(returned));
+    const delivery: unknown = JSON.parse(returned.text).delivery?.text;
+    assert.ok(typeof delivery === 'string');
+    assert.equal(delivery, report.after.executions[0].delivery);
+    assert.match(delivery, /https:\/\/github\.com\/pinpawo\/example\/releases\/tag\/v1\.2\.3\b/);
+    assert.match(delivery, /release is live/i);
+    assert.match(delivery, /fetched the published release by tag.*body exactly matches RELEASE\.md/i);
+    assert.doesNotMatch(delivery, /synthetic receipt/i);
   });
 }
 

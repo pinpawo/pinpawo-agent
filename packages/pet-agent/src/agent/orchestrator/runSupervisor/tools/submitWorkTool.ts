@@ -22,7 +22,7 @@ export function createSubmitWorkTool(context: SupervisorControlContext): Structu
     return new Command({ update: { independentWork: work, messages: [confirmation(work)] } });
   }, {
     name: 'submit_work', schema: submitWorkSchema, verboseParsingErrors: true,
-    description: 'Prepare work for delegation by creating an ordered plan or submitting a single independent work item.',
+    description: 'Create a new ordered plan or a single independent work item.',
   });
 }
 

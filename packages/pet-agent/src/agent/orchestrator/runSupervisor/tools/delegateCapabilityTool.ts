@@ -58,6 +58,6 @@ export function createDelegateCapabilityTool(input: RunSupervisorInput, messageC
   }, {
     name: DELEGATE_CAPABILITY_TOOL_NAME, verboseParsingErrors: true,
     schema: delegateCapabilitySchema,
-    description: 'Hand off confirmed work for execution. Copy its item from the work confirmation or current work details. Use the confirmed briefing for independent work and prepare the briefing for a plan item.',
+    description: 'Hand off confirmed work for execution. Copy the confirmed briefing verbatim for independent work. For a plan item, put execution details in briefing.',
   });
 }

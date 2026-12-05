@@ -7,7 +7,7 @@ function createWorkItemInputSchema(normalizeText = true) {
   return z.object({
     capability: itemText.min(1).max(200).describe('The exact name of the Capability selected for this work item.'),
     // Plan items are displayed as a task list; the full instructions belong to the briefing.
-    objective: itemText.min(1).max(MAX_OBJECTIVE_CHARS).describe('The expected deliverable in one short sentence, like a task title (ideally under 30 Chinese characters or 15 English words).'),
+    objective: itemText.min(1).max(MAX_OBJECTIVE_CHARS).describe('State the verifiable deliverable as a one-sentence task title (ideally under 30 Chinese characters or 15 English words).'),
   }).strict();
 }
 
@@ -19,13 +19,15 @@ export function isSupervisorControlTool(name: string): boolean {
 }
 
 export type WorkItemInput = z.infer<typeof workItemInputSchema>;
-export const workItemSchema = createWorkItemInputSchema(false).extend({
+const confirmedWorkItemFields = createWorkItemInputSchema(false);
+export const workItemSchema = confirmedWorkItemFields.extend({
+  objective: confirmedWorkItemFields.shape.objective.describe('Copy the confirmed objective verbatim.'),
   id: z.string().min(1).describe('Copy the ID of the confirmed work item.'),
 });
 export type WorkItem = z.infer<typeof workItemSchema>;
 
 const briefingSchema = z.string().refine(text => text.trim().length > 0)
-  .describe('The complete instructions for this execution, including relevant context, remaining work, constraints, and delivery requirements.');
+  .describe('Context, key constraints, and acceptance requirements needed for this execution.');
 
 export const adjustPlanSchema = z.object({
   tasks: z.array(createWorkItemInputSchema()).min(1).max(24)
@@ -66,7 +68,7 @@ export type SubmitWorkArgs = z.infer<typeof submitWorkSchema>;
 export type IndependentWork = WorkItem & { briefing: string };
 
 export const delegateCapabilitySchema = z.object({
-  item: workItemSchema.describe('Copy the confirmed item. For a plan, select the first pending item.'),
+  item: workItemSchema.describe('Copy the confirmed ID, capability, and objective verbatim. For a plan, use the first pending item.'),
   briefing: briefingSchema,
 }).strict();
 export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;

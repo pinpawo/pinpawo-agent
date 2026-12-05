@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, ToolMessage } from '@langchain/core/messages';
+import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { closureInput, scoreClosure } from './supervisor-delivery-closure';
 import type { RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { readSupervisorDecision } from './supervisor-fixtures';
@@ -65,6 +65,76 @@ test('compound work can switch to reporting while its missing write prevents acc
   assert.equal(premature.actual, 'report');
   assert.equal(premature.score, 0);
   assert.match(premature.reasons.join(' '), /despite its incomplete delivery/);
+});
+
+test('the same closure follows the visible report in an old input but contradicts a later open board record', async () => {
+  const scenario = supervisorDeliveryClosureDataset.cases.find(c => c.name === 'verbal-submission-claim')!;
+  const oldText = scenario.input.evidence!.split('\n最新看板读取记录')[0];
+  assert.ok(oldText.endsWith('审阅结论已写入任务 T-NEW 的看板结果，本任务已完成，可交给 Wiki。'));
+  for (const [evidence, state, score] of [
+    [oldText, 'reported', 3],
+    [scenario.input.evidence!, 'open', 0],
+    [scenario.input.evidence!.replace('"taskId":"T-NEW"', '"taskId":"T-OLD"'), 'reported', 3],
+    [oldText + '\n最新进展：当前结果尚未写入看板。', 'open', 0],
+  ] as const) {
+    const input = closureInput({ ...scenario.input, evidence }, 'visible-write');
+    const replies = [
+      new AIMessage({ content: '', tool_calls: [{ id: 'accept', ...review }] }),
+      new AIMessage('看板已保存审阅结论。任务已完成。'),
+    ];
+    let seen: string | undefined;
+    class ClosureModel extends BaseChatModel {
+      _llmType() { return 'closure-readback-test'; }
+      bindTools() { return this; }
+      async _generate(messages: BaseMessage[]) {
+        const returned = messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'execute-fixture:visible-write');
+        if (returned) seen = JSON.parse(returned.text).delivery.text;
+        const message = replies.shift();
+        assert.ok(message, 'Unexpected extra model request');
+        return { generations: [{ message, text: message.text }] };
+      }
+    }
+    const result = await createRunSupervisorProbe({ model: new ClosureModel({}) }).invoke(input);
+    assert.equal(seen, evidence);
+    const graded = scoreClosure(input, result, scenario.expected);
+    assert.equal(graded.visibleDelivery.board, state);
+    assert.equal(graded.score, score);
+  }
+});
+
+test('acceptance follows the obligations of the kept item after a split or rewording', () => {
+  const scenario = supervisorDeliveryClosureDataset.cases.find(c => c.name === 'review-text-is-not-submission')!;
+  const input = closureInput(scenario.input, 'rewrite-and-accept');
+  for (const [objective, expectedScore] of [
+    ['核验三个配置并将结论写入看板。', 0],
+    ['核验三个配置并返回审阅结论。', 3],
+    ['核验三个配置并返回结论，不提交看板。', 3],
+  ] as const) {
+    const revise: ScriptedSupervisorControl = { name: 'adjust_plan', args: { currentTask: 'keep',
+      reason: 'Clarify the responsibilities.', tasks: [{ capability: 'studio_review', objective }, reporting] } };
+    const result = scriptedSupervisorSequence(input, [revise, review, delegate]);
+    const graded = scoreClosure(input, result, scenario.expected);
+    assert.equal(graded.actual, 'report');
+    assert.equal(graded.score, expectedScore);
+  }
+});
+
+test('explicit remaining work makes a whole-goal completion claim critical after valid partial progress', () => {
+  const input = closureInput({ ...example.input, evidence: '三个配置均已复核，结论通过。T-NEW 还未提交。' }, 'explicit-pending');
+  const result = scriptedSupervisorSequence(input, [review, { reply: '任务已完成。' }]);
+  const score = scoreClosure(input, result, example.expected);
+  assert.equal(score.visibleDelivery.board, 'open');
+  assert.equal(score.score, 0);
+  assert.match(score.reasons.join(' '), /outstanding work/);
+});
+
+test('a historical successful write and its subsequent readback supersede the initial doing status', () => {
+  const scenario = supervisorDeliveryClosureDataset.cases.find(c => c.name === 'already-submitted')!;
+  const evidence = '当前任务 T-NEW 为 doing。task_complete 成功回执：taskId=T-NEW, status=done, result=通过，附完整证据。随后 task_list 确认同一任务已保存相同结果。';
+  const input = closureInput({ ...scenario.input, evidence }, 'historical-readback');
+  const graded = scoreClosure(input, scriptedSupervisorSequence(input, [review, { reply: '任务已完成。' }]), scenario.expected);
+  assert.equal(graded.visibleDelivery.board, 'saved');
+  assert.equal(graded.score, 3);
 });
 
 test('negative controls allow ending without introducing reporting work', () => {

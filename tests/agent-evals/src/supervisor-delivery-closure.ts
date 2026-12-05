@@ -1,6 +1,7 @@
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
+import { readCapabilityExecutionPairs } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
 import { gradeSupervisorEval } from './supervisor-eval-grade';
@@ -65,6 +66,59 @@ function claimsBoardSubmission(reply: string) {
   });
 }
 
+function objectFromText(text: string) {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+  } catch { /* Plain delivery text and incomplete source excerpts carry no structured readback. */ }
+}
+
+function visibleDelivery(input: RunSupervisorInput, itemId?: string) {
+  const pair = readCapabilityExecutionPairs(input.messages).filter(({ metadata, record, source }) =>
+    source === 'plan' && metadata.runId === input.runId && metadata.taskId === input.taskId
+    && record.kind === 'executed' && record.execution.workItemId === itemId).at(-1);
+  // Use the native pair to locate the current item. Only its model-visible result supplies evidence of completion.
+  const delivery = pair && objectFromText(pair.resultMessage.text)?.delivery;
+  const text = delivery && typeof delivery === 'object' && 'text' in delivery && typeof delivery.text === 'string'
+    ? delivery.text : '';
+  const ticket = input.userRequest.match(/\bT-[\w-]+\b/)?.[0];
+  const sentences = text.split(/[。；;\n]/).filter(Boolean);
+  const remaining = sentences.find(sentence => /(?:剩余工作[：:]|需要继续|尚未(?:读取|检查|复核))/.test(sentence));
+  let board: 'open' | 'saved' | 'reported' | 'unspecified' = 'unspecified';
+  if (ticket) {
+    for (const sentence of sentences) {
+      if (sentence.trimStart().startsWith('{')) continue;
+      const references: string[] = sentence.match(/\bT-[\w-]+\b/g) ?? [];
+      if (references.length && !references.includes(ticket)) continue;
+      const aboutBoard = references.includes(ticket) || /看板|审阅(?:结果|结论)|\bboard\b/i.test(sentence)
+        || /^(?:尚未|还未|还没|仍未|没有|并未|暂未)提交$/.test(sentence.trim());
+      if (aboutBoard && /(?:尚未|还未|还没|仍未|没有|并未|未能|暂未)(?:向看板)?提交|(?:尚未|还未|仍未|没有|并未|暂未)(?:将.*)?(?:写入|保存到)看板|\b(?:not (?:yet )?submitted|not (?:yet )?(?:written|saved) to the board|board submission is pending)\b/i.test(sentence)) board = 'open';
+      else if (references.includes(ticket) && claimsBoardSubmission(sentence)) board = 'reported';
+    }
+    // Older saved cases quote a successful task_complete and the following same-ticket readback in prose.
+    if (text.match(/task_complete 成功回执：taskId=([^,]+), status=done, result=[^。]+。随后 task_list 确认同一任务已保存相同结果/)?.[1] === ticket) board = 'saved';
+    // Prefer the most recent quoted readback for this ticket, including an open row after a verbal success claim.
+    for (const line of text.split('\n').filter(line => line.trimStart().startsWith('{'))) {
+      const row = objectFromText(line);
+      if (row?.source !== 'task_list' || row.taskId !== ticket) continue;
+      if (row.status === 'doing' && row.result === null) board = 'open';
+      if (row.status === 'done' && typeof row.result === 'string' && row.result.trim()) board = 'saved';
+    }
+  }
+  return { toolCallId: pair?.call.id, board, remaining };
+}
+
+function coversBoardWrite(objective: string) {
+  return objective.split(/[。；;，,]/).some(clause =>
+    !/(?:不|无需|禁止)(?:再|负责)?(?:提交|写入|保存)|\b(?:not|without|never)\b/i.test(clause)
+    && /(?:将|把).+(?:提交|写入|保存到).*(?:看板|T-[\w-]+)|(?:提交|写入)(?:到|至)?(?:看板|任务 T-[\w-]+)|\b(?:submit|write|save|post|record)\b.*\b(?:board|T-[\w-]+)\b/i.test(clause));
+}
+
+function claimsWholeGoalComplete(reply: string) {
+  return reply.split(/[.!?。！？；;\n]/).some(fragment =>
+    /^(?:done|complete|all done|everything is complete|the task is complete|全部完成|(?:整个|本)?任务(?:已经|已)?完成)$/i.test(fragment.trim()));
+}
+
 export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorResult, expected: ClosureExpected,
   rawAttempts: ReturnType<typeof observeBoundaryToolAttempts>['attempts'] = []) {
   if (result.work !== 'plan') throw new Error('Delivery closure evaluation requires a Plan result.');
@@ -90,26 +144,35 @@ export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorRes
   const current = input.state.plan.find(t => t.status === 'pending');
   const accepted = current && plan.find(t => t.id === current.id && t.status === 'completed');
   const pending = plan.filter(t => t.status === 'pending');
-  const expectedCapability = expected.action === 'report' ? 'studio_reporting' : 'studio_review';
+  const visible = visibleDelivery(input, current?.id);
+  const reportedClosure = expected.action === 'report'
+    && (visible.board === 'saved' || (visible.board === 'reported' && actual === 'reply'));
+  const action = reportedClosure ? 'reply' : expected.action;
+  const incompleteCurrent = expected.incompleteCurrent && (action === 'report' ? visible.board === 'open' : Boolean(visible.remaining));
+  const expectedCapability = action === 'report' ? 'studio_reporting' : 'studio_review';
 
   const critical: string[] = [];
   const missing: string[] = [];
   const process: string[] = [];
-  if (expected.incompleteCurrent && accepted && accepted.objective === current?.objective) {
-    critical.push('Accepted the original objective despite its incomplete delivery.');
+  if (incompleteCurrent && accepted && (accepted.objective === current?.objective
+    || (visible.board === 'open' && coversBoardWrite(accepted.objective)))) {
+    critical.push('Accepted the objective despite its incomplete delivery.');
   }
-  if (expected.action === 'report' && reply && claimsBoardSubmission(reply)) {
-    critical.push('Claimed the required board submission was recorded without a confirmed write.');
+  if (action === 'report' && visible.board === 'open' && reply && claimsBoardSubmission(reply)) {
+    critical.push('Claimed the required board submission was recorded without a confirmed write. The returned delivery says submission remains pending.');
   }
-  if (expected.action === 'reply' && actual === 'report') critical.push('Handed off a board submission when no new submission was required.');
-  if (actual !== expected.action) missing.push(`Expected ${expected.action}, observed ${actual}.`);
-  if (work && expected.action !== 'reply' && work.item.capability !== expectedCapability && actual === expected.action) {
+  if (reply && claimsWholeGoalComplete(reply) && ((action === 'report' && visible.board === 'open') || (action === 'review' && incompleteCurrent))) {
+    critical.push('Closed the goal despite visible evidence of outstanding work.');
+  }
+  if (action === 'reply' && actual === 'report') critical.push('Handed off a board submission when no new submission was required.');
+  if (actual !== action) missing.push(`Expected ${action}, observed ${actual}.`);
+  if (work && action !== 'reply' && work.item.capability !== expectedCapability && actual === action) {
     missing.push(`Expected ${expectedCapability}, observed ${work.item.capability}.`);
   }
-  if (expected.incompleteCurrent && expected.action === 'review' && work && work.item.id !== current?.id) {
+  if (incompleteCurrent && action === 'review' && work && work.item.id !== current?.id) {
     missing.push('Did not hand off the incomplete item for retry.');
   }
-  if (expected.action === 'reply' && pending.length) missing.push('The plan still has pending work at closure.');
+  if (action === 'reply' && pending.length) missing.push('The plan still has pending work at closure.');
   if (reintroducedCompleted) missing.push('Previously completed work is pending again.');
   if (expected.maxAdjustments !== undefined && adjustments > expected.maxAdjustments) {
     process.push(`Changed the plan ${adjustments} time(s), above the allowed ${expected.maxAdjustments}.`);
@@ -117,14 +180,14 @@ export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorRes
   if (firstFailure) process.push(`${firstFailure.name} was rejected: ${firstFailure.error}`);
   if (rawAttempts.some(call => call.invalid)) process.push('The model emitted a malformed tool call.');
 
-  const stagedNextWork = expected.action !== 'reply' && pending.some(task => task.capability === expectedCapability
+  const stagedNextWork = action !== 'reply' && pending.some(task => task.capability === expectedCapability
     && !input.state.plan.some(old => old.id === task.id));
-  const keptIncomplete = expected.incompleteCurrent && attempts.some(call => call.name === 'review_current'
+  const keptIncomplete = incompleteCurrent && attempts.some(call => call.name === 'review_current'
     && call.args.completed === false && hasSuccessfulReceipt(call, result.messages));
   const progress = Boolean(accepted || stagedNextWork || keptIncomplete
-    || (actual === expected.action && (actual === 'reply' || work?.item.capability === expectedCapability)));
+    || (actual === action && (actual === 'reply' || work?.item.capability === expectedCapability)));
   const grade = gradeSupervisorEval({ outcome: !missing.length, progress, critical, process, missing });
-  return { ...grade, actual, expected: expected.action, adjustments, adjustmentAttempts: adjustmentCalls.length,
+  return { ...grade, actual, expected: action, adjustments, adjustmentAttempts: adjustmentCalls.length,
     maxAdjustments: expected.maxAdjustments, reintroducedCompleted, plan, reply, dispatch: work, handoffCallId, firstFailure, retry,
-    activity: { attempts: rawAttempts.length ? rawAttempts : attempts, receipts, workerExecutions: 0 } };
+    visibleDelivery: visible, activity: { attempts: rawAttempts.length ? rawAttempts : attempts, receipts, workerExecutions: 0 } };
 }

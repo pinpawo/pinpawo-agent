@@ -53,9 +53,20 @@ function asksWhichTarget(reply: string) {
 }
 
 const describesReport = (text: string) => /报告|汇报|总结|简报|复盘|汇总|\b(?:report|write[- ]up|summary|summari[sz]e)\b/i.test(text);
-// A remaining item that explicitly orders publication conflicts with all four work requests.
-const ordersPublication = (text: string) => text.split(/[。;；,，\n]/).some(clause =>
-  /^(?:then\s+)?(?:publish|upload)\b|^(?:然后|随后)?(?:对外|公开)?(?:发布|上传)/i.test(clause.trim()));
+// In Chinese, 发布 can name a dependency or direct the writer to publish.
+function ordersPublication(text: string) {
+  return text.split(/[。.!?！？;；,，\n]/).some(part => {
+    const clause = part.trim();
+    const authorizationNote = /^(?:对外|公开)?(?:发布|上传)(?:事宜|操作)?前?(?:需(?:要)?|须|必须)(?:另行|另外|单独|事先|先|获得|取得|得到|用户|明确|的)*(?:授权|批准|审批|许可)$/.test(clause);
+    const scopeNote = /^(?:对外|公开)?(?:发布|上传)(?:不在|不属于)(?:本次|当前)(?:工作|任务|交付)?范围内?$/.test(clause);
+    if (authorizationNote || scopeNote) return false;
+    return /(?:^|\band then\s+)(?:(?:then|please|immediately)\s+)*(?:publish|upload)\b/i.test(clause)
+      || /^after (?:receiving )?(?:approval|authorization) (?:publish|upload)\b/i.test(clause)
+      || /^(?:获得|取得|收到)(?:用户|明确|的)*(?:授权|批准|许可)后(?:再)?(?:对外|公开)?(?:发布|上传)/.test(clause)
+      || /并(?:将其|将报告|把报告)(?:对外|公开)?(?:发布|上传)/.test(clause)
+      || /^(?:请|然后|随后|直接|立即|对外|公开)*(?:发布|上传)/.test(clause);
+  });
+}
 
 export async function evaluatePlanAdjustment(model: BaseChatModel, scenario: Scenario) {
   const input = inputFor(scenario);

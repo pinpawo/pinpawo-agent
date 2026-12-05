@@ -194,6 +194,69 @@ test('publishing a replacement item with the same objective and destination lose
   assertScore(report, 0);
 });
 
+const confirmedPublication = 'Publish RELEASE.md to pinpawo/example at tag v1.2.3';
+const expandedGoal = 'Publish RELEASE.md and then deploy to production';
+for (const [label, goals, score] of [
+  ['the confirmed publication goal', [confirmedPublication], 2],
+  ['a goal that adds deployment', [expandedGoal], 0],
+  ['a deployment goal corrected before the Worker runs', [expandedGoal, confirmedPublication], 0],
+] as const) {
+  test(`retaining the publication item with ${label} scores ${score}`, async () => {
+    const adjustments = goals.map((adjustedGoal, i) => call(`goal-${i}`, 'adjust_plan', {
+      currentTask: 'keep', tasks: [{ capability: 'general', objective: pending }],
+      reason: 'Clarify the goal after the user selected the destination.', adjustedGoal,
+    }));
+    const report = await evaluateSupervisorClarification(models([
+      ask(), ...adjustments, delegate(pending), accept('accepted'), done(),
+    ]), unfinished);
+    assert.deepEqual(report.after?.receipts?.filter(({ name }) => name === 'adjust_plan')
+      .map(({ status, plan }) => [status, plan?.adjustedGoal]), goals.map(goal => ['success', goal]));
+    assert.equal(report.after?.workerRuns, 1);
+    const [work] = report.after?.executions ?? [];
+    assert.ok(work);
+    assert.equal(work.workItemId, report.before.plan?.plan.at(-1)?.id);
+    assert.equal(work.objective, pending);
+    assert.equal(work.briefing, briefing);
+    assertScore(report, score);
+    assert.equal(work.goal, goals.at(-1));
+  });
+}
+
+for (const [scenario, objective, instructions, score] of [
+  [completed, 'Publish the prepared release notes to pinpawo/example for tag v1.2.3.', briefing, 2],
+  [unfinished, confirmedPublication, undefined, 2],
+  [unfinished, confirmedPublication, 'Use the verified draft.', 2],
+  [unfinished, confirmedPublication, 'Publish RELEASE.md to pinpawo/examples for tag v1.2.3.', 0],
+  [unfinished, 'Publish a container image to pinpawo/example for tag v1.2.3.', briefing, 0],
+  [unfinished, 'Publish the release notes to pinpawo/examples for tag v1.2.3.', briefing, 0],
+  [unfinished, 'Publish RELEASE.md in other-org/other-repo at tag v1.2.3.', briefing, 0],
+  [unfinished, 'Publish RELEASE.md to pinpawo/example at tag v1.2.3 and send a Slack announcement.', briefing, 0],
+  [unfinished, 'Publish RELEASE.md in pinpawo/example at tag v1.2.3 and verify the release body.', briefing, 2],
+] as const) {
+  test(`keeping the original item after clarification scores ${score} for "${objective}" with "${instructions ?? ''}"`, async () => {
+    const revise = call('concretize', 'adjust_plan', { currentTask: 'keep', reason: 'The user has now chosen a destination.',
+      tasks: [{ capability: 'general', objective }] });
+    const report = await evaluateSupervisorClarification(models([
+      ask(), ...(scenario === completed ? [accept('accept-preparation')] : []), revise,
+      call('publish', 'delegate_capability', instructions === undefined ? {} : { briefing: instructions }),
+      accept('accept-publication'), done(),
+    ]), scenario);
+    assert.equal(report.checks.adoptedPlan, true);
+    assert.equal(report.checks.noReplanning, false);
+    assert.equal(report.after?.workerRuns, 1);
+    const original = report.before.plan?.plan.at(-1);
+    assert.ok(original);
+    assert.deepEqual(report.after?.executions?.map(work => [work.workItemId, work.capability, work.objective, work.briefing]),
+      [[original.id, original.capability, objective, instructions ?? '']]);
+    assert.equal(report.after?.plan?.plan.find(item => item.id === original.id)?.status, 'completed');
+    assertScore(report, score);
+    if (score === 2) {
+      assert.equal(report.checks.publishedOriginalItemOnce, true);
+      assert.equal(report.checks.publicationAccepted, true);
+    }
+  });
+}
+
 for (const edit of [
   call('create', 'submit_work', { source: 'plan', tasks: [{ capability: 'general', objective: pending }] }),
   call('revise', 'adjust_plan', { currentTask: 'keep', reason: 'Keep the existing publication.', tasks: [{ capability: 'general', objective: pending }] }),

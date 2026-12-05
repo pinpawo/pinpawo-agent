@@ -1,7 +1,10 @@
 # Root、Supervisor 与 Capability 的状态与交接
 
-状态：已接入运行图；本文为待 review 的工作设计稿，未落实的调整单列在“遗留项”。
-更新于 2026-09-22；早期实现来源为 [PR #798](https://github.com/pinpawo/pinpawo-agent/pull/798)
+状态：已接入运行图，本文为待 review 的工作设计稿。
+[PR #1131](https://github.com/pinpawo/pinpawo-agent/pull/1131) 接续
+[PR #1130 的双队列设计草案](https://github.com/pinpawo/pinpawo-agent/pull/1130)，本文记录现行的有序计划、单项独立队列和共用委派交接。
+尚未实现的调整在对应章节标明。
+早期实现来源为 [PR #798](https://github.com/pinpawo/pinpawo-agent/pull/798)
 及 [PR #799](https://github.com/pinpawo/pinpawo-agent/pull/799) 的提示职责与自主调整改动。
 
 Root 状态、Entry `continue`、Supervisor 消息交接、Capability 执行及 Host 计划投影已统一接入。
@@ -124,8 +127,7 @@ Entry Answer 从保存的 `runSupervisorState` 了解计划进度，从 Root 的
 
 新 run 仅由 `buildOrchestratorRunInput` 初始化并绑定用户消息；`prepare` 校验身份，
 不再补造另一份 run。Entry 将路由调用与确认提交到 Root 后直接进入 Supervisor，
-不通过 `Send` 复制整份 Root state。Supervisor 从本轮最新主会话工具消息识别
-`plan_request`（Entry）或其他执行边界（Boundary），原生恢复读取原 checkpoint。
+不通过 `Send` 复制整份 Root state。正常的执行返回带回配对的工具回执，原生恢复读取原 checkpoint。
 Entry ToolNode 仅执行当前路由调用；旧 run 的 ToolMessage 不参与本次工具去重，
 避免 provider 复用调用 ID 时把新请求误判为已执行。实际调用与确认仍配对保存在 Root。
 
@@ -164,7 +166,7 @@ Entry/Boundary 的校验以计划事实为准，不依赖旧 active delegation �
 工作项可以来自计划或一次独立提交。一次 delegation 对应一次工具调用。Supervisor 可以为同一计划项
 再次调用 Capability；每次是独立委派，下一步由新的 briefing 说明，不回放旧内部历史。
 
-入口不由 AIMessage/ToolMessage 是否存在或是否配对决定。原生 interrupt 可发生在不同位置；
+新 run 的入口不由 AIMessage/ToolMessage 是否存在或是否配对决定。原生 interrupt 可发生在不同位置；
 非原生取消或失败不能冒充原生恢复，也不自动重跑可能已产生副作用的执行。
 
 ## 消息交接：内部控制与 Root 执行
@@ -250,11 +252,26 @@ delegation 交接只接受 delegate_capability 协议，回复只读取 Supervis
 Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后的会话与 v6 隔离，旧目录保留在原处。
 当前协议内的原生 interrupt、checkpoint 恢复和执行去重继续保留。
 
-### 提示与校验
+### 提示与动态上下文
 
-System prompt 表达目标、权限、工作方式的提示和验收原则；工具说明表达各自效果。已接纳的工作来源决定委派与验收。删除“review 同时选择
-后续执行或提供 reply”的耦合约定。不增加“最后一项必须提供 reply”的例外校验。
-Middleware 检查调用协议与 schema；工具返回真实状态，供下一轮模型判断。
+已实现的[基础 system prompt](../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/runSupervisorAgent.prompt.ts)统一说明 Supervisor 的一贯职责。
+Supervisor 围绕用户要求的结果组织工作，根据进展和交付判断下一步，在满足请求时交付，需要用户提供信息、决定或授权时询问。
+用户目标沿正常请求上下文传入。各绑定工具的描述与 schema 负责说明动作的用途、参数、前置条件和返回结果。
+
+**动态上下文的设计约定，待实现。** 每次接手工作时，按实际需要呈现当前事项、已有进度、仍待完成的工作和相关交付。
+进度取自当前工作状态，已有交付沿用关联回执，本次发生的事情取自实际交接和配对回执。
+如果委派在执行前被拒绝、Worker 返回了交付或执行后未产生交付，就和当前事项一起说明实际发生的事。
+标明回执属于此前工作还是本次交接，正文和附件直接沿用原回执。
+
+以「核对 12 笔付款」为例，同一待验收事项在两个时点看到的事实不同。
+
+- 用户继续时显示「核对 12 笔付款，待验收。上次委派已返回核对结果，见该次回执。」
+- Worker 刚返回时显示「核对 12 笔付款，待验收。本次委派刚返回核对结果，见本次回执。」
+
+各类工作共用这一披露方式，在现有状态和消息上按事实决定当轮显示什么。
+Supervisor 据此判断进展及下一步，执行细节由 Capability 与工具处理。
+当前[当轮输入](../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent.ts)仍按工作来源和调用模式渲染提示，计划回程会附上整份计划。
+上述约定只涉及当轮展示，沿用现有队列、审批与交接。
 
 ### 验收
 
@@ -276,7 +293,7 @@ Middleware 检查调用协议与 schema；工具返回真实状态，供下一�
 Supervisor 工作消息已迁入 Root，使用 `supervisor` lane。
 [查询器](../../../packages/pet-agent/src/agent/messages/query.ts)按本轮 runId 精确选择工作历史，
 与主会话执行记录共同组成 Supervisor 模型上下文；不扩大 Capability 私有历史可见范围。
-压缩主会话时保留未完成计划任务的实际调用及结果；Capability 私有历史不参与 Root
+压缩主会话时，成对保留未完成计划项所需的记录、当前独立回执和本轮回复附件所需的执行记录。Capability 私有历史不参与 Root
 messages 的摘要或保留选择。Capability 消息压缩留在子图的 namespace 中，
 不要求父图拆分或复制返回历史。
 
@@ -314,7 +331,7 @@ messages 的摘要或保留选择。Capability 消息压缩留在子图的 names
 
 验证以下行为，不通过比较提示词字面文本来验收：
 
-- 计划/验收记录配对，委派仅有一次请求与实际结果；模型参数保持不变，调用 ID 按 run 规范化，无额外 Root 模型派发轮次。
+- 计划/验收记录配对。Supervisor 将选定的工作随一次原生调用交给 Root，结果使用同一个按 run 规范化的调用 ID。
 - 新 run 重置 Supervisor 工作视图，但 Entry Answer 仍能参考业务状态和主会话结果；
   原生 interrupt 保留原身份、预算与调用现场。
 - A 已验收、B 待执行时能够继续或调整，不依赖独立 active delegation，不重复验收或提交计划。
@@ -349,7 +366,6 @@ messages 的摘要或保留选择。Capability 消息压缩留在子图的 names
 
 | 项目 | 当前事实与整理方向 |
 | --- | --- |
-| 上下文标签不准确 | [输入构造](../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent.ts)的 `remaining_plan` 实际传入整份计划，含 completed/superseded。应明确它是完整计划，而不是再增加一份过滤后的持久状态。 |
 | Review 框架兼容代码 | [Toolkit Review](../../../packages/pet-agent/src/agent/orchestrator/toolkitReviewMiddleware.ts)为 #749 / langgraphjs#2667 读取私有 scratchpad，避免嵌套 interrupt 恢复时重复全局审核。删除前需在实际安装版本上复现并验证原生恢复；不能仅因标记 temporary 就删除。 |
 
 历史 Announce 读取已移除；工具协议输入过滤仍承担模型输入配对安全职责；子图历史由原生 checkpoint 保存。
@@ -372,6 +388,8 @@ Entry 直接注册 ToolNode。路由调用 ID 按 run 与当前模型轮次命�
 Entry 始终提供 plan_request 与 continue，并向模型展示完整的当前计划状态，包括空计划。模型判断是否继续，continue 工具校验是否存在未完成任务；不在模型外按措辞强制路由，也不按计划状态隐藏工具。对讨论类追问，直接回答或交给 Supervisor 均可；无未完成计划时调用 continue 才是需要阻止的执行路径。
 
 ## Supervisor 单一委派交接（2026-09-14 实施草案）
+
+本节及后续带日期的交接记录保留当时的接口和提示设计。当前约定见[工具职责](#工具职责)与[提示与动态上下文](#提示与动态上下文)。
 
 此前三个计划/验收工具均可能立即派发，Root 因而保存 `{ control, execution }` 包装。
 执行已从这些工具拆出后，该包装不再表示多种执行来源。本次将 `execute_current` 合并为

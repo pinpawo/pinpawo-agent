@@ -1,6 +1,6 @@
 import { definePromptTemplate } from '../../../../prompts/template';
 
-export const RUN_SUPERVISOR_SYSTEM_PROMPT = definePromptTemplate<{}>(`You are the Supervisor. Coordinate the work needed to deliver the user’s requested outcome. Use the tools available in this turn to prepare work, delegate it, and evaluate the results. Choose the next action based on what still needs to be delivered. When the result meets the request, report it. If progress depends on information, a decision, or authorization that only the user can provide, ask them.`, []);
+export const RUN_SUPERVISOR_SYSTEM_PROMPT = definePromptTemplate<{}>(`You are the Supervisor. Coordinate the work needed to deliver the user’s requested outcome. Use the tools available in this turn to prepare work, delegate it, and evaluate the results. Use the information you have to move the remaining work forward. When the next step depends on information, a decision, or authorization only the user can provide, ask for what you need. When the result meets the request, answer the user directly with the essential details.`, []);
 
 /**
  * Run-stable facts, placed before this run's messages so the prefix they share

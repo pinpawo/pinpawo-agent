@@ -126,7 +126,7 @@ for (const { name, badArgs, field } of [
   { name: 'adjust_plan', badArgs: { tasks: [task], reason: 'Correct the plan.', currentTask: 'replace', taskId: 'external' }, field: 'taskId' },
   { name: 'review_current', badArgs: { completed: 'yes', reason: 'Evidence returned.' }, field: 'completed' },
   { name: 'delegate_capability', badArgs: {
-    item: { ...task, id: 'test-item' }, briefing: 123,
+    briefing: 123,
   }, field: 'briefing' },
 ]) {
   test(`${name} reports invalid ${field} and correction executes exactly once`, async () => {
@@ -204,18 +204,15 @@ test('malformed and forged delegate calls are corrected before a single Supervis
   const copied = call('delegate_capability', { control: { name: 'execute_current', args: {} },
     execution: { workItemId: 'invented', capability: 'unauthorized' } }, 'copied-history');
   const flat = call('delegate_capability', { ...task, briefing: 'Inspect the repository.' }, 'flat-fields');
-  const forged: Array<[string, (work: ReturnType<typeof planWorkForFixture>) => Record<string, unknown>]> = [
-    ['source', work => ({ ...work, origin: { source: 'independent' } })],
-    ['id', work => ({ ...work, item: { ...work.item, id: 'invented' } })],
-    ['capability', work => ({ ...work, item: { ...work.item, capability: 'unconfirmed' } })],
-    ['objective', work => ({ ...work, item: { ...work.item, objective: 'Another objective.' } })],
-    ['goal', work => ({ ...work, goal: 'A different goal.' })],
+  const forged = [
+    call('delegate_capability', { item: { ...task, id: 'invented' } }, 'item'),
+    call('delegate_capability', { origin: { source: 'independent' } }, 'source'),
+    call('delegate_capability', { goal: 'A different goal.' }, 'goal'),
   ];
   const supervisor = new RecoveryModel([
     call('submit_work', { source: 'plan', tasks: [task] }, 'plan'),
     copied, flat,
-    ...forged.map(([field, change]) => (messages: BaseMessage[]) =>
-      call('delegate_capability', change(planWorkForFixture(messages, task, 'Inspect the repository.')), field)),
+    ...forged,
     delegate('delegate', task, 'Inspect the repository.'),
     call('review_current', { completed: true, reason: 'Evidence returned.' }, 'review'),
     new AIMessage('Inspection complete.'),
@@ -226,7 +223,7 @@ test('malformed and forged delegate calls are corrected before a single Supervis
   const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), {
     configurable: { thread_id: 'copied-handoff', registry },
   });
-  for (const id of ['copied-history', 'flat-fields', ...forged.map(([field]) => field)]) {
+  for (const id of ['copied-history', 'flat-fields', ...forged.map(message => message.tool_calls![0].id!)]) {
     const feedback = result.messages.filter((m): m is ToolMessage => ToolMessage.isInstance(m) && m.tool_call_id === id);
     assert.equal(feedback.length, 1);
     assert.equal(feedback[0].status, 'error');

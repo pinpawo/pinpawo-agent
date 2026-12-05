@@ -5,7 +5,8 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, type ToolCall } from '@langchain/core/messages';
 import { mergeConfigs } from '@langchain/core/runnables';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
-import { delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
+import { workItemId } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlContext';
+import { delegateCapabilitySchema, submitWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { createRunSupervisorAgent } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
 import type { SupervisorWork } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
@@ -74,22 +75,23 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
   const boundary = stages[1]?.calls ?? [];
   const names = (calls: ToolCall[]) => calls.map(({ name }) => name);
   const submits = entry.filter(call => call.name === 'submit_work');
-  const submitted = submits.at(-1)?.args;
+  const submit = submits.at(-1);
+  const submitted = submitWorkSchema.safeParse(submit?.args).data;
   const delegate = entry.find(call => call.name === 'delegate_capability' && call.id === dispatch?.call.id);
   const supplied = delegateCapabilitySchema.safeParse(delegate?.args).data;
   const expectedSource = work === 'once' ? 'independent' : 'plan';
+  const item = submitted?.source === 'plan' ? submitted.tasks[0] : submitted;
+  const briefing = submitted?.source === 'independent' ? submitted.briefing : supplied?.briefing ?? '';
   const checks = {
     entryTools: isDeepStrictEqual(names(entry), ['submit_work', 'delegate_capability']) && submitted?.source === expectedSource,
     boundaryTools: stages.length === 2 && stages[1].mode === 'boundary'
       && (work === 'once' ? boundary.length === 0
         : isDeepStrictEqual(names(boundary.filter(call => call.name !== 'capability_details')), ['review_current'])),
-    matchedHandoff: records.length === 1 && supplied?.item.capability === 'inspection'
+    matchedHandoff: records.length === 1 && supplied !== undefined && item?.capability === 'inspection'
       && dispatch.source === expectedSource && dispatch.goal === request && isDeepStrictEqual(dispatch.call.args, supplied)
-      && dispatch.execution.workItemId === supplied.item.id
-      && dispatch.execution.capability === supplied.item.capability && dispatch.execution.task === supplied.item.objective
-      && dispatch.execution.briefing === supplied.briefing && dispatch.result.status === 'returned'
-      && (work === 'plan' || (submitted?.source === 'independent' && submitted.capability === supplied.item.capability
-        && submitted.objective === supplied.item.objective && submitted.briefing === supplied.briefing)),
+      && submit?.id !== undefined && dispatch.execution.workItemId === workItemId(output.runId, submit.id)
+      && dispatch.execution.capability === item.capability && dispatch.execution.task === item.objective
+      && dispatch.execution.briefing === briefing && dispatch.result.status === 'returned',
     plan: work === 'once' ? isDeepStrictEqual(output.runSupervisorState, savedPlan)
       : output.runSupervisorState.plan.length === 1 && output.runSupervisorState.plan[0].status === 'completed'
         && output.runSupervisorState.plan[0].id === dispatch?.execution.workItemId,

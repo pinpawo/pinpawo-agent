@@ -71,11 +71,11 @@ async function verifyNamespace(t: TestContext, host: 'Chat' | 'TUI') {
   const currentSaver = new FileSaver(host === 'Chat' ? runtimeConfig.checkpointPath : runtimeConfig.tuiCheckpointPath);
   assert.equal(await currentSaver.getTuple({ configurable: { thread_id: priorSession.threadId } }), undefined);
   const item = { id: 'current-item', capability: 'general', objective: 'Prepare a report.' };
-  const args = { item, origin: { source: 'plan' }, goal: 'Current request.', briefing: 'Prepare the current report.' };
+  const args = { briefing: 'Prepare the current report.' };
   await writeMessages(currentSaver, current.threadId, [
     new HumanMessage('Current request.'),
-    setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{ id: 'v7-call', name: 'delegate_capability', args }] }), metadata),
-    createCapabilityExecutionMessage({ callId: 'v7-call', metadata,
+    setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{ id: 'v7-call', name: 'delegate_capability', args }] }), { ...metadata, source: 'supervisor' }),
+    createCapabilityExecutionMessage({ callId: 'v7-call', metadata, goal: 'Current request.',
       execution: { workItemId: item.id, delegationId: 'v7-delegation', task: item.objective, capability: item.capability, briefing: args.briefing },
       result: { status: 'returned', delivery: { id: 'v7-delivery', task: item.objective, text: 'Current delivery.',
         scope: { ...metadata, delegationId: 'v7-delegation', lane: 'capability:general' } } } }),

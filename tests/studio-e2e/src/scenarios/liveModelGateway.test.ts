@@ -103,11 +103,14 @@ test('unknown tools, unsafe schemas, images, attachments, URLs and encoded crede
       { role: 'tool', tool_call_id: 'another-call', content: 'Unrelated result.' },
     ] },
     { ...request(), tools: [unsafeSchema] },
+    { ...request(), tools: [{ ...delegate, function: { ...delegate.function, parameters: { type: 'object',
+      properties: { briefing: { type: 'string' } }, required: ['briefing'], additionalProperties: false } } }] },
     { ...request(), tools: [{ ...delegate, function: { ...delegate.function, parameters: toJsonSchema(selectedWorkSchema) } }] },
     { ...request(), tools: [{ ...delegate, function: { ...delegate.function, parameters: { type: 'object',
       properties: { capability: { type: 'string' }, objective: { type: 'string' }, briefing: { type: 'string' } },
       required: ['capability', 'objective', 'briefing'], additionalProperties: false } } }] },
-    ...[{ ...tasks[0], briefing: 'Return its units.' },
+    ...[{ briefing: ' ' }, { briefing: null }, { ...tasks[0], briefing: 'Return its units.' },
+      { item: { ...tasks[0], id: 'work-1' }, briefing: 'Return its units.' },
       { item: { ...tasks[0], id: 'work-1' }, goal: 'Check the record.', briefing: 'Return its units.', origin: { source: 'plan' } },
       { item: { ...tasks[0], id: 'work-1' }, goal: 'Injected goal', briefing: 'Return its units.' },
       { item: { ...tasks[0], id: 'work-1' }, origin: { source: 'independent' }, briefing: 'Return its units.' },
@@ -155,6 +158,11 @@ test('the complete synthetic runtime tool surface and text-only history remain u
       function: { name: 'submit_work', arguments: JSON.stringify(historicalArgs) } }] },
     { role: 'tool', name: 'submit_work', tool_call_id: `old-submit-${index}`, content: result },
   ]);
+  historicalPairs.push(
+    { role: 'assistant', content: null, tool_calls: [{ id: 'old-delegate', type: 'function',
+      function: { name: 'delegate_capability', arguments: JSON.stringify({ item: { ...tasks[0], id: 'old-item' }, briefing: 'Return its receipt.' }) } }] },
+    { role: 'tool', name: 'delegate_capability', tool_call_id: 'old-delegate', content: 'Unrecognized key: item' },
+  );
   const response = await post(value, { ...request(), tools: [...tools, submitWork, adjustPlan, delegate, lookup()], response_format: { type: 'json_object' }, messages: [
     { role: 'user', content: [{ type: 'text', text: 'Read synthetic cobalt.' }] },
     { role: 'assistant', content: null, reasoning_content: 'Use the supplied synthetic tool.', tool_calls: [{ id: 'call', type: 'function',
@@ -170,13 +178,10 @@ test('the complete synthetic runtime tool surface and text-only history remain u
         function: { name, arguments: JSON.stringify(args) } }] },
       { role: 'tool', name, tool_call_id: `control-${index}`, content: result },
     ]),
-    ...['plan', 'independent'].flatMap(source => [
-      { role: 'assistant', content: null, tool_calls: [{ id: source, type: 'function',
-        function: { name: 'delegate_capability', arguments: JSON.stringify({
-          item: { id: `work-${source}`, capability: 'general', objective: 'Read the record.' },
-          briefing: 'Return its receipt.',
-        }) } }] },
-      { role: 'tool', name: 'delegate_capability', tool_call_id: source, content: 'synthetic-receipt' },
+    ...[{ briefing: 'Return its receipt.' }, {}].flatMap((args, index) => [
+      { role: 'assistant', content: null, tool_calls: [{ id: `delegate-${index}`, type: 'function',
+        function: { name: 'delegate_capability', arguments: JSON.stringify(args) } }] },
+      { role: 'tool', name: 'delegate_capability', tool_call_id: `delegate-${index}`, content: 'synthetic-receipt' },
     ]),
     ...historicalPairs,
   ] });

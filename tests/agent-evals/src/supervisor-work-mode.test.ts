@@ -23,8 +23,7 @@ function delegateConfirmed(messages: BaseMessage[]) {
     const plan = runSupervisorStateSchema.parse(data.plan);
     return call('delegate_capability', currentPlanWorkForFixture(plan, fullWork.briefing));
   }
-  const { id, capability, objective, briefing } = data;
-  return call('delegate_capability', { item: { id, capability, objective }, briefing });
+  return call('delegate_capability', {});
 }
 
 class ModeModel extends BaseChatModel {
@@ -50,6 +49,15 @@ for (const work of ['plan', 'once'] as const) test(`${work} eval scores the actu
     new AIMessage('The MERCURY receipt is VCH-8042-Z.'),
   ]);
   const report = await evaluateSupervisorWorkMode(model, work);
+  assert.equal(report.passed, true, JSON.stringify(report));
+});
+
+test('Once keeps the submitted briefing when the delegate call includes other instructions', async () => {
+  const report = await evaluateSupervisorWorkMode(new ModeModel([
+    call('submit_work', independent),
+    call('delegate_capability', { briefing: 'Use a different receipt.' }),
+    new AIMessage('The MERCURY receipt is VCH-8042-Z.'),
+  ]), 'once');
   assert.equal(report.passed, true, JSON.stringify(report));
 });
 

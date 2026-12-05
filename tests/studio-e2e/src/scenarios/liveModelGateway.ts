@@ -4,8 +4,6 @@ const localKey = 'scenario-local-only';
 const maxRequestBytes = 512 * 1024;
 const maxResponseBytes = 8 * 1024 * 1024;
 const maxEventBytes = 256 * 1024;
-const delegateFields = ['item', 'briefing'];
-const workItemFields = ['id', 'capability', 'objective'];
 const adjustmentFields = ['reason', 'currentTask', 'adjustedGoal'];
 const toolFields: Record<string, readonly string[]> = {
   plan_request: ['goal'],
@@ -14,7 +12,7 @@ const toolFields: Record<string, readonly string[]> = {
   submit_work: ['source', 'tasks', 'capability', 'objective', 'briefing'],
   adjust_plan: ['tasks', 'capability', 'objective', ...adjustmentFields],
   review_current: ['completed', 'reason'],
-  delegate_capability: [...delegateFields, ...workItemFields],
+  delegate_capability: ['briefing'],
   runtime_budget_status: [],
   synthetic_lookup: ['recordId'],
 };
@@ -65,15 +63,6 @@ function onlyKeys(value: Record<string, unknown>, allowed: Iterable<string>) {
 function safeTool(name: unknown): name is string {
   return typeof name === 'string' && Object.hasOwn(toolFields, name);
 }
-function requiredProperties(schema: unknown, fields: readonly string[]) {
-  if (!record(schema) || schema.type !== 'object' || schema.additionalProperties !== false
-    || !record(schema.properties) || !Array.isArray(schema.required)) blocked();
-  const { properties, required } = schema;
-  onlyKeys(properties, fields);
-  if (!fields.every(field => Object.hasOwn(properties, field) && required.includes(field))
-    || required.length !== fields.length) blocked();
-  return properties;
-}
 function validateSchema(value: unknown, fields: readonly string[], depth = 0) {
   if (!record(value) || depth > 16) blocked();
   onlyKeys(value, schemaFields);
@@ -111,6 +100,10 @@ function validateAdjustment(args: Record<string, unknown>) {
     || (args.adjustedGoal !== undefined && (typeof args.adjustedGoal !== 'string'
       || !args.adjustedGoal.trim() || args.adjustedGoal.trim().length > 4000))) blocked();
 }
+function isPairedToolResult(message: unknown, callId: string, name: string) {
+  return record(message) && message.role === 'tool' && message.tool_call_id === callId
+    && (message.name === undefined || message.name === name);
+}
 function validateCall(value: unknown, nextMessage: unknown) {
   if (!record(value) || value.type !== 'function' || typeof value.id !== 'string' || !record(value.function)) blocked();
   onlyKeys(value, ['id', 'type', 'function']);
@@ -120,10 +113,16 @@ function validateCall(value: unknown, nextMessage: unknown) {
   try { args = JSON.parse(value.function.arguments); } catch { blocked(); }
   if (!record(args)) blocked();
   if (value.function.name === 'delegate_capability') {
-    onlyKeys(args, delegateFields);
-    if (!record(args.item) || typeof args.item.id !== 'string' || typeof args.item.capability !== 'string' || typeof args.item.objective !== 'string'
-      || typeof args.briefing !== 'string' || !args.briefing.trim()) blocked();
-    onlyKeys(args.item, workItemFields);
+    // A rejected model attempt may retain the preceding protocol's item.
+    if (args.item !== undefined && isPairedToolResult(nextMessage, value.id, value.function.name)) {
+      onlyKeys(args, ['item', 'briefing']);
+      if (!record(args.item) || typeof args.item.id !== 'string' || typeof args.item.capability !== 'string'
+        || typeof args.item.objective !== 'string' || typeof args.briefing !== 'string' || !args.briefing.trim()) blocked();
+      onlyKeys(args.item, ['id', 'capability', 'objective']);
+      return;
+    }
+    onlyKeys(args, toolFields.delegate_capability);
+    if (args.briefing !== undefined && (typeof args.briefing !== 'string' || !args.briefing.trim())) blocked();
     return;
   }
   if (value.function.name === 'submit_work') {
@@ -132,8 +131,7 @@ function validateCall(value: unknown, nextMessage: unknown) {
       if (!Array.isArray(args.tasks) || args.tasks.length === 0) blocked();
       if (args.revision !== undefined) {
         // Checkpoints can retain this older call beside its native receipt.
-        if (!record(nextMessage) || nextMessage.role !== 'tool' || nextMessage.tool_call_id !== value.id
-          || (nextMessage.name !== undefined && nextMessage.name !== 'submit_work') || !record(args.revision)) blocked();
+        if (!isPairedToolResult(nextMessage, value.id, value.function.name) || !record(args.revision)) blocked();
         onlyKeys(args.revision, adjustmentFields);
         validateAdjustment(args.revision);
       }
@@ -210,8 +208,10 @@ function validateRequest(value: unknown, model: string): asserts value is Record
       if (tool.function.strict !== undefined && typeof tool.function.strict !== 'boolean') blocked();
       validateSchema(tool.function.parameters, declaration ? headDeclarations[declaration] : toolFields[name as string]);
       if (name === 'delegate_capability') {
-        const fields = requiredProperties(tool.function.parameters, delegateFields);
-        requiredProperties(fields.item, workItemFields);
+        const schema = tool.function.parameters;
+        if (!record(schema) || schema.type !== 'object' || schema.additionalProperties !== false
+          || !record(schema.properties) || !record(schema.properties.briefing) || schema.properties.briefing.type !== 'string'
+          || (Array.isArray(schema.required) && schema.required.length)) blocked();
       }
     }
   }

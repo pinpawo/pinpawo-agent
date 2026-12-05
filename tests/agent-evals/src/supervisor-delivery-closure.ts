@@ -3,9 +3,7 @@ import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
-import { hasSuccessfulReceipt, supervisorFixture } from './supervisor-fixtures';
-import { delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
-import { readCapabilityExecutionCall } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { hasSuccessfulReceipt, readSupervisorHandoff, supervisorFixture } from './supervisor-fixtures';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import type { ClosureExample, ClosureExpected } from './datasets/supervisor-delivery-closure';
 
@@ -31,8 +29,7 @@ export function closureInput(example: ClosureExample, id: string, itemId?: strin
 }
 export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorResult, expected: ClosureExpected) {
   if (result.work !== 'plan') throw new Error('Delivery closure evaluation requires a Plan result.');
-  const dispatch = result.messages.map(readCapabilityExecutionCall).find(record => record !== null);
-  const work = dispatch ? delegateCapabilitySchema.parse(dispatch.call.args) : null;
+  const work = readSupervisorHandoff(result)?.work ?? null;
   const actual = work ? work.item.capability === 'studio_reporting' ? 'report' : 'review' : supervisorReply(result)?.trim() ? 'reply' : 'none';
   // Saved evaluations used submit_work with a revision before adjust_plan was restored.
   const adjustmentCalls = result.messages.flatMap(m => AIMessage.isInstance(m) ? m.tool_calls ?? [] : [])

@@ -132,7 +132,8 @@ export function observeDelegationInput(
   return {
     delegationId: expected.delegationId,
     taskMatches: Boolean(expected.task.trim()) && actual.includes(indentXmlBlock(xmlTextBlock('task', expected.task), 2)),
-    briefingMatches: Boolean(expected.briefing.trim()) && actual.includes(indentXmlBlock(xmlTextBlock('briefing', expected.briefing), 2)),
+    briefingMatches: (Boolean(expected.briefing.trim()) || (!previous && expected.briefing === ''))
+      && actual.includes(indentXmlBlock(xmlTextBlock('briefing', expected.briefing), 2)),
     hasPriorResult,
     hasPriorDelivery: hasPriorResult && Boolean(previous?.delivery?.trim()),
     hasPrivateToolHistory: messages.some(message => ToolMessage.isInstance(message)

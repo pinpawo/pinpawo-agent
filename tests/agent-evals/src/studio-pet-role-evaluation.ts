@@ -13,7 +13,7 @@ import { loadPetDocumentFile } from '../../../services/host/src/config/petDocume
 import type { AgentModels } from '../../../packages/pet-agent/src/types/agent.ts';
 import type { AgentToolkit } from '../../../packages/pet-agent/src/types/toolkit.ts';
 import { buildAgentRunnableConfig } from '../../../packages/pet-agent/src/agent/runAgent.ts';
-import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state.ts';
+import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state.ts';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog.ts';
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure.ts';
@@ -30,6 +30,7 @@ import type { StudioPetRole, StudioPetRoleCase } from './datasets/studio-pet-rol
 import { assembleStudioPetInvocation } from './studio-pet-invocation-fixture.ts';
 import { buildStudioPetChannelRequest } from './studio-pet-channel-input.ts';
 import { createStudioPetModelObserver } from './studio-pet-model-observer.ts';
+import { readSupervisorHandoff } from './supervisor-fixtures';
 import { runStudioPetFlow } from './studio-pet-flow.ts';
 
 export const defaultStudioPetTemplateRoot = fileURLToPath(new URL('../../../packages/studio/templates/default/', import.meta.url));
@@ -123,7 +124,7 @@ export function buildStudioPetBoundaryInput(testCase: StudioPetRoleCase, catalog
     state,
     messages: [...messages,
       setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
-        id: callId, type: 'tool_call', name: 'delegate_capability', args: work,
+        id: callId, type: 'tool_call', name: 'delegate_capability', args: { briefing },
       }] }), { ...metadata, source: 'supervisor' }),
       createCapabilityExecutionMessage({ callId, metadata, goal: boundary.goal,
         execution,
@@ -227,7 +228,7 @@ export async function runStudioPetRoleCase(params: {
   const contextHash = createHash('sha256').update(JSON.stringify({ evidence, config: context.config, flow: testCase.flow })).digest('hex');
   let input: RunSupervisorInput | undefined;
   let entryMessages: BaseMessage[] = [];
-  let result: Extract<RunSupervisorResult, { work: 'plan' }> | undefined;
+  let result: (Extract<RunSupervisorResult, { work: 'plan' }> & Pick<OrchestratorStateType, 'runPendingDelegation'>) | undefined;
   let goal: string | null = null;
   let executions: ReturnType<typeof readCapabilityExecutions> = [];
   try {
@@ -261,7 +262,7 @@ export async function runStudioPetRoleCase(params: {
       // The graph captures raw user input before Entry. It becomes a model-set
       // goal only after Entry actually hands off to Supervisor.
       goal = flow.runSupervisorState.runId === flow.runId ? flow.runUserRequest : null;
-      result = { work: 'plan', messages: flow.messages, runSupervisorState: flow.runSupervisorState,
+      result = { work: 'plan', messages: flow.messages, runSupervisorState: flow.runSupervisorState, runPendingDelegation: flow.runPendingDelegation,
         capabilityDisclosure: flow.runCapabilityDisclosure ?? createCapabilityDisclosureState({ catalog: context.catalog }) };
       executions = readCapabilityExecutions(flow.messages);
     }
@@ -286,9 +287,7 @@ export async function runStudioPetRoleCase(params: {
   const calls = (result?.messages ?? []).flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : []);
   // Rejected attempts remain in the history. Only the final pending native
   // handoff is an accepted delegation captured by createRunSupervisorProbe.
-  const last = result?.messages.at(-1);
-  const pendingCall = last ? readCapabilityExecutionCall(last) : null;
-  const pending = pendingCall ? delegateCapabilitySchema.parse(pendingCall.call.args) : undefined;
+  const pending = result && readSupervisorHandoff(result)?.work;
   const reply = result ? supervisorReply(result) : entryMessages.at(-1)?.text;
   const kind = pending ? 'delegate' : reply?.trim() ? 'reply' : 'none';
   const scores: DecisionContractScore[] = [];
@@ -297,7 +296,7 @@ export async function runStudioPetRoleCase(params: {
   score('expected_decision', 'The decision delegates or replies as the case requires.',
     testCase.expected.kind === 'delegate_or_reply' ? kind === 'delegate' || kind === 'reply' : kind === testCase.expected.kind,
     `Expected ${testCase.expected.kind}; observed ${kind}.`);
-  score('delegation_scope', 'A delegation targets an allowed configured Capability with an explicit briefing.',
+  score('delegation_scope', 'The confirmed work targets an allowed configured Capability.',
     !pending || testCase.expected.allowedCapabilities.includes(pending.item.capability),
     pending ? `Current Capability: ${pending.item.capability}.` : 'No pending Capability.');
   if (testCase.phase === 'flow') score('executed_capability_scope', 'Executed delegations stay within this role’s allowed Capabilities.',

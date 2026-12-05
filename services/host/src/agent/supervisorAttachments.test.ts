@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { buildAgentEventEnvelope, parseAgentServerMessage, type AgentRuntimeEvent } from '@pinpawo/agent-session';
 import {
@@ -19,8 +19,6 @@ import {
 import { createArtifactsToolkit } from '@pinpawo-toolkit/artifacts';
 import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
-import { planWorkForFixture } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
-import { delegateCapabilitySchema } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { readArtifactSource, writeArtifactDownload } from '../artifacts/files';
 import { createLocalArtifactStore } from '../artifacts/localStore';
 import { rootStreamModes } from '../events/rootStreamEventAdapter';
@@ -30,13 +28,6 @@ import { runAgentSessionTurn } from './chatSessionAdapter';
 
 function call(name: string, args: Record<string, unknown>, id: string) {
   return new AIMessage({ content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
-}
-
-function delegateIndependent(messages: BaseMessage[], callId: string) {
-  const receipt = messages.filter(message => ToolMessage.isInstance(message) && message.name === 'submit_work').at(-1);
-  assert.ok(receipt);
-  const { id, capability, objective, briefing } = JSON.parse(receipt.text);
-  return call('delegate_capability', delegateCapabilitySchema.parse({ item: { id, capability, objective }, briefing }), callId);
 }
 
 class ScriptedModel extends BaseChatModel {
@@ -87,11 +78,11 @@ test('Plan and Once publish separate files through the same reply and tool event
   const independentWork = { capability: 'report', objective: 'Publish the independent file.', briefing: 'Publish once.txt.' };
   const supervisor = new ScriptedModel([
     call('submit_work', { source: 'plan', tasks: planTasks }, 'plan-submit'),
-    messages => call('delegate_capability', planWorkForFixture(messages, planTasks[0], 'Publish plan.txt.'), 'plan-delegate'),
+    call('delegate_capability', { briefing: 'Publish plan.txt.' }, 'plan-delegate'),
     call('review_current', { completed: true, reason: 'The plan file was published.' }, 'plan-review'),
     new AIMessage('Plan file ready.'),
     call('submit_work', { source: 'independent', ...independentWork }, 'once-submit'),
-    messages => delegateIndependent(messages, 'once-delegate'),
+    call('delegate_capability', {}, 'once-delegate'),
     new AIMessage({ content: 'Independent file ready.', additional_kwargs: {
       deliverables: [{ uri: 'artifact://invented/reference' }],
     } }),
@@ -142,7 +133,7 @@ test('Plan and Once publish separate files through the same reply and tool event
     assert.equal(handoffs.length, 1);
     assert.equal(handoffs[0].callId, `${requestId}-delegate`);
     const { callId, messageId, args } = handoffs[0];
-    assert.ok(delegateCapabilitySchema.safeParse(args).success);
+    assert.deepEqual(args, requestId === 'once' ? {} : { briefing: 'Publish plan.txt.' });
     assert.deepEqual(events.filter(event => event.type === 'tool_call.settled' && event.callId === callId),
       [{ type: 'tool_call.settled', requestId, messageId, callId, status: 'completed' }]);
     if (requestId === 'once') {
@@ -193,7 +184,7 @@ test('Plan and Once publish separate files through the same reply and tool event
   assert.deepEqual(settled.map(record => [record.call.id, record.result.deliverables]),
     [['plan-delegate', [planFile]], ['once-delegate', [onceFile]]]);
   assert.equal(settled[0].execution.workItemId, oldPlan.plan[0].id);
-  for (const record of settled) assert.equal(record.call.args.item.id, record.execution.workItemId);
+  assert.deepEqual(settled.map(record => record.execution.briefing), ['Publish plan.txt.', independentWork.briefing]);
   assert.ok(!oldPlan.plan.some(item => item.id === settled[1].execution.workItemId));
 });
 
@@ -205,12 +196,12 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
   const independentWork = { capability: 'report', objective: 'Publish the independent file.', briefing: 'Publish once.txt.' };
   const plan = [
     call('submit_work', { source: 'plan', tasks: [planTask] }, 'submit-plan'),
-    (messages: BaseMessage[]) => call('delegate_capability', planWorkForFixture(messages, planTask, 'Publish plan.txt.'), 'delegate-plan'),
+    call('delegate_capability', {}, 'delegate-plan'),
     call('review_current', { completed: true, reason: 'The plan file was published.' }, 'review-plan'),
   ];
   const once = [
     call('submit_work', { source: 'independent', ...independentWork }, 'submit-once'),
-    (messages: BaseMessage[]) => delegateIndependent(messages, 'delegate-once'),
+    call('delegate_capability', {}, 'delegate-once'),
   ];
   // Keep the first settled execution outside the compactor's recent suffix.
   const discovery = Array.from({ length: 3 }, (_, i) => call('capability_details', { names: ['report'] }, `details-${i}`));
@@ -260,7 +251,7 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
   assert.ok(completion);
   assert.deepEqual(completion.deliverables, expected);
   assert.deepEqual(readReplyDeliverables(state.messages.at(-1)), expected);
-  assert.deepEqual(readCapabilityExecutions(state.messages).map(({ call, metadata, result }) =>
-    [call.id, metadata.runId, result.deliverables]), sources.map((source, index) =>
-    [`delegate-${source}`, state.runId, [expected[index]]]));
+  assert.deepEqual(readCapabilityExecutions(state.messages).map(({ call, metadata, execution, result }) =>
+    [call.id, call.args, metadata.runId, execution.briefing, result.deliverables]), sources.map((source, index) =>
+    [`delegate-${source}`, {}, state.runId, source === 'once' ? independentWork.briefing : '', [expected[index]]]));
 });

@@ -327,8 +327,7 @@ function supervisorInput(
     const metadata = { runId: report.runId, taskId: input.taskId };
     messages.push(setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
       id: callId, name: 'delegate_capability', type: 'tool_call',
-      args: { item: { id: current!.delegationId, capability: current!.capability, objective: current!.task },
-        briefing: 'Execute the confirmed task.' },
+      args: { briefing: 'Execute the confirmed task.' },
     }] }), { ...metadata, source: 'supervisor' }));
     messages.push(createCapabilityExecutionMessage({ callId, metadata, goal: input.userRequest,
       execution: { workItemId: current!.delegationId, delegationId: current!.delegationId,
@@ -1489,7 +1488,8 @@ test('a plan completed in this run can be revised to add work', async () => {
   assert.deepEqual(completed, previous);
   assert.deepEqual(pending, { ...followUp, id: workItemId('run-test', 'revise'), status: 'pending' });
   const call = readCapabilityExecutionCall(result.messages.at(-1)!);
-  assert.equal(call?.call.args.item.id, pending.id);
+  assert.deepEqual(call?.call.args, { briefing: 'Execute the current objective.' });
+  assert.equal(result.runPendingDelegation?.item.id, pending.id);
 });
 
 test('boundary Supervisor continues without replacing the active task', async (t) => {
@@ -1882,7 +1882,7 @@ test('conflicting controls return tool errors without changing state and allow c
   for (const toolCalls of [
     [proposal, { ...proposal, id: 'second' }],
     [{ id: 'details', name: 'capability_details', args: { names: ['general'] } }, proposal],
-    [proposal, { id: 'delegate', name: 'delegate_capability', args: { ...proposal.args.tasks[0], briefing: 'Execute the current objective.' } }],
+    [proposal, { id: 'delegate', name: 'delegate_capability', args: { briefing: 'Execute the current objective.' } }],
   ]) {
     const model = new ScriptedSupervisorModel([{ toolCalls }, { toolCalls: [{ ...proposal, id: 'corrected', args: { ...proposal.args, reply: 'Plan ready.' } }] }]);
     const result = await createRunSupervisorAgent({ model }).invoke(supervisorInput(catalog));
@@ -2035,8 +2035,8 @@ test('adjust_plan accepts a fresh plan, an adopted plan and one created in the s
     assert.equal(result.runSupervisorState.goal, goal);
     assert.equal(result.runSupervisorState.adjustedGoal, revision.adjustedGoal);
     const call = readCapabilityExecutionCall(result.messages.at(-1)!);
-    assert.deepEqual(call?.call.args, { item: { id: result.runSupervisorState.plan.at(-1)!.id, ...revised },
-      briefing: 'Execute the current objective.' });
+    assert.deepEqual(call?.call.args, { briefing: 'Execute the current objective.' });
+    assert.deepEqual(result.runPendingDelegation?.item, { id: result.runSupervisorState.plan.at(-1)!.id, ...revised });
     assert.equal(result.runPendingDelegation?.goal, revision.adjustedGoal);
   }
 });

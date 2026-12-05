@@ -19,7 +19,8 @@ test('control schemas describe plan, review, adjustment and explicit delegation'
   const tasks = [task];
   for (const control of [
     { schema: submitWorkSchema, args: { source: 'plan', tasks } },
-    { schema: delegateCapabilitySchema, args: delegation },
+    { schema: delegateCapabilitySchema, args: {} },
+    { schema: delegateCapabilitySchema, args: { briefing: selected.briefing } },
     { schema: reviewCurrentSchema, args: { completed: false, reason: 'Missing verification' } },
     { schema: reviewCurrentSchema, args: { completed: true, reason: 'Verified' } },
     { schema: adjustPlanSchema, args: {
@@ -37,13 +38,13 @@ test('control schemas reject unknown fields, empty tasks and invalid review valu
     { schema: reviewCurrentSchema, args: { reason: 'Review', reply: ' ' } },
     { schema: reviewCurrentSchema, args: { reason: 'Review', pendingCall: {} } },
     { schema: reviewCurrentSchema, args: { completed: true, reason: 'Verified', reply: 'Done' } },
-    { schema: delegateCapabilitySchema, args: { ...delegation, priorDelegationIds: ['external-id'] } },
-    { schema: delegateCapabilitySchema, args: { ...delegation, briefing: null } },
-    { schema: delegateCapabilitySchema, args: { ...delegation, briefing: ' ' } },
-    { schema: delegateCapabilitySchema, args: { ...delegation, goal: selected.goal } },
-    { schema: delegateCapabilitySchema, args: { ...delegation, origin: selected.origin } },
+    { schema: delegateCapabilitySchema, args: { priorDelegationIds: ['external-id'] } },
+    { schema: delegateCapabilitySchema, args: { briefing: null } },
+    { schema: delegateCapabilitySchema, args: { briefing: ' ' } },
+    { schema: delegateCapabilitySchema, args: { goal: selected.goal } },
+    { schema: delegateCapabilitySchema, args: { origin: selected.origin } },
     { schema: selectedWorkSchema, args: { ...selected, goal: undefined } },
-    { schema: delegateCapabilitySchema, args: { ...delegation, item: task } },
+    { schema: delegateCapabilitySchema, args: delegation },
     { schema: selectedWorkSchema, args: { ...selected, origin: { ...selected.origin, index: 1 } } },
     { schema: delegateCapabilitySchema, args: { ...task, briefing: selected.briefing } },
   ]) assert.equal(control.schema.safeParse(control.args).success, false);
@@ -53,6 +54,7 @@ test('execution snapshot is internal and does not duplicate model arguments', ()
   const snapshot = { workItemId: 'task', delegationId: 'delegation', capability: 'general',
     task: 'Verify the change', briefing: '  Verify the change.\n  Preserve evidence.  ' };
   assert.deepEqual(capabilityExecutionSnapshotSchema.parse(snapshot), snapshot);
+  assert.deepEqual(capabilityExecutionSnapshotSchema.parse({ ...snapshot, briefing: '' }), { ...snapshot, briefing: '' });
   assert.equal(capabilityExecutionSnapshotSchema.safeParse({ ...snapshot, briefing: undefined }).success, false);
   assert.equal(capabilityExecutionSnapshotSchema.safeParse({ ...snapshot, briefing: ' \n ' }).success, false);
   assert.equal(capabilityExecutionSnapshotSchema.safeParse({ ...snapshot, workItemId: undefined }).success, false);
@@ -141,7 +143,7 @@ test('the model receives separate object schemas for submission and adjustment',
   assert.deepEqual(Object.keys(adjustment.properties ?? {}).sort(), ['adjustedGoal', 'currentTask', 'reason', 'tasks']);
 });
 
-test('Supervisor takes the confirmed item and briefing and Root can resume a legacy invocation', () => {
+test('Supervisor accepts an optional briefing and Root accepts both older invocation shapes', () => {
   const supervisor = convertToOpenAITool(createDelegateCapabilityTool({
     work: 'plan', mode: 'entry', inputId: 'input', runId: 'run', taskId: 'task', userRequest: 'Verify the change',
     state: { runId: null, goal: null, plan: [] }, messages: [],
@@ -151,20 +153,16 @@ test('Supervisor takes the confirmed item and briefing and Root can resume a leg
   const root = createExecuteSelectedWorkTool({ models: { act: new FakeToolCallingModel({ toolCalls: [] }) } });
   assert.equal(supervisor.name, 'delegate_capability');
   assert.equal(root.name, supervisor.name);
+  assert.deepEqual(root.schema.parse({}), {});
   assert.deepEqual(root.schema.parse(delegation), delegation);
   assert.deepEqual(root.schema.parse(selected), selected);
   assert.equal(delegateCapabilitySchema.safeParse(selected).success, false);
   const parameters = supervisor.parameters;
-  assert.ok(parameters && 'required' in parameters && 'properties' in parameters);
-  assert.deepEqual(parameters.required, ['item', 'briefing']);
-  assert.deepEqual(Object.keys(parameters.properties ?? {}).sort(), ['briefing', 'item']);
+  assert.ok(parameters && 'properties' in parameters);
+  assert.deepEqual(parameters.required ?? [], []);
+  assert.deepEqual(Object.keys(parameters.properties ?? {}), ['briefing']);
   assert.partialDeepStrictEqual(parameters, {
     type: 'object', additionalProperties: false,
-    properties: {
-      item: { type: 'object', required: ['capability', 'objective', 'id'], additionalProperties: false,
-        properties: { capability: { type: 'string' }, objective: { type: 'string' }, id: { type: 'string' } },
-      },
-      briefing: { type: 'string' },
-    },
+    properties: { briefing: { type: 'string' } },
   });
 });

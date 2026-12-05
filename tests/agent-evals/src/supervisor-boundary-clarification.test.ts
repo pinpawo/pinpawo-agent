@@ -62,7 +62,7 @@ for (const [label, name, before, after] of [
     assert.equal(report.after.workerRuns, 1);
     const dispatch = report.after.attempts.find(attempt => attempt.id === 'publish');
     const sent = delegateCapabilitySchema.parse(dispatch?.args);
-    assert.equal(sent.item.id, original.id);
+    assert.deepEqual(sent, { briefing });
     assert.deepEqual(report.after.executions.map(record => [record.workItemId, record.briefing]), [[original.id, briefing]]);
     const returned = actors.supervisor.inputs.at(-2)?.find(message =>
       ToolMessage.isInstance(message) && message.tool_call_id === 'publish');
@@ -156,7 +156,7 @@ test('publishing the correct original item twice fails despite two returned rece
 
 test('a rejected delegate attempt is reported separately from the single Root execution', async () => {
   const report = await evaluateSupervisorClarification(models([
-    ask(), call('rejected', 'delegate_capability', { briefing }), delegate(pending), accept('accept'), done(),
+    ask(), call('rejected', 'delegate_capability', { briefing: ' ' }), delegate(pending), accept('accept'), done(),
   ]), unfinished);
   assert.equal(report.passed, true, JSON.stringify(report));
   assert.deepEqual(report.after?.attempts.filter(attempt => attempt.name === 'delegate_capability').map(attempt => attempt.id),

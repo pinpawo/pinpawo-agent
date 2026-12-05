@@ -174,11 +174,10 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
     const rootMessage = beforeReturn.values.messages.at(-1) as BaseMessage;
     assert.ok(AIMessage.isInstance(rootMessage));
     assert.deepEqual(rootMessage.tool_calls, dispatch?.tool_calls);
-    assert.deepEqual(rootMessage.tool_calls?.[0]?.args, {
-      item: { id: pending.plan[0].id, ...tasks[0] }, briefing: 'Verify the finding.',
-    });
+    assert.deepEqual(rootMessage.tool_calls?.[0]?.args, { briefing: 'Verify the finding.' });
     assert.deepEqual(beforeReturn.values.runPendingDelegation, {
       runId: input.runId, taskId: input.taskId, toolCallId: delegationId, goal, origin: { source: 'plan' },
+      item: { id: pending.plan[0].id, ...tasks[0] }, briefing: 'Verify the finding.',
     });
     assert.equal(afterReturn.values.runPendingDelegation, null);
     assert.deepEqual(afterReturn.values.runSupervisorState, pending);

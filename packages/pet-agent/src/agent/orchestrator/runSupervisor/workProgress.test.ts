@@ -26,10 +26,10 @@ function executionPair(item: SupervisorPlanItem, callId: string,
   const briefing = 'Use the checked evidence.';
   const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
     id: callId, name: 'delegate_capability', type: 'tool_call',
-    args: { item: { id, capability, objective }, goal: 'Verify the change.', briefing, origin: { source: 'plan' } },
+    args: { briefing },
   }] }), { ...metadata, source: 'supervisor' });
   if (status === 'rejected') return [call, createRejectedCapabilityExecutionMessage({
-    callId, workItemId: id, content: 'Capability is unavailable.', metadata,
+    callId, goal: 'Verify the change.', workItemId: id, content: 'Capability is unavailable.', metadata,
   })] as const;
 
   const delegationId = `delegation-${callId}`;
@@ -38,7 +38,7 @@ function executionPair(item: SupervisorPlanItem, callId: string,
     scope: { ...metadata, delegationId, lane: `capability:${capability}` as const },
   } : null;
   return [call, createCapabilityExecutionMessage({
-    callId, metadata, execution: { workItemId: id, delegationId, capability, task: objective, briefing },
+    callId, goal: 'Verify the change.', metadata, execution: { workItemId: id, delegationId, capability, task: objective, briefing },
     result: { status, delivery },
   })] as const;
 }

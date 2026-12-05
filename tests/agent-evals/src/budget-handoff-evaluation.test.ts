@@ -37,11 +37,8 @@ function priorExecution(status: 'returned' | 'missing_deliverable' = 'returned',
   const metadata = { runId: 'run-1', taskId: 'task-1', delegationId: previousExpectation.delegationId };
   const callId = 'previous-call';
   const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
-    id: callId, name: 'delegate_capability', args: {
-      item: { id: 'plan-1', capability: 'general', objective: inputExpectation.task },
-      briefing: 'Previous execution instructions.',
-    },
-  }] }), metadata);
+    id: callId, name: 'delegate_capability', args: { briefing: 'Previous execution instructions.' },
+  }] }), { ...metadata, source: 'supervisor' });
   const result = createCapabilityExecutionMessage({
     callId, goal: 'Read and verify one report.',
     execution: { workItemId: 'plan-1', delegationId: previousExpectation.delegationId,
@@ -61,6 +58,14 @@ test('model-input observation preserves the current task and multiline briefing 
   assert.equal(observed.briefingMatches, true);
   assert.equal(observed.hasPriorResult, false);
   assert.equal(observed.hasPriorDelivery, false);
+});
+
+test('an initial delegation can carry an empty briefing while a continuation needs instructions', () => {
+  const expected = { ...inputExpectation, briefing: '' };
+  const initial = [currentBriefing({ briefing: '' })];
+  assert.equal(observeDelegationInput(initial, expected).briefingMatches, true);
+  assert.equal(observeDelegationInput([], expected).briefingMatches, false);
+  assert.equal(observeDelegationInput(initial, expected, previousExpectation).briefingMatches, false);
 });
 
 test('a stale briefing is not the current instructions even when the task remains unchanged', () => {

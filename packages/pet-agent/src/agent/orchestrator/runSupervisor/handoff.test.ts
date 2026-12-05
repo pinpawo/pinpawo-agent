@@ -21,17 +21,15 @@ import {
   setAgentMessageMetadata,
 } from '../../messages';
 import { readCapabilityCall } from './testingExecution';
-import { planWorkForFixture } from './testing';
 
-type ScriptedResponse = AIMessage | ((messages: BaseMessage[]) => AIMessage);
 class ScriptedModel extends BaseChatModel {
   readonly inputs: BaseMessage[][] = [];
   readonly modelTurns: BaseMessage[][] = [];
   readonly emittedDelegations: NonNullable<AIMessage['tool_calls']> = [];
   private index = 0;
-  private readonly responses: ScriptedResponse[];
-  private readonly continuations = new Set<ScriptedResponse>();
-  constructor(responses: (ScriptedResponse | [ScriptedResponse, ScriptedResponse])[]) {
+  private readonly responses: AIMessage[];
+  private readonly continuations = new Set<AIMessage>();
+  constructor(responses: (AIMessage | [AIMessage, AIMessage])[]) {
     super({});
     this.responses = responses.flatMap((step) => {
       if (!Array.isArray(step)) return [step];
@@ -43,10 +41,9 @@ class ScriptedModel extends BaseChatModel {
   bindTools() { return this; }
   async _generate(messages: BaseMessage[]) {
     this.modelTurns.push([...messages]);
-    const response = this.responses[this.index++];
-    if (!response) throw new Error('Unexpected extra model invocation');
-    if (!this.continuations.has(response)) this.inputs.push(messages);
-    const message = typeof response === 'function' ? response(messages) : response;
+    const message = this.responses[this.index++];
+    if (!message) throw new Error('Unexpected extra model invocation');
+    if (!this.continuations.has(message)) this.inputs.push(messages);
     this.emittedDelegations.push(...structuredClone((message.tool_calls ?? []).filter(call => call.name === 'delegate_capability')));
     return { generations: [{ message, text: message.text }] };
   }
@@ -54,9 +51,6 @@ class ScriptedModel extends BaseChatModel {
 const task = { capability: 'general', objective: 'Inspect the repository.' };
 function call(name: string, args: Record<string, unknown>, id: string) {
   return new AIMessage({ content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
-}
-function delegate(item: typeof task, id: string, briefing = 'Execute the current objective.') {
-  return (messages: BaseMessage[]) => call('delegate_capability', planWorkForFixture(messages, item, briefing), id);
 }
 function entryRoutingRecords(messages: readonly BaseMessage[]) {
   const isRoutingTool = (name?: string) => name === 'plan_request' || name === 'continue';
@@ -100,7 +94,7 @@ const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
 function setup(checkpointer = new MemorySaver()) {
   const supervisor = new ScriptedModel([
     [call('submit_work', { source: 'plan', tasks: [task] }, 'plan-call'),
-      delegate(task, 'plan-call:execute')],
+      call('delegate_capability', {}, 'plan-call:execute')],
     [call('review_current', { completed: true, reason: 'Inspected.' }, 'review-call'),
       new AIMessage('Inspection complete.')],
   ]);
@@ -197,7 +191,7 @@ test('unfinished task resumes in a new run from Root evidence, not the old Super
   const { config } = setup();
   const firstSupervisor = new ScriptedModel([
     [call('submit_work', { source: 'plan', tasks: [task] }, 'plan-question'),
-      delegate(task, 'plan-question:execute')],
+      call('delegate_capability', {}, 'plan-question:execute')],
     new AIMessage({ content: 'Which detail should be checked next?' }),
   ]);
   const options = { configurable: { thread_id: 'unfinished-new-run', registry } };
@@ -240,43 +234,45 @@ test('unfinished task resumes in a new run from Root evidence, not the old Super
 test('Entry continue executes unfinished work in a fresh private scope', async () => {
   const { config } = setup();
   const adjustedGoal = 'Check the repository against the compatibility requirements.';
+  const supplement = 'The deployment target uses Node 24. Verify compatibility with that version.';
   const firstSupervisor = new ScriptedModel([
     call('submit_work', { source: 'plan', tasks: [task] }, 'plan-first'),
     [call('adjust_plan', { tasks: [task],
       currentTask: 'keep', reason: 'Narrow the inspection.', adjustedGoal,
     }, 'refine-goal'),
-      delegate(task, 'plan-first:execute')],
+      call('delegate_capability', {}, 'plan-first:execute')],
     new AIMessage('Verification remains; waiting for your input.'),
   ]);
   const options = { configurable: { thread_id: 'continue-fresh-executor', registry } };
   const first = await createOrchestratorGraph({ ...config, models: { ...config.models, act: firstSupervisor } })
     .invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
   const nextSupervisor = new ScriptedModel([
-    delegate(task, 'retry-next-run:execute', 'Finish verification.'),
+    call('delegate_capability', {}, 'retry-next-run:execute'),
     [call('review_current', { completed: true, reason: 'Verification passed.' }, 'accept-next-run'),
       new AIMessage('Done.')],
   ]);
   const executor = new ScriptedModel([new AIMessage('Fresh verification passed.')]);
   const second = await createOrchestratorGraph({ ...config, models: {
     act: nextSupervisor, subagent: executor, answer: new ScriptedModel([call('continue', {}, 'entry-continue')]),
-  } }).invoke(buildOrchestratorRunInput([new HumanMessage('Continue with verification.')]), options);
+  } }).invoke(buildOrchestratorRunInput([new HumanMessage(supplement)]), options);
   const resumed = nextSupervisor.modelTurns[0];
   assert.equal(resumed.some(message => ToolMessage.isInstance(message)
     && ['submit_work', 'adjust_plan', 'review_current'].includes(message.name ?? '')), false);
+  assertBoundaryProgress(resumed, second.runId, 0);
   const facts = resumed.filter(message => message.id?.startsWith('supervisor-current-work:'));
   assert.equal(facts.length, 1);
   const [fact] = facts;
   assert.ok(HumanMessage.isInstance(fact));
   assert.equal(fact.id, `supervisor-current-work:${second.runId}:boundary:${second.runId}:0`);
-  const current = { item: { id: first.runSupervisorState.plan[0].id, ...task } };
-  assert.deepEqual(JSON.parse(fact.text.slice(fact.text.indexOf('\n') + 1)), current);
-  assert.deepEqual(nextSupervisor.emittedDelegations, call('delegate_capability', {
-    ...current, briefing: 'Finish verification.',
-  }, 'retry-next-run:execute').tool_calls);
+  assert.deepEqual(JSON.parse(fact.text.slice(fact.text.indexOf('\n') + 1)), { item: { id: first.runSupervisorState.plan[0].id, ...task } });
+  assert.equal(second.messages.some(message => message.id === fact.id || message.text === fact.text), false);
+  assert.deepEqual(nextSupervisor.emittedDelegations, call('delegate_capability', {}, 'retry-next-run:execute').tool_calls);
   const settled = readCapabilityExecutionPairs(second.messages).at(-1);
   assert.deepEqual(settled?.call, nextSupervisor.emittedDelegations[0]);
-  assert.equal(settled?.record.goal, adjustedGoal);
-  assert.equal(second.messages.some(message => message.id === fact.id || message.text === fact.text), false);
+  assert.ok(settled?.record.kind === 'executed');
+  assert.equal(settled.record.goal, adjustedGoal);
+  assert.equal(settled.record.execution.workItemId, first.runSupervisorState.plan[0].id);
+  assert.equal(settled.record.execution.briefing, '');
   const before = readDelegationDeliveries(first.messages)[0].scope;
   const after = readDelegationDeliveries(second.messages).at(-1)!.scope;
   assert.notEqual(after.runId, before.runId);
@@ -289,7 +285,10 @@ test('Entry continue executes unfinished work in a fresh private scope', async (
   assert.ok(briefing);
   const goalContext = briefing.text.slice(briefing.text.indexOf('<run_user_request'), briefing.text.indexOf('</run_user_request>'));
   assert.ok(goalContext.includes(adjustedGoal));
-  assert.equal(goalContext.includes('Continue with verification.'), false);
+  assert.equal(goalContext.includes(supplement), false);
+  assert.ok(executor.inputs[0].some(message => HumanMessage.isInstance(message) && message.text === supplement));
+  assert.ok(executor.inputs[0].some(message => ToolMessage.isInstance(message) && message.tool_call_id === 'plan-first:execute'
+    && JSON.parse(message.text).delivery.text === 'Repository inspection evidence.'));
   assert.equal(executor.inputs[0].some((message) => {
     const metadata = getAgentMessageMetadata(message);
     return metadata.lane === 'capability:general' && metadata.runId === before.runId;
@@ -358,6 +357,7 @@ test('Capability interrupt resumes the same pending tool call through a rebuilt 
   assert.equal(dispatched.id, rawCall.id);
   assert.deepEqual(paused.values.runPendingDelegation, {
     runId: paused.values.runId, taskId: paused.values.taskId, toolCallId: rawCall.id,
+    item: { id: paused.values.runSupervisorState.plan[0].id, ...task }, briefing: '',
     goal: task.objective, origin: { source: 'plan' },
   });
   assert.equal(effects, 0);
@@ -376,9 +376,9 @@ test('multiple attempts keep both actual main tool results in one run', async ()
   const { config } = setup();
   const supervisor = new ScriptedModel([
     [call('submit_work', { source: 'plan', tasks: [task] }, 'plan-attempts'),
-      delegate(task, 'plan-attempts:execute')],
+      call('delegate_capability', {}, 'plan-attempts:execute')],
     [call('review_current', { completed: false, reason: 'Verify the missing detail.' }, 'review-incomplete'),
-      delegate(task, 'review-incomplete:execute')],
+      call('delegate_capability', {}, 'review-incomplete:execute')],
     [call('review_current', { completed: true, reason: 'Both results verified.' }, 'review-complete'),
       new AIMessage('Done.')],
   ]);
@@ -403,9 +403,9 @@ test('missing delivery checkpoints an error result, leaves the plan untouched an
   const { config } = setup();
   const supervisor = new ScriptedModel([
     [call('submit_work', { source: 'plan', tasks: [task] }, 'plan-missing'),
-      delegate(task, 'plan-missing:execute')],
+      call('delegate_capability', {}, 'plan-missing:execute')],
     [call('review_current', { completed: false, reason: 'Produce the missing inspection report.' }, 'retry-missing'),
-      delegate(task, 'retry-missing:execute')],
+      call('delegate_capability', {}, 'retry-missing:execute')],
     [call('review_current', { completed: true, reason: 'New report verified.' }, 'accept-retry'),
       new AIMessage('Done.')],
   ]);
@@ -456,7 +456,7 @@ test('Supervisor restarts from the resolved goal and selects only history withou
     // This provider reuses the current Entry ID. Hiding it from the model
     // must not free it for use by a new Supervisor call in canonical history.
     [call('submit_work', { source: 'plan', tasks: [task] }, 'entry-call'),
-      delegate(task, 'entry-call:execute')],
+      call('delegate_capability', {}, 'entry-call:execute')],
     [call('review_current', { completed: true, reason: 'Inspected.' }, 'review-call'),
       new AIMessage('Inspection complete.')],
   ]);
@@ -617,8 +617,8 @@ test('accepting the first delivery delegates the original second Plan item once 
   const submit = call('submit_work', { source: 'plan', tasks: [task, compatibility] }, 'two-tasks');
   const acceptFirst = call('review_current', { completed: true, reason: 'Inspection verified.' }, 'accept-first');
   const supervisor = new ScriptedModel([
-    [submit, delegate(task, 'two-tasks:execute')],
-    [acceptFirst, delegate(compatibility, 'accept-first:execute')],
+    [submit, call('delegate_capability', {}, 'two-tasks:execute')],
+    [acceptFirst, call('delegate_capability', {}, 'accept-first:execute')],
     [call('review_current', { completed: true, reason: 'Compatibility verified.' }, 'accept-second'),
       new AIMessage('Done.')],
   ]);
@@ -658,8 +658,7 @@ test('accepting the first delivery delegates the original second Plan item once 
   }
   assert.deepEqual(executions.map(({ execution }) => execution.workItemId), [first.id, second.id]);
   assert.equal(new Set(executions.map(({ execution }) => execution.delegationId)).size, 2);
-  assert.deepEqual(supervisor.emittedDelegations.map(call => call.args), [first, second].map(({ id, capability, objective }) =>
-    ({ item: { id, capability, objective }, briefing: 'Execute the current objective.' })));
+  assert.deepEqual(supervisor.emittedDelegations.map(call => call.args), [{}, {}]);
   assert.deepEqual(executions.map(pair => pair.call), supervisor.emittedDelegations);
   const transitions = [];
   for await (const checkpoint of graph.getStateHistory(options)) {
@@ -667,8 +666,9 @@ test('accepting the first delivery delegates the original second Plan item once 
       transitions.unshift(checkpoint.values.runPendingDelegation);
     }
   }
-  assert.deepEqual(transitions, supervisor.emittedDelegations.flatMap(({ id }) => [
-    { runId: output.runId, taskId: output.taskId, toolCallId: id, goal: task.objective, origin: { source: 'plan' } }, null,
+  assert.deepEqual(transitions, [first, second].flatMap(({ id, capability, objective }, index) => [
+    { runId: output.runId, taskId: output.taskId, toolCallId: supervisor.emittedDelegations[index].id,
+      item: { id, capability, objective }, briefing: '', goal: task.objective, origin: { source: 'plan' } }, null,
   ]));
   assert.equal(output.runPendingDelegation, null);
   assert.equal(output.runSupervisorState.plan.some(task => 'delegation' in task), false);
@@ -684,13 +684,13 @@ test('accepting the first delivery delegates the original second Plan item once 
 });
 
 
-test('Supervisor progressively discloses each independent invocation through its own briefing', async () => {
+test('a Plan retry can supply a briefing specific to that execution', async () => {
   const { config } = setup();
   const nextStep = 'The source is verified. Check only the compatibility gap and return the comparison.';
   const supervisor = new ScriptedModel([
     [call('submit_work', { source: 'plan', tasks: [task] }, 'plan'),
-      delegate(task, 'plan:execute')],
-    delegate(task, 'next-step', nextStep),
+      call('delegate_capability', {}, 'plan:execute')],
+    call('delegate_capability', { briefing: nextStep }, 'next-step'),
     [call('review_current', { completed: true, reason: 'Comparison checked.' }, 'accept'),
       new AIMessage('Done.')],
   ]);
@@ -704,8 +704,9 @@ test('Supervisor progressively discloses each independent invocation through its
   assert.notEqual(executions[0].execution.delegationId, executions[1].execution.delegationId);
   assert.equal(executions[0].execution.workItemId, output.runSupervisorState.plan[0].id);
   assert.equal(executions[1].execution.workItemId, executions[0].execution.workItemId);
-  assert.deepEqual(executions.map(({ call }) => call.id), ['plan:execute', 'next-step']);
-  assert.equal(executions[1].execution.briefing, nextStep);
+  assert.deepEqual(executions.map(({ call, execution }) => [call.id, call.args, execution.briefing]), [
+    ['plan:execute', {}, ''], ['next-step', { briefing: nextStep }, nextStep],
+  ]);
   assert.equal(executor.inputs[0].some(message => message.text.includes(nextStep)), false);
   assert.equal(executor.inputs[1].filter(message => message.text.includes(nextStep)).length, 1);
   assert.equal(executor.inputs[1].some(message => AIMessage.isInstance(message) && message.text === 'Source verified.'), false);

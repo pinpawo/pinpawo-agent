@@ -107,7 +107,6 @@ function priorRunMessages(run: PriorRun, index: number): BaseMessage[] {
   const metadata = { runId, taskId: runId };
   const planCall = `plan-request:${runId}`;
   const delegateCall = `delegate:${runId}`;
-  const item = { capability: 'general', objective: run.task };
   const workItemId = `${runId}:task`;
   return [
     setAgentMessageMetadata(new HumanMessage(run.request), metadata),
@@ -118,7 +117,7 @@ function priorRunMessages(run: PriorRun, index: number): BaseMessage[] {
       content: 'Request handed to Supervisor.' }), metadata),
     setAgentMessageMetadata(new AIMessage({ content: `我来${run.task}`, tool_calls: [{
       id: delegateCall, name: 'delegate_capability', type: 'tool_call',
-      args: { item: { ...item, id: workItemId }, briefing: run.task },
+      args: { briefing: run.task },
     }] }), { ...metadata, source: 'supervisor' }),
     createCapabilityExecutionMessage({ callId: delegateCall, metadata, goal: run.request,
       execution: { workItemId, delegationId: `${runId}:delegation`, capability: 'general', task: run.task, briefing: run.task },

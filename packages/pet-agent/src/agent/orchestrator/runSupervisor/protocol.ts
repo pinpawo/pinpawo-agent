@@ -28,6 +28,7 @@ export type WorkItem = z.infer<typeof workItemSchema>;
 
 const briefingSchema = z.string().refine(text => text.trim().length > 0)
   .describe('Context, key constraints, and acceptance requirements needed for this execution.');
+const executionBriefingSchema = briefingSchema.or(z.literal(''));
 
 export const adjustPlanSchema = z.object({
   tasks: z.array(createWorkItemInputSchema()).min(1).max(24)
@@ -68,25 +69,30 @@ export type SubmitWorkArgs = z.infer<typeof submitWorkSchema>;
 export type IndependentWork = WorkItem & { briefing: string };
 
 export const delegateCapabilitySchema = z.object({
-  item: workItemSchema.describe('Copy the confirmed ID, capability, and objective verbatim. For a plan, use the first pending item.'),
-  briefing: briefingSchema,
+  briefing: briefingSchema.optional()
+    .describe('Additional execution context for the current plan item. Independent work uses its confirmed briefing.'),
 }).strict();
 export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;
 
-export const selectedWorkSchema = delegateCapabilitySchema.extend({
+export const selectedWorkSchema = z.object({
+  item: workItemSchema,
+  briefing: executionBriefingSchema,
   goal: z.string().min(1),
   origin: z.object({ source: z.enum(['plan', 'independent']) }).strict(),
-});
+}).strict();
 export type SelectedWork = z.infer<typeof selectedWorkSchema>;
 
-export const pendingDelegationSchema = selectedWorkSchema.pick({ goal: true, origin: true }).extend({
+export const pendingDelegationSchema = selectedWorkSchema.extend({
   runId: z.string().min(1), taskId: z.string().min(1), toolCallId: z.string().min(1),
 });
 export type PendingDelegation = z.infer<typeof pendingDelegationSchema>;
 
-/** Accepted native calls in older checkpoints carry the trusted handoff in their args. */
+export const legacyDelegationArgsSchema = selectedWorkSchema.pick({ item: true }).extend({ briefing: briefingSchema });
+export const legacySelectedWorkSchema = selectedWorkSchema.extend({ briefing: briefingSchema });
+
+/** The oldest accepted native calls carried the entire trusted handoff in their args. */
 export function readLegacySelectedWork(args: unknown) {
-  return selectedWorkSchema.safeParse(args).data;
+  return legacySelectedWorkSchema.safeParse(args).data;
 }
 
 export const capabilityExecutionSnapshotSchema = z.object({
@@ -95,7 +101,7 @@ export const capabilityExecutionSnapshotSchema = z.object({
   delegationId: z.string().min(1),
   capability: z.string().min(1),
   task: z.string().min(1),
-  briefing: briefingSchema,
+  briefing: executionBriefingSchema,
 }).strict();
 
 export type CapabilityExecutionInput = z.infer<typeof capabilityExecutionSnapshotSchema>;

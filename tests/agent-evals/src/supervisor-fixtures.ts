@@ -1,5 +1,6 @@
-import { adjustPlanSchema, delegateCapabilitySchema, isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
+import { adjustPlanSchema, delegateCapabilitySchema, isSupervisorControlTool, type PendingDelegation } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { createCapabilityExecutionMessage, readCapabilityExecutionCall } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
+import { readDelegationHandoff } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/delegationHandoff';
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
@@ -12,6 +13,17 @@ export function hasSuccessfulReceipt(call: ToolCall, messages: readonly BaseMess
     && message.name === call.name && message.tool_call_id === call.id && message.status !== 'error'));
 }
 
+/** A decision probe stops with a pending native call. The Root handoff identifies its work. */
+export function readSupervisorHandoff(result: Pick<RunSupervisorResult, 'messages'> & { runPendingDelegation?: PendingDelegation | null }) {
+  const last = result.messages.at(-1);
+  const dispatch = last && readCapabilityExecutionCall(last);
+  if (!dispatch) return null;
+  const { call, metadata } = dispatch;
+  const work = readDelegationHandoff({ messages: result.messages, runId: metadata.runId, taskId: metadata.taskId,
+    runPendingDelegation: result.runPendingDelegation }, call.id);
+  return work && { work, call };
+}
+
 /** Project the last successful state change or the native delegation that reached Root. */
 export function readSupervisorDecision(result: RunSupervisorResult) {
   const call = result.messages.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
@@ -20,8 +32,7 @@ export function readSupervisorDecision(result: RunSupervisorResult) {
   if (!call) {
     if (supervisorReply(result) !== undefined) return { reply: supervisorReply(result), name: undefined };
     // A resumed pending task can be executed without another plan/review decision.
-    const last = result.messages.at(-1);
-    const dispatch = last && readCapabilityExecutionCall(last);
+    const dispatch = readSupervisorHandoff(result);
     if (dispatch) {
       return { name: 'delegate_capability' as const, args: delegateCapabilitySchema.parse(dispatch.call.args) };
     }
@@ -69,7 +80,7 @@ export function supervisorFixture(params: {
   return { ...input, messages: [...messages,
     setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
       id, name: 'delegate_capability', type: 'tool_call',
-      args: { item: { id: itemId, capability, objective: params.task }, briefing },
+      args: { briefing },
     }] }), { ...metadata, source: 'supervisor' }),
     createCapabilityExecutionMessage({ callId: id, metadata, goal: params.goal,
       execution: { workItemId: itemId, delegationId: 'delegation-fixture', capability, task: params.task, briefing },

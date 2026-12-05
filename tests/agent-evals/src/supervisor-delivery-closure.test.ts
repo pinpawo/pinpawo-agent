@@ -96,8 +96,8 @@ test('a corrected delegation projects the accepted model arguments after an inco
   const { args } = delegate(input.state);
   const result = scriptedSupervisorSequence(input, [{ name: 'delegate_capability', args }]);
   const decision = readSupervisorDecision({ ...result, messages: [
-    new AIMessage({ content: '', tool_calls: [{ id: 'incomplete', name: 'delegate_capability', args: {} }] }),
-    new ToolMessage({ name: 'delegate_capability', tool_call_id: 'incomplete', status: 'error', content: 'Incomplete work.' }),
+    new AIMessage({ content: '', tool_calls: [{ id: 'incomplete', name: 'delegate_capability', args: { briefing: ' ' } }] }),
+    new ToolMessage({ name: 'delegate_capability', tool_call_id: 'incomplete', status: 'error', content: 'Briefing must be nonblank when supplied.' }),
     ...result.messages,
   ] });
   assert.deepEqual(decision, { name: 'delegate_capability', args });

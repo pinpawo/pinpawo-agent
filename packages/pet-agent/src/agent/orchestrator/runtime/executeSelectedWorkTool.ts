@@ -1,8 +1,7 @@
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command } from '@langchain/langgraph';
-import { isDeepStrictEqual } from 'node:util';
 import { buildReviewStopMessage } from '../interrupt/reviewStop';
-import { delegateCapabilitySchema, selectedWorkSchema, type CapabilityExecutionInput } from '../runSupervisor/protocol';
+import { delegateCapabilitySchema, legacyDelegationArgsSchema, legacySelectedWorkSchema, type CapabilityExecutionInput } from '../runSupervisor/protocol';
 import { identity } from '../runSupervisor/controlContext';
 import type { OrchestratorStateType } from '../state';
 import { createCapabilityExecutor, type CapabilityExecutionOptions } from '../capabilityExecution';
@@ -15,10 +14,10 @@ import { readDelegationHandoff } from './delegationHandoff';
 /** Root executes the work already selected by Supervisor. */
 export function createExecuteSelectedWorkTool(options: CapabilityExecutionOptions) {
   const executeCapability = createCapabilityExecutor(options);
-  return tool(async (args, runtime: ToolRuntime<OrchestratorStateType, Record<string, unknown>>) => {
+  return tool(async (_args, runtime: ToolRuntime<OrchestratorStateType, Record<string, unknown>>) => {
     const state = runtime.state;
     const work = runtime.toolCallId ? readDelegationHandoff(state, runtime.toolCallId) : null;
-    if (!work || !isDeepStrictEqual(args, 'goal' in args ? work : { item: work.item, briefing: work.briefing })) {
+    if (!work) {
       throw new Error('Capability execution requires a matching Supervisor handoff.');
     }
     const registry = getInvokeRegistry(runtime.config);
@@ -26,16 +25,16 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     // The same catalog the Supervisor planned from decides what may execute.
     const catalog = createCapabilityCatalog({ registry, allowedCapabilityNames: invokeOptions.allowedCapabilityNames });
     const input: CapabilityExecutionInput = {
-      workItemId: args.item.id,
+      workItemId: work.item.id,
       ...(work.origin.source === 'independent' ? { independent: true } : {}),
       delegationId: identity('delegation', state.runId, runtime.toolCallId),
-      capability: args.item.capability,
-      task: args.item.objective,
-      briefing: args.briefing,
+      capability: work.item.capability,
+      task: work.item.objective,
+      briefing: work.briefing,
     };
     const compiledCapability = registry.capabilities.find(({ capability }) => capability.name === input.capability);
     if (!compiledCapability || !catalog.capabilityNames.includes(input.capability)) {
-      throw new CapabilityUnavailableError(args.item.id, work.origin, work.goal);
+      throw new CapabilityUnavailableError(work.item.id, work.origin, work.goal);
     }
     const execution = await executeCapability({
       capability: compiledCapability,
@@ -73,7 +72,8 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
       sessionToolAuthorizations: { generation: registry.authorizationGeneration, records: execution.toolAuthorizations },
     } });
   }, {
-    name: DELEGATE_CAPABILITY_TOOL_NAME, schema: delegateCapabilitySchema.or(selectedWorkSchema), verboseParsingErrors: true,
+    name: DELEGATE_CAPABILITY_TOOL_NAME,
+    schema: delegateCapabilitySchema.or(legacyDelegationArgsSchema).or(legacySelectedWorkSchema), verboseParsingErrors: true,
     description: 'Execute the work selected by Supervisor.',
   });
 }

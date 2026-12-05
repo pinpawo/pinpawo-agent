@@ -4,8 +4,7 @@ import { createServer } from 'node:http';
 import { HumanMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { buildModel } from '../../../services/host/src/agent/agentModels';
-import { currentSupervisorTask, runSupervisorStateSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
-import type { DelegateCapabilityArgs } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
+import { runSupervisorStateSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
@@ -18,7 +17,7 @@ type ProviderMessage = {
   role: string; content: unknown; tool_calls?: ProviderCall[]; tool_call_id?: string; reasoning_content?: string;
 };
 type ProviderRequest = { stream: boolean; messages: ProviderMessage[]; tools?: Array<{ function: {
-  name: string; parameters: { properties: Record<string, unknown>; required: string[] };
+  name: string; parameters: { properties: Record<string, unknown>; required?: string[]; additionalProperties?: boolean };
 } }> };
 
 function toolTurn(id: string, name: string, args: object) {
@@ -33,31 +32,20 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   const b = { capability: 'publisher', objective: 'Publish the confirmed receipt.' };
   const receiptA = 'Verified input receipt IN-7034.';
   const receiptB = 'Published output receipt OUT-8902.';
-  const briefA = 'Inspect the input and report its receipt.';
+  const briefA = '';
   const briefB = `Publish the receipt confirmed by the inspection. ${receiptA}`;
-  const emitted = new Map<string, DelegateCapabilityArgs>();
-  const delegateAfter = (receiptId: string, callId: string, briefing: string) => (request: ProviderRequest) => {
-    const receipt = request.messages.find(message => message.role === 'tool' && message.tool_call_id === receiptId);
-    assert.ok(receipt, `missing confirmation: ${receiptId}`);
-    const plan = runSupervisorStateSchema.parse(JSON.parse(String(receipt.content)).plan);
-    const current = currentSupervisorTask(plan);
-    assert.ok(current);
-    const { id, capability, objective } = current;
-    const work: DelegateCapabilityArgs = { item: { id, capability, objective }, briefing };
-    emitted.set(callId, work);
-    return toolTurn(callId, 'delegate_capability', work);
-  };
+
   const turns = [
     toolTurn('entry', 'plan_request', { goal }),
     toolTurn('submit', 'submit_work', { source: 'plan', tasks: [a, b] }),
-    delegateAfter('submit', 'delegate-a', briefA),
+    toolTurn('delegate-a', 'delegate_capability', {}),
     reply(receiptA),
     toolTurn('review-a', 'review_current', { completed: true, reason: receiptA }),
     (request: ProviderRequest) => {
       const prior = request.messages.find(message => message.role === 'tool' && message.tool_call_id === 'delegate-a');
       assert.ok(prior);
       const delivery = JSON.parse(String(prior.content)).delivery.text;
-      return delegateAfter('review-a', 'delegate-b', `Publish the receipt confirmed by the inspection. ${delivery}`)(request);
+      return toolTurn('delegate-b', 'delegate_capability', { briefing: `Publish the receipt confirmed by the inspection. ${delivery}` });
     },
     reply(receiptB),
     toolTurn('review-b', 'review_current', { completed: true, reason: receiptB }),
@@ -101,18 +89,16 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     assert.deepEqual(Object.keys(submit.properties).sort(), ['briefing', 'capability', 'objective', 'source', 'tasks']);
     const adjustment = request.tools!.find(tool => tool.function.name === 'adjust_plan')!.function.parameters;
     assert.deepEqual(Object.keys(adjustment.properties).sort(), ['adjustedGoal', 'currentTask', 'reason', 'tasks']);
-    assert.deepEqual([...adjustment.required].sort(), ['currentTask', 'reason', 'tasks']);
+    assert.deepEqual([...(adjustment.required ?? [])].sort(), ['currentTask', 'reason', 'tasks']);
     const schema = request.tools!.find(tool => tool.function.name === 'delegate_capability')!.function.parameters;
-    assert.deepEqual(Object.keys(schema.properties).sort(), ['briefing', 'item']);
-    assert.deepEqual([...schema.required].sort(), ['briefing', 'item']);
-    const item = schema.properties.item as { properties: Record<string, unknown>; required: string[] };
-    assert.deepEqual(Object.keys(item.properties).sort(), ['capability', 'id', 'objective']);
-    assert.deepEqual([...item.required].sort(), ['capability', 'id', 'objective']);
+    assert.deepEqual(Object.keys(schema.properties), ['briefing']);
+    assert.deepEqual(schema.required ?? [], []);
+    assert.equal(schema.additionalProperties, false);
     for (const message of request.messages) {
       for (const call of message.tool_calls ?? []) {
         if (call.function.name !== 'delegate_capability') continue;
         assert.ok(call.id === 'delegate-a' || call.id === 'delegate-b');
-        assert.deepEqual(JSON.parse(call.function.arguments), emitted.get(call.id));
+        assert.deepEqual(JSON.parse(call.function.arguments), call.id === 'delegate-a' ? {} : { briefing: briefB });
         assert.equal(message.reasoning_content, `fixture reasoning for ${call.id}`);
       }
     }
@@ -153,17 +139,18 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   assert.deepEqual(executions.map(execution => [execution.call.id, execution.result.delivery?.text]), [
     ['delegate-a', receiptA], ['delegate-b', receiptB],
   ]);
-  assert.equal(executions[1].execution.workItemId, initialPlan.plan[1].id);
   for (const [index, record] of executions.entries()) {
     const item = [a, b][index];
-    const id = result.runSupervisorState.plan[index].id;
+    const id = initialPlan.plan[index].id;
     const briefing = index === 0 ? briefA : briefB;
-    assert.deepEqual(record.call.args, emitted.get(record.call.id!));
-    assert.deepEqual(record.call.args, { item: { ...item, id }, briefing });
+    assert.deepEqual(record.call.args, index === 0 ? {} : { briefing });
+    assert.equal(record.execution.capability, item.capability);
+    assert.equal(record.execution.task, item.objective);
+    assert.equal(record.execution.briefing, briefing);
     assert.equal(record.source, 'plan');
     assert.equal(record.goal, goal);
     assert.equal(record.execution.workItemId, id);
   }
-  assert.deepEqual(result.runSupervisorState.plan.map(item => item.status), ['completed', 'completed']);
+  assert.deepEqual(result.runSupervisorState.plan, initialPlan.plan.map(item => ({ ...item, status: 'completed' })));
   assert.equal(result.messages.at(-1)?.text, receiptB);
 });

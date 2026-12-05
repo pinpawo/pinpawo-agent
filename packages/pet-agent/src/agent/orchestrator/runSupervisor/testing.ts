@@ -16,9 +16,9 @@ import { supervisorControlContext } from './input';
 import { submitWorkPlan } from './tools/submitWorkTool';
 import { adjustPlan } from './tools/adjustPlanTool';
 import { reviewCurrent, reviewCurrentSchema } from './tools/reviewCurrentTool';
-import { adjustPlanSchema, delegateCapabilitySchema, submitWorkSchema, type DelegateCapabilityArgs, type WorkItemInput } from './protocol';
-import { acceptanceGoal, currentSupervisorTask, runSupervisorStateSchema, type RunSupervisorState } from './state';
-import { delegationMessages } from './tools/delegateCapabilityTool';
+import { adjustPlanSchema, delegateCapabilitySchema, submitWorkSchema, workItemSchema, type DelegateCapabilityArgs, type PendingDelegation, type WorkItemInput } from './protocol';
+import { currentSupervisorTask, runSupervisorStateSchema, type RunSupervisorState } from './state';
+import { delegationMessages, selectDelegation } from './tools/delegateCapabilityTool';
 
 /** Test/eval projection only; production tools own and validate their own schemas. */
 export function parseSupervisorControl(call: { name: string; args: unknown }) {
@@ -40,17 +40,15 @@ export type ScriptedSupervisorRunner = {
   invoke(input: RunSupervisorInput, config?: RunnableConfig): Promise<ScriptedSupervisorDecision>;
 };
 
-export function currentPlanWorkForFixture(plan: RunSupervisorState, briefing: string): DelegateCapabilityArgs {
-  const current = currentSupervisorTask(plan);
-  if (!current) throw new Error('Scripted delegation requires a pending plan item.');
-  const { id, capability, objective } = current;
-  return { item: { id, capability, objective }, briefing };
+export function currentPlanWorkForFixture(plan: RunSupervisorState, briefing?: string): DelegateCapabilityArgs {
+  if (!currentSupervisorTask(plan)) throw new Error('Scripted delegation requires a pending plan item.');
+  return briefing === undefined ? {} : { briefing };
 }
 
-/** Materialize the current Plan work from facts visible to a scripted model. */
-export function planWorkForFixture(messages: readonly BaseMessage[], task: WorkItemInput, briefing: string): DelegateCapabilityArgs {
+/** Check the current Plan work visible to a scripted model before issuing the delegation. */
+export function planWorkForFixture(messages: readonly BaseMessage[], task: WorkItemInput, briefing?: string): DelegateCapabilityArgs {
   for (const message of [...messages].reverse()) {
-    let work: DelegateCapabilityArgs;
+    let item: WorkItemInput | null;
     if (ToolMessage.isInstance(message) && message.status !== 'error'
       && ['submit_work', 'adjust_plan', 'review_current'].includes(message.name ?? '')) {
       let payload;
@@ -61,17 +59,17 @@ export function planWorkForFixture(messages: readonly BaseMessage[], task: WorkI
       }
       const parsed = runSupervisorStateSchema.safeParse(payload?.plan);
       if (!parsed.success) continue;
-      work = currentPlanWorkForFixture(parsed.data, briefing);
+      item = currentSupervisorTask(parsed.data);
     } else if (HumanMessage.isInstance(message) && message.id?.startsWith('supervisor-current-work:')) {
       const details = message.text.slice(message.text.indexOf('\n') + 1);
-      work = delegateCapabilitySchema.parse({ ...JSON.parse(details), briefing });
+      item = workItemSchema.parse(JSON.parse(details).item);
     } else {
       continue;
     }
-    if (work.item.capability !== task.capability || work.item.objective !== task.objective) {
+    if (item?.capability !== task.capability || item.objective !== task.objective) {
       throw new Error(`Expected ${task.capability}: ${task.objective} to be the current plan item.`);
     }
-    return work;
+    return briefing === undefined ? {} : { briefing };
   }
   throw new Error('Scripted delegation requires visible current plan work.');
 }
@@ -121,8 +119,14 @@ export function scriptedSupervisorSequence(input: RunSupervisorInput,
   const messages: BaseMessage[] = [];
   const context = supervisorControlContext(input);
   let state = input.state;
-  let dispatchCallId: string | undefined;
-  const call = (control: ScriptedSupervisorControl) => {
+  let handoff: PendingDelegation | null = null;
+  let reply: string | undefined;
+  for (const step of decisions) {
+    const control = typeof step === 'function' ? step(state) : step;
+    if ('reply' in control) {
+      reply = control.reply;
+      continue;
+    }
     const callId = `${id}:${messages.length}`;
     const current = { ...context, state };
     if (control.name === 'submit_work') {
@@ -133,24 +137,17 @@ export function scriptedSupervisorSequence(input: RunSupervisorInput,
     } else if (control.name === 'review_current') state = reviewCurrent(current, control.args);
     const request = new AIMessage({ id: `request:${callId}`, content: '',
       tool_calls: [{ id: callId, name: control.name, args: control.args, type: 'tool_call' }] });
-    dispatchCallId = control.name === 'delegate_capability' ? callId : undefined;
-    if (dispatchCallId) messages.push(request);
+    handoff = control.name === 'delegate_capability'
+      ? selectDelegation(control.args, { runSupervisorState: state, independentWork: null }, input, callId)
+      : null;
+    if (handoff) messages.push(request);
     else messages.push(request, new ToolMessage({ name: control.name, tool_call_id: callId, content: 'Scenario tool result.' }));
-
-  };
-  let reply: string | undefined;
-  for (const step of decisions) {
-    const decision = typeof step === 'function' ? step(state) : step;
-    if ('reply' in decision) reply = decision.reply;
-    else call(decision);
   }
   if (reply !== undefined) messages.push(new AIMessage({ id: `${id}:reply`, content: reply }));
   return { work: 'plan', runSupervisorState: state, capabilityDisclosure: input.capabilityDisclosure,
-    runPendingDelegation: dispatchCallId ? {
-      runId: input.runId, taskId: input.taskId, toolCallId: dispatchCallId, goal: acceptanceGoal(state), origin: { source: 'plan' },
-    } : null,
-    messages: dispatchCallId
-      ? delegationMessages(context, messages, dispatchCallId)
+    runPendingDelegation: handoff,
+    messages: handoff
+      ? delegationMessages(context, messages, handoff.toolCallId)
       : supervisorWorkMessages(context, messages) };
 }
 
@@ -223,7 +220,7 @@ export function capabilityResultMessage(state: Pick<OrchestratorStateType, 'runI
   result: { status: string; delivery: unknown }) {
   const { id, ...input } = call;
   return createCapabilityExecutionMessage({ callId: id, goal: state.runPendingDelegation?.goal,
-    execution: { ...input, briefing: input.briefing ?? 'Execute the current objective.' },
+    execution: { ...input, briefing: input.briefing ?? state.runPendingDelegation?.briefing ?? 'Execute the current objective.' },
     result: result as CapabilityExecutionResultRecord,
     metadata: { runId: state.runId, taskId: state.taskId } });
 }

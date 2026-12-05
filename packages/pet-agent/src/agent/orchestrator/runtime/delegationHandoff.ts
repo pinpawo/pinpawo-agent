@@ -1,6 +1,8 @@
 import type { BaseMessage } from '@langchain/core/messages';
 import { readCapabilityExecutionCall } from '../executionMessages';
-import { delegateCapabilitySchema, pendingDelegationSchema, readLegacySelectedWork, type SelectedWork } from '../runSupervisor/protocol';
+import { delegateCapabilitySchema, legacyDelegationArgsSchema, pendingDelegationSchema, readLegacySelectedWork, type SelectedWork } from '../runSupervisor/protocol';
+
+const legacyPendingDelegationSchema = pendingDelegationSchema.omit({ item: true, briefing: true });
 
 /** Resolve the current native request and its trusted handoff, including a paused legacy call. */
 export function readDelegationHandoff(state: {
@@ -16,8 +18,17 @@ export function readDelegationHandoff(state: {
 
   if (state.runPendingDelegation == null) return readLegacySelectedWork(native.call.args) ?? null;
 
-  const handoff = pendingDelegationSchema.safeParse(state.runPendingDelegation).data;
-  if (!handoff || handoff.toolCallId !== native.call.id || handoff.runId !== state.runId || handoff.taskId !== state.taskId) return null;
-  const args = delegateCapabilitySchema.safeParse(native.call.args).data;
-  return args ? { ...args, goal: handoff.goal, origin: handoff.origin } : null;
+  const pending = pendingDelegationSchema.safeParse(state.runPendingDelegation).data;
+  const handoff = pending ?? legacyPendingDelegationSchema.safeParse(state.runPendingDelegation).data;
+  if (!handoff || handoff.runId !== state.runId || handoff.taskId !== state.taskId || handoff.toolCallId !== native.call.id) return null;
+  const { goal, origin } = handoff;
+
+  if (pending) {
+    const { item, briefing } = pending;
+    return delegateCapabilitySchema.safeParse(native.call.args).success ? { item, briefing, goal, origin } : null;
+  }
+
+  // The preceding checkpoint format split work between the accepted call and Root state.
+  const args = legacyDelegationArgsSchema.safeParse(native.call.args).data;
+  return args ? { ...args, goal, origin } : null;
 }

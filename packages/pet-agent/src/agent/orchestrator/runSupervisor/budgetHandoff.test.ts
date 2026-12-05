@@ -89,8 +89,8 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
   const goal = 'Verify the repository evidence.';
   const input = buildOrchestratorRunInput([new HumanMessage(task.objective)]);
   const item = { ...task, id: workItemId(input.runId, 'plan') };
-  const first = { item, briefing: 'Inspect the repository.' };
-  const second = { item, briefing: 'Finish verification.' };
+  const first = { briefing: 'Inspect the repository.' };
+  const second = { briefing: 'Finish verification.' };
   const supervisor = new ScriptedModel([
     call('submit_work', { source: 'plan', tasks: [task] }, 'plan'),
     call('delegate_capability', first, 'first'),
@@ -111,7 +111,7 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
   });
   const before = await graph.getState(options);
   assert.deepEqual(before.values.runPendingDelegation, {
-    runId: input.runId, taskId: input.taskId, toolCallId: 'first', goal, origin: { source: 'plan' },
+    runId: input.runId, taskId: input.taskId, toolCallId: 'first', item, briefing: first.briefing, goal, origin: { source: 'plan' },
   });
   const run = await graph.streamEvents(null, { ...options, version: 'v3', interruptBefore: ['runSupervisor'] });
   const events: Array<{ name?: unknown; data?: unknown }> = [];
@@ -220,12 +220,11 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
     ? Array.from({ length: 14 }, () => new HumanMessage('Prior transcript history.'))
     : mode === 'retained-history' ? [createContextCompactionMessage('Durable facts from a prior round.', 30)] : [];
   const input = buildOrchestratorRunInput([...history, new HumanMessage(task.objective)]);
-  const item = { ...task, id: workItemId(input.runId, 'context-plan') };
   const supervisor = new ScriptedModel([
     call('submit_work', { source: 'plan', tasks: [task] }, 'context-plan'),
-    call('delegate_capability', { item, briefing: 'Inspect the repository.' }, 'context-first'),
+    call('delegate_capability', { briefing: 'Inspect the repository.' }, 'context-first'),
     call('review_current', { completed: false, reason: 'Verification remains.' }, 'context-retry'),
-    call('delegate_capability', { item, briefing: 'Reuse the inspection and finish verification.' }, 'context-second'),
+    call('delegate_capability', { briefing: 'Reuse the inspection and finish verification.' }, 'context-second'),
     call('review_current', { completed: true, reason: 'Verified.' }, 'context-accept'),
     new AIMessage('Done.'),
   ]);

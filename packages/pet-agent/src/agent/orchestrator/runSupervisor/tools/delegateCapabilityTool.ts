@@ -20,19 +20,17 @@ export function delegationMessages(context: SupervisorControlContext, messages: 
   return records;
 }
 
-function verifyDelegation(args: DelegateCapabilityArgs, state: SupervisorAgentState, input: RunSupervisorInput, toolCallId: string): PendingDelegation {
+export function selectDelegation(args: DelegateCapabilityArgs,
+  state: Pick<SupervisorAgentState, 'independentWork' | 'runSupervisorState'>,
+  input: RunSupervisorInput, toolCallId: string): PendingDelegation {
   const independent = state.independentWork;
   const plan = state.runSupervisorState?.runId === input.runId ? state.runSupervisorState : null;
   const item = independent ?? (plan && currentSupervisorTask(plan));
   if (!item) throw new SupervisorDecisionError(plan ? 'There is no planned task to execute.' : 'Submit work before delegating it.');
-  if (args.item.id !== item.id || args.item.capability !== item.capability || args.item.objective !== item.objective) {
-    throw new SupervisorDecisionError('Use the confirmed work item ID, capability and objective.');
-  }
-  if (independent && args.briefing !== independent.briefing) {
-    throw new SupervisorDecisionError('Use the exact briefing returned by submit_work.');
-  }
+  const { id, capability, objective } = item;
   return {
     runId: input.runId, taskId: input.taskId, toolCallId,
+    item: { id, capability, objective }, briefing: independent?.briefing ?? args.briefing ?? '',
     goal: !independent && plan ? acceptanceGoal(plan) : input.userRequest,
     origin: { source: independent ? 'independent' : 'plan' },
   };
@@ -40,14 +38,14 @@ function verifyDelegation(args: DelegateCapabilityArgs, state: SupervisorAgentSt
 
 type DelegationRuntime = ToolRuntime<SupervisorAgentState & { messages: BaseMessage[] }>;
 
-/** Forward the original call once its work has been verified against Supervisor state. */
+/** Snapshot confirmed work alongside the original native call. */
 export function createDelegateCapabilityTool(input: RunSupervisorInput, messageCount: number) {
   return tool((args, runtime: DelegationRuntime) => {
     const state = runtime.state;
     if (input.delegationBudgetReached) {
       throw new SupervisorDecisionError('The run has reached its execution limit. Answer using the available results.');
     }
-    const runPendingDelegation = verifyDelegation(args, state, input, runtime.toolCallId);
+    const runPendingDelegation = selectDelegation(args, state, input, runtime.toolCallId);
     return new Command({ graph: Command.PARENT, goto: 'capability', update: {
       runPendingDelegation,
       ...(state.runSupervisorState && !isDeepStrictEqual(state.runSupervisorState, input.state)
@@ -58,6 +56,6 @@ export function createDelegateCapabilityTool(input: RunSupervisorInput, messageC
   }, {
     name: DELEGATE_CAPABILITY_TOOL_NAME, verboseParsingErrors: true,
     schema: delegateCapabilitySchema,
-    description: 'Hand off confirmed work for execution. Copy the confirmed briefing verbatim for independent work. For a plan item, put execution details in briefing.',
+    description: 'Hand off confirmed work to its Capability for execution.',
   });
 }

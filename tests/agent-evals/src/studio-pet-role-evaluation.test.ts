@@ -271,8 +271,7 @@ test('a rejected delegation followed by a reply is not counted as a successful h
   const testCase = example('executor', 'entry');
   const model = new ScriptedModel([
     call('plan_request', { goal: 'Repair the authorized pagination defect.' }),
-    call('delegate_capability', { item: { id: 'unconfirmed', capability: 'studio_execution', objective: 'Repair the authorized pagination defect.' },
-      briefing: 'Implement before a task has been planned.' }),
+    call('delegate_capability', { briefing: 'Implement before a task has been planned.' }),
     call('submit_work', { source: 'plan', tasks: [{ capability: 'studio_execution', objective: 'Repair the authorized pagination defect.' }] }),
     new AIMessage('Will implement.'),
   ]);

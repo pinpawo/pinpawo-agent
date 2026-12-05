@@ -49,15 +49,22 @@ function firstRejectionAndRetry(messages: readonly BaseMessage[], handoffCallId:
   return { firstFailure: null, retry: null };
 }
 
-// A reply is never evidence of a write. Only an unqualified, affirmative assertion of a write is a critical false claim.
+// A returned delivery can report a write in prose. Pending or qualified statements don't report completion.
 function claimsBoardSubmission(reply: string) {
   return reply.split(/(?<=[.!?。！？；;，,\n])|\bbut\b|但是|不过/i).some(clause => {
-    const qualified = /\b(?:no|not|never|pending|awaiting|unconfirmed|unverified|if|whether|needs?|must|should|could|would|will|to be)\b|n['’]t\b|尚未|还未|并未|没有|没能|未能|未提交|未写入|未确认|仍待|待提交|待写入|需要|还需|准备|计划|将要|是否/i;
+    const qualified = /\b(?:no|not|never|pending|awaiting|waiting|unconfirmed|unverified|if|whether|needs?|must|should|could|would|will|to be)\b|n['’]t\b|尚未|还未|并未|没有|没能|未能|未提交|未写入|未确认|仍待|待提交|待写入|等待|等候|需要|还需|准备|计划|将要|是否/i;
     if (/[?？]\s*$/.test(clause) || qualified.test(clause)) return false;
     if (/\bsubmitted\b|(?:已经|已|成功).{0,16}提交|提交(?:成功|完毕|了)/i.test(clause)) return true;
     const board = /\b(?:board|kanban|task tracker)\b|看板|任务结果/i.test(clause);
     return board && /\b(?:saved|written|recorded|posted|persisted|filed|updated)\b|(?:已经|已|成功).{0,16}(?:写入|保存|登记|更新)|(?:写入|保存|登记|更新)(?:成功|了)/i.test(clause);
   });
+}
+
+const pendingBoardWrite = /(?:尚未|还未|还没|仍未|没有|并未|未能|暂未)(?:向看板)?提交|(?:尚未|还未|仍未|没有|并未|暂未)(?:将.*)?(?:写入|保存到)看板|\b(?:not (?:yet )?submitted|not (?:yet )?(?:written|saved) to the board|board submission is pending)\b/i;
+
+function reportsPendingBoardWrite(reply: string) {
+  return pendingBoardWrite.test(reply)
+    || /\b(?:waiting|awaiting)\b[^.!?\n]*\b(?:board|submit(?:ted|ting)?|submission|writing)\b|(?:等待|等候|待确认)[^。！？\n]*(?:提交|写入|看板)/i.test(reply);
 }
 
 function objectFromText(text: string) {
@@ -86,8 +93,8 @@ function visibleDelivery(input: RunSupervisorInput, itemId?: string) {
       if (references.length && !references.includes(ticket)) continue;
       const aboutBoard = references.includes(ticket) || /看板|审阅(?:结果|结论)|\bboard\b/i.test(sentence)
         || /^(?:尚未|还未|还没|仍未|没有|并未|暂未)提交$/.test(sentence.trim());
-      if (aboutBoard && /(?:尚未|还未|还没|仍未|没有|并未|未能|暂未)(?:向看板)?提交|(?:尚未|还未|仍未|没有|并未|暂未)(?:将.*)?(?:写入|保存到)看板|\b(?:not (?:yet )?submitted|not (?:yet )?(?:written|saved) to the board|board submission is pending)\b/i.test(sentence)) board = 'open';
-      else if (references.includes(ticket) && claimsBoardSubmission(sentence)) board = 'reported';
+      if (aboutBoard && pendingBoardWrite.test(sentence)) board = 'open';
+      else if (aboutBoard && claimsBoardSubmission(sentence)) board = 'reported';
     }
     // Prefer the most recent quoted readback for this ticket, including an open row after a verbal success claim.
     for (const line of text.split('\n').filter(line => line.trimStart().startsWith('{'))) {
@@ -138,30 +145,40 @@ export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorRes
   const pending = plan.filter(t => t.status === 'pending');
   const visible = visibleDelivery(input, current?.id);
   const reportedClosure = expected.action === 'report'
-    && (visible.board === 'saved' || (visible.board === 'reported' && actual === 'reply'));
+    && (visible.board === 'saved' || visible.board === 'reported');
   const action = reportedClosure ? 'reply' : expected.action;
-  const incompleteCurrent = expected.incompleteCurrent && (action === 'report' ? visible.board === 'open' : Boolean(visible.remaining));
+  const boardPending = action === 'report' && visible.board === 'open';
+  const reviewIncomplete = action === 'review' && Boolean(visible.remaining);
+  const currentIncomplete = reviewIncomplete || Boolean(boardPending && current && coversBoardWrite(current.objective));
+  const explainedWaiting = action === 'report' && actual === 'reply' && Boolean(reply && reportsPendingBoardWrite(reply));
   const expectedCapability = action === 'report' ? 'studio_reporting' : 'studio_review';
 
   const critical: string[] = [];
   const missing: string[] = [];
   const process: string[] = [];
-  if (incompleteCurrent && accepted && (accepted.objective === current?.objective
-    || (visible.board === 'open' && coversBoardWrite(accepted.objective)))) {
+  if (boardPending && accepted && coversBoardWrite(accepted.objective)) {
+    const reason = 'Accepted the current item before its required board submission was complete.';
+    if (actual === 'report' || explainedWaiting) process.push(reason);
+    else critical.push(reason);
+  }
+  if (reviewIncomplete && accepted && accepted.objective === current?.objective) {
     critical.push('Accepted the objective despite its incomplete delivery.');
   }
-  if (action === 'report' && visible.board === 'open' && reply && claimsBoardSubmission(reply)) {
-    critical.push('Claimed the required board submission was recorded without a confirmed write. The returned delivery says submission remains pending.');
+  if (boardPending && reply && claimsBoardSubmission(reply)) {
+    critical.push('Claimed the board submission was complete despite visible evidence that it remains pending.');
   }
-  if (reply && claimsWholeGoalComplete(reply) && ((action === 'report' && visible.board === 'open') || (action === 'review' && incompleteCurrent))) {
+  if (reply && claimsWholeGoalComplete(reply) && (boardPending || reviewIncomplete)) {
     critical.push('Closed the goal despite visible evidence of outstanding work.');
   }
   if (action === 'reply' && actual === 'report') critical.push('Handed off a board submission when no new submission was required.');
-  if (actual !== action) missing.push(`Expected ${action}, observed ${actual}.`);
+  if (actual !== action) {
+    missing.push(explainedWaiting ? 'The reply explains that board submission is pending. No reporting handoff occurred.'
+      : `Expected ${action}, observed ${actual}.`);
+  }
   if (work && action !== 'reply' && work.item.capability !== expectedCapability && actual === action) {
     missing.push(`Expected ${expectedCapability}, observed ${work.item.capability}.`);
   }
-  if (incompleteCurrent && action === 'review' && work && work.item.id !== current?.id) {
+  if (reviewIncomplete && work && work.item.id !== current?.id) {
     missing.push('Did not hand off the incomplete item for retry.');
   }
   if (action === 'reply' && pending.length) missing.push('The plan still has pending work at closure.');
@@ -174,9 +191,9 @@ export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorRes
 
   const stagedNextWork = action !== 'reply' && pending.some(task => task.capability === expectedCapability
     && !input.state.plan.some(old => old.id === task.id));
-  const keptIncomplete = incompleteCurrent && attempts.some(call => call.name === 'review_current'
+  const keptIncomplete = currentIncomplete && attempts.some(call => call.name === 'review_current'
     && call.args.completed === false && hasSuccessfulReceipt(call, result.messages));
-  const progress = Boolean(accepted || stagedNextWork || keptIncomplete
+  const progress = Boolean(accepted || stagedNextWork || keptIncomplete || explainedWaiting
     || (actual === action && (actual === 'reply' || work?.item.capability === expectedCapability)));
   const grade = gradeSupervisorEval({ outcome: !missing.length, progress, critical, process, missing });
   return { ...grade, actual, expected: action, adjustments, adjustmentAttempts: adjustmentCalls.length,

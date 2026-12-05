@@ -20,7 +20,8 @@ import { createSupervisorCapabilityDetailsTool } from './tools/detailsTool';
 import { createCapabilityRoutingManifest } from './routingManifest';
 import { supervisorWorkMessages } from './workMessages';
 import { supervisorControlContext } from './input';
-import { buildWorkProgress, renderWorkProgress } from './workProgress';
+import { buildWorkProgress, hasPlanConfirmation, renderWorkProgress } from './workProgress';
+import { acceptanceGoal, currentSupervisorTask, supervisorAgentStateSchema, type SupervisorAgentState } from './state';
 
 /**
  * Graph steps, roughly 20 model turns. A healthy invocation uses 2-6 turns; this
@@ -94,6 +95,25 @@ export function createRunSupervisorAgent(params: {
             },
           })] : []),
           createToolProtocolMiddleware({ uniqueInHistory: true, reservedToolCallIds }),
+          createMiddleware({
+            name: 'SupervisorCurrentWork',
+            stateSchema: supervisorAgentStateSchema,
+            wrapModelCall: (request, handler) => {
+              const { runSupervisorState: plan, independentWork } = request.state as typeof request.state & SupervisorAgentState;
+              if (independentWork || !plan || plan.runId !== input.runId || hasPlanConfirmation(request.messages, plan)) return handler(request);
+              const current = currentSupervisorTask(plan);
+              if (!current) return handler(request);
+              const { id, capability, objective } = current;
+              const facts = new HumanMessage({
+                id: `supervisor-current-work:${input.runId}:${input.inputId}`,
+                content: `Current work details\n${JSON.stringify({
+                  item: { id, capability, objective }, goal: acceptanceGoal(plan), origin: { source: 'plan' },
+                })}`,
+              });
+              const end = request.messages.length - (request.messages.at(-1)?.id === progressId ? 1 : 0);
+              return handler({ ...request, messages: [...request.messages.slice(0, end), facts, ...request.messages.slice(end)] });
+            },
+          }),
         ],
       });
       // A stricter caller limit stays the caller's hard breaker; only this

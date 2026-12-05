@@ -13,6 +13,7 @@ import { readCapabilityExecutions } from '../executionMessages';
 import { compileAgentRegistry } from '../registry';
 import { createOrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput } from '../state';
+import { workItemId } from './controlContext';
 
 function call(name: string, args: Record<string, unknown>, id: string) {
   return new AIMessage({ content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
@@ -85,11 +86,13 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
     instructions: defineInstructionDocument({ content: 'Inspect and report evidence.' }),
   }] });
   const task = { capability: 'general', objective: 'Inspect the repository.' };
+  const input = buildOrchestratorRunInput([new HumanMessage(task.objective)]);
+  const selected = { item: { ...task, id: workItemId(input.runId, 'plan') }, goal: task.objective, origin: { source: 'plan' } };
   const supervisor = new ScriptedModel([
     call('submit_work', { source: 'plan', tasks: [task] }, 'plan'),
-    call('delegate_capability', { ...task, briefing: 'Inspect the repository.' }, 'first'),
+    call('delegate_capability', { ...selected, briefing: 'Inspect the repository.' }, 'first'),
     call('review_current', { completed: false, reason: 'Verification remains.' }, 'retry'),
-    call('delegate_capability', { ...task, briefing: 'Finish verification.' }, 'second'),
+    call('delegate_capability', { ...selected, briefing: 'Finish verification.' }, 'second'),
     call('review_current', { completed: true, reason: 'Verified.' }, 'accept'),
     new AIMessage('Done.'),
   ]);
@@ -100,7 +103,7 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
     checkpoint,
   });
   const options = { configurable: { thread_id: 'budget-handoff', registry } };
-  await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), {
+  await graph.invoke(input, {
     ...options, interruptBefore: ['capability'],
   });
   const before = await graph.getState(options);
@@ -203,11 +206,16 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
     instructions: defineInstructionDocument({ content: 'Inspect and report evidence.' }),
   }] });
   const task = { capability: 'general', objective: 'Inspect the repository.' };
+  const history = mode === 'fresh-history'
+    ? Array.from({ length: 14 }, () => new HumanMessage('Prior transcript history.'))
+    : mode === 'retained-history' ? [createContextCompactionMessage('Durable facts from a prior round.', 30)] : [];
+  const input = buildOrchestratorRunInput([...history, new HumanMessage(task.objective)]);
+  const selected = { item: { ...task, id: workItemId(input.runId, 'context-plan') }, goal: task.objective, origin: { source: 'plan' } };
   const supervisor = new ScriptedModel([
     call('submit_work', { source: 'plan', tasks: [task] }, 'context-plan'),
-    call('delegate_capability', { ...task, briefing: 'Inspect the repository.' }, 'context-first'),
+    call('delegate_capability', { ...selected, briefing: 'Inspect the repository.' }, 'context-first'),
     call('review_current', { completed: false, reason: 'Verification remains.' }, 'context-retry'),
-    call('delegate_capability', { ...task, briefing: 'Reuse the inspection and finish verification.' }, 'context-second'),
+    call('delegate_capability', { ...selected, briefing: 'Reuse the inspection and finish verification.' }, 'context-second'),
     call('review_current', { completed: true, reason: 'Verified.' }, 'context-accept'),
     new AIMessage('Done.'),
   ]);
@@ -221,10 +229,7 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
     checkpoint: new MemorySaver(),
   });
   const options = { configurable: { thread_id: 'context-budget-handoff', registry } };
-  const history = mode === 'fresh-history'
-    ? Array.from({ length: 14 }, () => new HumanMessage('Prior transcript history.'))
-    : mode === 'retained-history' ? [createContextCompactionMessage('Durable facts from a prior round.', 30)] : [];
-  await graph.invoke(buildOrchestratorRunInput([...history, new HumanMessage(task.objective)]), {
+  await graph.invoke(input, {
     ...options, interruptBefore: ['capability'],
   });
   const before = await graph.getState(options);

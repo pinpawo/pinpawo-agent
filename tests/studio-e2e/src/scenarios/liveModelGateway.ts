@@ -4,13 +4,15 @@ const localKey = 'scenario-local-only';
 const maxRequestBytes = 512 * 1024;
 const maxResponseBytes = 8 * 1024 * 1024;
 const maxEventBytes = 256 * 1024;
+const selectedWorkFields = ['item', 'goal', 'briefing', 'origin'];
+const workItemFields = ['id', 'capability', 'objective'];
 const toolFields: Record<string, readonly string[]> = {
   plan_request: ['goal'],
   continue: ['goal'],
   capability_details: ['names'],
   submit_work: ['source', 'tasks', 'capability', 'objective', 'briefing', 'revision', 'reason', 'currentTask', 'adjustedGoal'],
   review_current: ['completed', 'reason'],
-  delegate_capability: ['capability', 'objective', 'briefing'],
+  delegate_capability: [...selectedWorkFields, ...workItemFields, 'source'],
   runtime_budget_status: [],
   synthetic_lookup: ['recordId'],
 };
@@ -61,6 +63,15 @@ function onlyKeys(value: Record<string, unknown>, allowed: Iterable<string>) {
 function safeTool(name: unknown): name is string {
   return typeof name === 'string' && Object.hasOwn(toolFields, name);
 }
+function requiredProperties(schema: unknown, fields: readonly string[]) {
+  if (!record(schema) || schema.type !== 'object' || schema.additionalProperties !== false
+    || !record(schema.properties) || !Array.isArray(schema.required)) blocked();
+  const { properties, required } = schema;
+  onlyKeys(properties, fields);
+  if (!fields.every(field => Object.hasOwn(properties, field) && required.includes(field))
+    || required.length !== fields.length) blocked();
+  return properties;
+}
 function validateSchema(value: unknown, fields: readonly string[], depth = 0) {
   if (!record(value) || depth > 16) blocked();
   onlyKeys(value, schemaFields);
@@ -100,13 +111,12 @@ function validateCall(value: unknown) {
   let args: unknown;
   try { args = JSON.parse(value.function.arguments); } catch { blocked(); }
   if (!record(args)) blocked();
-  if (value.function.name === 'delegate_capability' && args.origin !== undefined) {
-    // Root history contains the work resolved by Supervisor.
-    onlyKeys(args, ['item', 'goal', 'briefing', 'origin']);
+  if (value.function.name === 'delegate_capability') {
+    onlyKeys(args, selectedWorkFields);
     if (!record(args.item) || typeof args.item.id !== 'string' || typeof args.item.capability !== 'string' || typeof args.item.objective !== 'string'
       || typeof args.goal !== 'string' || typeof args.briefing !== 'string' || !record(args.origin)
       || (args.origin.source !== 'plan' && args.origin.source !== 'independent')) blocked();
-    onlyKeys(args.item, ['id', 'capability', 'objective']);
+    onlyKeys(args.item, workItemFields);
     onlyKeys(args.origin, ['source']);
     return;
   }
@@ -192,6 +202,13 @@ function validateRequest(value: unknown, model: string): asserts value is Record
       if (tool.function.description !== undefined && typeof tool.function.description !== 'string') blocked();
       if (tool.function.strict !== undefined && typeof tool.function.strict !== 'boolean') blocked();
       validateSchema(tool.function.parameters, declaration ? headDeclarations[declaration] : toolFields[name as string]);
+      if (name === 'delegate_capability') {
+        const fields = requiredProperties(tool.function.parameters, selectedWorkFields);
+        requiredProperties(fields.item, workItemFields);
+        const { source } = requiredProperties(fields.origin, ['source']);
+        if (!record(source) || !Array.isArray(source.enum) || source.enum.length !== 2
+          || !source.enum.includes('plan') || !source.enum.includes('independent')) blocked();
+      }
     }
   }
   if (record(value.tool_choice)) {

@@ -8,7 +8,7 @@ import { parseSupervisorControl } from '../../../packages/pet-agent/src/agent/or
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure';
 import { setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
 
-/** Read the original model decision, not the programmatically derived execution call. */
+/** Project the final control decision or the native delegation that reached Root. */
 export function readSupervisorDecision(result: RunSupervisorResult) {
   const message = result.messages.filter((message) => AIMessage.isInstance(message)
     && message.tool_calls?.some((call) => call.name === 'adjust_plan'
@@ -20,8 +20,7 @@ export function readSupervisorDecision(result: RunSupervisorResult) {
     const last = result.messages.at(-1);
     const dispatch = last && readCapabilityExecutionCall(last);
     if (dispatch) {
-      const { item, briefing } = selectedWorkSchema.parse(dispatch.call.args);
-      return { name: 'delegate_capability' as const, args: { capability: item.capability, objective: item.objective, briefing } };
+      return { name: 'delegate_capability' as const, args: selectedWorkSchema.parse(dispatch.call.args) };
     }
     throw new Error('Evaluation result has no internal control decision.');
   }

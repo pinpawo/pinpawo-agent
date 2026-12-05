@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { buildAgentEventEnvelope, parseAgentServerMessage, type AgentRuntimeEvent } from '@pinpawo/agent-session';
 import {
@@ -19,6 +19,8 @@ import {
 import { createArtifactsToolkit } from '@pinpawo-toolkit/artifacts';
 import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
+import { planWorkForFixture } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { selectedWorkSchema } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { readArtifactSource, writeArtifactDownload } from '../artifacts/files';
 import { createLocalArtifactStore } from '../artifacts/localStore';
 import { rootStreamModes } from '../events/rootStreamEventAdapter';
@@ -30,13 +32,21 @@ function call(name: string, args: Record<string, unknown>, id: string) {
   return new AIMessage({ content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
 }
 
+function delegateIndependent(messages: BaseMessage[], callId: string) {
+  const receipt = messages.filter(message => ToolMessage.isInstance(message) && message.name === 'submit_work').at(-1);
+  assert.ok(receipt);
+  const { id, capability, objective, ...work } = JSON.parse(receipt.text);
+  return call('delegate_capability', selectedWorkSchema.parse({ ...work, item: { id, capability, objective } }), callId);
+}
+
 class ScriptedModel extends BaseChatModel {
-  constructor(private readonly replies: AIMessage[]) { super({}); }
+  constructor(private readonly replies: Array<AIMessage | ((messages: BaseMessage[]) => AIMessage)>) { super({}); }
   _llmType() { return 'supervisor-attachments-test'; }
   bindTools() { return this; }
-  async _generate(_messages: BaseMessage[]) {
-    const message = this.replies.shift();
-    assert.ok(message, 'unexpected model call');
+  async _generate(messages: BaseMessage[]) {
+    const reply = this.replies.shift();
+    assert.ok(reply, 'unexpected model call');
+    const message = typeof reply === 'function' ? reply(messages) : reply;
     return { generations: [{ message, text: message.text }] };
   }
 }
@@ -77,11 +87,11 @@ test('Plan and Once publish separate files through the same reply and tool event
   const independentWork = { capability: 'report', objective: 'Publish the independent file.', briefing: 'Publish once.txt.' };
   const supervisor = new ScriptedModel([
     call('submit_work', { source: 'plan', tasks: planTasks }, 'plan-submit'),
-    call('delegate_capability', { ...planTasks[0], briefing: 'Publish plan.txt.' }, 'plan-delegate'),
+    messages => call('delegate_capability', planWorkForFixture(messages, planTasks[0], 'Publish plan.txt.'), 'plan-delegate'),
     call('review_current', { completed: true, reason: 'The plan file was published.' }, 'plan-review'),
     new AIMessage('Plan file ready.'),
     call('submit_work', { source: 'independent', ...independentWork }, 'once-submit'),
-    call('delegate_capability', independentWork, 'once-delegate'),
+    messages => delegateIndependent(messages, 'once-delegate'),
     new AIMessage({ content: 'Independent file ready.', additional_kwargs: {
       deliverables: [{ uri: 'artifact://invented/reference' }],
     } }),
@@ -193,12 +203,12 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
   const independentWork = { capability: 'report', objective: 'Publish the independent file.', briefing: 'Publish once.txt.' };
   const plan = [
     call('submit_work', { source: 'plan', tasks: [planTask] }, 'submit-plan'),
-    call('delegate_capability', { ...planTask, briefing: 'Publish plan.txt.' }, 'delegate-plan'),
+    (messages: BaseMessage[]) => call('delegate_capability', planWorkForFixture(messages, planTask, 'Publish plan.txt.'), 'delegate-plan'),
     call('review_current', { completed: true, reason: 'The plan file was published.' }, 'review-plan'),
   ];
   const once = [
     call('submit_work', { source: 'independent', ...independentWork }, 'submit-once'),
-    call('delegate_capability', independentWork, 'delegate-once'),
+    (messages: BaseMessage[]) => delegateIndependent(messages, 'delegate-once'),
   ];
   // Keep the first settled execution outside the compactor's recent suffix.
   const discovery = Array.from({ length: 3 }, (_, i) => call('capability_details', { names: ['report'] }, `details-${i}`));

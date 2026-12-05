@@ -1,4 +1,4 @@
-import { supervisorReply } from './testing';
+import { planWorkForFixture, supervisorReply } from './testing';
 import { createDeliveryResult, readFixtureDelivery } from '../../../testing/capabilityDelivery';
 
 import assert from 'node:assert/strict';
@@ -100,7 +100,7 @@ class ScriptedSupervisorModel extends BaseChatModel {
   readonly structuredOutputPlanLimits: number[] = [];
   readonly structuredOutputCapabilityEnums: string[][] = [];
   #responseIndex = 0;
-  #followUp: AIMessage | undefined;
+  #followUp: ((messages: BaseMessage[]) => AIMessage) | undefined;
 
   constructor(
     private readonly responses: ReadonlyArray<{
@@ -186,7 +186,7 @@ class ScriptedSupervisorModel extends BaseChatModel {
 
   async _generate(messages: BaseMessage[]) {
     if (this.#followUp) {
-      const message = this.#followUp;
+      const message = this.#followUp(messages);
       this.#followUp = undefined;
       return { generations: [{ message, text: message.text }] };
     }
@@ -212,12 +212,12 @@ class ScriptedSupervisorModel extends BaseChatModel {
       const reply = control.args.reply;
       delete control.args.reply;
       if (reply) {
-        this.#followUp = new AIMessage(String(reply));
+        this.#followUp = () => new AIMessage(String(reply));
       } else if (response.nextTask !== null) {
         const item = response.nextTask ?? (Array.isArray(control.args.tasks) ? control.args.tasks[0] : undefined);
-        if (item) this.#followUp = new AIMessage({ content: '', tool_calls: [{
+        if (item) this.#followUp = messages => new AIMessage({ content: '', tool_calls: [{
           id: `${control.id}:execute`, name: 'delegate_capability', type: 'tool_call',
-          args: { capability: item.capability, objective: item.objective, briefing: 'Execute the current objective.' },
+          args: planWorkForFixture(messages, item, 'Execute the current objective.'),
         }] });
       }
     }
@@ -670,6 +670,7 @@ test('an oversized objective returns feedback and a concise plan can be committe
           }],
         },
       },
+      nextTask: null,
     },
     {
       structuredOutput: {
@@ -1350,6 +1351,7 @@ test('an unknown Capability returns feedback and a corrected plan can be committ
         kind: 'plan',
         args: submitArgs('missing'),
       },
+      nextTask: null,
     },
     {
       structuredOutput: {
@@ -2072,6 +2074,7 @@ test('empty Entry and active Plan share the same system, tools and run context',
   assert.deepEqual(first.map(message => message.id), [prior.id, `supervisor-context:${entry.runId}`, current.id]);
   assert.equal(readMessageText(first[1]), readMessageText(second[1]));
   assert.deepEqual(second.map(message => message.id), [...first.map(message => message.id),
+    `supervisor-current-work:${boundary.runId}:${boundary.inputId}`,
     `supervisor-progress:${boundary.runId}:${boundary.inputId}`]);
 });
 

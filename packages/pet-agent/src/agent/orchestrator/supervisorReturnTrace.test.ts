@@ -14,6 +14,7 @@ import { readCapabilityExecutionPairs, readCapabilityExecutionRecord, readCapabi
 import { compileAgentRegistry } from './registry';
 import { readReviewStopDecision } from './interrupt/reviewStop';
 import { createOrchestratorGraph } from './runtime/graph';
+import { planWorkForFixture } from './runSupervisor/testing';
 import { buildOrchestratorRunInput, type OrchestratorStateType } from './state';
 
 type ModelStep = (messages: BaseMessage[]) => AIMessage;
@@ -66,18 +67,22 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
         instructions: defineInstructionDocument({ content: 'Verify the finding.' }) }],
     });
 
-    const dispatch = call('delegate_capability', delegationId, { ...tasks[0], briefing: 'Verify the finding.' });
+    let dispatch: AIMessage | undefined;
     const supervisor = new ScriptedModel([
       () => call('submit_work', 'submit-two-items', { source: 'plan', tasks }),
-      () => {
+      messages => {
         // The Supervisor catalog has already been read. Revoke the invocation's
         // authorization before the tool reaches the Root runtime check.
         if (unavailable) allowedCapabilityNames.length = 0;
+        dispatch = call('delegate_capability', delegationId, planWorkForFixture(messages, tasks[0], 'Verify the finding.'));
         return dispatch;
       },
       ...(!stopped ? [
         (messages: BaseMessage[]) => {
           timeline.push('Supervisor receives result');
+          const replayed = messages.flatMap(m => AIMessage.isInstance(m) ? m.tool_calls ?? [] : [])
+            .filter(call => call.id === delegationId);
+          assert.deepEqual(replayed, dispatch?.tool_calls);
           const receipt = messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === delegationId);
           assert.ok(receipt && ToolMessage.isInstance(receipt));
           assert.equal(readCapabilityExecutionRecord(receipt)?.kind, unavailable ? 'rejected' : 'executed');
@@ -168,11 +173,10 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
     assert.notEqual(pending.plan[0].id, pending.plan[1].id);
     const rootMessage = beforeReturn.values.messages.at(-1) as BaseMessage;
     assert.ok(AIMessage.isInstance(rootMessage));
-    const [native] = dispatch.tool_calls!;
-    assert.deepEqual(rootMessage.tool_calls, [{ ...native, args: {
-      item: { id: pending.plan[0].id, capability: native.args.capability, objective: native.args.objective }, briefing: native.args.briefing,
-      goal, origin: { source: 'plan' },
-    } }]);
+    assert.deepEqual(rootMessage.tool_calls, dispatch?.tool_calls);
+    assert.deepEqual(rootMessage.tool_calls?.[0]?.args, {
+      item: { id: pending.plan[0].id, ...tasks[0] }, briefing: 'Verify the finding.', goal, origin: { source: 'plan' },
+    });
     assert.deepEqual(afterReturn.values.runSupervisorState, pending);
     assert.deepEqual(afterReturn.next, stopped ? [] : unavailable ? ['runSupervisor'] : ['delegationBoundary']);
     const receipt = afterReturn.values.messages.find((m: BaseMessage) => ToolMessage.isInstance(m) && m.tool_call_id === delegationId);
@@ -234,7 +238,7 @@ test('Plan return trace: a continued plan with an unavailable capability receive
   const act = new ScriptedModel([
     () => call('submit_work', 'save-plan', { source: 'plan', tasks }),
     () => new AIMessage('The plan is ready to continue.'),
-    () => call('delegate_capability', delegationId, { ...tasks[0], briefing: 'Verify the finding.' }),
+    messages => call('delegate_capability', delegationId, planWorkForFixture(messages, tasks[0], 'Verify the finding.')),
     () => new AIMessage('Verification capability is unavailable.'),
   ]);
   const answer = new ScriptedModel([

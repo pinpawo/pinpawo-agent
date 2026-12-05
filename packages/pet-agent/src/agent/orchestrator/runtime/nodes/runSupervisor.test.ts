@@ -95,7 +95,8 @@ test('accepted A and pending B survive an answer and new run without a continuat
   const input = await delivered();
   const accepted = apply(input, await node({ name: 'review_current', args: { completed: true,
     reason: 'Draft verified.', reply: 'Choose a destination.' } })(input, options));
-  const resumed = { ...accepted, ...buildRunStateReset() };
+  const resumed = { ...accepted, ...buildRunStateReset(), runId: 'r2', taskId: 't2',
+    runSupervisorState: { ...accepted.runSupervisorState, runId: 'r2' } };
   assert.deepEqual(resumed.runSupervisorState.plan.map((task) => task.status), ['completed', 'pending']);
   const next = apply(resumed, await node({ name: 'review_current', args: { reason: 'Proceed with publication.' } })(
     { ...resumed, runUserRequest: 'Publish now.' }, options));

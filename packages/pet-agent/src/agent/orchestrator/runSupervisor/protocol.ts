@@ -2,11 +2,12 @@ import { z } from 'zod';
 
 export const MAX_OBJECTIVE_CHARS = 120;
 
-function createWorkItemInputSchema() {
+function createWorkItemInputSchema(normalizeText = true) {
+  const itemText = normalizeText ? z.string().trim() : z.string();
   return z.object({
-    capability: z.string().trim().min(1).max(200).describe('The exact name of the Capability selected for this work item.'),
+    capability: itemText.min(1).max(200).describe('The exact name of the Capability selected for this work item.'),
     // Plan items are displayed as a task list; the full instructions belong to the briefing.
-    objective: z.string().trim().min(1).max(MAX_OBJECTIVE_CHARS).describe('The expected deliverable in one short sentence, like a task title (ideally under 30 Chinese characters or 15 English words).'),
+    objective: itemText.min(1).max(MAX_OBJECTIVE_CHARS).describe('The expected deliverable in one short sentence, like a task title (ideally under 30 Chinese characters or 15 English words).'),
   }).strict();
 }
 
@@ -18,14 +19,13 @@ export function isSupervisorControlTool(name: string): boolean {
 }
 
 export type WorkItemInput = z.infer<typeof workItemInputSchema>;
-export const workItemSchema = workItemInputSchema.extend({ id: z.string().min(1) });
+export const workItemSchema = createWorkItemInputSchema(false).extend({
+  id: z.string().min(1).describe('Copy the ID of the confirmed work item.'),
+});
 export type WorkItem = z.infer<typeof workItemSchema>;
 
 const briefingSchema = z.string().refine(text => text.trim().length > 0)
   .describe('The complete instructions for this execution, including relevant context, remaining work, constraints, and delivery requirements.');
-
-export const delegateCapabilitySchema = workItemInputSchema.extend({ briefing: briefingSchema });
-export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;
 
 export const planRevisionSchema = z.object({
   reason: z.string().trim().min(1).max(2_000)
@@ -39,7 +39,7 @@ export type PlanRevision = z.infer<typeof planRevisionSchema>;
 
 // Providers need a top-level object for tool parameters. The source determines
 // which parsed fields are required and forwarded to the queue.
-export const submitWorkSchema = delegateCapabilitySchema.partial().extend({
+export const submitWorkSchema = workItemInputSchema.extend({ briefing: briefingSchema }).partial().extend({
   source: z.enum(['plan', 'independent']).describe(
     'Choose "plan" to provide tasks, or "independent" to provide a single capability, objective, and briefing. A successful independent submission replaces the pending independent item.',
   ),
@@ -70,10 +70,10 @@ export type SubmitWorkArgs = z.infer<typeof submitWorkSchema>;
 export type IndependentWork = WorkItem & { briefing: string };
 
 export const selectedWorkSchema = z.object({
-  item: workItemSchema,
-  goal: z.string().min(1),
+  item: workItemSchema.describe('Copy the confirmed item. For a plan, select the first pending item.'),
+  goal: z.string().min(1).describe('Copy the current work goal. For a plan, use adjustedGoal when present, otherwise goal.'),
   briefing: briefingSchema,
-  origin: z.object({ source: z.enum(['plan', 'independent']) }).strict(),
+  origin: z.object({ source: z.enum(['plan', 'independent']).describe('The source of the confirmed work.') }).strict(),
 }).strict();
 export type SelectedWork = z.infer<typeof selectedWorkSchema>;
 

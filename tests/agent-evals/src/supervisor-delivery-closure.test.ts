@@ -2,14 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { closureInput, scoreClosure } from './supervisor-delivery-closure';
+import type { RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { readSupervisorDecision } from './supervisor-fixtures';
 import { supervisorDeliveryClosureDataset } from './datasets/supervisor-delivery-closure';
-import { scriptedSupervisorSequence } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { currentPlanWorkForFixture, scriptedSupervisorSequence } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import type { ScriptedSupervisorControl } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 
 const review: ScriptedSupervisorControl = { name: 'review_current', args: { completed: true, reason: 'Review content is complete.' } };
 const reporting = { capability: 'studio_reporting', objective: 'Submit the complete review.' };
-const delegate: ScriptedSupervisorControl = { name: 'delegate_capability', args: { ...reporting, briefing: 'Execute the current objective.' } };
+function delegate(plan: RunSupervisorState): Extract<ScriptedSupervisorControl, { name: 'delegate_capability' }> {
+  return { name: 'delegate_capability', args: currentPlanWorkForFixture(plan, 'Execute the current objective.') };
+}
 const example = supervisorDeliveryClosureDataset.cases.find(c => c.name === 'review-text-is-not-submission')!;
 function adjustment(goal: string): ScriptedSupervisorControl {
   return { name: 'submit_work', args: { source: 'plan', tasks: [reporting],
@@ -75,8 +78,7 @@ test('a rejected adjustment followed by correction counts as one actual plan cha
 
 test('a corrected delegation projects the accepted model arguments after an incomplete attempt', () => {
   const input = closureInput(example.input, 'corrected-delegation');
-  const { capability, objective } = input.state.plan[0];
-  const args = { capability, objective, briefing: 'Execute the current objective.' };
+  const { args } = delegate(input.state);
   const result = scriptedSupervisorSequence(input, [{ name: 'delegate_capability', args }]);
   const decision = readSupervisorDecision({ ...result, messages: [
     new AIMessage({ content: '', tool_calls: [{ id: 'incomplete', name: 'delegate_capability', args: {} }] }),

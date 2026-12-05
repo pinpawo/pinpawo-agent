@@ -1,3 +1,4 @@
+import { currentPlanWorkForFixture } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { headFixtureStage, headRouteFixture } from './headFixtureStage';
 import './isolateScenarioConfig';
 import assert from 'node:assert/strict';
@@ -91,11 +92,12 @@ async function createWorkdirModel() {
           // Use this request's own history, not a process-global step counter:
           // the two resident graphs are deliberately running concurrently.
           const item = { capability: 'general', objective: 'Read marker.txt with view_file_chunk.' };
-          if (!resultOf('submit_work')) call = { name: 'submit_work', args: { source: 'plan', tasks: [item] } };
-          else if (!resultOf('delegate_capability')) call = { name: 'delegate_capability', args: {
-            ...item, briefing: 'Read the relative marker.txt file with view_file_chunk. Return its exact contents.',
-          } };
-          else if (!resultOf('review_current')) call = { name: 'review_current', args: {
+          const submitted = resultOf('submit_work');
+          if (!submitted) call = { name: 'submit_work', args: { source: 'plan', tasks: [item] } };
+          else if (!resultOf('delegate_capability')) {
+            const { plan } = JSON.parse(wireText(submitted.content));
+            call = { name: 'delegate_capability', args: currentPlanWorkForFixture(plan, 'Read the relative marker.txt file with view_file_chunk. Return its exact contents.') };
+          } else if (!resultOf('review_current')) call = { name: 'review_current', args: {
             completed: true, reason: 'The read-only file tool returned the requested content.',
           } };
           else content = wireText(resultOf('delegate_capability')!.content);

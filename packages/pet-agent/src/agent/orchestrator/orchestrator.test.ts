@@ -85,7 +85,7 @@ import {
 import {
   type RunSupervisorInput,
 } from './runSupervisor/runner';
-import { withScriptedDelegation, type ScriptedSupervisorDecision as RunSupervisorResult,
+import { currentPlanWorkForFixture, withScriptedDelegation, type ScriptedSupervisorDecision as RunSupervisorResult,
   type ScriptedSupervisorRunner as RunSupervisorRunner } from './runSupervisor/testing';
 import { currentSupervisorTask } from './runSupervisor/state';
 import { executionsForPlanItem, readCapabilityExecutions, readDelegationDeliveries } from './executionMessages';
@@ -4244,7 +4244,7 @@ for (const decision of ['reject', 'cancel'] as const) {
           { capability: 'general', objective: 'Inspect.' }, { capability: 'general', objective: 'Report.' },
         ] } };
         assert.deepEqual(input.state.plan.map(item => item.objective), ['Inspect.', 'Report.']);
-        if (supervisorCalls === 2) return { name: 'delegate_capability', args: { capability: 'general', objective: 'Inspect.', briefing: 'Use the new constraints.' } };
+        if (supervisorCalls === 2) return { name: 'delegate_capability', args: currentPlanWorkForFixture(input.state, 'Use the new constraints.') };
         return { reply: 'Continued under the new instructions.' };
       } }),
     });

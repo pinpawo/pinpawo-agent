@@ -25,6 +25,10 @@ function showsPlan(message: BaseMessage, plan: RunSupervisorState) {
   }
 }
 
+export function hasPlanConfirmation(messages: readonly BaseMessage[], plan: RunSupervisorState) {
+  return messages.some(message => showsPlan(message, plan));
+}
+
 /** Read the work adopted for this invocation and the native receipts visible to the model. */
 export function buildWorkProgress({ plan, messages, runId, taskId }: {
   plan: RunSupervisorState | null;
@@ -53,7 +57,7 @@ export function buildWorkProgress({ plan, messages, runId, taskId }: {
   const accepted = items.length - pending.length;
   // A new run can adopt work without seeing its original private submission.
   // Keep the remaining order available for a revision in that case.
-  const remaining = rest.length && !visible.some(message => showsPlan(message, plan))
+  const remaining = rest.length && !hasPlanConfirmation(visible, plan)
     ? rest.map(({ capability, objective }) => ({ capability, objective })) : [];
   return {
     total: items.length,

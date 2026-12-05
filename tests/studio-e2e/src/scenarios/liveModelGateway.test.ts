@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
+import { toJsonSchema } from '@langchain/core/utils/json_schema';
+import { selectedWorkSchema } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { createLiveScenarioGateway, type LiveScenarioGatewayOptions } from './liveModelGateway';
 
 const providerKey = 'unit-test-provider-credential';
@@ -10,6 +12,7 @@ const request = () => ({ model, messages: [{ role: 'user', content: 'Read the sy
 const lookup = () => ({ type: 'function', function: { name: 'synthetic_lookup', description: 'Read synthetic data.',
   parameters: { type: 'object', properties: { recordId: { type: 'string', const: 'cobalt' } }, required: ['recordId'],
     additionalProperties: false, $schema: 'http://json-schema.org/draft-07/schema#' } } });
+const selectedWork = { type: 'function', function: { name: 'delegate_capability', parameters: toJsonSchema(selectedWorkSchema) } };
 const asFetch = (transport: (input: string | URL | Request, init?: RequestInit) => Promise<Response>) => transport as typeof fetch;
 async function gateway(t: TestContext, transport: typeof fetch, options: Partial<LiveScenarioGatewayOptions> = {}) {
   const value = await createLiveScenarioGateway({ baseUrl: 'https://provider.invalid/v1/', model,
@@ -85,6 +88,14 @@ test('unknown tools, unsafe schemas, images, attachments, URLs and encoded crede
         function: { name: 'submit_work', arguments: JSON.stringify(args) } }] }],
     })),
     { ...request(), tools: [unsafeSchema] },
+    { ...request(), tools: [{ ...selectedWork, function: { ...selectedWork.function, parameters: { type: 'object',
+      properties: { capability: { type: 'string' }, objective: { type: 'string' }, briefing: { type: 'string' } },
+      required: ['capability', 'objective', 'briefing'], additionalProperties: false } } }] },
+    ...[{ ...tasks[0], briefing: 'Return its units.' },
+      { item: { ...tasks[0], id: 'work-1' }, goal: 'Check the record.', briefing: 'Return its units.', origin: { source: 'unknown' } },
+      { item: tasks[0], goal: 'Check the record.', briefing: 'Return its units.', origin: { source: 'plan' } },
+    ].map(args => ({ model, messages: [{ role: 'assistant', content: null, tool_calls: [{ id: 'delegate', type: 'function',
+      function: { name: 'delegate_capability', arguments: JSON.stringify(args) } }] }] })),
     { ...request(), tools: [{ ...lookup(), function: { ...lookup().function,
       parameters: { type: 'object', $ref: 'https://private.invalid/schema' } } }] },
     { model, messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'https://private.invalid/image' } }] }] },
@@ -111,13 +122,13 @@ test('the complete synthetic runtime tool surface and text-only history remain u
   const value = await gateway(t, asFetch(async () => Response.json(completion)));
   const fields: Record<string, string[]> = { plan_request: ['goal'], continue: ['goal'], capability_details: ['names'],
     review_current: ['completed', 'reason'],
-    submit_work: ['source', 'tasks', 'capability', 'objective', 'briefing', 'revision'], delegate_capability: ['capability', 'objective', 'briefing'],
+    submit_work: ['source', 'tasks', 'capability', 'objective', 'briefing', 'revision'],
     runtime_budget_status: [] };
   const tools = Object.entries(fields).map(([name, keys]) => ({ type: 'function', function: { name, parameters: {
     type: 'object', properties: Object.fromEntries(keys.map(key => [key, { type: 'string' }])), additionalProperties: false,
   } } }));
   const tasks = [{ capability: 'general', objective: 'Read the record.' }];
-  const response = await post(value, { ...request(), tools: [...tools, lookup()], response_format: { type: 'json_object' }, messages: [
+  const response = await post(value, { ...request(), tools: [...tools, selectedWork, lookup()], response_format: { type: 'json_object' }, messages: [
     { role: 'user', content: [{ type: 'text', text: 'Read synthetic cobalt.' }] },
     { role: 'assistant', content: null, reasoning_content: 'Use the supplied synthetic tool.', tool_calls: [{ id: 'call', type: 'function',
       function: { name: 'synthetic_lookup', arguments: '{"recordId":"cobalt"}' } }] },
@@ -130,11 +141,6 @@ test('the complete synthetic runtime tool surface and text-only history remain u
         function: { name: 'submit_work', arguments: JSON.stringify(args) } }] },
       { role: 'tool', name: 'submit_work', tool_call_id: `submit-${index}`, content: 'Submitted.' },
     ]),
-    { role: 'assistant', content: null, tool_calls: [{ id: 'delegate', type: 'function',
-      function: { name: 'delegate_capability', arguments: JSON.stringify({
-        capability: 'general', objective: 'Summarize the record.', briefing: 'Return its units and receipt.',
-      }) } }] },
-    { role: 'tool', name: 'delegate_capability', tool_call_id: 'delegate', content: '7 units, synthetic-receipt.' },
     ...['plan', 'independent'].flatMap(source => [
       { role: 'assistant', content: null, tool_calls: [{ id: source, type: 'function',
         function: { name: 'delegate_capability', arguments: JSON.stringify({

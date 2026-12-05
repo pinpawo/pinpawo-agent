@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage } from '@langchain/core/messages';
+import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { runSupervisorStateSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import { currentPlanWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { evaluateSupervisorWorkMode } from './supervisor-work-mode';
 
 const item = { capability: 'inspection', objective: 'Read the MERCURY receipt.' };
@@ -13,16 +15,29 @@ function call(name: string, args: Record<string, unknown>, id = name) {
   return new AIMessage({ content: '', tool_calls: [{ name, args, id }] });
 }
 
+function delegateConfirmed(messages: BaseMessage[]) {
+  const confirmation = messages.at(-1);
+  assert.ok(ToolMessage.isInstance(confirmation) && confirmation.name === 'submit_work' && confirmation.status !== 'error');
+  const data = JSON.parse(confirmation.text);
+  if (data.plan) {
+    const plan = runSupervisorStateSchema.parse(data.plan);
+    return call('delegate_capability', currentPlanWorkForFixture(plan, fullWork.briefing));
+  }
+  const { id, capability, objective, goal, origin, briefing } = data;
+  return call('delegate_capability', { item: { id, capability, objective }, goal, origin, briefing });
+}
+
 class ModeModel extends BaseChatModel {
-  constructor(private readonly turns: AIMessage[]) { super({}); }
+  constructor(private readonly turns: Array<AIMessage | typeof delegateConfirmed>) { super({}); }
   _llmType() { return 'work-mode-test'; }
   bindTools(bound: { name?: string }[]) {
     assert.deepEqual(bound.map(tool => tool.name).sort(), tools);
     return this;
   }
-  async _generate() {
-    const message = this.turns.shift();
-    assert.ok(message, 'unexpected model turn');
+  async _generate(messages: BaseMessage[]) {
+    const turn = this.turns.shift();
+    assert.ok(turn, 'unexpected model turn');
+    const message = typeof turn === 'function' ? turn(messages) : turn;
     return { generations: [{ message, text: message.text }] };
   }
 }
@@ -30,7 +45,7 @@ class ModeModel extends BaseChatModel {
 for (const work of ['plan', 'once'] as const) test(`${work} eval scores the actual Supervisor decisions through Root and receipt`, async () => {
   const model = new ModeModel([
     call('submit_work', work === 'plan' ? plan : { ...independent, tasks: plan.tasks }),
-    call('delegate_capability', fullWork),
+    delegateConfirmed,
     ...(work === 'plan' ? [call('review_current', { completed: true, reason: 'The requested receipt was returned.' })] : []),
     new AIMessage('The MERCURY receipt is VCH-8042-Z.'),
   ]);
@@ -41,7 +56,7 @@ for (const work of ['plan', 'once'] as const) test(`${work} eval scores the actu
 test('recovering after choosing the wrong submission source still fails the Once selection eval', async () => {
   const model = new ModeModel([
     call('submit_work', plan, 'wrong-source'),
-    call('submit_work', independent), call('delegate_capability', fullWork),
+    call('submit_work', independent), delegateConfirmed,
     call('review_current', { completed: true, reason: 'Mistakenly reviewing independent work.' }),
     new AIMessage('The MERCURY receipt is VCH-8042-Z.'),
   ]);
@@ -57,7 +72,7 @@ for (const work of ['plan', 'once'] as const) test(`${work} eval detects a new s
   for (const submission of [call('submit_work', plan, 'boundary-plan'), call('submit_work', independent, 'boundary-work')]) {
     const model = new ModeModel([
       call('submit_work', work === 'plan' ? plan : independent),
-      call('delegate_capability', fullWork),
+      delegateConfirmed,
       submission,
       ...(work === 'plan' ? [call('review_current', { completed: true, reason: 'The receipt was returned.' })] : []),
       new AIMessage('The MERCURY receipt is VCH-8042-Z.'),

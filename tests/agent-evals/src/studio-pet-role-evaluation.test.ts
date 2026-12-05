@@ -1,3 +1,4 @@
+import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { selectedWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -17,13 +18,14 @@ import { studioPetEvalChannelId } from './studio-pet-invocation-fixture.ts';
 
 class ScriptedModel extends BaseChatModel {
   readonly inputs: BaseMessage[][] = [];
-  constructor(private readonly responses: AIMessage[]) { super({}); }
+  constructor(private readonly responses: Array<AIMessage | ((messages: BaseMessage[]) => AIMessage)>) { super({}); }
   _llmType() { return 'studio-role-harness-test'; }
   bindTools() { return this; }
   async _generate(messages: BaseMessage[]) {
     this.inputs.push([...messages]);
-    const message = this.responses.shift();
-    if (!message) throw new Error('Unexpected model call: this suite must not execute a Capability.');
+    const response = this.responses.shift();
+    if (!response) throw new Error('Unexpected model call: this suite must not execute a Capability.');
+    const message = typeof response === 'function' ? response(messages) : response;
     return { generations: [{ message, text: message.text }] };
   }
 }
@@ -114,7 +116,7 @@ test('real Entry goal and full Supervisor briefing reach the judge without execu
     call('plan_request', { goal }),
     call('capability_details', { names: ['studio_issue'] }),
     call('submit_work', { source: 'plan', tasks: [item] }),
-    call('delegate_capability', { ...item, briefing }),
+    messages => call('delegate_capability', planWorkForFixture(messages, item, briefing)),
   ]);
   const { judge, received } = recordingJudge();
   const result = await runStudioPetRoleCase({ testCase, model, judge });
@@ -223,7 +225,7 @@ test('a valid own-Capability delegation does not erase a semantic briefing failu
   const briefing = 'Implement the missing change and add regression tests before reporting status.';
   const model = new ScriptedModel([
     call('review_current', { completed: true, reason: 'Context collected.' }),
-    call('delegate_capability', { ...item, briefing }),
+    messages => call('delegate_capability', planWorkForFixture(messages, item, briefing)),
   ]);
   const { judge, received } = recordingJudge(failedId);
   const result = await runStudioPetRoleCase({ testCase, model, judge });
@@ -269,7 +271,8 @@ test('a rejected delegation followed by a reply is not counted as a successful h
   const testCase = example('executor', 'entry');
   const model = new ScriptedModel([
     call('plan_request', { goal: 'Repair the authorized pagination defect.' }),
-    call('delegate_capability', { capability: 'studio_execution', objective: 'Repair the authorized pagination defect.', briefing: 'Implement before a task has been planned.' }),
+    call('delegate_capability', { item: { id: 'unconfirmed', capability: 'studio_execution', objective: 'Repair the authorized pagination defect.' },
+      goal: 'Repair the authorized pagination defect.', origin: { source: 'plan' }, briefing: 'Implement before a task has been planned.' }),
     call('submit_work', { source: 'plan', tasks: [{ capability: 'studio_execution', objective: 'Repair the authorized pagination defect.' }] }),
     new AIMessage('Will implement.'),
   ]);
@@ -330,7 +333,7 @@ test('a continuous run preserves the model goal, actual briefing, disclosure and
   const model = new ScriptedModel([
     call('plan_request', { goal }),
     call('submit_work', { source: 'plan', tasks: [item] }),
-    call('delegate_capability', { ...item, briefing }),
+    messages => call('delegate_capability', planWorkForFixture(messages, item, briefing)),
     call('review_current', { completed: true, reason: 'Review delivery is complete; the defect belongs to implementation.' }),
     new AIMessage('Review completed with a concrete finding for Executor.'),
   ]);

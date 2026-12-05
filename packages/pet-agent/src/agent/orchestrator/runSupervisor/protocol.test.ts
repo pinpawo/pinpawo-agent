@@ -1,17 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { convertToOpenAITool } from '@langchain/core/utils/function_calling';
+import { FakeToolCallingModel } from 'langchain';
 import {
-  MAX_OBJECTIVE_CHARS, capabilityExecutionSnapshotSchema, delegateCapabilitySchema,
+  MAX_OBJECTIVE_CHARS, capabilityExecutionSnapshotSchema, selectedWorkSchema,
   submitWorkSchema,
 } from './protocol';
+import { createExecuteSelectedWorkTool } from '../runtime/executeSelectedWorkTool';
+import { createDelegateCapabilityTool } from './tools/delegateCapabilityTool';
 import { reviewCurrentSchema } from './tools/reviewCurrentTool';
 
+const task = { capability: 'general', objective: 'Verify the change' };
+const selected = { item: { id: 'confirmed-item', ...task }, goal: 'Verify the change',
+  briefing: '  # Current work\nUse prior evidence.  ', origin: { source: 'plan' } };
+
 test('control schemas describe plan, review, adjustment and explicit execution without persisted dispatch state', () => {
-  const tasks = [{ capability: 'general', objective: 'Verify the change' }];
+  const tasks = [task];
   for (const control of [
     { schema: submitWorkSchema, args: { source: 'plan', tasks } },
-    { schema: delegateCapabilitySchema, args: { ...tasks[0], briefing: 'Execute current objective.' } },
+    { schema: selectedWorkSchema, args: selected },
     { schema: reviewCurrentSchema, args: { completed: false, reason: 'Missing verification' } },
     { schema: reviewCurrentSchema, args: { completed: true, reason: 'Verified' } },
     { schema: submitWorkSchema, args: { source: 'plan', tasks, revision: {
@@ -21,7 +28,6 @@ test('control schemas describe plan, review, adjustment and explicit execution w
 });
 
 test('control schemas reject unknown fields, empty tasks and invalid review values', () => {
-  const item = { capability: 'general', objective: 'Verify the change' };
   for (const control of [
     { schema: submitWorkSchema, args: { source: 'plan', tasks: [] } },
     { schema: submitWorkSchema, args: { source: 'plan', tasks: [{ capability: 'general', objective: 'x'.repeat(MAX_OBJECTIVE_CHARS + 1) }] } },
@@ -30,13 +36,13 @@ test('control schemas reject unknown fields, empty tasks and invalid review valu
     { schema: reviewCurrentSchema, args: { reason: 'Review', reply: ' ' } },
     { schema: reviewCurrentSchema, args: { reason: 'Review', pendingCall: {} } },
     { schema: reviewCurrentSchema, args: { completed: true, reason: 'Verified', reply: 'Done' } },
-    { schema: delegateCapabilitySchema, args: { ...item, briefing: 'Task', priorDelegationIds: ['not-a-model-parameter'] } },
-    { schema: delegateCapabilitySchema, args: { ...item, briefing: null } },
-    { schema: delegateCapabilitySchema, args: { ...item, briefing: 'Execute', guidance: 'Old field' } },
-    { schema: delegateCapabilitySchema, args: { planItemId: 'model-selected-task' } },
-    { schema: delegateCapabilitySchema, args: { ...item, briefing: ' ' } },
-    { schema: delegateCapabilitySchema, args: { control: {}, execution: {} } },
-    { schema: delegateCapabilitySchema, args: { ...item, briefing: 'Verify.', selection: { source: 'plan', index: 1 } } },
+    { schema: selectedWorkSchema, args: { ...selected, priorDelegationIds: ['external-id'] } },
+    { schema: selectedWorkSchema, args: { ...selected, briefing: null } },
+    { schema: selectedWorkSchema, args: { ...selected, briefing: ' ' } },
+    { schema: selectedWorkSchema, args: { ...selected, goal: undefined } },
+    { schema: selectedWorkSchema, args: { ...selected, item: task } },
+    { schema: selectedWorkSchema, args: { ...selected, origin: { ...selected.origin, index: 1 } } },
+    { schema: selectedWorkSchema, args: { ...task, briefing: selected.briefing } },
   ]) assert.equal(control.schema.safeParse(control.args).success, false);
 });
 
@@ -50,33 +56,28 @@ test('execution snapshot is internal and does not duplicate model arguments', ()
 });
 
 test('plan objectives and delegation briefings have distinct schemas', () => {
-  const tasks = [{ capability: 'general', objective: 'Verify the change' }];
+  const tasks = [task];
   const plan = { source: 'plan', tasks };
   assert.deepEqual(submitWorkSchema.parse(plan), plan);
   assert.equal(submitWorkSchema.safeParse({ ...plan, tasks: [{ ...tasks[0], briefing: 'Premature detail' }] }).success, false);
-  const args = { ...tasks[0], briefing: '  # Current work\nUse prior evidence.  ' };
-  assert.deepEqual(delegateCapabilitySchema.parse(args), args);
-  assert.equal(delegateCapabilitySchema.safeParse({ ...args, planItemId: 'model-supplied' }).success, false);
+  assert.deepEqual(selectedWorkSchema.parse(selected), selected);
+  const independent = { ...selected, origin: { source: 'independent' } };
+  assert.deepEqual(selectedWorkSchema.parse(independent), independent);
 });
 
-test('submit_work validates its source and delegate_capability takes only the three work fields', () => {
+test('submit_work requires its source and validates flat independent work', () => {
   const briefing = '  # Current work\nPreserve the original evidence.  ';
-  const item = { capability: 'general', objective: 'Verify the change' };
-  const work = { ...item, briefing };
-  const plan = { source: 'plan', tasks: [item] };
+  const work = { ...task, briefing };
+  const plan = { source: 'plan', tasks: [task] };
   const independent = { source: 'independent', ...work };
   assert.deepEqual(submitWorkSchema.parse(independent), independent);
-  assert.deepEqual(delegateCapabilitySchema.parse(work), work);
-  for (const args of [work, { tasks: [item] }, { ...plan, source: 'once' },
+  for (const args of [work, { tasks: [task] }, { ...plan, source: 'once' },
     { ...plan, id: 'external' }, { ...independent, workItemId: 'external' }]) {
     assert.equal(submitWorkSchema.safeParse(args).success, false);
   }
   for (const args of [{}, { briefing }, { ...work, briefing: ' \n ' }, { ...work, id: 'external' }, { items: [work] }]) {
-    assert.equal(delegateCapabilitySchema.safeParse(args).success, false);
     assert.equal(submitWorkSchema.safeParse({ source: 'independent', ...args }).success, false);
   }
-  assert.equal(delegateCapabilitySchema.safeParse(independent).success, false);
-  assert.equal(delegateCapabilitySchema.safeParse(plan).success, false);
 });
 
 test('submit_work forwards only the fields for the selected source', () => {
@@ -137,6 +138,35 @@ test('the model receives an object schema with a required source for submit_work
         },
       },
       capability: { type: 'string' }, objective: { type: 'string' }, briefing: { type: 'string' },
+    },
+  });
+});
+
+test('Supervisor and Root expose the same native delegate_capability parameters', () => {
+  const supervisor = convertToOpenAITool(createDelegateCapabilityTool({
+    work: 'plan', mode: 'entry', inputId: 'input', runId: 'run', taskId: 'task', userRequest: 'Verify the change',
+    state: { runId: null, goal: null, plan: [] }, messages: [],
+    catalog: { registryDigest: 'digest', entries: [], capabilityNames: [] },
+    capabilityDisclosure: { registryDigest: 'digest', disclosedCapabilityNames: [] },
+  }, 0)).function;
+  const root = convertToOpenAITool(createExecuteSelectedWorkTool({ models: { act: new FakeToolCallingModel({ toolCalls: [] }) } })).function;
+  assert.equal(supervisor.name, 'delegate_capability');
+  assert.equal(root.name, supervisor.name);
+  assert.deepEqual(supervisor.parameters, root.parameters);
+  const parameters = supervisor.parameters;
+  assert.ok(parameters && 'required' in parameters && 'properties' in parameters);
+  assert.deepEqual(parameters.required, ['item', 'goal', 'briefing', 'origin']);
+  assert.deepEqual(Object.keys(parameters.properties ?? {}).sort(), ['briefing', 'goal', 'item', 'origin']);
+  assert.partialDeepStrictEqual(parameters, {
+    type: 'object', additionalProperties: false,
+    properties: {
+      item: { type: 'object', required: ['capability', 'objective', 'id'], additionalProperties: false,
+        properties: { capability: { type: 'string' }, objective: { type: 'string' }, id: { type: 'string' } },
+      },
+      goal: { type: 'string' }, briefing: { type: 'string' },
+      origin: { type: 'object', required: ['source'], additionalProperties: false,
+        properties: { source: { enum: ['plan', 'independent'] } },
+      },
     },
   });
 });

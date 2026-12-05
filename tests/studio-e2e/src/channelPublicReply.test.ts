@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
 
 import { buildHostRuntimeConfig, createResidentPetHost, FileSaver, loadCapabilityDirectory, loadPetDocumentFile } from 'pinpawo/host-runtime';
@@ -138,7 +139,7 @@ test('capability handoff reaches Channel only through the selected final root re
         observeContext(messages, petId, turn < 2 ? 'supervisor-entry' : 'supervisor-boundary');
         const item = { capability: 'studio_execution', objective: 'Produce a plan.' };
         if (turn === 0) return call('submit_work', { source: 'plan', tasks: [item] }, `plan-${run}`);
-        if (turn === 1) return call('delegate_capability', { ...item, briefing: 'Produce a plan with the chosen handoff.' }, `delegate-${run}`);
+        if (turn === 1) return call('delegate_capability', planWorkForFixture(messages, item, 'Produce a plan with the chosen handoff.'), `delegate-${run}`);
         const result = [...messages].reverse().find(message => ToolMessage.isInstance(message) && message.name === 'delegate_capability');
         assert.ok(result, 'the final responder receives the real Capability delivery');
         assert.equal(JSON.parse(result.text).delivery.text, privateDelivery);

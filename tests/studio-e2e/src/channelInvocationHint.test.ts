@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { defineInstructionDocument, type AgentInvocationHint } from '@pinpawo/pet-agent';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
 import { buildHostRuntimeConfig, createResidentPetHost, FileSaver } from 'pinpawo/host-runtime';
@@ -52,11 +53,11 @@ test('a separate Channel hint reaches planning and Channel context is read befor
     const readItem = { capability: 'channel_context', objective: 'Read current conversation background.' };
     const reviewItem = { capability: 'review', objective: 'Review the requested evidence.' };
     if (index === 0) return call('submit_work', { source: 'plan', tasks: [readItem, reviewItem] }, 'plan');
-    if (index === 1) return call('delegate_capability', { ...readItem, briefing: 'Read the latest relevant Channel background.' }, 'read');
+    if (index === 1) return call('delegate_capability', planWorkForFixture(messages, readItem, 'Read the latest relevant Channel background.'), 'read');
     if (index === 2) { assert.equal(read, true); return call('review_current', { completed: true, reason: 'Background returned.' }, 'accept-context'); }
     if (index === 3) {
       assert.ok(messages.some(m => ToolMessage.isInstance(m) && m.name === 'delegate_capability' && m.text.includes(evidence)));
-      return call('delegate_capability', { ...reviewItem, briefing: 'Use the returned background to review the evidence.' }, 'review');
+      return call('delegate_capability', planWorkForFixture(messages, reviewItem, 'Use the returned background to review the evidence.'), 'review');
     }
     if (index === 4) { assert.equal(business, true); return call('review_current', { completed: true, reason: 'Review returned.' }, 'accept-review'); }
     assert.equal(index, 5);

@@ -20,7 +20,9 @@ export function createSubmitWorkTool(context: SupervisorControlContext): Structu
     }
     const { capability, objective, briefing } = args;
     const work = { id: workItemId(context.runId, runtime.toolCallId), capability, objective, briefing };
-    return new Command({ update: { independentWork: work, messages: [confirmation(work)] } });
+    return new Command({ update: { independentWork: work, messages: [confirmation({
+      ...work, goal: context.userRequest, origin: { source: 'independent' },
+    })] } });
   }, {
     name: 'submit_work', schema: submitWorkSchema, verboseParsingErrors: true,
     description: 'Prepare work for delegation. Create or revise an ordered plan, or prepare a single independent work item.',

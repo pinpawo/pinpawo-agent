@@ -21,14 +21,17 @@ import {
   setAgentMessageMetadata,
 } from '../../messages';
 import { readCapabilityCall } from './testingExecution';
+import { planWorkForFixture } from './testing';
 
+type ScriptedResponse = AIMessage | ((messages: BaseMessage[]) => AIMessage);
 class ScriptedModel extends BaseChatModel {
   readonly inputs: BaseMessage[][] = [];
   readonly modelTurns: BaseMessage[][] = [];
+  readonly emittedDelegations: NonNullable<AIMessage['tool_calls']> = [];
   private index = 0;
-  private readonly responses: AIMessage[];
-  private readonly continuations = new Set<AIMessage>();
-  constructor(responses: (AIMessage | [AIMessage, AIMessage])[]) {
+  private readonly responses: ScriptedResponse[];
+  private readonly continuations = new Set<ScriptedResponse>();
+  constructor(responses: (ScriptedResponse | [ScriptedResponse, ScriptedResponse])[]) {
     super({});
     this.responses = responses.flatMap((step) => {
       if (!Array.isArray(step)) return [step];
@@ -40,9 +43,11 @@ class ScriptedModel extends BaseChatModel {
   bindTools() { return this; }
   async _generate(messages: BaseMessage[]) {
     this.modelTurns.push([...messages]);
-    const message = this.responses[this.index++];
-    if (message && !this.continuations.has(message)) this.inputs.push(messages);
-    if (!message) throw new Error('Unexpected extra model invocation');
+    const response = this.responses[this.index++];
+    if (!response) throw new Error('Unexpected extra model invocation');
+    if (!this.continuations.has(response)) this.inputs.push(messages);
+    const message = typeof response === 'function' ? response(messages) : response;
+    this.emittedDelegations.push(...structuredClone((message.tool_calls ?? []).filter(call => call.name === 'delegate_capability')));
     return { generations: [{ message, text: message.text }] };
   }
 }
@@ -50,8 +55,8 @@ const task = { capability: 'general', objective: 'Inspect the repository.' };
 function call(name: string, args: Record<string, unknown>, id: string) {
   return new AIMessage({ content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
 }
-function delegate(item: typeof task, id: string) {
-  return call('delegate_capability', { ...item, briefing: 'Execute the current objective.' }, id);
+function delegate(item: typeof task, id: string, briefing = 'Execute the current objective.') {
+  return (messages: BaseMessage[]) => call('delegate_capability', planWorkForFixture(messages, item, briefing), id);
 }
 function entryRoutingRecords(messages: readonly BaseMessage[]) {
   const isRoutingTool = (name?: string) => name === 'plan_request' || name === 'continue';
@@ -70,13 +75,12 @@ function progressMessages(messages: readonly BaseMessage[]) {
 function assertBoundaryProgress(messages: readonly BaseMessage[], runId: string, iteration: number) {
   const progress = progressMessages(messages);
   assert.equal(progress.length, 1);
-  const last = messages.at(-1);
-  assert.ok(HumanMessage.isInstance(last));
-  assert.equal(last, progress[0]);
-  assert.equal(last.id, `supervisor-progress:${runId}:boundary:${runId}:${iteration}`);
-  assert.ok(last.text.includes(task.capability));
-  assert.ok(last.text.includes(task.objective));
-  return last;
+  const [message] = progress;
+  assert.ok(HumanMessage.isInstance(message));
+  assert.equal(message.id, `supervisor-progress:${runId}:boundary:${runId}:${iteration}`);
+  assert.ok(message.text.includes(task.capability));
+  assert.ok(message.text.includes(task.objective));
+  return message;
 }
 function assertFirstExecutionEvidence(messages: readonly BaseMessage[], history: BaseMessage[]) {
   const [execution] = readCapabilityExecutions(history);
@@ -119,7 +123,9 @@ test('real control handoff returns evidence to main and retains separate Supervi
   assert.deepEqual(progressMessages(supervisor.inputs[0]), []);
   const boundary = supervisor.inputs[1];
   const progress = assertBoundaryProgress(boundary, output.runId, 1);
+  assert.equal(boundary.at(-1), progress);
   assert.deepEqual(progressMessages(supervisor.modelTurns[3]), []);
+  assert.deepEqual(readCapabilityExecutions(output.messages).map(record => record.call), supervisor.emittedDelegations);
   assertFirstExecutionEvidence(boundary, output.messages);
   const isProgress = (message: BaseMessage) => message.id === progress.id || message.text === progress.text;
   assert.equal(output.messages.some(isProgress), false);
@@ -242,8 +248,7 @@ test('Entry continue executes unfinished work in a fresh private scope', async (
   const first = await createOrchestratorGraph({ ...config, models: { ...config.models, act: firstSupervisor } })
     .invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
   const nextSupervisor = new ScriptedModel([
-    [call('review_current', { completed: false, reason: 'Finish verification.' }, 'retry-next-run'),
-      delegate(task, 'retry-next-run:execute')],
+    delegate(task, 'retry-next-run:execute', 'Finish verification.'),
     [call('review_current', { completed: true, reason: 'Verification passed.' }, 'accept-next-run'),
       new AIMessage('Done.')],
   ]);
@@ -251,6 +256,22 @@ test('Entry continue executes unfinished work in a fresh private scope', async (
   const second = await createOrchestratorGraph({ ...config, models: {
     act: nextSupervisor, subagent: executor, answer: new ScriptedModel([call('continue', {}, 'entry-continue')]),
   } }).invoke(buildOrchestratorRunInput([new HumanMessage('Continue with verification.')]), options);
+  const resumed = nextSupervisor.modelTurns[0];
+  assert.equal(resumed.some(message => ToolMessage.isInstance(message)
+    && (message.name === 'submit_work' || message.name === 'review_current')), false);
+  const facts = resumed.filter(message => message.id?.startsWith('supervisor-current-work:'));
+  assert.equal(facts.length, 1);
+  const [fact] = facts;
+  assert.ok(HumanMessage.isInstance(fact));
+  assert.equal(fact.id, `supervisor-current-work:${second.runId}:boundary:${second.runId}:0`);
+  const current = { item: { id: first.runSupervisorState.plan[0].id, ...task },
+    goal: first.runSupervisorState.goal, origin: { source: 'plan' } };
+  assert.deepEqual(JSON.parse(fact.text.slice(fact.text.indexOf('\n') + 1)), current);
+  assert.deepEqual(nextSupervisor.emittedDelegations, call('delegate_capability', {
+    ...current, briefing: 'Finish verification.',
+  }, 'retry-next-run:execute').tool_calls);
+  assert.deepEqual(readCapabilityExecutions(second.messages).at(-1)?.call, nextSupervisor.emittedDelegations[0]);
+  assert.equal(second.messages.some(message => message.id === fact.id || message.text === fact.text), false);
   const before = readDelegationDeliveries(first.messages)[0].scope;
   const after = readDelegationDeliveries(second.messages).at(-1)!.scope;
   assert.notEqual(after.runId, before.runId);
@@ -623,7 +644,7 @@ test('Supervisor progressively discloses each independent invocation through its
   const supervisor = new ScriptedModel([
     [call('submit_work', { source: 'plan', tasks: [task] }, 'plan'),
       delegate(task, 'plan:execute')],
-    call('delegate_capability', { ...task, briefing: nextStep }, 'next-step'),
+    delegate(task, 'next-step', nextStep),
     [call('review_current', { completed: true, reason: 'Comparison checked.' }, 'accept'),
       new AIMessage('Done.')],
   ]);

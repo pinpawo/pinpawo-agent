@@ -1,99 +1,64 @@
-import { isDeepStrictEqual } from 'node:util';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command } from '@langchain/langgraph';
-import { isToolCallContentBlock } from '../../../../utils/messages';
+import { isDeepStrictEqual } from 'node:util';
 import { DELEGATE_CAPABILITY_TOOL_NAME } from '../../executionMessages';
 import { mergeCapabilityDisclosure } from '../capabilityDisclosure';
 import { SupervisorDecisionError, type SupervisorControlContext } from '../controlContext';
 import { supervisorControlContext } from '../input';
-import { delegateCapabilitySchema, type DelegateCapabilityArgs, type SelectedWork } from '../protocol';
+import { selectedWorkSchema, type SelectedWork } from '../protocol';
 import type { RunSupervisorInput } from '../runner';
-import { acceptanceGoal, currentSupervisorTask, type RunSupervisorState, type SupervisorAgentState } from '../state';
+import { acceptanceGoal, currentSupervisorTask, type SupervisorAgentState } from '../state';
 import { supervisorWorkMessages } from '../workMessages';
 
-export function planDelegationContext(
-  plan: RunSupervisorState, work: DelegateCapabilityArgs,
-): Pick<SelectedWork, 'goal' | 'origin'> & { workItemId: string } {
-  const current = currentSupervisorTask(plan);
-  if (!current) throw new SupervisorDecisionError('There is no planned task to execute.');
-  if (work.capability !== current.capability || work.objective !== current.objective) {
-    throw new SupervisorDecisionError('Use the exact capability and objective of the current pending plan item.');
-  }
-  return { workItemId: current.id, goal: acceptanceGoal(plan), origin: { source: 'plan' } };
-}
-
-function independentDelegationContext(
-  submitted: SupervisorAgentState['independentWork'], work: DelegateCapabilityArgs, goal: string,
-): Pick<SelectedWork, 'goal' | 'origin'> & { workItemId: string } {
-  if (!submitted) throw new SupervisorDecisionError('Submit work before delegating it.');
-  const { id, ...accepted } = submitted;
-  if (!isDeepStrictEqual(accepted, work)) {
-    throw new SupervisorDecisionError('Use the exact capability, objective and briefing returned by submit_work.');
-  }
-  return { workItemId: id, goal, origin: { source: 'independent' } };
-}
-
-export function delegationMessages(context: SupervisorControlContext, messages: BaseMessage[], work: SelectedWork, callId: string) {
+export function delegationMessages(context: SupervisorControlContext, messages: BaseMessage[], callId: string) {
   const records = supervisorWorkMessages(context, messages, true);
   const request = records.at(-1);
   if (!AIMessage.isInstance(request) || request.tool_calls?.length !== 1 || request.tool_calls[0].id !== callId) {
     throw new Error('Capability handoff requires exactly its native tool call.');
   }
-  const [call] = request.tool_calls;
-  // The Root call carries standardized execution args, preserving this tool
-  // call's identity. Providers can replay a duplicate call from content, so
-  // drop those copies and let AIMessage rebuild the v1 block from tool_calls.
-  let content = request.content;
-  if (Array.isArray(content)) {
-    const blocks = content;
-    const isSelectedCall = (block: (typeof blocks)[number]) =>
-      'id' in block && block.id === callId && (isToolCallContentBlock(block) || ('type' in block && block.type === 'tool_call_chunk'));
-    const providerCall = blocks.find(block => 'type' in block && block.type === 'tool_use' && isSelectedCall(block));
-    const streamIndex = providerCall && 'index' in providerCall ? providerCall.index : undefined;
-    content = blocks.filter(block => !isSelectedCall(block)
-      && !(streamIndex !== undefined && 'type' in block && block.type === 'input_json_delta'
-        && 'index' in block && block.index === streamIndex));
-  }
-  const { tool_calls: _rawToolCalls, ...additional_kwargs } = request.additional_kwargs;
-  // Copy message fields so serialized constructor arguments contain only the
-  // resolved work and preserved message metadata.
-  records[records.length - 1] = new AIMessage({
-    id: request.id,
-    name: request.name,
-    content,
-    additional_kwargs,
-    response_metadata: request.response_metadata,
-    usage_metadata: request.usage_metadata,
-    invalid_tool_calls: request.invalid_tool_calls,
-    tool_calls: [{ ...call, args: work }],
-  });
   return records;
+}
+
+function verifyDelegation(args: SelectedWork, state: SupervisorAgentState, input: RunSupervisorInput) {
+  const independent = state.independentWork;
+  const plan = state.runSupervisorState?.runId === input.runId ? state.runSupervisorState : null;
+  const item = independent ?? (plan && currentSupervisorTask(plan));
+  if (!item) throw new SupervisorDecisionError(plan ? 'There is no planned task to execute.' : 'Submit work before delegating it.');
+  if (args.origin.source !== (independent ? 'independent' : 'plan')) {
+    throw new SupervisorDecisionError('Use the confirmed work source.');
+  }
+  if (args.item.id !== item.id || args.item.capability !== item.capability || args.item.objective !== item.objective) {
+    throw new SupervisorDecisionError('Use the confirmed work item ID, capability and objective.');
+  }
+  const goal = !independent && plan ? acceptanceGoal(plan) : input.userRequest;
+  if (args.goal !== goal) {
+    throw new SupervisorDecisionError('Use the current goal for the confirmed work.');
+  }
+  if (independent && args.briefing !== independent.briefing) {
+    throw new SupervisorDecisionError('Use the exact briefing returned by submit_work.');
+  }
 }
 
 type DelegationRuntime = ToolRuntime<SupervisorAgentState & { messages: BaseMessage[] }>;
 
-/** Validate the explicit work and attach its trusted goal and origin to the native call. */
+/** Forward the original call once its work has been verified against Supervisor state. */
 export function createDelegateCapabilityTool(input: RunSupervisorInput, messageCount: number) {
   return tool((args, runtime: DelegationRuntime) => {
     const state = runtime.state;
     if (input.delegationBudgetReached) {
       throw new SupervisorDecisionError('The run has reached its execution limit. Answer using the available results.');
     }
-    const { workItemId, goal, origin } = state.runSupervisorState && !state.independentWork
-      ? planDelegationContext(state.runSupervisorState, args)
-      : independentDelegationContext(state.independentWork, args, input.userRequest);
-    const { capability, objective, briefing } = args;
-    const work: SelectedWork = { item: { id: workItemId, capability, objective }, briefing, goal, origin };
+    verifyDelegation(args, state, input);
     return new Command({ graph: Command.PARENT, goto: 'capability', update: {
       ...(state.runSupervisorState && !isDeepStrictEqual(state.runSupervisorState, input.state)
         ? { runSupervisorState: state.runSupervisorState } : {}),
       runCapabilityDisclosure: mergeCapabilityDisclosure(input.capabilityDisclosure, state.disclosedCapabilityNames),
-      messages: delegationMessages(supervisorControlContext(input), state.messages.slice(messageCount), work, runtime.toolCallId),
+      messages: delegationMessages(supervisorControlContext(input), state.messages.slice(messageCount), runtime.toolCallId),
     } });
   }, {
     name: DELEGATE_CAPABILITY_TOOL_NAME, verboseParsingErrors: true,
-    schema: delegateCapabilitySchema,
-    description: 'Hand off a prepared work item for execution.',
+    schema: selectedWorkSchema,
+    description: 'Hand off confirmed work for execution. Copy its item, goal and source from the work confirmation or current work details. Use the confirmed briefing for independent work and prepare the briefing for a plan item.',
   });
 }

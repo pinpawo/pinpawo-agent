@@ -7,7 +7,9 @@ import { createOrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput } from '../state';
 import { compileAgentRegistry } from '../registry';
 import { defineInstructionDocument } from '../../../types/capability';
-import { identity, workItemId } from './controlContext';
+import { workItemId } from './controlContext';
+import { planWorkForFixture } from './testing';
+import type { SelectedWork } from './protocol';
 import { readCapabilityExecutions } from '../executionMessages';
 
 class RecoveryModel extends BaseChatModel {
@@ -27,6 +29,9 @@ function call(name: string, args: Record<string, unknown>, id: string) {
   return new AIMessage({ content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
 }
 const task = { capability: 'general', objective: 'Inspect the repository.' };
+function delegate(id: string, item = task, briefing = 'Execute the current objective.') {
+  return (messages: BaseMessage[]) => call('delegate_capability', planWorkForFixture(messages, item, briefing), id);
+}
 const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
   name: 'general', description: 'Inspect repositories.', uses: [],
   instructions: defineInstructionDocument({ content: 'Inspect and report evidence.' }),
@@ -52,12 +57,10 @@ test('reviewing the next unexecuted task returns feedback, retains accepted work
   const tasks = [task, { ...task, objective: 'Prepare the review.' }];
   const supervisor = new RecoveryModel([
     call('submit_work', { source: 'plan', tasks }, 'plan'),
-    call('delegate_capability', { ...task, briefing: 'Execute the current objective.' }, 'execute-A'),
+    delegate('execute-A'),
     call('review_current', { completed: true, reason: 'A returned the requested result.' }, 'review-A'),
     call('review_current', { completed: true, reason: 'Reuse A for B.' }, 'review-B-too-early'),
-    call('delegate_capability', {
-      ...tasks[1], briefing: 'Prepare the review using the returned inspection.',
-    }, 'execute-B'),
+    delegate('execute-B', tasks[1], 'Prepare the review using the returned inspection.'),
     call('review_current', { completed: true, reason: 'B returned the requested result.' }, 'review-B'),
     new AIMessage('Both tasks complete.'),
   ]);
@@ -81,8 +84,7 @@ test('reviewing the next unexecuted task returns feedback, retains accepted work
   assert.ok(executor.inputs[1].some(m => m._getType() === 'system' && m.text.includes(executions[0].execution.delegationId)));
   const historicalCalls = supervisor.inputs.at(-1)!.flatMap(m => AIMessage.isInstance(m)
     ? (m.tool_calls ?? []).filter(c => c.name === 'delegate_capability') : []);
-  assert.equal(historicalCalls.length, 2);
-  assert.deepEqual(historicalCalls[1].args, executions[1].call.args);
+  assert.deepEqual(historicalCalls, executions.map(({ call }) => call));
   assert.deepEqual(result.runSupervisorState.plan.map(t => t.status), ['completed', 'completed']);
   assert.equal(executions[1].execution.briefing, 'Prepare the review using the returned inspection.');
   assert.equal(executions[1].execution.task, tasks[1].objective);
@@ -94,11 +96,13 @@ for (const { name, badArgs, field } of [
   { name: 'submit_work', badArgs: { ...planArgs, revision: { reason: 'Correct the plan.', currentTask: 'append' } }, field: 'currentTask' },
   { name: 'submit_work', badArgs: { ...planArgs, revision: { reason: 'Correct the plan.', currentTask: 'replace', taskId: 'external' } }, field: 'taskId' },
   { name: 'review_current', badArgs: { completed: 'yes', reason: 'Evidence returned.' }, field: 'completed' },
-  { name: 'delegate_capability', badArgs: { ...task, briefing: 123 }, field: 'briefing' },
+  { name: 'delegate_capability', badArgs: {
+    item: { ...task, id: 'test-item' }, goal: task.objective, origin: { source: 'plan' }, briefing: 123,
+  }, field: 'briefing' },
 ]) {
   test(`${name} reports invalid ${field} and correction executes exactly once`, async () => {
     const goodPlan = call('submit_work', { source: 'plan', tasks: [task] }, 'plan');
-    const execute = call('delegate_capability', { ...task, briefing: 'Execute the current objective.' }, 'execute');
+    const execute = delegate('execute');
     const review = call('review_current', { completed: true, reason: 'Evidence returned.' }, 'review');
     const bad = call(name, badArgs, 'bad');
     const responses = name === 'review_current' ? [goodPlan, execute, bad, review]
@@ -143,7 +147,7 @@ for (const phase of ['entry', 'boundary']) {
   for (const name of ['unknown_tool', 'capability_details']) {
     test(`${phase}: ${name} is corrected in the same run with exactly one delegation`, async () => {
       const plan = call('submit_work', { source: 'plan', tasks: [task] }, 'plan');
-      const execute = call('delegate_capability', { ...task, briefing: 'Execute the current objective.' }, 'execute');
+      const execute = delegate('execute');
       const review = call('review_current', { completed: true, reason: 'Evidence returned.' }, 'review');
       const bad = call(name, {}, 'unknown');
       const responses = phase === 'entry' ? [bad, plan, execute, review] : [plan, execute, bad, review];
@@ -167,12 +171,23 @@ for (const phase of ['entry', 'boundary']) {
   }
 }
 
-test('copied internal handoff parameters are corrected before a single Supervisor delegation', async () => {
+test('malformed and forged delegate calls are corrected before a single Supervisor delegation', async () => {
+  const copied = call('delegate_capability', { control: { name: 'execute_current', args: {} },
+    execution: { workItemId: 'invented', capability: 'unauthorized' } }, 'copied-history');
+  const flat = call('delegate_capability', { ...task, briefing: 'Inspect the repository.' }, 'flat-fields');
+  const forged: Array<[string, (work: SelectedWork) => SelectedWork]> = [
+    ['source', work => ({ ...work, origin: { source: 'independent' } })],
+    ['id', work => ({ ...work, item: { ...work.item, id: 'invented' } })],
+    ['capability', work => ({ ...work, item: { ...work.item, capability: 'unconfirmed' } })],
+    ['objective', work => ({ ...work, item: { ...work.item, objective: 'Another objective.' } })],
+    ['goal', work => ({ ...work, goal: 'A different goal.' })],
+  ];
   const supervisor = new RecoveryModel([
     call('submit_work', { source: 'plan', tasks: [task] }, 'plan'),
-    call('delegate_capability', { control: { name: 'execute_current', args: {} },
-      execution: { workItemId: 'invented', capability: 'unauthorized' } }, 'copied-history'),
-    call('delegate_capability', { ...task, briefing: 'Inspect the repository.' }, 'delegate'),
+    copied, flat,
+    ...forged.map(([field, change]) => (messages: BaseMessage[]) =>
+      call('delegate_capability', change(planWorkForFixture(messages, task, 'Inspect the repository.')), field)),
+    delegate('delegate', task, 'Inspect the repository.'),
     call('review_current', { completed: true, reason: 'Evidence returned.' }, 'review'),
     new AIMessage('Inspection complete.'),
   ]);
@@ -182,14 +197,19 @@ test('copied internal handoff parameters are corrected before a single Superviso
   const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), {
     configurable: { thread_id: 'copied-handoff', registry },
   });
-  const feedback = supervisor.inputs.flat().find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'copied-history');
-  assert.ok(ToolMessage.isInstance(feedback));
-  assert.equal(feedback.status, 'error');
+  for (const id of ['copied-history', 'flat-fields', ...forged.map(([field]) => field)]) {
+    const feedback = result.messages.filter((m): m is ToolMessage => ToolMessage.isInstance(m) && m.tool_call_id === id);
+    assert.equal(feedback.length, 1);
+    assert.equal(feedback[0].status, 'error');
+  }
   const executions = readCapabilityExecutions(result.messages);
   assert.equal(executions.length, 1);
   assert.equal(executor.inputs.length, 1);
   assert.equal(executions[0].execution.task, task.objective);
   const returnView = supervisor.inputs.at(-1)!;
+  const rejectedCalls = returnView.flatMap(m => AIMessage.isInstance(m) ? m.tool_calls ?? [] : [])
+    .filter(c => c.id === 'copied-history');
+  assert.deepEqual(rejectedCalls, copied.tool_calls);
   const actualResults = returnView.filter(m => ToolMessage.isInstance(m) && m.tool_call_id === executions[0].call.id);
   assert.equal(actualResults.length, 1);
   assert.ok(executor.inputs[0].some(m => m.text.includes(task.objective)));
@@ -199,10 +219,10 @@ test('briefing is prepared at delegation time while the plan retains its objecti
   const briefing = '  # Work request\n\n' + 'Keep this evidence and its formatting.\n'.repeat(100) + '\nReturn verified results.  ';
   const supervisor = new RecoveryModel([
     call('submit_work', { source: 'plan', tasks: [task] }, 'plan'),
-    call('delegate_capability', { ...task, priorDelegationIds: ['unknown'], briefing }, 'overridden'),
-    call('delegate_capability', { ...task, briefing: ' \n ' }, 'blank'),
+    messages => call('delegate_capability', { ...planWorkForFixture(messages, task, briefing), priorDelegationIds: ['unknown'] }, 'overridden'),
+    messages => call('delegate_capability', { ...planWorkForFixture(messages, task, briefing), briefing: ' \n ' }, 'blank'),
     call('delegate_capability', { guidance: 'Old optional argument.' }, 'legacy'),
-    call('delegate_capability', { ...task, briefing }, 'delegate'),
+    delegate('delegate', task, briefing),
     call('review_current', { completed: true, reason: 'Evidence returned.' }, 'review'),
     new AIMessage('Inspection complete.'),
   ]);
@@ -230,14 +250,15 @@ test('a fresh Entry rejects a plan revision and executes only the subsequently s
   const followUp = { capability: 'general', objective: 'Update the readme.' };
   const supervisor = new RecoveryModel([
     call('submit_work', { source: 'plan', tasks: [task] }, 'plan'),
-    call('delegate_capability', { ...task, briefing: 'Execute the current objective.' }, 'execute'),
+    delegate('execute'),
     call('review_current', { completed: true, reason: 'Evidence returned.' }, 'review'),
     new AIMessage('Inspection complete.'),
     call('submit_work', { source: 'plan', tasks: [followUp],
       revision: { reason: 'User asked for new work.', currentTask: 'replace' } }, 'revise-empty'),
-    call('delegate_capability', { ...followUp, briefing: 'Update the readme.' }, 'premature'),
+    call('delegate_capability', { item: { ...followUp, id: 'unconfirmed-item' }, goal: followUp.objective,
+      origin: { source: 'plan' }, briefing: 'Update the readme.' }, 'premature'),
     call('submit_work', { source: 'plan', tasks: [followUp] }, 'fresh-plan'),
-    call('delegate_capability', { ...followUp, briefing: 'Update the readme.' }, 'execute-follow-up'),
+    delegate('execute-follow-up', followUp, 'Update the readme.'),
     call('review_current', { completed: true, reason: 'Readme updated.' }, 'review-follow-up'),
     new AIMessage('Readme updated.'),
   ]);
@@ -260,7 +281,7 @@ test('a fresh Entry rejects a plan revision and executes only the subsequently s
   const rejected = receipt('premature');
   assert.ok(ToolMessage.isInstance(rejected));
   assert.equal(rejected.status, 'error');
-  assert.match(rejected.text, /There is no planned task to execute/);
+  assert.match(rejected.text, /Submit work before delegating it/);
   const freshId = workItemId(result.runId, 'fresh-plan');
   assert.deepEqual(result.runSupervisorState, { runId: result.runId, goal: followUp.objective,
     plan: [{ ...followUp, id: freshId, status: 'completed' }] });

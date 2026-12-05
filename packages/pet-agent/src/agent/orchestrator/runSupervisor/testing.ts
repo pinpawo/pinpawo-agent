@@ -7,7 +7,7 @@ import { createRunSupervisorAgent } from './agent';
 import { OrchestratorState } from '../state';
 import { setAgentMessageMetadata } from '../../messages';
 import { randomUUID } from 'node:crypto';
-import { AIMessage, AIMessageChunk, ToolMessage, BaseMessage } from '@langchain/core/messages';
+import { AIMessage, AIMessageChunk, HumanMessage, ToolMessage, BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { z } from 'zod';
 import type { RunSupervisorInput, RunSupervisorResult, RunSupervisorRunner } from './runner';
@@ -16,9 +16,9 @@ import { createCapabilityExecutionMessage, type CapabilityExecutionResultRecord 
 import { supervisorControlContext } from './input';
 import { submitWorkPlan } from './tools/submitWorkTool';
 import { reviewCurrent, reviewCurrentSchema } from './tools/reviewCurrentTool';
-import { delegateCapabilitySchema, planRevisionSchema, selectedWorkSchema, submitWorkSchema, workItemInputSchema, type SelectedWork } from './protocol';
-import { currentSupervisorTask, type RunSupervisorState } from './state';
-import { planDelegationContext, delegationMessages } from './tools/delegateCapabilityTool';
+import { planRevisionSchema, selectedWorkSchema, submitWorkSchema, workItemInputSchema, type SelectedWork, type WorkItemInput } from './protocol';
+import { acceptanceGoal, currentSupervisorTask, runSupervisorStateSchema, type RunSupervisorState } from './state';
+import { delegationMessages } from './tools/delegateCapabilityTool';
 
 const historicalPlanRevisionSchema = planRevisionSchema.extend({ tasks: z.array(workItemInputSchema).min(1).max(24) });
 
@@ -31,7 +31,7 @@ export function parseSupervisorControl(call: { name: string; args: unknown }) {
       return { name: 'submit_work' as const, args: { source: 'plan' as const, tasks, revision } };
     }
     case 'review_current': return { name: call.name, args: reviewCurrentSchema.parse(call.args) };
-    case 'delegate_capability': return { name: call.name, args: delegateCapabilitySchema.parse(call.args) };
+    case 'delegate_capability': return { name: call.name, args: selectedWorkSchema.parse(call.args) };
     default: throw new Error(`Unknown Supervisor tool: ${call.name}`);
   }
 }
@@ -45,13 +45,45 @@ export type ScriptedSupervisorRunner = {
   invoke(input: RunSupervisorInput, config?: RunnableConfig): Promise<ScriptedSupervisorDecision>;
 };
 
+export function currentPlanWorkForFixture(plan: RunSupervisorState, briefing: string): SelectedWork {
+  const current = currentSupervisorTask(plan);
+  if (!current) throw new Error('Scripted delegation requires a pending plan item.');
+  const { id, capability, objective } = current;
+  return { item: { id, capability, objective }, goal: acceptanceGoal(plan), briefing, origin: { source: 'plan' } };
+}
+
+/** Materialize the current Plan work from facts visible to a scripted model. */
+export function planWorkForFixture(messages: readonly BaseMessage[], task: WorkItemInput, briefing: string): SelectedWork {
+  for (const message of [...messages].reverse()) {
+    let work: SelectedWork;
+    if (ToolMessage.isInstance(message) && message.status !== 'error'
+      && ['submit_work', 'adjust_plan', 'review_current'].includes(message.name ?? '')) {
+      let payload;
+      try {
+        payload = JSON.parse(message.text);
+      } catch {
+        continue;
+      }
+      const parsed = runSupervisorStateSchema.safeParse(payload?.plan);
+      if (!parsed.success) continue;
+      work = currentPlanWorkForFixture(parsed.data, briefing);
+    } else if (HumanMessage.isInstance(message) && message.id?.startsWith('supervisor-current-work:')) {
+      const details = message.text.slice(message.text.indexOf('\n') + 1);
+      work = selectedWorkSchema.parse({ ...JSON.parse(details), briefing });
+    } else {
+      continue;
+    }
+    if (work.origin.source !== 'plan' || work.item.capability !== task.capability || work.item.objective !== task.objective) {
+      throw new Error(`Expected ${task.capability}: ${task.objective} to be the current plan item.`);
+    }
+    return work;
+  }
+  throw new Error('Scripted delegation requires visible current plan work.');
+}
+
 /** The shorthand models a second, explicit tool call after reading the plan tool's result. */
 function delegateCurrent(plan: RunSupervisorState): ScriptedSupervisorControl {
-  const item = currentSupervisorTask(plan);
-  if (!item) throw new Error('Scripted delegation requires a pending plan item.');
-  return { name: 'delegate_capability', args: {
-    capability: item.capability, objective: item.objective, briefing: 'Execute the current objective.',
-  } };
+  return { name: 'delegate_capability', args: currentPlanWorkForFixture(plan, 'Execute the current objective.') };
 }
 
 type ScriptedStep = ScriptedSupervisorControl | { reply: string } | typeof delegateCurrent;
@@ -94,24 +126,18 @@ export function scriptedSupervisorSequence(input: RunSupervisorInput,
   const messages: BaseMessage[] = [];
   const context = supervisorControlContext(input);
   let state = input.state;
-  let dispatched: { work: SelectedWork; id: string } | undefined;
+  let dispatchCallId: string | undefined;
   const call = (control: ScriptedSupervisorControl) => {
     const callId = `${id}:${messages.length}`;
     const current = { ...context, state };
-    let work: SelectedWork | undefined;
-    if (control.name === 'delegate_capability') {
-      const { capability, objective, briefing } = control.args;
-      const { workItemId, goal, origin } = planDelegationContext(state, control.args);
-      work = { item: { id: workItemId, capability, objective }, briefing, goal, origin };
-    }
     if (control.name === 'submit_work') {
       if (control.args.source !== 'plan') throw new Error('Scripted plan controls require a plan submission.');
       state = submitWorkPlan(current, control.args, callId, state);
     } else if (control.name === 'review_current') state = reviewCurrent(current, control.args);
     const request = new AIMessage({ id: `request:${callId}`, content: '',
       tool_calls: [{ id: callId, name: control.name, args: control.args, type: 'tool_call' }] });
-    dispatched = work ? { work, id: callId } : undefined;
-    if (work) messages.push(request);
+    dispatchCallId = control.name === 'delegate_capability' ? callId : undefined;
+    if (dispatchCallId) messages.push(request);
     else messages.push(request, new ToolMessage({ name: control.name, tool_call_id: callId, content: 'Scenario tool result.' }));
 
   };
@@ -123,8 +149,8 @@ export function scriptedSupervisorSequence(input: RunSupervisorInput,
   }
   if (reply !== undefined) messages.push(new AIMessage({ id: `${id}:reply`, content: reply }));
   return { work: 'plan', runSupervisorState: state, capabilityDisclosure: input.capabilityDisclosure,
-    messages: dispatched
-      ? delegationMessages(context, messages, dispatched.work, dispatched.id)
+    messages: dispatchCallId
+      ? delegationMessages(context, messages, dispatchCallId)
       : supervisorWorkMessages(context, messages) };
 }
 

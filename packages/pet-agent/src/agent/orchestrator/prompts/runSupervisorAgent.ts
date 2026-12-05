@@ -4,7 +4,6 @@ import type { CapabilityRoutingManifest } from '../runSupervisor/routingManifest
 import {
   RUN_SUPERVISOR_CONTEXT_PROMPT,
   RUN_SUPERVISOR_SYSTEM_PROMPT,
-  RUN_SUPERVISOR_TURN_PROMPT,
 } from './templates/runSupervisorAgent.prompt';
 import { buildEntryResolvedGoalContext } from './context';
 import { planGoal } from '../runSupervisor/state';
@@ -28,10 +27,6 @@ function buildCapabilityContext(
   ].join('\n');
 }
 
-function buildSupervisionBoundary(input: RunSupervisorInput) {
-  return xmlTextBlock('supervisor_plan', JSON.stringify(input.state));
-}
-
 export function buildRunSupervisorAgentSystemPrompt() {
   return RUN_SUPERVISOR_SYSTEM_PROMPT.render({});
 }
@@ -50,20 +45,4 @@ export function buildRunSupervisorContextInput(
     routingContext: buildCapabilityRoutingManifest(routingManifest),
     capabilityContext: buildCapabilityContext(disclosedCapabilities),
   });
-}
-
-/** Facts and instructions for this invocation only. */
-export function buildRunSupervisorTurnInput(input: RunSupervisorInput) {
-  if (input.work === 'once') return xmlTextBlock('invocation', input.mode === 'boundary'
-    ? 'The latest result is for independent work.'
-    : 'Consider one independent task for this request.');
-  const turnContext = xmlTextBlock('invocation', input.mode === 'entry'
-    ? 'Prefer a plan when the work needs separately accepted items.'
-    : 'Use the active plan to track progress.');
-  // Entry always starts from an empty plan (plan_request clears it), so only a
-  // boundary has plan facts to show.
-  return RUN_SUPERVISOR_TURN_PROMPT.render({
-    planContext: input.mode === 'entry' ? '' : buildSupervisionBoundary(input),
-    turnContext,
-  }).trim();
 }

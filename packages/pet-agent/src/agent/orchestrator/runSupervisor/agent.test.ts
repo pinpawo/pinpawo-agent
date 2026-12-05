@@ -340,7 +340,8 @@ function supervisorInput(
   }
   const boundaryNames = plan.map((task) => task.capability).filter((name) => catalog.capabilityNames.includes(name));
   return { ...input, messages,
-    state: overrides.state ?? { runId: null, goal: input.userRequest, plan },
+    state: overrides.state ?? { runId: input.mode === 'boundary' && plan.length ? input.runId : null,
+      goal: input.userRequest, plan },
     capabilityDisclosure: overrides.capabilityDisclosure ?? { ...input.capabilityDisclosure,
       disclosedCapabilityNames: [...new Set([...input.capabilityDisclosure.disclosedCapabilityNames, ...boundaryNames])] },
   };
@@ -844,6 +845,7 @@ test('boundary projects the current lane announce into the standard model-visibl
   await createRunSupervisorAgent({ model }).invoke(
     supervisorInput(catalog, {
       mode: 'boundary',
+      runId: 'run-current', inputId: 'returned-inspection',
       currentTask: {
         delegationId: 'delegation-current',
         runId: 'run-current',
@@ -888,10 +890,13 @@ test('boundary projects the current lane announce into the standard model-visibl
   assert.ok(runContext instanceof HumanMessage);
   assert.match(readMessageText(runContext), /<run_user_request[^>]*>/);
   assert.match(readMessageText(runContext), /<capability_context[^>]*>/);
-  const turn = [...(model.invocations[0] ?? [])].reverse().find((message) => message instanceof HumanMessage);
-  assert.ok(turn instanceof HumanMessage && turn.id?.startsWith('supervisor-input:'));
-  assert.match(readMessageText(turn), /<supervisor_plan>|<invocation>/);
-  assert.ok(readMessageText(turn).includes('Implement the verified dependency changes.'));
+  const progress = model.invocations[0].at(-1);
+  assert.ok(HumanMessage.isInstance(progress));
+  assert.equal(progress.id, 'supervisor-progress:run-current:returned-inspection');
+  assert.ok(progress.text.includes('explore'));
+  assert.ok(progress.text.includes('Inspect repository dependencies.'));
+  assert.ok(progress.text.includes('Implement the verified dependency changes.'));
+  assert.ok(!progress.text.includes(currentAnnounce.text));
 });
 
 test('Supervisor identifies the configured default without preloading its document', async (t) => {
@@ -2040,7 +2045,7 @@ test('submit_work revises an adopted plan or one created earlier in the same Sup
   }
 });
 
-test('run context sits before this run\'s messages and stays identical across invocations of the run', async (t) => {
+test('empty Entry and active Plan share the same system, tools and run context', async () => {
   const catalog = createTestCatalog({ general: capabilityDocument({
     name: 'general', description: 'Execute work.', instructions: 'Execute work.',
   }) });
@@ -2048,17 +2053,26 @@ test('run context sits before this run\'s messages and stays identical across in
   const current = setAgentMessageMetadata(new HumanMessage({ id: 'current', content: 'Current request.' }), { runId: 'run-test' });
   const model = new ScriptedSupervisorModel([{ content: 'First reply.' }, { content: 'Second reply.' }]);
   const runner = createRunSupervisorAgent({ model });
-  await runner.invoke(supervisorInput(catalog, { messages: [prior, current] }));
-  await runner.invoke(supervisorInput(catalog, { messages: [prior, current], inputId: 'boundary:run-test:1', mode: 'boundary' }));
+  const entry = supervisorInput(catalog, { messages: [prior, current] });
+  const boundary = { ...entry, inputId: 'boundary:run-test:1', mode: 'boundary' as const,
+    state: { runId: entry.runId, goal: entry.userRequest, plan: [
+      { id: 'item', capability: 'general', objective: 'Inspect the latest evidence.', status: 'pending' as const },
+    ] } };
+  await runner.invoke(entry);
+  await runner.invoke(boundary);
+  const [entrySystem, boundarySystem] = model.invocations.map(messages => messages[0]);
+  assert.equal(entrySystem.getType(), 'system');
+  assert.equal(boundarySystem.text, entrySystem.text);
+  assertSupervisorTools(model.boundToolNameHistory);
   const [first, second] = model.invocations.map((messages) => messages.filter((message) => message._getType() !== 'system'));
   for (const messages of [first, second]) {
     assert.deepEqual(messages.slice(0, 3).map((message) => message.id?.split(':')[0] ?? message.id),
       ['prior', 'supervisor-context', 'current']);
-    assert.ok(messages.at(-1)!.id?.startsWith('supervisor-input:'));
   }
-  // The run context is byte-identical across invocations, so the prefix up to
-  // this run's messages can be served from the provider cache.
+  assert.deepEqual(first.map(message => message.id), [prior.id, `supervisor-context:${entry.runId}`, current.id]);
   assert.equal(readMessageText(first[1]), readMessageText(second[1]));
+  assert.deepEqual(second.map(message => message.id), [...first.map(message => message.id),
+    `supervisor-progress:${boundary.runId}:${boundary.inputId}`]);
 });
 
 test('persisted details work keeps disclosed names, not a second copy of the documents', async (t) => {

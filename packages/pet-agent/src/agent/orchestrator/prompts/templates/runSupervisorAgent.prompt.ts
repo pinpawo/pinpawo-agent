@@ -19,14 +19,3 @@ export const RUN_SUPERVISOR_CONTEXT_PROMPT = definePromptTemplate<{
   'routingContext',
   'capabilityContext',
 ]);
-
-/** Invocation-specific plan facts and instructions; always the last input message. */
-export const RUN_SUPERVISOR_TURN_PROMPT = definePromptTemplate<{
-  planContext: string;
-  turnContext: string;
-}>(`{planContext}
-
-{turnContext}`, [
-  'planContext',
-  'turnContext',
-]);

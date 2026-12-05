@@ -64,6 +64,29 @@ function entryResolvedGoal(messages: readonly BaseMessage[], runId: string) {
   assert.ok(goal, 'Supervisor receives an Entry Answer goal frame');
   return goal.trim();
 }
+function progressMessages(messages: readonly BaseMessage[]) {
+  return messages.filter(message => message.id?.startsWith('supervisor-progress:'));
+}
+function assertBoundaryProgress(messages: readonly BaseMessage[], runId: string, iteration: number) {
+  const progress = progressMessages(messages);
+  assert.equal(progress.length, 1);
+  const last = messages.at(-1);
+  assert.ok(HumanMessage.isInstance(last));
+  assert.equal(last, progress[0]);
+  assert.equal(last.id, `supervisor-progress:${runId}:boundary:${runId}:${iteration}`);
+  assert.ok(last.text.includes(task.capability));
+  assert.ok(last.text.includes(task.objective));
+  return last;
+}
+function assertInspectionEvidence(messages: readonly BaseMessage[], history: BaseMessage[]) {
+  const [execution] = readCapabilityExecutions(history);
+  const calls = messages.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : []);
+  assert.deepEqual(calls.filter(call => call.id === execution.call.id), [execution.call]);
+  const receipts = messages.filter(message => ToolMessage.isInstance(message) && message.tool_call_id === execution.call.id);
+  assert.equal(receipts.length, 1);
+  assert.deepEqual(JSON.parse(receipts[0].text), execution.result);
+  assert.equal(messages.filter(message => message.text.includes('Repository inspection evidence.')).length, 1);
+}
 const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
   name: 'general', description: 'Inspect repositories.', uses: [],
   instructions: defineInstructionDocument({ content: 'Inspect the repository and report evidence.' }),
@@ -91,11 +114,13 @@ test('real control handoff returns evidence to main and retains separate Supervi
   assert.equal(supervisor.modelTurns.length, 4, 'plan → execute → review → natural reply');
   assert.equal(queryAgentMessages(output.messages).main().select().messages.filter((message) => AIMessage.isInstance(message)
     && !message.tool_calls?.length && message.text === 'Inspection complete.').length, 1);
+  assert.deepEqual(progressMessages(supervisor.inputs[0]), []);
   const boundary = supervisor.inputs[1];
-  const result = boundary.find((message) => ToolMessage.isInstance(message) && message.name === 'delegate_capability');
-  assert.ok(result);
-  assert.equal(JSON.parse(result.text).delivery.text, 'Repository inspection evidence.');
-  assert.equal(boundary.filter((message) => message.text.includes('Repository inspection evidence.')).length, 1);
+  const progress = assertBoundaryProgress(boundary, output.runId, 1);
+  assert.deepEqual(progressMessages(supervisor.modelTurns[3]).map(message => message.id), [progress.id]);
+  assertInspectionEvidence(boundary, output.messages);
+  const isProgress = (message: BaseMessage) => message.id === progress.id || message.text === progress.text;
+  assert.equal(output.messages.some(isProgress), false);
   assert.equal(output.messages.some((message) => ToolMessage.isInstance(message) && message.name === 'delegate_capability'), true);
   assert.equal(readDelegationDeliveries(output.messages).length, 1);
   assert.equal(output.runSupervisorState.plan[0].status, 'completed');
@@ -107,8 +132,9 @@ test('real control handoff returns evidence to main and retains separate Supervi
   assert.equal(saved.runSupervisorState.plan.some((task: object) => 'delegation' in task), false);
   let childOutputSaved = false;
   for await (const entry of config.checkpoint.list({ configurable: { thread_id: 'real-handoff' } })) {
-    if (!entry.config.configurable?.checkpoint_ns?.startsWith('capability:')) continue;
     const messages = entry.checkpoint.channel_values.messages as BaseMessage[] | undefined;
+    if (!entry.config.configurable?.checkpoint_ns) assert.equal(messages?.some(isProgress) ?? false, false);
+    if (!entry.config.configurable?.checkpoint_ns?.startsWith('capability:')) continue;
     childOutputSaved ||= messages?.some(message => AIMessage.isInstance(message) && message.text === 'Repository inspection evidence.') ?? false;
   }
   assert.equal(childOutputSaved, true, 'native child namespace owns the execution transcript');
@@ -181,15 +207,14 @@ test('unfinished task resumes in a new run from Root evidence, not the old Super
     { goal: first.runSupervisorState.goal, plan: first.runSupervisorState.plan });
   assert.equal(second.runSupervisorState.runId, second.runId);
   const messages = nextSupervisor.inputs[0];
-  assert.ok(messages.some((message) => message.text.includes('Repository inspection evidence.')));
+  const progress = assertBoundaryProgress(messages, second.runId, 0);
+  assertInspectionEvidence(messages, first.messages);
   assert.ok(messages.some((message) => HumanMessage.isInstance(message) && message.text === 'Check compatibility next.'));
   assert.equal(entryResolvedGoal(messages, second.runId), first.runSupervisorState.goal,
     'continue adopts the earlier goal rather than relabeling the latest human utterance');
-  assert.ok(messages.some((message) => ToolMessage.isInstance(message) && message.name === 'delegate_capability'));
   assert.deepEqual(entryRoutingRecords(messages), [], 'Supervisor sees neither previous plan_request nor current continue');
-  const planFacts = messages.at(-1)?.text.match(/<supervisor_plan>\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*<\/supervisor_plan>/)?.[1];
-  assert.ok(planFacts);
-  assert.deepEqual(JSON.parse(planFacts), second.runSupervisorState);
+  assert.equal(second.messages.some(message => message.id === progress.id || message.text === progress.text), false);
+  assert.equal(second.messages.at(-1)?.text, 'I have the earlier evidence and your new guidance.');
   const routing = entryRoutingRecords(second.messages);
   assert.deepEqual(routing.slice(0, 2).map(message => message.toDict()), entryRoutingRecords(first.messages).map(message => message.toDict()));
   const [callToContinue, continueReceipt] = routing.slice(2);
@@ -446,7 +471,7 @@ test('Supervisor restarts from the resolved goal and selects only history withou
   }
   assert.equal(entryResolvedGoal(supervisor.inputs[0], output.runId), task.objective);
   assert.ok(supervisor.inputs[0].some(message => HumanMessage.isInstance(message) && message.text === rawRequest));
-  assert.doesNotMatch(supervisor.inputs[0].at(-1)!.text, /<supervisor_plan>/);
+  assert.deepEqual(progressMessages(supervisor.inputs[0]), []);
   const planCall = supervisor.modelTurns[1].flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
     .find(call => call.name === 'submit_work');
   assert.ok(planCall?.id);

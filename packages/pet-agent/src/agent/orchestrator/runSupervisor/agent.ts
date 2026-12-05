@@ -9,7 +9,7 @@ import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { createAgent } from 'langchain';
 import { createSupervisorDocumentReader } from './capabilityDocuments';
-import { buildRunSupervisorAgentSystemPrompt, buildRunSupervisorContextInput, buildRunSupervisorTurnInput } from '../prompts/runSupervisorAgent';
+import { buildRunSupervisorAgentSystemPrompt, buildRunSupervisorContextInput } from '../prompts/runSupervisorAgent';
 import type { RunSupervisorInput, RunSupervisorResult, RunSupervisorRunner } from './runner';
 import { queryAgentMessages, getAgentMessageMetadata, getAgentMessageRunId, isEntryRoutingMessage, stampAgentMessageCreatedAt } from '../../messages';
 import { readMessageToolCallIds } from '../../../utils/messages';
@@ -20,6 +20,7 @@ import { createSupervisorCapabilityDetailsTool } from './tools/detailsTool';
 import { createCapabilityRoutingManifest } from './routingManifest';
 import { supervisorWorkMessages } from './workMessages';
 import { supervisorControlContext } from './input';
+import { buildWorkProgress, renderWorkProgress } from './workProgress';
 
 /**
  * Graph steps, roughly 20 model turns. A healthy invocation uses 2-6 turns; this
@@ -51,19 +52,22 @@ export function createRunSupervisorAgent(params: {
       // Supervisor writes its calls back to Root, where Entry's IDs are still in use.
       const reservedToolCallIds = input.messages.filter(isEntryRoutingMessage).flatMap(readMessageToolCallIds);
       // Run-stable facts sit right before this run's messages: earlier history
-      // and this context stay a cacheable prefix across the run's invocations,
-      // and only the turn message changes at the end.
+      // and this context stay a cacheable prefix across the run's invocations.
       const runStart = selected.findIndex((message) => getAgentMessageRunId(message) === input.runId);
       const at = runStart < 0 ? selected.length : runStart;
       const runContext = new HumanMessage({
         id: `supervisor-context:${input.runId}`,
         content: buildRunSupervisorContextInput(input, disclosedDocuments, routing),
       });
-      const turn = new HumanMessage({
-        id: `supervisor-input:${input.runId}:${input.inputId}`,
-        content: buildRunSupervisorTurnInput(input),
+      const initialPlan = input.work === 'plan' ? input.state : null;
+      const progress = buildWorkProgress({
+        plan: initialPlan, messages: selected, runId: input.runId, taskId: input.taskId,
       });
-      const agentMessages = [...selected.slice(0, at), runContext, ...selected.slice(at), turn];
+      const agentMessages = [...selected.slice(0, at), runContext, ...selected.slice(at)];
+      if (progress) agentMessages.push(new HumanMessage({
+        id: `supervisor-progress:${input.runId}:${input.inputId}`,
+        content: renderWorkProgress(progress),
+      }));
       const agent = createAgent({
         name: 'runSupervisor',
         model: params.model,
@@ -83,7 +87,6 @@ export function createRunSupervisorAgent(params: {
       // invocation's own limit is a runtime stop with a notice.
       const callerRecursionLimit = runnableConfig?.recursionLimit;
       const ownsRecursionLimit = callerRecursionLimit === undefined || RUN_SUPERVISOR_RECURSION_LIMIT < callerRecursionLimit;
-      const initialPlan = input.work === 'plan' ? input.state : null;
       let result;
       try {
         result = await agent.invoke({
@@ -126,7 +129,7 @@ export function createRunSupervisorAgent(params: {
       }
 
       // createAgent returns its input too. Persist only this invocation's new work;
-      // never retag canonical main messages or the temporary catalog frame.
+      // never persist temporary context or retag canonical main messages.
       const work = result.messages.slice(agentMessages.length);
       const capabilityDisclosure = mergeCapabilityDisclosure(input.capabilityDisclosure, result.disclosedCapabilityNames ?? []);
       const records = supervisorWorkMessages(context, work);

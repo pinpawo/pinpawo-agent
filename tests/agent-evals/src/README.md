@@ -261,15 +261,15 @@ runner.
 
 ## Run Supervisor Context Audit
 
-Render the complete static Entry and Boundary provider contracts without calling
-a model:
+Capture the Entry and Boundary inputs with a local model in the production
+Supervisor graph:
 
 ```sh
 npm run supervisor:context-audit
 ```
 
-The audit includes production system and input messages, clean projected main
-history, mode-specific tool descriptions, and complete argument JSON schemas.
+The audit prints the messages in the order the model receives them, including
+any progress message, followed by the bound tools and their argument schemas.
 Use the checklist printed at the top to inspect goal clarity, evidence authority,
 action exclusivity, argument semantics, and run/message scope. Follow static
 review with behavior tests and targeted lifecycle evals; do not turn prompt prose

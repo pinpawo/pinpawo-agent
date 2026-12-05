@@ -121,10 +121,18 @@ test('Plan and Once can submit independent work until the shared Root execution 
   const executor = new Model([new AIMessage('First verification.'), new AIMessage('Second verification.')]);
   const runner = createRunSupervisorAgent({ model: supervisor });
   const turns: string[] = [];
+  const onceReturns: Array<{ modelIndex: number; progressId: string }> = [];
   const graph = createOrchestratorGraph({
     models: { act: supervisor, answer: new Model([]), subagent: executor }, checkpoint: new MemorySaver(),
     runSupervisorRunner: { invoke: (input, config) => {
       turns.push(input.work);
+      if (input.work === 'once') {
+        assert.deepEqual(input.state, oldPlan);
+        assert.ok(input.messages.every(message => !message.id?.startsWith('supervisor-progress:')));
+        onceReturns.push({
+          modelIndex: supervisor.seen.length, progressId: `supervisor-progress:${input.runId}:${input.inputId}`,
+        });
+      }
       return runner.invoke(input, config);
     } },
   });
@@ -141,6 +149,15 @@ test('Plan and Once can submit independent work until the shared Root execution 
   const executions = readCapabilityExecutions(output.messages);
   assert.equal(executions.length, 2);
   assert.notEqual(executions[0].execution.workItemId, executions[1].execution.workItemId);
+  for (const [index, { modelIndex, progressId }] of onceReturns.entries()) {
+    const modelInput = supervisor.seen[modelIndex];
+    const receipt = modelInput.find(message => ToolMessage.isInstance(message)
+      && message.tool_call_id === executions[index].call.id);
+    assert.ok(ToolMessage.isInstance(receipt));
+    assert.equal(receipt.status, 'success');
+    assert.ok(modelInput.every(message => message.id !== progressId), 'a parked plan does not supply a Once progress frame');
+  }
+  assert.ok(output.messages.every(message => !message.id?.startsWith('supervisor-progress:')));
   const history = queryAgentMessages(output.messages);
   const ids = submissionIds(history.supervisor(output.runId).select().messages);
   const [firstId, , secondId] = ids;
@@ -152,8 +169,14 @@ test('Plan and Once can submit independent work until the shared Root execution 
   assert.deepEqual(submissionIds(executor.seen.flat()), []);
   assert.equal('independentWork' in output, false);
   // The next invocation sees the submission pair but has no prepared item to execute.
-  assert.deepEqual(submissionIds(supervisor.seen[2]), [firstId, firstId]);
-  const stale = supervisor.seen[3].find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'stale-work');
+  const firstReturn = onceReturns[0].modelIndex;
+  assert.deepEqual(submissionIds(supervisor.seen[firstReturn]), [firstId, firstId]);
+  const previousSubmission = supervisor.seen[firstReturn].find(message => ToolMessage.isInstance(message)
+    && message.tool_call_id === firstId);
+  assert.ok(ToolMessage.isInstance(previousSubmission));
+  assert.notEqual(previousSubmission.status, 'error');
+  assert.equal(JSON.parse(previousSubmission.text).id, executions[0].execution.workItemId);
+  const stale = supervisor.seen[firstReturn + 1].find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'stale-work');
   assert.ok(ToolMessage.isInstance(stale));
   assert.equal(stale.status, 'error');
   assert.deepEqual(executions.map(({ call, execution }) => [

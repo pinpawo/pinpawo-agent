@@ -173,7 +173,7 @@ Entry/Boundary 的校验以计划事实为准，不依赖旧 active delegation �
 
 ### 工具职责
 
-Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 为 Plan、Once 及回程注册同样的四个工具。入口提供的工作模式是提示。工作来源由本次已接纳的工作决定，模型根据目标、当前事实和工具回执选择下一步。
+Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 为 Plan、Once 及回程注册同样的四个工具。工作来源由本次已接纳的工作决定，模型根据目标、当前事实和工具回执选择下一步。
 
 `submit_work` 按来源接纳工作。
 
@@ -252,24 +252,17 @@ Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后�
 
 ### 提示与动态上下文
 
-已实现的[基础 system prompt](../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/runSupervisorAgent.prompt.ts)统一说明 Supervisor 的一贯职责。
-Supervisor 围绕用户要求的结果组织工作，根据进展和交付判断下一步，在满足请求时交付，需要用户提供信息、决定或授权时询问。
-用户目标沿正常请求上下文传入。各绑定工具的描述与 schema 负责说明动作的用途、参数、前置条件和返回结果。
+[基础 system prompt](../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/runSupervisorAgent.prompt.ts)说明 Supervisor 的一贯职责。用户目标由原有请求前缀提供，工具描述和 schema 说明各动作的用途与参数。
 
-**动态上下文的设计约定，待实现。** 每次接手工作时，按实际需要呈现当前事项、已有进度、仍待完成的工作和相关交付。
-进度取自当前工作状态，已有交付沿用关联回执，本次发生的事情取自实际交接和配对回执。
-如果委派在执行前被拒绝、Worker 返回了交付或执行后未产生交付，就和当前事项一起说明实际发生的事。
-标明回执属于此前工作还是本次交接，正文和附件直接沿用原回执。
+每次进入 Supervisor 时，运行时读取本轮采用的计划和可见回执。有计划项可报告时，在模型输入末尾追加一条临时 `HumanMessage`，用纯文本说明进度。每次进入最多生成一条，同一工具循环中的提交、修订和验收继续返回各自的原生回执。进度说明不写入 Root 历史，后续调用继续沿用稳定的 system 与请求前缀。[进度计算与呈现](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workProgress.ts)
 
-以「核对 12 笔付款」为例，同一待验收事项在两个时点看到的事实不同。
+已被替换的项退出统计。其余工作项按项汇总总数、已验收、已执行、已交付待验收的数量，同时列出首个待处理项的 capability 和 objective。委派与回执按原生调用 ID 配对，再按工作项 ID 对应到计划项。同一项补做多次仍按一项计算，待验收以最近一次执行的交付为准。如果可见历史里缺少与当前计划一致的回执，按执行顺序补列其余待处理项的能力与目标，供续办或修订时使用。
 
-- 用户继续时显示「核对 12 笔付款，待验收。上次委派已返回核对结果，见该次回执。」
-- Worker 刚返回时显示「核对 12 笔付款，待验收。本次委派刚返回核对结果，见本次回执。」
+例如，继续「核对 12 笔付款」时，说明已有一份待验收的交付。Worker 刚返回时，说明这份交付来自本次委派。交付正文、附件以及执行前拒绝或执行后无交付的事实均以原回执为准。计划为空、旧计划尚未采用或独立工作返回时，模型沿用已有消息和原生回执。
 
-各类工作共用这一披露方式，在现有状态和消息上按事实决定当轮显示什么。
-Supervisor 据此判断进展及下一步，执行细节由 Capability 与工具处理。
-当前[当轮输入](../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent.ts)仍按工作来源和调用模式渲染提示，计划回程会附上整份计划。
-上述约定只涉及当轮展示，沿用现有队列、审批与交接。
+运行时仍保留修订后的 `adjustedGoal`，当轮进度不重复目标。可见的计划回执可提供修订依据。相关回执已不可见时，模型能否按校准后的目标继续工作，仍待在 Mac mini 上用真实模型验证。
+
+另有一处待验证的历史参数边界。模型历史仍可看到 Root 原生委派中的 `SelectedWork` 参数，包括 `item`、`goal` 和 `origin`。本轮保留原调用与回执配对，后续单独评估历史参数对模型下一次工具调用的影响。[原生委派交接](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool.ts)
 
 ### 验收
 

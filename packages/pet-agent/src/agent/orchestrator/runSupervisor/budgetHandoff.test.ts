@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { defineInstructionDocument } from '../../../types/capability';
 import { defineToolkit } from '../../../types/toolkit';
 import { SUBAGENT_BUDGET_HANDOFF_EVENT } from '../../../subagent/createSubagent';
-import { readCapabilityExecutions } from '../executionMessages';
+import { readCapabilityExecutionRecord, readCapabilityExecutions } from '../executionMessages';
 import { compileAgentRegistry } from '../registry';
 import { createOrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput } from '../state';
@@ -86,20 +86,23 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
     instructions: defineInstructionDocument({ content: 'Inspect and report evidence.' }),
   }] });
   const task = { capability: 'general', objective: 'Inspect the repository.' };
+  const goal = 'Verify the repository evidence.';
   const input = buildOrchestratorRunInput([new HumanMessage(task.objective)]);
-  const selected = { item: { ...task, id: workItemId(input.runId, 'plan') }, goal: task.objective, origin: { source: 'plan' } };
+  const item = { ...task, id: workItemId(input.runId, 'plan') };
+  const first = { item, briefing: 'Inspect the repository.' };
+  const second = { item, briefing: 'Finish verification.' };
   const supervisor = new ScriptedModel([
     call('submit_work', { source: 'plan', tasks: [task] }, 'plan'),
-    call('delegate_capability', { ...selected, briefing: 'Inspect the repository.' }, 'first'),
+    call('delegate_capability', first, 'first'),
     call('review_current', { completed: false, reason: 'Verification remains.' }, 'retry'),
-    call('delegate_capability', { ...selected, briefing: 'Finish verification.' }, 'second'),
+    call('delegate_capability', second, 'second'),
     call('review_current', { completed: true, reason: 'Verified.' }, 'accept'),
     new AIMessage('Done.'),
   ]);
   const executor = new BudgetExecutor({});
   const checkpoint = new MemorySaver();
   const graph = createOrchestratorGraph({
-    models: { act: supervisor, answer: new ScriptedModel([call('plan_request', { goal: task.objective }, 'entry')]), subagent: executor },
+    models: { act: supervisor, answer: new ScriptedModel([call('plan_request', { goal }, 'entry')]), subagent: executor },
     checkpoint,
   });
   const options = { configurable: { thread_id: 'budget-handoff', registry } };
@@ -107,6 +110,9 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
     ...options, interruptBefore: ['capability'],
   });
   const before = await graph.getState(options);
+  assert.deepEqual(before.values.runPendingDelegation, {
+    runId: input.runId, taskId: input.taskId, toolCallId: 'first', goal, origin: { source: 'plan' },
+  });
   const run = await graph.streamEvents(null, { ...options, version: 'v3', interruptBefore: ['runSupervisor'] });
   const events: Array<{ name?: unknown; data?: unknown }> = [];
   for await (const event of run) {
@@ -114,6 +120,7 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
   }
   await run.output;
   const partial = await graph.getState(options);
+  assert.equal(partial.values.runPendingDelegation, null);
   assert.equal(partial.values.runSupervisorState.plan[0].status, 'pending');
   assert.equal(partial.values.runSupervisorState.plan[0].id, before.values.runSupervisorState.plan[0].id);
   const firstResult = readCapabilityExecutions(partial.values.messages);
@@ -146,12 +153,14 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
   }), 'the child checkpoint retains both paired notices');
 
   const output = await graph.invoke(null, options);
+  assert.equal(output.runPendingDelegation, null);
   const executions = readCapabilityExecutions(output.messages);
   assert.equal(executions.length, 2);
   assert.deepEqual(executions.map(({ result }) => result.status), ['returned', 'returned']);
   assert.equal(executions[0].metadata.taskId, executions[1].metadata.taskId);
   assert.equal(executions[0].execution.workItemId, output.runSupervisorState.plan[0].id);
   assert.equal(executions[1].execution.workItemId, executions[0].execution.workItemId);
+  assert.deepEqual(executions.map(({ call }) => [call.id, call.args]), [['first', first], ['second', second]]);
   assert.notEqual(executions[0].execution.delegationId, executions[1].execution.delegationId);
   assert.equal(output.runSupervisorState.plan[0].status, 'completed');
   assert.equal(executor.inputs.length, 101);
@@ -160,6 +169,7 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
   assert.equal(JSON.parse(prior.text).delivery.text, firstResult[0].result.delivery?.text);
   const resultMessages = output.messages.filter((message: BaseMessage) => ToolMessage.isInstance(message) && message.name === 'delegate_capability') as ToolMessage[];
   assert.deepEqual(resultMessages.map(message => message.status), ['success', 'success']);
+  assert.deepEqual(resultMessages.map(message => readCapabilityExecutionRecord(message)?.goal), [goal, goal]);
 });
 
 class ContextBudgetExecutor extends BaseChatModel {
@@ -210,12 +220,12 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
     ? Array.from({ length: 14 }, () => new HumanMessage('Prior transcript history.'))
     : mode === 'retained-history' ? [createContextCompactionMessage('Durable facts from a prior round.', 30)] : [];
   const input = buildOrchestratorRunInput([...history, new HumanMessage(task.objective)]);
-  const selected = { item: { ...task, id: workItemId(input.runId, 'context-plan') }, goal: task.objective, origin: { source: 'plan' } };
+  const item = { ...task, id: workItemId(input.runId, 'context-plan') };
   const supervisor = new ScriptedModel([
     call('submit_work', { source: 'plan', tasks: [task] }, 'context-plan'),
-    call('delegate_capability', { ...selected, briefing: 'Inspect the repository.' }, 'context-first'),
+    call('delegate_capability', { item, briefing: 'Inspect the repository.' }, 'context-first'),
     call('review_current', { completed: false, reason: 'Verification remains.' }, 'context-retry'),
-    call('delegate_capability', { ...selected, briefing: 'Reuse the inspection and finish verification.' }, 'context-second'),
+    call('delegate_capability', { item, briefing: 'Reuse the inspection and finish verification.' }, 'context-second'),
     call('review_current', { completed: true, reason: 'Verified.' }, 'context-accept'),
     new AIMessage('Done.'),
   ]);

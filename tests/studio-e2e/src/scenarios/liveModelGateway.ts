@@ -4,7 +4,7 @@ const localKey = 'scenario-local-only';
 const maxRequestBytes = 512 * 1024;
 const maxResponseBytes = 8 * 1024 * 1024;
 const maxEventBytes = 256 * 1024;
-const selectedWorkFields = ['item', 'goal', 'briefing', 'origin'];
+const delegateFields = ['item', 'briefing'];
 const workItemFields = ['id', 'capability', 'objective'];
 const toolFields: Record<string, readonly string[]> = {
   plan_request: ['goal'],
@@ -12,7 +12,7 @@ const toolFields: Record<string, readonly string[]> = {
   capability_details: ['names'],
   submit_work: ['source', 'tasks', 'capability', 'objective', 'briefing', 'revision', 'reason', 'currentTask', 'adjustedGoal'],
   review_current: ['completed', 'reason'],
-  delegate_capability: [...selectedWorkFields, ...workItemFields, 'source'],
+  delegate_capability: [...delegateFields, ...workItemFields],
   runtime_budget_status: [],
   synthetic_lookup: ['recordId'],
 };
@@ -112,12 +112,10 @@ function validateCall(value: unknown) {
   try { args = JSON.parse(value.function.arguments); } catch { blocked(); }
   if (!record(args)) blocked();
   if (value.function.name === 'delegate_capability') {
-    onlyKeys(args, selectedWorkFields);
+    onlyKeys(args, delegateFields);
     if (!record(args.item) || typeof args.item.id !== 'string' || typeof args.item.capability !== 'string' || typeof args.item.objective !== 'string'
-      || typeof args.goal !== 'string' || typeof args.briefing !== 'string' || !record(args.origin)
-      || (args.origin.source !== 'plan' && args.origin.source !== 'independent')) blocked();
+      || typeof args.briefing !== 'string' || !args.briefing.trim()) blocked();
     onlyKeys(args.item, workItemFields);
-    onlyKeys(args.origin, ['source']);
     return;
   }
   onlyKeys(args, toolFields[value.function.name]);
@@ -203,11 +201,8 @@ function validateRequest(value: unknown, model: string): asserts value is Record
       if (tool.function.strict !== undefined && typeof tool.function.strict !== 'boolean') blocked();
       validateSchema(tool.function.parameters, declaration ? headDeclarations[declaration] : toolFields[name as string]);
       if (name === 'delegate_capability') {
-        const fields = requiredProperties(tool.function.parameters, selectedWorkFields);
+        const fields = requiredProperties(tool.function.parameters, delegateFields);
         requiredProperties(fields.item, workItemFields);
-        const { source } = requiredProperties(fields.origin, ['source']);
-        if (!record(source) || !Array.isArray(source.enum) || source.enum.length !== 2
-          || !source.enum.includes('plan') || !source.enum.includes('independent')) blocked();
       }
     }
   }

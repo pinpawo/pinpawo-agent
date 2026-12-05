@@ -336,9 +336,13 @@ test('runAgentSessionTurn replaces the current plan from root values and clears 
             source: 'supervisor',
           } }, tool_calls: [{ id: 'execution-call', name: 'delegate_capability', args: {
             item: { id: 'task-1', capability: 'explore', objective: 'Inspect code' },
-            goal: 'Inspect and verify', briefing: 'Execute the current objective.', origin: { source: 'plan' },
+            briefing: 'Execute the current objective.',
           } }] })],
           runId: 'run',
+          taskId: 'trace',
+          runPendingDelegation: {
+            runId: 'run', taskId: 'trace', toolCallId: 'execution-call', goal: 'Inspect and verify', origin: { source: 'plan' },
+          },
           runSupervisorState: {
             goal: 'Inspect and verify',
             plan: [

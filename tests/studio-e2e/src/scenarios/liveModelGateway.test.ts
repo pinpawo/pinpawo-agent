@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { toJsonSchema } from '@langchain/core/utils/json_schema';
-import { selectedWorkSchema } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
+import { delegateCapabilitySchema, selectedWorkSchema } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { createLiveScenarioGateway, type LiveScenarioGatewayOptions } from './liveModelGateway';
 
 const providerKey = 'unit-test-provider-credential';
@@ -12,7 +12,7 @@ const request = () => ({ model, messages: [{ role: 'user', content: 'Read the sy
 const lookup = () => ({ type: 'function', function: { name: 'synthetic_lookup', description: 'Read synthetic data.',
   parameters: { type: 'object', properties: { recordId: { type: 'string', const: 'cobalt' } }, required: ['recordId'],
     additionalProperties: false, $schema: 'http://json-schema.org/draft-07/schema#' } } });
-const selectedWork = { type: 'function', function: { name: 'delegate_capability', parameters: toJsonSchema(selectedWorkSchema) } };
+const delegate = { type: 'function', function: { name: 'delegate_capability', parameters: toJsonSchema(delegateCapabilitySchema) } };
 const asFetch = (transport: (input: string | URL | Request, init?: RequestInit) => Promise<Response>) => transport as typeof fetch;
 async function gateway(t: TestContext, transport: typeof fetch, options: Partial<LiveScenarioGatewayOptions> = {}) {
   const value = await createLiveScenarioGateway({ baseUrl: 'https://provider.invalid/v1/', model,
@@ -88,12 +88,15 @@ test('unknown tools, unsafe schemas, images, attachments, URLs and encoded crede
         function: { name: 'submit_work', arguments: JSON.stringify(args) } }] }],
     })),
     { ...request(), tools: [unsafeSchema] },
-    { ...request(), tools: [{ ...selectedWork, function: { ...selectedWork.function, parameters: { type: 'object',
+    { ...request(), tools: [{ ...delegate, function: { ...delegate.function, parameters: toJsonSchema(selectedWorkSchema) } }] },
+    { ...request(), tools: [{ ...delegate, function: { ...delegate.function, parameters: { type: 'object',
       properties: { capability: { type: 'string' }, objective: { type: 'string' }, briefing: { type: 'string' } },
       required: ['capability', 'objective', 'briefing'], additionalProperties: false } } }] },
     ...[{ ...tasks[0], briefing: 'Return its units.' },
-      { item: { ...tasks[0], id: 'work-1' }, goal: 'Check the record.', briefing: 'Return its units.', origin: { source: 'unknown' } },
-      { item: tasks[0], goal: 'Check the record.', briefing: 'Return its units.', origin: { source: 'plan' } },
+      { item: { ...tasks[0], id: 'work-1' }, goal: 'Check the record.', briefing: 'Return its units.', origin: { source: 'plan' } },
+      { item: { ...tasks[0], id: 'work-1' }, goal: 'Injected goal', briefing: 'Return its units.' },
+      { item: { ...tasks[0], id: 'work-1' }, origin: { source: 'independent' }, briefing: 'Return its units.' },
+      { item: tasks[0], briefing: 'Return its units.' },
     ].map(args => ({ model, messages: [{ role: 'assistant', content: null, tool_calls: [{ id: 'delegate', type: 'function',
       function: { name: 'delegate_capability', arguments: JSON.stringify(args) } }] }] })),
     { ...request(), tools: [{ ...lookup(), function: { ...lookup().function,
@@ -128,7 +131,7 @@ test('the complete synthetic runtime tool surface and text-only history remain u
     type: 'object', properties: Object.fromEntries(keys.map(key => [key, { type: 'string' }])), additionalProperties: false,
   } } }));
   const tasks = [{ capability: 'general', objective: 'Read the record.' }];
-  const response = await post(value, { ...request(), tools: [...tools, selectedWork, lookup()], response_format: { type: 'json_object' }, messages: [
+  const response = await post(value, { ...request(), tools: [...tools, delegate, lookup()], response_format: { type: 'json_object' }, messages: [
     { role: 'user', content: [{ type: 'text', text: 'Read synthetic cobalt.' }] },
     { role: 'assistant', content: null, reasoning_content: 'Use the supplied synthetic tool.', tool_calls: [{ id: 'call', type: 'function',
       function: { name: 'synthetic_lookup', arguments: '{"recordId":"cobalt"}' } }] },
@@ -145,7 +148,7 @@ test('the complete synthetic runtime tool surface and text-only history remain u
       { role: 'assistant', content: null, tool_calls: [{ id: source, type: 'function',
         function: { name: 'delegate_capability', arguments: JSON.stringify({
           item: { id: `work-${source}`, capability: 'general', objective: 'Read the record.' },
-          goal: 'Check cobalt.', briefing: 'Return its receipt.', origin: { source },
+          briefing: 'Return its receipt.',
         }) } }] },
       { role: 'tool', name: 'delegate_capability', tool_call_id: source, content: 'synthetic-receipt' },
     ]),

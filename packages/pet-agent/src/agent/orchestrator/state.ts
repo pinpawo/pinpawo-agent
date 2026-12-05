@@ -13,6 +13,7 @@ import {
 } from '../../autoReview/reviewAuthorizations';
 import type { RunSupervisorState } from './runSupervisor/state';
 import type { CapabilityDisclosureState } from './runSupervisor/capabilityDisclosure';
+import type { PendingDelegation } from './runSupervisor/protocol';
 
 export type SessionToolAuthorizationState = {
   generation: string;
@@ -34,6 +35,10 @@ const orchestratorStateChannels = {
     default: () => ({ runId: null, goal: null, plan: [] }),
   }),
   runCapabilityDisclosure: Annotation<CapabilityDisclosureState | null>({
+    reducer: (_prev, next) => next,
+    default: () => null,
+  }),
+  runPendingDelegation: Annotation<PendingDelegation | null>({
     reducer: (_prev, next) => next,
     default: () => null,
   }),
@@ -81,6 +86,7 @@ export type OrchestratorStateType = typeof OrchestratorState.State;
 export type OrchestratorRunState = Pick<
   OrchestratorStateType,
   | 'runCapabilityDisclosure'
+  | 'runPendingDelegation'
   | 'runUserRequest'
   | 'runIterationCount'
   | 'runTerminalError'
@@ -98,6 +104,7 @@ export function buildRunStateReset(
 ): OrchestratorRunState {
   return {
     runCapabilityDisclosure: null,
+    runPendingDelegation: null,
     runUserRequest: null,
     runIterationCount: 0,
     runTerminalError: null,

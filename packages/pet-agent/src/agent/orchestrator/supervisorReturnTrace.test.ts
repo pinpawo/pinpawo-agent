@@ -175,17 +175,22 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
     assert.ok(AIMessage.isInstance(rootMessage));
     assert.deepEqual(rootMessage.tool_calls, dispatch?.tool_calls);
     assert.deepEqual(rootMessage.tool_calls?.[0]?.args, {
-      item: { id: pending.plan[0].id, ...tasks[0] }, briefing: 'Verify the finding.', goal, origin: { source: 'plan' },
+      item: { id: pending.plan[0].id, ...tasks[0] }, briefing: 'Verify the finding.',
     });
+    assert.deepEqual(beforeReturn.values.runPendingDelegation, {
+      runId: input.runId, taskId: input.taskId, toolCallId: delegationId, goal, origin: { source: 'plan' },
+    });
+    assert.equal(afterReturn.values.runPendingDelegation, null);
     assert.deepEqual(afterReturn.values.runSupervisorState, pending);
     assert.deepEqual(afterReturn.next, stopped ? [] : unavailable ? ['runSupervisor'] : ['delegationBoundary']);
     const receipt = afterReturn.values.messages.find((m: BaseMessage) => ToolMessage.isInstance(m) && m.tool_call_id === delegationId);
     assert.ok(receipt);
     const result = readCapabilityExecutionRecord(receipt);
     if (unavailable) {
-      assert.deepEqual(result, { kind: 'rejected', workItemId: pending.plan[0].id });
+      assert.deepEqual(result, { kind: 'rejected', workItemId: pending.plan[0].id, goal });
     } else {
       assert.ok(result?.kind === 'executed');
+      assert.equal(result.goal, goal);
       assert.equal(result.execution.workItemId, pending.plan[0].id);
       assert.equal(result.result.status, approved ? 'returned' : 'missing_deliverable');
       assert.equal(result.result.delivery?.text, approved ? 'Finding confirmed.' : undefined);
@@ -218,8 +223,8 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
     const returnNode = unavailable ? capabilityErrorNode : 'capability';
     const capabilityUpdate = updates.find(({ node }) => node === returnNode);
     assert.ok(capabilityUpdate);
-    assert.deepEqual(capabilityUpdate.fields, unavailable ? ['messages', 'runIterationCount', 'runSupervisorState']
-      : ['messages', 'runIterationCount', 'sessionToolAuthorizations']);
+    assert.deepEqual(capabilityUpdate.fields, unavailable ? ['messages', 'runIterationCount', 'runPendingDelegation', 'runSupervisorState']
+      : ['messages', 'runIterationCount', 'runPendingDelegation', 'sessionToolAuthorizations']);
     const returnWrites = updates.slice(updates.indexOf(capabilityUpdate));
     assert.deepEqual(returnWrites.map(({ node }) => node), stopped ? ['capability'] : unavailable ? [capabilityErrorNode, 'runSupervisor']
       : ['capability', 'delegationBoundary', 'runSupervisor']);
@@ -260,7 +265,8 @@ test('Plan return trace: a continued plan with an unavailable capability receive
   assert.equal(pair.call.id, delegationId);
   assert.equal(pair.resultMessage.tool_call_id, delegationId);
   assert.equal(pair.resultMessage.status, 'error');
-  assert.deepEqual(pair.record, { kind: 'rejected', workItemId: saved.plan[0].id });
+  assert.deepEqual(pair.record, { kind: 'rejected', workItemId: saved.plan[0].id, goal });
+  assert.equal(result.runPendingDelegation, null);
   assert.equal(result.runIterationCount, 1);
   assert.deepEqual(result.runSupervisorState, { ...saved, runId: continuation.runId });
   assert.equal(result.messages.at(-1)?.text, 'Verification capability is unavailable.');

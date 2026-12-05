@@ -327,10 +327,10 @@ function supervisorInput(
     const metadata = { runId: report.runId, taskId: input.taskId };
     messages.push(setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
       id: callId, name: 'delegate_capability', type: 'tool_call',
-      args: { item: { id: current!.delegationId, capability: current!.capability, objective: current!.task }, goal: input.userRequest,
-        briefing: 'Execute the confirmed task.', origin: { source: 'plan' } },
+      args: { item: { id: current!.delegationId, capability: current!.capability, objective: current!.task },
+        briefing: 'Execute the confirmed task.' },
     }] }), { ...metadata, source: 'supervisor' }));
-    messages.push(createCapabilityExecutionMessage({ callId, metadata,
+    messages.push(createCapabilityExecutionMessage({ callId, metadata, goal: input.userRequest,
       execution: { workItemId: current!.delegationId, delegationId: current!.delegationId,
         capability: current!.capability, task: current!.task, briefing: 'Execute the confirmed task.' },
       result: { status: 'returned', delivery: { id: `delivery:${callId}`, task: current!.task, text: report.result, scope: {
@@ -2041,8 +2041,9 @@ test('submit_work revises an adopted plan or one created earlier in the same Sup
       assert.equal(result.runSupervisorState.goal, goal);
       assert.equal(result.runSupervisorState.adjustedGoal, revision.adjustedGoal);
       const call = readCapabilityExecutionCall(result.messages.at(-1)!);
-      assert.equal(call?.call.args.item.objective, revised.objective);
-      assert.equal(call?.call.args.goal, revision.adjustedGoal);
+      assert.deepEqual(call?.call.args, { item: { id: result.runSupervisorState.plan.at(-1)!.id, ...revised },
+        briefing: 'Execute the current objective.' });
+      assert.equal(result.runPendingDelegation?.goal, revision.adjustedGoal);
     }
   }
 });

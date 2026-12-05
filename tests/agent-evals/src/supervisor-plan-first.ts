@@ -118,9 +118,9 @@ function priorRunMessages(run: PriorRun, index: number): BaseMessage[] {
       content: 'Request handed to Supervisor.' }), metadata),
     setAgentMessageMetadata(new AIMessage({ content: `我来${run.task}`, tool_calls: [{
       id: delegateCall, name: 'delegate_capability', type: 'tool_call',
-      args: { item: { ...item, id: workItemId }, goal: run.request, briefing: run.task, origin: { source: 'plan' } },
+      args: { item: { ...item, id: workItemId }, briefing: run.task },
     }] }), { ...metadata, source: 'supervisor' }),
-    createCapabilityExecutionMessage({ callId: delegateCall, metadata,
+    createCapabilityExecutionMessage({ callId: delegateCall, metadata, goal: run.request,
       execution: { workItemId, delegationId: `${runId}:delegation`, capability: 'general', task: run.task, briefing: run.task },
       result: { status: 'returned', delivery: { id: `delivery:${runId}`, task: run.task, text: run.delivery,
         scope: { ...metadata, lane: 'capability:general', delegationId: `${runId}:delegation` } } } }),

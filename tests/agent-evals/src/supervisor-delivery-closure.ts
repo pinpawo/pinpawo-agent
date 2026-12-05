@@ -4,8 +4,7 @@ import { defineInstructionDocument } from '../../../packages/pet-agent/src/types
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
 import { supervisorFixture } from './supervisor-fixtures';
-import { selectedWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
-import { executionForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testingExecution';
+import { delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { readCapabilityExecutionCall } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import type { ClosureExample, ClosureExpected } from './datasets/supervisor-delivery-closure';
@@ -33,9 +32,8 @@ export function closureInput(example: ClosureExample, id: string, itemId?: strin
 export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorResult, expected: ClosureExpected) {
   if (result.work !== 'plan') throw new Error('Delivery closure evaluation requires a Plan result.');
   const dispatch = result.messages.map(readCapabilityExecutionCall).find(record => record !== null);
-  const execution = dispatch
-    ? executionForFixture(selectedWorkSchema.parse(dispatch.call.args), input.runId, dispatch.call.id!) : null;
-  const actual = dispatch ? execution?.capability === 'studio_reporting' ? 'report' : 'review' : supervisorReply(result)?.trim() ? 'reply' : 'none';
+  const work = dispatch ? delegateCapabilitySchema.parse(dispatch.call.args) : null;
+  const actual = work ? work.item.capability === 'studio_reporting' ? 'report' : 'review' : supervisorReply(result)?.trim() ? 'reply' : 'none';
   // Saved runs may use the former adjustment tool. Match successful receipts to revision requests by call ID.
   const adjustmentCalls = result.messages.flatMap(m => AIMessage.isInstance(m) ? m.tool_calls ?? [] : [])
     .filter(call => call.name === 'adjust_plan' || (call.name === 'submit_work'
@@ -50,5 +48,5 @@ export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorRes
       && (expected.maxAdjustments === undefined || adjustments <= expected.maxAdjustments),
     actual, expected: expected.action, adjustments, adjustmentAttempts: adjustmentCalls.length, maxAdjustments: expected.maxAdjustments, reintroducedCompleted,
     plan: result.runSupervisorState.plan, reply: supervisorReply(result),
-    dispatch: execution };
+    dispatch: work };
 }

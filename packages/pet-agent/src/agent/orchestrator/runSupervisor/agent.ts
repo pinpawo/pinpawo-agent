@@ -21,7 +21,8 @@ import { createCapabilityRoutingManifest } from './routingManifest';
 import { supervisorWorkMessages } from './workMessages';
 import { supervisorControlContext } from './input';
 import { buildWorkProgress, hasPlanConfirmation, renderWorkProgress } from './workProgress';
-import { acceptanceGoal, currentSupervisorTask, supervisorAgentStateSchema, type SupervisorAgentState } from './state';
+import { currentSupervisorTask, supervisorAgentStateSchema, type SupervisorAgentState } from './state';
+import { projectLegacyDelegation } from './legacyDelegationHistory';
 
 /**
  * Graph steps, roughly 20 model turns. A healthy invocation uses 2-6 turns; this
@@ -100,18 +101,21 @@ export function createRunSupervisorAgent(params: {
             stateSchema: supervisorAgentStateSchema,
             wrapModelCall: (request, handler) => {
               const { runSupervisorState: plan, independentWork } = request.state as typeof request.state & SupervisorAgentState;
-              if (independentWork || !plan || plan.runId !== input.runId || hasPlanConfirmation(request.messages, plan)) return handler(request);
+              const messages = request.messages.map(projectLegacyDelegation);
+              if (independentWork || !plan || plan.runId !== input.runId || hasPlanConfirmation(messages, plan)) {
+                return handler({ ...request, messages });
+              }
               const current = currentSupervisorTask(plan);
-              if (!current) return handler(request);
+              if (!current) return handler({ ...request, messages });
               const { id, capability, objective } = current;
               const facts = new HumanMessage({
                 id: `supervisor-current-work:${input.runId}:${input.inputId}`,
                 content: `Current work details\n${JSON.stringify({
-                  item: { id, capability, objective }, goal: acceptanceGoal(plan), origin: { source: 'plan' },
+                  item: { id, capability, objective },
                 })}`,
               });
-              const end = request.messages.length - (request.messages.at(-1)?.id === progressId ? 1 : 0);
-              return handler({ ...request, messages: [...request.messages.slice(0, end), facts, ...request.messages.slice(end)] });
+              const end = messages.length - (messages.at(-1)?.id === progressId ? 1 : 0);
+              return handler({ ...request, messages: [...messages.slice(0, end), facts, ...messages.slice(end)] });
             },
           }),
         ],

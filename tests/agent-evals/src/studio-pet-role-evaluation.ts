@@ -1,5 +1,5 @@
 import { readCapabilityExecutionCall } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
-import { selectedWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
+import { delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -113,9 +113,8 @@ export function buildStudioPetBoundaryInput(testCase: StudioPetRoleCase, catalog
   const state: RunSupervisorInput['state'] = { runId, goal: boundary.goal, plan: [
     { objective: boundary.task, capability: boundary.capability }, ...(boundary.remaining ?? []),
   ].map((task, index) => ({ ...task, id: identity('task', runId, planCallId, String(index)), status: 'pending' })) };
-  const work = { item: { id: state.plan[0].id, capability: boundary.capability, objective: boundary.task }, goal: boundary.goal,
-    briefing, origin: { source: 'plan' as const } };
-  const execution = executionForFixture(work, runId, callId);
+  const work = { item: { id: state.plan[0].id, capability: boundary.capability, objective: boundary.task }, briefing };
+  const execution = executionForFixture({ ...work, goal: boundary.goal, origin: { source: 'plan' } }, runId, callId);
   const delegationId = execution.delegationId;
   return {
     work: 'plan', mode: 'boundary', inputId: opaque('boundary'), ...metadata, userRequest: boundary.goal,
@@ -126,7 +125,7 @@ export function buildStudioPetBoundaryInput(testCase: StudioPetRoleCase, catalog
       setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
         id: callId, type: 'tool_call', name: 'delegate_capability', args: work,
       }] }), { ...metadata, source: 'supervisor' }),
-      createCapabilityExecutionMessage({ callId, metadata,
+      createCapabilityExecutionMessage({ callId, metadata, goal: boundary.goal,
         execution,
         result: { status: 'returned', delivery: {
           id: `delivery:${runId}:${delegationId}:${opaque('delivery')}`, task: boundary.task, text: boundary.delivery,
@@ -281,7 +280,7 @@ export async function runStudioPetRoleCase(params: {
     ? (message.tool_calls ?? []).filter(call => isSupervisorControlTool(call.name))
       .map(call => ({ call, handoff: Boolean(readCapabilityExecutionCall(message)) })) : []);
   const invalidControls = controls.filter(({ call, handoff }) => {
-    if (handoff) return !selectedWorkSchema.safeParse(call.args).success;
+    if (handoff) return !delegateCapabilitySchema.safeParse(call.args).success;
     try { parseSupervisorControl(call); return false; } catch { return true; }
   }).map(({ call }) => call);
   const calls = (result?.messages ?? []).flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : []);
@@ -289,7 +288,7 @@ export async function runStudioPetRoleCase(params: {
   // handoff is an accepted delegation captured by createRunSupervisorProbe.
   const last = result?.messages.at(-1);
   const pendingCall = last ? readCapabilityExecutionCall(last) : null;
-  const pending = pendingCall ? selectedWorkSchema.parse(pendingCall.call.args) : undefined;
+  const pending = pendingCall ? delegateCapabilitySchema.parse(pendingCall.call.args) : undefined;
   const reply = result ? supervisorReply(result) : entryMessages.at(-1)?.text;
   const kind = pending ? 'delegate' : reply?.trim() ? 'reply' : 'none';
   const scores: DecisionContractScore[] = [];

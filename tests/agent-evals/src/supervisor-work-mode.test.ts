@@ -23,8 +23,8 @@ function delegateConfirmed(messages: BaseMessage[]) {
     const plan = runSupervisorStateSchema.parse(data.plan);
     return call('delegate_capability', currentPlanWorkForFixture(plan, fullWork.briefing));
   }
-  const { id, capability, objective, goal, origin, briefing } = data;
-  return call('delegate_capability', { item: { id, capability, objective }, goal, origin, briefing });
+  const { id, capability, objective, briefing } = data;
+  return call('delegate_capability', { item: { id, capability, objective }, briefing });
 }
 
 class ModeModel extends BaseChatModel {

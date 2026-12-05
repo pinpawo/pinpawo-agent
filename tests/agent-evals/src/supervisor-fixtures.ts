@@ -1,4 +1,4 @@
-import { selectedWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
+import { delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { createCapabilityExecutionMessage, readCapabilityExecutionCall } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
@@ -20,7 +20,7 @@ export function readSupervisorDecision(result: RunSupervisorResult) {
     const last = result.messages.at(-1);
     const dispatch = last && readCapabilityExecutionCall(last);
     if (dispatch) {
-      return { name: 'delegate_capability' as const, args: selectedWorkSchema.parse(dispatch.call.args) };
+      return { name: 'delegate_capability' as const, args: delegateCapabilitySchema.parse(dispatch.call.args) };
     }
     throw new Error('Evaluation result has no internal control decision.');
   }
@@ -62,9 +62,9 @@ export function supervisorFixture(params: {
   return { ...input, messages: [...messages,
     setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
       id, name: 'delegate_capability', type: 'tool_call',
-      args: { item: { id: itemId, capability, objective: params.task }, goal: params.goal, briefing, origin: { source: 'plan' } },
+      args: { item: { id: itemId, capability, objective: params.task }, briefing },
     }] }), { ...metadata, source: 'supervisor' }),
-    createCapabilityExecutionMessage({ callId: id, metadata,
+    createCapabilityExecutionMessage({ callId: id, metadata, goal: params.goal,
       execution: { workItemId: itemId, delegationId: 'delegation-fixture', capability, task: params.task, briefing },
       result: { status: 'returned', delivery: { id: `delivery:${id}`, task: params.task, text: params.evidence,
         scope: { ...metadata, lane: `capability:${capability}`, delegationId: 'delegation-fixture' } } } }),

@@ -5,7 +5,7 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, type ToolCall } from '@langchain/core/messages';
 import { mergeConfigs } from '@langchain/core/runnables';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
-import { selectedWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
+import { delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { createRunSupervisorAgent } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
 import type { SupervisorWork } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
@@ -76,7 +76,7 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
   const submits = entry.filter(call => call.name === 'submit_work');
   const submitted = submits.at(-1)?.args;
   const delegate = entry.find(call => call.name === 'delegate_capability' && call.id === dispatch?.call.id);
-  const supplied = selectedWorkSchema.safeParse(delegate?.args).data;
+  const supplied = delegateCapabilitySchema.safeParse(delegate?.args).data;
   const expectedSource = work === 'once' ? 'independent' : 'plan';
   const checks = {
     entryTools: isDeepStrictEqual(names(entry), ['submit_work', 'delegate_capability']) && submitted?.source === expectedSource
@@ -85,7 +85,7 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
       && (work === 'once' ? boundary.length === 0
         : isDeepStrictEqual(names(boundary.filter(call => call.name !== 'capability_details')), ['review_current'])),
     matchedHandoff: records.length === 1 && supplied?.item.capability === 'inspection'
-      && supplied.origin.source === expectedSource && supplied.goal === request && isDeepStrictEqual(dispatch.call.args, supplied)
+      && dispatch.source === expectedSource && dispatch.goal === request && isDeepStrictEqual(dispatch.call.args, supplied)
       && dispatch.execution.workItemId === supplied.item.id
       && dispatch.execution.capability === supplied.item.capability && dispatch.execution.task === supplied.item.objective
       && dispatch.execution.briefing === supplied.briefing && dispatch.result.status === 'returned'

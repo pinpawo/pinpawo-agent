@@ -20,7 +20,7 @@ import { createArtifactsToolkit } from '@pinpawo-toolkit/artifacts';
 import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
 import { planWorkForFixture } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
-import { selectedWorkSchema } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
+import { delegateCapabilitySchema } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { readArtifactSource, writeArtifactDownload } from '../artifacts/files';
 import { createLocalArtifactStore } from '../artifacts/localStore';
 import { rootStreamModes } from '../events/rootStreamEventAdapter';
@@ -35,8 +35,8 @@ function call(name: string, args: Record<string, unknown>, id: string) {
 function delegateIndependent(messages: BaseMessage[], callId: string) {
   const receipt = messages.filter(message => ToolMessage.isInstance(message) && message.name === 'submit_work').at(-1);
   assert.ok(receipt);
-  const { id, capability, objective, ...work } = JSON.parse(receipt.text);
-  return call('delegate_capability', selectedWorkSchema.parse({ ...work, item: { id, capability, objective } }), callId);
+  const { id, capability, objective, briefing } = JSON.parse(receipt.text);
+  return call('delegate_capability', delegateCapabilitySchema.parse({ item: { id, capability, objective }, briefing }), callId);
 }
 
 class ScriptedModel extends BaseChatModel {
@@ -138,11 +138,13 @@ test('Plan and Once publish separate files through the same reply and tool event
     assert.deepEqual(parseAgentServerMessage(wireCompletion), JSON.parse(wireCompletion));
     const handoffs = events.filter(event => event.type === 'message.tool_calls')
       .flatMap(event => event.toolCalls.filter(call => call.name === 'delegate_capability')
-        .map(call => ({ messageId: event.messageId, callId: call.id })));
+        .map(call => ({ messageId: event.messageId, callId: call.id, args: call.args })));
     assert.equal(handoffs.length, 1);
     assert.equal(handoffs[0].callId, `${requestId}-delegate`);
-    assert.deepEqual(events.filter(event => event.type === 'tool_call.settled' && event.callId === handoffs[0].callId),
-      [{ type: 'tool_call.settled', requestId, ...handoffs[0], status: 'completed' }]);
+    const { callId, messageId, args } = handoffs[0];
+    assert.ok(delegateCapabilitySchema.safeParse(args).success);
+    assert.deepEqual(events.filter(event => event.type === 'tool_call.settled' && event.callId === callId),
+      [{ type: 'tool_call.settled', requestId, messageId, callId, status: 'completed' }]);
     if (requestId === 'once') {
       const followUp = events.flatMap(event => event.type === 'plan.updated' ? event.plan?.items ?? [] : [])
         .filter(item => item.task === planTasks[1].objective);

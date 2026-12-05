@@ -9,7 +9,7 @@ export function readPendingDelegation(result: EvalOrchestratorStateSnapshot) {
   if (!result.messages || !result.runId || !result.taskId || !result.runSupervisorState) return null;
   try {
     const call = readCapabilityCall({ messages: result.messages, runId: result.runId, taskId: result.taskId,
-      runSupervisorState: result.runSupervisorState });
+      runSupervisorState: result.runSupervisorState, runPendingDelegation: result.runPendingDelegation });
     return { id: call.delegationId, lane: `capability:${call.capability}` as const, task: call.task,
       contextSummary: call.briefing };
   } catch { return null; }

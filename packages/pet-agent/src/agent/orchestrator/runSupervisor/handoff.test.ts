@@ -1,5 +1,5 @@
 import { isDelegationBriefingMessage } from '../delegation';
-import { readDelegationDeliveries, readCapabilityExecutions } from '../executionMessages';
+import { readDelegationDeliveries, readCapabilityExecutions, readCapabilityExecutionPairs } from '../executionMessages';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
@@ -239,8 +239,12 @@ test('unfinished task resumes in a new run from Root evidence, not the old Super
 
 test('Entry continue executes unfinished work in a fresh private scope', async () => {
   const { config } = setup();
+  const adjustedGoal = 'Check the repository against the compatibility requirements.';
   const firstSupervisor = new ScriptedModel([
-    [call('submit_work', { source: 'plan', tasks: [task] }, 'plan-first'),
+    call('submit_work', { source: 'plan', tasks: [task] }, 'plan-first'),
+    [call('submit_work', { source: 'plan', tasks: [task],
+      revision: { currentTask: 'keep', reason: 'Narrow the inspection.', adjustedGoal },
+    }, 'refine-goal'),
       delegate(task, 'plan-first:execute')],
     new AIMessage('Verification remains; waiting for your input.'),
   ]);
@@ -264,13 +268,14 @@ test('Entry continue executes unfinished work in a fresh private scope', async (
   const [fact] = facts;
   assert.ok(HumanMessage.isInstance(fact));
   assert.equal(fact.id, `supervisor-current-work:${second.runId}:boundary:${second.runId}:0`);
-  const current = { item: { id: first.runSupervisorState.plan[0].id, ...task },
-    goal: first.runSupervisorState.goal, origin: { source: 'plan' } };
+  const current = { item: { id: first.runSupervisorState.plan[0].id, ...task } };
   assert.deepEqual(JSON.parse(fact.text.slice(fact.text.indexOf('\n') + 1)), current);
   assert.deepEqual(nextSupervisor.emittedDelegations, call('delegate_capability', {
     ...current, briefing: 'Finish verification.',
   }, 'retry-next-run:execute').tool_calls);
-  assert.deepEqual(readCapabilityExecutions(second.messages).at(-1)?.call, nextSupervisor.emittedDelegations[0]);
+  const settled = readCapabilityExecutionPairs(second.messages).at(-1);
+  assert.deepEqual(settled?.call, nextSupervisor.emittedDelegations[0]);
+  assert.equal(settled?.record.goal, adjustedGoal);
   assert.equal(second.messages.some(message => message.id === fact.id || message.text === fact.text), false);
   const before = readDelegationDeliveries(first.messages)[0].scope;
   const after = readDelegationDeliveries(second.messages).at(-1)!.scope;
@@ -279,12 +284,11 @@ test('Entry continue executes unfinished work in a fresh private scope', async (
   assert.equal(second.runSupervisorState.plan[0].id, first.runSupervisorState.plan[0].id);
   assert.equal(second.runSupervisorState.plan[0].status, 'completed');
   assert.equal(executor.inputs.length, 1);
-  // The executor's goal context is the plan goal carried by continue, not this
-  // run's continuation utterance.
+  // The delegation inherits the adopted Plan's calibrated goal.
   const briefing = executor.inputs[0].find(isDelegationBriefingMessage);
   assert.ok(briefing);
   const goalContext = briefing.text.slice(briefing.text.indexOf('<run_user_request'), briefing.text.indexOf('</run_user_request>'));
-  assert.ok(goalContext.includes(first.runSupervisorState.goal!));
+  assert.ok(goalContext.includes(adjustedGoal));
   assert.equal(goalContext.includes('Continue with verification.'), false);
   assert.equal(executor.inputs[0].some((message) => {
     const metadata = getAgentMessageMetadata(message);
@@ -350,12 +354,19 @@ test('Capability interrupt resumes the same pending tool call through a rebuilt 
   await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
   const paused = await graph.getState(options);
   const dispatched = readCapabilityCall(paused.values);
-  assert.ok(dispatched.id);
+  const [rawCall] = supervisor.emittedDelegations;
+  assert.equal(dispatched.id, rawCall.id);
+  assert.deepEqual(paused.values.runPendingDelegation, {
+    runId: paused.values.runId, taskId: paused.values.taskId, toolCallId: rawCall.id,
+    goal: task.objective, origin: { source: 'plan' },
+  });
   assert.equal(effects, 0);
   assert.equal(supervisor.inputs.length, 1);
   const output = await createOrchestratorGraph(graphConfig).invoke(new Command({ resume: { decisions: [{ reviewId: 'tool-review:check_repository:inner-check', selectedOptionId: 'approve' }] } }), options);
   assert.equal(effects, 1);
   assert.equal(supervisor.inputs.length, 2);
+  assert.equal(output.runPendingDelegation, null);
+  assert.deepEqual(readCapabilityExecutions(output.messages).map(pair => pair.call), [rawCall]);
   assert.equal(readDelegationDeliveries(output.messages).length, 1);
   assert.equal(supervisor.inputs[1].filter((message) => ToolMessage.isInstance(message)
     && message.name === 'delegate_capability').length, 1);
@@ -408,6 +419,7 @@ test('missing delivery checkpoints an error result, leaves the plan untouched an
   await graph.invoke(null, { ...options, interruptBefore: ['runSupervisor'] });
   const failed = await graph.getState(options);
   assert.deepEqual(failed.values.runSupervisorState, dispatched.values.runSupervisorState);
+  assert.equal(failed.values.runPendingDelegation, null);
   assert.equal(failed.values.runIterationCount, 1);
   assert.equal(failed.values.runTerminalError, null);
   assert.equal('sessionDelegationResults' in failed.values, false);
@@ -424,6 +436,18 @@ test('missing delivery checkpoints an error result, leaves the plan untouched an
   assert.equal(output.runSupervisorState.plan[0].status, 'completed');
   assert.equal(output.runIterationCount, 2);
   assert.equal(executor.inputs.length, 2);
+});
+
+test('a terminal Capability failure clears the private handoff without a result', async () => {
+  const { config } = setup();
+  const graph = createOrchestratorGraph({ ...config, models: { ...config.models, subagent: new ScriptedModel([]) } });
+  const options = { configurable: { thread_id: 'capability-terminal-cleanup', registry } };
+  await assert.rejects(graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options),
+    /Unexpected extra model invocation/);
+  const failed = await graph.getState(options);
+  assert.equal(failed.values.runTerminalError?.node, 'capability');
+  assert.equal(failed.values.runPendingDelegation, null);
+  assert.deepEqual(readCapabilityExecutions(failed.values.messages), []);
 });
 
 test('Supervisor restarts from the resolved goal and selects only history without an Entry routing label', async () => {
@@ -599,10 +623,9 @@ test('each task receives an independent execution and earlier results through To
       new AIMessage('Done.')],
   ]);
   const executor = new ScriptedModel([new AIMessage('Inspection evidence.'), new AIMessage('Compatibility evidence.')]);
-  const output = await createOrchestratorGraph({ ...config, models: { ...config.models, act: supervisor, subagent: executor } })
-    .invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), {
-      configurable: { thread_id: 'task-owned-delegations', registry },
-    });
+  const graph = createOrchestratorGraph({ ...config, models: { ...config.models, act: supervisor, subagent: executor } });
+  const options = { configurable: { thread_id: 'task-owned-delegations', registry } };
+  const output = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
   const executions = readCapabilityExecutions(output.messages);
   const [first, second] = output.runSupervisorState.plan;
   const [,, afterFirstReturn, beforeSecondDelegation] = supervisor.modelTurns;
@@ -628,10 +651,26 @@ test('each task receives an independent execution and earlier results through To
   }
   assert.deepEqual(executions.map(({ execution }) => execution.workItemId), [first.id, second.id]);
   assert.equal(new Set(executions.map(({ execution }) => execution.delegationId)).size, 2);
+  assert.deepEqual(supervisor.emittedDelegations.map(call => call.args), [first, second].map(({ id, capability, objective }) =>
+    ({ item: { id, capability, objective }, briefing: 'Execute the current objective.' })));
+  assert.deepEqual(executions.map(pair => pair.call), supervisor.emittedDelegations);
+  const transitions = [];
+  for await (const checkpoint of graph.getStateHistory(options)) {
+    if (checkpoint.next.includes('capability') || checkpoint.next.includes('delegationBoundary')) {
+      transitions.unshift(checkpoint.values.runPendingDelegation);
+    }
+  }
+  assert.deepEqual(transitions, supervisor.emittedDelegations.flatMap(({ id }) => [
+    { runId: output.runId, taskId: output.taskId, toolCallId: id, goal: task.objective, origin: { source: 'plan' } }, null,
+  ]));
+  assert.equal(output.runPendingDelegation, null);
   assert.equal(output.runSupervisorState.plan.some(task => 'delegation' in task), false);
   assert.equal(executor.inputs[1].some(message => getAgentMessageLane(message)?.startsWith('capability:')), false);
   assert.equal(output.messages.some(message => getAgentMessageLane(message)?.startsWith('capability:')), false);
   const lastInput = supervisor.inputs.at(-1)!;
+  const replayed = lastInput.flatMap(message => AIMessage.isInstance(message)
+    ? message.tool_calls?.filter(call => call.name === 'delegate_capability') ?? [] : []);
+  assert.deepEqual(replayed, supervisor.emittedDelegations);
   for (const evidence of ['Inspection evidence.', 'Compatibility evidence.']) {
     assert.equal(lastInput.filter(message => message.text.includes(evidence)).length, 1);
   }

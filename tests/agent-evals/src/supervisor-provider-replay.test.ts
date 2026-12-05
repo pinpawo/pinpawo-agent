@@ -4,12 +4,13 @@ import { createServer } from 'node:http';
 import { HumanMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { buildModel } from '../../../services/host/src/agent/agentModels';
-import { acceptanceGoal, currentSupervisorTask, runSupervisorStateSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
-import type { SelectedWork } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
+import { currentSupervisorTask, runSupervisorStateSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import type { DelegateCapabilityArgs } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
+import { materializeDelegation } from '../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 
 type ProviderCall = { id: string; type: 'function'; function: { name: string; arguments: string } };
@@ -34,7 +35,7 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   const receiptB = 'Published output receipt OUT-8902.';
   const briefA = 'Inspect the input and report its receipt.';
   const briefB = `Publish the receipt confirmed by the inspection. ${receiptA}`;
-  const emitted = new Map<string, SelectedWork>();
+  const emitted = new Map<string, DelegateCapabilityArgs>();
   const delegateAfter = (receiptId: string, callId: string, briefing: string) => (request: ProviderRequest) => {
     const receipt = request.messages.find(message => message.role === 'tool' && message.tool_call_id === receiptId);
     assert.ok(receipt, `missing confirmation: ${receiptId}`);
@@ -42,7 +43,7 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     const current = currentSupervisorTask(plan);
     assert.ok(current);
     const { id, capability, objective } = current;
-    const work: SelectedWork = { item: { id, capability, objective }, goal: acceptanceGoal(plan), briefing, origin: { source: 'plan' } };
+    const work: DelegateCapabilityArgs = { item: { id, capability, objective }, briefing };
     emitted.set(callId, work);
     return toolTurn(callId, 'delegate_capability', work);
   };
@@ -52,7 +53,12 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     delegateAfter('submit', 'delegate-a', briefA),
     reply(receiptA),
     toolTurn('review-a', 'review_current', { completed: true, reason: receiptA }),
-    delegateAfter('review-a', 'delegate-b', briefB),
+    (request: ProviderRequest) => {
+      const prior = request.messages.find(message => message.role === 'tool' && message.tool_call_id === 'delegate-a');
+      assert.ok(prior);
+      const delivery = JSON.parse(String(prior.content)).delivery.text;
+      return delegateAfter('review-a', 'delegate-b', `Publish the receipt confirmed by the inspection. ${delivery}`)(request);
+    },
     reply(receiptB),
     toolTurn('review-b', 'review_current', { completed: true, reason: receiptB }),
     reply(receiptB),
@@ -86,14 +92,17 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     name: capability, description: objective, uses: [], instructions: defineInstructionDocument({ content: objective }),
   })) });
   const graph = createOrchestratorGraph({ models: { act: model, answer: model, subagent: model }, checkpoint: new MemorySaver() });
-  const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(goal)]), {
+  const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Find the receipt and publish it.')]), {
     configurable: { thread_id: 'supervisor-provider-replay', registry }, signal: AbortSignal.timeout(15_000),
   });
   const supervisorRequests = requests.filter(request => request.tools?.some(tool => tool.function.name === 'delegate_capability'));
   for (const request of supervisorRequests) {
     const schema = request.tools!.find(tool => tool.function.name === 'delegate_capability')!.function.parameters;
-    assert.deepEqual(Object.keys(schema.properties).sort(), ['briefing', 'goal', 'item', 'origin']);
-    assert.deepEqual([...schema.required].sort(), ['briefing', 'goal', 'item', 'origin']);
+    assert.deepEqual(Object.keys(schema.properties).sort(), ['briefing', 'item']);
+    assert.deepEqual([...schema.required].sort(), ['briefing', 'item']);
+    const item = schema.properties.item as { properties: Record<string, unknown>; required: string[] };
+    assert.deepEqual(Object.keys(item.properties).sort(), ['capability', 'id', 'objective']);
+    assert.deepEqual([...item.required].sort(), ['capability', 'id', 'objective']);
     for (const message of request.messages) {
       for (const call of message.tool_calls ?? []) {
         if (call.function.name !== 'delegate_capability') continue;
@@ -125,8 +134,11 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   assert.equal(afterB[bIndex + 1].tool_call_id, 'delegate-b');
   assert.ok(JSON.stringify(afterB[bIndex + 1].content).includes(receiptB));
 
-  const publisherRequest = requests[6];
-  assert.ok(JSON.stringify(publisherRequest.messages).includes(briefB));
+  for (const [request, task, briefing] of [[requests[3], a.objective, briefA], [requests[6], b.objective, briefB]] as const) {
+    const handoff = materializeDelegation({ userRequest: goal, task, briefing });
+    assert.ok(request.messages.some(message => message.role === 'user' && message.content === handoff.text),
+      'Worker receives the confirmed task, briefing and trusted goal in its model input.');
+  }
   const executions = readCapabilityExecutions(result.messages);
   assert.deepEqual(executions.map(execution => [execution.call.id, execution.result.delivery?.text]), [
     ['delegate-a', receiptA], ['delegate-b', receiptB],
@@ -136,7 +148,9 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     const id = result.runSupervisorState.plan[index].id;
     const briefing = index === 0 ? briefA : briefB;
     assert.deepEqual(record.call.args, emitted.get(record.call.id!));
-    assert.deepEqual(record.call.args, { item: { ...item, id }, goal, origin: { source: 'plan' }, briefing });
+    assert.deepEqual(record.call.args, { item: { ...item, id }, briefing });
+    assert.equal(record.source, 'plan');
+    assert.equal(record.goal, goal);
     assert.equal(record.execution.workItemId, id);
   }
   assert.deepEqual(result.runSupervisorState.plan.map(item => item.status), ['completed', 'completed']);

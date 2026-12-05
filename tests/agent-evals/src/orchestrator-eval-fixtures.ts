@@ -31,10 +31,10 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
     const briefing = 'Execute the fixture plan item.';
     const request = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
       id: callId, name: 'delegate_capability', args: { item: { id: item.id, capability: item.capability, objective: item.objective },
-        goal, briefing, origin: { source: 'plan' } },
+        briefing },
     }] }), { ...metadata, source: 'supervisor' });
     input.messages.push(request, createCapabilityExecutionMessage({
-      callId,
+      callId, goal,
       execution: { workItemId: item.id, delegationId: id, capability: item.capability,
         task: item.objective, briefing },
       result: { status: 'returned', delivery: { id: `delivery:${id}`,

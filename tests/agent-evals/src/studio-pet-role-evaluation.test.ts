@@ -1,5 +1,5 @@
 import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
-import { selectedWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
+import { delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
@@ -181,7 +181,7 @@ test('Boundary uses a valid native delivery and can finish its own review despit
   const context = await loadStudioPetRoleContext('reviewer');
   const input = buildStudioPetBoundaryInput(testCase, context.catalog);
   const previousCall = (input.messages.find(message => AIMessage.isInstance(message)) as AIMessage).tool_calls![0]!;
-  assert.doesNotThrow(() => selectedWorkSchema.parse(previousCall.args));
+  assert.doesNotThrow(() => delegateCapabilitySchema.parse(previousCall.args));
   const records = readCapabilityExecutions(input.messages);
   assert.equal(records.length, 1);
   assert.equal(records[0]!.result.delivery?.text, delivery);
@@ -272,7 +272,7 @@ test('a rejected delegation followed by a reply is not counted as a successful h
   const model = new ScriptedModel([
     call('plan_request', { goal: 'Repair the authorized pagination defect.' }),
     call('delegate_capability', { item: { id: 'unconfirmed', capability: 'studio_execution', objective: 'Repair the authorized pagination defect.' },
-      goal: 'Repair the authorized pagination defect.', origin: { source: 'plan' }, briefing: 'Implement before a task has been planned.' }),
+      briefing: 'Implement before a task has been planned.' }),
     call('submit_work', { source: 'plan', tasks: [{ capability: 'studio_execution', objective: 'Repair the authorized pagination defect.' }] }),
     new AIMessage('Will implement.'),
   ]);

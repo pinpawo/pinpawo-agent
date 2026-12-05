@@ -7,7 +7,7 @@ import { createRejectedCapabilityExecutionMessage } from '../executionMessages';
 
 /** Root rechecks availability using the already validated execution origin. */
 export class CapabilityUnavailableError extends Error {
-  constructor(readonly workItemId: string, readonly origin: SelectedWork['origin']) {
+  constructor(readonly workItemId: string, readonly origin: SelectedWork['origin'], readonly goal: string) {
     super('Capability is no longer available.');
   }
 }
@@ -24,9 +24,11 @@ export function recoverCapabilityError(state: OrchestratorStateType, { error }: 
   const independent = error.origin.source === 'independent';
 
   return new Command({ goto: 'runSupervisor', update: {
+    runPendingDelegation: null,
     messages: [createRejectedCapabilityExecutionMessage({
       callId: call.id!,
       workItemId: error.workItemId,
+      goal: error.goal,
       content: independent ? error.message : planDecisionFeedback(plan, error.message),
       ...(independent ? { independent: true as const } : {}),
       metadata: { runId: state.runId, taskId: state.taskId },

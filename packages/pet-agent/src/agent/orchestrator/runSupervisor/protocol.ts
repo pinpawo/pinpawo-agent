@@ -69,13 +69,27 @@ export const submitWorkSchema = workItemInputSchema.extend({ briefing: briefingS
 export type SubmitWorkArgs = z.infer<typeof submitWorkSchema>;
 export type IndependentWork = WorkItem & { briefing: string };
 
-export const selectedWorkSchema = z.object({
+export const delegateCapabilitySchema = z.object({
   item: workItemSchema.describe('Copy the confirmed item. For a plan, select the first pending item.'),
-  goal: z.string().min(1).describe('Copy the current work goal. For a plan, use adjustedGoal when present, otherwise goal.'),
   briefing: briefingSchema,
-  origin: z.object({ source: z.enum(['plan', 'independent']).describe('The source of the confirmed work.') }).strict(),
 }).strict();
+export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;
+
+export const selectedWorkSchema = delegateCapabilitySchema.extend({
+  goal: z.string().min(1),
+  origin: z.object({ source: z.enum(['plan', 'independent']) }).strict(),
+});
 export type SelectedWork = z.infer<typeof selectedWorkSchema>;
+
+export const pendingDelegationSchema = selectedWorkSchema.pick({ goal: true, origin: true }).extend({
+  runId: z.string().min(1), taskId: z.string().min(1), toolCallId: z.string().min(1),
+});
+export type PendingDelegation = z.infer<typeof pendingDelegationSchema>;
+
+/** Accepted native calls in older checkpoints carry the trusted handoff in their args. */
+export function readLegacySelectedWork(args: unknown) {
+  return selectedWorkSchema.safeParse(args).data;
+}
 
 export const capabilityExecutionSnapshotSchema = z.object({
   workItemId: z.string().min(1),

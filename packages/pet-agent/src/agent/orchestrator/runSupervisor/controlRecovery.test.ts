@@ -9,7 +9,6 @@ import { compileAgentRegistry } from '../registry';
 import { defineInstructionDocument } from '../../../types/capability';
 import { workItemId } from './controlContext';
 import { planWorkForFixture } from './testing';
-import type { SelectedWork } from './protocol';
 import { readCapabilityExecutions } from '../executionMessages';
 
 class RecoveryModel extends BaseChatModel {
@@ -97,7 +96,7 @@ for (const { name, badArgs, field } of [
   { name: 'submit_work', badArgs: { ...planArgs, revision: { reason: 'Correct the plan.', currentTask: 'replace', taskId: 'external' } }, field: 'taskId' },
   { name: 'review_current', badArgs: { completed: 'yes', reason: 'Evidence returned.' }, field: 'completed' },
   { name: 'delegate_capability', badArgs: {
-    item: { ...task, id: 'test-item' }, goal: task.objective, origin: { source: 'plan' }, briefing: 123,
+    item: { ...task, id: 'test-item' }, briefing: 123,
   }, field: 'briefing' },
 ]) {
   test(`${name} reports invalid ${field} and correction executes exactly once`, async () => {
@@ -175,7 +174,7 @@ test('malformed and forged delegate calls are corrected before a single Supervis
   const copied = call('delegate_capability', { control: { name: 'execute_current', args: {} },
     execution: { workItemId: 'invented', capability: 'unauthorized' } }, 'copied-history');
   const flat = call('delegate_capability', { ...task, briefing: 'Inspect the repository.' }, 'flat-fields');
-  const forged: Array<[string, (work: SelectedWork) => SelectedWork]> = [
+  const forged: Array<[string, (work: ReturnType<typeof planWorkForFixture>) => Record<string, unknown>]> = [
     ['source', work => ({ ...work, origin: { source: 'independent' } })],
     ['id', work => ({ ...work, item: { ...work.item, id: 'invented' } })],
     ['capability', work => ({ ...work, item: { ...work.item, capability: 'unconfirmed' } })],
@@ -255,8 +254,7 @@ test('a fresh Entry rejects a plan revision and executes only the subsequently s
     new AIMessage('Inspection complete.'),
     call('submit_work', { source: 'plan', tasks: [followUp],
       revision: { reason: 'User asked for new work.', currentTask: 'replace' } }, 'revise-empty'),
-    call('delegate_capability', { item: { ...followUp, id: 'unconfirmed-item' }, goal: followUp.objective,
-      origin: { source: 'plan' }, briefing: 'Update the readme.' }, 'premature'),
+    call('delegate_capability', { item: { ...followUp, id: 'unconfirmed-item' }, briefing: 'Update the readme.' }, 'premature'),
     call('submit_work', { source: 'plan', tasks: [followUp] }, 'fresh-plan'),
     delegate('execute-follow-up', followUp, 'Update the readme.'),
     call('review_current', { completed: true, reason: 'Readme updated.' }, 'review-follow-up'),

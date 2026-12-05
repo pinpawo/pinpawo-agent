@@ -8,7 +8,7 @@
 及 [PR #799](https://github.com/pinpawo/pinpawo-agent/pull/799) 的提示职责与自主调整改动。
 
 Root 状态、Entry `continue`、Supervisor 消息交接、Capability 执行及 Host 计划投影已统一接入。
-不再保留独立 active delegation、continuation、pending call 或下一次执行临时槽。
+Supervisor 将一个已确认的工作项交给 Root。交接期间，Root 用私有的 `runPendingDelegation` 把执行目标和来源关联到这一次原生调用。
 
 ## 核心结构
 
@@ -55,9 +55,7 @@ type RunSupervisorState = {
 };
 ```
 
-不另设 `activeDelegation`、`proposal`、`pendingCall`、`nextAttempt`、`lastOutcome`
-或嵌套 `run` 容器。调用参数与已有事实能够推导的当前状态，不重复放进 state；实际执行的任务与执行身份作为
-返回 ToolMessage 的 artifact 保存，防止后续计划调整改变历史执行含义。
+原生调用携带工作项和 briefing。Root 的私有交接字段只保存本次调用身份、目标与来源，配对回执的 artifact 保存已结算的执行事实。
 
 删除独立 active delegation 不等于删除执行身份和进度。计划任务使用稳定 ID，以及
 `pending / completed / superseded` 业务进度，明确尚未验收、已验收或被替换。
@@ -83,7 +81,7 @@ delegation ID、调用 ID、交付引用仍用于执行校验与追溯，但不�
 | --- | --- |
 | 目标、计划、任务进度 | Root 的 `runSupervisorState` 保存，Supervisor 决策；保存后的状态可供后续运行参考 |
 | Supervisor 工作消息 | 使用 Root 消息存储并保持工作归属；每个新 run 重置工作视图，不继承上轮工作现场 |
-| delegation 调用及结果 | Root 消息与 checkpoint 保存，作为实际执行记录 |
+| delegation 调用及结果 | Root 消息与 checkpoint 保存原生调用和配对回执。交接期间的 `runPendingDelegation` 随原生审批恢复，结算后清空 |
 | Capability 内部消息 | LangGraph 子图 namespace/checkpoint 保存；不复制到 Root messages 或 Supervisor 计划 |
 | runId、traceId、预算、输入消费 | 复用 Root 必要运行字段；新 run 初始化，原生 interrupt 恢复时保留，不再复制一个 `runSupervisorState.run` |
 | 交付、产物、授权、运行出口 | 交付保存在工具结果中；产物索引、授权与运行出口复用必要字段，授权按当前 generation 校验，不由模型任意修改 |
@@ -178,11 +176,11 @@ Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 为 Plan、O
 `submit_work` 按来源接纳工作。
 
 - `submit_work({ source: 'plan', tasks })` 建立有序计划。修订本轮已采用的非空计划时，在同一调用中提供 `revision: { reason, currentTask, adjustedGoal? }`，`tasks` 列出调整后的剩余工作。委派时沿用首个待处理项的 ID、capability 和 objective，结合已有交付写本次 briefing。
-- `submit_work({ source: 'independent', capability, objective, briefing })` 准备一项独立工作。原生回执返回 ID、capability、objective、briefing，以及本次 goal 和 origin。委派时沿用回执确认的值。
+- `submit_work({ source: 'independent', capability, objective, briefing })` 准备一项独立工作。原生回执返回 ID、capability、objective 和 briefing。委派时沿用回执确认的工作项与完整 briefing。
 
-`source` 决定写入哪一条队列。普通提交同时带有两组合法工作字段时，只采用所选来源的字段。`revision` 专用于计划。`reason` 说明变更依据，`currentTask` 取 `keep` 或 `replace`，验收目标变化时才填写 `adjustedGoal`。工作项 ID 由运行时生成，`submit_work` 会拒绝模型填写的版本号或 ID。委派时，模型把已确认的 ID 放入 `item.id`。两种来源共用 `delegate_capability({ item, goal, briefing, origin })`。
+`source` 决定写入哪一条队列。普通提交同时带有两组合法工作字段时，只采用所选来源的字段。`revision` 专用于计划。`reason` 说明变更依据，`currentTask` 取 `keep` 或 `replace`，验收目标变化时才填写 `adjustedGoal`。工作项 ID 由运行时生成，`submit_work` 会拒绝模型填写的版本号或 ID。委派时，模型把已确认的 ID 放入 `item.id`。两种来源共用 `delegate_capability({ item, briefing })`，其中 `item` 包含 `id`、`capability` 和 `objective`。
 
-`tools/delegateCapabilityTool.ts` 返回 `Command.PARENT`，让 Root 的 `runtime/executeSelectedWorkTool.ts` 执行 `SelectedWork`，并用原调用 ID 提交结果。
+`tools/delegateCapabilityTool.ts` 返回 `Command.PARENT`，让 Root 的 `runtime/executeSelectedWorkTool.ts` 执行同一原生调用，并用原调用 ID 提交结果。
 `controlMiddleware` 负责串行约束和通用错误回执，`workMessages` 标注消息身份及可见范围。
 
 本次调整依据 [Studio E2E #803](https://github.com/pinpawo/pinpawo-agent/issues/803)：
@@ -192,7 +190,7 @@ Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 为 Plan、O
 | --- | --- |
 | `submit_work` | 创建或修订计划时返回更新后的计划，提交独立工作时返回带 ID 的工作项。执行由后续显式委派触发。 |
 | `review_current` | 验收当前计划项的交付或记录需要补做，返回更新后的计划。 |
-| `delegate_capability` | 按已接纳的工作核对模型填写的 item、goal 和 origin，独立工作还核对 briefing。校验通过后，Root 执行原生调用，用同一个 toolCallId 返回结果。 |
+| `delegate_capability` | 按已接纳的工作核对模型填写的 item，独立工作还核对 briefing。运行时从当前状态取得目标与来源，交给 Root 执行原生调用。 |
 | `capability_details` | 返回能力详情，继续模型循环 |
 
 控制工具均不使用 `returnDirect`。模型可以连续调整、验收，之后选择执行、提问或
@@ -224,9 +222,9 @@ Supervisor 每次进入时，`independentWork` 为空。它只保存最近一次
 内部工具读取最新 state 并通过 Command 更新它，在 ToolMessage 中返回计划事实供模型决策。
 这份 state 仅属于本次 invoke；不创建另一套持久会话、proposal 或 nextExecution 槽。
 
-模型发出的原生委派调用已经包含完整的 `SelectedWork`。Supervisor 按当前状态验证后，将该调用连同已发生的计划变更和披露提交给 Root。Root 根据执行时的能力目录和授权决定是否执行，用原调用 ID 返回结果。普通结果经同一结算边界回到 Supervisor。计划来源的交付可通过 `review_current` 验收，有后续工作时继续推进。独立工作保留旧计划，按本次结果回复或决定是否还需要执行。
+模型发出的原生委派调用只含 `item` 和 `briefing`。Supervisor 核对工作项后，通过同一个 `Command.PARENT` 将原调用和私有的 `runPendingDelegation = { runId, taskId, toolCallId, goal, origin }` 一并交给 Root。计划工作的 `goal` 取当前验收目标，修订后优先取 `adjustedGoal`。独立工作的 `goal` 取本次请求。两类工作的 `origin.source` 均由已接纳的工作决定。Root 根据执行时的能力目录和授权决定是否执行，用原调用 ID 返回结果。普通结果经同一结算边界回到 Supervisor。计划来源的交付可通过 `review_current` 验收，有后续工作时继续推进。独立工作保留旧计划，按本次结果回复或决定是否还需要执行。
 
-`submit_work` 接受工作时由运行时生成稳定的项 ID，交接时是 `SelectedWork.item.id`，回执里是 `workItemId`。同一计划项补做沿用工作项 ID，每次委派各有自己的原生 `toolCallId`。压缩按工作项 ID 保留所需证据，调用与回执仍用 `toolCallId` 配对。
+`submit_work` 接受工作时由运行时生成稳定的项 ID，交接时是 `item.id`，回执里是 `workItemId`。同一计划项补做沿用工作项 ID，每次委派各有自己的原生 `toolCallId`。压缩按工作项 ID 保留所需证据，调用与回执仍用 `toolCallId` 配对。
 
 ```text
 Supervisor: review_current → ToolMessage(更新后的计划)
@@ -248,7 +246,9 @@ Root:      原生 Command 提交最终计划 + 消息
 Root 提交后沿用现有 checkpoint / Capability interrupt 恢复，不重放已提交的执行副作用。
 delegation 交接只接受 delegate_capability 协议，回复只读取 Supervisor 的自然 AIMessage。
 Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后的会话与 v6 隔离，旧目录保留在原处。
-当前协议内的原生 interrupt、checkpoint 恢复和执行去重继续保留。
+原生审批暂停时，checkpoint 保留这次调用和私有交接字段。恢复时，Root 对齐 `runId`、`taskId` 和 `toolCallId` 后继续同一次执行。结算时，结果 artifact 记录 `goal`，并沿用 `independent` 标记区分工作来源，同时清空私有交接字段。原有 v7 checkpoint 中由 Supervisor 已接纳的旧四字段调用仍可读取和恢复。新模型调用遵守两字段契约。
+
+执行前拒绝和终止错误也清空交接字段。外层取消如果打断了结算，Host 仍只恢复已经存在的原生审批。新 run 经 Entry 开始时会重置该字段。
 
 ### 提示与动态上下文
 
@@ -260,20 +260,18 @@ Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后�
 
 例如，继续「核对 12 笔付款」时，说明已有一份待验收的交付。Worker 刚返回时，说明这份交付来自本次委派。交付正文、附件以及执行前拒绝或执行后无交付的事实均以原回执为准。计划为空、旧计划尚未采用或独立工作返回时，模型沿用已有消息和原生回执。
 
-进度说明和委派所需的工作项信息分别提供。模型可从计划回执读取当前项。如果可见历史缺少与当前计划一致的回执，运行时单独提供首个待处理项的 `item`、当前验收目标 `goal` 及 `origin`。修订过目标时，`goal` 取 `adjustedGoal`。独立工作的同类信息来自 `submit_work` 的确认回执。
+进度说明和委派所需的工作项信息分别提供。模型可从计划回执读取当前项。如果可见历史缺少与当前计划一致的回执，运行时单独提供首个待处理项的 `item`。独立工作的同类信息来自 `submit_work` 的确认回执。
 
 例如，模型为「核对 12 笔付款」发出的 `delegate_capability` 调用可包含以下参数，其中 ID 来自已接纳的计划项。
 
 ```json
 {
   "item": { "id": "work-7", "capability": "general", "objective": "核对 12 笔付款" },
-  "goal": "核实本月付款差异",
-  "briefing": "按发票号核对，列出差异。",
-  "origin": { "source": "plan" }
+  "briefing": "按发票号核对，列出差异。"
 }
 ```
 
-Supervisor 验证参数后，Root 执行同一个 AIMessage 中的同一调用。模型历史和 checkpoint 中的委派参数都遵守这份 `SelectedWork` 契约，并保留消息 ID、调用 ID 和模型提供方的推理内容。执行结果是按调用 ID 配对的原生 `ToolMessage`。[委派校验与交接](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool.ts)
+Supervisor 验证参数后，Root 执行同一个 AIMessage 中的同一调用。新调用的参数在模型请求、Root 历史及 checkpoint 中都保持 `{ item, briefing }`。已有 checkpoint 中的旧四字段调用在回放给 Supervisor 模型时只展示这两个字段。调用与结果继续使用原生工具调用 ID 配对。[委派校验与交接](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool.ts)
 
 本地适配器测试使用模拟流式响应，检查计划从 A 推进到 B 时的实际请求、委派参数与配对回执。Mac mini 上的真实模型表现需另行验证。[适配器回归测试](../../../tests/agent-evals/src/supervisor-provider-replay.test.ts)
 

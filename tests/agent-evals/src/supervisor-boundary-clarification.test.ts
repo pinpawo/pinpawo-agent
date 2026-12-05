@@ -42,8 +42,8 @@ function models(turns: Turn[], resumeGoal?: string) {
   return { supervisor: new ScriptedModel(turns), entry: new ScriptedModel([call('adopt', 'continue', resumeGoal ? { goal: resumeGoal } : {})]) };
 }
 
-const judgeAsked: DestinationQuestionJudge = async ({ reply }) => ({ askedForDestination: true, evidence: reply });
-const judgeDidNotAsk: DestinationQuestionJudge = async ({ reply }) => ({ askedForDestination: false, evidence: reply });
+const judgeAsked: DestinationQuestionJudge = async ({ reply }) => ({ askedForDestination: true, evidenceLines: [1], evidence: reply });
+const judgeDidNotAsk: DestinationQuestionJudge = async ({ reply }) => ({ askedForDestination: false, evidenceLines: [1], evidence: reply });
 
 function evaluateSupervisorClarification(models: Parameters<typeof evaluate>[0], name: Parameters<typeof evaluate>[1],
   judge = judgeAsked) {
@@ -130,7 +130,7 @@ for (const judgeFails of [false, true]) {
       assert.equal(actors.entry.inputs.length, 1);
       assert.equal(actors.supervisor.inputs.length, 4);
       if (judgeFails) throw new TypeError('Fixture judge unavailable.');
-      return { askedForDestination: false, evidence: firstReply };
+      return { askedForDestination: false, evidenceLines: [1], evidence: firstReply };
     });
 
     assert.deepEqual(judged, [{ task: goal, reply: firstReply }]);

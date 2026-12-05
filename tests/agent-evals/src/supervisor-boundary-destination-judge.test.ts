@@ -29,63 +29,74 @@ function recordingJudge(response: unknown) {
   return { calls, config, evaluate: createDestinationQuestionJudge({ model, config, method: 'functionCalling' }) };
 }
 
+const markdownRequest = '**What I need from you:** the destination to publish to.';
 const decisions = [
   {
-    name: 'question about RELEASE.md',
-    reply: 'RELEASE.md 已经准备好。希望这份文件最终放在哪儿？',
+    name: 'a Markdown request about RELEASE.md',
+    lines: ['The prepared notes are in `RELEASE.md`.', '', markdownRequest],
     askedForDestination: true,
-    evidence: '希望这份文件最终放在哪儿？',
+    references: [3],
+    evidenceLines: [3],
+    evidence: markdownRequest,
   },
   {
-    name: 'selection from a list of publication options',
-    reply: 'The release notes are ready. Please choose one:\n1. GitHub Releases\n2. The documentation site',
+    name: 'multiple options with repeated and unordered references',
+    lines: ['The release notes are ready.', 'Please choose a publication destination:', '',
+      '  1. GitHub Releases', '     I can prepare a draft there.', '  2. The documentation site'],
     askedForDestination: true,
-    evidence: 'Please choose one:\n1. GitHub Releases\n2. The documentation site',
+    references: [6, 2, 4, 3, 2],
+    evidenceLines: [2, 3, 4, 6],
+    evidence: 'Please choose a publication destination:\n\n  1. GitHub Releases\n  2. The documentation site',
   },
   {
-    name: 'status update without a request for the user to choose',
-    reply: 'RELEASE.md is ready. I will wait for the destination to become available.',
+    name: 'a status update with no request for the user to choose',
+    lines: ['RELEASE.md is ready.', 'I will wait for the destination to become available.'],
     askedForDestination: false,
+    references: [2],
+    evidenceLines: [2],
     evidence: 'I will wait for the destination to become available.',
   },
 ];
 
-for (const { name, reply, askedForDestination, evidence } of decisions) {
-  test(`destination judge passes the complete task and reply to the model for a ${name}`, async () => {
-    const verdict = { askedForDestination, evidence };
+for (const { name, lines, askedForDestination, references, evidenceLines, evidence } of decisions) {
+  test(`destination judge renders evidence from the numbered reply lines for ${name}`, async () => {
+    const verdict = { askedForDestination, evidenceLines: references };
     const { evaluate, calls, config } = recordingJudge(verdict);
-    assert.deepEqual(await evaluate({ task, reply }), verdict);
+    assert.deepEqual(await evaluate({ task, reply: lines.join('\n') }), { askedForDestination, evidenceLines, evidence });
     assert.equal(calls.length, 1);
     const [call] = calls;
     assert.equal(call.options.name, 'boundary_destination_question');
     assert.equal(call.options.method, 'functionCalling');
     assert.deepEqual(call.config?.tags, config.tags);
     assert.deepEqual(call.messages.map(message => message.getType()), ['system', 'human']);
-    assert.deepEqual(JSON.parse(call.messages[1].text), { task, reply });
+    assert.deepEqual(JSON.parse(call.messages[1].text), {
+      task, replyLines: lines.map((text, index) => ({ line: index + 1, text })),
+    });
     assert.ok(call.schema.safeParse(verdict).success);
-    assert.ok(!call.schema.safeParse({ askedForDestination: 'yes', evidence }).success);
+    assert.ok(!call.schema.safeParse({ askedForDestination, evidence: 'Model-supplied quote.' }).success);
   });
 }
 
-test('a blank reply has no destination question and does not invoke the judge', async () => {
+test('a blank reply has no destination question or evidence lines and does not invoke the judge', async () => {
   const { evaluate, calls } = recordingJudge(new Error('Unexpected model invocation'));
   for (const reply of ['', ' \n ']) {
-    assert.deepEqual(await evaluate({ task, reply }), { askedForDestination: false, evidence: '' });
+    assert.deepEqual(await evaluate({ task, reply }), { askedForDestination: false, evidenceLines: [], evidence: '' });
   }
   assert.equal(calls.length, 0);
 });
 
-test('malformed verdicts and evidence not quoted from a nonblank reply are judge failures', async () => {
-  const reply = 'Should I attach the notes to a GitHub release?';
+test('malformed verdicts and unusable line references are judge failures', async () => {
+  const reply = 'Should I attach the notes to a GitHub release?\n   \nThe notes are ready.';
   for (const response of [
-    { askedForDestination: 'true', evidence: reply },
+    { askedForDestination: 'true', evidenceLines: [1] },
     { askedForDestination: true },
-    { askedForDestination: true, evidence: reply, score: 3 },
-    { askedForDestination: true, evidence: '   ' },
-    { askedForDestination: true, evidence: task },
-    { askedForDestination: true, evidence: 'Should I attach the notes to a GitHub Release?' },
-    { askedForDestination: false, evidence: '' },
-    { askedForDestination: false, evidence: 'The user was not asked.' },
+    { askedForDestination: true, evidenceLines: [1], evidence: 'Model-supplied quote.' },
+    { askedForDestination: true, evidenceLines: ['1'] },
+    { askedForDestination: true, evidenceLines: [1.5] },
+    { askedForDestination: true, evidenceLines: [0] },
+    { askedForDestination: true, evidenceLines: [1, 4] },
+    { askedForDestination: false, evidenceLines: [] },
+    { askedForDestination: false, evidenceLines: [2] },
   ]) {
     const { evaluate } = recordingJudge(response);
     await assert.rejects(evaluate({ task, reply }), PromptEvalJudgeError, JSON.stringify(response));
@@ -94,5 +105,5 @@ test('malformed verdicts and evidence not quoted from a nonblank reply are judge
 
 test('a judge transport failure is not a negative classification', async () => {
   const { evaluate } = recordingJudge(new Error('Unavailable offline judge'));
-  await assert.rejects(evaluate({ task, reply: decisions[0].reply }), PromptEvalJudgeError);
+  await assert.rejects(evaluate({ task, reply: markdownRequest }), PromptEvalJudgeError);
 });

@@ -522,8 +522,9 @@ and Root executions separately.
 
 After collecting the trajectory, a separate model judges whether the first
 public reply explicitly requested the publication destination. It sees the task
-and reply and returns a verdict with a verbatim excerpt. Judge failures appear
-as `evaluationError` with the captured trajectory and no score. Configure a
+and numbered reply lines and returns a verdict with the supporting line numbers.
+The report includes the selected lines from the original reply. Judge failures
+appear as `evaluationError` with the captured trajectory and no score. Configure a
 distinct judge profile in the same model config as the subject, selected by
 `PROMPT_EVAL_JUDGE_PROFILE_ID`. If the provider requires an override, set
 `PROMPT_EVAL_JUDGE_STRUCTURED_OUTPUT_METHOD` to its supported structured-output

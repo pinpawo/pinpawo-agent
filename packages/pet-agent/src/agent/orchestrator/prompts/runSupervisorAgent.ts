@@ -70,7 +70,7 @@ export function buildRunSupervisorTurnInput(input: RunSupervisorInput) {
     : 'The current goal suggests an independent task. Decide whether to submit work or reply.');
   const turnContext = xmlTextBlock('invocation', input.mode === 'entry'
     ? 'This run starts with an empty plan. Prefer a plan when the current request needs separately accepted items. Use earlier deliveries as context. Ask the user directly when only they can supply missing information, a choice or an authorization. Preserve established requirements unless the user requests a change.'
-    : 'Keep the goal and its authorization scope. Adjust pending work, and calibrate adjustedGoal within that scope, when the latest user message or execution evidence warrants it. Ask the user before going beyond the goal.');
+    : 'When only the user can supply information needed to proceed, ask them directly and keep the unfinished work.');
   // Entry always starts from an empty plan (plan_request clears it), so only a
   // boundary has plan facts to show.
   return RUN_SUPERVISOR_TURN_PROMPT.render({

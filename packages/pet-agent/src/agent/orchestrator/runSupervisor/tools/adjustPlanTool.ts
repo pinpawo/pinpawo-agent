@@ -1,7 +1,7 @@
 import { ToolMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command } from '@langchain/langgraph';
-import { adjustPlan, adjustPlanSchema } from '../adjustPlan';
+import { adjustPlan, adjustPlanSchema } from './submitWorkTool';
 import { SupervisorDecisionError, type SupervisorControlContext } from '../controlContext';
 import type { SupervisorAgentState } from '../state';
 

@@ -4,10 +4,9 @@ import test from 'node:test';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { getAgentMessageMetadata, setAgentMessageMetadata, queryAgentMessages } from '../../messages';
-import { submitPlan } from './tools/submitWorkTool';
+import { adjustPlan, submitPlan } from './tools/submitWorkTool';
 import { reviewCurrent } from './tools/reviewCurrentTool';
 import { acceptanceGoal } from './state';
-import { adjustPlan } from './adjustPlan';
 import { planDelegationContext, delegationMessages } from './tools/delegateCapabilityTool';
 import { executionForFixture } from './testingExecution';
 

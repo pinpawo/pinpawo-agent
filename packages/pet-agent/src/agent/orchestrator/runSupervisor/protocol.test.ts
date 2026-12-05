@@ -5,7 +5,7 @@ import {
   MAX_OBJECTIVE_CHARS, capabilityExecutionSnapshotSchema, delegateCapabilitySchema,
   submitWorkSchema,
 } from './protocol';
-import { adjustPlanSchema } from './adjustPlan';
+import { adjustPlanSchema } from './tools/submitWorkTool';
 import { reviewCurrentSchema } from './tools/reviewCurrentTool';
 
 test('control schemas describe plan, review, adjustment and explicit execution without persisted dispatch state', () => {

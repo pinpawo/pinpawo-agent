@@ -96,7 +96,7 @@ Capability。每次调用前，根据已有交付写出本次 briefing：只披�
 
 不设置 Capability initial/continue 模式，不自动拼接 review feedback，不保存或回放
 第二份内部消息。review_current 记录计划验收；相关调用及工具结果已在 Supervisor
-工作历史中，下一次 briefing 由模型自己生成。adjust_plan 的 currentTask=keep/replace
+工作历史中，下一次 briefing 由模型自己生成。修订计划时，`revision.currentTask` 的 `keep` / `replace`
 只决定是否保留计划项身份与验收依据，不决定是否恢复子图执行上下文。
 
 lane 表达消息归属，LangGraph namespace/checkpoint 承担子图现场与原生 interrupt
@@ -173,14 +173,14 @@ Entry/Boundary 的校验以计划事实为准，不依赖旧 active delegation �
 
 ### 工具职责
 
-Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 为 Plan、Once 及回程注册同样的五个工具。入口提供的工作模式是提示。工作来源由本次已接纳的工作决定，模型根据目标、当前事实和工具回执选择下一步。
+Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 为 Plan、Once 及回程注册同样的四个工具。入口提供的工作模式是提示。工作来源由本次已接纳的工作决定，模型根据目标、当前事实和工具回执选择下一步。
 
-`submit_work` 接受两种参数：
+`submit_work` 按来源接纳工作。
 
-- `submit_work({ source: 'plan', tasks })` 建立有序计划。模型从首个待处理项取 capability 和 objective，结合已有交付写本次 briefing。
+- `submit_work({ source: 'plan', tasks })` 建立有序计划。修订本轮已采用的非空计划时，在同一调用中提供 `revision: { reason, currentTask, adjustedGoal? }`，`tasks` 列出调整后的剩余工作。委派时取首个待处理项的 capability 和 objective，结合已有交付写本次 briefing。
 - `submit_work({ source: 'independent', capability, objective, briefing })` 准备一项独立工作。委派时直接沿用回执确认的三个字段。
 
-`source` 决定写入哪一条队列。同时提供两组合法字段时，只采用所选来源的字段。两种来源都调用 `delegate_capability({ capability, objective, briefing })`。
+`source` 决定写入哪一条队列。普通提交同时带有两组合法工作字段时，只采用所选来源的字段。`revision` 专用于计划。`reason` 说明变更依据，`currentTask` 取 `keep` 或 `replace`，验收目标变化时才填写 `adjustedGoal`。工作项 ID 由运行时生成，模型提交的版本号或 ID 会触发参数错误。两种来源都调用 `delegate_capability({ capability, objective, briefing })`。
 
 `tools/delegateCapabilityTool.ts` 返回 `Command.PARENT`，让 Root 的 `runtime/executeSelectedWorkTool.ts` 执行 `SelectedWork`，并用原调用 ID 提交结果。
 `controlMiddleware` 负责串行约束和通用错误回执，`workMessages` 标注消息身份及可见范围。
@@ -190,9 +190,8 @@ Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 为 Plan、O
 
 | 工具 | 含义与返回 |
 | --- | --- |
-| `submit_work` | 按 `source` 提交计划或独立工作，分别返回计划事实或带 ID 的独立项。执行由后续显式委派触发。 |
+| `submit_work` | 创建或修订计划时返回更新后的计划，提交独立工作时返回带 ID 的工作项。执行由后续显式委派触发。 |
 | `review_current` | 验收当前计划项的交付或记录需要补做，返回更新后的计划。 |
-| `adjust_plan` | 调整当前计划的剩余工作，保留已完成进度并返回计划事实。 |
 | `delegate_capability` | 核对调用参数与当前计划项或已提交的独立工作，附上工作项 ID、目标和来源，随原生调用交给 Root。Root 按参数执行，用同一个 toolCallId 返回结果。 |
 | `capability_details` | 返回能力详情，继续模型循环 |
 
@@ -201,9 +200,8 @@ Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 为 Plan、O
 参数错误返回 Supervisor 自纠，不启动 Capability。
 
 Supervisor 优先沿用适用的现有计划，非必要不重排。未完成原因通过 `review_current(false)` 记录，下一次 briefing 由 Supervisor 自行准备；只有新要求
-或具体证据表明原安排不适用、能力选错或存在遗漏时，才决定最小调整。`adjust_plan.tasks`
-只列剩余工作，运行时自动保留已完成事项。保留当前计划项和验收依据使用 keep；replace
-不携带旧交付作为新任务的验收依据。这是模型职责与工具语义，不新增强制路由或重排次数限制。
+或具体证据表明原安排不适用、能力选错或存在遗漏时，才决定最小调整。修订会保留已完成事项。
+`keep` 时，`tasks` 首项沿用当前项的 ID、能力与验收依据，可以更新 objective。`replace` 为新项分配 ID，后续按新项的交付验收。
 
 工具自身校验参数，`wrapToolCall` 把框架抛出的参数解析错误转换为匹配 call ID 的
 `status: error` ToolMessage，保留详细校验信息；不在 `afterModel` 重复校验或手动跳转。
@@ -220,7 +218,7 @@ schema 与业务约束校验。无交付验收、非法能力等可纠正的决�
 
 ### 工具状态与 Root 提交
 
-继续已接纳的计划时，从 Root 传入的计划推进第一项待处理的工作。Once 从尚未采用计划的工作现场开始，Root 保留旧计划及其进度。停放中的计划仍有待处理项时，`submit_work` 的计划分支返回错误；否则可以建立新计划。验收和调整只作用于本次已采用的计划。
+继续已接纳的计划时，从 Root 传入的计划推进第一项待处理的工作。Once 从尚未采用计划的工作现场开始，Root 保留旧计划及其进度。停放中的计划仍有待处理项时，创建新计划会返回错误。修订和验收只作用于本次已采用的计划。尝试修订时没有已采用的非空计划、独立提交带有 `revision` 或修订参数非法时，`submit_work` 返回与本次调用 ID 配对的错误回执，原计划及待委派的独立项均保留。
 
 Supervisor 每次进入时，`independentWork` 为空。它只保存最近一次成功提交的独立项及其完整 briefing。交给 Root 之前，新的独立提交会替换原项，包括它的工作项 ID。提交校验失败时，原项仍可委派。计划工具保留当前独立项。Supervisor 委派时使用最新确认的三个字段，执行结果返回后，待执行位置重新为空。提交调用与回执保留在当前 run 的 Supervisor 私有消息中。
 内部工具读取最新 state 并通过 Command 更新它，在 ToolMessage 中返回计划事实供模型决策。
@@ -276,7 +274,7 @@ Supervisor 据此判断进展及下一步，执行细节由 Capability 与工具
 ### 验收
 
 - review 最后一项后模型自然回复：计划完成、一个最终主会话回复、Capability 不再执行。
-- submit/adjust/review 后均能再次调用模型；仅 delegate_capability 产生 delegation。
+- 创建计划、修订计划或验收后均能再次调用模型。仅 `delegate_capability` 产生 delegation。
 - review 后继续执行、调整后执行、仍有 pending 任务时提问，均保持正确状态。
 - 两种提交使用同一个工具。已接纳的来源决定交接与验收，停放的计划和待委派的独立项在各自边界保留。
 - 多次工具调用的状态一致，原生调用配对、去重与暂停恢复保持有效。
@@ -335,6 +333,7 @@ messages 的摘要或保留选择。Capability 消息压缩留在子图的 names
 - 新 run 重置 Supervisor 工作视图，但 Entry Answer 仍能参考业务状态和主会话结果；
   原生 interrupt 保留原身份、预算与调用现场。
 - A 已验收、B 待执行时能够继续或调整，不依赖独立 active delegation，不重复验收或提交计划。
+- 修订通过 `submit_work` 的 Plan 参数验证。运行图测试检查保留或替换当前项后的身份与验收依据，并检查缺少已采用计划、修订参数非法时的错误回执。
 - 主会话执行记录、Supervisor 工作消息、Capability 子图消息的可见边界正确，
   不自动继承旧 run 私有现场，不生成 Announce XML。
 - 交接提交、执行前后 checkpoint、审核拒绝、暂停、取消、失败及无执行分支正确；
@@ -359,6 +358,8 @@ messages 的摘要或保留选择。Capability 消息压缩留在子图的 names
 本文不设计并行调度、独立存储、快照采用协议或额外外部工具节点层。
 已完成迁移清单、旧协议和阶段性测试结果不再内嵌，见
 [历史版本](https://github.com/pinpawo/pinpawo-agent/blob/c6f55ee196f00849fe8b9565eaa5bb4aaa6444cf/docs/design/agent-runtime/run-scoped-supervisor-session.md)。
+
+下文是早期实现和验证记录。工具名、参数及真实模型评估结果对应各自记录的版本。#1131 当前绑定的四个工具见上文「工具职责」。
 
 ## 遗留项（2026-09-12 核对）
 

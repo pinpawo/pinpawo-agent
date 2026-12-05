@@ -11,7 +11,8 @@ import { setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/m
 /** Read the original model decision, not the programmatically derived execution call. */
 export function readSupervisorDecision(result: RunSupervisorResult) {
   const message = result.messages.filter((message) => AIMessage.isInstance(message)
-    && message.tool_calls?.some((call) => isSupervisorControlTool(call.name) && call.name !== 'delegate_capability')).at(-1) as AIMessage | undefined;
+    && message.tool_calls?.some((call) => call.name === 'adjust_plan'
+      || (isSupervisorControlTool(call.name) && call.name !== 'delegate_capability'))).at(-1) as AIMessage | undefined;
   const call = message?.tool_calls?.[0];
   if (!call) {
     if (supervisorReply(result) !== undefined) return { reply: supervisorReply(result), name: undefined };

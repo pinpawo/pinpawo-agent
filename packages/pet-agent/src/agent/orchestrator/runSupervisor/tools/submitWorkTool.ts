@@ -1,10 +1,9 @@
 import { ToolMessage } from '@langchain/core/messages';
 import { tool, type StructuredToolInterface, type ToolRuntime } from '@langchain/core/tools';
 import { Command } from '@langchain/langgraph';
-import { z } from 'zod';
 import { executionsForPlanItem } from '../../executionMessages';
 import { SupervisorDecisionError, workItemId, type SupervisorControlContext } from '../controlContext';
-import { submitWorkSchema, workItemInputSchema, type WorkItemInput } from '../protocol';
+import { submitWorkSchema, type PlanRevision, type SubmitWorkArgs, type WorkItemInput } from '../protocol';
 import { currentSupervisorTask, planGoal, type RunSupervisorState, type SupervisorAgentState } from '../state';
 
 export function createSubmitWorkTool(context: SupervisorControlContext): StructuredToolInterface {
@@ -13,7 +12,7 @@ export function createSubmitWorkTool(context: SupervisorControlContext): Structu
       name: 'submit_work', tool_call_id: runtime.toolCallId, content: JSON.stringify(payload),
     });
     if (args.source === 'plan') {
-      const plan = submitPlan(context, args, runtime.toolCallId, runtime.state.runSupervisorState);
+      const plan = submitWorkPlan(context, args, runtime.toolCallId, runtime.state.runSupervisorState);
       return new Command({ update: { runSupervisorState: plan, messages: [confirmation({ plan })] } });
     }
     if (!context.allowedCapabilityNames.includes(args.capability)) {
@@ -24,43 +23,43 @@ export function createSubmitWorkTool(context: SupervisorControlContext): Structu
     return new Command({ update: { independentWork: work, messages: [confirmation(work)] } });
   }, {
     name: 'submit_work', schema: submitWorkSchema, verboseParsingErrors: true,
-    description: 'Prepare an ordered plan or a single independent work item for the current goal.',
+    description: 'Prepare work for delegation. Create or revise an ordered plan, or prepare a single independent work item.',
   });
 }
 
-export function submitPlan(
+export function submitWorkPlan(
+  context: SupervisorControlContext,
+  args: Extract<SubmitWorkArgs, { source: 'plan' }>,
+  callId: string,
+  activePlan: RunSupervisorState | null,
+): RunSupervisorState {
+  if (!args.revision) return submitPlan(context, args, callId, activePlan);
+  if (!activePlan || activePlan.runId !== context.runId || !activePlan.plan.length) {
+    throw new SupervisorDecisionError('There is no active plan to revise. To create a plan, submit tasks without a revision.');
+  }
+  return adjustPlan({ ...context, state: activePlan }, { ...args.revision, tasks: args.tasks }, callId);
+}
+
+function submitPlan(
   context: SupervisorControlContext,
   args: { tasks: WorkItemInput[] },
   callId: string,
-  activePlan: RunSupervisorState | null = context.state,
+  activePlan: RunSupervisorState | null,
 ): RunSupervisorState {
   if (args.tasks.some(task => !context.allowedCapabilityNames.includes(task.capability))) {
     throw new SupervisorDecisionError('Plan selects a capability outside the current catalog.');
   }
   if (currentSupervisorTask(activePlan ?? context.state)) {
-    throw new SupervisorDecisionError('The saved plan has unfinished work. To change an active plan, use adjust_plan.');
+    throw new SupervisorDecisionError('The saved plan has unfinished work. To change an active plan, submit a revision.');
   }
   return { runId: context.runId, goal: activePlan?.goal ?? context.userRequest, plan: args.tasks.map((task, index) => ({
     ...task, id: workItemId(context.runId, callId, index), status: 'pending',
   })) };
 }
 
-export const adjustPlanSchema = z.object({
-  adjustedGoal: z.string().trim().min(1).max(4_000).optional()
-    .describe('An updated acceptance target within the authorized goal, when warranted by execution evidence. Omit to keep the existing target.'),
-  reason: z.string().trim().min(1).max(2_000)
-    .describe('The execution evidence or new user requirement that justifies the change, and the change needed.'),
-  currentTask: z.enum(['keep', 'replace'])
-    .describe('"keep" retains the current item, its Capability, and its deliveries while allowing its objective to change. "replace" starts a new item with its own acceptance evidence.'),
-  tasks: z.array(workItemInputSchema).min(1).max(24)
-    .describe('The remaining items in execution order. With "keep", list the revised current item first. Completed items are retained.'),
-}).strict();
-
-export type AdjustPlanArgs = z.infer<typeof adjustPlanSchema>;
-
-export function adjustPlan(
+function adjustPlan(
   context: SupervisorControlContext,
-  args: AdjustPlanArgs,
+  args: PlanRevision & { tasks: WorkItemInput[] },
   callId: string,
 ): RunSupervisorState {
   if (args.tasks.some(task => !context.allowedCapabilityNames.includes(task.capability))) {

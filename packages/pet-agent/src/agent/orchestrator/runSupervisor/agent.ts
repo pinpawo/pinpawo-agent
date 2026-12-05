@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { createSupervisorControlValidationMiddleware } from './controlMiddleware';
 import { createReviewCurrentTool } from './tools/reviewCurrentTool';
-import { createAdjustPlanTool } from './tools/adjustPlanTool';
 import { createDelegateCapabilityTool } from './tools/delegateCapabilityTool';
 import { createSubmitWorkTool } from './tools/submitWorkTool';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
@@ -70,7 +69,7 @@ export function createRunSupervisorAgent(params: {
         model: params.model,
         tools: [
           createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames }),
-          createSubmitWorkTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context),
+          createSubmitWorkTool(context), createReviewCurrentTool(context),
           createDelegateCapabilityTool(input, agentMessages.length),
         ],
         systemPrompt: buildRunSupervisorAgentSystemPrompt(),

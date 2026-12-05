@@ -69,9 +69,18 @@ test('unknown tools, unsafe schemas, images, attachments, URLs and encoded crede
   const badTool = (name: string) => ({ ...lookup(), function: { ...lookup().function, name } });
   const unsafeSchema = lookup();
   unsafeSchema.function.parameters.properties = { command: { type: 'string', const: 'cobalt' } } as never;
+  const tasks = [{ capability: 'general', objective: 'Read the record.' }];
+  const revision = { reason: 'Use the updated record.', currentTask: 'keep' };
   const cases: unknown[] = [
-    ...['run_shell', 'read_file', 'http_get', 'browser', 'transfer_to_parent', 'unknown_tool'].map(name => ({ ...request(), tools: [badTool(name)] })),
-    ...[{ tasks: [] }, { source: 'plan', tasks: [], briefing: 'unused' }, { source: 'independent', tasks: [] }].map(args => ({
+    ...['run_shell', 'read_file', 'http_get', 'browser', 'transfer_to_parent', 'unknown_tool', 'adjust_plan'].map(name => ({ ...request(), tools: [badTool(name)] })),
+    ...[{ tasks: [] }, { source: 'plan', tasks: [], briefing: 'unused' }, { source: 'independent', tasks: [] },
+      { source: 'independent', ...tasks[0], briefing: 'Return its receipt.', revision },
+      { source: 'plan', tasks, reason: 'Use the updated record.' }, { source: 'plan', tasks, version: 1 },
+      { source: 'plan', tasks: [{ ...tasks[0], id: 'provided-by-model' }], revision },
+      ...[null, {}, { ...revision, reason: ' ' }, { ...revision, currentTask: 'append' },
+        { ...revision, adjustedGoal: 42 }, { ...revision, version: 1 }, { ...revision, id: 'not-a-model-input' }]
+        .map(invalidRevision => ({ source: 'plan', tasks, revision: invalidRevision })),
+    ].map(args => ({
       model, messages: [{ role: 'assistant', content: '', tool_calls: [{ id: 'submit', type: 'function',
         function: { name: 'submit_work', arguments: JSON.stringify(args) } }] }],
     })),
@@ -101,22 +110,25 @@ test('unknown tools, unsafe schemas, images, attachments, URLs and encoded crede
 test('the complete synthetic runtime tool surface and text-only history remain usable', async t => {
   const value = await gateway(t, asFetch(async () => Response.json(completion)));
   const fields: Record<string, string[]> = { plan_request: ['goal'], continue: ['goal'], capability_details: ['names'],
-    adjust_plan: ['adjustedGoal', 'reason', 'currentTask', 'tasks'], review_current: ['completed', 'reason'],
-    submit_work: ['source', 'tasks', 'capability', 'objective', 'briefing'], delegate_capability: ['capability', 'objective', 'briefing'],
+    review_current: ['completed', 'reason'],
+    submit_work: ['source', 'tasks', 'capability', 'objective', 'briefing', 'revision'], delegate_capability: ['capability', 'objective', 'briefing'],
     runtime_budget_status: [] };
   const tools = Object.entries(fields).map(([name, keys]) => ({ type: 'function', function: { name, parameters: {
     type: 'object', properties: Object.fromEntries(keys.map(key => [key, { type: 'string' }])), additionalProperties: false,
   } } }));
+  const tasks = [{ capability: 'general', objective: 'Read the record.' }];
   const response = await post(value, { ...request(), tools: [...tools, lookup()], response_format: { type: 'json_object' }, messages: [
     { role: 'user', content: [{ type: 'text', text: 'Read synthetic cobalt.' }] },
     { role: 'assistant', content: null, reasoning_content: 'Use the supplied synthetic tool.', tool_calls: [{ id: 'call', type: 'function',
       function: { name: 'synthetic_lookup', arguments: '{"recordId":"cobalt"}' } }] },
     { role: 'tool', name: 'synthetic_lookup', tool_call_id: 'call', content: '{"recordId":"cobalt","units":7,"receipt":"synthetic-receipt"}' },
-    ...[{ source: 'plan', tasks: [{ capability: 'general', objective: 'Read the record.' }] },
-      { source: 'independent', capability: 'general', objective: 'Read the record.', briefing: 'Return its receipt.' }].flatMap(args => [
-      { role: 'assistant', content: null, tool_calls: [{ id: `submit-${args.source}`, type: 'function',
+    ...[{ source: 'plan', tasks },
+      { source: 'plan', tasks, revision: { currentTask: 'keep', reason: 'Confirm the units.' } },
+      { source: 'plan', tasks, revision: { currentTask: 'replace', reason: 'The record changed.', adjustedGoal: 'Use the updated record.' } },
+      { source: 'independent', ...tasks[0], briefing: 'Return its receipt.' }].flatMap((args, index) => [
+      { role: 'assistant', content: null, tool_calls: [{ id: `submit-${index}`, type: 'function',
         function: { name: 'submit_work', arguments: JSON.stringify(args) } }] },
-      { role: 'tool', name: 'submit_work', tool_call_id: `submit-${args.source}`, content: 'Submitted.' },
+      { role: 'tool', name: 'submit_work', tool_call_id: `submit-${index}`, content: 'Submitted.' },
     ]),
     { role: 'assistant', content: null, tool_calls: [{ id: 'delegate', type: 'function',
       function: { name: 'delegate_capability', arguments: JSON.stringify({

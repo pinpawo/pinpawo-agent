@@ -36,10 +36,13 @@ export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorRes
   const execution = dispatch
     ? executionForFixture(selectedWorkSchema.parse(dispatch.call.args), input.runId, dispatch.call.id!) : null;
   const actual = dispatch ? execution?.capability === 'studio_reporting' ? 'report' : 'review' : supervisorReply(result)?.trim() ? 'reply' : 'none';
-  const adjustmentCalls = result.messages.flatMap(m => AIMessage.isInstance(m) ? m.tool_calls ?? [] : []).filter(c => c.name === 'adjust_plan');
-  const successfulAdjustments = new Set(result.messages.filter(m => ToolMessage.isInstance(m)
-    && m.name === 'adjust_plan' && m.status !== 'error').map(m => (m as ToolMessage).tool_call_id));
-  const adjustments = adjustmentCalls.filter(c => c.id && successfulAdjustments.has(c.id)).length;
+  // Saved runs may use the former adjustment tool. Match successful receipts to revision requests by call ID.
+  const adjustmentCalls = result.messages.flatMap(m => AIMessage.isInstance(m) ? m.tool_calls ?? [] : [])
+    .filter(call => call.name === 'adjust_plan' || (call.name === 'submit_work'
+      && call.args.source === 'plan' && call.args.revision !== undefined));
+  const adjustments = adjustmentCalls.filter(call => call.id && result.messages.some(message =>
+    ToolMessage.isInstance(message) && message.name === call.name && message.tool_call_id === call.id && message.status !== 'error',
+  )).length;
   const completed = input.state.plan.filter(t => t.status === 'completed');
   const reintroducedCompleted = result.runSupervisorState.plan.some(t => t.status === 'pending'
     && completed.some(old => old.capability === t.capability && old.objective === t.objective));

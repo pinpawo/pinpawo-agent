@@ -7,7 +7,7 @@ import { createOrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput } from '../state';
 import { compileAgentRegistry } from '../registry';
 import { defineInstructionDocument } from '../../../types/capability';
-import { identity } from './controlContext';
+import { identity, workItemId } from './controlContext';
 import { readCapabilityExecutions } from '../executionMessages';
 
 class RecoveryModel extends BaseChatModel {
@@ -88,12 +88,15 @@ test('reviewing the next unexecuted task returns feedback, retains accepted work
   assert.equal(executions[1].execution.task, tasks[1].objective);
 });
 
-for (const name of ['submit_work', 'adjust_plan', 'review_current', 'delegate_capability']) {
-  test(`${name} schema error reaches the model and correction executes exactly once`, async () => {
-    const badArgs = name === 'submit_work' ? { source: 'plan', tasks: [{ ...task, id: 'external-task' }] }
-      : name === 'adjust_plan' ? { reason: 'Correct the plan.', currentTask: 'replace', tasks: [{ ...task, id: 'external-task' }] }
-      : name === 'review_current' ? { completed: 'yes', reason: 'Evidence returned.' }
-      : { ...task, briefing: 123 };
+const planArgs = { source: 'plan', tasks: [task] };
+for (const { name, badArgs, field } of [
+  { name: 'submit_work', badArgs: { ...planArgs, tasks: [{ ...task, id: 'external-task' }] }, field: 'id' },
+  { name: 'submit_work', badArgs: { ...planArgs, revision: { reason: 'Correct the plan.', currentTask: 'append' } }, field: 'currentTask' },
+  { name: 'submit_work', badArgs: { ...planArgs, revision: { reason: 'Correct the plan.', currentTask: 'replace', taskId: 'external' } }, field: 'taskId' },
+  { name: 'review_current', badArgs: { completed: 'yes', reason: 'Evidence returned.' }, field: 'completed' },
+  { name: 'delegate_capability', badArgs: { ...task, briefing: 123 }, field: 'briefing' },
+]) {
+  test(`${name} reports invalid ${field} and correction executes exactly once`, async () => {
     const goodPlan = call('submit_work', { source: 'plan', tasks: [task] }, 'plan');
     const execute = call('delegate_capability', { ...task, briefing: 'Execute the current objective.' }, 'execute');
     const review = call('review_current', { completed: true, reason: 'Evidence returned.' }, 'review');
@@ -112,7 +115,7 @@ for (const name of ['submit_work', 'adjust_plan', 'review_current', 'delegate_ca
     assert.ok(ToolMessage.isInstance(feedback));
     assert.equal(feedback.status, 'error');
     assert.equal(feedback.name, name);
-    assert.match(feedback.text, new RegExp(name === 'review_current' ? 'completed' : name === 'delegate_capability' ? 'briefing' : 'id'));
+    assert.match(feedback.text, new RegExp(field));
     assert.equal(executor.inputs.length, 1);
     assert.equal(readCapabilityExecutions(result.messages).length, 1);
     assert.equal(result.runSupervisorState.plan.length, 1);
@@ -223,17 +226,17 @@ test('briefing is prepared at delegation time while the plan retains its objecti
   assert.equal(result.runSupervisorState.plan[0].objective, task.objective);
 });
 
-test('a follow-up run plans fresh work after a rejected delegation instead of asking the user again', async () => {
+test('a fresh Entry rejects a plan revision and executes only the subsequently submitted plan', async () => {
   const followUp = { capability: 'general', objective: 'Update the readme.' };
   const supervisor = new RecoveryModel([
     call('submit_work', { source: 'plan', tasks: [task] }, 'plan'),
     call('delegate_capability', { ...task, briefing: 'Execute the current objective.' }, 'execute'),
     call('review_current', { completed: true, reason: 'Evidence returned.' }, 'review'),
     new AIMessage('Inspection complete.'),
-    // The follow-up run delegates before registering any new work.
+    call('submit_work', { source: 'plan', tasks: [followUp],
+      revision: { reason: 'User asked for new work.', currentTask: 'replace' } }, 'revise-empty'),
     call('delegate_capability', { ...followUp, briefing: 'Update the readme.' }, 'premature'),
-    call('adjust_plan', { reason: 'User asked for new work.', currentTask: 'replace',
-      tasks: [followUp] }, 'adjust'),
+    call('submit_work', { source: 'plan', tasks: [followUp] }, 'fresh-plan'),
     call('delegate_capability', { ...followUp, briefing: 'Update the readme.' }, 'execute-follow-up'),
     call('review_current', { completed: true, reason: 'Readme updated.' }, 'review-follow-up'),
     new AIMessage('Readme updated.'),
@@ -246,22 +249,23 @@ test('a follow-up run plans fresh work after a rejected delegation instead of as
   const graph = createOrchestratorGraph({ models: { act: supervisor, answer: entry, subagent: executor }, checkpoint: new MemorySaver() });
   const config = { configurable: { thread_id: 'follow-up-after-rejection', registry } };
   await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), config);
-  const supervisorCallsBefore = supervisor.inputs.length;
   const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(followUp.objective)]), config);
 
-  // plan_request retired the previous run's plan, so Entry shows no plan at all.
-  const followUpEntryInput = supervisor.inputs[supervisorCallsBefore].at(-1)!.text;
-  assert.doesNotMatch(followUpEntryInput, /Inspect the repository/);
-  const rejected = supervisor.inputs.flat().find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'premature');
+  const receipt = (id: string) => result.messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === id);
+  const revision = receipt('revise-empty');
+  assert.ok(ToolMessage.isInstance(revision));
+  assert.equal(revision.name, 'submit_work');
+  assert.equal(revision.status, 'error');
+  assert.match(revision.text, /no active plan to revise/i);
+  const rejected = receipt('premature');
   assert.ok(ToolMessage.isInstance(rejected));
+  assert.equal(rejected.status, 'error');
   assert.match(rejected.text, /There is no planned task to execute/);
-  // The cleared snapshot gives the recovered plan this run's request as its goal.
-  const adjusted = supervisor.inputs.flat().find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'adjust');
-  assert.ok(ToolMessage.isInstance(adjusted));
-  assert.notEqual(adjusted.status, 'error');
-  assert.equal(result.runSupervisorState.goal, followUp.objective);
-  assert.deepEqual(result.runSupervisorState.plan.map(t => t.objective), [followUp.objective]);
-  assert.deepEqual(readCapabilityExecutions(result.messages).map(e => e.execution.task), [task.objective, followUp.objective]);
+  const freshId = workItemId(result.runId, 'fresh-plan');
+  assert.deepEqual(result.runSupervisorState, { runId: result.runId, goal: followUp.objective,
+    plan: [{ ...followUp, id: freshId, status: 'completed' }] });
+  const resumed = readCapabilityExecutions(result.messages).filter(e => e.metadata.runId === result.runId);
+  assert.deepEqual(resumed.map(e => [e.call.id, e.execution.workItemId]), [['execute-follow-up', freshId]]);
   assert.equal(executor.inputs.length, 2);
   assert.equal(result.messages.at(-1)?.text, 'Readme updated.');
 });

@@ -29,6 +29,8 @@ const plan = { name: 'submit_work', args: { source: 'plan', tasks: [{ capability
 test('plan scenarios require a valid plan submission as the first control decision', () => {
   const independent = { name: 'submit_work', args: { source: 'independent', capability: 'general', objective: 'Inspect.', briefing: 'Read the repository.' } };
   assert.equal(scorePlanFirst([independent, plan]).passed, false);
+  const revision = { ...plan, args: { ...plan.args, revision: { currentTask: 'keep', reason: 'Keep investigating.' } } };
+  assert.equal(scorePlanFirst([revision, plan]).passed, false);
   assert.equal(scorePlanFirst([{ name: 'submit_work', args: { source: 'plan', tasks: [] } }]).passed, false);
   assert.equal(scorePlanFirst([plan, { name: 'delegate_capability' }]).passed, true);
   assert.equal(scorePlanFirst([{ name: 'capability_details' }, plan]).passed, true);

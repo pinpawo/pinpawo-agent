@@ -1,10 +1,10 @@
-import { supervisorReply } from './testing';
+import { parseSupervisorControl, supervisorReply } from './testing';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { getAgentMessageMetadata, setAgentMessageMetadata, queryAgentMessages } from '../../messages';
-import { adjustPlan, submitPlan } from './tools/submitWorkTool';
+import { submitWorkPlan } from './tools/submitWorkTool';
 import { reviewCurrent } from './tools/reviewCurrentTool';
 import { acceptanceGoal } from './state';
 import { planDelegationContext, delegationMessages } from './tools/delegateCapabilityTool';
@@ -52,7 +52,7 @@ function resultFor(input: SupervisorControlContext, dispatch: AIMessage) {
 }
 function returned() {
   const initial = context();
-  const input = { ...initial, state: submitPlan(initial, { tasks: [taskA, taskB] }, 'plan') };
+  const input = { ...initial, state: submitWorkPlan(initial, { source: 'plan', tasks: [taskA, taskB] }, 'plan', null) };
   const dispatch = dispatchResult(input).messages[0] as AIMessage;
   return { ...input, mode: 'boundary' as const, messages: [dispatch, resultFor(input, dispatch)] };
 }
@@ -108,38 +108,59 @@ test('each tool call has its own execution identity and preserves the model brie
   assert.equal('mode' in next, false);
 });
 
-test('adjustment preserves completed work, supersedes replaced executions and calibrates beside the goal', () => {
+test('plan revision preserves completed work, supersedes replaced executions and calibrates beside the goal', () => {
   const input = returned();
   const completed = reviewCurrent(input, { completed: true, reason: 'Verified' });
   const next = { ...input, state: completed };
-  const args = { reason: 'Use A evidence', currentTask: 'keep' as const, tasks: [taskB] };
-  const revised = adjustPlan(next, args, 'adjust');
+  const revision = { reason: 'Use A evidence', currentTask: 'keep' as const };
+  const args = { source: 'plan' as const, tasks: [taskB], revision };
+  const revised = submitWorkPlan(next, args, 'adjust', completed);
   assert.equal(revised.plan[0].status, 'completed');
   assert.equal(revised.plan[1].id, completed.plan[1].id);
   assert.equal(revised.goal, completed.goal);
   assert.equal('adjustedGoal' in revised, false);
-  const calibrated = adjustPlan(next, { ...args, adjustedGoal: 'Inspect B only.' }, 'calibrate');
+  const calibrated = submitWorkPlan(next, { ...args, revision: { ...revision, adjustedGoal: 'Inspect B only.' } }, 'calibrate', completed);
   assert.equal(calibrated.goal, completed.goal, 'the authorized goal never changes');
   assert.equal(calibrated.adjustedGoal, 'Inspect B only.');
   assert.equal(acceptanceGoal(calibrated), 'Inspect B only.');
-  assert.equal(adjustPlan({ ...next, state: calibrated }, args, 'later').adjustedGoal, 'Inspect B only.',
+  assert.equal(submitWorkPlan({ ...next, state: calibrated }, args, 'later', calibrated).adjustedGoal, 'Inspect B only.',
     'a later adjustment keeps the calibration unless it recalibrates');
   assert.equal(reviewCurrent({ ...input, state: { ...input.state, adjustedGoal: 'Inspect B only.' } },
     { completed: true, reason: 'Verified' }).adjustedGoal, 'Inspect B only.');
-  const replaced = adjustPlan(input, { ...args, currentTask: 'replace' }, 'replace');
+  const replaced = submitWorkPlan(input, { ...args, revision: { ...revision, currentTask: 'replace' } }, 'replace', input.state);
   assert.deepEqual(replaced.plan.map(t => t.status), ['superseded', 'pending']);
   assert.equal(replaced.plan[0].id, input.state.plan[0].id);
 });
 
 test('a plan takes the cleared run request, keeps an established goal and never replaces unfinished work', () => {
+  const args = { source: 'plan' as const, tasks: [taskB] };
   // plan_request clears the snapshot, so the plan takes this run's resolved request.
-  assert.equal(submitPlan(context(), { tasks: [taskB] }, 'entry').goal, 'Inspect the project.');
+  assert.equal(submitWorkPlan(context(), args, 'entry', null).goal, 'Inspect the project.');
   // After continue the run request is just the continuation utterance.
   const carried = { runId: 'r1', goal: 'Refactor the parser.', plan: [{ ...taskA, id: 'old', status: 'completed' as const }] };
   const continued = context({ state: carried, mode: 'boundary', userRequest: '继续' });
-  assert.equal(submitPlan(continued, { tasks: [taskB] }, 'boundary').goal, 'Refactor the parser.');
+  assert.equal(submitWorkPlan(continued, args, 'boundary', carried).goal, 'Refactor the parser.');
   const unfinished = { ...carried, plan: [{ ...taskA, id: 'open', status: 'pending' as const }] };
-  assert.throws(() => submitPlan(context({ state: unfinished, mode: 'boundary' }), { tasks: [taskB] }, 'replace'), /use adjust_plan/);
+  assert.throws(() => submitWorkPlan(context({ state: unfinished, mode: 'boundary' }), args, 'replace', unfinished), /submit a revision/);
+});
+
+test('a revision requires an active plan adopted by the current run', () => {
+  const input = returned();
+  const args = { source: 'plan' as const, tasks: [taskB], revision: { reason: 'New requirement', currentTask: 'replace' as const } };
+  const emptyCurrent = { ...input.state, plan: [] };
+  const parked = { ...input.state, runId: 'earlier-run' };
+  for (const plan of [null, emptyCurrent, parked]) {
+    assert.throws(() => submitWorkPlan(context({ state: plan ?? parked }), args, 'revision', plan), /no active plan/);
+  }
+});
+
+test('scripted fixtures read historical plan revisions as unified submissions', () => {
+  const revision = { reason: 'Use A evidence', currentTask: 'keep', adjustedGoal: 'Inspect B only.' };
+  const request = control('adjust_plan', { ...revision, tasks: [taskB] }, 'historical-revision');
+  const [call] = request.tool_calls!;
+  assert.deepEqual(parseSupervisorControl(call), { name: 'submit_work', args: { source: 'plan', tasks: [taskB], revision } });
+  assert.equal(call.name, 'adjust_plan');
+  assert.equal(call.id, 'historical-revision');
 });
 
 test('review fails the run when a planned task has lost its goal', () => {
@@ -273,27 +294,31 @@ test('native parent handoff carries updated plan and model briefing without a fa
   assert.equal(getAgentMessageMetadata(result.messages.at(-1)!).execution, undefined);
 });
 
-test('review then adjustment shares current plan state before native handoff', async () => {
+test('review then plan revision shares current plan state before native handoff', async () => {
   const input = returned();
   const [first, second] = input.state.plan;
   const superseded = { ...taskB, objective: 'Prior scope for B.', id: 'superseded-b', status: 'superseded' as const };
   input.state.plan = [first, superseded, second];
+  const remaining = { ...taskB, objective: 'Inspect only the missing evidence for B.' };
   const { result } = await probe(input, [
     control('review_current', { completed: true, reason: 'A verified' }, 'review'),
-    control('adjust_plan', { reason: 'Use A evidence', currentTask: 'keep', tasks: [taskB] }, 'adjust'),
-    control('delegate_capability', { ...taskB, briefing: 'Execute the current objective.' }, 'execute'),
+    control('submit_work', { source: 'plan', tasks: [remaining], revision: { reason: 'Use A evidence', currentTask: 'keep' } }, 'revise'),
+    control('delegate_capability', { ...remaining, briefing: 'Execute the current objective.' }, 'execute'),
   ]);
   assert.ok(result.work === 'plan');
-  assert.deepEqual(result.runSupervisorState.plan, [{ ...first, status: 'completed' }, superseded, second]);
-  for (const name of ['review_current', 'adjust_plan']) {
-    const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.name === name);
-    assert.ok(receipt);
-    assert.deepEqual(JSON.parse(receipt.text), { plan: result.runSupervisorState });
+  const reviewed = [{ ...first, status: 'completed' }, superseded, second];
+  assert.deepEqual(result.runSupervisorState.plan, [...reviewed.slice(0, 2), { ...second, ...remaining }]);
+  for (const [name, id] of [['review_current', 'review'], ['submit_work', 'revise']]) {
+    const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === id);
+    assert.ok(ToolMessage.isInstance(receipt));
+    assert.equal(receipt.name, name);
+    assert.deepEqual(JSON.parse(receipt.text), { plan: name === 'review_current'
+      ? { ...result.runSupervisorState, plan: reviewed } : result.runSupervisorState });
   }
   const dispatch = result.messages.at(-1);
   assert.ok(AIMessage.isInstance(dispatch));
   assert.deepEqual(dispatch.tool_calls?.[0].args.origin, { source: 'plan' });
-  assert.deepEqual(dispatch.tool_calls?.[0].args.item, { id: second.id, ...taskB });
+  assert.deepEqual(dispatch.tool_calls?.[0].args.item, { id: second.id, ...remaining });
 });
 
 test('Supervisor rejects an incomplete or different Plan item before the native Root handoff', async () => {

@@ -8,8 +8,7 @@ const toolFields: Record<string, readonly string[]> = {
   plan_request: ['goal'],
   continue: ['goal'],
   capability_details: ['names'],
-  submit_work: ['source', 'tasks', 'capability', 'objective', 'briefing'],
-  adjust_plan: ['adjustedGoal', 'reason', 'currentTask', 'tasks', 'capability', 'objective'],
+  submit_work: ['source', 'tasks', 'capability', 'objective', 'briefing', 'revision', 'reason', 'currentTask', 'adjustedGoal'],
   review_current: ['completed', 'reason'],
   delegate_capability: ['capability', 'objective', 'briefing'],
   runtime_budget_status: [],
@@ -114,14 +113,23 @@ function validateCall(value: unknown) {
   onlyKeys(args, toolFields[value.function.name]);
   if (value.function.name === 'submit_work') {
     if (args.source === 'plan') {
-      onlyKeys(args, ['source', 'tasks']);
+      onlyKeys(args, ['source', 'tasks', 'revision']);
       if (!Array.isArray(args.tasks) || args.tasks.length === 0) blocked();
+      if (args.revision !== undefined) {
+        const revision = args.revision;
+        if (!record(revision)) blocked();
+        onlyKeys(revision, ['reason', 'currentTask', 'adjustedGoal']);
+        if (typeof revision.reason !== 'string' || !revision.reason.trim() || revision.reason.trim().length > 2000
+          || (revision.currentTask !== 'keep' && revision.currentTask !== 'replace')
+          || (revision.adjustedGoal !== undefined && (typeof revision.adjustedGoal !== 'string'
+            || !revision.adjustedGoal.trim() || revision.adjustedGoal.trim().length > 4000))) blocked();
+      }
     } else if (args.source === 'independent') {
       onlyKeys(args, ['source', 'capability', 'objective', 'briefing']);
       if (typeof args.capability !== 'string' || typeof args.objective !== 'string' || typeof args.briefing !== 'string') blocked();
     } else blocked();
   }
-  const stringFields = ['goal', 'adjustedGoal', 'reason', 'currentTask', 'capability', 'objective', 'briefing', 'recordId'];
+  const stringFields = ['goal', 'reason', 'capability', 'objective', 'briefing', 'recordId'];
   if (stringFields.some(key => args[key] !== undefined && typeof args[key] !== 'string')) blocked();
   if (args.completed !== undefined && typeof args.completed !== 'boolean') blocked();
   if (args.names !== undefined && (!Array.isArray(args.names) || args.names.some(name => typeof name !== 'string'))) blocked();

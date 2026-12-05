@@ -32,6 +32,7 @@ import { ORCHESTRATOR_RECURSION_LIMIT } from '../controlPrimitives';
 import type { RunSupervisorInput } from './runner';
 import { createCapabilityDisclosureState } from './capabilityDisclosure';
 import { parseSupervisorControl } from './testing';
+import { workItemId } from './controlContext';
 import { MAX_OBJECTIVE_CHARS } from './protocol';
 type SupervisorDelegationInput = { delegationId: string; runId: string; capability: string; task: string };
 type CapabilityPlanTask = { capability: string; objective: string };
@@ -43,7 +44,7 @@ import {
 function commandOnly(value: unknown) {
   const result = value as { reply?: string; messages: BaseMessage[] };
   const request = result.messages.filter((message) => AIMessage.isInstance(message)
-    && message.tool_calls?.some((call) => ['submit_work', 'review_current', 'adjust_plan'].includes(call.name))).at(-1) as AIMessage;
+    && message.tool_calls?.some((call) => ['submit_work', 'review_current'].includes(call.name))).at(-1) as AIMessage;
   const call = request?.tool_calls?.[0];
   if (!call) return { reply: supervisorReply(result) };
   const parsed = parseSupervisorControl({ name: call.name, args: call.args });
@@ -80,7 +81,7 @@ function collectJsonSchemaReferences(value: unknown): string[] {
 }
 
 function assertSupervisorTools(bindings: readonly string[][]) {
-  const tools = ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_work'];
+  const tools = ['capability_details', 'delegate_capability', 'review_current', 'submit_work'];
   assert.ok(bindings.length > 0);
   for (const names of bindings) assert.deepEqual([...names].sort(), tools);
 }
@@ -106,7 +107,7 @@ class ScriptedSupervisorModel extends BaseChatModel {
       content?: string;
       toolCalls?: readonly ScriptedToolCall[];
       structuredOutput?: ScriptedStructuredOutput;
-      nextTask?: CapabilityPlanTask;
+      nextTask?: CapabilityPlanTask | null; // null leaves the next model turn to the script.
     }>,
   ) {
     super({});
@@ -207,12 +208,12 @@ class ScriptedSupervisorModel extends BaseChatModel {
     // Expand legacy scenario notation into explicit model decisions, not runtime behavior.
     const calls = (response.toolCalls ?? structuredToolCall)?.map((call) => ({ ...call, args: { ...call.args } }));
     const control = calls?.length === 1 ? calls[0] : undefined;
-    if (control && ['submit_work', 'adjust_plan', 'review_current'].includes(control.name)) {
+    if (control && ['submit_work', 'review_current'].includes(control.name)) {
       const reply = control.args.reply;
       delete control.args.reply;
       if (reply) {
         this.#followUp = new AIMessage(String(reply));
-      } else {
+      } else if (response.nextTask !== null) {
         const item = response.nextTask ?? (Array.isArray(control.args.tasks) ? control.args.tasks[0] : undefined);
         if (item) this.#followUp = new AIMessage({ content: '', tool_calls: [{
           id: `${control.id}:execute`, name: 'delegate_capability', type: 'tool_call',
@@ -1468,43 +1469,20 @@ test('review rejects a plan mutation before discovery or dispatch', async (t) =>
   assert.equal(result.messages.some(m => AIMessage.isInstance(m) && m.tool_calls?.some(call => call.name === 'delegate_capability')), false);
 });
 
-test('a fresh Boundary with an exhausted plan can disclose capabilities before reviewing', async (t) => {
-  const catalog = createTestCatalog({
-    general: capabilityDocument({
-      name: 'general',
-      description: 'Handle ordinary tasks.',
-      instructions: 'Complete the requested work.',
-    }),
-  });
-  const model = new ScriptedSupervisorModel([{
-    toolCalls: [{
-      id: 'adjust-new-work', name: 'adjust_plan',
-      args: {
-        reason: 'User requested the update.', currentTask: 'replace',
-        tasks: [{ capability: 'general', objective: 'Update the README section for issue #587.' }]
-      }
-    }] }]);
-
-  const result = await createRunSupervisorAgent({ model }).invoke(
-    supervisorInput(catalog, {
-      mode: 'boundary', inputId: 'human:update-readme',
-      currentTask: {
-        delegationId: 'delegation-1',
-        runId: 'run-1',
-        capability: 'explore',
-        task: 'Read the issue #587 status.',
-      },
-
-      messages: [...[new AIMessage('issue #587 is open; the README section is stale.')], ...[{ messageId: 'announce-1', result: 'Current execution evidence.' }].map((attempt) => createDeliveryResult({
-        id: 'announce:' + attempt.messageId, sourceLane: 'capability:explore' as const, delegationId: 'delegation-1', runId: 'run-1', task: 'Read the issue #587 status.', deliveryId: attempt.messageId, result: attempt.result, createdAt: '2026-09-05T00:00:00Z'
-      }))],
-      remainingPlan: [],
-    }),
-  );
-
-  const decision = commandOnly(result);
-  assert.ok('name' in decision && decision.name === 'adjust_plan');
-  assert.equal(decision.args.tasks[0].capability, 'general');
+test('a plan completed in this run can be revised to add work', async () => {
+  const catalog = createTestCatalog({ general: 'Handle ordinary tasks.' });
+  const previous = { id: 'issue-status', capability: 'general', objective: 'Read issue #587.', status: 'completed' as const };
+  const followUp = { capability: 'general', objective: 'Update the README for issue #587.' };
+  const args = { source: 'plan', tasks: [followUp], revision: { reason: 'The README needs updating.', currentTask: 'replace' } };
+  const model = new ScriptedSupervisorModel([{ toolCalls: [{ id: 'revise', name: 'submit_work', args }] }]);
+  const result = await createRunSupervisorAgent({ model }).invoke(supervisorInput(catalog, {
+    mode: 'boundary', state: { runId: 'run-test', goal: 'Resolve issue #587.', plan: [previous] },
+  }));
+  const [completed, pending] = result.runSupervisorState.plan;
+  assert.deepEqual(completed, previous);
+  assert.deepEqual(pending, { ...followUp, id: workItemId('run-test', 'revise'), status: 'pending' });
+  const call = readCapabilityExecutionCall(result.messages.at(-1)!);
+  assert.equal(call?.call.args.item.id, pending.id);
 });
 
 test('boundary Supervisor continues without replacing the active task', async (t) => {
@@ -2024,23 +2002,41 @@ test('repeated empty detail reads do not close disclosure and parallel names mer
   assert.deepEqual(payload.alreadyDisclosed, ['general', 'explore']);
 });
 
-test('adjust_plan is available at every Supervisor turn and calibrates beside the goal', async () => {
+test('submit_work revises an adopted plan or one created earlier in the same Supervisor turn', async () => {
   const catalog = createTestCatalog({ general: 'Repository execution.', writer: 'Write reports.' });
-  const args = {
-    adjustedGoal: 'Inspect the corrected repository and prepare a private report.',
-    reason: 'The user corrected the repository and cancelled publication.',
-    currentTask: 'replace',
-    tasks: [{ capability: 'writer', objective: 'Prepare a private report from the corrected repository.' }],
-  };
-  const activeDelegation = { delegationId: 'd1', runId: 'run-test', capability: 'general', task: 'Publish the old repository.' };
-  for (const scenario of ['entry', 'execution', 'user'] as const) {
-    const input = supervisorInput(catalog, scenario === 'entry' ? {} : {
-      mode: 'boundary', currentTask: activeDelegation, inputId: `boundary:${scenario}`,
-      messages: scenario === 'user' ? [new HumanMessage('Use the corrected repository; cancel publication and write a private report.')] : [],
-    });
-    const model = new ScriptedSupervisorModel([{ toolCalls: [{ id: `adjust-${scenario}`, name: 'adjust_plan', args }] }]);
-    assert.deepEqual(commandOnly(await createRunSupervisorAgent({ model }).invoke(input)), { name: 'adjust_plan', args });
-    assert.equal(model.boundToolNames.includes('adjust_plan'), true);
+  const initial = { capability: 'general', objective: 'Publish the old report.' };
+  const revised = { capability: 'writer', objective: 'Prepare a private report.' };
+  const goal = 'Prepare the report.';
+  const revision = { adjustedGoal: 'Prepare a private report for the corrected repository.',
+    reason: 'The user corrected the repository and cancelled publication.', currentTask: 'replace' };
+  const args = { source: 'plan', tasks: [revised], revision };
+
+  for (const scenario of ['empty-entry', 'created-at-entry', 'adopted-at-boundary'] as const) {
+    const input = supervisorInput(catalog, scenario === 'adopted-at-boundary'
+      ? { mode: 'boundary', state: { runId: 'run-test', goal, plan: [{ ...initial, id: 'initial', status: 'pending' }] } }
+      : { userRequest: goal });
+    const model = new ScriptedSupervisorModel([
+      ...(scenario === 'created-at-entry' ? [{ toolCalls: [{ id: 'create', name: 'submit_work',
+        args: { source: 'plan', tasks: [initial] } }], nextTask: null }] : []),
+      { toolCalls: [{ id: 'revise', name: 'submit_work', args }], nextTask: scenario === 'empty-entry' ? null : revised },
+    ]);
+    const result = await createRunSupervisorAgent({ model }).invoke(input);
+    assertSupervisorTools(model.boundToolNameHistory);
+    const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'revise');
+    assert.ok(ToolMessage.isInstance(receipt));
+    if (scenario === 'empty-entry') {
+      assert.equal(receipt.status, 'error');
+      assert.match(receipt.text, /no active plan to revise/i);
+      assert.deepEqual(result.runSupervisorState.plan, []);
+      assert.ok(result.messages.every(message => !readCapabilityExecutionCall(message)));
+    } else {
+      assert.notEqual(receipt.status, 'error');
+      assert.equal(result.runSupervisorState.goal, goal);
+      assert.equal(result.runSupervisorState.adjustedGoal, revision.adjustedGoal);
+      const call = readCapabilityExecutionCall(result.messages.at(-1)!);
+      assert.equal(call?.call.args.item.objective, revised.objective);
+      assert.equal(call?.call.args.goal, revision.adjustedGoal);
+    }
   }
 });
 

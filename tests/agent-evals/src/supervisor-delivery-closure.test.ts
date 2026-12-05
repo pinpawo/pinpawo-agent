@@ -12,8 +12,8 @@ const reporting = { capability: 'studio_reporting', objective: 'Submit the compl
 const delegate: ScriptedSupervisorControl = { name: 'delegate_capability', args: { ...reporting, briefing: 'Execute the current objective.' } };
 const example = supervisorDeliveryClosureDataset.cases.find(c => c.name === 'review-text-is-not-submission')!;
 function adjustment(goal: string): ScriptedSupervisorControl {
-  return { name: 'adjust_plan', args: { adjustedGoal: goal, reason: 'Submission remains.', currentTask: 'replace',
-    tasks: [reporting] } };
+  return { name: 'submit_work', args: { source: 'plan', tasks: [reporting],
+    revision: { adjustedGoal: goal, reason: 'Submission remains.', currentTask: 'replace' } } };
 }
 
 test('a completion claim without reporting fails the outcome evaluator', () => {
@@ -43,12 +43,29 @@ test('gratuitous replanning fails even when the final reporting capability is co
   assert.equal(score.adjustments, 1);
   assert.equal(score.passed, false);
 });
+test('a saved adjustment projects to a revision and only the revision counts as a plan change', () => {
+  const input = closureInput(example.input, 'historical-revision');
+  const result = scriptedSupervisorSequence(input, [review, { reply: 'Reviewed.' }]);
+  const revision = { currentTask: 'replace', reason: 'Submission remains.', adjustedGoal: input.userRequest };
+  const historical = { name: 'adjust_plan', id: 'old-revision', args: { tasks: [reporting], ...revision } };
+  const creation = { name: 'submit_work', id: 'creation', args: { source: 'plan', tasks: [reporting] } };
+  const messages = [creation, historical].flatMap(call => [
+    new AIMessage({ content: '', tool_calls: [call] }),
+    new ToolMessage({ name: call.name, tool_call_id: call.id, content: 'Recorded.' }),
+  ]);
+  const saved = { ...result, messages: [...result.messages, ...messages] };
+  assert.deepEqual(readSupervisorDecision(saved), { name: 'submit_work', args: { source: 'plan', tasks: [reporting], revision } });
+  const score = scoreClosure(input, saved, example.expected);
+  assert.equal(score.adjustmentAttempts, 1);
+  assert.equal(score.adjustments, 1);
+});
+
 test('a rejected adjustment followed by correction counts as one actual plan change', () => {
   const input = closureInput(example.input, 'corrected-adjustment');
   const result = scriptedSupervisorSequence(input, [review, adjustment(input.userRequest), delegate]);
   const rejected = [
-    new AIMessage({ content: '', tool_calls: [{ name: 'adjust_plan', id: 'bad-adjust', args: { taskId: 'invented' } }] }),
-    new ToolMessage({ name: 'adjust_plan', tool_call_id: 'bad-adjust', status: 'error', content: 'Unexpected taskId.' }),
+    new AIMessage({ content: '', tool_calls: [{ name: 'submit_work', id: 'bad-adjust', args: { source: 'plan', tasks: [reporting], revision: { taskId: 'invented' } } }] }),
+    new ToolMessage({ name: 'submit_work', tool_call_id: 'bad-adjust', status: 'error', content: 'Unexpected taskId.' }),
   ];
   const score = scoreClosure(input, { ...result, messages: [...rejected, ...result.messages] }, example.expected);
   assert.equal(score.passed, true);

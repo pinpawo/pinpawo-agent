@@ -484,14 +484,19 @@ test('Entry and preparation failures use the same checkpointed error exit as exe
   }
 });
 
-test('Entry continue adopts the saved plan and its earlier evidence instead of replacing it', async () => {
+test('Entry continue can revise the adopted plan and accept its earlier evidence', async () => {
   const { graph, config } = setup();
   const options = { configurable: { thread_id: 'entry-continue-saved-plan', registry } };
   await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), { ...options, interruptAfter: ['capability'] });
   const saved = await graph.getState(options);
   const executor = new ScriptedModel([]);
   const entry = new ScriptedModel([call('continue', {}, 'entry-continue')]);
+  const revisedTask = { ...task, objective: 'Verify the repository configuration from the inspection.' };
+  const adjustedGoal = 'Verify the repository configuration.';
   const supervisor = new ScriptedModel([
+    call('submit_work', { source: 'plan', tasks: [revisedTask],
+      revision: { currentTask: 'keep', reason: 'Narrow the inspection to configuration.', adjustedGoal },
+    }, 'revise-saved-plan'),
     [call('review_current', { completed: true, reason: 'Previous evidence verified.' }, 'accept-old-evidence'),
       new AIMessage('Done.')],
   ]);
@@ -499,8 +504,17 @@ test('Entry continue adopts the saved plan and its earlier evidence instead of r
     .invoke(buildOrchestratorRunInput([new HumanMessage('Continue.')]), options);
   assert.equal(entry.inputs.length, 1);
   assert.equal(executor.inputs.length, 0);
-  assert.equal(output.runSupervisorState.plan[0].id, saved.values.runSupervisorState.plan[0].id);
-  assert.equal(output.runSupervisorState.plan[0].status, 'completed');
+  const id = saved.values.runSupervisorState.plan[0].id;
+  assert.deepEqual(output.runSupervisorState, {
+    runId: output.runId, goal: saved.values.runSupervisorState.goal, adjustedGoal,
+    plan: [{ ...revisedTask, id, status: 'completed' }],
+  });
+  const revised = output.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'revise-saved-plan');
+  assert.ok(ToolMessage.isInstance(revised));
+  assert.notEqual(revised.status, 'error');
+  assert.deepEqual(JSON.parse(revised.text), { plan: {
+    ...output.runSupervisorState, plan: [{ ...revisedTask, id, status: 'pending' }],
+  } });
 });
 
 

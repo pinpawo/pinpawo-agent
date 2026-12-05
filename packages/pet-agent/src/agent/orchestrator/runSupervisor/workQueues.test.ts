@@ -66,7 +66,7 @@ const work = {
   briefing: '  # Evidence to verify\n\nKeep the source format.\nReturn a single verified attachment.  ',
 };
 const request = 'Verify only the current finding.';
-const supervisorTools = ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_work'];
+const supervisorTools = ['capability_details', 'delegate_capability', 'review_current', 'submit_work'];
 
 function enterOnce(supervisor: Model): RunSupervisorRunner {
   const runner = createRunSupervisorAgent({ model: supervisor });
@@ -176,24 +176,38 @@ const verificationRegistry = compileAgentRegistry({ toolkits: [], capabilities: 
 for (const { outcome, reply } of [
   { outcome: 'execute a plan', reply: 'Both verifications are complete.' },
   { outcome: 'prepare a plan and ask for clarification', reply: 'Which source should I use for the follow-up?' },
-  { outcome: 'keep an unfinished plan parked', reply: 'The finding was verified. The old plan is still pending.' },
+  { outcome: 'keep an unfinished plan parked', reply: 'Both independent findings were verified. The old plan is still pending.' },
 ] as const) test(`Supervisor can start from Plan, execute independent work, and ${outcome}`, async () => {
   const plannedTask = { capability: work.capability, objective: 'Verify the follow-up under a tracked plan.' };
+  const independentFollowUp = { ...work, objective: 'Check the independent follow-up.', briefing: 'Verify the source separately.' };
+  const parkedTask = oldPlan.plan.find(item => item.status === 'pending')!;
+  const revision = { reason: 'Narrow the follow-up scope.', currentTask: 'keep' };
   const parkedPlan = outcome === 'keep an unfinished plan parked';
   const executePlan = outcome === 'execute a plan';
   const supervisor = new Model([
     call('submit_work', { source: 'independent', ...work, tasks: [plannedTask] }, 'submit-finding'),
     call('delegate_capability', work, 'execute-finding'),
+    ...(parkedPlan ? [
+      call('submit_work', { source: 'plan', tasks: [plannedTask], revision }, 'revise-parked-plan'),
+    ] : []),
     call('submit_work', { source: 'plan', tasks: [plannedTask], ...work }, 'submit-follow-up'),
     ...(executePlan ? [
       call('delegate_capability', { ...plannedTask, briefing: 'Check the follow-up.' }, 'execute-follow-up'),
       call('review_current', { completed: true, reason: 'The follow-up was verified.' }, 'accept-follow-up'),
     ] : []),
+    ...(parkedPlan ? [
+      call('delegate_capability', {
+        capability: parkedTask.capability, objective: parkedTask.objective, briefing: 'Resume the saved plan.',
+      }, 'delegate-parked-task'),
+      call('submit_work', { source: 'independent', ...independentFollowUp }, 'submit-independent-follow-up'),
+      call('submit_work', { source: 'independent', ...work, revision }, 'independent-with-revision'),
+      call('delegate_capability', independentFollowUp, 'execute-independent-follow-up'),
+    ] : []),
     new AIMessage(reply),
   ]);
   const executor = new Model([
     new AIMessage('Finding verified.'),
-    ...(executePlan ? [new AIMessage('Follow-up verified.')] : []),
+    ...(executePlan || parkedPlan ? [new AIMessage('Follow-up verified.')] : []),
   ]);
   const runner = createRunSupervisorAgent({ model: supervisor });
   const turns: string[] = [];
@@ -216,18 +230,24 @@ for (const { outcome, reply } of [
   }, 'delegationBoundary');
   const output = await graph.invoke(null, options);
 
-  assert.deepEqual(turns, executePlan ? ['plan', 'once', 'plan'] : ['plan', 'once']);
+  assert.deepEqual(turns, executePlan ? ['plan', 'once', 'plan'] : parkedPlan ? ['plan', 'once', 'once'] : ['plan', 'once']);
   const executions = readCapabilityExecutions(output.messages).map(({ call, execution }) => [
     call.id, call.args.origin, execution.workItemId,
   ]);
   const finding = ['execute-finding', { source: 'independent' }, workItemId(output.runId, 'submit-finding')];
   const followUp = ['execute-follow-up', { source: 'plan' }, workItemId(output.runId, 'submit-follow-up')];
-  assert.deepEqual(executions, executePlan ? [finding, followUp] : [finding]);
-  const receipt = supervisor.seen[3].find(message => ToolMessage.isInstance(message)
+  const independent = ['execute-independent-follow-up', { source: 'independent' }, workItemId(output.runId, 'submit-independent-follow-up')];
+  assert.deepEqual(executions, executePlan ? [finding, followUp] : parkedPlan ? [finding, independent] : [finding]);
+  const receipt = output.messages.find(message => ToolMessage.isInstance(message)
     && message.tool_call_id === 'submit-follow-up');
   assert.ok(ToolMessage.isInstance(receipt));
   if (parkedPlan) {
     assert.equal(receipt.status, 'error');
+    for (const callId of ['revise-parked-plan', 'delegate-parked-task', 'independent-with-revision']) {
+      const refused = output.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === callId);
+      assert.ok(ToolMessage.isInstance(refused));
+      assert.equal(refused.status, 'error');
+    }
     assert.deepEqual(output.runSupervisorState, oldPlan);
   } else {
     assert.notEqual(receipt.status, 'error');
@@ -240,7 +260,7 @@ for (const { outcome, reply } of [
   assert.equal(output.messages.at(-1)?.text, reply);
 });
 
-test('accepting and adjusting a plan keeps the separately submitted work with the same capability and objective', async () => {
+test('accepting and revising a plan keeps the separately submitted work with the same capability and objective', async () => {
   const first = { capability: work.capability, objective: 'Validate the source records.' };
   const remaining = { capability: work.capability, objective: work.objective };
   const adjustedGoal = 'Verify the finding using the validated source records.';
@@ -249,9 +269,9 @@ test('accepting and adjusting a plan keeps the separately submitted work with th
     call('delegate_capability', { ...first, briefing: 'Validate the original sources.' }, 'execute-plan'),
     call('submit_work', { source: 'independent', ...work }, 'submit-independent'),
     call('review_current', { completed: true, reason: 'The returned sources were validated.' }, 'accept-first'),
-    call('adjust_plan', {
-      currentTask: 'keep', tasks: [remaining], adjustedGoal, reason: 'Verified the source records.',
-    }, 'adjust-follow-up'),
+    call('submit_work', { source: 'plan', tasks: [remaining],
+      revision: { currentTask: 'keep', adjustedGoal, reason: 'Verified the source records.' },
+    }, 'revise-follow-up'),
     call('delegate_capability', { ...remaining, briefing: 'Use the plan briefing.' }, 'different-briefing'),
     call('delegate_capability', work, 'execute-independent'),
     new AIMessage('The independent finding is verified.'),

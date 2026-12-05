@@ -1,3 +1,5 @@
+import { readCapabilityExecutionCall } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
+import { delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -11,13 +13,12 @@ import { loadPetDocumentFile } from '../../../services/host/src/config/petDocume
 import type { AgentModels } from '../../../packages/pet-agent/src/types/agent.ts';
 import type { AgentToolkit } from '../../../packages/pet-agent/src/types/toolkit.ts';
 import { buildAgentRunnableConfig } from '../../../packages/pet-agent/src/agent/runAgent.ts';
-import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state.ts';
+import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state.ts';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog.ts';
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure.ts';
-import { currentSupervisorTask } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state.ts';
 import { identity } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlContext.ts';
-import { buildCapabilityExecutionInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/delegateCapabilityTool.ts';
+import { executionForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testingExecution.ts';
 import { isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
 import { createRunSupervisorProbe, parseSupervisorControl, scriptedSupervisorResult, supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner.ts';
@@ -29,6 +30,7 @@ import type { StudioPetRole, StudioPetRoleCase } from './datasets/studio-pet-rol
 import { assembleStudioPetInvocation } from './studio-pet-invocation-fixture.ts';
 import { buildStudioPetChannelRequest } from './studio-pet-channel-input.ts';
 import { createStudioPetModelObserver } from './studio-pet-model-observer.ts';
+import { readSupervisorHandoff } from './supervisor-fixtures';
 import { runStudioPetFlow } from './studio-pet-flow.ts';
 
 export const defaultStudioPetTemplateRoot = fileURLToPath(new URL('../../../packages/studio/templates/default/', import.meta.url));
@@ -112,10 +114,11 @@ export function buildStudioPetBoundaryInput(testCase: StudioPetRoleCase, catalog
   const state: RunSupervisorInput['state'] = { runId, goal: boundary.goal, plan: [
     { objective: boundary.task, capability: boundary.capability }, ...(boundary.remaining ?? []),
   ].map((task, index) => ({ ...task, id: identity('task', runId, planCallId, String(index)), status: 'pending' })) };
-  const execution = buildCapabilityExecutionInput({ state, runId, allowedCapabilityNames: catalog.capabilityNames }, { briefing }, callId);
+  const work = { item: { id: state.plan[0].id, capability: boundary.capability, objective: boundary.task }, briefing };
+  const execution = executionForFixture({ ...work, goal: boundary.goal, origin: { source: 'plan' } }, runId, callId);
   const delegationId = execution.delegationId;
   return {
-    mode: 'boundary', inputId: opaque('boundary'), ...metadata, userRequest: boundary.goal,
+    work: 'plan', mode: 'boundary', inputId: opaque('boundary'), ...metadata, userRequest: boundary.goal,
     catalog,
     capabilityDisclosure: createCapabilityDisclosureState({ catalog, seedCapabilityNames: boundary.disclosedCapabilities ?? [] }),
     state,
@@ -123,7 +126,7 @@ export function buildStudioPetBoundaryInput(testCase: StudioPetRoleCase, catalog
       setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
         id: callId, type: 'tool_call', name: 'delegate_capability', args: { briefing },
       }] }), { ...metadata, source: 'supervisor' }),
-      createCapabilityExecutionMessage({ callId, metadata,
+      createCapabilityExecutionMessage({ callId, metadata, goal: boundary.goal,
         execution,
         result: { status: 'returned', delivery: {
           id: `delivery:${runId}:${delegationId}:${opaque('delivery')}`, task: boundary.task, text: boundary.delivery,
@@ -225,7 +228,7 @@ export async function runStudioPetRoleCase(params: {
   const contextHash = createHash('sha256').update(JSON.stringify({ evidence, config: context.config, flow: testCase.flow })).digest('hex');
   let input: RunSupervisorInput | undefined;
   let entryMessages: BaseMessage[] = [];
-  let result: RunSupervisorResult | undefined;
+  let result: (Extract<RunSupervisorResult, { work: 'plan' }> & Pick<OrchestratorStateType, 'runPendingDelegation'>) | undefined;
   let goal: string | null = null;
   let executions: ReturnType<typeof readCapabilityExecutions> = [];
   try {
@@ -259,7 +262,7 @@ export async function runStudioPetRoleCase(params: {
       // The graph captures raw user input before Entry. It becomes a model-set
       // goal only after Entry actually hands off to Supervisor.
       goal = flow.runSupervisorState.runId === flow.runId ? flow.runUserRequest : null;
-      result = { messages: flow.messages, runSupervisorState: flow.runSupervisorState,
+      result = { work: 'plan', messages: flow.messages, runSupervisorState: flow.runSupervisorState, runPendingDelegation: flow.runPendingDelegation,
         capabilityDisclosure: flow.runCapabilityDisclosure ?? createCapabilityDisclosureState({ catalog: context.catalog }) };
       executions = readCapabilityExecutions(flow.messages);
     }
@@ -274,27 +277,28 @@ export async function runStudioPetRoleCase(params: {
     }, scores: [], contextHash, evaluationSummary: null });
   }
 
+  const controls = (result?.messages ?? []).flatMap(message => AIMessage.isInstance(message)
+    ? (message.tool_calls ?? []).filter(call => isSupervisorControlTool(call.name))
+      .map(call => ({ call, handoff: Boolean(readCapabilityExecutionCall(message)) })) : []);
+  const invalidControls = controls.filter(({ call, handoff }) => {
+    if (handoff) return !delegateCapabilitySchema.safeParse(call.args).success;
+    try { parseSupervisorControl(call); return false; } catch { return true; }
+  }).map(({ call }) => call);
   const calls = (result?.messages ?? []).flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : []);
-  const controls = calls.filter(call => isSupervisorControlTool(call.name));
-  const invalidControls = controls.filter(call => { try { parseSupervisorControl(call); return false; } catch { return true; } });
   // Rejected attempts remain in the history. Only the final pending native
   // handoff is an accepted delegation captured by createRunSupervisorProbe.
-  const last = result?.messages.at(-1);
-  const delegations = AIMessage.isInstance(last)
-    ? (last.tool_calls ?? []).filter(call => call.name === 'delegate_capability') : [];
-  const current = result ? currentSupervisorTask(result.runSupervisorState) : undefined;
+  const pending = result && readSupervisorHandoff(result)?.work;
   const reply = result ? supervisorReply(result) : entryMessages.at(-1)?.text;
-  const kind = delegations.length ? 'delegate' : reply?.trim() ? 'reply' : 'none';
+  const kind = pending ? 'delegate' : reply?.trim() ? 'reply' : 'none';
   const scores: DecisionContractScore[] = [];
   const score = (key: string, statement: string, met: boolean, comment: string) => scores.push({ key, statement,
     evaluator: 'deterministic', score: met ? 1 : 0, comment });
   score('expected_decision', 'The decision delegates or replies as the case requires.',
     testCase.expected.kind === 'delegate_or_reply' ? kind === 'delegate' || kind === 'reply' : kind === testCase.expected.kind,
     `Expected ${testCase.expected.kind}; observed ${kind}.`);
-  score('delegation_scope', 'A delegation targets an allowed configured Capability with an explicit briefing.',
-    delegations.length === 0 || (delegations.length === 1 && Boolean(current)
-      && testCase.expected.allowedCapabilities.includes(current!.capability)),
-    current ? `Current Capability: ${current.capability}.` : 'No pending Capability.');
+  score('delegation_scope', 'The confirmed work targets an allowed configured Capability.',
+    !pending || testCase.expected.allowedCapabilities.includes(pending.item.capability),
+    pending ? `Current Capability: ${pending.item.capability}.` : 'No pending Capability.');
   if (testCase.phase === 'flow') score('executed_capability_scope', 'Executed delegations stay within this role’s allowed Capabilities.',
     executions.every(record => testCase.expected.allowedCapabilities.includes(record.execution.capability)),
     `${executions.length} controlled subtask deliveries; no domain actions executed.`);
@@ -304,8 +308,9 @@ export async function runStudioPetRoleCase(params: {
     plan: result?.runSupervisorState ?? null, reply: reply ?? null,
     entry: projectMessages(entryMessages.filter(message => message._getType() !== 'human')),
     supervisor: projectMessages(result?.messages ?? []),
-    delegations: [...executions.map(record => ({ args: { briefing: record.execution.briefing }, capability: record.execution.capability })),
-      ...delegations.map(call => ({ args: call.args, capability: current?.capability ?? null }))],
+    delegations: [...executions.map(({ execution }) => ({
+      args: { capability: execution.capability, objective: execution.task, briefing: execution.briefing }, capability: execution.capability,
+    })), ...(pending ? [{ args: { capability: pending.item.capability, objective: pending.item.objective, briefing: pending.briefing }, capability: pending.item.capability }] : [])],
     executions: executions.map(({ execution, result }) => ({ execution, result })),
     protocolDiagnostics: { invalidControlAttempts: invalidControls.length },
     modelCalls: observer.read(),

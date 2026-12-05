@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { defineInstructionDocument } from '@pinpawo/pet-agent';
@@ -88,8 +89,9 @@ for (const delivery of ['boundary', 'interrupt'] as const) {
         return delivery === 'boundary' ? new AIMessage(final) : call('continue', {}, 'continue-input');
       });
       const supervisor = new ScriptedModel((messages, index) => {
-        if (index === 0) return call('submit_plan', { tasks: [{ capability: 'inspect', objective: 'Perform controlled work.' }] }, 'plan');
-        if (index === 1) return call('delegate_capability', { briefing: 'Perform controlled work.' }, 'delegate');
+        const item = { capability: 'inspect', objective: 'Perform controlled work.' };
+        if (index === 0) return call('submit_work', { source: 'plan', tasks: [item] }, 'plan');
+        if (index === 1) return call('delegate_capability', planWorkForFixture(messages, item, 'Perform controlled work.'), 'delegate');
         assert.equal(messages.some(message => message._getType() === 'human' && message.text.includes(update)), delivery === 'interrupt',
           'normal queued input must not replace the active Supervisor subject');
         const result = [...messages].reverse().find(message => ToolMessage.isInstance(message) && message.name === 'delegate_capability');

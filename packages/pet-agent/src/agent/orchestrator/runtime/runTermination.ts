@@ -60,12 +60,13 @@ export function createRunTerminationHandlers() {
   const pendingErrors = new Map<string, Error>();
 
   return {
-    onNodeError(_state: OrchestratorStateType, nodeError: NodeError) {
+    onNodeError(state: OrchestratorStateType, nodeError: NodeError) {
       const terminalError = serializeTerminalError(nodeError);
       pendingErrors.set(terminalError.id, nodeError.error);
       return new Command({
         update: {
           runTerminalError: terminalError,
+          ...(state.runPendingDelegation && { runPendingDelegation: null }),
         },
         goto: 'throwRunFailure',
       });

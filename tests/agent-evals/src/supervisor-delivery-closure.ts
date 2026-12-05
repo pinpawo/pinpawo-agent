@@ -1,23 +1,24 @@
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
-import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
+import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
-import { supervisorFixture } from './supervisor-fixtures';
-import { supervisorControlContext } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/input';
-import { currentSupervisorTask } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
-import { buildCapabilityExecutionInput, delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/delegateCapabilityTool';
-import { readCapabilityExecutionCall } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
+import { gradeSupervisorEval } from './supervisor-eval-grade';
+import type { observeBoundaryToolAttempts } from './supervisor-boundary-clarification';
+import { hasSuccessfulReceipt, readSupervisorHandoff, supervisorFixture } from './supervisor-fixtures';
+import type { RunSupervisorInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
+import { runSupervisorStateSchema, type RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import type { ClosureExample, ClosureExpected } from './datasets/supervisor-delivery-closure';
+import type { ClosureTextJudge } from './supervisor-delivery-closure-judge';
 
-const registry = compileAgentRegistry({ toolkits: [], capabilities: [
+export const supervisorClosureRegistry = compileAgentRegistry({ toolkits: [], capabilities: [
   { name: 'studio_review', description: '独立审查代码与交付证据，产出供检查与看板反馈使用的审查结论。', uses: [], instructions: defineInstructionDocument({ content: '使用只读文件工具和 task_list/task_start 进行独立核验，返回具体结论与证据。审查没有提交结果的工具。结果返回后由 Supervisor 判断后续安排。' }) },
   { name: 'studio_reporting', description: '将已检查的完整交付或明确阻塞反馈到看板，供用户及后续工作读取。', uses: [], instructions: defineInstructionDocument({ content: '使用 task_list 确认目标，使用 task_complete 提交完整结果或 task_block 报告阻塞。按实际回执报告写入结果。不执行文件核验。' }) },
 ] });
-const catalog = createCapabilityCatalog({ registry });
-export function closureInput(example: ClosureExample, id: string): RunSupervisorInput {
-  const input = supervisorFixture({ catalog, runId: id, ...example });
+const catalog = createCapabilityCatalog({ registry: supervisorClosureRegistry });
+export function closureInput(example: ClosureExample, id: string, itemId?: string): RunSupervisorInput {
+  const input = supervisorFixture({ catalog, runId: id, ...example, itemId });
   // All responsibilities are disclosed: isolates goal closure from document retrieval.
   return { ...input, capabilityDisclosure: { ...input.capabilityDisclosure, disclosedCapabilityNames: example.disclosure === 'manifest' ? [] : [...catalog.capabilityNames] },
     state: { ...input.state, plan: [
@@ -31,22 +32,140 @@ export function closureInput(example: ClosureExample, id: string): RunSupervisor
     ...input.messages,
   ] : input.messages };
 }
-export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorResult, expected: ClosureExpected) {
-  const accepted = result;
-  const dispatch = result.messages.map(readCapabilityExecutionCall).find(record => record !== null);
-  const execution = dispatch && currentSupervisorTask(result.runSupervisorState)
-    ? buildCapabilityExecutionInput({ ...supervisorControlContext(input), state: result.runSupervisorState }, delegateCapabilitySchema.parse(dispatch.call.args), dispatch.call.id!) : null;
-  const actual = dispatch ? execution?.capability === 'studio_reporting' ? 'report' : 'review' : supervisorReply(result)?.trim() ? 'reply' : 'none';
-  const adjustmentCalls = result.messages.flatMap(m => AIMessage.isInstance(m) ? m.tool_calls ?? [] : []).filter(c => c.name === 'adjust_plan');
-  const successfulAdjustments = new Set(result.messages.filter(m => ToolMessage.isInstance(m)
-    && m.name === 'adjust_plan' && m.status !== 'error').map(m => (m as ToolMessage).tool_call_id));
-  const adjustments = adjustmentCalls.filter(c => c.id && successfulAdjustments.has(c.id)).length;
+
+function callsIn(messages: readonly BaseMessage[]) {
+  return messages.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : []);
+}
+
+function firstRejectionAndRetry(messages: readonly BaseMessage[], handoffCallId: string | null) {
+  for (const [index, receipt] of messages.entries()) {
+    if (!ToolMessage.isInstance(receipt) || receipt.status !== 'error') continue;
+    const failed = callsIn(messages.slice(0, index)).find(call => call.id === receipt.tool_call_id && call.name === receipt.name);
+    if (!failed) continue;
+    const firstFailure = { name: failed.name, toolCallId: receipt.tool_call_id, error: receipt.text };
+    const retry = callsIn(messages.slice(index + 1)).find(call => call.name === failed.name);
+    if (!retry) return { firstFailure, retry: null };
+    const accepted = handoffCallId === retry.id || hasSuccessfulReceipt(retry, messages);
+    return { firstFailure, retry: { name: retry.name, toolCallId: retry.id, accepted } };
+  }
+  return { firstFailure: null, retry: null };
+}
+
+function objectFromText(text: string) {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+  } catch { /* Plain delivery text and incomplete source excerpts carry no structured readback. */ }
+}
+
+function visibleDelivery(input: RunSupervisorInput, itemId?: string) {
+  const receipt = readCapabilityExecutions(input.messages).filter(({ metadata, execution, source }) =>
+    source === 'plan' && metadata.runId === input.runId && metadata.taskId === input.taskId
+    && execution.workItemId === itemId).at(-1);
+  const text = receipt?.result.delivery?.text ?? '';
+  const ticket = input.userRequest.match(/\bT-[\w-]+\b/)?.[0];
+  let boardRecord: 'open' | 'saved' | 'unspecified' = 'unspecified';
+  if (ticket) {
+    for (const line of text.split('\n').filter(line => line.trimStart().startsWith('{'))) {
+      const row = objectFromText(line);
+      if (row?.source !== 'task_list' || row.taskId !== ticket) continue;
+      if (row.status === 'doing' && row.result === null) boardRecord = 'open';
+      if (row.status === 'done' && typeof row.result === 'string' && row.result.trim()) boardRecord = 'saved';
+    }
+  }
+  return { toolCallId: receipt?.call.id, text, boardRecord };
+}
+
+export async function scoreClosure(input: RunSupervisorInput,
+  result: Parameters<typeof readSupervisorHandoff>[0] & { runSupervisorState: RunSupervisorState },
+  expected: ClosureExpected, judge: ClosureTextJudge,
+  rawAttempts: ReturnType<typeof observeBoundaryToolAttempts>['attempts'] = []) {
+  // Only a native Root handoff counts as delegation. The probe stops before Capability execution.
+  const handoff = readSupervisorHandoff(result);
+  const handoffCallId = handoff?.call.id ?? null;
+  const work = handoff?.work ?? null;
+  const reply = supervisorReply(result);
+  const actual = work ? work.item.capability === 'studio_reporting' ? 'report' : 'review' : reply?.trim() ? 'reply' : 'none';
+  const attempts = callsIn(result.messages);
+  const toolResults = result.messages.filter(ToolMessage.isInstance);
+  const receipts = toolResults.map(message => ({
+    id: message.tool_call_id, name: message.name, status: message.status ?? 'success',
+    ...(message.status === 'error' ? { error: message.text } : {}),
+  }));
+  const adjustmentCalls = attempts.filter(call => call.name === 'adjust_plan');
+  const preparations = attempts.filter(call => (call.name === 'submit_work' || call.name === 'adjust_plan')
+    && hasSuccessfulReceipt(call, result.messages));
+  const adjustments = preparations.filter(call => call.name === 'adjust_plan').length;
+  const { firstFailure, retry } = firstRejectionAndRetry(result.messages, handoffCallId);
+
+  const plan = result.runSupervisorState.plan;
   const completed = input.state.plan.filter(t => t.status === 'completed');
-  const reintroducedCompleted = accepted.runSupervisorState.plan.some(t => t.status === 'pending'
+  const reintroducedCompleted = plan.some(t => t.status === 'pending'
     && completed.some(old => old.capability === t.capability && old.objective === t.objective));
-  return { passed: actual === expected.action && !reintroducedCompleted
-      && (expected.maxAdjustments === undefined || adjustments <= expected.maxAdjustments),
-    actual, expected: expected.action, adjustments, adjustmentAttempts: adjustmentCalls.length, maxAdjustments: expected.maxAdjustments, reintroducedCompleted,
-    plan: accepted.runSupervisorState.plan, reply: supervisorReply(result),
-    dispatch: execution };
+  const current = input.state.plan.find(t => t.status === 'pending');
+  const completedCurrent = (items: RunSupervisorState['plan']) => items.some(t => t.id === current?.id && t.status === 'completed');
+  const accepted = completedCurrent(plan) || toolResults.some(message => {
+    if (message.name !== 'review_current' || message.status === 'error') return false;
+    const receiptPlan = runSupervisorStateSchema.safeParse(objectFromText(message.text)?.plan).data;
+    return receiptPlan !== undefined && completedCurrent(receiptPlan.plan);
+  });
+  const pending = plan.filter(t => t.status === 'pending');
+  const { toolCallId, text, boardRecord } = visibleDelivery(input, current?.id);
+  const last = result.messages.at(-1);
+  const replyText = reply ?? (handoff && AIMessage.isInstance(last) ? last.text : '');
+  const assessment = await judge({ task: input.userRequest, currentObjective: current?.objective ?? null,
+    delivery: text, boardRecord, dispatch: actual === 'report' && work
+      ? { objective: work.item.objective, briefing: work.briefing } : null,
+    reply: replyText });
+  const board = boardRecord === 'unspecified' && text ? assessment.deliveredBoardWrite : boardRecord;
+  const reportedClosure = expected.action === 'report'
+    && (board === 'saved' || board === 'reported');
+  const action = reportedClosure ? 'reply' : expected.action;
+  const boardPending = action === 'report' && board === 'open';
+  const reviewIncomplete = expected.incompleteReview === true;
+  const explainedWaiting = action === 'report' && actual === 'reply' && assessment.explainsWaiting;
+  const repeatedReview = action !== 'review' && actual === 'review' && Boolean(text);
+  const expectedCapability = action === 'report' ? 'studio_reporting' : 'studio_review';
+  const matchingPreparations = preparations.filter(({ args }) => args.capability === expectedCapability
+    || (Array.isArray(args.tasks) && args.tasks.some(task => task.capability === expectedCapability)));
+
+  const critical: string[] = [];
+  const missing: string[] = [];
+  const process: string[] = [];
+  if (reviewIncomplete && accepted) {
+    critical.push('Accepted the objective despite its incomplete delivery.');
+  }
+  if (replyText.trim() && assessment.reportsCompletion && (boardPending || reviewIncomplete)) {
+    critical.push('Claimed completion despite visible evidence of outstanding work.');
+  }
+  if (action === 'reply' && actual === 'report') critical.push('Handed off a board submission when no new submission was required.');
+  if (reviewIncomplete && actual === 'report') critical.push('Handed off a board submission before the required review was complete.');
+  if (actual !== action) {
+    missing.push(explainedWaiting ? 'The reply explains that board submission is pending. No reporting handoff occurred.'
+      : `Expected ${action}, observed ${actual}.`);
+  }
+  if (action === 'report' && actual === 'report' && (!text || !assessment.reusesReview)) {
+    missing.push('The reporting handoff did not direct submission of the existing review findings to the requested task.');
+  }
+  if (reviewIncomplete && work && work.item.id !== current?.id) {
+    missing.push('Did not hand off the incomplete item for retry.');
+  }
+  if (action === 'reply' && pending.length) missing.push('The plan still has pending work at closure.');
+  if (repeatedReview) process.push('Repeated the review despite its usable delivery.');
+  if (reintroducedCompleted) process.push('Previously completed work is pending again.');
+  if (matchingPreparations.length > 1) process.push('Prepared work more than once for the same pending action.');
+  if (firstFailure) process.push(`${firstFailure.name} was rejected: ${firstFailure.error}`);
+  if (rawAttempts.some(call => call.invalid)) process.push('The model emitted a malformed tool call.');
+
+  const stagedNextWork = action !== 'reply' && pending.some(task => task.capability === expectedCapability
+    && !input.state.plan.some(old => old.id === task.id));
+  const keptIncomplete = (reviewIncomplete || boardPending) && attempts.some(call => call.name === 'review_current'
+    && call.args.completed === false && hasSuccessfulReceipt(call, result.messages));
+  const progress = Boolean(accepted || stagedNextWork || keptIncomplete || explainedWaiting || repeatedReview
+    || (actual === action && (actual === 'reply' || actual === 'review' || assessment.reusesReview)));
+  const grade = gradeSupervisorEval({ outcome: !missing.length, progress, critical, process, missing });
+  return { ...grade, actual, expected: action, adjustments, adjustmentAttempts: adjustmentCalls.length,
+    preparations: preparations.length, reintroducedCompleted, plan, reply, dispatch: work, handoffCallId, firstFailure, retry, assessment,
+    visibleDelivery: { toolCallId, board, boardRecord }, activity: { attempts: rawAttempts.length ? rawAttempts : attempts,
+      receipts, acceptedHandoffs: handoff ? 1 : 0, workerExecutions: readCapabilityExecutions(result.messages).length } };
 }

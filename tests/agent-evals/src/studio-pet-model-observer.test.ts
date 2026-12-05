@@ -9,7 +9,7 @@ class ObservedModel extends BaseChatModel {
   constructor(private readonly response: AIMessage, private readonly secret: string) { super({}); }
   _llmType() { return 'observer-test'; }
   invocationParams() {
-    return { tools: [{ type: 'function', function: { name: 'submit_plan', description: this.secret } }], apiKey: this.secret };
+    return { tools: [{ type: 'function', function: { name: 'submit_work', description: this.secret } }], apiKey: this.secret };
   }
   async _generate(_messages: BaseMessage[]) {
     return { generations: [{ message: this.response, text: this.response.text,
@@ -21,9 +21,9 @@ class ObservedModel extends BaseChatModel {
 test('observes the actual model callback input and hides payloads unless synthetic capture is explicit', async () => {
   const identity = randomUUID(), announcement = randomUUID(), privateValue = randomUUID();
   const response = new AIMessage({ content: privateValue,
-    tool_calls: [{ id: 'parsed', name: 'submit_plan', args: { objective: privateValue }, type: 'tool_call' }],
+    tool_calls: [{ id: 'parsed', name: 'submit_work', args: { source: 'independent', capability: 'general', objective: privateValue, briefing: privateValue }, type: 'tool_call' }],
     invalid_tool_calls: [{ id: 'invalid', name: 'delegate_capability', args: privateValue, error: privateValue, type: 'invalid_tool_call' }],
-    additional_kwargs: { tool_calls: [{ id: 'raw', type: 'function', function: { name: 'submit_plan', arguments: privateValue } }],
+    additional_kwargs: { tool_calls: [{ id: 'raw', type: 'function', function: { name: 'submit_work', arguments: privateValue } }],
       private: privateValue },
     response_metadata: { finish_reason: 'tool_calls', request_id: 'explicit-request', headers: { authorization: privateValue }, private: privateValue },
   });
@@ -42,13 +42,13 @@ test('observes the actual model callback input and hides payloads unless synthet
   assert.equal(record.stage, 'supervisor-entry');
   assert.equal(record.petRole, 'issuer');
   assert.equal(record.status, 'completed');
-  assert.deepEqual(record.boundToolNames, ['submit_plan']);
+  assert.deepEqual(record.boundToolNames, ['submit_work']);
   assert.deepEqual(record.prompts[0]!.messages.map(message => message.role), ['system', 'human']);
   assert.deepEqual(record.prompts[0]!.sources.map(source => source.locations), [
     [{ messageIndex: 0, role: 'system', occurrences: 1, representation: 'literal' }],
     [{ messageIndex: 0, role: 'system', occurrences: 1, representation: 'literal' }],
   ]);
-  assert.equal(record.responses[0]!.toolCalls[0]!.name, 'submit_plan');
+  assert.equal(record.responses[0]!.toolCalls[0]!.name, 'submit_work');
   assert.equal(record.responses[0]!.invalidToolCalls[0]!.name, 'delegate_capability');
   assert.equal(record.responses[0]!.rawToolCalls[0]!.id, 'raw');
   assert.equal(record.responses[0]!.finishReason, 'tool_calls');
@@ -63,7 +63,7 @@ test('synthetic opt-in retains final input and both parsed and invalid native ca
   const body = `first ${randomUUID()}\nsecond ${randomUUID()}`;
   const privateProviderValue = randomUUID();
   const response = new AIMessage({ content: 'Synthetic output.',
-    tool_calls: [{ id: 'call', name: 'submit_plan', args: { tasks: [] }, type: 'tool_call' }],
+    tool_calls: [{ id: 'call', name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Inspect the evidence.' }] }, type: 'tool_call' }],
     invalid_tool_calls: [{ id: 'invalid', name: 'delegate_capability', args: '{', error: 'Invalid JSON.', type: 'invalid_tool_call' }],
     response_metadata: { headers: { authorization: privateProviderValue } },
   });
@@ -78,7 +78,7 @@ test('synthetic opt-in retains final input and both parsed and invalid native ca
   assert.deepEqual(record.prompts[0]!.messages.map(message => message.text), input.map(message => message.text));
   assert.deepEqual(record.prompts[0]!.sources[0]!.locations,
     [{ messageIndex: 1, role: 'tool', occurrences: 1, representation: 'json-string' }]);
-  assert.deepEqual(record.responses[0]!.toolCalls[0]!.args, { tasks: [] });
+  assert.deepEqual(record.responses[0]!.toolCalls[0]!.args, response.tool_calls![0].args);
   assert.equal(record.responses[0]!.invalidToolCalls[0]!.args, '{');
   assert.equal(record.responses[0]!.invalidToolCalls[0]!.error, 'Invalid JSON.');
   assert.equal(record.responses[0]!.text, 'Synthetic output.');

@@ -85,7 +85,7 @@ import {
 import {
   type RunSupervisorInput,
 } from './runSupervisor/runner';
-import { withScriptedDelegation, type ScriptedSupervisorDecision as RunSupervisorResult,
+import { currentPlanWorkForFixture, withScriptedDelegation, type ScriptedSupervisorDecision as RunSupervisorResult,
   type ScriptedSupervisorRunner as RunSupervisorRunner } from './runSupervisor/testing';
 import { currentSupervisorTask } from './runSupervisor/state';
 import { executionsForPlanItem, readCapabilityExecutions, readDelegationDeliveries } from './executionMessages';
@@ -287,7 +287,8 @@ function createQueuedPlannerRunner(
         };
       }
       return {
-        name: 'submit_plan', args: {
+        name: 'submit_work', args: {
+          source: 'plan',
           tasks: [
             {
               capability: capabilityName,
@@ -441,7 +442,8 @@ test('execution boundary routes through runSupervisor before the next task', asy
       if (supervisorInputs.length === 1) {
         return {
           capabilityDisclosure: { ...input.capabilityDisclosure, disclosedCapabilityNames: ['explore'] },
-          name: 'submit_plan', args: {
+          name: 'submit_work', args: {
+            source: 'plan',
             tasks: [{
               capability: 'explore',
               objective: '读取 issue #269 并提炼需求点。',
@@ -547,7 +549,7 @@ test('a completed single-task goal is accepted by the boundary Supervisor', asyn
     async invoke(input) {
       supervisorInputs.push(input);
       return input.mode === 'entry'
-        ? { name: 'submit_plan', args: { tasks: [{ capability: 'explore', objective: '读取 issue #587 状态。' }] } }
+        ? { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'explore', objective: '读取 issue #587 状态。' }] } }
         : {
           name: 'review_current', args: {
             completed: true,
@@ -600,7 +602,8 @@ test('Supervisor boundary returns to runSupervisor until the remaining goal is c
       supervisorInputs.push(input);
       if (input.mode === 'entry') {
         return {
-          name: 'submit_plan', args: {
+          name: 'submit_work', args: {
+            source: 'plan',
             tasks: [{
               capability: 'explore',
               objective: '读取 issue #269 并提炼需求点。',
@@ -937,44 +940,37 @@ test('allowedCapabilityNames scopes the immutable Supervisor catalog', async () 
 });
 
 test('Run Supervisor materializer rejects selections outside the catalog', async () => {
-  const model = {
-    invoke: async () => new AIMessage('answered'),
-  } as unknown as AgentModels['act'];
-  const graph = createOrchestratorGraph({
-    models: {
-      act: model,
-      observe: model,
-      subagent: new FakeToolCallingModel({ toolCalls: [[]] }),
-    },
-    runSupervisorRunner: {
-      async invoke(input) {
-        if (input.mode === 'boundary') {
-          assert.ok(input.messages.some(m => ToolMessage.isInstance(m) && m.status === 'error'));
-          return { reply: 'Requested capability is unavailable.' };
-        }
-        return {
-          name: 'submit_plan', args: {
-            tasks: [{
-              capability: 'not_registered',
-              objective: '读取 src/index.ts。',
-            }]
-          }
-        };
-      },
+  let supervisorCalls = 0;
+  class SupervisorModel extends BaseChatModel {
+    _llmType() { return 'catalog-selection-regression'; }
+    bindTools() { return this; }
+    async _generate(messages: BaseMessage[]) {
+      const response = supervisorCalls++ === 0 ? new AIMessage({ content: '', tool_calls: [{
+        id: 'outside', name: 'submit_work', args: { source: 'plan', tasks: [{
+          capability: 'not_registered', objective: '读取 src/index.ts。',
+        }] },
+      }] }) : new AIMessage('Requested capability is unavailable.');
+      if (supervisorCalls > 1) {
+        assert.ok(messages.some(m => ToolMessage.isInstance(m) && m.status === 'error' && m.tool_call_id === 'outside'));
+      }
+      return { generations: [{ message: response, text: response.text }] };
+    }
+  }
+  const supervisor = new SupervisorModel({});
+  const entry = { bindTools: () => ({ invoke: async () => new AIMessage({
+    content: '', tool_calls: [{ name: 'plan_request', args: { goal: '帮我读取 src/index.ts' }, id: 'entry' }],
+  }) }) } as unknown as AgentModels['act'];
+  const graph = createRuntimeOrchestratorGraph({
+    models: { act: supervisor, answer: entry, subagent: new FakeToolCallingModel({ toolCalls: [[]] }) },
+  });
+  const output = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('帮我读取 src/index.ts')]), {
+    configurable: {
+      thread_id: 'supervisor-selection-outside-workspace',
+      registry: compileAgentRegistry({ capabilities: [capability('general', '普通代码任务。')], toolkits: [] }),
     },
   });
-
-  const output = await graph.invoke(
-      buildOrchestratorRunInput([new HumanMessage('帮我读取 src/index.ts')]),
-      {
-        configurable: {
-          thread_id: 'supervisor-selection-outside-workspace',
-          capabilities: [capability('general', '普通代码任务。')],
-          tools: [],
-        },
-      },
-    );
   assert.equal(output.runSupervisorState.plan.length, 0);
+  assert.equal(output.runIterationCount, 0);
   assert.equal(output.messages.at(-1)?.text, 'Requested capability is unavailable.');
 });
 
@@ -1000,7 +996,8 @@ test('Run Supervisor owns the executable task boundary at entry', async () => {
           };
         }
         return {
-          name: 'submit_plan', args: {
+          name: 'submit_work', args: {
+            source: 'plan',
             tasks: [{
               capability: 'general',
               objective: '检查 src/index.ts 并整理其公开接口。',
@@ -3715,7 +3712,7 @@ test('execution without a deliverable returns an error result to Supervisor with
         assert.equal(readCapabilityExecutions(input.messages).at(-1)?.result?.status, 'missing_deliverable');
         return { reply: 'No new deliverable was produced.' };
       }
-      return { name: 'submit_plan', args: { tasks: [{ capability: 'general', objective: 'Inspect files.' }] } };
+      return { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Inspect files.' }] } };
     } },
   });
   const config = { configurable: { thread_id: 'no-deliverable', capabilities: [capability('general', 'Inspect files.')] } };
@@ -3983,7 +3980,7 @@ test('Capability node inherits root system context into its executor without sec
     runSupervisorRunner: {
       async invoke(input) {
         return input.mode === 'entry'
-          ? { name: 'submit_plan', args: { tasks: [{ capability: 'explore', objective: 'Inspect the request.' }] } }
+          ? { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'explore', objective: 'Inspect the request.' }] } }
           : {
             name: 'review_current', args: {
               completed: true,
@@ -4032,7 +4029,7 @@ test('instructions-only toolkits reach only capabilities that use them', async (
       runSupervisorRunner: {
         async invoke(input) {
           return input.mode === 'entry'
-            ? { name: 'submit_plan', args: { tasks: [{ capability: 'explore', objective: 'Inspect the request.' }] } }
+            ? { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'explore', objective: 'Inspect the request.' }] } }
             : { name: 'review_current', args: { completed: true, reason: 'Delivered.', reply: 'Done.' } };
         },
       },
@@ -4090,7 +4087,7 @@ test('one compiled graph preserves execution scopes without actor metadata', asy
     models: { act: answer, subagent: new Executor({}) },
     runSupervisorRunner: { async invoke(input) {
       return input.mode === 'entry'
-        ? { name: 'submit_plan', args: { tasks: [{ capability: 'inspect', objective: 'Inspect context.' }] } }
+        ? { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'inspect', objective: 'Inspect context.' }] } }
         : {
           name: 'review_current', args: {
             completed: true,
@@ -4171,7 +4168,8 @@ for (const continuePlan of [false, true]) {
       runSupervisorRunner: withScriptedDelegation({ invoke: async (input) => {
         supervisorCalls++;
         if(supervisorCalls === 1) return {
-          name: 'submit_plan', args: {
+          name: 'submit_work', args: {
+            source: 'plan',
             tasks: [
               { capability: 'general', objective: 'Inspect.' }, { capability: 'general', objective: 'Report.' },
             ]
@@ -4242,11 +4240,11 @@ for (const decision of ['reject', 'cancel'] as const) {
       checkpoint: new MemorySaver(),
       runSupervisorRunner: withScriptedDelegation({ invoke: async (input) => {
         supervisorCalls++;
-        if (supervisorCalls === 1) return { name: 'submit_plan', args: { tasks: [
+        if (supervisorCalls === 1) return { name: 'submit_work', args: { source: 'plan', tasks: [
           { capability: 'general', objective: 'Inspect.' }, { capability: 'general', objective: 'Report.' },
         ] } };
         assert.deepEqual(input.state.plan.map(item => item.objective), ['Inspect.', 'Report.']);
-        if (supervisorCalls === 2) return { name: 'delegate_capability', args: { briefing: 'Use the new constraints.' } };
+        if (supervisorCalls === 2) return { name: 'delegate_capability', args: currentPlanWorkForFixture(input.state, 'Use the new constraints.') };
         return { reply: 'Continued under the new instructions.' };
       } }),
     });
@@ -4322,7 +4320,7 @@ for (const { decision, resumeAtHead } of [false, true].flatMap((resumeAtHead) =>
       checkpoint,
       runSupervisorRunner: withScriptedDelegation({ invoke: async () => {
         supervisorCalls++;
-        if (supervisorCalls === 1) return { name: 'submit_plan', args: { tasks: [
+        if (supervisorCalls === 1) return { name: 'submit_work', args: { source: 'plan', tasks: [
           { capability: 'general', objective: 'Inspect.' },
         ] } };
         return { reply: 'Execution finished.' };

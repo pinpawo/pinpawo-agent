@@ -62,7 +62,7 @@ function fixture() {
     checkpoint: new MemorySaver(),
     runSupervisorRunner: withScriptedDelegation({ invoke: async (input) => {
       supervisorInputs.push(input);
-      if (input.mode === 'entry') return { name: 'submit_plan', args: { tasks: [
+      if (input.mode === 'entry') return { name: 'submit_work', args: { source: 'plan', tasks: [
         { capability: 'general', objective }, { capability: 'general', objective: secondObjective },
       ] } };
       return { name: 'review_current', args: { completed: true, reason: randomUUID(),

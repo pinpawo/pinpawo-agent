@@ -1,3 +1,4 @@
+import { currentPlanWorkForFixture } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { headFixtureStage, headRouteFixture } from './headFixtureStage';
 import './isolateScenarioConfig';
 import { readChannelEnvelope, type ChannelEnvelope } from './channelWire';
@@ -130,10 +131,14 @@ async function scriptedModel(waitForReviewSlot: () => Promise<void>) {
             return [...input.messages].reverse().find(message => message.role === 'tool' && !!message.tool_call_id && ids.has(message.tool_call_id));
           };
           if (names.includes('plan_request')) call = { name: 'plan_request', args: { goal: marker } };
-          else if (names.includes('submit_plan') && names.includes('delegate_capability')) {
-            if (!resultOf('submit_plan')) call = { name: 'submit_plan', args: { tasks: [{ capability: 'general', objective: marker }] } };
-            else if (!resultOf('delegate_capability')) call = { name: 'delegate_capability', args: { briefing: marker } };
-            else if (!resultOf('review_current')) call = { name: 'review_current', args: { completed: true, reason: 'The synthetic philosophical response is complete.' } };
+          else if (names.includes('submit_work') && names.includes('delegate_capability')) {
+            const item = { capability: 'general', objective: marker };
+            const submitted = resultOf('submit_work');
+            if (!submitted) call = { name: 'submit_work', args: { source: 'plan', tasks: [item] } };
+            else if (!resultOf('delegate_capability')) {
+              const { plan } = JSON.parse(text(submitted.content));
+              call = { name: 'delegate_capability', args: currentPlanWorkForFixture(plan, marker) };
+            } else if (!resultOf('review_current')) call = { name: 'review_current', args: { completed: true, reason: 'The synthetic philosophical response is complete.' } };
             else content = answer;
           } else content = answer;
         }

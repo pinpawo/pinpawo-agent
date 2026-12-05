@@ -1,26 +1,28 @@
+import { isDeepStrictEqual } from 'node:util';
 import { createSupervisorControlValidationMiddleware } from './controlMiddleware';
-import { createSubmitPlanTool } from './submitPlanTool';
-import { createReviewCurrentTool } from './reviewCurrentTool';
-import { createAdjustPlanTool } from './adjustPlanTool';
-import { createDelegateCapabilityTool } from './delegateCapabilityTool';
+import { createReviewCurrentTool } from './tools/reviewCurrentTool';
+import { createDelegateCapabilityTool } from './tools/delegateCapabilityTool';
+import { createSubmitWorkTool } from './tools/submitWorkTool';
+import { createAdjustPlanTool } from './tools/adjustPlanTool';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { GraphRecursionError } from '@langchain/langgraph';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { RunnableConfig } from '@langchain/core/runnables';
-import type { StructuredTool } from '@langchain/core/tools';
-import { createAgent } from 'langchain';
+import { createAgent, createMiddleware } from 'langchain';
 import { createSupervisorDocumentReader } from './capabilityDocuments';
-import { buildRunSupervisorAgentSystemPrompt, buildRunSupervisorContextInput, buildRunSupervisorTurnInput } from '../prompts/runSupervisorAgent';
+import { buildRunSupervisorAgentSystemPrompt, buildRunSupervisorContextInput } from '../prompts/runSupervisorAgent';
 import type { RunSupervisorInput, RunSupervisorResult, RunSupervisorRunner } from './runner';
 import { queryAgentMessages, getAgentMessageMetadata, getAgentMessageRunId, isEntryRoutingMessage, stampAgentMessageCreatedAt } from '../../messages';
 import { readMessageToolCallIds } from '../../../utils/messages';
 import { createToolProtocolMiddleware } from '../modelInvocation';
 import { systemPromptMiddleware } from '../../../prompts/systemPrompt';
 import { mergeCapabilityDisclosure } from './capabilityDisclosure';
-import { createSupervisorCapabilityDetailsTool } from './detailsTool';
+import { createSupervisorCapabilityDetailsTool } from './tools/detailsTool';
 import { createCapabilityRoutingManifest } from './routingManifest';
 import { supervisorWorkMessages } from './workMessages';
 import { supervisorControlContext } from './input';
+import { buildWorkProgress, hasPlanConfirmation, renderCurrentWorkItem, renderWorkProgress } from './workProgress';
+import { currentSupervisorTask, supervisorAgentStateSchema } from './state';
 
 /**
  * Graph steps, roughly 20 model turns. A healthy invocation uses 2-6 turns; this
@@ -34,7 +36,6 @@ export function createRunSupervisorAgent(params: {
   model: BaseChatModel;
   defaultCapabilityName?: string;
   maxDocumentReadBytes?: number;
-  delegateCapabilityTool?: StructuredTool;
 }): RunSupervisorRunner {
   return {
     async invoke(input: RunSupervisorInput, runnableConfig?: RunnableConfig): Promise<RunSupervisorResult> {
@@ -53,35 +54,55 @@ export function createRunSupervisorAgent(params: {
       // Supervisor writes its calls back to Root, where Entry's IDs are still in use.
       const reservedToolCallIds = input.messages.filter(isEntryRoutingMessage).flatMap(readMessageToolCallIds);
       // Run-stable facts sit right before this run's messages: earlier history
-      // and this context stay a cacheable prefix across the run's invocations,
-      // and only the turn message changes at the end.
+      // and this context stay a cacheable prefix across the run's invocations.
       const runStart = selected.findIndex((message) => getAgentMessageRunId(message) === input.runId);
       const at = runStart < 0 ? selected.length : runStart;
       const runContext = new HumanMessage({
         id: `supervisor-context:${input.runId}`,
         content: buildRunSupervisorContextInput(input, disclosedDocuments, routing),
       });
-      const turn = new HumanMessage({
-        id: `supervisor-input:${input.runId}:${input.inputId}`,
-        content: buildRunSupervisorTurnInput(input),
+      const initialPlan = input.work === 'plan' ? input.state : null;
+      const progress = buildWorkProgress({
+        plan: initialPlan, messages: selected, runId: input.runId, taskId: input.taskId,
       });
-      const agentMessages = [...selected.slice(0, at), runContext, ...selected.slice(at), turn];
-      const tools: StructuredTool[] = [
-        createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames }),
-        createSubmitPlanTool(context),
-        createReviewCurrentTool(context),
-        createAdjustPlanTool(context),
-        params.delegateCapabilityTool ?? createDelegateCapabilityTool({ models: { act: params.model, subagent: params.model } }),
-      ];
+      const agentMessages = [...selected.slice(0, at), runContext, ...selected.slice(at)];
+      const progressId = `supervisor-progress:${input.runId}:${input.inputId}`;
+      if (progress) agentMessages.push(new HumanMessage({
+        id: progressId,
+        content: renderWorkProgress(progress),
+      }));
+      let firstModelRequest = true;
       const agent = createAgent({
         name: 'runSupervisor',
         model: params.model,
-        tools,
-        systemPrompt: buildRunSupervisorAgentSystemPrompt(input.mode),
+        tools: [
+          createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames }),
+          createSubmitWorkTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context),
+          createDelegateCapabilityTool(input, agentMessages.length),
+        ],
+        systemPrompt: buildRunSupervisorAgentSystemPrompt(),
         middleware: [
-          createSupervisorControlValidationMiddleware(input, agentMessages.length),
+          createSupervisorControlValidationMiddleware(),
           systemPromptMiddleware,
           createToolProtocolMiddleware({ uniqueInHistory: true, reservedToolCallIds }),
+          ...(progress ? [createMiddleware({
+            name: 'SupervisorWorkProgress',
+            stateSchema: supervisorAgentStateSchema,
+            wrapModelCall: (request, handler) => {
+              if (firstModelRequest) {
+                firstModelRequest = false;
+                return handler(request);
+              }
+              // Later requests use fresh plan receipts or a compact current-item reminder.
+              // Leave the graph input in place for native handoff and output slicing.
+              const { runSupervisorState: plan, independentWork } = request.state;
+              const messages = request.messages.filter(message => message.id !== progressId);
+              const current = !independentWork && plan?.runId === input.runId && !hasPlanConfirmation(messages, plan)
+                ? currentSupervisorTask(plan) : null;
+              if (current) messages.push(new HumanMessage({ id: progressId, content: renderCurrentWorkItem(current) }));
+              return handler({ ...request, messages });
+            },
+          })] : []),
         ],
       });
       // A stricter caller limit stays the caller's hard breaker; only this
@@ -92,7 +113,8 @@ export function createRunSupervisorAgent(params: {
       try {
         result = await agent.invoke({
           messages: agentMessages,
-          runSupervisorState: input.state,
+          independentWork: null,
+          runSupervisorState: initialPlan,
           disclosedCapabilityNames: [...input.capabilityDisclosure.disclosedCapabilityNames],
         }, {
           ...runnableConfig,
@@ -118,7 +140,8 @@ export function createRunSupervisorAgent(params: {
         // A runtime stop, like the Root iteration limit: keep the facts this
         // invocation started from and hand the user a deterministic notice.
         result = {
-          runSupervisorState: input.state,
+          runSupervisorState: initialPlan,
+          independentWork: null,
           disclosedCapabilityNames: [],
           messages: [...agentMessages, new AIMessage({
             id: `supervisor-step-limit:${input.runId}:${input.inputId}`,
@@ -128,7 +151,7 @@ export function createRunSupervisorAgent(params: {
       }
 
       // createAgent returns its input too. Persist only this invocation's new work;
-      // never retag canonical main messages or the temporary catalog frame.
+      // never persist temporary context or retag canonical main messages.
       const work = result.messages.slice(agentMessages.length);
       const capabilityDisclosure = mergeCapabilityDisclosure(input.capabilityDisclosure, result.disclosedCapabilityNames ?? []);
       const records = supervisorWorkMessages(context, work);
@@ -137,7 +160,13 @@ export function createRunSupervisorAgent(params: {
         // Publish the final message itself; private tool-loop work stays in its lane.
         delete getAgentMessageMetadata(last).lane;
         stampAgentMessageCreatedAt(last);
-        return { runSupervisorState: result.runSupervisorState, capabilityDisclosure, messages: records };
+        const reply = { capabilityDisclosure, messages: records };
+        const plan = result.runSupervisorState;
+        // An independent clarification can leave a previously saved plan untouched.
+        if (plan && (!result.independentWork || !isDeepStrictEqual(plan, initialPlan))) {
+          return { ...reply, work: 'plan', runSupervisorState: plan };
+        }
+        return { ...reply, work: 'once' };
       }
       throw new Error('Supervisor must reply or explicitly request execution.');
     },

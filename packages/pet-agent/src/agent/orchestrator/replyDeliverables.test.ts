@@ -22,13 +22,24 @@ import { defineInstructionDocument } from '../../types/capability';
 import { withScriptedDelegation } from './runSupervisor/testing';
 import { readCapabilityExecutions } from './executionMessages';
 
-function execution(id: string, planItemId: string, uri: string, runId = 'run'): BaseMessage[] {
-  const metadata = { runId, taskId: 'task' };
-  return [setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{ id, name: 'delegate_capability', args: {} }] }), metadata),
-    createCapabilityExecutionMessage({ callId: id, metadata,
-      execution: { planItemId, delegationId: id, capability: 'general', task: 'Write report', briefing: 'Prepare it' },
-      result: { status: 'returned', deliverables: [{ uri }], delivery: { id: `delivery:${id}`, task: 'Write report', text: 'Ready',
-        scope: { lane: 'capability:general', runId, taskId: 'task', delegationId: id } } },
+function execution(id: string, workItemId: string, uri: string, options: {
+  runId?: string;
+  taskId?: string;
+  independent?: true;
+  status?: 'returned' | 'missing_deliverable';
+} = {}): BaseMessage[] {
+  const { runId = 'run', taskId = 'task', independent, status = 'returned' } = options;
+  const metadata = { runId, taskId };
+  return [setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
+    id, name: 'delegate_capability', args: independent ? {} : { briefing: 'Prepare it' },
+  }] }), { ...metadata, source: 'supervisor' }),
+    createCapabilityExecutionMessage({ callId: id, metadata, goal: 'Write report',
+      execution: { workItemId, delegationId: id, capability: 'general', task: 'Write report', briefing: 'Prepare it',
+        ...(independent && { independent }) },
+      result: { status, deliverables: [{ uri }], delivery: status === 'returned'
+        ? { id: `delivery:${id}`, task: 'Write report', text: 'Ready',
+          scope: { lane: 'capability:general', runId, taskId, delegationId: id } }
+        : null },
     })];
 }
 
@@ -40,15 +51,22 @@ test('reply selects only latest accepted executions from its own run and dedupli
     { id: 'd', capability: 'general', objective: 'D', status: 'completed' },
   ] };
   const messages = [
-    ...execution('previous', 'a', 'artifact://old/report', 'old-run'),
+    ...execution('previous', 'a', 'artifact://old/report', { runId: 'old-run' }),
     ...execution('rejected-attempt', 'a', 'artifact://unaccepted/report'),
     ...execution('accepted-attempt', 'a', 'artifact://accepted/report'),
     ...execution('pending', 'b', 'artifact://pending/report'),
     ...execution('superseded', 'c', 'artifact://superseded/report'),
     ...execution('duplicate', 'd', 'artifact://accepted/report'),
+    ...execution('independent', 'independent-work', 'artifact://independent/report', { independent: true }),
+    ...execution('previous-independent', 'old-work', 'artifact://old/independent', { independent: true, runId: 'old-run' }),
+    ...execution('other-task', 'other-work', 'artifact://other/independent', { independent: true, taskId: 'other-task' }),
+    ...execution('no-delivery', 'failed-work', 'artifact://failed/independent', { independent: true, status: 'missing_deliverable' }),
   ];
   assert.deepEqual(selectReplyDeliverables(messages, plan, 'run'), [{ uri: 'artifact://accepted/report' }]);
   assert.deepEqual(selectReplyDeliverables(messages, plan, 'new-run'), []);
+  assert.deepEqual(selectReplyDeliverables(messages, plan, 'run', 'task'), [
+    { uri: 'artifact://accepted/report' }, { uri: 'artifact://independent/report' },
+  ]);
   const reply = new AIMessage({ content: 'Done', additional_kwargs: { deliverables: selectReplyDeliverables(messages, plan, 'run') } });
   assert.deepEqual(readReplyDeliverables(reply), [{ uri: 'artifact://accepted/report' }]);
   assert.deepEqual(readReplyDeliverables(undefined), []);
@@ -100,7 +118,7 @@ test('delegated execution delivers accepted references through the Supervisor fi
   let reviews = 0;
   const graph = createOrchestratorGraph({ models: { act: entryModel, subagent },
     runSupervisorRunner: withScriptedDelegation({ invoke: async input => input.mode === 'entry'
-      ? { name: 'submit_plan', args: { tasks: [{ capability: 'general', objective: 'Prepare report' }] } }
+      ? { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Prepare report' }] } }
       : { name: 'review_current', args: ++reviews === 1
         ? { completed: false, reason: 'The first report needs rework.' }
         : { completed: true, reason: 'The revised report is ready.', reply: 'Report complete.' } },

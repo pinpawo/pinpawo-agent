@@ -1,10 +1,6 @@
-/**
- * Test fixtures for Hosts and evals. Production code never writes these
- * records directly; the Supervisor's delegate_capability tool does.
- */
+/** Native Capability receipt writers and fixtures for Hosts and evals. */
 export {
-  createCapabilityExecutionMessage,
-  createRejectedCapabilityExecutionMessage,
+  createCapabilityExecutionMessage, createRejectedCapabilityExecutionMessage,
   type CapabilityExecutionRecord,
   type CapabilityExecutionResultRecord,
 } from '../agent/orchestrator/executionMessages';

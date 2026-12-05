@@ -15,6 +15,7 @@ import { createAgent, createMiddleware } from 'langchain';
 import { z } from 'zod';
 import { createSubagent } from '../../subagent/createSubagent';
 import { markToolResultAttachment } from '../messages';
+import { readCapabilityExecutionRecord } from './executionMessages';
 
 import {
   assignToolCallIds,
@@ -43,6 +44,7 @@ class RecordingModel extends BaseChatModel {
 function acceptedAnnounce() {
   return createDeliveryResult({
     id: 'accepted-1',
+    workItemId: 'inspect-history',
     sourceLane: 'capability:explore',
     delegationId: 'delegation-accepted',
     runId: 'run-old',
@@ -65,10 +67,16 @@ test('direct invocation keeps system ownership separate and projects Agent messa
 
   const invoked = model.invocations[0] ?? [];
   assert.equal(invoked[0], systemMessage);
+  const request = invoked.find(message => AIMessage.isInstance(message) && message.tool_calls?.[0]?.id === accepted.tool_call_id);
+  assert.ok(AIMessage.isInstance(request));
+  assert.deepEqual(request.tool_calls?.[0].args, { briefing: 'Fixture plan' });
   const projected = invoked.find((message) => message.id === accepted.id);
   assert.ok(projected);
   assert.equal(projected, accepted);
   assert.ok(ToolMessage.isInstance(projected));
+  const record = readCapabilityExecutionRecord(projected);
+  assert.ok(record?.kind === 'executed');
+  assert.partialDeepStrictEqual(record.execution, { workItemId: 'inspect-history', capability: 'explore', task: '检查历史实现' });
   assert.equal(JSON.parse(projected.text).delivery.text, '历史实现已检查。');
 
 });
@@ -103,7 +111,9 @@ test('direct invocation repairs invalid tool protocol before the model call', as
 
 test('Agent invocation applies after earlier middleware without mutating state', async () => {
   const call = new AIMessage({ id: 'call', content: '',
-    tool_calls: [{ name: 'delegate_capability', args: { briefing: 'Execute the current objective.' }, id: 'execution' }] });
+    tool_calls: [{ name: 'delegate_capability', id: 'execution', args: {
+      briefing: 'Inspect the change and return evidence.',
+    } }] });
   const delivery = new ToolMessage({ id: 'delivery', name: 'delegate_capability',
     tool_call_id: 'execution', content: 'Execution evidence' });
   const orphan = new ToolMessage({ id: 'orphan', tool_call_id: 'missing', content: 'orphan' });

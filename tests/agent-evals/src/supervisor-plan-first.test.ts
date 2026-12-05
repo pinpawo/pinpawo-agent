@@ -1,17 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage, HumanMessage, SystemMessage } from '@langchain/core/messages';
-import { buildRunSupervisorAgentSystemPrompt, buildRunSupervisorTurnInput } from '../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent';
-import { planFirstInput, planFirstScenarios, scorePlanFirst, withGuidance } from './supervisor-plan-first';
+import { AIMessage } from '@langchain/core/messages';
+import { planFirstInput, planFirstScenarios, planFirstVariant, scorePlanFirst } from './supervisor-plan-first';
 
-test('fixture reproduces main history: plan_request then delegate per earlier run, no submit_plan', () => {
+test('fixture reproduces main history: plan_request then delegate per earlier run, no private plan submission', () => {
   for (const scenario of planFirstScenarios(3)) {
     const input = planFirstInput(scenario, `fixture-${scenario.name}`);
     const calls = input.messages.flatMap((m) => AIMessage.isInstance(m) ? m.tool_calls ?? [] : []).map((c) => c.name);
     const runs = scenario.prior.length;
     assert.equal(calls.filter((name) => name === 'plan_request').length, runs + 1);
     assert.equal(calls.filter((name) => name === 'delegate_capability').length, runs);
-    assert.equal(calls.includes('submit_plan'), false);
+    assert.equal(calls.includes('submit_work'), false);
     assert.deepEqual(calls.slice(0, 2), ['plan_request', 'delegate_capability']);
     assert.equal(calls.at(-1), 'plan_request');
     assert.equal(input.mode, 'entry');
@@ -26,34 +25,33 @@ test('zero prior runs keeps only the scenario-specific run', () => {
   assert.equal(planFirstScenarios(16).find((s) => s.name === 'similar-follow-up')!.prior.length, 17);
 });
 
-test('plan scenarios pass only when submit_plan is the first control decision', () => {
-  assert.equal(scorePlanFirst([{ name: 'submit_plan' }, { name: 'delegate_capability' }]).passed, true);
-  assert.equal(scorePlanFirst([{ name: 'capability_details' }, { name: 'submit_plan' }]).passed, true);
-  assert.deepEqual(scorePlanFirst([{ name: 'delegate_capability' }, { name: 'submit_plan' }]),
+const plan = { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Inspect.' }] } };
+test('plan scenarios require a valid plan submission as the first control decision', () => {
+  const independent = { name: 'submit_work', args: { source: 'independent', capability: 'general', objective: 'Inspect.', briefing: 'Read the repository.' } };
+  assert.equal(scorePlanFirst([independent, plan]).passed, false);
+  const change = { currentTask: 'keep', reason: 'Keep investigating.' };
+  const adjustment = { name: 'adjust_plan', args: { tasks: plan.args.tasks, ...change } };
+  assert.equal(scorePlanFirst([adjustment, plan]).passed, false);
+  const oldSubmission = { ...plan, args: { ...plan.args, revision: change } };
+  assert.equal(scorePlanFirst([oldSubmission, plan]).passed, false);
+  assert.equal(scorePlanFirst([{ name: 'submit_work', args: { source: 'plan', tasks: [] } }]).passed, false);
+  assert.equal(scorePlanFirst([plan, { name: 'delegate_capability' }]).passed, true);
+  assert.equal(scorePlanFirst([{ name: 'capability_details' }, plan]).passed, true);
+  assert.deepEqual(scorePlanFirst([{ name: 'delegate_capability' }, plan]),
     { passed: false, first: 'delegate_capability', delegatedBeforePlan: true });
   assert.deepEqual(scorePlanFirst([]), { passed: false, first: 'none', delegatedBeforePlan: false });
 });
 
 test('ask scenarios pass when nothing is delegated', () => {
   assert.equal(scorePlanFirst([], 'ask').passed, true);
-  assert.equal(scorePlanFirst([{ name: 'submit_plan' }], 'ask').passed, true);
-  assert.equal(scorePlanFirst([{ name: 'submit_plan' }, { name: 'delegate_capability' }], 'ask').passed, false);
+  assert.equal(scorePlanFirst([plan], 'ask').passed, true);
+  assert.equal(scorePlanFirst([plan, { name: 'delegate_capability' }], 'ask').passed, false);
 });
 
-test('baselines swap exactly the shipped Entry guidance or invocation', () => {
-  const role = new SystemMessage({ content: [{ type: 'text', text: buildRunSupervisorAgentSystemPrompt('entry') }] });
-  const scenario = planFirstScenarios(0)[0];
-  const turn = new HumanMessage(buildRunSupervisorTurnInput(planFirstInput(scenario, 'baseline')));
-  assert.match(turn.content as string, /This run has no plan yet/);
-  const [keptRole, systemOnlyTurn] = withGuidance([role, turn], 'systemOnly');
-  assert.equal(keptRole, role);
-  assert.doesNotMatch(systemOnlyTurn.content as string, /This run has no plan yet/);
-  assert.match(systemOnlyTurn.content as string, /Interpret the user request before submitting the execution plan\./);
-  const [previousRole, previousTurn] = withGuidance([role, turn], 'previous');
-  const text = JSON.stringify(previousRole.content);
-  assert.equal(text.includes('only executes the next item of this run'), false);
-  assert.equal(text.includes('Create the plan with submit_plan'), true);
-  assert.deepEqual(previousTurn.content, systemOnlyTurn.content);
-  assert.deepEqual(withGuidance([role, turn], 'current'), [role, turn]);
-  assert.throws(() => withGuidance([turn], 'previous'), /update the A\/B baselines/);
+test('the diagnostic defaults to current guidance and rejects retired variants', () => {
+  assert.equal(planFirstVariant(), 'current');
+  assert.equal(planFirstVariant('current'), 'current');
+  for (const retired of ['previous', 'systemOnly', 'current,previous']) {
+    assert.throws(() => planFirstVariant(retired), /PLAN_FIRST_VARIANTS=current/);
+  }
 });

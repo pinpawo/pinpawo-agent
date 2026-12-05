@@ -252,7 +252,8 @@ async function target(input: ToolReviewRejectRuntimeInput): Promise<EvalOutput> 
             }
           }
           : {
-            name: 'submit_plan', args: {
+            name: 'submit_work', args: {
+              source: 'plan',
               tasks: [{
                 capability: 'general',
                 objective: input.delegatedTask,

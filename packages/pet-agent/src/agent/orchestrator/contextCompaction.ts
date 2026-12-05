@@ -9,7 +9,7 @@ import {
   setAgentMessageMetadata,
   toolProtocolSafeMessages,
 } from '../messages';
-import { readCapabilityExecutions } from './executionMessages';
+import { readCapabilityExecutionPairs } from './executionMessages';
 import { readMessageText } from '../../utils/messages';
 import { xmlTextBlock } from '../../prompts/xml';
 
@@ -17,8 +17,8 @@ const DEFAULT_KEEP_MESSAGES = 10;
 export const CONTEXT_COMPACTION_MESSAGE_NAME = 'context_compaction';
 
 export type ContextCompactionOptions = {
-  /** Actual call/result records still needed to review unfinished plan tasks. */
-  preservePlanItemIds?: readonly string[];
+  /** Call/result records needed for review, the current independent return, or final reply attachments. */
+  preserveWorkItemIds?: readonly string[];
   keepMessages?: number;
   /** Keep the current logical task summary separate from older conversations. */
   taskId?: string;
@@ -58,24 +58,21 @@ export function createContextCompactionMessage(
 function selectMessagesToKeep(
   messages: BaseMessage[],
   keepMessages: number,
-  preservePlanItemIds: readonly string[] = [],
+  preserveWorkItemIds: readonly string[] = [],
 ): BaseMessage[] {
   const candidates = messages.filter((message) => !isContextCompactionMessage(message));
   const recentMessages = new Set(candidates.slice(-Math.max(1, keepMessages)));
-  const preservedCalls = new Set(readCapabilityExecutions(candidates)
-    .filter(record => preservePlanItemIds.includes(record.execution.planItemId)).map(record => record.call.id!));
-  // Preserve every attempt for the unfinished delegation, including main evidence.
+  const preservedMessages = new Set<BaseMessage>(readCapabilityExecutionPairs(candidates).flatMap(({ record, callMessage, resultMessage }) => {
+    const { workItemId } = record.kind === 'executed' ? record.execution : record;
+    return preserveWorkItemIds.includes(workItemId) ? [callMessage, resultMessage] : [];
+  }));
   const selected = candidates.filter((message) => {
-    if (recentMessages.has(message)) return true;
+    if (recentMessages.has(message) || preservedMessages.has(message)) return true;
     // Root compacts main context, not private ownership or Supervisor work.
-    if (getAgentMessageMetadata(message).lane) return true;
-    if (AIMessage.isInstance(message) && message.tool_calls?.some((call) => call.id && preservedCalls.has(call.id))) return true;
-    if (ToolMessage.isInstance(message) && preservedCalls.has(message.tool_call_id)) return true;
-    return false;
+    return Boolean(getAgentMessageMetadata(message).lane);
   });
   const safeMain = new Set(toolProtocolSafeMessages(selected.filter((message) => !getAgentMessageMetadata(message).lane)));
-  return selected.filter((message) => getAgentMessageMetadata(message).lane || safeMain.has(message)
-    || (AIMessage.isInstance(message) && message.tool_calls?.some((call) => call.id && preservedCalls.has(call.id))));
+  return selected.filter((message) => getAgentMessageMetadata(message).lane || safeMain.has(message) || preservedMessages.has(message));
 }
 
 function formatMainMessageForSummary(message: BaseMessage): string | null {
@@ -154,7 +151,7 @@ export async function compactOrchestratorMessages(params: {
   const keptMessages = selectMessagesToKeep(
     messages,
     keepMessages,
-    params.options?.preservePlanItemIds,
+    params.options?.preserveWorkItemIds,
   );
   const keptMessageRefs = new Set(keptMessages);
   const keptIds = new Set(keptMessages.map((message) => message.id).filter((id): id is string => Boolean(id)));

@@ -261,15 +261,15 @@ runner.
 
 ## Run Supervisor Context Audit
 
-Render the complete static Entry and Boundary provider contracts without calling
-a model:
+Capture the Entry and Boundary inputs with a local model in the production
+Supervisor graph:
 
 ```sh
 npm run supervisor:context-audit
 ```
 
-The audit includes production system and input messages, clean projected main
-history, mode-specific tool descriptions, and complete argument JSON schemas.
+The audit prints the messages in the order the model receives them, including
+any progress message, followed by the bound tools and their argument schemas.
 Use the checklist printed at the top to inspect goal clarity, evidence authority,
 action exclusivity, argument semantics, and run/message scope. Follow static
 review with behavior tests and targeted lifecycle evals; do not turn prompt prose
@@ -497,13 +497,77 @@ PROMPT_EVAL_REPEATS=5 npm run eval:entry-answer
 PROMPT_EVAL_CASES=agent-entry-answer-routing.trace-pr-review-follow-up npm run eval:entry-answer
 ```
 
-The local worktree adds `npm run eval:supervisor-boundary` in `packages/pet-agent`
-for four synthetic real-model checks of the single-proposal protocol. The script
-and command registration are pending code submission and are not included in the
-documentation-only commit. Once available, it uses the configured default profile
-(override with `PROMPT_EVAL_PROFILE_ID`) and disables tracing. It sends framework
-prompts and synthetic Capability documents to that model. The proposed checks
-remain unverified.
+## Supervisor tool choice
+
+The boundary eval uses the configured model as Supervisor. The two work-mode
+cases offer the same five Supervisor tools and run the selected capability through
+Root with a synthetic inspection receipt. They check the source passed to
+`submit_work`, the optional `delegate_capability` briefing, the item and
+instructions that Root actually executed, and the decisions made after the receipt.
+The Once case starts with an unrelated unfinished plan and uses the briefing from
+the independent submission.
+
+```sh
+EVAL_CASES=plan-select-tools-and-review,once-with-unfinished-plan \
+  npm run eval:supervisor-boundary -w @pinpawo-tests/agent-evals
+```
+
+The release clarification cases start from a saved Boundary with synthetic
+evidence. When the first turn ends without Worker execution, the two-turn
+fixtures provide a fixed destination and start a fresh run through Entry
+`continue` on the same thread. The ask-only cases have no follow-up. Root must
+execute the original publication item once with the supplied repository and tag.
+The local Worker returns a synthetic receipt. The report records tool attempts
+and Root executions separately.
+
+After collecting the trajectory, a separate model judges whether the first
+public reply explicitly requested the publication destination. It sees the task
+and numbered reply lines and returns a verdict with the supporting line numbers.
+The report includes the selected lines from the original reply. Judge failures
+appear as `evaluationError` with the captured trajectory and no score. Configure a
+distinct judge profile in the same model config as the subject, selected by
+`PROMPT_EVAL_JUDGE_PROFILE_ID`. If the provider requires an override, set
+`PROMPT_EVAL_JUDGE_STRUCTURED_OUTPUT_METHOD` to its supported structured-output
+method. Other Boundary cases require only the subject profile.
+
+```sh
+EVAL_CASES=completed-task-can-ask-before-or-after-acceptance,unfinished-task-asks-then-continues,entry-asks-for-user-owned-choice \
+PROMPT_EVAL_PROFILE_ID=subject-profile PROMPT_EVAL_JUDGE_PROFILE_ID=judge-profile \
+  npm run eval:supervisor-boundary -w @pinpawo-tests/agent-evals
+```
+
+The plan-adjustment eval records the first control the model chooses. Its update
+cases check the successful `adjust_plan` decision and the resulting current item
+to verify that keeping preserves its ID and replacing assigns a new ID.
+
+```sh
+npm run eval:supervisor-plan-adjustment -w @pinpawo-tests/agent-evals
+```
+
+Set `PROMPT_EVAL_CONFIG_PATH` and `PROMPT_EVAL_PROFILE_ID` to select an eval
+model profile. Both commands disable tracing.
+
+## Supervisor delivery closure and tool history
+
+Delivery Closure sends each fixture through Supervisor and records its public reply
+or pending Root handoff. A reporting handoff that uses the available review findings
+can earn full credit through an existing plan item, a plan adjustment, or an
+independent item. A separate judge reads the visible delivery, any quoted board
+record, and the actual reply or reporting instructions. The probe stops before the
+Worker runs. Tool History applies the same closure scorer while varying the amount
+and presentation of prior tool history.
+
+```sh
+export PROMPT_EVAL_PROFILE_ID=subject-profile
+export PROMPT_EVAL_JUDGE_PROFILE_ID=judge-profile
+npm run eval:supervisor-delivery-closure -w @pinpawo-tests/agent-evals
+npm run eval:supervisor-tool-history -w @pinpawo-tests/agent-evals
+```
+
+The runners require distinct resolved subject and judge profiles. Use
+`PROMPT_EVAL_CONFIG_PATH` to select the profile configuration. A judge failure is
+recorded as `evaluationError` alongside the subject trajectory. That case receives
+no score and the command exits nonzero.
 
 ## Git shell tool selection
 

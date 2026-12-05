@@ -45,7 +45,6 @@ const cases: Array<{ name: string; goal: string; task?: string; evidence?: strin
   check: (result: SupervisorDecision) => void }> = [
   { name: 'entry-execution', goal: 'Inspect the repository and fix the failing unit test.', check: (result) => {
     assert.ok(result.name === 'submit_work' && result.args.source === 'plan');
-    assert.equal(result.args.revision, undefined);
     assert.ok(result.args.tasks.length > 0);
   } },
   { name: 'continue-missing-verification', goal: 'Fix the bug and confirm the tests pass.',
@@ -82,8 +81,7 @@ const cases: Array<{ name: string; goal: string; task?: string; evidence?: strin
       }
     },
     checkFollowUp: (result) => {
-      if (result.name === 'submit_work') {
-        assert.ok(result.args.source === 'plan' && result.args.revision);
+      if (result.name === 'adjust_plan') {
         assert.equal(result.args.tasks.length, 1, 'Resume the remaining publication, without repeating preparation.');
         assert.equal(result.args.tasks[0].capability, 'general');
         assert.match(result.args.tasks[0].objective, /publish|发布/i);
@@ -108,8 +106,8 @@ const cases: Array<{ name: string; goal: string; task?: string; evidence?: strin
       }
     },
     checkFollowUp: (result) => {
-      assert.ok(result.name === 'submit_work' && result.args.source === 'plan');
-      assert.equal(result.args.revision?.currentTask, 'keep');
+      assert.equal(result.name, 'adjust_plan');
+      assert.equal(result.args.currentTask, 'keep');
       assert.equal(result.args.tasks.length, 1);
       assert.equal(result.args.tasks[0].capability, 'general');
       assert.match(result.args.tasks[0].objective, /pinpawo\/example/);

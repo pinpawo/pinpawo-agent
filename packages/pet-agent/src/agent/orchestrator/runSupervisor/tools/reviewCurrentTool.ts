@@ -25,7 +25,7 @@ export function createReviewCurrentTool(context: SupervisorControlContext) {
     name: 'review_current',
     schema: reviewCurrentSchema,
     verboseParsingErrors: true,
-    description: 'Record your acceptance decision for the current item in the active plan.',
+    description: 'Accept the current plan item\'s delivery and advance the plan, or record what remains on that item.',
   });
 }
 

@@ -91,7 +91,7 @@ for (const scenario of selected) for (let repeat = 1; repeat <= repeats; repeat+
   try { decision = readSupervisorDecision(await supervisor.invoke(input, { callbacks: trace.callbacks })); }
   catch (caught) { error = { name: caught instanceof Error ? caught.name : 'UnknownError' }; }
   const diagnostics = trace.read();
-  const submitted = decision?.name === 'submit_work' && decision.args.source === 'plan' && !decision.args.revision
+  const submitted = decision?.name === 'submit_work' && decision.args.source === 'plan'
     ? decision.args.tasks : [];
   const behaviorPassed = scenario.expected === 'plan'
     ? submitted.length > 0 && scenario.required!.every(name => submitted.some(task => task.capability === name))

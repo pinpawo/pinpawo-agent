@@ -75,7 +75,7 @@ const work = {
   briefing: '  # Evidence to verify\n\nKeep the source format.\nReturn a single verified attachment.  ',
 };
 const request = 'Verify only the current finding.';
-const supervisorTools = ['capability_details', 'delegate_capability', 'review_current', 'submit_work'];
+const supervisorTools = ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_work'];
 
 function independentSelection(id: string, { capability, objective, briefing }: typeof work): DelegateCapabilityArgs {
   return { item: { id, capability, objective }, briefing };
@@ -240,7 +240,7 @@ for (const { outcome, reply } of [
     call('submit_work', { source: 'independent', ...work, tasks: [plannedTask] }, 'submit-finding'),
     call('delegate_capability', independentSelection(workItemId(input.runId, 'submit-finding'), work), 'execute-finding'),
     ...(parkedPlan ? [
-      call('submit_work', { source: 'plan', tasks: [plannedTask], revision }, 'revise-parked-plan'),
+      call('adjust_plan', { tasks: [plannedTask], ...revision }, 'revise-parked-plan'),
     ] : []),
     call('submit_work', { source: 'plan', tasks: [plannedTask], ...work }, 'submit-follow-up'),
     ...(executePlan ? [
@@ -300,10 +300,15 @@ for (const { outcome, reply } of [
   assert.ok(ToolMessage.isInstance(receipt));
   if (parkedPlan) {
     assert.equal(receipt.status, 'error');
-    for (const callId of ['revise-parked-plan', 'delegate-parked-task', 'independent-with-revision']) {
+    for (const [callId, name] of [
+      ['revise-parked-plan', 'adjust_plan'], ['delegate-parked-task', 'delegate_capability'],
+      ['independent-with-revision', 'submit_work'],
+    ]) {
       const refused = output.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === callId);
       assert.ok(ToolMessage.isInstance(refused));
+      assert.equal(refused.name, name);
       assert.equal(refused.status, 'error');
+      if (callId === 'independent-with-revision') assert.match(refused.text, /revision/i);
     }
     assert.deepEqual(output.runSupervisorState, oldPlan);
   } else {
@@ -331,8 +336,8 @@ test('accepting and revising a plan keeps the separately submitted work with the
     }, 'execute-plan'),
     call('submit_work', { source: 'independent', ...work }, 'submit-independent'),
     call('review_current', { completed: true, reason: 'The returned sources were validated.' }, 'accept-first'),
-    call('submit_work', { source: 'plan', tasks: [remaining],
-      revision: { currentTask: 'keep', adjustedGoal, reason: 'Verified the source records.' },
+    call('adjust_plan', { tasks: [remaining],
+      currentTask: 'keep', adjustedGoal, reason: 'Verified the source records.',
     }, 'revise-follow-up'),
     call('delegate_capability', {
       item: { ...remaining, id: workItemId(input.runId, 'submit-plan', 1) },
@@ -364,6 +369,10 @@ test('accepting and revising a plan keeps the separately submitted work with the
       { ...remaining, id: remainingId, status: 'pending' },
     ],
   });
+  const confirmation = output.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'revise-follow-up');
+  assert.ok(ToolMessage.isInstance(confirmation));
+  assert.equal(confirmation.name, 'adjust_plan');
+  assert.deepEqual(JSON.parse(confirmation.text), { plan: output.runSupervisorState });
   const executions = readCapabilityExecutions(output.messages);
   assert.equal(executions.length, 2);
   const [planned, independent] = executions;

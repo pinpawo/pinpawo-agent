@@ -3,7 +3,7 @@ import test from 'node:test';
 import { convertToOpenAITool } from '@langchain/core/utils/function_calling';
 import { FakeToolCallingModel } from 'langchain';
 import {
-  MAX_OBJECTIVE_CHARS, capabilityExecutionSnapshotSchema, delegateCapabilitySchema, selectedWorkSchema,
+  MAX_OBJECTIVE_CHARS, adjustPlanSchema, capabilityExecutionSnapshotSchema, delegateCapabilitySchema, selectedWorkSchema,
   submitWorkSchema,
 } from './protocol';
 import { createExecuteSelectedWorkTool } from '../runtime/executeSelectedWorkTool';
@@ -22,9 +22,9 @@ test('control schemas describe plan, review, adjustment and explicit delegation'
     { schema: delegateCapabilitySchema, args: delegation },
     { schema: reviewCurrentSchema, args: { completed: false, reason: 'Missing verification' } },
     { schema: reviewCurrentSchema, args: { completed: true, reason: 'Verified' } },
-    { schema: submitWorkSchema, args: { source: 'plan', tasks, revision: {
-      adjustedGoal: 'Calibrated goal', reason: 'New request', currentTask: 'replace',
-    } } },
+    { schema: adjustPlanSchema, args: {
+      tasks, adjustedGoal: 'Calibrated goal', reason: 'New request', currentTask: 'replace',
+    } },
   ]) assert.deepEqual(control.schema.parse(control.args), control.args);
 });
 
@@ -101,32 +101,29 @@ test('submit_work requires the fields for the chosen source', () => {
   ]) assert.equal(submitWorkSchema.safeParse(args).success, false);
 });
 
-test('submit_work accepts revisions only for a plan and rejects invalid revisions', () => {
-  const item = { capability: 'general', objective: 'Verify the change' };
-  const plan = { source: 'plan', tasks: [item] };
+test('adjust_plan accepts a flat adjustment while both submission sources reject revision', () => {
+  const tasks = [task];
   const revision = { reason: 'Use the returned evidence.', currentTask: 'keep' };
-  assert.deepEqual(submitWorkSchema.parse({ ...plan, revision }), { ...plan, revision });
+  assert.deepEqual(adjustPlanSchema.parse({ tasks, ...revision }), { tasks, ...revision });
   for (const args of [
-    { source: 'independent', ...item, briefing: 'Verify.', revision },
-    { source: 'plan', revision },
-    { ...plan, revision: null },
-    { ...plan, revision: {} },
-    { ...plan, revision: { ...revision, currentTask: 'append' } },
-    { ...plan, revision: { ...revision, reason: ' ' } },
-    { ...plan, revision: { ...revision, adjustedGoal: ' ' } },
-    { ...plan, revision: { ...revision, id: 'model-chosen' } },
-    { ...plan, revision: { ...revision, version: 1 } },
-    { ...plan, revision, version: 1 },
+    { source: 'plan', tasks, revision },
+    { source: 'independent', ...task, briefing: 'Verify.', revision },
   ]) assert.equal(submitWorkSchema.safeParse(args).success, false);
+  for (const args of [
+    { tasks, revision }, { ...revision }, { tasks, ...revision, source: 'plan' },
+    { tasks: [], ...revision }, { tasks, ...revision, currentTask: 'append' },
+    { tasks, ...revision, reason: ' ' }, { tasks, ...revision, adjustedGoal: ' ' },
+    { tasks, ...revision, id: 'model-chosen' }, { tasks, ...revision, version: 1 },
+  ]) assert.equal(adjustPlanSchema.safeParse(args).success, false);
 });
 
-test('the model receives an object schema with a required source for submit_work', () => {
+test('the model receives separate object schemas for submission and adjustment', () => {
   const parameters = convertToOpenAITool({
     name: 'submit_work', description: 'Submit work.', schema: submitWorkSchema,
   }).function.parameters;
   assert.ok(parameters && 'required' in parameters && 'properties' in parameters);
   assert.deepEqual(parameters.required, ['source']);
-  assert.deepEqual(Object.keys(parameters.properties ?? {}).sort(), ['briefing', 'capability', 'objective', 'revision', 'source', 'tasks']);
+  assert.deepEqual(Object.keys(parameters.properties ?? {}).sort(), ['briefing', 'capability', 'objective', 'source', 'tasks']);
   assert.partialDeepStrictEqual(parameters, {
     type: 'object', additionalProperties: false,
     properties: {
@@ -135,14 +132,13 @@ test('the model receives an object schema with a required source for submit_work
         type: 'object', required: ['capability', 'objective'], additionalProperties: false,
         properties: { capability: { type: 'string', maxLength: 200 }, objective: { type: 'string', maxLength: MAX_OBJECTIVE_CHARS } },
       } },
-      revision: { type: 'object', required: ['reason', 'currentTask'], additionalProperties: false,
-        properties: {
-          reason: { type: 'string' }, currentTask: { enum: ['keep', 'replace'] }, adjustedGoal: { type: 'string' },
-        },
-      },
       capability: { type: 'string' }, objective: { type: 'string' }, briefing: { type: 'string' },
     },
   });
+  const adjustment = convertToOpenAITool({ name: 'adjust_plan', description: 'Revise the plan.', schema: adjustPlanSchema }).function.parameters;
+  assert.ok(adjustment && 'required' in adjustment && Array.isArray(adjustment.required) && 'properties' in adjustment);
+  assert.deepEqual([...adjustment.required].sort(), ['currentTask', 'reason', 'tasks']);
+  assert.deepEqual(Object.keys(adjustment.properties ?? {}).sort(), ['adjustedGoal', 'currentTask', 'reason', 'tasks']);
 });
 
 test('Supervisor takes the confirmed item and briefing and Root can resume a legacy invocation', () => {

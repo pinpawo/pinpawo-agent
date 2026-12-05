@@ -6,11 +6,13 @@ const maxResponseBytes = 8 * 1024 * 1024;
 const maxEventBytes = 256 * 1024;
 const delegateFields = ['item', 'briefing'];
 const workItemFields = ['id', 'capability', 'objective'];
+const adjustmentFields = ['reason', 'currentTask', 'adjustedGoal'];
 const toolFields: Record<string, readonly string[]> = {
   plan_request: ['goal'],
   continue: ['goal'],
   capability_details: ['names'],
-  submit_work: ['source', 'tasks', 'capability', 'objective', 'briefing', 'revision', 'reason', 'currentTask', 'adjustedGoal'],
+  submit_work: ['source', 'tasks', 'capability', 'objective', 'briefing'],
+  adjust_plan: ['tasks', 'capability', 'objective', ...adjustmentFields],
   review_current: ['completed', 'reason'],
   delegate_capability: [...delegateFields, ...workItemFields],
   runtime_budget_status: [],
@@ -103,7 +105,13 @@ function validateSchema(value: unknown, fields: readonly string[], depth = 0) {
   ].includes(String(value.$schema))) blocked();
   delete value.$schema;
 }
-function validateCall(value: unknown) {
+function validateAdjustment(args: Record<string, unknown>) {
+  if (typeof args.reason !== 'string' || !args.reason.trim() || args.reason.trim().length > 2000
+    || (args.currentTask !== 'keep' && args.currentTask !== 'replace')
+    || (args.adjustedGoal !== undefined && (typeof args.adjustedGoal !== 'string'
+      || !args.adjustedGoal.trim() || args.adjustedGoal.trim().length > 4000))) blocked();
+}
+function validateCall(value: unknown, nextMessage: unknown) {
   if (!record(value) || value.type !== 'function' || typeof value.id !== 'string' || !record(value.function)) blocked();
   onlyKeys(value, ['id', 'type', 'function']);
   onlyKeys(value.function, ['name', 'arguments']);
@@ -118,25 +126,26 @@ function validateCall(value: unknown) {
     onlyKeys(args.item, workItemFields);
     return;
   }
-  onlyKeys(args, toolFields[value.function.name]);
   if (value.function.name === 'submit_work') {
     if (args.source === 'plan') {
       onlyKeys(args, ['source', 'tasks', 'revision']);
       if (!Array.isArray(args.tasks) || args.tasks.length === 0) blocked();
       if (args.revision !== undefined) {
-        const revision = args.revision;
-        if (!record(revision)) blocked();
-        onlyKeys(revision, ['reason', 'currentTask', 'adjustedGoal']);
-        if (typeof revision.reason !== 'string' || !revision.reason.trim() || revision.reason.trim().length > 2000
-          || (revision.currentTask !== 'keep' && revision.currentTask !== 'replace')
-          || (revision.adjustedGoal !== undefined && (typeof revision.adjustedGoal !== 'string'
-            || !revision.adjustedGoal.trim() || revision.adjustedGoal.trim().length > 4000))) blocked();
+        // Checkpoints can retain this older call beside its native receipt.
+        if (!record(nextMessage) || nextMessage.role !== 'tool' || nextMessage.tool_call_id !== value.id
+          || (nextMessage.name !== undefined && nextMessage.name !== 'submit_work') || !record(args.revision)) blocked();
+        onlyKeys(args.revision, adjustmentFields);
+        validateAdjustment(args.revision);
       }
     } else if (args.source === 'independent') {
       onlyKeys(args, ['source', 'capability', 'objective', 'briefing']);
       if (typeof args.capability !== 'string' || typeof args.objective !== 'string' || typeof args.briefing !== 'string') blocked();
     } else blocked();
-  }
+  } else if (value.function.name === 'adjust_plan') {
+    onlyKeys(args, ['tasks', ...adjustmentFields]);
+    if (!Array.isArray(args.tasks) || !args.tasks.length || args.tasks.length > 24) blocked();
+    validateAdjustment(args);
+  } else onlyKeys(args, toolFields[value.function.name]);
   const stringFields = ['goal', 'reason', 'capability', 'objective', 'briefing', 'recordId'];
   if (stringFields.some(key => args[key] !== undefined && typeof args[key] !== 'string')) blocked();
   if (args.completed !== undefined && typeof args.completed !== 'boolean') blocked();
@@ -160,7 +169,7 @@ function validateRequest(value: unknown, model: string): asserts value is Record
   for (const key of ['reasoning_effort', 'verbosity']) if (value[key] !== undefined && value[key] !== null && typeof value[key] !== 'string') blocked();
   if (value.stop !== undefined && value.stop !== null && typeof value.stop !== 'string'
     && !(Array.isArray(value.stop) && value.stop.every(item => typeof item === 'string'))) blocked();
-  for (const message of value.messages) {
+  for (const [index, message] of value.messages.entries()) {
     if (!record(message) || !['system', 'developer', 'user', 'assistant', 'tool'].includes(String(message.role))) blocked();
     onlyKeys(message, ['role', 'content', 'name', 'tool_call_id', 'tool_calls', 'refusal', 'reasoning_content']);
     if (message.reasoning_content !== undefined && typeof message.reasoning_content !== 'string') blocked();
@@ -177,7 +186,7 @@ function validateRequest(value: unknown, model: string): asserts value is Record
     }
     if (message.tool_calls !== undefined) {
       if (!Array.isArray(message.tool_calls)) blocked();
-      for (const call of message.tool_calls) validateCall(call);
+      for (const call of message.tool_calls) validateCall(call, value.messages[index + 1]);
     }
   }
   if (value.tools !== undefined) {

@@ -1,19 +1,22 @@
-import { delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
+import { adjustPlanSchema, delegateCapabilitySchema, isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { createCapabilityExecutionMessage, readCapabilityExecutionCall } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
-import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
-import { isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { parseSupervisorControl } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure';
 import { setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
 
-/** Project the final control decision or the native delegation that reached Root. */
+export function hasSuccessfulReceipt(call: ToolCall, messages: readonly BaseMessage[]) {
+  return Boolean(call.id && messages.some(message => ToolMessage.isInstance(message)
+    && message.name === call.name && message.tool_call_id === call.id && message.status !== 'error'));
+}
+
+/** Project the last successful state change or the native delegation that reached Root. */
 export function readSupervisorDecision(result: RunSupervisorResult) {
-  const message = result.messages.filter((message) => AIMessage.isInstance(message)
-    && message.tool_calls?.some((call) => call.name === 'adjust_plan'
-      || (isSupervisorControlTool(call.name) && call.name !== 'delegate_capability'))).at(-1) as AIMessage | undefined;
-  const call = message?.tool_calls?.[0];
+  const call = result.messages.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
+    .filter(call => isSupervisorControlTool(call.name) && call.name !== 'delegate_capability'
+      && hasSuccessfulReceipt(call, result.messages)).at(-1);
   if (!call) {
     if (supervisorReply(result) !== undefined) return { reply: supervisorReply(result), name: undefined };
     // A resumed pending task can be executed without another plan/review decision.
@@ -23,6 +26,10 @@ export function readSupervisorDecision(result: RunSupervisorResult) {
       return { name: 'delegate_capability' as const, args: delegateCapabilitySchema.parse(dispatch.call.args) };
     }
     throw new Error('Evaluation result has no internal control decision.');
+  }
+  // Saved evaluations may carry a successful plan revision under the former submit_work contract.
+  if (call.name === 'submit_work' && call.args.source === 'plan' && call.args.revision !== undefined) {
+    return { name: 'adjust_plan' as const, args: adjustPlanSchema.parse({ ...call.args.revision, tasks: call.args.tasks }) };
   }
   const control = parseSupervisorControl({ name: call.name, args: call.args });
   // Evaluation projection only: the reply comes from the final AIMessage, never review args.

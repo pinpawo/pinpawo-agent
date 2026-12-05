@@ -71,7 +71,7 @@ function supervisorOutput(
   actual: RunSupervisorResult,
 ): CapabilityPlanningEvalOutput {
   const result = readSupervisorDecision(actual);
-  if (result.name !== 'submit_work' || result.args.source !== 'plan' || result.args.revision) {
+  if (result.name !== 'submit_work' || result.args.source !== 'plan') {
     return {
       result: result.name ?? 'reply',
       nextTask: null, capabilityName: null,

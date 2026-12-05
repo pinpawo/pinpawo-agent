@@ -242,8 +242,8 @@ test('Entry continue executes unfinished work in a fresh private scope', async (
   const adjustedGoal = 'Check the repository against the compatibility requirements.';
   const firstSupervisor = new ScriptedModel([
     call('submit_work', { source: 'plan', tasks: [task] }, 'plan-first'),
-    [call('submit_work', { source: 'plan', tasks: [task],
-      revision: { currentTask: 'keep', reason: 'Narrow the inspection.', adjustedGoal },
+    [call('adjust_plan', { tasks: [task],
+      currentTask: 'keep', reason: 'Narrow the inspection.', adjustedGoal,
     }, 'refine-goal'),
       delegate(task, 'plan-first:execute')],
     new AIMessage('Verification remains; waiting for your input.'),
@@ -262,7 +262,7 @@ test('Entry continue executes unfinished work in a fresh private scope', async (
   } }).invoke(buildOrchestratorRunInput([new HumanMessage('Continue with verification.')]), options);
   const resumed = nextSupervisor.modelTurns[0];
   assert.equal(resumed.some(message => ToolMessage.isInstance(message)
-    && (message.name === 'submit_work' || message.name === 'review_current')), false);
+    && ['submit_work', 'adjust_plan', 'review_current'].includes(message.name ?? '')), false);
   const facts = resumed.filter(message => message.id?.startsWith('supervisor-current-work:'));
   assert.equal(facts.length, 1);
   const [fact] = facts;
@@ -566,8 +566,8 @@ test('Entry continue can revise the adopted plan and accept its earlier evidence
   const revisedTask = { ...task, objective: 'Verify the repository configuration from the inspection.' };
   const adjustedGoal = 'Verify the repository configuration.';
   const supervisor = new ScriptedModel([
-    call('submit_work', { source: 'plan', tasks: [revisedTask],
-      revision: { currentTask: 'keep', reason: 'Narrow the inspection to configuration.', adjustedGoal },
+    call('adjust_plan', { tasks: [revisedTask],
+      currentTask: 'keep', reason: 'Narrow the inspection to configuration.', adjustedGoal,
     }, 'revise-saved-plan'),
     [call('review_current', { completed: true, reason: 'Previous evidence verified.' }, 'accept-old-evidence'),
       new AIMessage('Done.')],
@@ -611,7 +611,7 @@ test('Entry retries a failed tool with the same provider call ID using full nati
 });
 
 
-test('each task receives an independent execution and earlier results through ToolMessages', async () => {
+test('accepting the first delivery delegates the original second Plan item once without adjustment', async () => {
   const { config } = setup();
   const compatibility = { ...task, objective: 'Verify compatibility.' };
   const submit = call('submit_work', { source: 'plan', tasks: [task, compatibility] }, 'two-tasks');
@@ -628,6 +628,13 @@ test('each task receives an independent execution and earlier results through To
   const output = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
   const executions = readCapabilityExecutions(output.messages);
   const [first, second] = output.runSupervisorState.plan;
+  const decisions = output.messages.filter(AIMessage.isInstance).flatMap(message => message.tool_calls ?? [])
+    .filter(call => ['submit_work', 'adjust_plan', 'review_current', 'delegate_capability'].includes(call.name));
+  assert.deepEqual(decisions.map(call => [call.name, call.id]), [
+    ['submit_work', 'two-tasks'], ['delegate_capability', 'two-tasks:execute'],
+    ['review_current', 'accept-first'], ['delegate_capability', 'accept-first:execute'], ['review_current', 'accept-second'],
+  ]);
+  assert.equal(executor.inputs.length, 2);
   const [,, afterFirstReturn, beforeSecondDelegation] = supervisor.modelTurns;
   assertBoundaryProgress(afterFirstReturn, output.runId, 1);
   assertFirstExecutionEvidence(afterFirstReturn, output.messages);

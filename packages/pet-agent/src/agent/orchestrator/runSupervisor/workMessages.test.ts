@@ -3,6 +3,7 @@ import test from 'node:test';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { getAgentMessageMetadata, setAgentMessageMetadata, queryAgentMessages } from '../../messages';
+import { adjustPlan } from './tools/adjustPlanTool';
 import { submitWorkPlan } from './tools/submitWorkTool';
 import { reviewCurrent } from './tools/reviewCurrentTool';
 import { acceptanceGoal } from './state';
@@ -111,21 +112,21 @@ test('plan revision preserves completed work, supersedes replaced executions and
   const completed = reviewCurrent(input, { completed: true, reason: 'Verified' });
   const next = { ...input, state: completed };
   const revision = { reason: 'Use A evidence', currentTask: 'keep' as const };
-  const args = { source: 'plan' as const, tasks: [taskB], revision };
-  const revised = submitWorkPlan(next, args, 'adjust', completed);
+  const args = { tasks: [taskB], ...revision };
+  const revised = adjustPlan(next, args, 'adjust', completed);
   assert.equal(revised.plan[0].status, 'completed');
   assert.equal(revised.plan[1].id, completed.plan[1].id);
   assert.equal(revised.goal, completed.goal);
   assert.equal('adjustedGoal' in revised, false);
-  const calibrated = submitWorkPlan(next, { ...args, revision: { ...revision, adjustedGoal: 'Inspect B only.' } }, 'calibrate', completed);
+  const calibrated = adjustPlan(next, { ...args, adjustedGoal: 'Inspect B only.' }, 'calibrate', completed);
   assert.equal(calibrated.goal, completed.goal, 'the authorized goal never changes');
   assert.equal(calibrated.adjustedGoal, 'Inspect B only.');
   assert.equal(acceptanceGoal(calibrated), 'Inspect B only.');
-  assert.equal(submitWorkPlan({ ...next, state: calibrated }, args, 'later', calibrated).adjustedGoal, 'Inspect B only.',
+  assert.equal(adjustPlan({ ...next, state: calibrated }, args, 'later', calibrated).adjustedGoal, 'Inspect B only.',
     'a later adjustment keeps the calibration unless it recalibrates');
   assert.equal(reviewCurrent({ ...input, state: { ...input.state, adjustedGoal: 'Inspect B only.' } },
     { completed: true, reason: 'Verified' }).adjustedGoal, 'Inspect B only.');
-  const replaced = submitWorkPlan(input, { ...args, revision: { ...revision, currentTask: 'replace' } }, 'replace', input.state);
+  const replaced = adjustPlan(input, { ...args, currentTask: 'replace' }, 'replace', input.state);
   assert.deepEqual(replaced.plan.map(t => t.status), ['superseded', 'pending']);
   assert.equal(replaced.plan[0].id, input.state.plan[0].id);
 });
@@ -139,26 +140,34 @@ test('a plan takes the cleared run request, keeps an established goal and never 
   const continued = context({ state: carried, mode: 'boundary', userRequest: '继续' });
   assert.equal(submitWorkPlan(continued, args, 'boundary', carried).goal, 'Refactor the parser.');
   const unfinished = { ...carried, plan: [{ ...taskA, id: 'open', status: 'pending' as const }] };
-  assert.throws(() => submitWorkPlan(context({ state: unfinished, mode: 'boundary' }), args, 'replace', unfinished), /submit a revision/);
+  assert.throws(() => submitWorkPlan(context({ state: unfinished, mode: 'boundary' }), args, 'replace', unfinished), /adjust_plan/);
 });
 
 test('a revision requires an active plan adopted by the current run', () => {
   const input = returned();
-  const args = { source: 'plan' as const, tasks: [taskB], revision: { reason: 'New requirement', currentTask: 'replace' as const } };
+  const args = { tasks: [taskB], reason: 'New requirement', currentTask: 'replace' as const };
   const emptyCurrent = { ...input.state, plan: [] };
   const parked = { ...input.state, runId: 'earlier-run' };
-  for (const plan of [null, emptyCurrent, parked]) {
-    assert.throws(() => submitWorkPlan(context({ state: plan ?? parked }), args, 'revision', plan), /no active plan/);
+  assert.equal(adjustPlan(input, args, 'revision', emptyCurrent).plan[0].id, workItemId(input.runId, 'revision'));
+  for (const plan of [null, parked]) {
+    assert.throws(() => adjustPlan(context({ state: plan ?? parked }), args, 'revision', plan), /no active plan/);
   }
 });
 
-test('scripted fixtures read historical plan revisions as unified submissions', () => {
-  const revision = { reason: 'Use A evidence', currentTask: 'keep', adjustedGoal: 'Inspect B only.' };
-  const request = control('adjust_plan', { ...revision, tasks: [taskB] }, 'historical-revision');
-  const [call] = request.tool_calls!;
-  assert.deepEqual(parseSupervisorControl(call), { name: 'submit_work', args: { source: 'plan', tasks: [taskB], revision } });
-  assert.equal(call.name, 'adjust_plan');
-  assert.equal(call.id, 'historical-revision');
+test('current controls reject nested revisions while Supervisor can replay a successful historical pair', async () => {
+  const revision = { reason: 'Use A evidence', currentTask: 'keep' as const, adjustedGoal: 'Inspect B only.' };
+  const args = { ...revision, tasks: [taskB] };
+  const decision = { name: 'adjust_plan', args };
+  assert.deepEqual(parseSupervisorControl(decision), decision);
+  const input = returned();
+  const plan = adjustPlan(input, args, 'old-adjustment', input.state);
+  const request = control('submit_work', { source: 'plan', tasks: [taskB], revision }, 'old-adjustment');
+  const receipt = new ToolMessage({ name: 'submit_work', tool_call_id: 'old-adjustment', content: JSON.stringify({ plan }) });
+  assert.throws(() => parseSupervisorControl(request.tool_calls![0]));
+  const pair = supervisorWorkMessages(input, [request, receipt]);
+  const { model } = await probe({ ...input, state: plan, messages: [...input.messages, ...pair] }, [new AIMessage('Ready.')]);
+  assert.deepEqual(model.inputs[0].filter(m => pair.some(saved => saved.id === m.id)).map(m => m.toDict()),
+    pair.map(m => m.toDict()));
 });
 
 test('review fails the run when a planned task has lost its goal', () => {
@@ -305,13 +314,13 @@ test('review then plan revision shares current plan state before native handoff'
   const work = { item: { id: second.id, ...remaining }, briefing: 'Execute the current objective.' };
   const { result, model } = await probe(input, [
     control('review_current', { completed: true, reason: 'A verified' }, 'review'),
-    control('submit_work', { source: 'plan', tasks: [remaining], revision: { reason: 'Use A evidence', currentTask: 'keep' } }, 'revise'),
+    control('adjust_plan', { tasks: [remaining], reason: 'Use A evidence', currentTask: 'keep' }, 'revise'),
     control('delegate_capability', work, 'execute'),
   ]);
   assert.ok(result.work === 'plan');
   const reviewed = [{ ...first, status: 'completed' }, superseded, second];
   assert.deepEqual(result.runSupervisorState.plan, [...reviewed.slice(0, 2), { ...second, ...remaining }]);
-  for (const [name, id] of [['review_current', 'review'], ['submit_work', 'revise']]) {
+  for (const [name, id] of [['review_current', 'review'], ['adjust_plan', 'revise']]) {
     const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === id);
     assert.ok(ToolMessage.isInstance(receipt));
     assert.equal(receipt.name, name);
@@ -321,7 +330,9 @@ test('review then plan revision shares current plan state before native handoff'
   const dispatch = result.messages.at(-1);
   assert.ok(AIMessage.isInstance(dispatch));
   assert.deepEqual(dispatch.tool_calls?.[0].args, work);
-  assert.deepEqual(planWorkForFixture(model.inputs.at(-1)!, remaining, work.briefing), work);
+  const nextRequest = model.inputs.at(-1)!;
+  assert.deepEqual(planWorkForFixture(nextRequest, remaining, work.briefing), work);
+  assert.equal(nextRequest.some(message => message.id?.startsWith('supervisor-current-work:')), false);
 });
 
 test('Supervisor rejects incomplete or changed Plan work before the native Root handoff', async () => {

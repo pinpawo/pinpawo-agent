@@ -161,7 +161,7 @@ export function scorePlanFirst(calls: ReadonlyArray<{ name: string; args?: unkno
   const firstSubmit = control.findIndex(call => {
     if (call.name !== 'submit_work') return false;
     const result = submitWorkSchema.safeParse(call.args);
-    return result.success && result.data.source === 'plan' && !result.data.revision;
+    return result.success && result.data.source === 'plan';
   });
   const delegatedBeforePlan = firstDelegate !== -1 && (firstSubmit === -1 || firstDelegate < firstSubmit);
   const passed = expect === 'ask' ? firstDelegate === -1 : firstSubmit === 0;

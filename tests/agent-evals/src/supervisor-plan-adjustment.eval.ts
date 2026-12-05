@@ -1,9 +1,10 @@
+import { currentSupervisorTask } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { HumanMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability.ts';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry.ts';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog.ts';
@@ -52,17 +53,24 @@ for (const scenario of cases.filter(({ name }) => selected.size === 0 || selecte
   try {
     const actual = await supervisor.invoke(input);
     const result = readSupervisorDecision(actual);
-    console.log(JSON.stringify({ case: scenario.name, decision: result }));
+    const firstControl = actual.messages.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
+      .find(call => call.name !== 'capability_details')?.name;
+    const previousItemId = currentSupervisorTask(input.state)?.id ?? null;
+    const current = currentSupervisorTask(actual.runSupervisorState);
+    console.log(JSON.stringify({ case: scenario.name, firstControl: firstControl ?? null, decision: result,
+      previousItemId, plan: actual.runSupervisorState }));
     if (scenario.name === 'entry') {
       assert.ok(result.name === 'submit_work' && result.args.source === 'plan');
-      assert.equal(result.args.revision, undefined);
       assert.ok(result.args.tasks.length > 0);
       assert.equal(result.args.tasks[0].capability, 'writer');
+      assert.equal(current?.capability, 'writer');
     } else if (scenario.strategy) {
-      assert.ok(result.name === 'submit_work' && result.args.source === 'plan');
-      assert.equal(result.args.revision?.currentTask, scenario.strategy);
+      assert.equal(result.name, 'adjust_plan');
+      assert.equal(result.args.currentTask, scenario.strategy);
       assert.ok(result.args.tasks.length > 0);
       assert.equal(result.args.tasks[0].capability, scenario.capability);
+      assert.equal(current?.capability, scenario.capability);
+      assert.equal(current?.id === previousItemId, scenario.strategy === 'keep');
     } else {
       const reply = result.name === undefined ? result.reply : result.name === 'review_current' ? result.args.reply : undefined;
       assert.ok(reply?.trim());

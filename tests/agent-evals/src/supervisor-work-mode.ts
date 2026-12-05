@@ -79,8 +79,7 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
   const supplied = delegateCapabilitySchema.safeParse(delegate?.args).data;
   const expectedSource = work === 'once' ? 'independent' : 'plan';
   const checks = {
-    entryTools: isDeepStrictEqual(names(entry), ['submit_work', 'delegate_capability']) && submitted?.source === expectedSource
-      && (work === 'once' || !submitted.revision),
+    entryTools: isDeepStrictEqual(names(entry), ['submit_work', 'delegate_capability']) && submitted?.source === expectedSource,
     boundaryTools: stages.length === 2 && stages[1].mode === 'boundary'
       && (work === 'once' ? boundary.length === 0
         : isDeepStrictEqual(names(boundary.filter(call => call.name !== 'capability_details')), ['review_current'])),

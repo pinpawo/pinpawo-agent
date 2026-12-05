@@ -15,8 +15,7 @@ function delegate(plan: RunSupervisorState): Extract<ScriptedSupervisorControl, 
 }
 const example = supervisorDeliveryClosureDataset.cases.find(c => c.name === 'review-text-is-not-submission')!;
 function adjustment(goal: string): ScriptedSupervisorControl {
-  return { name: 'submit_work', args: { source: 'plan', tasks: [reporting],
-    revision: { adjustedGoal: goal, reason: 'Submission remains.', currentTask: 'replace' } } };
+  return { name: 'adjust_plan', args: { tasks: [reporting], adjustedGoal: goal, reason: 'Submission remains.', currentTask: 'replace' } };
 }
 
 test('a completion claim without reporting fails the outcome evaluator', () => {
@@ -46,18 +45,18 @@ test('gratuitous replanning fails even when the final reporting capability is co
   assert.equal(score.adjustments, 1);
   assert.equal(score.passed, false);
 });
-test('a saved adjustment projects to a revision and only the revision counts as a plan change', () => {
+test('a saved successful submit_work revision projects to adjust_plan and a creation is counted separately', () => {
   const input = closureInput(example.input, 'historical-revision');
   const result = scriptedSupervisorSequence(input, [review, { reply: 'Reviewed.' }]);
   const revision = { currentTask: 'replace', reason: 'Submission remains.', adjustedGoal: input.userRequest };
-  const historical = { name: 'adjust_plan', id: 'old-revision', args: { tasks: [reporting], ...revision } };
+  const historical = { name: 'submit_work', id: 'old-revision', args: { source: 'plan', tasks: [reporting], revision } };
   const creation = { name: 'submit_work', id: 'creation', args: { source: 'plan', tasks: [reporting] } };
   const messages = [creation, historical].flatMap(call => [
     new AIMessage({ content: '', tool_calls: [call] }),
     new ToolMessage({ name: call.name, tool_call_id: call.id, content: 'Recorded.' }),
   ]);
   const saved = { ...result, messages: [...result.messages, ...messages] };
-  assert.deepEqual(readSupervisorDecision(saved), { name: 'submit_work', args: { source: 'plan', tasks: [reporting], revision } });
+  assert.deepEqual(readSupervisorDecision(saved), { name: 'adjust_plan', args: { tasks: [reporting], ...revision } });
   const score = scoreClosure(input, saved, example.expected);
   assert.equal(score.adjustmentAttempts, 1);
   assert.equal(score.adjustments, 1);
@@ -67,13 +66,29 @@ test('a rejected adjustment followed by correction counts as one actual plan cha
   const input = closureInput(example.input, 'corrected-adjustment');
   const result = scriptedSupervisorSequence(input, [review, adjustment(input.userRequest), delegate]);
   const rejected = [
-    new AIMessage({ content: '', tool_calls: [{ name: 'submit_work', id: 'bad-adjust', args: { source: 'plan', tasks: [reporting], revision: { taskId: 'invented' } } }] }),
-    new ToolMessage({ name: 'submit_work', tool_call_id: 'bad-adjust', status: 'error', content: 'Unexpected taskId.' }),
+    new AIMessage({ content: '', tool_calls: [{ name: 'adjust_plan', id: 'bad-adjust', args: { tasks: [reporting], currentTask: 'keep', reason: 'Try keeping the item.' } }] }),
+    new ToolMessage({ name: 'adjust_plan', tool_call_id: 'bad-adjust', status: 'error', content: 'Current item has a different capability.' }),
   ];
   const score = scoreClosure(input, { ...result, messages: [...rejected, ...result.messages] }, example.expected);
   assert.equal(score.passed, true);
   assert.equal(score.adjustments, 1);
   assert.equal(score.adjustmentAttempts, 2);
+});
+
+test('a rejected submit_work revision cannot project a plan change', () => {
+  const input = closureInput(example.input, 'invalid-submission');
+  const submitted = { name: 'submit_work', id: 'invalid', args: { source: 'plan', tasks: [reporting],
+    revision: { reason: 'Replace this item.', currentTask: 'replace' } } };
+  const result = scriptedSupervisorSequence(input, [{ reply: 'Waiting for more information.' }]);
+  const messages = [
+    new AIMessage({ content: '', tool_calls: [submitted] }),
+    new ToolMessage({ name: submitted.name, tool_call_id: submitted.id, status: 'error', content: 'Unexpected revision.' }),
+    ...result.messages,
+  ];
+  assert.equal(readSupervisorDecision({ ...result, messages }).name, undefined);
+  const score = scoreClosure(input, { ...result, messages }, example.expected);
+  assert.equal(score.adjustmentAttempts, 1);
+  assert.equal(score.adjustments, 0);
 });
 
 test('a corrected delegation projects the accepted model arguments after an incomplete attempt', () => {

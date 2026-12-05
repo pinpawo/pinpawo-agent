@@ -15,7 +15,7 @@ export const workItemInputSchema = createWorkItemInputSchema();
 
 /** Only classifies state-changing tools for sequential invocation and message identity. */
 export function isSupervisorControlTool(name: string): boolean {
-  return ['submit_work', 'review_current', 'delegate_capability'].includes(name);
+  return ['submit_work', 'adjust_plan', 'review_current', 'delegate_capability'].includes(name);
 }
 
 export type WorkItemInput = z.infer<typeof workItemInputSchema>;
@@ -27,7 +27,9 @@ export type WorkItem = z.infer<typeof workItemSchema>;
 const briefingSchema = z.string().refine(text => text.trim().length > 0)
   .describe('The complete instructions for this execution, including relevant context, remaining work, constraints, and delivery requirements.');
 
-export const planRevisionSchema = z.object({
+export const adjustPlanSchema = z.object({
+  tasks: z.array(createWorkItemInputSchema()).min(1).max(24)
+    .describe('The revised remaining items in execution order. Completed items are retained.'),
   reason: z.string().trim().min(1).max(2_000)
     .describe('The execution evidence or user requirement that justifies the change.'),
   currentTask: z.enum(['keep', 'replace'])
@@ -35,7 +37,7 @@ export const planRevisionSchema = z.object({
   adjustedGoal: z.string().trim().min(1).max(4_000).optional()
     .describe('An updated acceptance target within the authorized goal. Omit to keep the existing target.'),
 }).strict();
-export type PlanRevision = z.infer<typeof planRevisionSchema>;
+export type AdjustPlanArgs = z.infer<typeof adjustPlanSchema>;
 
 // Providers need a top-level object for tool parameters. The source determines
 // which parsed fields are required and forwarded to the queue.
@@ -45,19 +47,13 @@ export const submitWorkSchema = workItemInputSchema.extend({ briefing: briefingS
   ),
   // Distinct field instances keep each task's fields inline in tool schemas.
   tasks: z.array(createWorkItemInputSchema()).min(1).max(24).optional()
-    .describe('Plan items in execution order. Required for source="plan". For a revision, list only the remaining work. Completed items are retained.'),
-  revision: planRevisionSchema.optional()
-    .describe('Include to revise the active plan. Omit to create a plan. Only valid with source="plan".'),
-}).transform(({ source, tasks, revision, capability, objective, briefing }, ctx) => {
+    .describe('Items for the new plan in execution order. Required for source="plan".'),
+}).transform(({ source, tasks, capability, objective, briefing }, ctx) => {
   if (source === 'plan' && tasks) {
-    return { source, tasks, ...(revision && { revision }) } as const;
+    return { source, tasks } as const;
   }
   if (source === 'plan') {
     ctx.addIssue({ code: 'custom', message: 'Provide tasks for source="plan".' });
-    return z.NEVER;
-  }
-  if (revision) {
-    ctx.addIssue({ code: 'custom', path: ['revision'], message: 'A revision requires source="plan".' });
     return z.NEVER;
   }
   if (!capability || !objective || !briefing) {

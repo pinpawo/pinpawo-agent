@@ -44,7 +44,7 @@ import {
 function commandOnly(value: unknown) {
   const result = value as { reply?: string; messages: BaseMessage[] };
   const request = result.messages.filter((message) => AIMessage.isInstance(message)
-    && message.tool_calls?.some((call) => ['submit_work', 'review_current'].includes(call.name))).at(-1) as AIMessage;
+    && message.tool_calls?.some((call) => ['submit_work', 'adjust_plan', 'review_current'].includes(call.name))).at(-1) as AIMessage;
   const call = request?.tool_calls?.[0];
   if (!call) return { reply: supervisorReply(result) };
   const parsed = parseSupervisorControl({ name: call.name, args: call.args });
@@ -81,7 +81,7 @@ function collectJsonSchemaReferences(value: unknown): string[] {
 }
 
 function assertSupervisorTools(bindings: readonly string[][]) {
-  const tools = ['capability_details', 'delegate_capability', 'review_current', 'submit_work'];
+  const tools = ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_work'];
   assert.ok(bindings.length > 0);
   for (const names of bindings) assert.deepEqual([...names].sort(), tools);
 }
@@ -208,7 +208,7 @@ class ScriptedSupervisorModel extends BaseChatModel {
     // Expand legacy scenario notation into explicit model decisions, not runtime behavior.
     const calls = (response.toolCalls ?? structuredToolCall)?.map((call) => ({ ...call, args: { ...call.args } }));
     const control = calls?.length === 1 ? calls[0] : undefined;
-    if (control && ['submit_work', 'review_current'].includes(control.name)) {
+    if (control && ['submit_work', 'adjust_plan', 'review_current'].includes(control.name)) {
       const reply = control.args.reply;
       delete control.args.reply;
       if (reply) {
@@ -1480,8 +1480,8 @@ test('a plan completed in this run can be revised to add work', async () => {
   const catalog = createTestCatalog({ general: 'Handle ordinary tasks.' });
   const previous = { id: 'issue-status', capability: 'general', objective: 'Read issue #587.', status: 'completed' as const };
   const followUp = { capability: 'general', objective: 'Update the README for issue #587.' };
-  const args = { source: 'plan', tasks: [followUp], revision: { reason: 'The README needs updating.', currentTask: 'replace' } };
-  const model = new ScriptedSupervisorModel([{ toolCalls: [{ id: 'revise', name: 'submit_work', args }] }]);
+  const args = { tasks: [followUp], reason: 'The README needs updating.', currentTask: 'replace' };
+  const model = new ScriptedSupervisorModel([{ toolCalls: [{ id: 'revise', name: 'adjust_plan', args }] }]);
   const result = await createRunSupervisorAgent({ model }).invoke(supervisorInput(catalog, {
     mode: 'boundary', state: { runId: 'run-test', goal: 'Resolve issue #587.', plan: [previous] },
   }));
@@ -2009,14 +2009,14 @@ test('repeated empty detail reads do not close disclosure and parallel names mer
   assert.deepEqual(payload.alreadyDisclosed, ['general', 'explore']);
 });
 
-test('submit_work revises an adopted plan or one created earlier in the same Supervisor turn', async () => {
+test('adjust_plan accepts a fresh plan, an adopted plan and one created in the same Supervisor turn', async () => {
   const catalog = createTestCatalog({ general: 'Repository execution.', writer: 'Write reports.' });
   const initial = { capability: 'general', objective: 'Publish the old report.' };
   const revised = { capability: 'writer', objective: 'Prepare a private report.' };
   const goal = 'Prepare the report.';
   const revision = { adjustedGoal: 'Prepare a private report for the corrected repository.',
     reason: 'The user corrected the repository and cancelled publication.', currentTask: 'replace' };
-  const args = { source: 'plan', tasks: [revised], revision };
+  const args = { tasks: [revised], ...revision };
 
   for (const scenario of ['empty-entry', 'created-at-entry', 'adopted-at-boundary'] as const) {
     const input = supervisorInput(catalog, scenario === 'adopted-at-boundary'
@@ -2025,26 +2025,19 @@ test('submit_work revises an adopted plan or one created earlier in the same Sup
     const model = new ScriptedSupervisorModel([
       ...(scenario === 'created-at-entry' ? [{ toolCalls: [{ id: 'create', name: 'submit_work',
         args: { source: 'plan', tasks: [initial] } }], nextTask: null }] : []),
-      { toolCalls: [{ id: 'revise', name: 'submit_work', args }], nextTask: scenario === 'empty-entry' ? null : revised },
+      { toolCalls: [{ id: 'revise', name: 'adjust_plan', args }], nextTask: revised },
     ]);
     const result = await createRunSupervisorAgent({ model }).invoke(input);
     assertSupervisorTools(model.boundToolNameHistory);
     const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'revise');
     assert.ok(ToolMessage.isInstance(receipt));
-    if (scenario === 'empty-entry') {
-      assert.equal(receipt.status, 'error');
-      assert.match(receipt.text, /no active plan to revise/i);
-      assert.deepEqual(result.runSupervisorState.plan, []);
-      assert.ok(result.messages.every(message => !readCapabilityExecutionCall(message)));
-    } else {
-      assert.notEqual(receipt.status, 'error');
-      assert.equal(result.runSupervisorState.goal, goal);
-      assert.equal(result.runSupervisorState.adjustedGoal, revision.adjustedGoal);
-      const call = readCapabilityExecutionCall(result.messages.at(-1)!);
-      assert.deepEqual(call?.call.args, { item: { id: result.runSupervisorState.plan.at(-1)!.id, ...revised },
-        briefing: 'Execute the current objective.' });
-      assert.equal(result.runPendingDelegation?.goal, revision.adjustedGoal);
-    }
+    assert.notEqual(receipt.status, 'error');
+    assert.equal(result.runSupervisorState.goal, goal);
+    assert.equal(result.runSupervisorState.adjustedGoal, revision.adjustedGoal);
+    const call = readCapabilityExecutionCall(result.messages.at(-1)!);
+    assert.deepEqual(call?.call.args, { item: { id: result.runSupervisorState.plan.at(-1)!.id, ...revised },
+      briefing: 'Execute the current objective.' });
+    assert.equal(result.runPendingDelegation?.goal, revision.adjustedGoal);
   }
 });
 

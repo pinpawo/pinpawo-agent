@@ -74,7 +74,7 @@ await Promise.all(Array.from({ length: 2 }, async () => {
     } catch (failure) { error = failure instanceof Error ? failure.message : String(failure); }
     if (!turns.length) throw new Error('Evaluation did not observe model input/output');
     const calls = turns.flatMap(t => (t.calls ?? []) as Array<{ name: string; args: { source?: string } }>);
-    const allowed = new Set(['submit_work', 'review_current', 'delegate_capability', 'capability_details']);
+    const allowed = new Set(['submit_work', 'adjust_plan', 'review_current', 'delegate_capability', 'capability_details']);
     const illegal = calls.filter(call => !allowed.has(call.name)
       || (call.name === 'submit_work' && call.args?.source !== 'plan'));
     const passed = !error && score?.passed === true && illegal.length === 0;

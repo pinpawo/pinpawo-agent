@@ -17,7 +17,7 @@ type WorkProgress = {
 
 function showsPlan(message: BaseMessage, plan: RunSupervisorState) {
   if (!ToolMessage.isInstance(message) || message.status === 'error'
-    || (message.name !== 'submit_work' && message.name !== 'review_current')) return false;
+    || !['submit_work', 'adjust_plan', 'review_current'].includes(message.name ?? '')) return false;
   try {
     return isDeepStrictEqual(JSON.parse(message.text)?.plan, plan);
   } catch {

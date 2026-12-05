@@ -10,7 +10,7 @@ const item = { capability: 'inspection', objective: 'Read the MERCURY receipt.' 
 const fullWork = { ...item, briefing: 'Check the MERCURY sample and return the receipt code.' };
 const plan = { source: 'plan', tasks: [item] };
 const independent = { source: 'independent', ...fullWork };
-const tools = ['capability_details', 'delegate_capability', 'review_current', 'submit_work'];
+const tools = ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_work'];
 function call(name: string, args: Record<string, unknown>, id = name) {
   return new AIMessage({ content: '', tool_calls: [{ name, args, id }] });
 }

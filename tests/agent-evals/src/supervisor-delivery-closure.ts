@@ -1,9 +1,9 @@
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
-import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
-import { supervisorFixture } from './supervisor-fixtures';
+import { hasSuccessfulReceipt, supervisorFixture } from './supervisor-fixtures';
 import { delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { readCapabilityExecutionCall } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
@@ -34,13 +34,11 @@ export function scoreClosure(input: RunSupervisorInput, result: RunSupervisorRes
   const dispatch = result.messages.map(readCapabilityExecutionCall).find(record => record !== null);
   const work = dispatch ? delegateCapabilitySchema.parse(dispatch.call.args) : null;
   const actual = work ? work.item.capability === 'studio_reporting' ? 'report' : 'review' : supervisorReply(result)?.trim() ? 'reply' : 'none';
-  // Saved runs may use the former adjustment tool. Match successful receipts to revision requests by call ID.
+  // Saved evaluations used submit_work with a revision before adjust_plan was restored.
   const adjustmentCalls = result.messages.flatMap(m => AIMessage.isInstance(m) ? m.tool_calls ?? [] : [])
     .filter(call => call.name === 'adjust_plan' || (call.name === 'submit_work'
       && call.args.source === 'plan' && call.args.revision !== undefined));
-  const adjustments = adjustmentCalls.filter(call => call.id && result.messages.some(message =>
-    ToolMessage.isInstance(message) && message.name === call.name && message.tool_call_id === call.id && message.status !== 'error',
-  )).length;
+  const adjustments = adjustmentCalls.filter(call => hasSuccessfulReceipt(call, result.messages)).length;
   const completed = input.state.plan.filter(t => t.status === 'completed');
   const reintroducedCompleted = result.runSupervisorState.plan.some(t => t.status === 'pending'
     && completed.some(old => old.capability === t.capability && old.objective === t.objective));

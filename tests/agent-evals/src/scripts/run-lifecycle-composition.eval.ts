@@ -310,6 +310,7 @@ function createRecordingModels(model: AgentModels['act']) {
         if (![
           'review_current',
           'submit_work',
+          'adjust_plan',
         ].includes(toolCall.name)) {
           continue;
         }

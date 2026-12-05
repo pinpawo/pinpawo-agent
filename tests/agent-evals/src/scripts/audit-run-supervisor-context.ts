@@ -104,7 +104,7 @@ A local model records the messages and bound tools it receives from the producti
 Audit in this order:
 1. Goal: the shared system message describes the Supervisor’s role and decision objective.
 2. Evidence: follow the user request, tool calls, receipts and available progress facts in the order sent.
-3. Actions: Entry and Boundary expose the same four tools; their descriptions explain when each action applies.
+3. Actions: Entry and Boundary expose the same five tools; their descriptions explain when each action applies.
 4. Arguments: schemas describe data to serialize, without adding competing decision policy.
 5. Scope: private executor-lane messages are absent; accepted main-history conclusions remain visible.
 6. Runtime: code validates identities and shapes only; semantic completion remains the Supervisor's decision.`);

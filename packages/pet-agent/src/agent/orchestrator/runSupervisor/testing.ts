@@ -9,27 +9,22 @@ import { setAgentMessageMetadata } from '../../messages';
 import { randomUUID } from 'node:crypto';
 import { AIMessage, AIMessageChunk, HumanMessage, ToolMessage, BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
-import { z } from 'zod';
 import type { RunSupervisorInput, RunSupervisorResult, RunSupervisorRunner } from './runner';
 import { supervisorWorkMessages } from './workMessages';
 import { createCapabilityExecutionMessage, type CapabilityExecutionResultRecord } from '../executionMessages';
 import { supervisorControlContext } from './input';
 import { submitWorkPlan } from './tools/submitWorkTool';
+import { adjustPlan } from './tools/adjustPlanTool';
 import { reviewCurrent, reviewCurrentSchema } from './tools/reviewCurrentTool';
-import { delegateCapabilitySchema, planRevisionSchema, submitWorkSchema, workItemInputSchema, type DelegateCapabilityArgs, type WorkItemInput } from './protocol';
+import { adjustPlanSchema, delegateCapabilitySchema, submitWorkSchema, type DelegateCapabilityArgs, type WorkItemInput } from './protocol';
 import { acceptanceGoal, currentSupervisorTask, runSupervisorStateSchema, type RunSupervisorState } from './state';
 import { delegationMessages } from './tools/delegateCapabilityTool';
-
-const historicalPlanRevisionSchema = planRevisionSchema.extend({ tasks: z.array(workItemInputSchema).min(1).max(24) });
 
 /** Test/eval projection only; production tools own and validate their own schemas. */
 export function parseSupervisorControl(call: { name: string; args: unknown }) {
   switch (call.name) {
     case 'submit_work': return { name: call.name, args: submitWorkSchema.parse(call.args) };
-    case 'adjust_plan': {
-      const { tasks, ...revision } = historicalPlanRevisionSchema.parse(call.args);
-      return { name: 'submit_work' as const, args: { source: 'plan' as const, tasks, revision } };
-    }
+    case 'adjust_plan': return { name: call.name, args: adjustPlanSchema.parse(call.args) };
     case 'review_current': return { name: call.name, args: reviewCurrentSchema.parse(call.args) };
     case 'delegate_capability': return { name: call.name, args: delegateCapabilitySchema.parse(call.args) };
     default: throw new Error(`Unknown Supervisor tool: ${call.name}`);
@@ -133,6 +128,8 @@ export function scriptedSupervisorSequence(input: RunSupervisorInput,
     if (control.name === 'submit_work') {
       if (control.args.source !== 'plan') throw new Error('Scripted plan controls require a plan submission.');
       state = submitWorkPlan(current, control.args, callId, state);
+    } else if (control.name === 'adjust_plan') {
+      state = adjustPlan(current, control.args, callId, state);
     } else if (control.name === 'review_current') state = reviewCurrent(current, control.args);
     const request = new AIMessage({ id: `request:${callId}`, content: '',
       tool_calls: [{ id: callId, name: control.name, args: control.args, type: 'tool_call' }] });

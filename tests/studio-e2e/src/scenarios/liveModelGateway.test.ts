@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { toJsonSchema } from '@langchain/core/utils/json_schema';
-import { delegateCapabilitySchema, selectedWorkSchema } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
+import { adjustPlanSchema, delegateCapabilitySchema, selectedWorkSchema, submitWorkSchema } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { createLiveScenarioGateway, type LiveScenarioGatewayOptions } from './liveModelGateway';
 
 const providerKey = 'unit-test-provider-credential';
@@ -13,6 +13,8 @@ const lookup = () => ({ type: 'function', function: { name: 'synthetic_lookup', 
   parameters: { type: 'object', properties: { recordId: { type: 'string', const: 'cobalt' } }, required: ['recordId'],
     additionalProperties: false, $schema: 'http://json-schema.org/draft-07/schema#' } } });
 const delegate = { type: 'function', function: { name: 'delegate_capability', parameters: toJsonSchema(delegateCapabilitySchema) } };
+const submitWork = { type: 'function', function: { name: 'submit_work', parameters: toJsonSchema(submitWorkSchema) } };
+const adjustPlan = { type: 'function', function: { name: 'adjust_plan', parameters: toJsonSchema(adjustPlanSchema) } };
 const asFetch = (transport: (input: string | URL | Request, init?: RequestInit) => Promise<Response>) => transport as typeof fetch;
 async function gateway(t: TestContext, transport: typeof fetch, options: Partial<LiveScenarioGatewayOptions> = {}) {
   const value = await createLiveScenarioGateway({ baseUrl: 'https://provider.invalid/v1/', model,
@@ -75,10 +77,13 @@ test('unknown tools, unsafe schemas, images, attachments, URLs and encoded crede
   const tasks = [{ capability: 'general', objective: 'Read the record.' }];
   const revision = { reason: 'Use the updated record.', currentTask: 'keep' };
   const cases: unknown[] = [
-    ...['run_shell', 'read_file', 'http_get', 'browser', 'transfer_to_parent', 'unknown_tool', 'adjust_plan'].map(name => ({ ...request(), tools: [badTool(name)] })),
+    ...['run_shell', 'read_file', 'http_get', 'browser', 'transfer_to_parent', 'unknown_tool'].map(name => ({ ...request(), tools: [badTool(name)] })),
+    { ...request(), tools: [{ ...submitWork, function: { ...submitWork.function, parameters: {
+      type: 'object', properties: { revision: { type: 'object' } }, additionalProperties: false,
+    } } }] },
     ...[{ tasks: [] }, { source: 'plan', tasks: [], briefing: 'unused' }, { source: 'independent', tasks: [] },
       { source: 'independent', ...tasks[0], briefing: 'Return its receipt.', revision },
-      { source: 'plan', tasks, reason: 'Use the updated record.' }, { source: 'plan', tasks, version: 1 },
+      { source: 'plan', tasks, revision }, { source: 'plan', tasks, reason: 'Use the updated record.' }, { source: 'plan', tasks, version: 1 },
       { source: 'plan', tasks: [{ ...tasks[0], id: 'provided-by-model' }], revision },
       ...[null, {}, { ...revision, reason: ' ' }, { ...revision, currentTask: 'append' },
         { ...revision, adjustedGoal: 42 }, { ...revision, version: 1 }, { ...revision, id: 'not-a-model-input' }]
@@ -87,6 +92,16 @@ test('unknown tools, unsafe schemas, images, attachments, URLs and encoded crede
       model, messages: [{ role: 'assistant', content: '', tool_calls: [{ id: 'submit', type: 'function',
         function: { name: 'submit_work', arguments: JSON.stringify(args) } }] }],
     })),
+    ...[{ tasks }, { tasks, revision }, { ...revision, tasks: [] }, { ...revision, tasks, reason: ' ' },
+      { ...revision, tasks, currentTask: 'append' }, { ...revision, tasks, adjustedGoal: 4 },
+      { ...revision, tasks, version: 1 }, { ...revision, tasks: [{ ...tasks[0], id: 'model-id' }] },
+    ].map(args => ({ model, messages: [{ role: 'assistant', content: '', tool_calls: [{ id: 'adjust', type: 'function',
+      function: { name: 'adjust_plan', arguments: JSON.stringify(args) } }] }] })),
+    { model, messages: [
+      { role: 'assistant', content: null, tool_calls: [{ id: 'historical-submit', type: 'function',
+        function: { name: 'submit_work', arguments: JSON.stringify({ source: 'plan', tasks, revision }) } }] },
+      { role: 'tool', tool_call_id: 'another-call', content: 'Unrelated result.' },
+    ] },
     { ...request(), tools: [unsafeSchema] },
     { ...request(), tools: [{ ...delegate, function: { ...delegate.function, parameters: toJsonSchema(selectedWorkSchema) } }] },
     { ...request(), tools: [{ ...delegate, function: { ...delegate.function, parameters: { type: 'object',
@@ -122,27 +137,38 @@ test('unknown tools, unsafe schemas, images, attachments, URLs and encoded crede
 });
 
 test('the complete synthetic runtime tool surface and text-only history remain usable', async t => {
-  const value = await gateway(t, asFetch(async () => Response.json(completion)));
+  let forwarded = '';
+  const value = await gateway(t, asFetch(async (_input, init) => {
+    forwarded = String(init?.body);
+    return Response.json(completion);
+  }));
   const fields: Record<string, string[]> = { plan_request: ['goal'], continue: ['goal'], capability_details: ['names'],
     review_current: ['completed', 'reason'],
-    submit_work: ['source', 'tasks', 'capability', 'objective', 'briefing', 'revision'],
     runtime_budget_status: [] };
   const tools = Object.entries(fields).map(([name, keys]) => ({ type: 'function', function: { name, parameters: {
     type: 'object', properties: Object.fromEntries(keys.map(key => [key, { type: 'string' }])), additionalProperties: false,
   } } }));
   const tasks = [{ capability: 'general', objective: 'Read the record.' }];
-  const response = await post(value, { ...request(), tools: [...tools, delegate, lookup()], response_format: { type: 'json_object' }, messages: [
+  const historicalArgs = { source: 'plan', tasks, revision: { currentTask: 'keep', reason: 'Confirm the units.' } };
+  const historicalPairs = ['Plan adjusted.', '{"error":"Unrecognized key: revision"}'].flatMap((result, index) => [
+    { role: 'assistant', content: null, tool_calls: [{ id: `old-submit-${index}`, type: 'function',
+      function: { name: 'submit_work', arguments: JSON.stringify(historicalArgs) } }] },
+    { role: 'tool', name: 'submit_work', tool_call_id: `old-submit-${index}`, content: result },
+  ]);
+  const response = await post(value, { ...request(), tools: [...tools, submitWork, adjustPlan, delegate, lookup()], response_format: { type: 'json_object' }, messages: [
     { role: 'user', content: [{ type: 'text', text: 'Read synthetic cobalt.' }] },
     { role: 'assistant', content: null, reasoning_content: 'Use the supplied synthetic tool.', tool_calls: [{ id: 'call', type: 'function',
       function: { name: 'synthetic_lookup', arguments: '{"recordId":"cobalt"}' } }] },
     { role: 'tool', name: 'synthetic_lookup', tool_call_id: 'call', content: '{"recordId":"cobalt","units":7,"receipt":"synthetic-receipt"}' },
-    ...[{ source: 'plan', tasks },
-      { source: 'plan', tasks, revision: { currentTask: 'keep', reason: 'Confirm the units.' } },
-      { source: 'plan', tasks, revision: { currentTask: 'replace', reason: 'The record changed.', adjustedGoal: 'Use the updated record.' } },
-      { source: 'independent', ...tasks[0], briefing: 'Return its receipt.' }].flatMap((args, index) => [
-      { role: 'assistant', content: null, tool_calls: [{ id: `submit-${index}`, type: 'function',
-        function: { name: 'submit_work', arguments: JSON.stringify(args) } }] },
-      { role: 'tool', name: 'submit_work', tool_call_id: `submit-${index}`, content: 'Submitted.' },
+    ...[
+      { name: 'submit_work', args: { source: 'plan', tasks }, result: 'Submitted.' },
+      { name: 'adjust_plan', args: { tasks, currentTask: 'keep', reason: 'Confirm the units.' }, result: 'Plan adjusted.' },
+      { name: 'adjust_plan', args: { tasks, currentTask: 'replace', reason: 'The record changed.', adjustedGoal: 'Use the updated record.' }, result: 'Plan adjusted.' },
+      { name: 'submit_work', args: { source: 'independent', ...tasks[0], briefing: 'Return its receipt.' }, result: 'Submitted.' },
+    ].flatMap(({ name, args, result }, index) => [
+      { role: 'assistant', content: null, tool_calls: [{ id: `control-${index}`, type: 'function',
+        function: { name, arguments: JSON.stringify(args) } }] },
+      { role: 'tool', name, tool_call_id: `control-${index}`, content: result },
     ]),
     ...['plan', 'independent'].flatMap(source => [
       { role: 'assistant', content: null, tool_calls: [{ id: source, type: 'function',
@@ -152,8 +178,10 @@ test('the complete synthetic runtime tool surface and text-only history remain u
         }) } }] },
       { role: 'tool', name: 'delegate_capability', tool_call_id: source, content: 'synthetic-receipt' },
     ]),
+    ...historicalPairs,
   ] });
   assert.equal(response.status, 200);
+  assert.deepEqual(JSON.parse(forwarded).messages.slice(-historicalPairs.length), historicalPairs);
 });
 
 test('Head relevance accepts exactly the two no-argument routing tools', async t => {

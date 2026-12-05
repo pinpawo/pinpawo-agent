@@ -97,6 +97,11 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   });
   const supervisorRequests = requests.filter(request => request.tools?.some(tool => tool.function.name === 'delegate_capability'));
   for (const request of supervisorRequests) {
+    const submit = request.tools!.find(tool => tool.function.name === 'submit_work')!.function.parameters;
+    assert.deepEqual(Object.keys(submit.properties).sort(), ['briefing', 'capability', 'objective', 'source', 'tasks']);
+    const adjustment = request.tools!.find(tool => tool.function.name === 'adjust_plan')!.function.parameters;
+    assert.deepEqual(Object.keys(adjustment.properties).sort(), ['adjustedGoal', 'currentTask', 'reason', 'tasks']);
+    assert.deepEqual([...adjustment.required].sort(), ['currentTask', 'reason', 'tasks']);
     const schema = request.tools!.find(tool => tool.function.name === 'delegate_capability')!.function.parameters;
     assert.deepEqual(Object.keys(schema.properties).sort(), ['briefing', 'item']);
     assert.deepEqual([...schema.required].sort(), ['briefing', 'item']);
@@ -119,16 +124,21 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   const beforeB = supervisorRequests[3].messages;
   assert.deepEqual(replayedDelegations(beforeB), ['delegate-a']);
   const indexOf = (id: string) => beforeB.findIndex(message => message.tool_calls?.some(call => call.id === id));
+  const submitIndex = indexOf('submit');
+  assert.ok(submitIndex >= 0);
+  const initialPlan = runSupervisorStateSchema.parse(JSON.parse(String(beforeB[submitIndex + 1].content)).plan);
   const aIndex = indexOf('delegate-a');
   const reviewIndex = indexOf('review-a');
   assert.ok(aIndex >= 0 && reviewIndex > aIndex);
   assert.equal(beforeB[aIndex + 1].tool_call_id, 'delegate-a');
   assert.ok(JSON.stringify(beforeB[aIndex + 1].content).includes(receiptA));
   assert.equal(beforeB[reviewIndex + 1].tool_call_id, 'review-a');
-  assert.equal(JSON.parse(String(beforeB[reviewIndex + 1].content)).plan.plan[0].status, 'completed');
+  const afterReviewA = runSupervisorStateSchema.parse(JSON.parse(String(beforeB[reviewIndex + 1].content)).plan);
+  assert.deepEqual(afterReviewA.plan, [{ ...initialPlan.plan[0], status: 'completed' }, initialPlan.plan[1]]);
 
   const afterB = supervisorRequests[4].messages;
   assert.deepEqual(replayedDelegations(afterB), ['delegate-a', 'delegate-b']);
+  assert.equal(afterB.some(message => message.tool_calls?.some(call => call.function.name === 'adjust_plan')), false);
   const bIndex = afterB.findIndex(message => message.tool_calls?.some(call => call.id === 'delegate-b'));
   assert.ok(bIndex >= 0);
   assert.equal(afterB[bIndex + 1].tool_call_id, 'delegate-b');
@@ -143,6 +153,7 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   assert.deepEqual(executions.map(execution => [execution.call.id, execution.result.delivery?.text]), [
     ['delegate-a', receiptA], ['delegate-b', receiptB],
   ]);
+  assert.equal(executions[1].execution.workItemId, initialPlan.plan[1].id);
   for (const [index, record] of executions.entries()) {
     const item = [a, b][index];
     const id = result.runSupervisorState.plan[index].id;

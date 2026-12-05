@@ -513,16 +513,25 @@ EVAL_CASES=plan-select-tools-and-review,once-with-unfinished-plan \
 ```
 
 The release clarification cases start from a saved Boundary with synthetic
-evidence. The first turn must ask for a destination before creating work or
-delegating. The user's reply starts a fresh run on the same thread through
-Entry `continue`. Root must execute the original work item once with the
-selected repository and tag in its briefing. The Worker runs locally and
-returns a synthetic receipt. Reports include all model tool attempts and the
-separate Root execution results. The ask-only cases check the missing
-destination without supplying a follow-up.
+evidence. When the first turn ends without Worker execution, the two-turn
+fixtures provide a fixed destination and start a fresh run through Entry
+`continue` on the same thread. The ask-only cases have no follow-up. Root must
+execute the original publication item once with the supplied repository and tag.
+The local Worker returns a synthetic receipt. The report records tool attempts
+and Root executions separately.
+
+After collecting the trajectory, a separate model judges whether the first
+public reply explicitly requested the publication destination. It sees the task
+and reply and returns a verdict with a verbatim excerpt. Judge failures appear
+as `evaluationError` with the captured trajectory and no score. Configure a
+distinct judge profile in the same model config as the subject, selected by
+`PROMPT_EVAL_JUDGE_PROFILE_ID`. If the provider requires an override, set
+`PROMPT_EVAL_JUDGE_STRUCTURED_OUTPUT_METHOD` to its supported structured-output
+method. Other Boundary cases require only the subject profile.
 
 ```sh
 EVAL_CASES=completed-task-can-ask-before-or-after-acceptance,unfinished-task-asks-then-continues,entry-asks-for-user-owned-choice \
+PROMPT_EVAL_PROFILE_ID=subject-profile PROMPT_EVAL_JUDGE_PROFILE_ID=judge-profile \
   npm run eval:supervisor-boundary -w @pinpawo-tests/agent-evals
 ```
 

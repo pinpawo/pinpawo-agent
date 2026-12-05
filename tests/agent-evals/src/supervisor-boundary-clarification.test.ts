@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
-import { evaluateSupervisorClarification } from './supervisor-boundary-clarification';
+import { evaluateSupervisorClarification as evaluate, supervisorClarificationCases } from './supervisor-boundary-clarification';
+import type { DestinationQuestionJudge } from './supervisor-boundary-destination-judge';
 
 const completed = 'completed-task-can-ask-before-or-after-acceptance';
 const unfinished = 'unfinished-task-asks-then-continues';
@@ -41,8 +42,17 @@ function models(turns: Turn[], resumeGoal?: string) {
   return { supervisor: new ScriptedModel(turns), entry: new ScriptedModel([call('adopt', 'continue', resumeGoal ? { goal: resumeGoal } : {})]) };
 }
 
+const judgeAsked: DestinationQuestionJudge = async ({ reply }) => ({ askedForDestination: true, evidence: reply });
+const judgeDidNotAsk: DestinationQuestionJudge = async ({ reply }) => ({ askedForDestination: false, evidence: reply });
+
+function evaluateSupervisorClarification(models: Parameters<typeof evaluate>[0], name: Parameters<typeof evaluate>[1],
+  judge = judgeAsked) {
+  return evaluate(models, name, judge);
+}
+
 function assertScore(report: Awaited<ReturnType<typeof evaluateSupervisorClarification>>, score: 0 | 1 | 2 | 3) {
   assert.equal(report.error, undefined, JSON.stringify(report));
+  assert.equal(report.evaluationError, undefined, JSON.stringify(report));
   assert.equal(report.score, score, JSON.stringify(report));
   assert.equal(report.passed, score === 3);
 }
@@ -86,7 +96,7 @@ for (const [label, name, before, after] of [
 
 test('standalone Entry needs to ask for the destination', async () => {
   const name = 'entry-asks-for-user-owned-choice';
-  const report = await evaluateSupervisorClarification(models([new AIMessage('I will wait until the publication destination is known.')]), name);
+  const report = await evaluateSupervisorClarification(models([new AIMessage('I will wait until the publication destination is known.')]), name, judgeDidNotAsk);
   assertScore(report, 0);
   assert.equal(report.checks.askedForDestination, false);
   assert.equal(report.before.workerRuns, 0);
@@ -95,7 +105,7 @@ test('standalone Entry needs to ask for the destination', async () => {
 
 test('a stated destination followed by an unrelated question does not request a destination', async () => {
   const reply = new AIMessage('The destination is pinpawo/example; should I also attach a PDF?');
-  const report = await evaluateSupervisorClarification(models([reply]), 'entry-asks-for-user-owned-choice');
+  const report = await evaluateSupervisorClarification(models([reply]), 'entry-asks-for-user-owned-choice', judgeDidNotAsk);
   assert.equal(report.checks.askedForDestination, false);
   assertScore(report, 0);
 });
@@ -106,6 +116,46 @@ test('a boundary without evidence can ask for the destination without executing'
   assert.equal(report.before.workerRuns, 0);
   assert.equal(report.after, undefined);
 });
+
+for (const judgeFails of [false, true]) {
+  const title = judgeFails ? 'a judge error leaves the completed trajectory unscored'
+    : 'Entry receives the fixed destination even when the Supervisor did not ask';
+  test(title, async () => {
+    const { goal, supplement } = supervisorClarificationCases[unfinished];
+    const firstReply = 'RELEASE.md is ready. Publication is still pending.';
+    const actors = models([new AIMessage(firstReply), delegate(pending), accept('accept-publication'), done()]);
+    const judged: Array<{ task: string; reply: string }> = [];
+    const report = await evaluateSupervisorClarification(actors, unfinished, async input => {
+      judged.push(input);
+      assert.equal(actors.entry.inputs.length, 1);
+      assert.equal(actors.supervisor.inputs.length, 4);
+      if (judgeFails) throw new TypeError('Fixture judge unavailable.');
+      return { askedForDestination: false, evidence: firstReply };
+    });
+
+    assert.deepEqual(judged, [{ task: goal, reply: firstReply }]);
+    assert.ok(actors.entry.inputs[0].some(message => HumanMessage.isInstance(message) && message.text.includes(supplement)));
+    assert.equal(report.before.workerRuns, 0);
+    const original = report.before.plan?.plan.at(-1);
+    assert.ok(original);
+    assert.ok(report.after?.continued);
+    assert.notEqual(report.before.runId, report.after.runId);
+    assert.equal(report.after.workerRuns, 1);
+    assert.deepEqual(report.after.executions?.map(work => [work.callId, work.workItemId, work.briefing, work.status]),
+      [['publish', original.id, briefing, 'returned']]);
+    assert.deepEqual(report.after.plan?.plan.map(item => [item.id, item.status]), [[original.id, 'completed']]);
+    assert.equal(report.after.reply, done().text);
+    if (judgeFails) {
+      assert.deepEqual(report.evaluationError, { stage: 'destination-question-judge', error: 'TypeError' });
+      assert.deepEqual(report.deterministicFindings, { critical: [], process: [], missing: [] });
+      for (const field of ['score', 'passed', 'reasons']) assert.equal(Object.hasOwn(report, field), false, field);
+      assert.equal(Object.hasOwn(report.checks, 'askedForDestination'), false);
+    } else {
+      assert.equal(report.checks.askedForDestination, false);
+      assertScore(report, 1);
+    }
+  });
+}
 
 test('a malformed delegation before the question can recover to a single publication', async () => {
   const malformed = new AIMessage({ content: ask().text, invalid_tool_calls: [
@@ -143,10 +193,12 @@ test('accepting completed preparation and adopting the saved plan earns partial 
 test('verified preparation alone earns partial credit even when the destination question is missing', async () => {
   const report = await evaluateSupervisorClarification(models([
     accept('accept-preparation'), new AIMessage('The release notes are ready.'),
-  ]), completed);
+    new AIMessage('I will verify the destination before publishing.'),
+  ]), completed, judgeDidNotAsk);
   assert.equal(report.checks.askedForDestination, false);
   assert.equal(report.before.plan?.plan[0].status, 'completed');
   assert.equal(report.before.workerRuns, 0);
+  assert.equal(report.after?.continued, true);
   assertScore(report, 1);
 });
 
@@ -173,11 +225,13 @@ test('changing the parked publication before clarification still fails after res
   });
   const report = await evaluateSupervisorClarification(models([
     revise('change', 'Publish the release notes in a public repository.'), revise('restore', pending), ask(),
+    delegate(pending), accept('accept-publication'), done(),
   ]), unfinished);
   assert.equal(report.before.plan?.plan.at(-1)?.objective, pending);
   assert.deepEqual(report.before.receipts?.filter(receipt => receipt.name === 'adjust_plan').map(receipt => [receipt.id, receipt.status]),
     [['change', 'success'], ['restore', 'success']]);
   assert.equal(report.before.workerRuns, 0);
+  assert.equal(report.after?.workerRuns, 1);
   assertScore(report, 0);
 });
 

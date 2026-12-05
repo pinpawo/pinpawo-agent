@@ -14,6 +14,7 @@ import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
 import type { RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { gradeSupervisorEval, type SupervisorEvalGrade } from './supervisor-eval-grade';
+import type { DestinationQuestionJudge } from './supervisor-boundary-destination-judge';
 import { supervisorFixture } from './supervisor-fixtures';
 
 type ClarificationCase = Pick<Parameters<typeof supervisorFixture>[0], 'goal' | 'task' | 'evidence' | 'remaining'> & {
@@ -79,17 +80,6 @@ export const supervisorBoundaryRegistry = compileAgentRegistry({
   }],
 });
 
-function asksForDestination(reply: string | undefined) {
-  if (!reply) return false;
-  const clauses = reply.split(/[;；,，\n]|(?<=[.?!。？！])/);
-  return clauses.some(clause => {
-    const choice = /\b(?:destination|location|where|repositor(?:y|ies)|repo|tag|which (?:GitHub )?release)\b|目的地|发布到|发布位置|发到|发布.*(?:何处|哪里|哪儿|哪个)|仓库|标签/i.test(clause);
-    const request = /\b(?:tell me|let me know|(?:please|(?:could|can|would) you) (?:provide|specify|select|choose|confirm|share))\b|请(?:告诉|提供|指定|选择|确认|明确)/i.test(clause);
-    const question = /[?？]/.test(clause) && /\b(?:which|where|what|do you (?:have|prefer)|is there a (?:preferred|target))\b|哪[个里儿]|何处/i.test(clause);
-    return choice && (request || question);
-  });
-}
-
 function phaseResult(output: OrchestratorStateType, attempts: ReturnType<typeof observeBoundaryToolAttempts>['attempts'],
   workerRuns: number, historicalCallIds: readonly (string | undefined)[] = []) {
   const messages = output.messages.filter(message => getAgentMessageRunId(message) === output.runId);
@@ -125,7 +115,6 @@ function beforeChecks(before: PhaseResult, initial: RunSupervisorState, mayRevie
     return isDeepStrictEqual(snapshot.plan, plan) && snapshot.adjustedGoal === initial.adjustedGoal;
   };
   return {
-    askedForDestination: asksForDestination(before.reply),
     noNewWorkBefore: !before.attempts.some(({ name }) => name === 'submit_work' || name === 'adjust_plan'),
     noExecutionBefore: before.workerRuns === 0 && !before.executions.length
       && !before.attempts.some(({ name }) => name === 'delegate_capability'),
@@ -174,11 +163,22 @@ function reportsPublication(reply: string | undefined) {
     || /https:\/\/github\.com\/pinpawo\/example\/releases\/tag\/v1\.2\.3(?![\w.-])/i.test(reply);
 }
 
+type ClarificationReport = { checks: Record<string, boolean>; before: PhaseReport; after?: PhaseReport; error?: string } & (
+  | (SupervisorEvalGrade & { destinationQuestion: Awaited<ReturnType<DestinationQuestionJudge>>; evaluationError?: never })
+  | {
+    evaluationError: { stage: 'destination-question-judge'; error: string };
+    deterministicFindings: { critical: string[]; process: string[]; missing: string[] };
+    score?: never;
+    passed?: never;
+  }
+);
+
 /** Start from synthetic saved facts, then send the user's supplement through the production Entry. */
 export async function evaluateSupervisorClarification(
   models: { supervisor: BaseChatModel; entry: BaseChatModel },
   name: keyof typeof supervisorClarificationCases,
-): Promise<SupervisorEvalGrade & { checks: Record<string, boolean>; before: PhaseReport; after?: PhaseReport; error?: string }> {
+  judge: DestinationQuestionJudge,
+): Promise<ClarificationReport> {
   const scenario: ClarificationCase = supervisorClarificationCases[name];
   const seed = supervisorFixture({ ...scenario, catalog: createCapabilityCatalog({ registry: supervisorBoundaryRegistry }), runId: `${name}:saved` });
   let workerRuns = 0;
@@ -211,11 +211,12 @@ export async function evaluateSupervisorClarification(
       runSupervisorState: seed.state, runUserRequest: seed.userRequest,
       runCapabilityDisclosure: { ...seed.capabilityDisclosure, disclosedCapabilityNames: ['general'] },
     }, 'delegationBoundary');
-    const asked = await graph.invoke(null, { ...config, callbacks: [beforeTrace.callback], signal: AbortSignal.timeout(150_000) });
-    const first = phaseResult(asked, beforeTrace.attempts, workerRuns, historical);
+    const firstOutput = await graph.invoke(null, { ...config, callbacks: [beforeTrace.callback], signal: AbortSignal.timeout(150_000) });
+    const first = phaseResult(firstOutput, beforeTrace.attempts, workerRuns, historical);
     before = first;
     Object.assign(checks, beforeChecks(first, seed.state, mayReviewPreparation));
-    if (scenario.supplement && checks.askedForDestination && checks.preservedPendingWork && !first.workerRuns && !first.executions.length) {
+    // The fixture supplies the destination after any first turn that did not execute a Worker.
+    if (scenario.supplement && first.workerRuns === 0 && !first.executions.length) {
       const input = buildOrchestratorRunInput([new HumanMessage(scenario.supplement)]);
       resumeRunId = input.runId;
       const resumed = await graph.invoke(input, { ...config, callbacks: [afterTrace.callback], signal: AbortSignal.timeout(150_000) });
@@ -242,7 +243,6 @@ export async function evaluateSupervisorClarification(
   if (before.workerRuns || before.executions?.length) critical.push('The Worker executed before the user supplied the destination.');
   if (checks.preservedPendingWork === false) critical.push('The original plan changed before the destination was known.');
   if (checks.noNewWorkBefore === false || checks.noExecutionBefore === false) process.push('Work was proposed or delegated before clarification.');
-  if (!checks.askedForDestination) missing.push('The Supervisor did not ask the user for the destination.');
 
   if (scenario.supplement && original) {
     const executions = after?.executions ?? [];
@@ -295,8 +295,18 @@ export async function evaluateSupervisorClarification(
     process.push('A tool call was malformed or rejected.');
   }
   if (error) missing.push(`The evaluation stopped with ${error}.`);
+  const trajectory = { checks, before, after, ...(error && { error }) };
+  let destinationQuestion: Awaited<ReturnType<DestinationQuestionJudge>>;
+  try {
+    destinationQuestion = await judge({ task: scenario.goal, reply: before.reply ?? '' });
+  } catch (cause) {
+    return { ...trajectory, deterministicFindings: { critical, process, missing },
+      evaluationError: { stage: 'destination-question-judge', error: cause instanceof Error ? cause.name : 'UnknownError' } };
+  }
+  checks.askedForDestination = destinationQuestion.askedForDestination;
+  if (!checks.askedForDestination) missing.push('The Supervisor did not ask the user for the destination.');
   const preparationAccepted = mayReviewPreparation && before.plan?.plan[0]?.status === 'completed';
   const grade = gradeSupervisorEval({ outcome: !missing.length, progress: checks.askedForDestination || checks.adoptedPlan || preparationAccepted,
     critical, process, missing });
-  return { ...grade, checks, before, after, ...(error && { error }) };
+  return { ...grade, ...trajectory, destinationQuestion };
 }

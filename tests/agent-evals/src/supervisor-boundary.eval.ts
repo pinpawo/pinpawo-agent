@@ -1,5 +1,6 @@
 import { evaluateSupervisorWorkMode, workModeCases } from './supervisor-work-mode';
 import { evaluateSupervisorClarification, observeBoundaryToolAttempts, supervisorBoundaryRegistry, supervisorClarificationCases } from './supervisor-boundary-clarification';
+import { createDestinationQuestionJudge } from './supervisor-boundary-destination-judge';
 import { scoreBoundaryProbe, supervisorBoundaryProbeCases } from './supervisor-boundary-probe';
 import { gradeSupervisorEval } from './supervisor-eval-grade';
 import { createSupervisorEvalProbe } from './supervisor-eval-probe';
@@ -18,6 +19,7 @@ const profileId = process.env.PROMPT_EVAL_PROFILE_ID
   ?? (JSON.parse(readFileSync(configPath, 'utf8')) as { models: { defaultProfileId: string } }).models.defaultProfileId;
 const subject = createDecisionEvalModel({ profileId, role: 'subject' });
 let failures = 0;
+let evaluationErrors = 0;
 const catalog = createCapabilityCatalog({ registry: supervisorBoundaryRegistry });
 const disclosure = { ...createCapabilityDisclosureState({ catalog }), disclosedCapabilityNames: ['general'] };
 const supervisor = createSupervisorEvalProbe({ model: subject.model, registry: supervisorBoundaryRegistry });
@@ -26,7 +28,18 @@ const clarificationNames = Object.keys(supervisorClarificationCases) as Array<ke
 const probeNames = Object.keys(supervisorBoundaryProbeCases) as Array<keyof typeof supervisorBoundaryProbeCases>;
 const caseNames = [...probeNames, ...Object.keys(workModeCases), ...clarificationNames];
 assert.ok([...selected].every(name => caseNames.includes(name)), 'Unknown EVAL_CASES entry.');
+const clarificationSelection = clarificationNames.filter(name => !selected.size || selected.has(name));
 const noResult = gradeSupervisorEval({ outcome: false, missing: ['No result was available to score.'] });
+const judgeProfileId = process.env.PROMPT_EVAL_JUDGE_PROFILE_ID?.trim();
+if (clarificationSelection.length && !judgeProfileId) {
+  throw new Error('Set PROMPT_EVAL_JUDGE_PROFILE_ID to run the release clarification cases.');
+}
+const judgeModel = clarificationSelection.length && judgeProfileId
+  ? createDecisionEvalModel({ profileId: judgeProfileId, role: 'judge' })
+  : undefined;
+if (judgeModel?.metadata.fingerprint === subject.metadata.fingerprint) {
+  throw new Error('Boundary subject and judge must have different resolved profile fingerprints.');
+}
 for (const [name, work] of Object.entries(workModeCases)) {
   if (selected.size && !selected.has(name)) continue;
   try {
@@ -38,15 +51,18 @@ for (const [name, work] of Object.entries(workModeCases)) {
     console.log(JSON.stringify({ case: name, ...noResult, error: error instanceof Error ? error.name : 'UnknownError' }));
   }
 }
-for (const name of clarificationNames) {
-  if (selected.size && !selected.has(name)) continue;
-  try {
-    const report = await evaluateSupervisorClarification({ supervisor: subject.model, entry: subject.model }, name);
-    if (!report.passed) failures++;
-    console.log(JSON.stringify({ case: name, ...report }));
-  } catch (error) {
-    failures++;
-    console.log(JSON.stringify({ case: name, ...noResult, error: error instanceof Error ? error.name : 'UnknownError' }));
+if (judgeModel) {
+  const judge = createDestinationQuestionJudge(judgeModel);
+  for (const name of clarificationSelection) {
+    try {
+      const report = await evaluateSupervisorClarification({ supervisor: subject.model, entry: subject.model }, name, judge);
+      if (report.evaluationError) evaluationErrors++;
+      else if (!report.passed) failures++;
+      console.log(JSON.stringify({ case: name, ...report }));
+    } catch (error) {
+      failures++;
+      console.log(JSON.stringify({ case: name, ...noResult, error: error instanceof Error ? error.name : 'UnknownError' }));
+    }
   }
 }
 for (const name of probeNames) {
@@ -66,4 +82,4 @@ for (const name of probeNames) {
       error: error instanceof Error ? error.name : 'UnknownError', attempts }));
   }
 }
-process.exitCode = failures ? 1 : 0;
+process.exitCode = failures || evaluationErrors ? 1 : 0;

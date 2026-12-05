@@ -7,8 +7,8 @@ import { currentSupervisorTask, requirePlanGoal, updateSupervisorTask, type RunS
 import { executionsForPlanItem } from '../../executionMessages';
 
 export const reviewCurrentSchema = z.object({
-  completed: z.boolean().describe('True when the delivery demonstrates that the current item’s objective is met. False when work remains, including when it depends on user input.'),
-  reason: z.string().trim().min(1).max(2_000).describe('The evidence for acceptance or the work that remains.'),
+  completed: z.boolean().describe('True if the reported result meets the item’s objective. False if work remains.'),
+  reason: z.string().trim().min(1).max(2_000).describe('What the result delivered or what remains to complete the item.'),
 }).strict();
 
 export function createReviewCurrentTool(context: SupervisorControlContext) {
@@ -25,7 +25,7 @@ export function createReviewCurrentTool(context: SupervisorControlContext) {
     name: 'review_current',
     schema: reviewCurrentSchema,
     verboseParsingErrors: true,
-    description: 'Accept the current plan item\'s delivery and advance the plan, or record what remains on that item.',
+    description: 'Report whether the current plan item is complete, based on the reported result. Mark it complete to advance the plan, or leave it pending and state what remains.',
   });
 }
 

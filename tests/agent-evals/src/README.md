@@ -509,6 +509,20 @@ EVAL_CASES=plan-select-tools-and-review,once-with-unfinished-plan \
   npm run eval:supervisor-boundary -w @pinpawo-tests/agent-evals
 ```
 
+The release clarification cases start from a saved Boundary with synthetic
+evidence. The first turn must ask for a destination before creating work or
+delegating. The user's reply starts a fresh run on the same thread through
+Entry `continue`. Root must execute the original work item once with the
+selected repository and tag in its briefing. The Worker runs locally and
+returns a synthetic receipt. Reports include all model tool attempts and the
+separate Root execution results. The ask-only cases check the missing
+destination without supplying a follow-up.
+
+```sh
+EVAL_CASES=completed-task-can-ask-before-or-after-acceptance,unfinished-task-asks-then-continues,entry-asks-for-user-owned-choice \
+  npm run eval:supervisor-boundary -w @pinpawo-tests/agent-evals
+```
+
 The plan-adjustment eval records the first control the model chooses. Its update
 cases check the successful `adjust_plan` decision and the resulting current item
 to verify that keeping preserves its ID and replacing assigns a new ID.

@@ -22,8 +22,10 @@ export type CapabilityExecutionInput = {
   /** Resolved by the caller's registry, never supplied directly by the model. */
   readonly capability: CompiledCapability;
   readonly delegation: CapabilityExecutionDelegation;
-  /** Main conversation containing prior tool results; no child transcript replay. */
+  /** Main conversation containing prior public results. */
   readonly history: readonly BaseMessage[];
+  /** Private messages from the previous attempt on this work item. */
+  readonly previousAttempt?: { delegationId: string; messages: readonly BaseMessage[] };
 };
 
 /** Host-supplied execution context, separate from the delegated task. */

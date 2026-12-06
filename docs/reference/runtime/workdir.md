@@ -19,11 +19,11 @@ process directory. Relative and `~/` values are normalized to an absolute path.
 
 ~/.pinpawo/workspaces/<workspace-id>/   # sessions (sessionRoot)
 ├── workspace.json
-├── checkpoints-capability-v6/
-├── checkpoints-tui-capability-v6/
-├── checkpoints-studio-capability-v6/
+├── checkpoints-capability-v7/
+├── checkpoints-tui-capability-v7/
+├── checkpoints-studio-capability-v7/
 ├── resident-sessions/
-└── tui-sessions-capability-v6.json
+└── tui-sessions-capability-v7.json
 ```
 
 `HostRuntimeConfig` derives these paths before runtime assembly. Studio
@@ -37,13 +37,12 @@ replaces `~/.pinpawo/workspaces` as the base. Session state is not migrated:
 moving or renaming a workdir starts with no sessions.
 
 `FileSaver` receives `.json` checkpoint anchor paths and removes the extension
-to form the directories shown above. `capability-v6` is the Host's storage
-namespace, not a LangGraph checkpoint format version. It isolates current
-execution records from v5 without reading or migrating the old checkpoint roots.
-The TUI session registry also uses the v6 suffix. Studio's separate
-`resident-sessions/<pet-id>.json` registry keeps its existing path and loads its existing entries;
-its sessions are not automatically cleared, but their v5 conversation and review
-checkpoints are not loaded from the new root.
+to form the directories shown above. Host uses the `capability-v7` namespace
+for execution receipts with a required `workItemId`. Upgrading from v6 starts
+a fresh checkpoint directory and TUI session registry and leaves the v6 files
+in place. Studio still reads its separate `resident-sessions/<pet-id>.json`
+registry. Its existing entries open against v7, with no v6 conversation or
+pending approval loaded.
 
 The old Capability Artifact Pipeline is retired. Earlier versions may have left
 `capability-artifacts/` under `sessionRoot`; this cleanup does not read, migrate

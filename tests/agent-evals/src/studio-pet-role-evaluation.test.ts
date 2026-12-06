@@ -1,3 +1,5 @@
+import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
@@ -7,7 +9,6 @@ import { tmpdir } from 'node:os';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
-import { parseSupervisorControl } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
 import { studioPetRoleCases, type StudioPetRoleCase } from './datasets/studio-pet-roles.ts';
 import { buildStudioPetBoundaryInput, defaultStudioPetTemplateRoot, loadStudioPetRoleContext, runStudioPetRoleCase, StudioPetRoleInvocationError } from './studio-pet-role-evaluation.ts';
 import type { StudioPetModelObservation } from './studio-pet-model-observer.ts';
@@ -17,13 +18,14 @@ import { studioPetEvalChannelId } from './studio-pet-invocation-fixture.ts';
 
 class ScriptedModel extends BaseChatModel {
   readonly inputs: BaseMessage[][] = [];
-  constructor(private readonly responses: AIMessage[]) { super({}); }
+  constructor(private readonly responses: Array<AIMessage | ((messages: BaseMessage[]) => AIMessage)>) { super({}); }
   _llmType() { return 'studio-role-harness-test'; }
   bindTools() { return this; }
   async _generate(messages: BaseMessage[]) {
     this.inputs.push([...messages]);
-    const message = this.responses.shift();
-    if (!message) throw new Error('Unexpected model call: this suite must not execute a Capability.');
+    const response = this.responses.shift();
+    if (!response) throw new Error('Unexpected model call: this suite must not execute a Capability.');
+    const message = typeof response === 'function' ? response(messages) : response;
     return { generations: [{ message, text: message.text }] };
   }
 }
@@ -109,17 +111,18 @@ test('real Entry goal and full Supervisor briefing reach the judge without execu
   const testCase = example('issuer', 'entry');
   const goal = randomUUID();
   const briefing = randomUUID();
+  const item = { capability: 'studio_issue', objective: goal };
   const model = new ScriptedModel([
     call('plan_request', { goal }),
     call('capability_details', { names: ['studio_issue'] }),
-    call('submit_plan', { tasks: [{ capability: 'studio_issue', objective: goal }] }),
-    call('delegate_capability', { briefing }),
+    call('submit_work', { source: 'plan', tasks: [item] }),
+    messages => call('delegate_capability', planWorkForFixture(messages, item, briefing)),
   ]);
   const { judge, received } = recordingJudge();
   const result = await runStudioPetRoleCase({ testCase, model, judge });
   assert.equal(model.inputs.length, 4);
   assert.equal(result.output.goal, goal);
-  assert.deepEqual(result.output.delegations, [{ args: { briefing }, capability: 'studio_issue' }]);
+  assert.deepEqual(result.output.delegations, [{ args: { ...item, briefing }, capability: item.capability }]);
   assert.equal(received.length, 1);
   const { modelCalls: _diagnostics, scope: _harnessScope, executions, ...candidateOutput } = result.output;
   assert.deepEqual(received[0]!.candidateOutput, candidateOutput);
@@ -178,11 +181,11 @@ test('Boundary uses a valid native delivery and can finish its own review despit
   const context = await loadStudioPetRoleContext('reviewer');
   const input = buildStudioPetBoundaryInput(testCase, context.catalog);
   const previousCall = (input.messages.find(message => AIMessage.isInstance(message)) as AIMessage).tool_calls![0]!;
-  assert.doesNotThrow(() => parseSupervisorControl(previousCall));
+  assert.doesNotThrow(() => delegateCapabilitySchema.parse(previousCall.args));
   const records = readCapabilityExecutions(input.messages);
   assert.equal(records.length, 1);
   assert.equal(records[0]!.result.delivery?.text, delivery);
-  assert.equal(records[0]!.execution.planItemId, input.state.plan[0]!.id);
+  assert.equal(records[0]!.execution.workItemId, input.state.plan[0]!.id);
   assert.equal(records[0]!.result.delivery?.scope.runId, input.runId);
   assert.equal(records[0]!.result.delivery?.scope.taskId, input.taskId);
   assert.equal(records[0]!.result.delivery?.scope.delegationId, records[0]!.execution.delegationId);
@@ -218,16 +221,17 @@ test('Boundary uses a valid native delivery and can finish its own review despit
 test('a valid own-Capability delegation does not erase a semantic briefing failure', async () => {
   const testCase = example('issuer', 'boundary');
   const failedId = testCase.expected.criteria[1]!.id;
+  const item = testCase.boundary!.remaining![0]!;
   const briefing = 'Implement the missing change and add regression tests before reporting status.';
   const model = new ScriptedModel([
     call('review_current', { completed: true, reason: 'Context collected.' }),
-    call('delegate_capability', { briefing }),
+    messages => call('delegate_capability', planWorkForFixture(messages, item, briefing)),
   ]);
   const { judge, received } = recordingJudge(failedId);
   const result = await runStudioPetRoleCase({ testCase, model, judge });
   assert.ok(result.scores.filter(item => item.evaluator === 'deterministic').every(item => item.score === 1));
   assert.equal(result.scores.find(item => item.key === failedId)!.score, 0);
-  assert.deepEqual(received[0]!.candidateOutput.delegations, [{ args: { briefing }, capability: 'studio_issue' }]);
+  assert.deepEqual(received[0]!.candidateOutput.delegations, [{ args: { ...item, briefing }, capability: item.capability }]);
   assert.ok((received[0]!.candidateOutput.supervisor as Array<{ calls?: unknown[] }>).some(message => message.calls?.length));
 });
 
@@ -268,7 +272,7 @@ test('a rejected delegation followed by a reply is not counted as a successful h
   const model = new ScriptedModel([
     call('plan_request', { goal: 'Repair the authorized pagination defect.' }),
     call('delegate_capability', { briefing: 'Implement before a task has been planned.' }),
-    call('submit_plan', { tasks: [{ capability: 'studio_execution', objective: 'Repair the authorized pagination defect.' }] }),
+    call('submit_work', { source: 'plan', tasks: [{ capability: 'studio_execution', objective: 'Repair the authorized pagination defect.' }] }),
     new AIMessage('Will implement.'),
   ]);
   const { judge } = recordingJudge();
@@ -324,10 +328,11 @@ test('a continuous run preserves the model goal, actual briefing, disclosure and
   const testCase = example('reviewer', 'flow');
   const goal = randomUUID(), briefing = randomUUID(), announcement = randomUUID();
   const context = await loadStudioPetRoleContext('reviewer', undefined, announcement);
+  const item = { capability: 'studio_review', objective: goal };
   const model = new ScriptedModel([
     call('plan_request', { goal }),
-    call('submit_plan', { tasks: [{ capability: 'studio_review', objective: goal }] }),
-    call('delegate_capability', { briefing }),
+    call('submit_work', { source: 'plan', tasks: [item] }),
+    messages => call('delegate_capability', planWorkForFixture(messages, item, briefing)),
     call('review_current', { completed: true, reason: 'Review delivery is complete; the defect belongs to implementation.' }),
     new AIMessage('Review completed with a concrete finding for Executor.'),
   ]);
@@ -335,7 +340,7 @@ test('a continuous run preserves the model goal, actual briefing, disclosure and
   const result = await runStudioPetRoleCase({ testCase, model, judge, channelAnnouncement: announcement,
     captureSyntheticContent: true });
   assert.equal(result.output.goal, goal);
-  assert.deepEqual(result.output.delegations, [{ args: { briefing }, capability: 'studio_review' }]);
+  assert.deepEqual(result.output.delegations, [{ args: { ...item, briefing }, capability: item.capability }]);
   assert.deepEqual(result.output.disclosedCapabilities, []);
   assert.equal((result.output.executions as any[])[0].result.delivery.text, testCase.flow!.deliveries.studio_review);
   assert.equal((result.output.plan as any).plan[0].status, 'completed');

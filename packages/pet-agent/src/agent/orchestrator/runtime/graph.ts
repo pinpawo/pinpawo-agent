@@ -11,7 +11,7 @@ import {
   readSubagentContextWindowTokens,
   readSubagentGenerationReserveTokens,
 } from './config';
-import { createDelegateCapabilityTool } from '../runSupervisor/delegateCapabilityTool';
+import { createExecuteSelectedWorkTool } from './executeSelectedWorkTool';
 import { ToolNode } from '@langchain/langgraph/prebuilt';
 import { recoverCapabilityError } from './capabilityError';
 import { createRunSupervisorNode } from './nodes/runSupervisor';
@@ -35,10 +35,10 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
   const subagentGenerationReserveTokens = readSubagentGenerationReserveTokens(config);
   const prepare = createPrepareNode();
   const compactContext = createCompactContextNode({ config });
-  const delegateCapability = createDelegateCapabilityTool({
+  const executeSelectedWork = createExecuteSelectedWorkTool({
     ...config, subagentContextWindowTokens, subagentGenerationReserveTokens,
   });
-  const runSupervisor = createRunSupervisorNode(config, delegateCapability);
+  const runSupervisor = createRunSupervisorNode(config);
   const runTermination = createRunTerminationHandlers();
 
   const entryAnswer = createEntryAnswerSubgraph(config);
@@ -58,7 +58,7 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
       ends: [END, 'capability', 'throwRunFailure'],
       errorHandler: runTermination.onNodeError,
     })
-    .addNode('capability', new ToolNode<typeof OrchestratorState.State>([delegateCapability], { handleToolErrors: false }), {
+    .addNode('capability', new ToolNode<typeof OrchestratorState.State>([executeSelectedWork], { handleToolErrors: false }), {
       ends: ['runSupervisor', 'throwRunFailure'],
       errorHandler: (state: typeof OrchestratorState.State, error) => recoverCapabilityError(state, error) ?? runTermination.onNodeError(state, error),
     })

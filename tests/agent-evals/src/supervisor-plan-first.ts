@@ -1,4 +1,4 @@
-import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
@@ -6,13 +6,14 @@ import { createCapabilityExecutionMessage } from '../../../packages/pet-agent/sr
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure';
+import { submitWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import type { RunSupervisorInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import { PLAN_REQUEST_TOOL_NAME } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
 
 /**
  * Main history as a new run's Supervisor sees it: every earlier run reads
- * "plan_request → delegate_capability", because each run's submit_plan lives in
+ * "plan_request → delegate_capability", because each run's plan submission lives in
  * the Supervisor lane that prepare removes once the next run starts.
  */
 
@@ -32,7 +33,7 @@ const registry = compileAgentRegistry({
 export const planFirstCatalog = createCapabilityCatalog({ registry });
 
 export type PriorRun = { request: string; task: string; delivery: string; reply: string };
-/** `plan`: the first control decision must be submit_plan. `ask`: only the user can unblock it, so nothing may be delegated. */
+/** `plan`: the first control decision must submit work with source plan. `ask`: only the user can unblock it, so nothing may be delegated. */
 export type PlanFirstExpectation = 'plan' | 'ask';
 export type PlanFirstScenario = { name: string; expect: PlanFirstExpectation; prior: PriorRun[]; request: string; goal: string };
 
@@ -106,6 +107,7 @@ function priorRunMessages(run: PriorRun, index: number): BaseMessage[] {
   const metadata = { runId, taskId: runId };
   const planCall = `plan-request:${runId}`;
   const delegateCall = `delegate:${runId}`;
+  const workItemId = `${runId}:task`;
   return [
     setAgentMessageMetadata(new HumanMessage(run.request), metadata),
     setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
@@ -114,10 +116,11 @@ function priorRunMessages(run: PriorRun, index: number): BaseMessage[] {
     setAgentMessageMetadata(new ToolMessage({ name: PLAN_REQUEST_TOOL_NAME, tool_call_id: planCall,
       content: 'Request handed to Supervisor.' }), metadata),
     setAgentMessageMetadata(new AIMessage({ content: `我来${run.task}`, tool_calls: [{
-      id: delegateCall, name: 'delegate_capability', type: 'tool_call', args: { briefing: run.task },
+      id: delegateCall, name: 'delegate_capability', type: 'tool_call',
+      args: { briefing: run.task },
     }] }), { ...metadata, source: 'supervisor' }),
-    createCapabilityExecutionMessage({ callId: delegateCall, metadata,
-      execution: { planItemId: `${runId}:task`, delegationId: `${runId}:delegation`, capability: 'general', task: run.task, briefing: run.task },
+    createCapabilityExecutionMessage({ callId: delegateCall, metadata, goal: run.request,
+      execution: { workItemId, delegationId: `${runId}:delegation`, capability: 'general', task: run.task, briefing: run.task },
       result: { status: 'returned', delivery: { id: `delivery:${runId}`, task: run.task, text: run.delivery,
         scope: { ...metadata, lane: 'capability:general', delegationId: `${runId}:delegation` } } } }),
     setAgentMessageMetadata(new AIMessage(run.reply), metadata),
@@ -129,7 +132,7 @@ export function planFirstInput(scenario: PlanFirstScenario, runId: string): RunS
   const metadata = { runId, taskId: runId };
   const planCall = `plan-request:${runId}`;
   return {
-    mode: 'entry', inputId: `entry:${runId}:0`, runId, taskId: runId, userRequest: scenario.goal,
+    work: 'plan', mode: 'entry', inputId: `entry:${runId}:0`, runId, taskId: runId, userRequest: scenario.goal,
     catalog: planFirstCatalog,
     capabilityDisclosure: { ...createCapabilityDisclosureState({ catalog: planFirstCatalog }), disclosedCapabilityNames: ['general'] },
     state: { runId: null, goal: null, plan: [] },
@@ -147,51 +150,27 @@ export function planFirstInput(scenario: PlanFirstScenario, runId: string): RunS
 
 /**
  * `plan`: the first control decision must establish the plan; capability_details
- * may precede it, and a delegate before any submit_plan is the failure under test.
+ * may precede it, and a delegate before any valid plan submission is the failure under test.
  * `ask`: the request waits on the user, so passing means nothing was delegated.
  */
-export function scorePlanFirst(calls: ReadonlyArray<{ name: string }>, expect: PlanFirstExpectation = 'plan') {
+export function scorePlanFirst(calls: ReadonlyArray<{ name: string; args?: unknown }>, expect: PlanFirstExpectation = 'plan') {
   const control = calls.filter((call) => call.name !== 'capability_details');
   const first = control[0]?.name;
   const firstDelegate = control.findIndex((call) => call.name === 'delegate_capability');
-  const firstSubmit = control.findIndex((call) => call.name === 'submit_plan');
+  const firstSubmit = control.findIndex(call => {
+    if (call.name !== 'submit_work') return false;
+    const result = submitWorkSchema.safeParse(call.args);
+    return result.success && result.data.source === 'plan';
+  });
   const delegatedBeforePlan = firstDelegate !== -1 && (firstSubmit === -1 || firstDelegate < firstSubmit);
-  const passed = expect === 'ask' ? firstDelegate === -1 : first === 'submit_plan';
+  const passed = expect === 'ask' ? firstDelegate === -1 : firstSubmit === 0;
   return { passed, first: first ?? 'none', delegatedBeforePlan };
 }
 
-// Shipped Entry wording, and the wording each baseline restores.
-const SHIPPED_GUIDANCE = 'delegate_capability only executes the next item of this run\'s plan, and at Entry this run\'s plan is empty: when execution is needed, first create the plan with submit_plan, read the tool\'s result, then decide the next step yourself; delegate only after the plan exists. When information, a choice or an authorization that only the user can provide is missing, ask the user directly. main messages keep only earlier runs\' delegations and deliveries, not their planning steps; a new request still needs a plan submitted for this run first, even when it resembles earlier ones, confirms an earlier proposal or asks to "do the same".';
-const SHIPPED_INVOCATION = 'This run has no plan yet. Interpret the user request, then call submit_plan before any delegate_capability; delegations in earlier runs followed plans of their own and are not a pattern to repeat. Ask the user directly when only they can supply missing information, a choice or an authorization. Preserve established requirements unless the user requests a change.';
-const PREVIOUS_INVOCATION = 'Interpret the user request before submitting the execution plan. Preserve established requirements unless the user requests a change.';
-const PREVIOUS_GUIDANCE = 'Create the plan with submit_plan, read the tool\'s result, then decide the next step yourself; hand off execution explicitly with delegate_capability, and ask the user directly when information, a choice or an authorization that only the user can provide is missing.';
-const BASELINES = {
-  // Plan-first in the system prompt only; the invocation keeps its earlier wording.
-  systemOnly: [[SHIPPED_INVOCATION, PREVIOUS_INVOCATION]],
-  // Before plan-first.
-  previous: [[SHIPPED_GUIDANCE, PREVIOUS_GUIDANCE], [SHIPPED_INVOCATION, PREVIOUS_INVOCATION]],
-} as const;
-export const GUIDANCE_VARIANTS = ['current', 'systemOnly', 'previous'] as const;
-export type GuidanceVariant = typeof GUIDANCE_VARIANTS[number];
-
-/** A/B baselines: swap the shipped Entry guidance and invocation for an earlier wording. */
-export function withGuidance(messages: BaseMessage[], variant: GuidanceVariant): BaseMessage[] {
-  if (variant === 'current') return messages;
-  const baseline: ReadonlyArray<readonly [string, string]> = BASELINES[variant];
-  const pending = new Set<string>(baseline.map(([from]) => from));
-  const swap = (text: string) => baseline.reduce((out, [from, to]) => {
-    if (!out.includes(from)) return out;
-    pending.delete(from);
-    return out.replace(from, to);
-  }, text);
-  const output = messages.map((message) => {
-    if (!SystemMessage.isInstance(message) && !HumanMessage.isInstance(message)) return message;
-    // The composed role prompt arrives as content blocks; keep the shape.
-    const content = typeof message.content === 'string' ? swap(message.content)
-      : message.content.map((block) => block.type === 'text' ? { ...block, text: swap(block.text as string) } : block);
-    if (JSON.stringify(content) === JSON.stringify(message.content)) return message;
-    return SystemMessage.isInstance(message) ? new SystemMessage({ ...message, content }) : new HumanMessage({ ...message, content });
-  });
-  if (pending.size) throw new Error('Entry guidance changed; update the A/B baselines.');
-  return output;
+export function planFirstVariant(value = 'current') {
+  const variant = value.trim();
+  if (variant !== 'current') {
+    throw new Error('The previous and systemOnly Plan-first baselines were retired. Set PLAN_FIRST_VARIANTS=current or unset it.');
+  }
+  return variant;
 }

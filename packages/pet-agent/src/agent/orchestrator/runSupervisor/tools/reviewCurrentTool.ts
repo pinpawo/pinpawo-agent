@@ -7,7 +7,7 @@ import { currentSupervisorTask, requirePlanGoal, updateSupervisorTask, type RunS
 import { executionsForPlanItem } from '../../executionMessages';
 
 export const reviewCurrentSchema = z.object({
-  completed: z.boolean().describe('True if a delegation result was returned and is within the current item’s objective.'),
+  completed: z.boolean().describe('True if the delegation result reports that the current item is complete. False if it explicitly reports that the item was not delivered or could not be completed.'),
   reason: z.string().trim().min(1).max(2_000).describe('What the result delivered or what remains to complete the item.'),
 }).strict();
 

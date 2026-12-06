@@ -26,8 +26,7 @@ export const workItemSchema = confirmedWorkItemFields.extend({
 });
 export type WorkItem = z.infer<typeof workItemSchema>;
 
-const briefingSchema = z.string().refine(text => text.trim().length > 0)
-  .describe('Context, key constraints, and acceptance requirements needed for this execution.');
+const briefingSchema = z.string().refine(text => text.trim().length > 0);
 const executionBriefingSchema = briefingSchema.or(z.literal(''));
 
 export const adjustPlanSchema = z.object({
@@ -44,14 +43,14 @@ export type AdjustPlanArgs = z.infer<typeof adjustPlanSchema>;
 
 // Providers need a top-level object for tool parameters. The source determines
 // which parsed fields are required and forwarded to the queue.
-export const submitWorkSchema = workItemInputSchema.extend({ briefing: briefingSchema }).partial().extend({
+export const submitWorkSchema = workItemInputSchema.partial().extend({
   source: z.enum(['plan', 'independent']).describe(
-    'Choose "plan" to provide tasks, or "independent" to provide a single capability, objective, and briefing. A successful independent submission replaces the pending independent item.',
+    'Choose "plan" to provide tasks, or "independent" to provide one capability and objective. A successful independent submission replaces the pending independent item.',
   ),
   // Distinct field instances keep each task's fields inline in tool schemas.
   tasks: z.array(createWorkItemInputSchema()).min(1).max(24).optional()
     .describe('Items for the new plan in execution order. Required for source="plan".'),
-}).transform(({ source, tasks, capability, objective, briefing }, ctx) => {
+}).transform(({ source, tasks, capability, objective }, ctx) => {
   if (source === 'plan' && tasks) {
     return { source, tasks } as const;
   }
@@ -59,18 +58,17 @@ export const submitWorkSchema = workItemInputSchema.extend({ briefing: briefingS
     ctx.addIssue({ code: 'custom', message: 'Provide tasks for source="plan".' });
     return z.NEVER;
   }
-  if (!capability || !objective || !briefing) {
-    ctx.addIssue({ code: 'custom', message: 'Provide capability, objective and briefing for source="independent".' });
+  if (!capability || !objective) {
+    ctx.addIssue({ code: 'custom', message: 'Provide capability and objective for source="independent".' });
     return z.NEVER;
   }
-  return { source, capability, objective, briefing } as const;
+  return { source, capability, objective } as const;
 });
 export type SubmitWorkArgs = z.infer<typeof submitWorkSchema>;
-export type IndependentWork = WorkItem & { briefing: string };
 
 export const delegateCapabilitySchema = z.object({
   briefing: briefingSchema.optional()
-    .describe('Additional execution context for the current plan item. Independent work uses its confirmed briefing.'),
+    .describe('Context, key constraints, and acceptance requirements for this execution.'),
 }).strict();
 export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;
 

@@ -1,4 +1,4 @@
-import { isDelegationBriefingMessage } from '../delegation';
+import { isDelegationBriefingMessage, materializeDelegation } from '../delegation';
 import { readDelegationDeliveries, readCapabilityExecutions, readCapabilityExecutionPairs } from '../executionMessages';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -92,10 +92,10 @@ const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
   name: 'general', description: 'Inspect repositories.', uses: [],
   instructions: defineInstructionDocument({ content: 'Inspect the repository and report evidence.' }),
 }] });
-function setup(checkpointer = new MemorySaver()) {
+function setup(checkpointer = new MemorySaver(), delegationArgs: { briefing?: string } = {}) {
   const supervisor = new ScriptedModel([
     [call('submit_work', { source: 'plan', tasks: [task] }, 'plan-call'),
-      call('delegate_capability', {}, 'plan-call:execute')],
+      call('delegate_capability', delegationArgs, 'plan-call:execute')],
     [call('review_current', { completed: true, reason: 'Inspected.' }, 'review-call'),
       new AIMessage('Inspection complete.')],
   ]);
@@ -342,7 +342,8 @@ test('committed result survives restart without repeating Capability execution',
 });
 
 test('Capability interrupt resumes the same pending tool call through a rebuilt graph', async () => {
-  const { config, supervisor } = setup();
+  const briefing = 'Check the relevant source without changing the worktree.';
+  const { config, supervisor } = setup(new MemorySaver(), { briefing });
   let effects = 0;
   const checked = tool(() => {
     effects += 1;
@@ -368,9 +369,10 @@ test('Capability interrupt resumes the same pending tool call through a rebuilt 
   const dispatched = readCapabilityCall(paused.values);
   const [rawCall] = supervisor.emittedDelegations;
   assert.equal(dispatched.id, rawCall.id);
+  assert.deepEqual(rawCall.args, { briefing });
   assert.deepEqual(paused.values.runPendingDelegation, {
     runId: paused.values.runId, taskId: paused.values.taskId, toolCallId: rawCall.id,
-    item: { id: paused.values.runSupervisorState.plan[0].id, ...task }, briefing: '',
+    item: { id: paused.values.runSupervisorState.plan[0].id, ...task }, briefing,
     goal: task.objective, origin: { source: 'plan' },
   });
   assert.equal(effects, 0);
@@ -378,8 +380,10 @@ test('Capability interrupt resumes the same pending tool call through a rebuilt 
   const output = await createOrchestratorGraph(graphConfig).invoke(new Command({ resume: { decisions: [{ reviewId: 'tool-review:check_repository:inner-check', selectedOptionId: 'approve' }] } }), options);
   assert.equal(effects, 1);
   assert.equal(supervisor.inputs.length, 2);
+  const workerBriefing = materializeDelegation({ userRequest: task.objective, task: task.objective, briefing }).text;
+  assert.deepEqual(executor.inputs.map(messages => messages.find(isDelegationBriefingMessage)?.text), [workerBriefing, workerBriefing]);
   assert.equal(output.runPendingDelegation, null);
-  assert.deepEqual(readCapabilityExecutions(output.messages).map(pair => pair.call), [rawCall]);
+  assert.deepEqual(readCapabilityExecutions(output.messages).map(pair => [pair.call, pair.execution.briefing]), [[rawCall, briefing]]);
   assert.equal(readDelegationDeliveries(output.messages).length, 1);
   assert.equal(supervisor.inputs[1].filter((message) => ToolMessage.isInstance(message)
     && message.name === 'delegate_capability').length, 1);
@@ -441,6 +445,13 @@ test('retrying an incomplete Plan item restores its private Worker tool exchange
       ['follow-up', next.id, '', 'Release notes checked.']]);
   assert.equal(new Set(executions.map(({ execution }) => execution.delegationId)).size, 4);
   assert.equal(executor.inputs.length, 5);
+  assert.deepEqual(executor.inputs.map(messages => messages.find(isDelegationBriefingMessage)?.text), [
+    materializeDelegation({ userRequest: goal, task: patch.objective, briefing: '' }).text,
+    materializeDelegation({ userRequest: goal, task: patch.objective, briefing: '' }).text,
+    materializeDelegation({ userRequest: goal, task: patch.objective, briefing: retryBriefing }).text,
+    materializeDelegation({ userRequest: goal, task: patch.objective, briefing: '' }).text,
+    materializeDelegation({ userRequest: goal, task: followUp.objective, briefing: '' }).text,
+  ]);
   for (const retry of [executor.inputs[2], executor.inputs[3]]) {
     assert.deepEqual(retry.flatMap(message => AIMessage.isInstance(message)
       ? message.tool_calls?.filter(call => call.id === 'inspect-hunk') ?? [] : []), inspectCall.tool_calls);

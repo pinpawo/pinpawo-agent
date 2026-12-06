@@ -60,34 +60,38 @@ test('execution snapshot is internal and does not duplicate model arguments', ()
   assert.equal(capabilityExecutionSnapshotSchema.safeParse({ ...snapshot, workItemId: undefined }).success, false);
 });
 
-test('plan objectives and delegation briefings have distinct schemas', () => {
+test('work submissions carry objectives and reject delegation briefings', () => {
   const tasks = [task];
   const plan = { source: 'plan', tasks };
+  const independent = { source: 'independent', ...task };
   assert.deepEqual(submitWorkSchema.parse(plan), plan);
-  assert.equal(submitWorkSchema.safeParse({ ...plan, tasks: [{ ...tasks[0], briefing: 'Premature detail' }] }).success, false);
+  assert.deepEqual(submitWorkSchema.parse(independent), independent);
+  for (const args of [
+    { ...plan, briefing: selected.briefing },
+    { ...plan, tasks: [{ ...tasks[0], briefing: selected.briefing }] },
+    { ...independent, briefing: selected.briefing },
+  ]) assert.equal(submitWorkSchema.safeParse(args).success, false);
   assert.deepEqual(selectedWorkSchema.parse(selected), selected);
-  const independent = { ...selected, origin: { source: 'independent' } };
-  assert.deepEqual(selectedWorkSchema.parse(independent), independent);
+  const selectedIndependent = { ...selected, origin: { source: 'independent' } };
+  assert.deepEqual(selectedWorkSchema.parse(selectedIndependent), selectedIndependent);
 });
 
 test('submit_work requires its source and validates flat independent work', () => {
-  const briefing = '  # Current work\nPreserve the original evidence.  ';
-  const work = { ...task, briefing };
   const plan = { source: 'plan', tasks: [task] };
-  const independent = { source: 'independent', ...work };
+  const independent = { source: 'independent', ...task };
   assert.deepEqual(submitWorkSchema.parse(independent), independent);
-  for (const args of [work, { tasks: [task] }, { ...plan, source: 'once' },
+  for (const args of [task, { tasks: [task] }, { ...plan, source: 'once' },
     { ...plan, id: 'external' }, { ...independent, workItemId: 'external' }]) {
     assert.equal(submitWorkSchema.safeParse(args).success, false);
   }
-  for (const args of [{}, { briefing }, { ...work, briefing: ' \n ' }, { ...work, id: 'external' }, { items: [work] }]) {
+  for (const args of [{}, { ...task, id: 'external' }, { items: [task] }]) {
     assert.equal(submitWorkSchema.safeParse({ source: 'independent', ...args }).success, false);
   }
 });
 
 test('submit_work forwards only the fields for the selected source', () => {
   const task = { capability: 'general', objective: 'Verify the change' };
-  const work = { capability: 'other', objective: 'Write the report', briefing: '  Use the verified evidence.  ' };
+  const work = { capability: 'other', objective: 'Write the report' };
   const input = { tasks: [{ capability: ' general ', objective: task.objective }],
     ...work, objective: ' Write the report ' };
   assert.deepEqual(submitWorkSchema.parse({ source: 'plan', ...input }), { source: 'plan', tasks: [task] });
@@ -97,9 +101,10 @@ test('submit_work forwards only the fields for the selected source', () => {
 test('submit_work requires the fields for the chosen source', () => {
   const task = { capability: 'general', objective: 'Verify the change' };
   for (const args of [
-    { source: 'plan', ...task, briefing: 'Verify.' },
+    { source: 'plan', ...task },
     { source: 'independent', tasks: [task] },
-    { source: 'independent', ...task },
+    { source: 'independent', capability: task.capability },
+    { source: 'independent', objective: task.objective },
   ]) assert.equal(submitWorkSchema.safeParse(args).success, false);
 });
 
@@ -109,7 +114,7 @@ test('adjust_plan accepts a flat adjustment while both submission sources reject
   assert.deepEqual(adjustPlanSchema.parse({ tasks, ...revision }), { tasks, ...revision });
   for (const args of [
     { source: 'plan', tasks, revision },
-    { source: 'independent', ...task, briefing: 'Verify.', revision },
+    { source: 'independent', ...task, revision },
   ]) assert.equal(submitWorkSchema.safeParse(args).success, false);
   for (const args of [
     { tasks, revision }, { ...revision }, { tasks, ...revision, source: 'plan' },
@@ -125,7 +130,7 @@ test('the model receives separate object schemas for submission and adjustment',
   }).function.parameters;
   assert.ok(parameters && 'required' in parameters && 'properties' in parameters);
   assert.deepEqual(parameters.required, ['source']);
-  assert.deepEqual(Object.keys(parameters.properties ?? {}).sort(), ['briefing', 'capability', 'objective', 'source', 'tasks']);
+  assert.deepEqual(Object.keys(parameters.properties ?? {}).sort(), ['capability', 'objective', 'source', 'tasks']);
   assert.partialDeepStrictEqual(parameters, {
     type: 'object', additionalProperties: false,
     properties: {
@@ -134,7 +139,7 @@ test('the model receives separate object schemas for submission and adjustment',
         type: 'object', required: ['capability', 'objective'], additionalProperties: false,
         properties: { capability: { type: 'string', maxLength: 200 }, objective: { type: 'string', maxLength: MAX_OBJECTIVE_CHARS } },
       } },
-      capability: { type: 'string' }, objective: { type: 'string' }, briefing: { type: 'string' },
+      capability: { type: 'string' }, objective: { type: 'string' },
     },
   });
   const adjustment = convertToOpenAITool({ name: 'adjust_plan', description: 'Revise the plan.', schema: adjustPlanSchema }).function.parameters;

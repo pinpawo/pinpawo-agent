@@ -16,7 +16,7 @@ function request(args: Record<string, unknown>) {
 }
 
 test('a private handoff is valid only for the current native request, run and task', () => {
-  const state = { ...scope, messages: [request({})] };
+  const state = { ...scope, messages: [request({ briefing: work.briefing })] };
   const handoff = { ...scope, toolCallId, ...work };
   assert.deepEqual(readDelegationHandoff({ ...state, runPendingDelegation: handoff }, toolCallId), work);
   for (const runPendingDelegation of [null, { ...handoff, runId: 'earlier-run' }, { ...handoff, taskId: 'other-task' },
@@ -33,4 +33,8 @@ test('work is resolved only from a complete handoff in Root state', () => {
   const partial = { ...scope, toolCallId, goal: work.goal, origin: work.origin };
   assert.equal(readDelegationHandoff({ ...scope, messages: [request(args)], runPendingDelegation: partial }, toolCallId), null);
   assert.equal(readDelegationHandoff({ ...scope, messages: [request(work)] }, toolCallId), null);
+  assert.deepEqual(readDelegationHandoff({
+    ...scope, messages: [request({ briefing: 'A different message briefing.' })],
+    runPendingDelegation: { ...scope, toolCallId, ...work },
+  }, toolCallId), work);
 });

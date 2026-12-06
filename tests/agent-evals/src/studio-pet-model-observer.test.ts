@@ -21,7 +21,7 @@ class ObservedModel extends BaseChatModel {
 test('observes the actual model callback input and hides payloads unless synthetic capture is explicit', async () => {
   const identity = randomUUID(), announcement = randomUUID(), privateValue = randomUUID();
   const response = new AIMessage({ content: privateValue,
-    tool_calls: [{ id: 'parsed', name: 'submit_work', args: { source: 'independent', capability: 'general', objective: privateValue, briefing: privateValue }, type: 'tool_call' }],
+    tool_calls: [{ id: 'parsed', name: 'submit_work', args: { source: 'independent', capability: 'general', objective: privateValue }, type: 'tool_call' }],
     invalid_tool_calls: [{ id: 'invalid', name: 'delegate_capability', args: privateValue, error: privateValue, type: 'invalid_tool_call' }],
     additional_kwargs: { tool_calls: [{ id: 'raw', type: 'function', function: { name: 'submit_work', arguments: privateValue } }],
       private: privateValue },

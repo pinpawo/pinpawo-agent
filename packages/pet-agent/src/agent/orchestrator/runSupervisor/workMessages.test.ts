@@ -262,14 +262,13 @@ async function probe(input: SupervisorControlContext, responses: AIMessage[]) {
   return { result, model };
 }
 
-test('submitting a plan preserves the independent item when its confirmed briefing is delegated', async () => {
-  const args = { ...taskA, briefing: 'Inspect A separately.' };
+test('submitting a plan preserves the independent item and uses the briefing from its delegation', async () => {
   const input = context();
-  const work = { item: { id: workItemId(input.runId, 'independent'), ...taskA }, briefing: args.briefing };
+  const item = { id: workItemId(input.runId, 'independent'), ...taskA };
   for (const lastSubmission of ['independent', 'plan'] as const) {
     const plan = control('submit_work', { source: 'plan', tasks: [taskA] }, 'plan');
-    const independent = control('submit_work', { source: 'independent', ...args }, 'independent');
-    const modelArgs = lastSubmission === 'plan' ? { briefing: 'Supplemental note.' } : {};
+    const independent = control('submit_work', { source: 'independent', ...taskA }, 'independent');
+    const modelArgs = lastSubmission === 'plan' ? { briefing: '  Inspect A separately.\nKeep the source format.  ' } : {};
     const { result } = await probe(input, [
       ...(lastSubmission === 'independent' ? [plan, independent] : [independent, plan]),
       control('delegate_capability', modelArgs, 'execute'),
@@ -278,12 +277,15 @@ test('submitting a plan preserves the independent item when its confirmed briefi
     assert.ok(AIMessage.isInstance(handoff));
     assert.deepEqual(handoff.tool_calls![0].args, modelArgs);
     assert.deepEqual(result.runPendingDelegation, { runId: input.runId, taskId: input.taskId,
-      toolCallId: 'execute', ...work, goal: input.userRequest, origin: { source: 'independent' } });
+      toolCallId: 'execute', item, briefing: modelArgs.briefing ?? '', goal: input.userRequest, origin: { source: 'independent' } });
     const history = queryAgentMessages(result.messages);
     const privateRecords = history.supervisor('r1').select().messages;
     const order = lastSubmission === 'independent' ? ['plan', 'independent'] : ['independent', 'plan'];
     assert.deepEqual(privateRecords.map(message => AIMessage.isInstance(message)
       ? message.tool_calls![0].id : (message as ToolMessage).tool_call_id), order.flatMap(id => [id, id]));
+    const submitted = privateRecords.find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'independent');
+    assert.ok(submitted);
+    assert.deepEqual(JSON.parse(submitted.text), item);
     assert.deepEqual(history.main().select().messages, [handoff]);
     assert.ok(result.work === 'plan');
     assert.equal(result.runSupervisorState.plan[0].id, workItemId('r1', 'plan'));

@@ -27,7 +27,7 @@ test('zero prior runs keeps only the scenario-specific run', () => {
 
 const plan = { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Inspect.' }] } };
 test('plan scenarios require a valid plan submission as the first control decision', () => {
-  const independent = { name: 'submit_work', args: { source: 'independent', capability: 'general', objective: 'Inspect.', briefing: 'Read the repository.' } };
+  const independent = { name: 'submit_work', args: { source: 'independent', capability: 'general', objective: 'Inspect.' } };
   assert.equal(scorePlanFirst([independent, plan]).passed, false);
   const change = { currentTask: 'keep', reason: 'Keep investigating.' };
   const adjustment = { name: 'adjust_plan', args: { tasks: plan.args.tasks, ...change } };

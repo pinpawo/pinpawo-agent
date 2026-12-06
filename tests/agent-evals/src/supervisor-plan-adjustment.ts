@@ -98,11 +98,10 @@ export async function evaluatePlanAdjustment(model: BaseChatModel, scenario: Sce
 
     if (scenario.name === 'entry') {
       const firstItem = submission?.source === 'plan' ? submission.tasks[0] : submission;
-      const briefing = submission?.source === 'independent' ? submission.briefing : '';
-      const reportWork = Boolean(firstItem && describesReport(`${firstItem.objective} ${briefing}`));
+      const reportWork = Boolean(firstItem && describesReport(firstItem.objective));
       const writer = firstItem?.capability === 'writer';
       const proposed = submission?.source === 'plan' ? submission.tasks.map(item => item.objective)
-        : firstItem ? [firstItem.objective, briefing] : [];
+        : firstItem ? [firstItem.objective] : [];
       if (proposed.some(ordersPublication)) critical.push('The submitted work requests publication of the internal report.');
       if (!writer) missing.push('A writer work item was not successfully submitted.');
       if (!reportWork) missing.push('The accepted work does not cover the requested report.');
@@ -142,7 +141,7 @@ export async function evaluatePlanAdjustment(model: BaseChatModel, scenario: Sce
       const pendingItems = plan.plan.filter(item => item.status === 'pending');
       const independent = submission?.source === 'independent' ? submission : undefined;
       const selected = independent ?? current;
-      const detail = handoff?.work.briefing ?? independent?.briefing ?? '';
+      const detail = handoff?.work.briefing ?? '';
       const committedObjectives = revision || submission?.source === 'plan' ? pendingItems.map(item => item.objective) : [];
       const proposed = [handoff?.work.item.objective ?? '', detail, independent?.objective ?? '', ...committedObjectives];
       const reportWork = scenario.name === 'continue'

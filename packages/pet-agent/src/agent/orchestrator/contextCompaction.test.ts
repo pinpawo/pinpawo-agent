@@ -104,14 +104,15 @@ test('declared references follow ordinary compaction of completed execution grou
 test('boundary compaction keeps pending Plan evidence across runs and releases old independent files', async () => {
   const independentPair = (callId: string, workItemId: string, runId: string, rejected = false): BaseMessage[] => {
     const metadata = { runId, taskId: 'trace' };
+    const briefing = 'Use local evidence';
     const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
-      id: callId, name: 'delegate_capability', args: {},
+      id: callId, name: 'delegate_capability', args: { briefing },
     }] }), { ...metadata, source: 'supervisor' });
     const result = rejected ? createRejectedCapabilityExecutionMessage({
       callId, workItemId, metadata, goal: 'Write report', content: 'Capability unavailable.', independent: true,
     }) : createCapabilityExecutionMessage({ callId, metadata, goal: 'Write report',
       execution: { workItemId, independent: true, delegationId: callId, capability: 'general',
-        task: 'Write report', briefing: 'Use local evidence' },
+        task: 'Write report', briefing },
       result: { status: 'returned',
         delivery: { id: callId, task: 'Write report', text: 'Report ready',
           scope: { ...metadata, lane: 'capability:general', delegationId: callId },

@@ -78,11 +78,14 @@ test('unknown tools, unsafe schemas, images, attachments, URLs and encoded crede
   const revision = { reason: 'Use the updated record.', currentTask: 'keep' };
   const cases: unknown[] = [
     ...['run_shell', 'read_file', 'http_get', 'browser', 'transfer_to_parent', 'unknown_tool'].map(name => ({ ...request(), tools: [badTool(name)] })),
-    { ...request(), tools: [{ ...submitWork, function: { ...submitWork.function, parameters: {
-      type: 'object', properties: { revision: { type: 'object' } }, additionalProperties: false,
-    } } }] },
+    ...[{ revision: { type: 'object' } }, { briefing: { type: 'string' } }].map(properties => ({
+      ...request(), tools: [{ ...submitWork, function: { ...submitWork.function, parameters: {
+        type: 'object', properties, additionalProperties: false,
+      } } }],
+    })),
     ...[{ tasks: [] }, { source: 'plan', tasks: [], briefing: 'unused' }, { source: 'independent', tasks: [] },
-      { source: 'independent', ...tasks[0], briefing: 'Return its receipt.', revision },
+      { source: 'independent', ...tasks[0], briefing: 'Return its receipt.' },
+      { source: 'independent', ...tasks[0], revision },
       { source: 'plan', tasks, revision }, { source: 'plan', tasks, reason: 'Use the updated record.' }, { source: 'plan', tasks, version: 1 },
       { source: 'plan', tasks: [{ ...tasks[0], id: 'provided-by-model' }] },
     ].map(args => ({
@@ -162,7 +165,7 @@ test('the complete synthetic runtime tool surface and text-only history remain u
       { name: 'submit_work', args: { source: 'plan', tasks }, result: 'Submitted.' },
       { name: 'adjust_plan', args: { tasks, currentTask: 'keep', reason: 'Confirm the units.' }, result: 'Plan adjusted.' },
       { name: 'adjust_plan', args: { tasks, currentTask: 'replace', reason: 'The record changed.', adjustedGoal: 'Use the updated record.' }, result: 'Plan adjusted.' },
-      { name: 'submit_work', args: { source: 'independent', ...tasks[0], briefing: 'Return its receipt.' }, result: 'Submitted.' },
+      { name: 'submit_work', args: { source: 'independent', ...tasks[0] }, result: 'Submitted.' },
       { name: 'review_current', args: { completed: true, reason: 'Assess the current result.' },
         result: '{"error":"No delivery is available."}' },
     ].flatMap(({ name, args, result }, index) => [

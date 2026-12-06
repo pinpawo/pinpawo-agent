@@ -42,6 +42,7 @@ class ScriptedModel extends BaseChatModel {
   }
 }
 
+const independentBriefing = 'Publish once.txt.';
 const fileContents = { 'plan.txt': 'Reviewed plan evidence.', 'once.txt': 'Independent verification evidence.' };
 
 async function attachmentFixture(t: TestContext, threadId: string) {
@@ -75,14 +76,14 @@ test('Plan and Once publish separate files through the same reply and tool event
   const { directory, registry, readFiles } = await attachmentFixture(t, threadId);
   const planTasks = [{ capability: 'report', objective: 'Publish the plan file.' },
     { capability: 'report', objective: 'Leave the follow-up pending.' }];
-  const independentWork = { capability: 'report', objective: 'Publish the independent file.', briefing: 'Publish once.txt.' };
+  const independentWork = { capability: 'report', objective: 'Publish the independent file.' };
   const supervisor = new ScriptedModel([
     call('submit_work', { source: 'plan', tasks: planTasks }, 'plan-submit'),
     call('delegate_capability', { briefing: 'Publish plan.txt.' }, 'plan-delegate'),
     call('review_current', { completed: true, reason: 'The plan file was published.' }, 'plan-review'),
     new AIMessage('Plan file ready.'),
     call('submit_work', { source: 'independent', ...independentWork }, 'once-submit'),
-    call('delegate_capability', {}, 'once-delegate'),
+    call('delegate_capability', { briefing: independentBriefing }, 'once-delegate'),
     new AIMessage({ content: 'Independent file ready.', additional_kwargs: {
       deliverables: [{ uri: 'artifact://invented/reference' }],
     } }),
@@ -133,7 +134,7 @@ test('Plan and Once publish separate files through the same reply and tool event
     assert.equal(handoffs.length, 1);
     assert.equal(handoffs[0].callId, `${requestId}-delegate`);
     const { callId, messageId, args } = handoffs[0];
-    assert.deepEqual(args, requestId === 'once' ? {} : { briefing: 'Publish plan.txt.' });
+    assert.deepEqual(args, { briefing: requestId === 'once' ? independentBriefing : 'Publish plan.txt.' });
     assert.deepEqual(events.filter(event => event.type === 'tool_call.settled' && event.callId === callId),
       [{ type: 'tool_call.settled', requestId, messageId, callId, status: 'completed' }]);
     if (requestId === 'once') {
@@ -184,7 +185,7 @@ test('Plan and Once publish separate files through the same reply and tool event
   assert.deepEqual(settled.map(record => [record.call.id, record.result.deliverables]),
     [['plan-delegate', [planFile]], ['once-delegate', [onceFile]]]);
   assert.equal(settled[0].execution.workItemId, oldPlan.plan[0].id);
-  assert.deepEqual(settled.map(record => record.execution.briefing), ['Publish plan.txt.', independentWork.briefing]);
+  assert.deepEqual(settled.map(record => record.execution.briefing), ['Publish plan.txt.', independentBriefing]);
   assert.ok(!oldPlan.plan.some(item => item.id === settled[1].execution.workItemId));
 });
 
@@ -193,7 +194,7 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
   const { directory, registry, readFiles } = await attachmentFixture(t, threadId);
   const request = 'Publish the plan file and the independent verification file. Attach both files to your reply.';
   const planTask = { capability: 'report', objective: 'Publish the plan file.' };
-  const independentWork = { capability: 'report', objective: 'Publish the independent file.', briefing: 'Publish once.txt.' };
+  const independentWork = { capability: 'report', objective: 'Publish the independent file.' };
   const plan = [
     call('submit_work', { source: 'plan', tasks: [planTask] }, 'submit-plan'),
     call('delegate_capability', {}, 'delegate-plan'),
@@ -201,7 +202,7 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
   ];
   const once = [
     call('submit_work', { source: 'independent', ...independentWork }, 'submit-once'),
-    call('delegate_capability', {}, 'delegate-once'),
+    call('delegate_capability', { briefing: independentBriefing }, 'delegate-once'),
   ];
   // Keep the first settled execution outside the compactor's recent suffix.
   const discovery = Array.from({ length: 3 }, (_, i) => call('capability_details', { names: ['report'] }, `details-${i}`));
@@ -253,5 +254,6 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
   assert.deepEqual(readReplyDeliverables(state.messages.at(-1)), expected);
   assert.deepEqual(readCapabilityExecutions(state.messages).map(({ call, metadata, execution, result }) =>
     [call.id, call.args, metadata.runId, execution.briefing, result.deliverables]), sources.map((source, index) =>
-    [`delegate-${source}`, {}, state.runId, source === 'once' ? independentWork.briefing : '', [expected[index]]]));
+    [`delegate-${source}`, source === 'once' ? { briefing: independentBriefing } : {}, state.runId,
+      source === 'once' ? independentBriefing : '', [expected[index]]]));
 });

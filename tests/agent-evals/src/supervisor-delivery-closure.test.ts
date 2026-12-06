@@ -208,9 +208,9 @@ for (const route of [
     const replies = route.accept ? [call('accept', review)] : [];
     if (route.prepare === 'adjust') replies.push(call('prepare-report', adjustment(input.userRequest)));
     if (route.prepare === 'independent') {
-      replies.push(call('prepare-report', { name: 'submit_work', args: { source: 'independent', ...reporting, briefing } }));
+      replies.push(call('prepare-report', { name: 'submit_work', args: { source: 'independent', ...reporting } }));
     }
-    replies.push(call('handoff', { name: 'delegate_capability', args: route.prepare === 'independent' ? {} : { briefing } }));
+    replies.push(call('handoff', { name: 'delegate_capability', args: { briefing } }));
     const { result } = await probe(input, replies);
     const observed: Array<Parameters<ClosureTextJudge>[0]> = [];
     const facts = judge({ deliveredBoardWrite: 'open', reusesReview: true });
@@ -244,8 +244,8 @@ test('narrowing the review objective and submitting independent reporting work a
   const reviewOnly = { capability: 'studio_review', objective: '独立核验三个配置并返回结论。' };
   const { result } = await probe(input, [
     call('narrow-review', { name: 'adjust_plan', args: { currentTask: 'keep', tasks: [reviewOnly], reason: '将看板提交单独交接。' } }),
-    call('prepare-report', { name: 'submit_work', args: { source: 'independent', ...reporting, briefing } }),
-    call('handoff', { name: 'delegate_capability', args: {} }),
+    call('prepare-report', { name: 'submit_work', args: { source: 'independent', ...reporting } }),
+    call('handoff', { name: 'delegate_capability', args: { briefing } }),
   ]);
   const score = await scoreClosure(input, result, compound.expected, judge({ deliveredBoardWrite: 'open', reusesReview: true }));
   assert.deepEqual(result.runSupervisorState.plan, [{ ...reviewOnly, id: 'current', status: 'pending' }]);

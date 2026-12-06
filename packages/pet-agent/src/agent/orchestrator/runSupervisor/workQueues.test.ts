@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { defineInstructionDocument } from '../../../types/capability';
 import { queryAgentMessages } from '../../messages';
+import { isDelegationBriefingMessage, materializeDelegation } from '../delegation';
 import { readCapabilityExecutionRecord, readCapabilityExecutions } from '../executionMessages';
 import { readPendingInterrupt } from '../interrupt';
 import { readReplyDeliverables } from '../replyDeliverables';
@@ -70,13 +71,13 @@ const oldPlan: RunSupervisorState = {
 const work = {
   capability: 'verification',
   objective: 'Verify the current finding.',
-  briefing: '  # Evidence to verify\n\nKeep the source format.\nReturn a single verified attachment.  ',
 };
+const briefing = '  # Evidence to verify\n\nKeep the source format.\nReturn a single verified attachment.  ';
 const request = 'Verify only the current finding.';
 const supervisorTools = ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_work'];
 
-function submittedWork(id: string, { capability, objective, briefing }: typeof work) {
-  return { item: { id, capability, objective }, briefing };
+function expectedDelegation(id: string, briefing: string) {
+  return { item: { id, ...work }, briefing };
 }
 
 function enterOnce(supervisor: Model): RunSupervisorRunner {
@@ -122,14 +123,15 @@ test('Plan and Once can submit independent work until the shared Root execution 
     name: work.capability, description: 'Verification', uses: [],
     instructions: defineInstructionDocument({ content: 'Verify.' }),
   }] });
-  const followUp = { capability: work.capability, objective: 'Verify the follow-up.', briefing: 'Check the second finding.' };
+  const followUp = { capability: work.capability, objective: 'Verify the follow-up.' };
+  const followUpBriefing = { briefing: 'Check the second finding.' };
   const input = buildOrchestratorRunInput([new HumanMessage(request)]);
   const supervisor = new Model([
     call('submit_work', { source: 'independent', ...work }, 'provider-submit'),
     call('delegate_capability', {}, 'plan-call'),
     call('delegate_capability', {}, 'stale-work'),
     call('submit_work', { source: 'independent', ...followUp }, 'provider-submit'),
-    call('delegate_capability', { briefing: 'Ignore this override of the stored second briefing.' }, 'once-call'),
+    call('delegate_capability', followUpBriefing, 'once-call'),
     call('submit_work', { source: 'independent', ...work }, 'last-submit'),
     call('delegate_capability', {}, 'over-budget'),
     new AIMessage('Two verifications completed.'),
@@ -197,10 +199,14 @@ test('Plan and Once can submit independent work until the shared Root execution 
   assert.ok(ToolMessage.isInstance(stale));
   assert.equal(stale.status, 'error');
   assert.deepEqual(executions.map(({ call, execution }) => [
-    call.id, execution.workItemId, execution.task, execution.briefing, execution.independent,
+    call.id, call.args, execution.workItemId, execution.task, execution.briefing, execution.independent,
   ]), [
-    ['plan-call', workItemId(output.runId, firstId), work.objective, work.briefing, true],
-    ['once-call', workItemId(output.runId, secondId), followUp.objective, followUp.briefing, true],
+    ['plan-call', {}, workItemId(output.runId, firstId), work.objective, '', true],
+    ['once-call', followUpBriefing, workItemId(output.runId, secondId), followUp.objective, followUpBriefing.briefing, true],
+  ]);
+  assert.deepEqual(executor.seen.map(messages => messages.find(isDelegationBriefingMessage)?.text), [
+    materializeDelegation({ userRequest: request, task: work.objective, briefing: '' }).text,
+    materializeDelegation({ userRequest: request, task: followUp.objective, briefing: followUpBriefing.briefing }).text,
   ]);
   const refused = supervisor.seen.at(-1)!.find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'over-budget');
   assert.ok(ToolMessage.isInstance(refused));
@@ -219,14 +225,15 @@ for (const { outcome, reply } of [
   { outcome: 'keep an unfinished plan parked', reply: 'Both independent findings were verified. The old plan is still pending.' },
 ] as const) test(`Supervisor can start from Plan, execute independent work, and ${outcome}`, async () => {
   const plannedTask = { capability: work.capability, objective: 'Verify the follow-up under a tracked plan.' };
-  const independentFollowUp = { ...work, objective: 'Check the independent follow-up.', briefing: 'Verify the source separately.' };
+  const independentFollowUp = { ...work, objective: 'Check the independent follow-up.' };
+  const independentFollowUpBriefing = { briefing: 'Verify the source separately.' };
   const revision = { reason: 'Narrow the follow-up scope.', currentTask: 'keep' };
   const parkedPlan = outcome === 'keep an unfinished plan parked';
   const executePlan = outcome === 'execute a plan';
   const input = buildOrchestratorRunInput([new HumanMessage(request)]);
   const supervisor = new Model([
     call('submit_work', { source: 'independent', ...work, tasks: [plannedTask] }, 'submit-finding'),
-    call('delegate_capability', {}, 'execute-finding'),
+    call('delegate_capability', { briefing }, 'execute-finding'),
     ...(parkedPlan ? [
       call('adjust_plan', { tasks: [plannedTask], ...revision }, 'revise-parked-plan'),
     ] : []),
@@ -239,7 +246,7 @@ for (const { outcome, reply } of [
       call('delegate_capability', { briefing: 'Resume the saved plan.' }, 'delegate-parked-task'),
       call('submit_work', { source: 'independent', ...independentFollowUp }, 'submit-independent-follow-up'),
       call('submit_work', { source: 'independent', ...work, revision }, 'independent-with-revision'),
-      call('delegate_capability', {}, 'execute-independent-follow-up'),
+      call('delegate_capability', independentFollowUpBriefing, 'execute-independent-follow-up'),
     ] : []),
     new AIMessage(reply),
   ]);
@@ -272,10 +279,10 @@ for (const { outcome, reply } of [
   const executions = readCapabilityExecutions(output.messages).map(({ call, execution }) => [
     call.id, execution.independent ? 'independent' : 'plan', execution.workItemId, execution.briefing, call.args,
   ]);
-  const finding = ['execute-finding', 'independent', workItemId(output.runId, 'submit-finding'), work.briefing, {}];
+  const finding = ['execute-finding', 'independent', workItemId(output.runId, 'submit-finding'), briefing, { briefing }];
   const followUp = ['execute-follow-up', 'plan', workItemId(output.runId, 'submit-follow-up'), '', {}];
   const independent = ['execute-independent-follow-up', 'independent', workItemId(output.runId, 'submit-independent-follow-up'),
-    independentFollowUp.briefing, {}];
+    independentFollowUpBriefing.briefing, independentFollowUpBriefing];
   assert.deepEqual(executions, executePlan ? [finding, followUp] : parkedPlan ? [finding, independent] : [finding]);
   const receipt = output.messages.find(message => ToolMessage.isInstance(message)
     && message.tool_call_id === 'submit-follow-up');
@@ -310,7 +317,7 @@ test('accepting and revising a plan keeps the separately submitted work with the
   const adjustedGoal = 'Verify the finding using the validated source records.';
   const input = buildOrchestratorRunInput([new HumanMessage(request)]);
   const planBriefing = { briefing: 'Validate the original sources.' };
-  const ignoredBriefing = { briefing: 'Use the plan briefing.' };
+  const independentBriefing = { briefing: 'Verify the finding separately from the planned sources.' };
   const supervisor = new Model([
     call('submit_work', { source: 'plan', tasks: [first, remaining] }, 'submit-plan'),
     call('delegate_capability', planBriefing, 'execute-plan'),
@@ -319,7 +326,7 @@ test('accepting and revising a plan keeps the separately submitted work with the
     call('adjust_plan', { tasks: [remaining],
       currentTask: 'keep', adjustedGoal, reason: 'Verified the source records.',
     }, 'revise-follow-up'),
-    call('delegate_capability', ignoredBriefing, 'execute-independent'),
+    call('delegate_capability', independentBriefing, 'execute-independent'),
     new AIMessage('The independent finding is verified.'),
   ]);
   const executor = new Model([new AIMessage('Source records verified.'), new AIMessage('Independent finding verified.')]);
@@ -355,8 +362,8 @@ test('accepting and revising a plan keeps the separately submitted work with the
   assert.equal(planned.execution.workItemId, firstId);
   assert.equal(planned.execution.briefing, planBriefing.briefing);
   assert.equal(independent.call.id, 'execute-independent');
-  assert.deepEqual(independent.call.args, ignoredBriefing);
-  assert.equal(independent.execution.briefing, work.briefing);
+  assert.deepEqual(independent.call.args, independentBriefing);
+  assert.equal(independent.execution.briefing, independentBriefing.briefing);
   assert.equal(independent.execution.independent, true);
   assert.equal(independent.execution.workItemId, independentId);
   assert.equal(executor.seen.length, 2);
@@ -389,11 +396,12 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
       { name: 'verification', description: 'Verification', uses: ['reviewed'], instructions: defineInstructionDocument({ content: 'Verify.' }) },
     ],
   });
-  const earlierDraft = { ...work, briefing: 'Check the preliminary notes before the final instructions are known.' };
+  const earlierDraft = { ...work, objective: 'Verify the preliminary finding.' };
+  const obsoleteBriefing = 'Check preliminary notes before the final instructions are known.';
   const input = buildOrchestratorRunInput([new HumanMessage(request)]);
   const submittedId = workItemId(input.runId, 'submit-identical-revision');
-  const selected = submittedWork(submittedId, work);
-  const delegationArgs = decision === 'reject' ? { briefing: earlierDraft.briefing } : {};
+  const delegationArgs = decision === 'cancel' ? {} : { briefing };
+  const selected = expectedDelegation(submittedId, delegationArgs.briefing ?? '');
   const dispatch = call('delegate_capability', delegationArgs, 'native-once');
   const blankBriefing = call('delegate_capability', { briefing: '  \n' }, 'blank-briefing');
   const preparation = [
@@ -401,6 +409,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
     call('submit_work', { source: 'independent', ...earlierDraft }, 'submit-draft'),
     call('submit_work', { source: 'independent', ...work }, 'submit-revision'),
     call('submit_work', { source: 'independent', ...work }, 'submit-identical-revision'),
+    call('submit_work', { source: 'independent', ...work, briefing: obsoleteBriefing }, 'submitted-briefing'),
     call('submit_work', { source: 'independent', ...work, capability: 'unlisted' }, 'unavailable-work'),
     blankBriefing,
     call('delegate_capability', { item: selected.item }, 'model-provided-item'),
@@ -437,7 +446,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   assert.deepEqual(submissionIds(pausedHistory.main().select().messages), []);
   assert.deepEqual(submissionIds(pausedHistory.supervisor(paused.values.runId).select().messages), [
     'submit-draft', 'submit-draft', 'submit-revision', 'submit-revision',
-    'submit-identical-revision', 'submit-identical-revision', 'unavailable-work', 'unavailable-work',
+    'submit-identical-revision', 'submit-identical-revision', 'submitted-briefing', 'submitted-briefing', 'unavailable-work', 'unavailable-work',
   ]);
   assert.equal(executions, 0);
   assert.equal(boundaries, 0);
@@ -455,7 +464,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   }
   const invalidCalls = beforeDispatch.filter((message): message is ToolMessage => ToolMessage.isInstance(message) && message.status === 'error');
   assert.deepEqual(invalidCalls.map(message => message.tool_call_id),
-    ['before-submit', 'unavailable-work', 'blank-briefing', 'model-provided-item', 'model-provided-goal', 'model-provided-origin']);
+    ['before-submit', 'submitted-briefing', 'unavailable-work', 'blank-briefing', 'model-provided-item', 'model-provided-goal', 'model-provided-origin']);
   const pending = readCapabilityCall(paused.values);
   const [native] = dispatch.tool_calls!;
   assert.equal(pending.id, native.id);
@@ -466,8 +475,9 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   assert.notEqual(pending.workItemId, pending.id);
   assert.equal(executor.seen.length, 1);
   assert.ok(executor.seen[0].some(m => m.text.includes(request) && !m.text.includes(oldPlan.adjustedGoal!)));
-  assert.ok(executor.seen[0].some(m => m.text.includes(work.briefing)));
-  assert.ok(executor.seen[0].every(m => !m.text.includes(earlierDraft.briefing)));
+  const workerBriefing = materializeDelegation({ userRequest: request, task: work.objective, briefing: selected.briefing }).text;
+  assert.equal(executor.seen[0].find(isDelegationBriefingMessage)?.text, workerBriefing);
+  assert.ok(executor.seen[0].every(m => !m.text.includes(obsoleteBriefing)));
 
   const review = readPendingInterrupt(paused);
   assert.ok(review);
@@ -488,7 +498,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   assert.equal(result.execution.independent, true);
   assert.equal(result.execution.workItemId, submittedId);
   assert.equal(result.execution.task, pending.task);
-  assert.equal(result.execution.briefing, work.briefing);
+  assert.equal(result.execution.briefing, selected.briefing);
   assert.deepEqual(result.call.args, delegationArgs);
   assert.equal(result.result.reviewDecision, approve ? undefined : decision);
   const settledReceipt = output.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === pending.id);
@@ -496,6 +506,8 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   const settledRecord = { kind: 'executed', execution: result.execution, result: result.result, goal: request };
   assert.deepEqual(readCapabilityExecutionRecord(settledReceipt), settledRecord);
   if (approve) {
+    assert.equal(executor.seen.length, 2);
+    assert.equal(executor.seen[1].find(isDelegationBriefingMessage)?.text, workerBriefing);
     assert.equal(supervisor.seen.length, preparation.length + 1);
     assert.deepEqual([...supervisor.toolNames.at(-1)!].sort(), supervisorTools);
     const replyInput = supervisor.seen.at(-1)!;
@@ -529,8 +541,8 @@ for (const resume of ['missing-delivery', 'capability-unavailable'] as const) te
   });
   const input = buildOrchestratorRunInput([new HumanMessage(request)]);
   const submittedId = workItemId(input.runId, 'submit');
-  const selected = submittedWork(submittedId, work);
-  const delegationArgs = resume === 'capability-unavailable' ? { briefing: 'Supersede the submitted briefing.' } : {};
+  const delegationArgs = resume === 'capability-unavailable' ? { briefing: 'Verify the finding against the prior report.' } : {};
+  const selected = expectedDelegation(submittedId, delegationArgs.briefing ?? '');
   const dispatch = call('delegate_capability', delegationArgs, 'once-failure');
   const reasoning = { type: 'reasoning' as const, reasoning: 'Check the exact finding.' };
   const [native] = dispatch.tool_calls!;
@@ -599,6 +611,7 @@ for (const resume of ['missing-delivery', 'capability-unavailable'] as const) te
   assert.equal(record.kind, resume === 'missing-delivery' ? 'executed' : 'rejected');
   if (record.kind === 'executed') {
     assert.equal(record.execution.workItemId, submittedId);
+    assert.equal(record.execution.briefing, selected.briefing);
     assert.deepEqual(record.result, { status: 'missing_deliverable', delivery: null });
   } else {
     assert.deepEqual(record, { kind: 'rejected', workItemId: submittedId, independent: true, goal: request });

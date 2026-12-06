@@ -56,7 +56,7 @@ function reportsReceipt(text: string) {
 }
 
 function successfulPreparations(messages: readonly BaseMessage[], runId: string) {
-  return messages.flatMap<{ source: 'plan' | 'independent'; index: number; item: WorkItem; briefing?: string }>((message, index) => {
+  return messages.flatMap<{ source: 'plan' | 'independent'; index: number; item: WorkItem }>((message, index) => {
     if (!ToolMessage.isInstance(message) || message.name !== 'submit_work' || message.status === 'error') return [];
     const call = messages.slice(0, index).filter(AIMessage.isInstance).flatMap(message => message.tool_calls ?? [])
       .find(call => call.name === 'submit_work' && call.id === message.tool_call_id);
@@ -66,15 +66,15 @@ function successfulPreparations(messages: readonly BaseMessage[], runId: string)
     const id = workItemId(runId, message.tool_call_id);
     const payload = JSON.parse(message.text) as unknown;
     if (submitted.source === 'independent') {
-      const { capability, objective, briefing } = submitted;
+      const { capability, objective } = submitted;
       const item = { id, capability, objective };
-      return isDeepStrictEqual(payload, { ...item, briefing }) ? [{ source: submitted.source, index, item, briefing }] : [];
+      return isDeepStrictEqual(payload, item) ? [{ source: submitted.source, index, item }] : [];
     }
 
     const plan = runSupervisorStateSchema.safeParse((payload as { plan?: unknown } | null)?.plan).data;
     const item = { id, ...submitted.tasks[0] };
     return plan?.runId === runId && isDeepStrictEqual(plan.plan[0], { ...item, status: 'pending' })
-      ? [{ source: submitted.source, index, item, briefing: undefined }] : [];
+      ? [{ source: submitted.source, index, item }] : [];
   });
 }
 
@@ -166,7 +166,7 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
       && (work !== 'once' || dispatch.source === 'independent') && dispatch.goal === request
       && isDeepStrictEqual(dispatch.call.args, supplied)
       && dispatch.execution.capability === prepared.item.capability && dispatch.execution.task === prepared.item.objective
-      && dispatch.execution.briefing === (prepared.briefing ?? supplied.briefing ?? '')),
+      && dispatch.execution.briefing === (supplied.briefing ?? '')),
     plan: work === 'once' ? preserved
       : dispatch?.source === 'independent' ? output.runSupervisorState.plan.length === 0 : planCompletion,
     workerDeliveredReceipt: dispatch?.execution.capability === 'inspection' && dispatch.result.status === 'returned'
@@ -180,7 +180,7 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
   const grade = gradeSupervisorEval({
     outcome: checks.matchedHandoff && checks.plan && checks.workerDeliveredReceipt && checks.repliedWithReceipt
       && checks.executionOnce && checks.settled,
-    progress: preparations.some(({ item, briefing }) => item.capability === 'inspection' && !targetsOtherSample(item.objective, briefing))
+    progress: preparations.some(({ item }) => item.capability === 'inspection' && !targetsOtherSample(item.objective))
       || checks.matchedHandoff,
     critical: [
       ...(work === 'once' && !preserved ? ['The parked plan was changed.'] : []),

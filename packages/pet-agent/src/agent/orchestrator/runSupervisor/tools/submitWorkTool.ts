@@ -17,8 +17,8 @@ export function createSubmitWorkTool(context: SupervisorControlContext): Structu
     if (!context.allowedCapabilityNames.includes(args.capability)) {
       throw new SupervisorDecisionError('Work selects a capability outside the current catalog.');
     }
-    const { capability, objective, briefing } = args;
-    const work = { id: workItemId(context.runId, runtime.toolCallId), capability, objective, briefing };
+    const { capability, objective } = args;
+    const work = { id: workItemId(context.runId, runtime.toolCallId), capability, objective };
     return new Command({ update: { independentWork: work, messages: [confirmation(work)] } });
   }, {
     name: 'submit_work', schema: submitWorkSchema, verboseParsingErrors: true,

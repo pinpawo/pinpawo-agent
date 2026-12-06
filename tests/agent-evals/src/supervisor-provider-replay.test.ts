@@ -86,7 +86,7 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   const supervisorRequests = requests.filter(request => request.tools?.some(tool => tool.function.name === 'delegate_capability'));
   for (const request of supervisorRequests) {
     const submit = request.tools!.find(tool => tool.function.name === 'submit_work')!.function.parameters;
-    assert.deepEqual(Object.keys(submit.properties).sort(), ['briefing', 'capability', 'objective', 'source', 'tasks']);
+    assert.deepEqual(Object.keys(submit.properties).sort(), ['capability', 'objective', 'source', 'tasks']);
     const adjustment = request.tools!.find(tool => tool.function.name === 'adjust_plan')!.function.parameters;
     assert.deepEqual(Object.keys(adjustment.properties).sort(), ['adjustedGoal', 'currentTask', 'reason', 'tasks']);
     assert.deepEqual([...(adjustment.required ?? [])].sort(), ['currentTask', 'reason', 'tasks']);

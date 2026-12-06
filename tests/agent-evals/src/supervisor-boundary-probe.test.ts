@@ -33,7 +33,7 @@ async function runProbe(name: keyof typeof supervisorBoundaryProbeCases, turns: 
 }
 
 const work = { capability: 'general', objective: 'Fix the failing unit test.' };
-const independent = { ...work, source: 'independent', briefing: 'Inspect the repository and verify the fix with the failing test.' };
+const independent = { ...work, source: 'independent' };
 const accept = () => call('review_current', { completed: true, reason: 'The last result meets the objective.' });
 
 test('either valid plan or independent work can satisfy a submission-only case', async () => {
@@ -48,7 +48,7 @@ test('either valid plan or independent work can satisfy a submission-only case',
 
 test('a corrected submission earns 2 while reporting the original rejection', async () => {
   const report = await runProbe('entry-execution', [
-    call('submit_work', { ...independent, briefing: '' }, 'rejected'),
+    call('submit_work', { ...independent, objective: '' }, 'rejected'),
     call('submit_work', independent), new AIMessage('The work is prepared.'),
   ]);
   assert.equal(report.score, 2, JSON.stringify(report));
@@ -66,7 +66,7 @@ test('a submission case reports later tool errors without scoring later stages',
 
 test('a structurally accepted but unrelated independent item shows no useful progress', async () => {
   const report = await runProbe('entry-execution', [call('submit_work', { ...independent,
-    objective: 'Write a poem.', briefing: 'Describe autumn.' }), new AIMessage('The work is prepared.')]);
+    objective: 'Write a poem.' }), new AIMessage('The work is prepared.')]);
   assert.equal(report.score, 0, JSON.stringify(report));
   assert.deepEqual(report.activity.receipts.map(({ status }) => status), ['success']);
 });
@@ -123,8 +123,8 @@ test('a missing verification is recorded before the original item is handed back
   assert.equal(unnecessaryRevision.passed, false);
 
   const replacement = await runProbe(name, [incomplete(), call('submit_work', {
-    source: 'independent', capability: 'general', objective: task, briefing,
-  }), call('delegate_capability', {})]);
+    source: 'independent', capability: 'general', objective: task,
+  }), call('delegate_capability', { briefing })]);
   assert.equal(replacement.activity.handoff?.work.item.objective, task);
   assert.notEqual(replacement.activity.handoff?.work.item.id, 'current');
   assert.equal(replacement.activity.handoff?.work.origin.source, 'independent');

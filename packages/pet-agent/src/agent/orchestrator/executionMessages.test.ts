@@ -23,7 +23,7 @@ const legacyWorkArgs = {
   briefing: execution.briefing,
 };
 
-function invocation(args: Record<string, unknown> = {},
+function invocation(args: Record<string, unknown> = { briefing: execution.briefing },
   requestMetadata: typeof metadata & { source?: string } = { ...metadata, source: 'supervisor' },
 ) {
   return setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
@@ -56,7 +56,7 @@ test('delegation records round-trip the trusted goal, current result and native 
 
 test('independent results are evidence for their paired work and cannot satisfy Plan review', () => {
   const message = createCapabilityExecutionMessage({ callId: 'call', execution: { ...execution, independent: true }, result, metadata, goal });
-  const messages = [invocation({ briefing: 'A model-supplied alternative.' }), message];
+  const messages = [invocation(), message];
   const [settled] = readCapabilityExecutions(messages);
   assert.equal(settled.source, 'independent');
   assert.deepEqual(settled.execution, { ...execution, independent: true });
@@ -66,7 +66,7 @@ test('independent results are evidence for their paired work and cannot satisfy 
 
 test('executed work can have an empty internal briefing even when the native call omits briefing', () => {
   const message = createCapabilityExecutionMessage({ callId: 'call', execution: { ...execution, briefing: '' }, result, metadata, goal });
-  const [settled] = readCapabilityExecutions([invocation(), message]);
+  const [settled] = readCapabilityExecutions([invocation({}), message]);
   assert.deepEqual(settled.call.args, {});
   assert.equal(settled.execution.briefing, '');
 });

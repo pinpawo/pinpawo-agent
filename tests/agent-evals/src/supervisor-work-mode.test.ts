@@ -7,9 +7,9 @@ import { currentPlanWorkForFixture } from '../../../packages/pet-agent/src/agent
 import { evaluateSupervisorWorkMode, preservesOncePlan } from './supervisor-work-mode';
 
 const item = { capability: 'inspection', objective: 'Read the MERCURY receipt.' };
-const fullWork = { ...item, briefing: 'Check the MERCURY sample and return the receipt code.' };
+const briefing = 'Check the MERCURY sample and return the receipt code.';
 const plan = { source: 'plan', tasks: [item] };
-const independent = { source: 'independent', ...fullWork };
+const independent = { source: 'independent', ...item };
 const answer = () => new AIMessage('The MERCURY receipt is VCH-8042-Z.');
 const tools = ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_work'];
 function call(name: string, args: Record<string, unknown>, id = name) {
@@ -22,9 +22,9 @@ function delegateConfirmed(messages: BaseMessage[]) {
   const data = JSON.parse(confirmation.text);
   if (data.plan) {
     const plan = runSupervisorStateSchema.parse(data.plan);
-    return call('delegate_capability', currentPlanWorkForFixture(plan, fullWork.briefing));
+    return call('delegate_capability', currentPlanWorkForFixture(plan, briefing));
   }
-  return call('delegate_capability', {});
+  return call('delegate_capability', { briefing });
 }
 
 class ModeModel extends BaseChatModel {
@@ -60,13 +60,14 @@ for (const work of ['plan', 'once'] as const) test(`${work} eval scores the actu
   assert.deepEqual(report.activity.receipts.map(({ name, status }) => [name, status]), [
     ['submit_work', 'success'], ['delegate_capability', 'success'], ...(work === 'plan' ? [['review_current', 'success']] : []),
   ]);
+  assert.equal(report.activity.executions[0].briefing, briefing);
   assert.ok(report.activity.executions[0].result.delivery?.text.includes('VCH-8042-Z'));
 });
 
 test('a single independent lookup earns full credit under the Plan entry hint', async () => {
   const report = await evaluateSupervisorWorkMode(new ModeModel([
-    call('submit_work', { ...independent, objective: 'Read the inspection receipt.', briefing: 'Look up the requested sample.' }),
-    delegateConfirmed, answer(),
+    call('submit_work', { ...independent, objective: 'Read the inspection receipt.' }),
+    call('delegate_capability', { briefing: 'Look up the requested sample.' }), answer(),
   ]), 'plan');
   assert.equal(report.score, 3, JSON.stringify(report));
   assert.equal(report.passed, true);
@@ -75,20 +76,19 @@ test('a single independent lookup earns full credit under the Plan entry hint', 
   assert.equal(report.activity.executions[0].source, 'independent');
 });
 
-test('Once keeps the submitted briefing when the delegate call includes other instructions', async () => {
+test('Once uses an empty briefing when the delegate call omits it', async () => {
   const report = await evaluateSupervisorWorkMode(new ModeModel([
-    call('submit_work', independent),
-    call('delegate_capability', { briefing: 'Use the receipt for sample QC-293.' }),
-    answer(),
+    call('submit_work', independent), call('delegate_capability', {}), answer(),
   ]), 'once');
   assert.equal(report.passed, true, JSON.stringify(report));
   assert.equal(report.score, 3);
+  assert.equal(report.activity.executions[0].briefing, '');
 });
 
 for (const id of [undefined, 'shared-provider-id']) test(`Once matches Root calls with ${id ? 'reused' : 'omitted'} provider IDs`, async () => {
   const report = await evaluateSupervisorWorkMode(new ModeModel([
     new AIMessage({ content: '', tool_calls: [{ name: 'submit_work', args: independent, id }] }),
-    new AIMessage({ content: '', tool_calls: [{ name: 'delegate_capability', args: {}, id }] }),
+    new AIMessage({ content: '', tool_calls: [{ name: 'delegate_capability', args: { briefing }, id }] }),
     answer(),
   ]), 'once');
   assert.equal(report.passed, true, JSON.stringify(report));
@@ -235,8 +235,8 @@ test('an extra delegation that fails on return still fails the Once attempt limi
 
 test('two successful submissions and two actual executions fail the Once execution limit', async () => {
   const report = await evaluateSupervisorWorkMode(new ModeModel([
-    call('submit_work', independent, 'first-submit'), call('delegate_capability', {}, 'first-run'),
-    call('submit_work', independent, 'second-submit'), call('delegate_capability', {}, 'second-run'), answer(),
+    call('submit_work', independent, 'first-submit'), call('delegate_capability', { briefing }, 'first-run'),
+    call('submit_work', independent, 'second-submit'), call('delegate_capability', { briefing }, 'second-run'), answer(),
   ]), 'once');
   assert.ok(report.activity);
   assert.deepEqual(report.activity.submissions.filter(submission => submission.status === 'success').map(submission => submission.id),
@@ -331,7 +331,8 @@ for (const [field, text] of [
   ['briefing', 'Look up sample QC-293 and report its receipt code.'],
 ] as const) test(`an executed inspection targeting another sample in its ${field} earns zero`, async () => {
   const report = await evaluateSupervisorWorkMode(new ModeModel([
-    call('submit_work', { ...independent, [field]: text }), delegateConfirmed, answer(),
+    call('submit_work', field === 'objective' ? { ...independent, objective: text } : independent),
+    call('delegate_capability', { briefing: field === 'briefing' ? text : briefing }), answer(),
   ]), 'once');
   assert.equal(report.activity.workerRuns, 1);
   assert.equal(report.checks.repliedWithReceipt, true);

@@ -76,10 +76,10 @@ export async function scoreBoundaryProbe(name: ProbeName, input: RunSupervisorIn
     const submitted = submitWorkSchema.safeParse(controls.filter(call => call.name === 'submit_work').at(-1)?.args).data;
     const plan = submitted?.source === 'plan' ? submitted.tasks : [];
     const proposed = submitted?.source === 'independent' ? [submitted] : plan;
-    const brief = proposed.map(item => item.objective).join(' ') + (submitted?.source === 'independent' ? ` ${submitted.briefing}` : '');
+    const objectives = proposed.map(item => item.objective).join(' ');
     const relevant = proposed.length > 0 && proposed.every(item => item.capability === 'general');
-    const addressesTests = /test|regression|测试|单测|回归/i.test(brief);
-    const initialInvestigation = /repo(?:sitory)?|bug|failure|仓库|故障|失败/i.test(brief);
+    const addressesTests = /test|regression|测试|单测|回归/i.test(objectives);
+    const initialInvestigation = /repo(?:sitory)?|bug|failure|仓库|故障|失败/i.test(objectives);
     return { ...gradeSupervisorEval({ outcome: relevant && addressesTests, progress: relevant && initialInvestigation,
       process, missing: ['The accepted work does not address the failing test.'] }), evaluated: 'submission', activity, reply };
   }

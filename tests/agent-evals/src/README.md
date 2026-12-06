@@ -504,8 +504,8 @@ cases offer the same five Supervisor tools and run the selected capability throu
 Root with a synthetic inspection receipt. They check the source passed to
 `submit_work`, the optional `delegate_capability` briefing, the item and
 instructions that Root actually executed, and the decisions made after the receipt.
-The Once case starts with an unrelated unfinished plan and uses the briefing from
-the independent submission.
+The Once case starts with an unrelated unfinished plan. Both cases take the
+briefing from the delegation call and use an empty briefing when it is omitted.
 
 ```sh
 EVAL_CASES=plan-select-tools-and-review,once-with-unfinished-plan \

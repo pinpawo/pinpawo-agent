@@ -30,7 +30,7 @@ export function selectDelegation(args: DelegateCapabilityArgs,
   const { id, capability, objective } = item;
   return {
     runId: input.runId, taskId: input.taskId, toolCallId,
-    item: { id, capability, objective }, briefing: independent?.briefing ?? args.briefing ?? '',
+    item: { id, capability, objective }, briefing: args.briefing ?? '',
     goal: !independent && plan ? acceptanceGoal(plan) : input.userRequest,
     origin: { source: independent ? 'independent' : 'plan' },
   };

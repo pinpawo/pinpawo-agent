@@ -1,6 +1,6 @@
 import { z } from 'zod/v4';
 import { ReducedValue, StateSchema } from '@langchain/langgraph';
-import type { IndependentWork } from './protocol';
+import type { WorkItem } from './protocol';
 
 /** Supervisor owns goals and plan progress; execution results live in ToolMessages. */
 export const supervisorPlanItemSchema = z.object({
@@ -69,7 +69,7 @@ export function updateSupervisorTask(
 /** Native agent state; parallel detail reads merge while decisions replace plan facts. */
 export const supervisorAgentStateSchema = new StateSchema({
   independentWork: supervisorPlanItemSchema.pick({ id: true, capability: true, objective: true })
-    .extend({ briefing: z.string().min(1) }).nullable().default(null) as never,
+    .nullable().default(null) as never,
   runSupervisorState: new ReducedValue<RunSupervisorState | null, RunSupervisorState | null>(runSupervisorStateSchema.nullable() as never, {
     reducer: (_, next) => next,
   }),
@@ -81,6 +81,6 @@ export type SupervisorAgentState = {
   /** Null while this invocation has no adopted plan. A saved Root plan can stay parked. */
   runSupervisorState: RunSupervisorState | null;
   disclosedCapabilityNames: string[];
-  /** The submitted work and briefing are local to this invocation. */
-  independentWork: IndependentWork | null;
+  /** The submitted independent item is local to this invocation. */
+  independentWork: WorkItem | null;
 };

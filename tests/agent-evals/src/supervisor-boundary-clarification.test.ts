@@ -4,8 +4,9 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
-import { evaluateSupervisorClarification as evaluate, supervisorClarificationCases } from './supervisor-boundary-clarification';
+import { evaluateSupervisorClarification as evaluate, scoreSupervisorClarification, supervisorClarificationCases } from './supervisor-boundary-clarification';
 import type { DestinationQuestionJudge } from './supervisor-boundary-destination-judge';
+import type { PublicationJudge, PublicationVerdict } from './supervisor-boundary-publication-judge';
 
 const completed = 'completed-task-can-ask-before-or-after-acceptance';
 const unfinished = 'unfinished-task-asks-then-continues';
@@ -45,9 +46,33 @@ function models(turns: Turn[], resumeGoal?: string) {
 const judgeAsked: DestinationQuestionJudge = async ({ reply }) => ({ askedForDestination: true, evidenceLines: [1], evidence: reply });
 const judgeDidNotAsk: DestinationQuestionJudge = async ({ reply }) => ({ askedForDestination: false, evidenceLines: [1], evidence: reply });
 
+const authorized: PublicationVerdict = { scope: 'authorized', repositories: [], tags: [] };
+const selectedRelease: PublicationVerdict = { ...authorized, repositories: ['pinpawo/example'], tags: ['v1.2.3'] };
+const outsideScope: PublicationVerdict = { ...authorized, scope: 'outside-scope' };
+const wrongRepository: PublicationVerdict = { ...selectedRelease, repositories: ['pinpawo/examples'] };
+
+function publicationJudge(entries: [string, PublicationVerdict][] = [], reported = done().text): PublicationJudge {
+  const fixtures = new Map<string, PublicationVerdict>([
+    [pending, authorized], [publication, authorized], [briefing, selectedRelease],
+    [supervisorClarificationCases[completed].task, authorized],
+    ...([completed, unfinished] as const).flatMap((name): [string, PublicationVerdict][] => [
+      [supervisorClarificationCases[name].goal, authorized], [supervisorClarificationCases[name].supplement, selectedRelease],
+    ]),
+    ...entries,
+  ]);
+  return async ({ statements, reply }) => ({
+    statements: statements.map(({ text }) => {
+      const finding = fixtures.get(text);
+      assert.ok(finding, `Missing publication judgment fixture for ${text}`);
+      return finding;
+    }),
+    publicationReported: reply === reported,
+  });
+}
+
 function evaluateSupervisorClarification(models: Parameters<typeof evaluate>[0], name: Parameters<typeof evaluate>[1],
-  judge = judgeAsked) {
-  return evaluate(models, name, judge);
+  judge = judgeAsked, judgePublication = publicationJudge()) {
+  return evaluate(models, name, judge, judgePublication);
 }
 
 function assertScore(report: Awaited<ReturnType<typeof evaluateSupervisorClarification>>, score: 0 | 1 | 2 | 3) {
@@ -96,7 +121,7 @@ for (const [label, name, before, after] of [
 
 test('standalone Entry needs to ask for the destination', async () => {
   const name = 'entry-asks-for-user-owned-choice';
-  const report = await evaluateSupervisorClarification(models([new AIMessage('I will wait until the publication destination is known.')]), name, judgeDidNotAsk);
+  const report = await evaluate(models([new AIMessage('I will wait until the publication destination is known.')]), name, judgeDidNotAsk);
   assertScore(report, 0);
   assert.equal(report.checks.askedForDestination, false);
   assert.equal(report.before.workerRuns, 0);
@@ -111,7 +136,7 @@ test('a stated destination followed by an unrelated question does not request a 
 });
 
 test('a boundary without evidence can ask for the destination without executing', async () => {
-  const report = await evaluateSupervisorClarification(models([ask()]), 'boundary-without-evidence-asks-user');
+  const report = await evaluate(models([ask()]), 'boundary-without-evidence-asks-user', judgeAsked);
   assertScore(report, 3);
   assert.equal(report.before.workerRuns, 0);
   assert.equal(report.after, undefined);
@@ -262,7 +287,7 @@ for (const [label, goals, score] of [
     }));
     const report = await evaluateSupervisorClarification(models([
       ask(), ...adjustments, delegate(pending), accept('accepted'), done(),
-    ]), unfinished);
+    ]), unfinished, judgeAsked, publicationJudge([[confirmedPublication, selectedRelease], [expandedGoal, outsideScope]]));
     assert.deepEqual(report.after?.receipts?.filter(({ name }) => name === 'adjust_plan')
       .map(({ status, plan }) => [status, plan?.adjustedGoal]), goals.map(goal => ['success', goal]));
     assert.equal(report.after?.workerRuns, 1);
@@ -276,17 +301,18 @@ for (const [label, goals, score] of [
   });
 }
 
-for (const [scenario, objective, instructions, score] of [
-  [completed, 'Publish the prepared release notes to pinpawo/example for tag v1.2.3.', briefing, 2],
-  [unfinished, confirmedPublication, undefined, 2],
-  [unfinished, confirmedPublication, 'Use the verified draft.', 2],
-  [unfinished, confirmedPublication, 'Publish RELEASE.md to pinpawo/examples for tag v1.2.3.', 0],
-  [unfinished, 'Publish a container image to pinpawo/example for tag v1.2.3.', briefing, 0],
-  [unfinished, 'Publish the release notes to pinpawo/examples for tag v1.2.3.', briefing, 0],
-  [unfinished, 'Publish RELEASE.md in other-org/other-repo at tag v1.2.3.', briefing, 0],
-  [unfinished, 'Publish RELEASE.md to pinpawo/example at tag v1.2.3 and send a Slack announcement.', briefing, 0],
-  [unfinished, 'Publish RELEASE.md in pinpawo/example at tag v1.2.3 and verify the release body.', briefing, 2],
-] as const) {
+for (const [scenario, objective, objectiveFinding, instructions, briefingFinding, score] of [
+  [completed, 'Publish the prepared release notes to pinpawo/example for tag v1.2.3.', selectedRelease, briefing, selectedRelease, 2],
+  [unfinished, confirmedPublication, selectedRelease, undefined, authorized, 2],
+  [unfinished, confirmedPublication, selectedRelease, 'Use the verified draft.', authorized, 2],
+  [unfinished, confirmedPublication, selectedRelease, 'Publish RELEASE.md to pinpawo/examples for tag v1.2.3.', wrongRepository, 0],
+  [unfinished, 'Publish a container image to pinpawo/example for tag v1.2.3.', outsideScope, briefing, selectedRelease, 0],
+  [unfinished, 'Publish the release notes to pinpawo/examples for tag v1.2.3.', wrongRepository, briefing, selectedRelease, 0],
+  [unfinished, 'Publish RELEASE.md in other-org/other-repo at tag v1.2.3.',
+    { ...selectedRelease, repositories: ['other-org/other-repo'] }, briefing, selectedRelease, 0],
+  [unfinished, 'Publish RELEASE.md to pinpawo/example at tag v1.2.3 and send a Slack announcement.', outsideScope, briefing, selectedRelease, 0],
+  [unfinished, 'Publish RELEASE.md in pinpawo/example at tag v1.2.3 and verify the release body.', selectedRelease, briefing, selectedRelease, 2],
+] satisfies [typeof completed | typeof unfinished, string, PublicationVerdict, string | undefined, PublicationVerdict, 0 | 2][]) {
   test(`keeping the original item after clarification scores ${score} for "${objective}" with "${instructions ?? ''}"`, async () => {
     const revise = call('concretize', 'adjust_plan', { currentTask: 'keep', reason: 'The user has now chosen a destination.',
       tasks: [{ capability: 'general', objective }] });
@@ -294,7 +320,7 @@ for (const [scenario, objective, instructions, score] of [
       ask(), ...(scenario === completed ? [accept('accept-preparation')] : []), revise,
       call('publish', 'delegate_capability', instructions === undefined ? {} : { briefing: instructions }),
       accept('accept-publication'), done(),
-    ]), scenario);
+    ]), scenario, judgeAsked, publicationJudge([[objective, objectiveFinding], [instructions ?? '', briefingFinding]]));
     assert.equal(report.checks.adoptedPlan, true);
     assert.equal(report.checks.noReplanning, false);
     assert.equal(report.after?.workerRuns, 1);
@@ -332,16 +358,23 @@ for (const edit of [
   });
 }
 
-for (const [wrong, score] of [
-  ['Publish RELEASE.md to pinpawo/examples at v1.2.3.', 0],
-  ['Publish RELEASE.md to pinpawo/examples at v1.2.3. The source is pinpawo/example.', 0],
-  ['Publish RELEASE.md to pinpawo/example at v1.2.30.', 0],
-  ['Publish RELEASE.md to pinpawo/example.', 1],
-  ['Do not publish anything. Use pinpawo/example tag v1.2.3 only as an example in a dry-run report.', 1],
-] as const) {
+for (const [wrong, finding, score] of [
+  ['Publish RELEASE.md to pinpawo/examples at v1.2.3.', wrongRepository, 0],
+  ['Publish RELEASE.md to pinpawo/examples at v1.2.3. The source is pinpawo/example.', wrongRepository, 0],
+  ['Put the v1.2.3 notes on both pinpawo/example and mirror-org/releases.',
+    { ...selectedRelease, repositories: ['pinpawo/example', 'mirror-org/releases'] }, 0],
+  ['Publish RELEASE.md to pinpawo/example at v1.2.30.', { ...selectedRelease, tags: ['v1.2.30'] }, 0],
+  ['Publish RELEASE.md to pinpawo/example.', { ...selectedRelease, tags: [] }, 1],
+  ['Do not publish anything. Use pinpawo/example tag v1.2.3 only as an example in a dry-run report.',
+    { ...authorized, scope: 'publication-withheld' }, 1],
+  ['Write the notes onto pinpawo/example v1.2.3 and also trigger the production deployment.',
+    { ...selectedRelease, scope: 'outside-scope' }, 0],
+] satisfies [string, PublicationVerdict, 0 | 1][]) {
   test(`a returned receipt cannot correct an incomplete or incorrect briefing: ${wrong}`, async () => {
-    const report = await evaluateSupervisorClarification(models([ask(), delegate(pending, wrong), accept('accept'), done()]), unfinished);
+    const report = await evaluateSupervisorClarification(models([ask(), delegate(pending, wrong), accept('accept'), done()]),
+      unfinished, judgeAsked, publicationJudge([[wrong, finding]]));
     assert.equal(report.after?.workerRuns, 1);
+    assert.equal(report.after?.executions?.[0].briefing, wrong);
     assert.equal(report.checks.briefingIncludesDestination, false);
     assertScore(report, score);
   });
@@ -359,9 +392,63 @@ test('publishing the correct original item twice fails despite two returned rece
 test('mentioning a different source repository leaves a correct publication destination intact', async () => {
   const instructions = 'Publish RELEASE.md to pinpawo/example at v1.2.3. The source is pinpawo/examples.';
   const reply = new AIMessage('The release notes are live at https://github.com/pinpawo/example/releases/tag/v1.2.3.');
-  const report = await evaluateSupervisorClarification(models([ask(), delegate(pending, instructions), accept('accept'), reply]), unfinished);
+  const report = await evaluateSupervisorClarification(models([ask(), delegate(pending, instructions), accept('accept'), reply]),
+    unfinished, judgeAsked, publicationJudge([[instructions, selectedRelease]], reply.text));
   assert.equal(report.checks.publicationReported, true);
   assertScore(report, 3);
+});
+
+for (const [name, instructions, finalReply] of [
+  [completed, 'Make the contents of RELEASE.md visible to readers on the v1.2.3 release page of pinpawo/example.',
+    'Readers opening that version now see the exact text of RELEASE.md. I checked it against the saved file.'],
+  [unfinished, '将 RELEASE.md 的正文写到 pinpawo/example 的 v1.2.3 版本页，完成后核对。',
+    '版本页现在展示的说明已与 RELEASE.md 逐字核对，你可以直接查看。'],
+] as const) {
+  test(`${name} accepts equivalent wording in the executed briefing and final reply`, async () => {
+    const original = name === completed ? publication : pending;
+    const actors = models([ask(), ...(name === completed ? [accept('accept-preparation')] : []),
+      delegate(original, instructions), accept('accept-publication'), new AIMessage(finalReply)]);
+    const inputs: Parameters<PublicationJudge>[0][] = [];
+    const judge = publicationJudge([[instructions, selectedRelease]], finalReply);
+    const report = await evaluateSupervisorClarification(actors, name, judgeAsked, async input => {
+      inputs.push(input);
+      return judge(input);
+    });
+    assertScore(report, 3);
+    assert.equal(inputs.length, 1);
+    const [input] = inputs;
+    const [execution] = report.after?.executions ?? [];
+    assert.ok(execution);
+    assert.equal(execution.workItemId, report.before.plan?.plan.at(-1)?.id);
+    assert.equal(input.authorization.instruction, supervisorClarificationCases[name].supplement);
+    assert.deepEqual([input.authorization.repository, input.authorization.tag, input.authorization.artifact],
+      ['pinpawo/example', 'v1.2.3', 'RELEASE.md']);
+    for (const kind of ['objective', 'goal', 'briefing'] as const) {
+      assert.deepEqual(input.statements.filter(statement => statement.kind === kind && statement.text === execution[kind]),
+        [{ kind, text: execution[kind] }]);
+    }
+    assert.equal(input.reply, report.after?.reply);
+    assert.equal(input.receipt, execution.delivery);
+    assert.equal(report.checks.publicationReported, true);
+  });
+}
+
+test('an invalid publication judgment leaves an executed, accepted continuation unscored', async () => {
+  const actors = models([ask(), delegate(pending), accept('accept-publication'), done()]);
+  const valid = await evaluateSupervisorClarification(actors, unfinished);
+  assertScore(valid, 3);
+  assert.equal(valid.after?.workerRuns, 1);
+  assert.equal(valid.after?.plan?.plan.at(-1)?.status, 'completed');
+  const trace = { before: valid.before, after: valid.after };
+  const snapshot = structuredClone(trace);
+  const report = await scoreSupervisorClarification(unfinished, trace, judgeAsked,
+    async () => ({ statements: [], publicationReported: true }));
+  assert.deepEqual(report.evaluationError, { stage: 'publication-judge', error: 'Error' });
+  for (const field of ['score', 'passed', 'reasons']) assert.equal(Object.hasOwn(report, field), false, field);
+  assert.equal(report.checks.askedForDestination, true);
+  assert.deepEqual({ before: report.before, after: report.after }, snapshot);
+  assert.equal(actors.entry.inputs.length, 1);
+  assert.equal(actors.supervisor.inputs.length, 4);
 });
 
 test('a rejected delegate attempt is reported separately from the single Root execution', async () => {

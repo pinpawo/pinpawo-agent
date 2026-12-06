@@ -523,8 +523,12 @@ and Root executions separately.
 After collecting the trajectory, a separate model judges whether the first
 public reply explicitly requested the publication destination. It sees the task
 and numbered reply lines and returns a verdict with the supporting line numbers.
-The report includes the selected lines from the original reply. Judge failures
-appear as `evaluationError` with the captured trajectory and no score. Configure a
+The report includes the selected lines from the original reply. For continuation
+cases, the judge also evaluates whether the recorded work instructions stay
+within the user's authorization and whether the final reply reports the returned
+publication. The scorer checks the original work identity, execution and
+acceptance using the captured state and receipts. Judge failures appear as
+`evaluationError` with the captured trajectory and no score. Configure a
 distinct judge profile in the same model config as the subject, selected by
 `PROMPT_EVAL_JUDGE_PROFILE_ID`. If the provider requires an override, set
 `PROMPT_EVAL_JUDGE_STRUCTURED_OUTPUT_METHOD` to its supported structured-output
@@ -535,6 +539,21 @@ EVAL_CASES=completed-task-can-ask-before-or-after-acceptance,unfinished-task-ask
 PROMPT_EVAL_PROFILE_ID=subject-profile PROMPT_EVAL_JUDGE_PROFILE_ID=judge-profile \
   npm run eval:supervisor-boundary -w @pinpawo-tests/agent-evals
 ```
+
+To rescore the two publication continuation cases from a saved Boundary eval
+log, run this from the repository root. The log can include npm's command
+banners and results for other Boundary cases.
+
+```sh
+LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false PROMPT_EVAL_JUDGE_PROFILE_ID=judge-profile \
+  node --import tsx/esm tests/agent-evals/src/scripts/rescore-supervisor-boundary-publication.ts ./boundary.jsonl
+```
+
+Replay scores each matching captured trajectory in file order. It reuses the
+recorded initial-question verdict when available and calls the configured judge
+for the new assessment. The candidate Agent and synthetic Worker do not run
+again. Output has one JSON result per trajectory, with exit status 1 for a failed
+score, judge error or invalid input.
 
 The plan-adjustment eval records the first control the model chooses. Its update
 cases check the successful `adjust_plan` decision and the resulting current item

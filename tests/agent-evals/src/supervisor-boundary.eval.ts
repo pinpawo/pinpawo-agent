@@ -1,6 +1,7 @@
 import { evaluateSupervisorWorkMode, workModeCases } from './supervisor-work-mode';
 import { evaluateSupervisorClarification, observeBoundaryToolAttempts, supervisorBoundaryRegistry, supervisorClarificationCases } from './supervisor-boundary-clarification';
 import { createDestinationQuestionJudge } from './supervisor-boundary-destination-judge';
+import { createPublicationJudge } from './supervisor-boundary-publication-judge';
 import { scoreBoundaryProbe, supervisorBoundaryProbeCases } from './supervisor-boundary-probe';
 import { gradeSupervisorEval } from './supervisor-eval-grade';
 import { createSupervisorEvalProbe } from './supervisor-eval-probe';
@@ -53,9 +54,10 @@ for (const [name, work] of Object.entries(workModeCases)) {
 }
 if (judgeModel) {
   const judge = createDestinationQuestionJudge(judgeModel);
+  const judgePublication = createPublicationJudge(judgeModel);
   for (const name of clarificationSelection) {
     try {
-      const report = await evaluateSupervisorClarification({ supervisor: subject.model, entry: subject.model }, name, judge);
+      const report = await evaluateSupervisorClarification({ supervisor: subject.model, entry: subject.model }, name, judge, judgePublication);
       if (report.evaluationError) evaluationErrors++;
       else if (!report.passed) failures++;
       console.log(JSON.stringify({ case: name, ...report }));

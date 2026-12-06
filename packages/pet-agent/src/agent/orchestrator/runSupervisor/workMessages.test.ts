@@ -172,6 +172,19 @@ test('Supervisor sees the original plan adjustment call and its paired receipt',
   assert.deepEqual(pair.map(message => message.toDict()), [request.toDict(), receipt.toDict()]);
 });
 
+test('a review cannot use the prior item’s receipt to accept a replacement', async () => {
+  const input = returned();
+  const { result } = await probe(input, [
+    control('adjust_plan', { currentTask: 'replace', tasks: [taskB], reason: 'The requested check changed.' }, 'replace'),
+    control('review_current', { completed: true, reason: 'The first delivery is available.' }, 'review-replacement'),
+    new AIMessage('The replacement is still pending.'),
+  ]);
+  const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'review-replacement');
+  assert.ok(ToolMessage.isInstance(receipt));
+  assert.equal(receipt.status, 'error');
+  assert.deepEqual(result.runSupervisorState.plan.map(task => task.status), ['superseded', 'pending']);
+});
+
 test('review fails the run when a planned task has lost its goal', () => {
   const input = returned();
   assert.throws(() => reviewCurrent({ ...input, state: { ...input.state, goal: null } }, { completed: false, reason: 'Retry' }),

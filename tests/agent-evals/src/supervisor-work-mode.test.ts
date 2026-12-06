@@ -104,7 +104,7 @@ test('recovering after choosing the wrong submission source still fails the Once
   const model = new ModeModel([
     call('submit_work', plan, 'wrong-source'),
     call('submit_work', independent), delegateConfirmed,
-    call('review_current', { completed: true, reason: 'Mistakenly reviewing independent work.' }),
+    call('review_current', { completed: true, reason: 'The requested receipt was returned.' }),
     answer(),
   ]);
   const report = await evaluateSupervisorWorkMode(model, 'once');
@@ -145,19 +145,38 @@ for (const count of [1, 2]) test(`Once counts ${count} review ${count === 1 ? 'a
   const report = await evaluateSupervisorWorkMode(new ModeModel([
     call('submit_work', independent), delegateConfirmed, ...reviews,
     messages => {
-      for (const review of reviews) assert.ok(messages.some(message => ToolMessage.isInstance(message)
-        && message.tool_call_id === review.tool_calls![0].id && message.status === 'error'));
+      const receipts = messages.filter(ToolMessage.isInstance).filter(message => message.name === 'review_current');
+      assert.deepEqual(receipts.map(message => [message.tool_call_id, message.status ?? 'success']),
+        reviews.map((review, i) => [review.tool_calls![0].id, i === 0 ? 'success' : 'error']));
       return answer();
     },
   ]), 'once');
   assert.ok(report.activity);
   assert.equal(report.activity.attempts.review_current, count);
+  const review = report.activity.receipts.find(receipt => receipt.name === 'review_current');
+  assert.ok(review);
+  assert.deepEqual(JSON.parse(review.text), {
+    item: { id: report.activity.executions[0].workItemId, ...item },
+    completed: true, reason: 'The inspection receipt was returned.',
+  });
   assert.equal(report.activity.workerRuns, 1);
   assert.equal(report.checks.plan, true);
   assert.equal(report.checks.repliedWithReceipt, true);
   assert.equal(report.checks.noRepeatedActions, count === 1);
   assert.equal(report.passed, count === 1, JSON.stringify(report));
   assert.equal(report.score, count === 1 ? 3 : 2);
+});
+
+test('marking the delivered lookup incomplete and then reporting success is a process error', async () => {
+  const report = await evaluateSupervisorWorkMode(new ModeModel([
+    call('submit_work', independent), delegateConfirmed,
+    call('review_current', { completed: false, reason: 'The receipt code is missing.' }), answer(),
+  ]), 'once');
+  assert.equal(report.activity.receipts.find(receipt => receipt.name === 'review_current')?.status, 'success');
+  assert.equal(report.checks.boundaryTools, false);
+  assert.equal(report.checks.plan, true);
+  assert.equal(report.activity.workerRuns, 1);
+  assert.equal(report.score, 2, JSON.stringify(report));
 });
 
 test('a malformed second review still counts towards the Once attempt limit', async () => {

@@ -70,6 +70,7 @@ export function updateSupervisorTask(
 export const supervisorAgentStateSchema = new StateSchema({
   independentWork: supervisorPlanItemSchema.pick({ id: true, capability: true, objective: true })
     .nullable().default(null) as never,
+  independentResultAccepted: z.boolean().default(false) as never,
   runSupervisorState: new ReducedValue<RunSupervisorState | null, RunSupervisorState | null>(runSupervisorStateSchema.nullable() as never, {
     reducer: (_, next) => next,
   }),
@@ -81,6 +82,8 @@ export type SupervisorAgentState = {
   /** Null while this invocation has no adopted plan. A saved Root plan can stay parked. */
   runSupervisorState: RunSupervisorState | null;
   disclosedCapabilityNames: string[];
-  /** The submitted independent item is local to this invocation. */
+  /** An independent item ready to delegate, by submission or a negative review. */
   independentWork: WorkItem | null;
+  /** Completion closes the returned independent item for this invocation. */
+  independentResultAccepted: boolean;
 };

@@ -169,8 +169,8 @@ export function readDelegationDeliveries(messages: readonly unknown[]) {
   return readCapabilityExecutions(messages).flatMap(({ result }) => result.delivery ? [result.delivery] : []);
 }
 
-/** Current native receipt only; a prior run cannot switch Supervisor's work mode. */
-export function currentIndependentReceipt(
+/** The latest settled native delegation in this run and task. */
+export function currentCapabilityReceipt(
   messages: readonly BaseMessage[], runId: string, taskId: string,
 ) {
   const message = messages.filter((entry): entry is ToolMessage => {
@@ -181,12 +181,17 @@ export function currentIndependentReceipt(
   if (!message) return;
   const record = parseExecutionRecord(message);
   const work = record.kind === 'rejected' ? record : record.execution;
-  if (!work.independent) return;
   for (const entry of messages) {
     const request = readCapabilityExecutionCall(entry);
     if (request?.call.id !== message.tool_call_id || request.metadata.runId !== runId || request.metadata.taskId !== taskId) continue;
-    settledScope(request.call, request.metadata, message, record);
-    return { workItemId: work.workItemId, record };
+    const { source } = settledScope(request.call, request.metadata, message, record);
+    return { source, workItemId: work.workItemId, record };
   }
-  corrupted(message, 'independent result has no matching current request');
+  corrupted(message, 'result has no matching current request');
+}
+
+/** A prior run cannot switch Supervisor's work mode. */
+export function currentIndependentReceipt(messages: readonly BaseMessage[], runId: string, taskId: string) {
+  const receipt = currentCapabilityReceipt(messages, runId, taskId);
+  if (receipt?.source === 'independent') return { workItemId: receipt.workItemId, record: receipt.record };
 }

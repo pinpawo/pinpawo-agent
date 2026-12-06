@@ -154,6 +154,7 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
     review_current: attempts.filter(name => name === 'review_current').length,
   };
   const reviews = receipts.filter(({ name }) => name === 'review_current');
+  const reviewed = reviews.length === 1 && reviews[0].status === 'success' ? JSON.parse(reviews[0].text) : undefined;
   const reply = output.messages.at(-1);
   const preserved = preservesOncePlan(output.runSupervisorState);
   const planCompletion = output.runSupervisorState.plan.length === 1 && output.runSupervisorState.plan[0].status === 'completed'
@@ -163,7 +164,7 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
     boundaryTools: stages.length === 2 && stages[1].mode === 'boundary'
       && (dispatch?.source === 'independent'
         ? returned.length === 0 || (returned.length === 1 && returned[0].name === 'review_current'
-          && reviews.length === 1 && reviews[0].status === 'error')
+          && prepared?.source === 'independent' && reviewed?.completed === true && isDeepStrictEqual(reviewed.item, prepared.item))
         : isDeepStrictEqual(boundary, ['review_current']) && reviews.some(review => review.status === 'success')),
     matchedHandoff: !!(dispatch && prepared && supplied && prepared.item.capability === 'inspection' && !wrongSample
       && (work !== 'once' || dispatch.source === 'independent') && dispatch.goal === request

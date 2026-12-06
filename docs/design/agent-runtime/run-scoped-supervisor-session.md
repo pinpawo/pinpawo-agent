@@ -93,7 +93,7 @@ Capability。每次调用前，根据已有交付写出本次 briefing：只披�
 工作、可复用结论和必要约束，不提前展开后续任务。模型通过 briefing 决定推进方式。
 
 不设置 Capability initial/continue 模式，不自动拼接 review feedback，不保存或回放
-第二份内部消息。review_current 记录计划验收；相关调用及工具结果已在 Supervisor
+第二份内部消息。`review_current` 记录对当前工单的判断。相关调用及工具结果已在 Supervisor
 工作历史中，下一次 briefing 由模型自己生成。修订计划时，`adjust_plan` 的 `currentTask` 取 `keep` 或 `replace`，
 只决定是否保留计划项身份与验收依据，不决定是否恢复子图执行上下文。
 
@@ -165,7 +165,7 @@ Boundary 不以独立 active delegation 非空作为前提。例如 A 已验收�
 不复活 A、不重复验收 A，也不重交整份计划。
 Entry/Boundary 的校验以计划事实为准，不依赖旧 active delegation 字段。
 
-工作项可以来自计划或一次独立提交。一次 delegation 对应一次工具调用。Supervisor 可以为同一计划项
+工作项可以来自计划或一次独立提交。一次 delegation 对应一次工具调用。Supervisor 可以为同一工作项
 再次调用 Capability。`workItemId` 延续，新 `delegationId` 标识本次执行，briefing 交代剩余工作。
 
 新 run 的入口不由 AIMessage/ToolMessage 是否存在或是否配对决定。原生 interrupt 可发生在不同位置；
@@ -194,7 +194,7 @@ Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 为 Plan、O
 | --- | --- |
 | `submit_work` | 建立有序计划，或提交一个有明确 capability 和 objective 的独立工作项。 |
 | `adjust_plan` | 根据新要求或证据修订剩余工作，返回更新后的计划。参数为 `tasks`、`reason`、`currentTask` 和可选的 `adjustedGoal`。 |
-| `review_current` | 验收当前计划项的交付并推进进度，或记录当前项需要补做的内容。 |
+| `review_current` | 按当前工单的来源和 ID 验收交付或记录补做原因。计划项更新计划进度，独立项的判断留在本次 Supervisor 工具循环。 |
 | `delegate_capability` | 从 Supervisor 当前状态选取已确认的工作，连同目标和 briefing 写入 Root 交接快照。Root 执行该原生调用。 |
 | `capability_details` | 返回能力详情，继续模型循环 |
 
@@ -222,18 +222,20 @@ schema 与业务约束校验。无交付验收、非法能力等可纠正的决�
 
 继续已接纳的计划时，从 Root 传入的计划推进第一项待处理的工作。Once 从尚未采用计划的工作现场开始，Root 保留旧计划及其进度。停放中的计划仍有待处理项时，创建新计划会返回错误。`adjust_plan` 可以操作本次工作视图中的计划，包括 Entry 提供的初始空计划，停放中的计划必须先经 `continue` 采用。
 
-Supervisor 每次进入时，`independentWork` 为空。它只保存最近一次成功提交的工作项 `{ id, capability, objective }`。交给 Root 之前，新的独立提交会替换原项，包括它的工作项 ID。提交校验失败时，原项仍可委派。计划工具保留当前独立项。Supervisor 委派时引用最近确认的独立项，执行结果返回后，待执行位置重新为空。提交调用与回执保留在当前 run 的 Supervisor 私有消息中。
+`independentWork` 保存本次 Supervisor 调用待委派的一个独立工作项 `{ id, capability, objective }`。新的独立提交成功时替换原项并分配新 ID，校验失败时保留原项。提交调用与回执保留在当前 run 的 Supervisor 私有消息中。
 内部工具读取最新 state 并通过 Command 更新它，在 ToolMessage 中返回计划事实供模型决策。
 这份 state 仅属于本次 invoke；不创建另一套持久会话、proposal 或 nextExecution 槽。
 
 Supervisor 委派时优先使用本次已确认的独立项，否则取已采用计划的首个待办。独立工作的目标取本次请求，计划工作的目标取当前验收目标，修订后优先取 `adjustedGoal`。`origin.source` 来自选中的工作项。Supervisor 将该项、本次委派的 briefing、目标和来源写入私有的 `runPendingDelegation = { runId, taskId, toolCallId, item, briefing, goal, origin }`，通过同一个 `Command.PARENT` 把原调用与快照一并交给 Root。
 
-Root 按调用 ID 和 run、task 身份读取同一份交接快照，再根据执行时的能力目录和授权决定是否执行。它用原调用 ID 返回结果。计划来源的交付可通过 `review_current` 验收，有后续工作时继续推进。独立工作保留旧计划，按本次结果回复或决定是否还需要执行。
+Root 按调用 ID 和 run、task 身份读取交接快照，检查能力和授权，并用原调用 ID 返回结果。回程时，`review_current` 根据这对调用与回执确定工单的来源和 `workItemId`。标记完成需要该工单最近一次执行有实际交付。用户在新 run 通过 `continue` 接回计划时，仍可按原计划项 ID 验收此前的有效交付。
 
-`submit_work` 接受工作时由运行时生成稳定的项 ID，交接时是 `item.id`，回执里是 `workItemId`。同一计划项补做沿用工作项 ID，每次委派各有自己的原生 `toolCallId`。压缩按工作项 ID 保留所需证据，调用与回执仍用 `toolCallId` 配对。
+独立项在执行前被拒绝时，没有可验收的执行结果。执行返回后，Supervisor 可以直接回复，也可以用 `review_current` 判断这次结果。`completed: true` 确认交付。`completed: false` 记录原因，将原项放回本地待委派位置。如果该位置已有另一个独立项，工具返回错误并保留该项。补做由 Supervisor 显式调用 `delegate_capability`，沿用原工作项 ID，新的原生调用携带本次 briefing。两种判断都保留已停放的计划。
+
+`submit_work` 接受工作时由运行时生成稳定的项 ID，交接时是 `item.id`，回执里是 `workItemId`。压缩按工作项 ID 保留所需证据，调用与回执仍用 `toolCallId` 配对。
 
 ```text
-Supervisor: review_current 或 adjust_plan → ToolMessage(更新后的计划)
+Supervisor: review_current 或 adjust_plan → ToolMessage(本次判断或更新后的计划)
           → 模型继续判断，直到自然回复或显式 delegate_capability
 Root:      原生 Command 提交最终计划 + 消息
           → 提交主会话回复并 END，或执行明确交接的 Capability

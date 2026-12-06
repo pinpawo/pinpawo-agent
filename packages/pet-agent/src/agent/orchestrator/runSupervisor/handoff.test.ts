@@ -293,6 +293,82 @@ test('Entry delegates independent work through Supervisor and can then continue 
   assert.equal(continued.messages.at(-1)?.text, 'The original plan is complete.');
 });
 
+test('Once retries the returned item after an incomplete review and stops after acceptance', async () => {
+  const independent = { capability: 'general', objective: 'Verify the version and report its source.' };
+  const parked = { runId: 'earlier-run', goal: 'Publish the release.', adjustedGoal: 'Publish the signed release.', plan: [
+    { id: 'built', capability: 'general', objective: 'Build the release.', status: 'completed' as const },
+    { id: 'upload', capability: 'general', objective: 'Upload the release.', status: 'pending' as const },
+  ] };
+  const retry = 'Retain the version and provide the missing source path.';
+  const supervisor = new ScriptedModel([
+    call('submit_work', { source: 'independent', ...independent }, 'prepare-version'),
+    call('delegate_capability', {}, 'check-version'),
+    call('delegate_capability', {}, 'retry-before-review'),
+    call('review_current', { completed: false, reason: 'The first result omitted the source path.' }, 'missing-source'),
+    call('delegate_capability', { briefing: retry }, 'supply-source'),
+    call('review_current', { completed: true, reason: 'The version and its source are both verified.' }, 'accept-version'),
+    call('review_current', { completed: false, reason: 'Look for a second source.' }, 'reopen-accepted-version'),
+    call('delegate_capability', {}, 'repeat-accepted-version'),
+    new AIMessage('Version 2 is documented in VERSION.txt.'),
+  ]);
+  const executor = new ScriptedModel([new AIMessage('Version 2.'), new AIMessage('Version 2 is documented in VERSION.txt.')]);
+  const entry = new ScriptedModel([call('delegate_once', { objective: independent.objective }, 'entry-once')]);
+  const graph = createOrchestratorGraph({ models: { act: supervisor, answer: entry, subagent: executor }, checkpoint: new MemorySaver() });
+  const result = await graph.invoke({ ...buildOrchestratorRunInput([new HumanMessage(independent.objective)]), runSupervisorState: parked },
+    { configurable: { thread_id: 'once-review-retry', registry } });
+
+  const itemId = workItemId(result.runId, 'prepare-version');
+  const executions = readCapabilityExecutions(result.messages);
+  assert.deepEqual(executions.map(({ call, execution, source, result }) =>
+    [call.id, execution.workItemId, source, execution.briefing, result.delivery?.text]), [
+    ['check-version', itemId, 'independent', '', 'Version 2.'],
+    ['supply-source', itemId, 'independent', retry, 'Version 2 is documented in VERSION.txt.'],
+  ]);
+  assert.notEqual(executions[0].execution.delegationId, executions[1].execution.delegationId);
+  const receipts = result.messages.filter(ToolMessage.isInstance);
+  assert.deepEqual(receipts.filter(message => message.name === 'submit_work').map(message => message.tool_call_id), ['prepare-version']);
+  assert.deepEqual(receipts.filter(message => message.name === 'review_current' && message.status !== 'error').map(message => {
+    const { item, completed } = JSON.parse(message.text);
+    return [message.tool_call_id, item, completed];
+  }), [['missing-source', { id: itemId, ...independent }, false], ['accept-version', { id: itemId, ...independent }, true]]);
+  for (const id of ['retry-before-review', 'reopen-accepted-version', 'repeat-accepted-version']) {
+    assert.equal(receipts.find(message => message.tool_call_id === id)?.status, 'error');
+  }
+  assert.equal(executor.modelTurns.length, 2);
+  assert.equal(result.runIterationCount, 2);
+  assert.deepEqual(result.runSupervisorState, parked);
+});
+
+test('reviewing independent work started from a Plan leaves its delivered Plan item pending', async () => {
+  const independent = { capability: task.capability, objective: 'Check the version separately.' };
+  const entry = new ScriptedModel([call('plan_request', { goal: task.objective }, 'entry-plan')]);
+  const supervisor = new ScriptedModel([
+    call('submit_work', { source: 'plan', tasks: [task] }, 'plan-inspection'),
+    call('delegate_capability', {}, 'inspect'),
+    call('submit_work', { source: 'independent', ...independent }, 'submit-version'),
+    call('delegate_capability', {}, 'check-version'),
+    call('review_current', { completed: true, reason: 'Version 2 was verified.' }, 'accept-independent'),
+    new AIMessage('Version 2 is verified. The original inspection awaits review.'),
+  ]);
+  const executor = new ScriptedModel([new AIMessage('Repository inspected.'), new AIMessage('Version 2 verified.')]);
+  const graph = createOrchestratorGraph({ models: { act: supervisor, answer: entry, subagent: executor }, checkpoint: new MemorySaver() });
+  const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]),
+    { configurable: { thread_id: 'review-independent-from-plan', registry } });
+
+  const planItemId = workItemId(result.runId, 'plan-inspection');
+  const independentId = workItemId(result.runId, 'submit-version');
+  assert.deepEqual(readCapabilityExecutions(result.messages).map(({ execution, source, result }) =>
+    [execution.workItemId, source, result.delivery?.text]), [
+    [planItemId, 'plan', 'Repository inspected.'], [independentId, 'independent', 'Version 2 verified.'],
+  ]);
+  const review = result.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'accept-independent');
+  assert.ok(ToolMessage.isInstance(review));
+  assert.deepEqual(JSON.parse(review.text), {
+    item: { id: independentId, ...independent }, completed: true, reason: 'Version 2 was verified.',
+  });
+  assert.deepEqual(result.runSupervisorState.plan, [{ id: planItemId, ...task, status: 'pending' }]);
+});
+
 test('unfinished task resumes in a new run from Root evidence, not the old Supervisor transcript', async () => {
   const { config } = setup();
   const firstSupervisor = new ScriptedModel([

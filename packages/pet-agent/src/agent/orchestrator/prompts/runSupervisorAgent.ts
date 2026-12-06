@@ -43,6 +43,7 @@ export function buildRunSupervisorContextInput(
   return RUN_SUPERVISOR_CONTEXT_PROMPT.render({
     userRequest: [buildEntryResolvedGoalContext(resolvedGoal),
       ...(input.mode === 'entry' && input.work === 'once' ? ['Prepare one independent work item for this request.'] : []),
+      ...(input.mode === 'boundary' && input.work === 'once' ? ['Use the original user message to decide whether the independent result is enough. Report what the evidence supports and explain any limitations. Follow up only on missing facts needed to answer that request.'] : []),
       ...(input.hint ? [buildInvocationHintContext(input.hint, 'supervisor')] : []),
     ].join('\n\n'),
     routingContext: buildCapabilityRoutingManifest(routingManifest),

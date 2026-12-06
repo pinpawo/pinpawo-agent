@@ -135,7 +135,7 @@ export function createContinueTool() {
     });
   }, {
     name: 'continue',
-    description: 'Continue the unfinished tasks in the current plan.',
+    description: 'Resume unfinished work the user refers back to.',
     schema: z.object({
       goal: z.string().trim().min(1).max(MAX_PLAN_REQUEST_GOAL_CHARS).optional()
         .describe('Fill in only when the user adjusted the goal or scope while continuing: combine the original goal with what the user said this time and write the complete updated goal, in the output language the user asked for if they named one. Omit it to keep the original goal.'),
@@ -170,7 +170,7 @@ export function createDelegateOnceTool() {
   return tool(({ objective }, runtime: ToolRuntime<OrchestratorStateType>) =>
     entryHandoff(runtime, resolveRunUserRequest(runtime.state, objective)), {
     name: DELEGATE_ONCE_TOOL_NAME,
-    description: 'Ask the Supervisor to handle one independent outcome for the user.',
+    description: 'Delegate a simple, self-contained task to the Supervisor.',
     schema: z.object({
       objective: z.string().trim().min(1).max(MAX_PLAN_REQUEST_GOAL_CHARS)
         .describe('State the single outcome the user requested, keeping its scope and constraints.'),

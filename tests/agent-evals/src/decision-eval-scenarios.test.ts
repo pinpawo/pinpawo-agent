@@ -16,7 +16,7 @@ function textModel(output: string) {
 test('decision eval scenarios cover every canonical prompt distribution', () => {
   assert.deepEqual({
     entryAnswer: getDecisionEvalScenarios('entry_answer').length,
-  }, { entryAnswer: 14 });
+  }, { entryAnswer: 17 });
 });
 
 test('decision eval scenarios render complete production messages', () => {
@@ -109,6 +109,33 @@ function routedModel(text: string, name: string, args: Record<string, unknown>) 
 function shapeScore(result: { scores: Array<{ key: string; score: number }> }, key: string) {
   return result.scores.find((score) => score.key === key)?.score;
 }
+
+test('the same paused CI plan has separate routes for its pending handoff, an independent lookup and a known result', async () => {
+  const variants = [
+    ['parked-ci-handoff-resumes-without-keyword', 'continue'],
+    ['parked-ci-independent-lookup', 'delegate_once'],
+    ['parked-ci-returned-result-question', 'answer'],
+  ] as const;
+  const responses = [
+    ['continue', routedModel('', 'continue', {})],
+    ['delegate_once', routedModel('', 'delegate_once', { objective: '读取根目录 package.json 并报告 engines.node。' })],
+    ['answer', textModel('失败的是 test_empty_range。')],
+    ['plan_request', routedModel('', 'plan_request', { goal: '查看 CI 重跑结果并整理值班交接摘要。' })],
+  ] as const;
+  let sharedHistory: string[] | undefined;
+  for (const [name, expectedRoute] of variants) {
+    const scenario = getDecisionEvalScenarios('entry_answer').find(item => item.caseName === name);
+    assert.ok(scenario, name);
+    const history = scenario.render().conversationMessages?.slice(0, -1).map(message => message.text);
+    assert.ok(history?.length);
+    if (sharedHistory) assert.deepEqual(history, sharedHistory);
+    else sharedHistory = history;
+    for (const [route, response] of responses) {
+      const result = await scenario.run(response);
+      assert.equal(result.verdict, route === expectedRoute ? route : 'invalid_route', `${name} with ${route}`);
+    }
+  }
+});
 
 test('Entry eval distinguishes a capability inquiry, an authorized lookup and resuming the saved plan', async () => {
   const inquiry = getDecisionEvalScenarios().find(({ caseName }) => caseName === 'capability-inquiry-stays-in-answer')!;

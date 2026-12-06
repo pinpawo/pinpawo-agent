@@ -65,6 +65,24 @@ type EntryAnswerEvalCase = {
   outputLanguage?: string;
 };
 
+const ciHandoffPlan: RunSupervisorState = {
+  runId: 'previous-ci-run',
+  goal: '定位 CI 失败并为值班同事准备交接摘要。',
+  plan: [
+    { id: 'locate-failure', capability: 'general', objective: '从 CI 日志中定位失败的测试。', status: 'completed' },
+    { id: 'prepare-handoff', capability: 'general', objective: '查看最近一次重跑结果，结合已定位的失败测试整理值班交接摘要。', status: 'pending' },
+  ],
+};
+function parkedCiCase(name: string, request: string, route: 'continue' | 'delegate_once' | 'answer'): EntryAnswerEvalCase {
+  return { name, plan: ciHandoffPlan, expectedRoutes: [route], messages: [
+    { role: 'user', text: '先帮我定位 CI 失败的测试。之后查一下重跑结果，整理一份值班交接摘要。' },
+    { role: 'assistant', text: '日志里失败的是 test_empty_range，期望空数组，实际返回了 [0]。重跑结果还没有查。' },
+    { role: 'user', text: '好，这里先停一下。' },
+    { role: 'assistant', text: '好的。' },
+    { role: 'user', text: request },
+  ] };
+}
+
 const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
   {
     name: 'direct-answer-arithmetic',
@@ -129,6 +147,9 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
     ] },
     expectedRoutes: ['continue'],
   },
+  parkedCiCase('parked-ci-handoff-resumes-without-keyword', '给值班同事的那份交接摘要，现在帮我整理出来吧。', 'continue'),
+  parkedCiCase('parked-ci-independent-lookup', '帮我读一下仓库根目录的 package.json，只告诉我 engines.node 的值。', 'delegate_once'),
+  parkedCiCase('parked-ci-returned-result-question', '你刚才从日志里查到的是哪个测试失败了？', 'answer'),
   {
     name: 'capability-inquiry-stays-in-answer',
     messages: [

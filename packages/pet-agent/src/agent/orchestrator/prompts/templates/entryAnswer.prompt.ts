@@ -8,9 +8,9 @@ export const ENTRY_ANSWER_SYSTEM_PROMPT = definePromptTemplate<{ introduction: s
 
 <supervisor_snapshot> is the record of saved work. Conversation history explains what the user is referring to. Choose the route as follows:
 
-- delegate_once: the request needs one independent piece of work.
+- delegate_once: Delegate a simple, self-contained task to the Supervisor.
 - plan_request: a new request needs a plan with several work items.
-- continue: the user is resuming an unfinished item shown in the snapshot. Omit goal to keep the saved goal. If the user adjusts the scope while resuming, send the complete updated goal.
+- continue: Resume unfinished work the user refers back to. Omit goal to keep the saved goal. If the user adjusts the scope while resuming, send the complete updated goal.
 
 ## Understanding execution evidence
 

@@ -191,18 +191,22 @@ test('fresh run preserves Root facts without inheriting Supervisor work or dedup
     && message.tool_calls?.some((call) => call.name === 'delegate_capability')), true);
 });
 
-test('Entry delegates independent work through Supervisor and can then continue the original parked Plan', async () => {
+test('Entry answers from a parked Plan, performs a separate lookup, and resumes the same pending item', async () => {
   const goal = 'Inspect the repository and verify its package configuration.';
   const remaining = { capability: 'general', objective: 'Verify the package configuration.' };
-  const onceRequest = 'Before continuing, what is the documented local test command?';
+  const inspectionEvidence = 'The repository uses npm workspaces.';
+  const historyQuestion = 'Which workspace layout did the repository inspection find?';
+  const onceRequest = 'Look up the documented local test command in the README.';
   const onceObjective = 'Find the documented local test command.';
   const independent = { capability: 'general', objective: 'Read the local test command in the README.' };
   const briefing = 'Use the README as evidence and report the exact command.';
   const onceReply = 'The README documents npm test.';
   const entry = new ScriptedModel([
     call('plan_request', { goal }, 'start-plan'),
+    new AIMessage(inspectionEvidence),
     call('delegate_once', { objective: onceObjective }, 'entry-once'),
     call('continue', {}, 'continue-plan'),
+    call('continue', {}, 'resume-package-verification'),
   ]);
   const supervisor = new ScriptedModel([
     [call('submit_work', { source: 'plan', tasks: [task, remaining] }, 'submit-old-plan'),
@@ -215,10 +219,14 @@ test('Entry delegates independent work through Supervisor and can then continue 
     call('delegate_capability', {}, 'execute-remaining-plan'),
     [call('review_current', { completed: true, reason: 'The package configuration is verified.' }, 'accept-package'),
       new AIMessage('The original plan is complete.')],
+    call('delegate_capability', {}, 'verify-package-against-original-plan'),
+    [call('review_current', { completed: true, reason: 'The package configuration is verified.' }, 'accept-package-verification'),
+      new AIMessage('The original plan is complete.')],
   ]);
   const executor = new ScriptedModel([
-    new AIMessage('Repository inspection evidence.'),
+    new AIMessage(inspectionEvidence),
     new AIMessage('The README lists npm test.'),
+    new AIMessage('Package configuration verified.'),
     new AIMessage('Package configuration verified.'),
   ]);
   const runner = createRunSupervisorAgent({ model: supervisor });
@@ -235,6 +243,15 @@ test('Entry delegates independent work through Supervisor and can then continue 
   const original = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(goal)]), options);
   const parked = structuredClone(original.runSupervisorState);
   assert.deepEqual(parked.plan.map(item => item.status), ['completed', 'pending']);
+  const historyReply = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(historyQuestion)]), options);
+  const priorReceipt = entry.modelTurns[1].find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'inspect-old-plan');
+  assert.ok(ToolMessage.isInstance(priorReceipt));
+  assert.equal(JSON.parse(priorReceipt.text).delivery.text, inspectionEvidence);
+  assert.equal(historyReply.messages.at(-1)?.text, inspectionEvidence);
+  assert.deepEqual(historyReply.runSupervisorState, parked);
+  assert.equal(historyReply.runIterationCount, 0);
+  assert.equal(decisions.length, 2);
+  assert.equal(executor.inputs.length, 1);
 
   await graph.invoke(buildOrchestratorRunInput([new HumanMessage(onceRequest)]), {
     ...options, interruptBefore: ['capability'],
@@ -280,17 +297,28 @@ test('Entry delegates independent work through Supervisor and can then continue 
     source: 'independent', delivery: 'The README lists npm test.' }]);
   assertFirstExecutionEvidence(supervisor.inputs[3], once.messages.filter(message => getAgentMessageMetadata(message).runId === once.runId));
 
-  const continued = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Continue the original plan.')]), options);
   assert.deepEqual(decisions.map(({ mode, work }) => [mode, work]), [
-    ['entry', 'plan'], ['boundary', 'plan'], ['entry', 'once'], ['boundary', 'once'], ['boundary', 'plan'], ['boundary', 'plan'],
+    ['entry', 'plan'], ['boundary', 'plan'], ['entry', 'once'], ['boundary', 'once'],
   ]);
-  assert.deepEqual(decisions[4].state, { ...parked, runId: continued.runId });
-  assert.deepEqual(readCapabilityExecutions(continued.messages).filter(({ metadata }) => metadata.runId === continued.runId)
-    .map(({ call, execution, source }) => [call.id, execution.workItemId, source]),
-  [['execute-remaining-plan', parked.plan[1].id, 'plan']]);
-  assert.deepEqual(continued.runSupervisorState, { ...parked, runId: continued.runId,
-    plan: [parked.plan[0], { ...parked.plan[1], status: 'completed' }] });
-  assert.equal(continued.messages.at(-1)?.text, 'The original plan is complete.');
+  const checkpointId = (await graph.getState(options)).config.configurable?.checkpoint_id;
+  assert.ok(checkpointId);
+  for (const [message, callId] of [
+    ['Continue the original plan.', 'execute-remaining-plan'],
+    ['You looked through the repository. Can you check the package settings we left for later?', 'verify-package-against-original-plan'],
+  ]) {
+    const turn: number = decisions.length;
+    const continued = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(message)]), {
+      configurable: { ...options.configurable, checkpoint_id: checkpointId },
+    });
+    assert.deepEqual(decisions.slice(turn).map(({ mode, work }) => [mode, work]), [['boundary', 'plan'], ['boundary', 'plan']]);
+    assert.deepEqual(decisions[turn].state, { ...parked, runId: continued.runId });
+    assert.deepEqual(readCapabilityExecutions(continued.messages).filter(({ metadata }) => metadata.runId === continued.runId)
+      .map(({ call, execution, source }) => [call.id, execution.workItemId, source]),
+    [[callId, parked.plan[1].id, 'plan']]);
+    assert.deepEqual(continued.runSupervisorState, { ...parked, runId: continued.runId,
+      plan: [parked.plan[0], { ...parked.plan[1], status: 'completed' }] });
+    assert.equal(continued.messages.at(-1)?.text, 'The original plan is complete.');
+  }
 });
 
 test('Once retries the returned item after an incomplete review and stops after acceptance', async () => {

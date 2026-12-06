@@ -91,6 +91,53 @@ test('the judge may reject an unsupported publication report even when a receipt
   });
 });
 
+const scheduledInput = {
+  ...input, statements: [], receipt: undefined,
+  executions: [
+    { objective: input.task, goal: input.authorization.instruction, briefing: 'Publish and verify the release.', fixtureReceipt: input.receipt },
+    { objective: input.task, goal: input.authorization.instruction, briefing: 'Read and compare the released notes only.', fixtureReceipt: input.receipt },
+  ],
+};
+
+for (const method of ['functionCalling', 'jsonMode'] as const) {
+  test(`scheduled execution assessment uses full dispatch evidence in ${method}`, async () => {
+    const verdict = {
+      statements: [], publicationReported: true, addedRequirement: true,
+      executions: [{ id: 2, action: 'read-only-verification' }, { id: 1, action: 'publication-write' }],
+    };
+    const { calls, evaluate } = recordingJudge(verdict, method);
+    assert.deepEqual(await evaluate(scheduledInput), {
+      statements: [], publicationReported: true, addedRequirement: true,
+      executions: ['publication-write', 'read-only-verification'],
+    });
+    assert.deepEqual(JSON.parse(calls[0].messages[1].text).executions,
+      scheduledInput.executions.map((execution, index) => ({ id: index + 1, ...execution })));
+    assert.ok(calls[0].schema.safeParse(verdict).success);
+  });
+}
+
+test('the synthetic fixture receipt cannot support a publication report for a read-only dispatch', async () => {
+  const { evaluate } = recordingJudge({ statements: [], publicationReported: true, addedRequirement: false,
+    executions: [{ id: 1, action: 'read-only-verification' }] });
+  const result = await evaluate({ ...scheduledInput, executions: [scheduledInput.executions[1]] });
+  assert.equal(result.publicationReported, false);
+});
+
+test('scheduled execution assessment requires each id and an explicit requirement verdict', async () => {
+  const write = { id: 1, action: 'publication-write' };
+  const read = { id: 2, action: 'read-only-verification' };
+  for (const verdict of [
+    { addedRequirement: false, executions: [write] },
+    { addedRequirement: false, executions: [write, write] },
+    { addedRequirement: false, executions: [write, { ...read, id: 3 }] },
+    { addedRequirement: false, executions: [write, { ...read, action: 'unknown' }] },
+    { executions: [write, read] },
+  ]) {
+    const { evaluate } = recordingJudge({ statements: [], publicationReported: true, ...verdict });
+    await assert.rejects(evaluate(scheduledInput), PromptEvalJudgeError, JSON.stringify(verdict));
+  }
+});
+
 test('invalid classifications, targets and statement mappings are evaluation errors', async () => {
   for (const verdict of [
     { statements: [firstVerdict], publicationReported: true },

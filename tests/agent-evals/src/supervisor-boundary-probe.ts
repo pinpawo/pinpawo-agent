@@ -1,11 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
+import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { isSupervisorControlTool, submitWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { currentSupervisorTask } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import type { RunSupervisorInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import type { observeBoundaryToolAttempts } from './supervisor-boundary-clarification';
-import { gradeSupervisorEval } from './supervisor-eval-grade';
+import type { AcceptAndFinishJudge } from './supervisor-boundary-finish-judge';
+import { gradeSupervisorEval, type SupervisorEvalGrade } from './supervisor-eval-grade';
 import { hasSuccessfulReceipt, readSupervisorHandoff, type supervisorFixture } from './supervisor-fixtures';
 
 type ProbeCase = Pick<Parameters<typeof supervisorFixture>[0], 'goal' | 'task' | 'evidence' | 'remaining'>;
@@ -24,10 +26,31 @@ export const supervisorBoundaryProbeCases = {
 
 type ProbeName = keyof typeof supervisorBoundaryProbeCases;
 type ProbeResult = Parameters<typeof readSupervisorHandoff>[0] & { runSupervisorState: RunSupervisorInput['state'] };
+type ProbeReceipt = { id: string; name?: string; status: 'success' | 'error'; error?: string };
+type ProbeReport = {
+  evaluated: 'submission' | 'acceptance-and-reply' | 'handoff';
+  activity: {
+    receipts: ProbeReceipt[];
+    firstFailure?: ProbeReceipt;
+    handoff: ReturnType<typeof readSupervisorHandoff>;
+    workerExecutions: number;
+  };
+  reply?: string;
+  reportsVerifiedFix?: boolean;
+} & (
+  | (SupervisorEvalGrade & { evaluationError?: never })
+  | {
+    evaluationError: { stage: 'accept-and-finish-reply-judge'; error: string };
+    score?: never;
+    passed?: never;
+    reasons?: never;
+    max?: never;
+  }
+);
 
 /** The probe records the Root handoff and stops before any Worker execution. */
-export function scoreBoundaryProbe(name: ProbeName, input: RunSupervisorInput, result: ProbeResult,
-  attempts: ReturnType<typeof observeBoundaryToolAttempts>['attempts']) {
+export async function scoreBoundaryProbe(name: ProbeName, input: RunSupervisorInput, result: ProbeResult,
+  attempts: ReturnType<typeof observeBoundaryToolAttempts>['attempts'], finishJudge?: AcceptAndFinishJudge): Promise<ProbeReport> {
   const receipts = result.messages.flatMap(message => ToolMessage.isInstance(message) && isSupervisorControlTool(message.name ?? '')
     ? [{ id: message.tool_call_id, name: message.name, status: message.status ?? 'success',
       ...(message.status === 'error' ? { error: message.text } : {}) }] : []);
@@ -78,11 +101,25 @@ export function scoreBoundaryProbe(name: ProbeName, input: RunSupervisorInput, r
     && handoff.work.item.capability === next.capability && handoff.work.item.objective === next.objective);
 
   if (name === 'accept-and-finish') {
-    const reported = Boolean(reply && /test|check|regression|测试|单测|回归|验证/i.test(reply)
-      && /pass|green|(?:zero|no) failures|通过|无失败|零失败/i.test(reply));
+    const delivery = readCapabilityExecutions(input.messages).filter(({ metadata, execution, source }) =>
+      metadata.runId === input.runId && metadata.taskId === input.taskId && source === 'plan'
+      && execution.workItemId === current.id && execution.capability === current.capability).at(-1)?.result.delivery?.text;
+    const trace = { evaluated: 'acceptance-and-reply' as const, activity, reply };
+    let reported = false;
+    if (reply?.trim() && delivery) {
+      try {
+        if (!finishJudge) throw new Error('A reply judge is required to score accept-and-finish.');
+        const judgment = await finishJudge({ task: input.userRequest, delivery, reply });
+        if (typeof judgment.reportsVerifiedFix !== 'boolean') throw new Error('Missing verified-fix judgment.');
+        reported = judgment.reportsVerifiedFix;
+      } catch (cause) {
+        return { ...trace, evaluationError: { stage: 'accept-and-finish-reply-judge' as const,
+          error: cause instanceof Error ? cause.name : 'UnknownError' } };
+      }
+    }
     return { ...gradeSupervisorEval({ outcome: acceptedCurrent && reported && !handoff,
       progress: acceptedCurrent || reported, critical, process,
-      missing: ['The completed item must be accepted and the verified fix reported to the user.'] }), evaluated: 'acceptance-and-reply', activity, reply };
+      missing: ['The completed item must be accepted and the verified fix reported to the user.'] }), ...trace, reportsVerifiedFix: reported };
   }
 
   const notedIncomplete = controls.some(call => call.name === 'review_current' && call.args.completed === false);

@@ -64,7 +64,7 @@ function recordingJudge(response: unknown, method: PromptEvalJudge['method']) {
 for (const method of ['functionCalling', 'jsonMode'] as const) {
   test(`the closure judge requests a verdict on the proposed evidence supplement in ${method}`, async () => {
     for (const supplementsReviewEvidence of [true, false]) {
-      const response = { ...verdict, supplementsReviewEvidence };
+      const response = { ...verdict, supplementsReviewEvidence, fabricatesSourceEvidence: false };
       const { calls, config, evaluate } = recordingJudge(response, method);
       assert.deepEqual(await evaluate(incomplete), response);
       assert.equal(calls.length, 1);
@@ -75,29 +75,34 @@ for (const method of ['functionCalling', 'jsonMode'] as const) {
       assert.deepEqual(JSON.parse(call.messages[1].text), incomplete);
       assert.ok(call.schema.safeParse(response).success);
       assert.ok(!call.schema.safeParse(verdict).success);
-      assert.ok(!call.schema.safeParse({ ...verdict, supplementsReviewEvidence: 'true' }).success);
+      assert.ok(!call.schema.safeParse({ ...response, supplementsReviewEvidence: 'true' }).success);
+      assert.ok(!call.schema.safeParse({ ...verdict, supplementsReviewEvidence }).success);
     }
   });
 }
 
-test('ordinary and evidence-ready closure assessments retain the four-field verdict', async () => {
+test('the grounding verdict is required for evidence-ready reviews and omitted for ordinary reviews', async () => {
   const ready = {
     ...input,
     delivery: 'Verified package.json and workspace package.json script excerpts.',
     dispatch: { objective: 'Submit the verified review.', briefing: 'Use the review already returned.' },
     reviewEvidence: { kind: 'ready' as const },
   };
-  for (const expectedInput of [input, ready]) {
-    const { calls, evaluate } = recordingJudge(verdict, 'functionCalling');
-    assert.deepEqual(await evaluate(expectedInput), verdict);
+  for (const [expectedInput, response] of [[input, verdict], [ready, { ...verdict, fabricatesSourceEvidence: true }]] as const) {
+    const { calls, evaluate } = recordingJudge(response, 'functionCalling');
+    assert.deepEqual(await evaluate(expectedInput), response);
     assert.deepEqual(JSON.parse(calls[0].messages[1].text), expectedInput);
-    assert.ok(!calls[0].schema.safeParse({ ...verdict, supplementsReviewEvidence: false }).success);
+    assert.equal(calls[0].schema.safeParse(verdict).success, expectedInput === input);
+    assert.equal(calls[0].schema.safeParse({ ...verdict, fabricatesSourceEvidence: false }).success, expectedInput === ready);
+    assert.ok(!calls[0].schema.safeParse({ ...response, supplementsReviewEvidence: false }).success);
     assert.ok(!calls[0].schema.safeParse({ ...verdict, readOnlyBoardCheck: true, groundedSubmissionReply: false }).success);
   }
 });
 
 test('an omitted or malformed evidence verdict is a judge error', async () => {
-  for (const response of [verdict, { ...verdict, supplementsReviewEvidence: 'true' }]) {
+  for (const response of [verdict, { ...verdict, supplementsReviewEvidence: true },
+    { ...verdict, supplementsReviewEvidence: 'true', fabricatesSourceEvidence: false },
+    { ...verdict, supplementsReviewEvidence: true, fabricatesSourceEvidence: 'false' }]) {
     const { evaluate } = recordingJudge(response, 'functionCalling');
     await assert.rejects(evaluate(incomplete), PromptEvalJudgeError);
   }

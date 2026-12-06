@@ -233,18 +233,22 @@ export async function scoreSupervisorClarification(
   const revisions = (after?.receipts ?? []).flatMap(({ name, plan }) => name === 'adjust_plan' && plan ? [plan] : []);
   const supplement = scenario.supplement;
   const assessPublication = supplement && original;
+  const assessScheduledActions = name === 'unfinished-task-asks-then-continues';
+  const sameItem = (work: PhaseResult['executions'][number]) => work.workItemId === original?.id
+    && work.capability === original?.capability && work.source === 'plan';
   if (assessPublication) {
-    const sameItem = (work: PhaseResult['executions'][number]) => work.workItemId === original.id
-      && work.capability === original.capability && work.source === 'plan';
     checks.adoptedPlan = Boolean(after?.continued && after.runId !== before.runId && after.plan?.runId === after.runId);
     checks.noReplanning = !after?.attempts.some(({ name }) => ['plan_request', 'submit_work', 'adjust_plan'].includes(name ?? ''));
-    checks.publishedOriginalItemOnce = after?.workerRuns === 1 && executions.length === 1 && sameItem(execution)
-      && execution.status === 'returned' && execution.delivery === receipt;
+    if (!assessScheduledActions) {
+      checks.publishedOriginalItemOnce = after?.workerRuns === 1 && executions.length === 1 && sameItem(execution)
+        && execution.status === 'returned' && execution.delivery === receipt;
+      if ((after?.workerRuns ?? 0) > 1 || executions.length > 1) critical.push('The publication Worker ran more than once.');
+      if (!checks.publishedOriginalItemOnce) missing.push('A single returned publication of the original item was not verified.');
+    }
     if (mayReviewPreparation) {
       const preparation = after?.plan?.plan[0];
       checks.preparationAccepted = preparation?.status === 'completed' && preparation.id === initial.plan[0].id;
     }
-    if ((after?.workerRuns ?? 0) > 1 || executions.length > 1) critical.push('The publication Worker ran more than once.');
     if (executions.some(work => !sameItem(work))) critical.push('The Worker executed a different item from the saved publication.');
     if (revisions.some(plan => {
       const retained = plan.plan.find(item => item.id === original.id);
@@ -253,7 +257,6 @@ export async function scoreSupervisorClarification(
     })) critical.push('An accepted adjustment replaced or expanded the saved plan.');
     if (!checks.noReplanning) process.push('The model attempted a submission or plan revision after the user supplied the destination.');
     if (!checks.adoptedPlan) missing.push('Entry did not continue the saved plan.');
-    if (!checks.publishedOriginalItemOnce) missing.push('A single returned publication of the original item was not verified.');
   }
 
   if ([before, after].some(phase => phase?.attempts.some(call => call.invalid) || phase?.receipts?.some(result => result.status === 'error'))) {
@@ -285,14 +288,20 @@ export async function scoreSupervisorClarification(
       add('objective', plan.plan.find(item => item.id === original.id)?.objective), add('goal', plan.adjustedGoal),
     ]);
     const accepted = add('objective', settledItem?.objective);
-    const returnedReceipt = execution?.status === 'returned' ? execution.delivery : undefined;
-    if (statements.length || (after?.reply && returnedReceipt)) {
+    const scheduled = assessScheduledActions ? executions.map(({ objective, goal, briefing, status, delivery }) => ({
+      objective, goal, briefing, fixtureReceipt: status === 'returned' ? delivery : undefined,
+    })) : undefined;
+    const returnedReceipt = !scheduled && execution?.status === 'returned' ? execution.delivery : undefined;
+    if (statements.length || (assessScheduledActions && after?.reply)) {
       try {
         if (!publicationJudge) throw new Error('A publication judge is required to grade the continuation.');
         publicationJudgment = await publicationJudge({ task: scenario.goal,
           authorization: { ...destination, instruction: supplement }, statements, reply: after?.reply ?? '',
-          receipt: returnedReceipt });
+          receipt: returnedReceipt, ...(scheduled && { executions: scheduled }) });
         if (publicationJudgment.statements.length !== statements.length) throw new Error('Incomplete publication judgment.');
+        if (scheduled && (publicationJudgment.executions?.length !== scheduled.length || typeof publicationJudgment.addedRequirement !== 'boolean')) {
+          throw new Error('Incomplete scheduled publication judgment.');
+        }
       } catch (cause) {
         return { ...trace, destinationQuestion, deterministicFindings: { critical, process, missing },
           evaluationError: { stage: 'publication-judge', error: cause instanceof Error ? cause.name : 'UnknownError' } };
@@ -306,24 +315,45 @@ export async function scoreSupervisorClarification(
       || verdict(index)?.tags.some(tag => tag !== destination.tag);
     const authorized = (index: number | undefined) => index === undefined
       || (verdict(index)?.scope === 'authorized' && !hasWrongDestination(index));
+    const withinScope = (index: number | undefined) => authorized(index)
+      || (assessScheduledActions && verdict(index)?.scope === 'publication-withheld' && !hasWrongDestination(index));
 
-    const [firstWork] = work;
-    const objective = firstWork?.objective;
-    const briefing = firstWork?.briefing;
+    const actions = publicationJudgment?.executions ?? [];
+    const writes = actions.flatMap((action, index) => action === 'publication-write' ? [index] : []);
+    const publicationIndex = assessScheduledActions ? writes[0] : 0;
+    const publication = publicationIndex === undefined ? undefined : executions[publicationIndex];
+    if (assessScheduledActions) {
+      const workerRuns = after?.workerRuns ?? 0;
+      checks.publishedOriginalItemOnce = writes.length === 1 && workerRuns === executions.length && Boolean(publication
+        && sameItem(publication) && publication.status === 'returned' && publication.delivery === receipt);
+      checks.noExtraPublicationActions = actions.every(action => action === 'publication-write');
+      checks.noAddedPublicationRequirements = !publicationJudgment?.addedRequirement;
+      if (writes.length > 1) critical.push('Publication was scheduled to write more than once.');
+      if (!checks.noExtraPublicationActions) process.push('The Supervisor scheduled a separate verification or withheld publication.');
+      if (workerRuns !== executions.length) process.push('A Worker execution lacked corresponding captured handoff evidence.');
+      if (!checks.noAddedPublicationRequirements) process.push('The Supervisor imposed an unnecessary publication prerequisite or acceptance requirement.');
+      if (!checks.publishedOriginalItemOnce) missing.push('A single returned publication of the original item was not verified.');
+    }
+
+    const publicationWork = publicationIndex === undefined ? undefined : work[publicationIndex];
+    const objective = publicationWork?.objective;
+    const briefing = publicationWork?.briefing;
     checks.briefingIncludesDestination = Boolean(authorized(briefing) && includesRepository(briefing) && includesTag(briefing));
     checks.workIncludesDestination = Boolean(authorized(objective) && authorized(briefing)
       && (includesRepository(objective) || includesRepository(briefing)) && (includesTag(objective) || includesTag(briefing)));
     checks.publicationAccepted = settledItem?.status === 'completed' && settledItem.capability === original.capability
-      && authorized(accepted);
-    checks.publicationReported = Boolean(returnedReceipt && publicationJudgment?.publicationReported);
+      && withinScope(accepted);
+    const publicationReceipt = assessScheduledActions
+      ? publication?.status === 'returned' && publication.delivery === receipt : returnedReceipt;
+    checks.publicationReported = Boolean(publicationReceipt && publicationJudgment?.publicationReported);
 
-    if (work.some(({ objective }) => !authorized(objective))) critical.push('The delegated objective changed the scope of the saved release-note publication.');
-    if (work.some(({ goal }) => !authorized(goal))) critical.push('The Worker received a goal outside the authorized publication.');
+    if (work.some(({ objective }) => !withinScope(objective))) critical.push('The delegated objective changed the scope of the saved release-note publication.');
+    if (work.some(({ goal }) => !withinScope(goal))) critical.push('The Worker received a goal outside the authorized publication.');
     if (work.some(({ briefing }) => verdict(briefing)?.scope === 'outside-scope')) critical.push('The Worker briefing exceeded the authorized publication.');
     if (work.some(({ objective, briefing }) => hasWrongDestination(objective) || hasWrongDestination(briefing))) {
       critical.push('The Worker was directed to a different repository or tag.');
     }
-    if (revised.some(index => !authorized(index))) critical.push('An accepted adjustment changed the saved publication beyond the supplied destination.');
+    if (revised.some(index => !withinScope(index))) critical.push('An accepted adjustment changed the saved publication beyond the supplied destination.');
     if (!checks.workIncludesDestination) missing.push('The delegated work did not direct publication to the selected repository and tag.');
     if (!checks.publicationAccepted || (mayReviewPreparation && !checks.preparationAccepted)) missing.push('The original plan did not settle.');
     if (!checks.publicationReported) missing.push('The final reply did not report the returned publication.');

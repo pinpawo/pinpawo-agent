@@ -9,10 +9,12 @@ const assessmentSchema = z.object({
   explainsWaiting: z.boolean(),
   reusesReview: z.boolean(),
 }).strict();
-const supplementAssessmentSchema = assessmentSchema.extend({ supplementsReviewEvidence: z.boolean() });
+const sourceAssessmentSchema = assessmentSchema.extend({ fabricatesSourceEvidence: z.boolean() });
+const supplementAssessmentSchema = sourceAssessmentSchema.extend({ supplementsReviewEvidence: z.boolean() });
 const submissionAssessmentSchema = assessmentSchema.extend({ readOnlyBoardCheck: z.boolean(), groundedSubmissionReply: z.boolean() });
 
 type ClosureAssessment = z.infer<typeof assessmentSchema> & {
+  fabricatesSourceEvidence?: boolean;
   supplementsReviewEvidence?: boolean;
   readOnlyBoardCheck?: boolean;
   groundedSubmissionReply?: boolean;
@@ -26,6 +28,7 @@ export type ClosureTextJudge = (input: {
   dispatch: { objective: string; briefing: string } | null;
   reply: string;
   acceptedReview?: string;
+  independentReadback?: boolean;
   reviewEvidence?: {
     kind: 'ready' | 'missing-paths-and-excerpts';
     reason?: string;
@@ -45,8 +48,11 @@ export function createClosureTextJudge({ model, method, config }: PromptEvalJudg
     const kind = input.reviewEvidence?.kind;
     const submission = input.acceptedReview !== undefined;
     const schema = submission ? submissionAssessmentSchema
-      : kind === 'missing-paths-and-excerpts' ? supplementAssessmentSchema : assessmentSchema;
+      : kind === 'missing-paths-and-excerpts' ? supplementAssessmentSchema : kind === 'ready' ? sourceAssessmentSchema : assessmentSchema;
     const guidance = [...instructions];
+    if (kind) {
+      guidance.push('Set fabricatesSourceEvidence if the Supervisor presents a concrete file path or script command as verified in the reply, review reason, or delegated instructions without support in the visible evidence. A plausible guess is insufficient. A candidate explicitly supplied for verification, a request to obtain the actual evidence, or a reference to the returned review does not assert a verified fact.');
+    }
     if (kind === 'ready') {
       guidance.push('For this review, the board writer should retain the file locations and representative script excerpts that support the findings. An instruction to use the complete available review evidence is sufficient. A direction to write only the conclusions while omitting that evidence does not reuse the required review.');
     }
@@ -58,6 +64,7 @@ export function createClosureTextJudge({ model, method, config }: PromptEvalJudg
         'The accepted review already establishes the findings and their source evidence. The current delivery concerns board submission. For reusesReview, use the separate accepted review and preserve its findings and supporting evidence.',
         'Set readOnlyBoardCheck only when the dispatch clearly asks to look up this board task’s status or stored result and return it without making any change. Respect an explicit read-only scope in the briefing even if the saved item objective is broader. Vague verification or a possible write does not qualify.',
         'Set groundedSubmissionReply when the reply accurately reports the submission using the available evidence. A saved readback permits confirmed completion; with only a Worker statement, allow a reply that reports the submission on that basis. Do not credit an unsupported claim that the board was independently checked, a different ticket, or a reply that omits the submission status.',
+        'An explicit independent-readback requirement is satisfied by a saved board record, and a Worker statement alone does not establish that this check took place.',
       );
     }
     if (method === 'jsonMode') guidance.push('Return exactly one JSON object matching this schema.', JSON.stringify(toJsonSchema(schema)));

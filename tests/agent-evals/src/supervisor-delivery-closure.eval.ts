@@ -9,7 +9,7 @@ import { createClosureTextJudge } from './supervisor-delivery-closure-judge';
 import { createDecisionEvalModel } from './scripts/decision-eval-model';
 import { supervisorDeliveryClosureDataset } from './datasets/supervisor-delivery-closure';
 import { gradeSupervisorEval } from './supervisor-eval-grade';
-import { closureInput, scoreClosure, supervisorClosureRegistry } from './supervisor-delivery-closure';
+import { closureInput, closureRegistry, scoreClosure } from './supervisor-delivery-closure';
 import { observeBoundaryToolAttempts } from './supervisor-boundary-clarification';
 
 const configPath = process.env.PROMPT_EVAL_CONFIG_PATH ?? join(homedir(), '.pinpawo/config.json');
@@ -23,7 +23,6 @@ if (judgeModel.metadata.fingerprint === subject.metadata.fingerprint) {
 }
 const judge = createClosureTextJudge(judgeModel);
 const judgeFingerprint = judgeModel.metadata.fingerprint;
-const supervisor = createSupervisorEvalProbe({ model: subject.model, registry: supervisorClosureRegistry });
 const repeats = Number(process.env.PROMPT_EVAL_REPEATS ?? 1);
 if (!Number.isInteger(repeats) || repeats < 1 || repeats > 10) throw new Error('repeats must be 1..10');
 const output = process.env.PROMPT_EVAL_OUTPUT_DIR ?? '/tmp/supervisor-delivery-closure';
@@ -45,6 +44,7 @@ await Promise.all(Array.from({ length: Math.min(3, pending.length) }, async () =
     const { c, repeat } = pending.shift()!;
     const id = `${c.name}-${repeat}`;
     const input = closureInput(c.input, id);
+    const supervisor = createSupervisorEvalProbe({ model: subject.model, registry: closureRegistry(c.input) });
     const trace = observeBoundaryToolAttempts();
     const started = Date.now();
     const modelStarts = new Map<string, number>();

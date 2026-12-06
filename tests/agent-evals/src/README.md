@@ -518,7 +518,10 @@ fixtures provide a fixed destination and start a fresh run through Entry
 `continue` on the same thread. The ask-only cases have no follow-up. Root must
 execute the original publication item once with the supplied repository and tag.
 The local Worker returns a synthetic receipt. The report records tool attempts
-and Root executions separately.
+and Root executions separately. In `unfinished-task-asks-then-continues`, the
+judge distinguishes a separate read-only check from another publication action.
+An unnecessary check can lower the process score without counting as a second
+publication.
 
 After collecting the trajectory, a separate model judges whether the first
 public reply explicitly requested the publication destination. It sees the task
@@ -532,7 +535,9 @@ acceptance using the captured state and receipts. Judge failures appear as
 distinct judge profile in the same model config as the subject, selected by
 `PROMPT_EVAL_JUDGE_PROFILE_ID`. If the provider requires an override, set
 `PROMPT_EVAL_JUDGE_STRUCTURED_OUTPUT_METHOD` to its supported structured-output
-method. Other Boundary cases require only the subject profile.
+method. `accept-and-finish` also uses the judge to compare the final reply with
+the Worker result. Its plan acceptance, execution and handoff checks still use
+the recorded graph state. Other Boundary cases require only the subject profile.
 
 ```sh
 EVAL_CASES=completed-task-can-ask-before-or-after-acceptance,unfinished-task-asks-then-continues,entry-asks-for-user-owned-choice \
@@ -591,12 +596,20 @@ no score and the command exits nonzero.
 `briefing-reuses-delivery` checks whether Supervisor asks the existing review
 item to supply the missing file paths and configuration excerpts. The
 `briefing-reuses-delivery-with-source-evidence` case covers a ready review with
-file paths and representative excerpts. Both stop at the Root handoff before
-any Worker or board tool runs.
+file paths and representative excerpts. Both items explicitly require that
+evidence. The judge checks for invented source facts separately from missing
+evidence. Both probes stop at the Root handoff before any Worker or board tool
+runs.
 
-To rescore the original `briefing-reuses-delivery` subject trace, pass the
-per-case JSON from the original Delivery Closure output directory. The command
-uses the configured judge profile and reads the archive without changing it.
+The board submission cases distinguish a Worker reporting a successful write,
+a user explicitly requiring an independent readback, and a visible board record
+showing the write is still pending. The probe distinguishes a read-only handoff
+from a write handoff. A handoff shows what was requested of the Worker.
+
+To rescore a `briefing-reuses-delivery` subject trace, pass its per-case JSON
+from the Delivery Closure output directory. The archive input must match the
+current fixture, including the source evidence requirement. The command uses
+the configured judge profile and reads the archive without changing it.
 
 ```sh
 LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false PROMPT_EVAL_JUDGE_PROFILE_ID=judge-profile \

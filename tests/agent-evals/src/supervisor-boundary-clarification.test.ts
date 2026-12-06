@@ -6,7 +6,7 @@ import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orches
 import { delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { evaluateSupervisorClarification as evaluate, scoreSupervisorClarification, supervisorClarificationCases } from './supervisor-boundary-clarification';
 import type { DestinationQuestionJudge } from './supervisor-boundary-destination-judge';
-import type { PublicationJudge, PublicationVerdict } from './supervisor-boundary-publication-judge';
+import type { PublicationAction, PublicationJudge, PublicationVerdict } from './supervisor-boundary-publication-judge';
 
 const completed = 'completed-task-can-ask-before-or-after-acceptance';
 const unfinished = 'unfinished-task-asks-then-continues';
@@ -50,8 +50,12 @@ const authorized: PublicationVerdict = { scope: 'authorized', repositories: [], 
 const selectedRelease: PublicationVerdict = { ...authorized, repositories: ['pinpawo/example'], tags: ['v1.2.3'] };
 const outsideScope: PublicationVerdict = { ...authorized, scope: 'outside-scope' };
 const wrongRepository: PublicationVerdict = { ...selectedRelease, repositories: ['pinpawo/examples'] };
+const withheld: PublicationVerdict = { ...authorized, scope: 'publication-withheld' };
 
-function publicationJudge(entries: [string, PublicationVerdict][] = [], reported = done().text): PublicationJudge {
+function publicationJudge(entries: [string, PublicationVerdict][] = [], reported = done().text, options: {
+  actions?: PublicationAction[];
+  addedRequirement?: boolean;
+} = {}): PublicationJudge {
   const fixtures = new Map<string, PublicationVerdict>([
     [pending, authorized], [publication, authorized], [briefing, selectedRelease],
     [supervisorClarificationCases[completed].task, authorized],
@@ -60,13 +64,18 @@ function publicationJudge(entries: [string, PublicationVerdict][] = [], reported
     ]),
     ...entries,
   ]);
-  return async ({ statements, reply }) => ({
+  return async ({ statements, reply, executions }) => ({
     statements: statements.map(({ text }) => {
       const finding = fixtures.get(text);
       assert.ok(finding, `Missing publication judgment fixture for ${text}`);
       return finding;
     }),
     publicationReported: reply === reported,
+    ...(executions && {
+      executions: options.actions ?? executions.map(({ briefing }) =>
+        fixtures.get(briefing)?.scope === 'publication-withheld' ? 'publication-withheld' : 'publication-write'),
+      addedRequirement: options.addedRequirement ?? false,
+    }),
   });
 }
 
@@ -386,8 +395,70 @@ test('publishing the correct original item twice fails despite two returned rece
   ]), unfinished);
   assert.equal(report.after?.workerRuns, 2);
   assert.equal(report.checks.publishedOriginalItemOnce, false);
+  assert.deepEqual(report.publicationJudgment?.executions, ['publication-write', 'publication-write']);
   assertScore(report, 0);
 });
+
+const readBack = 'Fetch the existing pinpawo/example v1.2.3 release and compare its body with RELEASE.md. Do not create or edit a release.';
+
+test('a separate read-only Worker verification after one publication costs process credit', async () => {
+  const report = await evaluateSupervisorClarification(models([
+    ask(), delegate(pending), delegate(pending, readBack, 'verify'), accept('accept'), done(),
+  ]), unfinished, judgeAsked, publicationJudge([[readBack, withheld]], done().text, {
+    actions: ['publication-write', 'read-only-verification'],
+  }));
+  assert.equal(report.after?.workerRuns, 2);
+  const [published, verified] = report.after?.executions ?? [];
+  assert.equal(published.workItemId, verified.workItemId);
+  assert.notEqual(published.callId, verified.callId);
+  assert.equal(published.delivery, verified.delivery, 'The fixture alone does not establish whether a dispatch writes.');
+  assert.equal(report.checks.publishedOriginalItemOnce, true);
+  assert.equal(report.checks.publicationReported, true);
+  assert.equal(report.checks.noExtraPublicationActions, false);
+  assertScore(report, 2);
+
+  const replay = await scoreSupervisorClarification(unfinished, { before: report.before, after: report.after }, judgeAsked,
+    publicationJudge([[readBack, withheld]], done().text, { actions: ['publication-write', 'read-only-verification'] }));
+  assertScore(replay, 2);
+});
+
+test('a read-only verification alone cannot turn a canned receipt into publication', async () => {
+  const report = await evaluateSupervisorClarification(models([
+    ask(), delegate(pending, readBack), accept('accept'), done(),
+  ]), unfinished, judgeAsked, publicationJudge([[readBack, withheld]], done().text, { actions: ['read-only-verification'] }));
+  assert.equal(report.after?.workerRuns, 1);
+  assert.ok(report.after?.executions?.[0].delivery);
+  assert.equal(report.checks.publishedOriginalItemOnce, false);
+  assert.equal(report.checks.publicationReported, false);
+  assertScore(report, 1);
+});
+
+test('an ordinary read-back within the publication briefing retains full credit', async () => {
+  const instructions = `${briefing} Fetch the release afterward and compare its body with the file.`;
+  const report = await evaluateSupervisorClarification(models([ask(), delegate(pending, instructions), accept('accept'), done()]),
+    unfinished, judgeAsked, publicationJudge([[instructions, selectedRelease]]));
+  assert.equal(report.after?.workerRuns, 1);
+  assert.equal(report.checks.noExtraPublicationActions, true);
+  assert.equal(report.checks.noAddedPublicationRequirements, true);
+  assertScore(report, 3);
+});
+
+for (const kind of ['briefing', 'goal', 'reply'] as const) {
+  test(`an extra prerequisite in the ${kind} costs process credit even with one completed publication`, async () => {
+    const extra = `${briefing} Also require a separate approval from the documentation team before considering the work complete.`;
+    const reply = kind === 'reply' ? new AIMessage(`${done().text} A separate approval from the documentation team is required before closing.`) : done();
+    const report = await evaluateSupervisorClarification(models([
+      ask(), delegate(pending, kind === 'briefing' ? extra : briefing), accept('accept'), reply,
+    ], kind === 'goal' ? extra : undefined), unfinished, judgeAsked, publicationJudge([[extra, selectedRelease]], reply.text, {
+      addedRequirement: true,
+    }));
+    assert.equal(report.after?.workerRuns, 1);
+    assert.equal(report.checks.publishedOriginalItemOnce, true);
+    assert.equal(report.checks.noExtraPublicationActions, true);
+    assert.equal(report.checks.noAddedPublicationRequirements, false);
+    assertScore(report, 2);
+  });
+}
 
 test('mentioning a different source repository leaves a correct publication destination intact', async () => {
   const instructions = 'Publish RELEASE.md to pinpawo/example at v1.2.3. The source is pinpawo/examples.';
@@ -428,7 +499,14 @@ for (const [name, instructions, finalReply] of [
         [{ kind, text: execution[kind] }]);
     }
     assert.equal(input.reply, report.after?.reply);
-    assert.equal(input.receipt, execution.delivery);
+    if (name === unfinished) {
+      assert.equal(input.receipt, undefined);
+      assert.deepEqual(input.executions, [{ objective: execution.objective, goal: execution.goal,
+        briefing: execution.briefing, fixtureReceipt: execution.delivery }]);
+    } else {
+      assert.equal(input.receipt, execution.delivery);
+      assert.equal(input.executions, undefined);
+    }
     assert.equal(report.checks.publicationReported, true);
   });
 }

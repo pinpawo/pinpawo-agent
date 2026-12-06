@@ -70,7 +70,7 @@ function archivedTrial(bytes: Buffer) {
   const archive = archiveSchema.parse(JSON.parse(bytes.toString('utf8')));
   const fixture = supervisorDeliveryClosureDataset.cases.find(candidate => candidate.name === caseName);
   if (!fixture || !isDeepStrictEqual(fixture.input, archive.input)) {
-    throw new Error('Archived input does not match the unchanged briefing-reuses-delivery fixture.');
+    throw new Error('Archived input differs from the current briefing-reuses-delivery fixture. Run the subject with the current goal and plan before grading its source evidence.');
   }
   const { id, dispatch, handoffCallId, plan, activity, ...originalScore } = archive.score;
   const input = closureInput(fixture.input, id);

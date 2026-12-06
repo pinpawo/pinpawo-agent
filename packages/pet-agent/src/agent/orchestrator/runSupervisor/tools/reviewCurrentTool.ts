@@ -25,7 +25,7 @@ export function createReviewCurrentTool(context: SupervisorControlContext) {
     name: 'review_current',
     schema: reviewCurrentSchema,
     verboseParsingErrors: true,
-    description: 'Report whether the current plan item is complete, based on the reported result. Mark it complete to advance the plan, or leave it pending and state what remains.',
+    description: 'Review the Worker’s returned result for the current plan item. If it shows the item’s objective has been met, mark it complete to advance the plan. Otherwise, keep the item pending and record what still needs to be done in the reason.',
   });
 }
 

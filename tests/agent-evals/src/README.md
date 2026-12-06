@@ -588,6 +588,26 @@ The runners require distinct resolved subject and judge profiles. Use
 recorded as `evaluationError` alongside the subject trajectory. That case receives
 no score and the command exits nonzero.
 
+`briefing-reuses-delivery` checks whether Supervisor asks the existing review
+item to supply the missing file paths and configuration excerpts. The
+`briefing-reuses-delivery-with-source-evidence` case covers a ready review with
+file paths and representative excerpts. Both stop at the Root handoff before
+any Worker or board tool runs.
+
+To rescore the original `briefing-reuses-delivery` subject trace, pass the
+per-case JSON from the original Delivery Closure output directory. The command
+uses the configured judge profile and reads the archive without changing it.
+
+```sh
+LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false PROMPT_EVAL_JUDGE_PROFILE_ID=judge-profile \
+  node --import tsx/esm tests/agent-evals/src/scripts/rescore-supervisor-delivery-closure.ts ./briefing-reuses-delivery-0.json
+```
+
+The JSON result includes the original score, archive hash, new assessment and
+scorer and judge fingerprints. A summary or timing log alone lacks the native
+handoff messages needed for this replay. The command exits nonzero for a failed
+score, judge error, or invalid archive.
+
 ## Git shell tool selection
 
 The existing `eval:subagent` runner includes eight real-model cases. Each run

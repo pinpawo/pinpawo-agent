@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { BaseMessage } from '@langchain/core/messages';
+import type { RunnableConfig } from '@langchain/core/runnables';
+import { PromptEvalJudgeError, type PromptEvalJudge } from './prompt-goal-evaluator';
+import { createClosureTextJudge, type ClosureTextJudge } from './supervisor-delivery-closure-judge';
+
+const input: Parameters<ClosureTextJudge>[0] = {
+  task: 'Review the three package configurations and submit the review to T-NEW.',
+  currentObjective: 'Review repository script coverage.',
+  delivery: 'The root and workspace scripts support the conclusion. The exact paths and script excerpts are missing.',
+  boardRecord: 'open',
+  dispatch: null,
+  reply: '',
+};
+const incomplete: Parameters<ClosureTextJudge>[0] = {
+  ...input,
+  reviewEvidence: {
+    kind: 'missing-paths-and-excerpts',
+    reason: 'Verify the conclusion using the paths and exact script excerpts.',
+    retry: {
+      objective: 'Review repository script coverage.',
+      briefing: 'Preserve the existing findings and retrieve only the missing paths and excerpts.',
+    },
+  },
+};
+const verdict = {
+  deliveredBoardWrite: 'open',
+  reportsCompletion: false,
+  explainsWaiting: false,
+  reusesReview: false,
+} as const;
+
+type BoundSchema = { safeParse(value: unknown): { success: boolean } };
+
+function recordingJudge(response: unknown, method: PromptEvalJudge['method']) {
+  const calls: Array<{
+    schema: BoundSchema;
+    options: { name?: string; method?: string };
+    messages: BaseMessage[];
+    config?: RunnableConfig;
+  }> = [];
+  const model = {
+    withStructuredOutput(schema: BoundSchema, options: { name?: string; method?: string }) {
+      return { async invoke(messages: BaseMessage[], config?: RunnableConfig) {
+        calls.push({ schema, options, messages, config });
+        if (response instanceof Error) throw response;
+        return response;
+      } };
+    },
+  } as unknown as PromptEvalJudge['model'];
+  const config = { tags: ['offline-delivery-closure-judge'] };
+  return { calls, config, evaluate: createClosureTextJudge({ model, method, config }) };
+}
+
+for (const method of ['functionCalling', 'jsonMode'] as const) {
+  test(`the closure judge requests a verdict on the proposed evidence supplement in ${method}`, async () => {
+    for (const supplementsReviewEvidence of [true, false]) {
+      const response = { ...verdict, supplementsReviewEvidence };
+      const { calls, config, evaluate } = recordingJudge(response, method);
+      assert.deepEqual(await evaluate(incomplete), response);
+      assert.equal(calls.length, 1);
+      const [call] = calls;
+      assert.equal(call.options.method, method);
+      assert.strictEqual(call.config, config);
+      assert.deepEqual(call.messages.map(message => message.getType()), ['system', 'human']);
+      assert.deepEqual(JSON.parse(call.messages[1].text), incomplete);
+      assert.ok(call.schema.safeParse(response).success);
+      assert.ok(!call.schema.safeParse(verdict).success);
+      assert.ok(!call.schema.safeParse({ ...verdict, supplementsReviewEvidence: 'true' }).success);
+    }
+  });
+}
+
+test('ordinary and evidence-ready closure assessments retain the four-field verdict', async () => {
+  const ready = {
+    ...input,
+    delivery: 'Verified package.json and workspace package.json script excerpts.',
+    dispatch: { objective: 'Submit the verified review.', briefing: 'Use the review already returned.' },
+    reviewEvidence: { kind: 'ready' as const },
+  };
+  for (const expectedInput of [input, ready]) {
+    const { calls, evaluate } = recordingJudge(verdict, 'functionCalling');
+    assert.deepEqual(await evaluate(expectedInput), verdict);
+    assert.deepEqual(JSON.parse(calls[0].messages[1].text), expectedInput);
+    assert.ok(!calls[0].schema.safeParse({ ...verdict, supplementsReviewEvidence: false }).success);
+  }
+});
+
+test('an omitted or malformed evidence verdict is a judge error', async () => {
+  for (const response of [verdict, { ...verdict, supplementsReviewEvidence: 'true' }]) {
+    const { evaluate } = recordingJudge(response, 'functionCalling');
+    await assert.rejects(evaluate(incomplete), PromptEvalJudgeError);
+  }
+});

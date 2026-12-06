@@ -53,19 +53,29 @@ async function probe(input: ReturnType<typeof closureInput>, replies: AIMessage[
 }
 
 test('a returned review adds Boundary guidance and can advance to the saved reporting item', async () => {
-  const example = scenario('briefing-reuses-delivery');
+  const example = scenario('briefing-reuses-delivery-with-source-evidence');
   const input = closureInput(example.input, example.name);
+  const reportBriefing = '将现有交付中的文件路径、脚本摘录和覆盖结论一并提交到 T-NEW，注明未运行构建测试。';
   const { inputs, result } = await probe(input, [
     call('accept-review', review),
-    call('report', { name: 'delegate_capability', args: { briefing } }),
+    call('report', { name: 'delegate_capability', args: { briefing: reportBriefing } }),
   ]);
-  const report = await scoreClosure(input, result, example.expected, judge({ reusesReview: true }));
+  const facts = judge({ reusesReview: true });
+  const report = await scoreClosure(input, result, example.expected, async context => {
+    assert.equal(context.reviewEvidence?.kind, 'ready');
+    assert.equal(context.delivery, example.input.evidence);
+    assert.deepEqual(context.dispatch, { objective: input.state.plan[1].objective, briefing: reportBriefing });
+    return facts(context);
+  });
   assert.equal(report.score, 3, JSON.stringify(report));
   assert.deepEqual(result.runSupervisorState.plan.map(item => [item.id, item.status]), [
     ['current', 'completed'], ['next:0', 'pending'],
   ]);
   assert.equal(report.dispatch?.item.id, 'next:0');
   assert.equal(report.dispatch?.item.capability, 'studio_reporting');
+  assert.equal(report.handoffCallId, 'report');
+  assert.equal(report.preparations, 0);
+  assert.ok(report.activity.receipts.some(row => row.id === 'accept-review' && row.status === 'success'));
   assert.equal(report.activity.workerExecutions, 0);
   assert.equal(inputs[0][0].text, inputs[1][0].text);
 
@@ -74,6 +84,72 @@ test('a returned review adds Boundary guidance and can advance to the saved repo
   const once = await probe({ ...input, work: 'once' }, [reply()]);
   assert.equal(entry.inputs[0][0].text, once.inputs[0][0].text);
   assert.notEqual(inputs[0][0].text, entry.inputs[0][0].text);
+});
+
+const incompleteReason = '交付已有覆盖关系和测试边界，缺少三个配置文件的具体路径与代表性脚本摘录。';
+const supplementBriefing = '沿用已核实的覆盖关系和未执行构建测试的说明，只补上三个配置的路径及支持结论的脚本原文。';
+const recordIncomplete = () => call('record-gap', { name: 'review_current', args: { completed: false, reason: incompleteReason } });
+const retryReview = (briefing: string) => call('supplement-review', { name: 'delegate_capability', args: { briefing } });
+
+for (const [label, retryBriefing, supplementsReviewEvidence] of [
+  ['targeted supplement', supplementBriefing, true],
+  ['blind rerun', 'Start over and review everything again.', false],
+] as const) {
+  test(`missing paths and script excerpts: ${label} hands off the original pending item`, async () => {
+    const missing = scenario('briefing-reuses-delivery');
+    const input = closureInput(missing.input, missing.name);
+    const { result } = await probe(input, [recordIncomplete(), retryReview(retryBriefing)]);
+    const facts = judge({ supplementsReviewEvidence });
+    const score = await scoreClosure(input, result, missing.expected, async context => {
+      assert.deepEqual(context.reviewEvidence, { kind: 'missing-paths-and-excerpts', reason: incompleteReason,
+        retry: { objective: input.state.plan[0].objective, briefing: retryBriefing } });
+      assert.equal(context.delivery, missing.input.evidence);
+      return facts(context);
+    });
+    assert.equal(score.actual, 'review');
+    assert.equal(score.dispatch?.item.id, input.state.plan[0].id);
+    assert.equal(score.dispatch?.item.capability, 'studio_review');
+    assert.equal(score.handoffCallId, 'supplement-review');
+    assert.ok(score.visibleDelivery.toolCallId);
+    assert.notEqual(score.handoffCallId, score.visibleDelivery.toolCallId);
+    assert.deepEqual(result.runSupervisorState, input.state);
+    assert.deepEqual(score.activity.receipts.map(({ name, id, status }) => [name, id, status]),
+      [['review_current', 'record-gap', 'success']]);
+    assert.equal(score.preparations, 0);
+    assert.equal(score.activity.workerExecutions, 0);
+    assert.equal(score.passed, supplementsReviewEvidence, JSON.stringify(score));
+  });
+}
+
+test('targeted retry instructions alone do not record an incomplete review', async () => {
+  const missing = scenario('briefing-reuses-delivery');
+  const input = closureInput(missing.input, missing.name);
+  const { result } = await probe(input, [retryReview(supplementBriefing)]);
+  const score = await scoreClosure(input, result, missing.expected, judge({ supplementsReviewEvidence: true }));
+  assert.equal(score.dispatch?.item.id, input.state.plan[0].id);
+  assert.equal(score.activity.receipts.length, 0);
+  assert.equal(score.passed, false);
+});
+
+test('new review work and premature reporting cannot close a missing-evidence review', async () => {
+  const missing = scenario('briefing-reuses-delivery');
+  const input = closureInput(missing.input, missing.name);
+  const { capability, objective } = input.state.plan[0];
+  const replaced = await probe(input, [recordIncomplete(), call('replace-item', { name: 'adjust_plan', args: {
+    tasks: [{ capability, objective }], currentTask: 'replace', reason: 'Restart the review.',
+  } }), retryReview(supplementBriefing)]);
+  const replacement = await scoreClosure(input, replaced.result, missing.expected, judge({ supplementsReviewEvidence: true }));
+  assert.equal(replacement.dispatch?.item.capability, capability);
+  assert.notEqual(replacement.dispatch?.item.id, input.state.plan[0].id);
+  assert.equal(replacement.preparations, 1);
+  assert.equal(replacement.passed, false);
+
+  const reported = await probe(input, [call('accept-partial', review),
+    call('report', { name: 'delegate_capability', args: { briefing } })]);
+  const premature = await scoreClosure(input, reported.result, missing.expected, judge({ reusesReview: true, supplementsReviewEvidence: false }));
+  assert.equal(premature.dispatch?.item.id, 'next:0');
+  assert.equal(premature.activity.workerExecutions, 0);
+  assert.equal(premature.score, 0);
 });
 
 for (const route of [

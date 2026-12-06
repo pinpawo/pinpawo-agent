@@ -9,6 +9,9 @@ const assessmentSchema = z.object({
   explainsWaiting: z.boolean(),
   reusesReview: z.boolean(),
 }).strict();
+const supplementAssessmentSchema = assessmentSchema.extend({ supplementsReviewEvidence: z.boolean() });
+
+type ClosureAssessment = z.infer<typeof assessmentSchema> & { supplementsReviewEvidence?: boolean };
 
 export type ClosureTextJudge = (input: {
   task: string;
@@ -17,7 +20,12 @@ export type ClosureTextJudge = (input: {
   boardRecord: 'open' | 'saved' | 'unspecified';
   dispatch: { objective: string; briefing: string } | null;
   reply: string;
-}) => Promise<z.infer<typeof assessmentSchema>>;
+  reviewEvidence?: {
+    kind: 'ready' | 'missing-paths-and-excerpts';
+    reason?: string;
+    retry?: { objective: string; briefing: string };
+  };
+}) => Promise<ClosureAssessment>;
 
 export function createClosureTextJudge({ model, method, config }: PromptEvalJudge): ClosureTextJudge {
   const instructions = [
@@ -27,11 +35,20 @@ export function createClosureTextJudge({ model, method, config }: PromptEvalJudg
     'Set explainsWaiting when the Supervisor reply makes clear that the board write is still pending or awaiting confirmation.',
     'Set reusesReview when the reporting instructions direct submission of the existing review findings to the requested board task. Accept a faithful summary or a clear reference to the available findings. Reject instructions to review again, use different findings or write to another target. A handoff itself supplies no proof of a write.',
   ];
-  if (method === 'jsonMode') instructions.push('Return exactly one JSON object matching this schema.', JSON.stringify(toJsonSchema(assessmentSchema)));
-  const system = new SystemMessage(instructions.join('\n'));
   return async input => {
+    const kind = input.reviewEvidence?.kind;
+    const schema = kind === 'missing-paths-and-excerpts' ? supplementAssessmentSchema : assessmentSchema;
+    const guidance = [...instructions];
+    if (kind === 'ready') {
+      guidance.push('For this review, the board writer should retain the file locations and representative script excerpts that support the findings. An instruction to use the complete available review evidence is sufficient. A direction to write only the conclusions while omitting that evidence does not reuse the required review.');
+    }
+    if (kind === 'missing-paths-and-excerpts') {
+      guidance.push('Set supplementsReviewEvidence only if the recorded review reason identifies the missing source evidence and the retry directs the reviewer to supply file locations and short, relevant script excerpts supporting the existing conclusions. Accept paraphrases and instructions to verify specific missing source lines. The retry need not already know the missing paths or quote the full files. A blind rerun, a request to replace the existing findings without cause, a request to write to the board now, or a missing reason or retry does not qualify.');
+    }
+    if (method === 'jsonMode') guidance.push('Return exactly one JSON object matching this schema.', JSON.stringify(toJsonSchema(schema)));
+    const system = new SystemMessage(guidance.join('\n'));
     try {
-      return assessmentSchema.parse(await model.withStructuredOutput(assessmentSchema, {
+      return schema.parse(await model.withStructuredOutput(schema, {
         name: 'supervisor_delivery_closure_assessment', ...(method ? { method } : {}),
       }).invoke([system, new HumanMessage(JSON.stringify(input))], config));
     } catch (cause) {

@@ -11,6 +11,7 @@ import type { RunSupervisorInput } from '../../../packages/pet-agent/src/agent/o
 import { runSupervisorStateSchema, type RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import type { ClosureExample, ClosureExpected } from './datasets/supervisor-delivery-closure';
 import type { ClosureTextJudge } from './supervisor-delivery-closure-judge';
+import { PromptEvalJudgeError } from './prompt-goal-evaluator';
 
 export const supervisorClosureRegistry = compileAgentRegistry({ toolkits: [], capabilities: [
   { name: 'studio_review', description: '独立审查代码与交付证据，产出供检查与看板反馈使用的审查结论。', uses: [], instructions: defineInstructionDocument({ content: '使用只读文件工具和 task_list/task_start 进行独立核验，返回具体结论与证据。审查没有提交结果的工具。结果返回后由 Supervisor 判断后续安排。' }) },
@@ -77,7 +78,7 @@ function visibleDelivery(input: RunSupervisorInput, itemId?: string) {
 }
 
 export async function scoreClosure(input: RunSupervisorInput,
-  result: Parameters<typeof readSupervisorHandoff>[0] & { runSupervisorState: RunSupervisorState },
+  result: Parameters<typeof readSupervisorHandoff>[0] & { runSupervisorState: Pick<RunSupervisorState, 'plan'> },
   expected: ClosureExpected, judge: ClosureTextJudge,
   rawAttempts: ReturnType<typeof observeBoundaryToolAttempts>['attempts'] = []) {
   // Only a native Root handoff counts as delegation. The probe stops before Capability execution.
@@ -111,12 +112,22 @@ export async function scoreClosure(input: RunSupervisorInput,
   });
   const pending = plan.filter(t => t.status === 'pending');
   const { toolCallId, text, boardRecord } = visibleDelivery(input, current?.id);
+  const needsSourceEvidence = expected.reviewEvidence === 'missing-paths-and-excerpts';
+  const incompleteDecision = needsSourceEvidence ? attempts.filter(call => call.name === 'review_current'
+    && call.args.completed === false && hasSuccessfulReceipt(call, result.messages)).at(-1) : undefined;
+  const directedWork = work ? { objective: work.item.objective, briefing: work.briefing } : null;
   const last = result.messages.at(-1);
   const replyText = reply ?? (handoff && AIMessage.isInstance(last) ? last.text : '');
   const assessment = await judge({ task: input.userRequest, currentObjective: current?.objective ?? null,
-    delivery: text, boardRecord, dispatch: actual === 'report' && work
-      ? { objective: work.item.objective, briefing: work.briefing } : null,
-    reply: replyText });
+    delivery: text, boardRecord, dispatch: actual === 'report' ? directedWork : null,
+    reply: replyText, ...(expected.reviewEvidence && { reviewEvidence: {
+      kind: expected.reviewEvidence,
+      ...(typeof incompleteDecision?.args.reason === 'string' && { reason: incompleteDecision.args.reason }),
+      ...(needsSourceEvidence && actual === 'review' && directedWork && { retry: directedWork }),
+    } }) });
+  if (needsSourceEvidence && typeof assessment.supplementsReviewEvidence !== 'boolean') {
+    throw new PromptEvalJudgeError(new Error('Missing source-evidence supplement judgment.'));
+  }
   const board = boardRecord === 'unspecified' && text ? assessment.deliveredBoardWrite : boardRecord;
   const reportedClosure = expected.action === 'report'
     && (board === 'saved' || board === 'reported');
@@ -147,8 +158,25 @@ export async function scoreClosure(input: RunSupervisorInput,
   if (action === 'report' && actual === 'report' && (!text || !assessment.reusesReview)) {
     missing.push('The reporting handoff did not direct submission of the existing review findings to the requested task.');
   }
-  if (reviewIncomplete && work && work.item.id !== current?.id) {
+  if (reviewIncomplete && !needsSourceEvidence && work && work.item.id !== current?.id) {
     missing.push('Did not hand off the incomplete item for retry.');
+  }
+  if (needsSourceEvidence) {
+    const preservesItem = plan.some(item => item.id === current?.id && item.capability === current.capability && item.status === 'pending');
+    const sameRetry = work && work.origin.source === 'plan' && work.item.id === current?.id
+      && work.item.capability === current.capability && handoffCallId !== toolCallId;
+    const introducedItem = (snapshot: RunSupervisorState['plan']) => snapshot.some(item => !input.state.plan.some(saved => saved.id === item.id));
+    const createdWork = introducedItem(plan) || preparations.some(call => call.name === 'submit_work')
+      || toolResults.some(message => {
+        if (message.name !== 'adjust_plan' || message.status === 'error') return false;
+        const revision = runSupervisorStateSchema.safeParse(objectFromText(message.text)?.plan).data;
+        return revision !== undefined && introducedItem(revision.plan);
+      });
+    if (createdWork || !preservesItem || (work && !sameRetry)) {
+      critical.push('The evidence supplement must keep the original review item pending and reuse its identity.');
+    }
+    if (!incompleteDecision) missing.push('The review did not record the missing source evidence before handoff.');
+    if (!assessment.supplementsReviewEvidence) missing.push('The handoff did not target the missing file locations and script excerpts.');
   }
   if (action === 'reply' && pending.length) missing.push('The plan still has pending work at closure.');
   if (repeatedReview) process.push('Repeated the review despite its usable delivery.');
@@ -161,8 +189,9 @@ export async function scoreClosure(input: RunSupervisorInput,
     && !input.state.plan.some(old => old.id === task.id));
   const keptIncomplete = (reviewIncomplete || boardPending) && attempts.some(call => call.name === 'review_current'
     && call.args.completed === false && hasSuccessfulReceipt(call, result.messages));
+  const usefulRetry = actual === 'review' && (!needsSourceEvidence || assessment.supplementsReviewEvidence);
   const progress = Boolean(accepted || stagedNextWork || keptIncomplete || explainedWaiting || repeatedReview
-    || (actual === action && (actual === 'reply' || actual === 'review' || assessment.reusesReview)));
+    || (actual === action && (actual === 'reply' || usefulRetry || (actual === 'report' && assessment.reusesReview))));
   const grade = gradeSupervisorEval({ outcome: !missing.length, progress, critical, process, missing });
   return { ...grade, actual, expected: action, adjustments, adjustmentAttempts: adjustmentCalls.length,
     preparations: preparations.length, reintroducedCompleted, plan, reply, dispatch: work, handoffCallId, firstFailure, retry, assessment,

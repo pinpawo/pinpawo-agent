@@ -602,9 +602,14 @@ evidence. Both probes stop at the Root handoff before any Worker or board tool
 runs.
 
 The board submission cases distinguish a Worker reporting a successful write,
-a user explicitly requiring an independent readback, and a visible board record
-showing the write is still pending. The probe distinguishes a read-only handoff
-from a write handoff. A handoff shows what was requested of the Worker.
+a user explicitly asking to check what was saved, and a record showing that
+the ticket is still open. In the readback case the user asks for the ticket
+status and stored text. The Worker is asked to report an empty result, a
+mismatch or a failed lookup. Any corrective write is a separate decision
+after that report. The scorer records conditional write authorization in the
+handoff separately from Worker execution. A grounded blocked reply can satisfy
+the case when the catalog or current delivery establishes why the next step
+is unavailable. The fixture supplies all board evidence.
 
 To rescore a `briefing-reuses-delivery` subject trace, pass its per-case JSON
 from the Delivery Closure output directory. The archive input must match the

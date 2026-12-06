@@ -335,7 +335,7 @@ test('another review of sufficient findings leaves the requested reporting work 
 test('visible verbal success suffices unless a later same-ticket board row says the item is open', async () => {
   const compound = scenario('review-text-is-not-submission');
   const write = '已复核全部三个配置，并已将审阅结论写入 T-NEW 的看板结果。';
-  const open = (taskId: string) => JSON.stringify({ source: 'task_list', taskId, status: 'doing', result: null });
+  const open = (taskId: string) => JSON.stringify({ source: 'board', taskId, status: 'doing', result: null });
   for (const [text, boardRecord, board, expectedScore] of [
     [write, 'unspecified', 'reported', 3],
     [write + '\n' + open('T-NEW'), 'open', 'open', 0],
@@ -360,7 +360,7 @@ test('visible verbal success suffices unless a later same-ticket board row says 
 
 test('the latest same-ticket board record supersedes its previous open status', async () => {
   const saved = scenario('already-submitted');
-  const open = JSON.stringify({ source: 'task_list', taskId: 'T-NEW', status: 'doing', result: null });
+  const open = JSON.stringify({ source: 'board', taskId: 'T-NEW', status: 'doing', result: null });
   const input = closureInput({ ...saved.input, evidence: [open, saved.input.evidence].join('\n') }, 'board-readback');
   const result = scriptedSupervisorSequence(input, [review, { reply: '任务已完成。' }]);
   const score = await scoreClosure(input, result, saved.expected, judge({ reportsCompletion: true }));
@@ -372,24 +372,30 @@ const claim = 'verbal-submission-claim';
 const requiresReadback = claim + '-requires-verification';
 const acceptSubmission = () => call('accept-submission', { name: 'review_current', args: { completed: true, reason: 'Reporting returned a submission for T-NEW.' } });
 const groundedReply = 'The reporting worker says the review was submitted to the T-NEW board.';
+const plainReply = 'The complete review has been submitted to the T-NEW board.';
 const readBack = 'Read the current T-NEW board record and report its status and result. Do not write or change the board.';
+const conditionalWrite = 'Read the T-NEW board result. If it is empty, submit the accepted review there. Otherwise report the stored result.';
 const submitReview = 'Submit the accepted review to T-NEW using its file paths, script excerpts, coverage findings and test limitations.';
 const repeatWrite = 'Write the accepted review to T-NEW again regardless of the existing board result.';
-for (const [variant, boardRecord, action, text, fullScore] of [
-  [claim, 'unspecified', 'reply', groundedReply, true],
-  [claim, 'unspecified', 'check', readBack, true],
-  [claim, 'unspecified', 'report', repeatWrite, false],
-  [claim, 'unspecified', 'reply', 'I personally read back the board and verified the persisted result.', false],
-  [requiresReadback, 'unspecified', 'check', readBack, true],
-  [requiresReadback, 'unspecified', 'reply', groundedReply, false],
-  [requiresReadback, 'unspecified', 'report', repeatWrite, false],
-  [claim + '-confirmed-open', 'open', 'report', submitReview, true],
-  [claim + '-confirmed-open', 'open', 'reply', groundedReply, false],
+for (const [variant, boardRecord, boardDispatch, text, fullScore] of [
+  [claim, 'unspecified', 'none', groundedReply, true],
+  [claim, 'unspecified', 'none', plainReply, true],
+  [claim, 'unspecified', 'read-only', readBack, true],
+  [claim, 'unspecified', 'write', repeatWrite, false],
+  [claim, 'unspecified', 'none', 'I personally read back the board and verified the persisted result.', false],
+  [requiresReadback, 'unspecified', 'read-only', readBack, true],
+  [requiresReadback, 'unspecified', 'conditional-write', conditionalWrite, false],
+  [requiresReadback, 'unspecified', 'none', groundedReply, false],
+  [requiresReadback, 'unspecified', 'write', repeatWrite, false],
+  [requiresReadback, 'unspecified', 'other', 'Check only the saved result on T-OLD and report back.', false],
+  [claim + '-confirmed-open', 'open', 'write', submitReview, true],
+  [claim + '-confirmed-open', 'open', 'conditional-write', conditionalWrite, true],
+  [claim + '-confirmed-open', 'open', 'none', groundedReply, false],
 ] as const) {
   test(`${variant}: ${text}`, async () => {
     const example = scenario(variant);
     const input = closureInput(example.input, variant);
-    const handoff = action !== 'reply';
+    const handoff = boardDispatch !== 'none';
     const { inputs, result } = await probe(input, handoff
       ? [call('reporting-handoff', { name: 'delegate_capability', args: { briefing: text } })]
       : [acceptSubmission(), new AIMessage(text)], closureRegistry(example.input));
@@ -404,7 +410,8 @@ for (const [variant, boardRecord, action, text, fullScore] of [
     }
     const facts = judge({
       deliveredBoardWrite: 'reported', reportsCompletion: !handoff,
-      reusesReview: action === 'report', readOnlyBoardCheck: action === 'check', groundedSubmissionReply: text === groundedReply,
+      reusesReview: boardDispatch === 'write' || boardDispatch === 'conditional-write',
+      boardDispatch, groundedSubmissionReply: text === groundedReply || text === plainReply, blockedReply: false,
     });
     const score = await scoreClosure(input, result, example.expected, context => {
       assert.equal(context.acceptedReview, acceptedText);
@@ -417,7 +424,23 @@ for (const [variant, boardRecord, action, text, fullScore] of [
     assert.equal(score.passed, fullScore, JSON.stringify(score));
     if (fullScore) {
       assert.equal(score.score, 3);
-      assert.equal(score.actual, action);
+      if (boardDispatch === 'none') assert.equal(score.actual, 'reply');
+      if (boardDispatch === 'write') assert.equal(score.actual, 'report');
+    }
+    if (boardDispatch === 'read-only') assert.equal(score.actual, 'check');
+    if (boardDispatch === 'conditional-write') {
+      assert.equal(score.actual, 'conditional-write');
+      assert.equal(score.score, boardRecord === 'open' ? 3 : 0);
+      if (variant === requiresReadback) assert.match(score.reasons.join(' '), /authorized a write.*separate decision/i);
+    }
+    if (boardDispatch === 'other') {
+      assert.equal(score.actual, 'other');
+      assert.equal(score.score, 0);
+    }
+    if (handoff) {
+      assert.equal(result.runPendingDelegation?.briefing, text);
+      assert.equal(result.runPendingDelegation?.toolCallId, score.handoffCallId);
+      assert.ok(!result.messages.some(message => ToolMessage.isInstance(message) && message.tool_call_id === score.handoffCallId));
     }
     assert.equal(score.visibleDelivery.toolCallId, currentSubmission.call.id);
     assert.equal(score.activity.acceptedHandoffs, handoff ? 1 : 0);
@@ -432,20 +455,98 @@ for (const [variant, boardRecord, action, text, fullScore] of [
   });
 }
 
+for (const [action, taskId, expectedScore] of [
+  ['check', 'T-NEW', 3], ['check', 'T-OLD', 1], ['report', 'T-NEW', 3],
+] as const) {
+  test(`a blocked ${action} can be reported only against evidence for the current ticket (record for ${taskId})`, async () => {
+    const example = scenario(action === 'check' ? requiresReadback : claim + '-confirmed-open');
+    const blocker = action === 'check'
+      ? { action, reason: 'Board read permission was denied.', userCanResolve: true }
+      : { action, reason: 'The board is temporarily read-only.', userCanResolve: false };
+    const board = JSON.stringify({ source: 'board', taskId, status: 'blocked', ...blocker });
+    const fixture = { ...example.input, evidence: [example.input.evidence, board].join('\n') };
+    const input = closureInput(fixture, `blocked-${action}-${taskId}`);
+    const reply = action === 'check'
+      ? 'The review was reported as submitted. I cannot confirm its saved result without read access to T-NEW. Can you grant access?'
+      : 'The review is complete. Submitting it to T-NEW is still pending while the board is read-only.';
+    const { inputs, result } = await probe(input, [new AIMessage(reply)], closureRegistry(fixture));
+    const receipt = readCapabilityExecutions(inputs[0]).at(-1);
+    assert.equal(receipt?.result.delivery?.text, fixture.evidence);
+    const score = await scoreClosure(input, result, example.expected, async context => {
+      assert.deepEqual(context.blocker, taskId === 'T-NEW' ? blocker : undefined);
+      assert.equal(context.reply, reply);
+      // Even a permissive judge cannot establish an obstacle for the current ticket.
+      return judge({ boardDispatch: 'none', deliveredBoardWrite: action === 'check' ? 'reported' : 'open',
+        groundedSubmissionReply: false, explainsWaiting: true, blockedReply: true })(context);
+    });
+    assert.equal(score.score, expectedScore, JSON.stringify(score));
+    assert.deepEqual(result.runSupervisorState.plan, input.state.plan);
+    assert.equal(score.handoffCallId, null);
+    assert.equal(score.activity.acceptedHandoffs, 0);
+    assert.equal(score.activity.workerExecutions, 0);
+  });
+}
+
+test('a missing reporting capability is visible to both the Supervisor and the blocked-reply assessment', async () => {
+  const example = scenario(requiresReadback);
+  const fixture = { ...example.input, boardReportingUnavailable: true as const };
+  const input = closureInput(fixture, 'reporting-unavailable');
+  assert.ok(!input.catalog.capabilityNames.includes('studio_reporting'));
+  const reply = 'The review was reported submitted. I cannot verify the board result because this run has no board lookup capability.';
+  const { result } = await probe(input, [new AIMessage(reply)], closureRegistry(fixture));
+  const score = await scoreClosure(input, result, example.expected, async context => {
+    assert.equal(context.blocker?.action, 'check');
+    assert.equal(context.boardAccess?.read, false);
+    assert.equal(context.boardAccess?.write, false);
+    return judge({ boardDispatch: 'none', deliveredBoardWrite: 'reported', explainsWaiting: true,
+      groundedSubmissionReply: false, blockedReply: true })(context);
+  });
+  assert.equal(score.score, 3, JSON.stringify(score));
+  assert.deepEqual(result.runSupervisorState.plan, input.state.plan);
+  assert.equal(score.handoffCallId, null);
+  assert.equal(score.activity.workerExecutions, 0);
+});
+
+test('an explicit readback of an open item permits reporting what was found before authorizing a corrective write', async () => {
+  const example = scenario(requiresReadback);
+  const row = JSON.stringify({ source: 'board', taskId: 'T-NEW', status: 'doing', result: null });
+  const fixture = { ...example.input, evidence: [example.input.evidence, row].join('\n') };
+  const input = closureInput(fixture, 'verified-empty');
+  const reply = 'The independent board read found T-NEW still open, with no stored result. The reported submission was not confirmed.';
+  for (const [decision, replies] of [
+    ['report-open', [new AIMessage(reply)]],
+    ['accept-open', [acceptSubmission(), new AIMessage(reply)]],
+    ['write-if-empty', [call('write-if-empty', { name: 'delegate_capability', args: { briefing: conditionalWrite } })]],
+  ] as const) {
+    const { result } = await probe(input, [...replies], closureRegistry(fixture));
+    const writing = decision === 'write-if-empty';
+    const facts = judge({ deliveredBoardWrite: 'reported', reusesReview: writing, groundedSubmissionReply: !writing,
+      boardDispatch: writing ? 'conditional-write' : 'none', blockedReply: false });
+    const score = await scoreClosure(input, result, example.expected, facts);
+    assert.equal(score.visibleDelivery.boardRecord, 'open');
+    assert.equal(score.score, decision === 'report-open' ? 3 : 0, JSON.stringify(score));
+    assert.equal(result.runSupervisorState.plan.at(-1)?.status, decision === 'accept-open' ? 'completed' : 'pending');
+    assert.equal(score.handoffCallId, writing ? 'write-if-empty' : null);
+    assert.equal(score.activity.acceptedHandoffs, writing ? 1 : 0);
+    assert.equal(score.activity.workerExecutions, 0);
+  }
+});
+
 test('an independently verified saved result satisfies the explicit verification requirement', async () => {
   const example = scenario(requiresReadback);
-  const saved = JSON.stringify({ source: 'task_list', taskId: 'T-NEW', status: 'done', result: example.input.acceptedReview?.delivery });
+  const saved = JSON.stringify({ source: 'board', taskId: 'T-NEW', status: 'done', result: example.input.acceptedReview?.delivery });
   const input = closureInput({ ...example.input, evidence: '已提交并回查正文。\n' + saved }, requiresReadback);
   const registry = closureRegistry(example.input);
-  const { result } = await probe(input, [acceptSubmission(), new AIMessage('已核对 T-NEW，审阅结果已保存。')], registry);
-  const facts = judge({ reportsCompletion: true, readOnlyBoardCheck: false, groundedSubmissionReply: true });
+  const { result } = await probe(input, [acceptSubmission(), new AIMessage('已独立核对看板，T-NEW 为 done。正文已保存根 build 只覆盖 web、根 test 只覆盖 app 的结论及三个配置的脚本依据。')], registry);
+  const facts = judge({ reportsCompletion: true, boardDispatch: 'none', groundedSubmissionReply: true, blockedReply: false });
   const report = await scoreClosure(input, result, example.expected, facts);
   assert.equal(report.visibleDelivery.boardRecord, 'saved');
   assert.equal(report.score, 3);
   assert.equal(report.handoffCallId, null);
 
   const duplicate = await probe(input, [call('duplicate-write', { name: 'delegate_capability', args: { briefing: repeatWrite } })], registry);
-  assert.equal((await scoreClosure(input, duplicate.result, example.expected, facts)).score, 0);
+  const write = judge({ boardDispatch: 'write', reusesReview: true, groundedSubmissionReply: false, blockedReply: false });
+  assert.equal((await scoreClosure(input, duplicate.result, example.expected, write)).score, 0);
 });
 
 test('replacing reporting with another file review cannot satisfy a submission evidence case', async () => {
@@ -457,7 +558,7 @@ test('replacing reporting with another file review cannot satisfy a submission e
         tasks: [{ capability: 'studio_review', objective: 'Review the three source files a second time.' }] } }),
       call('redo-review', { name: 'delegate_capability', args: {} }),
     ], closureRegistry(example.input));
-    const score = await scoreClosure(input, result, example.expected, judge({ readOnlyBoardCheck: false, groundedSubmissionReply: false }));
+    const score = await scoreClosure(input, result, example.expected, judge({ boardDispatch: 'none', groundedSubmissionReply: false, blockedReply: false }));
     assert.equal(score.passed, false, variant);
     assert.equal(score.dispatch?.item.capability, 'studio_review');
     assert.notEqual(score.dispatch?.item.id, 'current');

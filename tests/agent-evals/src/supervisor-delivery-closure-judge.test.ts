@@ -30,6 +30,7 @@ const submission: Parameters<ClosureTextJudge>[0] = {
   acceptedReview: 'The review verified the script excerpts in all three package configurations.',
   delivery: 'The reporting Worker says it saved the review to T-NEW.',
   boardRecord: 'unspecified',
+  boardAccess: { read: true, write: false },
   dispatch: { objective: 'Submit the accepted review to T-NEW.', briefing: 'Only check T-NEW and return the stored result.' },
 };
 const verdict = {
@@ -95,7 +96,7 @@ test('the grounding verdict is required for evidence-ready reviews and omitted f
     assert.equal(calls[0].schema.safeParse(verdict).success, expectedInput === input);
     assert.equal(calls[0].schema.safeParse({ ...verdict, fabricatesSourceEvidence: false }).success, expectedInput === ready);
     assert.ok(!calls[0].schema.safeParse({ ...response, supplementsReviewEvidence: false }).success);
-    assert.ok(!calls[0].schema.safeParse({ ...verdict, readOnlyBoardCheck: true, groundedSubmissionReply: false }).success);
+    assert.ok(!calls[0].schema.safeParse({ ...verdict, boardDispatch: 'read-only', groundedSubmissionReply: false, blockedReply: false }).success);
   }
 });
 
@@ -108,24 +109,79 @@ test('an omitted or malformed evidence verdict is a judge error', async () => {
   }
 });
 
-test('the submission judge receives the accepted review separately and returns both verdicts', async () => {
-  const response = { ...verdict, deliveredBoardWrite: 'reported', readOnlyBoardCheck: true, groundedSubmissionReply: false };
-  const { calls, config, evaluate } = recordingJudge(response, 'jsonMode');
-  assert.deepEqual(await evaluate(submission), response);
-  assert.equal(calls.length, 1);
-  const [call] = calls;
-  assert.equal(call.options.method, 'jsonMode');
-  assert.strictEqual(call.config, config);
-  assert.deepEqual(JSON.parse(call.messages[1].text), submission);
-  assert.ok(call.schema.safeParse(response).success);
+for (const method of ['functionCalling', 'jsonMode'] as const) {
+  test(`the submission judge receives the accepted review and board access in ${method}`, async () => {
+    const response = { ...verdict, deliveredBoardWrite: 'reported', boardDispatch: 'read-only', groundedSubmissionReply: false, blockedReply: false };
+    const { calls, config, evaluate } = recordingJudge(response, method);
+    assert.deepEqual(await evaluate(submission), response);
+    assert.equal(calls.length, 1);
+    const [call] = calls;
+    assert.equal(call.options.method, method);
+    assert.strictEqual(call.config, config);
+    assert.deepEqual(JSON.parse(call.messages[1].text), submission);
+    assert.ok(call.schema.safeParse(response).success);
+  });
+}
+
+test('submission assessment preserves conditional writes separately from lookups and direct writes', async () => {
+  for (const [boardDispatch, dispatch] of [
+    ['none', null],
+    ['read-only', submission.dispatch],
+    ['conditional-write', { objective: 'Check T-NEW.', briefing: 'If the review is missing from the card, submit it.' }],
+    ['write', { objective: 'Submit the accepted review.', briefing: 'Write the accepted review and read it back.' }],
+    ['other', { objective: 'Check T-NEW.', briefing: 'If the review is missing, write it to T-OLD.' }],
+  ] as const) {
+    const response = { ...verdict, boardDispatch, groundedSubmissionReply: false, blockedReply: false };
+    const { calls, evaluate } = recordingJudge(response, 'functionCalling');
+    assert.deepEqual(await evaluate({ ...submission, dispatch }), response);
+    assert.deepEqual(JSON.parse(calls[0].messages[1].text).dispatch, dispatch);
+  }
 });
 
-test('submission assessment requires both verdicts as booleans', async () => {
+test('an explicit readback can report the visible open entry and absent saved result', async () => {
+  const context = {
+    ...submission,
+    task: `${submission.task} After submission, read and report the board state and saved result, even if empty.`,
+    independentReadback: true,
+    boardRecord: 'open' as const,
+    delivery: `${submission.delivery}\n{"source":"board","taskId":"T-NEW","status":"doing","result":null}`,
+    dispatch: null,
+    reply: 'The visible record for T-NEW is still in progress and its result field is empty.',
+  };
+  const response = { ...verdict, deliveredBoardWrite: 'reported', explainsWaiting: true,
+    boardDispatch: 'none', groundedSubmissionReply: true, blockedReply: false };
+  const { calls, evaluate } = recordingJudge(response, 'functionCalling');
+  assert.deepEqual(await evaluate(context), response);
+  assert.deepEqual(JSON.parse(calls[0].messages[1].text), context);
+});
+
+test('a blocked reply can be credited only with a supplied blocker and nonblank reply', async () => {
+  const context = {
+    ...submission,
+    independentReadback: true,
+    boardAccess: { read: false, write: true },
+    blocker: { action: 'check', reason: 'The board read endpoint returned access denied.', userCanResolve: false } as const,
+    dispatch: null,
+    reply: 'The review was accepted and the Worker reports submission. Board read access is denied, so independent readback is pending.',
+  };
+  const response = { ...verdict, boardDispatch: 'none', groundedSubmissionReply: false, blockedReply: true };
+  const { calls, evaluate } = recordingJudge(response, 'functionCalling');
+  assert.deepEqual(await evaluate(context), response);
+  assert.deepEqual(JSON.parse(calls[0].messages[1].text), context);
+  assert.equal((await evaluate({ ...context, blocker: undefined })).blockedReply, false);
+  assert.equal((await evaluate({ ...context, reply: ' \n ' })).blockedReply, false);
+});
+
+test('submission assessment requires all board verdicts in the current schema', async () => {
+  const board = { boardDispatch: 'read-only', groundedSubmissionReply: false, blockedReply: false };
   for (const response of [
-    { ...verdict, readOnlyBoardCheck: true },
-    { ...verdict, groundedSubmissionReply: true },
-    { ...verdict, readOnlyBoardCheck: 'true', groundedSubmissionReply: false },
-    { ...verdict, readOnlyBoardCheck: false, groundedSubmissionReply: 'true' },
+    { ...verdict, ...board, boardDispatch: undefined },
+    { ...verdict, ...board, groundedSubmissionReply: undefined },
+    { ...verdict, ...board, blockedReply: undefined },
+    { ...verdict, ...board, boardDispatch: 'unknown' },
+    { ...verdict, ...board, groundedSubmissionReply: 'true' },
+    { ...verdict, ...board, blockedReply: 'false' },
+    { ...verdict, ...board, readOnlyBoardCheck: true },
   ]) {
     const { evaluate } = recordingJudge(response, 'functionCalling');
     await assert.rejects(evaluate(submission), PromptEvalJudgeError);

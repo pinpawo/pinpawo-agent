@@ -13,13 +13,18 @@ import { createCapabilityCatalog } from '../runSupervisor/capabilityCatalog';
 import { CapabilityUnavailableError } from './capabilityError';
 import { readDelegationHandoff } from './delegationHandoff';
 import { getAgentMessageMetadata } from '../../messages';
-import { isDelegationBriefingMessage } from '../delegation';
+import { DELEGATION_BRIEFING_SOURCE } from '../delegation';
 
-async function readPreviousAttempt(checkpoint: BaseCheckpointSaver | undefined, threadId: string | null,
+async function loadPlanContinuation(checkpoint: BaseCheckpointSaver | undefined, threadId: string | null,
   state: OrchestratorStateType, work: SelectedWork) {
   if (!checkpoint || !threadId || work.origin.source !== 'plan') return;
-  const previous = readCapabilityExecutionPairs(state.messages).filter(({ metadata, record }) =>
-    metadata.runId === state.runId && metadata.taskId === state.taskId && record.kind === 'executed').at(-1);
+  const { runId, taskId } = state;
+  const currentRunMessages = state.messages.filter(message => {
+    const metadata = getAgentMessageMetadata(message);
+    return metadata.runId === runId && metadata.taskId === taskId;
+  });
+  // Choose the last actual execution before testing whether its work can be continued.
+  const previous = readCapabilityExecutionPairs(currentRunMessages).reverse().find(({ record }) => record.kind === 'executed');
   if (previous?.source !== 'plan' || previous.record.kind !== 'executed') return;
   const { execution, result, checkpointNamespace } = previous.record;
   if (!checkpointNamespace || execution.workItemId !== work.item.id || execution.capability !== work.item.capability
@@ -29,20 +34,23 @@ async function readPreviousAttempt(checkpoint: BaseCheckpointSaver | undefined, 
   const saved = await checkpoint.getTuple({ configurable: { thread_id: threadId, checkpoint_ns: checkpointNamespace } });
   const messages = saved?.checkpoint.channel_values.messages;
   if (!Array.isArray(messages) || !messages.every(BaseMessage.isInstance)) return;
-  const boundary = messages.findIndex(message => {
+  const briefingIndex = messages.findIndex(message => {
     const metadata = getAgentMessageMetadata(message);
-    return isDelegationBriefingMessage(message) && metadata.runId === state.runId && metadata.taskId === state.taskId
-      && metadata.delegationId === execution.delegationId;
+    return metadata.source === DELEGATION_BRIEFING_SOURCE && metadata.delegationId === execution.delegationId
+      && metadata.runId === runId && metadata.taskId === taskId;
   });
-  if (boundary < 0) return;
-  const count = getAgentMessageMetadata(messages[boundary]).previousMessageCount;
-  const inherited = typeof count === 'number' && Number.isSafeInteger(count) && count > 0 && count <= boundary
-    ? messages.slice(boundary - count, boundary) : [];
-  const privateMessages = [...inherited, ...messages.slice(boundary + 1)]
-    .filter(message => getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget');
+  const briefing = messages[briefingIndex];
+  if (!briefing) return;
+  const { previousMessageCount } = getAgentMessageMetadata(briefing);
+
+  // Inherited Worker messages immediately precede the briefing. Its outputs follow it.
+  const inheritedCount = typeof previousMessageCount === 'number' && Number.isSafeInteger(previousMessageCount)
+    && previousMessageCount >= 0 && previousMessageCount <= briefingIndex ? previousMessageCount : 0;
+  const privateMessages = messages.slice(briefingIndex - inheritedCount).filter(message =>
+    message !== briefing && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget');
   const last = privateMessages.at(-1);
   if (AIMessage.isInstance(last) && !last.tool_calls?.length && last.text === result.delivery?.text) privateMessages.pop();
-  return { delegationId: execution.delegationId, messages: privateMessages };
+  if (privateMessages.length) return { delegationId: execution.delegationId, messages: privateMessages };
 }
 
 /** Root executes the work already selected by Supervisor. */
@@ -71,7 +79,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
       throw new CapabilityUnavailableError(work.item.id, work.origin, work.goal);
     }
     const threadId = readThreadId(runtime.config);
-    const previousAttempt = await readPreviousAttempt(options.checkpoint, threadId, state, work);
+    const previousAttempt = await loadPlanContinuation(options.checkpoint, threadId, state, work);
     const namespace = runtime.config.configurable?.checkpoint_ns;
     const execution = await executeCapability({
       capability: compiledCapability,

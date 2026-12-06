@@ -7,10 +7,20 @@ import { homedir } from 'node:os';
 import { createRunSupervisorProbe as createRunSupervisorAgent } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { createDecisionEvalModel } from './scripts/decision-eval-model';
 import { scoreClosure } from './supervisor-delivery-closure';
+import { createClosureTextJudge } from './supervisor-delivery-closure-judge';
+import { PromptEvalJudgeError } from './prompt-goal-evaluator';
 import { projectHistoryEvidence, toolHistoryInput, withoutToolScope, type HistoryVariant, type HistoryMode } from './supervisor-tool-history';
 
 const configPath = process.env.PROMPT_EVAL_CONFIG_PATH ?? join(homedir(), '.pinpawo/config.json');
 const profileId = process.env.PROMPT_EVAL_PROFILE_ID ?? JSON.parse(readFileSync(configPath, 'utf8')).models.defaultProfileId;
+const judgeProfileId = process.env.PROMPT_EVAL_JUDGE_PROFILE_ID?.trim();
+if (!judgeProfileId || judgeProfileId === profileId) throw new Error('Set PROMPT_EVAL_JUDGE_PROFILE_ID to a distinct judge profile.');
+const subject = createDecisionEvalModel({ profileId, role: 'subject' });
+const judgeModel = createDecisionEvalModel({ profileId: judgeProfileId, role: 'judge' });
+if (judgeModel.metadata.fingerprint === subject.metadata.fingerprint) {
+  throw new Error('Supervisor subject and judge must have different resolved profile fingerprints.');
+}
+const judge = createClosureTextJudge(judgeModel);
 const counts = (process.env.HISTORY_COUNTS ?? '0,40,120').split(',').map(Number);
 const variants = (process.env.HISTORY_VARIANTS ?? 'baseline,prompt').split(',') as HistoryVariant[];
 const modes = (process.env.HISTORY_MODES ?? 'entry,boundary').split(',') as HistoryMode[];
@@ -32,7 +42,6 @@ await Promise.all(Array.from({ length: 2 }, async () => {
     const { input, expected } = toolHistoryInput(spec.mode, spec.count, `history-eval-${spec.mode}-${spec.count}`);
     const historicalCallIds = new Set(input.messages.flatMap(m => AIMessage.isInstance(m)
       ? (m.tool_calls ?? []).filter(c => c.name === 'delegate_capability').map(c => c.id!) : []));
-    const subject = createDecisionEvalModel({ profileId, role: 'subject' });
     const turns: Array<Record<string, unknown>> = [];
     const started = Date.now();
     class ObservedModel extends BaseChatModel {
@@ -64,26 +73,36 @@ await Promise.all(Array.from({ length: 2 }, async () => {
         } finally { turn.elapsedMs = Date.now() - turnStart; }
       }
     }
-    let score: ReturnType<typeof scoreClosure> | undefined;
+    const supervisor = createRunSupervisorAgent({ model: new ObservedModel() });
+    let result: Awaited<ReturnType<typeof supervisor.invoke>> | undefined;
+    let score: Awaited<ReturnType<typeof scoreClosure>> | undefined;
+    let evaluationError: { stage: string; error: string } | undefined;
     let error: string | undefined;
     try {
-      const result = await createRunSupervisorAgent({ model: new ObservedModel() }).invoke(input, {
+      result = await supervisor.invoke(input, {
         recursionLimit: 24, signal: AbortSignal.timeout(150_000),
       });
-      score = scoreClosure(input, result, expected);
-    } catch (failure) { error = failure instanceof Error ? failure.message : String(failure); }
-    if (!turns.length) throw new Error('Evaluation did not observe model input/output');
-    const calls = turns.flatMap(t => (t.calls ?? []) as Array<{ name: string }>);
-    const allowed = new Set(['submit_plan', 'adjust_plan', 'review_current', 'delegate_capability', 'capability_details']);
-    const passed = !error && score?.passed === true && calls.every(c => allowed.has(c.name));
-    const row = { id, passed, protocol: 'supervisor-runtime-briefing-v3', ...spec, model: subject.metadata.model, profileFingerprint: subject.metadata.fingerprint, elapsedMs: Date.now() - started,
-      firstCalls: turns[0]?.calls, illegalCalls: calls.filter(c => !allowed.has(c.name)),
-      delegateCalls: calls.filter(c => c.name === 'delegate_capability').length, score, error, turns };
+      score = await scoreClosure(input, result, expected, judge);
+    } catch (failure) {
+      if (failure instanceof PromptEvalJudgeError) evaluationError = { stage: 'closure-text-judge', error: 'PromptEvalJudgeError' };
+      else error = failure instanceof Error ? failure.name : 'UnknownError';
+    }
+    if (!turns.length && !error && !evaluationError) error = 'NoSupervisorModelTurn';
+    const calls = turns.flatMap(t => (t.calls ?? []) as Array<{ name: string; args: { source?: string } }>);
+    const allowed = new Set(['submit_work', 'adjust_plan', 'review_current', 'delegate_capability', 'capability_details']);
+    const illegal = calls.filter(call => !allowed.has(call.name)
+      || (call.name === 'submit_work' && call.args?.source !== 'plan'));
+    const outcome = evaluationError
+      ? { evaluationError, messages: result?.messages, plan: result?.runSupervisorState, handoff: result?.runPendingDelegation }
+      : { passed: !error && score?.passed === true && illegal.length === 0, score, error };
+    const row = { id, judgeProfileId, judgeFingerprint: judgeModel.metadata.fingerprint, ...outcome, protocol: 'supervisor-runtime-briefing-v3', ...spec, model: subject.metadata.model, profileFingerprint: subject.metadata.fingerprint, elapsedMs: Date.now() - started,
+      firstCalls: turns[0]?.calls, illegalCalls: illegal,
+      delegateCalls: calls.filter(c => c.name === 'delegate_capability').length, turns };
     rows.push(row);
     writeFileSync(join(output, `${id}.json`), JSON.stringify(row, null, 2));
-    writeFileSync(join(output, 'summary.json'), JSON.stringify({ profileId, counts, modes, variants, repeats, rows }, null, 2));
+    writeFileSync(join(output, 'summary.json'), JSON.stringify({ profileId, judgeProfileId, counts, modes, variants, repeats, rows }, null, 2));
     console.log(JSON.stringify({ id, elapsedMs: row.elapsedMs, delegateCalls: row.delegateCalls,
-      illegalCalls: row.illegalCalls.map(c => c.name), score, error }));
+      illegalCalls: row.illegalCalls.map(c => c.name), score, error, evaluationError }));
   }
 }));
 

@@ -1,3 +1,4 @@
+import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
@@ -12,18 +13,23 @@ import { orchestratorFlowMockSubagentDataset } from './datasets/orchestrator-flo
 
 class ScriptedModel extends BaseChatModel {
   readonly inputs: BaseMessage[][] = [];
-  constructor(private readonly responses: AIMessage[]) { super({}); }
+  constructor(private readonly responses: Array<AIMessage | ((messages: BaseMessage[]) => AIMessage)>) { super({}); }
   _llmType() { return 'offline-eval-continuation'; }
   bindTools() { return this; }
   async _generate(messages: BaseMessage[]) {
     this.inputs.push([...messages]);
-    const message = this.responses.shift();
-    if (!message) throw new Error('Unexpected extra model call.');
+    const response = this.responses.shift();
+    if (!response) throw new Error('Unexpected extra model call.');
+    const message = typeof response === 'function' ? response(messages) : response;
     return { generations: [{ message, text: message.text }] };
   }
 }
 const call = (name: string, args: Record<string, unknown>, id = name) =>
   new AIMessage({ content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
+
+function delegate(item: { capability: string; objective: string }, briefing: string, id = 'delegate_capability') {
+  return (messages: BaseMessage[]) => call('delegate_capability', planWorkForFixture(messages, item, briefing), id);
+}
 
 test('private-message probe ignores empty lane slots while detecting real private lanes', () => {
   for (const lane of [null, undefined, '']) {
@@ -41,7 +47,7 @@ test('route fixtures pair current plan IDs with real public call/result evidence
   assert.equal(records.length, 3);
   assert.deepEqual(input.runSupervisorState.plan.map(item => item.status), ['completed', 'pending']);
   for (const record of records) {
-    assert.ok(input.runSupervisorState.plan.some(item => item.id === record.execution.planItemId));
+    assert.ok(input.runSupervisorState.plan.some(item => item.id === record.execution.workItemId));
     assert.equal(record.metadata.runId, input.runId);
     assert.equal(record.metadata.taskId, input.taskId);
     assert.equal(record.result.delivery?.scope.taskId, input.taskId);
@@ -65,7 +71,7 @@ test('route target answers from completed evidence without executing a Capabilit
 test('progress-only route target continues a pending plan without the old undefined summaries', async () => {
   const result = await routeTarget({ user_message: 'Finish verification.', progress_results: ['Partial evidence.'] }, {
     answer: new ScriptedModel([call('continue', {})]),
-    act: new ScriptedModel([call('delegate_capability', { briefing: 'Complete the missing verification.' })]),
+    act: new ScriptedModel([delegate({ capability: 'general', objective: 'Finish verification.' }, 'Complete the missing verification.')]),
   });
   assert.equal(result.route, 'delegate');
   assert.equal(result.active_capability, 'general');
@@ -80,7 +86,7 @@ test('explicit prior-run continuation reaches Entry continue and retains the exp
   assert.notEqual(input.runSupervisorState.runId, input.runId);
   assert.equal(input.runSupervisorState.plan[0].status, 'pending');
   const result = await routeTarget(fixture, { answer: new ScriptedModel([call('continue', {})]),
-    act: new ScriptedModel([call('delegate_capability', { briefing: 'Complete registration evidence.' })]),
+    act: new ScriptedModel([delegate({ capability: 'explore', objective: fixture.resume_progress_task }, 'Complete registration evidence.')]),
   });
   assert.equal(result.route, 'delegate');
   assert.equal(result.active_capability, 'explore');
@@ -91,10 +97,11 @@ test('flow target stops at the real Root budget, then explicit chat continues wi
   const fixture = orchestratorFlowMockSubagentDataset.cases
     .find(item => item.name === 'capability-budget-stop-explicit-input-continues-plan')!;
   const entry = new ScriptedModel([call('plan_request', { goal: fixture.input.user_message }), call('continue', {})]);
+  const item = { capability: 'explore', objective: fixture.input.user_message };
   const supervisor = new ScriptedModel([
-    call('submit_plan', { tasks: [{ capability: 'explore', objective: fixture.input.user_message }] }),
-    ...Array.from({ length: ORCHESTRATOR_MAX_ITERATIONS }, (_, i) => call('delegate_capability', { briefing: 'Collect the missing evidence.' }, `first:${i}`)),
-    call('delegate_capability', { briefing: 'Reuse prior evidence and finish the investigation.' }, 'new-run'),
+    call('submit_work', { source: 'plan', tasks: [item] }),
+    ...Array.from({ length: ORCHESTRATOR_MAX_ITERATIONS }, (_, i) => delegate(item, 'Collect the missing evidence.', `first:${i}`)),
+    delegate(item, 'Reuse prior evidence and finish the investigation.', 'new-run'),
     call('review_current', { completed: true, reason: 'All registration evidence verified.' }),
     new AIMessage('Investigation complete.'),
   ]);
@@ -116,8 +123,8 @@ test('flow target also preserves the single-round completion path', async () => 
   const result = await flowTarget({ user_message: 'Inspect.', subagent_response: 'Inspection evidence.' }, {
     answer: new ScriptedModel([call('plan_request', { goal: 'Inspect.' })]),
     act: new ScriptedModel([
-      call('submit_plan', { tasks: [{ capability: 'general', objective: 'Inspect.' }] }),
-      call('delegate_capability', { briefing: 'Inspect.' }),
+      call('submit_work', { source: 'plan', tasks: [{ capability: 'general', objective: 'Inspect.' }] }),
+      delegate({ capability: 'general', objective: 'Inspect.' }, 'Inspect.'),
       call('review_current', { completed: true, reason: 'Inspection verified.' }), new AIMessage('Done.'),
     ]),
   });

@@ -420,8 +420,7 @@ core 仍允许显式受限 workspace 不包含 General，且不会凭空构造�
 字段曾持久化，不构成保留兼容实现的依据。执行记录只支持现行 schema，不再接受
 已删除的 `artifacts` 字段，也不提供旧格式适配或专门的兼容测试。
 
-清理不迁移或删除用户数据。checkpoint namespace 升至 `capability-v6`，隔离已删除
-旧 `artifacts` 字段的执行记录；新 runtime 不读取 v5 checkpoint。旧 checkpoint 和
+退役时，Host 将 checkpoint 命名空间从 v5 升至 v6，以隔离带旧 `artifacts` 字段的执行记录。旧 checkpoint 和
 store 文件留在原处，FileSaver 继续现有 checkpoint/GC 行为。Studio 会话注册表的
 独立边界见 [Workdir 配置](../runtime/workdir.md)。此规则不改变文件权限、审核或
 其他安全边界。

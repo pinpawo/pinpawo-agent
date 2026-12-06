@@ -1,43 +1,20 @@
-import { FakeListChatModel } from '@langchain/core/utils/testing';
-import { createSupervisorCapabilityDetailsTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/detailsTool.ts';
+import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
 import {
   AIMessage,
-  HumanMessage,
-  SystemMessage,
+  ToolMessage,
   type BaseMessage,
 } from '@langchain/core/messages';
 import { toJsonSchema } from '@langchain/core/utils/json_schema';
 import type { StructuredTool } from '@langchain/core/tools';
 import { createCapabilityDisclosureState } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure.ts';
 import type { CapabilityCatalog } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog.ts';
-import {
-  createSupervisorDocumentReader,
-  type RunSupervisorCapabilityDocument,
-} from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDocuments.ts';
 import type {
   RunSupervisorInput,
   RunSupervisorMode,
 } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner.ts';
-import {
-  createCapabilityRoutingManifest,
-} from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/routingManifest.ts';
 import { supervisorFixture } from '../supervisor-fixtures';
-import { supervisorControlContext } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/input';
-import { createSubmitPlanTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/submitPlanTool';
-import { createReviewCurrentTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/reviewCurrentTool';
-import { createAdjustPlanTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/adjustPlanTool';
-import { createDelegateCapabilityTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/delegateCapabilityTool';
-
-import {
-  queryAgentMessages,
-  setAgentMessageMetadata,
-} from '../../../../packages/pet-agent/src/agent/messages/index.ts';
-import { invokeOrchestratorModel } from '../../../../packages/pet-agent/src/agent/orchestrator/modelInvocation.ts';
-import {
-  buildRunSupervisorContextInput,
-  buildRunSupervisorTurnInput,
-  buildRunSupervisorAgentSystemPrompt,
-} from '../../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent.ts';
+import { setAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages/index.ts';
 
 const userRequest = 'Review the repository issue, implement the required fix, and report the verified result.';
 
@@ -57,23 +34,11 @@ const catalog: CapabilityCatalog = {
   }],
 };
 
-const routingManifest = createCapabilityRoutingManifest({ catalog });
-
-const documents: RunSupervisorCapabilityDocument[] = [{
-  capabilityName: 'general',
-  content: '# General\n\nHandle ordinary tasks.',
-}, {
-  capabilityName: 'repository',
-  content: '# Repository\n\nInspect, edit, and verify repository changes.',
-}];
-
 const disclosure = createCapabilityDisclosureState({
   catalog,
-
   seedCapabilityNames: ['repository'],
 });
 
-const userMessage = new HumanMessage({ id: 'audit-user', content: userRequest });
 const privateLaneMessage = new AIMessage({
   id: 'audit-private-lane-message',
   content: 'Private executor reasoning that must not enter Supervisor context.',
@@ -93,12 +58,6 @@ function buildInput(mode: RunSupervisorMode): RunSupervisorInput {
   return { ...fixture, capabilityDisclosure: disclosure, messages: [...fixture.messages, privateLaneMessage] };
 }
 
-function messageText(message: BaseMessage) {
-  return typeof message.content === 'string'
-    ? message.content
-    : JSON.stringify(message.content, null, 2);
-}
-
 function renderTool(tool: StructuredTool) {
   return JSON.stringify({
     name: tool.name,
@@ -107,49 +66,31 @@ function renderTool(tool: StructuredTool) {
   }, null, 2);
 }
 
-async function captureProviderHistory(messages: readonly BaseMessage[]) {
-  let invocation: BaseMessage[] = [];
-  await invokeOrchestratorModel({
-    async invoke(input) {
-      invocation = input;
-      return new AIMessage('audit capture');
-    },
-  }, {
-    systemMessage: new SystemMessage('audit system marker'),
-    messages,
-  });
-  return invocation.slice(1);
-}
-
-const auditModel = new FakeListChatModel({ responses: ['audit'] });
-
 async function renderMode(mode: RunSupervisorMode) {
   const input = buildInput(mode);
-  const mainSelection = queryAgentMessages(input.messages).main().select();
-  const projectedMessages = await captureProviderHistory(mainSelection.messages);
-  const detailsTool = createSupervisorCapabilityDetailsTool({
-    documents: createSupervisorDocumentReader(catalog), capabilityNames: catalog.capabilityNames,
-  });
-  const context = supervisorControlContext(input);
-  const tools = [
-    ...(mode === 'entry' ? [detailsTool] : []),
-    createSubmitPlanTool(context),
-    createReviewCurrentTool(context),
-    createAdjustPlanTool(context),
-    createDelegateCapabilityTool({ models: { act: auditModel, subagent: auditModel } }),
-  ];
+  let messages: BaseMessage[] = [];
+  let tools: StructuredTool[] = [];
+  class AuditModel extends BaseChatModel {
+    _llmType() { return 'context-audit'; }
+    bindTools(bound: StructuredTool[]) { tools = bound; return this; }
+    async _generate(inputMessages: BaseMessage[]) {
+      messages = inputMessages;
+      const message = new AIMessage('Audit complete.');
+      return { generations: [{ message, text: message.text }] };
+    }
+  }
+  await createRunSupervisorAgent({ model: new AuditModel({}) }).invoke(input);
   console.log(`\n## ${mode.toUpperCase()} MODE`);
-  console.log(`\nProjection: ${String(input.messages.length)} canonical messages -> ${String(projectedMessages.length)} provider history messages.`);
-  console.log('\n### SYSTEM');
-  console.log(buildRunSupervisorAgentSystemPrompt(mode));
-  console.log('\n### CLEAN PROVIDER HISTORY');
-  projectedMessages.forEach((message, index) => {
-    console.log(`\n[${String(index + 1)}] ${message._getType()}`);
-    console.log(messageText(message));
+  console.log('\n### MODEL MESSAGES');
+  messages.forEach((message, index) => {
+    console.log(`\n[${index + 1}] ${message.type}${message.id ? ` (${message.id})` : ''}`);
+    console.log(typeof message.content === 'string' ? message.content : JSON.stringify(message.content, null, 2));
+    if (AIMessage.isInstance(message) && message.tool_calls?.length) {
+      console.log(JSON.stringify(message.tool_calls, null, 2));
+    } else if (ToolMessage.isInstance(message)) {
+      console.log(`tool_call_id: ${message.tool_call_id}`);
+    }
   });
-  console.log('\n### INVOCATION INPUT');
-  console.log(buildRunSupervisorContextInput(input, documents, routingManifest));
-  console.log(buildRunSupervisorTurnInput(input));
   console.log('\n### PROVIDER TOOLS');
   tools.forEach((tool) => {
     console.log(`\n${renderTool(tool)}`);
@@ -158,13 +99,12 @@ async function renderMode(mode: RunSupervisorMode) {
 
 console.log(`# Run Supervisor Context Audit
 
-This is a static rendering of the production prompt builders, message projection,
-tool descriptions, and argument schemas. No external model is called.
+A local model records the messages and bound tools it receives from the production Supervisor.
 
 Audit in this order:
-1. Goal: the system message names one clear decision objective for this mode.
-2. Evidence: history and input distinguish accepted facts, current evidence, and prior proposals.
-3. Actions: only actions valid for this mode are exposed, and their effects are mutually exclusive.
+1. Goal: the shared system message describes the Supervisor’s role and decision objective.
+2. Evidence: follow the user request, tool calls, receipts and available progress facts in the order sent.
+3. Actions: Entry and Boundary expose the same five tools; their descriptions explain when each action applies.
 4. Arguments: schemas describe data to serialize, without adding competing decision policy.
 5. Scope: private executor-lane messages are absent; accepted main-history conclusions remain visible.
 6. Runtime: code validates identities and shapes only; semantic completion remains the Supervisor's decision.`);

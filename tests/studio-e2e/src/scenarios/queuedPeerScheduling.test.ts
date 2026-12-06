@@ -1,3 +1,4 @@
+import { currentPlanWorkForFixture } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { headFixtureStage, headRouteFixture } from './headFixtureStage';
 import { readChannelEnvelope } from './channelWire';
 import './isolateScenarioConfig';
@@ -96,10 +97,14 @@ async function fixture() {
             };
             if (names.includes('plan_request')) {
               call = { name: 'plan_request', args: { goal: 'ROUTE_ACTIVE' } };
-            } else if (names.includes('submit_plan')) {
-              if (!resultOf('submit_plan')) call = { name: 'submit_plan', args: { tasks: [{ capability: 'general', objective: 'ROUTE_ACTIVE' }] } };
-              else if (!resultOf('delegate_capability')) call = { name: 'delegate_capability', args: { briefing: 'ROUTE_ACTIVE' } };
-              else if (!resultOf('review_current')) { parentResumes++; call = { name: 'review_current', args: { completed: true, reason: 'Original synthetic subject completed.' } }; }
+            } else if (names.includes('submit_work')) {
+              const item = { capability: 'general', objective: 'ROUTE_ACTIVE' };
+              const submitted = resultOf('submit_work');
+              if (!submitted) call = { name: 'submit_work', args: { source: 'plan', tasks: [item] } };
+              else if (!resultOf('delegate_capability')) {
+                const { plan } = JSON.parse(text(submitted.content));
+                call = { name: 'delegate_capability', args: currentPlanWorkForFixture(plan, 'ROUTE_ACTIVE') };
+              } else if (!resultOf('review_current')) { parentResumes++; call = { name: 'review_current', args: { completed: true, reason: 'Original synthetic subject completed.' } }; }
               else content = 'RESULT_ACTIVE';
             } else {
               assert.equal(held, false, 'Only one original delegated execution');

@@ -112,7 +112,8 @@ function buildScriptedSupervisorRunner() {
         plannedObjectives.push(objective);
         selectedCapabilityNames.push('explore');
         return {
-          name: 'submit_plan', args: {
+          name: 'submit_work', args: {
+            source: 'plan',
             tasks: [{
               capability: 'explore',
               objective: objective,

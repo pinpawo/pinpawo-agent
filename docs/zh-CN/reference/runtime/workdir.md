@@ -19,11 +19,11 @@
 
 ~/.pinpawo/workspaces/<workspace-id>/   # 会话（sessionRoot）
 ├── workspace.json
-├── checkpoints-capability-v6/
-├── checkpoints-tui-capability-v6/
-├── checkpoints-studio-capability-v6/
+├── checkpoints-capability-v7/
+├── checkpoints-tui-capability-v7/
+├── checkpoints-studio-capability-v7/
 ├── resident-sessions/
-└── tui-sessions-capability-v6.json
+└── tui-sessions-capability-v7.json
 ```
 
 `HostRuntimeConfig` 在装配 runtime 前派生这些路径。Studio 读取 workdir 下的
@@ -35,10 +35,10 @@ home 下，每个 workdir 一个目录，目录名是由路径派生的 workspac
 workdir 移动或改名后从空会话开始。
 
 `FileSaver` 接收带 `.json` 后缀的 checkpoint 路径，再去掉后缀作为上图的目录。
-`capability-v6` 是 Host 的存储 namespace，不是 LangGraph checkpoint 格式版本；
-它将当前执行记录与 v5 隔离，不读取或迁移旧 checkpoint 根目录。TUI 会话注册表
-也使用 v6 后缀。Studio 独立的 `resident-sessions/<pet-id>.json` 注册表路径不变，
-已有条目继续加载；会话不会因此自动清空，但新根目录不会读取它们在 v5 下的对话与审核 checkpoint。
+`capability-v7` 是 Host 存储带 `workItemId` 执行回执的命名空间。由 v6 升级后，
+Host 使用新的 checkpoint 目录和 TUI 会话注册表，v6 文件保留在原处。
+Studio 仍读取独立的 `resident-sessions/<pet-id>.json` 注册表。已有条目通过 v7
+打开，旧目录中的对话与待审批现场不会载入。
 
 旧 Capability Artifact Pipeline 已退役。早期版本可能在 `sessionRoot` 下留下
 `capability-artifacts/`；本次清理不读取、迁移或删除该目录。它不再是

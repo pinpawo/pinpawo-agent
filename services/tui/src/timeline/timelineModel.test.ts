@@ -120,8 +120,8 @@ test('a call that ends badly after its line was committed gets an outcome row, n
     assert.equal(countSettledTimelinePrefix(settled, 3), settled.length);
   }
   // A failure's outcome row carries what the tool returned: the reason it stopped.
-  const failed = withToolCallOutcomes([user, { ...message, toolCalls: [{ ...call, status: 'failed', error: '没有可执行的计划项\n请先 submit_plan' }] }, work]);
-  assert.equal(formatTimelineEntry(failed[3]!), '▸ 确定目标（失败）\n  ⎿ 没有可执行的计划项\n    请先 submit_plan');
+  const failed = withToolCallOutcomes([user, { ...message, toolCalls: [{ ...call, status: 'failed', error: '没有可执行的计划项\n请先提交计划' }] }, work]);
+  assert.equal(formatTimelineEntry(failed[3]!), '▸ 确定目标（失败）\n  ⎿ 没有可执行的计划项\n    请先提交计划');
   // A long or control-laden error stays a short, safe line inline.
   const longError = withToolCallOutcomes([user, { ...message, toolCalls: [{ ...call, status: 'failed',
     error: `{"status":"missing_deliverable","detail":"${'x'.repeat(400)}\u001b[31m"}` }] }, work]);

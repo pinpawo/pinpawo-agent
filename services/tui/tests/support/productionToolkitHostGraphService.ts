@@ -213,8 +213,9 @@ function buildFixture(setup: AgentChannelSetup): ProductionToolkitFixture {
       }
       const readsAttachment = input.userRequest.includes(ATTACHMENT_TOOL_INPUT);
       return {
-        name: 'submit_plan',
+        name: 'submit_work',
         args: {
+          source: 'plan',
           tasks: [{
             capability: 'general',
             objective: readsAttachment

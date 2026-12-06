@@ -32,9 +32,10 @@ export type HostRuntimeConfig = Readonly<{
  * checkpoints through the new graph. v3 made the Supervisor snapshot's `runId`
  * required; v4 stores delegation results as typed execution records; v5 keeps
  * FileSaver objects inside each thread directory; v6 drops the retired artifact
- * fields from execution records.
+ * fields from execution records; v7 records the selected work item ID on every
+ * delegation and its receipt.
  */
-export const HOST_CHECKPOINT_CONTRACT = 'capability-v6';
+export const HOST_CHECKPOINT_CONTRACT = 'capability-v7';
 
 /** Independent local Hosts must use distinct FileSaver writer roots. */
 export function resolveHostCheckpointPath(

@@ -3,19 +3,32 @@ import { parseDeliverables, type Deliverable } from '@pinpawo/agent-contracts';
 import { readCapabilityExecutions } from './executionMessages';
 import type { RunSupervisorState } from './runSupervisor/state';
 
-/** Select the same latest execution that review_current accepted for each item. */
+/** Select current-run attachments, including independent deliveries when scoped to a task. */
+export function replyDeliverableExecutions(
+  messages: readonly BaseMessage[],
+  plan: RunSupervisorState,
+  runId: string,
+  taskId?: string,
+) {
+  if (taskId === undefined && plan.runId !== runId) return [];
+  const completed = new Set(plan.runId === runId
+    ? plan.plan.filter(item => item.status === 'completed').map(item => item.id) : []);
+  const executions = readCapabilityExecutions(messages).filter(({ metadata, execution }) =>
+    metadata.runId === runId && (taskId === undefined || metadata.taskId === taskId)
+    && (execution.independent ? taskId !== undefined : completed.has(execution.workItemId)));
+  const latest = new Map(executions.map(record => [record.execution.workItemId, record]));
+  return executions.filter(record => latest.get(record.execution.workItemId) === record
+    && record.result.status === 'returned' && record.result.deliverables?.length);
+}
+
 export function selectReplyDeliverables(
   messages: readonly BaseMessage[],
   plan: RunSupervisorState,
   runId: string,
+  taskId?: string,
 ): Deliverable[] {
-  if (plan.runId !== runId) return [];
-  const completed = new Set(plan.plan.filter(item => item.status === 'completed').map(item => item.id));
-  const executions = readCapabilityExecutions(messages).filter(record => record.metadata.runId === runId
-    && completed.has(record.execution.planItemId));
-  const latest = new Map(executions.map(record => [record.execution.planItemId, record]));
-  return executions.flatMap(record => latest.get(record.execution.planItemId) === record
-    && record.result.status === 'returned' ? record.result.deliverables ?? [] : [])
+  return replyDeliverableExecutions(messages, plan, runId, taskId)
+    .flatMap(({ result }) => result.deliverables ?? [])
     .filter((reference, index, references) => references.findIndex(other => other.uri === reference.uri) === index);
 }
 
@@ -25,14 +38,15 @@ export function readReplyDeliverables(reply: BaseMessage | null | undefined): De
   return declarations === undefined ? [] : parseDeliverables(declarations);
 }
 
-/** Capture the existing plan's acceptance facts at each public reply exit. */
+/** Project runtime-owned file references onto the public reply. */
 export function withReplyDeliverables(
   reply: AIMessage,
   messages: readonly BaseMessage[],
   plan: RunSupervisorState,
   runId: string,
+  taskId?: string,
 ): AIMessage {
-  const deliverables = selectReplyDeliverables(messages, plan, runId);
+  const deliverables = selectReplyDeliverables(messages, plan, runId, taskId);
   const { deliverables: _modelDeclarations, ...additionalKwargs } = reply.additional_kwargs;
   return new AIMessage({ ...reply,
     additional_kwargs: { ...additionalKwargs, ...(deliverables.length ? { deliverables } : {}) },

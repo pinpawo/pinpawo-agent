@@ -1,6 +1,5 @@
 import type { AgentPlan } from '@pinpawo/agent-session';
-import { AIMessage } from '@langchain/core/messages';
-import { readCapabilityExecutionCall, readCapabilityExecutions } from '@pinpawo/pet-agent';
+import { readCapabilityExecutions, readDelegationHandoff } from '@pinpawo/pet-agent';
 
 /** Project business progress directly; execution messages are not another plan. */
 export function projectCurrentPlan(state: unknown): AgentPlan | null {
@@ -9,10 +8,10 @@ export function projectCurrentPlan(state: unknown): AgentPlan | null {
   if (!Array.isArray(supervisor?.plan)) return null;
   const messages = Array.isArray(root?.messages) ? root.messages : [];
   const executions = readCapabilityExecutions(messages);
-  const current = supervisor.plan.find(value => asRecord(value)?.status === 'pending');
-  const last = messages.at(-1);
-  const pending = last && AIMessage.isInstance(last) ? readCapabilityExecutionCall(last) : null;
-  const hasPendingCall = pending?.metadata.runId === root?.runId && !!pending;
+  const pending = readDelegationHandoff({
+    messages, runId: root?.runId, taskId: root?.taskId, runPendingDelegation: root?.runPendingDelegation,
+  });
+  const pendingItem = pending?.origin.source === 'plan' ? pending.item : undefined;
 
   const items = supervisor.plan.flatMap((value) => {
     const item = asRecord(value);
@@ -23,7 +22,8 @@ export function projectCurrentPlan(state: unknown): AgentPlan | null {
     if (!id || !capability || !task || !['pending', 'completed'].includes(String(status))) return [];
     return [{ id, capability, task,
       status: status === 'completed' ? 'completed' as const
-        : (hasPendingCall && value === current) || executions.some(({ execution }) => execution.planItemId === id && execution.capability === capability)
+        : (pendingItem?.id === id && pendingItem.capability === capability)
+          || executions.some(({ execution }) => !execution.independent && execution.workItemId === id && execution.capability === capability)
           ? 'active' as const : 'pending' as const }];
   });
   return items.length ? { items } : null;

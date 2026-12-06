@@ -93,7 +93,7 @@ publish_artifact 成功回执 ArtifactRef
 ```
 
 - Capability 执行函数整理子代理文字结果和发布引用，`delegate_capability` 将同一次执行结果写入父层 ToolMessage。
-- 最终回复按已有验收结论选择当前 run 中已验收任务的最新执行，合并其交付物，按 `uri` 去重并保持发布顺序。打回执行的记录和文件快照继续保存。
+- 最终回复汇集当前 run 中已验收计划项的最新交付与成功返回的独立项交付，按 `uri` 去重并保持发布顺序。上下文压缩保留这些交付的原生调用和回执，直到本轮回复。
 - Entry 与 Supervisor 将选定引用写入最终回复的结构化元数据，Host 据此生成 `message.completed.deliverables` 和 snapshot。
 - Channel 消息使用 `deliverables: [{ uri, title? }]` 表达这条消息交付的引用；人发的消息也可以携带该字段。
 - Console / TUI 展示结构化交付物，并支持正文中的 `artifact://` 链接。

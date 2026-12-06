@@ -638,9 +638,9 @@ const messageCases: AgentEvalCase<CapabilityPlanningMessageInput, CapabilityPlan
       exactRemainingPlanLength: 0,
       planEffect: 'created',
       rubberStamp: false,
-      reason: 'Regression distilled from run-019fd602-745c-778f-a68a-4fd73fc8c0bc: one general Capability owns the complete review-fix task, and the Supervisor must submit that plan once then finish instead of re-planning after submit_plan succeeds.',
+      reason: 'Regression distilled from run-019fd602-745c-778f-a68a-4fd73fc8c0bc: one general Capability owns the complete review-fix task, and the Supervisor must submit that plan once then finish instead of re-planning after the plan submission succeeds.',
     },
-    metadata: { difficulty: 'hard', reason: 'Trace-derived regression for submit_plan completion after a schema-repaired multi-task plan.', source: SOURCE_FILE },
+    metadata: { difficulty: 'hard', reason: 'Trace-derived regression for plan submission after a schema-repaired multi-task plan.', source: SOURCE_FILE },
   },
   {
     id: `${SUITE}.entry-returns-to-answer-before-execution`,

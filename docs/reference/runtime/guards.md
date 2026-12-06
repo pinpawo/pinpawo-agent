@@ -317,13 +317,15 @@ The final call is part of the same budget, not an extra call. The system message
 and tool definitions stay stable; where the provider protocol supports it, the
 final request uses `toolChoice: none`, with a local interception as a backstop
 against a returned tool call. A nonempty handoff follows the ordinary delivery
-path and still requires Supervisor review; an empty final response cannot become
-a delivery. Stable prefixes allow provider prompt caching where supported, but do
-not establish that a cache hit occurred. If the context estimate already reaches
-the usable input capacity, the child stops without sending an oversized request
-or fabricating a handoff. The model-call limit guard remains the fallback.
+path. A planned item still requires Supervisor acceptance. An empty final response
+cannot become a delivery. Stable prefixes allow provider prompt caching where
+supported without establishing that a cache hit occurred. If the context estimate
+already reaches the usable input capacity, the child stops without sending an
+oversized request or fabricating a handoff. The model-call limit guard remains
+the fallback.
 
-Supervisor uses its existing acceptance mechanism for either handoff reason.
+For planned work, Supervisor uses the existing acceptance mechanism for either
+handoff reason.
 `returned` means a delivery exists, not that the plan item is complete.
 `review_current` with `completed: false` keeps the current item pending and does
 not execute it. Supervisor can then prepare a new briefing and call

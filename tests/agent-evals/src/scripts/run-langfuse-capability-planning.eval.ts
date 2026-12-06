@@ -71,7 +71,7 @@ function supervisorOutput(
   actual: RunSupervisorResult,
 ): CapabilityPlanningEvalOutput {
   const result = readSupervisorDecision(actual);
-  if (result.name !== 'submit_plan') {
+  if (result.name !== 'submit_work' || result.args.source !== 'plan') {
     return {
       result: result.name ?? 'reply',
       nextTask: null, capabilityName: null,
@@ -81,7 +81,7 @@ function supervisorOutput(
     };
   }
   const [nextTask, ...remainingPlan] = result.args.tasks;
-  // Keep the existing dataset's outcome label; the control protocol is submit_plan.
+  // Keep the existing dataset's outcome label; the current submission has source 'plan'.
   return { result: 'execute_plan', nextTask: nextTask.objective, capabilityName: nextTask.capability,
     remainingPlan: remainingPlan.map((task) => ({ ...task })) };
 }

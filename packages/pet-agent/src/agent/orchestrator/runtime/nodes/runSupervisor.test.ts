@@ -51,7 +51,7 @@ function apply(input: OrchestratorStateType, command: Command): OrchestratorStat
 }
 async function delivered() {
   const initial = state();
-  const planned = apply(initial, await node({ name: 'submit_plan', args: { tasks } })(initial, options));
+  const planned = apply(initial, await node({ name: 'submit_work', args: { source: 'plan', tasks } })(initial, options));
   const call = readCapabilityCall(planned);
   const delivery = { id: 'delivery', task: call.task, text: 'Draft saved; publication has not run.', scope: {
     lane: 'capability:general' as const, runId: planned.runId, taskId: planned.taskId, delegationId: call.delegationId,
@@ -61,7 +61,7 @@ async function delivered() {
 
 test('control handoff goes straight to Capability with separate main and work records', async () => {
   const input = state();
-  const command = await node({ name: 'submit_plan', args: { tasks } })(input, options);
+  const command = await node({ name: 'submit_work', args: { source: 'plan', tasks } })(input, options);
   const next = apply(input, command);
   assert.deepEqual(command.goto, ['capability']);
   assert.equal(next.runSupervisorState.plan[0].status, 'pending');
@@ -95,7 +95,8 @@ test('accepted A and pending B survive an answer and new run without a continuat
   const input = await delivered();
   const accepted = apply(input, await node({ name: 'review_current', args: { completed: true,
     reason: 'Draft verified.', reply: 'Choose a destination.' } })(input, options));
-  const resumed = { ...accepted, ...buildRunStateReset() };
+  const resumed = { ...accepted, ...buildRunStateReset(), runId: 'r2', taskId: 't2',
+    runSupervisorState: { ...accepted.runSupervisorState, runId: 'r2' } };
   assert.deepEqual(resumed.runSupervisorState.plan.map((task) => task.status), ['completed', 'pending']);
   const next = apply(resumed, await node({ name: 'review_current', args: { reason: 'Proceed with publication.' } })(
     { ...resumed, runUserRequest: 'Publish now.' }, options));
@@ -111,7 +112,7 @@ test('natural question does not accept the returned task or erase its results', 
 
 test('accepting a pending task without returned evidence is rejected', async () => {
   const input = state();
-  const pending = apply(input, await node({ name: 'submit_plan', args: { tasks } })(input, options));
+  const pending = apply(input, await node({ name: 'submit_work', args: { source: 'plan', tasks } })(input, options));
   const next = apply(pending, await node({ name: 'review_current', args: { completed: true, reason: 'No evidence.', reply: 'Cannot accept yet.' } })(pending, options));
   assert.deepEqual(next.runSupervisorState, pending.runSupervisorState);
   assert.ok(next.messages.some(m => ToolMessage.isInstance(m) && m.name === 'review_current' && m.status === 'error'));

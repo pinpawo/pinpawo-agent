@@ -1,5 +1,7 @@
-import { createCapabilityExecutionMessage } from './executionMessages';
+import { createCapabilityExecutionMessage, createRejectedCapabilityExecutionMessage } from './executionMessages';
 import { createDeliveryResult, withDeliveryCalls } from '../../testing/capabilityDelivery';
+import { createCompactContextNode } from './runtime/nodes/prepare';
+import { buildRunStateReset, type OrchestratorStateType } from './state';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
@@ -32,23 +34,23 @@ function longMessage(index: number) {
   return new HumanMessage(`message-${index} ${'x'.repeat(3200)}`);
 }
 
-function executionCall(id: string, planItemId: string) {
+function executionCall(id: string) {
   return setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
-    id, name: 'delegate_capability', args: { briefing: 'Execute the current objective.' },
+    id, name: 'delegate_capability', args: { briefing: 'Execute the confirmed task.' },
   }] }), { runId: 'run', taskId: 'trace', source: 'supervisor' });
 }
 function executionResult(id: string, planItemId: string, text: string, taskId = 'trace') {
   const delegationId = `delegation:${planItemId}`;
   const task = `Work on ${planItemId}`;
-  return createCapabilityExecutionMessage({ callId: id,
-    execution: { planItemId, delegationId, capability: 'general', task, briefing: 'Execute the confirmed task.' },
+  return createCapabilityExecutionMessage({ callId: id, goal: 'Execute the plan',
+    execution: { workItemId: planItemId, delegationId, capability: 'general', task, briefing: 'Execute the confirmed task.' },
     result: { status: 'returned', delivery: { id: `delivery:${id}`, task, text,
       scope: { lane: 'capability:general', runId: 'run', taskId, delegationId } } },
     metadata: { runId: 'run', taskId } });
 }
 
 test('compaction retains unfinished execution, private work and Entry handoff records without exposing them to the summary', async () => {
-  const call = executionCall('execution-1', 'task-1');
+  const call = executionCall('execution-1');
   const result = executionResult('execution-1', 'task-1', 'unaccepted evidence');
   const privateMessage = setAgentMessageMetadata(new HumanMessage('private executor context'), {
     lane: 'capability:general', runId: 'old-run', delegationId: 'old-delegation',
@@ -69,7 +71,7 @@ test('compaction retains unfinished execution, private work and Entry handoff re
     messages: [new HumanMessage('old request'), routeCall, routeReceipt, call, result,
       privateMessage, workMessage, new HumanMessage('latest')],
     model: fakeSummaryModel('summary', (messages) => { summarized = JSON.stringify(messages); }),
-    options: { keepMessages: 1, preservePlanItemIds: ['task-1'] },
+    options: { keepMessages: 1, preserveWorkItemIds: ['task-1'] },
   });
   assert.equal(compacted.compacted, true);
   for (const message of [routeCall, routeReceipt, call, result, privateMessage, workMessage]) {
@@ -83,7 +85,7 @@ test('compaction retains unfinished execution, private work and Entry handoff re
 });
 
 test('declared references follow ordinary compaction of completed execution groups', async () => {
-  const call = executionCall('published', 'completed');
+  const call = executionCall('published');
   const result = executionResult('published', 'completed', 'Published report');
   result.artifact.result.deliverables = [{ uri: 'artifact://thread/report' }];
   result.content = JSON.stringify(result.artifact.result);
@@ -99,10 +101,49 @@ test('declared references follow ordinary compaction of completed execution grou
   assert.ok(summarized.includes('artifact://thread/report'));
 });
 
+test('boundary compaction keeps pending Plan evidence across runs and releases old independent files', async () => {
+  const independentPair = (callId: string, workItemId: string, runId: string, rejected = false): BaseMessage[] => {
+    const metadata = { runId, taskId: 'trace' };
+    const briefing = 'Use local evidence';
+    const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
+      id: callId, name: 'delegate_capability', args: { briefing },
+    }] }), { ...metadata, source: 'supervisor' });
+    const result = rejected ? createRejectedCapabilityExecutionMessage({
+      callId, workItemId, metadata, goal: 'Write report', content: 'Capability unavailable.', independent: true,
+    }) : createCapabilityExecutionMessage({ callId, metadata, goal: 'Write report',
+      execution: { workItemId, independent: true, delegationId: callId, capability: 'general',
+        task: 'Write report', briefing },
+      result: { status: 'returned',
+        delivery: { id: callId, task: 'Write report', text: 'Report ready',
+          scope: { ...metadata, lane: 'capability:general', delegationId: callId },
+        },
+        deliverables: [{ uri: `artifact://thread/${callId}` }],
+      },
+    });
+    return [call, result];
+  };
+  const previous = independentPair('previous-attempt', 'previous-report', 'old-run');
+  const current = [...independentPair('rejected-attempt', 'current-report', 'this-run', true),
+    ...independentPair('returned-attempt', 'current-report', 'this-run')];
+  const pending = [executionCall('prior-plan-call'), executionResult('prior-plan-call', 'pending', 'Prior Plan evidence.')];
+  const pairs = [...pending, ...previous, ...current];
+  const state: OrchestratorStateType = { ...buildRunStateReset({ taskId: 'trace' }), runId: 'this-run',
+    messages: [...pairs, ...Array.from({ length: 11 }, (_, i) => new HumanMessage(`Recent note ${i}`))],
+    runSupervisorState: { runId: 'run', goal: 'Review the report', plan: [
+      { id: 'pending', capability: 'general', objective: 'Work on pending', status: 'pending' },
+    ] }, sessionToolAuthorizations: { generation: '', records: [] } };
+  const compact = createCompactContextNode({ config: { models: { act: fakeSummaryModel() },
+    contextWindowTokens: 1_000, generationReserveTokens: 100 } });
+  const { messages } = await compact(state, undefined, 1_200);
+  assert.ok(messages);
+  assert.ok(messages.some(isContextCompactionMessage));
+  assert.deepEqual(messages.filter(message => pairs.includes(message)), [...pending, ...current]);
+});
+
 test('compaction includes completed main tool results in the summary input', async () => {
   let summarized = '';
-  const call = new AIMessage({ content: '', tool_calls: [{ id: 'done', name: 'delegate_capability', args: { briefing: 'Execute the current objective.' } }] });
-  const result = new ToolMessage({ tool_call_id: 'done', name: 'delegate_capability', content: 'deployed revision abc123' });
+  const call = executionCall('done');
+  const result = executionResult('done', 'completed', 'deployed revision abc123');
   const compacted = await compactOrchestratorMessages({
     messages: [call, result, new HumanMessage('next request')],
     model: fakeSummaryModel('summary', (messages) => { summarized = JSON.stringify(messages); }),
@@ -452,7 +493,7 @@ test('orchestrator context compaction uses handoff copies and excludes every lan
 
 test('aggressive compaction keeps all main attempts of unfinished work and summarizes other scopes', async () => {
   const attempt = (id: string, planItemId: string) => [
-    executionCall(id, planItemId),
+    executionCall(id),
     executionResult(id, planItemId, `Evidence ${id}`),
   ];
   const first = attempt('first', 'active');
@@ -463,7 +504,7 @@ test('aggressive compaction keeps all main attempts of unfinished work and summa
   const result = await compactOrchestratorMessages({
     messages: [...first, ...other, ...Array.from({ length: 12 }, (_, i) => longMessage(i)), ...second, recent],
     model: fakeSummaryModel('Summary of other work.', (messages) => { summaryInput = String((messages.at(-1) as BaseMessage | undefined)?.content); }),
-    options: { keepMessages: 1, preservePlanItemIds: ['active'] },
+    options: { keepMessages: 1, preserveWorkItemIds: ['active'] },
   });
   assert.deepEqual(result.messages.slice(2), [...first, ...second, recent]);
   assert.equal(summaryInput.includes('Evidence first'), false);
@@ -473,7 +514,7 @@ test('aggressive compaction keeps all main attempts of unfinished work and summa
 
 test('compaction separates current-task evidence and refreshes only the changed summary on resume', async () => {
   const task = (message: BaseMessage) => setAgentMessageMetadata(message, { taskId: 'current-goal' });
-  const call = task(executionCall('active-evidence', 'active'));
+  const call = task(executionCall('active-evidence'));
   const evidence = executionResult('active-evidence', 'active', 'KEEP_VERBATIM', 'current-goal');
   const requests: string[] = [];
   const model = { invoke: async (messages: BaseMessage[]) => {
@@ -481,7 +522,7 @@ test('compaction separates current-task evidence and refreshes only the changed 
     return new AIMessage(text.includes('CURRENT_TASK_FACT') ? 'CURRENT_TASK_FACT summary' : 'UNRELATED_TASK_FACT summary');
   } } as unknown as BaseChatModel;
   const options = { taskId: 'current-goal', keepMessages: 1,
-    preservePlanItemIds: ['active'] };
+    preserveWorkItemIds: ['active'] };
   let messages: BaseMessage[] = [new HumanMessage('UNRELATED_TASK_FACT'), task(new HumanMessage('CURRENT_TASK_FACT')),
     call, evidence, task(new HumanMessage('Continue.'))];
   for (let round = 0; round < 2; round += 1) {

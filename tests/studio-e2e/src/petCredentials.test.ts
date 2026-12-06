@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { defineInstructionDocument } from '@pinpawo/pet-agent';
 import type { AgentServerMessage } from '@pinpawo/agent-session';
 import { buildHostRuntimeConfig, createResidentPetHost, FileSaver } from '../../../services/host/src/hostRuntime';
@@ -107,8 +108,9 @@ test('real graph review/resume injects the running Pet\'s credential only at She
     });
     const supervisor = new ScriptedModel((messages, index) => {
       observe(messages);
-      if (index === 0) return call('submit_plan', { tasks: [{ capability: 'general', objective: 'Run the credential check.' }] }, 'plan');
-      if (index === 1) return call('delegate_capability', { briefing: 'Run the credential check.' }, 'delegate');
+      const item = { capability: 'general', objective: 'Run the credential check.' };
+      if (index === 0) return call('submit_work', { source: 'plan', tasks: [item] }, 'plan');
+      if (index === 1) return call('delegate_capability', planWorkForFixture(messages, item, 'Run the credential check.'), 'delegate');
       const delivery = [...messages].reverse().find(message => ToolMessage.isInstance(message) && message.name === 'delegate_capability');
       assert.ok(delivery, 'the real capability delivery returns after resume');
       if (index === 2) return call('review_current', { completed: true, reason: 'Credential check completed.' }, 'review');

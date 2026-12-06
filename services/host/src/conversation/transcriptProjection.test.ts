@@ -1,5 +1,4 @@
-import { createCapabilityExecutionMessage } from '@pinpawo/pet-agent/testing';
-import { createDeliveryResult, withDeliveryCalls } from '../../../../packages/pet-agent/src/testing/capabilityDelivery';
+import { createCapabilityExecutionMessage, createDeliveryResult, withDeliveryCalls } from '@pinpawo/pet-agent/testing';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from '@langchain/core/messages';
@@ -44,18 +43,19 @@ test('readTuiCheckpointMessages keeps visible conversation and delegations witho
 });
 
 test('readTuiCheckpointMessages hides paired, private and unmatched Capability deliveries', () => {
-  const execution = { planItemId: 'task-1', delegationId: 'delegation-1', capability: 'general',
+  const execution = { workItemId: 'task-1', delegationId: 'delegation-1', capability: 'general',
     task: 'Inspect files', briefing: 'Execute the confirmed task.' };
   const metadata = { runId: 'run-1', taskId: 'trace-1' };
+  const args = { briefing: execution.briefing };
   const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
-    id: 'dispatch-1', name: 'delegate_capability', args: { briefing: 'Execute the current objective.' },
+    id: 'dispatch-1', name: 'delegate_capability', args,
   }] }), { ...metadata, source: 'supervisor' });
-  const result = createCapabilityExecutionMessage({ callId: 'dispatch-1', execution, metadata,
+  const result = createCapabilityExecutionMessage({ callId: 'dispatch-1', execution, metadata, goal: execution.task,
     result: { status: 'returned', delivery: { id: 'delivery-1', task: execution.task,
       text: 'Verified delivery', scope: { ...metadata, delegationId: execution.delegationId, lane: 'capability:general' } } } });
   // The delegation is the call itself; its delivery never replays as text.
   const delegation = (status: 'running' | 'completed') => ({ role: 'assistant', text: '', runId: 'run-1', toolCalls: [{
-    id: 'dispatch-1', name: 'delegate_capability', args: { briefing: 'Execute the current objective.' }, status }] });
+    id: 'dispatch-1', name: 'delegate_capability', args, status }] });
   assert.deepEqual(readTuiCheckpointMessages([call, result]), [delegation('completed')]);
   assert.deepEqual(readTuiCheckpointMessages([result]), []);
   const privateResult = setAgentMessageMetadata(new ToolMessage({ ...result, tool_call_id: 'dispatch-1' }), { lane: 'capability:general' });

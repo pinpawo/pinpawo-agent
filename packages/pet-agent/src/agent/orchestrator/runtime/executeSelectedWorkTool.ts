@@ -1,18 +1,52 @@
 import { tool, type ToolRuntime } from '@langchain/core/tools';
+import { AIMessage, BaseMessage } from '@langchain/core/messages';
 import { Command } from '@langchain/langgraph';
+import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
 import { buildReviewStopMessage } from '../interrupt/reviewStop';
-import { delegateCapabilitySchema, type CapabilityExecutionInput } from '../runSupervisor/protocol';
+import { delegateCapabilitySchema, type CapabilityExecutionInput, type SelectedWork } from '../runSupervisor/protocol';
 import { identity } from '../runSupervisor/controlContext';
 import type { OrchestratorStateType } from '../state';
 import { createCapabilityExecutor, type CapabilityExecutionOptions } from '../capabilityExecution';
-import { getInvokeOptions, getInvokeRegistry } from './config';
-import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME } from '../executionMessages';
+import { getInvokeOptions, getInvokeRegistry, readThreadId } from './config';
+import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME, readCapabilityExecutionPairs } from '../executionMessages';
 import { createCapabilityCatalog } from '../runSupervisor/capabilityCatalog';
 import { CapabilityUnavailableError } from './capabilityError';
 import { readDelegationHandoff } from './delegationHandoff';
+import { getAgentMessageMetadata } from '../../messages';
+import { isDelegationBriefingMessage } from '../delegation';
+
+async function readPreviousAttempt(checkpoint: BaseCheckpointSaver | undefined, threadId: string | null,
+  state: OrchestratorStateType, work: SelectedWork) {
+  if (!checkpoint || !threadId || work.origin.source !== 'plan') return;
+  const previous = readCapabilityExecutionPairs(state.messages).filter(({ metadata, record }) =>
+    metadata.runId === state.runId && metadata.taskId === state.taskId && record.kind === 'executed').at(-1);
+  if (previous?.source !== 'plan' || previous.record.kind !== 'executed') return;
+  const { execution, result, checkpointNamespace } = previous.record;
+  if (!checkpointNamespace || execution.workItemId !== work.item.id || execution.capability !== work.item.capability
+    || result.reviewDecision) return;
+
+  // A completed sibling checkpoint is read as input, while the new call keeps its own checkpoint.
+  const saved = await checkpoint.getTuple({ configurable: { thread_id: threadId, checkpoint_ns: checkpointNamespace } });
+  const messages = saved?.checkpoint.channel_values.messages;
+  if (!Array.isArray(messages) || !messages.every(BaseMessage.isInstance)) return;
+  const boundary = messages.findIndex(message => {
+    const metadata = getAgentMessageMetadata(message);
+    return isDelegationBriefingMessage(message) && metadata.runId === state.runId && metadata.taskId === state.taskId
+      && metadata.delegationId === execution.delegationId;
+  });
+  if (boundary < 0) return;
+  const count = getAgentMessageMetadata(messages[boundary]).previousMessageCount;
+  const inherited = typeof count === 'number' && Number.isSafeInteger(count) && count > 0 && count <= boundary
+    ? messages.slice(boundary - count, boundary) : [];
+  const privateMessages = [...inherited, ...messages.slice(boundary + 1)]
+    .filter(message => getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget');
+  const last = privateMessages.at(-1);
+  if (AIMessage.isInstance(last) && !last.tool_calls?.length && last.text === result.delivery?.text) privateMessages.pop();
+  return { delegationId: execution.delegationId, messages: privateMessages };
+}
 
 /** Root executes the work already selected by Supervisor. */
-export function createExecuteSelectedWorkTool(options: CapabilityExecutionOptions) {
+export function createExecuteSelectedWorkTool(options: CapabilityExecutionOptions & { checkpoint?: BaseCheckpointSaver }) {
   const executeCapability = createCapabilityExecutor(options);
   return tool(async (_args, runtime: ToolRuntime<OrchestratorStateType, Record<string, unknown>>) => {
     const state = runtime.state;
@@ -36,11 +70,15 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     if (!compiledCapability || !catalog.capabilityNames.includes(input.capability)) {
       throw new CapabilityUnavailableError(work.item.id, work.origin, work.goal);
     }
+    const threadId = readThreadId(runtime.config);
+    const previousAttempt = await readPreviousAttempt(options.checkpoint, threadId, state, work);
+    const namespace = runtime.config.configurable?.checkpoint_ns;
     const execution = await executeCapability({
       capability: compiledCapability,
       delegation: { id: input.delegationId, runId: state.runId, taskId: state.taskId,
         userRequest: work.goal, task: input.task, briefing: input.briefing },
       history: state.messages,
+      ...(previousAttempt && { previousAttempt }),
     }, {
       review: {
         authorizations: state.sessionToolAuthorizations.generation === registry.authorizationGeneration
@@ -54,6 +92,8 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
       callId: runtime.toolCallId,
       goal: work.goal,
       execution: input,
+      ...(work.origin.source === 'plan' && options.checkpoint && typeof namespace === 'string' && namespace
+        && { checkpointNamespace: namespace }),
       result: { status: execution.status, delivery: execution.delivery,
         ...(execution.deliverables.length ? { deliverables: execution.deliverables } : {}),
         ...(execution.reviewDecision ? { reviewDecision: execution.reviewDecision } : {}) },

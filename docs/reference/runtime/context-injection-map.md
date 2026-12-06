@@ -80,9 +80,10 @@ For each delegated call, the executor assembles a task briefing, selected Toolki
 instructions and Capability instructions. It exposes only the tools in the
 compiled Capability and forwards the parent runtime context and cancellation.
 The selected main history must have stable message IDs. The current delegation
-briefing is appended to the child input; earlier deliveries are evidence, not
-new instructions. A result can contain a delivery or report `missing_deliverable`;
-private child messages are not copied into Root as a transcript. See the
+briefing is appended to the child input. When the last execution in this run
+belongs to the same pending plan item, the next Worker also reads the previous
+attempt's private messages from its checkpoint. Earlier outputs provide evidence
+for the current briefing. Private messages stay in the child input. See the
 [Capability runner](../../../packages/pet-agent/src/agent/orchestrator/capabilityExecution/runner.ts)
 and [subagent construction](../../../packages/pet-agent/src/subagent/createSubagent.ts).
 
@@ -112,8 +113,8 @@ retains recent messages and call/result records for unfinished plan items, and
 summarizes eligible older messages. This is based on current execution records,
 not Announce identifiers. Capability execution keeps its private transcript
 and requests a final handoff when its context or model-call budget is reached;
-it does not summarize and replace that transcript. A fresh delegation gets a
-new execution context. See [subagent budget middleware](../../../packages/pet-agent/src/subagent/budgetMiddleware.ts),
+the transcript remains in its checkpoint. Every new delegation has its own
+execution context and call budget. See [subagent budget middleware](../../../packages/pet-agent/src/subagent/budgetMiddleware.ts),
 [prepare and compaction](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/prepare.ts)
 and [compaction implementation](../../../packages/pet-agent/src/agent/orchestrator/contextCompaction.ts).
 

@@ -30,7 +30,7 @@ const executionResultSchema = z.object({
 const recordedGoal = z.string().min(1);
 const executionRecordSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('executed'), execution: capabilityExecutionSnapshotSchema,
-    result: executionResultSchema, goal: recordedGoal }).strict(),
+    result: executionResultSchema, goal: recordedGoal, checkpointNamespace: z.string().min(1).optional() }).strict(),
   z.object({ kind: z.literal('rejected'), workItemId: z.string().min(1),
     independent: z.literal(true).optional(), goal: recordedGoal }).strict(),
 ]);
@@ -45,8 +45,10 @@ export function createCapabilityExecutionMessage(params: {
   result: CapabilityExecutionResultRecord;
   metadata: AgentMessageMetadata;
   goal: string;
+  checkpointNamespace?: string;
 }): ToolMessage {
-  const record: CapabilityExecutionRecord = { kind: 'executed', execution: params.execution, result: params.result, goal: params.goal };
+  const record: CapabilityExecutionRecord = { kind: 'executed', execution: params.execution, result: params.result, goal: params.goal,
+    ...(params.checkpointNamespace && { checkpointNamespace: params.checkpointNamespace }) };
   const message = new ToolMessage({
     name: DELEGATE_CAPABILITY_TOOL_NAME, tool_call_id: params.callId,
     status: params.result.status === 'missing_deliverable' ? 'error' : 'success',

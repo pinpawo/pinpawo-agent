@@ -305,10 +305,12 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
     && message.name === 'delegate_capability') as ToolMessage | undefined;
   assert.ok(prior);
   assert.equal(JSON.parse(prior.text).delivery.text, firstResult[0].result.delivery?.text);
-  assert.ok(continuation.every(message => !ToolMessage.isInstance(message)
-    || (message.name !== 'probe' && message.name !== 'runtime_budget_status')));
-  assert.ok(continuation.every(message => !AIMessage.isInstance(message)
-    || !message.tool_calls?.some(call => call.name === 'probe')));
+  const priorProbe = continuation.find(message => ToolMessage.isInstance(message) && message.name === 'probe');
+  assert.ok(ToolMessage.isInstance(priorProbe));
+  assert.equal(priorProbe.text, 'Observed private probe evidence.');
+  assert.equal(continuation.filter(message => AIMessage.isInstance(message)
+    && message.tool_calls?.some(call => call.id === priorProbe.tool_call_id && call.name === 'probe')).length, 1);
+  assert.deepEqual(noticePhases(continuation), []);
   assert.ok(executor.inputs.flat().every(message => message.additional_kwargs.lc_source !== 'summarization'));
 }
 

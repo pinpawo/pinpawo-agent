@@ -82,7 +82,7 @@ delegation ID、调用 ID、交付引用仍用于执行校验与追溯，但不�
 | 目标、计划、任务进度 | Root 的 `runSupervisorState` 保存，Supervisor 决策；保存后的状态可供后续运行参考 |
 | Supervisor 工作消息 | 使用 Root 消息存储并保持工作归属；每个新 run 重置工作视图，不继承上轮工作现场 |
 | delegation 调用及结果 | Root 消息与 checkpoint 保存原生调用和配对回执。交接期间的 `runPendingDelegation` 随原生审批恢复，结算后清空 |
-| Capability 内部消息 | LangGraph 子图 namespace/checkpoint 保存；不复制到 Root messages 或 Supervisor 计划 |
+| Capability 内部消息 | LangGraph 子图 checkpoint 保存。计划项的执行回执在 artifact 中记录 checkpoint 引用，供同轮补做读取 |
 | runId、traceId、预算、输入消费 | 复用 Root 必要运行字段；新 run 初始化，原生 interrupt 恢复时保留，不再复制一个 `runSupervisorState.run` |
 | 交付、产物、授权、运行出口 | 交付保存在工具结果中；产物索引、授权与运行出口复用必要字段，授权按当前 generation 校验，不由模型任意修改 |
 
@@ -98,8 +98,9 @@ Capability。每次调用前，根据已有交付写出本次 briefing：只披�
 只决定是否保留计划项身份与验收依据，不决定是否恢复子图执行上下文。
 
 lane 表达消息归属，LangGraph namespace/checkpoint 承担子图现场与原生 interrupt
-恢复。已返回后的再次委派是新调用，以 main ToolMessages 和当前 briefing 为输入，
-不自动续接上一个子图。任务暂停后，用户指导进入主会话，Supervisor 再决定下一步。
+恢复。已返回后的再次委派使用新的原生调用和执行身份。若队列当前待办与本轮最后一次实际执行是同一计划项，
+Worker 从上一笔 `delegationId` 对应的 checkpoint 读取私有执行消息，把它们与主会话回执和当前 briefing 一起用作本次输入。
+私有消息只供这次 Worker 续做使用。任务暂停后，用户指导进入主会话，Supervisor 再决定下一步。
 
 Capability 的 output 直接封装进 ToolMessage，不再生成 handoff AIMessage；内部消息
 不对外返回为执行快照。provider 用量由 Subagent 返回并汇总到工具消息元数据，不为
@@ -162,7 +163,7 @@ Boundary 不以独立 active delegation 非空作为前提。例如 A 已验收�
 Entry/Boundary 的校验以计划事实为准，不依赖旧 active delegation 字段。
 
 工作项可以来自计划或一次独立提交。一次 delegation 对应一次工具调用。Supervisor 可以为同一计划项
-再次调用 Capability；每次是独立委派，下一步由新的 briefing 说明，不回放旧内部历史。
+再次调用 Capability。`workItemId` 延续，新 `delegationId` 标识本次执行，briefing 交代剩余工作。
 
 新 run 的入口不由 AIMessage/ToolMessage 是否存在或是否配对决定。原生 interrupt 可发生在不同位置；
 非原生取消或失败不能冒充原生恢复，也不自动重跑可能已产生副作用的执行。
@@ -458,9 +459,8 @@ provider 复用缓存，但不保证实际命中。
 仍需检查内容并决定验收、继续执行或调整计划。现有 `review_current` 使用
 `completed: false` 时保留 pending，工具本身不触发执行；Supervisor 再生成新的 briefing，
 通过正常 `delegate_capability` 再次委派同一计划项：task 与计划项身份不变，
-新调用拥有新的 delegation ID 和调用预算，
-能从已有交付目录及对应 ToolMessage 获取上次交接。内部执行消息不随交付回写，因此
-交接应包含继续所需的事实；不要假设下一次调用能看到私有现场。若没有有效交接，仍返回
+新调用拥有新的 delegation ID 和调用预算。满足同轮同项条件且 checkpoint 可读时，Worker 还获得上一次的私有工具调用与回执。
+缺少该 checkpoint 时，Worker 仍可通过已有交付目录和对应 ToolMessage 获取上次交接。若没有有效交接，仍返回
 `missing_deliverable`，也不能在本次执行失败后回退到旧交付验收。
 这复用已有验收与继续执行机制，不增加 Supervisor system 指令、交接专用状态或自动重派分支；
 是否完成仍由模型根据交付判断。新委派仍携带主历史，Root 也会保留未完成计划项的历次

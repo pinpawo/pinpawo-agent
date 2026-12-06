@@ -56,6 +56,6 @@ export function createDelegateCapabilityTool(input: RunSupervisorInput, messageC
   }, {
     name: DELEGATE_CAPABILITY_TOOL_NAME, verboseParsingErrors: true,
     schema: delegateCapabilitySchema,
-    description: 'Hand off confirmed work to its Capability for execution.',
+    description: 'Hand off confirmed work to its Capability. Delegate the current plan item again to continue its unfinished work.',
   });
 }

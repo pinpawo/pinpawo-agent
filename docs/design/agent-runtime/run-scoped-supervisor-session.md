@@ -7,7 +7,7 @@
 早期实现来源为 [PR #798](https://github.com/pinpawo/pinpawo-agent/pull/798)
 及 [PR #799](https://github.com/pinpawo/pinpawo-agent/pull/799) 的提示职责与自主调整改动。
 
-Root 状态、Entry `continue`、Supervisor 消息交接、Capability 执行及 Host 计划投影已统一接入。
+Root 状态、Entry 路由、Supervisor 消息交接、Capability 执行及 Host 计划投影已统一接入。
 Supervisor 将已确认的工作项、briefing、执行目标和来源一并写入私有的 `runPendingDelegation`，与这一次原生调用绑定。Root 从这份快照取得执行数据。
 
 ## 核心结构
@@ -27,7 +27,7 @@ Root 承载会话、整体执行流程和 checkpoint。Supervisor 在这个流�
 | 部分 | 职责 |
 | --- | --- |
 | Root | 保存状态与消息，落实调度更新，执行节点路由，管理入口、checkpoint、暂停、失败和回复发布 |
-| Entry Answer | 非原生恢复运行的入口，结合用户输入与已有状态，回答、发起规划或继续工作 |
+| Entry Answer | 非原生恢复运行的入口，结合用户输入与已有状态，回答、发起规划、安排一项独立工作或继续已有计划 |
 | Supervisor | 使用 createAgent，依据整体状态决定计划、验收和后续执行；不在内部执行 Capability |
 | Capability 工具执行 | 对 Root 表现为一次 `delegate_capability` tool call，由 `capability` 节点承载执行；工具内部复用独立 executor，不验收自身结果、不决定下一任务 |
 
@@ -143,10 +143,13 @@ Entry ToolNode 仅执行当前路由调用；旧 run 的 ToolMessage 不参与�
 | 原生 interrupt | 恢复原 checkpoint、run、delegation 与调用现场，不重置工作上下文和预算 |
 | 其他运行 | 新 run，经 Entry Answer；参考保存的业务状态与可见结果，不自动重放旧调用或恢复旧执行实例 |
 
-Entry Answer 使用 `plan_request` 发起规划，使用 `continue` 表达继续未完成工作：
+Entry Answer 可以直接回答用户，也可以选择一条 Supervisor 路由。
 
 - `plan_request` → Supervisor Entry mode。
+- `delegate_once({ objective })` → Supervisor Entry mode，准备一项独立工作。原请求和约束仍在会话消息中。Supervisor 使用 `submit_work` 准备工单，再走共用 `delegate_capability` 路径。
 - `continue` → Supervisor Boundary mode，根据已有进度验收、调整或推进。
+
+独立工作完成后，Supervisor 交付本次结果并结束。本来已有的计划继续停放，等用户明确继续时沿用原工单。
 
 `continue` 不是原生 resume，也不是 snapshot 采用工具。Entry Answer 可以直接回复，
 无需因为有旧计划就进入 Supervisor；直接回复不抹掉已有业务进度。

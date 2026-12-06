@@ -1,11 +1,11 @@
-import { AIMessage } from '@langchain/core/messages';
-import { setAgentMessageMetadata, stampAgentMessageCreatedAt } from '../../../messages';
+import { AIMessage, ToolMessage } from '@langchain/core/messages';
+import { getAgentMessageMetadata, isEntryRoutingMessage, setAgentMessageMetadata, stampAgentMessageCreatedAt } from '../../../messages';
 import { Command, END } from '@langchain/langgraph';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { createCapabilityCatalog } from '../../runSupervisor/capabilityCatalog';
 import { createRunSupervisorAgent } from '../../runSupervisor/agent';
 import { resolveCapabilityDisclosureState } from '../../runSupervisor/capabilityDisclosure';
-import { buildRunSupervisorInput } from '../../runSupervisor/input';
+import { buildRunSupervisorInput, readSupervisorMode } from '../../runSupervisor/input';
 import type { OrchestratorStateType } from '../../state';
 import type { OrchestratorConfig } from '../../types';
 import { getInvokeOptions, getInvokeRegistry } from '../config';
@@ -13,6 +13,7 @@ import { runIterationBudgetReached } from '../guards/runIterationBudget';
 import { getAgentRuntimeContext } from '../../../../runtime/context';
 import { currentIndependentReceipt } from '../../executionMessages';
 import { withReplyDeliverables } from '../../replyDeliverables';
+import { DELEGATE_ONCE_TOOL_NAME } from './entryAnswer';
 
 export function createRunSupervisorNode(config: OrchestratorConfig) {
   const runner = config.runSupervisorRunner ?? createRunSupervisorAgent({
@@ -20,6 +21,10 @@ export function createRunSupervisorNode(config: OrchestratorConfig) {
   });
   return async (root: OrchestratorStateType, runnableConfig?: RunnableConfig) => {
     const independentReceipt = currentIndependentReceipt(root.messages, root.runId, root.taskId);
+    const last = root.messages.at(-1);
+    const enteringOnce = ToolMessage.isInstance(last) && last.name === DELEGATE_ONCE_TOOL_NAME
+      && last.status !== 'error' && isEntryRoutingMessage(last)
+      && getAgentMessageMetadata(last).runId === root.runId && getAgentMessageMetadata(last).taskId === root.taskId;
     const budgetReached = runIterationBudgetReached(root, runnableConfig);
     if (!independentReceipt && budgetReached) return new Command({
       update: { messages: [setAgentMessageMetadata(stampAgentMessageCreatedAt(withReplyDeliverables(new AIMessage(
@@ -31,7 +36,9 @@ export function createRunSupervisorNode(config: OrchestratorConfig) {
       registry: getInvokeRegistry(runnableConfig),
       allowedCapabilityNames: getInvokeOptions(runnableConfig).allowedCapabilityNames,
     });
-    const input = buildRunSupervisorInput({ root, catalog, work: independentReceipt ? 'once' : 'plan',
+    const input = buildRunSupervisorInput({ root, catalog,
+      mode: enteringOnce ? 'entry' : independentReceipt ? 'boundary' : readSupervisorMode(root),
+      work: enteringOnce || independentReceipt ? 'once' : 'plan',
       capabilityDisclosure: resolveCapabilityDisclosureState({ current: root.runCapabilityDisclosure, catalog }),
       hint: getAgentRuntimeContext(runnableConfig).hint,
     });

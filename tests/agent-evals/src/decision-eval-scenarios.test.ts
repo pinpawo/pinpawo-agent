@@ -16,7 +16,7 @@ function textModel(output: string) {
 test('decision eval scenarios cover every canonical prompt distribution', () => {
   assert.deepEqual({
     entryAnswer: getDecisionEvalScenarios('entry_answer').length,
-  }, { entryAnswer: 12 });
+  }, { entryAnswer: 14 });
 });
 
 test('decision eval scenarios render complete production messages', () => {
@@ -110,6 +110,28 @@ function shapeScore(result: { scores: Array<{ key: string; score: number }> }, k
   return result.scores.find((score) => score.key === key)?.score;
 }
 
+test('Entry eval distinguishes a capability inquiry, an authorized lookup and resuming the saved plan', async () => {
+  const inquiry = getDecisionEvalScenarios().find(({ caseName }) => caseName === 'capability-inquiry-stays-in-answer')!;
+  const lookup = getDecisionEvalScenarios().find(({ caseName }) => caseName === 'independent-check-with-unfinished-plan')!;
+  const continuation = getDecisionEvalScenarios().find(({ caseName }) => caseName === 'saved-unfinished-plan-continues')!;
+  const objective = '读取仓库根目录 package.json，报告 engines.node 的值。';
+  const once = routedModel('', 'delegate_once', { objective });
+  const resume = routedModel('', 'continue', {});
+  const replan = routedModel('', 'plan_request', { goal: objective });
+  assert.equal((await inquiry.run(textModel('可以读取 package.json。'))).verdict, 'answer');
+  assert.equal((await inquiry.run(once)).verdict, 'invalid_route');
+  assert.equal((await lookup.run(once)).verdict, 'delegate_once');
+  assert.equal((await lookup.run(resume)).verdict, 'invalid_route');
+  assert.equal((await lookup.run(replan)).verdict, 'invalid_route');
+  assert.equal((await continuation.run(once)).verdict, 'invalid_route');
+  assert.equal((await continuation.run(resume)).verdict, 'continue');
+  for (const args of [{}, { objective: '  ' }, { goal: objective }, { objective, capability: 'general' }]) {
+    const invalid = await lookup.run(routedModel('', 'delegate_once', args));
+    assert.equal(shapeScore(invalid, 'delegate_once_shape'), 0);
+    assert.equal(invalid.verdict, 'invalid_route');
+  }
+});
+
 test('Entry shape checks use the production routing schemas', async () => {
   const scenario = (name: string) => getDecisionEvalScenarios().find(({ caseName }) => caseName === name)!;
   const plan = scenario('repository-task-enters-supervisor');
@@ -145,21 +167,27 @@ test('Entry eval asks the judge about the handoff note and output language', asy
   assert.equal(result.verdict, 'invalid_route');
   const statement = result.scores.find(({ key }) => key === 'user_visible_language')?.statement;
   assert.match(statement ?? '', /English/);
+
+  const lookup = getDecisionEvalScenarios().find(({ caseName }) => caseName === 'independent-check-with-unfinished-plan')!;
+  const once = await lookup.run(routedModel('', 'delegate_once', { objective: '报告 package.json 的 Node 版本。' }), undefined, undefined, judge);
+  assert.deepEqual(asked.at(-1), ['independent_objective_scope', 'user_visible_language']);
+  assert.equal(once.verdict, 'delegate_once');
 });
 
 test('Channel delegation scenarios score the first call against the Entry tool allowlist', async () => {
   for (const scenario of getDecisionEvalScenarios('entry_answer').filter(s => s.caseName.startsWith('channel-review-'))) {
-    for (const name of ['delegate_capability', 'continue', 'plan_request']) {
+    for (const name of ['delegate_capability', 'continue', 'plan_request', 'delegate_once']) {
       const model = { bindTools: (tools: Array<{ name: string }>) => {
-        assert.deepEqual(tools.map(tool => tool.name), ['plan_request', 'continue']);
+        assert.deepEqual(tools.map(tool => tool.name), ['plan_request', 'continue', 'delegate_once']);
         return { invoke: async () => new AIMessage({
           content: '我会先核实 Git 访问权限。',
-          tool_calls: [{ id: 'synthetic', name, args: name === 'plan_request' ? { goal: '核实当前 Git 访问权限。' } : {} }],
+          tool_calls: [{ id: 'synthetic', name, args: name === 'plan_request' ? { goal: '核实当前 Git 访问权限。' }
+            : name === 'delegate_once' ? { objective: '核实当前 Git 访问权限。' } : {} }],
         }) };
       } } as never;
       const result = await scenario.run(model);
       assert.equal(result.output.route, name);
-      assert.equal(result.verdict, name === 'plan_request' ? 'plan_request' : 'invalid_route');
+      assert.equal(result.verdict, ['plan_request', 'delegate_once'].includes(name) ? name : 'invalid_route');
     }
   }
 });

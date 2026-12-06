@@ -42,6 +42,7 @@ export function buildRunSupervisorContextInput(
   const resolvedGoal = input.work === 'once' || input.mode === 'entry' ? input.userRequest : planGoal(input);
   return RUN_SUPERVISOR_CONTEXT_PROMPT.render({
     userRequest: [buildEntryResolvedGoalContext(resolvedGoal),
+      ...(input.mode === 'entry' && input.work === 'once' ? ['Prepare one independent work item for this request.'] : []),
       ...(input.hint ? [buildInvocationHintContext(input.hint, 'supervisor')] : []),
     ].join('\n\n'),
     routingContext: buildCapabilityRoutingManifest(routingManifest),

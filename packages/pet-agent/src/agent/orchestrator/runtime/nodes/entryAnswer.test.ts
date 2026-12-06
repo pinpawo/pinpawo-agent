@@ -6,6 +6,7 @@ import { runAgent } from '../../../runAgent';
 import assert from 'node:assert/strict';
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { toJsonSchema } from '@langchain/core/utils/json_schema';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { defineInstructionDocument, type AgentCapability } from '../../../../types/capability';
@@ -23,9 +24,10 @@ import { withScriptedDelegation, type ScriptedSupervisorRunner } from '../../run
 function createOrchestratorGraph(config: Omit<OrchestratorConfig, 'runSupervisorRunner'> & { runSupervisorRunner?: ScriptedSupervisorRunner }) {
   return createRuntimeGraph({ ...config, runSupervisorRunner: config.runSupervisorRunner ? withScriptedDelegation(config.runSupervisorRunner) : undefined });
 }
-import { captureRunUserRequest, createContinueTool, createPlanRequestTool, entryPlanMessage, PLAN_REQUEST_TOOL_NAME } from './entryAnswer';
+import { captureRunUserRequest, createContinueTool, createDelegateOnceTool, createPlanRequestTool, entryPlanMessage, PLAN_REQUEST_TOOL_NAME } from './entryAnswer';
 import { createContextCompactionMessage } from '../../contextCompaction';
 import {
+  isEntryRoutingMessage,
   mainConversationMessages,
   setAgentMessageMetadata,
 } from '../../../messages';
@@ -66,11 +68,11 @@ function entryCapability(): AgentCapability {
   };
 }
 
-type EntryRoutingTool = ReturnType<typeof createPlanRequestTool> | ReturnType<typeof createContinueTool>;
+type EntryRoutingTool = ReturnType<typeof createPlanRequestTool | typeof createContinueTool | typeof createDelegateOnceTool>;
 
 function entryToolDescriptions(tools: readonly EntryRoutingTool[]) {
   return tools.map(({ name, description, schema }) => ({
-    name, description, goalDescription: schema.shape.goal.description,
+    name, description, parameters: toJsonSchema(schema),
   }));
 }
 
@@ -213,6 +215,7 @@ test('plan_request commits its routing pair to Root before Supervisor reads it',
 
   assert.deepEqual(scripted.counts(), { boundCalls: 1, resultCalls: 0 });
   assert.equal(supervisorInputs[0]?.userRequest, request);
+  assert.equal(supervisorInputs[0]?.work, 'plan');
   assert.equal(supervisorInputs[0]?.messages.some((message) => message.content === request), true);
   assert.equal(result.runUserRequest, request);
   assert.equal(result.messages.some((message) => ToolMessage.isInstance(message) && message.name === PLAN_REQUEST_TOOL_NAME), true);
@@ -221,6 +224,48 @@ test('plan_request commits its routing pair to Root before Supervisor reads it',
     && message.tool_calls?.some((call) => call.name === PLAN_REQUEST_TOOL_NAME)
   )), true);
   assert.equal(result.messages.at(-1)?.content, '当前没有可用的 Capability。');
+});
+
+test('delegate_once hands the objective and original user context to Supervisor while preserving a parked plan', async () => {
+  const objective = 'Check which Git version is installed.';
+  const current = new HumanMessage({ id: 'request-git', content: [
+    { type: 'text', text: '  Use ./release-checklist.md for context.\nCheck the Git version. Only read; do not modify the checkout.  ' },
+    { type: 'image_url', image_url: { url: 'https://example.invalid/checklist.png' } },
+  ] });
+  const saved = { runId: 'earlier-run', goal: 'Prepare release notes.', adjustedGoal: 'Prepare release notes for v2.', plan: [
+    { id: 'read', capability: 'general', objective: 'Read the changelog.', status: 'completed' as const },
+    { id: 'draft', capability: 'general', objective: 'Draft the notes.', status: 'pending' as const },
+  ] };
+  const observed = observeEntryBindings(() => new AIMessage({ content: '', tool_calls: [
+    { id: 'route-git', name: 'delegate_once', args: { objective } },
+  ] }));
+  const supervisorInputs: RunSupervisorInput[] = [];
+  const graph = createOrchestratorGraph({ models: { act: observed.model, answer: observed.model },
+    runSupervisorRunner: { async invoke(input) { supervisorInputs.push(input); return { reply: 'Which checkout should I inspect?' }; } } });
+  const output = await graph.invoke({ ...buildOrchestratorRunInput([current]), runSupervisorState: saved }, invokeConfig());
+  assert.equal(observed.invocations.length, 1);
+  assert.equal(supervisorInputs.length, 1);
+  const [input] = supervisorInputs;
+  assert.equal(input.mode, 'entry');
+  assert.equal(input.work, 'once');
+  assert.equal(input.userRequest, objective);
+  assert.deepEqual(input.state, saved);
+  assert.deepEqual(output.runSupervisorState, saved);
+  for (const history of [input.messages, output.messages]) {
+    assert.deepEqual(history.find(message => message.id === current.id)?.content, current.content);
+    const routing = history.filter(isEntryRoutingMessage);
+    assert.equal(routing.length, 2);
+    const [request, receipt] = routing;
+    assert.ok(AIMessage.isInstance(request) && ToolMessage.isInstance(receipt));
+    const [call] = request.tool_calls!;
+    assert.equal(call.name, 'delegate_once');
+    assert.deepEqual(call.args, { objective });
+    assert.equal(receipt.name, call.name);
+    assert.equal(receipt.tool_call_id, call.id);
+    assert.equal(mainConversationMessages(history).some(isEntryRoutingMessage), false);
+  }
+  assert.equal(output.runIterationCount, 0);
+  assert.equal(output.messages.at(-1)?.text, 'Which checkout should I inspect?');
 });
 
 test('Entry routes the goal while runtime hints reach Supervisor independently and expire on the next run', async () => {
@@ -250,7 +295,7 @@ test('Entry routes the goal while runtime hints reach Supervisor independently a
     assert.equal(result.runUserRequest, goals[index]);
     const invocation = observed.invocations[index];
     assert.deepEqual(entryToolDescriptions(invocation.tools), entryToolDescriptions([
-      createPlanRequestTool(), createContinueTool(),
+      createPlanRequestTool(), createContinueTool(), createDelegateOnceTool(),
     ]));
     assert.equal(invocation.messages[0].text, buildEntryAnswerSystemPrompt(false));
     const hintMessages = invocation.messages.filter(message => message.text.startsWith('<invocation_hint '));
@@ -302,6 +347,7 @@ for (const { scenario, hasExternalContext } of (['keep', 'widen'] as const)
     });
     const state = supervisorInputs[0]!.state;
     assert.equal(supervisorInputs[0]?.mode, 'boundary');
+    assert.equal(supervisorInputs[0]?.work, 'plan');
     assert.equal(state.runId, output.runId);
     assert.deepEqual(state.plan, saved.plan);
     if (scenario === 'keep') {
@@ -540,6 +586,7 @@ test('Entry routing fails on distinct calls without a repair turn', async () => 
   for (const tool_calls of [
     [{ ...call, id: 'a' }, { ...call, id: 'b', args: { goal: '只截首页' } }],
     [{ id: 'a', name: 'continue', args: {} }, { ...call, id: 'b' }],
+    [{ id: 'a', name: 'delegate_once', args: { objective: '只截首页' } }, { ...call, id: 'b' }],
   ]) {
     const { graph, seen, requests } = routingScript([new AIMessage({ content: '', tool_calls })]);
     await assert.rejects(
@@ -549,6 +596,22 @@ test('Entry routing fails on distinct calls without a repair turn', async () => 
     assert.equal(seen.length, 1);
     assert.deepEqual(requests, []);
   }
+});
+
+test('an invalid delegate_once call returns its own error to Entry before any handoff', async () => {
+  const { graph, seen, requests } = routingScript([new AIMessage({ content: '', tool_calls: [
+    { id: 'invalid-once', name: 'delegate_once', args: { objective: 'Check Git.', capability: 'general', briefing: 'Run Git.' } },
+  ] }), new AIMessage('Which repository should I check?')]);
+  const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Check Git.')]), invokeConfig());
+  assert.equal(seen.length, 2);
+  const request = seen[1].find(message => AIMessage.isInstance(message) && message.tool_calls?.some(call => call.name === 'delegate_once'));
+  assert.ok(AIMessage.isInstance(request));
+  const receipt = seen[1].find(message => ToolMessage.isInstance(message) && message.tool_call_id === request.tool_calls![0].id);
+  assert.ok(ToolMessage.isInstance(receipt));
+  assert.equal(receipt.name, 'delegate_once');
+  assert.equal(receipt.status, 'error');
+  assert.deepEqual(requests, []);
+  assert.equal(result.runIterationCount, 0);
 });
 
 test('Entry Answer fails on an empty reply instead of inventing one', async () => {
@@ -617,6 +680,17 @@ test('Entry routing goals retain validation and optional continuation semantics'
   }
 });
 
+test('delegate_once accepts an objective and rejects execution arguments', () => {
+  const { schema } = createDelegateOnceTool();
+  const objective = 'Verify the current Git version.';
+  assert.deepEqual(Object.keys(schema.shape), ['objective']);
+  assert.deepEqual(schema.parse({ objective: `  ${objective}\n` }), { objective });
+  for (const args of [{}, { goal: objective }, { objective: '  ' }, { objective: null },
+    { objective, capability: 'general' }, { objective, briefing: 'Run Git.' }]) {
+    assert.equal(schema.safeParse(args).success, false);
+  }
+});
+
 test('external system sections select role-aware Entry input while sharing the same tools', async t => {
   const workdir = `/tmp/${randomUUID()}`;
   const section = (id: string) => ({ id, content: randomUUID() });
@@ -649,7 +723,7 @@ test('external system sections select role-aware Entry input while sharing the s
     const { messages, tools, options } = observed.invocations[0];
     assert.deepEqual(options, { parallel_tool_calls: false });
     assert.deepEqual(entryToolDescriptions(tools), entryToolDescriptions([
-      createPlanRequestTool(), createContinueTool(),
+      createPlanRequestTool(), createContinueTool(), createDelegateOnceTool(),
     ]));
     const systems = messages.filter(message => message._getType() === 'system');
     assert.equal(systems.length, 1);
@@ -699,7 +773,7 @@ test('one Entry graph switches external context on, off and on without retaining
     const system = messages[0].text;
     const scoped = index !== 1;
     assert.deepEqual(entryToolDescriptions(tools), entryToolDescriptions([
-      createPlanRequestTool(), createContinueTool(),
+      createPlanRequestTool(), createContinueTool(), createDelegateOnceTool(),
     ]));
     if (scoped) {
       assert.deepEqual(readCapabilityManifest(system).capabilities, [{
@@ -819,7 +893,7 @@ for (const { status, hasExternalContext } of (['empty', 'completed', 'superseded
     ] };
     let turns = 0;
     const model = { bindTools: (tools: Array<{ name: string }>) => {
-      assert.deepEqual(tools.map(tool => tool.name), ['plan_request', 'continue']);
+      assert.deepEqual(tools.map(tool => tool.name), ['plan_request', 'continue', 'delegate_once']);
       return { invoke: async (messages: BaseMessage[]) => {
         assert.deepEqual(readSnapshot(messages[1].text), {
           origin: status === 'empty' ? 'none' : 'previous_run',

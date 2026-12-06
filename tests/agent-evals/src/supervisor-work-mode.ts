@@ -83,23 +83,28 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
   const runner = createRunSupervisorAgent({ model });
   const stages: Array<{ mode: string; calls: ToolCall[]; invalidCalls: InvalidToolCall[] }> = [];
   let workerRuns = 0;
-  class ReceiptModel extends BaseChatModel {
-    _llmType() { return 'offline-inspection-receipt'; }
+  class FixtureModel extends BaseChatModel {
+    constructor(private readonly respond: () => AIMessage) { super({}); }
+    _llmType() { return 'offline-work-mode-fixture'; }
     bindTools() { return this; }
     async _generate() {
-      workerRuns++;
-      const message = new AIMessage(`Sample MERCURY has receipt ${receipt}.`);
+      const message = this.respond();
       return { generations: [{ message, text: message.text }] };
     }
   }
-  const receiptModel = new ReceiptModel({});
+  const entryCall = work === 'once'
+    ? { name: 'delegate_once', args: { objective: request } }
+    : { name: 'plan_request', args: { goal: request } };
+  const entryModel = new FixtureModel(() => new AIMessage({ content: '', tool_calls: [{ ...entryCall, id: 'entry-route' }] }));
+  const receiptModel = new FixtureModel(() => {
+    workerRuns++;
+    return new AIMessage(`Sample MERCURY has receipt ${receipt}.`);
+  });
   const graph = createOrchestratorGraph({
-    models: { act: model, answer: receiptModel, subagent: receiptModel },
+    models: { act: model, answer: entryModel, subagent: receiptModel },
     checkpoint: new MemorySaver(),
     runSupervisorRunner: { invoke(input, config) {
-      // Start at the real Supervisor boundary while Entry's Once route is still deferred.
-      const entry = stages.length === 0;
-      const stage: (typeof stages)[number] = { mode: entry ? 'entry' : input.mode, calls: [], invalidCalls: [] };
+      const stage: (typeof stages)[number] = { mode: input.mode, calls: [], invalidCalls: [] };
       stages.push(stage);
       const trace = BaseCallbackHandler.fromMethods({
         handleLLMEnd(result) {
@@ -111,17 +116,15 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
           }
         },
       });
-      return runner.invoke(entry ? { ...input, work, mode: 'entry' } : input,
-        mergeConfigs(config, { callbacks: [trace] }));
+      return runner.invoke(input, mergeConfigs(config, { callbacks: [trace] }));
     } },
   });
   const config = { configurable: { registry, thread_id: `work-mode-${work}` },
     signal: AbortSignal.timeout(150_000), recursionLimit: 24 };
-  await graph.updateState(config, {
-    ...buildOrchestratorRunInput([new HumanMessage(request)]), runUserRequest: request,
+  const output = await graph.invoke({
+    ...buildOrchestratorRunInput([new HumanMessage(request)]),
     ...(work === 'once' ? { runSupervisorState: structuredClone(savedPlan) } : {}),
-  }, 'delegationBoundary');
-  const output = await graph.invoke(null, config);
+  }, config);
   const records = readCapabilityExecutions(output.messages);
   const [dispatch] = records;
   const wrongSample = records.some(({ execution }) => execution.capability === 'inspection'

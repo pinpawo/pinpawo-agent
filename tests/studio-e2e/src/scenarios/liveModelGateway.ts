@@ -7,6 +7,7 @@ const maxEventBytes = 256 * 1024;
 const adjustmentFields = ['reason', 'currentTask', 'adjustedGoal'];
 const toolFields: Record<string, readonly string[]> = {
   plan_request: ['goal'],
+  delegate_once: ['objective'],
   continue: ['goal'],
   capability_details: ['names'],
   submit_work: ['source', 'tasks', 'capability', 'objective'],

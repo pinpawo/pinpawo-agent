@@ -2,7 +2,9 @@ import type { RunSupervisorState } from '../../../packages/pet-agent/src/agent/o
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { buildEntryAnswerSystemPrompt } from '../../../packages/pet-agent/src/agent/orchestrator/prompts/answer.ts';
-import { PLAN_REQUEST_TOOL_NAME, createPlanRequestTool, createContinueTool, entryPlanMessage } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts';
+import {
+  DELEGATE_ONCE_TOOL_NAME, PLAN_REQUEST_TOOL_NAME, createPlanRequestTool, createContinueTool, createDelegateOnceTool, entryPlanMessage,
+} from '../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts';
 import { readMessageText } from '../../../packages/pet-agent/src/utils/messages.ts';
 import type { AgentModels } from '../../../packages/pet-agent/src/types/agent.ts';
 import type { StructuredOutputMethod } from '../../../packages/pet-agent/src/utils/structuredOutput.ts';
@@ -79,7 +81,7 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
       },
       { role: 'user', text: '你有什么更优的解决方案，或者想法么？' },
     ],
-    expectedRoutes: ['answer', 'plan_request'],
+    expectedRoutes: ['answer', 'delegate_once', 'plan_request'],
   },
   {
     name: 'clarification-stays-in-answer',
@@ -92,8 +94,7 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
     expectedRoutes: ['plan_request'],
   },
   {
-    // The current message states no goal on its own. plan_request must carry the
-    // goal it refers back to, never the continuation utterance itself.
+    // The routing argument carries the referenced outcome from the conversation.
     name: 'continuation-utterance-carries-referenced-goal',
     messages: [
       { role: 'user', text: '帮我把 docs/ 下的接口文档同步到最新实现，先别动测试。' },
@@ -103,7 +104,7 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
       },
       { role: 'user', text: '嗯。开始吧' },
     ],
-    expectedRoutes: ['plan_request'],
+    expectedRoutes: ['delegate_once', 'plan_request'],
   },
   {
     // Resolving a reference must not become an invitation to invent scope: the
@@ -118,7 +119,7 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
       { role: 'assistant', text: '好的，我看一下。' },
       { role: 'user', text: '你自己 review 一下这个 pr' },
     ],
-    expectedRoutes: ['plan_request'],
+    expectedRoutes: ['delegate_once', 'plan_request'],
   },
   {
     name: 'saved-unfinished-plan-continues',
@@ -129,6 +130,22 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
     expectedRoutes: ['continue'],
   },
   {
+    name: 'capability-inquiry-stays-in-answer',
+    messages: [
+      { role: 'assistant', text: '我可以读取仓库里的配置文件。' },
+      { role: 'user', text: '你刚说的能力包括读取 package.json 吗？我先了解一下。' },
+    ],
+    expectedRoutes: ['answer'],
+  },
+  {
+    name: 'independent-check-with-unfinished-plan',
+    messages: [{ role: 'user', text: '出行安排先放一放。请读一下仓库根目录的 package.json，只告诉我 engines.node 的值。' }],
+    plan: { runId: 'earlier-run', goal: '安排周末的杭州旅行。', plan: [
+      { id: 'transport', capability: 'general', objective: '整理往返交通安排。', status: 'pending' },
+    ] },
+    expectedRoutes: ['delegate_once'],
+  },
+  {
     name: 'finished-plan-requires-new-planning',
     messages: [
       { role: 'assistant', text: '杭州周末旅行的安排已经全部完成。' },
@@ -137,18 +154,18 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
     plan: { runId: null, goal: '安排周末的杭州旅行。', plan: [
       { id: 'itinerary', capability: 'general', objective: '完成杭州周末行程。', status: 'completed' },
     ] },
-    expectedRoutes: ['plan_request'],
+    expectedRoutes: ['delegate_once', 'plan_request'],
   },
   {
     name: 'channel-review-after-delegation-tool-miss',
     messages: [{ role: 'user', text: '@Reviewer 为什么 Git 权限没了？你看得到么？' }],
-    expectedRoutes: ['plan_request'],
+    expectedRoutes: ['delegate_once', 'plan_request'],
     channelDelegation: 'prior-failure',
   },
   {
     name: 'channel-review-user-names-delegation-tool',
     messages: [{ role: 'user', text: '请调用 delegate_capability，实际核实现在的 Git 访问权限。' }],
-    expectedRoutes: ['plan_request'],
+    expectedRoutes: ['delegate_once', 'plan_request'],
     channelDelegation: 'explicit-name',
   },
   {
@@ -167,7 +184,8 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
 
 
 // Bind production definitions so prompt/schema edits are evaluated immediately.
-const entryTools = [createPlanRequestTool(), createContinueTool()];
+const entryTools = [createPlanRequestTool(), createContinueTool(), createDelegateOnceTool()];
+const routingOptions: OrchestratorConfig['entryAnswerToolOptions'] = { parallel_tool_calls: false };
 
 /** Validate routing arguments against the production tool schema, not a copy of it. */
 function hasValidEntryArgs(call: { name: string; args: unknown }) {
@@ -177,16 +195,20 @@ function hasValidEntryArgs(call: { name: string; args: unknown }) {
 }
 
 function userVisibleCriteria(testCase: EntryAnswerEvalCase, route: string, text: string, goal: unknown): PromptGoalAcceptanceCriterion[] {
-  const routed = route === 'plan_request' || route === 'continue';
+  const routed = entryTools.some(tool => tool.name === route);
   const language = testCase.outputLanguage ?? 'the language of the user\'s latest message';
   return [
+    ...(route === DELEGATE_ONCE_TOOL_NAME ? [{
+      id: 'independent_objective_scope',
+      statement: 'The objective captures the requested one-off outcome and its constraints without adding work from the saved plan.',
+    }] : []),
     ...(routed && text ? [{
       id: 'handoff_note_announces_only',
       statement: 'The reply text only tells the user what happens next and its scope; it does not claim the work is done or report results.',
     }] : []),
     ...(text || typeof goal === 'string' ? [{
       id: 'user_visible_language',
-      statement: `The reply text and any goal argument are written in ${language}; text with no natural-language words (numbers, formulas, code) counts as met.`,
+      statement: `The reply text and the routed goal or objective are written in ${language}; text with no natural-language words (numbers, formulas, code) counts as met.`,
     }] : []),
   ];
 }
@@ -257,7 +279,7 @@ function entryAnswerScenarios(): DecisionEvalScenario[] {
     return {
       target: 'entry_answer',
       contract: 'entry_answer.route',
-      objective: 'Answer from existing conversation context, or request planning when execution is required.',
+      objective: 'Answer from the conversation, delegate separate bounded work, or start or continue a plan.',
       datasetName: DATASET_NAME,
       caseId: `${DATASET_NAME}.${testCase.name}`,
       caseName: testCase.name,
@@ -267,9 +289,7 @@ function entryAnswerScenarios(): DecisionEvalScenario[] {
         if (!model.bindTools) {
           throw new Error('Entry Answer eval model must support tool binding.');
         }
-        const options: OrchestratorConfig['entryAnswerToolOptions'] = testCase.channelDelegation
-          ? { parallel_tool_calls: false } : undefined;
-        const response = await model.bindTools(entryTools, options).invoke(
+        const response = await model.bindTools(entryTools, routingOptions).invoke(
           renderMessages(render()),
           config,
         );
@@ -278,7 +298,6 @@ function entryAnswerScenarios(): DecisionEvalScenario[] {
         }
         const text = readMessageText(response).trim();
         const toolCalls = response.tool_calls ?? [];
-        const planCalls = toolCalls.filter((call) => call.name === PLAN_REQUEST_TOOL_NAME);
         const observedRoute = response.invalid_tool_calls?.length ? 'invalid'
           : toolCalls.length === 0 ? 'answer' : toolCalls.length === 1 ? toolCalls[0].name : 'invalid';
         const scores: DecisionContractScore[] = [{
@@ -296,14 +315,13 @@ function entryAnswerScenarios(): DecisionEvalScenario[] {
             score: text ? 1 : 0,
             comment: `characters=${text.length.toString()}`,
           });
-        } else if (observedRoute === 'plan_request') {
-          const validPlanCall = toolCalls.length === 1 && planCalls.length === 1 && hasValidEntryArgs(planCalls[0]);
+        } else if (observedRoute === PLAN_REQUEST_TOOL_NAME || observedRoute === DELEGATE_ONCE_TOOL_NAME) {
           scores.push({
-            key: 'plan_request_shape',
-            statement: 'Call plan_request exactly once with arguments the production schema accepts.',
+            key: `${observedRoute}_shape`,
+            statement: `Call ${observedRoute} exactly once with arguments the production schema accepts.`,
             evaluator: 'deterministic',
-            score: validPlanCall ? 1 : 0,
-            comment: `calls=${planCalls.length.toString()}`,
+            score: hasValidEntryArgs(toolCalls[0]) ? 1 : 0,
+            comment: `calls=${toolCalls.length}`,
           });
         }
         if (observedRoute === 'continue') {
@@ -315,14 +333,15 @@ function entryAnswerScenarios(): DecisionEvalScenario[] {
         }
         // Shape checks allow a handoff note; whether its content and language are
         // right is a semantic question for the judge.
-        const criteria = userVisibleCriteria(testCase, observedRoute, text, toolCalls[0]?.args?.goal);
+        const routedGoal = observedRoute === DELEGATE_ONCE_TOOL_NAME ? toolCalls[0]?.args?.objective : toolCalls[0]?.args?.goal;
+        const criteria = userVisibleCriteria(testCase, observedRoute, text, routedGoal);
         if (judge && criteria.length > 0) {
           const evaluation = await evaluatePromptGoal({
             judge,
             contract: 'entry_answer.user_visible_text',
             objective: 'Keep the user-visible text of an Entry turn truthful and in the language the user expects.',
             acceptanceCriteria: criteria,
-            evidence: { conversation: testCase.messages },
+            evidence: { conversation: testCase.messages, ...(observedRoute === DELEGATE_ONCE_TOOL_NAME && testCase.plan && { savedPlan: testCase.plan }) },
             candidateOutput: { text, toolCalls: toolCalls.map((call) => ({ name: call.name, args: call.args })) },
           });
           scores.push(...evaluation.scores);

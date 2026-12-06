@@ -21,6 +21,9 @@ import {
   setAgentMessageMetadata,
 } from '../../messages';
 import { readCapabilityCall } from './testingExecution';
+import { createRunSupervisorAgent } from './agent';
+import { workItemId } from './controlContext';
+import type { RunSupervisorInput } from './runner';
 import { renderCurrentWorkItem } from './workProgress';
 
 class ScriptedModel extends BaseChatModel {
@@ -54,7 +57,7 @@ function call(name: string, args: Record<string, unknown>, id: string) {
   return new AIMessage({ content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
 }
 function entryRoutingRecords(messages: readonly BaseMessage[]) {
-  const isRoutingTool = (name?: string) => name === 'plan_request' || name === 'continue';
+  const isRoutingTool = (name?: string) => name === 'plan_request' || name === 'continue' || name === 'delegate_once';
   return messages.filter((message) => ToolMessage.isInstance(message) ? isRoutingTool(message.name)
     : AIMessage.isInstance(message) && message.tool_calls?.some((call) => isRoutingTool(call.name)));
 }
@@ -186,6 +189,108 @@ test('fresh run preserves Root facts without inheriting Supervisor work or dedup
     && getAgentMessageMetadata(message).runId === firstOutput.runId), false, 'earlier Supervisor work is not retained');
   assert.equal(second.supervisor.inputs[0].some((message) => AIMessage.isInstance(message)
     && message.tool_calls?.some((call) => call.name === 'delegate_capability')), true);
+});
+
+test('Entry delegates independent work through Supervisor and can then continue the original parked Plan', async () => {
+  const goal = 'Inspect the repository and verify its package configuration.';
+  const remaining = { capability: 'general', objective: 'Verify the package configuration.' };
+  const onceRequest = 'Before continuing, what is the documented local test command?';
+  const onceObjective = 'Find the documented local test command.';
+  const independent = { capability: 'general', objective: 'Read the local test command in the README.' };
+  const briefing = 'Use the README as evidence and report the exact command.';
+  const onceReply = 'The README documents npm test.';
+  const entry = new ScriptedModel([
+    call('plan_request', { goal }, 'start-plan'),
+    call('delegate_once', { objective: onceObjective }, 'entry-once'),
+    call('continue', {}, 'continue-plan'),
+  ]);
+  const supervisor = new ScriptedModel([
+    [call('submit_work', { source: 'plan', tasks: [task, remaining] }, 'submit-old-plan'),
+      call('delegate_capability', {}, 'inspect-old-plan')],
+    [call('review_current', { completed: true, reason: 'The inspection is complete.' }, 'accept-inspection'),
+      new AIMessage('The repository is inspected. Package verification remains.')],
+    [call('submit_work', { source: 'independent', ...independent }, 'submit-once'),
+      call('delegate_capability', { briefing }, 'execute-once')],
+    new AIMessage(onceReply),
+    call('delegate_capability', {}, 'execute-remaining-plan'),
+    [call('review_current', { completed: true, reason: 'The package configuration is verified.' }, 'accept-package'),
+      new AIMessage('The original plan is complete.')],
+  ]);
+  const executor = new ScriptedModel([
+    new AIMessage('Repository inspection evidence.'),
+    new AIMessage('The README lists npm test.'),
+    new AIMessage('Package configuration verified.'),
+  ]);
+  const runner = createRunSupervisorAgent({ model: supervisor });
+  const decisions: RunSupervisorInput[] = [];
+  const graph = createOrchestratorGraph({
+    models: { act: supervisor, answer: entry, subagent: executor },
+    checkpoint: new MemorySaver(),
+    runSupervisorRunner: { invoke(input, config) {
+      decisions.push(input);
+      return runner.invoke(input, config);
+    } },
+  });
+  const options = { configurable: { thread_id: 'entry-once-parked-plan', registry } };
+  const original = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(goal)]), options);
+  const parked = structuredClone(original.runSupervisorState);
+  assert.deepEqual(parked.plan.map(item => item.status), ['completed', 'pending']);
+
+  await graph.invoke(buildOrchestratorRunInput([new HumanMessage(onceRequest)]), {
+    ...options, interruptBefore: ['capability'],
+  });
+  const paused = (await graph.getState(options)).values;
+  const onceItemId = workItemId(paused.runId, 'submit-once');
+  assert.deepEqual(paused.runSupervisorState, parked);
+  assert.equal(executor.inputs.length, 1);
+  const dispatch = paused.messages.at(-1);
+  assert.ok(AIMessage.isInstance(dispatch));
+  assert.deepEqual(dispatch.tool_calls, call('delegate_capability', { briefing }, 'execute-once').tool_calls);
+  assert.deepEqual(paused.runPendingDelegation, {
+    runId: paused.runId, taskId: paused.taskId, toolCallId: 'execute-once',
+    item: { id: onceItemId, ...independent },
+    briefing, goal: onceObjective, origin: { source: 'independent' },
+  });
+
+  const once = await graph.invoke(null, options);
+  assert.deepEqual(once.runSupervisorState, parked);
+  assert.equal(once.runPendingDelegation, null);
+  assert.equal(once.runIterationCount, 1);
+  assert.equal(once.messages.at(-1)?.text, onceReply);
+  const routing = entryRoutingRecords(once.messages).filter(message => getAgentMessageMetadata(message).runId === once.runId);
+  const [routeCall, routeReceipt] = routing;
+  assert.equal(routing.length, 2);
+  assert.ok(AIMessage.isInstance(routeCall) && ToolMessage.isInstance(routeReceipt));
+  assert.deepEqual(routeCall.tool_calls, call('delegate_once', { objective: onceObjective }, 'entry-once').tool_calls);
+  assert.equal(routeReceipt.tool_call_id, 'entry-once');
+  assert.ok(routing.every(message => getAgentMessageLane(message) === ENTRY_ROUTING_LANE));
+  assert.deepEqual(entryRoutingRecords(supervisor.inputs[2]), []);
+  assert.deepEqual(entryRoutingRecords(executor.inputs[1]), []);
+  assert.equal(entryResolvedGoal(supervisor.inputs[2], once.runId), onceObjective);
+  for (const messages of [supervisor.inputs[2], executor.inputs[1]]) {
+    assert.ok(messages.some(message => HumanMessage.isInstance(message) && message.text === onceRequest));
+  }
+  assert.deepEqual(progressMessages(supervisor.inputs[2]), []);
+  assert.equal(executor.inputs[1].find(isDelegationBriefingMessage)?.text,
+    materializeDelegation({ userRequest: onceObjective, task: independent.objective, briefing }).text);
+  const onceExecutions = readCapabilityExecutions(once.messages).filter(({ metadata }) => metadata.runId === once.runId);
+  assert.deepEqual(onceExecutions.map(({ call, execution, source, result }) => ({
+    callId: call.id, workItemId: execution.workItemId, source, delivery: result.delivery?.text,
+  })), [{ callId: 'execute-once', workItemId: onceItemId,
+    source: 'independent', delivery: 'The README lists npm test.' }]);
+  assertFirstExecutionEvidence(supervisor.inputs[3], once.messages.filter(message => getAgentMessageMetadata(message).runId === once.runId));
+
+  const continued = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Continue the original plan.')]), options);
+  assert.deepEqual(decisions.map(({ mode, work }) => [mode, work]), [
+    ['entry', 'plan'], ['boundary', 'plan'], ['entry', 'once'], ['boundary', 'once'], ['boundary', 'plan'], ['boundary', 'plan'],
+  ]);
+  assert.deepEqual(decisions[4].state, { ...parked, runId: continued.runId });
+  assert.deepEqual(readCapabilityExecutions(continued.messages).filter(({ metadata }) => metadata.runId === continued.runId)
+    .map(({ call, execution, source }) => [call.id, execution.workItemId, source]),
+  [['execute-remaining-plan', parked.plan[1].id, 'plan']]);
+  assert.deepEqual(continued.runSupervisorState, { ...parked, runId: continued.runId,
+    plan: [parked.plan[0], { ...parked.plan[1], status: 'completed' }] });
+  assert.equal(continued.messages.at(-1)?.text, 'The original plan is complete.');
 });
 
 test('unfinished task resumes in a new run from Root evidence, not the old Supervisor transcript', async () => {
@@ -341,9 +446,17 @@ test('committed result survives restart without repeating Capability execution',
   assert.equal(supervisor.inputs.length, 2);
 });
 
-test('Capability interrupt resumes the same pending tool call through a rebuilt graph', async () => {
+for (const source of ['plan', 'independent'] as const) test(`Capability interrupt resumes the same pending ${source} tool call through a rebuilt graph`, async () => {
   const briefing = 'Check the relevant source without changing the worktree.';
-  const { config, supervisor } = setup(new MemorySaver(), { briefing });
+  const { config, supervisor: planSupervisor } = setup(new MemorySaver(), { briefing });
+  const independentWork = source === 'independent';
+  const supervisor = independentWork ? new ScriptedModel([
+    [call('submit_work', { source: 'independent', ...task }, 'once-approved-work'),
+      call('delegate_capability', { briefing }, 'execute-approved-once')],
+    new AIMessage('Inspection complete.'),
+  ]) : planSupervisor;
+  const entry = independentWork ? new ScriptedModel([call('delegate_once', { objective: task.objective }, 'entry-approved-once')])
+    : config.models.answer;
   let effects = 0;
   const checked = tool(() => {
     effects += 1;
@@ -360,7 +473,7 @@ test('Capability interrupt resumes the same pending tool call through a rebuilt 
   const executor = new ScriptedModel([
     call('check_repository', {}, 'inner-check'), new AIMessage({ content: 'Approved inspection evidence.' }),
   ]);
-  const graphConfig = { ...config, models: { ...config.models, subagent: executor } };
+  const graphConfig = { ...config, models: { act: supervisor, answer: entry, subagent: executor } };
   const graph = createOrchestratorGraph(graphConfig);
   const options = { configurable: { thread_id: 'review-handoff', registry: reviewedRegistry, reviewCapabilities: { humanReview: true, sessionAuthorization: false },
     globalReviewPolicy: { mode: 'require_authorization' } } };
@@ -368,25 +481,31 @@ test('Capability interrupt resumes the same pending tool call through a rebuilt 
   const paused = await graph.getState(options);
   const dispatched = readCapabilityCall(paused.values);
   const [rawCall] = supervisor.emittedDelegations;
+  const itemId = independentWork ? workItemId(paused.values.runId, 'once-approved-work') : paused.values.runSupervisorState.plan[0].id;
   assert.equal(dispatched.id, rawCall.id);
   assert.deepEqual(rawCall.args, { briefing });
   assert.deepEqual(paused.values.runPendingDelegation, {
     runId: paused.values.runId, taskId: paused.values.taskId, toolCallId: rawCall.id,
-    item: { id: paused.values.runSupervisorState.plan[0].id, ...task }, briefing,
-    goal: task.objective, origin: { source: 'plan' },
+    item: { id: itemId, ...task }, briefing,
+    goal: task.objective, origin: { source },
   });
   assert.equal(effects, 0);
   assert.equal(supervisor.inputs.length, 1);
-  const output = await createOrchestratorGraph(graphConfig).invoke(new Command({ resume: { decisions: [{ reviewId: 'tool-review:check_repository:inner-check', selectedOptionId: 'approve' }] } }), options);
+  const rebuilt = createOrchestratorGraph(graphConfig);
+  const output = await rebuilt.invoke(new Command({ resume: { decisions: [{ reviewId: 'tool-review:check_repository:inner-check', selectedOptionId: 'approve' }] } }), options);
   assert.equal(effects, 1);
   assert.equal(supervisor.inputs.length, 2);
   const workerBriefing = materializeDelegation({ userRequest: task.objective, task: task.objective, briefing }).text;
   assert.deepEqual(executor.inputs.map(messages => messages.find(isDelegationBriefingMessage)?.text), [workerBriefing, workerBriefing]);
   assert.equal(output.runPendingDelegation, null);
-  assert.deepEqual(readCapabilityExecutions(output.messages).map(pair => [pair.call, pair.execution.briefing]), [[rawCall, briefing]]);
+  assert.deepEqual(readCapabilityExecutions(output.messages).map(pair => [pair.call, pair.execution.briefing, pair.source, pair.execution.workItemId]),
+    [[rawCall, briefing, source, itemId]]);
   assert.equal(readDelegationDeliveries(output.messages).length, 1);
   assert.equal(supervisor.inputs[1].filter((message) => ToolMessage.isInstance(message)
     && message.name === 'delegate_capability').length, 1);
+  assert.equal(entry.inputs.length, 1);
+  await rebuilt.invoke(null, options);
+  assert.equal(effects, 1);
 });
 
 test('retrying an incomplete Plan item restores its private Worker tool exchange only to that item', async () => {

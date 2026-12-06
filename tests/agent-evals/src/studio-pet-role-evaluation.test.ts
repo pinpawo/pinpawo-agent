@@ -324,6 +324,37 @@ test('Boundary execution alone does not imply that Supervisor previously read th
   assert.ok(model.inputs.flat().every(message => !message.text.includes(body)));
 });
 
+for (const phase of ['entry', 'flow'] as const) {
+  test(`${phase} records an independent Entry objective without adopting a plan`, async () => {
+    const testCase = example('reviewer', phase);
+    const goal = randomUUID(), briefing = randomUUID();
+    const item = { capability: 'studio_review', objective: 'Inspect the submitted evidence.' };
+    const { judge, received } = recordingJudge();
+    const model = new ScriptedModel([
+      call('delegate_once', { objective: goal }),
+      call('submit_work', { source: 'independent', ...item }),
+      call('delegate_capability', { briefing }),
+      ...(phase === 'flow' ? [new AIMessage('The review returned a finding.')] : []),
+    ]);
+    const { output } = await runStudioPetRoleCase({ testCase, model, judge });
+    assert.equal(output.goal, goal);
+    assert.deepEqual((output.plan as { plan: unknown[] }).plan, []);
+    assert.deepEqual(output.delegations, [{ args: { ...item, briefing }, capability: item.capability }]);
+    assert.equal(received[0]!.candidateOutput.goal, goal);
+    const executions = received[0]!.evidence.returnedExecutions;
+    if (phase === 'entry') {
+      assert.equal(output.kind, 'delegate');
+      assert.deepEqual(executions, []);
+      assert.equal(model.inputs.length, 3);
+    } else {
+      assert.equal(output.kind, 'reply');
+      assert.equal(executions.length, 1);
+      assert.equal(executions[0].execution.independent, true);
+      assert.equal(executions[0].result.delivery.text, testCase.flow!.deliveries.studio_review);
+    }
+  });
+}
+
 test('a continuous run preserves the model goal, actual briefing, disclosure and shared identity through Boundary', async () => {
   const testCase = example('reviewer', 'flow');
   const goal = randomUUID(), briefing = randomUUID(), announcement = randomUUID();

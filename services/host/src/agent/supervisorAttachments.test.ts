@@ -8,7 +8,6 @@ import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messa
 import { MemorySaver } from '@langchain/langgraph';
 import { buildAgentEventEnvelope, parseAgentServerMessage, type AgentRuntimeEvent } from '@pinpawo/agent-session';
 import {
-  buildOrchestratorRunInput,
   compileAgentRegistry,
   createOrchestratorGraph,
   defineInstructionDocument,
@@ -18,12 +17,10 @@ import {
 } from '@pinpawo/pet-agent';
 import { createArtifactsToolkit } from '@pinpawo-toolkit/artifacts';
 import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
-import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
 import { readArtifactSource, writeArtifactDownload } from '../artifacts/files';
 import { createLocalArtifactStore } from '../artifacts/localStore';
-import { rootStreamModes } from '../events/rootStreamEventAdapter';
 import type { AgentChannelSetup } from './agentChannel';
-import { buildAgentGraphConfigurable, HostGraphService } from './agentGraphService';
+import { HostGraphService } from './agentGraphService';
 import { runAgentSessionTurn } from './chatSessionAdapter';
 
 function call(name: string, args: Record<string, unknown>, id: string) {
@@ -101,13 +98,15 @@ test('Plan and Once publish separate files through the same reply and tool event
   const planConfig = {
     models: {
       act: supervisor, subagent: capability, observe: summarizer,
-      answer: new ScriptedModel([call('plan_request', { goal: 'Publish the plan file first.' }, 'entry-plan')]),
+      answer: new ScriptedModel([
+        call('plan_request', { goal: 'Publish the plan file first.' }, 'entry-plan'),
+        call('delegate_once', { objective: independentWork.objective }, 'entry-once'),
+      ]),
     },
     checkpoint: new MemorySaver(),
   };
   const service = new HostGraphService();
-  const run = async (requestId: 'plan' | 'once', message: string, graphConfig: AgentChannelSetup['graphConfig'],
-    graphService: Parameters<typeof runAgentSessionTurn>[0]['graphService'] = service) => {
+  const run = async (requestId: 'plan' | 'once', message: string, graphConfig: AgentChannelSetup['graphConfig']) => {
     const history = requestId === 'plan'
       ? Array.from({ length: 12 }, (_, index) => new AIMessage({ id: `history-${index}`, content: `Previous note ${index}.` }))
       : [];
@@ -118,7 +117,7 @@ test('Plan and Once publish separate files through the same reply and tool event
     const events: AgentRuntimeEvent[] = [];
     const publishEvents: string[] = [];
     const result = await runAgentSessionTurn({
-      request: { kind: 'user_message', requestId, message }, setup, graphService,
+      request: { kind: 'user_message', requestId, message }, setup, graphService: service,
       isCurrent: () => true, emitEvent: event => events.push(event),
       projectToolEvent: ({ name, event }) => { if (name === 'publish_artifact') publishEvents.push(event); },
     });
@@ -138,6 +137,10 @@ test('Plan and Once publish separate files through the same reply and tool event
     assert.deepEqual(events.filter(event => event.type === 'tool_call.settled' && event.callId === callId),
       [{ type: 'tool_call.settled', requestId, messageId, callId, status: 'completed' }]);
     if (requestId === 'once') {
+      const entry = events.flatMap(event => event.type === 'message.tool_calls' ? event.toolCalls : [])
+        .find(call => call.id === 'entry-once');
+      assert.deepEqual(entry, { id: 'entry-once', name: 'delegate_once', args: { objective: independentWork.objective } });
+      assert.ok(events.some(event => event.type === 'tool_call.settled' && event.callId === 'entry-once' && event.status === 'completed'));
       const followUp = events.flatMap(event => event.type === 'plan.updated' ? event.plan?.items ?? [] : [])
         .filter(item => item.task === planTasks[1].objective);
       assert.ok(followUp.length > 0);
@@ -155,23 +158,8 @@ test('Plan and Once publish separate files through the same reply and tool event
   assert.deepEqual(oldPlan.plan.map(({ id: _id, status, ...item }) => ({ ...item, status })),
     [{ ...planTasks[0], status: 'completed' }, { ...planTasks[1], status: 'pending' }]);
 
-  const runner = createRunSupervisorAgent({ model: supervisor });
   const onceReply = await run('once', 'Publish only my independent report.', {
     ...planConfig, contextWindowTokens: 1_000, generationReserveTokens: 100, subagentContextWindowTokens: 32_000,
-    runSupervisorRunner: { invoke: (input, config) => runner.invoke(input.work === 'once' ? input
-      : { ...input, work: 'once', mode: 'entry' }, config) },
-  }, {
-    readThreadState: setup => service.readThreadState(setup),
-    async stream(setup) {
-      // Start at the existing Supervisor boundary until Entry gains an Once route.
-      const seed = await service.updateState(setup, {
-        ...buildOrchestratorRunInput(setup.input.messages), runUserRequest: setup.input.messages.at(-1)!.text,
-      }, 'delegationBoundary');
-      return createOrchestratorGraph(setup.graphConfig).stream(null, {
-        configurable: { ...buildAgentGraphConfigurable(setup), ...seed.configurable },
-        context: setup.input.context, streamMode: [...rootStreamModes], subgraphs: true,
-      });
-    },
   });
 
   const onceState = (await graph.getState(options)).values as OrchestratorStateType;

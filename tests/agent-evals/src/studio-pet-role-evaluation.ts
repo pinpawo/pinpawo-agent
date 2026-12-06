@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { mergeConfigs } from '@langchain/core/runnables';
+import { MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import { loadCapabilityDirectory } from '../../../services/host/src/capabilityLoader.ts';
 import { loadPetDocumentFile } from '../../../services/host/src/config/petDocument.ts';
@@ -20,10 +21,10 @@ import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src
 import { identity } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlContext.ts';
 import { executionForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testingExecution.ts';
 import { isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
-import { createRunSupervisorProbe, parseSupervisorControl, scriptedSupervisorResult, supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
+import { createRunSupervisorProbe, parseSupervisorControl, supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner.ts';
 import { createCapabilityExecutionMessage, readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
-import { setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
+import { getAgentMessageRunId, isEntryRoutingMessage, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
 import { evaluatePromptGoal, PromptEvalJudgeError, type PromptEvalJudge } from './prompt-goal-evaluator.ts';
 import type { DecisionContractScore } from './decision-contract-scorers.ts';
 import type { StudioPetRole, StudioPetRoleCase } from './datasets/studio-pet-roles.ts';
@@ -144,6 +145,11 @@ function projectMessages(messages: readonly BaseMessage[]) {
   }));
 }
 
+function entryHandoffIndex(state: Pick<OrchestratorStateType, 'messages' | 'runId'>) {
+  return state.messages.findIndex(message => ToolMessage.isInstance(message) && message.status !== 'error'
+    && isEntryRoutingMessage(message) && getAgentMessageRunId(message) === state.runId);
+}
+
 export class StudioPetRoleJudgeError extends PromptEvalJudgeError {
   constructor(cause: unknown, readonly partial: {
     output: Record<string, unknown>;
@@ -226,34 +232,37 @@ export async function runStudioPetRoleCase(params: {
     channelMessages: testCase.channelMessages, boundary: testCase.boundary ?? null,
     runtimeContext, capabilities: context.catalog.entries };
   const contextHash = createHash('sha256').update(JSON.stringify({ evidence, config: context.config, flow: testCase.flow })).digest('hex');
-  let input: RunSupervisorInput | undefined;
   let entryMessages: BaseMessage[] = [];
-  let result: (Extract<RunSupervisorResult, { work: 'plan' }> & Pick<OrchestratorStateType, 'runPendingDelegation'>) | undefined;
+  let result: (Pick<RunSupervisorResult, 'messages' | 'capabilityDisclosure'>
+    & Pick<OrchestratorStateType, 'runSupervisorState' | 'runPendingDelegation'>) | undefined;
   let goal: string | null = null;
   let executions: ReturnType<typeof readCapabilityExecutions> = [];
   try {
     if (testCase.phase === 'entry') {
       const graph = createOrchestratorGraph({ models: { act: params.model, answer: params.model },
-        defaultCapabilityName: context.config.defaultCapabilityName,
-        runSupervisorRunner: { async invoke(captured) {
-          if (input) throw new Error('Entry invoked Supervisor more than once.');
-          input = captured;
-          return scriptedSupervisorResult(captured, { reply: 'Evaluation capture complete.' });
-        } },
+        defaultCapabilityName: context.config.defaultCapabilityName, checkpoint: new MemorySaver(),
       });
-      const invokeInput = { messages: context.messages, context: runtimeContext, signal: config.signal };
-      const result = await graph.invoke(buildOrchestratorRunInput(invokeInput.messages), {
+      const invokeInput = { messages: context.messages, context: runtimeContext, signal: config.signal, threadId: testCase.id };
+      const root = await graph.invoke(buildOrchestratorRunInput(invokeInput.messages), {
         ...config, ...buildAgentRunnableConfig(invokeInput, { registry: context.registry }),
-        recursionLimit: config.recursionLimit ?? 40,
+        recursionLimit: config.recursionLimit ?? 40, interruptBefore: ['capability'],
       });
-      // Exclude the scripted terminal capture from candidate evidence. Only the
-      // real Entry output up to its handoff belongs to the subject.
-      entryMessages = input ? [...input.messages] : result.messages;
+      const handoff = entryHandoffIndex(root);
+      if (handoff === -1) {
+        entryMessages = root.messages;
+      } else {
+        goal = root.runUserRequest;
+        entryMessages = root.messages.slice(0, handoff + 1);
+        result = { messages: root.messages.slice(handoff + 1), runSupervisorState: root.runSupervisorState,
+          runPendingDelegation: root.runPendingDelegation, capabilityDisclosure: root.runCapabilityDisclosure! };
+      }
     } else if (testCase.phase === 'boundary') {
-      input = buildStudioPetBoundaryInput(testCase, context.catalog, context.messages);
+      const input = buildStudioPetBoundaryInput(testCase, context.catalog, context.messages);
       // This probe enters Supervisor directly; mirror the Root node's separate
       // invocation-context projection without rewriting the fixture's goal.
-      if (runtimeContext.hint !== undefined) input = { ...input, hint: runtimeContext.hint };
+      goal = input.userRequest;
+      result = await createRunSupervisorProbe({ model: params.model, defaultCapabilityName: context.config.defaultCapabilityName })
+        .invoke({ ...input, hint: runtimeContext.hint }, { ...config, context: runtimeContext } as RunnableConfig);
     } else {
       if (!testCase.flow) throw new Error('Flow case requires controlled Capability deliveries.');
       const flow = await runStudioPetFlow({ model: params.model, registry: context.registry,
@@ -261,15 +270,12 @@ export async function runStudioPetRoleCase(params: {
         messages: context.messages, ...testCase.flow, config });
       // The graph captures raw user input before Entry. It becomes a model-set
       // goal only after Entry actually hands off to Supervisor.
-      goal = flow.runSupervisorState.runId === flow.runId ? flow.runUserRequest : null;
-      result = { work: 'plan', messages: flow.messages, runSupervisorState: flow.runSupervisorState, runPendingDelegation: flow.runPendingDelegation,
+      const routed = flow.runSupervisorState.runId === flow.runId || entryHandoffIndex(flow) !== -1;
+      goal = routed ? flow.runUserRequest : null;
+      result = { messages: flow.messages, runSupervisorState: flow.runSupervisorState, runPendingDelegation: flow.runPendingDelegation,
         capabilityDisclosure: flow.runCapabilityDisclosure ?? createCapabilityDisclosureState({ catalog: context.catalog }) };
       executions = readCapabilityExecutions(flow.messages);
     }
-
-    if (input) result = await createRunSupervisorProbe({ model: params.model,
-      defaultCapabilityName: context.config.defaultCapabilityName,
-    }).invoke(input, { ...config, context: runtimeContext } as RunnableConfig);
   } catch (error) {
     throw new StudioPetRoleInvocationError(error, { output: {
       phase: testCase.phase, role: testCase.role, modelCalls: observer.read(),
@@ -286,7 +292,7 @@ export async function runStudioPetRoleCase(params: {
   }).map(({ call }) => call);
   const calls = (result?.messages ?? []).flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : []);
   // Rejected attempts remain in the history. Only the final pending native
-  // handoff is an accepted delegation captured by createRunSupervisorProbe.
+  // handoff is an accepted delegation.
   const pending = result && readSupervisorHandoff(result)?.work;
   const reply = result ? supervisorReply(result) : entryMessages.at(-1)?.text;
   const kind = pending ? 'delegate' : reply?.trim() ? 'reply' : 'none';
@@ -304,7 +310,7 @@ export async function runStudioPetRoleCase(params: {
     `${executions.length} controlled subtask deliveries; no domain actions executed.`);
 
   const output = {
-    phase: testCase.phase, role: testCase.role, kind, goal: input?.userRequest ?? goal,
+    phase: testCase.phase, role: testCase.role, kind, goal,
     plan: result?.runSupervisorState ?? null, reply: reply ?? null,
     entry: projectMessages(entryMessages.filter(message => message._getType() !== 'human')),
     supervisor: projectMessages(result?.messages ?? []),

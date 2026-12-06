@@ -29,6 +29,7 @@ import { buildInvocationHintContext } from '../../../../prompts/invocationHint';
 import { withReplyDeliverables } from '../../replyDeliverables';
 
 export const PLAN_REQUEST_TOOL_NAME = 'plan_request';
+export const DELEGATE_ONCE_TOOL_NAME = 'delegate_once';
 
 export const MAX_PLAN_REQUEST_GOAL_CHARS = 2_000;
 
@@ -52,7 +53,7 @@ function readCurrentUserRequest(messages: BaseMessage[]) {
  * utterance ("嗯，开始吧") is a valid message but not a statable goal, and this
  * node cannot tell the difference — it has no view of what the utterance refers
  * back to. Entry Answer resolves the real goal against the whole conversation
- * and commits it through plan_request's `goal` argument; until then this value
+ * and commits it through the routing tool's arguments; until then this value
  * only has to be non-empty so the state invariant holds.
  */
 export function captureRunUserRequest(state: OrchestratorStateType) {
@@ -66,7 +67,7 @@ export function captureRunUserRequest(state: OrchestratorStateType) {
 }
 
 /**
- * Resolve the authoritative run goal from the plan_request argument, which the
+ * Resolve the authoritative run goal from a routing argument, which the
  * tool schema has already trimmed and bounded. Supervisor input and Capability
  * execution read this resolved run request; accepted planning decisions retain
  * the goal in runSupervisorState.
@@ -134,7 +135,7 @@ export function createContinueTool() {
     });
   }, {
     name: 'continue',
-    description: 'Continue the unfinished tasks in the current plan. Do not use it when the plan has no unfinished tasks; use plan_request for a new request.',
+    description: 'Continue the unfinished tasks in the current plan.',
     schema: z.object({
       goal: z.string().trim().min(1).max(MAX_PLAN_REQUEST_GOAL_CHARS).optional()
         .describe('Fill in only when the user adjusted the goal or scope while continuing: combine the original goal with what the user said this time and write the complete updated goal, in the output language the user asked for if they named one. Omit it to keep the original goal.'),
@@ -163,6 +164,18 @@ export function createPlanRequestTool() {
       }).strict(),
     },
   );
+}
+
+export function createDelegateOnceTool() {
+  return tool(({ objective }, runtime: ToolRuntime<OrchestratorStateType>) =>
+    entryHandoff(runtime, resolveRunUserRequest(runtime.state, objective)), {
+    name: DELEGATE_ONCE_TOOL_NAME,
+    description: 'Ask the Supervisor to handle one independent outcome for the user.',
+    schema: z.object({
+      objective: z.string().trim().min(1).max(MAX_PLAN_REQUEST_GOAL_CHARS)
+        .describe('State the single outcome the user requested, keeping its scope and constraints.'),
+    }).strict(),
+  });
 }
 
 /**
@@ -226,8 +239,7 @@ function withoutRepeatedCalls(message: AIMessage, kept: ToolCall[]) {
 }
 
 export function createEntryAnswerSubgraph(config: OrchestratorConfig) {
-  const planRequest = createPlanRequestTool();
-  const continuePlan = createContinueTool();
+  const tools = [createPlanRequestTool(), createContinueTool(), createDelegateOnceTool()];
   const answerModel = config.models.answer ?? config.models.act;
   if (!answerModel.bindTools) {
     throw new Error('Entry Answer model must support tool binding.');
@@ -236,8 +248,8 @@ export function createEntryAnswerSubgraph(config: OrchestratorConfig) {
   // calls fails the protocol check below; the hint is not paired with a repair turn.
   const routingOptions: Parameters<NonNullable<typeof answerModel.bindTools>>[1] =
     config.entryAnswerToolOptions ?? { parallel_tool_calls: false };
-  const model = answerModel.bindTools([planRequest, continuePlan], routingOptions);
-  const routingTools = new ToolNode<typeof OrchestratorState.State>([planRequest, continuePlan]);
+  const model = answerModel.bindTools(tools, routingOptions);
+  const routingTools = new ToolNode<typeof OrchestratorState.State>(tools);
 
   const invokeModel = async (
     state: OrchestratorStateType,

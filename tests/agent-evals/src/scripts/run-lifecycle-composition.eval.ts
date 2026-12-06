@@ -291,9 +291,7 @@ function createRecordingModels(model: AgentModels['act']) {
       decisions.push({
         kind: 'entry_answer',
         output: {
-          route: toolCalls.some(({ name }) => name === 'plan_request')
-            ? 'plan_request'
-            : 'answer',
+          route: toolCalls.length === 0 ? 'answer' : toolCalls.length === 1 ? toolCalls[0].name : 'invalid',
           text: readMessageText(response).trim(),
           toolCalls: toolCalls.map(({ name, args }) => ({ name, args })),
         },

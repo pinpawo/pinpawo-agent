@@ -121,16 +121,16 @@ Model configuration is read from `LLM_*`, `~/.pinpawo/.env`, or
 These evals exercise the remaining public decision boundary and the Supervisor
 through complete graph runs:
 
-1. Entry Answer either replies from existing conversation context or requests
-   planning through the empty `plan_request` control tool:
+1. Entry Answer can reply directly, delegate a bounded objective with
+   `delegate_once`, start a plan with `plan_request`, or resume one with `continue`.
 
    ```sh
    npm run eval:entry-answer
    ```
 
-   The runner invokes the production Entry Answer prompt with only that control
-   tool bound. It checks both route selection and the tool-call shape; execution
-   planning remains owned by the Run Supervisor.
+   The runner invokes the production Entry Answer prompt with its three routing
+   tools. It scores the route and arguments against their production schemas.
+   The independent lookup case includes an unrelated unfinished plan.
 
 2. The Run Supervisor is a private, run-scoped tool-loop agent. It owns
    current-result acceptance and next-step planning together. Its provider messages and
@@ -306,7 +306,7 @@ DECISION_EVAL_STRUCTURED_OUTPUT_METHOD=jsonMode npm run eval:decision-stability
 
 Model configuration is resolved by explicit Model Profile ID from the versioned
 `models` section in `~/.pinpawo/config.json`. Entry Answer scoring covers route
-selection and the `plan_request` tool-call shape. Supervisor behavior is covered
+selection and the three routing tools’ argument schemas. Supervisor behavior is covered
 separately by `eval:langfuse:capability-planning` and
 `eval:lifecycle-composition`.
 
@@ -499,8 +499,9 @@ PROMPT_EVAL_CASES=agent-entry-answer-routing.trace-pr-review-follow-up npm run e
 
 ## Supervisor tool choice
 
-The boundary eval uses the configured model as Supervisor. The two work-mode
-cases offer the same five Supervisor tools and run the selected capability through
+The boundary eval uses the configured model as Supervisor. In the two work-mode
+cases, a scripted Entry calls `plan_request` or `delegate_once` and hands the
+request to Supervisor through Root. The cases offer the same five Supervisor tools and run the selected capability through
 Root with a synthetic inspection receipt. They check the source passed to
 `submit_work`, the optional `delegate_capability` briefing, the item and
 instructions that Root actually executed, and the decisions made after the receipt.

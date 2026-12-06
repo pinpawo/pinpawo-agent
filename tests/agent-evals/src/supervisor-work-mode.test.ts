@@ -58,6 +58,7 @@ for (const work of ['plan', 'once'] as const) test(`${work} eval scores the actu
   assert.equal(report.checks.settled, true);
   assert.equal(report.activity.workerRuns, 1);
   assert.deepEqual(report.activity.receipts.map(({ name, status }) => [name, status]), [
+    [work === 'plan' ? 'plan_request' : 'delegate_once', 'success'],
     ['submit_work', 'success'], ['delegate_capability', 'success'], ...(work === 'plan' ? [['review_current', 'success']] : []),
   ]);
   assert.equal(report.activity.executions[0].briefing, briefing);

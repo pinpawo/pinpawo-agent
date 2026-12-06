@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { toJsonSchema } from '@langchain/core/utils/json_schema';
 import { adjustPlanSchema, delegateCapabilitySchema, selectedWorkSchema, submitWorkSchema } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
+import { createDelegateOnceTool } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer';
 import { createLiveScenarioGateway, type LiveScenarioGatewayOptions } from './liveModelGateway';
 
 const providerKey = 'unit-test-provider-credential';
@@ -78,6 +79,10 @@ test('unknown tools, unsafe schemas, images, attachments, URLs and encoded crede
   const revision = { reason: 'Use the updated record.', currentTask: 'keep' };
   const cases: unknown[] = [
     ...['run_shell', 'read_file', 'http_get', 'browser', 'transfer_to_parent', 'unknown_tool'].map(name => ({ ...request(), tools: [badTool(name)] })),
+    ...[{ objective: 'Read the record.', capability: 'general' }, { objective: { task: 'Read the record.' } }].map(args => ({
+      model, messages: [{ role: 'assistant', content: '', tool_calls: [{ id: 'entry', type: 'function',
+        function: { name: 'delegate_once', arguments: JSON.stringify(args) } }] }],
+    })),
     ...[{ revision: { type: 'object' } }, { briefing: { type: 'string' } }].map(properties => ({
       ...request(), tools: [{ ...submitWork, function: { ...submitWork.function, parameters: {
         type: 'object', properties, additionalProperties: false,
@@ -155,6 +160,8 @@ test('the complete synthetic runtime tool surface and text-only history remain u
   const tools = Object.entries(fields).map(([name, keys]) => ({ type: 'function', function: { name, parameters: {
     type: 'object', properties: Object.fromEntries(keys.map(key => [key, { type: 'string' }])), additionalProperties: false,
   } } }));
+  const once = createDelegateOnceTool();
+  const delegateOnce = { type: 'function', function: { name: once.name, parameters: toJsonSchema(once.schema) } };
   const tasks = [{ capability: 'general', objective: 'Read the record.' }];
   const messages = [
     { role: 'user', content: [{ type: 'text', text: 'Read synthetic cobalt.' }] },
@@ -162,6 +169,7 @@ test('the complete synthetic runtime tool surface and text-only history remain u
       function: { name: 'synthetic_lookup', arguments: '{"recordId":"cobalt"}' } }] },
     { role: 'tool', name: 'synthetic_lookup', tool_call_id: 'call', content: '{"recordId":"cobalt","units":7,"receipt":"synthetic-receipt"}' },
     ...[
+      { name: 'delegate_once', args: { objective: 'Read the synthetic cobalt record.' }, result: 'Handed off.' },
       { name: 'submit_work', args: { source: 'plan', tasks }, result: 'Submitted.' },
       { name: 'adjust_plan', args: { tasks, currentTask: 'keep', reason: 'Confirm the units.' }, result: 'Plan adjusted.' },
       { name: 'adjust_plan', args: { tasks, currentTask: 'replace', reason: 'The record changed.', adjustedGoal: 'Use the updated record.' }, result: 'Plan adjusted.' },
@@ -179,10 +187,16 @@ test('the complete synthetic runtime tool surface and text-only history remain u
       { role: 'tool', name: 'delegate_capability', tool_call_id: `delegate-${index}`, content: 'synthetic-receipt' },
     ]),
   ];
-  const response = await post(value, { ...request(), tools: [...tools, submitWork, adjustPlan, delegate, lookup()],
+  const response = await post(value, { ...request(), tools: [...tools, delegateOnce, submitWork, adjustPlan, delegate, lookup()],
     response_format: { type: 'json_object' }, messages });
   assert.equal(response.status, 200);
-  assert.deepEqual(JSON.parse(forwarded).messages, messages);
+  const received = JSON.parse(forwarded);
+  assert.deepEqual(received.messages, messages);
+  const schema = received.tools.find((tool: typeof delegateOnce) => tool.function.name === once.name).function.parameters;
+  assert.deepEqual(schema.required, ['objective']);
+  assert.equal(schema.additionalProperties, false);
+  assert.equal(schema.properties.objective.minLength, 1);
+  assert.equal(schema.properties.objective.maxLength, once.schema.shape.objective.maxLength);
 });
 
 test('Head relevance accepts exactly the two no-argument routing tools', async t => {

@@ -77,8 +77,8 @@ export function renderWorkProgress(progress: WorkProgress): string {
   const { total, accepted, executed, awaitingAcceptance, current, remaining } = progress;
   const lines = [`Work progress at this handoff: ${accepted} of ${total} accepted, ${executed} executed, ${awaitingAcceptance} awaiting acceptance.`];
   if (current) lines.push(renderCurrentWorkItem(current));
-  if (current?.delivery === 'current') lines.push('Delivery returned this time.');
-  if (current?.delivery === 'earlier') lines.push('Earlier delivery available.');
+  if (current?.delivery === 'current') lines.push('A delegation result just returned.');
+  if (current?.delivery === 'earlier') lines.push('An earlier delegation result is available.');
   if (remaining.length) lines.push('Other pending items, in order:',
     ...remaining.map(({ capability, objective }) => `- ${capability}: ${objective}`));
   return lines.join('\n');

@@ -7,7 +7,7 @@ import { currentSupervisorTask, requirePlanGoal, updateSupervisorTask, type RunS
 import { executionsForPlanItem } from '../../executionMessages';
 
 export const reviewCurrentSchema = z.object({
-  completed: z.boolean().describe('True if the reported result meets the item’s objective. False if work remains.'),
+  completed: z.boolean().describe('True if a delegation result was returned and is within the current item’s objective.'),
   reason: z.string().trim().min(1).max(2_000).describe('What the result delivered or what remains to complete the item.'),
 }).strict();
 
@@ -25,7 +25,7 @@ export function createReviewCurrentTool(context: SupervisorControlContext) {
     name: 'review_current',
     schema: reviewCurrentSchema,
     verboseParsingErrors: true,
-    description: 'Review the Worker’s returned result for the current plan item. If it shows the item’s objective has been met, mark it complete to advance the plan. Otherwise, keep the item pending and record what still needs to be done in the reason.',
+    description: 'Review the result returned by delegate_capability for the current plan item. Mark the item complete to advance the plan, or keep it pending and record why.',
   });
 }
 

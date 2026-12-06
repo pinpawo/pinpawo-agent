@@ -52,6 +52,30 @@ async function probe(input: ReturnType<typeof closureInput>, replies: AIMessage[
   return { inputs, result };
 }
 
+test('a returned review adds Boundary guidance and can advance to the saved reporting item', async () => {
+  const example = scenario('briefing-reuses-delivery');
+  const input = closureInput(example.input, example.name);
+  const { inputs, result } = await probe(input, [
+    call('accept-review', review),
+    call('report', { name: 'delegate_capability', args: { briefing } }),
+  ]);
+  const report = await scoreClosure(input, result, example.expected, judge({ reusesReview: true }));
+  assert.equal(report.score, 3, JSON.stringify(report));
+  assert.deepEqual(result.runSupervisorState.plan.map(item => [item.id, item.status]), [
+    ['current', 'completed'], ['next:0', 'pending'],
+  ]);
+  assert.equal(report.dispatch?.item.id, 'next:0');
+  assert.equal(report.dispatch?.item.capability, 'studio_reporting');
+  assert.equal(report.activity.workerExecutions, 0);
+  assert.equal(inputs[0][0].text, inputs[1][0].text);
+
+  const reply = () => new AIMessage('I have the review result.');
+  const entry = await probe({ ...input, mode: 'entry' }, [reply()]);
+  const once = await probe({ ...input, work: 'once' }, [reply()]);
+  assert.equal(entry.inputs[0][0].text, once.inputs[0][0].text);
+  assert.notEqual(inputs[0][0].text, entry.inputs[0][0].text);
+});
+
 for (const route of [
   { name: 'pending Plan item', prepare: 'pending', accept: true, status: 'completed', source: 'plan' },
   { name: 'adjust before acceptance', prepare: 'adjust', accept: false, status: 'superseded', source: 'plan' },

@@ -31,7 +31,10 @@ mkdirSync(output, { recursive: true });
 const cases = supervisorDeliveryClosureDataset.cases.filter(c => !process.env.PROMPT_EVAL_CASE || c.name === process.env.PROMPT_EVAL_CASE);
 if (!cases.length) throw new Error('No matching cases');
 const pending = Array.from({ length: repeats }, (_, repeat) => cases.map(c => ({ c, repeat }))).flat();
-const promptHash = createHash('sha256').update(buildRunSupervisorAgentSystemPrompt()).digest('hex');
+const promptHash = createHash('sha256').update(JSON.stringify([
+  buildRunSupervisorAgentSystemPrompt(),
+  buildRunSupervisorAgentSystemPrompt(true),
+])).digest('hex');
 const datasetHash = createHash('sha256').update(JSON.stringify(cases)).digest('hex');
 const scope = 'Supervisor decision through a reply or pending Root handoff. The probe stops before Worker execution.';
 const scores: unknown[] = [];

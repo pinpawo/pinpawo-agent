@@ -3,6 +3,7 @@ import type { RunSupervisorInput } from '../runSupervisor/runner';
 import type { CapabilityRoutingManifest } from '../runSupervisor/routingManifest';
 import {
   RUN_SUPERVISOR_CONTEXT_PROMPT,
+  RUN_SUPERVISOR_REVIEW_GUIDANCE,
   RUN_SUPERVISOR_SYSTEM_PROMPT,
 } from './templates/runSupervisorAgent.prompt';
 import { buildEntryResolvedGoalContext } from './context';
@@ -27,8 +28,9 @@ function buildCapabilityContext(
   ].join('\n');
 }
 
-export function buildRunSupervisorAgentSystemPrompt() {
-  return RUN_SUPERVISOR_SYSTEM_PROMPT.render({});
+export function buildRunSupervisorAgentSystemPrompt(reviewPlanDelivery = false) {
+  const base = RUN_SUPERVISOR_SYSTEM_PROMPT.render({});
+  return reviewPlanDelivery ? `${base}\n\n${RUN_SUPERVISOR_REVIEW_GUIDANCE}` : base;
 }
 
 /** Facts stable for the run: the request, the routing manifest and disclosed documents. */

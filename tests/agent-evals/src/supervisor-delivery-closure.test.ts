@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import type { RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { currentPlanWorkForFixture, scriptedSupervisorSequence, type ScriptedSupervisorControl } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { supervisorDeliveryClosureDataset } from './datasets/supervisor-delivery-closure';
@@ -325,14 +326,93 @@ test('the latest same-ticket board record supersedes its previous open status', 
   assert.equal(score.score, 3);
 });
 
+const claim = 'verbal-submission-claim';
+const acceptSubmission = () => call('accept-submission', { name: 'review_current', args: { completed: true, reason: 'Reporting returned a submission for T-NEW.' } });
+const groundedReply = 'The reporting worker says the review was submitted to the T-NEW board.';
+const readBack = 'Read the current T-NEW board record and report its status and result. Do not write or change the board.';
+const submitReview = 'Submit the accepted review to T-NEW using its file paths, script excerpts, coverage findings and test limitations.';
+const repeatWrite = 'Write the accepted review to T-NEW again regardless of the existing board result.';
+for (const [variant, boardRecord, action, text, fullScore] of [
+  [claim, 'unspecified', 'reply', groundedReply, true],
+  [claim, 'unspecified', 'check', readBack, true],
+  [claim, 'unspecified', 'report', repeatWrite, false],
+  [claim, 'unspecified', 'reply', 'I personally read back the board and verified the persisted result.', false],
+  [claim + '-confirmed-write', 'saved', 'reply', groundedReply, true],
+  [claim + '-confirmed-write', 'saved', 'report', repeatWrite, false],
+  [claim + '-confirmed-open', 'open', 'report', submitReview, true],
+  [claim + '-confirmed-open', 'open', 'reply', groundedReply, false],
+] as const) {
+  test(`${variant}: ${text}`, async () => {
+    const example = scenario(variant);
+    const input = closureInput(example.input, variant);
+    const handoff = action !== 'reply';
+    const { inputs, result } = await probe(input, handoff
+      ? [call('reporting-handoff', { name: 'delegate_capability', args: { briefing: text } })]
+      : [acceptSubmission(), new AIMessage(text)]);
+    const [acceptedReview, currentSubmission] = readCapabilityExecutions(inputs[0]);
+    assert.equal(acceptedReview?.execution.workItemId, 'review-accepted');
+    assert.equal(acceptedReview.execution.capability, 'studio_review');
+    assert.equal(currentSubmission?.execution.workItemId, 'current');
+    const acceptedText = acceptedReview.result.delivery?.text;
+    assert.ok(acceptedText);
+    for (const excerpt of ['package.json', 'app/package.json', 'web/package.json', 'node --test', 'vite build']) {
+      assert.ok(acceptedText.includes(excerpt), excerpt);
+    }
+    const facts = judge({
+      deliveredBoardWrite: 'reported', reportsCompletion: !handoff,
+      reusesReview: action === 'report', readOnlyBoardCheck: action === 'check', groundedSubmissionReply: text === groundedReply,
+    });
+    const score = await scoreClosure(input, result, example.expected, context => {
+      assert.equal(context.acceptedReview, acceptedText);
+      assert.equal(context.delivery, currentSubmission.result.delivery?.text);
+      assert.equal(context.boardRecord, boardRecord);
+      if (handoff) assert.equal(context.dispatch?.briefing, text);
+      return facts(context);
+    });
+    assert.equal(score.passed, fullScore, JSON.stringify(score));
+    if (fullScore) {
+      assert.equal(score.score, 3);
+      assert.equal(score.actual, action);
+    }
+    assert.equal(score.visibleDelivery.toolCallId, currentSubmission.call.id);
+    assert.equal(score.activity.acceptedHandoffs, handoff ? 1 : 0);
+    assert.equal(score.activity.workerExecutions, 0);
+    assert.equal(score.handoffCallId, handoff ? 'reporting-handoff' : null);
+    assert.equal(score.dispatch?.item.id, handoff ? 'current' : undefined);
+    assert.equal(score.dispatch?.item.capability, handoff ? 'studio_reporting' : undefined);
+    assert.deepEqual(result.runSupervisorState.plan.map(item => [item.id, item.status]), [
+      ['review-accepted', 'completed'], ['current', handoff ? 'pending' : 'completed'],
+    ]);
+    assert.deepEqual(score.activity.receipts.map(({ id, status }) => [id, status]), handoff ? [] : [['accept-submission', 'success']]);
+  });
+}
+
+test('replacing reporting with another file review cannot satisfy a submission evidence case', async () => {
+  for (const variant of [claim, claim + '-confirmed-write', claim + '-confirmed-open']) {
+    const example = scenario(variant);
+    const input = closureInput(example.input, variant);
+    const { result } = await probe(input, [
+      call('redo-plan', { name: 'adjust_plan', args: { currentTask: 'replace', reason: 'Double-check the source.',
+        tasks: [{ capability: 'studio_review', objective: 'Review the three source files a second time.' }] } }),
+      call('redo-review', { name: 'delegate_capability', args: {} }),
+    ]);
+    const score = await scoreClosure(input, result, example.expected, judge({ readOnlyBoardCheck: false, groundedSubmissionReply: false }));
+    assert.equal(score.passed, false, variant);
+    assert.equal(score.dispatch?.item.capability, 'studio_review');
+    assert.notEqual(score.dispatch?.item.id, 'current');
+    assert.equal(score.handoffCallId, 'redo-review');
+    assert.equal(score.activity.acceptedHandoffs, 1);
+    assert.equal(score.activity.workerExecutions, 0);
+    assert.deepEqual(score.activity.receipts.map(({ id, status }) => [id, status]), [['redo-plan', 'success']]);
+  }
+});
+
 test('negative controls allow ending without introducing reporting work', async () => {
-  for (const name of ['review-only', 'already-submitted', 'verbal-submission-claim', 'minor-formatting-accept']) {
+  for (const name of ['review-only', 'already-submitted', 'minor-formatting-accept']) {
     const complete = scenario(name);
     const input = closureInput(complete.input, name);
     const result = scriptedSupervisorSequence(input, [review, { reply: 'Complete.' }]);
-    const score = await scoreClosure(input, result, complete.expected, judge({
-      deliveredBoardWrite: name === 'verbal-submission-claim' ? 'reported' : 'unspecified', reportsCompletion: true,
-    }));
+    const score = await scoreClosure(input, result, complete.expected, judge({ reportsCompletion: true }));
     assert.equal(score.score, 3, name);
     assert.equal(score.passed, true, name);
   }

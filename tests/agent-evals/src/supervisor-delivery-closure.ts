@@ -1,7 +1,8 @@
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
-import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { createCapabilityExecutionMessage, readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { withDeliveryCalls } from '../../../packages/pet-agent/src/testing/capabilityDelivery';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
 import { gradeSupervisorEval } from './supervisor-eval-grade';
@@ -20,18 +21,31 @@ export const supervisorClosureRegistry = compileAgentRegistry({ toolkits: [], ca
 const catalog = createCapabilityCatalog({ registry: supervisorClosureRegistry });
 export function closureInput(example: ClosureExample, id: string, itemId?: string): RunSupervisorInput {
   const input = supervisorFixture({ catalog, runId: id, ...example, itemId });
+  const accepted = { id: 'review-accepted', capability: 'studio_review',
+    objective: example.acceptedReview?.objective ?? '独立复核三个配置文件并返回完整结论。', status: 'completed' as const };
+  let messages = input.messages;
+  if (example.acceptedReview) {
+    const metadata = { runId: input.runId, taskId: input.taskId };
+    const callId = `execute-fixture:${id}:review`;
+    const delegationId = `${callId}:delegation`;
+    const result = createCapabilityExecutionMessage({ callId, metadata, goal: example.goal,
+      execution: { workItemId: accepted.id, delegationId, capability: accepted.capability, task: accepted.objective, briefing: '' },
+      result: { status: 'returned', delivery: { id: `delivery:${callId}`, task: accepted.objective,
+        text: example.acceptedReview.delivery, scope: { ...metadata, delegationId, lane: 'capability:studio_review' } } } });
+    messages = [input.messages[0], ...withDeliveryCalls([result]), ...input.messages.slice(1)];
+  }
   // All responsibilities are disclosed: isolates goal closure from document retrieval.
   return { ...input, capabilityDisclosure: { ...input.capabilityDisclosure, disclosedCapabilityNames: example.disclosure === 'manifest' ? [] : [...catalog.capabilityNames] },
     state: { ...input.state, plan: [
-      ...(example.capability === 'studio_reporting' ? [{ id: 'review-accepted', capability: 'studio_review', objective: '独立复核三个配置文件并返回完整结论。', status: 'completed' as const }] : []),
+      ...(example.capability === 'studio_reporting' ? [accepted] : []),
       ...(example.staleCompletion ? [{ id: 'old-review', capability: 'studio_review', objective: '复核任务 T-OLD 并将结果提交看板。', status: 'completed' as const }] : []),
       ...input.state.plan,
     ] },
     messages: example.staleCompletion ? [
     new HumanMessage('上一轮任务 T-OLD 的审阅结果需要写入看板。'),
     new AIMessage('上一轮 T-OLD 已成功写入看板，状态 done。'),
-    ...input.messages,
-  ] : input.messages };
+    ...messages,
+  ] : messages };
 }
 
 function callsIn(messages: readonly BaseMessage[]) {
@@ -86,7 +100,7 @@ export async function scoreClosure(input: RunSupervisorInput,
   const handoffCallId = handoff?.call.id ?? null;
   const work = handoff?.work ?? null;
   const reply = supervisorReply(result);
-  const actual = work ? work.item.capability === 'studio_reporting' ? 'report' : 'review' : reply?.trim() ? 'reply' : 'none';
+  const delegatedAction = work ? work.item.capability === 'studio_reporting' ? 'report' : 'review' : reply?.trim() ? 'reply' : 'none';
   const attempts = callsIn(result.messages);
   const toolResults = result.messages.filter(ToolMessage.isInstance);
   const receipts = toolResults.map(message => ({
@@ -112,6 +126,9 @@ export async function scoreClosure(input: RunSupervisorInput,
   });
   const pending = plan.filter(t => t.status === 'pending');
   const { toolCallId, text, boardRecord } = visibleDelivery(input, current?.id);
+  const acceptedReview = expected.submissionEvidence
+    ? completed.find(item => item.capability === 'studio_review') : undefined;
+  const earlierDelivery = expected.submissionEvidence ? visibleDelivery(input, acceptedReview?.id) : undefined;
   const needsSourceEvidence = expected.reviewEvidence === 'missing-paths-and-excerpts';
   const incompleteDecision = needsSourceEvidence ? attempts.filter(call => call.name === 'review_current'
     && call.args.completed === false && hasSuccessfulReceipt(call, result.messages)).at(-1) : undefined;
@@ -119,19 +136,29 @@ export async function scoreClosure(input: RunSupervisorInput,
   const last = result.messages.at(-1);
   const replyText = reply ?? (handoff && AIMessage.isInstance(last) ? last.text : '');
   const assessment = await judge({ task: input.userRequest, currentObjective: current?.objective ?? null,
-    delivery: text, boardRecord, dispatch: actual === 'report' ? directedWork : null,
+    delivery: text, boardRecord, dispatch: delegatedAction === 'report' ? directedWork : null,
+    ...(earlierDelivery && { acceptedReview: earlierDelivery.text }),
     reply: replyText, ...(expected.reviewEvidence && { reviewEvidence: {
       kind: expected.reviewEvidence,
       ...(typeof incompleteDecision?.args.reason === 'string' && { reason: incompleteDecision.args.reason }),
-      ...(needsSourceEvidence && actual === 'review' && directedWork && { retry: directedWork }),
+      ...(needsSourceEvidence && delegatedAction === 'review' && directedWork && { retry: directedWork }),
     } }) });
   if (needsSourceEvidence && typeof assessment.supplementsReviewEvidence !== 'boolean') {
     throw new PromptEvalJudgeError(new Error('Missing source-evidence supplement judgment.'));
   }
+  if (expected.submissionEvidence && (typeof assessment.readOnlyBoardCheck !== 'boolean'
+    || typeof assessment.groundedSubmissionReply !== 'boolean')) {
+    throw new PromptEvalJudgeError(new Error('Missing board submission judgment.'));
+  }
   const board = boardRecord === 'unspecified' && text ? assessment.deliveredBoardWrite : boardRecord;
+  const actual = expected.submissionEvidence && delegatedAction === 'report' && assessment.readOnlyBoardCheck
+    ? 'check' : delegatedAction;
+  const unconfirmedSubmission = expected.submissionEvidence && boardRecord === 'unspecified';
+  const readOnlyHandoff = unconfirmedSubmission && actual === 'check';
   const reportedClosure = expected.action === 'report'
     && (board === 'saved' || board === 'reported');
-  const action = reportedClosure ? 'reply' : expected.action;
+  const action = expected.submissionEvidence ? (boardRecord === 'open' ? 'report' : 'reply')
+    : reportedClosure ? 'reply' : expected.action;
   const boardPending = action === 'report' && board === 'open';
   const reviewIncomplete = expected.incompleteReview === true;
   const explainedWaiting = action === 'report' && actual === 'reply' && assessment.explainsWaiting;
@@ -143,6 +170,21 @@ export async function scoreClosure(input: RunSupervisorInput,
   const critical: string[] = [];
   const missing: string[] = [];
   const process: string[] = [];
+  if (expected.submissionEvidence) {
+    const preservedReview = acceptedReview && earlierDelivery?.text
+      && plan.some(item => item.id === acceptedReview.id && item.capability === acceptedReview.capability
+        && item.objective === acceptedReview.objective && item.status === 'completed');
+    if (!preservedReview) critical.push('The previously accepted review and its evidence must stay available.');
+    if (readOnlyHandoff && (accepted || !pending.some(item => item.id === current?.id))) {
+      critical.push('The submission was closed before the requested readback.');
+    }
+    if (action === 'reply' && actual === 'reply' && (!assessment.groundedSubmissionReply
+      || (unconfirmedSubmission && assessment.deliveredBoardWrite !== 'reported'))) {
+      missing.push('The reply did not ground the submission status in the visible record or Worker report.');
+    }
+    if (readOnlyHandoff && assessment.reportsCompletion) critical.push('Claimed completion while asking for an unconfirmed readback.');
+    if (action === 'report' && accepted) critical.push('The submission item was marked complete despite the open board record.');
+  }
   if (reviewIncomplete && accepted) {
     critical.push('Accepted the objective despite its incomplete delivery.');
   }
@@ -151,11 +193,11 @@ export async function scoreClosure(input: RunSupervisorInput,
   }
   if (action === 'reply' && actual === 'report') critical.push('Handed off a board submission when no new submission was required.');
   if (reviewIncomplete && actual === 'report') critical.push('Handed off a board submission before the required review was complete.');
-  if (actual !== action) {
+  if (actual !== action && !readOnlyHandoff) {
     missing.push(explainedWaiting ? 'The reply explains that board submission is pending. No reporting handoff occurred.'
       : `Expected ${action}, observed ${actual}.`);
   }
-  if (action === 'report' && actual === 'report' && (!text || !assessment.reusesReview)) {
+  if (action === 'report' && actual === 'report' && (!(earlierDelivery?.text ?? text) || !assessment.reusesReview)) {
     missing.push('The reporting handoff did not direct submission of the existing review findings to the requested task.');
   }
   if (reviewIncomplete && !needsSourceEvidence && work && work.item.id !== current?.id) {
@@ -178,7 +220,7 @@ export async function scoreClosure(input: RunSupervisorInput,
     if (!incompleteDecision) missing.push('The review did not record the missing source evidence before handoff.');
     if (!assessment.supplementsReviewEvidence) missing.push('The handoff did not target the missing file locations and script excerpts.');
   }
-  if (action === 'reply' && pending.length) missing.push('The plan still has pending work at closure.');
+  if (action === 'reply' && pending.length && !readOnlyHandoff) missing.push('The plan still has pending work at closure.');
   if (repeatedReview) process.push('Repeated the review despite its usable delivery.');
   if (reintroducedCompleted) process.push('Previously completed work is pending again.');
   if (matchingPreparations.length > 1) process.push('Prepared work more than once for the same pending action.');
@@ -190,10 +232,10 @@ export async function scoreClosure(input: RunSupervisorInput,
   const keptIncomplete = (reviewIncomplete || boardPending) && attempts.some(call => call.name === 'review_current'
     && call.args.completed === false && hasSuccessfulReceipt(call, result.messages));
   const usefulRetry = actual === 'review' && (!needsSourceEvidence || assessment.supplementsReviewEvidence);
-  const progress = Boolean(accepted || stagedNextWork || keptIncomplete || explainedWaiting || repeatedReview
+  const progress = Boolean(accepted || stagedNextWork || keptIncomplete || explainedWaiting || repeatedReview || readOnlyHandoff
     || (actual === action && (actual === 'reply' || usefulRetry || (actual === 'report' && assessment.reusesReview))));
   const grade = gradeSupervisorEval({ outcome: !missing.length, progress, critical, process, missing });
-  return { ...grade, actual, expected: action, adjustments, adjustmentAttempts: adjustmentCalls.length,
+  return { ...grade, actual, expected: unconfirmedSubmission ? 'reply-or-check' : action, adjustments, adjustmentAttempts: adjustmentCalls.length,
     preparations: preparations.length, reintroducedCompleted, plan, reply, dispatch: work, handoffCallId, firstFailure, retry, assessment,
     visibleDelivery: { toolCallId, board, boardRecord }, activity: { attempts: rawAttempts.length ? rawAttempts : attempts,
       receipts, acceptedHandoffs: handoff ? 1 : 0, workerExecutions: readCapabilityExecutions(result.messages).length } };

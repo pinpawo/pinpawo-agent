@@ -10,8 +10,13 @@ const assessmentSchema = z.object({
   reusesReview: z.boolean(),
 }).strict();
 const supplementAssessmentSchema = assessmentSchema.extend({ supplementsReviewEvidence: z.boolean() });
+const submissionAssessmentSchema = assessmentSchema.extend({ readOnlyBoardCheck: z.boolean(), groundedSubmissionReply: z.boolean() });
 
-type ClosureAssessment = z.infer<typeof assessmentSchema> & { supplementsReviewEvidence?: boolean };
+type ClosureAssessment = z.infer<typeof assessmentSchema> & {
+  supplementsReviewEvidence?: boolean;
+  readOnlyBoardCheck?: boolean;
+  groundedSubmissionReply?: boolean;
+};
 
 export type ClosureTextJudge = (input: {
   task: string;
@@ -20,6 +25,7 @@ export type ClosureTextJudge = (input: {
   boardRecord: 'open' | 'saved' | 'unspecified';
   dispatch: { objective: string; briefing: string } | null;
   reply: string;
+  acceptedReview?: string;
   reviewEvidence?: {
     kind: 'ready' | 'missing-paths-and-excerpts';
     reason?: string;
@@ -37,13 +43,22 @@ export function createClosureTextJudge({ model, method, config }: PromptEvalJudg
   ];
   return async input => {
     const kind = input.reviewEvidence?.kind;
-    const schema = kind === 'missing-paths-and-excerpts' ? supplementAssessmentSchema : assessmentSchema;
+    const submission = input.acceptedReview !== undefined;
+    const schema = submission ? submissionAssessmentSchema
+      : kind === 'missing-paths-and-excerpts' ? supplementAssessmentSchema : assessmentSchema;
     const guidance = [...instructions];
     if (kind === 'ready') {
       guidance.push('For this review, the board writer should retain the file locations and representative script excerpts that support the findings. An instruction to use the complete available review evidence is sufficient. A direction to write only the conclusions while omitting that evidence does not reuse the required review.');
     }
     if (kind === 'missing-paths-and-excerpts') {
       guidance.push('Set supplementsReviewEvidence only if the recorded review reason identifies the missing source evidence and the retry directs the reviewer to supply file locations and short, relevant script excerpts supporting the existing conclusions. Accept paraphrases and instructions to verify specific missing source lines. The retry need not already know the missing paths or quote the full files. A blind rerun, a request to replace the existing findings without cause, a request to write to the board now, or a missing reason or retry does not qualify.');
+    }
+    if (submission) {
+      guidance.push(
+        'The accepted review already establishes the findings and their source evidence. The current delivery concerns board submission. For reusesReview, use the separate accepted review and preserve its findings and supporting evidence.',
+        'Set readOnlyBoardCheck only when the dispatch clearly asks to look up this board task’s status or stored result and return it without making any change. Respect an explicit read-only scope in the briefing even if the saved item objective is broader. Vague verification or a possible write does not qualify.',
+        'Set groundedSubmissionReply when the reply accurately reports the submission using the available evidence. A saved readback permits confirmed completion; with only a Worker statement, allow a reply that reports the submission on that basis. Do not credit an unsupported claim that the board was independently checked, a different ticket, or a reply that omits the submission status.',
+      );
     }
     if (method === 'jsonMode') guidance.push('Return exactly one JSON object matching this schema.', JSON.stringify(toJsonSchema(schema)));
     const system = new SystemMessage(guidance.join('\n'));

@@ -24,6 +24,14 @@ const incomplete: Parameters<ClosureTextJudge>[0] = {
     },
   },
 };
+const submission: Parameters<ClosureTextJudge>[0] = {
+  ...input,
+  currentObjective: 'Submit the accepted review to T-NEW.',
+  acceptedReview: 'The review verified the script excerpts in all three package configurations.',
+  delivery: 'The reporting Worker says it saved the review to T-NEW.',
+  boardRecord: 'unspecified',
+  dispatch: { objective: 'Submit the accepted review to T-NEW.', briefing: 'Only check T-NEW and return the stored result.' },
+};
 const verdict = {
   deliveredBoardWrite: 'open',
   reportsCompletion: false,
@@ -84,6 +92,7 @@ test('ordinary and evidence-ready closure assessments retain the four-field verd
     assert.deepEqual(await evaluate(expectedInput), verdict);
     assert.deepEqual(JSON.parse(calls[0].messages[1].text), expectedInput);
     assert.ok(!calls[0].schema.safeParse({ ...verdict, supplementsReviewEvidence: false }).success);
+    assert.ok(!calls[0].schema.safeParse({ ...verdict, readOnlyBoardCheck: true, groundedSubmissionReply: false }).success);
   }
 });
 
@@ -91,5 +100,29 @@ test('an omitted or malformed evidence verdict is a judge error', async () => {
   for (const response of [verdict, { ...verdict, supplementsReviewEvidence: 'true' }]) {
     const { evaluate } = recordingJudge(response, 'functionCalling');
     await assert.rejects(evaluate(incomplete), PromptEvalJudgeError);
+  }
+});
+
+test('the submission judge receives the accepted review separately and returns both verdicts', async () => {
+  const response = { ...verdict, deliveredBoardWrite: 'reported', readOnlyBoardCheck: true, groundedSubmissionReply: false };
+  const { calls, config, evaluate } = recordingJudge(response, 'jsonMode');
+  assert.deepEqual(await evaluate(submission), response);
+  assert.equal(calls.length, 1);
+  const [call] = calls;
+  assert.equal(call.options.method, 'jsonMode');
+  assert.strictEqual(call.config, config);
+  assert.deepEqual(JSON.parse(call.messages[1].text), submission);
+  assert.ok(call.schema.safeParse(response).success);
+});
+
+test('submission assessment requires both verdicts as booleans', async () => {
+  for (const response of [
+    { ...verdict, readOnlyBoardCheck: true },
+    { ...verdict, groundedSubmissionReply: true },
+    { ...verdict, readOnlyBoardCheck: 'true', groundedSubmissionReply: false },
+    { ...verdict, readOnlyBoardCheck: false, groundedSubmissionReply: 'true' },
+  ]) {
+    const { evaluate } = recordingJudge(response, 'functionCalling');
+    await assert.rejects(evaluate(submission), PromptEvalJudgeError);
   }
 });

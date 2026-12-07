@@ -64,14 +64,13 @@ export function projectWorkerToolHistory(messages: readonly BaseMessage[]) {
   if (eligible.length === messages.length) return eligible;
 }
 
+export type WorkerHistory = { delegationId: string; messages: BaseMessage[] };
+
 const executionResult = { result: Annotation<CapabilityExecutionResult>() };
 const WorkerState = Annotation.Root({
-  context: Annotation<{ key: string; messages: BaseMessage[] }, { key: string; messages?: BaseMessage[] }>({
-    default: () => ({ key: '', messages: [] }),
-    reducer: (current, update) => ({
-      key: update.key,
-      messages: update.messages ?? (current.key === update.key ? current.messages : []),
-    }),
+  context: Annotation<{ key: string; history?: WorkerHistory }>({
+    default: () => ({ key: '' }),
+    reducer: (current, update) => update.history || current.key !== update.key ? update : current,
   }),
   ...executionResult,
 });
@@ -80,16 +79,17 @@ const WorkerOutput = Annotation.Root(executionResult);
 /** One active work context in the thread's native Worker namespace. */
 export async function runWorkerWithHistory(
   key: string,
+  delegationId: string,
   config: LangGraphRunnableConfig | undefined,
-  execute: (history: BaseMessage[], config?: LangGraphRunnableConfig) =>
+  execute: (history: WorkerHistory | undefined, config?: LangGraphRunnableConfig) =>
     Promise<{ result: CapabilityExecutionResult; privateMessages?: BaseMessage[] }>,
 ): Promise<CapabilityExecutionResult> {
   const graph = new StateGraph({ stateSchema: WorkerState, output: WorkerOutput })
     .addNode('executeWorker', async ({ context }, workerConfig) => {
       // The inner agent remains per-invocation. Only settled exchanges carry over,
       // while its tools, model budget and native approval are local to this call.
-      const { result, privateMessages } = await execute(context.messages, workerConfig);
-      return { result, context: { key, messages: privateMessages ?? [] } };
+      const { result, privateMessages } = await execute(context.history, workerConfig);
+      return { result, context: { key, history: { delegationId, messages: privateMessages ?? [] } } };
     })
     .addEdge(START, 'executeWorker')
     .addEdge('executeWorker', END)

@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import type { BaseMessage } from '@langchain/core/messages';
 import { hasOnlyKeys, isJsonObject, parseDeliverables, type Deliverable } from '@pinpawo/agent-contracts';
 import { createSubagent } from '../../../subagent/createSubagent';
 import { getAgentRuntimeContext } from '../../../runtime/context';
@@ -16,7 +15,9 @@ import { readMessageToolCallIds } from '../../../utils/messages';
 import { collectToolkitOperations, resolveToolkitExecution } from '../subagentDispatch';
 import { emitRuntimeEventToStreamWriter } from '../../../utils/streamWriterEvents';
 import { createToolAuthorizationRecorder } from '../runtime/authorization';
-import { collectWorkerToolHistory, projectWorkerToolHistory, runWorkerWithHistory } from './continuation';
+import {
+  collectWorkerToolHistory, projectWorkerToolHistory, runWorkerWithHistory, type WorkerHistory,
+} from './continuation';
 import { CAPABILITY_SUBAGENT_MAX_ITERATIONS } from '../runtime/constants';
 import { readThreadId } from '../runtime/config';
 import type {
@@ -41,7 +42,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
   async function execute(
     input: CapabilityExecutionInput,
     context: CapabilityExecutionContext,
-    previousHistory: BaseMessage[],
+    savedHistory?: WorkerHistory,
   ) {
     const { runnableConfig, review } = context;
     const { workdir } = getAgentRuntimeContext(runnableConfig);
@@ -66,7 +67,8 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     const historyQuery = queryAgentMessages(input.history);
     const scopedQuery = historyQuery.main();
     const canonicalSelection = scopedQuery.select();
-    const priorDeliveries = readCapabilityExecutions(canonicalSelection.messages)
+    const settled = readCapabilityExecutions(canonicalSelection.messages);
+    const priorDeliveries = settled
       .flatMap(({ result }) => result?.status === 'returned' && result.delivery ? [{
         delegationId: result.delivery.scope.delegationId,
         deliveryId: result.delivery.id,
@@ -78,6 +80,11 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     const publicInput = scopedQuery.append(delegationBriefing).select();
     const publicCallIds = new Set(publicInput.messages.flatMap(readMessageToolCallIds));
     const publicMessageIds = new Set(publicInput.messages.map(message => message.id));
+    // A historical Root branch may precede the latest checkpoint in the Worker namespace.
+    const preceding = savedHistory && settled
+      .filter(({ execution }) => execution.workItemId === input.worker?.workItemId).at(-1);
+    const previousHistory = savedHistory && savedHistory.delegationId === preceding?.execution.delegationId
+      ? savedHistory.messages : [];
     // Never combine exchanges whose protocol or message IDs also occur in Root.
     const previousMessages = previousHistory.some(message =>
       publicMessageIds.has(message.id) || readMessageToolCallIds(message).some(id => publicCallIds.has(id)))
@@ -231,12 +238,12 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
   return async function executeCapability(
     input: CapabilityExecutionInput, context: CapabilityExecutionContext,
   ): Promise<CapabilityExecutionResult> {
-    if (!input.worker) return (await execute(input, context, [])).result;
+    if (!input.worker) return (await execute(input, context)).result;
     const { workdir } = getAgentRuntimeContext(context.runnableConfig);
     const key = JSON.stringify([
       input.worker.workItemId, input.capability.capability.name, workdir ?? null, input.worker.authorizationGeneration,
     ]);
-    return runWorkerWithHistory(key, context.runnableConfig, (history, runnableConfig) =>
+    return runWorkerWithHistory(key, input.delegation.id, context.runnableConfig, (history, runnableConfig) =>
       execute(input, { ...context, runnableConfig }, history));
   };
 }

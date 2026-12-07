@@ -499,6 +499,56 @@ test('committed result survives restart without repeating Capability execution',
   assert.equal(supervisor.inputs.length, 2);
 });
 
+test('a fork from an older Root checkpoint cannot inherit a newer private Worker exchange for the same item', async () => {
+  const { config } = setup();
+  const newerMarker = 'Updated inspection: private-hunk-f31.';
+  const recheck = tool(() => newerMarker, {
+    name: 'recheck_patch', description: 'Inspect the updated patch.', schema: z.object({}),
+  });
+  const inspection = privateInspection([{ tool: recheck }]);
+  const options = { configurable: { thread_id: 'worker-history-checkpoint-fork', registry: inspection.registry } };
+  const firstWorker = new ScriptedModel([inspection.call, new AIMessage('Initial inspection returned.')]);
+  const firstSupervisor = new ScriptedModel([
+    call('submit_work', { source: 'plan', tasks: [task] }, 'fork-plan'),
+    call('delegate_capability', {}, 'initial-inspection'),
+    new AIMessage('The inspection still needs verification.'),
+  ]);
+  const firstGraph = createOrchestratorGraph({ ...config, models: { ...config.models, act: firstSupervisor, subagent: firstWorker } });
+  const first = await firstGraph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
+  const [item] = first.runSupervisorState.plan;
+  const checkpointId = (await firstGraph.getState(options)).config.configurable?.checkpoint_id;
+  assert.ok(checkpointId);
+  assert.equal(item.status, 'pending');
+
+  const continueGraph = (worker: ScriptedModel, attempt: string) => createOrchestratorGraph({ ...config, models: {
+    answer: new ScriptedModel([call('continue', {}, `continue-${attempt}`)]),
+    act: new ScriptedModel([call('delegate_capability', {}, attempt), new AIMessage('Evidence returned.')]),
+    subagent: worker,
+  } });
+  const newerWorker = new ScriptedModel([call('recheck_patch', {}, 'newer-private-call'), new AIMessage('Later inspection returned.')]);
+  const newer = await continueGraph(newerWorker, 'later-inspection')
+    .invoke(buildOrchestratorRunInput([new HumanMessage('Recheck the changed patch.')]), options);
+  assert.equal(newer.runSupervisorState.plan[0].id, item.id);
+  assertInspectionHistory(newerWorker.inputs[0], inspection, true);
+  assert.ok(newerWorker.inputs[1].some(message => ToolMessage.isInstance(message)
+    && message.tool_call_id === 'newer-private-call' && message.text === newerMarker));
+
+  const forkWorker = new ScriptedModel([new AIMessage('Original inspection checked on the fork.')]);
+  const fork = await continueGraph(forkWorker, 'fork-inspection').invoke(
+    buildOrchestratorRunInput([new HumanMessage('Check the original inspection.')]),
+    { configurable: { ...options.configurable, checkpoint_id: checkpointId } },
+  );
+  const forkExecutions = readCapabilityExecutions(fork.messages);
+  assert.deepEqual(forkExecutions.map(({ call, execution }) => [call.id, execution.workItemId]), [
+    ['initial-inspection', item.id], ['fork-inspection', item.id],
+  ]);
+  const forkInput = firstWorkerInput(forkWorker, forkExecutions[1]);
+  assert.ok(forkInput.some(message => ToolMessage.isInstance(message) && message.tool_call_id === 'initial-inspection'));
+  assert.ok(forkInput.every(message => !message.text.includes(newerMarker)
+    && !(ToolMessage.isInstance(message) && ['later-inspection', 'newer-private-call'].includes(message.tool_call_id))
+    && !(AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'newer-private-call'))));
+});
+
 test('Capability interrupt resumes the same pending tool call through a rebuilt graph', async () => {
   const briefing = 'Check the relevant source without changing the worktree.';
   const { config, supervisor } = setup(new MemorySaver(), { briefing });

@@ -82,7 +82,7 @@ delegation ID、调用 ID、交付引用仍用于执行校验与追溯，但不�
 | 目标、计划、任务进度 | Root 的 `runSupervisorState` 保存，Supervisor 决策；保存后的状态可供后续运行参考 |
 | Supervisor 工作消息 | 使用 Root 消息存储并保持工作归属；每个新 run 重置工作视图，不继承上轮工作现场 |
 | delegation 调用及结果 | Root 消息与 checkpoint 保存原生调用和配对回执。交接期间的 `runPendingDelegation` 随原生审批恢复，结算后清空 |
-| Capability 内部消息 | LangGraph 子图 checkpoint 保存。执行回执的 artifact 记录 checkpoint 引用，供同一工单补做读取 |
+| Capability 内部消息 | 原生暂停现场由 LangGraph 保存。Worker 结算时把可续用的完整工具消息交给 Root，保存在私有的 `sessionWorkerContinuations` |
 | runId、traceId、预算、输入消费 | 复用 Root 必要运行字段；新 run 初始化，原生 interrupt 恢复时保留，不再复制一个 `runSupervisorState.run` |
 | 交付、产物、授权、运行出口 | 交付保存在工具结果中；产物索引、授权与运行出口复用必要字段，授权按当前 generation 校验，不由模型任意修改 |
 
@@ -92,28 +92,31 @@ Supervisor 从实际 ToolMessage 获取结果，再决定验收、回复、调�
 Capability。每次调用前，根据已有交付写出本次 briefing：只披露接下来需要完成的
 工作、可复用结论和必要约束，不提前展开后续任务。模型通过 briefing 决定推进方式。
 
-不设置 Capability initial/continue 模式，不自动拼接 review feedback，不保存或回放
-第二份内部消息。review_current 记录计划验收；相关调用及工具结果已在 Supervisor
+不设置 Capability initial/continue 模式，不自动拼接 review feedback。review_current
+记录计划验收，相关调用及工具结果已在 Supervisor
 工作历史中，下一次 briefing 由模型自己生成。修订计划时，`adjust_plan` 的 `currentTask` 取 `keep` 或 `replace`，
 只决定是否保留计划项身份与验收依据，不决定是否恢复子图执行上下文。
 
-lane 表达消息归属，LangGraph namespace/checkpoint 承担子图现场与原生 interrupt
-恢复。已返回后的再次委派使用新的原生调用和执行身份。同一线程内，Root 依据已结算回执中的工单与 Capability，
-以及 Worker checkpoint 校验的原 run、task、delegation、工作目录和 Toolkit 授权版本，定位可复用的私有历史。两条队列
-共用这一判断。跨 run 通过 Entry `continue` 明确采纳原待办 Plan 项时可续做。独立项结算后，目前没有沿用原工单的跨 run 入口，
+原生 interrupt 由 LangGraph 恢复原调用和现场。已结算的工单再次委派时，使用新的原生调用和执行身份。
+Plan 与 Independent 共用同一续做规则。Root 按同一线程、工单、Capability、工作目录和 Toolkit 授权版本校验私有记录。
+同 run 校验 task，跨 run 仅允许 Entry `continue` 已采纳的原待办 Plan 项。当前独立项结算后没有沿用原工单的公开入口，
 新提交会创建新工单。
 
-子图 checkpoint 记录有序消息 ID，只导出仍完整配对的原生工具调用、回执和对应附件。最终交付和草稿不作为私有历史携带。
-Root 消息只保存原有公开回执和 checkpoint 引用。Worker 将允许复用的私有消息和主会话回执、当次 briefing 一起作为输入，
-不重放工具。继承内容受 model 输入预留和 512 KiB 序列化上限约束。旧 checkpoint 没有清单、子图不可读、引用已被清理或继承内容超预算时，Worker 沿用可见的公开回执。
-可复用时间取决于回执与子图 checkpoint 是否仍可读取，未增加单独的存储期限。
+Worker 结算时只交出完整配对的原生工具调用、回执和关联附件。Root 将它们写入 `sessionWorkerContinuations`，
+同时将公开回执写入主会话。后续 Worker 从该私有字段取同工单最近一次结算的记录，与主会话和当次 briefing 一起使用。
+主会话、Supervisor 和 Host 会话投影使用公开消息。底层 checkpoint 和原生 Graph 调试流属于受信任的运行时接口。
+旧草稿和工具执行本身不会随新委派重放。
+无有效私有记录时使用公开回执，私有输入受模型预算和每笔 512 KiB 序列化上限约束。旧回执仍可作为公开证据。
+工作续接不读取旧子图 checkpoint，原生审批恢复继续由 LangGraph 管理。
+
+每次 Worker 结算替换该工单的私有记录；拒绝、取消或没有可继承消息时移除它。其它只保留同 run/task
+或仍待处理的 Plan 项。读取仍需满足上述隔离条件。没有新增磁盘保留期限，历史 checkpoint 不会由该字段清理。
 
 Capability 的 output 直接封装进 ToolMessage，不再生成 handoff AIMessage；内部消息
 不对外返回为执行快照。provider 用量由 Subagent 返回并汇总到工具消息元数据，不为
 统计恢复一份内部历史，也不参与 Root 上下文水位。原生 checkpoint 保留可追溯现场。
 
-删除旧 private history 拆分、scope 重打标、reconciliation/RemoveMessage 补丁以及
-重复状态字段，不迁移旧格式 checkpoint；切换此版本应新建会话。
+无需转换历史消息或从子图检查点迁移私有记录。已有公开回执可继续参与计划验收。
 
 
 ### runSupervisorState 与 snapshot
@@ -468,7 +471,7 @@ provider 复用缓存，但不保证实际命中。
 新调用拥有新的 delegation ID 和调用预算。符合工单与隔离边界时，Worker 可获得上次完整配对的私有工具历史。
 私有历史不可用或超预算时，Worker 仍可通过已有交付目录和对应 ToolMessage 获取上次交接。若没有有效交接，仍返回
 `missing_deliverable`，也不能在本次执行失败后回退到旧交付验收。
-这复用已有验收与继续执行机制，不增加 Supervisor system 指令、交接专用状态或自动重派分支；
+这复用已有验收与继续执行机制，不增加 Supervisor system 指令或自动重派分支；
 是否完成仍由模型根据交付判断。新委派仍携带主历史，Root 也会保留未完成计划项的历次
 交付，公开主历史仍由 Root 的压缩机制管理。
 

@@ -15,7 +15,7 @@ import { readMessageToolCallIds } from '../../../utils/messages';
 import { collectToolkitOperations, resolveToolkitExecution } from '../subagentDispatch';
 import { emitRuntimeEventToStreamWriter } from '../../../utils/streamWriterEvents';
 import { createToolAuthorizationRecorder } from '../runtime/authorization';
-import { capabilityContinuationMiddleware } from './continuation';
+import { collectWorkerContinuation } from './continuation';
 import { CAPABILITY_SUBAGENT_MAX_ITERATIONS } from '../runtime/constants';
 import { readThreadId } from '../runtime/config';
 import type {
@@ -44,7 +44,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     const { runnableConfig, review } = context;
     const { workdir } = getAgentRuntimeContext(runnableConfig);
     const threadId = readThreadId(runnableConfig);
-    const { delegation, continuation } = input;
+    const { delegation } = input;
     const { capability } = input.capability;
     const scope = {
       lane: `capability:${capability.name}` as const,
@@ -144,7 +144,6 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       generationReserveTokens: subagentGenerationReserveTokens,
       middleware: [
         ...usedResolvedToolkitExecution.middleware,
-        ...(continuation ? [capabilityContinuationMiddleware(continuation, publicInput.messages)] : []),
         previousMessages.length
           ? createToolProtocolMiddleware({ reservedToolCallIds: previousMessages.flatMap(readMessageToolCallIds) })
           : toolProtocolMiddleware,
@@ -165,6 +164,8 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     let result = await runSubagent(subagentInput);
     const signal = runnableConfig?.signal;
     signal?.throwIfAborted();
+    const continuationMessages = threadId && !result.reviewDecision
+      ? collectWorkerContinuation(result.messages, publicInput.messages) : undefined;
     const deliverables = new Map<string, Deliverable>();
     for (const toolkit of usedResolvedToolkitExecution.toolkits) {
       if (!toolkit.getResult) continue;
@@ -217,6 +218,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       ...(result.reviewDecision ? { reviewDecision: result.reviewDecision } : {}),
       delivery,
       deliverables: [...deliverables.values()],
+      ...(continuationMessages && { continuationMessages }),
       tokenUsage: result.tokenUsage ?? null,
       ...(result.initialInputTokens !== undefined ? { initialInputTokens: result.initialInputTokens } : {}),
       toolAuthorizations: [...authorizationRecorder.active],

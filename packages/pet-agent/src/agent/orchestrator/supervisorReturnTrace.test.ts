@@ -181,6 +181,17 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
     });
     assert.equal(afterReturn.values.runPendingDelegation, null);
     assert.deepEqual(afterReturn.values.runSupervisorState, pending);
+    const privateWork = (afterReturn.values as OrchestratorStateType).sessionWorkerContinuations;
+    if (approved) {
+      const [work, extra] = privateWork;
+      assert.equal(extra, undefined);
+      assert.equal(work.workItemId, pending.plan[0].id);
+      assert.ok(work.messages.some(message => ToolMessage.isInstance(message) && message.tool_call_id === 'verify-action'));
+      assert.ok(!afterReturn.values.messages.some((message: BaseMessage) =>
+        ToolMessage.isInstance(message) && message.tool_call_id === 'verify-action'));
+    } else {
+      assert.deepEqual(privateWork, []);
+    }
     assert.deepEqual(afterReturn.next, stopped ? [] : unavailable ? ['runSupervisor'] : ['delegationBoundary']);
     const receipt = afterReturn.values.messages.find((m: BaseMessage) => ToolMessage.isInstance(m) && m.tool_call_id === delegationId);
     assert.ok(receipt);
@@ -223,7 +234,8 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
     const capabilityUpdate = updates.find(({ node }) => node === returnNode);
     assert.ok(capabilityUpdate);
     assert.deepEqual(capabilityUpdate.fields, unavailable ? ['messages', 'runIterationCount', 'runPendingDelegation', 'runSupervisorState']
-      : ['messages', 'runIterationCount', 'runPendingDelegation', 'sessionToolAuthorizations']);
+      : ['messages', 'runIterationCount', 'runPendingDelegation', 'sessionToolAuthorizations',
+        ...(approved ? ['sessionWorkerContinuations'] : [])]);
     const returnWrites = updates.slice(updates.indexOf(capabilityUpdate));
     assert.deepEqual(returnWrites.map(({ node }) => node), stopped ? ['capability'] : unavailable ? [capabilityErrorNode, 'runSupervisor']
       : ['capability', 'delegationBoundary', 'runSupervisor']);

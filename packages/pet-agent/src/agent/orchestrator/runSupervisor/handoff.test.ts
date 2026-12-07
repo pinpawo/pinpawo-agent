@@ -13,6 +13,7 @@ import { compileAgentRegistry } from '../registry';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { defineInstructionDocument } from '../../../types/capability';
 import type { AgentToolkit } from '../../../types/toolkit';
+import { AuthorizationPolicies, ReviewPolicies } from '../../../autoReview/reviewPolicies';
 
 import {
   ENTRY_ROUTING_LANE,
@@ -95,7 +96,7 @@ const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
   instructions: defineInstructionDocument({ content: 'Inspect the repository and report evidence.' }),
 }] });
 
-function privateInspection(extraTools: AgentToolkit['tools'] = []) {
+function privateInspection(extraTools: AgentToolkit['tools'] = [], review?: AgentToolkit['tools'][number]['review']) {
   const marker = 'Patch location: private-hunk-c18.';
   const attachment = markToolResultAttachment(new HumanMessage({
     id: 'attachment:inspect-hunk', content: [{ type: 'file', mimeType: 'application/pdf', data: 'JVBERi0xLjUK' }],
@@ -111,7 +112,7 @@ function privateInspection(extraTools: AgentToolkit['tools'] = []) {
   return {
     marker, attachment, count: () => runs, call: call('inspect_patch', { file: 'parser.ts' }, 'inspect-hunk'),
     registry: compileAgentRegistry({
-      toolkits: [{ name: 'patches', description: 'Patch inspection.', tools: [{ tool: inspect }, ...extraTools] }],
+      toolkits: [{ name: 'patches', description: 'Patch inspection.', tools: [{ tool: inspect, review }, ...extraTools] }],
       capabilities: [{ name: 'general', description: 'Inspect repositories.', uses: ['patches'],
         instructions: defineInstructionDocument({ content: 'Inspect the repository and report evidence.' }) }],
     }),
@@ -281,11 +282,15 @@ test('unfinished task resumes in a new run from Root evidence, not the old Super
 });
 
 test('Entry continue restores private evidence for the adopted Plan item in a new delegation',
-  () => verifyContinuedPlan('/work/release', true));
+  () => verifyContinuedPlan());
 test('Entry continue in a different working directory reuses only the public delivery',
-  () => verifyContinuedPlan('/work/other', false));
+  () => verifyContinuedPlan('workdir'));
+test('Entry continue after a change to tool authorization reuses only the public delivery',
+  () => verifyContinuedPlan('authorization'));
+test('a Root checkpoint copied to another thread preserves the public delivery and isolates private Worker evidence',
+  () => verifyContinuedPlan('thread'));
 
-async function verifyContinuedPlan(workdir: string, expectPrivateEvidence: boolean) {
+async function verifyContinuedPlan(changed?: 'workdir' | 'authorization' | 'thread') {
   const { config } = setup();
   const inspection = privateInspection();
   const firstWorker = new ScriptedModel([inspection.call, new AIMessage('Repository inspection evidence.')]);
@@ -303,6 +308,8 @@ async function verifyContinuedPlan(workdir: string, expectPrivateEvidence: boole
     context: { workdir: '/work/release' } };
   const first = await createOrchestratorGraph({ ...config, models: { ...config.models, act: firstSupervisor, subagent: firstWorker } })
     .invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
+  assert.equal(first.sessionWorkerContinuations.length, 1);
+  assertInspectionHistory(first.sessionWorkerContinuations[0].messages, inspection, true);
   const details = call('capability_details', { names: [task.capability] }, 'continue-details');
   const nextSupervisor = new ScriptedModel([
     [details, call('delegate_capability', {}, 'retry-next-run:execute')],
@@ -310,9 +317,20 @@ async function verifyContinuedPlan(workdir: string, expectPrivateEvidence: boole
       new AIMessage('Done.')],
   ]);
   const executor = new ScriptedModel([new AIMessage('Fresh verification passed.')]);
+  const resumedRegistry = changed === 'authorization'
+    ? privateInspection([], ReviewPolicies.required({ authorization: AuthorizationPolicies.exact() })).registry
+    : inspection.registry;
+  assert.equal(resumedRegistry.authorizationGeneration === inspection.registry.authorizationGeneration, changed !== 'authorization');
+  const input = buildOrchestratorRunInput([new HumanMessage(supplement)]);
+  // Copy the settled state to another thread so the item, receipt and candidate private exchange match.
+  const continuation = changed === 'thread' ? { ...input, messages: [...first.messages, ...input.messages],
+    runSupervisorState: first.runSupervisorState, sessionWorkerContinuations: first.sessionWorkerContinuations } : input;
   const second = await createOrchestratorGraph({ ...config, models: {
     act: nextSupervisor, subagent: executor, answer: new ScriptedModel([call('continue', {}, 'entry-continue')]),
-  } }).invoke(buildOrchestratorRunInput([new HumanMessage(supplement)]), { ...options, context: { workdir } });
+  } }).invoke(continuation, {
+    configurable: { thread_id: changed === 'thread' ? 'other-continue-thread' : options.configurable.thread_id, registry: resumedRegistry },
+    context: { workdir: changed === 'workdir' ? '/work/other' : options.context.workdir },
+  });
   const [resumed, afterDetails] = nextSupervisor.modelTurns;
   assert.equal(resumed.some(message => ToolMessage.isInstance(message)
     && ['submit_work', 'adjust_plan', 'review_current'].includes(message.name ?? '')), false);
@@ -350,7 +368,7 @@ async function verifyContinuedPlan(workdir: string, expectPrivateEvidence: boole
   assert.equal(second.runSupervisorState.plan[0].status, 'completed');
   assert.equal(executor.inputs.length, 1);
   assert.equal(inspection.count(), 1);
-  assertInspectionHistory(executor.inputs[0], inspection, expectPrivateEvidence);
+  assertInspectionHistory(executor.inputs[0], inspection, changed === undefined);
   for (const messages of [...firstSupervisor.modelTurns, ...nextSupervisor.modelTurns, second.messages]) {
     assertInspectionHistory(messages, inspection, false);
   }

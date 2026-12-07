@@ -131,7 +131,7 @@ test('boundary compaction keeps pending Plan evidence across runs and releases o
     messages: [...pairs, ...Array.from({ length: 11 }, (_, i) => new HumanMessage(`Recent note ${i}`))],
     runSupervisorState: { runId: 'run', goal: 'Review the report', plan: [
       { id: 'pending', capability: 'general', objective: 'Work on pending', status: 'pending' },
-    ] }, sessionToolAuthorizations: { generation: '', records: [] } };
+    ] }, sessionWorkerContinuations: [], sessionToolAuthorizations: { generation: '', records: [] } };
   const compact = createCompactContextNode({ config: { models: { act: fakeSummaryModel() },
     contextWindowTokens: 1_000, generationReserveTokens: 100 } });
   const { messages } = await compact(state, undefined, 1_200);

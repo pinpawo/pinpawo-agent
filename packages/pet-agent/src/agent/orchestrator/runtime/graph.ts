@@ -36,7 +36,8 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
   const prepare = createPrepareNode();
   const compactContext = createCompactContextNode({ config });
   const executeSelectedWork = createExecuteSelectedWorkTool({
-    ...config, subagentContextWindowTokens, subagentGenerationReserveTokens,
+    models: config.models, modelInputModalities: config.modelInputModalities,
+    subagentContextWindowTokens, subagentGenerationReserveTokens,
   });
   const runSupervisor = createRunSupervisorNode(config);
   const runTermination = createRunTerminationHandlers();

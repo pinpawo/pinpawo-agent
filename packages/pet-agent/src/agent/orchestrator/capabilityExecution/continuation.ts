@@ -1,21 +1,18 @@
 import { AIMessage, BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
-import { createMiddleware } from 'langchain';
-import { z } from 'zod/v4';
 import { readMessageToolCallIds } from '../../../utils/messages';
 import { getAgentMessageMetadata } from '../../messages';
 
-const continuationIdentitySchema = z.object({
-  workItemId: z.string(),
-  capability: z.string(),
-  runId: z.string(),
-  taskId: z.string(),
-  delegationId: z.string(),
-  workdir: z.string().nullable(),
-  authorizationGeneration: z.string(),
-});
-export type ContinuationIdentity = z.infer<typeof continuationIdentitySchema>;
-
-const continuationSchema = continuationIdentitySchema.extend({ messageIds: z.array(z.string()) });
+export type WorkerContinuation = {
+  readonly threadId: string;
+  readonly workItemId: string;
+  readonly capability: string;
+  readonly runId: string;
+  readonly taskId: string;
+  readonly delegationId: string;
+  readonly workdir: string | null;
+  readonly authorizationGeneration: string;
+  readonly messages: BaseMessage[];
+};
 
 /** Keep complete native exchanges in child history order, including linked attachments. */
 function privateToolExchanges(messages: readonly BaseMessage[], excludedIds: ReadonlySet<string>) {
@@ -50,35 +47,29 @@ function privateToolExchanges(messages: readonly BaseMessage[], excludedIds: Rea
   return retained;
 }
 
-/** The manifest belongs to the Worker checkpoint. Root keeps only its namespace. */
-export function capabilityContinuationMiddleware(identity: ContinuationIdentity, publicInput: readonly BaseMessage[]) {
-  const publicIds = new Set(publicInput.map(message => message.id!));
-  return createMiddleware({
-    name: 'CapabilityContinuation',
-    stateSchema: z.object({ capabilityContinuation: continuationSchema.optional() }),
-    afterAgent: state => ({
-      capabilityContinuation: {
-        ...identity, messageIds: privateToolExchanges(state.messages, publicIds).map(message => message.id!),
-      },
-    }),
-  });
+function withinContinuationLimit(messages: readonly BaseMessage[]) {
+  // Bound retained history even if no model window is configured.
+  try {
+    const payloadBytes = messages.reduce((total, message) =>
+      total + Buffer.byteLength(JSON.stringify(message.toDict())), 0);
+    return payloadBytes <= 512 * 1024;
+  } catch {
+    return false;
+  }
 }
 
-/** A missing, legacy or incomplete manifest must never fall back to slicing a transcript. */
-export function readCapabilityContinuation(channels: Record<string, unknown>, expected: ContinuationIdentity) {
-  const manifest = continuationSchema.safeParse(channels.capabilityContinuation);
-  const messages = channels.messages;
-  if (!manifest.success || !manifest.data.messageIds.length
-    || !Array.isArray(messages) || !messages.every(BaseMessage.isInstance)) return;
-  const { messageIds, ...identity } = manifest.data;
-  if ((Object.keys(expected) as (keyof ContinuationIdentity)[]).some(key => identity[key] !== expected[key])) return;
-  const ids = new Set(messageIds);
-  const eligible = privateToolExchanges(messages, new Set(messages.flatMap(message =>
-    message.id && !ids.has(message.id) ? [message.id] : [])));
-  // Bound the carried payload even if there is no configured model window.
-  const payloadBytes = eligible.reduce((total, message) => total + Buffer.byteLength(JSON.stringify(message.toDict())), 0);
-  if (payloadBytes <= 512 * 1024 && ids.size === messageIds.length
-    && eligible.length === messageIds.length && eligible.every((message, index) => message.id === messageIds[index])) {
-    return eligible;
-  }
+/** Export only eligible Worker messages from the just-settled invocation. */
+export function collectWorkerContinuation(messages: readonly BaseMessage[], publicInput: readonly BaseMessage[]) {
+  const retained = privateToolExchanges(messages, new Set(publicInput.map(message => message.id!)));
+  if (retained.length && withinContinuationLimit(retained)) return retained;
+}
+
+/** Read a bounded, complete native exchange from the application state. */
+export function readWorkerContinuation(messages: unknown) {
+  if (!Array.isArray(messages) || !messages.length || !messages.every(BaseMessage.isInstance)) return;
+  const ids = new Set(messages.map(message => message.id));
+  if (ids.size !== messages.length || !withinContinuationLimit(messages)) return;
+  // Reject the entire snapshot if a pair or attachment is incomplete.
+  const eligible = privateToolExchanges(messages, new Set<string>());
+  if (eligible.length === messages.length) return eligible;
 }

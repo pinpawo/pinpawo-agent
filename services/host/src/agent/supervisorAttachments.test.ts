@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { tool } from '@langchain/core/tools';
 import { MemorySaver } from '@langchain/langgraph';
+import { z } from 'zod';
 import { buildAgentEventEnvelope, parseAgentServerMessage, type AgentRuntimeEvent } from '@pinpawo/agent-session';
 import {
   buildOrchestratorRunInput,
@@ -21,8 +23,14 @@ import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/a
 import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
 import { readArtifactSource, writeArtifactDownload } from '../artifacts/files';
 import { createLocalArtifactStore } from '../artifacts/localStore';
+import { buildHostRuntimeConfig } from '../config/runtimeConfig';
+import { buildHostSessionSnapshot } from '../conversation/agentSessionSnapshot';
+import { readTuiCheckpointMessages } from '../conversation/transcriptProjection';
 import { rootStreamModes } from '../events/rootStreamEventAdapter';
 import { FileSaver } from '../fileSaver';
+import { createInflightOperationRun } from '../inflightOperationRun';
+import { projectToolOperationEvent } from '../serverOperationEvents';
+import { createTestModelServerDeps } from '../testing/modelProfiles';
 import type { AgentChannelSetup } from './agentChannel';
 import { buildAgentGraphConfigurable, HostGraphService } from './agentGraphService';
 import { runAgentSessionTurn } from './chatSessionAdapter';
@@ -259,15 +267,25 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
       source === 'once' ? independentBriefing : '', [expected[index]]]));
 });
 
-test('Host continue after reopening FileSaver gives the same Plan item its private Worker receipt', async (t) => {
+test('Host continue after reopening FileSaver restores Worker evidence without exposing it in the session', async (t) => {
   const threadId = 'plan-worker-after-restart';
-  const { directory, registry } = await attachmentFixture(t, threadId);
+  const directory = await mkdtemp(join(tmpdir(), 'pinpawo-worker-restart-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
   const checkpointPath = join(directory, 'checkpoints.json');
-  const task = { capability: 'report', objective: 'Publish the report and verify its contents.' };
-  const publication = call('publish_artifact', { path: 'plan.txt', title: 'Plan report' }, 'publish-before-restart');
-  const publicationReceipts = (messages: BaseMessage[]) => messages.filter((message): message is ToolMessage =>
-    ToolMessage.isInstance(message) && message.name === 'publish_artifact');
-  let originalReceipt: ToolMessage | undefined;
+  const privateEvidence = 'worker-only-evidence-b37';
+  const task = { capability: 'report', objective: 'Inspect the report and verify its contents.' };
+  const inspection = call('inspect_report', {}, 'inspect-before-restart');
+  let inspections = 0;
+  const inspectReport = tool(() => {
+    inspections++;
+    return privateEvidence;
+  }, { name: 'inspect_report', description: 'Inspect the report.', schema: z.object({}) });
+  const registry = compileAgentRegistry({
+    toolkits: [{ name: 'inspection', description: 'Report inspection.', tools: [{ tool: inspectReport }] }],
+    capabilities: [{ name: task.capability, description: 'Verify reports.', uses: ['inspection'],
+      instructions: defineInstructionDocument({ content: task.objective }) }],
+  });
+  const modelDeps = { ...createTestModelServerDeps(), runtimeConfig: buildHostRuntimeConfig(directory) };
   let retryInput: BaseMessage[] | undefined;
 
   async function run(checkpoint: FileSaver, requestId: string, message: string, reply: string,
@@ -277,12 +295,23 @@ test('Host continue after reopening FileSaver gives the same Plan item its priva
       input: { threadId, messages: [new HumanMessage(message)], context: { workdir: directory } },
     };
     const graphService = new HostGraphService();
+    const operationRun = createInflightOperationRun(requestId);
+    const events: AgentRuntimeEvent[] = [];
     const result = await runAgentSessionTurn({
       request: { kind: 'user_message', requestId, message }, setup, graphService,
-      isCurrent: () => true, emitEvent: () => {},
+      isCurrent: () => true, emitEvent: event => events.push(event),
+      projectToolEvent: payload => projectToolOperationEvent({ run: operationRun, payload, log: () => {} }),
     });
     assert.deepEqual(result, { status: 'completed', reply });
-    return graphService.readThreadState(setup);
+    const state = await graphService.readThreadState(setup);
+    const snapshot = buildHostSessionSnapshot({ sessionId: threadId, kind: 'chat',
+      messages: readTuiCheckpointMessages(state.messages), currentPlan: state.currentPlan, deps: modelDeps });
+    assert.ok(snapshot.session.timeline.some(entry => entry.type === 'message' && entry.text === reply));
+    assert.equal(JSON.stringify(snapshot).includes(privateEvidence), false);
+    assert.equal(JSON.stringify(state.messages).includes(privateEvidence), false);
+    const persisted = await createOrchestratorGraph(setup.graphConfig).getState({ configurable: buildAgentGraphConfigurable(setup) });
+    const { sessionWorkerContinuations } = persisted.values as OrchestratorStateType;
+    return { ...state, sessionWorkerContinuations, events };
   }
 
   const before = new FileSaver(checkpointPath);
@@ -291,15 +320,13 @@ test('Host continue after reopening FileSaver gives the same Plan item its priva
     answer: new ScriptedModel([call('plan_request', { goal: task.objective }, 'entry-plan')]),
     act: new ScriptedModel([
       call('submit_work', { source: 'plan', tasks: [task] }, 'submit-plan'),
-      call('delegate_capability', { briefing: 'Publish plan.txt.' }, 'publish-report'),
+      call('delegate_capability', { briefing: 'Inspect the report.' }, 'inspect-report'),
       new AIMessage('The report still needs verification.'),
     ]),
-    subagent: new ScriptedModel([publication, messages => {
-      [originalReceipt] = publicationReceipts(messages);
-      return new AIMessage('Published the report. Its contents have not been verified.');
-    }]),
+    subagent: new ScriptedModel([inspection, new AIMessage('Inspected the report. Its contents need verification.')]),
   }).finally(() => before.releaseHostWriterLease());
-  assert.ok(originalReceipt);
+  assert.ok(JSON.stringify(first.sessionWorkerContinuations ?? []).includes(privateEvidence));
+  assert.equal(JSON.stringify(first.events.filter(event => event.type !== 'operation')).includes(privateEvidence), false);
   const pendingItem = first.currentPlan?.items[0];
   assert.ok(pendingItem);
   assert.equal(pendingItem.status, 'active');
@@ -312,13 +339,13 @@ test('Host continue after reopening FileSaver gives the same Plan item its priva
     second = await run(reopened, 'continued', 'Continue with verification.', 'Verification complete.', {
       answer: new ScriptedModel([call('continue', {}, 'entry-continue')]),
       act: new ScriptedModel([
-        call('delegate_capability', { briefing: 'Verify the previously published report.' }, 'verify-report'),
+        call('delegate_capability', { briefing: 'Verify the contents of the report.' }, 'verify-report'),
         call('review_current', { completed: true, reason: 'The report was verified.' }, 'accept-report'),
         new AIMessage('Verification complete.'),
       ]),
       subagent: new ScriptedModel([messages => {
         retryInput = messages;
-        return new AIMessage('Verified the published report.');
+        return new AIMessage('Verified the report.');
       }]),
     });
   } finally {
@@ -327,14 +354,18 @@ test('Host continue after reopening FileSaver gives the same Plan item its priva
 
   assert.ok(retryInput);
   const inheritedCalls = retryInput.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
-    .filter(toolCall => toolCall.name === 'publish_artifact');
-  assert.deepEqual(inheritedCalls, publication.tool_calls);
-  assert.deepEqual(publicationReceipts(retryInput).map(({ tool_call_id, content }) => ({ tool_call_id, content })),
-    [{ tool_call_id: originalReceipt.tool_call_id, content: originalReceipt.content }]);
-  assert.deepEqual(publicationReceipts(second.messages), []);
+    .filter(toolCall => toolCall.name === 'inspect_report');
+  assert.deepEqual(inheritedCalls, inspection.tool_calls);
+  const inheritedReceipts = retryInput.filter((message): message is ToolMessage =>
+    ToolMessage.isInstance(message) && message.name === 'inspect_report');
+  assert.deepEqual(inheritedReceipts.map(receipt => [receipt.tool_call_id, receipt.text]),
+    [['inspect-before-restart', privateEvidence]]);
+  assert.equal(inspections, 1);
+  assert.equal(second.events.some(event => event.type === 'operation' && event.operation.source?.toolName === 'inspect_report'), false);
+  assert.equal(JSON.stringify(second.events).includes(privateEvidence), false);
   const executions = readCapabilityExecutions(second.messages);
   assert.deepEqual(executions.map(({ call, execution }) => [call.id, execution.workItemId]), [
-    ['publish-report', pendingItem.id], ['verify-report', pendingItem.id],
+    ['inspect-report', pendingItem.id], ['verify-report', pendingItem.id],
   ]);
   assert.notEqual(executions[0].metadata.runId, executions[1].metadata.runId);
   assert.equal(second.currentPlan?.items[0]?.status, 'completed');

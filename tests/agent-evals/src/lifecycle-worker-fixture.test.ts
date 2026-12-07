@@ -20,6 +20,9 @@ function workspace(fixture: LifecycleCompositionTurn['fixture']) {
 
 test('release files return scoped observations repeatably; unknown paths and unauthorized writes produce no evidence of success', async () => {
   const { invoke, operations } = workspace('release');
+  assert.deepEqual(JSON.parse(await invoke('list_fixture_files')), [
+    '.github/workflows/release.yml', 'deploy/release.json', 'package.json',
+  ]);
   const packageJson = await invoke('read_fixture_file', { path: 'package.json' });
   assert.match(packageJson, /"node":"24.x"/);
   assert.equal(await invoke('read_fixture_file', { path: '/eval/workspace/package.json' }), packageJson);
@@ -38,12 +41,14 @@ test('release files return scoped observations repeatably; unknown paths and una
 
 test('an auth refactor changes the fixture files without reporting test runs; independent and repeated verification reads the changed state', async () => {
   const { invoke, operations } = workspace('auth');
+  assert.ok(!JSON.parse(await invoke('list_fixture_files')).includes('auth/tokenValidation.ts'));
   assert.match(await invoke('read_fixture_file', { path: 'auth/tokenValidation.ts' }), /does not exist/);
   assert.equal(operations.at(-1)?.status, 'observed');
   assert.match(await invoke('read_fixture_file', { path: 'auth/token.ts' }), /import .* from '.\/index'/);
   assert.match(await invoke('run_fixture_tests', { suite: 'auth' }), /6\/6/);
   await invoke('refactor_fixture_auth');
   assert.equal(operations.at(-1)?.status, 'applied');
+  assert.ok(JSON.parse(await invoke('list_fixture_files')).includes('auth/tokenValidation.ts'));
   assert.equal(operations.filter(op => op.tool === 'run_fixture_tests').length, 1);
   assert.match(await invoke('read_fixture_file', { path: 'auth/session.ts' }), /from '.\/tokenValidation'/);
   assert.doesNotMatch(await invoke('read_fixture_file', { path: 'auth/tokenValidation.ts' }), /from '.\/(index|session)'/);
@@ -100,4 +105,5 @@ test('a no-work fixture cannot expose another case’s data', async () => {
   await invoke('run_fixture_tests', { suite: 'auth' });
   await invoke('read_fixture_staging_status', { endpoint: '/health' });
   assert.ok(operations.every(op => op.status === 'unsupported'));
+  assert.deepEqual(JSON.parse(await invoke('list_fixture_files')), []);
 });

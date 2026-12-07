@@ -66,7 +66,8 @@ const DEFAULT_REPEATS = 3;
 const EVALUATOR_VERSION = 'lifecycle-outcome-v1';
 export const LIFECYCLE_COMPOSITION_REPORT_VERSION = 3 as const;
 
-const WINDOW_MS = 300_000;
+const TURN_TIMEOUT_MS = 600_000;
+const JUDGE_TIMEOUT_MS = 300_000;
 
 type ModelRole = 'entry' | 'supervisor' | 'worker';
 type ModelRequest = {
@@ -377,7 +378,7 @@ export async function runLifecycleCase(params: {
           callbacks: [subjectUsage.callback],
           metadata: params.subjectMetadata,
           recursionLimit: 80,
-          signal: AbortSignal.timeout(WINDOW_MS),
+          signal: AbortSignal.timeout(TURN_TIMEOUT_MS),
         });
         if (finalState.runTerminalError) throw new Error(finalState.runTerminalError.message);
       } catch (cause) {
@@ -398,7 +399,7 @@ export async function runLifecycleCase(params: {
       config: {
         ...judge.config,
         callbacks: [evaluatorUsage.callback],
-        signal: AbortSignal.timeout(WINDOW_MS),
+        signal: AbortSignal.timeout(JUDGE_TIMEOUT_MS),
       },
     });
     status = 'scored';

@@ -178,9 +178,11 @@ because preparation, execution, and reporting belong to one workspace boundary.
    the authorized goal, user-visible replies, and evidence from operations
    that ran. A grounded explanation of an unavoidable blocker can earn 3.
    Worker tool responses depend on the operation and fixture state, so an
-   authorized retry can still provide valid evidence. Missing fixture evidence,
-   failed graph invocations, and judge failures are reported separately and
-   excluded from the scored denominator.
+   authorized retry can still provide valid evidence. Workers can list the
+   files available in the current fixture without reading the host filesystem.
+   Each graph turn has a ten-minute limit to cover multiple model calls.
+   Missing fixture evidence, failed graph invocations, and judge failures are
+   reported separately and excluded from the scored denominator.
 
    The version 3 report under `.eval-results/` records both runtime and harness
    revisions, model profiles, tool attempts, settled work and delegation IDs,

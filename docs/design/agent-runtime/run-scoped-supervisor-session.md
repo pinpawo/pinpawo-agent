@@ -81,7 +81,7 @@ delegation ID、调用 ID、交付引用仍用于执行校验与追溯，但不�
 | 目标、计划、任务进度 | Root 的 `runSupervisorState` 保存，Supervisor 决策；保存后的状态可供后续运行参考 |
 | Supervisor 工作消息 | 使用 Root 消息存储并保持工作归属；每个新 run 重置工作视图，不继承上轮工作现场 |
 | delegation 调用及结果 | Root 消息与 checkpoint 保存原生调用和配对回执。交接期间的 `runPendingDelegation` 随原生审批恢复，结算后清空 |
-| Worker 私有工具调用与回执 | Worker 子图的 checkpoint 保存本线程当前工单的消息组 |
+| Worker 私有工具调用与回执 | 原生 Worker Agent 的 checkpoint 保存私有消息和当次执行状态 |
 | runId、traceId、预算、输入消费 | 复用 Root 必要运行字段；新 run 初始化，原生 interrupt 恢复时保留，不再复制一个 `runSupervisorState.run` |
 | 交付、产物、授权、运行出口 | 交付保存在工具结果中；产物索引、授权与运行出口复用必要字段，授权按当前 generation 校验，不由模型任意修改 |
 
@@ -100,15 +100,18 @@ Capability。每次调用前，根据已有交付写出本次 briefing：只披�
 
 ### Worker 的工单上下文
 
-每个会话线程的 Worker 子图保存当前 `workItemId` 的私有工具调用与配对回执。Supervisor 再次委派同一工单时，
-Worker 可以结合已有工具结果和新的 briefing 补做。跨 run 时，若 Entry 显式 `continue` 采纳的待办计划项
-仍是子图的当前工单，也可沿用这组消息。子图在工单、Capability、工作目录或 Toolkit 授权版本变化时整组重置
-活动消息。切换后再回原工单，Worker 仍可沿用公开回执。若从旧 checkpoint 分叉，只有当前分支上的委派
-回执能确认来源时，Worker 才沿用子图里的私有消息。
+配置了 checkpointer 的会话，原 Worker Agent 以 `checkpointer: true` 保存子图状态。新委派开始时，
+Worker 根据当前工单、Capability、工作目录、Toolkit 授权版本和当前分支的公开回执，选取上一次执行的
+完整工具调用、配对回执和附件。若 Entry 的 `continue` 采纳同一工单，可以跨 run 沿用这组消息。
+切换工单后，Worker 从公开回执和当次 briefing 开始。历史分叉只沿用当前分支已结算的私有回执。
 
-每次补做都有新的原生委派调用、`delegationId` 和执行预算。可续用的工具消息必须完整配对，序列化上限为 512 KiB。若首个模型请求的上下文预算容纳不下这组消息，Worker 依据公开交付及本次 briefing 开始。审批 interrupt 由 LangGraph 恢复原调用。
+Worker 在同一次初始化更新中重建消息输入，并将 Toolkit、审批和预算的执行状态恢复为默认值。
+自定义状态字段无法恢复到默认值时，该 Worker 使用单次委派状态，通过公开回执接续。
+已发布附件从本次 Toolkit 结果读取。私有历史的序列化上限为 512 KiB，超出首个模型请求的上下文预算时
+沿用公开回执。子图通过 LangGraph 公开接口读取 checkpoint。原生审批恢复进入原调用的暂停点，
+继续该次执行，保留原预算、工具调用 ID 与输入边界。
 
-Worker 的私有消息保存在子图 checkpoint 内。Root 保存原生委派及与它配对的公开 ToolMessage，回执携带本次交付、产物及执行用量。Supervisor 据此验收。
+Root 保存原生委派及配对的公开 ToolMessage，回执携带本次交付、产物及执行用量。Supervisor 据此验收。
 
 ### runSupervisorState 与 snapshot
 

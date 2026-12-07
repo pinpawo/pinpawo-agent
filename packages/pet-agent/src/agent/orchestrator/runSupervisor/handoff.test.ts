@@ -5,12 +5,15 @@ import test from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import { AIMessage, HumanMessage, RemoveMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { Command, MemorySaver } from '@langchain/langgraph';
+import { Command, MemorySaver, StateSchema } from '@langchain/langgraph';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { z } from 'zod';
+import { z as z4 } from 'zod/v4';
 import { createOrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput } from '../state';
 import { compileAgentRegistry } from '../registry';
+import { readPendingInterrupt } from '../interrupt';
+import { readReplyDeliverables } from '../replyDeliverables';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { defineInstructionDocument } from '../../../types/capability';
 import type { AgentToolkit } from '../../../types/toolkit';
@@ -203,7 +206,7 @@ test('real control handoff returns evidence to main and retains separate Supervi
     const messages = entry.checkpoint.channel_values.messages as BaseMessage[] | undefined;
     const namespace = entry.config.configurable?.checkpoint_ns;
     if (!namespace) assert.equal(messages?.some(isProgress) ?? false, false);
-    if (!namespace?.startsWith('capability|executeWorker:')) continue;
+    if (namespace !== 'capability') continue;
     childOutputSaved ||= messages?.some(message => AIMessage.isInstance(message) && message.text === 'Repository inspection evidence.') ?? false;
   }
   assert.equal(childOutputSaved, true, 'native child namespace owns the execution transcript');
@@ -595,6 +598,79 @@ test('Capability interrupt resumes the same pending tool call through a rebuilt 
   assert.equal(readDelegationDeliveries(output.messages).length, 1);
   assert.equal(supervisor.inputs[1].filter((message) => ToolMessage.isInstance(message)
     && message.name === 'delegate_capability').length, 1);
+});
+
+test('retrying the same Plan item requires approval for changed tool args and keeps deliverables scoped to each attempt', async () => {
+  const inspectedPaths: string[] = [];
+  const deliverable = { uri: 'artifact://worker/published.md' };
+  const inspect = tool(({ path, publish }, runtime: ToolRuntime) => {
+    inspectedPaths.push(path);
+    return new Command({ update: {
+      ...(publish ? { publishedReport: deliverable.uri } : {}),
+      messages: [new ToolMessage({ name: 'inspect_report', tool_call_id: runtime.toolCallId!, content: `Inspected ${path}.` })],
+    } });
+  }, { name: 'inspect_report', description: 'Inspect a report and optionally publish it.',
+    schema: z.object({ path: z.string(), publish: z.boolean() }) });
+  const registry = compileAgentRegistry({
+    toolkits: [{ name: 'reports', description: 'Inspect reports.',
+      tools: [{ tool: inspect, review: ReviewPolicies.required({ authorization: 'exact' }) }],
+      stateSchema: new StateSchema<any>({ publishedReport: z4.string().nullable().default(null) } as never),
+      getResult: state => ({ deliverables: typeof state.publishedReport === 'string' ? [{ uri: state.publishedReport }] : [] }),
+    }],
+    capabilities: [{ name: task.capability, description: 'Inspect reports.', uses: ['reports'],
+      instructions: defineInstructionDocument({ content: 'Inspect reports and publish only when requested.' }) }],
+  });
+  const providerId = 'inspection-call';
+  const first = call('inspect_report', { path: 'published.md', publish: true }, providerId);
+  const second = call('inspect_report', { path: 'review-only.md', publish: false }, providerId);
+  const worker = new ScriptedModel([first, new AIMessage('Published the preliminary report.'),
+    second, new AIMessage('Checked the second report without publishing.')]);
+  const supervisor = new ScriptedModel([
+    call('submit_work', { source: 'plan', tasks: [task] }, 'report-plan'),
+    call('delegate_capability', {}, 'publish-first'),
+    call('delegate_capability', { briefing: 'Check the second report without publishing.' }, 'inspect-second'),
+    call('review_current', { completed: true, reason: 'The second report was checked.' }, 'accept-report-check'),
+    new AIMessage('Both inspections returned.'),
+  ]);
+  const graphConfig = { models: { act: supervisor, subagent: worker,
+    answer: new ScriptedModel([call('plan_request', { goal: task.objective }, 'entry-report')]),
+  }, checkpoint: new MemorySaver() };
+  const options = { configurable: { thread_id: 'reviewed-worker-retry', registry,
+    reviewCapabilities: { humanReview: true, sessionAuthorization: true },
+    globalReviewPolicy: { mode: 'require_authorization' },
+  } };
+  const graph = createOrchestratorGraph(graphConfig);
+  await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
+  const firstReview = readPendingInterrupt(await graph.getState(options));
+  assert.ok(firstReview);
+  assert.deepEqual(inspectedPaths, []);
+  const [firstSpec] = firstReview.payload.reviews;
+  await graph.invoke(new Command({ resume: { [firstReview.interruptId]: { decisions: [
+    { reviewId: firstSpec.id, selectedOptionId: 'approve-and-authorize-thread' },
+  ] } } }), options);
+
+  const pending = await graph.getState(options);
+  const secondReview = readPendingInterrupt(pending);
+  assert.ok(secondReview, 'changed args require approval even when the provider reuses its prior ID');
+  assert.notEqual(secondReview.interruptId, firstReview.interruptId);
+  const [secondSpec] = secondReview.payload.reviews;
+  assert.notEqual(secondSpec.id, firstSpec.id);
+  assert.ok(secondSpec.view.kind === 'plain' && secondSpec.view.body.includes('review-only.md'));
+  assert.deepEqual(inspectedPaths, ['published.md']);
+  assert.equal(pending.values.sessionToolAuthorizations.records.length, 1);
+  assert.ok(worker.inputs[2].some(message => ToolMessage.isInstance(message) && message.text === 'Inspected published.md.'));
+
+  const result = await createOrchestratorGraph(graphConfig).invoke(new Command({ resume: {
+    [secondReview.interruptId]: { decisions: [{ reviewId: secondSpec.id, selectedOptionId: 'approve' }] },
+  } }), options);
+  assert.deepEqual(inspectedPaths, ['published.md', 'review-only.md']);
+  const [initial, retried] = readCapabilityExecutions(result.messages);
+  assert.equal(initial.execution.workItemId, retried.execution.workItemId);
+  assert.deepEqual(initial.result.deliverables, [deliverable]);
+  assert.equal(retried.result.status, 'returned');
+  assert.deepEqual(retried.result.deliverables ?? [], []);
+  assert.equal(result.runSupervisorState.plan[0].status, 'completed');
+  assert.deepEqual(readReplyDeliverables(result.messages.at(-1)), []);
 });
 
 test('retrying an incomplete Plan item restores its private Worker tool exchange only to that item', async () => {

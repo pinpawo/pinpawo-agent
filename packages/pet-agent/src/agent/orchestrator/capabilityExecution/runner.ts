@@ -10,14 +10,10 @@ import {
 } from '../../messages';
 import { materializeDelegation } from '../delegation';
 import { readCapabilityExecutions } from '../executionMessages';
-import { createToolProtocolMiddleware, toolProtocolMiddleware } from '../modelInvocation';
-import { readMessageToolCallIds } from '../../../utils/messages';
+import { toolProtocolMiddleware } from '../modelInvocation';
 import { collectToolkitOperations, resolveToolkitExecution } from '../subagentDispatch';
 import { emitRuntimeEventToStreamWriter } from '../../../utils/streamWriterEvents';
 import { createToolAuthorizationRecorder } from '../runtime/authorization';
-import {
-  collectWorkerToolHistory, projectWorkerToolHistory, runWorkerWithHistory, type WorkerHistory,
-} from './continuation';
 import { CAPABILITY_SUBAGENT_MAX_ITERATIONS } from '../runtime/constants';
 import { readThreadId } from '../runtime/config';
 import type {
@@ -39,11 +35,10 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     subagentGenerationReserveTokens,
   } = options;
 
-  async function execute(
+  return async function executeCapability(
     input: CapabilityExecutionInput,
     context: CapabilityExecutionContext,
-    savedHistory?: WorkerHistory,
-  ) {
+  ): Promise<CapabilityExecutionResult> {
     const { runnableConfig, review } = context;
     const { workdir } = getAgentRuntimeContext(runnableConfig);
     const threadId = readThreadId(runnableConfig);
@@ -78,25 +73,9 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       throw new Error('Capability history messages must have stable IDs before execution.');
     }
     const publicInput = scopedQuery.append(delegationBriefing).select();
-    const publicCallIds = new Set(publicInput.messages.flatMap(readMessageToolCallIds));
-    const publicMessageIds = new Set(publicInput.messages.map(message => message.id));
-    // A historical Root branch may precede the latest checkpoint in the Worker namespace.
-    const preceding = savedHistory && settled
-      .filter(({ execution }) => execution.workItemId === input.worker?.workItemId).at(-1);
-    const previousHistory = savedHistory && savedHistory.delegationId === preceding?.execution.delegationId
-      ? savedHistory.messages : [];
-    // Never combine exchanges whose protocol or message IDs also occur in Root.
-    const previousMessages = previousHistory.some(message =>
-      publicMessageIds.has(message.id) || readMessageToolCallIds(message).some(id => publicCallIds.has(id)))
-      ? [] : projectWorkerToolHistory(previousHistory) ?? [];
-    const scopedSelection = previousMessages.length
-      ? scopedQuery.append(...previousMessages, delegationBriefing).select() : publicInput;
-    observeAgentMessageSelection(
-      'capability.input_messages',
-      scopedSelection.diagnostics,
-      runnableConfig,
-    );
-    const scopedMessages = scopedSelection.messages;
+    observeAgentMessageSelection('capability.input_messages', publicInput.diagnostics, runnableConfig);
+    const preceding = input.worker && settled.filter(({ execution }) =>
+      execution.workItemId === input.worker?.workItemId && execution.capability === capability.name).at(-1);
     const authorizationRecorder = createToolAuthorizationRecorder(
       [...review.authorizations],
     );
@@ -146,16 +125,19 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
         },
       ],
       operations: collectToolkitOperations(usedResolvedToolkitExecution.toolkits),
-      messages: scopedMessages,
-      continuedMessageIds: previousMessages.length ? new Set(previousMessages.map(message => message.id!)) : undefined,
+      messages: publicInput.messages,
+      ...(input.worker && { continuation: {
+        key: JSON.stringify([input.worker.workItemId, capability.name, workdir ?? null, input.worker.authorizationGeneration]),
+        delegationId: scope.delegationId,
+        precedingDelegationId: preceding && !preceding.result.reviewDecision
+          ? preceding.execution.delegationId : undefined,
+      } }),
       maxIterations: CAPABILITY_SUBAGENT_MAX_ITERATIONS,
       contextWindowTokens: subagentContextWindowTokens,
       generationReserveTokens: subagentGenerationReserveTokens,
       middleware: [
         ...usedResolvedToolkitExecution.middleware,
-        previousMessages.length
-          ? createToolProtocolMiddleware({ reservedToolCallIds: previousMessages.flatMap(readMessageToolCallIds) })
-          : toolProtocolMiddleware,
+        ...(input.worker ? [] : [toolProtocolMiddleware]),
       ],
       runtimeContext: {
         modelInputModalities: options.modelInputModalities ?? ['text'],
@@ -173,9 +155,6 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     let result = await runSubagent(subagentInput);
     const signal = runnableConfig?.signal;
     signal?.throwIfAborted();
-    const privateMessages = input.worker && !result.reviewDecision
-      ? collectWorkerToolHistory(result.messages, publicInput.messages)
-      : undefined;
     const deliverables = new Map<string, Deliverable>();
     for (const toolkit of usedResolvedToolkitExecution.toolkits) {
       if (!toolkit.getResult) continue;
@@ -223,7 +202,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       task: delegation.task,
       text: output,
     } : null;
-    const execution: CapabilityExecutionResult = {
+    return {
       status: delivery ? 'returned' : 'missing_deliverable',
       ...(result.reviewDecision ? { reviewDecision: result.reviewDecision } : {}),
       delivery,
@@ -232,18 +211,5 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       ...(result.initialInputTokens !== undefined ? { initialInputTokens: result.initialInputTokens } : {}),
       toolAuthorizations: [...authorizationRecorder.active],
     };
-    return { result: execution, privateMessages };
-  }
-
-  return async function executeCapability(
-    input: CapabilityExecutionInput, context: CapabilityExecutionContext,
-  ): Promise<CapabilityExecutionResult> {
-    if (!input.worker) return (await execute(input, context)).result;
-    const { workdir } = getAgentRuntimeContext(context.runnableConfig);
-    const key = JSON.stringify([
-      input.worker.workItemId, input.capability.capability.name, workdir ?? null, input.worker.authorizationGeneration,
-    ]);
-    return runWorkerWithHistory(key, input.delegation.id, context.runnableConfig, (history, runnableConfig) =>
-      execute(input, { ...context, runnableConfig }, history));
   };
 }

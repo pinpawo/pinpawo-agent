@@ -396,9 +396,7 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
   for (const [events, expected] of [[first.events, publicDelivery], [second.events, 'Verified the report.']] as const) {
     const texts = events.filter(event => event.type === 'subagent.message.completed');
     assert.deepEqual(texts.map(event => event.text), [expected]);
-    assert.equal(texts[0].namespace.length, 2);
-    assert.equal(texts[0].namespace[0], 'capability');
-    assert.match(texts[0].namespace[1], /^executeWorker:[^:]+$/);
+    assert.deepEqual(texts[0].namespace, ['capability']);
     assert.equal(JSON.stringify(texts).includes(privateFileData), false);
   }
   assert.equal(second.currentPlan?.items[0]?.status, 'completed');

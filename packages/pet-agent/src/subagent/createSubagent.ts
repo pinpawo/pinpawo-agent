@@ -1,6 +1,6 @@
 import { getAgentMessageMetadata } from '../agent/messages/metadata';
 import { readLatestProviderInputTokens, readMessagesTokenUsage } from '../agent/tokenUsage';
-import { AIMessage, SystemMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, RemoveMessage, SystemMessage, type BaseMessage } from '@langchain/core/messages';
 import { getInteropZodObjectShape, isInteropZodObject } from '@langchain/core/utils/types';
 import { getAgentRuntimeContext } from '../runtime/context';
 import {
@@ -16,14 +16,16 @@ import type {
   SubagentRunInput,
   SubagentRuntimeContext,
 } from '../types/subagent';
-import { createAgent, type AnyAgentMiddleware } from 'langchain';
+import { createAgent, createMiddleware, type AnyAgentMiddleware } from 'langchain';
 import { readSubagentGuardStopReason } from './guardStop';
-import { StateSchema, type AnyStateSchema } from '@langchain/langgraph';
+import { REMOVE_ALL_MESSAGES, StateSchema, type AnyStateSchema } from '@langchain/langgraph';
 import { readReviewStopDecision } from '../agent/orchestrator/interrupt/reviewStop';
+import { createToolProtocolMiddleware } from '../agent/orchestrator/modelInvocation';
 import { emitRuntimeEventToStreamWriter } from '../utils/streamWriterEvents';
 import { SUBAGENT_GOVERNING_PROMPT } from './prompts/templates/governing.prompt';
 import { createSubagentBudgetMiddleware, fitsContinuedHistory } from './budgetMiddleware';
-import { messageHasToolCalls } from '../utils/messages';
+import { messageHasToolCalls, readMessageToolCallIds } from '../utils/messages';
+import { continueToolHistory, delegationInputSchema, freshExecutionState } from './continuation';
 import {
   subagentRuntimeContextSchema,
 } from './runtimeContext';
@@ -139,12 +141,6 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   ];
   validateSystemPromptSections(systemPromptSections);
   const systemPrompt = composeSystemPrompt(new SystemMessage(''), {}, frameworkSections);
-  const { continuedMessageIds } = input;
-  if (continuedMessageIds?.size && !fitsContinuedHistory([
-    composeSystemPrompt(systemPrompt, runtimeContext, inputState.promptSections), ...inputState.messages,
-  ], input.tools, inputState)) {
-    inputState.messages = inputState.messages.filter(message => !continuedMessageIds.has(message.id!));
-  }
   const inputMessageIds = new Set(inputState.messages.map((message) => message.id!));
   const budget = createSubagentBudgetMiddleware({
     maxIterations,
@@ -153,23 +149,42 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     generationReserveTokens: inputState.generationReserveTokens,
     inputMessageIds,
   });
+  const continuation = input.continuation;
+  const inheritedCallIds: string[] = [];
   const middleware: AnyAgentMiddleware[] = [
     budget.guard,
     ...(input.middleware ?? []),
+    ...(continuation ? [createToolProtocolMiddleware({ reservedToolCallIds: inheritedCallIds })] : []),
     createSystemPromptMiddleware(inputState.promptSections),
     budget.counter,
     budget.handoff,
   ];
+  const defaults = continuation && freshExecutionState(input.stateSchema, middleware);
+  let workerMessages = inputState.messages;
+  let inheritedIds: string[] = [];
+  if (defaults && continuation) {
+    middleware.unshift(createMiddleware({
+      name: 'WorkerInvocation',
+      stateSchema: delegationInputSchema,
+      // This hook starts a new invocation. Native approval resumes beyond START.
+      beforeAgent: () => ({
+        ...defaults,
+        messages: [new RemoveMessage({ id: REMOVE_ALL_MESSAGES }), ...workerMessages],
+        workerInvocation: {
+          key: continuation.key, delegationId: continuation.delegationId,
+          publicIds: inputState.messages.map(message => message.id!), inheritedIds,
+        },
+      }),
+    }));
+  }
   assertSubagentStateSchema(input.stateSchema, middleware);
 
-  // No checkpointer here: the child inherits the parent's through the runnable
-  // config, so its state checkpoints under the parent's namespaced thread and a
-  // bare Command({ resume }) against the parent re-enters the child (#322).
   const agent = createAgent({
     model: input.model,
     tools: input.tools,
     systemPrompt,
     contextSchema: subagentRuntimeContextSchema,
+    ...(defaults && { checkpointer: true as const }),
     ...(input.stateSchema ? { stateSchema: input.stateSchema } : {}),
     ...(middleware.length > 0 ? { middleware } : {}),
   });
@@ -185,25 +200,41 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     writeSubagentRuntimeEvent(SUBAGENT_OPERATIONS_EVENT, { operations: inputState.operations });
   }
 
-  let latestMessages = inputState.messages;
-  // The crucial #322 shape: invoke with the parent config passed through
-  // untouched, instead of consuming a child streamEvents() run behind a
-  // stripped config and a cleared ALS scope. Tokens, tool lifecycle,
-  // custom events and interrupts all surface on the ROOT stream with the
-  // child's namespace; the double-tracer class of bugs (#313/#316) cannot
-  // occur because there is no second stream consumer.
-  const result = await agent.invoke(
-    { messages: inputState.messages },
-    {
-      ...input.runnableConfig,
-      context: runtimeContext,
-      signal: input.signal ?? input.runnableConfig?.signal,
-      // Normal stopping is controlled by the subagent iteration guard.
-      // LangGraph recursionLimit stays intentionally high as a final breaker.
-      recursionLimit: SUBAGENT_HARD_RECURSION_LIMIT,
-    },
-  );
-  latestMessages = readResultMessages(result) ?? latestMessages;
+  // Pass through the parent config so LangGraph retains native events and approval.
+  const config = {
+    ...input.runnableConfig,
+    context: runtimeContext,
+    signal: input.signal ?? input.runnableConfig?.signal,
+    recursionLimit: SUBAGENT_HARD_RECURSION_LIMIT,
+  };
+  if (defaults && continuation) {
+    const snapshot = await agent.graph.getState(config);
+    const savedMessages = readResultMessages(snapshot.values) ?? [];
+    const previous = delegationInputSchema.parse(snapshot.values).workerInvocation;
+    if (previous?.delegationId === continuation.delegationId) {
+      // A rebuilt tool invocation needs the original input boundary on approval resume.
+      for (const id of [...previous.publicIds, ...previous.inheritedIds]) inputMessageIds.add(id);
+      const retained = new Set(previous.inheritedIds);
+      inheritedCallIds.push(...savedMessages.filter(message => retained.has(message.id!)).flatMap(readMessageToolCallIds));
+    } else if (previous && snapshot.next.length === 0 && previous.key === continuation.key
+      && previous.delegationId === continuation.precedingDelegationId) {
+      const history = continueToolHistory(savedMessages, previous.publicIds, inputState.messages);
+      const messages = [...inputState.messages.slice(0, -1), ...history, ...inputState.messages.slice(-1)];
+      if (history.length && fitsContinuedHistory([
+        composeSystemPrompt(systemPrompt, runtimeContext, inputState.promptSections), ...messages,
+      ], input.tools, inputState)) {
+        workerMessages = messages;
+        inheritedIds = history.map(message => message.id!);
+        inheritedCallIds.push(...history.flatMap(readMessageToolCallIds));
+        for (const id of inheritedIds) inputMessageIds.add(id);
+      }
+    }
+  }
+  const agentInput = { messages: inputState.messages };
+  // Invoke the original graph directly for a persistent Worker. The ReactAgent
+  // convenience method would merge old Toolkit fields into the new graph input.
+  const result = defaults ? await agent.graph.invoke(agentInput, config) : await agent.invoke(agentInput, config);
+  const latestMessages = readResultMessages(result) ?? workerMessages;
   ensureSubagentMessageIds(latestMessages);
   const invocationMessages = latestMessages.filter(message => !inputMessageIds.has(message.id!));
   const tokenUsage = readMessagesTokenUsage(invocationMessages);

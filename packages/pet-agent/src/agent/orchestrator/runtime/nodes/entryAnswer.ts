@@ -173,7 +173,7 @@ export function createDelegateOnceTool() {
     description: 'Delegate a simple, self-contained task to the Supervisor.',
     schema: z.object({
       objective: z.string().trim().min(1).max(MAX_PLAN_REQUEST_GOAL_CHARS)
-        .describe('State the single outcome the user requested, keeping its scope and constraints.'),
+        .describe('Restate the outcome the user asked for, preserving their scope and constraints. Leave execution details to the Supervisor.'),
     }).strict(),
   });
 }

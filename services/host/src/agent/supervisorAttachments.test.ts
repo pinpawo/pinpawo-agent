@@ -14,11 +14,13 @@ import {
   compileAgentRegistry,
   createOrchestratorGraph,
   defineInstructionDocument,
+  mainConversationMessages,
   readCapabilityExecutions,
   readReplyDeliverables,
   type OrchestratorStateType,
 } from '@pinpawo/pet-agent';
 import { createArtifactsToolkit } from '@pinpawo-toolkit/artifacts';
+import { getAgentMessageDelegationScope } from '../../../../packages/pet-agent/src/agent/messages';
 import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
 import { readArtifactSource, writeArtifactDownload } from '../artifacts/files';
@@ -273,6 +275,7 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
   t.after(() => rm(directory, { recursive: true, force: true }));
   const checkpointPath = join(directory, 'checkpoints.json');
   const privateEvidence = 'worker-only-evidence-b37';
+  const publicDelivery = 'Inspected the report. Its contents need verification.';
   const task = { capability: 'report', objective: 'Inspect the report and verify its contents.' };
   const inspection = call('inspect_report', {}, 'inspect-before-restart');
   let inspections = 0;
@@ -287,6 +290,20 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
   });
   const modelDeps = { ...createTestModelServerDeps(), runtimeConfig: buildHostRuntimeConfig(directory) };
   let retryInput: BaseMessage[] | undefined;
+
+  function assertStoredExchange(messages: BaseMessage[], execution: ReturnType<typeof readCapabilityExecutions>[number]) {
+    const workerExchange = messages.filter(message => AIMessage.isInstance(message)
+      ? message.tool_calls?.some(toolCall => toolCall.name === 'inspect_report')
+      : ToolMessage.isInstance(message) && message.name === 'inspect_report');
+    const [savedCall, savedReceipt] = workerExchange;
+    assert.ok(AIMessage.isInstance(savedCall) && ToolMessage.isInstance(savedReceipt));
+    assert.deepEqual(savedCall.tool_calls, inspection.tool_calls);
+    assert.deepEqual([savedReceipt.tool_call_id, savedReceipt.text], ['inspect-before-restart', privateEvidence]);
+    const scope = {
+      lane: 'capability:report', runId: execution.metadata.runId, delegationId: execution.execution.delegationId,
+    };
+    assert.deepEqual(workerExchange.map(getAgentMessageDelegationScope), [scope, scope]);
+  }
 
   async function run(checkpoint: FileSaver, requestId: string, message: string, reply: string,
     models: AgentChannelSetup['graphConfig']['models']) {
@@ -307,11 +324,17 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
     const snapshot = buildHostSessionSnapshot({ sessionId: threadId, kind: 'chat',
       messages: readTuiCheckpointMessages(state.messages), currentPlan: state.currentPlan, deps: modelDeps });
     assert.ok(snapshot.session.timeline.some(entry => entry.type === 'message' && entry.text === reply));
+    assert.equal(snapshot.session.timeline.some(entry => entry.type === 'message'
+      && entry.toolCalls?.some(toolCall => toolCall.name === 'inspect_report')), false);
     assert.equal(JSON.stringify(snapshot).includes(privateEvidence), false);
-    assert.equal(JSON.stringify(state.messages).includes(privateEvidence), false);
+    assert.equal(events.some(event => event.type === 'message.tool_calls'
+      && event.toolCalls.some(toolCall => toolCall.name === 'inspect_report')), false);
     const persisted = await createOrchestratorGraph(setup.graphConfig).getState({ configurable: buildAgentGraphConfigurable(setup) });
-    const { sessionWorkerContinuations } = persisted.values as OrchestratorStateType;
-    return { ...state, sessionWorkerContinuations, events };
+    const { messages: canonicalMessages } = persisted.values as OrchestratorStateType;
+    const mainMessages = mainConversationMessages(canonicalMessages);
+    assert.equal(mainMessages.some(message => getAgentMessageDelegationScope(message) !== null), false);
+    assert.equal(JSON.stringify(mainMessages).includes(privateEvidence), false);
+    return { ...state, canonicalMessages, events };
   }
 
   const before = new FileSaver(checkpointPath);
@@ -323,9 +346,12 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
       call('delegate_capability', { briefing: 'Inspect the report.' }, 'inspect-report'),
       new AIMessage('The report still needs verification.'),
     ]),
-    subagent: new ScriptedModel([inspection, new AIMessage('Inspected the report. Its contents need verification.')]),
+    subagent: new ScriptedModel([inspection, new AIMessage(publicDelivery)]),
   }).finally(() => before.releaseHostWriterLease());
-  assert.ok(JSON.stringify(first.sessionWorkerContinuations ?? []).includes(privateEvidence));
+  const [firstExecution] = readCapabilityExecutions(first.canonicalMessages);
+  assert.ok(firstExecution);
+  assert.equal(firstExecution.result.delivery?.text, publicDelivery);
+  assertStoredExchange(first.canonicalMessages, firstExecution);
   assert.equal(JSON.stringify(first.events.filter(event => event.type !== 'operation')).includes(privateEvidence), false);
   const pendingItem = first.currentPlan?.items[0];
   assert.ok(pendingItem);
@@ -368,5 +394,6 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
     ['inspect-report', pendingItem.id], ['verify-report', pendingItem.id],
   ]);
   assert.notEqual(executions[0].metadata.runId, executions[1].metadata.runId);
+  assertStoredExchange(second.canonicalMessages, executions[1]);
   assert.equal(second.currentPlan?.items[0]?.status, 'completed');
 });

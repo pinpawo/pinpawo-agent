@@ -14,7 +14,6 @@ import {
 import type { RunSupervisorState } from './runSupervisor/state';
 import type { CapabilityDisclosureState } from './runSupervisor/capabilityDisclosure';
 import type { PendingDelegation } from './runSupervisor/protocol';
-import type { WorkerContinuation } from './capabilityExecution/continuation';
 
 export type SessionToolAuthorizationState = {
   generation: string;
@@ -42,11 +41,6 @@ const orchestratorStateChannels = {
   runPendingDelegation: Annotation<PendingDelegation | null>({
     reducer: (_prev, next) => next,
     default: () => null,
-  }),
-  // Internal Worker input history. Never part of the Root conversation projection.
-  sessionWorkerContinuations: Annotation<WorkerContinuation[]>({
-    reducer: (_prev, next) => next,
-    default: () => [],
   }),
   messages: Annotation<BaseMessage[]>({
     reducer: messagesStateReducer,

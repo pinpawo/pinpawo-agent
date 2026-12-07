@@ -1,7 +1,7 @@
 import { createContextCompactionMessage } from '../contextCompaction';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, RemoveMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { MemorySaver } from '@langchain/langgraph';
 import { tool } from '@langchain/core/tools';
@@ -9,10 +9,11 @@ import { z } from 'zod';
 import { defineInstructionDocument } from '../../../types/capability';
 import { defineToolkit } from '../../../types/toolkit';
 import { SUBAGENT_BUDGET_HANDOFF_EVENT } from '../../../subagent/createSubagent';
+import { queryAgentMessages } from '../../messages';
 import { readCapabilityExecutionRecord, readCapabilityExecutions } from '../executionMessages';
 import { compileAgentRegistry } from '../registry';
 import { createOrchestratorGraph } from '../runtime/graph';
-import { buildOrchestratorRunInput, type OrchestratorStateType } from '../state';
+import { buildOrchestratorRunInput } from '../state';
 import { workItemId } from './controlContext';
 
 function call(name: string, args: Record<string, unknown>, id: string) {
@@ -292,17 +293,21 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   assert.equal(handoffEvents[0].reason, 'context_window');
   assert.equal(handoffEvents[0].phase, 'finalize');
 
-  const savedContinuations = (partial.values as OrchestratorStateType).sessionWorkerContinuations;
-  const continuation = savedContinuations.find(entry => entry.delegationId === firstResult[0].execution.delegationId);
-  assert.ok(continuation);
-  const savedProbe = continuation.messages.find(message => ToolMessage.isInstance(message) && message.name === 'probe');
+  const scope = firstResult[0].result.delivery?.scope;
+  assert.ok(scope);
+  const savedWorkerMessages = queryAgentMessages(partial.values.messages).delegation(scope).select().messages;
+  const savedProbe = savedWorkerMessages.find(message => ToolMessage.isInstance(message) && message.name === 'probe');
   assert.ok(ToolMessage.isInstance(savedProbe));
   assert.equal(savedProbe.text, probeEvidence);
+  assert.ok(savedWorkerMessages.some(message => AIMessage.isInstance(message)
+    && message.tool_calls?.some(call => call.id === savedProbe.tool_call_id && call.name === 'probe')));
+  assert.ok(JSON.stringify(partial.values.messages).includes(privateEvidence));
   if (privateContext === 'missing' || privateContext === 'incomplete') {
-    const remaining = savedContinuations.filter(entry => entry !== continuation);
-    const sessionWorkerContinuations = privateContext === 'missing' ? remaining
-      : [...remaining, { ...continuation, messages: continuation.messages.filter(message => message !== savedProbe) }];
-    await graph.updateState(options, { sessionWorkerContinuations }, 'delegationBoundary');
+    const removed = privateContext === 'missing' ? savedWorkerMessages : [savedProbe];
+    await graph.updateState(options, { messages: removed.map(({ id }) => {
+      assert.ok(id);
+      return new RemoveMessage({ id });
+    }) }, 'delegationBoundary');
   }
 
   const priorWorkerNamespaces = new Set(workerNamespaces);
@@ -363,7 +368,9 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
     assert.ok(!retryInput.some(message => AIMessage.isInstance(message) && message.tool_calls?.some(call => call.name === 'probe')));
     assert.ok(!retryInput.some(message => message.text.includes(privateEvidence)));
   }
-  for (const messages of [partial.values.messages, output.messages, ...supervisor.inputs]) {
+  const publicHistories = [partial.values.messages, output.messages]
+    .map(messages => queryAgentMessages(messages).main().select().messages);
+  for (const messages of [...publicHistories, ...supervisor.inputs]) {
     assert.ok(!JSON.stringify(messages).includes(privateEvidence));
   }
   assert.deepEqual(noticePhases(retryInput), []);

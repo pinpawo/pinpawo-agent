@@ -7,6 +7,7 @@ import type { AgentModels } from '../../../types/agent';
 import type { ModelInputModality, ToolkitReviewCapabilities } from '../../../types/toolkit';
 import type { DelegationSpec } from '../delegation';
 import type { DelegationDelivery } from '../delegation/delivery';
+import type { DelegationMessageScope } from '../../messages';
 import type { CompiledCapability } from '../registry';
 import type { GlobalReviewPolicy } from '../review/globalReviewPolicy';
 import type { ToolAuthorizationRecord } from '../../../autoReview/reviewAuthorizations';
@@ -22,10 +23,9 @@ export type CapabilityExecutionInput = {
   /** Resolved by the caller's registry, never supplied directly by the model. */
   readonly capability: CompiledCapability;
   readonly delegation: CapabilityExecutionDelegation;
-  /** Main conversation containing prior public results. */
+  /** Canonical messages. Worker input is selected from the main and allowed delegation scopes. */
   readonly history: readonly BaseMessage[];
-  /** Private messages from the previous attempt on this work item. */
-  readonly previousMessages?: readonly BaseMessage[];
+  readonly previousScope?: DelegationMessageScope;
 };
 
 /** Host-supplied execution context, separate from the delegated task. */
@@ -57,8 +57,8 @@ export type CapabilityExecutionResult = {
   readonly reviewDecision?: 'reject' | 'cancel';
   readonly delivery: DelegationDelivery | null;
   readonly deliverables: Deliverable[];
-  /** Complete private exchanges from this Worker, ready for application settlement. */
-  readonly continuationMessages?: BaseMessage[];
+  /** Complete private exchanges from this Worker, ready for scoped message settlement. */
+  readonly privateMessages?: BaseMessage[];
   /** Provider usage reported by this invocation. */
   readonly tokenUsage: ProviderTokenUsage | null;
   readonly initialInputTokens?: number;

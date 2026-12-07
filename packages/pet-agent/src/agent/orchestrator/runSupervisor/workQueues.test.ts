@@ -7,7 +7,7 @@ import { Command, MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { defineInstructionDocument } from '../../../types/capability';
-import { queryAgentMessages } from '../../messages';
+import { getAgentMessageLane, isCapabilityMessageLane, queryAgentMessages } from '../../messages';
 import { isDelegationBriefingMessage, materializeDelegation } from '../delegation';
 import { readCapabilityExecutionRecord, readCapabilityExecutions } from '../executionMessages';
 import { readPendingInterrupt } from '../interrupt';
@@ -374,9 +374,10 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   const approve = decision === 'approve';
   let executions = 0;
   let boundaries = 0;
+  const privateEvidence = 'Private verification detail 74b8.';
   const publish = tool(() => {
     executions += 1;
-    return 'Verified.';
+    return privateEvidence;
   }, { name: 'verify_finding', description: 'Verify finding', schema: z.object({}) });
   const deliverables = [{ uri: 'artifact://test/verified.txt' }];
   const registry = compileAgentRegistry({
@@ -418,7 +419,8 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
     dispatch,
   ];
   const supervisor = new Model([...preparation, ...(approve ? [new AIMessage('Verified once.')] : [])]);
-  const executor = new Model([call('verify_finding', {}, 'inner-check'), ...(approve ? [new AIMessage('Evidence verified.')] : [])]);
+  const verify = call('verify_finding', {}, 'inner-check');
+  const executor = new Model([verify, ...(approve ? [new AIMessage('Evidence verified.')] : [])]);
   const entry = new Model([]);
   const config = {
     models: { act: supervisor, answer: entry, subagent: executor },
@@ -505,20 +507,26 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   assert.ok(ToolMessage.isInstance(settledReceipt));
   const settled = readCapabilityExecutionRecord(settledReceipt);
   assert.equal(settled?.kind, 'executed');
-  const settledRecord = { kind: 'executed', execution: result.execution, result: result.result, goal: request };
+  const settledRecord = { kind: 'executed', execution: result.execution, result: result.result, goal: request,
+    ...(approve && { continuationContext: { threadId: opts.configurable.thread_id, workdir: null,
+      authorizationGeneration: registry.authorizationGeneration } }) };
   assert.deepEqual(settled, settledRecord);
-  if (approve) {
-    assert.equal(output.sessionWorkerContinuations.length, 1);
-    const [worker] = output.sessionWorkerContinuations;
-    assert.equal(worker.workItemId, result.execution.workItemId);
-    assert.equal(worker.delegationId, result.execution.delegationId);
-    const privateReceipts = worker.messages.filter(ToolMessage.isInstance);
-    assert.deepEqual(privateReceipts.map(message => [message.name, message.tool_call_id]), [['verify_finding', 'inner-check']]);
-    assert.equal(output.messages.some(message => ToolMessage.isInstance(message) && message.tool_call_id === 'inner-check'), false);
-  } else {
-    assert.deepEqual(output.sessionWorkerContinuations, []);
+  assert.deepEqual(JSON.parse(settledReceipt.text), result.result);
+  const history = queryAgentMessages(output.messages);
+  const worker = history.delegation({ lane: 'capability:verification', runId: output.runId,
+    delegationId: result.execution.delegationId }).select().messages;
+  assert.deepEqual(worker, output.messages.filter(message => isCapabilityMessageLane(getAgentMessageLane(message))));
+  assert.equal(worker.length, approve ? 2 : 0);
+  for (const messages of [history.main().select().messages, ...supervisor.seen]) {
+    assert.equal(messages.some(message => message.text.includes(privateEvidence)
+      || (AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'inner-check'))
+      || (ToolMessage.isInstance(message) && message.tool_call_id === 'inner-check')), false);
   }
   if (approve) {
+    const [privateCall, privateReceipt] = worker;
+    assert.ok(AIMessage.isInstance(privateCall) && ToolMessage.isInstance(privateReceipt));
+    assert.deepEqual(privateCall.tool_calls, verify.tool_calls);
+    assert.deepEqual([privateReceipt.name, privateReceipt.tool_call_id, privateReceipt.text], ['verify_finding', 'inner-check', privateEvidence]);
     assert.equal(executor.seen.length, 2);
     assert.equal(executor.seen[1].find(isDelegationBriefingMessage)?.text, workerBriefing);
     assert.equal(supervisor.seen.length, preparation.length + 1);

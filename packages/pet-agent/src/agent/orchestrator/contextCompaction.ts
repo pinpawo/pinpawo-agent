@@ -3,13 +3,17 @@ import { REMOVE_ALL_MESSAGES } from '@langchain/langgraph';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import {
+  delegationMessageScopesEqual,
+  getAgentMessageDelegationScope,
+  getAgentMessageLane,
   getAgentMessageMetadata,
+  isCapabilityMessageLane,
   mainConversationMessages,
   queryAgentMessages,
   setAgentMessageMetadata,
   toolProtocolSafeMessages,
 } from '../messages';
-import { readCapabilityExecutionPairs } from './executionMessages';
+import { readCapabilityExecutionPairs, workerScopeForExecution } from './executionMessages';
 import { readMessageText } from '../../utils/messages';
 import { xmlTextBlock } from '../../prompts/xml';
 
@@ -61,8 +65,10 @@ function selectMessagesToKeep(
   preserveWorkItemIds: readonly string[] = [],
 ): BaseMessage[] {
   const candidates = messages.filter((message) => !isContextCompactionMessage(message));
-  const recentMessages = new Set(candidates.slice(-Math.max(1, keepMessages)));
-  const preservedMessages = new Set<BaseMessage>(readCapabilityExecutionPairs(candidates).flatMap(({ record, callMessage, resultMessage }) => {
+  const recentMessages = new Set(candidates.filter(message => !isCapabilityMessageLane(getAgentMessageLane(message)))
+    .slice(-Math.max(1, keepMessages)));
+  const pairs = readCapabilityExecutionPairs(candidates);
+  const preservedMessages = new Set<BaseMessage>(pairs.flatMap(({ record, callMessage, resultMessage }) => {
     const { workItemId } = record.kind === 'executed' ? record.execution : record;
     return preserveWorkItemIds.includes(workItemId) ? [callMessage, resultMessage] : [];
   }));
@@ -72,7 +78,17 @@ function selectMessagesToKeep(
     return Boolean(getAgentMessageMetadata(message).lane);
   });
   const safeMain = new Set(toolProtocolSafeMessages(selected.filter((message) => !getAgentMessageMetadata(message).lane)));
-  return selected.filter((message) => getAgentMessageMetadata(message).lane || safeMain.has(message) || preservedMessages.has(message));
+  const kept = selected.filter(message => getAgentMessageMetadata(message).lane || safeMain.has(message) || preservedMessages.has(message));
+  const keptMessages = new Set(kept);
+  const retiredWorkerScopes = pairs.flatMap(({ record, metadata, callMessage, resultMessage }) => {
+    if (keptMessages.has(callMessage) && keptMessages.has(resultMessage)) return [];
+    const scope = workerScopeForExecution(record, metadata.runId);
+    return scope ? [scope] : [];
+  });
+  return kept.filter(message => {
+    const scope = getAgentMessageDelegationScope(message);
+    return !scope || !retiredWorkerScopes.some(retired => delegationMessageScopesEqual(retired, scope));
+  });
 }
 
 function formatMainMessageForSummary(message: BaseMessage): string | null {

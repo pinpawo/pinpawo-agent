@@ -15,7 +15,7 @@ import { readMessageToolCallIds } from '../../../utils/messages';
 import { collectToolkitOperations, resolveToolkitExecution } from '../subagentDispatch';
 import { emitRuntimeEventToStreamWriter } from '../../../utils/streamWriterEvents';
 import { createToolAuthorizationRecorder } from '../runtime/authorization';
-import { collectWorkerContinuation } from './continuation';
+import { collectWorkerToolHistory, projectWorkerToolHistory } from './continuation';
 import { CAPABILITY_SUBAGENT_MAX_ITERATIONS } from '../runtime/constants';
 import { readThreadId } from '../runtime/config';
 import type {
@@ -61,8 +61,8 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     delegationBriefing.id = `briefing:${scope.delegationId}`;
     setAgentMessageMetadata(delegationBriefing, { runId, taskId: scope.taskId,
       delegationId: scope.delegationId });
-    const scopedQuery = queryAgentMessages(input.history)
-      .main();
+    const historyQuery = queryAgentMessages(input.history);
+    const scopedQuery = historyQuery.main();
     const canonicalSelection = scopedQuery.select();
     const priorDeliveries = readCapabilityExecutions(canonicalSelection.messages)
       .flatMap(({ result }) => result?.status === 'returned' && result.delivery ? [{
@@ -77,9 +77,10 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     const publicCallIds = new Set(publicInput.messages.flatMap(readMessageToolCallIds));
     const publicMessageIds = new Set(publicInput.messages.map(message => message.id));
     // Never combine exchanges whose protocol or message IDs also occur in Root.
-    const previousMessages = input.previousMessages?.some(message =>
+    const previousHistory = input.previousScope ? historyQuery.delegation(input.previousScope).select().messages : [];
+    const previousMessages = previousHistory.some(message =>
       publicMessageIds.has(message.id) || readMessageToolCallIds(message).some(id => publicCallIds.has(id)))
-      ? [] : input.previousMessages ?? [];
+      ? [] : projectWorkerToolHistory(previousHistory) ?? [];
     const scopedSelection = previousMessages.length
       ? scopedQuery.append(...previousMessages, delegationBriefing).select() : publicInput;
     observeAgentMessageSelection(
@@ -164,8 +165,12 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     let result = await runSubagent(subagentInput);
     const signal = runnableConfig?.signal;
     signal?.throwIfAborted();
-    const continuationMessages = threadId && !result.reviewDecision
-      ? collectWorkerContinuation(result.messages, publicInput.messages) : undefined;
+    const previousIds = new Set(previousMessages.map(message => message.id));
+    const privateMessages = threadId && !result.reviewDecision
+      ? collectWorkerToolHistory(result.messages, [
+          ...input.history.filter(message => !previousIds.has(message.id)), delegationBriefing,
+        ])
+      : undefined;
     const deliverables = new Map<string, Deliverable>();
     for (const toolkit of usedResolvedToolkitExecution.toolkits) {
       if (!toolkit.getResult) continue;
@@ -218,7 +223,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       ...(result.reviewDecision ? { reviewDecision: result.reviewDecision } : {}),
       delivery,
       deliverables: [...deliverables.values()],
-      ...(continuationMessages && { continuationMessages }),
+      ...(privateMessages && { privateMessages }),
       tokenUsage: result.tokenUsage ?? null,
       ...(result.initialInputTokens !== undefined ? { initialInputTokens: result.initialInputTokens } : {}),
       toolAuthorizations: [...authorizationRecorder.active],

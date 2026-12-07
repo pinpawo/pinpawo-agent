@@ -1,18 +1,6 @@
-import { AIMessage, BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
+import { AIMessage, type BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { readMessageToolCallIds } from '../../../utils/messages';
 import { getAgentMessageMetadata } from '../../messages';
-
-export type WorkerContinuation = {
-  readonly threadId: string;
-  readonly workItemId: string;
-  readonly capability: string;
-  readonly runId: string;
-  readonly taskId: string;
-  readonly delegationId: string;
-  readonly workdir: string | null;
-  readonly authorizationGeneration: string;
-  readonly messages: BaseMessage[];
-};
 
 /** Keep complete native exchanges in child history order, including linked attachments. */
 function privateToolExchanges(messages: readonly BaseMessage[], excludedIds: ReadonlySet<string>) {
@@ -59,17 +47,17 @@ function withinContinuationLimit(messages: readonly BaseMessage[]) {
 }
 
 /** Export only eligible Worker messages from the just-settled invocation. */
-export function collectWorkerContinuation(messages: readonly BaseMessage[], publicInput: readonly BaseMessage[]) {
-  const retained = privateToolExchanges(messages, new Set(publicInput.map(message => message.id!)));
+export function collectWorkerToolHistory(messages: readonly BaseMessage[], excludedInput: readonly BaseMessage[]) {
+  const retained = privateToolExchanges(messages, new Set(excludedInput.map(message => message.id!)));
   if (retained.length && withinContinuationLimit(retained)) return retained;
 }
 
-/** Read a bounded, complete native exchange from the application state. */
-export function readWorkerContinuation(messages: unknown) {
-  if (!Array.isArray(messages) || !messages.length || !messages.every(BaseMessage.isInstance)) return;
+/** Admit only bounded, complete native exchanges into the fresh Worker input. */
+export function projectWorkerToolHistory(messages: readonly BaseMessage[]) {
+  if (!messages.length) return;
   const ids = new Set(messages.map(message => message.id));
   if (ids.size !== messages.length || !withinContinuationLimit(messages)) return;
-  // Reject the entire snapshot if a pair or attachment is incomplete.
+  // Reject the scoped input if a pair or attachment is incomplete.
   const eligible = privateToolExchanges(messages, new Set<string>());
   if (eligible.length === messages.length) return eligible;
 }

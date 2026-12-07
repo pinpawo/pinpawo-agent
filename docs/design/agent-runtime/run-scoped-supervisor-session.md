@@ -82,7 +82,7 @@ delegation ID、调用 ID、交付引用仍用于执行校验与追溯，但不�
 | 目标、计划、任务进度 | Root 的 `runSupervisorState` 保存，Supervisor 决策；保存后的状态可供后续运行参考 |
 | Supervisor 工作消息 | 使用 Root 消息存储并保持工作归属；每个新 run 重置工作视图，不继承上轮工作现场 |
 | delegation 调用及结果 | Root 消息与 checkpoint 保存原生调用和配对回执。交接期间的 `runPendingDelegation` 随原生审批恢复，结算后清空 |
-| Capability 内部消息 | 原生暂停现场由 LangGraph 保存。Worker 结算时把可续用的完整工具消息交给 Root，保存在私有的 `sessionWorkerContinuations` |
+| Capability 内部消息 | 原生暂停现场由 LangGraph 保存。Worker 结算时将可续用的完整工具消息写入自己的 delegation lane |
 | runId、traceId、预算、输入消费 | 复用 Root 必要运行字段；新 run 初始化，原生 interrupt 恢复时保留，不再复制一个 `runSupervisorState.run` |
 | 交付、产物、授权、运行出口 | 交付保存在工具结果中；产物索引、授权与运行出口复用必要字段，授权按当前 generation 校验，不由模型任意修改 |
 
@@ -102,21 +102,25 @@ Plan 与 Independent 共用同一续做规则。Root 按同一线程、工单、
 同 run 校验 task，跨 run 仅允许 Entry `continue` 已采纳的原待办 Plan 项。当前独立项结算后没有沿用原工单的公开入口，
 新提交会创建新工单。
 
-Worker 结算时只交出完整配对的原生工具调用、回执和关联附件。Root 将它们写入 `sessionWorkerContinuations`，
-同时将公开回执写入主会话。后续 Worker 从该私有字段取同工单最近一次结算的记录，与主会话和当次 briefing 一起使用。
-主会话、Supervisor 和 Host 会话投影使用公开消息。底层 checkpoint 和原生 Graph 调试流属于受信任的运行时接口。
-旧草稿和工具执行本身不会随新委派重放。
-无有效私有记录时使用公开回执，私有输入受模型预算和每笔 512 KiB 序列化上限约束。旧回执仍可作为公开证据。
-工作续接不读取旧子图 checkpoint，原生审批恢复继续由 LangGraph 管理。
+消息层按 `lane + runId + delegationId` 标记、选择和更新常规消息。Root 的执行回执提供选择 scope 所需的业务依据，
+包括同一工单及当时的隔离条件。Worker 执行器以旧 scope 调用
+[`queryAgentMessages(...).delegation(scope)`](../../../packages/pet-agent/src/agent/messages/query.ts)，
+然后检查完整工具调用、回执和关联附件，加上主会话消息及当次 briefing。缺少完整配对或私有上下文超预算时使用公开回执。
 
-每次 Worker 结算替换该工单的私有记录；拒绝、取消或没有可继承消息时移除它。其它只保留同 run/task
-或仍待处理的 Plan 项。读取仍需满足上述隔离条件。没有新增磁盘保留期限，历史 checkpoint 不会由该字段清理。
+Worker 结算时只交出仍可复用的工具交换。Root 使用同一个消息 reducer 将这些消息归入本次 delegation scope，
+并写入配对的公开回执。仍有效的继承消息沿用原消息和工具调用 ID，已删除或失效的旧 scope 记录被移除。
+消息查询和归属更新可用于其他消息类型与 scope。Supervisor、主会话和 Host 投影按原有可见边界读取。
+旧草稿不会携带，已执行工具不会重放。底层 checkpoint 和 Graph 调试流属于受信任的运行时接口。
+
+同 run/task 记录和仍待处理的 Plan 项可在后续结算中保留。过期 Worker scope 随已知执行回执淘汰。
+私有输入受模型预算和每笔 512 KiB 序列化上限约束。没有新增磁盘保留期限。
+工作续接使用已写入的 lane 消息，原生审批恢复由 LangGraph 管理同一个暂停调用。
 
 Capability 的 output 直接封装进 ToolMessage，不再生成 handoff AIMessage；内部消息
 不对外返回为执行快照。provider 用量由 Subagent 返回并汇总到工具消息元数据，不为
 统计恢复一份内部历史，也不参与 Root 上下文水位。原生 checkpoint 保留可追溯现场。
 
-无需转换历史消息或从子图检查点迁移私有记录。已有公开回执可继续参与计划验收。
+已有公开回执可继续参与计划验收。
 
 
 ### runSupervisorState 与 snapshot

@@ -2,21 +2,23 @@ import { isDelegationBriefingMessage, materializeDelegation } from '../delegatio
 import { readDelegationDeliveries, readCapabilityExecutions, readCapabilityExecutionPairs } from '../executionMessages';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, RemoveMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { Command, MemorySaver } from '@langchain/langgraph';
-import { tool } from '@langchain/core/tools';
+import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { z } from 'zod';
 import { createOrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput } from '../state';
 import { compileAgentRegistry } from '../registry';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { defineInstructionDocument } from '../../../types/capability';
+import type { AgentToolkit } from '../../../types/toolkit';
 
 import {
   ENTRY_ROUTING_LANE,
   getAgentMessageMetadata,
   getAgentMessageLane,
+  markToolResultAttachment,
   queryAgentMessages,
   setAgentMessageMetadata,
 } from '../../messages';
@@ -92,6 +94,52 @@ const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
   name: 'general', description: 'Inspect repositories.', uses: [],
   instructions: defineInstructionDocument({ content: 'Inspect the repository and report evidence.' }),
 }] });
+
+function privateInspection(extraTools: AgentToolkit['tools'] = []) {
+  const marker = 'Patch location: private-hunk-c18.';
+  const attachment = markToolResultAttachment(new HumanMessage({
+    id: 'attachment:inspect-hunk', content: [{ type: 'file', mimeType: 'application/pdf', data: 'JVBERi0xLjUK' }],
+    response_metadata: { output_version: 'v1' },
+  }), 'inspect-hunk');
+  let runs = 0;
+  const inspect = tool((_args: { file: string }, runtime: ToolRuntime) => {
+    runs++;
+    return new Command({ update: { messages: [
+      new ToolMessage({ name: 'inspect_patch', tool_call_id: runtime.toolCallId!, content: marker }), attachment,
+    ] } });
+  }, { name: 'inspect_patch', description: 'Inspect a patch hunk.', schema: z.object({ file: z.string() }) });
+  return {
+    marker, attachment, count: () => runs, call: call('inspect_patch', { file: 'parser.ts' }, 'inspect-hunk'),
+    registry: compileAgentRegistry({
+      toolkits: [{ name: 'patches', description: 'Patch inspection.', tools: [{ tool: inspect }, ...extraTools] }],
+      capabilities: [{ name: 'general', description: 'Inspect repositories.', uses: ['patches'],
+        instructions: defineInstructionDocument({ content: 'Inspect the repository and report evidence.' }) }],
+    }),
+  };
+}
+
+function assertInspectionHistory(messages: readonly BaseMessage[], inspection: ReturnType<typeof privateInspection>, visible: boolean) {
+  const records = messages.filter(message => message.text.includes(inspection.marker)
+    || message.id === inspection.attachment.id
+    || (ToolMessage.isInstance(message) && message.tool_call_id === 'inspect-hunk')
+    || (AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'inspect-hunk')));
+  if (!visible) {
+    assert.deepEqual(records, []);
+    return;
+  }
+  assert.equal(records.length, 3);
+  const [request, receipt, attachment] = records;
+  assert.ok(AIMessage.isInstance(request) && ToolMessage.isInstance(receipt));
+  assert.deepEqual(request.tool_calls, inspection.call.tool_calls);
+  assert.equal(receipt.tool_call_id, 'inspect-hunk');
+  assert.equal(receipt.name, 'inspect_patch');
+  assert.equal(receipt.text, inspection.marker);
+  assert.equal(messages.indexOf(receipt), messages.indexOf(request) + 1);
+  assert.equal(messages.indexOf(attachment), messages.indexOf(receipt) + 1);
+  assert.ok(HumanMessage.isInstance(attachment));
+  assert.deepEqual(attachment.content, inspection.attachment.content);
+  assert.equal(getAgentMessageMetadata(attachment).toolResultAttachmentCallId, receipt.tool_call_id);
+}
 function setup(checkpointer = new MemorySaver(), delegationArgs: { briefing?: string } = {}) {
   const supervisor = new ScriptedModel([
     [call('submit_work', { source: 'plan', tasks: [task] }, 'plan-call'),
@@ -232,8 +280,15 @@ test('unfinished task resumes in a new run from Root evidence, not the old Super
     && message.tool_calls?.some((call) => call.id === 'call-question')), false);
 });
 
-test('Entry continue executes unfinished work in a fresh private scope', async () => {
+test('Entry continue restores private evidence for the adopted Plan item in a new delegation',
+  () => verifyContinuedPlan('/work/release', true));
+test('Entry continue in a different working directory reuses only the public delivery',
+  () => verifyContinuedPlan('/work/other', false));
+
+async function verifyContinuedPlan(workdir: string, expectPrivateEvidence: boolean) {
   const { config } = setup();
+  const inspection = privateInspection();
+  const firstWorker = new ScriptedModel([inspection.call, new AIMessage('Repository inspection evidence.')]);
   const adjustedGoal = 'Check the repository against the compatibility requirements.';
   const supplement = 'The deployment target uses Node 24. Verify compatibility with that version.';
   const firstSupervisor = new ScriptedModel([
@@ -244,8 +299,9 @@ test('Entry continue executes unfinished work in a fresh private scope', async (
       call('delegate_capability', {}, 'plan-first:execute')],
     new AIMessage('Verification remains; waiting for your input.'),
   ]);
-  const options = { configurable: { thread_id: 'continue-fresh-executor', registry } };
-  const first = await createOrchestratorGraph({ ...config, models: { ...config.models, act: firstSupervisor } })
+  const options = { configurable: { thread_id: 'continue-fresh-executor', registry: inspection.registry },
+    context: { workdir: '/work/release' } };
+  const first = await createOrchestratorGraph({ ...config, models: { ...config.models, act: firstSupervisor, subagent: firstWorker } })
     .invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
   const details = call('capability_details', { names: [task.capability] }, 'continue-details');
   const nextSupervisor = new ScriptedModel([
@@ -256,7 +312,7 @@ test('Entry continue executes unfinished work in a fresh private scope', async (
   const executor = new ScriptedModel([new AIMessage('Fresh verification passed.')]);
   const second = await createOrchestratorGraph({ ...config, models: {
     act: nextSupervisor, subagent: executor, answer: new ScriptedModel([call('continue', {}, 'entry-continue')]),
-  } }).invoke(buildOrchestratorRunInput([new HumanMessage(supplement)]), options);
+  } }).invoke(buildOrchestratorRunInput([new HumanMessage(supplement)]), { ...options, context: { workdir } });
   const [resumed, afterDetails] = nextSupervisor.modelTurns;
   assert.equal(resumed.some(message => ToolMessage.isInstance(message)
     && ['submit_work', 'adjust_plan', 'review_current'].includes(message.name ?? '')), false);
@@ -293,6 +349,11 @@ test('Entry continue executes unfinished work in a fresh private scope', async (
   assert.equal(second.runSupervisorState.plan[0].id, first.runSupervisorState.plan[0].id);
   assert.equal(second.runSupervisorState.plan[0].status, 'completed');
   assert.equal(executor.inputs.length, 1);
+  assert.equal(inspection.count(), 1);
+  assertInspectionHistory(executor.inputs[0], inspection, expectPrivateEvidence);
+  for (const messages of [...firstSupervisor.modelTurns, ...nextSupervisor.modelTurns, second.messages]) {
+    assertInspectionHistory(messages, inspection, false);
+  }
   // The delegation inherits the adopted Plan's calibrated goal.
   const briefing = executor.inputs[0].find(isDelegationBriefingMessage);
   assert.ok(briefing);
@@ -307,7 +368,7 @@ test('Entry continue executes unfinished work in a fresh private scope', async (
     return metadata.lane === 'capability:general' && metadata.runId === before.runId;
   }), false);
   assert.equal(second.messages.some(message => getAgentMessageLane(message)?.startsWith('capability:')), false);
-});
+}
 
 test('root stream retains node-level Capability model visibility after tool handoff', async () => {
   const { graph } = setup();
@@ -397,17 +458,7 @@ test('retrying an incomplete Plan item restores its private Worker tool exchange
   const unverified = 'The test dependency was installed. The regression test still needs to run.';
   const complete = 'The regression test passed with the patch applied.';
   const retryBriefing = 'Keep the existing patch and run the regression test.';
-  const privateResult = 'Patch location: private-hunk-c18.';
-  let toolRuns = 0;
-  const inspect = tool(() => {
-    toolRuns++;
-    return privateResult;
-  }, { name: 'inspect_patch', description: 'Inspect a patch hunk.', schema: z.object({ file: z.string() }) });
-  const patchRegistry = compileAgentRegistry({
-    toolkits: [{ name: 'patches', description: 'Patch inspection.', tools: [{ tool: inspect }] }],
-    capabilities: [{ name: 'general', description: 'Inspect repositories.', uses: ['patches'],
-      instructions: defineInstructionDocument({ content: 'Inspect the repository and report evidence.' }) }],
-  });
+  const inspection = privateInspection();
   const supervisor = new ScriptedModel([
     [call('submit_work', { source: 'plan', tasks: [patch, followUp] }, 'plan'),
       call('delegate_capability', {}, 'attempt-1')],
@@ -419,12 +470,11 @@ test('retrying an incomplete Plan item restores its private Worker tool exchange
     [call('review_current', { completed: true, reason: 'The release notes were checked.' }, 'accept-follow-up'),
       new AIMessage('Done.')],
   ]);
-  const inspectCall = call('inspect_patch', { file: 'parser.ts' }, 'inspect-hunk');
-  const executor = new ScriptedModel([inspectCall, new AIMessage(partial), new AIMessage(unverified),
+  const executor = new ScriptedModel([inspection.call, new AIMessage(partial), new AIMessage(unverified),
     new AIMessage(complete), new AIMessage('Release notes checked.')]);
   const entry = new ScriptedModel([call('plan_request', { goal }, 'entry-patch')]);
   const config = { models: { answer: entry, act: supervisor, subagent: executor }, checkpoint: new MemorySaver() };
-  const options = { configurable: { thread_id: 'multiple-attempts', registry: patchRegistry } };
+  const options = { configurable: { thread_id: 'multiple-attempts', registry: inspection.registry } };
   await createOrchestratorGraph(config).invoke(buildOrchestratorRunInput([new HumanMessage(goal)]),
     { ...options, interruptAfter: ['delegationBoundary'] });
   const output = await createOrchestratorGraph(config).invoke(null, options);
@@ -453,20 +503,102 @@ test('retrying an incomplete Plan item restores its private Worker tool exchange
     materializeDelegation({ userRequest: goal, task: followUp.objective, briefing: '' }).text,
   ]);
   for (const retry of [executor.inputs[2], executor.inputs[3]]) {
-    assert.deepEqual(retry.flatMap(message => AIMessage.isInstance(message)
-      ? message.tool_calls?.filter(call => call.id === 'inspect-hunk') ?? [] : []), inspectCall.tool_calls);
-    const privateReceipts = retry.filter((message): message is ToolMessage =>
-      ToolMessage.isInstance(message) && message.tool_call_id === 'inspect-hunk');
-    assert.deepEqual(privateReceipts.map(result => [result.name, result.text]), [['inspect_patch', privateResult]]);
+    assertInspectionHistory(retry, inspection, true);
     assert.ok(retry.some(message => ToolMessage.isInstance(message) && message.tool_call_id === 'attempt-1'
       && JSON.parse(message.text).delivery?.text === partial));
   }
-  assert.equal(toolRuns, 1);
+  assert.equal(inspection.count(), 1);
   for (const messages of [executor.inputs[4], ...supervisor.modelTurns, output.messages]) {
-    assert.equal(messages.some(message => message.text.includes(privateResult)
-      || (ToolMessage.isInstance(message) && message.tool_call_id === 'inspect-hunk')
-      || (AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'inspect-hunk'))), false);
+    assertInspectionHistory(messages, inspection, false);
   }
+});
+
+test('a third delegation restores the new private tool exchange after the Worker removes the inherited one', async () => {
+  const updatedMarker = 'Replacement hunk: private-c19.';
+  const refresh = tool((_args, runtime: ToolRuntime<{ messages: BaseMessage[] }>) => {
+    const inherited = runtime.state.messages.filter(message => message.id === 'attachment:inspect-hunk'
+      || (AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'inspect-hunk'))
+      || (ToolMessage.isInstance(message) && message.tool_call_id === 'inspect-hunk'));
+    assert.equal(inherited.length, 3);
+    return new Command({ update: { messages: [
+      ...inherited.map(message => new RemoveMessage({ id: message.id! })),
+      new ToolMessage({ name: 'refresh_patch', tool_call_id: runtime.toolCallId!, content: updatedMarker }),
+    ] } });
+  }, { name: 'refresh_patch', description: 'Replace obsolete inspection evidence.', schema: z.object({}) });
+  const inspection = privateInspection([{ tool: refresh }]);
+  const replacement = call('refresh_patch', {}, 'fresh-hunk');
+  const worker = new ScriptedModel([inspection.call, new AIMessage('Inspected.'), replacement,
+    new AIMessage('Refreshed.'), new AIMessage('Verified.')]);
+  const supervisor = new ScriptedModel([
+    call('submit_work', { source: 'plan', tasks: [task] }, 'plan'),
+    ...['first', 'second', 'third'].map(id => call('delegate_capability', {}, id)), new AIMessage('Done.'),
+  ]);
+  const { config } = setup();
+  const output = await createOrchestratorGraph({ ...config, models: { ...config.models, act: supervisor, subagent: worker } })
+    .invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]),
+      { configurable: { thread_id: 'replaced-worker-evidence', registry: inspection.registry } });
+  const records = readCapabilityExecutions(output.messages);
+  assert.deepEqual(records.map(({ call, execution }) => [call.id, execution.workItemId]),
+    ['first', 'second', 'third'].map(id => [id, output.runSupervisorState.plan[0].id]));
+  assertInspectionHistory(worker.inputs[2], inspection, true);
+  const third = worker.inputs[4];
+  assertInspectionHistory(third, inspection, false);
+  const index = third.findIndex(message => AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'fresh-hunk'));
+  assert.ok(index >= 0);
+  assert.deepEqual((third[index] as AIMessage).tool_calls, replacement.tool_calls);
+  const receipt = third[index + 1];
+  assert.ok(ToolMessage.isInstance(receipt) && receipt.tool_call_id === 'fresh-hunk');
+  assert.equal(receipt.text, updatedMarker);
+  assert.equal(inspection.count(), 1);
+});
+
+test('the Root executor reuses private evidence for the same independent item and isolates a fresh submission', async () => {
+  const inspection = privateInspection();
+  const parked = { runId: 'old-run', goal: 'Complete the release.', plan: [
+    { id: 'publish', capability: 'general', objective: 'Publish the release.', status: 'pending' as const },
+  ] };
+  const supervisor = new ScriptedModel([
+    call('submit_work', { source: 'independent', ...task }, 'first-submission'),
+    call('delegate_capability', {}, 'first-attempt'), new AIMessage('The inspection returned.'),
+    call('submit_work', { source: 'independent', ...task }, 'fresh-submission'),
+    call('delegate_capability', {}, 'fresh-item'), new AIMessage('Both inspections returned.'),
+  ]);
+  const executor = new ScriptedModel([inspection.call, new AIMessage('Inspection returned.'),
+    new AIMessage('Follow-up returned.'), new AIMessage('Fresh inspection returned.')]);
+  const config = { models: { act: supervisor, answer: new ScriptedModel([]), subagent: executor }, checkpoint: new MemorySaver() };
+  const graph = createOrchestratorGraph(config);
+  const options = { configurable: { thread_id: 'independent-worker-continuation', registry: inspection.registry } };
+  const input = buildOrchestratorRunInput([new HumanMessage(task.objective)]);
+  await graph.updateState(options, { ...input, runUserRequest: task.objective, runSupervisorState: parked }, 'delegationBoundary');
+  const paused = await graph.invoke(null, { ...options, interruptBefore: ['capability'] });
+  const selected = paused.runPendingDelegation;
+  assert.ok(selected && selected.origin.source === 'independent');
+  const settled = await graph.invoke(null, options);
+  assert.deepEqual(settled.runSupervisorState, parked);
+
+  // A fresh submission gets a new ID on this baseline. Exercise the executor's
+  // same-item contract by handing the already confirmed item back to Root.
+  const briefing = 'Check the private inspection findings.';
+  const retryCall = setAgentMessageMetadata(call('delegate_capability', { briefing }, 'second-attempt'),
+    { source: 'supervisor', runId: selected.runId, taskId: selected.taskId });
+  const output = await createOrchestratorGraph(config).invoke(new Command({ goto: 'capability', update: {
+    messages: [retryCall], runPendingDelegation: { ...selected, briefing, toolCallId: 'second-attempt' },
+  } }), options);
+  const records = readCapabilityExecutions(output.messages);
+  assert.deepEqual(records.map(({ call, source }) => [call.id, source]), [
+    ['first-attempt', 'independent'], ['second-attempt', 'independent'], ['fresh-item', 'independent'],
+  ]);
+  const [first, second, fresh] = records.map(record => record.execution);
+  assert.equal(first.workItemId, selected.item.id);
+  assert.equal(second.workItemId, first.workItemId);
+  assert.notEqual(second.delegationId, first.delegationId);
+  assert.notEqual(fresh.workItemId, first.workItemId);
+  assertInspectionHistory(executor.inputs[2], inspection, true);
+  assert.equal(inspection.count(), 1);
+  for (const history of [executor.inputs[3], ...supervisor.modelTurns, output.messages]) {
+    assertInspectionHistory(history, inspection, false);
+  }
+  assert.deepEqual(output.runSupervisorState, parked);
 });
 
 test('missing delivery checkpoints an error result, leaves the plan untouched and lets Supervisor retry', async () => {

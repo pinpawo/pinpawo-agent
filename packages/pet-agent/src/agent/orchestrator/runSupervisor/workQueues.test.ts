@@ -503,8 +503,21 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   assert.equal(result.result.reviewDecision, approve ? undefined : decision);
   const settledReceipt = output.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === pending.id);
   assert.ok(ToolMessage.isInstance(settledReceipt));
-  const settledRecord = { kind: 'executed', execution: result.execution, result: result.result, goal: request };
-  assert.deepEqual(readCapabilityExecutionRecord(settledReceipt), settledRecord);
+  const settled = readCapabilityExecutionRecord(settledReceipt);
+  assert.equal(settled?.kind, 'executed');
+  const { checkpointNamespace } = settled;
+  if (approve) {
+    assert.ok(checkpointNamespace);
+    const saved = await config.checkpoint.getTuple({
+      configurable: { thread_id: opts.configurable.thread_id, checkpoint_ns: checkpointNamespace },
+    });
+    assert.ok(saved?.checkpoint.channel_values.capabilityContinuation);
+  } else {
+    assert.equal(checkpointNamespace, undefined);
+  }
+  const settledRecord = { kind: 'executed', execution: result.execution, result: result.result, goal: request,
+    ...(checkpointNamespace && { checkpointNamespace }) };
+  assert.deepEqual(settled, settledRecord);
   if (approve) {
     assert.equal(executor.seen.length, 2);
     assert.equal(executor.seen[1].find(isDelegationBriefingMessage)?.text, workerBriefing);

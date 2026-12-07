@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { buildAgentEventEnvelope, parseAgentServerMessage, type AgentRuntimeEvent } from '@pinpawo/agent-session';
 import {
@@ -22,6 +22,7 @@ import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/age
 import { readArtifactSource, writeArtifactDownload } from '../artifacts/files';
 import { createLocalArtifactStore } from '../artifacts/localStore';
 import { rootStreamModes } from '../events/rootStreamEventAdapter';
+import { FileSaver } from '../fileSaver';
 import type { AgentChannelSetup } from './agentChannel';
 import { buildAgentGraphConfigurable, HostGraphService } from './agentGraphService';
 import { runAgentSessionTurn } from './chatSessionAdapter';
@@ -256,4 +257,85 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
     [call.id, call.args, metadata.runId, execution.briefing, result.deliverables]), sources.map((source, index) =>
     [`delegate-${source}`, source === 'once' ? { briefing: independentBriefing } : {}, state.runId,
       source === 'once' ? independentBriefing : '', [expected[index]]]));
+});
+
+test('Host continue after reopening FileSaver gives the same Plan item its private Worker receipt', async (t) => {
+  const threadId = 'plan-worker-after-restart';
+  const { directory, registry } = await attachmentFixture(t, threadId);
+  const checkpointPath = join(directory, 'checkpoints.json');
+  const task = { capability: 'report', objective: 'Publish the report and verify its contents.' };
+  const publication = call('publish_artifact', { path: 'plan.txt', title: 'Plan report' }, 'publish-before-restart');
+  const publicationReceipts = (messages: BaseMessage[]) => messages.filter((message): message is ToolMessage =>
+    ToolMessage.isInstance(message) && message.name === 'publish_artifact');
+  let originalReceipt: ToolMessage | undefined;
+  let retryInput: BaseMessage[] | undefined;
+
+  async function run(checkpoint: FileSaver, requestId: string, message: string, reply: string,
+    models: AgentChannelSetup['graphConfig']['models']) {
+    const setup: AgentChannelSetup = {
+      graphConfig: { checkpoint, models }, registry,
+      input: { threadId, messages: [new HumanMessage(message)], context: { workdir: directory } },
+    };
+    const graphService = new HostGraphService();
+    const result = await runAgentSessionTurn({
+      request: { kind: 'user_message', requestId, message }, setup, graphService,
+      isCurrent: () => true, emitEvent: () => {},
+    });
+    assert.deepEqual(result, { status: 'completed', reply });
+    return graphService.readThreadState(setup);
+  }
+
+  const before = new FileSaver(checkpointPath);
+  before.acquireHostWriterLease('before-restart');
+  const first = await run(before, 'initial', task.objective, 'The report still needs verification.', {
+    answer: new ScriptedModel([call('plan_request', { goal: task.objective }, 'entry-plan')]),
+    act: new ScriptedModel([
+      call('submit_work', { source: 'plan', tasks: [task] }, 'submit-plan'),
+      call('delegate_capability', { briefing: 'Publish plan.txt.' }, 'publish-report'),
+      new AIMessage('The report still needs verification.'),
+    ]),
+    subagent: new ScriptedModel([publication, messages => {
+      [originalReceipt] = publicationReceipts(messages);
+      return new AIMessage('Published the report. Its contents have not been verified.');
+    }]),
+  }).finally(() => before.releaseHostWriterLease());
+  assert.ok(originalReceipt);
+  const pendingItem = first.currentPlan?.items[0];
+  assert.ok(pendingItem);
+  assert.equal(pendingItem.status, 'active');
+
+  const reopened = new FileSaver(checkpointPath);
+  reopened.acquireHostWriterLease('after-restart');
+  let second: Awaited<ReturnType<typeof run>>;
+  try {
+    await reopened.runHostStartupMaintenance();
+    second = await run(reopened, 'continued', 'Continue with verification.', 'Verification complete.', {
+      answer: new ScriptedModel([call('continue', {}, 'entry-continue')]),
+      act: new ScriptedModel([
+        call('delegate_capability', { briefing: 'Verify the previously published report.' }, 'verify-report'),
+        call('review_current', { completed: true, reason: 'The report was verified.' }, 'accept-report'),
+        new AIMessage('Verification complete.'),
+      ]),
+      subagent: new ScriptedModel([messages => {
+        retryInput = messages;
+        return new AIMessage('Verified the published report.');
+      }]),
+    });
+  } finally {
+    reopened.releaseHostWriterLease();
+  }
+
+  assert.ok(retryInput);
+  const inheritedCalls = retryInput.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
+    .filter(toolCall => toolCall.name === 'publish_artifact');
+  assert.deepEqual(inheritedCalls, publication.tool_calls);
+  assert.deepEqual(publicationReceipts(retryInput).map(({ tool_call_id, content }) => ({ tool_call_id, content })),
+    [{ tool_call_id: originalReceipt.tool_call_id, content: originalReceipt.content }]);
+  assert.deepEqual(publicationReceipts(second.messages), []);
+  const executions = readCapabilityExecutions(second.messages);
+  assert.deepEqual(executions.map(({ call, execution }) => [call.id, execution.workItemId]), [
+    ['publish-report', pendingItem.id], ['verify-report', pendingItem.id],
+  ]);
+  assert.notEqual(executions[0].metadata.runId, executions[1].metadata.runId);
+  assert.equal(second.currentPlan?.items[0]?.status, 'completed');
 });

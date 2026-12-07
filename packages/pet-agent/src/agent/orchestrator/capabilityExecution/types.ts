@@ -10,6 +10,7 @@ import type { DelegationDelivery } from '../delegation/delivery';
 import type { CompiledCapability } from '../registry';
 import type { GlobalReviewPolicy } from '../review/globalReviewPolicy';
 import type { ToolAuthorizationRecord } from '../../../autoReview/reviewAuthorizations';
+import type { ContinuationIdentity } from './continuation';
 
 /** Task data, not rendered briefing text or a graph routing command. */
 export type CapabilityExecutionDelegation = Readonly<DelegationSpec> & {
@@ -25,7 +26,8 @@ export type CapabilityExecutionInput = {
   /** Main conversation containing prior public results. */
   readonly history: readonly BaseMessage[];
   /** Private messages from the previous attempt on this work item. */
-  readonly previousAttempt?: { delegationId: string; messages: readonly BaseMessage[] };
+  readonly previousMessages?: readonly BaseMessage[];
+  readonly continuation?: ContinuationIdentity;
 };
 
 /** Host-supplied execution context, separate from the delegated task. */

@@ -22,7 +22,7 @@ import { StateSchema, type AnyStateSchema } from '@langchain/langgraph';
 import { readReviewStopDecision } from '../agent/orchestrator/interrupt/reviewStop';
 import { emitRuntimeEventToStreamWriter } from '../utils/streamWriterEvents';
 import { SUBAGENT_GOVERNING_PROMPT } from './prompts/templates/governing.prompt';
-import { createSubagentBudgetMiddleware } from './budgetMiddleware';
+import { createSubagentBudgetMiddleware, fitsContinuedHistory } from './budgetMiddleware';
 import { messageHasToolCalls } from '../utils/messages';
 import {
   subagentRuntimeContextSchema,
@@ -120,7 +120,6 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     contextWindowTokens: input.contextWindowTokens,
     generationReserveTokens: input.generationReserveTokens,
   };
-  const inputMessageIds = new Set(inputState.messages.map((message) => message.id as string));
   const parentRuntimeContext = input.runnableConfig?.context;
   // Preparation hints belong to the parent invocation, never to a child override.
   const { hint: _childHint, ...childRuntimeContext } = input.runtimeContext ?? {};
@@ -140,6 +139,13 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   ];
   validateSystemPromptSections(systemPromptSections);
   const systemPrompt = composeSystemPrompt(new SystemMessage(''), {}, frameworkSections);
+  const { continuedMessageIds } = input;
+  if (continuedMessageIds?.size && !fitsContinuedHistory([
+    composeSystemPrompt(systemPrompt, runtimeContext, inputState.promptSections), ...inputState.messages,
+  ], input.tools, inputState)) {
+    inputState.messages = inputState.messages.filter(message => !continuedMessageIds.has(message.id!));
+  }
+  const inputMessageIds = new Set(inputState.messages.map((message) => message.id!));
   const budget = createSubagentBudgetMiddleware({
     maxIterations,
     invocationId: runtimeContext.executionScope?.delegationId ?? inputState.messages.at(-1)?.id ?? randomUUID(),

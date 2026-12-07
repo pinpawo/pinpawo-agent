@@ -79,6 +79,8 @@ export type SubagentInputState = {
 export type SubagentRunInput = SubagentInputState & {
   model: BaseChatModel;
   tools: StructuredTool[];
+  /** Optional private history that can be omitted as a group before this invocation starts. */
+  continuedMessageIds?: ReadonlySet<string>;
   /** Native state fields assembled from the selected Toolkits. */
   stateSchema?: AnyStateSchema;
   middleware?: AnyAgentMiddleware[];

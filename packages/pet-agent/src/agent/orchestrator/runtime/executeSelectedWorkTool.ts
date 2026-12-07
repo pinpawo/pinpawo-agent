@@ -1,9 +1,8 @@
 import { tool, type ToolRuntime } from '@langchain/core/tools';
-import { AIMessage, BaseMessage } from '@langchain/core/messages';
 import { Command } from '@langchain/langgraph';
 import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
 import { buildReviewStopMessage } from '../interrupt/reviewStop';
-import { delegateCapabilitySchema, type CapabilityExecutionInput, type SelectedWork } from '../runSupervisor/protocol';
+import { delegateCapabilitySchema, type CapabilityExecutionInput } from '../runSupervisor/protocol';
 import { identity } from '../runSupervisor/controlContext';
 import type { OrchestratorStateType } from '../state';
 import { createCapabilityExecutor, type CapabilityExecutionOptions } from '../capabilityExecution';
@@ -12,45 +11,40 @@ import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME, readCa
 import { createCapabilityCatalog } from '../runSupervisor/capabilityCatalog';
 import { CapabilityUnavailableError } from './capabilityError';
 import { readDelegationHandoff } from './delegationHandoff';
-import { getAgentMessageMetadata } from '../../messages';
-import { DELEGATION_BRIEFING_SOURCE } from '../delegation';
+import { getAgentRuntimeContext } from '../../../runtime/context';
+import { currentSupervisorTask } from '../runSupervisor/state';
+import { readCapabilityContinuation, type ContinuationIdentity } from '../capabilityExecution/continuation';
 
-async function loadPlanContinuation(checkpoint: BaseCheckpointSaver | undefined, threadId: string | null,
-  state: OrchestratorStateType, work: SelectedWork) {
-  if (!checkpoint || !threadId || work.origin.source !== 'plan') return;
-  const { runId, taskId } = state;
-  const currentRunMessages = state.messages.filter(message => {
-    const metadata = getAgentMessageMetadata(message);
-    return metadata.runId === runId && metadata.taskId === taskId;
-  });
-  // Choose the last actual execution before testing whether its work can be continued.
-  const previous = readCapabilityExecutionPairs(currentRunMessages).reverse().find(({ record }) => record.kind === 'executed');
-  if (previous?.source !== 'plan' || previous.record.kind !== 'executed') return;
+async function loadContinuation(
+  checkpoint: BaseCheckpointSaver, threadId: string, state: OrchestratorStateType,
+  identity: ContinuationIdentity, signal: AbortSignal | undefined,
+) {
+  const plan = state.runSupervisorState;
+  const adoptedItem = plan.runId === state.runId ? currentSupervisorTask(plan) : null;
+  const continuingAdoptedItem = adoptedItem?.id === identity.workItemId
+    && adoptedItem.capability === identity.capability;
+  const previous = readCapabilityExecutionPairs(state.messages).reverse().find(({ metadata, record }) =>
+    record.kind === 'executed' && record.execution.workItemId === identity.workItemId
+    && record.execution.delegationId !== identity.delegationId
+    && (metadata.runId === state.runId ? metadata.taskId === state.taskId : continuingAdoptedItem));
+  if (previous?.record.kind !== 'executed') return;
   const { execution, result, checkpointNamespace } = previous.record;
-  if (!checkpointNamespace || execution.workItemId !== work.item.id || execution.capability !== work.item.capability
-    || result.reviewDecision) return;
+  const { runId, taskId } = previous.metadata;
+  if (!checkpointNamespace || typeof runId !== 'string' || typeof taskId !== 'string'
+    || execution.capability !== identity.capability || result.reviewDecision) return;
 
-  // A completed sibling checkpoint is read as input, while the new call keeps its own checkpoint.
-  const saved = await checkpoint.getTuple({ configurable: { thread_id: threadId, checkpoint_ns: checkpointNamespace } });
-  const messages = saved?.checkpoint.channel_values.messages;
-  if (!Array.isArray(messages) || !messages.every(BaseMessage.isInstance)) return;
-  const briefingIndex = messages.findIndex(message => {
-    const metadata = getAgentMessageMetadata(message);
-    return metadata.source === DELEGATION_BRIEFING_SOURCE && metadata.delegationId === execution.delegationId
-      && metadata.runId === runId && metadata.taskId === taskId;
-  });
-  const briefing = messages[briefingIndex];
-  if (!briefing) return;
-  const { previousMessageCount } = getAgentMessageMetadata(briefing);
-
-  // Inherited Worker messages immediately precede the briefing. Its outputs follow it.
-  const inheritedCount = typeof previousMessageCount === 'number' && Number.isSafeInteger(previousMessageCount)
-    && previousMessageCount >= 0 && previousMessageCount <= briefingIndex ? previousMessageCount : 0;
-  const privateMessages = messages.slice(briefingIndex - inheritedCount).filter(message =>
-    message !== briefing && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget');
-  const last = privateMessages.at(-1);
-  if (AIMessage.isInstance(last) && !last.tool_calls?.length && last.text === result.delivery?.text) privateMessages.pop();
-  if (privateMessages.length) return { delegationId: execution.delegationId, messages: privateMessages };
+  // Read only the settled sibling. The new call retains its own namespace and approval state.
+  signal?.throwIfAborted();
+  try {
+    const saved = await checkpoint.getTuple({ configurable: { thread_id: threadId, checkpoint_ns: checkpointNamespace } });
+    signal?.throwIfAborted();
+    if (saved) return readCapabilityContinuation(saved.checkpoint.channel_values, {
+      ...identity, runId, taskId, delegationId: execution.delegationId,
+    });
+  } catch {
+    signal?.throwIfAborted();
+    // The optional prior Worker context is unavailable. The public receipt remains in history.
+  }
 }
 
 /** Root executes the work already selected by Supervisor. */
@@ -79,14 +73,25 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
       throw new CapabilityUnavailableError(work.item.id, work.origin, work.goal);
     }
     const threadId = readThreadId(runtime.config);
-    const previousAttempt = await loadPlanContinuation(options.checkpoint, threadId, state, work);
+    const { checkpoint } = options;
     const namespace = runtime.config.configurable?.checkpoint_ns;
+    const checkpointNamespace = typeof namespace === 'string' && namespace ? namespace : undefined;
+    const continuation = threadId && checkpoint && checkpointNamespace
+      ? { workItemId: input.workItemId, capability: input.capability, runId: state.runId,
+        taskId: state.taskId, delegationId: input.delegationId,
+        workdir: getAgentRuntimeContext(runtime.config).workdir ?? null,
+        authorizationGeneration: registry.authorizationGeneration }
+      : undefined;
+    const previousMessages = continuation && checkpoint && threadId
+      ? await loadContinuation(checkpoint, threadId, state, continuation, runtime.config.signal)
+      : undefined;
     const execution = await executeCapability({
       capability: compiledCapability,
       delegation: { id: input.delegationId, runId: state.runId, taskId: state.taskId,
         userRequest: work.goal, task: input.task, briefing: input.briefing },
       history: state.messages,
-      ...(previousAttempt && { previousAttempt }),
+      continuation,
+      previousMessages,
     }, {
       review: {
         authorizations: state.sessionToolAuthorizations.generation === registry.authorizationGeneration
@@ -100,8 +105,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
       callId: runtime.toolCallId,
       goal: work.goal,
       execution: input,
-      ...(work.origin.source === 'plan' && options.checkpoint && typeof namespace === 'string' && namespace
-        && { checkpointNamespace: namespace }),
+      ...(continuation && !execution.reviewDecision && { checkpointNamespace }),
       result: { status: execution.status, delivery: execution.delivery,
         ...(execution.deliverables.length ? { deliverables: execution.deliverables } : {}),
         ...(execution.reviewDecision ? { reviewDecision: execution.reviewDecision } : {}) },

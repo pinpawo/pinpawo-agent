@@ -102,20 +102,34 @@ function stopForContext(content: string) {
   )] } });
 }
 
+function contextBudget(window: number | undefined, generationReserveTokens: number | undefined) {
+  const reserve = generationReserveTokens !== undefined && Number.isFinite(generationReserveTokens)
+    ? Math.max(0, Math.floor(generationReserveTokens)) : 0;
+  if (!window || !Number.isFinite(window) || window < 0) return { reserve };
+  // Keep 15% of the full window for growth and estimation error.
+  return {
+    reserve,
+    inputBudgetTokens: Math.max(1, Math.floor(window - reserve)),
+    triggerTokens: Math.max(1, Math.floor(window * CONTEXT_HANDOFF_RATIO) - reserve),
+  };
+}
+
+/** Check the initial composed input before inherited evidence can consume the new attempt's budget. */
+export function fitsContinuedHistory(
+  messages: BaseMessage[], tools: ModelRequest['tools'],
+  options: Pick<BudgetOptions, 'contextWindowTokens' | 'generationReserveTokens'>,
+) {
+  const { triggerTokens } = contextBudget(options.contextWindowTokens, options.generationReserveTokens);
+  return triggerTokens === undefined || countTokensApproximately(messages, tools) < triggerTokens;
+}
+
 /** Native model-call counting/limits; this layer adds the shared handoff policy. */
 export function createSubagentBudgetMiddleware(options: BudgetOptions) {
   const { maxIterations, invocationId } = options;
   const runLimit = Number.isFinite(maxIterations) && maxIterations > 0 ? Math.floor(maxIterations) : undefined;
   const handoffCalls = runLimit ? Math.min(10, Math.ceil(runLimit * 0.1)) : 0;
   const window = options.contextWindowTokens;
-  const reserve = Number.isFinite(options.generationReserveTokens)
-    ? Math.max(0, Math.floor(options.generationReserveTokens!)) : 0;
-  const inputBudgetTokens = window && Number.isFinite(window) && window > 0
-    ? Math.max(1, Math.floor(window - reserve)) : undefined;
-  const triggerTokens = inputBudgetTokens === undefined ? undefined
-    // The ratio applies to total occupancy, including reserved output/reasoning.
-    // Keep the remaining 15% of the full window for growth and estimation error.
-    : Math.max(1, Math.floor(window! * CONTEXT_HANDOFF_RATIO) - reserve);
+  const { reserve, inputBudgetTokens, triggerTokens } = contextBudget(window, options.generationReserveTokens);
   const limiter = modelCallLimitMiddleware({ runLimit, exitBehavior: 'end' });
   const beforeModel = limiter.beforeModel!;
   const checkBudget = typeof beforeModel === 'function' ? beforeModel : beforeModel.hook;

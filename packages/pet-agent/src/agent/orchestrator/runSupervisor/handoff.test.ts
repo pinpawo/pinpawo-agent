@@ -2,6 +2,7 @@ import { isDelegationBriefingMessage, materializeDelegation } from '../delegatio
 import { readDelegationDeliveries, readCapabilityExecutions, readCapabilityExecutionPairs } from '../executionMessages';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { AIMessage, HumanMessage, RemoveMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { Command, MemorySaver } from '@langchain/langgraph';
@@ -17,6 +18,7 @@ import { AuthorizationPolicies, ReviewPolicies } from '../../../autoReview/revie
 
 import {
   ENTRY_ROUTING_LANE,
+  getAgentMessageDelegationScope,
   getAgentMessageMetadata,
   getAgentMessageLane,
   markToolResultAttachment,
@@ -125,21 +127,46 @@ function assertInspectionHistory(messages: readonly BaseMessage[], inspection: R
     || (ToolMessage.isInstance(message) && message.tool_call_id === 'inspect-hunk')
     || (AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'inspect-hunk')));
   if (!visible) {
-    assert.deepEqual(records, []);
+    assert.equal(records.length, 0, 'Unexpected private inspection evidence');
     return;
   }
   assert.equal(records.length, 3);
   const [request, receipt, attachment] = records;
   assert.ok(AIMessage.isInstance(request) && ToolMessage.isInstance(receipt));
-  assert.deepEqual(request.tool_calls, inspection.call.tool_calls);
+  assert.ok(isDeepStrictEqual(request.tool_calls, inspection.call.tool_calls), 'Private inspection call differs from the fixture');
   assert.equal(receipt.tool_call_id, 'inspect-hunk');
   assert.equal(receipt.name, 'inspect_patch');
-  assert.equal(receipt.text, inspection.marker);
+  assert.ok(receipt.text === inspection.marker, 'Private inspection receipt differs from the fixture');
   assert.equal(messages.indexOf(receipt), messages.indexOf(request) + 1);
   assert.equal(messages.indexOf(attachment), messages.indexOf(receipt) + 1);
   assert.ok(HumanMessage.isInstance(attachment));
-  assert.deepEqual(attachment.content, inspection.attachment.content);
+  assert.ok(isDeepStrictEqual(attachment.content, inspection.attachment.content), 'Private inspection attachment differs from the fixture');
   assert.equal(getAgentMessageMetadata(attachment).toolResultAttachmentCallId, receipt.tool_call_id);
+}
+
+function firstWorkerInput(worker: ScriptedModel, settled: ReturnType<typeof readCapabilityExecutions>[number]) {
+  const scope = settled.result.delivery?.scope;
+  assert.ok(scope);
+  assert.equal(scope.delegationId, settled.execution.delegationId);
+  const input = worker.modelTurns.find(messages => messages.some(message => {
+    if (!isDelegationBriefingMessage(message)) return false;
+    const { runId, taskId, delegationId } = getAgentMessageMetadata(message);
+    return runId === scope.runId && taskId === scope.taskId && delegationId === scope.delegationId;
+  }));
+  assert.ok(input, `Missing Worker request for item ${settled.execution.workItemId}, delegation ${scope.delegationId}`);
+  return input;
+}
+
+function workerHistoryEvidence(worker: ScriptedModel, records: ReturnType<typeof readCapabilityExecutions>) {
+  return records.map(record => {
+    const privateMessages = firstWorkerInput(worker, record).filter(message => getAgentMessageDelegationScope(message));
+    return {
+      toolCallId: record.call.id, workItemId: record.execution.workItemId, delegationId: record.execution.delegationId,
+      inheritedFrom: privateMessages.length ? getAgentMessageDelegationScope(privateMessages[0])?.delegationId : null,
+      privateReceipts: privateMessages.filter(ToolMessage.isInstance).length,
+      linkedAttachments: privateMessages.filter(message => getAgentMessageMetadata(message).toolResultAttachmentCallId).length,
+    };
+  });
 }
 function setup(checkpointer = new MemorySaver(), delegationArgs: { briefing?: string } = {}) {
   const supervisor = new ScriptedModel([
@@ -475,7 +502,7 @@ test('Capability interrupt resumes the same pending tool call through a rebuilt 
     && message.name === 'delegate_capability').length, 1);
 });
 
-test('retrying an incomplete Plan item restores its private Worker tool exchange only to that item', async () => {
+test('retrying an incomplete Plan item restores its private Worker tool exchange only to that item', async t => {
   const goal = 'Patch the defect, run its regression test and inspect the release notes.';
   const patch = { capability: 'general', objective: 'Patch the defect and run its regression test.' };
   const followUp = { capability: 'general', objective: 'Inspect the release notes.' };
@@ -527,15 +554,20 @@ test('retrying an incomplete Plan item restores its private Worker tool exchange
     materializeDelegation({ userRequest: goal, task: patch.objective, briefing: '' }).text,
     materializeDelegation({ userRequest: goal, task: followUp.objective, briefing: '' }).text,
   ]);
-  for (const retry of [executor.inputs[2], executor.inputs[3]]) {
+  assertInspectionHistory(firstWorkerInput(executor, executions[0]), inspection, false);
+  for (const [previous, current] of [[executions[0], executions[1]], [executions[1], executions[2]]]) {
+    const retry = firstWorkerInput(executor, current);
     assertInspectionHistory(retry, inspection, true);
+    const previousScope = previous.result.delivery!.scope;
+    assertInspectionHistory(queryAgentMessages(retry).delegation(previousScope).select().messages, inspection, true);
     assert.ok(retry.some(message => ToolMessage.isInstance(message) && message.tool_call_id === 'attempt-1'
       && JSON.parse(message.text).delivery?.text === partial));
   }
   assert.equal(inspection.count(), 1);
-  for (const messages of [executor.inputs[4], ...supervisor.modelTurns, queryAgentMessages(output.messages).main().select().messages]) {
+  for (const messages of [firstWorkerInput(executor, executions[3]), ...supervisor.modelTurns, queryAgentMessages(output.messages).main().select().messages]) {
     assertInspectionHistory(messages, inspection, false);
   }
+  t.diagnostic(JSON.stringify({ scenario: 'plan', attempts: workerHistoryEvidence(executor, executions) }));
 });
 
 test('a third delegation restores the new private tool exchange after the Worker removes the inherited one', async () => {
@@ -577,7 +609,7 @@ test('a third delegation restores the new private tool exchange after the Worker
   assert.equal(inspection.count(), 1);
 });
 
-test('the Root executor reuses private evidence for the same independent item and isolates a fresh submission', async () => {
+test('the Root executor reuses private evidence for the same independent item and isolates a fresh submission', async t => {
   const inspection = privateInspection();
   const parked = { runId: 'old-run', goal: 'Complete the release.', plan: [
     { id: 'publish', capability: 'general', objective: 'Publish the release.', status: 'pending' as const },
@@ -620,12 +652,15 @@ test('the Root executor reuses private evidence for the same independent item an
   assert.equal(second.workItemId, first.workItemId);
   assert.notEqual(second.delegationId, first.delegationId);
   assert.notEqual(fresh.workItemId, first.workItemId);
-  assertInspectionHistory(executor.inputs[2], inspection, true);
+  const retryInput = firstWorkerInput(executor, records[1]);
+  assertInspectionHistory(retryInput, inspection, true);
+  assertInspectionHistory(queryAgentMessages(retryInput).delegation(firstScope).select().messages, inspection, true);
   assert.equal(inspection.count(), 1);
-  for (const history of [executor.inputs[3], ...supervisor.modelTurns, queryAgentMessages(output.messages).main().select().messages]) {
+  for (const history of [firstWorkerInput(executor, records[2]), ...supervisor.modelTurns, queryAgentMessages(output.messages).main().select().messages]) {
     assertInspectionHistory(history, inspection, false);
   }
   assert.deepEqual(output.runSupervisorState, parked);
+  t.diagnostic(JSON.stringify({ scenario: 'independent-native-root', attempts: workerHistoryEvidence(executor, records) }));
 });
 
 test('missing delivery checkpoints an error result, leaves the plan untouched and lets Supervisor retry', async () => {

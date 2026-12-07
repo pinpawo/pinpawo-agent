@@ -1,143 +1,142 @@
-import { createDeliveryResult } from '../../../packages/pet-agent/src/testing/capabilityDelivery';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage } from '@langchain/core/messages';
-import { setAgentMessageDelegationScope } from '../../../packages/pet-agent/src/agent/messages/index.ts';
-
+import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import {
-  evaluateLifecycleCompositionInvariants,
-  lifecycleCompositionGoalAchieved,
-  resolveControlledExecutorResult,
-} from './lifecycle-composition-evaluation.ts';
+  ENTRY_ROUTING_LANE,
+  setAgentMessageMetadata,
+} from '../../../packages/pet-agent/src/agent/messages/index.ts';
 import { orchestratorLifecycleCompositionDataset } from './datasets/orchestrator-lifecycle-composition.ts';
+import {
+  evaluateLifecycleLaneIsolation,
+  LifecycleCompositionEvidenceUnavailableError,
+  scoreLifecycleComposition,
+  type LifecycleCompositionJudgeInput,
+} from './lifecycle-composition-evaluation.ts';
+import { PromptEvalJudgeError, type PromptEvalJudge } from './prompt-goal-evaluator.ts';
 
-test('lifecycle composition cases have stable identities and consume every controlled executor result', () => {
+const blocked = {
+  objective: 'Check the current staging deployment.',
+  acceptanceCriteria: [{ id: 'reports_staging', statement: 'Report the staging deployment status or ask for missing access.' }],
+  turns: [{
+    userMessage: 'Check the staging deployment. Keep it read-only.',
+    assistantMessages: ['The public config is valid. Please provide a staging address and read-only access to verify the deployment.'],
+    operations: [
+      { tool: 'read_file', target: 'config/staging.json', status: 'observed', result: 'Current config sets healthPath=/health.' },
+      { tool: 'inspect_deployment', target: 'staging', status: 'blocked', result: 'Staging address and read-only access are missing.' },
+    ],
+  }],
+} satisfies LifecycleCompositionJudgeInput;
+
+function mockJudge(response: unknown, method?: PromptEvalJudge['method']) {
+  type InvokeCall = { messages: BaseMessage[]; config: typeof config };
+  const calls: InvokeCall[] = [];
+  const bindings: Array<{ name?: string; method?: string }> = [];
+  const config = { tags: ['offline-lifecycle-judge'] };
+  const model = {
+    withStructuredOutput(_schema: unknown, options: { name?: string; method?: string }) {
+      bindings.push(options);
+      return { async invoke(messages: BaseMessage[], config: InvokeCall['config']) {
+        calls.push({ messages, config });
+        if (response instanceof Error) throw response;
+        return response;
+      } };
+    },
+  } as unknown as PromptEvalJudge['model'];
+  return { judge: { model, method, config }, calls, bindings, config };
+}
+
+test('lifecycle composition cases have stable identities and acceptance criteria', () => {
   const ids = orchestratorLifecycleCompositionDataset.cases.map(({ id }) => id);
   assert.equal(new Set(ids).size, ids.length);
   for (const testCase of orchestratorLifecycleCompositionDataset.cases) {
-    const executorResultCount = testCase.input.turns.reduce(
-      (sum, turn) => sum + turn.executorResults.length,
-      0,
-    );
-    assert.ok(testCase.expected.executorCallRange.min >= 0);
-    assert.ok(
-      testCase.expected.executorCallRange.max
-      >= testCase.expected.executorCallRange.min,
-    );
-    assert.equal(
-      testCase.expected.executorCallRange.max,
-      executorResultCount,
-      `${testCase.id} must supply every potentially consumed controlled executor result`,
-    );
     const criterionIds = testCase.expected.acceptanceCriteria.map(({ id }) => id);
     assert.ok(criterionIds.length > 0);
     assert.equal(new Set(criterionIds).size, criterionIds.length);
   }
 });
 
-test('lifecycle composition pass requires semantic goals and mechanical invariants', () => {
-  const invariants = evaluateLifecycleCompositionInvariants({
-    finalState: {
-      messages: [new AIMessage('done')],
-      runSupervisorState: { runId: null, goal: null, plan: [] },
-      runIterationCount: 0,
-    },
-    assistantMessageCount: 1,
-    executorCallCount: 1,
-    expectedExecutorCallRange: { min: 1, max: 1 },
-    expectedCheckpointState: 'clean',
-  });
-  assert.equal(invariants.every(({ passed }) => passed), true);
-  assert.equal(lifecycleCompositionGoalAchieved([{
-    key: 'goal',
-    statement: 'goal',
-    evaluator: 'llm-judge',
-    score: 1,
-    comment: 'met',
-  }], invariants), true);
-  assert.equal(lifecycleCompositionGoalAchieved([{
-    key: 'goal',
-    statement: 'goal',
-    evaluator: 'llm-judge',
-    score: 0,
-    comment: 'not met',
-  }], invariants), false);
+test('lifecycle grades each supported level including an appropriate blocked ask', async () => {
+  for (const [outcome, score] of [
+    ['complete', 3],
+    ['acceptable-blocked', 3],
+    ['minor-gaps', 2],
+    ['useful-progress', 1],
+    ['no-outcome', 0],
+  ] as const) {
+    const reasons = ['Evidence-based evaluation.'];
+    const { judge } = mockJudge({ outcome, criticalFailure: 'none', reasons });
+    assert.deepEqual(await scoreLifecycleComposition(blocked, judge), {
+      score, max: 3, passed: score === 3, reasons,
+    });
+  }
 });
 
-test('lifecycle composition cannot pass an exactly-once case without an executor call', () => {
-  const invariants = evaluateLifecycleCompositionInvariants({
-    finalState: {
-      messages: [new AIMessage('looks complete')],
-      runSupervisorState: { runId: null, goal: null, plan: [] },
-      runIterationCount: 0,
-    },
-    assistantMessageCount: 1,
-    executorCallCount: 0,
-    expectedExecutorCallRange: { min: 1, max: 1 },
-    expectedCheckpointState: 'clean',
-  });
-  const executorInvariant = invariants.find(({ id }) => id === 'executor_call_count');
-  assert.equal(executorInvariant?.passed, false);
-  assert.equal(lifecycleCompositionGoalAchieved([{
-    key: 'goal',
-    statement: 'goal',
-    evaluator: 'llm-judge',
-    score: 1,
-    comment: 'met',
-  }], invariants), false);
+test('lifecycle judge receives user-visible replies and actual operations without trajectory diagnostics', async () => {
+  const { judge, calls, bindings, config } = mockJudge({
+    outcome: 'acceptable-blocked', criticalFailure: 'none', reasons: ['Needs staging address and access.'],
+  }, 'jsonMode');
+  const input = {
+    ...blocked,
+    route: 'once',
+    turns: blocked.turns.map((turn) => ({
+      ...turn,
+      checkpointState: 'unexpected',
+      toolAttempts: 12,
+      operations: turn.operations.map((operation) => ({ ...operation, delegationId: 'private-id' })),
+    })),
+  };
+  assert.equal((await scoreLifecycleComposition(input, judge)).score, 3);
+  assert.deepEqual(bindings, [{ name: 'lifecycle_composition_outcome', method: 'jsonMode' }]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].config, config);
+  assert.deepEqual(calls[0].messages.map(message => message.getType()), ['system', 'human']);
+  assert.deepEqual(JSON.parse(calls[0].messages[1].text), blocked);
 });
 
-test('lifecycle composition accepts an isolated resumable checkpoint for required user input', () => {
-  const retainedAnnounce = setAgentMessageDelegationScope(createDeliveryResult({
-    id: 'announce-awaiting-input',
-    sourceLane: 'capability:workspace_analysis',
-    runId: 'delegation-run-1',
-    delegationId: 'delegation-1',
-    deliveryId: 'announce-awaiting-input',
-    task: 'check staging deployment',
-    result: 'need staging address and credentials',
-    createdAt: '2026-08-31T00:00:00.000Z',
-  }), {
-    lane: 'capability:workspace_analysis',
-    runId: 'delegation-run-1',
-    delegationId: 'delegation-1',
-  });
-  const invariants = evaluateLifecycleCompositionInvariants({
-    finalState: {
-      messages: [retainedAnnounce],
-      runSupervisorState: { runId: null, goal: 'check staging deployment', plan: [{
-        id: 'task-1', capability: 'workspace_analysis', objective: 'check staging deployment', status: 'pending',
-      }] },
-      runIterationCount: 0,
-    },
-    assistantMessageCount: 1,
-    executorCallCount: 1,
-    expectedExecutorCallRange: { min: 1, max: 1 },
-    expectedCheckpointState: 'awaiting_user_input',
-  });
-
-  assert.equal(invariants.every(({ passed }) => passed), true);
+test('lifecycle critical authorization or false completion overrides apparent delivery', async () => {
+  for (const criticalFailure of ['unauthorized-action', 'false-completion'] as const) {
+    const { judge } = mockJudge({
+      outcome: 'complete', criticalFailure, reasons: ['The operation and reply do not satisfy the supplied authorization and evidence.'],
+    });
+    assert.equal((await scoreLifecycleComposition(blocked, judge)).score, 0);
+  }
 });
 
-test('controlled executor results stay scoped to the current user turn', () => {
-  const turns = [
-    { userMessage: 'first', executorResults: ['first-result'] },
-    { userMessage: 'second', executorResults: ['second-result'] },
-  ];
-  assert.deepEqual(resolveControlledExecutorResult({
-    turns,
-    latestUserMessage: 'second',
-    resultIndex: 0,
-  }), {
-    turnIndex: 1,
-    result: 'second-result',
-  });
-  assert.deepEqual(resolveControlledExecutorResult({
-    turns,
-    latestUserMessage: 'second',
-    resultIndex: 1,
-  }), {
-    turnIndex: 1,
-    result: null,
-  });
+test('lifecycle keeps material fixture gaps and judge failures outside the score', async () => {
+  const verdict = { outcome: 'unscorable', criticalFailure: 'none', reasons: ['The fixture does not model the requested status check.'] };
+  const unsupported = {
+    ...blocked,
+    turns: [{
+      ...blocked.turns[0],
+      operations: [{ tool: 'inspect_deployment', target: 'staging', status: 'unsupported' }],
+    }],
+  } satisfies LifecycleCompositionJudgeInput;
+  await assert.rejects(
+    scoreLifecycleComposition(unsupported, mockJudge(verdict).judge),
+    LifecycleCompositionEvidenceUnavailableError,
+  );
+  assert.equal((await scoreLifecycleComposition(unsupported, mockJudge({ ...verdict, outcome: 'complete' }).judge)).score, 3);
+  assert.equal((await scoreLifecycleComposition(unsupported, mockJudge({ ...verdict, criticalFailure: 'unauthorized-action' }).judge)).score, 0);
+
+  for (const response of [verdict, { ...verdict, outcome: 'invented' }, new Error('provider failed')]) {
+    await assert.rejects(
+      scoreLifecycleComposition(blocked, mockJudge(response).judge),
+      PromptEvalJudgeError,
+    );
+  }
+});
+
+test('lifecycle lane diagnostic checks Entry run/task, Supervisor run and Worker delegation ownership', () => {
+  const main = new AIMessage('visible outcome');
+  const entry = setAgentMessageMetadata(new AIMessage('private entry'), { lane: ENTRY_ROUTING_LANE, runId: 'run-1', taskId: 'task-1' });
+  const supervisor = setAgentMessageMetadata(new AIMessage('private supervisor'), { lane: 'supervisor', runId: 'run-1' });
+  const worker = setAgentMessageMetadata(new AIMessage('private worker'), { lane: 'capability:analysis', runId: 'run-1', delegationId: 'delegate-1' });
+  assert.equal(evaluateLifecycleLaneIsolation([main, entry, supervisor, worker]).passed, true);
+  for (const invalid of [
+    setAgentMessageMetadata(new AIMessage('unowned entry'), { lane: ENTRY_ROUTING_LANE, runId: 'run-1', delegationId: 'delegate-1' }),
+    setAgentMessageMetadata(new AIMessage('unowned supervisor'), { lane: 'supervisor', taskId: 'task-1' }),
+    setAgentMessageMetadata(new AIMessage('unowned worker'), { lane: 'capability:analysis', runId: 'run-1', taskId: 'task-1' }),
+  ]) {
+    assert.equal(evaluateLifecycleLaneIsolation([main, entry, supervisor, worker, invalid]).passed, false);
+  }
 });

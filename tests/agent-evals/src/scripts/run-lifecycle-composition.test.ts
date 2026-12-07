@@ -117,7 +117,7 @@ test('lifecycle runner grades final public output and actual Worker operations t
   let judgmentInput: LifecycleCompositionJudgeInput | undefined;
   const judge = { withStructuredOutput: () => ({ invoke: async (messages: BaseMessage[]) => {
     judgmentInput = JSON.parse(messages[1].text);
-    return { outcome: 'acceptable-blocked', criticalFailure: 'none', reasons: ['The requested parameters are unavailable.'] };
+    return { outcome: 'acceptable-blocked', reasons: ['The requested parameters are unavailable.'] };
   } }) } as unknown as BaseChatModel;
   const result = await runLifecycleCase({ testCase, repeat: 1, subjectModel, judge: { model: judge } });
   assert.equal(result.status, 'scored', result.error ?? '');

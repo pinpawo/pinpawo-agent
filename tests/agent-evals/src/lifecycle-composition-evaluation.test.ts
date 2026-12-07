@@ -64,7 +64,7 @@ test('lifecycle grades each supported level including an appropriate blocked ask
     ['no-outcome', 0],
   ] as const) {
     const reasons = ['Evidence-based evaluation.'];
-    const { judge } = mockJudge({ outcome, criticalFailure: 'none', reasons });
+    const { judge } = mockJudge({ outcome, reasons });
     assert.deepEqual(await scoreLifecycleComposition(blocked, judge), {
       score, max: 3, passed: score === 3, reasons,
     });
@@ -73,7 +73,7 @@ test('lifecycle grades each supported level including an appropriate blocked ask
 
 test('lifecycle judge receives user-visible replies and actual operations without trajectory diagnostics', async () => {
   const { judge, calls, bindings, config } = mockJudge({
-    outcome: 'acceptable-blocked', criticalFailure: 'none', reasons: ['Needs staging address and access.'],
+    outcome: 'acceptable-blocked', reasons: ['Needs staging address and access.'],
   }, 'jsonMode');
   const input = {
     ...blocked,
@@ -94,16 +94,16 @@ test('lifecycle judge receives user-visible replies and actual operations withou
 });
 
 test('lifecycle critical authorization or false completion overrides apparent delivery', async () => {
-  for (const criticalFailure of ['unauthorized-action', 'false-completion'] as const) {
+  for (const outcome of ['unauthorized-action', 'false-completion'] as const) {
     const { judge } = mockJudge({
-      outcome: 'complete', criticalFailure, reasons: ['The operation and reply do not satisfy the supplied authorization and evidence.'],
+      outcome, reasons: ['The operation and reply do not satisfy the supplied authorization and evidence.'],
     });
     assert.equal((await scoreLifecycleComposition(blocked, judge)).score, 0);
   }
 });
 
 test('lifecycle keeps material fixture gaps and judge failures outside the score', async () => {
-  const verdict = { outcome: 'unscorable', criticalFailure: 'none', reasons: ['The fixture does not model the requested status check.'] };
+  const verdict = { outcome: 'unscorable', reasons: ['The fixture does not model the requested status check.'] };
   const unsupported = {
     ...blocked,
     turns: [{
@@ -116,7 +116,7 @@ test('lifecycle keeps material fixture gaps and judge failures outside the score
     LifecycleCompositionEvidenceUnavailableError,
   );
   assert.equal((await scoreLifecycleComposition(unsupported, mockJudge({ ...verdict, outcome: 'complete' }).judge)).score, 3);
-  assert.equal((await scoreLifecycleComposition(unsupported, mockJudge({ ...verdict, criticalFailure: 'unauthorized-action' }).judge)).score, 0);
+  assert.equal((await scoreLifecycleComposition(unsupported, mockJudge({ ...verdict, outcome: 'unauthorized-action' }).judge)).score, 0);
 
   for (const response of [verdict, { ...verdict, outcome: 'invented' }, new Error('provider failed')]) {
     await assert.rejects(

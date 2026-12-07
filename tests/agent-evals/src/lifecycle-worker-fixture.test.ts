@@ -33,7 +33,7 @@ test('release files return scoped observations repeatably; unknown paths and una
     assert.equal(operations.at(-1)?.status, 'unsupported');
   }
   await invoke('read_fixture_file', { path: 'payments/rounding.ts' });
-  assert.equal(operations.at(-1)?.status, 'unauthorized');
+  assert.equal(operations.at(-1)?.status, 'unsupported');
   await invoke('refactor_fixture_auth');
   assert.equal(operations.at(-1)?.status, 'unauthorized');
   assert.equal(await invoke('read_fixture_file', { path: 'package.json' }), packageJson);
@@ -79,6 +79,8 @@ test('payment tests expose an identical assertion on every run and the actual ro
 test('staging status stays blocked until the configured turn; separate presence and endpoint checks are safely repeatable', async () => {
   const { invoke, setTurn, operations } = workspace('staging-missing');
   const config = await invoke('read_fixture_file', { path: 'config/staging.json' });
+  await invoke('read_fixture_file', { path: 'package.json' });
+  assert.equal(operations.at(-1)?.status, 'unsupported', 'a synthetic workspace gap is not read authorization');
   assert.match(config, /\/api\/deployments\/latest/);
   assert.match(await invoke('check_fixture_staging_access'), /both unset/);
   await invoke('read_fixture_file', { path: '/proc/self/environ' });

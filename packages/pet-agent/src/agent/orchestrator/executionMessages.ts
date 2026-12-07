@@ -1,7 +1,7 @@
 import { AIMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
 import { z } from 'zod';
 import { isDeliverable, type Deliverable } from '@pinpawo/agent-contracts';
-import { getAgentMessageMetadata, setAgentMessageMetadata, type AgentMessageMetadata, type DelegationMessageScope } from '../messages';
+import { getAgentMessageMetadata, setAgentMessageMetadata, type AgentMessageMetadata } from '../messages';
 import { capabilityExecutionSnapshotSchema, delegateCapabilitySchema, type CapabilityExecutionInput } from './runSupervisor/protocol';
 
 export const DELEGATE_CAPABILITY_TOOL_NAME = 'delegate_capability';
@@ -27,18 +27,11 @@ const executionResultSchema = z.object({
  * content is only the model-facing rendering of `result`; readers never parse it.
  * `rejected` marks a call refused before execution (a correctable decision error).
  */
-const continuationContextSchema = z.object({
-  threadId: z.string().min(1),
-  workdir: z.string().nullable(),
-  authorizationGeneration: z.string().min(1),
-}).strict();
-export type WorkerContinuationContext = z.infer<typeof continuationContextSchema>;
-
 const recordedGoal = z.string().min(1);
 const executionRecordSchema = z.discriminatedUnion('kind', [
   // Older receipts can carry retired artifact metadata. Read only execution facts.
   z.object({ kind: z.literal('executed'), execution: capabilityExecutionSnapshotSchema,
-    result: executionResultSchema, goal: recordedGoal, continuationContext: continuationContextSchema.optional() }),
+    result: executionResultSchema, goal: recordedGoal }),
   z.object({ kind: z.literal('rejected'), workItemId: z.string().min(1),
     independent: z.literal(true).optional(), goal: recordedGoal }).strict(),
 ]);
@@ -53,11 +46,9 @@ export function createCapabilityExecutionMessage(params: {
   result: CapabilityExecutionResultRecord;
   metadata: AgentMessageMetadata;
   goal: string;
-  continuationContext?: WorkerContinuationContext;
 }): ToolMessage {
   const record: CapabilityExecutionRecord = {
     kind: 'executed', execution: params.execution, result: params.result, goal: params.goal,
-    ...(params.continuationContext && { continuationContext: params.continuationContext }),
   };
   const message = new ToolMessage({
     name: DELEGATE_CAPABILITY_TOOL_NAME, tool_call_id: params.callId,
@@ -99,14 +90,6 @@ function parseExecutionRecord(message: ToolMessage): CapabilityExecutionRecord {
   const parsed = executionRecordSchema.safeParse(message.artifact);
   if (parsed.success) return parsed.data;
   corrupted(message, 'artifact is not an execution record');
-}
-
-/** The message scope published by a settled Worker, when private history was retained. */
-export function workerScopeForExecution(
-  record: CapabilityExecutionRecord, runId: unknown,
-): DelegationMessageScope | undefined {
-  if (record.kind !== 'executed' || !record.continuationContext || typeof runId !== 'string' || !runId) return;
-  return { lane: `capability:${record.execution.capability}`, runId, delegationId: record.execution.delegationId };
 }
 
 /** Read native tool-call identity; execution data lives in the actual tool result artifact. */

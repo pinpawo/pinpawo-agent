@@ -186,11 +186,13 @@ because preparation, execution, and reporting belong to one workspace boundary.
 
    The version 3 report under `.eval-results/` records both runtime and harness
    revisions, model profiles, tool attempts, settled work and delegation IDs,
-   evidence, private-pair diagnostics, and token usage. Routes, counts, and
-   message ownership do not contribute to the outcome score. The existing Root
-   handoff regressions test that same-item Plan and Independent continuations
-   receive native private tool pairs and linked attachments, and that fresh
-   work does not. This revision has no public Entry route for independent work.
+   evidence, and token usage. Each model request records the native IDs of
+   fixture tool calls and paired results actually present in its input. Compare
+   the first Worker request for each delegation with the settled work item ID
+   to inspect context reuse across attempts. Worker exchanges stay in the
+   `executeWorker` child checkpoint. Root visibility and model-input diagnostics
+   are reported separately from the outcome score. This revision has no public
+   Entry route for independent work.
 
    The historical V2 results below used a positional Worker fixture and strict
    pass/fail gates. Their scores are separate from version 3 outcome scores.

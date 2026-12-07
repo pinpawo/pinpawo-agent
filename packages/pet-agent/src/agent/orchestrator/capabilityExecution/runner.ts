@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { BaseMessage } from '@langchain/core/messages';
 import { hasOnlyKeys, isJsonObject, parseDeliverables, type Deliverable } from '@pinpawo/agent-contracts';
 import { createSubagent } from '../../../subagent/createSubagent';
 import { getAgentRuntimeContext } from '../../../runtime/context';
@@ -15,7 +16,7 @@ import { readMessageToolCallIds } from '../../../utils/messages';
 import { collectToolkitOperations, resolveToolkitExecution } from '../subagentDispatch';
 import { emitRuntimeEventToStreamWriter } from '../../../utils/streamWriterEvents';
 import { createToolAuthorizationRecorder } from '../runtime/authorization';
-import { collectWorkerToolHistory, projectWorkerToolHistory } from './continuation';
+import { collectWorkerToolHistory, projectWorkerToolHistory, runWorkerWithHistory } from './continuation';
 import { CAPABILITY_SUBAGENT_MAX_ITERATIONS } from '../runtime/constants';
 import { readThreadId } from '../runtime/config';
 import type {
@@ -37,10 +38,11 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     subagentGenerationReserveTokens,
   } = options;
 
-  return async function executeCapability(
+  async function execute(
     input: CapabilityExecutionInput,
     context: CapabilityExecutionContext,
-  ): Promise<CapabilityExecutionResult> {
+    previousHistory: BaseMessage[],
+  ) {
     const { runnableConfig, review } = context;
     const { workdir } = getAgentRuntimeContext(runnableConfig);
     const threadId = readThreadId(runnableConfig);
@@ -77,7 +79,6 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     const publicCallIds = new Set(publicInput.messages.flatMap(readMessageToolCallIds));
     const publicMessageIds = new Set(publicInput.messages.map(message => message.id));
     // Never combine exchanges whose protocol or message IDs also occur in Root.
-    const previousHistory = input.previousScope ? historyQuery.delegation(input.previousScope).select().messages : [];
     const previousMessages = previousHistory.some(message =>
       publicMessageIds.has(message.id) || readMessageToolCallIds(message).some(id => publicCallIds.has(id)))
       ? [] : projectWorkerToolHistory(previousHistory) ?? [];
@@ -165,11 +166,8 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     let result = await runSubagent(subagentInput);
     const signal = runnableConfig?.signal;
     signal?.throwIfAborted();
-    const previousIds = new Set(previousMessages.map(message => message.id));
-    const privateMessages = threadId && !result.reviewDecision
-      ? collectWorkerToolHistory(result.messages, [
-          ...input.history.filter(message => !previousIds.has(message.id)), delegationBriefing,
-        ])
+    const privateMessages = input.worker && !result.reviewDecision
+      ? collectWorkerToolHistory(result.messages, publicInput.messages)
       : undefined;
     const deliverables = new Map<string, Deliverable>();
     for (const toolkit of usedResolvedToolkitExecution.toolkits) {
@@ -218,15 +216,27 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       task: delegation.task,
       text: output,
     } : null;
-    return {
+    const execution: CapabilityExecutionResult = {
       status: delivery ? 'returned' : 'missing_deliverable',
       ...(result.reviewDecision ? { reviewDecision: result.reviewDecision } : {}),
       delivery,
       deliverables: [...deliverables.values()],
-      ...(privateMessages && { privateMessages }),
       tokenUsage: result.tokenUsage ?? null,
       ...(result.initialInputTokens !== undefined ? { initialInputTokens: result.initialInputTokens } : {}),
       toolAuthorizations: [...authorizationRecorder.active],
     };
+    return { result: execution, privateMessages };
+  }
+
+  return async function executeCapability(
+    input: CapabilityExecutionInput, context: CapabilityExecutionContext,
+  ): Promise<CapabilityExecutionResult> {
+    if (!input.worker) return (await execute(input, context, [])).result;
+    const { workdir } = getAgentRuntimeContext(context.runnableConfig);
+    const key = JSON.stringify([
+      input.worker.workItemId, input.capability.capability.name, workdir ?? null, input.worker.authorizationGeneration,
+    ]);
+    return runWorkerWithHistory(key, context.runnableConfig, (history, runnableConfig) =>
+      execute(input, { ...context, runnableConfig }, history));
   };
 }

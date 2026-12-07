@@ -69,7 +69,9 @@ test('main tool calls reach the conversation as messages and settle, including c
 
 test('Capability progress uses committed child messages and native tool events', async () => {
   const child = ['capability:invocation'];
+  const worker = ['capability', 'executeWorker:attempt'];
   const toolkit = [...child, 'tools:step'];
+  const workerTools = [...worker, 'tools:step'];
   const previous = new AIMessage({ id: 'old-child', content: 'Previous output' });
   const first = new AIMessage({ id: 'first-child', content: [
     { type: 'reasoning', reasoning: 'Private thought' }, { type: 'text', text: 'Observed.' },
@@ -82,20 +84,32 @@ test('Capability progress uses committed child messages and native tool events',
     yield [toolkit, 'tools', { event: 'on_tool_start', ...operation }];
     yield [child, 'updates', { model_request: { messages: [first] } }];
     yield [child, 'updates', { middleware: { messages: [previous, first] } }];
-    yield [child, 'updates', { model_request: { messages: [previous] }, __metadata__: { cached: true } }];
-    yield [['runSupervisor:root', 'tools:private'], 'tools', { event: 'on_tool_end', name: 'internal' }];
+    yield [child, 'updates', { executeWorker: { messages: [previous] } }];
+    yield [worker, 'values', { messages: [previous] }];
+    yield [worker, 'updates', { model_request: { messages: [previous] }, __metadata__: { cached: true } }];
+    for (const other of [toolkit, workerTools, ['capability'], [...child, 'executeWorker:attempt'], ['runSupervisor:root', 'executeWorker:attempt']]) {
+      yield [other, 'updates', { model_request: { messages: [previous] } }];
+    }
+    for (const other of [worker, ['capability', 'tools:private'], ['runSupervisor:root', 'tools:private']]) {
+      yield [other, 'tools', { event: 'on_tool_end', name: 'internal' }];
+    }
     yield [toolkit, 'tools', { event: 'on_tool_end', ...operation, output: 'ok' }];
-    yield [child, 'updates', { model_request: { messages: [second] } }];
-    yield [toolkit, 'tools', { event: 'on_tool_error', ...operation, error: new Error('ordinary failure') }];
-    yield [toolkit, 'tools', { event: 'on_tool_error', ...operation, error: pause }];
+    yield [workerTools, 'tools', { event: 'on_tool_start', ...operation }];
+    yield [[...workerTools, 'toolkit:child', 'tools:lookup'], 'tools',
+      { event: 'on_tool_end', name: 'nested_lookup', toolCallId: 'lookup-1', output: 'ok' }];
+    yield [worker, 'updates', { model_request: { messages: [second] } }];
+    yield [workerTools, 'tools', { event: 'on_tool_error', ...operation, error: new Error('ordinary failure') }];
+    yield [workerTools, 'tools', { event: 'on_tool_error', ...operation, error: pause }];
     yield [child, 'updates', { __interrupt__: pause.interrupts }];
     yield [[], 'updates', { __interrupt__: pause.interrupts }];
   }
   const { events, tools, result } = await observe(chunks());
-  assert.deepEqual(tools.map(e => e.event),
-    ['on_tool_start', 'on_tool_end', 'on_tool_error']);
-  assert.deepEqual(events.filter(e => e.type === 'subagent.message.completed').map(e => [e.messageId, e.text]),
-    [['first-child', 'Observed.'], ['second-child', 'Observed.']]);
+  assert.deepEqual(tools.map(e => [e.event, e.name]), [
+    ['on_tool_start', 'probe'], ['on_tool_end', 'probe'], ['on_tool_start', 'probe'],
+    ['on_tool_end', 'nested_lookup'], ['on_tool_error', 'probe'],
+  ]);
+  assert.deepEqual(events.map(e => e.type === 'subagent.message.completed' ? [e.namespace, e.messageId, e.text] : e),
+    [[child, 'first-child', 'Observed.'], [worker, 'second-child', 'Observed.']]);
   assert.deepEqual(result.interrupts, pause.interrupts);
 });
 

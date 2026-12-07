@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
-import { tool } from '@langchain/core/tools';
-import { MemorySaver } from '@langchain/langgraph';
+import { tool, type ToolRuntime } from '@langchain/core/tools';
+import { Command, MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import { buildAgentEventEnvelope, parseAgentServerMessage, type AgentRuntimeEvent } from '@pinpawo/agent-session';
 import {
@@ -14,13 +14,12 @@ import {
   compileAgentRegistry,
   createOrchestratorGraph,
   defineInstructionDocument,
-  mainConversationMessages,
+  markToolResultAttachment,
   readCapabilityExecutions,
   readReplyDeliverables,
   type OrchestratorStateType,
 } from '@pinpawo/pet-agent';
 import { createArtifactsToolkit } from '@pinpawo-toolkit/artifacts';
-import { getAgentMessageDelegationScope } from '../../../../packages/pet-agent/src/agent/messages';
 import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
 import { readArtifactSource, writeArtifactDownload } from '../artifacts/files';
@@ -275,13 +274,20 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
   t.after(() => rm(directory, { recursive: true, force: true }));
   const checkpointPath = join(directory, 'checkpoints.json');
   const privateEvidence = 'worker-only-evidence-b37';
+  const privateFileData = Buffer.from('%PDF-1.5\nworker-only-report-b37').toString('base64');
   const publicDelivery = 'Inspected the report. Its contents need verification.';
   const task = { capability: 'report', objective: 'Inspect the report and verify its contents.' };
   const inspection = call('inspect_report', {}, 'inspect-before-restart');
   let inspections = 0;
-  const inspectReport = tool(() => {
+  const inspectReport = tool((_args, runtime: ToolRuntime) => {
     inspections++;
-    return privateEvidence;
+    return new Command({ update: { messages: [
+      new ToolMessage({ name: 'inspect_report', tool_call_id: runtime.toolCallId!, content: privateEvidence }),
+      markToolResultAttachment(new HumanMessage({
+        id: 'inspected-report-file', content: [{ type: 'file', mimeType: 'application/pdf', data: privateFileData }],
+        response_metadata: { output_version: 'v1' },
+      }), runtime.toolCallId!),
+    ] } });
   }, { name: 'inspect_report', description: 'Inspect the report.', schema: z.object({}) });
   const registry = compileAgentRegistry({
     toolkits: [{ name: 'inspection', description: 'Report inspection.', tools: [{ tool: inspectReport }] }],
@@ -290,20 +296,6 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
   });
   const modelDeps = { ...createTestModelServerDeps(), runtimeConfig: buildHostRuntimeConfig(directory) };
   let retryInput: BaseMessage[] | undefined;
-
-  function assertStoredExchange(messages: BaseMessage[], execution: ReturnType<typeof readCapabilityExecutions>[number]) {
-    const workerExchange = messages.filter(message => AIMessage.isInstance(message)
-      ? message.tool_calls?.some(toolCall => toolCall.name === 'inspect_report')
-      : ToolMessage.isInstance(message) && message.name === 'inspect_report');
-    const [savedCall, savedReceipt] = workerExchange;
-    assert.ok(AIMessage.isInstance(savedCall) && ToolMessage.isInstance(savedReceipt));
-    assert.deepEqual(savedCall.tool_calls, inspection.tool_calls);
-    assert.deepEqual([savedReceipt.tool_call_id, savedReceipt.text], ['inspect-before-restart', privateEvidence]);
-    const scope = {
-      lane: 'capability:report', runId: execution.metadata.runId, delegationId: execution.execution.delegationId,
-    };
-    assert.deepEqual(workerExchange.map(getAgentMessageDelegationScope), [scope, scope]);
-  }
 
   async function run(checkpoint: FileSaver, requestId: string, message: string, reply: string,
     models: AgentChannelSetup['graphConfig']['models']) {
@@ -330,11 +322,11 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
     assert.equal(events.some(event => event.type === 'message.tool_calls'
       && event.toolCalls.some(toolCall => toolCall.name === 'inspect_report')), false);
     const persisted = await createOrchestratorGraph(setup.graphConfig).getState({ configurable: buildAgentGraphConfigurable(setup) });
-    const { messages: canonicalMessages } = persisted.values as OrchestratorStateType;
-    const mainMessages = mainConversationMessages(canonicalMessages);
-    assert.equal(mainMessages.some(message => getAgentMessageDelegationScope(message) !== null), false);
-    assert.equal(JSON.stringify(mainMessages).includes(privateEvidence), false);
-    return { ...state, canonicalMessages, events };
+    const rootState = JSON.stringify(persisted.values);
+    for (const marker of [privateEvidence, privateFileData, 'inspect-before-restart']) {
+      assert.equal(rootState.includes(marker), false, 'Worker tool exchange must stay out of the Root checkpoint');
+    }
+    return { ...state, events };
   }
 
   const before = new FileSaver(checkpointPath);
@@ -348,10 +340,10 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
     ]),
     subagent: new ScriptedModel([inspection, new AIMessage(publicDelivery)]),
   }).finally(() => before.releaseHostWriterLease());
-  const [firstExecution] = readCapabilityExecutions(first.canonicalMessages);
+  const [firstExecution] = readCapabilityExecutions(first.messages);
   assert.ok(firstExecution);
   assert.equal(firstExecution.result.delivery?.text, publicDelivery);
-  assertStoredExchange(first.canonicalMessages, firstExecution);
+  assert.ok(first.events.some(event => event.type === 'operation' && event.operation.source?.toolName === 'inspect_report'));
   assert.equal(JSON.stringify(first.events.filter(event => event.type !== 'operation')).includes(privateEvidence), false);
   const pendingItem = first.currentPlan?.items[0];
   assert.ok(pendingItem);
@@ -386,6 +378,13 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
     ToolMessage.isInstance(message) && message.name === 'inspect_report');
   assert.deepEqual(inheritedReceipts.map(receipt => [receipt.tool_call_id, receipt.text]),
     [['inspect-before-restart', privateEvidence]]);
+  const receiptIndex = retryInput.indexOf(inheritedReceipts[0]);
+  const request = retryInput[receiptIndex - 1];
+  const attachment = retryInput[receiptIndex + 1];
+  assert.ok(AIMessage.isInstance(request) && HumanMessage.isInstance(attachment));
+  assert.deepEqual(request.tool_calls, inspection.tool_calls);
+  assert.equal(attachment.id, 'inspected-report-file');
+  assert.deepEqual(attachment.content, [{ type: 'file', mimeType: 'application/pdf', data: privateFileData }]);
   assert.equal(inspections, 1);
   assert.equal(second.events.some(event => event.type === 'operation' && event.operation.source?.toolName === 'inspect_report'), false);
   assert.equal(JSON.stringify(second.events).includes(privateEvidence), false);
@@ -394,6 +393,13 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
     ['inspect-report', pendingItem.id], ['verify-report', pendingItem.id],
   ]);
   assert.notEqual(executions[0].metadata.runId, executions[1].metadata.runId);
-  assertStoredExchange(second.canonicalMessages, executions[1]);
+  for (const [events, expected] of [[first.events, publicDelivery], [second.events, 'Verified the report.']] as const) {
+    const texts = events.filter(event => event.type === 'subagent.message.completed');
+    assert.deepEqual(texts.map(event => event.text), [expected]);
+    assert.equal(texts[0].namespace.length, 2);
+    assert.equal(texts[0].namespace[0], 'capability');
+    assert.match(texts[0].namespace[1], /^executeWorker:[^:]+$/);
+    assert.equal(JSON.stringify(texts).includes(privateFileData), false);
+  }
   assert.equal(second.currentPlan?.items[0]?.status, 'completed');
 });

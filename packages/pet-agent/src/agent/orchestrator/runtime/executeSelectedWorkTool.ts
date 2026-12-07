@@ -6,53 +6,15 @@ import { identity } from '../runSupervisor/controlContext';
 import type { OrchestratorStateType } from '../state';
 import { createCapabilityExecutor, type CapabilityExecutionOptions } from '../capabilityExecution';
 import { getInvokeOptions, getInvokeRegistry, readThreadId } from './config';
-import {
-  createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME, readCapabilityExecutionPairs,
-  workerScopeForExecution, type WorkerContinuationContext,
-} from '../executionMessages';
+import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME } from '../executionMessages';
 import { createCapabilityCatalog } from '../runSupervisor/capabilityCatalog';
 import { CapabilityUnavailableError } from './capabilityError';
 import { readDelegationHandoff } from './delegationHandoff';
-import { getAgentRuntimeContext } from '../../../runtime/context';
-import { currentSupervisorTask } from '../runSupervisor/state';
-import { reconcileDelegationMessages } from '../../messages';
-
-function workerScopes(
-  state: OrchestratorStateType, work: CapabilityExecutionInput, context: WorkerContinuationContext,
-) {
-  const executions = readCapabilityExecutionPairs(state.messages).flatMap(({ record, metadata }) =>
-    record.kind === 'executed' ? [{ record, metadata }] : []);
-  const latest = new Map(executions.map(execution => [execution.record.execution.workItemId, execution]));
-  const sameContext = (saved: WorkerContinuationContext | undefined) => saved?.threadId === context.threadId
-    && saved.workdir === context.workdir && saved.authorizationGeneration === context.authorizationGeneration;
-  const sameTask = (metadata: { runId?: unknown; taskId?: unknown }) =>
-    metadata.runId === state.runId && metadata.taskId === state.taskId;
-  const plan = state.runSupervisorState;
-  const adopted = plan.runId === state.runId ? currentSupervisorTask(plan) : null;
-
-  const previous = latest.get(work.workItemId);
-  const canContinue = previous && previous.record.execution.capability === work.capability
-    && previous.record.execution.delegationId !== work.delegationId
-    && sameContext(previous.record.continuationContext)
-    && (sameTask(previous.metadata) || (previous.metadata.runId !== state.runId
-      && adopted?.id === work.workItemId && adopted.capability === work.capability));
-  const previousScope = canContinue ? workerScopeForExecution(previous.record, previous.metadata.runId) : undefined;
-
-  const pending = new Map(plan.plan.filter(item => item.status === 'pending').map(item => [item.id, item.capability]));
-  const retiredScopes = executions.flatMap(execution => {
-    const { record, metadata } = execution;
-    const scope = workerScopeForExecution(record, metadata.runId);
-    if (!scope) return [];
-    const { workItemId, capability } = record.execution;
-    if (workItemId !== work.workItemId && latest.get(workItemId) === execution && sameContext(record.continuationContext)
-      && (sameTask(metadata) || pending.get(workItemId) === capability)) return [];
-    return [scope];
-  });
-  return { previousScope, retiredScopes };
-}
 
 /** Root executes the work already selected by Supervisor. */
-export function createExecuteSelectedWorkTool(options: CapabilityExecutionOptions) {
+export function createExecuteSelectedWorkTool(
+  options: CapabilityExecutionOptions & { persistWorkerHistory?: boolean },
+) {
   const executeCapability = createCapabilityExecutor(options);
   return tool(async (_args, runtime: ToolRuntime<OrchestratorStateType, Record<string, unknown>>) => {
     const state = runtime.state;
@@ -76,20 +38,14 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     if (!compiledCapability || !catalog.capabilityNames.includes(input.capability)) {
       throw new CapabilityUnavailableError(work.item.id, work.origin, work.goal);
     }
-    const threadId = readThreadId(runtime.config);
-    const context = threadId ? {
-      threadId,
-      workdir: getAgentRuntimeContext(runtime.config).workdir ?? null,
-      authorizationGeneration: registry.authorizationGeneration,
-    } : undefined;
-    const { previousScope, retiredScopes } = context
-      ? workerScopes(state, input, context) : { previousScope: undefined, retiredScopes: [] };
     const execution = await executeCapability({
       capability: compiledCapability,
       delegation: { id: input.delegationId, runId: state.runId, taskId: state.taskId,
         userRequest: work.goal, task: input.task, briefing: input.briefing },
       history: state.messages,
-      previousScope,
+      ...(options.persistWorkerHistory && readThreadId(runtime.config) ? {
+        worker: { workItemId: input.workItemId, authorizationGeneration: registry.authorizationGeneration },
+      } : {}),
     }, {
       review: {
         authorizations: state.sessionToolAuthorizations.generation === registry.authorizationGeneration
@@ -103,7 +59,6 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
       callId: runtime.toolCallId,
       goal: work.goal,
       execution: input,
-      ...(execution.privateMessages && context && { continuationContext: context }),
       result: { status: execution.status, delivery: execution.delivery,
         ...(execution.deliverables.length ? { deliverables: execution.deliverables } : {}),
         ...(execution.reviewDecision ? { reviewDecision: execution.reviewDecision } : {}) },
@@ -113,15 +68,9 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
         ...(execution.initialInputTokens !== undefined
           ? { capabilityInitialInputTokens: execution.initialInputTokens } : {}) },
     });
-    const privateUpdates = reconcileDelegationMessages({
-      history: state.messages,
-      scope: { lane: `capability:${input.capability}`, runId: state.runId, delegationId: input.delegationId },
-      retiredScopes,
-      messages: execution.privateMessages ?? [],
-    });
     return new Command({ update: {
       runPendingDelegation: null,
-      messages: [...privateUpdates, result, ...(execution.reviewDecision ? [buildReviewStopMessage(execution.reviewDecision, {
+      messages: [result, ...(execution.reviewDecision ? [buildReviewStopMessage(execution.reviewDecision, {
         runId: state.runId, taskId: state.taskId,
       })] : [])],
       runIterationCount: state.runIterationCount + 1,

@@ -52,9 +52,6 @@ function executionResult(id: string, planItemId: string, text: string, taskId = 
 test('compaction retains unfinished execution, private work and Entry handoff records without exposing them to the summary', async () => {
   const call = executionCall('execution-1');
   const result = executionResult('execution-1', 'task-1', 'unaccepted evidence');
-  const privateMessage = setAgentMessageMetadata(new HumanMessage('private executor context'), {
-    lane: 'capability:general', runId: 'old-run', delegationId: 'old-delegation',
-  });
   const workMessage = setAgentMessageMetadata(new AIMessage('private supervisor context'), {
     lane: 'supervisor', runId: 'old-run',
   });
@@ -70,47 +67,18 @@ test('compaction retains unfinished execution, private work and Entry handoff re
   let summarized = '';
   const compacted = await compactOrchestratorMessages({
     messages: [new HumanMessage('old request'), routeCall, routeReceipt, call, result,
-      workMessage, latest, privateMessage],
+      workMessage, latest],
     model: fakeSummaryModel('summary', (messages) => { summarized = JSON.stringify(messages); }),
     options: { keepMessages: 1, preserveWorkItemIds: ['task-1'] },
   });
   assert.equal(compacted.compacted, true);
-  for (const message of [routeCall, routeReceipt, call, result, privateMessage, workMessage, latest]) {
+  for (const message of [routeCall, routeReceipt, call, result, workMessage, latest]) {
     assert.ok(compacted.messages.includes(message));
   }
   assert.ok(!summarized.includes('unaccepted evidence'));
-  assert.ok(!summarized.includes('private executor context'));
   assert.ok(!summarized.includes('private supervisor context'));
   assert.ok(summarized.includes('old request'));
   assert.doesNotMatch(summarized, /entry routing|plan_request/);
-});
-
-test('compaction removes a known Worker scope with its retired public receipt', async () => {
-  const retainedCall = executionCall('pending');
-  const retainedReceipt = executionResult('pending', 'pending', 'Pending public evidence');
-  const expiredCall = executionCall('completed');
-  const expiredReceipt = executionResult('completed', 'completed', 'Completed public evidence');
-  for (const receipt of [retainedReceipt, expiredReceipt]) {
-    receipt.artifact.continuationContext = { threadId: 'thread', workdir: null, authorizationGeneration: 'registry' };
-  }
-  const privateMessage = (item: string) => setAgentMessageDelegationScope(new AIMessage(`private ${item} evidence`), {
-    lane: 'capability:general', runId: 'run', delegationId: `delegation:${item}`,
-  });
-  const retained = privateMessage('pending');
-  const expired = privateMessage('completed');
-  const unrelated = privateMessage('unrelated');
-  let summarized = '';
-  const compacted = await compactOrchestratorMessages({
-    messages: [new HumanMessage('Old request'), retainedCall, retainedReceipt, retained, expiredCall, expiredReceipt, expired,
-      unrelated, new HumanMessage('Latest request')],
-    model: fakeSummaryModel('summary', messages => { summarized = JSON.stringify(messages); }),
-    options: { keepMessages: 1, preserveWorkItemIds: ['pending'] },
-  });
-  assert.ok(compacted.compacted);
-  for (const message of [retainedCall, retainedReceipt, retained, unrelated]) assert.ok(compacted.messages.includes(message));
-  for (const message of [expiredCall, expiredReceipt, expired]) assert.ok(!compacted.messages.includes(message));
-  assert.ok(summarized.includes('Completed public evidence'));
-  assert.doesNotMatch(summarized, /private (pending|completed|unrelated) evidence/);
 });
 
 test('declared references follow ordinary compaction of completed execution groups', async () => {

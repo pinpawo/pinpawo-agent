@@ -1,7 +1,7 @@
 import { createContextCompactionMessage } from '../contextCompaction';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage, HumanMessage, RemoveMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { MemorySaver } from '@langchain/langgraph';
 import { tool } from '@langchain/core/tools';
@@ -9,7 +9,6 @@ import { z } from 'zod';
 import { defineInstructionDocument } from '../../../types/capability';
 import { defineToolkit } from '../../../types/toolkit';
 import { SUBAGENT_BUDGET_HANDOFF_EVENT } from '../../../subagent/createSubagent';
-import { queryAgentMessages } from '../../messages';
 import { readCapabilityExecutionRecord, readCapabilityExecutions } from '../executionMessages';
 import { compileAgentRegistry } from '../registry';
 import { createOrchestratorGraph } from '../runtime/graph';
@@ -209,7 +208,7 @@ class ContextBudgetExecutor extends BaseChatModel {
 const privateEvidence = 'Observed private probe evidence.';
 
 async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retained-history',
-  privateContext: 'available' | 'missing' | 'incomplete' | 'over-budget' = 'available') {
+  privateContext: 'available' | 'over-budget' = 'available') {
   const compact = mode !== 'disabled';
   const useSmallerWindowOnRetry = privateContext === 'over-budget';
   const probeEvidence = useSmallerWindowOnRetry ? privateEvidence.repeat(2_000) : privateEvidence;
@@ -240,11 +239,10 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   const executor = new ContextBudgetExecutor(useSmallerWindowOnRetry ? 77_000 : 11_000);
   const observe = new ScriptedModel(mode === 'fresh-history' ? [new AIMessage('Historical context summarized.')] : []);
   const checkpoint = new MemorySaver();
-  const workerNamespaces = new Set<string>();
+  let workerContextSaved = false;
   const put = checkpoint.put.bind(checkpoint);
   checkpoint.put = (config, ...args) => {
-    const namespace = config.configurable?.checkpoint_ns;
-    if (typeof namespace === 'string' && namespace.startsWith('capability:')) workerNamespaces.add(namespace);
+    if (config.configurable?.checkpoint_ns === 'capability') workerContextSaved = true;
     return put(config, ...args);
   };
   const graphConfig = {
@@ -293,39 +291,15 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   assert.equal(handoffEvents[0].reason, 'context_window');
   assert.equal(handoffEvents[0].phase, 'finalize');
 
-  const scope = firstResult[0].result.delivery?.scope;
-  assert.ok(scope);
-  const savedWorkerMessages = queryAgentMessages(partial.values.messages).delegation(scope).select().messages;
-  const savedProbe = savedWorkerMessages.find(message => ToolMessage.isInstance(message) && message.name === 'probe');
-  assert.ok(ToolMessage.isInstance(savedProbe));
-  assert.equal(savedProbe.text, probeEvidence);
-  assert.ok(savedWorkerMessages.some(message => AIMessage.isInstance(message)
-    && message.tool_calls?.some(call => call.id === savedProbe.tool_call_id && call.name === 'probe')));
-  assert.ok(JSON.stringify(partial.values.messages).includes(privateEvidence));
-  if (privateContext === 'missing' || privateContext === 'incomplete') {
-    const removed = privateContext === 'missing' ? savedWorkerMessages : [savedProbe];
-    await graph.updateState(options, { messages: removed.map(({ id }) => {
-      assert.ok(id);
-      return new RemoveMessage({ id });
-    }) }, 'delegationBoundary');
-  }
-
-  const priorWorkerNamespaces = new Set(workerNamespaces);
-  assert.ok(priorWorkerNamespaces.size > 0, 'the first Worker wrote a native checkpoint');
-  let previousWorkerReads = 0;
-  const read = checkpoint.getTuple.bind(checkpoint);
-  checkpoint.getTuple = async config => {
-    const namespace = config.configurable?.checkpoint_ns;
-    if (typeof namespace === 'string' && priorWorkerNamespaces.has(namespace)) {
-      previousWorkerReads++;
-      return undefined;
-    }
-    return read(config);
-  };
+  const privateProbe = executor.inputs[1].find(message => ToolMessage.isInstance(message) && message.name === 'probe');
+  assert.ok(ToolMessage.isInstance(privateProbe));
+  assert.equal(privateProbe.text, probeEvidence);
+  assert.ok(executor.inputs[1].some(message => AIMessage.isInstance(message)
+    && message.tool_calls?.some(call => call.id === privateProbe.tool_call_id && call.name === 'probe')));
+  assert.ok(workerContextSaved, 'the first Worker wrote to its native continuation namespace');
   const retryGraph = useSmallerWindowOnRetry
     ? createOrchestratorGraph({ ...graphConfig, subagentContextWindowTokens: 12_000 }) : graph;
   const output = await retryGraph.invoke(null, options);
-  assert.equal(previousWorkerReads, 0);
   const executions = readCapabilityExecutions(output.messages);
   assert.equal(executions.length, 2);
   assert.deepEqual(executions.map(({ result }) => result.status), ['returned', 'returned']);
@@ -368,9 +342,7 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
     assert.ok(!retryInput.some(message => AIMessage.isInstance(message) && message.tool_calls?.some(call => call.name === 'probe')));
     assert.ok(!retryInput.some(message => message.text.includes(privateEvidence)));
   }
-  const publicHistories = [partial.values.messages, output.messages]
-    .map(messages => queryAgentMessages(messages).main().select().messages);
-  for (const messages of [...publicHistories, ...supervisor.inputs]) {
+  for (const messages of [partial.values.messages, output.messages, ...supervisor.inputs]) {
     assert.ok(!JSON.stringify(messages).includes(privateEvidence));
   }
   assert.deepEqual(noticePhases(retryInput), []);
@@ -384,7 +356,5 @@ test('Supervisor reuses main compaction after a context-heavy handoff',
 
 test('Supervisor preserves the existing summary when a context-heavy handoff has no new history to compact',
   () => verifyContextHandoff('retained-history'));
-for (const privateContext of ['missing', 'incomplete', 'over-budget'] as const) {
-  test(`${privateContext} Worker history leaves the public receipt available to the next attempt`,
-    () => verifyContextHandoff('disabled', privateContext));
-}
+test('over-budget Worker history leaves the public receipt available to the next attempt',
+  () => verifyContextHandoff('disabled', 'over-budget'));

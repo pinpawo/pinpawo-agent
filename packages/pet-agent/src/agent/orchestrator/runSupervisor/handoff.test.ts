@@ -18,7 +18,6 @@ import { AuthorizationPolicies, ReviewPolicies } from '../../../autoReview/revie
 
 import {
   ENTRY_ROUTING_LANE,
-  getAgentMessageDelegationScope,
   getAgentMessageMetadata,
   getAgentMessageLane,
   markToolResultAttachment,
@@ -128,7 +127,7 @@ function assertInspectionHistory(messages: readonly BaseMessage[], inspection: R
     || (AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'inspect-hunk')));
   if (!visible) {
     assert.equal(records.length, 0, 'Unexpected private inspection evidence');
-    return;
+    return records;
   }
   assert.equal(records.length, 3);
   const [request, receipt, attachment] = records;
@@ -142,6 +141,7 @@ function assertInspectionHistory(messages: readonly BaseMessage[], inspection: R
   assert.ok(HumanMessage.isInstance(attachment));
   assert.ok(isDeepStrictEqual(attachment.content, inspection.attachment.content), 'Private inspection attachment differs from the fixture');
   assert.equal(getAgentMessageMetadata(attachment).toolResultAttachmentCallId, receipt.tool_call_id);
+  return records;
 }
 
 function firstWorkerInput(worker: ScriptedModel, settled: ReturnType<typeof readCapabilityExecutions>[number]) {
@@ -157,17 +157,6 @@ function firstWorkerInput(worker: ScriptedModel, settled: ReturnType<typeof read
   return input;
 }
 
-function workerHistoryEvidence(worker: ScriptedModel, records: ReturnType<typeof readCapabilityExecutions>) {
-  return records.map(record => {
-    const privateMessages = firstWorkerInput(worker, record).filter(message => getAgentMessageDelegationScope(message));
-    return {
-      toolCallId: record.call.id, workItemId: record.execution.workItemId, delegationId: record.execution.delegationId,
-      inheritedFrom: privateMessages.length ? getAgentMessageDelegationScope(privateMessages[0])?.delegationId : null,
-      privateReceipts: privateMessages.filter(ToolMessage.isInstance).length,
-      linkedAttachments: privateMessages.filter(message => getAgentMessageMetadata(message).toolResultAttachmentCallId).length,
-    };
-  });
-}
 function setup(checkpointer = new MemorySaver(), delegationArgs: { briefing?: string } = {}) {
   const supervisor = new ScriptedModel([
     [call('submit_work', { source: 'plan', tasks: [task] }, 'plan-call'),
@@ -212,8 +201,9 @@ test('real control handoff returns evidence to main and retains separate Supervi
   let childOutputSaved = false;
   for await (const entry of config.checkpoint.list({ configurable: { thread_id: 'real-handoff' } })) {
     const messages = entry.checkpoint.channel_values.messages as BaseMessage[] | undefined;
-    if (!entry.config.configurable?.checkpoint_ns) assert.equal(messages?.some(isProgress) ?? false, false);
-    if (!entry.config.configurable?.checkpoint_ns?.startsWith('capability:')) continue;
+    const namespace = entry.config.configurable?.checkpoint_ns;
+    if (!namespace) assert.equal(messages?.some(isProgress) ?? false, false);
+    if (!namespace?.startsWith('capability|executeWorker:')) continue;
     childOutputSaved ||= messages?.some(message => AIMessage.isInstance(message) && message.text === 'Repository inspection evidence.') ?? false;
   }
   assert.equal(childOutputSaved, true, 'native child namespace owns the execution transcript');
@@ -336,11 +326,8 @@ async function verifyContinuedPlan(changed?: 'workdir' | 'authorization' | 'thre
   const first = await createOrchestratorGraph({ ...config, models: { ...config.models, act: firstSupervisor, subagent: firstWorker } })
     .invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
   const before = readDelegationDeliveries(first.messages)[0].scope;
-  const firstHistory = queryAgentMessages(first.messages);
-  const originalExchange = firstHistory.delegation(before).select().messages;
-  assertInspectionHistory(originalExchange, inspection, true);
-  assertInspectionHistory(firstHistory.delegation({ ...before, delegationId: 'other-delegation' }).select().messages, inspection, false);
-  assertInspectionHistory(firstHistory.main().select().messages, inspection, false);
+  const originalExchange = assertInspectionHistory(firstWorker.modelTurns.at(-1)!, inspection, true);
+  assertInspectionHistory(first.messages, inspection, false);
   const details = call('capability_details', { names: [task.capability] }, 'continue-details');
   const nextSupervisor = new ScriptedModel([
     [details, call('delegate_capability', {}, 'retry-next-run:execute')],
@@ -353,7 +340,7 @@ async function verifyContinuedPlan(changed?: 'workdir' | 'authorization' | 'thre
     : inspection.registry;
   assert.equal(resumedRegistry.authorizationGeneration === inspection.registry.authorizationGeneration, changed !== 'authorization');
   const input = buildOrchestratorRunInput([new HumanMessage(supplement)]);
-  // Copy the settled state to another thread so the item, receipt and candidate private exchange match.
+  // Copy the settled Root state to another thread with the same public item and receipt.
   const continuation = changed === 'thread' ? { ...input, messages: [...first.messages, ...input.messages],
     runSupervisorState: first.runSupervisorState } : input;
   const entry = new ScriptedModel([call('continue', {}, 'entry-continue')]);
@@ -399,16 +386,11 @@ async function verifyContinuedPlan(changed?: 'workdir' | 'authorization' | 'thre
   assert.equal(second.runSupervisorState.plan[0].status, 'completed');
   assert.equal(executor.inputs.length, 1);
   assert.equal(inspection.count(), 1);
-  assertInspectionHistory(executor.inputs[0], inspection, changed === undefined);
-  const secondHistory = queryAgentMessages(second.messages);
+  const resumedExchange = assertInspectionHistory(executor.inputs[0], inspection, changed === undefined);
   if (changed === undefined) {
-    assert.deepEqual(secondHistory.delegation(before).select().messages, []);
-    const resumedExchange = secondHistory.delegation(after).select().messages;
-    assertInspectionHistory(resumedExchange, inspection, true);
     assert.deepEqual(resumedExchange.map(message => message.id), originalExchange.map(message => message.id));
   }
-  const main = secondHistory.main().select().messages;
-  for (const messages of [...entry.modelTurns, ...firstSupervisor.modelTurns, ...nextSupervisor.modelTurns, main]) {
+  for (const messages of [...entry.modelTurns, ...firstSupervisor.modelTurns, ...nextSupervisor.modelTurns, second.messages]) {
     assertInspectionHistory(messages, inspection, false);
   }
   // The delegation inherits the adopted Plan's calibrated goal.
@@ -422,6 +404,69 @@ async function verifyContinuedPlan(changed?: 'workdir' | 'authorization' | 'thre
     && JSON.parse(message.text).delivery.text === 'Repository inspection evidence.'));
 }
 
+test('continuing a parked Plan after independent work starts with public receipts and empty Worker history', async () => {
+  const { config } = setup();
+  const independent = { capability: task.capability, objective: 'Check the workspace version separately.' };
+  const independentEvidence = 'Workspace version token: private-v29.';
+  const independentTool = tool(() => independentEvidence, {
+    name: 'check_version', description: 'Check the workspace version.', schema: z.object({}),
+  });
+  const inspection = privateInspection([{ tool: independentTool }]);
+  const firstWorker = new ScriptedModel([
+    inspection.call, new AIMessage('Inspection is incomplete.'),
+    call('check_version', {}, 'version-tool'), new AIMessage('Workspace version checked.'),
+  ]);
+  const firstSupervisor = new ScriptedModel([
+    call('submit_work', { source: 'plan', tasks: [task] }, 'parked-plan'),
+    call('delegate_capability', {}, 'first-plan-attempt'),
+    call('submit_work', { source: 'independent', ...independent }, 'independent-work'),
+    call('delegate_capability', {}, 'independent-attempt'),
+    new AIMessage('The separate version check returned.'),
+  ]);
+  const options = { configurable: { thread_id: 'parked-plan-after-independent', registry: inspection.registry } };
+  const first = await createOrchestratorGraph({ ...config, models: { ...config.models, act: firstSupervisor, subagent: firstWorker } })
+    .invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
+  const [item] = first.runSupervisorState.plan;
+  assert.equal(item.status, 'pending');
+  const [firstPlan, intervening] = readCapabilityExecutions(first.messages);
+  assert.equal(firstPlan.execution.workItemId, item.id);
+  assert.equal(intervening.execution.independent, true);
+  assert.notEqual(intervening.execution.workItemId, item.id);
+  assertInspectionHistory(firstWorker.inputs[1], inspection, true);
+  assertInspectionHistory(firstWorkerInput(firstWorker, intervening), inspection, false);
+  assert.ok(firstWorker.inputs.at(-1)!.some(message => ToolMessage.isInstance(message)
+    && message.tool_call_id === 'version-tool' && message.text === independentEvidence));
+
+  const resumedWorker = new ScriptedModel([new AIMessage('The inspection is verified.')]);
+  const resumedSupervisor = new ScriptedModel([
+    call('delegate_capability', {}, 'continued-plan-attempt'),
+    call('review_current', { completed: true, reason: 'The inspection is verified.' }, 'accept-continued-plan'),
+    new AIMessage('Done.'),
+  ]);
+  const continued = await createOrchestratorGraph({ ...config, models: {
+    act: resumedSupervisor, subagent: resumedWorker, answer: new ScriptedModel([call('continue', {}, 'continue-parked-plan')]),
+  } }).invoke(buildOrchestratorRunInput([new HumanMessage('Finish the parked inspection.')]), options);
+  assert.notEqual(continued.runId, first.runId);
+  assert.deepEqual(continued.runSupervisorState.plan, [{ ...item, status: 'completed' }]);
+  const executions = readCapabilityExecutions(continued.messages);
+  assert.deepEqual(executions.map(({ call, execution }) => [call.id, execution.workItemId]), [
+    ['first-plan-attempt', item.id], ['independent-attempt', intervening.execution.workItemId], ['continued-plan-attempt', item.id],
+  ]);
+  const retryInput = firstWorkerInput(resumedWorker, executions[2]);
+  for (const messages of [retryInput, first.messages, continued.messages]) {
+    assertInspectionHistory(messages, inspection, false);
+    assert.ok(messages.every(message => !message.text.includes(independentEvidence)
+      && !(ToolMessage.isInstance(message) && message.tool_call_id === 'version-tool')
+      && !(AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'version-tool'))));
+  }
+  for (const previous of [firstPlan, intervening]) {
+    const receipt = retryInput.find(message => ToolMessage.isInstance(message) && message.tool_call_id === previous.call.id);
+    assert.ok(ToolMessage.isInstance(receipt));
+    assert.deepEqual(JSON.parse(receipt.text), previous.result);
+  }
+  assert.equal(inspection.count(), 1);
+});
+
 test('root stream retains node-level Capability model visibility after tool handoff', async () => {
   const { graph } = setup();
   const run = await graph.streamEvents(buildOrchestratorRunInput([new HumanMessage(task.objective)]), {
@@ -429,7 +474,7 @@ test('root stream retains node-level Capability model visibility after tool hand
   });
   let capabilityModelEvents = 0;
   for await (const event of run) {
-    if (event.method === 'messages' && event.params.namespace?.some((part) => part.startsWith('capability:'))) {
+    if (event.method === 'messages' && event.params.namespace?.[0] === 'capability') {
       capabilityModelEvents += 1;
     }
   }
@@ -502,7 +547,7 @@ test('Capability interrupt resumes the same pending tool call through a rebuilt 
     && message.name === 'delegate_capability').length, 1);
 });
 
-test('retrying an incomplete Plan item restores its private Worker tool exchange only to that item', async t => {
+test('retrying an incomplete Plan item restores its private Worker tool exchange only to that item', async () => {
   const goal = 'Patch the defect, run its regression test and inspect the release notes.';
   const patch = { capability: 'general', objective: 'Patch the defect and run its regression test.' };
   const followUp = { capability: 'general', objective: 'Inspect the release notes.' };
@@ -555,19 +600,18 @@ test('retrying an incomplete Plan item restores its private Worker tool exchange
     materializeDelegation({ userRequest: goal, task: followUp.objective, briefing: '' }).text,
   ]);
   assertInspectionHistory(firstWorkerInput(executor, executions[0]), inspection, false);
-  for (const [previous, current] of [[executions[0], executions[1]], [executions[1], executions[2]]]) {
+  const originalExchange = assertInspectionHistory(executor.inputs[1], inspection, true);
+  for (const current of executions.slice(1, 3)) {
     const retry = firstWorkerInput(executor, current);
-    assertInspectionHistory(retry, inspection, true);
-    const previousScope = previous.result.delivery!.scope;
-    assertInspectionHistory(queryAgentMessages(retry).delegation(previousScope).select().messages, inspection, true);
+    const inherited = assertInspectionHistory(retry, inspection, true);
+    assert.deepEqual(inherited.map(message => message.id), originalExchange.map(message => message.id));
     assert.ok(retry.some(message => ToolMessage.isInstance(message) && message.tool_call_id === 'attempt-1'
       && JSON.parse(message.text).delivery?.text === partial));
   }
   assert.equal(inspection.count(), 1);
-  for (const messages of [firstWorkerInput(executor, executions[3]), ...supervisor.modelTurns, queryAgentMessages(output.messages).main().select().messages]) {
+  for (const messages of [firstWorkerInput(executor, executions[3]), ...supervisor.modelTurns, output.messages]) {
     assertInspectionHistory(messages, inspection, false);
   }
-  t.diagnostic(JSON.stringify({ scenario: 'plan', attempts: workerHistoryEvidence(executor, executions) }));
 });
 
 test('a third delegation restores the new private tool exchange after the Worker removes the inherited one', async () => {
@@ -609,7 +653,7 @@ test('a third delegation restores the new private tool exchange after the Worker
   assert.equal(inspection.count(), 1);
 });
 
-test('the Root executor reuses private evidence for the same independent item and isolates a fresh submission', async t => {
+test('the Root executor reuses private evidence for the same independent item and isolates a fresh submission', async () => {
   const inspection = privateInspection();
   const parked = { runId: 'old-run', goal: 'Complete the release.', plan: [
     { id: 'publish', capability: 'general', objective: 'Publish the release.', status: 'pending' as const },
@@ -632,11 +676,10 @@ test('the Root executor reuses private evidence for the same independent item an
   assert.ok(selected && selected.origin.source === 'independent');
   const settled = await graph.invoke(null, options);
   assert.deepEqual(settled.runSupervisorState, parked);
-  const firstScope = readDelegationDeliveries(settled.messages)[0].scope;
-  assertInspectionHistory(queryAgentMessages(settled.messages).delegation(firstScope).select().messages, inspection, true);
+  const originalExchange = assertInspectionHistory(executor.modelTurns.at(-1)!, inspection, true);
+  assertInspectionHistory(settled.messages, inspection, false);
 
-  // A fresh submission gets a new ID on this baseline. Exercise the executor's
-  // same-item contract by handing the already confirmed item back to Root.
+  // Exercise the same-item contract by handing the already confirmed item back to Root.
   const briefing = 'Check the private inspection findings.';
   const retryCall = setAgentMessageMetadata(call('delegate_capability', { briefing }, 'second-attempt'),
     { source: 'supervisor', runId: selected.runId, taskId: selected.taskId });
@@ -653,14 +696,13 @@ test('the Root executor reuses private evidence for the same independent item an
   assert.notEqual(second.delegationId, first.delegationId);
   assert.notEqual(fresh.workItemId, first.workItemId);
   const retryInput = firstWorkerInput(executor, records[1]);
-  assertInspectionHistory(retryInput, inspection, true);
-  assertInspectionHistory(queryAgentMessages(retryInput).delegation(firstScope).select().messages, inspection, true);
+  const inherited = assertInspectionHistory(retryInput, inspection, true);
+  assert.deepEqual(inherited.map(message => message.id), originalExchange.map(message => message.id));
   assert.equal(inspection.count(), 1);
-  for (const history of [firstWorkerInput(executor, records[2]), ...supervisor.modelTurns, queryAgentMessages(output.messages).main().select().messages]) {
+  for (const history of [firstWorkerInput(executor, records[2]), ...supervisor.modelTurns, output.messages]) {
     assertInspectionHistory(history, inspection, false);
   }
   assert.deepEqual(output.runSupervisorState, parked);
-  t.diagnostic(JSON.stringify({ scenario: 'independent-native-root', attempts: workerHistoryEvidence(executor, records) }));
 });
 
 test('missing delivery checkpoints an error result, leaves the plan untouched and lets Supervisor retry', async () => {

@@ -38,6 +38,7 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
   const executeSelectedWork = createExecuteSelectedWorkTool({
     models: config.models, modelInputModalities: config.modelInputModalities,
     subagentContextWindowTokens, subagentGenerationReserveTokens,
+    persistWorkerHistory: Boolean(config.checkpoint),
   });
   const runSupervisor = createRunSupervisorNode(config);
   const runTermination = createRunTerminationHandlers();

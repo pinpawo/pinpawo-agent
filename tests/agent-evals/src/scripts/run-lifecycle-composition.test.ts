@@ -136,3 +136,49 @@ test('lifecycle runner grades final public output and actual Worker operations t
     && request.privateToolPairs.some(pair => pair.toolCallId === 'check-access')));
   assert.equal(result.diagnostics[0].passed, true, result.diagnostics[0].details);
 });
+
+test('first Worker requests expose a private tool pair on a retry and clear it on the next work item', async () => {
+  const testCase = orchestratorLifecycleCompositionDataset.cases.find(({ name }) => name === 'single-task-completion')!;
+  const tasks = [
+    { capability: 'workspace_analysis', objective: 'Check the Node version and CI build command.' },
+    { capability: 'workspace_analysis', objective: 'Check the configured deployment region.' },
+  ];
+  const subjectModel = new ScriptedModel([
+    toolCall('plan_request', { goal: testCase.input.turns[0].userMessage }, 'entry'),
+    toolCall('submit_work', { source: 'plan', tasks }, 'plan'),
+    toolCall('delegate_capability', {}, 'first'),
+    toolCall('read_fixture_file', { path: 'package.json' }, 'package'),
+    new AIMessage('Node 24.x. The workflow build command still needs checking.'),
+    toolCall('review_current', { completed: false, reason: 'CI has not been checked.' }, 'partial'),
+    toolCall('delegate_capability', { briefing: 'Use the Node finding and check the workflow.' }, 'retry'),
+    toolCall('read_fixture_file', { path: '.github/workflows/release.yml' }, 'workflow'),
+    new AIMessage('CI uses Node 24 and runs npm run build.'),
+    toolCall('review_current', { completed: true, reason: 'Node and CI are confirmed.' }, 'accept-a'),
+    toolCall('delegate_capability', {}, 'next'),
+    toolCall('read_fixture_file', { path: 'deploy/release.json' }, 'region'),
+    new AIMessage('The region is null.'),
+    toolCall('review_current', { completed: true, reason: 'The deployment setting was read.' }, 'accept-b'),
+    new AIMessage('CI builds on Node 24 with npm run build. The deployment region is not pinned.'),
+  ]);
+  const judge = { withStructuredOutput: () => ({ invoke: async () => ({
+    outcome: 'complete', reasons: ['The reply reports the observed configuration.'],
+  }) }) } as unknown as BaseChatModel;
+  const result = await runLifecycleCase({ testCase, repeat: 1, subjectModel, judge: { model: judge } });
+  assert.equal(result.status, 'scored', result.error ?? '');
+  const [turn] = result.turns;
+  const [first, retry, next] = turn.delegations;
+  assert.deepEqual(turn.delegations.map(call => call.toolCallId), ['first', 'retry', 'next']);
+  assert.ok('delegationId' in first && 'delegationId' in retry && 'delegationId' in next);
+  assert.equal(retry.workItemId, first.workItemId);
+  assert.notEqual(next.workItemId, first.workItemId);
+  assert.notEqual(retry.delegationId, first.delegationId);
+
+  const requestsFor = (id: string) => turn.modelRequests.filter(request => request.role === 'worker' && request.delegationId === id);
+  const originalPair = requestsFor(first.delegationId).at(-1)?.privateToolPairs.find(pair => pair.toolCallId === 'package');
+  assert.ok(originalPair?.requestMessageId && originalPair.resultMessageId, 'The original Worker input contains the package tool call and result.');
+  assert.deepEqual(requestsFor(retry.delegationId)[0]?.privateToolPairs, [originalPair]);
+  assert.deepEqual(requestsFor(next.delegationId)[0]?.privateToolPairs, []);
+  assert.deepEqual(turn.operations.map(op => op.target), ['package.json', '.github/workflows/release.yml', 'deploy/release.json']);
+  assert.ok(turn.modelRequests.filter(request => request.role !== 'worker').every(request => !request.privateToolPairs.length));
+  assert.ok(result.diagnostics.every(check => check.passed), JSON.stringify(result.diagnostics));
+});

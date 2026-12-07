@@ -1,4 +1,6 @@
 import { AIMessage, type BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
+import { Annotation, END, START, StateGraph, type LangGraphRunnableConfig } from '@langchain/langgraph';
+import type { CapabilityExecutionResult } from './types';
 import { readMessageToolCallIds } from '../../../utils/messages';
 import { getAgentMessageMetadata } from '../../messages';
 
@@ -60,4 +62,38 @@ export function projectWorkerToolHistory(messages: readonly BaseMessage[]) {
   // Reject the scoped input if a pair or attachment is incomplete.
   const eligible = privateToolExchanges(messages, new Set<string>());
   if (eligible.length === messages.length) return eligible;
+}
+
+const executionResult = { result: Annotation<CapabilityExecutionResult>() };
+const WorkerState = Annotation.Root({
+  context: Annotation<{ key: string; messages: BaseMessage[] }, { key: string; messages?: BaseMessage[] }>({
+    default: () => ({ key: '', messages: [] }),
+    reducer: (current, update) => ({
+      key: update.key,
+      messages: update.messages ?? (current.key === update.key ? current.messages : []),
+    }),
+  }),
+  ...executionResult,
+});
+const WorkerOutput = Annotation.Root(executionResult);
+
+/** One active work context in the thread's native Worker namespace. */
+export async function runWorkerWithHistory(
+  key: string,
+  config: LangGraphRunnableConfig | undefined,
+  execute: (history: BaseMessage[], config?: LangGraphRunnableConfig) =>
+    Promise<{ result: CapabilityExecutionResult; privateMessages?: BaseMessage[] }>,
+): Promise<CapabilityExecutionResult> {
+  const graph = new StateGraph({ stateSchema: WorkerState, output: WorkerOutput })
+    .addNode('executeWorker', async ({ context }, workerConfig) => {
+      // The inner agent remains per-invocation. Only settled exchanges carry over,
+      // while its tools, model budget and native approval are local to this call.
+      const { result, privateMessages } = await execute(context.messages, workerConfig);
+      return { result, context: { key, messages: privateMessages ?? [] } };
+    })
+    .addEdge(START, 'executeWorker')
+    .addEdge('executeWorker', END)
+    .compile({ checkpointer: true });
+  const snapshot = await graph.invoke({ context: { key } }, config);
+  return snapshot.result;
 }

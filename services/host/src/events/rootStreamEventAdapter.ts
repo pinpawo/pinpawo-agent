@@ -137,8 +137,10 @@ export async function consumeRootStream(
     // Drain even after cancellation so the graph can settle before cleanup.
     if (!observer.isCurrent()) continue;
     const inCapability = namespace[0]?.startsWith('capability:') === true;
+    const inWorker = namespace[0] === 'capability' && namespace[1]?.startsWith('executeWorker:');
     if (mode === 'tools') {
-      if (inCapability && namespace.length > 1
+      const workerTool = (inCapability && namespace.length > 1) || (inWorker && namespace.length > 2);
+      if (workerTool
         && !(data.event === 'on_tool_error' && data.error != null && isGraphInterrupt(data.error))) {
         const operation = observer.projectToolEvent?.(data);
         if (operation) emitEvent(operation);
@@ -186,7 +188,8 @@ export async function consumeRootStream(
     }
     if (readRecord(payload.__metadata__)?.cached === true) continue;
     if (namespace.length) {
-      if (!inCapability || namespace.length !== 1) continue;
+      const workerModel = (inCapability && namespace.length === 1) || (inWorker && namespace.length === 2);
+      if (!workerModel) continue;
       // Middleware may return the whole history as its write; the model node only writes its new output.
       for (const message of readNodeMessages(payload.model_request)) {
         if (!AIMessage.isInstance(message) || !message.id || isSyntheticAgentMessage(message)) continue;

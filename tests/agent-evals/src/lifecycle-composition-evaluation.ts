@@ -3,7 +3,6 @@ import { toJsonSchema } from '@langchain/core/utils/json_schema';
 import { z } from 'zod';
 import {
   ENTRY_ROUTING_LANE,
-  getAgentMessageDelegationScope,
   getAgentMessageLane,
   getAgentMessageMetadata,
   getAgentMessageRunId,
@@ -112,7 +111,7 @@ export type LifecycleCompositionInvariant = {
 
 export function evaluateLifecycleLaneIsolation(messages: readonly BaseMessage[]): LifecycleCompositionInvariant {
   const retainedLaneMessages = messages.filter(message => getAgentMessageLane(message) !== null);
-  const unscoped = retainedLaneMessages.filter((message) => {
+  const unexpected = retainedLaneMessages.filter((message) => {
     const lane = getAgentMessageLane(message);
     const runId = getAgentMessageRunId(message);
     if (lane === ENTRY_ROUTING_LANE) {
@@ -120,11 +119,12 @@ export function evaluateLifecycleLaneIsolation(messages: readonly BaseMessage[])
       return !runId || typeof taskId !== 'string' || !taskId.trim();
     }
     if (lane === 'supervisor') return !runId;
-    return getAgentMessageDelegationScope(message) === null;
+    // Worker tool history belongs to the child graph. Root retains only its public handoff and receipt.
+    return true;
   });
   return {
     id: 'lane_isolation',
-    passed: unscoped.length === 0,
-    details: `remainingLaneMessages=${retainedLaneMessages.length} unscopedLaneMessages=${unscoped.length}`,
+    passed: unexpected.length === 0,
+    details: `remainingLaneMessages=${retainedLaneMessages.length} unexpectedRootLaneMessages=${unexpected.length}`,
   };
 }

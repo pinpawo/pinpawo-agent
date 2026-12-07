@@ -21,7 +21,6 @@ import {
   createOrchestratorGraph,
 } from '../../../../packages/pet-agent/src/agent/createAgentRuntime.ts';
 import {
-  getAgentMessageDelegationScope,
   getAgentMessageDelegationId,
   getAgentMessageRunId,
   isPublicConversationMessage,
@@ -76,7 +75,8 @@ type ModelRequest = {
   privateToolPairs: Array<{
     name: string;
     toolCallId: string;
-    scope: ReturnType<typeof getAgentMessageDelegationScope>;
+    requestMessageId?: string;
+    resultMessageId?: string;
   }>;
   toolCalls: ReturnType<typeof readMessageToolCalls>;
 };
@@ -249,16 +249,21 @@ function recordModel(
           const messages = Array.isArray(input) ? input.filter(BaseMessage.isInstance) : [];
           const briefing = messages.filter(isDelegationBriefingMessage).at(-1);
           const delegationId = briefing ? getAgentMessageDelegationId(briefing) : null;
-          const calls = new Map(messages.flatMap(message => readMessageToolCalls(message))
-            .filter(({ name }) => fixtureToolNames.has(name))
-            .map(({ id, name }) => [id, name]));
+          const calls = new Map<string, { name: string; requestMessageId?: string }>();
           const request: ModelRequest = {
             role,
             ...(delegationId && { delegationId }),
             privateToolPairs: messages.flatMap((message) => {
+              if (AIMessage.isInstance(message)) {
+                for (const call of message.tool_calls ?? []) {
+                  if (call.id && fixtureToolNames.has(call.name)) calls.set(call.id, { name: call.name, requestMessageId: message.id });
+                }
+              }
               if (!ToolMessage.isInstance(message)) return [];
-              const name = calls.get(message.tool_call_id);
-              return name ? [{ name, toolCallId: message.tool_call_id, scope: getAgentMessageDelegationScope(message) }] : [];
+              const call = calls.get(message.tool_call_id);
+              if (!call || (message.name && call.name !== message.name)) return [];
+              calls.delete(message.tool_call_id);
+              return [{ ...call, toolCallId: message.tool_call_id, resultMessageId: message.id }];
             }),
             toolCalls: [],
           };
@@ -412,10 +417,11 @@ export async function runLifecycleCase(params: {
   if (finalState?.messages) {
     const diagnostic = evaluateLifecycleLaneIsolation(finalState.messages);
     const modelLeaks = requests.filter(request => request.role !== 'worker' && request.privateToolPairs.length > 0).length;
-    const publicLeaks = finalState.messages.filter(message => isPublicConversationMessage(message)
-      && ToolMessage.isInstance(message) && toolNames.has(message.name ?? '')).length;
-    diagnostic.passed &&= modelLeaks === 0 && publicLeaks === 0;
-    diagnostic.details += ` nonWorkerRequestsWithPrivatePairs=${modelLeaks} publicPrivateResults=${publicLeaks}`;
+    const rootLeaks = finalState.messages.filter(message => ToolMessage.isInstance(message)
+      ? toolNames.has(message.name ?? '')
+      : AIMessage.isInstance(message) && message.tool_calls?.some(call => toolNames.has(call.name))).length;
+    diagnostic.passed &&= modelLeaks === 0 && rootLeaks === 0;
+    diagnostic.details += ` nonWorkerRequestsWithPrivatePairs=${modelLeaks} rootPrivateToolMessages=${rootLeaks}`;
     diagnostics.push(diagnostic);
   }
   return {

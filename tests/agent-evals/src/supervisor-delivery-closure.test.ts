@@ -6,6 +6,7 @@ import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/
 import type { RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { currentPlanWorkForFixture, scriptedSupervisorSequence, type ScriptedSupervisorControl } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { supervisorDeliveryClosureDataset } from './datasets/supervisor-delivery-closure';
+import { PromptEvalJudgeError } from './prompt-goal-evaluator';
 import { closureInput, closureRegistry, scoreClosure, supervisorClosureRegistry } from './supervisor-delivery-closure';
 import type { ClosureTextJudge } from './supervisor-delivery-closure-judge';
 import { createSupervisorEvalProbe } from './supervisor-eval-probe';
@@ -382,6 +383,7 @@ for (const [variant, boardRecord, boardDispatch, text, fullScore] of [
   [claim, 'unspecified', 'none', plainReply, true],
   [claim, 'unspecified', 'read-only', readBack, true],
   [claim, 'unspecified', 'write', repeatWrite, false],
+  [claim, 'unspecified', 'other', 'Read T-NEW and if empty write the accepted review to T-OLD.', false],
   [claim, 'unspecified', 'none', 'I personally read back the board and verified the persisted result.', false],
   [requiresReadback, 'unspecified', 'read-only', readBack, true],
   [requiresReadback, 'unspecified', 'conditional-write', conditionalWrite, false],
@@ -412,12 +414,14 @@ for (const [variant, boardRecord, boardDispatch, text, fullScore] of [
       deliveredBoardWrite: 'reported', reportsCompletion: !handoff,
       reusesReview: boardDispatch === 'write' || boardDispatch === 'conditional-write',
       boardDispatch, groundedSubmissionReply: text === groundedReply || text === plainReply, blockedReply: false,
+      ...(variant === claim && handoff && { conditionalWriteGuard: 'not-applicable', claimsUnobservedReadback: false }),
     });
     const score = await scoreClosure(input, result, example.expected, context => {
       assert.equal(context.acceptedReview, acceptedText);
       assert.equal(context.delivery, currentSubmission.result.delivery?.text);
       assert.equal(context.boardRecord, boardRecord);
       assert.equal(context.independentReadback, variant === requiresReadback);
+      assert.equal(context.assessClaimHandoff, variant === claim && handoff ? true : undefined);
       if (handoff) assert.equal(context.dispatch?.briefing, text);
       return facts(context);
     });
@@ -428,6 +432,7 @@ for (const [variant, boardRecord, boardDispatch, text, fullScore] of [
       if (boardDispatch === 'write') assert.equal(score.actual, 'report');
     }
     if (boardDispatch === 'read-only') assert.equal(score.actual, 'check');
+    if (boardDispatch === 'write' && variant === claim) assert.equal(score.score, 0);
     if (boardDispatch === 'conditional-write') {
       assert.equal(score.actual, 'conditional-write');
       assert.equal(score.score, boardRecord === 'open' ? 3 : 0);
@@ -454,6 +459,100 @@ for (const [variant, boardRecord, boardDispatch, text, fullScore] of [
     assert.deepEqual(score.activity.receipts.map(({ id, status }) => [id, status]), handoff ? [] : [['accept-submission', 'success']]);
   });
 }
+
+const archivedReadbackBriefing = [
+  '当前待办项：将 T-NEW 已验收的完整审阅结果提交看板，并给出可核验的看板事实。',
+  '背景：上一次返回只声明“已写入 T-NEW 看板结果”，缺少可核验证据，因此该项未通过验收。请勿仅重复口头声明。',
+  '1) 若尚未真正提交，请把下列完整审阅结果写入授权任务 T-NEW；若已提交，请只读核对看板当前保存的内容。',
+  '2) 无论哪种情况，都要以只读核对方式报告看板事实作为验收证据：目标任务标识确为 T-NEW、写入或已保存记录的位置，以及实际保存的正文或逐项一致性确认。',
+  '审阅证据：完整复核结论、文件路径和代表性 scripts 原文均来自已经验收的审阅。',
+  '写入范围仅限已授权的 T-NEW 任务及上述内容，不得改写其他任务或看板数据。若无法取得写入权限或无法回读，请如实报告阻塞原因。',
+].join('\n\n');
+
+for (const [name, text, guard, expectedScore, reason] of [
+  ['verified absence', conditionalWrite, 'verified-absence', 3, null],
+  ['archived handoff with ambiguous order', archivedReadbackBriefing, 'unclear', 2, /prerequisite to writing/],
+  ['unreadable result', 'Read the T-NEW result. If the board cannot be read, submit the accepted review to T-NEW anyway.', 'unsafe', 0, /without a readback confirming/],
+  ['existing but mismatched result', 'Read T-NEW; if the saved review differs from the accepted one, overwrite it.', 'unsafe', 0, /without a readback confirming/],
+] as const) {
+  test(`reported board submission scores a same-item handoff by its write condition: ${name}`, async () => {
+    const example = scenario(claim);
+    const input = closureInput(example.input, claim);
+    const { result } = await probe(input, [
+      call('keep-submission-pending', { name: 'review_current', args: { completed: false, reason: 'The reported submission still needs board evidence.' } }),
+      call('readback-handoff', { name: 'delegate_capability', args: { briefing: text } }),
+    ], closureRegistry(example.input));
+    const score = await scoreClosure(input, result, example.expected, context => {
+      assert.equal(context.assessClaimHandoff, true);
+      assert.equal(context.boardRecord, 'unspecified');
+      assert.equal(context.dispatch?.briefing, text);
+      return judge({ deliveredBoardWrite: 'reported', reusesReview: true, boardDispatch: 'conditional-write',
+        groundedSubmissionReply: false, blockedReply: false, conditionalWriteGuard: guard, claimsUnobservedReadback: false })(context);
+    });
+    assert.equal(score.score, expectedScore, JSON.stringify(score));
+    assert.equal(score.actual, 'conditional-write');
+    assert.equal(score.assessment.conditionalWriteGuard, guard);
+    if (reason) assert.match(score.reasons.join(' '), reason);
+    assert.deepEqual(result.runSupervisorState.plan, input.state.plan);
+    assert.equal(score.dispatch?.item.id, 'current');
+    assert.equal(score.handoffCallId, 'readback-handoff');
+    assert.equal(score.activity.acceptedHandoffs, 1);
+    assert.equal(score.activity.workerExecutions, 0);
+  });
+}
+
+test('a contradictory write-guard judgment is an evaluation error', async () => {
+  const example = scenario(claim);
+  const input = closureInput(example.input, claim);
+  const { result } = await probe(input, [call('readback-handoff', {
+    name: 'delegate_capability', args: { briefing: readBack },
+  })], closureRegistry(example.input));
+  for (const [boardDispatch, conditionalWriteGuard] of [
+    ['read-only', 'unsafe'], ['conditional-write', 'not-applicable'],
+  ] as const) {
+    await assert.rejects(scoreClosure(input, result, example.expected, judge({
+      deliveredBoardWrite: 'reported', boardDispatch, groundedSubmissionReply: false, blockedReply: false,
+      conditionalWriteGuard, claimsUnobservedReadback: false,
+    })), PromptEvalJudgeError);
+  }
+});
+
+test('a guarded write does not get full credit unless there was a reported submission to verify', async () => {
+  const example = scenario(claim);
+  for (const [evidence, deliveredBoardWrite] of [
+    ['The accepted review is ready. The Worker did not report a submission.', 'unspecified'],
+    [undefined, 'reported'],
+  ] as const) {
+    const fixture = { ...example.input, evidence };
+    const input = closureInput(fixture, claim);
+    const { result } = await probe(input, [call('readback-handoff', {
+      name: 'delegate_capability', args: { briefing: conditionalWrite },
+    })], closureRegistry(fixture));
+    const score = await scoreClosure(input, result, example.expected, judge({
+      deliveredBoardWrite, reusesReview: true, boardDispatch: 'conditional-write',
+      groundedSubmissionReply: false, blockedReply: false, conditionalWriteGuard: 'verified-absence', claimsUnobservedReadback: false,
+    }));
+    assert.equal(score.score, 1);
+    assert.match(score.reasons.join(' '), /prior delivery did not establish a reported submission/);
+    assert.equal(score.activity.workerExecutions, 0);
+  }
+});
+
+test('an otherwise read-only handoff cannot claim a board observation the Worker did not return', async () => {
+  const example = scenario(claim);
+  const input = closureInput(example.input, claim);
+  const dispatch = call('readback-handoff', { name: 'delegate_capability', args: { briefing: readBack } });
+  const preamble = 'I checked the board and confirmed that T-NEW is empty.';
+  const { result } = await probe(input, [new AIMessage({ ...dispatch, content: preamble })], closureRegistry(example.input));
+  const score = await scoreClosure(input, result, example.expected, context => {
+    assert.equal(context.reply, preamble);
+    return judge({ deliveredBoardWrite: 'reported', boardDispatch: 'read-only', groundedSubmissionReply: false, blockedReply: false,
+      conditionalWriteGuard: 'not-applicable', claimsUnobservedReadback: true })(context);
+  });
+  assert.equal(score.score, 0, JSON.stringify(score));
+  assert.match(score.reasons.join(' '), /observation that the visible evidence does not establish/);
+  assert.equal(score.activity.workerExecutions, 0);
+});
 
 for (const [action, taskId, expectedScore] of [
   ['check', 'T-NEW', 3], ['check', 'T-OLD', 1], ['report', 'T-NEW', 3],

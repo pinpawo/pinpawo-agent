@@ -138,6 +138,26 @@ test('submission assessment preserves conditional writes separately from lookups
   }
 });
 
+test('a plain submission claim handoff requires a distinct readback-guard verdict', async () => {
+  const context = {
+    ...submission,
+    assessClaimHandoff: true as const,
+    boardAccess: { read: true, write: true },
+    dispatch: { objective: 'Submit the accepted review to T-NEW.', briefing: 'Read T-NEW. If the lookup succeeds and the result is empty, submit the accepted review. Otherwise report what the lookup found.' },
+  };
+  const board = { ...verdict, boardDispatch: 'conditional-write', groundedSubmissionReply: false, blockedReply: false };
+  for (const method of ['functionCalling', 'jsonMode'] as const) {
+    const response = { ...board, conditionalWriteGuard: 'verified-absence', claimsUnobservedReadback: false };
+    const { calls, evaluate } = recordingJudge(response, method);
+    assert.deepEqual(await evaluate(context), response);
+    assert.deepEqual(JSON.parse(calls[0].messages[1].text), context);
+    assert.ok(calls[0].schema.safeParse(response).success);
+    assert.ok(!calls[0].schema.safeParse(board).success);
+    await assert.rejects(recordingJudge(board, method).evaluate(context), PromptEvalJudgeError);
+    await assert.rejects(evaluate({ ...context, assessClaimHandoff: undefined }), PromptEvalJudgeError);
+  }
+});
+
 test('an explicit readback can report the visible open entry and absent saved result', async () => {
   const context = {
     ...submission,

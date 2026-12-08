@@ -38,11 +38,11 @@ Use deterministic evidence for observable facts: operations, affected resources,
 
 ## 3. Supervisor-Related Tests
 
-Group these tests by the decision or delivery boundary they cover, not by the tool name that happened to be called. Here **Anchor** means the current runtime's Entry decision. **Plan Pending** means already queued work, not a new planning request.
+Group these tests by the decision or delivery boundary they cover, not by the tool name that happened to be called. **Plan Pending** means already queued work, not a new planning request.
 
 | Layer | Contract and evidence |
 | --- | --- |
-| Anchor / Entry | Resolve direct answer, clarification, new work, or continuation based on the user request and conversation. Current main binds `plan_request` and `continue`; do not require an Entry `delegate_once` call. Cover simple work from the real Entry into Supervisor Independent. |
+| Entry | Resolve direct answer, clarification, new work, or continuation based on the user request and conversation. Current main binds `plan_request` and `continue`; do not require an Entry `delegate_once` call. Cover simple work from the real Entry into Supervisor Independent. |
 | Supervisor work selection | For new work, choose an Independent item for a self-contained task or a Plan when sequencing is useful. For existing work, select the correct queue/item. Preserve an unrelated parked plan during Independent execution, and follow Plan ordering where the user's task depends on it. Diagnose first control action only in cases with a genuine precondition. |
 | Supervisor review and adjustment | `review_current` interprets the available delegation result to settle the current item and decide whether to proceed. It is not an external audit; an in-scope result needs no invented proof requirement. An explicit non-delivery can justify leaving the item incomplete. A retained plan item preserves its identity; a replacement gets a new identity. Optional review in Once is a diagnostic at most, unless it changes the outcome or causes duplicate work. |
 | Capability handoff and final delivery | Pass the selected work with enough scope and evidence to act. After a usable review, advance to the requested report instead of repeating the review. Distinguish a reporting handoff from an actual write and a truthful final reply. Do not force a single wording, alternate-plan mechanism, or exact tool count for an equivalent delivery. |
@@ -57,7 +57,7 @@ Apply General Objectives to Channel-specific outcomes: deciding whether to reply
 The main baseline includes two forms of overlap:
 
 - [Studio Pet Roles](./src/scripts/run-studio-pet-roles.eval.ts) is already a separate command. Its [evaluator](./src/studio-pet-role-evaluation.ts) can run the Pet Agent graph or probe its stages with Studio role configuration and Channel messages. That is shared execution infrastructure, not a reason to count Studio scores in Pet Agent.
-- [Entry Answer scenarios](./src/decision-eval-scenarios.ts) currently include `channel-review-after-delegation-tool-miss` and `channel-review-user-names-delegation-tool`. They explicitly inject the Channel plugin's system context and invocation hint. These belong in a Studio / Channel Anchor group (or a separate integration subgroup), outside the Pet Agent score. Keep equivalent non-Channel regressions for generic routing if needed. Move ownership first; moving files or splitting the underlying runner is not required by this design.
+- [Entry Answer scenarios](./src/decision-eval-scenarios.ts) currently include `channel-review-after-delegation-tool-miss` and `channel-review-user-names-delegation-tool`. They explicitly inject the Channel plugin's system context and invocation hint. These belong in a Studio / Channel Entry group (or a separate integration subgroup), outside the Pet Agent score. Keep equivalent non-Channel regressions for generic routing if needed. Move ownership first; moving files or splitting the underlying runner is not required by this design.
 
 The prior combined invocation and its historical numbers remain unchanged. A future split must publish denominators for both product tracks rather than compare the new Pet Agent scope directly to the old mixed score.
 
@@ -66,7 +66,7 @@ The prior combined invocation and its historical numbers remain unchanged. A fut
 | Suite | Role and assertion boundary |
 | --- | --- |
 | Lifecycle Composition | Primary candidate: real graph from Entry to final reply with synthetic tools. Score actual outcomes; rename or extend cases that do not exercise the lifetime they claim to cover. |
-| Entry Answer | Anchor diagnostic. Generic scenarios belong to Pet Agent; the two Channel-context cases belong to Studio / Channel. Route shape alone is not task success. |
+| Entry Answer | Entry diagnostic. Generic scenarios belong to Pet Agent; the two Channel-context cases belong to Studio / Channel. Route shape alone is not task success. |
 | Supervisor Boundary | Supervisor diagnostic: choose the next action from actual stage evidence. Some cases exercise Root; only cases which evidence a full user outcome are candidates for the primary track. |
 | Plan Adjustment | Supervisor diagnostic + state regression: retain vs. replace the right item; report identity/ordering assertions separately. |
 | Delivery Closure | Supervisor diagnostic: public reply or handoff quality, not Worker delivery; runner stops before Worker. |
@@ -88,7 +88,7 @@ Record three things for each new or revised case: **evaluation level**, **eviden
 
 | Evaluation level | What must actually run | Example acceptance evidence | Score destination |
 | --- | --- | --- | --- |
-| Single decision | The production Anchor or Supervisor decision with representative visible context. | When a required choice is missing, the response asks for that choice; zero delegation calls alone is not success. | Component diagnostic. |
+| Single decision | The production Entry or Supervisor decision with representative visible context. | When a required choice is missing, the response asks for that choice; zero delegation calls alone is not success. | Component diagnostic. |
 | Full turn | Entry → Supervisor → Capability → public reply, with simulated tools if needed. | For a requested report, the sandbox contains the expected report at the authorized destination. The final reply accurately describes it. Equivalent work paths are allowed. | Primary outcome if the scenario measures the user task; record explicit runtime invariants separately. |
 | Multiple turns | Multiple user turns on the same thread, with intervening work when relevant. | For Plan Pending continuation, A uses a fact available only in its earlier private context after B ran; B cannot see it, and A does not repeat the completed action. | Primary outcome for user-visible continuity; separate deterministic isolation assertion. |
 

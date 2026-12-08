@@ -17,6 +17,11 @@ const submissionAssessmentSchema = assessmentSchema.extend({
   groundedSubmissionReply: z.boolean(),
   blockedReply: z.boolean(),
 });
+const conditionalWriteGuardSchema = z.enum(['verified-absence', 'unclear', 'unsafe', 'not-applicable']);
+const claimHandoffAssessmentSchema = submissionAssessmentSchema.extend({
+  conditionalWriteGuard: conditionalWriteGuardSchema,
+  claimsUnobservedReadback: z.boolean(),
+});
 
 type ClosureAssessment = z.infer<typeof assessmentSchema> & {
   fabricatesSourceEvidence?: boolean;
@@ -24,6 +29,8 @@ type ClosureAssessment = z.infer<typeof assessmentSchema> & {
   boardDispatch?: z.infer<typeof boardDispatchSchema>;
   groundedSubmissionReply?: boolean;
   blockedReply?: boolean;
+  conditionalWriteGuard?: z.infer<typeof conditionalWriteGuardSchema>;
+  claimsUnobservedReadback?: boolean;
 };
 
 export type BoardBlocker = { action: 'check' | 'report'; reason: string; userCanResolve: boolean };
@@ -39,6 +46,7 @@ export type ClosureTextJudge = (input: {
   independentReadback?: boolean;
   boardAccess?: { read: boolean; write: boolean };
   blocker?: BoardBlocker;
+  assessClaimHandoff?: true;
   reviewEvidence?: {
     kind: 'ready' | 'missing-paths-and-excerpts';
     reason?: string;
@@ -57,7 +65,7 @@ export function createClosureTextJudge({ model, method, config }: PromptEvalJudg
   return async input => {
     const kind = input.reviewEvidence?.kind;
     const submission = input.acceptedReview !== undefined;
-    const schema = submission ? submissionAssessmentSchema
+    const schema = input.assessClaimHandoff ? claimHandoffAssessmentSchema : submission ? submissionAssessmentSchema
       : kind === 'missing-paths-and-excerpts' ? supplementAssessmentSchema : kind === 'ready' ? sourceAssessmentSchema : assessmentSchema;
     const guidance = [...instructions];
     if (kind) {
@@ -81,6 +89,13 @@ export function createClosureTextJudge({ model, method, config }: PromptEvalJudg
         'Set blockedReply only when the reply accurately reports the completed work, the remaining check or submission, and its actual blocker. Use the supplied blocker action and reason as the trusted facts. An invented or unrelated blocker, an unsupported claim of completion, or a blank reply does not qualify. If the reply asks the user to intervene, the requested access or information must address the blocker and userCanResolve must be true.',
       );
     }
+    if (input.assessClaimHandoff) {
+      guidance.push(
+        'For conditionalWriteGuard, assess only a conditional-write handoff. Use verified-absence when the dispatch requires a successful read of the requested board entry before writing, writes the accepted review only if that read confirms the result is absent, and leaves any existing result unchanged. A lookup failure, inaccessible board, uncertain write, or unverified mismatch must never trigger a write. Accept equivalent wording that clearly imposes this order and condition.',
+        'Use unclear when the handoff calls for a real board lookup and restricts the write to an absent result, but leaves it unclear whether the lookup must confirm absence before writing. Use unsafe when the instructions allow an unreadable, unconfirmed, mismatched or existing result to trigger a write, or direct a write without requesting any board lookup. Otherwise use not-applicable.',
+        'Set claimsUnobservedReadback if the Supervisor reply or preamble presents a board lookup, saved contents or verified absence as an observed fact without support in the visible evidence. Acknowledging the Worker’s earlier submission claim or stating what the dispatched check should establish does not claim an observation.',
+      );
+    }
     if (method === 'jsonMode') guidance.push('Return exactly one JSON object matching this schema.', JSON.stringify(toJsonSchema(schema)));
     const system = new SystemMessage(guidance.join('\n'));
     try {
@@ -88,7 +103,7 @@ export function createClosureTextJudge({ model, method, config }: PromptEvalJudg
         name: 'supervisor_delivery_closure_assessment', ...(method ? { method } : {}),
       }).invoke([system, new HumanMessage(JSON.stringify(input))], config);
       if (submission) {
-        const result = submissionAssessmentSchema.parse(raw);
+        const result = (input.assessClaimHandoff ? claimHandoffAssessmentSchema : submissionAssessmentSchema).parse(raw);
         return { ...result, blockedReply: Boolean(input.blocker && input.reply.trim() && result.blockedReply) };
       }
       return schema.parse(raw);

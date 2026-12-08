@@ -1,54 +1,25 @@
 import { tool, type ToolRuntime } from '@langchain/core/tools';
-import { Command } from '@langchain/langgraph';
-import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
+import { Command, getConfig, isGraphBubbleUp, task } from '@langchain/langgraph';
+import { createHash } from 'node:crypto';
 import { buildReviewStopMessage } from '../interrupt/reviewStop';
 import { delegateCapabilitySchema, type CapabilityExecutionInput } from '../runSupervisor/protocol';
 import { identity } from '../runSupervisor/controlContext';
 import type { OrchestratorStateType } from '../state';
 import { createCapabilityExecutor, type CapabilityExecutionOptions } from '../capabilityExecution';
-import { getInvokeOptions, getInvokeRegistry, readThreadId } from './config';
-import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME, readCapabilityExecutionPairs } from '../executionMessages';
+import { getInvokeOptions, getInvokeRegistry } from './config';
+import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME } from '../executionMessages';
 import { createCapabilityCatalog } from '../runSupervisor/capabilityCatalog';
 import { CapabilityUnavailableError } from './capabilityError';
 import { readDelegationHandoff } from './delegationHandoff';
 import { getAgentRuntimeContext } from '../../../runtime/context';
-import { currentSupervisorTask } from '../runSupervisor/state';
-import { readCapabilityContinuation, type ContinuationIdentity } from '../capabilityExecution/continuation';
+import { restoreRunError, serializeRunError } from './runTermination';
 
-async function loadContinuation(
-  checkpoint: BaseCheckpointSaver, threadId: string, state: OrchestratorStateType,
-  identity: ContinuationIdentity, signal: AbortSignal | undefined,
-) {
-  const plan = state.runSupervisorState;
-  const adoptedItem = plan.runId === state.runId ? currentSupervisorTask(plan) : null;
-  const continuingAdoptedItem = adoptedItem?.id === identity.workItemId
-    && adoptedItem.capability === identity.capability;
-  const previous = readCapabilityExecutionPairs(state.messages).reverse().find(({ metadata, record }) =>
-    record.kind === 'executed' && record.execution.workItemId === identity.workItemId
-    && record.execution.delegationId !== identity.delegationId
-    && (metadata.runId === state.runId ? metadata.taskId === state.taskId : continuingAdoptedItem));
-  if (previous?.record.kind !== 'executed') return;
-  const { execution, result, checkpointNamespace } = previous.record;
-  const { runId, taskId } = previous.metadata;
-  if (!checkpointNamespace || typeof runId !== 'string' || typeof taskId !== 'string'
-    || execution.capability !== identity.capability || result.reviewDecision) return;
-
-  // Read only the settled sibling. The new call retains its own namespace and approval state.
-  signal?.throwIfAborted();
-  try {
-    const saved = await checkpoint.getTuple({ configurable: { thread_id: threadId, checkpoint_ns: checkpointNamespace } });
-    signal?.throwIfAborted();
-    if (saved) return readCapabilityContinuation(saved.checkpoint.channel_values, {
-      ...identity, runId, taskId, delegationId: execution.delegationId,
-    });
-  } catch {
-    signal?.throwIfAborted();
-    // The optional prior Worker context is unavailable. The public receipt remains in history.
-  }
-}
+// LangGraph keeps the task's result across a pause, even if the Host config changes.
+const selectWorkerTask = task('selectWorkerTask', async (scope: string) =>
+  `worker-${createHash('sha256').update(scope).digest('hex').slice(0, 24)}`);
 
 /** Root executes the work already selected by Supervisor. */
-export function createExecuteSelectedWorkTool(options: CapabilityExecutionOptions & { checkpoint?: BaseCheckpointSaver }) {
+export function createExecuteSelectedWorkTool(options: CapabilityExecutionOptions) {
   const executeCapability = createCapabilityExecutor(options);
   return tool(async (_args, runtime: ToolRuntime<OrchestratorStateType, Record<string, unknown>>) => {
     const state = runtime.state;
@@ -72,40 +43,43 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     if (!compiledCapability || !catalog.capabilityNames.includes(input.capability)) {
       throw new CapabilityUnavailableError(work.item.id, work.origin, work.goal);
     }
-    const threadId = readThreadId(runtime.config);
-    const { checkpoint } = options;
-    const namespace = runtime.config.configurable?.checkpoint_ns;
-    const checkpointNamespace = typeof namespace === 'string' && namespace ? namespace : undefined;
-    const continuation = threadId && checkpoint && checkpointNamespace
-      ? { workItemId: input.workItemId, capability: input.capability, runId: state.runId,
-        taskId: state.taskId, delegationId: input.delegationId,
-        workdir: getAgentRuntimeContext(runtime.config).workdir ?? null,
-        authorizationGeneration: registry.authorizationGeneration }
-      : undefined;
-    const previousMessages = continuation && checkpoint && threadId
-      ? await loadContinuation(checkpoint, threadId, state, continuation, runtime.config.signal)
-      : undefined;
-    const execution = await executeCapability({
-      capability: compiledCapability,
-      delegation: { id: input.delegationId, runId: state.runId, taskId: state.taskId,
-        userRequest: work.goal, task: input.task, briefing: input.briefing },
-      history: state.messages,
-      continuation,
-      previousMessages,
-    }, {
-      review: {
-        authorizations: state.sessionToolAuthorizations.generation === registry.authorizationGeneration
-          ? state.sessionToolAuthorizations.records : [],
-        hostCapabilities: invokeOptions.reviewCapabilities, policy: invokeOptions.globalReviewPolicy,
-      },
-      runnableConfig: runtime.config,
-    });
+    const { workdir } = getAgentRuntimeContext(runtime.config);
+    const name = await selectWorkerTask(JSON.stringify([
+      input.workItemId, input.capability, workdir ?? null, registry.authorizationGeneration,
+    ]));
+    // Only the public execution result leaves this native Worker scope.
+    let executionError: Error | undefined;
+    const outcome = await task(name, async () => {
+      const runnableConfig = getConfig();
+      try {
+        const execution = await executeCapability({
+          capability: compiledCapability,
+          delegation: { id: input.delegationId, runId: state.runId, taskId: state.taskId,
+            userRequest: work.goal, task: input.task, briefing: input.briefing },
+          history: state.messages,
+        }, {
+          review: {
+            authorizations: state.sessionToolAuthorizations.generation === registry.authorizationGeneration
+              ? state.sessionToolAuthorizations.records : [],
+            hostCapabilities: invokeOptions.reviewCapabilities, policy: invokeOptions.globalReviewPolicy,
+          },
+          runnableConfig,
+        });
+        return { execution };
+      } catch (error) {
+        if (isGraphBubbleUp(error) || runnableConfig?.signal?.aborted) throw error;
+        // The Root node owns terminal cleanup. Raise this failure there.
+        executionError = error instanceof Error ? error : new Error(String(error));
+        return { failure: serializeRunError(executionError) };
+      }
+    })();
+    if (outcome.failure) throw executionError ?? restoreRunError(outcome.failure);
+    const { execution } = outcome;
     // Native Command tool pattern: use the injected call ID for the actual result.
     const result = createCapabilityExecutionMessage({
       callId: runtime.toolCallId,
       goal: work.goal,
       execution: input,
-      ...(continuation && !execution.reviewDecision && { checkpointNamespace }),
       result: { status: execution.status, delivery: execution.delivery,
         ...(execution.deliverables.length ? { deliverables: execution.deliverables } : {}),
         ...(execution.reviewDecision ? { reviewDecision: execution.reviewDecision } : {}) },

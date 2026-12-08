@@ -31,6 +31,7 @@ import { createShellToolkit } from '../toolkits/shell';
 import { PosixShellRS } from '../toolkits/shellRS';
 import { createWebToolkit } from '../toolkits/web';
 import { createTestModelProfiles } from '../testing/modelProfiles';
+import { createAgentTestSession } from '@pinpawo/pet-agent/testing';
 
 function createContext(): AgentContext {
   return {
@@ -58,7 +59,7 @@ function createGeneralToolkit(): AgentToolkit {
 type LocalChatAgentInputParams = Parameters<typeof buildLocalChatAgentInput>[0];
 
 function buildTestLocalChatAgentInput(
-  params: Omit<LocalChatAgentInputParams, 'threadId' | 'llmConfig' | 'hostConfig'>
+  params: Omit<LocalChatAgentInputParams, 'checkpoint' | 'threadId' | 'llmConfig' | 'hostConfig'>
     & Partial<Pick<LocalChatAgentInputParams, 'threadId' | 'llmConfig' | 'hostConfig'>>,
 ) {
   const { capabilities, toolkits, ...rest } = params;
@@ -66,7 +67,7 @@ function buildTestLocalChatAgentInput(
   return buildLocalChatAgentInput({
     llmConfig: createTestModelProfiles().resolve(),
     hostConfig: resolveHostExecutionConfig(buildHostRuntimeConfig('/tmp/pinpawo-channel-test')),
-    threadId: 'agent-channel-test-thread',
+    ...createAgentTestSession('agent-channel-test-thread'),
     ...rest,
     capabilities: [
       ...(general ? [general] : []),

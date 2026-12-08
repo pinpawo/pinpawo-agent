@@ -42,6 +42,11 @@ function readNodeMessages(value: unknown): BaseMessage[] {
   return Array.isArray(messages) ? messages : [];
 }
 
+function workerNamespaceDepth(namespace: readonly string[]) {
+  if (namespace[0]?.startsWith('capability:')) return 1;
+  return namespace[0] === 'capability' && /^worker-[0-9a-f]{24}$/.test(namespace[1] ?? '') ? 2 : 0;
+}
+
 function readDisplayText(value: unknown, maxLength = 500): string | null {
   if (typeof value !== 'string') return null;
   const text = value.replace(/\s+/g, ' ').trim();
@@ -136,9 +141,9 @@ export async function consumeRootStream(
     sequence++;
     // Drain even after cancellation so the graph can settle before cleanup.
     if (!observer.isCurrent()) continue;
-    const inCapability = namespace[0]?.startsWith('capability:') === true;
+    const workerDepth = workerNamespaceDepth(namespace);
     if (mode === 'tools') {
-      if (inCapability && namespace.length > 1
+      if (workerDepth && namespace.length > workerDepth
         && !(data.event === 'on_tool_error' && data.error != null && isGraphInterrupt(data.error))) {
         const operation = observer.projectToolEvent?.(data);
         if (operation) emitEvent(operation);
@@ -186,7 +191,7 @@ export async function consumeRootStream(
     }
     if (readRecord(payload.__metadata__)?.cached === true) continue;
     if (namespace.length) {
-      if (!inCapability || namespace.length !== 1) continue;
+      if (namespace.length !== workerDepth) continue;
       // Middleware may return the whole history as its write; the model node only writes its new output.
       for (const message of readNodeMessages(payload.model_request)) {
         if (!AIMessage.isInstance(message) || !message.id || isSyntheticAgentMessage(message)) continue;

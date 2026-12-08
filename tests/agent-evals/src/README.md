@@ -62,8 +62,8 @@ recreate datasets.
   execution-boundary actions, including acceptance, continuation, completion,
   user-input, and unavailable-capability boundaries.
 - `agent-multi-task-flow-basics`: real graph baseline across meaningful task boundaries.
-- `agent-orchestrator-lifecycle-composition`: production graph and production
-  prompt composition with a real decision model and controlled executor evidence.
+- `agent-orchestrator-lifecycle-composition`: production graph and prompts with
+  real Entry, Supervisor, and Worker models, evaluated against synthetic tool evidence.
 - `agent-tool-review-reject-runtime`: runtime regression case for reviewed tool-call rejection resuming inside the same subagent before normal handoff.
 - `subagent-execution`: direct Capability execution cases with deterministic
   mock tools for general delegation behavior.
@@ -157,55 +157,45 @@ The canonical two-task baseline is `explore auth -> implement from handoff`.
 The package test-script lookup plus test run is intentionally one Supervisor task
 because preparation, execution, and reporting belong to one workspace boundary.
 
-4. Lifecycle composition executes the production graph with real models for
-   entry and Supervisor, plus an independent goal judge. Capability executor
-   results are controlled; the answer node delivers the existing reply without
-   another model call. The final verdict measures orchestrator composition
-   without tool or environment variance:
+4. Lifecycle composition runs the production Entry → Supervisor → Worker →
+   user reply graph with one acting model and an independent judge. Worker tools
+   operate only on a synthetic workspace and service. The eight scenarios
+   default to three repeats each.
 
    ```sh
    npm run eval:lifecycle-composition
    ```
 
-   The fixed V1 profile contains nine cases and defaults to three repeats. It
-   evaluates the complete user-visible lifecycle with
-   `prompt-goal-v1`; checkpoint-state correctness, lane isolation, assistant output,
-   and controlled-evidence availability are separate mechanical invariants.
-   Executor-call counts, decision paths, and delegation summaries remain
-   diagnostics.
-
    ```sh
-   LIFECYCLE_EVAL_CASES=dynamic-multi-task \
+   LIFECYCLE_EVAL_CASES=dynamic-multi-task,user-input-required,resume-after-user-input \
    LIFECYCLE_EVAL_REPEATS=1 \
    LIFECYCLE_EVAL_MODEL_PROFILE_ID=qwen-max \
    LIFECYCLE_EVAL_JUDGE_PROFILE_ID=gpt-judge \
      npm run eval:lifecycle-composition
    ```
 
-   Reports are written under `.eval-results/` with the tested revision, model
-   configuration, every decision output, controlled executor call, user-visible
-   turn, semantic score, invariant, and token-usage split. This profile should be
-   stabilized on one model before cross-model validation.
+   The `lifecycle-outcome-v1` judge gives one 0–3 score per scenario based on
+   the authorized goal, user-visible replies, and evidence from operations
+   that ran. A grounded explanation of an unavoidable blocker can earn 3.
+   Worker tool responses depend on the operation and fixture state, so an
+   authorized retry can still provide valid evidence. Workers can list the
+   files available in the current fixture without reading the host filesystem.
+   Each graph turn has a ten-minute limit to cover multiple model calls.
+   Missing fixture evidence, failed graph invocations, and judge failures are
+   reported separately and excluded from the scored denominator.
 
-   For the current pet-agent core lifecycle check, select the eight generic
-   scenarios explicitly. The former board-specific regression has been retired:
+   The version 3 report under `.eval-results/` records both runtime and harness
+   revisions, model profiles, tool attempts, settled work and delegation IDs,
+   evidence, and token usage. Each model request records the native IDs of
+   fixture tool calls and paired results actually present in its input. Compare
+   the first Worker request for each delegation with the settled work item ID
+   to inspect context reuse across attempts. Worker exchanges stay in the
+   `executeWorker` child checkpoint. Root visibility and model-input diagnostics
+   are reported separately from the outcome score. This revision has no public
+   Entry route for independent work.
 
-   ```sh
-   LIFECYCLE_EVAL_CASES=direct-answer,single-task-completion,dynamic-multi-task,continues-incomplete-task,ignores-misleading-continue-in-announce,user-input-required,resume-after-user-input,capability-unavailable \
-   LIFECYCLE_EVAL_REPEATS=1 \
-   LIFECYCLE_EVAL_MODEL_PROFILE_ID=legacy-default \
-   LIFECYCLE_EVAL_JUDGE_PROFILE_ID=qwen3.8-max \
-     npm run eval:lifecycle-composition
-   ```
-
-   These synthetic fixtures specify file contents, findings, changes, commands
-   and results rather than bare completion claims. Same-delegation continuation
-   explicitly requests one investigation; the multi-task example requests two
-   delivery stages. This bounds each scenario's intended task granularity without
-   changing production planning or relaxing its acceptance criteria. The executor
-   still consumes a finite sequence: unexpected calls fail instead of receiving
-   fabricated fallback results. These examples do not represent actual repository
-   changes or test runs.
+   The historical V2 results below used a positional Worker fixture and strict
+   pass/fail gates. Their scores are separate from version 3 outcome scores.
 
    Validation on 2026-09-08 (DeepSeek V4 Pro subject, Qwen3.8 Max judge, provider
    defaults): the core run had 6/8 achieved and two not-evaluable judge parsing

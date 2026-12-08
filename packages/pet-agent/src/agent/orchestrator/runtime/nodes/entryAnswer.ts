@@ -225,7 +225,9 @@ function withoutRepeatedCalls(message: AIMessage, kept: ToolCall[]) {
   });
 }
 
-export function createEntryAnswerSubgraph(config: OrchestratorConfig) {
+export function createEntryAnswerSubgraph(
+  config: Pick<OrchestratorConfig, 'models' | 'entryAnswerToolOptions' | 'defaultCapabilityName'>,
+) {
   const planRequest = createPlanRequestTool();
   const continuePlan = createContinueTool();
   const answerModel = config.models.answer ?? config.models.act;

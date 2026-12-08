@@ -3,6 +3,7 @@ import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { MemorySaver } from '@langchain/langgraph';
 import { runAgent } from '../../../runAgent';
+import { createAgentTestSession } from '../../../../testing/agentTestSession';
 import assert from 'node:assert/strict';
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
@@ -20,8 +21,16 @@ import type { OrchestratorConfig } from '../../types';
 import { createOrchestratorGraph as createRuntimeGraph } from '../graph';
 import { withScriptedDelegation, type ScriptedSupervisorRunner } from '../../runSupervisor/testing';
 
-function createOrchestratorGraph(config: Omit<OrchestratorConfig, 'runSupervisorRunner'> & { runSupervisorRunner?: ScriptedSupervisorRunner }) {
-  return createRuntimeGraph({ ...config, runSupervisorRunner: config.runSupervisorRunner ? withScriptedDelegation(config.runSupervisorRunner) : undefined });
+const threadId = 'entry-answer-test';
+
+function createOrchestratorGraph(config: Omit<OrchestratorConfig, 'runSupervisorRunner' | 'checkpoint'> & {
+  runSupervisorRunner?: ScriptedSupervisorRunner;
+  checkpoint?: OrchestratorConfig['checkpoint'];
+}) {
+  return createRuntimeGraph({
+    ...config, checkpoint: config.checkpoint ?? createAgentTestSession(threadId).checkpoint,
+    runSupervisorRunner: config.runSupervisorRunner ? withScriptedDelegation(config.runSupervisorRunner) : undefined,
+  });
 }
 import { captureRunUserRequest, createContinueTool, createPlanRequestTool, entryPlanMessage, PLAN_REQUEST_TOOL_NAME } from './entryAnswer';
 import { createContextCompactionMessage } from '../../contextCompaction';
@@ -142,7 +151,7 @@ function entryAnswerModel(
 function invokeConfig() {
   return {
     configurable: {
-      thread_id: 'entry-answer-test',
+      thread_id: threadId,
       registry: compileAgentRegistry({ capabilities: [], toolkits: [] }),
     },
   };
@@ -589,6 +598,7 @@ test('root invocation context reaches direct Entry replies and final Answer with
     });
     const common = [{ id: 'host:pet', content: randomUUID() }, { id: 'host:extra', content: randomUUID() }];
     await runAgent(graph, {
+      threadId,
       messages: [new HumanMessage('Handle this request.')], context: { systemPromptSections: common },
     });
     assert.equal(seen.length, 1);
@@ -596,7 +606,7 @@ test('root invocation context reaches direct Entry replies and final Answer with
       for (const section of common) assert.equal(messages[0].text.split(section.content).length - 1, 1);
     }
     seen.length = 0;
-    await runAgent(graph, { messages: [new HumanMessage('No common context this time.')] });
+    await runAgent(graph, { threadId, messages: [new HumanMessage('No common context this time.')] });
     for (const messages of seen) {
       for (const section of common) assert.equal(messages[0].text.includes(section.content), false);
     }
@@ -643,6 +653,7 @@ test('external system sections select role-aware Entry input while sharing the s
       runSupervisorRunner: { async invoke(input) { supervisorInputs.push(input); return { reply: randomUUID() }; } },
     });
     const result = await runAgent(graph, {
+      threadId,
       messages: [new HumanMessage(request)], capabilities: [capability], context: scenario.context,
     });
     assert.equal(observed.invocations.length, 1);
@@ -693,7 +704,7 @@ test('one Entry graph switches external context on, off and on without retaining
     runSupervisorRunner: { async invoke() { throw new Error('Direct replies do not need Supervisor.'); } },
   });
   for (const [index, context] of contexts.entries()) {
-    await runAgent(graph, { messages: [new HumanMessage(randomUUID())], context, capabilities: [capabilities[index]] });
+    await runAgent(graph, { threadId, messages: [new HumanMessage(randomUUID())], context, capabilities: [capabilities[index]] });
     assert.equal(observed.invocations.length, index + 1);
     const { messages, tools } = observed.invocations[index];
     const system = messages[0].text;
@@ -737,6 +748,7 @@ test('Entry receives identity and capability summaries before resolving the goal
   });
 
   const result = await runAgent(graph, {
+    threadId,
     messages: [new HumanMessage(request)],
     context: { systemPromptSections: [
       { id: 'pet:document', content: identity },
@@ -777,6 +789,7 @@ test('Entry refreshes the capability summary and applies the current allowlist o
     runSupervisorRunner: { async invoke() { throw new Error('Direct replies do not need Supervisor.'); } },
   });
   const invoke = (capabilities: AgentCapability[], allowedCapabilityNames?: string[]) => runAgent(graph, {
+    threadId,
     messages: [new HumanMessage(randomUUID())], capabilities, allowedCapabilityNames,
     context: { systemPromptSections: [{ id: randomUUID(), content: randomUUID() }] },
   });

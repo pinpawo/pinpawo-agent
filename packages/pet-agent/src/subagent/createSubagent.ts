@@ -24,6 +24,7 @@ import { emitRuntimeEventToStreamWriter } from '../utils/streamWriterEvents';
 import { SUBAGENT_GOVERNING_PROMPT } from './prompts/templates/governing.prompt';
 import { createSubagentBudgetMiddleware, fitsContinuedHistory } from './budgetMiddleware';
 import { messageHasToolCalls } from '../utils/messages';
+import { createDelegationContinuation, readSubagentMessages } from './continuation';
 import {
   subagentRuntimeContextSchema,
 } from './runtimeContext';
@@ -45,18 +46,6 @@ const SUBAGENT_HARD_RECURSION_LIMIT = 10_000;
  */
 export const SUBAGENT_OPERATIONS_EVENT = 'subagent_operations';
 export const SUBAGENT_PROMPT_SECTIONS_EVENT = 'subagent_prompt_sections';
-
-function readResultMessages(result: unknown): BaseMessage[] | null {
-  if (
-    typeof result === 'object'
-    && result !== null
-    && 'messages' in result
-    && Array.isArray((result as { messages?: unknown }).messages)
-  ) {
-    return (result as { messages: BaseMessage[] }).messages;
-  }
-  return null;
-}
 
 function ensureSubagentMessageIds(messages: BaseMessage[]) {
   for (const message of messages) {
@@ -84,13 +73,14 @@ function writeSubagentRuntimeEvent(name: string, data: unknown) {
 function assertSubagentStateSchema(
   stateSchema: AnyStateSchema | undefined,
   middleware: AnyAgentMiddleware[],
+  reservedFields: readonly string[] = [],
 ) {
   if (stateSchema === undefined) return;
   if (!StateSchema.isInstance(stateSchema)) {
     throw new Error('Subagent stateSchema must be a native StateSchema');
   }
   const owners = new Map([
-    'messages', 'jumpTo', 'structuredResponse', ...Object.getOwnPropertyNames(Object.prototype),
+    'messages', 'jumpTo', 'structuredResponse', ...reservedFields, ...Object.getOwnPropertyNames(Object.prototype),
   ].map(field => [field, 'the agent framework']));
   for (const item of middleware) {
     const schema = item.stateSchema;
@@ -139,12 +129,6 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   ];
   validateSystemPromptSections(systemPromptSections);
   const systemPrompt = composeSystemPrompt(new SystemMessage(''), {}, frameworkSections);
-  const { continuedMessageIds } = input;
-  if (continuedMessageIds?.size && !fitsContinuedHistory([
-    composeSystemPrompt(systemPrompt, runtimeContext, inputState.promptSections), ...inputState.messages,
-  ], input.tools, inputState)) {
-    inputState.messages = inputState.messages.filter(message => !continuedMessageIds.has(message.id!));
-  }
   const inputMessageIds = new Set(inputState.messages.map((message) => message.id!));
   const budget = createSubagentBudgetMiddleware({
     maxIterations,
@@ -153,23 +137,27 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     generationReserveTokens: inputState.generationReserveTokens,
     inputMessageIds,
   });
+  const continuation = createDelegationContinuation(input, inputMessageIds, messages =>
+    fitsContinuedHistory([
+      composeSystemPrompt(systemPrompt, runtimeContext, inputState.promptSections), ...messages,
+    ], input.tools, inputState));
   const middleware: AnyAgentMiddleware[] = [
     budget.guard,
     ...(input.middleware ?? []),
+    ...(continuation ? [continuation.toolProtocol] : []),
     createSystemPromptMiddleware(inputState.promptSections),
     budget.counter,
     budget.handoff,
   ];
-  assertSubagentStateSchema(input.stateSchema, middleware);
+  assertSubagentStateSchema(input.stateSchema, middleware, continuation ? ['workerInvocation'] : []);
+  if (continuation) middleware.unshift(continuation.modelInput);
 
-  // No checkpointer here: the child inherits the parent's through the runnable
-  // config, so its state checkpoints under the parent's namespaced thread and a
-  // bare Command({ resume }) against the parent re-enters the child (#322).
   const agent = createAgent({
     model: input.model,
     tools: input.tools,
     systemPrompt,
     contextSchema: subagentRuntimeContextSchema,
+    ...(continuation && { checkpointer: true as const }),
     ...(input.stateSchema ? { stateSchema: input.stateSchema } : {}),
     ...(middleware.length > 0 ? { middleware } : {}),
   });
@@ -185,25 +173,18 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     writeSubagentRuntimeEvent(SUBAGENT_OPERATIONS_EVENT, { operations: inputState.operations });
   }
 
-  let latestMessages = inputState.messages;
-  // The crucial #322 shape: invoke with the parent config passed through
-  // untouched, instead of consuming a child streamEvents() run behind a
-  // stripped config and a cleared ALS scope. Tokens, tool lifecycle,
-  // custom events and interrupts all surface on the ROOT stream with the
-  // child's namespace; the double-tracer class of bugs (#313/#316) cannot
-  // occur because there is no second stream consumer.
-  const result = await agent.invoke(
-    { messages: inputState.messages },
-    {
-      ...input.runnableConfig,
-      context: runtimeContext,
-      signal: input.signal ?? input.runnableConfig?.signal,
-      // Normal stopping is controlled by the subagent iteration guard.
-      // LangGraph recursionLimit stays intentionally high as a final breaker.
-      recursionLimit: SUBAGENT_HARD_RECURSION_LIMIT,
-    },
-  );
-  latestMessages = readResultMessages(result) ?? latestMessages;
+  // Pass through the parent config so LangGraph retains native events and approval.
+  const config = {
+    ...input.runnableConfig,
+    context: runtimeContext,
+    signal: input.signal ?? input.runnableConfig?.signal,
+    recursionLimit: SUBAGENT_HARD_RECURSION_LIMIT,
+  };
+  const agentInput = { messages: inputState.messages };
+  // The ReactAgent convenience invocation merges saved Toolkit fields into new graph input.
+  const result = continuation ? await agent.graph.invoke(agentInput, config) : await agent.invoke(agentInput, config);
+  const settlement = continuation?.settle(result);
+  const latestMessages = readSubagentMessages(result) ?? inputState.messages;
   ensureSubagentMessageIds(latestMessages);
   const invocationMessages = latestMessages.filter(message => !inputMessageIds.has(message.id!));
   const tokenUsage = readMessagesTokenUsage(invocationMessages);
@@ -214,6 +195,7 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   return {
     state: result,
     messages: latestMessages, tokenUsage,
+    ...(settlement && { continuation: settlement }),
     ...(initialInputTokens !== null ? { initialInputTokens } : {}),
     output: reviewDecision ? null : readInvocationOutput(invocationMessages),
     ...(reviewDecision ? { reviewDecision } : {}),

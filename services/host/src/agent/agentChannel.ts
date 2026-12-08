@@ -78,7 +78,7 @@ export function buildLocalChatAgentInput(params: {
   /** Stable thread scope required by checkpoint routing. */
   threadId: string;
   interfaceKind?: AgentInterfaceKind | null;
-  checkpoint?: BaseCheckpointSaver;
+  checkpoint: BaseCheckpointSaver;
   /** Already-resolved Capability snapshot supplied by the Host catalog. */
   capabilities?: readonly AgentCapability[];
   /** Fixed session/thread start timestamp used as a stable relative-time anchor. */

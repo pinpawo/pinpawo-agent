@@ -32,7 +32,7 @@ export type OrchestratorConfig = {
    * read as text-only.
    */
   modelInputModalities?: readonly ModelInputModality[];
-  checkpoint?: BaseCheckpointSaver;
+  checkpoint: BaseCheckpointSaver;
   contextWindowTokens?: number;
   /** Output + reasoning capacity reserved before deriving input maintenance thresholds. */
   generationReserveTokens?: number;

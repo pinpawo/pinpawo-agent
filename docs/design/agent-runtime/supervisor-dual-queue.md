@@ -86,7 +86,7 @@ type PendingDelegation = SelectedWork & {
 
 [`delegateCapabilityTool.ts`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool.ts) 从已接纳的状态生成 `SelectedWork`。Plan 使用当前验收目标（有 `adjustedGoal` 时优先使用它），独立项使用本轮请求目标。模型的原生调用参数保持 `{ briefing? }`。Root 私有的 `runPendingDelegation` 保存一次待执行快照，原生审批暂停期间保留该快照。
 
-[`executeSelectedWorkTool.ts`](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts) 读取匹配当前 run、task 和原生调用 ID 的快照，再检查能力清单和执行授权。审批恢复使用已保存的完整工单、目标和 briefing。Root 直接执行这份快照，队列选项属于 Supervisor。整个链路共用一个原生工具名和一个 Root 执行节点。
+Root 读取匹配当前 run、task 和原生调用 ID 的快照，再检查能力清单和执行授权。审批恢复使用已保存的完整工单、目标和 briefing。Plan 与 Once 共用一条执行路径，由 [Root 执行图](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts) 把已选工单交给 Worker 子图。
 
 <a id="delegate-argument-origin"></a>
 
@@ -110,7 +110,7 @@ type PendingDelegation = SelectedWork & {
 | Supervisor 推进 | [`review_current`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/reviewCurrentTool.ts) 根据委派交付记录当前 Plan 项的完成状态。Root 的执行结算本身不会验收计划。独立回程保留已停放计划的完整快照。 |
 | 附件 | [`replyDeliverables.ts`](../../../packages/pet-agent/src/agent/orchestrator/replyDeliverables.ts) 从本轮匹配的结构化回执选取已验收 Plan 项和独立交付的附件。混合工作可在同一回复携带两类有效附件。 |
 
-[上下文压缩](../../../packages/pet-agent/src/agent/orchestrator/contextCompaction.ts) 以工作项 ID 保留当前回程、待验收项及最终回复所需的调用与回执，调用和回执继续按 `toolCallId` 配对。Host 用 `capability-v7` 隔离旧 checkpoint，原目录保持可查。升级边界与 Worker 私有上下文的后续工作分别记录在 [#1135](https://github.com/pinpawo/pinpawo-agent/issues/1135) 和 [#1134](https://github.com/pinpawo/pinpawo-agent/issues/1134)。
+[上下文压缩](../../../packages/pet-agent/src/agent/orchestrator/contextCompaction.ts) 以工作项 ID 保留当前回程、待验收项及最终回复所需的调用与回执，调用和回执继续按 `toolCallId` 配对。Host 用 `capability-v7` 隔离旧 checkpoint，原目录保持可查。升级边界见 [#1135](https://github.com/pinpawo/pinpawo-agent/issues/1135)。同一工单跨委派续用工具消息的规则见 [Worker 的工单上下文](run-scoped-supervisor-session.md#worker-work-item-context)（[#1134](https://github.com/pinpawo/pinpawo-agent/issues/1134)）。
 
 ## 推进计划
 

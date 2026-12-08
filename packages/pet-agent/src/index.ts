@@ -203,7 +203,9 @@ export type {
   StructuredOutputOptions,
 } from './utils/structuredOutput';
 export {
+  getAgentMessageLane,
   getAgentMessageRunId,
+  isCapabilityMessageLane,
   isEntryRoutingMessage,
   markToolResultAttachment,
   isMainConversationMessage,

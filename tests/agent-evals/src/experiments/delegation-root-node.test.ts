@@ -254,14 +254,18 @@ test('mismatched delegation arguments fail before execution', async () => {
 test('Root tool can invoke the unchanged production Capability executor and stream its model output', async () => {
   const f = setup([delegate('production-call'), new AIMessage('Done.')], false, true);
   const run = await f.build().streamEvents(f.input, { ...options('production-executor'), version: 'v3' });
-  let capabilityEvents = 0;
+  const finishedText = z.object({
+    event: z.literal('content-block-finish'), content: z.object({ type: z.literal('text'), text: z.string() }),
+  });
+  let streamedText = '';
   for await (const event of run) {
-    if (event.method === 'messages' && event.params.namespace?.some((part) => part.startsWith('capability:'))) {
-      capabilityEvents += 1;
+    if (event.method === 'messages' && event.params.namespace?.[0] === 'capability') {
+      const block = finishedText.safeParse(event.params.data);
+      if (block.success) streamedText += block.data.content.text;
     }
   }
   const out = await run.output;
-  assert.ok(capabilityEvents > 0);
+  assert.equal(streamedText, 'Inspection evidence.');
   assert.equal(f.counters.rootTools, 1);
   const result = out.supervisorMessages.find((m) => ToolMessage.isInstance(m) && m.tool_call_id === 'production-call');
   assert.ok(result);

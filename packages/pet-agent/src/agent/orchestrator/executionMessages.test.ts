@@ -54,6 +54,17 @@ test('delegation records round-trip the trusted goal, current result and native 
   assert.equal(settled.result.delivery?.text, 'Report prepared.');
 });
 
+test('a settled receipt with retired storage metadata still supplies its public result', () => {
+  const artifact = { kind: 'executed', execution, result, goal };
+  const message = createCapabilityExecutionMessage({ callId: 'call', execution, result, metadata, goal });
+  assert.deepEqual(message.artifact, artifact);
+  message.artifact = { ...artifact, checkpointNamespace: 'retired-child-reference' };
+
+  const [pair] = readCapabilityExecutionPairs([invocation(), message]);
+  assert.deepEqual(pair.record, artifact);
+  assert.equal(pair.record.kind === 'executed' && pair.record.result.delivery?.text, result.delivery.text);
+});
+
 test('independent results are evidence for their paired work and cannot satisfy Plan review', () => {
   const message = createCapabilityExecutionMessage({ callId: 'call', execution: { ...execution, independent: true }, result, metadata, goal });
   const messages = [invocation(), message];

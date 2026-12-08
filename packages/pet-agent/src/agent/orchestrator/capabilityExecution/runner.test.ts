@@ -4,7 +4,7 @@ import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { FakeToolCallingModel } from 'langchain';
-import { StateSchema } from '@langchain/langgraph';
+import { entrypoint, getConfig, StateSchema } from '@langchain/langgraph';
 import type { Deliverable } from '@pinpawo/agent-contracts';
 import { z } from 'zod';
 import { z as stateZod } from 'zod/v4';
@@ -18,6 +18,7 @@ import { isDelegationBriefingMessage } from '../delegation/briefing';
 import { compileAgentRegistry } from '../registry';
 import { exactAuthorization } from '../../../autoReview/reviewAuthorizations';
 import { createCapabilityExecutor, type CapabilityExecutionContext, type CapabilityExecutionInput } from './index';
+import { createAgentTestSession } from '../../../testing/agentTestSession';
 
 const models = { act: { invoke: () => { throw new Error('Unexpected model call'); } } } as unknown as AgentModels;
 
@@ -44,6 +45,20 @@ function hostContext(): CapabilityExecutionContext {
     review: { authorizations: [] },
     runnableConfig: { configurable: { thread_id: 'thread1' }, context: { workdir: '/workspace' } },
   };
+}
+
+function executeInTestSession(
+  execute: ReturnType<typeof createCapabilityExecutor>,
+  request: CapabilityExecutionInput,
+  context = hostContext(),
+) {
+  const { checkpoint, threadId } = createAgentTestSession('thread1');
+  const workflow = entrypoint({ name: 'capabilityExecutorTest', checkpointer: checkpoint }, async (_start: true) =>
+    execute(request, { ...context, runnableConfig: getConfig() }));
+  return workflow.invoke(true, {
+    ...context.runnableConfig,
+    configurable: { ...context.runnableConfig?.configurable, thread_id: threadId },
+  });
 }
 
 function messageScope(request: CapabilityExecutionInput) {
@@ -332,9 +347,10 @@ test('incomplete delegation identity is rejected before any execution', async ()
 });
 
 test('default executor still invokes the existing createAgent-based subagent wrapper', async () => {
-  const result = await createCapabilityExecutor({
+  const execute = createCapabilityExecutor({
     models: { act: new FakeToolCallingModel({ toolCalls: [[]] }) },
-  })(input(), hostContext());
+  });
+  const result = await executeInTestSession(execute, input());
   assert.equal(result.status, 'returned');
   assert.ok(result.delivery?.text);
 });
@@ -359,10 +375,10 @@ test('static tools and finalize share the host config identity', async () => {
       [{ id: 'probe-call', name: 'probe', args: {} }], [],
     ] }) },
   });
-  const result = await execute(input('d1', [toolkit], { finalize: (_result, context) => {
+  const result = await executeInTestSession(execute, input('d1', [toolkit], { finalize: (_result, context) => {
     finalized = true;
     assert.equal(context.threadId, 'thread1');
-  } }), hostContext());
+  } }));
   assert.equal(result.status, 'returned');
   assert.equal(called, true);
   assert.equal(finalized, true);
@@ -372,7 +388,7 @@ test('real subagent execution accepts frozen history with stable IDs without cha
   const message = Object.freeze(new HumanMessage({ id: 'frozen-user', content: 'Prepare a document.' }));
   const before = message.toDict();
   const execute = createCapabilityExecutor({ models: { act: new FakeToolCallingModel({ toolCalls: [[]] }) } });
-  const result = await execute({ ...input(), history: Object.freeze([message]) }, hostContext());
+  const result = await executeInTestSession(execute, { ...input(), history: Object.freeze([message]) });
   assert.equal(result.status, 'returned');
   assert.deepEqual(message.toDict(), before);
 });
@@ -456,7 +472,7 @@ for (const modelInputModalities of [undefined, ['text', 'image', 'file'] as cons
     const context = { ...baseContext, runnableConfig: { ...baseContext.runnableConfig, context: {
       workdir: '/workspace', modelInputModalities: ['image'],
     } } };
-    await execute(input('d1', [toolkit]), context);
+    await executeInTestSession(execute, input('d1', [toolkit]), context);
     assert.equal(called, true);
   });
 }

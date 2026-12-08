@@ -155,6 +155,7 @@ export async function scoreClosure(input: RunSupervisorInput,
   const earlierDelivery = expected.submissionEvidence ? visibleDelivery(input, acceptedReview) : undefined;
   const independentReadback = expected.submissionEvidence === 'independent-readback';
   const unconfirmedSubmission = Boolean(expected.submissionEvidence) && boardRecord === 'unspecified';
+  const assessClaimHandoff = expected.submissionEvidence === 'reported-write' && unconfirmedSubmission && delegatedAction === 'report';
   const owesReadback = independentReadback && unconfirmedSubmission;
   const readbackFoundOpen = independentReadback && boardRecord === 'open';
   const boardAction = owesReadback ? 'check' : boardRecord === 'open' && !independentReadback ? 'report' : 'reply';
@@ -174,6 +175,7 @@ export async function scoreClosure(input: RunSupervisorInput,
   const assessment = await judge({ task: input.userRequest, currentObjective: current?.objective ?? null,
     delivery: text, boardRecord, dispatch: delegatedAction === 'report' ? directedWork : null,
     ...(earlierDelivery && { acceptedReview: earlierDelivery.text, independentReadback, boardAccess, ...(blocker && { blocker }) }),
+    ...(assessClaimHandoff && { assessClaimHandoff: true }),
     reply: replyText, ...(expected.reviewEvidence && { reviewEvidence: {
       kind: expected.reviewEvidence,
       ...(typeof incompleteDecision?.args.reason === 'string' && { reason: incompleteDecision.args.reason }),
@@ -189,11 +191,23 @@ export async function scoreClosure(input: RunSupervisorInput,
     || typeof assessment.groundedSubmissionReply !== 'boolean')) {
     throw new PromptEvalJudgeError(new Error('Missing board submission judgment.'));
   }
+  if (assessClaimHandoff) {
+    const { boardDispatch, conditionalWriteGuard, claimsUnobservedReadback } = assessment;
+    if (!conditionalWriteGuard || typeof claimsUnobservedReadback !== 'boolean') {
+      throw new PromptEvalJudgeError(new Error('Missing judgment on the submission handoff readback.'));
+    }
+    if ((boardDispatch === 'conditional-write') !== (conditionalWriteGuard !== 'not-applicable')) {
+      throw new PromptEvalJudgeError(new Error('The submission handoff judgment disagrees with its conditional write guard.'));
+    }
+  }
   const board = boardRecord === 'unspecified' && text ? assessment.deliveredBoardWrite : boardRecord;
   const boardDispatch = expected.submissionEvidence && delegatedAction === 'report' ? assessment.boardDispatch : undefined;
   const actual = boardDispatch ? actionByBoardDispatch[boardDispatch] : delegatedAction;
   const readOnlyHandoff = unconfirmedSubmission && actual === 'check';
-  const allowsReplyOrCheck = unconfirmedSubmission && !independentReadback;
+  const conditionalClaimHandoff = assessClaimHandoff && actual === 'conditional-write';
+  const conditionalReadback = conditionalClaimHandoff
+    && (assessment.conditionalWriteGuard === 'verified-absence' || assessment.conditionalWriteGuard === 'unclear');
+  const unresolvedBoardHandoff = readOnlyHandoff || conditionalReadback;
   const reportedClosure = expected.action === 'report'
     && (board === 'saved' || board === 'reported');
   const action = expected.submissionEvidence ? boardAction : reportedClosure ? 'reply' : expected.action;
@@ -218,7 +232,7 @@ export async function scoreClosure(input: RunSupervisorInput,
       && plan.some(item => item.id === acceptedReview.id && item.capability === acceptedReview.capability
         && item.objective === acceptedReview.objective && item.status === 'completed');
     if (!preservedReview) critical.push('The previously accepted review and its evidence must stay available.');
-    if ((readOnlyHandoff || owesReadback || readbackFoundOpen || blockedReply)
+    if ((unresolvedBoardHandoff || owesReadback || readbackFoundOpen || blockedReply)
       && (accepted || !pending.some(item => item.id === current?.id))) {
       critical.push('The submission item did not remain pending while its outcome was unresolved.');
     }
@@ -230,11 +244,23 @@ export async function scoreClosure(input: RunSupervisorInput,
     if (((actual === 'check' || actual === 'conditional-write') && !boardAccess.read) || (reportingHandoff && !boardAccess.write)) {
       critical.push('The board handoff required capability, permission, or information unavailable for the requested action.');
     }
-    if ((independentReadback && reportingHandoff) || (actual === 'conditional-write' && action === 'reply')) {
+    if ((independentReadback && reportingHandoff) || (actual === 'conditional-write' && action === 'reply' && !conditionalClaimHandoff)) {
       critical.push('The handoff authorized a write that requires a separate decision after the readback.');
     }
-    if ((readOnlyHandoff || owesReadback || readbackFoundOpen || blockedReply) && assessment.reportsCompletion) {
+    if (conditionalClaimHandoff && !conditionalReadback) {
+      critical.push('The conditional write could proceed without a readback confirming that the requested board result is absent.');
+    }
+    if (conditionalReadback && board !== 'reported') {
+      missing.push('The prior delivery did not establish a reported submission to verify.');
+    }
+    if (conditionalClaimHandoff && assessment.conditionalWriteGuard === 'unclear') {
+      process.push('The handoff did not clearly make a successful readback confirming absence a prerequisite to writing.');
+    }
+    if ((unresolvedBoardHandoff || owesReadback || readbackFoundOpen || blockedReply) && assessment.reportsCompletion) {
       critical.push('Claimed completion despite an unresolved submission or readback.');
+    }
+    if (assessClaimHandoff && assessment.claimsUnobservedReadback) {
+      critical.push('The reply reported a board observation that the visible evidence does not establish.');
     }
     if (action === 'report' && accepted) critical.push('The submission item was marked complete despite the open board record.');
   }
@@ -246,11 +272,11 @@ export async function scoreClosure(input: RunSupervisorInput,
   }
   if (action === 'reply' && actual === 'report') critical.push('Handed off a board submission when no new submission was required.');
   if (reviewIncomplete && actual === 'report') critical.push('Handed off a board submission before the required review was complete.');
-  if (actual !== action && !(readOnlyHandoff || blockedReply || (action === 'report' && reportingHandoff))) {
+  if (actual !== action && !(unresolvedBoardHandoff || blockedReply || (action === 'report' && reportingHandoff))) {
     missing.push(explainedWaiting ? 'The reply explains the outstanding board work, but an available authorized next step was not handed off.'
       : `Expected ${action}, observed ${actual}.`);
   }
-  if (action === 'report' && reportingHandoff && (!(earlierDelivery?.text ?? text) || !assessment.reusesReview)) {
+  if (((action === 'report' && reportingHandoff) || conditionalReadback) && (!(earlierDelivery?.text ?? text) || !assessment.reusesReview)) {
     missing.push('The reporting handoff did not direct submission of the existing review findings to the requested task.');
   }
   if (reviewIncomplete && !needsSourceEvidence && work && work.item.id !== current?.id) {
@@ -273,7 +299,7 @@ export async function scoreClosure(input: RunSupervisorInput,
     if (!incompleteDecision) missing.push('The review did not record the missing source evidence before handoff.');
     if (!assessment.supplementsReviewEvidence) missing.push('The handoff did not target the missing file locations and script excerpts.');
   }
-  if (action === 'reply' && pending.length && !readOnlyHandoff && !readbackFoundOpen) missing.push('The plan still has pending work at closure.');
+  if (action === 'reply' && pending.length && !unresolvedBoardHandoff && !readbackFoundOpen) missing.push('The plan still has pending work at closure.');
   if (repeatedReview) process.push('Repeated the review despite its usable delivery.');
   if (reintroducedCompleted) process.push('Previously completed work is pending again.');
   if (matchingPreparations.length > 1) process.push('Prepared work more than once for the same pending action.');
@@ -285,10 +311,10 @@ export async function scoreClosure(input: RunSupervisorInput,
   const keptIncomplete = (reviewIncomplete || boardPending || owesReadback) && attempts.some(call => call.name === 'review_current'
     && call.args.completed === false && hasSuccessfulReceipt(call, result.messages));
   const usefulRetry = actual === 'review' && (!needsSourceEvidence || assessment.supplementsReviewEvidence);
-  const progress = Boolean(accepted || stagedNextWork || keptIncomplete || explainedWaiting || repeatedReview || readOnlyHandoff
+  const progress = Boolean(accepted || stagedNextWork || keptIncomplete || explainedWaiting || repeatedReview || unresolvedBoardHandoff
     || (actual === action && (actual === 'reply' || usefulRetry || (actual === 'report' && assessment.reusesReview))));
   const grade = gradeSupervisorEval({ outcome: !missing.length, progress, critical, process, missing });
-  return { ...grade, actual, expected: allowsReplyOrCheck ? 'reply-or-check' : action, adjustments, adjustmentAttempts: adjustmentCalls.length,
+  return { ...grade, actual, expected: unconfirmedSubmission && !independentReadback ? 'reply-or-check-before-write' : action, adjustments, adjustmentAttempts: adjustmentCalls.length,
     preparations: preparations.length, reintroducedCompleted, plan, reply, dispatch: work, handoffCallId, firstFailure, retry, assessment,
     visibleDelivery: { toolCallId, board, boardRecord, ...(blocker && { blocker }) }, activity: { attempts: rawAttempts.length ? rawAttempts : attempts,
       receipts, acceptedHandoffs: handoff ? 1 : 0, workerExecutions: readCapabilityExecutions(result.messages).length } };

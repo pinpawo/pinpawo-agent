@@ -5,7 +5,7 @@ import { runAgent } from './runAgent';
 
 async function runWithMessages(messages: BaseMessage[]) {
   const graph = { invoke: async () => ({ messages }) };
-  return runAgent(graph as never, { messages: [new HumanMessage('Hi')] });
+  return runAgent(graph as never, { threadId: 'sdk-reply', messages: [new HumanMessage('Hi')] });
 }
 
 test('runAgent returns only normalized text from a multi-block model reply', async () => {

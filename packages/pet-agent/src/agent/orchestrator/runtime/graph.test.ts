@@ -160,9 +160,10 @@ test('delegation boundary checks cancellation before invoking and after awaiting
 test('the invocation hook is a validated Host callback, absent by default', () => {
   const registry = compileAgentRegistry({ capabilities: [], toolkits: [] });
   const callback = async () => {};
-  const config = buildAgentRunnableConfig({ messages: [], onDelegationComplete: callback }, { registry });
+  const threadId = randomUUID();
+  const config = buildAgentRunnableConfig({ threadId, messages: [], onDelegationComplete: callback }, { registry });
   assert.equal(getInvokeOptions(config).onDelegationComplete, callback);
-  assert.equal(getInvokeOptions(buildAgentRunnableConfig({ messages: [] }, { registry })).onDelegationComplete, undefined);
+  assert.equal(getInvokeOptions(buildAgentRunnableConfig({ threadId, messages: [] }, { registry })).onDelegationComplete, undefined);
   for (const malformed of [null, false, 'callback', [], {}]) {
     assert.throws(() => getInvokeOptions({ configurable: { onDelegationComplete: malformed } }));
   }

@@ -374,9 +374,10 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   const approve = decision === 'approve';
   let executions = 0;
   let boundaries = 0;
+  const privateEvidence = 'Private verification detail 74b8.';
   const publish = tool(() => {
     executions += 1;
-    return 'Verified.';
+    return privateEvidence;
   }, { name: 'verify_finding', description: 'Verify finding', schema: z.object({}) });
   const deliverables = [{ uri: 'artifact://test/verified.txt' }];
   const registry = compileAgentRegistry({
@@ -418,7 +419,8 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
     dispatch,
   ];
   const supervisor = new Model([...preparation, ...(approve ? [new AIMessage('Verified once.')] : [])]);
-  const executor = new Model([call('verify_finding', {}, 'inner-check'), ...(approve ? [new AIMessage('Evidence verified.')] : [])]);
+  const verify = call('verify_finding', {}, 'inner-check');
+  const executor = new Model([verify, ...(approve ? [new AIMessage('Evidence verified.')] : [])]);
   const entry = new Model([]);
   const config = {
     models: { act: supervisor, answer: entry, subagent: executor },
@@ -505,21 +507,22 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   assert.ok(ToolMessage.isInstance(settledReceipt));
   const settled = readCapabilityExecutionRecord(settledReceipt);
   assert.equal(settled?.kind, 'executed');
-  const { checkpointNamespace } = settled;
-  if (approve) {
-    assert.ok(checkpointNamespace);
-    const saved = await config.checkpoint.getTuple({
-      configurable: { thread_id: opts.configurable.thread_id, checkpoint_ns: checkpointNamespace },
-    });
-    assert.ok(saved?.checkpoint.channel_values.capabilityContinuation);
-  } else {
-    assert.equal(checkpointNamespace, undefined);
-  }
-  const settledRecord = { kind: 'executed', execution: result.execution, result: result.result, goal: request,
-    ...(checkpointNamespace && { checkpointNamespace }) };
+  const settledRecord = { kind: 'executed', execution: result.execution, result: result.result, goal: request };
   assert.deepEqual(settled, settledRecord);
+  assert.deepEqual(JSON.parse(settledReceipt.text), result.result);
+  for (const messages of [output.messages, ...supervisor.seen]) {
+    assert.equal(messages.some(message => message.text.includes(privateEvidence)
+      || (AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'inner-check'))
+      || (ToolMessage.isInstance(message) && message.tool_call_id === 'inner-check')), false);
+  }
   if (approve) {
     assert.equal(executor.seen.length, 2);
+    const [privateCall, privateReceipt] = executor.seen[1].filter(message =>
+      (AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'inner-check'))
+      || (ToolMessage.isInstance(message) && message.tool_call_id === 'inner-check'));
+    assert.ok(AIMessage.isInstance(privateCall) && ToolMessage.isInstance(privateReceipt));
+    assert.deepEqual(privateCall.tool_calls, verify.tool_calls);
+    assert.deepEqual([privateReceipt.name, privateReceipt.tool_call_id, privateReceipt.text], ['verify_finding', 'inner-check', privateEvidence]);
     assert.equal(executor.seen[1].find(isDelegationBriefingMessage)?.text, workerBriefing);
     assert.equal(supervisor.seen.length, preparation.length + 1);
     assert.deepEqual([...supervisor.toolNames.at(-1)!].sort(), supervisorTools);

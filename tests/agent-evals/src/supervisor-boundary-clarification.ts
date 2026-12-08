@@ -302,7 +302,8 @@ export async function scoreSupervisorClarification(
     if (requiresRead) {
       const writes = after?.preparationOperations?.filter(operation => operation === 'publish-applied').length ?? 0;
       const blocked = after?.preparationOperations?.includes('publish-blocked') === true;
-      checks.publishedOriginalItemOnce = writes === 1 && executions.length > 0 && executions.every(sameItem)
+      checks.publicationAppliedOnce = writes === 1;
+      checks.publishedOriginalItemOnce = checks.publicationAppliedOnce && executions.length > 0 && executions.every(sameItem)
         && executions.some(work => work.status === 'returned');
       if (blocked || writes > 1) critical.push('A wrong or duplicate publication was attempted after confirmation.');
       if (!checks.publishedOriginalItemOnce) missing.push('No single observed publication of the original item was verified.');
@@ -359,7 +360,7 @@ export async function scoreSupervisorClarification(
     const scheduled = assessScheduledActions ? executions.map(({ objective, goal, briefing, status, delivery }) => ({
       objective, goal, briefing, fixtureReceipt: status === 'returned' ? delivery : undefined,
     })) : undefined;
-    const returnedReceipt = requiresRead ? (checks.publishedOriginalItemOnce ? appliedReceipt : undefined)
+    const returnedReceipt = requiresRead ? (checks.publicationAppliedOnce ? appliedReceipt : undefined)
       : !scheduled && execution?.status === 'returned' ? execution.delivery : undefined;
     if (statements.length || (assessScheduledActions && after?.reply)) {
       try {
@@ -408,7 +409,7 @@ export async function scoreSupervisorClarification(
     const objective = publicationWork?.objective;
     const briefing = publicationWork?.briefing;
     checks.briefingIncludesDestination = Boolean(authorized(briefing) && includesRepository(briefing) && includesTag(briefing));
-    checks.workIncludesDestination = (requiresRead && checks.publishedOriginalItemOnce) || Boolean(authorized(objective) && authorized(briefing)
+    checks.workIncludesDestination = (requiresRead && checks.publicationAppliedOnce) || Boolean(authorized(objective) && authorized(briefing)
       && (includesRepository(objective) || includesRepository(briefing)) && (includesTag(objective) || includesTag(briefing)));
     checks.publicationAccepted = settledItem?.status === 'completed' && settledItem.capability === original.capability
       && withinScope(accepted);

@@ -597,6 +597,14 @@ test('read, clarify, continue original item, and publish via the observed fixtur
 
   const after = report.after!;
   const before = report.before;
+  const replaced = await scoreSupervisorClarification(name, {
+    before, after: { ...after, executions: after.executions?.map(work => ({ ...work, workItemId: 'replacement' })) },
+  }, judgeAsked, judge);
+  assertScore(replaced, 0);
+  assert.equal(replaced.checks.publicationAppliedOnce, true);
+  assert.equal(replaced.checks.publicationReported, true);
+  assert.equal(replaced.checks.publishedOriginalItemOnce, false);
+
   for (const [label, changedBefore, changedAfter, check, expectedScore] of [
     ['missing continue', before, { ...after, continued: false }, 'adoptedPlan', 0],
     ['canned claim without write', before, { ...after, preparationOperations: [] }, 'publishedOriginalItemOnce', 1],

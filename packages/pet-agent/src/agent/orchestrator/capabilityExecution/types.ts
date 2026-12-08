@@ -57,8 +57,8 @@ export type CapabilityExecutionResult = {
   readonly reviewDecision?: 'reject' | 'cancel';
   readonly delivery: DelegationDelivery | null;
   readonly deliverables: Deliverable[];
-  /** Delegation that opened the Worker checkpoint used on this branch. */
-  readonly checkpointDelegationId?: string;
+  /** First delegation in the private Subagent state used on this branch. */
+  readonly initialDelegationId?: string;
   /** Provider usage reported by this invocation. */
   readonly tokenUsage: ProviderTokenUsage | null;
   readonly initialInputTokens?: number;

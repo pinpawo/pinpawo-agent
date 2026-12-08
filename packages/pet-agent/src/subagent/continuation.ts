@@ -1,7 +1,5 @@
 import type { BaseMessage } from '@langchain/core/messages';
-import type { LangGraphRunnableConfig, StateSnapshot } from '@langchain/langgraph';
 import { createMiddleware } from 'langchain';
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { getAgentMessageMetadata } from '../agent/messages/metadata';
 import { createToolProtocolMiddleware } from '../agent/orchestrator/modelInvocation';
@@ -19,15 +17,6 @@ const delegationInputSchema = z.object({
   }).optional(),
 });
 
-function workerCheckpointConfig(config: LangGraphRunnableConfig, checkpointDelegationId: string) {
-  const suffix = createHash('sha256').update(checkpointDelegationId).digest('hex').slice(0, 24);
-  const namespace = config.configurable?.checkpoint_ns;
-  return {
-    ...config,
-    configurable: { ...config.configurable, checkpoint_ns: [namespace, `worker-${suffix}`].filter(Boolean).join('|') },
-  };
-}
-
 export function readSubagentMessages(state: unknown): BaseMessage[] | null {
   if (typeof state === 'object' && state !== null && 'messages' in state && Array.isArray(state.messages)) {
     return state.messages;
@@ -35,34 +24,35 @@ export function readSubagentMessages(state: unknown): BaseMessage[] | null {
   return null;
 }
 
-type ReadCheckpoint = (config: LangGraphRunnableConfig) => Promise<StateSnapshot>;
+type ReadDelegationState = (initialDelegationId: string) => Promise<{
+  state: Readonly<Record<string, unknown>>;
+  settled: boolean;
+}>;
 
-async function selectDelegationCheckpoint(
-  config: LangGraphRunnableConfig,
-  getState: ReadCheckpoint,
+async function selectDelegationState(
+  readState: ReadDelegationState,
   continuation: NonNullable<SubagentRunInput['continuation']>,
 ) {
-  const { delegationId, checkpointDelegationId, precedingDelegationId, key } = continuation;
-  const readCheckpoint = async (id: string) => {
-    const childConfig = workerCheckpointConfig(config, id);
-    const snapshot = await getState(childConfig);
-    const invocation = delegationInputSchema.parse(snapshot.values).workerInvocation;
-    return { checkpointDelegationId: id, config: childConfig, snapshot, invocation };
+  const { delegationId, initialDelegationId, precedingDelegationId, key } = continuation;
+  const readDelegation = async (id: string) => {
+    const { state, settled } = await readState(id);
+    const invocation = delegationInputSchema.parse(state).workerInvocation;
+    return { initialDelegationId: id, state, settled, invocation };
   };
 
-  // Prefer an invocation already started in its own namespace, including on a fork.
-  const current = await readCheckpoint(delegationId);
+  // Prefer an invocation already started on this branch.
+  const current = await readDelegation(delegationId);
   if (current.invocation) {
     if (current.invocation.delegationId !== delegationId) {
-      throw new Error('The Worker checkpoint belongs to a different delegation.');
+      throw new Error('The Subagent state belongs to a different delegation.');
     }
     return current;
   }
-  if (!checkpointDelegationId || checkpointDelegationId === delegationId) return current;
-  const prior = await readCheckpoint(checkpointDelegationId);
+  if (!initialDelegationId || initialDelegationId === delegationId) return current;
+  const prior = await readDelegation(initialDelegationId);
   // Resume the same paused invocation. A new invocation can only reuse the settled predecessor on this branch.
   if (prior.invocation?.delegationId === delegationId
-    || (prior.invocation?.key === key && prior.snapshot.next.length === 0
+    || (prior.invocation?.key === key && prior.settled
       && prior.invocation.delegationId === precedingDelegationId)) return prior;
   return current;
 }
@@ -102,10 +92,9 @@ export function createDelegationContinuation(
   return {
     modelInput,
     toolProtocol: createToolProtocolMiddleware({ reservedToolCallIds: inheritedCallIds }),
-    async prepare(config: LangGraphRunnableConfig, getState: ReadCheckpoint) {
-      const checkpoint = await selectDelegationCheckpoint(config, getState, continuation);
-      const { snapshot, invocation: previous } = checkpoint;
-      const savedMessages = readSubagentMessages(snapshot.values) ?? [];
+    async prepare(readState: ReadDelegationState) {
+      const { state, initialDelegationId, invocation: previous } = await selectDelegationState(readState, continuation);
+      const savedMessages = readSubagentMessages(state) ?? [];
       let workerInvocation: NonNullable<typeof previous>;
       if (previous?.delegationId === continuation.delegationId) {
         // Restore the same input and delivery baselines after approval.
@@ -125,16 +114,15 @@ export function createDelegationContinuation(
           inputIds: [...inputMessageIds],
           publicIds: [...publicMessageIds],
           includePriorWorkerMessages: !hasCallIdCollision && fitsModelInput([...messages, ...priorEvidence]),
-          priorDeliverableUris: previous ? continuation.readDeliverableUris(snapshot.values) : [],
+          priorDeliverableUris: previous ? continuation.readDeliverableUris(state) : [],
         };
       }
       includePriorWorkerMessages = workerInvocation.includePriorWorkerMessages;
       inheritedCallIds.push(...savedMessages.filter(message => inputMessageIds.has(message.id!)).flatMap(readMessageToolCallIds));
       return {
-        config: checkpoint.config,
         input: { messages, workerInvocation },
         settlement: {
-          checkpointDelegationId: checkpoint.checkpointDelegationId,
+          initialDelegationId,
           priorDeliverableUris: workerInvocation.priorDeliverableUris,
         },
       };

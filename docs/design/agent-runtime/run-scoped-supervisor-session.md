@@ -100,9 +100,9 @@ Capability。每次调用前，根据已有交付写出本次 briefing：只披�
 
 ### Worker 的工单上下文
 
-原 Worker Agent 以 `checkpointer: true` 保存子图状态。同一工单续做沿用完整 Worker 状态，
-不同工单使用独立 namespace。Root 的公开回执带 Worker 执行引用，续做沿当前分支最近的回执选择
-对应子图。该引用也用于隔离工作目录和 Toolkit 授权版本变化后的执行。
+同一工单续做时，从当前分支最近的回执元数据取得私有状态的起始委派 ID，并校验工作目录和
+Toolkit 授权版本。Subagent 的 LangGraph 接入处用这个 ID 确定 namespace，以 `checkpointer: true`
+保存完整子图状态。换工单时，新委派使用自己的私有状态。
 
 Worker 模型输入由本轮主线和预算允许的私有历史组成。Root 只结算本次新增的输出、用量与交付；
 审批恢复由 LangGraph 接回原调用。

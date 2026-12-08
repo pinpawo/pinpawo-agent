@@ -179,10 +179,18 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     signal: input.signal ?? input.runnableConfig?.signal,
     recursionLimit: SUBAGENT_HARD_RECURSION_LIMIT,
   };
-  const prepared = await continuation?.prepare(config, config => agent.graph.getState(config));
+  const configForDelegation = (initialDelegationId: string) => {
+    const suffix = createHash('sha256').update(initialDelegationId).digest('hex').slice(0, 24);
+    const namespace = [config.configurable?.checkpoint_ns, `worker-${suffix}`].filter(Boolean).join('|');
+    return { ...config, configurable: { ...config.configurable, checkpoint_ns: namespace } };
+  };
+  const prepared = await continuation?.prepare(async (initialDelegationId) => {
+    const { values, next } = await agent.graph.getState(configForDelegation(initialDelegationId));
+    return { state: values, settled: next.length === 0 };
+  });
   // The ReactAgent convenience invocation merges saved Toolkit fields into new graph input.
   const result = prepared
-    ? await agent.graph.invoke(prepared.input, prepared.config)
+    ? await agent.graph.invoke(prepared.input, configForDelegation(prepared.settlement.initialDelegationId))
     : await agent.invoke({ messages: inputState.messages }, config);
   const latestMessages = readSubagentMessages(result) ?? inputState.messages;
   ensureSubagentMessageIds(latestMessages);

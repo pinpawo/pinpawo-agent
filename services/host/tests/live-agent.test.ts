@@ -13,6 +13,7 @@ import {
 import { buildHostModels } from '../src/agent/agentModels';
 import type { AgentLlmConfig } from '../src/config/agentConfig';
 import { loadStoredConfig } from '../src/storage';
+import { createAgentTestSession } from '@pinpawo/pet-agent/testing';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const workspaceRoot = resolve(__dirname, '..');
@@ -69,9 +70,11 @@ function loadLiveLlmConfig(): AgentLlmConfig {
 
 test('live chat smoke: authored PET.md identity', { timeout: 120_000 }, async () => {
   const models = buildHostModels(loadLiveLlmConfig());
-  const graph = createOrchestratorGraph({ models });
+  const { checkpoint, threadId } = createAgentTestSession('live-host-pet-identity');
+  const graph = createOrchestratorGraph({ models, checkpoint });
   const document = definePetDocument({ content: '你叫牛牛，是一位温和真诚、擅长总结的助手。' });
   const result = await runAgent(graph, {
+    threadId,
     messages: [new HumanMessage('请用两句中文介绍你自己，不要输出 JSON。')],
     context: { systemPromptSections: [petDocumentSystemPromptSection(document)] },
   });

@@ -10,7 +10,6 @@ import {
 } from '../../messages';
 import { materializeDelegation } from '../delegation';
 import { readCapabilityExecutionPairs } from '../executionMessages';
-import { toolProtocolMiddleware } from '../modelInvocation';
 import { collectToolkitOperations, resolveToolkitExecution } from '../subagentDispatch';
 import { emitRuntimeEventToStreamWriter } from '../../../utils/streamWriterEvents';
 import { createToolAuthorizationRecorder } from '../runtime/authorization';
@@ -147,17 +146,14 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       ],
       operations: collectToolkitOperations(usedResolvedToolkitExecution.toolkits),
       messages: publicInput.messages,
-      ...(input.retainWorkerState && { continuation: {
+      continuation: {
         delegationId: scope.delegationId,
         readDeliverableUris: state => [...readDeliverables(state).keys()],
-      } }),
+      },
       maxIterations: CAPABILITY_SUBAGENT_MAX_ITERATIONS,
       contextWindowTokens: subagentContextWindowTokens,
       generationReserveTokens: subagentGenerationReserveTokens,
-      middleware: [
-        ...usedResolvedToolkitExecution.middleware,
-        ...(input.retainWorkerState ? [] : [toolProtocolMiddleware]),
-      ],
+      middleware: usedResolvedToolkitExecution.middleware,
       runtimeContext: {
         modelInputModalities: options.modelInputModalities ?? ['text'],
         executionScope: {

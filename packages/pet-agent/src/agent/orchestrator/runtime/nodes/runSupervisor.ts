@@ -14,7 +14,9 @@ import { getAgentRuntimeContext } from '../../../../runtime/context';
 import { currentIndependentReceipt } from '../../executionMessages';
 import { withReplyDeliverables } from '../../replyDeliverables';
 
-export function createRunSupervisorNode(config: OrchestratorConfig) {
+export function createRunSupervisorNode(
+  config: Pick<OrchestratorConfig, 'models' | 'defaultCapabilityName' | 'runSupervisorRunner'>,
+) {
   const runner = config.runSupervisorRunner ?? createRunSupervisorAgent({
     model: config.models.act, defaultCapabilityName: config.defaultCapabilityName,
   });

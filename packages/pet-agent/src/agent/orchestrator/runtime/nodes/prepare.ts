@@ -37,7 +37,7 @@ export function createPrepareNode() {
 }
 
 export function createCompactContextNode(params: {
-  config: OrchestratorConfig;
+  config: Pick<OrchestratorConfig, 'models' | 'contextWindowTokens' | 'generationReserveTokens'>;
 }) {
   return async function compactContext(
     state: OrchestratorStateType, runnableConfig?: RunnableConfig, initialInputTokens?: number,

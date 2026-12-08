@@ -2,6 +2,7 @@ import { AIMessage, AIMessageChunk, HumanMessage, ToolMessage } from '@langchain
 import { FakeListChatModel } from '@langchain/core/utils/testing';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
+import { createAgentTestSession } from '@pinpawo/pet-agent/testing';
 import {
   buildOrchestratorRunInput,
   createOrchestratorGraph,
@@ -167,7 +168,9 @@ async function runCase(testCase: typeof multiTaskFlowBasicsDataset.cases[number]
   const answers = buildScriptedAnswerModel(testCase.input.userMessage);
   const supervisor = buildScriptedSupervisorRunner();
   const subagent = buildRecordingSubagent(testCase.input.subagentResults);
+  const { checkpoint, threadId } = createAgentTestSession(`multi-task-flow-${Date.now()}`);
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: {
       act: answers.model,
       answer: answers.model,
@@ -181,7 +184,7 @@ async function runCase(testCase: typeof multiTaskFlowBasicsDataset.cases[number]
     { context: { workdir: '/mock/project', systemPromptSections: [] },
       recursionLimit: ORCHESTRATOR_RECURSION_LIMIT,
       configurable: {
-        thread_id: `multi-task-flow-${Date.now()}`,
+        thread_id: threadId,
         registry,
       },
     },

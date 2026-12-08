@@ -31,6 +31,7 @@ import { validateCheckpointInterrupts } from '../interrupt/validateCheckpointInt
 // --- Graph builder ---
 
 export function createOrchestratorGraph(config: OrchestratorConfig) {
+  if (!config.checkpoint) throw new Error('Orchestrator requires a checkpointer.');
   const subagentContextWindowTokens = readSubagentContextWindowTokens(config);
   const subagentGenerationReserveTokens = readSubagentGenerationReserveTokens(config);
   const prepare = createPrepareNode();
@@ -38,7 +39,6 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
   const executeSelectedWork = createExecuteSelectedWorkTool({
     models: config.models, modelInputModalities: config.modelInputModalities,
     subagentContextWindowTokens, subagentGenerationReserveTokens,
-    persistWorkerHistory: Boolean(config.checkpoint),
   });
   const runSupervisor = createRunSupervisorNode(config);
   const runTermination = createRunTerminationHandlers();
@@ -81,7 +81,7 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
     .addEdge('delegationBoundary', 'runSupervisor');
 
   return graph.compile({
-    checkpointer: config.checkpoint ? validateCheckpointInterrupts(config.checkpoint) : undefined,
+    checkpointer: validateCheckpointInterrupts(config.checkpoint),
   });
 }
 

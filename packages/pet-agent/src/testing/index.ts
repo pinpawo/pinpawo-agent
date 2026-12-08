@@ -1,4 +1,5 @@
-/** Native Capability receipt writers and fixtures for Hosts and evals. */
+/** Native Capability receipt writers and fixtures for tests, Hosts, and evals. */
+export { createAgentTestSession } from './agentTestSession';
 export {
   createCapabilityExecutionMessage, createRejectedCapabilityExecutionMessage,
   type CapabilityExecutionRecord,

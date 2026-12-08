@@ -24,8 +24,6 @@ export type CapabilityExecutionInput = {
   readonly delegation: CapabilityExecutionDelegation;
   /** Canonical messages. The Worker reads the main conversation. */
   readonly history: readonly BaseMessage[];
-  /** The caller gives the Worker a stable native execution scope. */
-  readonly retainWorkerState?: boolean;
 };
 
 /** Host-supplied execution context, separate from the delegated task. */

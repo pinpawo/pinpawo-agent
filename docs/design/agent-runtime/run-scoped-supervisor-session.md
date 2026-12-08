@@ -100,6 +100,9 @@ Capability。每次调用前，根据已有交付写出本次 briefing：只披�
 
 ### Worker 的工单上下文
 
+Root 图要求 checkpointer 和会话线程 ID。Host 使用 FileSaver，仓库里的测试和评测可以用
+MemorySaver 提供独立的会话。独立执行的 Subagent 可直接运行一次。
+
 Capability 以工单、能力、工作目录和 Toolkit 授权版本确定 LangGraph 具名任务。原 Worker Agent
 用 `checkpointer: true` 在该原生作用域保存完整状态。同一工单在同一范围内续做，换工单则进入
 独立作用域。两者仍属于原会话线程，由 Host 一起回收。

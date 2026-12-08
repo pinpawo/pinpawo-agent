@@ -14,12 +14,18 @@ for this release.
 
 ## Invocation context
 
+Create the Root graph with a checkpointer and pass a non-empty `threadId` to
+`runAgent`. Use a durable saver for a Host session or LangGraph's `MemorySaver`
+for an in-process session.
+
 Pass the Host's effective working directory and authored system sections through
-`runAgent(graph, { messages, context: { workdir, systemPromptSections } })`.
-Low-level graph invocations use `{ context: { workdir, systemPromptSections } }`
-in their runnable options. Reapply context when resuming a checkpoint; it is not
-conversation state. `buildAgentRunnableConfig` projects the shared options for
-Hosts that use the graph's streaming API directly.
+`runAgent(graph, { threadId, messages, context: { workdir, systemPromptSections } })`.
+Low-level graph invocations pass `configurable.thread_id` and
+`context: { workdir, systemPromptSections }` in their runnable options. Reapply
+context whenever you resume. `buildAgentRunnableConfig` projects the shared
+options for Hosts that use the graph's streaming API directly.
+
+Use the exported `createSubagent` for a standalone execution without a Root session.
 
 `AgentActor` and actor fields on invocation, review and finalize contracts have
 been removed. Display names and tracing user attribution stay in the Host;

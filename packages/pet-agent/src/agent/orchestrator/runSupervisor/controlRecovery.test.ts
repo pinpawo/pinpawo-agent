@@ -4,6 +4,7 @@ import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langcha
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { MemorySaver } from '@langchain/langgraph';
 import { createOrchestratorGraph } from '../runtime/graph';
+import { createAgentTestSession } from '../../../testing/agentTestSession';
 import { buildOrchestratorRunInput } from '../state';
 import { compileAgentRegistry } from '../registry';
 import { defineInstructionDocument } from '../../../types/capability';
@@ -42,9 +43,10 @@ test('malformed JSON is not recast as an executable tool call', async () => {
   const supervisor = new RecoveryModel([invalid]);
   const executor = new RecoveryModel([]);
   const entry = new RecoveryModel([call('plan_request', { goal: task.objective }, 'entry')]);
-  const graph = createOrchestratorGraph({ models: { act: supervisor, answer: entry, subagent: executor } });
+  const { checkpoint, threadId } = createAgentTestSession('malformed-json');
+  const graph = createOrchestratorGraph({ models: { act: supervisor, answer: entry, subagent: executor }, checkpoint });
   await assert.rejects(graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), {
-    configurable: { thread_id: 'malformed-json', registry },
+    configurable: { thread_id: threadId, registry },
   }), /must reply or explicitly request execution/);
   assert.equal(executor.inputs.length, 0);
   assert.equal(supervisor.inputs.length, 1);
@@ -108,9 +110,10 @@ test('new Worker evidence can replace the current item before it is reviewed', a
   ]);
   const worker = new RecoveryModel([new AIMessage(evidence), new AIMessage('Archived files verified.')]);
   const entry = new RecoveryModel([call('plan_request', { goal: task.objective }, 'entry')]);
-  const graph = createOrchestratorGraph({ models: { act: supervisor, answer: entry, subagent: worker } });
+  const { checkpoint, threadId } = createAgentTestSession('adjust-from-current-evidence');
+  const graph = createOrchestratorGraph({ models: { act: supervisor, answer: entry, subagent: worker }, checkpoint });
   const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), {
-    configurable: { thread_id: 'adjust-from-current-evidence', registry },
+    configurable: { thread_id: threadId, registry },
   });
   const statuses = result.runSupervisorState.plan.map(({ id, status }) => [id, status]);
   assert.deepEqual(statuses, [[workItemId(result.runId, 'start'), 'superseded'], [workItemId(result.runId, 'relocate'), 'completed']]);

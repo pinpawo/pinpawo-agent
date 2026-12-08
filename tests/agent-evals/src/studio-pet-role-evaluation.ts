@@ -89,7 +89,8 @@ export async function loadStudioPetRoleContext(role: StudioPetRole, templateRoot
   const catalog = createCapabilityCatalog({ registry });
   const runtimeContext = setup.input.context!;
   const systemPromptSections = runtimeContext.systemPromptSections!;
-  return { config, registry, catalog, runtimeContext, systemPromptSections, messages: setup.input.messages };
+  const session = { checkpoint: setup.graphConfig.checkpoint, threadId: setup.input.threadId };
+  return { config, registry, catalog, runtimeContext, systemPromptSections, messages: setup.input.messages, session };
 }
 
 function conversation(testCase: StudioPetRoleCase) {
@@ -234,6 +235,7 @@ export async function runStudioPetRoleCase(params: {
   try {
     if (testCase.phase === 'entry') {
       const graph = createOrchestratorGraph({ models: { act: params.model, answer: params.model },
+        checkpoint: context.session.checkpoint,
         defaultCapabilityName: context.config.defaultCapabilityName,
         runSupervisorRunner: { async invoke(captured) {
           if (input) throw new Error('Entry invoked Supervisor more than once.');
@@ -241,7 +243,7 @@ export async function runStudioPetRoleCase(params: {
           return scriptedSupervisorResult(captured, { reply: 'Evaluation capture complete.' });
         } },
       });
-      const invokeInput = { messages: context.messages, context: runtimeContext, signal: config.signal };
+      const invokeInput = { threadId: context.session.threadId, messages: context.messages, context: runtimeContext, signal: config.signal };
       const result = await graph.invoke(buildOrchestratorRunInput(invokeInput.messages), {
         ...config, ...buildAgentRunnableConfig(invokeInput, { registry: context.registry }),
         recursionLimit: config.recursionLimit ?? 40,
@@ -256,7 +258,7 @@ export async function runStudioPetRoleCase(params: {
       if (runtimeContext.hint !== undefined) input = { ...input, hint: runtimeContext.hint };
     } else {
       if (!testCase.flow) throw new Error('Flow case requires controlled Capability deliveries.');
-      const flow = await runStudioPetFlow({ model: params.model, registry: context.registry,
+      const flow = await runStudioPetFlow({ model: params.model, registry: context.registry, session: context.session,
         defaultCapabilityName: context.config.defaultCapabilityName, context: runtimeContext,
         messages: context.messages, ...testCase.flow, config });
       // The graph captures raw user input before Entry. It becomes a model-set

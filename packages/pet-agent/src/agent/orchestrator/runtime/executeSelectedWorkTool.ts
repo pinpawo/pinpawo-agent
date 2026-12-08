@@ -6,7 +6,7 @@ import { delegateCapabilitySchema, type CapabilityExecutionInput } from '../runS
 import { identity } from '../runSupervisor/controlContext';
 import type { OrchestratorStateType } from '../state';
 import { createCapabilityExecutor, type CapabilityExecutionOptions } from '../capabilityExecution';
-import { getInvokeOptions, getInvokeRegistry, readThreadId } from './config';
+import { getInvokeOptions, getInvokeRegistry } from './config';
 import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME } from '../executionMessages';
 import { createCapabilityCatalog } from '../runSupervisor/capabilityCatalog';
 import { CapabilityUnavailableError } from './capabilityError';
@@ -19,9 +19,7 @@ const selectWorkerTask = task('selectWorkerTask', async (scope: string) =>
   `worker-${createHash('sha256').update(scope).digest('hex').slice(0, 24)}`);
 
 /** Root executes the work already selected by Supervisor. */
-export function createExecuteSelectedWorkTool(
-  options: CapabilityExecutionOptions & { persistWorkerHistory?: boolean },
-) {
+export function createExecuteSelectedWorkTool(options: CapabilityExecutionOptions) {
   const executeCapability = createCapabilityExecutor(options);
   return tool(async (_args, runtime: ToolRuntime<OrchestratorStateType, Record<string, unknown>>) => {
     const state = runtime.state;
@@ -45,46 +43,38 @@ export function createExecuteSelectedWorkTool(
     if (!compiledCapability || !catalog.capabilityNames.includes(input.capability)) {
       throw new CapabilityUnavailableError(work.item.id, work.origin, work.goal);
     }
-    const retainWorkerState = Boolean(options.persistWorkerHistory && readThreadId(runtime.config));
-    const execute = (runnableConfig = runtime.config) => executeCapability({
-      capability: compiledCapability,
-      delegation: { id: input.delegationId, runId: state.runId, taskId: state.taskId,
-        userRequest: work.goal, task: input.task, briefing: input.briefing },
-      history: state.messages,
-      ...(retainWorkerState && { retainWorkerState }),
-    }, {
-      review: {
-        authorizations: state.sessionToolAuthorizations.generation === registry.authorizationGeneration
-          ? state.sessionToolAuthorizations.records : [],
-        hostCapabilities: invokeOptions.reviewCapabilities, policy: invokeOptions.globalReviewPolicy,
-      },
-      runnableConfig,
-    });
-    let execution;
-    if (retainWorkerState) {
-      const { workdir } = getAgentRuntimeContext(runtime.config);
-      const name = await selectWorkerTask(JSON.stringify([
-        input.workItemId, input.capability, workdir ?? null, registry.authorizationGeneration,
-      ]));
-      // The named task gives the private Agent a stable native scope on the parent thread.
-      // Only the public execution result leaves this task.
-      let executionError: Error | undefined;
-      const outcome = await task(name, async () => {
-        const config = getConfig();
-        try {
-          return { execution: await execute(config) };
-        } catch (error) {
-          if (isGraphBubbleUp(error) || config?.signal?.aborted) throw error;
-          // The Root node owns terminal cleanup. Raise this failure there.
-          executionError = error instanceof Error ? error : new Error(String(error));
-          return { failure: serializeRunError(executionError) };
-        }
-      })();
-      if (outcome.failure) throw executionError ?? restoreRunError(outcome.failure);
-      execution = outcome.execution;
-    } else {
-      execution = await execute();
-    }
+    const { workdir } = getAgentRuntimeContext(runtime.config);
+    const name = await selectWorkerTask(JSON.stringify([
+      input.workItemId, input.capability, workdir ?? null, registry.authorizationGeneration,
+    ]));
+    // Only the public execution result leaves this native Worker scope.
+    let executionError: Error | undefined;
+    const outcome = await task(name, async () => {
+      const runnableConfig = getConfig();
+      try {
+        const execution = await executeCapability({
+          capability: compiledCapability,
+          delegation: { id: input.delegationId, runId: state.runId, taskId: state.taskId,
+            userRequest: work.goal, task: input.task, briefing: input.briefing },
+          history: state.messages,
+        }, {
+          review: {
+            authorizations: state.sessionToolAuthorizations.generation === registry.authorizationGeneration
+              ? state.sessionToolAuthorizations.records : [],
+            hostCapabilities: invokeOptions.reviewCapabilities, policy: invokeOptions.globalReviewPolicy,
+          },
+          runnableConfig,
+        });
+        return { execution };
+      } catch (error) {
+        if (isGraphBubbleUp(error) || runnableConfig?.signal?.aborted) throw error;
+        // The Root node owns terminal cleanup. Raise this failure there.
+        executionError = error instanceof Error ? error : new Error(String(error));
+        return { failure: serializeRunError(executionError) };
+      }
+    })();
+    if (outcome.failure) throw executionError ?? restoreRunError(outcome.failure);
+    const { execution } = outcome;
     // Native Command tool pattern: use the injected call ID for the actual result.
     const result = createCapabilityExecutionMessage({
       callId: runtime.toolCallId,

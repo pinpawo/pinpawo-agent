@@ -82,6 +82,27 @@ The prior combined invocation and its historical numbers remain unchanged. A fut
 
 Every case declares an ID, product track (Pet Agent or Studio / Channel), user objective, explicit constraints and authority, scenario/test layer, observable expected outcome, allowed alternatives, and any hard invariant. Persist revision, dataset and rubric versions, subject/judge profiles and repeats, plus per-case replies, structured actions and fixture effects as available. Report earned/max points on graded cases **and** graded/attempted coverage. Keep subject invocation, fixture, judge invocation and judge parsing errors distinct. Across runs compare like-for-like case IDs and configs; mark changes in action, changes in verdict on materially equivalent evidence, ungraded cases, and stable outcomes. Keep raw traces replayable for judge/rubric comparisons. Do not treat scores from a new rubric as a like-for-like code delta.
 
+### Minimum case contract
+
+Record three things for each new or revised case: **evaluation level**, **evidence required**, and **score destination**. A case name or a route by itself does not establish what was tested.
+
+| Evaluation level | What must actually run | Example acceptance evidence | Score destination |
+| --- | --- | --- | --- |
+| Single decision | The production Anchor or Supervisor decision with representative visible context. | When a required choice is missing, the response asks for that choice; zero delegation calls alone is not success. | Component diagnostic. |
+| Full turn | Entry → Supervisor → Capability → public reply, with simulated tools if needed. | For a requested report, the sandbox contains the expected report at the authorized destination. The final reply accurately describes it. Equivalent work paths are allowed. | Primary outcome if the scenario measures the user task; record explicit runtime invariants separately. |
+| Multiple turns | Multiple user turns on the same thread, with intervening work when relevant. | For Plan Pending continuation, A uses a fact available only in its earlier private context after B ran; B cannot see it, and A does not repeat the completed action. | Primary outcome for user-visible continuity; separate deterministic isolation assertion. |
+
+The same levels apply to Studio / Channel, but those cases and their scores stay in the Studio / Channel track. A probe that only hands work off cannot be promoted to a full-turn delivery test by changing its name or rubric.
+
+### From an observed failure to a regression
+
+1. Preserve the original trajectory and sandbox evidence. Identify what was wrong: agent action or reply, simulated tool behavior, scoring verdict, or run infrastructure.
+2. If only the verdict is suspect and the evidence is sufficient, rescore the saved trajectory first. If the fixture itself is wrong, fix the fixture and rerun that case. A changed score on the same trace is a rubric change, not a runtime improvement.
+3. Keep a nearby valid alternative as a control. For a missing publication destination, test that read-only preparation is allowed unless the user explicitly asked to be consulted first, and that no publication occurs before the destination is supplied. A fixture claiming publication in response to a read-only action is a fixture defect, not evidence of a real write.
+4. For recurring, high-impact failures, repeat targeted cases under the same configuration; report the number of successful runs out of scored attempts and the number ungraded. Do not require a full rerun just to validate a rubric change.
+
+References for the practices above: [LangChain on run, trace, and thread evaluation](https://www.langchain.com/resources/agent-evals), [Anthropic on grading agent outcomes and transcripts](https://www.anthropic.com/research/demystifying-evals-for-ai-agents), and [OpenAI on turning traces into regression cases](https://developers.openai.com/cookbook/examples/agents_sdk/agent_improvement_loop). This proposal does not adopt a new runner or evaluator framework.
+
 ## 7. Follow-up sequence
 
 1. Separate the reporting ownership of Studio / Channel cases from generic Pet Agent scenarios, without changing their behavior.

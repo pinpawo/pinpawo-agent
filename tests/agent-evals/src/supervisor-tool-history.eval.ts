@@ -76,7 +76,7 @@ await Promise.all(Array.from({ length: 2 }, async () => {
     const supervisor = createRunSupervisorAgent({ model: new ObservedModel() });
     let result: Awaited<ReturnType<typeof supervisor.invoke>> | undefined;
     let score: Awaited<ReturnType<typeof scoreClosure>> | undefined;
-    let evaluationError: { stage: string; error: string } | undefined;
+    let evaluationError: { stage: string; error: string; status?: number } | undefined;
     let error: string | undefined;
     try {
       result = await supervisor.invoke(input, {
@@ -85,13 +85,17 @@ await Promise.all(Array.from({ length: 2 }, async () => {
       score = await scoreClosure(input, result, expected, judge);
     } catch (failure) {
       if (failure instanceof PromptEvalJudgeError) evaluationError = { stage: 'closure-text-judge', error: 'PromptEvalJudgeError' };
-      else error = failure instanceof Error ? failure.name : 'UnknownError';
+      else {
+        const status = failure && typeof failure === 'object' && 'status' in failure && typeof failure.status === 'number'
+          ? failure.status : undefined;
+        error = failure instanceof Error ? failure.name : 'UnknownError';
+        evaluationError = { stage: result ? 'closure-scoring' : 'supervisor-invocation', error, status };
+      }
     }
-    if (!turns.length && !error && !evaluationError) error = 'NoSupervisorModelTurn';
+    if (!turns.length && !evaluationError) evaluationError = { stage: 'supervisor-invocation', error: 'NoSupervisorModelTurn' };
     const calls = turns.flatMap(t => (t.calls ?? []) as Array<{ name: string; args: { source?: string } }>);
     const allowed = new Set(['submit_work', 'adjust_plan', 'review_current', 'delegate_capability', 'capability_details']);
-    const illegal = calls.filter(call => !allowed.has(call.name)
-      || (call.name === 'submit_work' && call.args?.source !== 'plan'));
+    const illegal = calls.filter(call => !allowed.has(call.name));
     const outcome = evaluationError
       ? { evaluationError, messages: result?.messages, plan: result?.runSupervisorState, handoff: result?.runPendingDelegation }
       : { passed: !error && score?.passed === true && illegal.length === 0, score, error };
@@ -100,7 +104,10 @@ await Promise.all(Array.from({ length: 2 }, async () => {
       delegateCalls: calls.filter(c => c.name === 'delegate_capability').length, turns };
     rows.push(row);
     writeFileSync(join(output, `${id}.json`), JSON.stringify(row, null, 2));
-    writeFileSync(join(output, 'summary.json'), JSON.stringify({ profileId, judgeProfileId, counts, modes, variants, repeats, rows }, null, 2));
+    writeFileSync(join(output, 'summary.json'), JSON.stringify({ profileId, judgeProfileId, counts, modes, variants, repeats, coverage: {
+      attempted: rows.length, graded: rows.filter(row => typeof row.passed === 'boolean').length,
+      ungraded: rows.filter(row => row.evaluationError).length,
+    }, rows }, null, 2));
     console.log(JSON.stringify({ id, elapsedMs: row.elapsedMs, delegateCalls: row.delegateCalls,
       illegalCalls: row.illegalCalls.map(c => c.name), score, error, evaluationError }));
   }

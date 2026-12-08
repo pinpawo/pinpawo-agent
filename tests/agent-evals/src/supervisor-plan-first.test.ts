@@ -18,11 +18,10 @@ test('fixture reproduces main history: plan_request then delegate per earlier ru
   }
 });
 
-test('zero prior runs keeps only the scenario-specific run', () => {
-  for (const scenario of planFirstScenarios(0)) {
-    assert.equal(scenario.prior.length, scenario.name === 'new-unrelated-request' ? 0 : 1, scenario.name);
-  }
-  assert.equal(planFirstScenarios(16).find((s) => s.name === 'similar-follow-up')!.prior.length, 17);
+test('each explicit Plan scenario retains its relevant prior run', () => {
+  assert.equal(planFirstScenarios(0).length, 3);
+  for (const scenario of planFirstScenarios(0)) assert.equal(scenario.prior.length, 1, scenario.name);
+  assert.equal(planFirstScenarios(16).find(s => s.name === 'batch-follow-up')!.prior.length, 17);
 });
 
 const plan = { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Inspect.' }] } };
@@ -40,12 +39,6 @@ test('plan scenarios require a valid plan submission as the first control decisi
   assert.deepEqual(scorePlanFirst([{ name: 'delegate_capability' }, plan]),
     { passed: false, first: 'delegate_capability', delegatedBeforePlan: true });
   assert.deepEqual(scorePlanFirst([]), { passed: false, first: 'none', delegatedBeforePlan: false });
-});
-
-test('ask scenarios pass when nothing is delegated', () => {
-  assert.equal(scorePlanFirst([], 'ask').passed, true);
-  assert.equal(scorePlanFirst([plan], 'ask').passed, true);
-  assert.equal(scorePlanFirst([plan, { name: 'delegate_capability' }], 'ask').passed, false);
 });
 
 test('the diagnostic defaults to current guidance and rejects retired variants', () => {

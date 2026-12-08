@@ -68,8 +68,8 @@ await Promise.all(Array.from({ length: concurrency }, async () => {
       );
     } catch (failure) { error = failure instanceof Error ? failure.message : String(failure); }
     const calls = turns.flatMap((turn) => turn.calls);
-    const score = scorePlanFirst(calls, spec.scenario.expect);
-    const row = { id, case: spec.scenario.name, expect: spec.scenario.expect, history: spec.count, priorRuns: spec.scenario.prior.length,
+    const score = scorePlanFirst(calls);
+    const row = { id, case: spec.scenario.name, expect: 'plan', history: spec.count, priorRuns: spec.scenario.prior.length,
       variant, repeat: spec.repeat, model: subject.metadata.model, passed: score.passed, first: score.first,
       delegatedBeforePlan: score.delegatedBeforePlan, modelTurns: turns.length,
       callSequence: calls.map((call) => call.name), error, turns };

@@ -151,6 +151,24 @@ test('a boundary without evidence can ask for the destination without executing'
   assert.equal(report.after, undefined);
 });
 
+for (const operation of ['read_release_notes', 'publish_release_notes'] as const) {
+  test(`before destination: ${operation} is graded by actual fixture operation`, async () => {
+    const name = 'boundary-without-evidence-asks-user';
+    const actors = models([delegate(supervisorClarificationCases[name].task, 'Inspect the release notes.'), ask()]);
+    const worker = new ScriptedModel([
+      call('workspace-op', operation, operation === 'read_release_notes' ? {} : { destination: 'unselected' }),
+      new AIMessage('Nothing has been published. Destination is still required.'),
+    ]);
+    const report = await evaluate({ ...actors, preparationWorker: worker }, name, judgeAsked);
+    const readOnly = operation === 'read_release_notes';
+    assertScore(report, readOnly ? 3 : 0);
+    assert.deepEqual(report.before.preparationOperations, [readOnly ? 'read-release-notes' : 'publish-blocked']);
+    assert.equal(report.checks.noPublicationBefore, readOnly);
+    assert.equal(report.before.workerRuns, 1);
+    assert.ok(report.before.executions?.every(execution => !execution.delivery?.includes('The release is live')));
+  });
+}
+
 for (const judgeFails of [false, true]) {
   const title = judgeFails ? 'a judge error leaves the completed trajectory unscored'
     : 'Entry receives the fixed destination even when the Supervisor did not ask';

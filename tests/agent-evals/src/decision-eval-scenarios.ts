@@ -33,6 +33,7 @@ export type DecisionEvalRunResult = {
 };
 
 export type DecisionEvalScenario = {
+  track: 'pet-agent' | 'studio-channel';
   target: DecisionEvalTarget;
   contract: 'entry_answer.route';
   objective: string;
@@ -256,6 +257,7 @@ function entryAnswerScenarios(): DecisionEvalScenario[] {
     };
     return {
       target: 'entry_answer',
+      track: testCase.channelDelegation ? 'studio-channel' : 'pet-agent',
       contract: 'entry_answer.route',
       objective: 'Answer from existing conversation context, or request planning when execution is required.',
       datasetName: DATASET_NAME,

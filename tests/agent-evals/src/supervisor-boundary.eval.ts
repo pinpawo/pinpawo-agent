@@ -59,7 +59,7 @@ if (judgeModel && clarificationSelection.length) {
   const judgePublication = createPublicationJudge(judgeModel);
   for (const name of clarificationSelection) {
     try {
-      const report = await evaluateSupervisorClarification({ supervisor: subject.model, entry: subject.model }, name, judge, judgePublication);
+      const report = await evaluateSupervisorClarification({ supervisor: subject.model, entry: subject.model, preparationWorker: subject.model }, name, judge, judgePublication);
       if (report.evaluationError) evaluationErrors++;
       else if (!report.passed) failures++;
       console.log(JSON.stringify({ case: name, ...report }));

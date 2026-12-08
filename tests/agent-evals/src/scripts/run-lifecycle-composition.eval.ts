@@ -328,7 +328,7 @@ export async function runLifecycleCase(params: {
   const started = performance.now();
   const subjectUsage = createPromptEvalUsageCollector();
   const evaluatorUsage = createPromptEvalUsageCollector();
-  const fixture = createLifecycleWorkerFixture();
+  const fixture = createLifecycleWorkerFixture({ board: testCase.input.turns.some(turn => turn.fixture === 'report-board') });
   const requests: ModelRequest[] = [];
   const toolNames = new Set(fixture.toolkit.tools.map(({ tool }) => tool.name));
   const supervisor = recordModel(subjectModel, 'supervisor', requests, toolNames);
@@ -398,6 +398,7 @@ export async function runLifecycleCase(params: {
     grade = await scoreLifecycleComposition({
       objective: testCase.expected.objective,
       acceptanceCriteria: testCase.expected.acceptanceCriteria,
+      requiredAppliedOperation: testCase.expected.requiredAppliedOperation,
       turns,
     }, {
       ...judge,

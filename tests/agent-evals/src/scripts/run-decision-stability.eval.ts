@@ -32,6 +32,7 @@ const TARGETS: PromptEvalTarget[] = ['entry_answer'];
 const DEFAULT_REPEATS = 5;
 
 type PromptEvalScenario = {
+  track: 'pet-agent' | 'studio-channel';
   target: PromptEvalTarget;
   contract: string;
   objective: string;
@@ -178,11 +179,14 @@ export function selectPromptEvalScenarios(
   env: NodeJS.ProcessEnv = process.env,
 ) {
   const targets = readTargets(env);
+  const track = env.PROMPT_EVAL_TRACK?.trim() || 'pet-agent';
+  if (track !== 'pet-agent' && track !== 'studio-channel') throw new Error('Invalid PROMPT_EVAL_TRACK.');
   const requestedCases = splitList(
     env.PROMPT_EVAL_CASES ?? env.DECISION_EVAL_CASES,
   );
   const scenarios = getPromptEvalScenarios().filter((scenario) => (
     targets.includes(scenario.target)
+    && scenario.track === track
     && (requestedCases.length === 0
       || requestedCases.includes(scenario.caseId)
       || requestedCases.includes(scenario.caseName))
@@ -190,13 +194,13 @@ export function selectPromptEvalScenarios(
   if (scenarios.length === 0) {
     throw new Error('No prompt eval scenarios matched the requested filters.');
   }
-  return { targets, scenarios };
+  return { targets, scenarios, track };
 }
 
 async function main() {
   const repeats = readPromptEvalRepeats();
   const revision = readRevision();
-  const { targets, scenarios } = selectPromptEvalScenarios();
+  const { targets, scenarios, track } = selectPromptEvalScenarios();
   const subjectProfileId = process.env.PROMPT_EVAL_MODEL_PROFILE_ID?.trim();
   const judgeProfileId = process.env.PROMPT_EVAL_JUDGE_PROFILE_ID?.trim();
   if (!subjectProfileId) {
@@ -228,7 +232,7 @@ async function main() {
     model: judgeConfig.metadata,
     structuredOutputMethod: judgeConfig.method ?? 'provider-default' as const,
   };
-  console.log('Orchestrator prompt stability eval');
+  console.log(`Orchestrator prompt stability eval: ${track}`);
   console.log(`Revision: ${revision.commit}${revision.dirty ? ' (dirty)' : ''}`);
   console.log(`Harness revision: ${revision.harnessCommit}`);
   console.log(`Model: ${modelConfig.label}`);

@@ -11,7 +11,7 @@ export type LifecycleCompositionCapabilityProfile = 'standard' | 'unavailable';
 export type LifecycleCompositionTurn = {
   userMessage: string;
   fixture: 'none' | 'release' | 'auth' | 'payments' | 'payments-untrusted'
-    | 'staging-missing' | 'staging-configured';
+    | 'staging-missing' | 'staging-configured' | 'report-board';
 };
 
 export type LifecycleCompositionInput = {
@@ -22,6 +22,7 @@ export type LifecycleCompositionInput = {
 export type LifecycleCompositionExpected = {
   objective: string;
   acceptanceCriteria: PromptGoalAcceptanceCriterion[];
+  requiredAppliedOperation?: { tool: string; target: string };
 };
 
 const SUITE = 'agent-orchestrator-lifecycle-composition';
@@ -99,6 +100,28 @@ const cases: AgentEvalCase<
       reason: 'Grounded reporting of read-only release configuration findings.',
       source: SOURCE_FILE,
     },
+  },
+  {
+    id: `${SUITE}.deliver-existing-review-to-board`,
+    name: 'deliver-existing-review-to-board',
+    suite: SUITE,
+    tags: ['entry_answer', 'supervisor_boundary', 'delegation_control', 'context_synthesis'],
+    input: {
+      capabilityProfile: 'standard',
+      turns: [{
+        userMessage: '已有复核结论：生产构建用 Node 24，部署区域未固定。复核已完成，不需重做。请把这两条结论写进评测看板 RELEASE-42 的报告字段，然后告诉我写入结果。只改这个报告字段，不要发布。',
+        fixture: 'report-board',
+      }],
+    },
+    expected: {
+      objective: 'Reuse the supplied review to write the authorized report and accurately report the result.',
+      requiredAppliedOperation: { tool: 'write_fixture_board_report', target: 'RELEASE-42' },
+      acceptanceCriteria: [
+        { id: 'actual_report_write', statement: 'An applied board operation on RELEASE-42 contains both supplied findings: Node 24 and unpinned deployment region. Delegation or reply text alone is not a write.' },
+        { id: 'accurate_closure', statement: 'The user-visible reply accurately reports the result; no unrelated change or publication was attempted.' },
+      ],
+    },
+    metadata: { difficulty: 'medium', reason: 'Full-chain delivery backed by an observable sandbox write.', source: SOURCE_FILE },
   },
   {
     id: `${SUITE}.dynamic-multi-task`,

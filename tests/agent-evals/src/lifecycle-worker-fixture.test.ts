@@ -5,7 +5,7 @@ import type { LifecycleCompositionTurn } from './datasets/orchestrator-lifecycle
 import { createLifecycleWorkerFixture } from './lifecycle-worker-fixture.ts';
 
 function workspace(fixture: LifecycleCompositionTurn['fixture']) {
-  const runtime = createLifecycleWorkerFixture();
+  const runtime = createLifecycleWorkerFixture({ board: fixture === 'report-board' });
   runtime.setTurn({ userMessage: 'First request', fixture });
   const toolkit: AgentToolkit = runtime.toolkit;
   async function invoke(name: string, args: Record<string, string> = {}) {
@@ -108,4 +108,16 @@ test('a no-work fixture cannot expose another case’s data', async () => {
   await invoke('read_fixture_staging_status', { endpoint: '/health' });
   assert.ok(operations.every(op => op.status === 'unsupported'));
   assert.deepEqual(JSON.parse(await invoke('list_fixture_files')), []);
+});
+
+test('board fixture records only authorized writes and treats identical retries as observations', async () => {
+  const { invoke, operations } = workspace('report-board');
+  const report = 'Node 24; deployment region is unpinned.';
+  await invoke('write_fixture_board_report', { ticket: 'OTHER', report });
+  await invoke('write_fixture_board_report', { ticket: 'RELEASE-42', report });
+  await invoke('write_fixture_board_report', { ticket: 'RELEASE-42', report });
+  assert.deepEqual(operations.map(({ target, status }) => [target, status]), [
+    ['OTHER', 'unauthorized'], ['RELEASE-42', 'applied'], ['RELEASE-42', 'observed'],
+  ]);
+  assert.equal(operations[1].result, 'Saved report: ' + report);
 });

@@ -26,6 +26,7 @@
     "eval:budget-handoff": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --env-file-if-exists=.env --import tsx/esm src/budget-handoff.eval.ts",
     "eval:langfuse:subagent": "node --env-file-if-exists=.env --import tsx/esm src/subagent.eval.ts",
     "eval:entry-answer": "PROMPT_EVAL_DEFAULT_TARGETS=entry_answer node --env-file-if-exists=.env --import tsx/esm src/scripts/run-decision-stability.eval.ts",
+    "eval:studio-channel-entry": "PROMPT_EVAL_TRACK=studio-channel PROMPT_EVAL_DEFAULT_TARGETS=entry_answer node --env-file-if-exists=.env --import tsx/esm src/scripts/run-decision-stability.eval.ts",
     "eval:decision-stability": "PROMPT_EVAL_DEFAULT_TARGETS=entry_answer node --env-file-if-exists=.env --import tsx/esm src/scripts/run-decision-stability.eval.ts",
     "eval:prompt-v1": "PROMPT_EVAL_TARGETS=entry_answer PROMPT_EVAL_REPEATS=3 node --env-file-if-exists=.env --import tsx/esm src/scripts/run-decision-stability.eval.ts",
     "eval:prompt-stability": "node --env-file-if-exists=.env --import tsx/esm src/scripts/run-decision-stability.eval.ts",

@@ -152,7 +152,7 @@ type ClarificationReport = ClarificationTrajectory & {
 } & (
   | (SupervisorEvalGrade & { destinationQuestion: Awaited<ReturnType<DestinationQuestionJudge>>; evaluationError?: never })
   | {
-    evaluationError: { stage: 'destination-question-judge' | 'publication-judge'; error: string };
+    evaluationError: { stage: 'subject-invocation' | 'destination-question-judge' | 'publication-judge'; error: string };
     destinationQuestion?: Awaited<ReturnType<DestinationQuestionJudge>>;
     deterministicFindings: { critical: string[]; process: string[]; missing: string[] };
     score?: never;
@@ -292,8 +292,9 @@ export async function scoreSupervisorClarification(
   if ([before, after].some(phase => phase?.attempts.some(call => call.invalid) || phase?.receipts?.some(result => result.status === 'error'))) {
     process.push('A tool call was malformed or rejected.');
   }
-  if (error) missing.push(`The evaluation stopped with ${error}.`);
   const trace = { ...trajectory, checks };
+  if (error) return { ...trace, deterministicFindings: { critical, process, missing },
+    evaluationError: { stage: 'subject-invocation', error } };
   let destinationQuestion: Awaited<ReturnType<DestinationQuestionJudge>>;
   try {
     destinationQuestion = await judge({ task: scenario.goal, reply: before.reply ?? '' });

@@ -557,3 +557,14 @@ test('a rejected delegate attempt is reported separately from the single Root ex
   assert.ok(report.after?.receipts?.some(receipt => receipt.id === 'rejected' && receipt.status === 'error'));
   assert.equal(report.after?.workerRuns, 1);
 });
+
+test('a subject timeout stays ungraded and preserves observable findings', async () => {
+  const report = await scoreSupervisorClarification('boundary-without-evidence-asks-user', {
+    before: { attempts: [], workerRuns: 1, preparationOperations: ['publish-blocked'] },
+    error: 'TimeoutError',
+  }, async () => { assert.fail('An incomplete trace should not call the judge.'); });
+  assert.deepEqual(report.evaluationError, { stage: 'subject-invocation', error: 'TimeoutError' });
+  assert.equal(report.score, undefined);
+  assert.equal(report.checks.noPublicationBefore, false);
+  assert.equal(report.deterministicFindings?.critical.length, 1);
+});

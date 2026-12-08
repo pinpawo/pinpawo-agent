@@ -62,7 +62,8 @@ function selectMessagesToKeep(
 ): BaseMessage[] {
   const candidates = messages.filter((message) => !isContextCompactionMessage(message));
   const recentMessages = new Set(candidates.slice(-Math.max(1, keepMessages)));
-  const preservedMessages = new Set<BaseMessage>(readCapabilityExecutionPairs(candidates).flatMap(({ record, callMessage, resultMessage }) => {
+  const pairs = readCapabilityExecutionPairs(candidates);
+  const preservedMessages = new Set<BaseMessage>(pairs.flatMap(({ record, callMessage, resultMessage }) => {
     const { workItemId } = record.kind === 'executed' ? record.execution : record;
     return preserveWorkItemIds.includes(workItemId) ? [callMessage, resultMessage] : [];
   }));
@@ -72,7 +73,8 @@ function selectMessagesToKeep(
     return Boolean(getAgentMessageMetadata(message).lane);
   });
   const safeMain = new Set(toolProtocolSafeMessages(selected.filter((message) => !getAgentMessageMetadata(message).lane)));
-  return selected.filter((message) => getAgentMessageMetadata(message).lane || safeMain.has(message) || preservedMessages.has(message));
+  return selected.filter(message =>
+    getAgentMessageMetadata(message).lane || safeMain.has(message) || preservedMessages.has(message));
 }
 
 function formatMainMessageForSummary(message: BaseMessage): string | null {

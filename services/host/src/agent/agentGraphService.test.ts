@@ -10,6 +10,7 @@ import { buildOrchestratorRunInput, buildReviewSpec, compileAgentRegistry, getAg
 import type { AgentChannelSetup } from './agentChannel';
 import { buildAgentGraphConfigurable, HostGraphService, type InterruptResume } from './agentGraphService';
 import { scriptedSupervisorResult } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { createAgentTestSession } from '@pinpawo/pet-agent/testing';
 
 function setup(
   interfaceContext?: AgentChannelSetup['interfaceContext'],
@@ -80,10 +81,12 @@ test('graphs take current common context through the root stream entry point', a
   const service = new HostGraphService();
   const tokens = [randomUUID(), randomUUID(), randomUUID()];
   for (const [index, token] of tokens.entries()) {
+    const { checkpoint, threadId } = createAgentTestSession();
     const input: AgentChannelSetup = {
       registry,
-      graphConfig: { models: { act: model } },
-      input: { messages: [new HumanMessage('hello')], context: { systemPromptSections: [{ id: 'host:pet', content: token }] } },
+      graphConfig: { models: { act: model }, checkpoint },
+      input: { messages: [new HumanMessage('hello')], threadId,
+        context: { systemPromptSections: [{ id: 'host:pet', content: token }] } },
     };
     await runToCompletion(service, input);
     assert.equal(seen.length, index + 1);
@@ -114,7 +117,7 @@ test('all invocation entry points preserve scope, trace identity and current met
   const registry = compileAgentRegistry({ toolkits: [], capabilities: ['first', 'second'].map(name => ({
     name, description: name, uses: [], instructions: defineInstructionDocument({ content: name }),
   })) });
-  const graphConfig = { models: { act: model }, runSupervisorRunner: runner };
+  const graphConfig = { models: { act: model }, checkpoint: new MemorySaver(), runSupervisorRunner: runner };
   const service = new HostGraphService();
   const graph = createOrchestratorGraph(graphConfig);
   for (const path of ['core', 'streamEvents']) {
@@ -123,7 +126,7 @@ test('all invocation entry points preserve scope, trace identity and current met
       const workdir = `/workspace/${randomUUID()}`;
       const input: AgentChannelSetup = {
         registry, graphConfig,
-        input: { messages: [new HumanMessage('inspect')], taskId, allowedCapabilityNames,
+        input: { messages: [new HumanMessage('inspect')], threadId: randomUUID(), taskId, allowedCapabilityNames,
           context: { workdir }, signal: new AbortController().signal, globalReviewPolicy: { mode: 'full_access' } },
       };
       if (path === 'core') await runAgent(graph, input.input, { registry, reviewCapabilities: { humanReview: false, sessionAuthorization: true } });

@@ -1234,6 +1234,11 @@ test('runAgentSessionTurn emits provider token usage from new state messages', a
   const finalMessages = [
     ...initialMessages,
     ...promptMessages,
+    new AIMessage({
+      id: 'private-worker-call', content: '',
+      additional_kwargs: { pinpawo: { lane: 'capability:general', runId: 'run-1', delegationId: 'worker-1' } },
+      usage_metadata: { input_tokens: 20, output_tokens: 5, total_tokens: 25 },
+    }),
     finalReply,
   ];
   const setup = {

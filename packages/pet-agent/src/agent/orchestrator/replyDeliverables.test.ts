@@ -1,3 +1,4 @@
+import { createAgentTestSession } from '../../testing/agentTestSession';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
@@ -115,9 +116,13 @@ test('delegated execution delivers accepted references through the Supervisor fi
   const entryModel = { bindTools: () => ({ invoke: async () => new AIMessage({ content: 'Prepare report',
     tool_calls: [{ id: 'route', name: 'plan_request', args: { goal: 'Prepare report' } }],
   }) }) } as unknown as BaseChatModel;
-  const subagent = new FakeToolCallingModel({ toolCalls: [[{ id: 'publish', name: 'publish_artifact', args: {} }], []] });
+  const subagent = new FakeToolCallingModel({ toolCalls: [
+    [{ id: 'publish-draft', name: 'publish_artifact', args: {} }], [],
+    [{ id: 'publish-revision', name: 'publish_artifact', args: {} }], [],
+  ] });
   let reviews = 0;
-  const graph = createOrchestratorGraph({ models: { act: entryModel, subagent },
+  const { checkpoint, threadId } = createAgentTestSession();
+  const graph = createOrchestratorGraph({ checkpoint, models: { act: entryModel, subagent },
     runSupervisorRunner: withScriptedDelegation({ invoke: async input => input.mode === 'entry'
       ? { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Prepare report' }] } }
       : { name: 'review_current', args: ++reviews === 1
@@ -125,7 +130,7 @@ test('delegated execution delivers accepted references through the Supervisor fi
         : { completed: true, reason: 'The revised report is ready.', reply: 'Report complete.' } },
     }),
   });
-  const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Prepare report')]), { configurable: { registry } });
+  const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Prepare report')]), { configurable: { thread_id: threadId, registry } });
   assert.equal(published, 2);
   assert.equal(result.messages.at(-1)?.text, 'Report complete.');
   assert.deepEqual(readCapabilityExecutions(result.messages).map(record => record.result.deliverables),

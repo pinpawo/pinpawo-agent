@@ -17,8 +17,7 @@ Root 承载会话、整体执行流程和 checkpoint。Supervisor 在这个流�
 
 设计方向是让模型决定如何完成任务，让程序维护权限、消息协议、状态提交和恢复等
 执行约束。Supervisor 在任务执行返回后检查方向与结果，不接管 executor 内每一次
-工具选择；executor 可以在任务和授权范围内自主探索。保持这一边界，不以增加
-持久子代理、调度状态或模型回跳作为优化目标。
+工具选择。executor 可以在任务和授权范围内自主探索。
 
 **Supervisor 保留计划与验收调用及其确认；委派由 Supervisor 的同一次 delegate_capability
 调用交给 Root 执行，Root 返回配对的实际结果。委派不生成局部确认，不生成第二次调用，
@@ -29,7 +28,7 @@ Root 承载会话、整体执行流程和 checkpoint。Supervisor 在这个流�
 | Root | 保存状态与消息，落实调度更新，执行节点路由，管理入口、checkpoint、暂停、失败和回复发布 |
 | Entry Answer | 非原生恢复运行的入口，结合用户输入与已有状态，回答、发起规划或继续工作 |
 | Supervisor | 使用 createAgent，依据整体状态决定计划、验收和后续执行；不在内部执行 Capability |
-| Capability 工具执行 | 对 Root 表现为一次 `delegate_capability` tool call，由 `capability` 节点承载执行；工具内部复用独立 executor，不验收自身结果、不决定下一任务 |
+| Capability 工具执行 | Root 按 Supervisor 的一次 `delegate_capability` 调用交给 Worker 子图执行，以同一调用 ID 返回结果 |
 
 工具调用是对外边界，executor 是内部实现：一次调用内部仍完成
 briefing → Toolkit 绑定 → createAgent 执行 → finalize → 交付，再返回对应 ToolMessage。
@@ -82,7 +81,7 @@ delegation ID、调用 ID、交付引用仍用于执行校验与追溯，但不�
 | 目标、计划、任务进度 | Root 的 `runSupervisorState` 保存，Supervisor 决策；保存后的状态可供后续运行参考 |
 | Supervisor 工作消息 | 使用 Root 消息存储并保持工作归属；每个新 run 重置工作视图，不继承上轮工作现场 |
 | delegation 调用及结果 | Root 消息与 checkpoint 保存原生调用和配对回执。交接期间的 `runPendingDelegation` 随原生审批恢复，结算后清空 |
-| Capability 内部消息 | LangGraph 子图 checkpoint 保存。计划项的执行回执在 artifact 中记录 checkpoint 引用，供同轮补做读取 |
+| Worker 私有工具调用与回执 | 原生 Worker Agent 的 checkpoint 保存私有消息和当次执行状态 |
 | runId、traceId、预算、输入消费 | 复用 Root 必要运行字段；新 run 初始化，原生 interrupt 恢复时保留，不再复制一个 `runSupervisorState.run` |
 | 交付、产物、授权、运行出口 | 交付保存在工具结果中；产物索引、授权与运行出口复用必要字段，授权按当前 generation 校验，不由模型任意修改 |
 
@@ -92,23 +91,25 @@ Supervisor 从实际 ToolMessage 获取结果，再决定验收、回复、调�
 Capability。每次调用前，根据已有交付写出本次 briefing：只披露接下来需要完成的
 工作、可复用结论和必要约束，不提前展开后续任务。模型通过 briefing 决定推进方式。
 
-不设置 Capability initial/continue 模式，不自动拼接 review feedback，不保存或回放
-第二份内部消息。review_current 记录计划验收；相关调用及工具结果已在 Supervisor
+不设置 Capability initial/continue 模式，不自动拼接 review feedback。review_current
+记录计划验收，相关调用及工具结果已在 Supervisor
 工作历史中，下一次 briefing 由模型自己生成。修订计划时，`adjust_plan` 的 `currentTask` 取 `keep` 或 `replace`，
 只决定是否保留计划项身份与验收依据，不决定是否恢复子图执行上下文。
 
-lane 表达消息归属，LangGraph namespace/checkpoint 承担子图现场与原生 interrupt
-恢复。已返回后的再次委派使用新的原生调用和执行身份。若队列当前待办与本轮最后一次实际执行是同一计划项，
-Worker 从上一笔 `delegationId` 对应的 checkpoint 读取私有执行消息，把它们与主会话回执和当前 briefing 一起用作本次输入。
-私有消息只供这次 Worker 续做使用。任务暂停后，用户指导进入主会话，Supervisor 再决定下一步。
+<a id="worker-work-item-context"></a>
 
-Capability 的 output 直接封装进 ToolMessage，不再生成 handoff AIMessage；内部消息
-不对外返回为执行快照。provider 用量由 Subagent 返回并汇总到工具消息元数据，不为
-统计恢复一份内部历史，也不参与 Root 上下文水位。原生 checkpoint 保留可追溯现场。
+### Worker 的工单上下文
 
-删除旧 private history 拆分、scope 重打标、reconciliation/RemoveMessage 补丁以及
-重复状态字段，不迁移旧格式 checkpoint；切换此版本应新建会话。
+Host 为 Root 会话提供 LangGraph checkpointer 和线程 ID，具体 saver 由 Host 选择。
+仓库里的测试和评测可以用 `MemorySaver` 创建独立会话。独立的 Subagent 可直接运行一次。
 
+Capability 以工单、能力、工作目录和 Toolkit 授权版本确定 LangGraph 具名任务。原 Worker Agent
+用 `checkpointer: true` 在该原生作用域保存完整状态。同一工单在同一范围内续做，换工单则进入
+独立作用域。两者仍属于原会话线程，由 Host 一起回收。
+
+Worker 模型输入由本轮主线和预算允许的私有历史组成。首次模型响应和本次结算基线一起保存，
+Root 只收到本次的公开输出、用量与交付。审批恢复由 LangGraph 接回原委派，沿用相同的作用域
+和基线。Host 从当前会话状态继续运行。本地 Host 使用的 `FileSaver` 保留每个作用域的最新状态。
 
 ### runSupervisorState 与 snapshot
 
@@ -181,7 +182,7 @@ Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 为 Plan、O
 
 `source` 决定提交写入哪一条队列。同时提供两组合法工作字段时，只采用所选来源的字段。工作项 ID 由运行时生成。两种来源都在 `delegate_capability({ briefing? })` 时由 Supervisor 提供本次执行说明，可引用刚收到的交付或用户补充。没有补充时传 `{}`，执行 briefing 为空字符串。
 
-`tools/delegateCapabilityTool.ts` 返回 `Command.PARENT`，让 Root 的 `runtime/executeSelectedWorkTool.ts` 执行同一原生调用，并用原调用 ID 提交结果。
+`tools/delegateCapabilityTool.ts` 返回 `Command.PARENT`，让 Root 交接同一原生调用，并用原调用 ID 提交结果。
 `controlMiddleware` 负责串行约束和通用错误回执，`workMessages` 标注消息身份及可见范围。
 
 本次调整依据 [Studio E2E #803](https://github.com/pinpawo/pinpawo-agent/issues/803)：
@@ -284,21 +285,19 @@ Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后�
 - 两种提交使用同一个工具。已接纳的来源决定交接与验收，停放的计划和待委派的独立项在各自边界保留。
 - 多次工具调用的状态一致，原生调用配对、去重与暂停恢复保持有效。
 
-### lane 归属不变
+### 消息归属
 
 | 消息 | 可见范围 |
 | --- | --- |
 | 用户消息、主会话回复 | 原主会话 |
 | delegation 调用与结果 | 替代原来交给主会话的 Announce，作为主会话执行记录；来源 Capability 用 metadata 表示 |
-| Capability 内部执行消息 | LangGraph 子图 namespace，不随工具结果一起公开 |
+| Worker 私有工具调用与回执 | 当前线程的 Worker 子图 |
 | Supervisor 内部控制、确认及查询消息 | Supervisor 工作上下文，不因迁入 Root 就变成主会话消息 |
 
 Supervisor 工作消息已迁入 Root，使用 `supervisor` lane。
 [查询器](../../../packages/pet-agent/src/agent/messages/query.ts)按本轮 runId 精确选择工作历史，
 与主会话执行记录共同组成 Supervisor 模型上下文；不扩大 Capability 私有历史可见范围。
-压缩主会话时，成对保留未完成计划项所需的记录、当前独立回执和本轮回复附件所需的执行记录。Capability 私有历史不参与 Root
-messages 的摘要或保留选择。Capability 消息压缩留在子图的 namespace 中，
-不要求父图拆分或复制返回历史。
+压缩主会话时，成对保留未完成计划项所需的记录、当前独立回执和本轮回复附件所需的执行记录。
 
 每组调用与结果一起选入模型上下文。失败遗留的半组消息沿用
 [工具协议安全过滤](../../../packages/pet-agent/src/agent/messages/protocol.ts)处理输入；
@@ -312,7 +311,7 @@ messages 的摘要或保留选择。Capability 消息压缩留在子图的 names
 [Supervisor agent](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts)、
 [Root 适配](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/runSupervisor.ts)、
 [Supervisor 委派工具](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool.ts)、
-[Capability 节点](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)及其[执行工具](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts)、
+[Root 执行图](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)、
 [状态定义](../../../packages/pet-agent/src/agent/orchestrator/state.ts)。
 
 ## LangChain 参考
@@ -339,8 +338,7 @@ messages 的摘要或保留选择。Capability 消息压缩留在子图的 names
   原生 interrupt 保留原身份、预算与调用现场。
 - A 返回交付、B 已覆盖剩余工作时，验收 A 后沿原计划委派 B。保留 B 的 ID，只执行一次。
 - 新证据改变剩余工作时可以直接调用 `adjust_plan`。运行图测试检查保留或替换当前项后的身份与验收依据，以及无效参数的配对错误回执和纠正后的调用。
-- 主会话执行记录、Supervisor 工作消息、Capability 子图消息的可见边界正确，
-  不自动继承旧 run 私有现场，不生成 Announce XML。
+- 同一工单补做或显式 `continue` 后，Worker 可读取仍属于该工单的工具回执；切换工单后使用独立状态。Worker 向 Root 返回本次委派的公开结果。
 - 交接提交、执行前后 checkpoint、审核拒绝、暂停、取消、失败及无执行分支正确；
   不丢已提交进度、不重放已提交调用、不恢复旧授权。
 - executor 的 briefing、Toolkit 生命周期、交付与验收分离、产物身份和原生流式输出保持正常；
@@ -459,12 +457,12 @@ provider 复用缓存，但不保证实际命中。
 仍需检查内容并决定验收、继续执行或调整计划。现有 `review_current` 使用
 `completed: false` 时保留 pending，工具本身不触发执行；Supervisor 再生成新的 briefing，
 通过正常 `delegate_capability` 再次委派同一计划项：task 与计划项身份不变，
-新调用拥有新的 delegation ID 和调用预算。满足同轮同项条件且 checkpoint 可读时，Worker 还获得上一次的私有工具调用与回执。
-缺少该 checkpoint 时，Worker 仍可通过已有交付目录和对应 ToolMessage 获取上次交接。若没有有效交接，仍返回
+新调用拥有新的 delegation ID 和调用预算。符合工单与隔离边界时，Worker 可获得上次完整配对的私有工具历史。
+私有历史不可用或超预算时，Worker 仍可通过已有交付目录和对应 ToolMessage 获取上次交接。若没有有效交接，仍返回
 `missing_deliverable`，也不能在本次执行失败后回退到旧交付验收。
-这复用已有验收与继续执行机制，不增加 Supervisor system 指令、交接专用状态或自动重派分支；
+这复用已有验收与继续执行机制，不增加 Supervisor system 指令或自动重派分支；
 是否完成仍由模型根据交付判断。新委派仍携带主历史，Root 也会保留未完成计划项的历次
-交付；继承的输入过大时，反复交接不能释放这部分上下文。
+交付，公开主历史仍由 Root 的压缩机制管理。
 
 旧 checkpoint 的 task 计划字段与空参数委派不做兼容迁移；切换新版本应新建会话。
 正在运行的 Studio 保持旧构建完成本轮，避免热切换破坏旧计划。超时未返回的执行

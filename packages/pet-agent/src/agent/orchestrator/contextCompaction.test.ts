@@ -52,9 +52,6 @@ function executionResult(id: string, planItemId: string, text: string, taskId = 
 test('compaction retains unfinished execution, private work and Entry handoff records without exposing them to the summary', async () => {
   const call = executionCall('execution-1');
   const result = executionResult('execution-1', 'task-1', 'unaccepted evidence');
-  const privateMessage = setAgentMessageMetadata(new HumanMessage('private executor context'), {
-    lane: 'capability:general', runId: 'old-run', delegationId: 'old-delegation',
-  });
   const workMessage = setAgentMessageMetadata(new AIMessage('private supervisor context'), {
     lane: 'supervisor', runId: 'old-run',
   });
@@ -66,19 +63,19 @@ test('compaction retains unfinished execution, private work and Entry handoff re
   const routeReceipt = setAgentMessageMetadata(new ToolMessage({
     name: 'plan_request', tool_call_id: 'old-routing', content: 'entry routing receipt',
   }), routing);
+  const latest = new HumanMessage('latest');
   let summarized = '';
   const compacted = await compactOrchestratorMessages({
     messages: [new HumanMessage('old request'), routeCall, routeReceipt, call, result,
-      privateMessage, workMessage, new HumanMessage('latest')],
+      workMessage, latest],
     model: fakeSummaryModel('summary', (messages) => { summarized = JSON.stringify(messages); }),
     options: { keepMessages: 1, preserveWorkItemIds: ['task-1'] },
   });
   assert.equal(compacted.compacted, true);
-  for (const message of [routeCall, routeReceipt, call, result, privateMessage, workMessage]) {
+  for (const message of [routeCall, routeReceipt, call, result, workMessage, latest]) {
     assert.ok(compacted.messages.includes(message));
   }
   assert.ok(!summarized.includes('unaccepted evidence'));
-  assert.ok(!summarized.includes('private executor context'));
   assert.ok(!summarized.includes('private supervisor context'));
   assert.ok(summarized.includes('old request'));
   assert.doesNotMatch(summarized, /entry routing|plan_request/);

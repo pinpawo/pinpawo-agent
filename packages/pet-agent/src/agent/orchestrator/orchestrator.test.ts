@@ -1,3 +1,4 @@
+import { createAgentTestSession } from '../../testing/agentTestSession';
 import { createDeliveryResult, readFixtureDelivery } from '../../testing/capabilityDelivery';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
@@ -468,7 +469,9 @@ test('execution boundary routes through runSupervisor before the next task', asy
       };
     },
   };
+  const { checkpoint, threadId } = createAgentTestSession('stage-b-task-done-loop');
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: {
       act: routeModel,
       observe: routeModel,
@@ -491,7 +494,7 @@ test('execution boundary routes through runSupervisor before the next task', asy
     new HumanMessage('看 issue #269，再查本地实现，最后总结。'),
   ]), {
     configurable: {
-      thread_id: 'stage-b-task-done-loop',
+      thread_id: threadId,
       capabilities: [capability('explore', '通用探索、调查、代码库理解 capability。')],
       allowedCapabilityNames: ['explore'],
     },
@@ -559,7 +562,9 @@ test('a completed single-task goal is accepted by the boundary Supervisor', asyn
         };
     },
   };
+  const { checkpoint, threadId } = createAgentTestSession('boundary-exhausted-plan');
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: {
       act: routeModel,
       observe: routeModel,
@@ -575,7 +580,7 @@ test('a completed single-task goal is accepted by the boundary Supervisor', asyn
     new HumanMessage('看下 issue #587 现在什么状态。'),
   ]), {
     configurable: {
-      thread_id: 'boundary-exhausted-plan',
+      thread_id: threadId,
       capabilities: [capability('explore', '通用探索、调查、代码库理解 capability。')],
       allowedCapabilityNames: ['explore'],
     },
@@ -631,7 +636,9 @@ test('Supervisor boundary returns to runSupervisor until the remaining goal is c
       };
     },
   };
+  const { checkpoint, threadId } = createAgentTestSession('stage-b-task-done-no-plan');
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: {
       act: routeModel,
       observe: routeModel,
@@ -650,7 +657,7 @@ test('Supervisor boundary returns to runSupervisor until the remaining goal is c
     new HumanMessage('看 issue #269，再查本地实现。'),
   ]), {
     configurable: {
-      thread_id: 'stage-b-task-done-no-plan',
+      thread_id: threadId,
       capabilities: [capability('explore', '通用探索、调查、代码库理解 capability。')],
       allowedCapabilityNames: ['explore'],
     },
@@ -692,7 +699,9 @@ test('Supervisor return routes bounded facts through the answer node', async () 
     }),
   } as unknown as AgentModels['act'];
 
+  const { checkpoint, threadId } = createAgentTestSession('missing-executable-capability-routes-answer');
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: {
       act: model,
       observe: model,
@@ -720,7 +729,7 @@ test('Supervisor return routes bounded facts through the answer node', async () 
     new HumanMessage('帮我读取本地文件'),
   ]), {
     configurable: {
-      thread_id: 'missing-executable-capability-routes-answer',
+      thread_id: threadId,
       capabilities: [],
       toolkits: [],
     },
@@ -747,7 +756,9 @@ test('Entry Supervisor routes its structured user question through Answer withou
       invoke: async () => new AIMessage(''),
     }),
   } as unknown as AgentModels['act'];
+  const { checkpoint, threadId } = createAgentTestSession('entry-supervisor-user-input-question');
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: {
       act: model,
       observe: model,
@@ -766,7 +777,7 @@ test('Entry Supervisor routes its structured user question through Answer withou
     new HumanMessage('把服务部署到生产或预发布环境，目标由我决定。'),
   ]), {
     configurable: {
-      thread_id: 'entry-supervisor-user-input-question',
+      thread_id: threadId,
       capabilities: [capability('general', 'Deploy after the user selects an environment.')],
       toolkits: [],
     },
@@ -792,7 +803,9 @@ test('Supervisor non-commit routes to Answer without inventing a General delegat
       invoke: async () => new AIMessage(''),
     }),
   } as unknown as AgentModels['act'];
+  const { checkpoint, threadId } = createAgentTestSession('supervisor-non-commit-routes-answer');
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: {
       act: model,
       observe: model,
@@ -812,7 +825,7 @@ test('Supervisor non-commit routes to Answer without inventing a General delegat
     new HumanMessage('修改当前仓库的 Supervisor 行为'),
   ]), {
     configurable: {
-      thread_id: 'supervisor-non-commit-routes-answer',
+      thread_id: threadId,
       capabilities: [capability('general', 'General-purpose capability.')],
       toolkits: [],
     },
@@ -838,7 +851,9 @@ test('capability supervisor reports an empty compiled registry without inventing
       invoke: async () => new AIMessage(''),
     }),
   } as unknown as AgentModels['act'];
+  const { checkpoint, threadId } = createAgentTestSession('empty-capability-registry-supervisor-facts');
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: {
       act: model,
       observe: model,
@@ -859,7 +874,7 @@ test('capability supervisor reports an empty compiled registry without inventing
     new HumanMessage('完成一个需要执行能力的任务'),
   ]), {
     configurable: {
-      thread_id: 'empty-capability-registry-supervisor-facts',
+      thread_id: threadId,
       capabilities: [],
       toolkits: [],
     },
@@ -876,7 +891,9 @@ test('Run Supervisor return is materialized without a second semantic policy che
       invoke: async () => new AIMessage(''),
     }),
   } as unknown as AgentModels['act'];
+  const { checkpoint, threadId } = createAgentTestSession('general-fallback-model-policy');
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: { act: model },
     runSupervisorRunner: {
       async invoke() {
@@ -891,7 +908,7 @@ test('Run Supervisor return is materialized without a second semantic policy che
       new HumanMessage('完成普通工作区任务'),
   ]), {
     configurable: {
-      thread_id: 'general-fallback-model-policy',
+      thread_id: threadId,
       capabilities: [capability('general', '处理普通任务。')],
       toolkits: [],
     },
@@ -914,7 +931,9 @@ test('allowedCapabilityNames scopes the immutable Supervisor catalog', async () 
     },
   };
 
+  const { checkpoint, threadId } = createAgentTestSession('forced-cap-thread');
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: {
       act: model,
       observe: model,
@@ -926,7 +945,7 @@ test('allowedCapabilityNames scopes the immutable Supervisor catalog', async () 
 
   await graph.invoke(input, {
     configurable: {
-      thread_id: 'forced-cap-thread',
+      thread_id: threadId,
       capabilities: [
         capability('studio_plan', 'Supervisor 唯一的目标:把用户请求拆解为一份 plan。'),
         capability('other_cap', '某个无关 capability。'),
@@ -960,12 +979,14 @@ test('Run Supervisor materializer rejects selections outside the catalog', async
   const entry = { bindTools: () => ({ invoke: async () => new AIMessage({
     content: '', tool_calls: [{ name: 'plan_request', args: { goal: '帮我读取 src/index.ts' }, id: 'entry' }],
   }) }) } as unknown as AgentModels['act'];
+  const { checkpoint, threadId } = createAgentTestSession('supervisor-selection-outside-workspace');
   const graph = createRuntimeOrchestratorGraph({
+    checkpoint,
     models: { act: supervisor, answer: entry, subagent: new FakeToolCallingModel({ toolCalls: [[]] }) },
   });
   const output = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('帮我读取 src/index.ts')]), {
     configurable: {
-      thread_id: 'supervisor-selection-outside-workspace',
+      thread_id: threadId,
       registry: compileAgentRegistry({ capabilities: [capability('general', '普通代码任务。')], toolkits: [] }),
     },
   });
@@ -978,7 +999,9 @@ test('Run Supervisor owns the executable task boundary at entry', async () => {
   const model = {
     invoke: async () => new AIMessage('answered'),
   } as unknown as AgentModels['act'];
+  const { checkpoint, threadId } = createAgentTestSession('supervisor-owns-entry-task-boundary');
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: {
       act: model,
       observe: model,
@@ -1012,7 +1035,7 @@ test('Run Supervisor owns the executable task boundary at entry', async () => {
     buildOrchestratorRunInput([new HumanMessage('帮我看看 src/index.ts')]),
     {
       configurable: {
-        thread_id: 'supervisor-owns-entry-task-boundary',
+        thread_id: threadId,
         capabilities: [capability('general', '普通代码任务。')],
         tools: [],
       },
@@ -1171,7 +1194,9 @@ test('capability receives tools only from Toolkits authorized by fixed uses', as
       content: 'Inspect the repository with the authorized tools.',
     }),
   };
+  const { checkpoint, threadId } = createAgentTestSession('available-toolkits-runtime');
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: {
       act: routeModel,
       observe: routeModel,
@@ -1181,7 +1206,7 @@ test('capability receives tools only from Toolkits authorized by fixed uses', as
 
   await graph.invoke(buildOrchestratorRunInput([new HumanMessage('inspect')]), {
     configurable: {
-      thread_id: 'available-toolkits-runtime',
+      thread_id: threadId,
       capabilities: [runtimeCapability],
       toolkits: [
         {
@@ -1245,13 +1270,15 @@ test('capability tools receive the Agent session and workdir as invocation conte
       [],
     ],
   });
+  const { checkpoint, threadId } = createAgentTestSession('browser-runtime-context');
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: { act: routeModel, observe: routeModel, subagent: subagentModel },
   });
 
   await graph.invoke(buildOrchestratorRunInput([new HumanMessage('inspect')]), { context: { workdir: '/workspace', systemPromptSections: [] },
     configurable: {
-      thread_id: 'browser-runtime-context',
+      thread_id: threadId,
       capabilities: [{
         name: 'inspect_browser',
         description: 'Inspect browser state.',
@@ -1305,13 +1332,15 @@ test('declared toolkit tools reach a selected capability only when declared in u
     capabilityToolNames = tools.map((toolItem) => toolItem.name);
     return bindTools(tools as never);
   };
+  const { checkpoint, threadId } = createAgentTestSession('capability-reference-tools');
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: { act: routeModel, observe: routeModel, subagent: subagentModel },
   });
 
   await graph.invoke(buildOrchestratorRunInput([new HumanMessage('inspect')]), {
     configurable: {
-      thread_id: 'capability-reference-tools',
+      thread_id: threadId,
       capabilities: [{
         name: 'browser_like',
         description: 'browser-only capability',
@@ -1374,13 +1403,15 @@ test('general Capability composes its declared Toolkits', async () => {
     return bindTools(tools as never);
   };
   const recorder = createSubagentInputRecorder();
+  const { checkpoint, threadId } = createAgentTestSession('general-reference-tools');
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: { act: routeModel, observe: routeModel, subagent: subagentModel },
   });
 
   await graph.invoke(buildOrchestratorRunInput([new HumanMessage('inspect')]), {
     configurable: {
-      thread_id: 'general-reference-tools',
+      thread_id: threadId,
       capabilities: [
         capability('general', 'General-purpose capability.', ['bash', 'reference_library']),
       ],
@@ -1445,7 +1476,9 @@ test('toolkit registration does not rely on lane authorization flags', async () 
     generalToolNames = tools.map((toolItem) => toolItem.name);
     return bindTools(tools as never);
   };
+  const { checkpoint, threadId } = createAgentTestSession('general-toolkit-registration');
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: {
       act: routeModel,
       observe: routeModel,
@@ -1455,7 +1488,7 @@ test('toolkit registration does not rely on lane authorization flags', async () 
 
   await graph.invoke(buildOrchestratorRunInput([new HumanMessage('inspect')]), {
     configurable: {
-      thread_id: 'general-toolkit-registration',
+      thread_id: threadId,
       capabilities: [
         capability('general', 'General-purpose capability.', ['visible', 'reference_library']),
       ],
@@ -1553,11 +1586,12 @@ test('ordinary finalize replaces the delivery without writing legacy artifact re
       return { output: 'Finalized report' };
     } },
   };
-  const graph = createOrchestratorGraph({ models: {
+  const { checkpoint, threadId } = createAgentTestSession('finalize-thread');
+  const graph = createOrchestratorGraph({ checkpoint, models: {
     act: routeModel, observe: routeModel, subagent: new FakeToolCallingModel({ toolCalls: [[]] }),
   } });
   const state = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Prepare a report.')]), {
-    configurable: { thread_id: 'finalize-thread', capabilities: [fixtureCapability], toolkits: [] },
+    configurable: { thread_id: threadId, capabilities: [fixtureCapability], toolkits: [] },
   }) as OrchestratorStateType;
   assert.equal(finalized, true);
   const result = readCapabilityExecutions(state.messages).at(-1)?.result;
@@ -1601,6 +1635,7 @@ test('runAgent reuses a host-precompiled toolkit registry', async () => {
   });
   const result = await runAgent(graph as never, {
     messages: [new HumanMessage('hello')],
+    threadId: 'host-registry-thread',
     taskId: 'host-task-trace',
     toolkits: [referenceToolkit],
     capabilities: [
@@ -3890,7 +3925,9 @@ test('delegation briefing stays invocation-scoped across sequential tasks', asyn
     sleep: 0,
   });
   const recorder = createSubagentInputRecorder();
+  const { checkpoint, threadId } = createAgentTestSession('briefing-a-plus-b');
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: { act: actModel, observe: actModel, subagent: subagentModel },
   });
 
@@ -3898,7 +3935,7 @@ test('delegation briefing stays invocation-scoped across sequential tasks', asyn
     new HumanMessage('关闭 issue #272，然后删除 packages/goat 目录。'),
   ]), {
     configurable: {
-      thread_id: 'briefing-a-plus-b',
+      thread_id: threadId,
       capabilities: [capability(
         'ops',
         '仓库运维：issue 操作、文件清理。',
@@ -3975,7 +4012,9 @@ test('Capability node inherits root system context into its executor without sec
   const workdir = `/workspace/${randomUUID()}`;
   const { subagentInputs, callbacks } = createSubagentInputRecorder();
   const answer = { invoke: async () => new AIMessage('finished') } as unknown as AgentModels['act'];
+  const { checkpoint, threadId } = createAgentTestSession();
   const graph = createOrchestratorGraph({
+    checkpoint,
     models: { act: answer, subagent: new FakeListChatModel({ responses: ['execution complete'], sleep: 0 }) },
     runSupervisorRunner: {
       async invoke(input) {
@@ -3993,7 +4032,7 @@ test('Capability node inherits root system context into its executor without sec
   });
   const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Inspect this request.')]), {
     context: { workdir: workdir, systemPromptSections: common }, callbacks,
-    configurable: { capabilities: [capability('explore', 'Inspect requests.')], toolkits: [] },
+    configurable: { thread_id: threadId, capabilities: [capability('explore', 'Inspect requests.')], toolkits: [] },
   });
   assert.equal(subagentInputs.length, 1);
   const systems = subagentInputs[0].filter(SystemMessage.isInstance);
@@ -4021,7 +4060,9 @@ test('instructions-only toolkits reach only capabilities that use them', async (
 
   for (const uses of [['context'], []]) {
     const { subagentInputs, callbacks } = createSubagentInputRecorder();
+    const { checkpoint, threadId } = createAgentTestSession();
     const graph = createOrchestratorGraph({
+      checkpoint,
       models: {
         act: { invoke: async () => new AIMessage('finished') } as unknown as AgentModels['act'],
         subagent: new FakeListChatModel({ responses: ['execution complete'], sleep: 0 }),
@@ -4036,7 +4077,7 @@ test('instructions-only toolkits reach only capabilities that use them', async (
     });
     const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Inspect this request.')]), {
       callbacks,
-      configurable: { capabilities: [capability('explore', 'Inspect requests.', uses)], toolkits },
+      configurable: { thread_id: threadId, capabilities: [capability('explore', 'Inspect requests.', uses)], toolkits },
     });
     assert.equal(subagentInputs.length, 1);
     const systems = subagentInputs[0].filter(SystemMessage.isInstance);
@@ -4084,6 +4125,7 @@ test('one compiled graph preserves execution scopes without actor metadata', asy
   };
   const answer = { invoke: async () => new AIMessage('done') } as unknown as AgentModels['act'];
   const graph = createOrchestratorGraph({
+    checkpoint: new MemorySaver(),
     models: { act: answer, subagent: new Executor({}) },
     runSupervisorRunner: { async invoke(input) {
       return input.mode === 'entry'

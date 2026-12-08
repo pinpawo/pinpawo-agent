@@ -22,18 +22,18 @@ function readLangChainErrorCode(error: Error): string | null {
   return null;
 }
 
-function serializeTerminalError(nodeError: NodeError): OrchestratorTerminalErrorState {
+type SerializedRunError = Omit<OrchestratorTerminalErrorState, 'id' | 'node'>;
+
+export function serializeRunError(error: Error): SerializedRunError {
   return {
-    id: randomUUID(),
-    node: nodeError.node,
-    name: nodeError.error.name || 'Error',
-    message: nodeError.error.message,
-    code: readStringProperty(nodeError.error, 'code'),
-    langChainErrorCode: readLangChainErrorCode(nodeError.error),
+    name: error.name || 'Error',
+    message: error.message,
+    code: readStringProperty(error, 'code'),
+    langChainErrorCode: readLangChainErrorCode(error),
   };
 }
 
-function restoreTerminalError(error: OrchestratorTerminalErrorState): Error {
+export function restoreRunError(error: SerializedRunError): Error {
   const restored = new Error(error.message);
   restored.name = error.name;
   if (error.code) {
@@ -61,7 +61,7 @@ export function createRunTerminationHandlers() {
 
   return {
     onNodeError(state: OrchestratorStateType, nodeError: NodeError) {
-      const terminalError = serializeTerminalError(nodeError);
+      const terminalError = { id: randomUUID(), node: nodeError.node, ...serializeRunError(nodeError.error) };
       pendingErrors.set(terminalError.id, nodeError.error);
       return new Command({
         update: {
@@ -82,7 +82,7 @@ export function createRunTerminationHandlers() {
       // LangGraph remembers the exact Error object handled by the recovery
       // node. Throw an equivalent object so the terminal failure is not
       // mistaken for the already-compensated exception.
-      throw originalError ? cloneError(originalError) : restoreTerminalError(terminalError);
+      throw originalError ? cloneError(originalError) : restoreRunError(terminalError);
     },
   };
 }

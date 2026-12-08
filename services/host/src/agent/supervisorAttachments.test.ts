@@ -4,14 +4,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
-import { MemorySaver } from '@langchain/langgraph';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { tool, type ToolRuntime } from '@langchain/core/tools';
+import { Command, MemorySaver } from '@langchain/langgraph';
+import { z } from 'zod';
 import { buildAgentEventEnvelope, parseAgentServerMessage, type AgentRuntimeEvent } from '@pinpawo/agent-session';
 import {
   buildOrchestratorRunInput,
   compileAgentRegistry,
   createOrchestratorGraph,
   defineInstructionDocument,
+  markToolResultAttachment,
   readCapabilityExecutions,
   readReplyDeliverables,
   type OrchestratorStateType,
@@ -21,7 +24,14 @@ import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/a
 import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
 import { readArtifactSource, writeArtifactDownload } from '../artifacts/files';
 import { createLocalArtifactStore } from '../artifacts/localStore';
+import { buildHostRuntimeConfig } from '../config/runtimeConfig';
+import { buildHostSessionSnapshot } from '../conversation/agentSessionSnapshot';
+import { readTuiCheckpointMessages } from '../conversation/transcriptProjection';
 import { rootStreamModes } from '../events/rootStreamEventAdapter';
+import { FileSaver } from '../fileSaver';
+import { createInflightOperationRun } from '../inflightOperationRun';
+import { projectToolOperationEvent } from '../serverOperationEvents';
+import { createTestModelServerDeps } from '../testing/modelProfiles';
 import type { AgentChannelSetup } from './agentChannel';
 import { buildAgentGraphConfigurable, HostGraphService } from './agentGraphService';
 import { runAgentSessionTurn } from './chatSessionAdapter';
@@ -256,4 +266,170 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
     [call.id, call.args, metadata.runId, execution.briefing, result.deliverables]), sources.map((source, index) =>
     [`delegate-${source}`, source === 'once' ? { briefing: independentBriefing } : {}, state.runId,
       source === 'once' ? independentBriefing : '', [expected[index]]]));
+});
+
+test('Host continue after reopening FileSaver restores Worker evidence without exposing it in the session', async (t) => {
+  const threadId = 'plan-worker-after-restart';
+  const directory = await mkdtemp(join(tmpdir(), 'pinpawo-worker-restart-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const checkpointPath = join(directory, 'checkpoints.json');
+  const privateEvidence = 'worker-only-evidence-b37';
+  const privateFileData = Buffer.from('%PDF-1.5\nworker-only-report-b37').toString('base64');
+  const publicDelivery = 'Inspected the report. Its contents need verification.';
+  const task = { capability: 'report', objective: 'Inspect the report and verify its contents.' };
+  const inspection = call('inspect_report', {}, 'inspect-before-restart');
+  let inspections = 0;
+  const inspectReport = tool((_args, runtime: ToolRuntime) => {
+    inspections++;
+    return new Command({ update: { messages: [
+      new ToolMessage({ name: 'inspect_report', tool_call_id: runtime.toolCallId!, content: privateEvidence }),
+      markToolResultAttachment(new HumanMessage({
+        id: 'inspected-report-file', content: [{ type: 'file', mimeType: 'application/pdf', data: privateFileData }],
+        response_metadata: { output_version: 'v1' },
+      }), runtime.toolCallId!),
+    ] } });
+  }, { name: 'inspect_report', description: 'Inspect the report.', schema: z.object({}) });
+  const registry = compileAgentRegistry({
+    toolkits: [{ name: 'inspection', description: 'Report inspection.', tools: [{ tool: inspectReport }] }],
+    capabilities: [{ name: task.capability, description: 'Verify reports.', uses: ['inspection'],
+      instructions: defineInstructionDocument({ content: task.objective }) }],
+  });
+  const modelDeps = { ...createTestModelServerDeps(), runtimeConfig: buildHostRuntimeConfig(directory) };
+  let retryInput: BaseMessage[] | undefined;
+
+  async function run(checkpoint: FileSaver, requestId: string, message: string, reply: string,
+    models: AgentChannelSetup['graphConfig']['models'], sessionThreadId = threadId) {
+    const setup: AgentChannelSetup = {
+      graphConfig: { checkpoint, models }, registry,
+      input: { threadId: sessionThreadId, messages: [new HumanMessage(message)], context: { workdir: directory } },
+    };
+    const graphService = new HostGraphService();
+    const operationRun = createInflightOperationRun(requestId);
+    const events: AgentRuntimeEvent[] = [];
+    const result = await runAgentSessionTurn({
+      request: { kind: 'user_message', requestId, message }, setup, graphService,
+      isCurrent: () => true, emitEvent: event => events.push(event),
+      projectToolEvent: payload => projectToolOperationEvent({ run: operationRun, payload, log: () => {} }),
+    });
+    assert.deepEqual(result, { status: 'completed', reply });
+    const state = await graphService.readThreadState(setup);
+    const snapshot = buildHostSessionSnapshot({ sessionId: sessionThreadId, kind: 'chat',
+      messages: readTuiCheckpointMessages(state.messages), currentPlan: state.currentPlan, deps: modelDeps });
+    assert.ok(snapshot.session.timeline.some(entry => entry.type === 'message' && entry.text === reply));
+    assert.equal(snapshot.session.timeline.some(entry => entry.type === 'message'
+      && entry.toolCalls?.some(toolCall => toolCall.name === 'inspect_report')), false);
+    assert.equal(JSON.stringify(snapshot).includes(privateEvidence), false);
+    assert.equal(events.some(event => event.type === 'message.tool_calls'
+      && event.toolCalls.some(toolCall => toolCall.name === 'inspect_report')), false);
+    const persisted = await createOrchestratorGraph(setup.graphConfig).getState({ configurable: buildAgentGraphConfigurable(setup) });
+    const rootState = JSON.stringify(persisted.values);
+    for (const marker of [privateEvidence, privateFileData, 'inspect-before-restart']) {
+      assert.equal(rootState.includes(marker), false, 'Worker tool exchange must stay out of the Root checkpoint');
+    }
+    return { ...state, events };
+  }
+
+  const before = new FileSaver(checkpointPath);
+  before.acquireHostWriterLease('before-restart');
+  const first = await run(before, 'initial', task.objective, 'The report still needs verification.', {
+    answer: new ScriptedModel([call('plan_request', { goal: task.objective }, 'entry-plan')]),
+    act: new ScriptedModel([
+      call('submit_work', { source: 'plan', tasks: [task] }, 'submit-plan'),
+      call('delegate_capability', { briefing: 'Inspect the report.' }, 'inspect-report'),
+      new AIMessage('The report still needs verification.'),
+    ]),
+    subagent: new ScriptedModel([inspection, new AIMessage(publicDelivery)]),
+  }).finally(() => before.releaseHostWriterLease());
+  const [firstExecution] = readCapabilityExecutions(first.messages);
+  assert.ok(firstExecution);
+  assert.equal(firstExecution.result.delivery?.text, publicDelivery);
+  assert.ok(first.events.some(event => event.type === 'operation' && event.operation.source?.toolName === 'inspect_report'));
+  assert.equal(JSON.stringify(first.events.filter(event => event.type !== 'operation')).includes(privateEvidence), false);
+  const pendingItem = first.currentPlan?.items[0];
+  assert.ok(pendingItem);
+  assert.equal(pendingItem.status, 'active');
+
+  const reopened = new FileSaver(checkpointPath);
+  reopened.acquireHostWriterLease('after-restart');
+  let second: Awaited<ReturnType<typeof run>>;
+  try {
+    await reopened.runHostStartupMaintenance();
+    second = await run(reopened, 'continued', 'Continue with verification.', 'Verification complete.', {
+      answer: new ScriptedModel([call('continue', {}, 'entry-continue')]),
+      act: new ScriptedModel([
+        call('delegate_capability', { briefing: 'Verify the contents of the report.' }, 'verify-report'),
+        call('review_current', { completed: true, reason: 'The report was verified.' }, 'accept-report'),
+        new AIMessage('Verification complete.'),
+      ]),
+      subagent: new ScriptedModel([messages => {
+        retryInput = messages;
+        return new AIMessage('Verified the report.');
+      }]),
+    });
+
+    const unrelatedThreadId = 'unrelated-host-session';
+    const unrelatedReply = 'This separate session is retained.';
+    await run(reopened, 'unrelated', 'Keep this session separate.', unrelatedReply, {
+      answer: new ScriptedModel([new AIMessage(unrelatedReply)]), act: new ScriptedModel([]),
+    }, unrelatedThreadId);
+
+    let storedWorkerExchange = false;
+    const rootConfig = { configurable: { thread_id: threadId } };
+    assert.ok(await reopened.getTuple(rootConfig));
+    for await (const { config, checkpoint } of reopened.list(rootConfig)) {
+      const messages = checkpoint.channel_values.messages;
+      if (!Array.isArray(messages) || !messages.some(message => ToolMessage.isInstance(message)
+        && message.tool_call_id === 'inspect-before-restart' && message.text === privateEvidence)) continue;
+      assert.equal(config.configurable?.thread_id, threadId);
+      assert.ok(config.configurable?.checkpoint_ns, 'Worker exchange belongs to a child checkpoint');
+      storedWorkerExchange = true;
+    }
+    assert.equal(storedWorkerExchange, true, 'the parent thread owns the Worker checkpoint');
+
+    await reopened.deleteThread(threadId);
+    assert.equal(await reopened.getTuple(rootConfig), undefined);
+    assert.ok(await reopened.getTuple({ configurable: { thread_id: unrelatedThreadId } }));
+    for await (const { config } of reopened.list({})) {
+      assert.equal(config.configurable?.thread_id, unrelatedThreadId, 'no Worker checkpoint survives parent deletion');
+    }
+  } finally {
+    reopened.releaseHostWriterLease();
+  }
+
+  assert.ok(retryInput);
+  const inheritedCalls = retryInput.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
+    .filter(toolCall => toolCall.name === 'inspect_report');
+  assert.deepEqual(inheritedCalls, inspection.tool_calls);
+  const inheritedReceipts = retryInput.filter((message): message is ToolMessage =>
+    ToolMessage.isInstance(message) && message.name === 'inspect_report');
+  assert.deepEqual(inheritedReceipts.map(receipt => [receipt.tool_call_id, receipt.text]),
+    [['inspect-before-restart', privateEvidence]]);
+  const receiptIndex = retryInput.indexOf(inheritedReceipts[0]);
+  const request = retryInput[receiptIndex - 1];
+  const attachment = retryInput[receiptIndex + 1];
+  assert.ok(AIMessage.isInstance(request) && HumanMessage.isInstance(attachment));
+  assert.deepEqual(request.tool_calls, inspection.tool_calls);
+  assert.equal(attachment.id, 'inspected-report-file');
+  assert.deepEqual(attachment.content, [{ type: 'file', mimeType: 'application/pdf', data: privateFileData }]);
+  assert.equal(inspections, 1);
+  assert.equal(second.events.some(event => event.type === 'operation' && event.operation.source?.toolName === 'inspect_report'), false);
+  assert.equal(JSON.stringify(second.events).includes(privateEvidence), false);
+  const executions = readCapabilityExecutions(second.messages);
+  assert.deepEqual(executions.map(({ call, execution }) => [call.id, execution.workItemId]), [
+    ['inspect-report', pendingItem.id], ['verify-report', pendingItem.id],
+  ]);
+  assert.notEqual(executions[0].metadata.runId, executions[1].metadata.runId);
+  const turns = [[first.events, publicDelivery], [second.events, 'Verified the report.']] as const;
+  const workerNamespaces = turns.map(([events, expected]) => {
+    const texts = events.filter(event => event.type === 'subagent.message.completed');
+    assert.deepEqual(texts.map(event => event.text), [expected]);
+    const [capability, workItemScope, ...descendants] = texts[0].namespace;
+    assert.equal(capability, 'capability');
+    assert.match(workItemScope, /^worker-[0-9a-f]{24}$/);
+    assert.deepEqual(descendants, []);
+    assert.equal(JSON.stringify(texts).includes(privateFileData), false);
+    return workItemScope;
+  });
+  assert.equal(workerNamespaces[0], workerNamespaces[1]);
+  assert.equal(second.currentPlan?.items[0]?.status, 'completed');
 });

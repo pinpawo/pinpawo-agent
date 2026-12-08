@@ -20,7 +20,7 @@ export type AgentInvokeInput = {
   /** Host-owned context reapplied on each invocation, including resumes. */
   context?: AgentRuntimeContext;
   messages: BaseMessage[];
-  threadId?: string;
+  threadId: string;
   capabilities?: AgentCapability[];
   toolkits?: AgentToolkit[];
   signal?: AbortSignal;
@@ -90,12 +90,15 @@ export function buildAgentRunnableConfig(
     reviewCapabilities?: ToolkitReviewCapabilities;
   },
 ) {
+  if (!input.threadId?.trim()) {
+    throw new Error('Orchestrator requires a non-empty threadId.');
+  }
   return {
     context: getAgentRuntimeContext(input),
     signal: input.signal,
     configurable: {
       registry: options.registry,
-      ...(input.threadId ? { thread_id: input.threadId } : {}),
+      thread_id: input.threadId,
       ...(input.globalReviewPolicy ? { globalReviewPolicy: input.globalReviewPolicy } : {}),
       ...(options.reviewCapabilities ? { reviewCapabilities: options.reviewCapabilities } : {}),
       ...(input.allowedCapabilityNames !== undefined

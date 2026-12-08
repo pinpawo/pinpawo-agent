@@ -22,7 +22,7 @@ test('native Messages thinking and text reach the public runAgent reply', async 
       stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 2 } });
   };
   const graph = { invoke: async () => ({ messages: [await model.invoke('Hi')] }) };
-  const result = await runAgent(graph as never, { messages: [new HumanMessage('Hi')] });
+  const result = await runAgent(graph as never, { threadId: 'anthropic-reply', messages: [new HumanMessage('Hi')] });
   assert.equal(requested, true);
   assert.equal(result.reply, 'Hello from Claude');
 });

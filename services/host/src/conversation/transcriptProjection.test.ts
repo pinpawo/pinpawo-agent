@@ -147,12 +147,14 @@ test('checkpoint modalities normalize standard and legacy image blocks', () => {
   assert.deepEqual(readTuiCheckpointInputModalities([standard]), ['text', 'image']);
   assert.deepEqual(readTuiCheckpointInputModalities([legacy]), ['text', 'image']);
   assert.deepEqual(
-    readTuiCheckpointInputModalities([new HumanMessage('text only')]),
+    readTuiCheckpointInputModalities([new HumanMessage('text only'), setAgentMessageMetadata(standard, {
+      lane: 'capability:general', runId: 'run', delegationId: 'worker', toolResultAttachmentCallId: 'read-image',
+    })]),
     ['text'],
   );
 });
 
-test('readTuiCheckpointTokenUsage aggregates every provider call but tracks main context', () => {
+test('checkpoint usage counts Worker receipts once and tracks the main context window', () => {
   const usage = readTuiCheckpointTokenUsage([
     new HumanMessage('hello'),
     new AIMessage({
@@ -165,15 +167,23 @@ test('readTuiCheckpointTokenUsage aggregates every provider call but tracks main
     }),
     new AIMessage({
       content: 'hidden lane',
-      additional_kwargs: { pinpawo: { lane: 'subagent' } },
+      additional_kwargs: { pinpawo: { lane: 'supervisor', runId: 'run' } },
       usage_metadata: { input_tokens: 100, output_tokens: 50, total_tokens: 150 },
+    }),
+    new AIMessage({
+      content: '', additional_kwargs: { pinpawo: { lane: 'capability:general', runId: 'run', delegationId: 'worker' } },
+      usage_metadata: { input_tokens: 23, output_tokens: 7, total_tokens: 30 },
+    }),
+    new ToolMessage({
+      content: 'Worker result', name: 'delegate_capability', tool_call_id: 'execute',
+      additional_kwargs: { pinpawo: { capabilityTokenUsage: { inputTokens: 23, outputTokens: 7, totalTokens: 30 } } },
     }),
   ]);
 
   assert.deepEqual(usage, {
-    inputTokens: 125,
-    outputTokens: 55,
-    totalTokens: 180,
+    inputTokens: 148,
+    outputTokens: 62,
+    totalTokens: 210,
     incomplete: true,
     latestInputTokens: 15,
     source: 'provider',

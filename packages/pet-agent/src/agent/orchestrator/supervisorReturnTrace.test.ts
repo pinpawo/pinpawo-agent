@@ -35,6 +35,11 @@ function call(name: string, id: string, args: Record<string, unknown>, usage?: A
   return new AIMessage({ content: '', tool_calls: [{ name, id, args, type: 'tool_call' }], usage_metadata: usage });
 }
 
+function isWorkerVerification(message: BaseMessage) {
+  return (AIMessage.isInstance(message) && message.tool_calls?.some(call => call.name === 'verify_finding'))
+    || (ToolMessage.isInstance(message) && message.name === 'verify_finding');
+}
+
 const goal = 'Verify the first finding, then document the follow-up.';
 const tasks = [
   { capability: 'verification', objective: 'Verify the first finding.' },
@@ -80,6 +85,7 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
       ...(!stopped ? [
         (messages: BaseMessage[]) => {
           timeline.push('Supervisor receives result');
+          assert.equal(messages.some(isWorkerVerification), false);
           const replayed = messages.flatMap(m => AIMessage.isInstance(m) ? m.tool_calls ?? [] : [])
             .filter(call => call.id === delegationId);
           assert.deepEqual(replayed, dispatch?.tool_calls);
@@ -107,7 +113,14 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
         return call('verify_finding', 'verify-action', {}, approved
           ? { input_tokens: 950, output_tokens: 10, total_tokens: 960 } : undefined);
       }] : []),
-      ...(!stopped && !unavailable ? [() => {
+      ...(!stopped && !unavailable ? [(messages: BaseMessage[]) => {
+        if (approved) {
+          const [request, response] = messages.filter(isWorkerVerification);
+          assert.ok(AIMessage.isInstance(request) && ToolMessage.isInstance(response));
+          assert.deepEqual(request.tool_calls?.map(call => [call.name, call.id]), [['verify_finding', 'verify-action']]);
+          assert.equal(response.tool_call_id, 'verify-action');
+          assert.equal(response.text, 'Finding confirmed.');
+        }
         timeline.push('Capability returns');
         return new AIMessage(noDelivery ? '' : 'Finding confirmed.');
       }] : []),
@@ -135,6 +148,11 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
           const update = (chunk as Record<string, unknown>)[node];
           if (update && typeof update === 'object' && !Array.isArray(update)) {
             updates.push({ node, fields: Object.keys(update).sort() });
+            if (node === 'capability' && approved && 'messages' in update) {
+              const messages = update.messages as BaseMessage[];
+              assert.equal(messages.some(isWorkerVerification), false);
+              assert.ok(messages.some(message => ToolMessage.isInstance(message) && message.tool_call_id === delegationId));
+            }
           }
         }
       }
@@ -151,6 +169,7 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
       assert.deepEqual(paused.next, ['capability']);
       assert.equal(paused.values.runIterationCount, 0);
       assert.equal(readCapabilityExecutions(paused.values.messages).length, 0);
+      assert.equal(paused.values.messages.some(isWorkerVerification), false);
       assert.equal(effects, 0);
       assert.deepEqual(timeline, ['Capability requests review']);
       const reviewResume = scenario === 'cancel' ? { action: 'interrupt_run' } : { decisions: [{
@@ -195,6 +214,7 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
       assert.equal(result.result.delivery?.text, approved ? 'Finding confirmed.' : undefined);
       assert.equal(result.result.reviewDecision, stopped ? scenario : undefined);
     }
+    assert.equal(afterReturn.values.messages.some(isWorkerVerification), false);
     const grants = afterReturn.values.sessionToolAuthorizations.records.map(({ createdAt, ...grant }: { createdAt: string }) => grant);
     assert.deepEqual(grants, approved ? [{ toolName: 'verify_finding', matcher: exactAuthorization({}), source: 'human' }] : []);
     if (approved || noDelivery) {
@@ -204,7 +224,10 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
       assert.deepEqual(afterBoundary.values.sessionToolAuthorizations, afterReturn.values.sessionToolAuthorizations);
       assert.equal(readCapabilityExecutions(afterBoundary.values.messages).at(-1)?.call.id, delegationId);
       assert.equal(afterBoundary.values.messages.some(isContextCompactionMessage), approved);
-      if (approved) assert.ok(!afterBoundary.values.messages.some((m: BaseMessage) => m.id === 'old-0'));
+      if (approved) {
+        assert.ok(!afterBoundary.values.messages.some((m: BaseMessage) => m.id === 'old-0'));
+        assert.equal(afterBoundary.values.messages.some(isWorkerVerification), false);
+      }
     }
     assert.deepEqual(final.next, []);
     assert.equal(final.values.runIterationCount, 1);

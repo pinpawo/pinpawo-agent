@@ -1,5 +1,7 @@
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import {
+  getAgentMessageLane,
+  isCapabilityMessageLane,
   mainConversationMessages,
   readCapabilityExecutions,
   readAgentMessageCreatedAt,
@@ -82,16 +84,20 @@ export function readTuiCheckpointMessages(messages: BaseMessage[]): TuiCheckpoin
 export function readTuiCheckpointInputModalities(
   messages: BaseMessage[],
 ): AgentInputModality[] {
-  const hasImage = messages.some((message) => (
-    message.contentBlocks.some((block) => block.type === 'image')
-  ));
+  const hasImage = messages.some(message => isDisplayConversationMessage(message)
+    && message.contentBlocks.some(block => block.type === 'image'));
   return hasImage ? ['text', 'image'] : ['text'];
+}
+
+/** Root receipts already record the usage for their Worker invocations. */
+export function sessionUsageMessages(messages: BaseMessage[]) {
+  return messages.filter(message => !isCapabilityMessageLane(getAgentMessageLane(message)));
 }
 
 export function readTuiCheckpointTokenUsage(
   messages: BaseMessage[],
 ): TuiCheckpointTokenUsage {
-  const usage = readMessagesTokenUsage(messages);
+  const usage = readMessagesTokenUsage(sessionUsageMessages(messages));
   const latestInputTokens = readLatestProviderInputTokens(mainConversationMessages(messages));
   return usage
     ? {

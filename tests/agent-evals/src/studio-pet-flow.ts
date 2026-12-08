@@ -1,6 +1,7 @@
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { RunnableConfig } from '@langchain/core/runnables';
+import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
 import type { CompiledAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry.ts';
 import type { AgentModels } from '../../../packages/pet-agent/src/types/agent.ts';
 import type { AgentRuntimeContext } from '../../../packages/pet-agent/src/runtime/context.ts';
@@ -12,6 +13,7 @@ import { buildAgentRunnableConfig } from '../../../packages/pet-agent/src/agent/
 export async function runStudioPetFlow(params: {
   model: AgentModels['act'];
   registry: CompiledAgentRegistry;
+  session: { checkpoint: BaseCheckpointSaver; threadId: string };
   defaultCapabilityName: string;
   context: AgentRuntimeContext;
   messages: BaseMessage[];
@@ -43,10 +45,11 @@ export async function runStudioPetFlow(params: {
     }
   }
   const graph = createOrchestratorGraph({
+    checkpoint: params.session.checkpoint,
     models: { act: params.model, answer: params.model, subagent: new DeliveryModel({}) },
     defaultCapabilityName: params.defaultCapabilityName,
   });
-  const input = { messages: params.messages, context: params.context, signal };
+  const input = { threadId: params.session.threadId, messages: params.messages, context: params.context, signal };
   return graph.invoke(buildOrchestratorRunInput(input.messages), {
     ...params.config, ...buildAgentRunnableConfig(input, { registry: params.registry }),
     recursionLimit: params.config?.recursionLimit ?? 40,

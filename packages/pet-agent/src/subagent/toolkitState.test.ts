@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
-import { Command, ReducedValue, StateSchema } from '@langchain/langgraph';
+import { Command, entrypoint, getConfig, ReducedValue, StateSchema } from '@langchain/langgraph';
 import { createMiddleware, FakeToolCallingModel } from 'langchain';
 import { z } from 'zod/v4';
 import { createCapabilityExecutor } from '../agent/orchestrator/capabilityExecution';
@@ -12,6 +12,7 @@ import type { ToolkitReviewRuntimeContext } from '../agent/orchestrator/toolkitR
 import { defineInstructionDocument } from '../types/capability';
 import { defineToolkit } from '../types/toolkit';
 import { createSubagent } from './createSubagent';
+import { createAgentTestSession } from '../testing/agentTestSession';
 
 function context(): ToolkitReviewRuntimeContext {
   return { models: { act: new FakeToolCallingModel() }, messages: [] };
@@ -142,16 +143,20 @@ test('Capability uses controls state assembly and registry snapshots its field d
     }],
   });
   fields.marker = z.string().default('changed after compilation');
-  const result = await createCapabilityExecutor({
+  const execute = createCapabilityExecutor({
     models: { act: new FakeToolCallingModel({ toolCalls: [[]] }) },
-  })({
-    capability: registry.capabilities[0],
-    delegation: {
-      id: 'state-delegation', runId: 'state-run', taskId: 'state-task',
-      userRequest: 'Inspect state.', task: 'Inspect selected state.', briefing: 'Return the result.',
-    },
-    history: [new HumanMessage({ id: 'state-user', content: 'Inspect state.' })],
-  }, { review: { authorizations: [] } });
+  });
+  const { checkpoint, threadId } = createAgentTestSession();
+  const workflow = entrypoint({ name: 'capabilityToolkitStateTest', checkpointer: checkpoint }, async (_start: true) =>
+    execute({
+      capability: registry.capabilities[0],
+      delegation: {
+        id: 'state-delegation', runId: 'state-run', taskId: 'state-task',
+        userRequest: 'Inspect state.', task: 'Inspect selected state.', briefing: 'Return the result.',
+      },
+      history: [new HumanMessage({ id: 'state-user', content: 'Inspect state.' })],
+    }, { review: { authorizations: [] }, runnableConfig: getConfig() }));
+  const result = await workflow.invoke(true, { configurable: { thread_id: threadId } });
   assert.equal(result.status, 'returned');
   assert.equal(returnedState?.marker, 'initial');
   assert.equal(Object.hasOwn(returnedState!, 'hidden'), false);

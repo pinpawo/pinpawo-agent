@@ -14,14 +14,6 @@ export type DelegationSpec = {
   briefing: string;
 };
 
-function stampBriefingMeta(message: HumanMessage) {
-  message.id ??= randomUUID();
-  setAgentMessageMetadata(message, {
-    source: DELEGATION_BRIEFING_SOURCE,
-  });
-  return message;
-}
-
 export function isDelegationBriefingMessage(message: BaseMessage): boolean {
   return getAgentMessageMetadata(message).source === DELEGATION_BRIEFING_SOURCE;
 }
@@ -49,8 +41,8 @@ function renderDelegationBriefingXml(spec: DelegationSpec): string {
  * execution rules stay in the governing prompt; XML contains only invocation
  * data and is never parsed back into runtime state.
  */
-export function materializeDelegation(spec: DelegationSpec): HumanMessage {
-  return stampBriefingMeta(
-    new HumanMessage(renderDelegationBriefingXml(spec)),
-  );
+export function materializeDelegation(spec: DelegationSpec, id: string = randomUUID()): HumanMessage {
+  const message = new HumanMessage({ id, content: renderDelegationBriefingXml(spec) });
+  setAgentMessageMetadata(message, { source: DELEGATION_BRIEFING_SOURCE });
+  return message;
 }

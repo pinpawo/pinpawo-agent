@@ -127,9 +127,8 @@ export async function collectThreadGarbage(setup: AgentChannelSetup): Promise<vo
   const store = setup.graphConfig.checkpoint as unknown as {
     collectThreadGarbage?: (threadId: string) => Promise<void>;
   } | undefined;
-  const threadId = buildAgentGraphConfigurable(setup)?.thread_id;
-  if (typeof store?.collectThreadGarbage !== 'function' || typeof threadId !== 'string') return;
-  await store.collectThreadGarbage(threadId);
+  if (typeof store?.collectThreadGarbage !== 'function') return;
+  await store.collectThreadGarbage(setup.input.threadId);
 }
 
 export class HostGraphService {

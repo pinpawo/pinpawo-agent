@@ -7,6 +7,7 @@ import { buildLocalChatAgentInput, type AgentChannelSetup } from '../../../servi
 import { buildHostRuntimeConfig } from '../../../services/host/src/config/runtimeConfig.ts';
 import { snapshotInvocationContext, withInvocationContext } from '../../../services/host/src/host/invocationSystemContext.ts';
 import { createTestModelProfiles } from '../../../services/host/src/testing/modelProfiles.ts';
+import { createAgentTestSession } from '@pinpawo/pet-agent/testing';
 import { createStudioWithPets } from '../../support/livePets.ts';
 
 export const studioPetEvalChannelId = 'synthetic-pet-role-eval';
@@ -54,7 +55,7 @@ export async function assembleStudioPetInvocation(params: {
               runtimeConfig: buildHostRuntimeConfig('/tmp/pinpawo-synthetic-role-eval'),
               toolAuthorizationMode: 'full_access', autoAuthorizationSafetyLevel: 'strict',
             },
-            threadId: input.session.id, sessionStartedAt: occurredAt, timezone: 'Asia/Shanghai',
+            ...createAgentTestSession(input.session.id), sessionStartedAt: occurredAt, timezone: 'Asia/Shanghai',
             petDocument: params.pet, defaultCapabilityName: params.defaultCapabilityName,
             capabilities: params.capabilities, toolkits: params.toolkits,
           });

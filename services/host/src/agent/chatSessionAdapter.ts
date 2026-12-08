@@ -1,5 +1,5 @@
 import { projectPendingInterrupt } from '../conversation/pendingInterruptProjection';
-import { readReplyResultReferences } from '../conversation/transcriptProjection';
+import { readReplyResultReferences, sessionUsageMessages } from '../conversation/transcriptProjection';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import type { Deliverable } from '@pinpawo/agent-contracts';
 import {
@@ -159,11 +159,12 @@ function readRunTokenUsage(params: {
   finalMessages: BaseMessage[];
   contextWindow: number;
 }) {
-  const runMessages = readRunMessages(params.initialMessages, params.finalMessages);
+  const finalMessages = sessionUsageMessages(params.finalMessages);
+  const runMessages = readRunMessages(sessionUsageMessages(params.initialMessages), finalMessages);
   return createTokenUsageSnapshot(
     readMessagesTokenUsage(runMessages),
     params.contextWindow,
-    readLatestProviderInputTokens(params.finalMessages),
+    readLatestProviderInputTokens(finalMessages),
   );
 }
 

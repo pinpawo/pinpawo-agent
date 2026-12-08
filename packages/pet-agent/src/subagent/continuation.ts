@@ -1,4 +1,5 @@
 import type { BaseMessage } from '@langchain/core/messages';
+import { Command } from '@langchain/langgraph';
 import { createMiddleware } from 'langchain';
 import { z } from 'zod';
 import { getAgentMessageMetadata } from '../agent/messages/metadata';
@@ -9,7 +10,6 @@ import { readMessageToolCallIds } from '../utils/messages';
 const delegationInputSchema = z.object({
   workerInvocation: z.object({
     delegationId: z.string(),
-    key: z.string(),
     inputIds: z.array(z.string()),
     publicIds: z.array(z.string()),
     includePriorWorkerMessages: z.boolean(),
@@ -24,39 +24,6 @@ export function readSubagentMessages(state: unknown): BaseMessage[] | null {
   return null;
 }
 
-type ReadDelegationState = (initialDelegationId: string) => Promise<{
-  state: Readonly<Record<string, unknown>>;
-  settled: boolean;
-}>;
-
-async function selectDelegationState(
-  readState: ReadDelegationState,
-  continuation: NonNullable<SubagentRunInput['continuation']>,
-) {
-  const { delegationId, initialDelegationId, precedingDelegationId, key } = continuation;
-  const readDelegation = async (id: string) => {
-    const { state, settled } = await readState(id);
-    const invocation = delegationInputSchema.parse(state).workerInvocation;
-    return { initialDelegationId: id, state, settled, invocation };
-  };
-
-  // Prefer an invocation already started on this branch.
-  const current = await readDelegation(delegationId);
-  if (current.invocation) {
-    if (current.invocation.delegationId !== delegationId) {
-      throw new Error('The Subagent state belongs to a different delegation.');
-    }
-    return current;
-  }
-  if (!initialDelegationId || initialDelegationId === delegationId) return current;
-  const prior = await readDelegation(initialDelegationId);
-  // Resume the same paused invocation. A new invocation can only reuse the settled predecessor on this branch.
-  if (prior.invocation?.delegationId === delegationId
-    || (prior.invocation?.key === key && prior.settled
-      && prior.invocation.delegationId === precedingDelegationId)) return prior;
-  return current;
-}
-
 export function createDelegationContinuation(
   input: SubagentRunInput,
   inputMessageIds: Set<string>,
@@ -65,67 +32,74 @@ export function createDelegationContinuation(
   const { continuation, messages } = input;
   if (!continuation) return;
 
-  const publicMessageIds = new Set(inputMessageIds);
+  const currentPublicIds = [...inputMessageIds];
   const briefing = messages.at(-1);
   const publicMessages = messages.slice(0, -1);
   const inheritedCallIds: string[] = [];
-  let includePriorWorkerMessages = true;
-  const isPrivate = (message: BaseMessage) => !publicMessageIds.has(message.id!);
-  const isPriorEvidence = (message: BaseMessage) => inputMessageIds.has(message.id!)
-    && isPrivate(message) && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget';
+  const publicCallIds = new Set(messages.flatMap(readMessageToolCallIds));
+  // The Agent owns their real schemas and reducers. The hook needs only a read view
+  // for the current deliverable baseline.
+  const readStateSchema = delegationInputSchema.extend(Object.fromEntries(
+    Object.keys(input.stateSchema?.fields ?? {}).map(key => [key, z.unknown().optional()]),
+  ));
+  function readInvocation(state: unknown) {
+    return delegationInputSchema.parse(state).workerInvocation;
+  }
 
   const modelInput = createMiddleware({
     name: 'WorkerInvocation',
-    stateSchema: delegationInputSchema,
-    // Keep the current Root call/result pairs in canonical order at the model boundary.
-    wrapModelCall: (request, handler) => handler({
-      ...request,
-      messages: [
-        ...publicMessages,
-        ...(includePriorWorkerMessages ? request.messages.filter(isPriorEvidence) : []),
-        ...(briefing ? [briefing] : []),
-        ...request.messages.filter(message => isPrivate(message) && !inputMessageIds.has(message.id!)),
-      ],
-    }),
+    stateSchema: readStateSchema,
+    wrapModelCall: async (request, handler) => {
+      const previous = readInvocation(request.state);
+      const allMessages = request.state.messages;
+      let invocation: NonNullable<typeof previous>;
+      if (previous?.delegationId === continuation.delegationId) {
+        invocation = previous;
+      } else {
+        const publicIds = new Set([...currentPublicIds, ...(previous?.publicIds ?? [])]);
+        const priorEvidence = allMessages.filter(message => !publicIds.has(message.id!)
+          && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget');
+        const hasCallIdCollision = priorEvidence.some(message =>
+          readMessageToolCallIds(message).some(id => publicCallIds.has(id)));
+        invocation = {
+          delegationId: continuation.delegationId,
+          inputIds: allMessages.flatMap(message => message.id ? [message.id] : []),
+          publicIds: [...publicIds],
+          includePriorWorkerMessages: !hasCallIdCollision && fitsModelInput([...messages, ...priorEvidence]),
+          priorDeliverableUris: previous ? continuation.readDeliverableUris(request.state) : [],
+        };
+      }
+
+      for (const id of invocation.inputIds) inputMessageIds.add(id);
+      const publicIds = new Set(invocation.publicIds);
+      const isPrivate = (message: BaseMessage) => !publicIds.has(message.id!);
+      const inherited = allMessages.filter(message => inputMessageIds.has(message.id!));
+      inheritedCallIds.splice(0, inheritedCallIds.length, ...inherited.flatMap(readMessageToolCallIds));
+      const priorEvidence = invocation.includePriorWorkerMessages ? inherited.filter(message => isPrivate(message)
+        && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget') : [];
+      // Keep the current Root call/result pairs in canonical order at the model boundary.
+      const response = await handler({
+        ...request,
+        messages: [
+          ...publicMessages,
+          ...priorEvidence,
+          ...(briefing ? [briefing] : []),
+          ...request.messages.filter(message => isPrivate(message) && !inputMessageIds.has(message.id!)),
+        ],
+      });
+      // LangChain commits the model response and this update together, before
+      // running any tool or pausing for its approval.
+      return invocation === previous ? response : new Command({ update: { workerInvocation: invocation } });
+    },
   });
 
   return {
     modelInput,
     toolProtocol: createToolProtocolMiddleware({ reservedToolCallIds: inheritedCallIds }),
-    async prepare(readState: ReadDelegationState) {
-      const { state, initialDelegationId, invocation: previous } = await selectDelegationState(readState, continuation);
-      const savedMessages = readSubagentMessages(state) ?? [];
-      let workerInvocation: NonNullable<typeof previous>;
-      if (previous?.delegationId === continuation.delegationId) {
-        // Restore the same input and delivery baselines after approval.
-        workerInvocation = previous;
-        for (const id of previous.inputIds) inputMessageIds.add(id);
-        for (const id of previous.publicIds) publicMessageIds.add(id);
-      } else {
-        for (const id of previous?.publicIds ?? []) publicMessageIds.add(id);
-        for (const message of savedMessages) if (message.id) inputMessageIds.add(message.id);
-        const priorEvidence = savedMessages.filter(isPriorEvidence);
-        const publicCallIds = new Set(messages.flatMap(readMessageToolCallIds));
-        const hasCallIdCollision = priorEvidence.some(message =>
-          readMessageToolCallIds(message).some(id => publicCallIds.has(id)));
-        workerInvocation = {
-          delegationId: continuation.delegationId,
-          key: continuation.key,
-          inputIds: [...inputMessageIds],
-          publicIds: [...publicMessageIds],
-          includePriorWorkerMessages: !hasCallIdCollision && fitsModelInput([...messages, ...priorEvidence]),
-          priorDeliverableUris: previous ? continuation.readDeliverableUris(state) : [],
-        };
-      }
-      includePriorWorkerMessages = workerInvocation.includePriorWorkerMessages;
-      inheritedCallIds.push(...savedMessages.filter(message => inputMessageIds.has(message.id!)).flatMap(readMessageToolCallIds));
-      return {
-        input: { messages, workerInvocation },
-        settlement: {
-          initialDelegationId,
-          priorDeliverableUris: workerInvocation.priorDeliverableUris,
-        },
-      };
+    settle(state: unknown) {
+      const invocation = readInvocation(state);
+      for (const id of invocation?.inputIds ?? []) inputMessageIds.add(id);
+      return { priorDeliverableUris: invocation?.priorDeliverableUris ?? [] };
     },
   };
 }

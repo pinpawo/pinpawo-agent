@@ -298,10 +298,10 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
   let retryInput: BaseMessage[] | undefined;
 
   async function run(checkpoint: FileSaver, requestId: string, message: string, reply: string,
-    models: AgentChannelSetup['graphConfig']['models']) {
+    models: AgentChannelSetup['graphConfig']['models'], sessionThreadId = threadId) {
     const setup: AgentChannelSetup = {
       graphConfig: { checkpoint, models }, registry,
-      input: { threadId, messages: [new HumanMessage(message)], context: { workdir: directory } },
+      input: { threadId: sessionThreadId, messages: [new HumanMessage(message)], context: { workdir: directory } },
     };
     const graphService = new HostGraphService();
     const operationRun = createInflightOperationRun(requestId);
@@ -313,7 +313,7 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
     });
     assert.deepEqual(result, { status: 'completed', reply });
     const state = await graphService.readThreadState(setup);
-    const snapshot = buildHostSessionSnapshot({ sessionId: threadId, kind: 'chat',
+    const snapshot = buildHostSessionSnapshot({ sessionId: sessionThreadId, kind: 'chat',
       messages: readTuiCheckpointMessages(state.messages), currentPlan: state.currentPlan, deps: modelDeps });
     assert.ok(snapshot.session.timeline.some(entry => entry.type === 'message' && entry.text === reply));
     assert.equal(snapshot.session.timeline.some(entry => entry.type === 'message'
@@ -366,6 +366,32 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
         return new AIMessage('Verified the report.');
       }]),
     });
+
+    const unrelatedThreadId = 'unrelated-host-session';
+    const unrelatedReply = 'This separate session is retained.';
+    await run(reopened, 'unrelated', 'Keep this session separate.', unrelatedReply, {
+      answer: new ScriptedModel([new AIMessage(unrelatedReply)]), act: new ScriptedModel([]),
+    }, unrelatedThreadId);
+
+    let storedWorkerExchange = false;
+    const rootConfig = { configurable: { thread_id: threadId } };
+    assert.ok(await reopened.getTuple(rootConfig));
+    for await (const { config, checkpoint } of reopened.list(rootConfig)) {
+      const messages = checkpoint.channel_values.messages;
+      if (!Array.isArray(messages) || !messages.some(message => ToolMessage.isInstance(message)
+        && message.tool_call_id === 'inspect-before-restart' && message.text === privateEvidence)) continue;
+      assert.equal(config.configurable?.thread_id, threadId);
+      assert.ok(config.configurable?.checkpoint_ns, 'Worker exchange belongs to a child checkpoint');
+      storedWorkerExchange = true;
+    }
+    assert.equal(storedWorkerExchange, true, 'the parent thread owns the Worker checkpoint');
+
+    await reopened.deleteThread(threadId);
+    assert.equal(await reopened.getTuple(rootConfig), undefined);
+    assert.ok(await reopened.getTuple({ configurable: { thread_id: unrelatedThreadId } }));
+    for await (const { config } of reopened.list({})) {
+      assert.equal(config.configurable?.thread_id, unrelatedThreadId, 'no Worker checkpoint survives parent deletion');
+    }
   } finally {
     reopened.releaseHostWriterLease();
   }

@@ -79,13 +79,9 @@ export type SubagentInputState = {
 export type SubagentRunInput = SubagentInputState & {
   model: BaseChatModel;
   tools: StructuredTool[];
-  /** Delegation identity and scope for reusing private Subagent state. */
+  /** A delegation in a native scope that retains the Subagent state. */
   continuation?: {
-    key: string;
     delegationId: string;
-    precedingDelegationId?: string;
-    /** First delegation in the private Subagent state on this branch. */
-    initialDelegationId?: string;
     readDeliverableUris: (state: Readonly<Record<string, unknown>>) => string[];
   };
   /** Native state fields assembled from the selected Toolkits. */
@@ -102,8 +98,8 @@ export type SubagentResult = {
   state: Readonly<Record<string, unknown>>;
   /** Terminal review outcome for this invocation; no retained execution or resume state. */
   reviewDecision?: 'reject' | 'cancel';
-  /** The first delegation in the reused private state and this invocation's delivery baseline. */
-  continuation?: { initialDelegationId: string; priorDeliverableUris: readonly string[] };
+  /** Existing deliverables before this invocation started. */
+  continuation?: { priorDeliverableUris: readonly string[] };
   /** Usage reported by this invocation, independent of transcript storage. */
   tokenUsage?: ProviderTokenUsage | null;
   /** Measured first model request, before this invocation adds its own tool history. */

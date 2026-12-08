@@ -4,7 +4,6 @@ import { createSubagent } from '../../../subagent/createSubagent';
 import { getAgentRuntimeContext } from '../../../runtime/context';
 import type { SubagentRunInput } from '../../../types/subagent';
 import {
-  getAgentMessageMetadata,
   observeAgentMessageSelection,
   queryAgentMessages,
   setAgentMessageMetadata,
@@ -62,8 +61,8 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     const historyQuery = queryAgentMessages(input.history);
     const scopedQuery = historyQuery.main();
     const canonicalSelection = scopedQuery.select();
-    const settled = readCapabilityExecutionPairs(canonicalSelection.messages).flatMap(({ record, resultMessage }) =>
-      record.kind === 'executed' ? [{ ...record, resultMessage }] : []);
+    const settled = readCapabilityExecutionPairs(canonicalSelection.messages).flatMap(({ record }) =>
+      record.kind === 'executed' ? [record] : []);
     const priorDeliveries = settled
       .flatMap(({ result }) => result?.status === 'returned' && result.delivery ? [{
         delegationId: result.delivery.scope.delegationId,
@@ -75,9 +74,6 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     }
     const publicInput = scopedQuery.append(delegationBriefing).select();
     observeAgentMessageSelection('capability.input_messages', publicInput.diagnostics, runnableConfig);
-    const preceding = input.worker && settled.filter(({ execution }) =>
-      execution.workItemId === input.worker?.workItemId && execution.capability === capability.name).at(-1);
-    const initialDelegationId = preceding && getAgentMessageMetadata(preceding.resultMessage).initialDelegationId;
     const authorizationRecorder = createToolAuthorizationRecorder(
       [...review.authorizations],
     );
@@ -151,12 +147,8 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       ],
       operations: collectToolkitOperations(usedResolvedToolkitExecution.toolkits),
       messages: publicInput.messages,
-      ...(input.worker && { continuation: {
-        key: JSON.stringify([input.worker.workItemId, capability.name, workdir ?? null, input.worker.authorizationGeneration]),
+      ...(input.retainWorkerState && { continuation: {
         delegationId: scope.delegationId,
-        precedingDelegationId: preceding && !preceding.result.reviewDecision
-          ? preceding.execution.delegationId : undefined,
-        initialDelegationId: typeof initialDelegationId === 'string' ? initialDelegationId : undefined,
         readDeliverableUris: state => [...readDeliverables(state).keys()],
       } }),
       maxIterations: CAPABILITY_SUBAGENT_MAX_ITERATIONS,
@@ -164,7 +156,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       generationReserveTokens: subagentGenerationReserveTokens,
       middleware: [
         ...usedResolvedToolkitExecution.middleware,
-        ...(input.worker ? [] : [toolProtocolMiddleware]),
+        ...(input.retainWorkerState ? [] : [toolProtocolMiddleware]),
       ],
       runtimeContext: {
         modelInputModalities: options.modelInputModalities ?? ['text'],
@@ -217,7 +209,6 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       ...(result.reviewDecision ? { reviewDecision: result.reviewDecision } : {}),
       delivery,
       deliverables,
-      ...(result.continuation && { initialDelegationId: result.continuation.initialDelegationId }),
       tokenUsage: result.tokenUsage ?? null,
       ...(result.initialInputTokens !== undefined ? { initialInputTokens: result.initialInputTokens } : {}),
       toolAuthorizations: [...authorizationRecorder.active],

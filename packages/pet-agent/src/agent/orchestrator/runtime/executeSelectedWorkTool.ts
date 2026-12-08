@@ -1,5 +1,6 @@
 import { tool, type ToolRuntime } from '@langchain/core/tools';
-import { Command } from '@langchain/langgraph';
+import { Command, getConfig, isGraphBubbleUp, task } from '@langchain/langgraph';
+import { createHash } from 'node:crypto';
 import { buildReviewStopMessage } from '../interrupt/reviewStop';
 import { delegateCapabilitySchema, type CapabilityExecutionInput } from '../runSupervisor/protocol';
 import { identity } from '../runSupervisor/controlContext';
@@ -10,6 +11,12 @@ import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME } from 
 import { createCapabilityCatalog } from '../runSupervisor/capabilityCatalog';
 import { CapabilityUnavailableError } from './capabilityError';
 import { readDelegationHandoff } from './delegationHandoff';
+import { getAgentRuntimeContext } from '../../../runtime/context';
+import { restoreRunError, serializeRunError } from './runTermination';
+
+// LangGraph keeps the task's result across a pause, even if the Host config changes.
+const selectWorkerTask = task('selectWorkerTask', async (scope: string) =>
+  `worker-${createHash('sha256').update(scope).digest('hex').slice(0, 24)}`);
 
 /** Root executes the work already selected by Supervisor. */
 export function createExecuteSelectedWorkTool(
@@ -38,22 +45,46 @@ export function createExecuteSelectedWorkTool(
     if (!compiledCapability || !catalog.capabilityNames.includes(input.capability)) {
       throw new CapabilityUnavailableError(work.item.id, work.origin, work.goal);
     }
-    const execution = await executeCapability({
+    const retainWorkerState = Boolean(options.persistWorkerHistory && readThreadId(runtime.config));
+    const execute = (runnableConfig = runtime.config) => executeCapability({
       capability: compiledCapability,
       delegation: { id: input.delegationId, runId: state.runId, taskId: state.taskId,
         userRequest: work.goal, task: input.task, briefing: input.briefing },
       history: state.messages,
-      ...(options.persistWorkerHistory && readThreadId(runtime.config) ? {
-        worker: { workItemId: input.workItemId, authorizationGeneration: registry.authorizationGeneration },
-      } : {}),
+      ...(retainWorkerState && { retainWorkerState }),
     }, {
       review: {
         authorizations: state.sessionToolAuthorizations.generation === registry.authorizationGeneration
           ? state.sessionToolAuthorizations.records : [],
         hostCapabilities: invokeOptions.reviewCapabilities, policy: invokeOptions.globalReviewPolicy,
       },
-      runnableConfig: runtime.config,
+      runnableConfig,
     });
+    let execution;
+    if (retainWorkerState) {
+      const { workdir } = getAgentRuntimeContext(runtime.config);
+      const name = await selectWorkerTask(JSON.stringify([
+        input.workItemId, input.capability, workdir ?? null, registry.authorizationGeneration,
+      ]));
+      // The named task gives the private Agent a stable native scope on the parent thread.
+      // Only the public execution result leaves this task.
+      let executionError: Error | undefined;
+      const outcome = await task(name, async () => {
+        const config = getConfig();
+        try {
+          return { execution: await execute(config) };
+        } catch (error) {
+          if (isGraphBubbleUp(error) || config?.signal?.aborted) throw error;
+          // The Root node owns terminal cleanup. Raise this failure there.
+          executionError = error instanceof Error ? error : new Error(String(error));
+          return { failure: serializeRunError(executionError) };
+        }
+      })();
+      if (outcome.failure) throw executionError ?? restoreRunError(outcome.failure);
+      execution = outcome.execution;
+    } else {
+      execution = await execute();
+    }
     // Native Command tool pattern: use the injected call ID for the actual result.
     const result = createCapabilityExecutionMessage({
       callId: runtime.toolCallId,
@@ -64,7 +95,6 @@ export function createExecuteSelectedWorkTool(
         ...(execution.reviewDecision ? { reviewDecision: execution.reviewDecision } : {}) },
       metadata: { runId: state.runId, taskId: state.taskId, delegationId: input.delegationId,
         sourceCapability: input.capability, runtimeGenerated: true,
-        ...(execution.initialDelegationId && { initialDelegationId: execution.initialDelegationId }),
         ...(execution.tokenUsage ? { capabilityTokenUsage: execution.tokenUsage } : {}),
         ...(execution.initialInputTokens !== undefined
           ? { capabilityInitialInputTokens: execution.initialInputTokens } : {}) },

@@ -24,8 +24,8 @@ export type CapabilityExecutionInput = {
   readonly delegation: CapabilityExecutionDelegation;
   /** Canonical messages. The Worker reads the main conversation. */
   readonly history: readonly BaseMessage[];
-  /** Identity of the active work inside the thread's private Worker graph. */
-  readonly worker?: { readonly workItemId: string; readonly authorizationGeneration: string };
+  /** The caller gives the Worker a stable native execution scope. */
+  readonly retainWorkerState?: boolean;
 };
 
 /** Host-supplied execution context, separate from the delegated task. */
@@ -57,8 +57,6 @@ export type CapabilityExecutionResult = {
   readonly reviewDecision?: 'reject' | 'cancel';
   readonly delivery: DelegationDelivery | null;
   readonly deliverables: Deliverable[];
-  /** First delegation in the private Subagent state used on this branch. */
-  readonly initialDelegationId?: string;
   /** Provider usage reported by this invocation. */
   readonly tokenUsage: ProviderTokenUsage | null;
   readonly initialInputTokens?: number;

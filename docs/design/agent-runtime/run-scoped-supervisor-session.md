@@ -100,12 +100,13 @@ Capability。每次调用前，根据已有交付写出本次 briefing：只披�
 
 ### Worker 的工单上下文
 
-同一工单续做时，从当前分支最近的回执元数据取得私有状态的起始委派 ID，并校验工作目录和
-Toolkit 授权版本。Subagent 的 LangGraph 接入处用这个 ID 确定 namespace，以 `checkpointer: true`
-保存完整子图状态。换工单时，新委派使用自己的私有状态。
+Capability 以工单、能力、工作目录和 Toolkit 授权版本确定 LangGraph 具名任务。原 Worker Agent
+用 `checkpointer: true` 在该原生作用域保存完整状态。同一工单在同一范围内续做，换工单则进入
+独立作用域。两者仍属于原会话线程，由 Host 一起回收。
 
-Worker 模型输入由本轮主线和预算允许的私有历史组成。Root 只结算本次新增的输出、用量与交付；
-审批恢复由 LangGraph 接回原调用。
+Worker 模型输入由本轮主线和预算允许的私有历史组成。首次模型响应和本次结算基线一起保存，
+Root 只收到本次的公开输出、用量与交付。审批恢复由 LangGraph 接回原委派，沿用相同的作用域
+和基线。Host 从当前会话状态继续运行，FileSaver 保留每个作用域的最新状态。
 
 ### runSupervisorState 与 snapshot
 

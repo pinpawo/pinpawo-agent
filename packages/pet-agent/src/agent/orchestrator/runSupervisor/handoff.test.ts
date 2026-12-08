@@ -493,7 +493,7 @@ test('committed result survives restart without repeating Capability execution',
   const { graph, config, supervisor, executor } = setup();
   const options = { configurable: { thread_id: 'completed-call-handoff', registry } };
   await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), {
-    ...options, interruptAfter: ['capability'],
+    ...options, interruptBefore: ['delegationBoundary'],
   });
   const checkpoint = await graph.getState(options);
   assert.equal(checkpoint.values.runSupervisorState.plan[0].status, 'pending');
@@ -506,74 +506,30 @@ test('committed result survives restart without repeating Capability execution',
   assert.equal(supervisor.inputs.length, 2);
 });
 
-test('a fork from an older Root checkpoint cannot inherit a newer private Worker exchange for the same item', async () => {
-  const { config } = setup();
-  const newerMarker = 'Updated inspection: private-hunk-f31.';
-  const forkMarker = 'Checkout inspection: private-hunk-339.';
-  const recheck = tool(({ head }) => head === 'fork' ? forkMarker : newerMarker, {
-    name: 'recheck_patch', description: 'Inspect the selected patch.', schema: z.object({ head: z.enum(['latest', 'fork']) }),
-  });
-  const inspection = privateInspection([{ tool: recheck }]);
-  const options = { configurable: { thread_id: 'worker-history-checkpoint-fork', registry: inspection.registry } };
-  const firstWorker = new ScriptedModel([inspection.call, new AIMessage('Initial inspection returned.')]);
-  const firstSupervisor = new ScriptedModel([
-    call('submit_work', { source: 'plan', tasks: [task] }, 'fork-plan'),
-    call('delegate_capability', {}, 'initial-inspection'),
-    new AIMessage('The inspection still needs verification.'),
-  ]);
-  const firstGraph = createOrchestratorGraph({ ...config, models: { ...config.models, act: firstSupervisor, subagent: firstWorker } });
-  const first = await firstGraph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
-  const [item] = first.runSupervisorState.plan;
-  const checkpointId = (await firstGraph.getState(options)).config.configurable?.checkpoint_id;
-  assert.ok(checkpointId);
-  assert.equal(item.status, 'pending');
+test('Root checkpoint writes retain the public delivery and exclude private Worker evidence', async () => {
+  const saver = new MemorySaver();
+  const { config } = setup(saver);
+  const inspection = privateInspection();
+  const delivery = 'The patch was inspected.';
+  const worker = new ScriptedModel([inspection.call, new AIMessage(delivery)]);
+  const graph = createOrchestratorGraph({ ...config, models: { ...config.models, subagent: worker } });
+  const threadId = 'worker-private-return';
+  const output = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]),
+    { configurable: { thread_id: threadId, registry: inspection.registry } });
 
-  const continueGraph = (worker: ScriptedModel, attempt: string) => createOrchestratorGraph({ ...config, models: {
-    answer: new ScriptedModel([call('continue', {}, `continue-${attempt}`)]),
-    act: new ScriptedModel([call('delegate_capability', {}, attempt), new AIMessage('Evidence returned.')]),
-    subagent: worker,
-  } });
-  const newerWorker = new ScriptedModel([call('recheck_patch', { head: 'latest' }, 'newer-private-call'),
-    new AIMessage('Later inspection returned.')]);
-  const newer = await continueGraph(newerWorker, 'later-inspection')
-    .invoke(buildOrchestratorRunInput([new HumanMessage('Recheck the changed patch.')]), options);
-  assert.equal(newer.runSupervisorState.plan[0].id, item.id);
-  assertInspectionHistory(newerWorker.inputs[0], inspection, true);
-  assert.ok(newerWorker.inputs[1].some(message => ToolMessage.isInstance(message)
-    && message.tool_call_id === 'newer-private-call' && message.text === newerMarker));
+  assertInspectionHistory(worker.inputs[1], inspection, true);
+  assert.equal(inspection.count(), 1);
+  assert.deepEqual(readCapabilityExecutions(output.messages).map(({ result }) => result.delivery?.text), [delivery]);
 
-  const forkCall = call('recheck_patch', { head: 'fork' }, 'fork-private-call');
-  const forkWorker = new ScriptedModel([forkCall, new AIMessage('Original inspection checked on the fork.')]);
-  const fork = await continueGraph(forkWorker, 'fork-inspection').invoke(
-    buildOrchestratorRunInput([new HumanMessage('Check the original inspection.')]),
-    { configurable: { ...options.configurable, checkpoint_id: checkpointId } },
-  );
-  const forkExecutions = readCapabilityExecutions(fork.messages);
-  assert.deepEqual(forkExecutions.map(({ call, execution }) => [call.id, execution.workItemId]), [
-    ['initial-inspection', item.id], ['fork-inspection', item.id],
-  ]);
-  const forkInput = firstWorkerInput(forkWorker, forkExecutions[1]);
-  assert.ok(forkInput.some(message => ToolMessage.isInstance(message) && message.tool_call_id === 'initial-inspection'));
-  assert.ok(forkInput.every(message => !message.text.includes(newerMarker)
-    && !(ToolMessage.isInstance(message) && ['later-inspection', 'newer-private-call'].includes(message.tool_call_id))
-    && !(AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'newer-private-call'))));
-
-  const continuedWorker = new ScriptedModel([new AIMessage('Fork inspection verified.')]);
-  const continued = await continueGraph(continuedWorker, 'verify-fork-inspection')
-    .invoke(buildOrchestratorRunInput([new HumanMessage('Verify the fork inspection.')]), options);
-  const continuedExecutions = readCapabilityExecutions(continued.messages);
-  assert.deepEqual(continuedExecutions.map(({ call, execution }) => [call.id, execution.workItemId]), [
-    ['initial-inspection', item.id], ['fork-inspection', item.id], ['verify-fork-inspection', item.id],
-  ]);
-  const continuedInput = firstWorkerInput(continuedWorker, continuedExecutions[2]);
-  const pairIndex = continuedInput.findIndex(message => AIMessage.isInstance(message)
-    && message.tool_calls?.some(call => call.id === 'fork-private-call'));
-  assert.ok(pairIndex >= 0);
-  assert.deepEqual((continuedInput[pairIndex] as AIMessage).tool_calls, forkCall.tool_calls);
-  const forkReceipt = continuedInput[pairIndex + 1];
-  assert.ok(ToolMessage.isInstance(forkReceipt) && forkReceipt.tool_call_id === 'fork-private-call');
-  assert.equal(forkReceipt.text, forkMarker);
-  assert.ok(continuedInput.every(message => !message.text.includes(newerMarker)));
+  // Completed nested tasks also leave writes on their parent, outside Root.messages.
+  let savedPublicDelivery = false;
+  for await (const tuple of saver.list({ configurable: { thread_id: threadId, checkpoint_ns: '' } })) {
+    const writes = JSON.stringify(tuple.pendingWrites ?? []);
+    if (writes.includes(delivery)) savedPublicDelivery = true;
+    assert.equal(writes.includes(inspection.marker), false);
+    assert.equal(writes.includes('inspect-hunk'), false);
+  }
+  assert.ok(savedPublicDelivery);
 });
 
 test('Capability interrupt resumes the original Worker namespace after rebuilding the graph', async () => {
@@ -1042,7 +998,7 @@ test('Entry and preparation failures use the same checkpointed error exit as exe
 test('Entry continue can revise the adopted plan and accept its earlier evidence', async () => {
   const { graph, config } = setup();
   const options = { configurable: { thread_id: 'entry-continue-saved-plan', registry } };
-  await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), { ...options, interruptAfter: ['capability'] });
+  await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), { ...options, interruptBefore: ['delegationBoundary'] });
   const saved = await graph.getState(options);
   const executor = new ScriptedModel([]);
   const entry = new ScriptedModel([call('continue', {}, 'entry-continue')]);

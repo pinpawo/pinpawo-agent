@@ -14,9 +14,9 @@ for this release.
 
 ## Invocation context
 
-Create the Root graph with a checkpointer and pass a non-empty `threadId` to
-`runAgent`. Use a durable saver for a Host session or LangGraph's `MemorySaver`
-for an in-process session.
+Create the Root graph with a LangGraph checkpointer and pass a non-empty
+`threadId` to `runAgent`. The caller chooses the saver implementation.
+LangGraph's `MemorySaver` is suitable for an in-process session.
 
 Pass the Host's effective working directory and authored system sections through
 `runAgent(graph, { threadId, messages, context: { workdir, systemPromptSections } })`.

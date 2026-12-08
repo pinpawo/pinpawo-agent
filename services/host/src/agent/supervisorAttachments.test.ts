@@ -393,11 +393,17 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
     ['inspect-report', pendingItem.id], ['verify-report', pendingItem.id],
   ]);
   assert.notEqual(executions[0].metadata.runId, executions[1].metadata.runId);
-  for (const [events, expected] of [[first.events, publicDelivery], [second.events, 'Verified the report.']] as const) {
+  const turns = [[first.events, publicDelivery], [second.events, 'Verified the report.']] as const;
+  const workerNamespaces = turns.map(([events, expected]) => {
     const texts = events.filter(event => event.type === 'subagent.message.completed');
     assert.deepEqual(texts.map(event => event.text), [expected]);
-    assert.deepEqual(texts[0].namespace, ['capability']);
+    const [capability, workItemScope, ...descendants] = texts[0].namespace;
+    assert.equal(capability, 'capability');
+    assert.match(workItemScope, /^worker-[0-9a-f]{24}$/);
+    assert.deepEqual(descendants, []);
     assert.equal(JSON.stringify(texts).includes(privateFileData), false);
-  }
+    return workItemScope;
+  });
+  assert.equal(workerNamespaces[0], workerNamespaces[1]);
   assert.equal(second.currentPlan?.items[0]?.status, 'completed');
 });

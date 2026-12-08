@@ -1,6 +1,6 @@
 import { getAgentMessageMetadata } from '../agent/messages/metadata';
 import { readLatestProviderInputTokens, readMessagesTokenUsage } from '../agent/tokenUsage';
-import { AIMessage, RemoveMessage, SystemMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, SystemMessage, type BaseMessage } from '@langchain/core/messages';
 import { getInteropZodObjectShape, isInteropZodObject } from '@langchain/core/utils/types';
 import { getAgentRuntimeContext } from '../runtime/context';
 import {
@@ -18,14 +18,14 @@ import type {
 } from '../types/subagent';
 import { createAgent, createMiddleware, type AnyAgentMiddleware } from 'langchain';
 import { readSubagentGuardStopReason } from './guardStop';
-import { REMOVE_ALL_MESSAGES, StateSchema, type AnyStateSchema } from '@langchain/langgraph';
+import { StateSchema, type AnyStateSchema } from '@langchain/langgraph';
 import { readReviewStopDecision } from '../agent/orchestrator/interrupt/reviewStop';
 import { createToolProtocolMiddleware } from '../agent/orchestrator/modelInvocation';
 import { emitRuntimeEventToStreamWriter } from '../utils/streamWriterEvents';
 import { SUBAGENT_GOVERNING_PROMPT } from './prompts/templates/governing.prompt';
 import { createSubagentBudgetMiddleware, fitsContinuedHistory } from './budgetMiddleware';
 import { messageHasToolCalls, readMessageToolCallIds } from '../utils/messages';
-import { continueToolHistory, delegationInputSchema, freshExecutionState } from './continuation';
+import { delegationInputSchema, workerCheckpointConfig } from './continuation';
 import {
   subagentRuntimeContextSchema,
 } from './runtimeContext';
@@ -159,21 +159,26 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     budget.counter,
     budget.handoff,
   ];
-  const defaults = continuation && freshExecutionState(input.stateSchema, middleware);
-  let workerMessages = inputState.messages;
-  let inheritedIds: string[] = [];
-  if (defaults && continuation) {
+  const publicMessageIds = new Set(inputMessageIds);
+  const [briefing] = inputState.messages.slice(-1);
+  const publicMessages = inputState.messages.slice(0, -1);
+  let includePriorWorkerMessages = true;
+  const isPrivate = (message: BaseMessage) => !publicMessageIds.has(message.id!);
+  const isPriorEvidence = (message: BaseMessage) => inputMessageIds.has(message.id!)
+    && isPrivate(message) && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget';
+  if (continuation) {
     middleware.unshift(createMiddleware({
       name: 'WorkerInvocation',
       stateSchema: delegationInputSchema,
-      // This hook starts a new invocation. Native approval resumes beyond START.
-      beforeAgent: () => ({
-        ...defaults,
-        messages: [new RemoveMessage({ id: REMOVE_ALL_MESSAGES }), ...workerMessages],
-        workerInvocation: {
-          key: continuation.key, delegationId: continuation.delegationId,
-          publicIds: inputState.messages.map(message => message.id!), inheritedIds,
-        },
+      // Keep the current Root call/result pairs in canonical order at the model boundary.
+      wrapModelCall: (request, handler) => handler({
+        ...request,
+        messages: [
+          ...publicMessages,
+          ...(includePriorWorkerMessages ? request.messages.filter(isPriorEvidence) : []),
+          ...(briefing ? [briefing] : []),
+          ...request.messages.filter(message => isPrivate(message) && !inputMessageIds.has(message.id!)),
+        ],
       }),
     }));
   }
@@ -184,7 +189,7 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     tools: input.tools,
     systemPrompt,
     contextSchema: subagentRuntimeContextSchema,
-    ...(defaults && { checkpointer: true as const }),
+    ...(continuation && { checkpointer: true as const }),
     ...(input.stateSchema ? { stateSchema: input.stateSchema } : {}),
     ...(middleware.length > 0 ? { middleware } : {}),
   });
@@ -201,40 +206,71 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   }
 
   // Pass through the parent config so LangGraph retains native events and approval.
-  const config = {
+  let config = {
     ...input.runnableConfig,
     context: runtimeContext,
     signal: input.signal ?? input.runnableConfig?.signal,
     recursionLimit: SUBAGENT_HARD_RECURSION_LIMIT,
   };
-  if (defaults && continuation) {
-    const snapshot = await agent.graph.getState(config);
-    const savedMessages = readResultMessages(snapshot.values) ?? [];
-    const previous = delegationInputSchema.parse(snapshot.values).workerInvocation;
-    if (previous?.delegationId === continuation.delegationId) {
-      // A rebuilt tool invocation needs the original input boundary on approval resume.
-      for (const id of [...previous.publicIds, ...previous.inheritedIds]) inputMessageIds.add(id);
-      const retained = new Set(previous.inheritedIds);
-      inheritedCallIds.push(...savedMessages.filter(message => retained.has(message.id!)).flatMap(readMessageToolCallIds));
-    } else if (previous && snapshot.next.length === 0 && previous.key === continuation.key
-      && previous.delegationId === continuation.precedingDelegationId) {
-      const history = continueToolHistory(savedMessages, previous.publicIds, inputState.messages);
-      const messages = [...inputState.messages.slice(0, -1), ...history, ...inputState.messages.slice(-1)];
-      if (history.length && fitsContinuedHistory([
-        composeSystemPrompt(systemPrompt, runtimeContext, inputState.promptSections), ...messages,
-      ], input.tools, inputState)) {
-        workerMessages = messages;
-        inheritedIds = history.map(message => message.id!);
-        inheritedCallIds.push(...history.flatMap(readMessageToolCallIds));
-        for (const id of inheritedIds) inputMessageIds.add(id);
+  let workerInvocation: ReturnType<typeof delegationInputSchema.parse>['workerInvocation'];
+  let workerContextId: string | undefined;
+  if (continuation) {
+    const parentConfig = config;
+    const readWorker = async (contextId: string) => {
+      const childConfig = workerCheckpointConfig(parentConfig, contextId);
+      const snapshot = await agent.graph.getState(childConfig);
+      return { contextId, config: childConfig, snapshot, invocation: delegationInputSchema.parse(snapshot.values).workerInvocation };
+    };
+    // Prefer a started invocation, including one already paused on a fork.
+    let worker = await readWorker(continuation.delegationId);
+    if (worker.invocation && worker.invocation.delegationId !== continuation.delegationId) {
+      throw new Error('The Worker checkpoint belongs to a different delegation.');
+    }
+    if (!worker.invocation && continuation.workerContextId && continuation.workerContextId !== continuation.delegationId) {
+      const prior = await readWorker(continuation.workerContextId);
+      // A fresh continuation must belong to the current Root branch and still have
+      // the same execution scope. A paused invocation keeps its original namespace.
+      if (prior.invocation?.delegationId === continuation.delegationId
+        || (prior.invocation?.key === continuation.key && prior.snapshot.next.length === 0
+          && prior.invocation.delegationId === continuation.precedingDelegationId)) {
+        worker = prior;
       }
     }
+    workerContextId = worker.contextId;
+    config = worker.config;
+    const { snapshot, invocation: previous } = worker;
+    const savedMessages = readResultMessages(snapshot.values) ?? [];
+    if (previous?.delegationId === continuation.delegationId) {
+      // A rebuilt tool invocation uses the input and delivery baselines from before approval.
+      workerInvocation = previous;
+    } else {
+      for (const id of previous?.publicIds ?? []) publicMessageIds.add(id);
+      for (const message of savedMessages) if (message.id) inputMessageIds.add(message.id);
+      const priorEvidence = savedMessages.filter(isPriorEvidence);
+      const publicCallIds = new Set(inputState.messages.flatMap(readMessageToolCallIds));
+      const canReuse = !priorEvidence.some(message => readMessageToolCallIds(message).some(id => publicCallIds.has(id)))
+        && fitsContinuedHistory([
+          composeSystemPrompt(systemPrompt, runtimeContext, inputState.promptSections),
+          ...inputState.messages, ...priorEvidence,
+        ], input.tools, inputState);
+      workerInvocation = {
+        delegationId: continuation.delegationId,
+        key: continuation.key,
+        inputIds: [...inputMessageIds],
+        publicIds: [...publicMessageIds],
+        includePriorWorkerMessages: canReuse,
+        priorDeliverableUris: previous ? continuation.readDeliverableUris(snapshot.values) : [],
+      };
+    }
+    for (const id of workerInvocation.inputIds) inputMessageIds.add(id);
+    for (const id of workerInvocation.publicIds) publicMessageIds.add(id);
+    includePriorWorkerMessages = workerInvocation.includePriorWorkerMessages;
+    inheritedCallIds.push(...savedMessages.filter(message => inputMessageIds.has(message.id!)).flatMap(readMessageToolCallIds));
   }
-  const agentInput = { messages: inputState.messages };
-  // Invoke the original graph directly for a persistent Worker. The ReactAgent
-  // convenience method would merge old Toolkit fields into the new graph input.
-  const result = defaults ? await agent.graph.invoke(agentInput, config) : await agent.invoke(agentInput, config);
-  const latestMessages = readResultMessages(result) ?? workerMessages;
+  const agentInput = { messages: inputState.messages, ...(workerInvocation && { workerInvocation }) };
+  // The ReactAgent convenience invocation merges saved Toolkit fields into new graph input.
+  const result = continuation ? await agent.graph.invoke(agentInput, config) : await agent.invoke(agentInput, config);
+  const latestMessages = readResultMessages(result) ?? inputState.messages;
   ensureSubagentMessageIds(latestMessages);
   const invocationMessages = latestMessages.filter(message => !inputMessageIds.has(message.id!));
   const tokenUsage = readMessagesTokenUsage(invocationMessages);
@@ -245,6 +281,9 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   return {
     state: result,
     messages: latestMessages, tokenUsage,
+    ...(workerContextId && workerInvocation && {
+      continuation: { workerContextId, priorDeliverableUris: workerInvocation.priorDeliverableUris },
+    }),
     ...(initialInputTokens !== null ? { initialInputTokens } : {}),
     output: reviewDecision ? null : readInvocationOutput(invocationMessages),
     ...(reviewDecision ? { reviewDecision } : {}),

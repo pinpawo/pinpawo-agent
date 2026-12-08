@@ -4,12 +4,13 @@ import { createSubagent } from '../../../subagent/createSubagent';
 import { getAgentRuntimeContext } from '../../../runtime/context';
 import type { SubagentRunInput } from '../../../types/subagent';
 import {
+  getAgentMessageMetadata,
   observeAgentMessageSelection,
   queryAgentMessages,
   setAgentMessageMetadata,
 } from '../../messages';
 import { materializeDelegation } from '../delegation';
-import { readCapabilityExecutions } from '../executionMessages';
+import { readCapabilityExecutionPairs } from '../executionMessages';
 import { toolProtocolMiddleware } from '../modelInvocation';
 import { collectToolkitOperations, resolveToolkitExecution } from '../subagentDispatch';
 import { emitRuntimeEventToStreamWriter } from '../../../utils/streamWriterEvents';
@@ -55,14 +56,14 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     }
     const toolkitList = [...input.capability.toolkits];
     const { runId } = scope;
-    const delegationBriefing = materializeDelegation(delegation);
-    delegationBriefing.id = `briefing:${scope.delegationId}`;
+    const delegationBriefing = materializeDelegation(delegation, `briefing:${scope.delegationId}`);
     setAgentMessageMetadata(delegationBriefing, { runId, taskId: scope.taskId,
       delegationId: scope.delegationId });
     const historyQuery = queryAgentMessages(input.history);
     const scopedQuery = historyQuery.main();
     const canonicalSelection = scopedQuery.select();
-    const settled = readCapabilityExecutions(canonicalSelection.messages);
+    const settled = readCapabilityExecutionPairs(canonicalSelection.messages).flatMap(({ record, resultMessage }) =>
+      record.kind === 'executed' ? [{ ...record, resultMessage }] : []);
     const priorDeliveries = settled
       .flatMap(({ result }) => result?.status === 'returned' && result.delivery ? [{
         delegationId: result.delivery.scope.delegationId,
@@ -76,6 +77,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     observeAgentMessageSelection('capability.input_messages', publicInput.diagnostics, runnableConfig);
     const preceding = input.worker && settled.filter(({ execution }) =>
       execution.workItemId === input.worker?.workItemId && execution.capability === capability.name).at(-1);
+    const workerContextId = preceding && getAgentMessageMetadata(preceding.resultMessage).workerContextId;
     const authorizationRecorder = createToolAuthorizationRecorder(
       [...review.authorizations],
     );
@@ -101,6 +103,29 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       undefined,
       toolkitContext,
     );
+    const signal = runnableConfig?.signal;
+    function readDeliverables(state: Readonly<Record<string, unknown>>) {
+      const deliverables = new Map<string, Deliverable>();
+      for (const toolkit of usedResolvedToolkitExecution.toolkits) {
+        if (!toolkit.getResult) continue;
+        signal?.throwIfAborted();
+        const toolkitResult = toolkit.getResult(state);
+        signal?.throwIfAborted();
+        let references: Deliverable[];
+        try {
+          if (!isJsonObject(toolkitResult) || !hasOnlyKeys(toolkitResult, ['deliverables'])) {
+            throw new Error('Expected an object containing only deliverables.');
+          }
+          references = parseDeliverables(toolkitResult.deliverables);
+        } catch (cause) {
+          throw new Error(`Toolkit "${toolkit.name}" returned an invalid result.`, { cause });
+        }
+        for (const reference of references) {
+          if (!deliverables.has(reference.uri)) deliverables.set(reference.uri, reference);
+        }
+      }
+      return deliverables;
+    }
     const subagentInput: SubagentRunInput = {
       model: options.models.subagent ?? options.models.act,
       tools: usedResolvedToolkitExecution.tools,
@@ -131,6 +156,8 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
         delegationId: scope.delegationId,
         precedingDelegationId: preceding && !preceding.result.reviewDecision
           ? preceding.execution.delegationId : undefined,
+        workerContextId: typeof workerContextId === 'string' ? workerContextId : undefined,
+        readDeliverableUris: state => [...readDeliverables(state).keys()],
       } }),
       maxIterations: CAPABILITY_SUBAGENT_MAX_ITERATIONS,
       contextWindowTokens: subagentContextWindowTokens,
@@ -153,27 +180,10 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       signal: runnableConfig?.signal,
     };
     let result = await runSubagent(subagentInput);
-    const signal = runnableConfig?.signal;
     signal?.throwIfAborted();
-    const deliverables = new Map<string, Deliverable>();
-    for (const toolkit of usedResolvedToolkitExecution.toolkits) {
-      if (!toolkit.getResult) continue;
-      signal?.throwIfAborted();
-      const toolkitResult = toolkit.getResult(result.state);
-      signal?.throwIfAborted();
-      let references: Deliverable[];
-      try {
-        if (!isJsonObject(toolkitResult) || !hasOnlyKeys(toolkitResult, ['deliverables'])) {
-          throw new Error('Expected an object containing only deliverables.');
-        }
-        references = parseDeliverables(toolkitResult.deliverables);
-      } catch (cause) {
-        throw new Error(`Toolkit "${toolkit.name}" returned an invalid result.`, { cause });
-      }
-      for (const reference of references) {
-        if (!deliverables.has(reference.uri)) deliverables.set(reference.uri, reference);
-      }
-    }
+    const priorDeliverableUris = new Set(result.continuation?.priorDeliverableUris);
+    const deliverables = [...readDeliverables(result.state).values()]
+      .filter(({ uri }) => !priorDeliverableUris.has(uri));
     signal?.throwIfAborted();
 
     if (!result.reviewDecision && capability.lifecycle?.finalize) {
@@ -206,7 +216,8 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       status: delivery ? 'returned' : 'missing_deliverable',
       ...(result.reviewDecision ? { reviewDecision: result.reviewDecision } : {}),
       delivery,
-      deliverables: [...deliverables.values()],
+      deliverables,
+      ...(result.continuation && { workerContextId: result.continuation.workerContextId }),
       tokenUsage: result.tokenUsage ?? null,
       ...(result.initialInputTokens !== undefined ? { initialInputTokens: result.initialInputTokens } : {}),
       toolAuthorizations: [...authorizationRecorder.active],

@@ -69,7 +69,7 @@ test('main tool calls reach the conversation as messages and settle, including c
 
 test('Capability progress uses committed child messages and native tool events', async () => {
   const child = ['capability:invocation'];
-  const worker = ['capability'];
+  const worker = ['capability', 'worker-0123456789abcdef01234567'];
   const toolkit = [...child, 'tools:step'];
   const workerTools = [...worker, 'tools:step'];
   const previous = new AIMessage({ id: 'old-child', content: 'Previous output' });
@@ -87,10 +87,12 @@ test('Capability progress uses committed child messages and native tool events',
     yield [worker, 'updates', { tools: { messages: [previous] } }];
     yield [worker, 'values', { messages: [previous] }];
     yield [worker, 'updates', { model_request: { messages: [previous] }, __metadata__: { cached: true } }];
-    for (const other of [toolkit, workerTools, [...workerTools, 'nested:step'], ['runSupervisor:root']]) {
+    for (const other of [toolkit, workerTools, [...workerTools, 'nested:step'], ['capability'],
+      ['capability', 'worker-private'], ['runSupervisor:root', worker[1]]]) {
       yield [other, 'updates', { model_request: { messages: [previous] } }];
     }
-    for (const other of [worker, ['runSupervisor:root', 'tools:private']]) {
+    for (const other of [worker, ['capability', 'tools:private'], ['capability', 'worker-private', 'tools:step'],
+      ['runSupervisor:root', worker[1], 'tools:step']]) {
       yield [other, 'tools', { event: 'on_tool_end', name: 'internal' }];
     }
     yield [toolkit, 'tools', { event: 'on_tool_end', ...operation, output: 'ok' }];

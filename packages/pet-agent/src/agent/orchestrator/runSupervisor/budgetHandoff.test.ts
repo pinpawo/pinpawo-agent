@@ -242,7 +242,7 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   let workerContextSaved = false;
   const put = checkpoint.put.bind(checkpoint);
   checkpoint.put = (config, ...args) => {
-    if (config.configurable?.checkpoint_ns === 'capability') workerContextSaved = true;
+    if (config.configurable?.checkpoint_ns?.startsWith('capability|worker-')) workerContextSaved = true;
     return put(config, ...args);
   };
   const graphConfig = {

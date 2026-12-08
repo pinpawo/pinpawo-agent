@@ -11,6 +11,7 @@ import type {
 } from '../../types/toolkit';
 import type { AgentModels } from '../../types/agent';
 import type { SubagentRuntimeEvent } from '../../types/subagent';
+import { subagentRuntimeContextSchema } from '../../subagent/runtimeContext';
 import { canReuseAutoReviewAuthorization } from '../../autoReview/authorizationReuse';
 import {
   buildToolAuthorizationRecord,
@@ -361,22 +362,23 @@ const ToolkitReviewStateSchema = z.object({
 
 type ToolkitReviewState = z.infer<typeof ToolkitReviewStateSchema>;
 
-function readApprovedReviewIds(state: Partial<ToolkitReviewState>) {
+function readApprovedReviewIds(state: Partial<ToolkitReviewState>, prefix: string) {
   return new Set(Object.entries(state.toolkitReviewApprovals ?? {})
-    .filter(([, approved]) => approved)
-    .map(([reviewId]) => reviewId));
+    .filter(([key, approved]) => approved && key.startsWith(prefix))
+    .map(([key]) => key.slice(prefix.length)));
 }
 
 function mergeApprovedReviewIds(
   state: Partial<ToolkitReviewState>,
   reviewIds: Set<string>,
+  prefix: string,
 ): ToolkitReviewState['toolkitReviewApprovals'] {
   if (reviewIds.size === 0) {
     return state.toolkitReviewApprovals ?? {};
   }
   return {
     ...(state.toolkitReviewApprovals ?? {}),
-    ...Object.fromEntries([...reviewIds].map((reviewId) => [reviewId, true])),
+    ...Object.fromEntries([...reviewIds].map((reviewId) => [`${prefix}${reviewId}`, true])),
   };
 }
 
@@ -833,8 +835,9 @@ export function createToolkitReviewMiddleware(
   return createMiddleware({
     name: 'ToolkitReviewMiddleware',
     stateSchema: ToolkitReviewStateSchema,
+    contextSchema: subagentRuntimeContextSchema.pick({ executionScope: true }),
     afterModel: {
-      hook: async (state) => {
+      hook: async (state, runtime) => {
         const messages = Array.isArray(state.messages) ? state.messages : [];
         const latestAIMessage = readLatestAIMessage(messages);
         if (!latestAIMessage?.message.tool_calls?.length) {
@@ -845,17 +848,20 @@ export function createToolkitReviewMiddleware(
           messageIndex: latestAIMessage.index,
           toolCalls: latestAIMessage.message.tool_calls,
         };
+        const delegationId = runtime.context?.executionScope?.delegationId;
+        // Keep one-time approvals within the delegation even if a later tool call reuses an old ID.
+        const approvalPrefix = delegationId ? `delegation:${JSON.stringify(delegationId)}:` : '';
         const reviewResults = await reviewToolkitToolCalls({
           messages,
           reviewedMessage,
           bindingsByToolName,
           ctx,
-          approvedReviewIds: readApprovedReviewIds(state),
+          approvedReviewIds: readApprovedReviewIds(state, approvalPrefix),
         });
         await recordToolAuthorizations(ctx, reviewResults.authorizations);
         const approvedReviewIds = new Set(reviewResults.approvedReviewIds);
         const approvalUpdate = approvedReviewIds.size > 0
-          ? { toolkitReviewApprovals: mergeApprovedReviewIds(state, approvedReviewIds) }
+          ? { toolkitReviewApprovals: mergeApprovedReviewIds(state, approvedReviewIds, approvalPrefix) }
           : {};
         const update = {
           ...approvalUpdate,

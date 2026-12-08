@@ -206,7 +206,7 @@ test('real control handoff returns evidence to main and retains separate Supervi
     const messages = entry.checkpoint.channel_values.messages as BaseMessage[] | undefined;
     const namespace = entry.config.configurable?.checkpoint_ns;
     if (!namespace) assert.equal(messages?.some(isProgress) ?? false, false);
-    if (namespace !== 'capability') continue;
+    if (!namespace?.startsWith('capability|worker-')) continue;
     childOutputSaved ||= messages?.some(message => AIMessage.isInstance(message) && message.text === 'Repository inspection evidence.') ?? false;
   }
   assert.equal(childOutputSaved, true, 'native child namespace owns the execution transcript');
@@ -407,7 +407,7 @@ async function verifyContinuedPlan(changed?: 'workdir' | 'authorization' | 'thre
     && JSON.parse(message.text).delivery.text === 'Repository inspection evidence.'));
 }
 
-test('continuing a parked Plan after independent work starts with public receipts and empty Worker history', async () => {
+test('continuing a parked Plan after independent work restores private Worker history for the Plan item', async () => {
   const { config } = setup();
   const independent = { capability: task.capability, objective: 'Check the workspace version separately.' };
   const independentEvidence = 'Workspace version token: private-v29.';
@@ -435,7 +435,7 @@ test('continuing a parked Plan after independent work starts with public receipt
   assert.equal(firstPlan.execution.workItemId, item.id);
   assert.equal(intervening.execution.independent, true);
   assert.notEqual(intervening.execution.workItemId, item.id);
-  assertInspectionHistory(firstWorker.inputs[1], inspection, true);
+  const originalExchange = assertInspectionHistory(firstWorker.inputs[1], inspection, true);
   assertInspectionHistory(firstWorkerInput(firstWorker, intervening), inspection, false);
   assert.ok(firstWorker.inputs.at(-1)!.some(message => ToolMessage.isInstance(message)
     && message.tool_call_id === 'version-tool' && message.text === independentEvidence));
@@ -456,8 +456,12 @@ test('continuing a parked Plan after independent work starts with public receipt
     ['first-plan-attempt', item.id], ['independent-attempt', intervening.execution.workItemId], ['continued-plan-attempt', item.id],
   ]);
   const retryInput = firstWorkerInput(resumedWorker, executions[2]);
-  for (const messages of [retryInput, first.messages, continued.messages]) {
+  const inheritedExchange = assertInspectionHistory(retryInput, inspection, true);
+  assert.deepEqual(inheritedExchange.map(message => message.id), originalExchange.map(message => message.id));
+  for (const messages of [first.messages, continued.messages]) {
     assertInspectionHistory(messages, inspection, false);
+  }
+  for (const messages of [retryInput, first.messages, continued.messages]) {
     assert.ok(messages.every(message => !message.text.includes(independentEvidence)
       && !(ToolMessage.isInstance(message) && message.tool_call_id === 'version-tool')
       && !(AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'version-tool'))));
@@ -505,8 +509,9 @@ test('committed result survives restart without repeating Capability execution',
 test('a fork from an older Root checkpoint cannot inherit a newer private Worker exchange for the same item', async () => {
   const { config } = setup();
   const newerMarker = 'Updated inspection: private-hunk-f31.';
-  const recheck = tool(() => newerMarker, {
-    name: 'recheck_patch', description: 'Inspect the updated patch.', schema: z.object({}),
+  const forkMarker = 'Checkout inspection: private-hunk-339.';
+  const recheck = tool(({ head }) => head === 'fork' ? forkMarker : newerMarker, {
+    name: 'recheck_patch', description: 'Inspect the selected patch.', schema: z.object({ head: z.enum(['latest', 'fork']) }),
   });
   const inspection = privateInspection([{ tool: recheck }]);
   const options = { configurable: { thread_id: 'worker-history-checkpoint-fork', registry: inspection.registry } };
@@ -528,7 +533,8 @@ test('a fork from an older Root checkpoint cannot inherit a newer private Worker
     act: new ScriptedModel([call('delegate_capability', {}, attempt), new AIMessage('Evidence returned.')]),
     subagent: worker,
   } });
-  const newerWorker = new ScriptedModel([call('recheck_patch', {}, 'newer-private-call'), new AIMessage('Later inspection returned.')]);
+  const newerWorker = new ScriptedModel([call('recheck_patch', { head: 'latest' }, 'newer-private-call'),
+    new AIMessage('Later inspection returned.')]);
   const newer = await continueGraph(newerWorker, 'later-inspection')
     .invoke(buildOrchestratorRunInput([new HumanMessage('Recheck the changed patch.')]), options);
   assert.equal(newer.runSupervisorState.plan[0].id, item.id);
@@ -536,7 +542,8 @@ test('a fork from an older Root checkpoint cannot inherit a newer private Worker
   assert.ok(newerWorker.inputs[1].some(message => ToolMessage.isInstance(message)
     && message.tool_call_id === 'newer-private-call' && message.text === newerMarker));
 
-  const forkWorker = new ScriptedModel([new AIMessage('Original inspection checked on the fork.')]);
+  const forkCall = call('recheck_patch', { head: 'fork' }, 'fork-private-call');
+  const forkWorker = new ScriptedModel([forkCall, new AIMessage('Original inspection checked on the fork.')]);
   const fork = await continueGraph(forkWorker, 'fork-inspection').invoke(
     buildOrchestratorRunInput([new HumanMessage('Check the original inspection.')]),
     { configurable: { ...options.configurable, checkpoint_id: checkpointId } },
@@ -550,9 +557,26 @@ test('a fork from an older Root checkpoint cannot inherit a newer private Worker
   assert.ok(forkInput.every(message => !message.text.includes(newerMarker)
     && !(ToolMessage.isInstance(message) && ['later-inspection', 'newer-private-call'].includes(message.tool_call_id))
     && !(AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'newer-private-call'))));
+
+  const continuedWorker = new ScriptedModel([new AIMessage('Fork inspection verified.')]);
+  const continued = await continueGraph(continuedWorker, 'verify-fork-inspection')
+    .invoke(buildOrchestratorRunInput([new HumanMessage('Verify the fork inspection.')]), options);
+  const continuedExecutions = readCapabilityExecutions(continued.messages);
+  assert.deepEqual(continuedExecutions.map(({ call, execution }) => [call.id, execution.workItemId]), [
+    ['initial-inspection', item.id], ['fork-inspection', item.id], ['verify-fork-inspection', item.id],
+  ]);
+  const continuedInput = firstWorkerInput(continuedWorker, continuedExecutions[2]);
+  const pairIndex = continuedInput.findIndex(message => AIMessage.isInstance(message)
+    && message.tool_calls?.some(call => call.id === 'fork-private-call'));
+  assert.ok(pairIndex >= 0);
+  assert.deepEqual((continuedInput[pairIndex] as AIMessage).tool_calls, forkCall.tool_calls);
+  const forkReceipt = continuedInput[pairIndex + 1];
+  assert.ok(ToolMessage.isInstance(forkReceipt) && forkReceipt.tool_call_id === 'fork-private-call');
+  assert.equal(forkReceipt.text, forkMarker);
+  assert.ok(continuedInput.every(message => !message.text.includes(newerMarker)));
 });
 
-test('Capability interrupt resumes the same pending tool call through a rebuilt graph', async () => {
+test('Capability interrupt resumes the original Worker namespace after rebuilding the graph', async () => {
   const briefing = 'Check the relevant source without changing the worktree.';
   const { config, supervisor } = setup(new MemorySaver(), { briefing });
   let effects = 0;
@@ -588,7 +612,10 @@ test('Capability interrupt resumes the same pending tool call through a rebuilt 
   });
   assert.equal(effects, 0);
   assert.equal(supervisor.inputs.length, 1);
-  const output = await createOrchestratorGraph(graphConfig).invoke(new Command({ resume: { decisions: [{ reviewId: 'tool-review:check_repository:inner-check', selectedOptionId: 'approve' }] } }), options);
+  const output = await createOrchestratorGraph(graphConfig).invoke(
+    new Command({ resume: { decisions: [{ reviewId: 'tool-review:check_repository:inner-check', selectedOptionId: 'approve' }] } }),
+    { ...options, context: { workdir: '/work/reopened' } },
+  );
   assert.equal(effects, 1);
   assert.equal(supervisor.inputs.length, 2);
   const workerBriefing = materializeDelegation({ userRequest: task.objective, task: task.objective, briefing }).text;
@@ -600,31 +627,51 @@ test('Capability interrupt resumes the same pending tool call through a rebuilt 
     && message.name === 'delegate_capability').length, 1);
 });
 
-test('retrying the same Plan item requires approval for changed tool args and keeps deliverables scoped to each attempt', async () => {
-  const inspectedPaths: string[] = [];
+test('retrying the same Plan item preserves Worker state and requires approval for changed tool args',
+  () => verifyReviewedWorkerRetry(true));
+
+test('a later Worker delegation cannot reuse one-time approval for a removed tool call',
+  () => verifyReviewedWorkerRetry(false));
+
+async function verifyReviewedWorkerRetry(retainExchange: boolean) {
+  const inspections: Array<{ path: string; priorReport: string | null; priorOutput: boolean }> = [];
   const deliverable = { uri: 'artifact://worker/published.md' };
-  const inspect = tool(({ path, publish }, runtime: ToolRuntime) => {
-    inspectedPaths.push(path);
+  const firstOutput = 'Published the preliminary report.';
+  const secondOutput = 'Checked the second report without publishing.';
+  const providerId = 'inspection-call';
+  const inspect = tool(({ path, publish }, runtime: ToolRuntime<{ publishedReport: string | null; messages: BaseMessage[] }>) => {
+    inspections.push({ path, priorReport: runtime.state.publishedReport,
+      priorOutput: runtime.state.messages.some(message => AIMessage.isInstance(message) && message.text === firstOutput) });
     return new Command({ update: {
       ...(publish ? { publishedReport: deliverable.uri } : {}),
       messages: [new ToolMessage({ name: 'inspect_report', tool_call_id: runtime.toolCallId!, content: `Inspected ${path}.` })],
     } });
   }, { name: 'inspect_report', description: 'Inspect a report and optionally publish it.',
     schema: z.object({ path: z.string(), publish: z.boolean() }) });
+  const clearInspection = tool((_args, runtime: ToolRuntime<{ messages: BaseMessage[] }>) => {
+    const previous = runtime.state.messages.filter(message =>
+      (AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === providerId))
+      || (ToolMessage.isInstance(message) && message.tool_call_id === providerId));
+    assert.equal(previous.length, 2);
+    return new Command({ update: { messages: [
+      ...previous.map(message => new RemoveMessage({ id: message.id! })),
+      new ToolMessage({ name: 'clear_inspection', tool_call_id: runtime.toolCallId!, content: 'Cleared the original inspection exchange.' }),
+    ] } });
+  }, { name: 'clear_inspection', description: 'Remove obsolete inspection messages.', schema: z.object({}) });
   const registry = compileAgentRegistry({
     toolkits: [{ name: 'reports', description: 'Inspect reports.',
-      tools: [{ tool: inspect, review: ReviewPolicies.required({ authorization: 'exact' }) }],
+      tools: [{ tool: inspect, review: ReviewPolicies.required({ authorization: 'exact' }) },
+        ...(retainExchange ? [] : [{ tool: clearInspection }])],
       stateSchema: new StateSchema<any>({ publishedReport: z4.string().nullable().default(null) } as never),
       getResult: state => ({ deliverables: typeof state.publishedReport === 'string' ? [{ uri: state.publishedReport }] : [] }),
     }],
     capabilities: [{ name: task.capability, description: 'Inspect reports.', uses: ['reports'],
       instructions: defineInstructionDocument({ content: 'Inspect reports and publish only when requested.' }) }],
   });
-  const providerId = 'inspection-call';
   const first = call('inspect_report', { path: 'published.md', publish: true }, providerId);
   const second = call('inspect_report', { path: 'review-only.md', publish: false }, providerId);
-  const worker = new ScriptedModel([first, new AIMessage('Published the preliminary report.'),
-    second, new AIMessage('Checked the second report without publishing.')]);
+  const worker = new ScriptedModel([first, ...(retainExchange ? [] : [call('clear_inspection', {}, 'discard-inspection-call')]),
+    new AIMessage(firstOutput), second, new AIMessage(secondOutput)]);
   const supervisor = new ScriptedModel([
     call('submit_work', { source: 'plan', tasks: [task] }, 'report-plan'),
     call('delegate_capability', {}, 'publish-first'),
@@ -643,7 +690,7 @@ test('retrying the same Plan item requires approval for changed tool args and ke
   await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
   const firstReview = readPendingInterrupt(await graph.getState(options));
   assert.ok(firstReview);
-  assert.deepEqual(inspectedPaths, []);
+  assert.deepEqual(inspections, []);
   const [firstSpec] = firstReview.payload.reviews;
   await graph.invoke(new Command({ resume: { [firstReview.interruptId]: { decisions: [
     { reviewId: firstSpec.id, selectedOptionId: 'approve-and-authorize-thread' },
@@ -654,24 +701,28 @@ test('retrying the same Plan item requires approval for changed tool args and ke
   assert.ok(secondReview, 'changed args require approval even when the provider reuses its prior ID');
   assert.notEqual(secondReview.interruptId, firstReview.interruptId);
   const [secondSpec] = secondReview.payload.reviews;
-  assert.notEqual(secondSpec.id, firstSpec.id);
+  if (retainExchange) assert.notEqual(secondSpec.id, firstSpec.id);
+  else assert.equal(secondSpec.id, firstSpec.id);
   assert.ok(secondSpec.view.kind === 'plain' && secondSpec.view.body.includes('review-only.md'));
-  assert.deepEqual(inspectedPaths, ['published.md']);
+  assert.deepEqual(inspections, [{ path: 'published.md', priorReport: null, priorOutput: false }]);
   assert.equal(pending.values.sessionToolAuthorizations.records.length, 1);
-  assert.ok(worker.inputs[2].some(message => ToolMessage.isInstance(message) && message.text === 'Inspected published.md.'));
+  assert.equal(worker.inputs.at(-1)!.some(message => ToolMessage.isInstance(message) && message.text === 'Inspected published.md.'),
+    retainExchange);
 
   const result = await createOrchestratorGraph(graphConfig).invoke(new Command({ resume: {
     [secondReview.interruptId]: { decisions: [{ reviewId: secondSpec.id, selectedOptionId: 'approve' }] },
   } }), options);
-  assert.deepEqual(inspectedPaths, ['published.md', 'review-only.md']);
+  assert.deepEqual(inspections, [{ path: 'published.md', priorReport: null, priorOutput: false },
+    { path: 'review-only.md', priorReport: deliverable.uri, priorOutput: true }]);
   const [initial, retried] = readCapabilityExecutions(result.messages);
   assert.equal(initial.execution.workItemId, retried.execution.workItemId);
   assert.deepEqual(initial.result.deliverables, [deliverable]);
   assert.equal(retried.result.status, 'returned');
+  assert.equal(retried.result.delivery?.text, secondOutput);
   assert.deepEqual(retried.result.deliverables ?? [], []);
   assert.equal(result.runSupervisorState.plan[0].status, 'completed');
   assert.deepEqual(readReplyDeliverables(result.messages.at(-1)), []);
-});
+}
 
 test('retrying an incomplete Plan item restores its private Worker tool exchange only to that item', async () => {
   const goal = 'Patch the defect, run its regression test and inspect the release notes.';
@@ -1141,7 +1192,8 @@ test('a Plan retry can supply a briefing specific to that execution', async () =
   ]);
   assert.equal(executor.inputs[0].some(message => message.text.includes(nextStep)), false);
   assert.equal(executor.inputs[1].filter(message => message.text.includes(nextStep)).length, 1);
-  assert.equal(executor.inputs[1].some(message => AIMessage.isInstance(message) && message.text === 'Source verified.'), false);
+  assert.equal(executor.inputs[1].filter(message => AIMessage.isInstance(message) && message.text === 'Source verified.').length, 1);
+  assert.equal(executions[1].result.delivery?.text, 'Comparison complete.');
   assert.ok(supervisor.inputs[1].some(message => ToolMessage.isInstance(message)
     && message.name === 'delegate_capability' && JSON.parse(message.text).delivery.text === 'Source verified.'));
   assert.equal(output.runSupervisorState.plan[0].status, 'completed');

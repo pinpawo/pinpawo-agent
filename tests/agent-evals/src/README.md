@@ -4,28 +4,37 @@ The eval data is organized around agent behavior, not around a single backend.
 Langfuse and LangSmith are storage/runner integrations; the canonical cases live
 in this package.
 
-## Taxonomy
+## Evaluation scope
 
-Suites group cases by the workflow they exercise. Tags classify the agent
-capability each case covers:
+List the maintained suites and their evidence level from the repository root:
 
-- `route_control`: answer directly vs delegate work.
-- `capability_discovery`: discover and select domain capabilities.
-- `delegation_control`: avoid repeating completed work and continue unfinished work.
-- `interruption_recovery`: resume interrupted or limit-reached work on the right lane.
-- `permission_control`: preserve and apply user approvals safely.
-- `context_synthesis`: answer from completed subagent context.
-- `structured_output`: produce schema-compatible orchestration outputs where a
-  structured contract still exists.
-- `entry_answer`: answer from existing context or route execution work to Supervisor.
-- `supervisor_boundary`: accept execution evidence and select the next private
-  Supervisor action.
-- `capability_discovery`: let the Supervisor explore Capability documents and select an executor.
-- `capability_planning`: define execution boundaries and materialize tasks.
-- `multi_task_flow`: complete goals across isolated task executions and handoffs.
+```sh
+npm run eval:list -w @pinpawo-tests/agent-evals
+npm run eval:list -w @pinpawo-tests/agent-evals -- pet-agent
+```
 
-This keeps broad agent quality dimensions visible even when a suite starts as a
-single file such as `orchestrator-route`.
+| Group | What we measure | What counts as evidence |
+| --- | --- | --- |
+| General objectives | Preserve the user's goal and permissions, make reasonable progress, and report accurately | Apply the same criteria in both product tracks. Do not turn them into a third score or penalize useful preparation within the goal. |
+| Pet Agent: Entry | Answer, ask, or hand off work based on the user request | Inspect Entry's response and routing contract. A correct route does not prove delivery. |
+| Pet Agent: Plan Pending | Pick up pending work, adjust only where appropriate, and keep unrelated work parked | Inspect selected work and resulting state. Accept equivalent valid sequences unless order is part of the behavior being tested. |
+| Pet Agent: Capability Delivery | Deliver the intended outcome or accurately describe a blocker | Judge the final result. When the task requires a change in an external system, verify the effect in a synthetic fixture, not from an assistant claim. |
+| Pet Agent: integrated lifecycle | Carry a request through Entry and Supervisor to the user-facing result, including across turns | Keep the outcome score separate from execution diagnostics; check resumption and isolation against graph evidence. |
+| Studio/Channel | Channel participation, role behavior, and Channel-specific Entry | Score as a separate product track, even when it uses the same fixture machinery and criteria. |
+| Diagnostics | Plan formation, Capability discovery details, and long tool history | Explain failures or cost. Do not add overlapping diagnostic scores to the Pet Agent result. |
+
+Deterministic graph tests own invariants that must hold regardless of the
+model: A → B → A private context reuse/isolation, queue ownership, and
+approval resumption on the original invocation. Model evals own choices and
+outcomes. For example, review_current records whether the reported result
+supports advancing; it does not verify an external write.
+
+Compare scores only on matched case IDs, rubric/fixture versions, and model
+roles. Report graded coverage alongside scores, and keep subject invocation
+errors, judge errors, and timeouts ungraded rather than implying failure or
+success. Report offline scripted coverage separately from model runs. Older
+dataset IDs and experiment commands remain usable for historical comparisons;
+they are not included by default in the maintained suite catalog.
 
 ## Langfuse Dataset Sync
 
@@ -54,8 +63,6 @@ recreate datasets.
 - `agent-interruption-recovery-basics`: resume, changed-intent, approval-resume, and natural-completion-after-resume cases.
 - `agent-permission-control-basics`: HITL, auto-authorization, scoped authorization, and permission-memory cases.
 - `agent-context-synthesis-basics`: answer-from-context and missing-information cases.
-- The Supervisor design retires Result-Answer model evals in favor of runtime tests for terminal projection and cleanup. That code migration remains in the local worktree and is not part of the documentation-only commit.
-
 - `agent-entry-answer-routing`: direct-answer, clarification, and Supervisor handoff
   cases for Entry Answer.
 - `agent-capability-planning-basics`: production Supervisor entry and
@@ -72,7 +79,7 @@ Run one case with:
 
 ```sh
 SUBAGENT_EVAL_CASES=read-file-and-summarize \
-  npm run eval:subagent -w @pinpawo/pet-agent
+  npm run eval:subagent -w @pinpawo-tests/agent-evals
 ```
 
 When Langfuse is unavailable, add `SUBAGENT_EVAL_WRITE_LANGFUSE=false` to run
@@ -159,8 +166,7 @@ because preparation, execution, and reporting belong to one workspace boundary.
 
 4. Lifecycle composition runs the production Entry → Supervisor → Worker →
    user reply graph with one acting model and an independent judge. Worker tools
-   operate only on a synthetic workspace and service. The eight scenarios
-   default to three repeats each.
+   operate only on a synthetic workspace and service. Scenarios default to three repeats each.
 
    ```sh
    npm run eval:lifecycle-composition

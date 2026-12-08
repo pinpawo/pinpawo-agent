@@ -68,7 +68,7 @@ export type SubmitWorkArgs = z.infer<typeof submitWorkSchema>;
 
 export const delegateCapabilitySchema = z.object({
   briefing: briefingSchema.optional()
-    .describe('Context, key constraints, and acceptance requirements for this execution.'),
+    .describe('Omit when the work item is sufficient; otherwise, briefly add only the context, constraints, or expected result needed for this execution.'),
 }).strict();
 export type DelegateCapabilityArgs = z.infer<typeof delegateCapabilitySchema>;
 

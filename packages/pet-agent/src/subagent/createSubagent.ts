@@ -16,16 +16,15 @@ import type {
   SubagentRunInput,
   SubagentRuntimeContext,
 } from '../types/subagent';
-import { createAgent, createMiddleware, type AnyAgentMiddleware } from 'langchain';
+import { createAgent, type AnyAgentMiddleware } from 'langchain';
 import { readSubagentGuardStopReason } from './guardStop';
 import { StateSchema, type AnyStateSchema } from '@langchain/langgraph';
 import { readReviewStopDecision } from '../agent/orchestrator/interrupt/reviewStop';
-import { createToolProtocolMiddleware } from '../agent/orchestrator/modelInvocation';
 import { emitRuntimeEventToStreamWriter } from '../utils/streamWriterEvents';
 import { SUBAGENT_GOVERNING_PROMPT } from './prompts/templates/governing.prompt';
 import { createSubagentBudgetMiddleware, fitsContinuedHistory } from './budgetMiddleware';
-import { messageHasToolCalls, readMessageToolCallIds } from '../utils/messages';
-import { delegationInputSchema, workerCheckpointConfig } from './continuation';
+import { messageHasToolCalls } from '../utils/messages';
+import { createDelegationContinuation, readSubagentMessages } from './continuation';
 import {
   subagentRuntimeContextSchema,
 } from './runtimeContext';
@@ -47,18 +46,6 @@ const SUBAGENT_HARD_RECURSION_LIMIT = 10_000;
  */
 export const SUBAGENT_OPERATIONS_EVENT = 'subagent_operations';
 export const SUBAGENT_PROMPT_SECTIONS_EVENT = 'subagent_prompt_sections';
-
-function readResultMessages(result: unknown): BaseMessage[] | null {
-  if (
-    typeof result === 'object'
-    && result !== null
-    && 'messages' in result
-    && Array.isArray((result as { messages?: unknown }).messages)
-  ) {
-    return (result as { messages: BaseMessage[] }).messages;
-  }
-  return null;
-}
 
 function ensureSubagentMessageIds(messages: BaseMessage[]) {
   for (const message of messages) {
@@ -149,39 +136,19 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     generationReserveTokens: inputState.generationReserveTokens,
     inputMessageIds,
   });
-  const continuation = input.continuation;
-  const inheritedCallIds: string[] = [];
+  const continuation = createDelegationContinuation(input, inputMessageIds, messages =>
+    fitsContinuedHistory([
+      composeSystemPrompt(systemPrompt, runtimeContext, inputState.promptSections), ...messages,
+    ], input.tools, inputState));
   const middleware: AnyAgentMiddleware[] = [
+    ...(continuation ? [continuation.modelInput] : []),
     budget.guard,
     ...(input.middleware ?? []),
-    ...(continuation ? [createToolProtocolMiddleware({ reservedToolCallIds: inheritedCallIds })] : []),
+    ...(continuation ? [continuation.toolProtocol] : []),
     createSystemPromptMiddleware(inputState.promptSections),
     budget.counter,
     budget.handoff,
   ];
-  const publicMessageIds = new Set(inputMessageIds);
-  const [briefing] = inputState.messages.slice(-1);
-  const publicMessages = inputState.messages.slice(0, -1);
-  let includePriorWorkerMessages = true;
-  const isPrivate = (message: BaseMessage) => !publicMessageIds.has(message.id!);
-  const isPriorEvidence = (message: BaseMessage) => inputMessageIds.has(message.id!)
-    && isPrivate(message) && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget';
-  if (continuation) {
-    middleware.unshift(createMiddleware({
-      name: 'WorkerInvocation',
-      stateSchema: delegationInputSchema,
-      // Keep the current Root call/result pairs in canonical order at the model boundary.
-      wrapModelCall: (request, handler) => handler({
-        ...request,
-        messages: [
-          ...publicMessages,
-          ...(includePriorWorkerMessages ? request.messages.filter(isPriorEvidence) : []),
-          ...(briefing ? [briefing] : []),
-          ...request.messages.filter(message => isPrivate(message) && !inputMessageIds.has(message.id!)),
-        ],
-      }),
-    }));
-  }
   assertSubagentStateSchema(input.stateSchema, middleware);
 
   const agent = createAgent({
@@ -206,71 +173,18 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   }
 
   // Pass through the parent config so LangGraph retains native events and approval.
-  let config = {
+  const config = {
     ...input.runnableConfig,
     context: runtimeContext,
     signal: input.signal ?? input.runnableConfig?.signal,
     recursionLimit: SUBAGENT_HARD_RECURSION_LIMIT,
   };
-  let workerInvocation: ReturnType<typeof delegationInputSchema.parse>['workerInvocation'];
-  let workerContextId: string | undefined;
-  if (continuation) {
-    const parentConfig = config;
-    const readWorker = async (contextId: string) => {
-      const childConfig = workerCheckpointConfig(parentConfig, contextId);
-      const snapshot = await agent.graph.getState(childConfig);
-      return { contextId, config: childConfig, snapshot, invocation: delegationInputSchema.parse(snapshot.values).workerInvocation };
-    };
-    // Prefer a started invocation, including one already paused on a fork.
-    let worker = await readWorker(continuation.delegationId);
-    if (worker.invocation && worker.invocation.delegationId !== continuation.delegationId) {
-      throw new Error('The Worker checkpoint belongs to a different delegation.');
-    }
-    if (!worker.invocation && continuation.workerContextId && continuation.workerContextId !== continuation.delegationId) {
-      const prior = await readWorker(continuation.workerContextId);
-      // A fresh continuation must belong to the current Root branch and still have
-      // the same execution scope. A paused invocation keeps its original namespace.
-      if (prior.invocation?.delegationId === continuation.delegationId
-        || (prior.invocation?.key === continuation.key && prior.snapshot.next.length === 0
-          && prior.invocation.delegationId === continuation.precedingDelegationId)) {
-        worker = prior;
-      }
-    }
-    workerContextId = worker.contextId;
-    config = worker.config;
-    const { snapshot, invocation: previous } = worker;
-    const savedMessages = readResultMessages(snapshot.values) ?? [];
-    if (previous?.delegationId === continuation.delegationId) {
-      // A rebuilt tool invocation uses the input and delivery baselines from before approval.
-      workerInvocation = previous;
-    } else {
-      for (const id of previous?.publicIds ?? []) publicMessageIds.add(id);
-      for (const message of savedMessages) if (message.id) inputMessageIds.add(message.id);
-      const priorEvidence = savedMessages.filter(isPriorEvidence);
-      const publicCallIds = new Set(inputState.messages.flatMap(readMessageToolCallIds));
-      const canReuse = !priorEvidence.some(message => readMessageToolCallIds(message).some(id => publicCallIds.has(id)))
-        && fitsContinuedHistory([
-          composeSystemPrompt(systemPrompt, runtimeContext, inputState.promptSections),
-          ...inputState.messages, ...priorEvidence,
-        ], input.tools, inputState);
-      workerInvocation = {
-        delegationId: continuation.delegationId,
-        key: continuation.key,
-        inputIds: [...inputMessageIds],
-        publicIds: [...publicMessageIds],
-        includePriorWorkerMessages: canReuse,
-        priorDeliverableUris: previous ? continuation.readDeliverableUris(snapshot.values) : [],
-      };
-    }
-    for (const id of workerInvocation.inputIds) inputMessageIds.add(id);
-    for (const id of workerInvocation.publicIds) publicMessageIds.add(id);
-    includePriorWorkerMessages = workerInvocation.includePriorWorkerMessages;
-    inheritedCallIds.push(...savedMessages.filter(message => inputMessageIds.has(message.id!)).flatMap(readMessageToolCallIds));
-  }
-  const agentInput = { messages: inputState.messages, ...(workerInvocation && { workerInvocation }) };
+  const prepared = await continuation?.prepare(config, config => agent.graph.getState(config));
   // The ReactAgent convenience invocation merges saved Toolkit fields into new graph input.
-  const result = continuation ? await agent.graph.invoke(agentInput, config) : await agent.invoke(agentInput, config);
-  const latestMessages = readResultMessages(result) ?? inputState.messages;
+  const result = prepared
+    ? await agent.graph.invoke(prepared.input, prepared.config)
+    : await agent.invoke({ messages: inputState.messages }, config);
+  const latestMessages = readSubagentMessages(result) ?? inputState.messages;
   ensureSubagentMessageIds(latestMessages);
   const invocationMessages = latestMessages.filter(message => !inputMessageIds.has(message.id!));
   const tokenUsage = readMessagesTokenUsage(invocationMessages);
@@ -281,9 +195,7 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   return {
     state: result,
     messages: latestMessages, tokenUsage,
-    ...(workerContextId && workerInvocation && {
-      continuation: { workerContextId, priorDeliverableUris: workerInvocation.priorDeliverableUris },
-    }),
+    ...(prepared && { continuation: prepared.settlement }),
     ...(initialInputTokens !== null ? { initialInputTokens } : {}),
     output: reviewDecision ? null : readInvocationOutput(invocationMessages),
     ...(reviewDecision ? { reviewDecision } : {}),

@@ -84,7 +84,8 @@ export type SubagentRunInput = SubagentInputState & {
     key: string;
     delegationId: string;
     precedingDelegationId?: string;
-    workerContextId?: string;
+    /** Delegation that opened the current branch's Worker checkpoint. */
+    checkpointDelegationId?: string;
     readDeliverableUris: (state: Readonly<Record<string, unknown>>) => string[];
   };
   /** Native state fields assembled from the selected Toolkits. */
@@ -101,8 +102,8 @@ export type SubagentResult = {
   state: Readonly<Record<string, unknown>>;
   /** Terminal review outcome for this invocation; no retained execution or resume state. */
   reviewDecision?: 'reject' | 'cancel';
-  /** The Worker namespace reference and the delivery baseline for this invocation. */
-  continuation?: { workerContextId: string; priorDeliverableUris: readonly string[] };
+  /** The delegation that opened the Worker checkpoint and this invocation's delivery baseline. */
+  continuation?: { checkpointDelegationId: string; priorDeliverableUris: readonly string[] };
   /** Usage reported by this invocation, independent of transcript storage. */
   tokenUsage?: ProviderTokenUsage | null;
   /** Measured first model request, before this invocation adds its own tool history. */

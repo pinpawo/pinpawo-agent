@@ -64,7 +64,7 @@ export function createExecuteSelectedWorkTool(
         ...(execution.reviewDecision ? { reviewDecision: execution.reviewDecision } : {}) },
       metadata: { runId: state.runId, taskId: state.taskId, delegationId: input.delegationId,
         sourceCapability: input.capability, runtimeGenerated: true,
-        ...(execution.workerContextId && { workerContextId: execution.workerContextId }),
+        ...(execution.checkpointDelegationId && { checkpointDelegationId: execution.checkpointDelegationId }),
         ...(execution.tokenUsage ? { capabilityTokenUsage: execution.tokenUsage } : {}),
         ...(execution.initialInputTokens !== undefined
           ? { capabilityInitialInputTokens: execution.initialInputTokens } : {}) },

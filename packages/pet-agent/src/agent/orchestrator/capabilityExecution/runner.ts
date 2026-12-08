@@ -77,7 +77,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     observeAgentMessageSelection('capability.input_messages', publicInput.diagnostics, runnableConfig);
     const preceding = input.worker && settled.filter(({ execution }) =>
       execution.workItemId === input.worker?.workItemId && execution.capability === capability.name).at(-1);
-    const workerContextId = preceding && getAgentMessageMetadata(preceding.resultMessage).workerContextId;
+    const checkpointDelegationId = preceding && getAgentMessageMetadata(preceding.resultMessage).checkpointDelegationId;
     const authorizationRecorder = createToolAuthorizationRecorder(
       [...review.authorizations],
     );
@@ -156,7 +156,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
         delegationId: scope.delegationId,
         precedingDelegationId: preceding && !preceding.result.reviewDecision
           ? preceding.execution.delegationId : undefined,
-        workerContextId: typeof workerContextId === 'string' ? workerContextId : undefined,
+        checkpointDelegationId: typeof checkpointDelegationId === 'string' ? checkpointDelegationId : undefined,
         readDeliverableUris: state => [...readDeliverables(state).keys()],
       } }),
       maxIterations: CAPABILITY_SUBAGENT_MAX_ITERATIONS,
@@ -217,7 +217,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       ...(result.reviewDecision ? { reviewDecision: result.reviewDecision } : {}),
       delivery,
       deliverables,
-      ...(result.continuation && { workerContextId: result.continuation.workerContextId }),
+      ...(result.continuation && { checkpointDelegationId: result.continuation.checkpointDelegationId }),
       tokenUsage: result.tokenUsage ?? null,
       ...(result.initialInputTokens !== undefined ? { initialInputTokens: result.initialInputTokens } : {}),
       toolAuthorizations: [...authorizationRecorder.active],

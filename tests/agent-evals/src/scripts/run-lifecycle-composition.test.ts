@@ -182,3 +182,15 @@ test('first Worker requests expose a private tool pair on a retry and clear it o
   assert.ok(turn.modelRequests.filter(request => request.role !== 'worker').every(request => !request.privateToolPairs.length));
   assert.ok(result.diagnostics.every(check => check.passed), JSON.stringify(result.diagnostics));
 });
+
+test('lifecycle standard and long E2E groups are separate and exhaustive', async () => {
+  const { selectLifecycleCompositionCases } = await import('./run-lifecycle-composition.eval.ts');
+  const standard = selectLifecycleCompositionCases().selectedCases.map(row => row.name);
+  const longer = selectLifecycleCompositionCases('long-e2e').selectedCases.map(row => row.name);
+  const all = selectLifecycleCompositionCases('all').selectedCases.map(row => row.name);
+  assert.deepEqual(longer, ['continues-incomplete-task']);
+  assert.ok(standard.every(name => !longer.includes(name)));
+  assert.deepEqual([...standard, ...longer].sort(), all.sort());
+  assert.equal(selectLifecycleCompositionCases(undefined, longer).selectedCases.length, 1);
+  assert.throws(() => selectLifecycleCompositionCases('standard', longer));
+});

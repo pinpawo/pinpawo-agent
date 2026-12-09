@@ -171,6 +171,7 @@ const cases: AgentEvalCase<
     name: 'continues-incomplete-task',
     suite: SUITE,
     tags: [
+      'long_e2e',
       'entry_answer',
       'capability_discovery',
       'supervisor_boundary',

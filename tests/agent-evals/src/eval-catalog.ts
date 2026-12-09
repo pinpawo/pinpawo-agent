@@ -8,6 +8,7 @@ export const evalCatalog = [
   { script: 'eval:supervisor-plan-adjustment', track: 'pet-agent', area: 'Plan Pending', level: 'turn' },
   { script: 'eval:supervisor-delivery-closure', track: 'pet-agent', area: 'Capability Delivery', level: 'turn' },
   { script: 'eval:lifecycle-composition', contextSource: 'flow-generated', track: 'pet-agent', area: 'Entry → Supervisor → Delivery', level: 'multi-turn' },
+  { script: 'eval:lifecycle-composition:long', contextSource: 'flow-generated', track: 'pet-agent', area: 'Long E2E', level: 'multi-turn' },
   { script: 'eval:entry-publication-continuity', contextSource: 'flow-generated', track: 'pet-agent', area: 'Entry → Supervisor → Delivery', level: 'multi-turn' },
   { script: 'eval:budget-handoff', track: 'pet-agent', area: 'Recovery', level: 'multi-turn' },
   { script: 'eval:subagent', track: 'pet-agent', area: 'Capability Execution', level: 'turn' },

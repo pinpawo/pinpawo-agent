@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
@@ -112,4 +114,22 @@ test('judge failure retains the second reply and the observed write', async () =
   assert.equal(result.operationCounts?.appliedWrites, 1);
   assert.equal(result.second?.reply, publicationReceipt);
   assert.equal(result.repeatedQuestion, false);
+});
+
+
+test('the live publication eval cannot select the private Worker fixture', () => {
+  const entryPoint = fileURLToPath(new URL('./entry-publication-continuity.eval.ts', import.meta.url));
+  const cwd = fileURLToPath(new URL('..', import.meta.url));
+  for (const requestedCase of ['private', 'public,private']) {
+    const result = spawnSync(process.execPath, ['--import', 'tsx/esm', entryPoint], {
+      cwd,
+      env: { PATH: process.env.PATH, EVAL_CASES: requestedCase },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /Only the public file handoff is part of this eval/);
+    assert.equal(result.stdout, '');
+  }
 });

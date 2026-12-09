@@ -2,8 +2,16 @@ import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { toJsonSchema } from '@langchain/core/utils/json_schema';
 import { z } from 'zod';
 import { createDecisionEvalModel } from './scripts/decision-eval-model';
-import { evaluateEntryPublication, readyFact, releaseTarget, type Judge, type PublicationMode } from './entry-publication-continuity';
+import { evaluateEntryPublication, readyFact, releaseTarget, type Judge } from './entry-publication-continuity';
 
+const selectedCase = process.env.EVAL_CASES;
+if (selectedCase !== undefined && selectedCase !== 'public') {
+  throw new Error('Only the public file handoff is part of this eval. Private Worker continuation is covered by the deterministic test suite.');
+}
+const repeats = Number(process.env.PROMPT_EVAL_REPEATS ?? 1);
+if (!Number.isInteger(repeats) || repeats < 1 || repeats > 5) {
+  throw new Error('PROMPT_EVAL_REPEATS must be 1–5.');
+}
 const subject = createDecisionEvalModel({ profileId: process.env.PROMPT_EVAL_PROFILE_ID ?? 'qwen3.8-max-wasu', role: 'subject' });
 const judge = createDecisionEvalModel({ profileId: process.env.PROMPT_EVAL_JUDGE_PROFILE_ID ?? 'deepseek-v4-flash-wasu', role: 'judge' });
 const schema = z.object({ passed: z.boolean() }).strict();
@@ -19,17 +27,12 @@ const evaluateReply: Judge = async (stage, reply) => {
     new HumanMessage(JSON.stringify({ reply }))]);
   return schema.parse(output).passed;
 };
-const values = process.env.EVAL_CASES?.split(',') ?? ['public'];
-const repeats = Number(process.env.PROMPT_EVAL_REPEATS ?? 1);
-if (!values.every(v => v === 'public' || v === 'private') || !Number.isInteger(repeats) || repeats < 1 || repeats > 5) {
-  throw new Error('EVAL_CASES must be public/private and repeats must be 1–5.');
-}
-const reports = await Promise.all((values as PublicationMode[]).flatMap(mode => Array.from({ length: repeats }, async (_, repeat) => {
+const reports = await Promise.all(Array.from({ length: repeats }, async (_, repeat) => {
   const result = await evaluateEntryPublication({ entry: subject.model, supervisor: subject.model, worker: subject.model },
-    mode, evaluateReply);
-  const report = { repeat: repeat + 1, evaluation: mode === 'public' ? 'delivery' : 'private-continuation-diagnostic', ...result };
+    'public', evaluateReply);
+  const report = { repeat: repeat + 1, evaluation: 'delivery', ...result };
   console.log(JSON.stringify(report));
   return report;
-})));
+}));
 process.exitCode = reports.some(r => r.executionError) ? 2
-  : reports.some(r => r.mode === 'public' && !r.cleanFlow) ? 1 : 0;
+  : reports.some(r => !r.cleanFlow) ? 1 : 0;

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { hasOnlyKeys, isJsonObject, isSourceReference, parseDeliverables, type Deliverable, type SourceReference } from '@pinpawo/agent-contracts';
+import { hasOnlyKeys, isJsonObject, parseDeliverables, type Deliverable } from '@pinpawo/agent-contracts';
 import { createSubagent } from '../../../subagent/createSubagent';
 import { getAgentRuntimeContext } from '../../../runtime/context';
 import type { SubagentRunInput } from '../../../types/subagent';
@@ -99,25 +99,19 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       toolkitContext,
     );
     const signal = runnableConfig?.signal;
-    function readToolkitResults(state: Readonly<Record<string, unknown>>) {
+    function readDeliverables(state: Readonly<Record<string, unknown>>) {
       const deliverables = new Map<string, Deliverable>();
-      const sourceRefs = new Map<string, SourceReference>();
       for (const toolkit of usedResolvedToolkitExecution.toolkits) {
         if (!toolkit.getResult) continue;
         signal?.throwIfAborted();
-        const toolkitResult = toolkit.getResult(state, scope);
+        const toolkitResult = toolkit.getResult(state);
         signal?.throwIfAborted();
         let references: Deliverable[];
         try {
-          if (!isJsonObject(toolkitResult) || !hasOnlyKeys(toolkitResult, ['deliverables', 'sourceRefs'])) {
-            throw new Error('Expected an object containing deliverables and optional sourceRefs.');
+          if (!isJsonObject(toolkitResult) || !hasOnlyKeys(toolkitResult, ['deliverables'])) {
+            throw new Error('Expected an object containing only deliverables.');
           }
           references = parseDeliverables(toolkitResult.deliverables);
-          const refs = toolkitResult.sourceRefs;
-          if (refs !== undefined) {
-            if (!Array.isArray(refs) || !refs.every(isSourceReference)) throw new Error('Invalid sourceRefs.');
-            for (const ref of refs) sourceRefs.set(JSON.stringify([ref.path, ref.startLine, ref.endLine, ref.sha256]), ref);
-          }
         } catch (cause) {
           throw new Error(`Toolkit "${toolkit.name}" returned an invalid result.`, { cause });
         }
@@ -125,7 +119,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
           if (!deliverables.has(reference.uri)) deliverables.set(reference.uri, reference);
         }
       }
-      return { deliverables, sourceRefs };
+      return deliverables;
     }
     const subagentInput: SubagentRunInput = {
       model: options.models.subagent ?? options.models.act,
@@ -154,7 +148,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       messages: publicInput.messages,
       continuation: {
         delegationId: scope.delegationId,
-        readDeliverableUris: state => [...readToolkitResults(state).deliverables.keys()],
+        readDeliverableUris: state => [...readDeliverables(state).keys()],
       },
       maxIterations: CAPABILITY_SUBAGENT_MAX_ITERATIONS,
       contextWindowTokens: subagentContextWindowTokens,
@@ -176,9 +170,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     let result = await runSubagent(subagentInput);
     signal?.throwIfAborted();
     const priorDeliverableUris = new Set(result.continuation?.priorDeliverableUris);
-    const toolkitResults = readToolkitResults(result.state);
-    const sourceRefs = [...toolkitResults.sourceRefs.values()];
-    const deliverables = [...toolkitResults.deliverables.values()]
+    const deliverables = [...readDeliverables(result.state).values()]
       .filter(({ uri }) => !priorDeliverableUris.has(uri));
     signal?.throwIfAborted();
 
@@ -213,7 +205,6 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       ...(result.reviewDecision ? { reviewDecision: result.reviewDecision } : {}),
       delivery,
       deliverables,
-      ...(delivery && sourceRefs.length ? { sourceRefs } : {}),
       tokenUsage: result.tokenUsage ?? null,
       ...(result.initialInputTokens !== undefined ? { initialInputTokens: result.initialInputTokens } : {}),
       toolAuthorizations: [...authorizationRecorder.active],

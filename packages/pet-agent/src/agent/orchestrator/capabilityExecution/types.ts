@@ -1,5 +1,5 @@
 import type { ProviderTokenUsage } from '../../tokenUsage';
-import type { Deliverable, SourceReference } from '@pinpawo/agent-contracts';
+import type { Deliverable } from '@pinpawo/agent-contracts';
 import type { BaseMessage } from '@langchain/core/messages';
 import type { LangGraphRunnableConfig } from '@langchain/langgraph';
 import type { createSubagent } from '../../../subagent/createSubagent';
@@ -55,7 +55,6 @@ export type CapabilityExecutionResult = {
   readonly reviewDecision?: 'reject' | 'cancel';
   readonly delivery: DelegationDelivery | null;
   readonly deliverables: Deliverable[];
-  readonly sourceRefs?: SourceReference[];
   /** Provider usage reported by this invocation. */
   readonly tokenUsage: ProviderTokenUsage | null;
   readonly initialInputTokens?: number;

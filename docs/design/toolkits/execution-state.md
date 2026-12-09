@@ -90,26 +90,18 @@ function recordPath(path: string, toolCallId: string) {
 
 `SubagentResult.state` 保存原生 `agent.invoke` 的返回值，类型为只读的 `Record<string, unknown>`。原有 `messages`、`output`、用量与审核结果字段继续表达各自的结果。
 
-Toolkit 通过可选的同步 `getResult(state, scope)` 解释自己的状态，并返回公共结果贡献：
+Toolkit 通过可选的同步 `getResult(state)` 解释自己的状态，并返回公共结果贡献：
 
 ```ts
-import type { Deliverable, SourceReference } from '@pinpawo/agent-contracts';
+import type { Deliverable } from '@pinpawo/agent-contracts';
 
-type ToolkitResult = {
-  deliverables: readonly Deliverable[];
-  sourceRefs?: readonly SourceReference[];
-};
-type GetResult = (
-  state: Readonly<Record<string, unknown>>,
-  scope?: { readonly delegationId: string },
-) => ToolkitResult;
+type ToolkitResult = { deliverables: readonly Deliverable[] };
+type GetResult = (state: Readonly<Record<string, unknown>>) => ToolkitResult;
 ```
 
 公共 `deliverables` 表达对请求方交付的引用。Toolkit 的内部字段由 Toolkit 自己命名和解释；例如 artifacts 从 `publishedRefs` 提取发布引用，返回 `{ deliverables }`。
 
 pet-agent 按本次 Capability 的 `uses` 顺序调用已选 Toolkit 的 `getResult`，校验结果对象与引用，按 URI 保留首次出现的完整引用。未提供 `getResult` 的 Toolkit 贡献为空；提供函数时须返回合法结果，空数组表示本次没有交付物。结果函数同步读取已有 state。
-
-`sourceRefs` 是证据定位，不是附件。文件工具在 `view_file_chunk` 的私有回执中记录完整显示的行范围，`cite_source` 只接受该范围内显式选择的引用。引用包含工作区相对路径、起止行与观察版本的 SHA-256，不包含文件正文。运行在 workdir 之外的读取、被截断的单行、以及未被选中的读操作不贡献引用。Toolkit 按当前 delegation 提取选中的引用，成功的 `delegate_capability` 结果才会带出 `sourceRefs`；已有附件与回复格式不变。哈希可用于识别内容变化，但不是能打开旧版本的快照链接。
 
 结果提取在子代理返回后、Capability `finalize` 之前执行。`finalize` 沿用文字 `output` 收尾语义。审核拒绝或取消时，已产生的结果进入执行记录，最终公开引用仍由既有验收选择决定；执行抛出错误或中止时，沿原错误通道结束。
 

@@ -3,7 +3,7 @@ import {
   type StructuredTool,
 } from '@langchain/core/tools';
 import { StateSchema, type AnyStateSchema } from '@langchain/langgraph';
-import type { Deliverable, SourceReference } from '@pinpawo/agent-contracts';
+import type { Deliverable } from '@pinpawo/agent-contracts';
 import { wrapToolCancellation } from './toolCancellation';
 
 import type { ToolReviewPolicy, ToolOperationMetadata, ToolkitReviewGuidance } from '../autoReview/policy';
@@ -160,7 +160,6 @@ export async function filterAvailableToolkits(
 
 export type ToolkitResult = {
   deliverables: readonly Deliverable[];
-  sourceRefs?: readonly SourceReference[];
 };
 
 export type AgentToolkit = {
@@ -172,7 +171,7 @@ export type AgentToolkit = {
   /** Native state fields owned by this Toolkit for each Capability execution. */
   readonly stateSchema?: AnyStateSchema;
   /** Synchronously project this Toolkit's execution state into public results. */
-  readonly getResult?: (state: Readonly<Record<string, unknown>>, scope?: { readonly delegationId: string }) => ToolkitResult;
+  readonly getResult?: (state: Readonly<Record<string, unknown>>) => ToolkitResult;
   readonly availability?: ToolkitAvailabilityCheck;
   readonly reviewGuidance?: ToolkitReviewGuidance;
   /**

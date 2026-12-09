@@ -10,5 +10,6 @@ export const SUBAGENT_GOVERNING_PROMPT = [
   '## Execution result',
   '- Use the available tools as the task requires, and verify results enough to support your conclusions.',
   '- The final reply delivers the result of the current task with its key evidence; if the task is unfinished, state the progress so far, the blockers and what remains.',
+  '- When a finding relies on a file you read, cite the relevant path and line range in your final reply (e.g. RELEASE.md:12–18).',
   '- Write the final reply in the output language the user explicitly asked for; otherwise, in the language of <run_user_request>.',
 ].join('\n');

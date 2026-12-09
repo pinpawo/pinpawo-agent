@@ -1,6 +1,6 @@
 import { AIMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
 import { z } from 'zod';
-import { isDeliverable, type Deliverable } from '@pinpawo/agent-contracts';
+import { isDeliverable, isSourceReference, type Deliverable, type SourceReference } from '@pinpawo/agent-contracts';
 import { getAgentMessageMetadata, setAgentMessageMetadata, type AgentMessageMetadata } from '../messages';
 import { capabilityExecutionSnapshotSchema, delegateCapabilitySchema, type CapabilityExecutionInput } from './runSupervisor/protocol';
 
@@ -10,6 +10,7 @@ const executionResultSchema = z.object({
   status: z.enum(['returned', 'missing_deliverable']),
   reviewDecision: z.enum(['reject', 'cancel']).optional(),
   deliverables: z.array(z.custom<Deliverable>(isDeliverable)).optional(),
+  sourceRefs: z.array(z.custom<SourceReference>(isSourceReference)).optional(),
   delivery: z.object({
     id: z.string().min(1), task: z.string(), text: z.string().refine((text) => text.trim().length > 0),
     scope: z.object({

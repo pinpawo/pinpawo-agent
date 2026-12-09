@@ -22,11 +22,14 @@ import {
   writeFileTool,
 } from './fileTools';
 
+import { citeSourceTool, fileSourceState, sourceReferencesForDelegation } from './sourceReferences';
+
 export const FILES_TOOLKIT_NAME = 'files';
 
 const fileTools = [
   readFileTool,
   viewFileChunkTool,
+  citeSourceTool,
   statPathTool,
   listDirTool,
   validateStructuredFileTool,
@@ -45,6 +48,7 @@ const filesToolkitInstructions = [
   '读取代码、Markdown、JSON、配置等可读文本时优先使用 view_file_chunk；read_file 将 PNG/JPEG/WebP/PDF 原样作为模型附件，需要模型 profile 明确声明对应 image/file 能力；其他文档需先转换。',
   '先用 list_dir 或搜索定位候选，按需逐个 read_file；不递归装入目录，附件会占用上下文。',
   '优先使用语义具体的文件工具：view_file_chunk、read_file、list_dir、stat_path。',
+  '需要给出文档依据时，用 cite_source 选取实际读到的支持行；只引用与结论相关的片段。',
   '编辑已有文件一律使用 apply_patch（每次调用只更新一个已存在文件）；只有新建文件或完全重写整个文件时才用 write_file。',
   '修改文件前先读取现状；修改结构化文件后用 validate_structured_file 验证。',
 ];
@@ -103,6 +107,8 @@ export function createFilesToolkit(): AgentToolkit {
     name: FILES_TOOLKIT_NAME,
     description: '工作区文件的读取、编辑、移动、复制和结构化校验。',
     tools: createFileToolDefinitions().tools,
+    stateSchema: fileSourceState,
+    getResult: (state, scope) => ({ deliverables: [], sourceRefs: scope ? sourceReferencesForDelegation(state, scope.delegationId) : [] }),
     instructions: filesToolkitInstructions.join('\n'),
   });
 }

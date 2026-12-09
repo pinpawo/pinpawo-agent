@@ -5,3 +5,4 @@ export * from './invocation';
 export * from './json';
 export * from './operation';
 export * from './state';
+export * from './sourceReferences';

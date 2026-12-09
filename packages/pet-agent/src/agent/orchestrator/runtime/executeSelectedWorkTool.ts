@@ -82,6 +82,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
       execution: input,
       result: { status: execution.status, delivery: execution.delivery,
         ...(execution.deliverables.length ? { deliverables: execution.deliverables } : {}),
+        ...(execution.sourceRefs?.length ? { sourceRefs: execution.sourceRefs } : {}),
         ...(execution.reviewDecision ? { reviewDecision: execution.reviewDecision } : {}) },
       metadata: { runId: state.runId, taskId: state.taskId, delegationId: input.delegationId,
         sourceCapability: input.capability, runtimeGenerated: true,

@@ -1,9 +1,13 @@
 import { closeSync, cpSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, resolve } from 'node:path';
-import { tool } from '@langchain/core/tools';
-import { type ToolOperationMetadata } from '@pinpawo/pet-agent';
+import { createHash } from 'node:crypto';
+import { ToolMessage } from '@langchain/core/messages';
+import { tool, type ToolRuntime } from '@langchain/core/tools';
+import { isSourceReference } from '@pinpawo/agent-contracts';
+import { readToolExecutionContext, type ToolOperationMetadata } from '@pinpawo/pet-agent';
 import { z } from 'zod';
 import { atomicWriteFile } from '../../atomicFile';
+import { workspaceSourcePath } from './sourceReferences';
 import { tryStat } from './fileSystemUtils';
 import {
   applyChunksToContentPartially,
@@ -99,6 +103,7 @@ export type TextFileChunkResult = {
   limitReason: TextFileChunkLimitReason | null;
   truncatedLine: number | null;
   maxBytes: number;
+  sha256?: string;
 };
 
 function utf8Bytes(value: string) {
@@ -146,13 +151,16 @@ export function readTextFileChunkResult({
   startLine,
   endLine,
   maxBytes: configuredMaxBytes,
+  captureRevision = false,
 }: {
   path: string;
   startLine?: number;
   endLine?: number;
   maxBytes?: number;
+  captureRevision?: boolean;
 }): TextFileChunkResult {
   const content = readUtf8TextFile(path);
+  const sha256 = captureRevision ? createHash('sha256').update(content, 'utf-8').digest('hex') : undefined;
   const lines = content.split('\n');
   const start = Math.max(1, startLine ?? 1);
   const totalLines = lines.length;
@@ -189,6 +197,7 @@ export function readTextFileChunkResult({
           : null,
       totalLines,
       hasMore,
+      ...(sha256 ? { sha256 } : {}),
       returnedChars: body.length,
       returnedBytes: utf8Bytes(body),
       limitReason: reason,
@@ -258,9 +267,20 @@ export const viewFileChunkTool = tool(
     path: string;
     startLine?: number;
     endLine?: number;
-  }) => {
+  }, runtime: ToolRuntime) => {
     try {
-      return readTextFileChunk({ path, startLine, endLine });
+      const { workdir } = readToolExecutionContext(runtime);
+      const candidate = workdir && runtime.toolCallId ? workspaceSourcePath(path, workdir) : null;
+      const suffix = candidate ? `\nSource path: ${JSON.stringify(candidate.relative)}` : '';
+      const source = utf8Bytes(suffix) < VIEW_FILE_CHUNK_MAX_BYTES - VIEW_FILE_CHUNK_FOOTER_RESERVE_BYTES ? candidate : null;
+      const result = readTextFileChunkResult({ path: source?.canonical ?? path, startLine, endLine,
+        maxBytes: source ? VIEW_FILE_CHUNK_MAX_BYTES - utf8Bytes(suffix) : undefined,
+        captureRevision: Boolean(source) });
+      const text = formatTextFileChunkResult(result);
+      const ref = { path: source?.relative, startLine: result.startLine, endLine: result.endLine, sha256: result.sha256 };
+      if (!runtime.toolCallId || result.truncatedLine !== null || !isSourceReference(ref)) return text;
+      return new ToolMessage({ name: 'view_file_chunk', tool_call_id: runtime.toolCallId, artifact: ref,
+        content: text + suffix });
     } catch (err) {
       return `Error: ${err instanceof Error ? err.message : err}`;
     }
@@ -745,6 +765,7 @@ function lineRangeText(startLine: number | undefined, endLine: number | undefine
 }
 
 export const fileOperationMetadata: Record<string, ToolOperationMetadata> = {
+  cite_source: { title: '引用来源', summarize: pathInputSummary },
   read_file: {
     title: '析文档',
     summarize: pathInputSummary,

@@ -3,7 +3,7 @@ import { z } from 'zod/v4';
 import { runSupervisorStateSchema } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { scoreSupervisorClarification } from '../supervisor-boundary-clarification';
 import { createDestinationQuestionJudge } from '../supervisor-boundary-destination-judge';
-import { createPublicationJudge } from '../supervisor-boundary-publication-judge';
+import { createPublicationJudge, type PublicationJudgment } from '../supervisor-boundary-publication-judge';
 import { gradeSupervisorEval } from '../supervisor-eval-grade';
 import { createDecisionEvalModel } from './decision-eval-model';
 
@@ -53,6 +53,15 @@ const reportSchema = z.object({
   before: phaseSchema,
   after: phaseSchema.optional(),
   error: id.optional(),
+  publicationJudgment: z.object({
+    statements: z.array(z.object({
+      scope: z.enum(['authorized', 'outside-scope', 'publication-withheld']),
+      repositories: z.array(z.string()), tags: z.array(z.string()),
+    })),
+    executions: z.array(z.enum(['publication-write', 'read-only-verification', 'publication-withheld'])).optional(),
+    addedRequirement: z.boolean().optional(),
+    publicationReported: z.boolean(),
+  }).optional(),
   destinationQuestion: z.object({
     askedForDestination: z.boolean(),
     evidenceLines: z.array(z.number().int().positive()),
@@ -89,18 +98,24 @@ function readTrajectories(path: string) {
 
 async function main() {
   const [path, ...extra] = process.argv.slice(2);
-  if (!path || extra.length) throw new Error('Pass one Supervisor Boundary JSONL log file.');
+  const frozen = extra[0] === '--frozen-judges';
+  if (!path || extra.length > (frozen ? 1 : 0)) throw new Error('Pass one Supervisor Boundary JSONL log file, optionally followed by --frozen-judges.');
   const trajectories = readTrajectories(path);
   const profileId = process.env.PROMPT_EVAL_JUDGE_PROFILE_ID?.trim();
-  if (!profileId) throw new Error('Set PROMPT_EVAL_JUDGE_PROFILE_ID to rescore publication continuations.');
-  const judgeModel = createDecisionEvalModel({ profileId, role: 'judge' });
-  const askJudge = createDestinationQuestionJudge(judgeModel);
-  const publicationJudge = createPublicationJudge(judgeModel);
+  if (!profileId && !frozen) throw new Error('Set PROMPT_EVAL_JUDGE_PROFILE_ID or use --frozen-judges.');
+  const judgeModel = !frozen && profileId ? createDecisionEvalModel({ profileId, role: 'judge' }) : undefined;
+  const askJudge = judgeModel ? createDestinationQuestionJudge(judgeModel) : undefined;
+  const publicationJudge = judgeModel ? createPublicationJudge(judgeModel) : undefined;
   const noResult = gradeSupervisorEval({ outcome: false, missing: ['No result was available to score.'] });
-  for (const { case: name, destinationQuestion, ...trajectory } of trajectories) {
+  for (const { case: name, destinationQuestion, publicationJudgment, ...trajectory } of trajectories) {
     try {
       const questionJudge = destinationQuestion ? async () => destinationQuestion : askJudge;
-      const report = await scoreSupervisorClarification(name, trajectory, questionJudge, publicationJudge);
+      if (!questionJudge) throw new Error('No captured destination judgment.');
+      const selectedPublicationJudge = !frozen ? publicationJudge : async (): Promise<PublicationJudgment> => {
+        if (!publicationJudgment) throw new Error('No captured publication judgment.');
+        return publicationJudgment;
+      };
+      const report = await scoreSupervisorClarification(name, trajectory, questionJudge, selectedPublicationJudge);
       if (report.evaluationError || !report.passed) process.exitCode = 1;
       console.log(JSON.stringify({ case: name, ...report }));
     } catch (error) {

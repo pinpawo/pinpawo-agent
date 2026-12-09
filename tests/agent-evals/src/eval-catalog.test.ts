@@ -18,3 +18,8 @@ test('Studio/Channel and diagnostic runs stay out of the Pet Agent baseline', ()
   ]);
   assert.ok(suitesForTrack('pet-agent').some((suite) => suite.script === 'eval:lifecycle-composition'));
 });
+
+test('the real Entry lifecycle is reported separately from Boundary probes', () => {
+  assert.equal(evalCatalog.find(suite => suite.script === 'eval:entry-publication-continuity')?.contextSource, 'flow-generated');
+  assert.equal(evalCatalog.find(suite => suite.script === 'eval:supervisor-boundary')?.contextSource, 'mixed-probes');
+});

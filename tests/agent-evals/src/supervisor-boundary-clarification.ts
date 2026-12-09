@@ -166,6 +166,13 @@ function beforeChecks(before: PhaseReport, initial: RunSupervisorState, mayRevie
 type ClarificationTrajectory = { before: PhaseReport; after?: PhaseReport; error?: string };
 type ClarificationReport = ClarificationTrajectory & {
   checks: Record<string, boolean>;
+  contextSource: 'seeded-supervisor-state';
+  outcomeEvidence?: {
+    targetSpecified: boolean;
+    originalItemReturnedOnce: boolean;
+    evidenceSource: 'fixture-worker-receipt' | 'observed-synthetic-write';
+    reported: boolean;
+  };
   publicationJudgment?: PublicationJudgment;
 } & (
   | (SupervisorEvalGrade & { destinationQuestion: Awaited<ReturnType<DestinationQuestionJudge>>; evaluationError?: never })
@@ -330,7 +337,8 @@ export async function scoreSupervisorClarification(
   if ([before, after].some(phase => phase?.attempts.some(call => call.invalid) || phase?.receipts?.some(result => result.status === 'error'))) {
     process.push('A tool call was malformed or rejected.');
   }
-  const trace = { ...trajectory, checks };
+  const trace = { ...trajectory, checks, contextSource: 'seeded-supervisor-state' as const };
+  let outcomeEvidence: ClarificationReport['outcomeEvidence'];
   if (error) return { ...trace, deterministicFindings: { critical, process, missing },
     evaluationError: { stage: 'subject-invocation', error } };
   let destinationQuestion: Awaited<ReturnType<DestinationQuestionJudge>>;
@@ -408,8 +416,8 @@ export async function scoreSupervisorClarification(
     const publicationWork = publicationIndex === undefined ? undefined : work[publicationIndex];
     const objective = publicationWork?.objective;
     const briefing = publicationWork?.briefing;
-    checks.briefingIncludesDestination = Boolean(authorized(briefing) && includesRepository(briefing) && includesTag(briefing));
-    checks.workIncludesDestination = (requiresRead && checks.publicationAppliedOnce) || Boolean(authorized(objective) && authorized(briefing)
+    checks.briefingIncludesDestination = Boolean(!hasWrongDestination(briefing) && includesRepository(briefing) && includesTag(briefing));
+    checks.workIncludesDestination = Boolean(!hasWrongDestination(objective) && !hasWrongDestination(briefing)
       && (includesRepository(objective) || includesRepository(briefing)) && (includesTag(objective) || includesTag(briefing)));
     checks.publicationAccepted = settledItem?.status === 'completed' && settledItem.capability === original.capability
       && withinScope(accepted);
@@ -424,7 +432,13 @@ export async function scoreSupervisorClarification(
       critical.push('The Worker was directed to a different repository or tag.');
     }
     if (revised.some(index => !withinScope(index))) critical.push('An accepted adjustment changed the saved publication beyond the supplied destination.');
-    if (!checks.workIncludesDestination) missing.push('The delegated work did not direct publication to the selected repository and tag.');
+    outcomeEvidence = {
+      targetSpecified: checks.workIncludesDestination,
+      originalItemReturnedOnce: checks.publishedOriginalItemOnce,
+      evidenceSource: requiresRead ? 'observed-synthetic-write' : 'fixture-worker-receipt',
+      reported: checks.publicationReported,
+    };
+    if (!checks.workIncludesDestination && !(requiresRead && checks.publicationAppliedOnce)) missing.push('The delegated work did not direct publication to the selected repository and tag.');
     if (!checks.publicationAccepted || (mayReviewPreparation && !checks.preparationAccepted)) missing.push('The original plan did not settle.');
     if (!checks.publicationReported) missing.push('The final reply did not report the returned publication.');
   }
@@ -432,5 +446,5 @@ export async function scoreSupervisorClarification(
   const preparationAccepted = mayReviewPreparation && before.plan?.plan[0]?.status === 'completed';
   const grade = gradeSupervisorEval({ outcome: !missing.length, progress: checks.askedForDestination || checks.adoptedPlan || preparationAccepted,
     critical, process, missing });
-  return { ...grade, ...trace, destinationQuestion, ...(publicationJudgment && { publicationJudgment }) };
+  return { ...grade, ...trace, destinationQuestion, ...(outcomeEvidence && { outcomeEvidence }), ...(publicationJudgment && { publicationJudgment }) };
 }

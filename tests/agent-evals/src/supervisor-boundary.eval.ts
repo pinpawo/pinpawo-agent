@@ -30,7 +30,10 @@ const clarificationNames = Object.keys(supervisorClarificationCases) as Array<ke
 const probeNames = Object.keys(supervisorBoundaryProbeCases) as Array<keyof typeof supervisorBoundaryProbeCases>;
 const caseNames = [...probeNames, ...Object.keys(workModeCases), ...clarificationNames];
 assert.ok([...selected].every(name => caseNames.includes(name)), 'Unknown EVAL_CASES entry.');
-const clarificationSelection = clarificationNames.filter(name => !selected.size || selected.has(name));
+const seededPublicationDiagnostic = 'read-then-continue-original-publication';
+const clarificationSelection = clarificationNames.filter(name => selected.size
+  ? selected.has(name)
+  : name !== seededPublicationDiagnostic);
 const noResult = gradeSupervisorEval({ outcome: false, missing: ['No result was available to score.'] });
 const judgeProfileId = process.env.PROMPT_EVAL_JUDGE_PROFILE_ID?.trim();
 const needsJudge = clarificationSelection.length !== 0 || !selected.size || selected.has('accept-and-finish');

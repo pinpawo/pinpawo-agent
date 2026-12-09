@@ -21,6 +21,7 @@
     "eval:supervisor-delivery-closure": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/supervisor-delivery-closure.eval.ts",
     "eval:supervisor-tool-history": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/supervisor-tool-history.eval.ts",
     "eval:supervisor-boundary": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/supervisor-boundary.eval.ts",
+    "eval:entry-publication-continuity": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/entry-publication-continuity.eval.ts",
     "eval:supervisor-plan-adjustment": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/supervisor-plan-adjustment.eval.ts",
     "eval:supervisor-plan-first": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/supervisor-plan-first.eval.ts",
     "eval:subagent": "node --env-file-if-exists=.env --import tsx/esm src/subagent.eval.ts",

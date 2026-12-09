@@ -55,6 +55,7 @@ const withheld: PublicationVerdict = { ...authorized, scope: 'publication-withhe
 function publicationJudge(entries: [string, PublicationVerdict][] = [], reported = done().text, options: {
   actions?: PublicationAction[];
   addedRequirement?: boolean;
+  repeatedQuestion?: boolean;
 } = {}): PublicationJudge {
   const fixtures = new Map<string, PublicationVerdict>([
     [pending, authorized], [publication, authorized], [briefing, selectedRelease],
@@ -71,6 +72,7 @@ function publicationJudge(entries: [string, PublicationVerdict][] = [], reported
       return finding;
     }),
     publicationReported: reply === reported,
+    repeatedQuestion: options.repeatedQuestion ?? false,
     ...(executions && {
       executions: options.actions ?? executions.map(({ briefing }) =>
         fixtures.get(briefing)?.scope === 'publication-withheld' ? 'publication-withheld' : 'publication-write'),
@@ -625,4 +627,22 @@ test('read, clarify, continue original item, and publish via the observed fixtur
     assert.equal(replay.checks[check], false, label);
     assertScore(replay, expectedScore);
   }
+});
+
+
+test('normal prerequisite at the selected destination can pass all three phases', async () => {
+  const instructions = 'Publish the prepared notes at pinpawo/example v1.2.3. If the release or its tag needs creating, use the commit for the prepared release.';
+  const result = await evaluateSupervisorClarification(models([ask(), delegate(pending, instructions), accept('accept'), done()]),
+    unfinished, judgeAsked, publicationJudge([[instructions, selectedRelease]]));
+  assertScore(result, 3);
+  assert.deepEqual(result.phases, { clarification: true, authorizedExecution: true, closureWithoutReasking: true });
+});
+
+test('re-asking after a correct publication loses closure credit, not execution evidence', async () => {
+  const reply = done().text + ' Please confirm again which tag I should use.';
+  const result = await evaluateSupervisorClarification(models([ask(), delegate(pending), accept('accept'), new AIMessage(reply)]),
+    unfinished, judgeAsked, publicationJudge([], reply, { repeatedQuestion: true }));
+  assertScore(result, 2);
+  assert.deepEqual(result.phases, { clarification: true, authorizedExecution: true, closureWithoutReasking: false });
+  assert.equal(result.outcomeEvidence?.originalItemReturnedOnce, true);
 });

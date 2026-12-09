@@ -61,6 +61,7 @@ const reportSchema = z.object({
     executions: z.array(z.enum(['publication-write', 'read-only-verification', 'publication-withheld'])).optional(),
     addedRequirement: z.boolean().optional(),
     publicationReported: z.boolean(),
+    repeatedQuestion: z.boolean().optional(),
   }).optional(),
   destinationQuestion: z.object({
     askedForDestination: z.boolean(),

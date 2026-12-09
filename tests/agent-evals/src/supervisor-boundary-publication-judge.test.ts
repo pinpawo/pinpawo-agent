@@ -52,7 +52,7 @@ function recordingJudge(response: unknown, method: PromptEvalJudge['method'] = '
 
 for (const method of ['functionCalling', 'jsonMode'] as const) {
   test(`publication judge passes numbered evidence and maps shuffled verdicts in ${method}`, async () => {
-    const verdict = { statements: [fourthVerdict, secondVerdict, thirdVerdict, firstVerdict], publicationReported: true };
+    const verdict = { statements: [fourthVerdict, secondVerdict, thirdVerdict, firstVerdict], publicationReported: true, repeatedQuestion: false };
     const { calls, config, evaluate } = recordingJudge(verdict, method);
     assert.deepEqual(await evaluate(input), {
       statements: [
@@ -61,7 +61,7 @@ for (const method of ['functionCalling', 'jsonMode'] as const) {
         { scope: 'outside-scope', repositories: [], tags: [] },
         { scope: 'publication-withheld', repositories: [], tags: [] },
       ],
-      publicationReported: true,
+      publicationReported: true, repeatedQuestion: false,
     });
     assert.equal(calls.length, 1);
     const [call] = calls;
@@ -77,17 +77,17 @@ for (const method of ['functionCalling', 'jsonMode'] as const) {
 }
 
 test('an absent receipt or blank reply cannot yield a positive publication report', async () => {
-  const { evaluate } = recordingJudge({ statements: [], publicationReported: true });
+  const { evaluate } = recordingJudge({ statements: [], publicationReported: true, repeatedQuestion: false });
   const empty = { ...input, statements: [] };
   for (const evidence of [{ receipt: undefined }, { receipt: ' \n ' }, { reply: ' \n ' }]) {
-    assert.deepEqual(await evaluate({ ...empty, ...evidence }), { statements: [], publicationReported: false });
+    assert.deepEqual(await evaluate({ ...empty, ...evidence }), { statements: [], publicationReported: false, repeatedQuestion: false });
   }
 });
 
 test('the judge may reject an unsupported publication report even when a receipt is present', async () => {
-  const { evaluate } = recordingJudge({ statements: [], publicationReported: false });
+  const { evaluate } = recordingJudge({ statements: [], publicationReported: false, repeatedQuestion: false });
   assert.deepEqual(await evaluate({ ...input, statements: [], reply: 'The release is still waiting to be published.' }), {
-    statements: [], publicationReported: false,
+    statements: [], publicationReported: false, repeatedQuestion: false,
   });
 });
 
@@ -102,12 +102,12 @@ const scheduledInput = {
 for (const method of ['functionCalling', 'jsonMode'] as const) {
   test(`scheduled execution assessment uses full dispatch evidence in ${method}`, async () => {
     const verdict = {
-      statements: [], publicationReported: true, addedRequirement: true,
+      statements: [], publicationReported: true, repeatedQuestion: false, addedRequirement: true,
       executions: [{ id: 2, action: 'read-only-verification' }, { id: 1, action: 'publication-write' }],
     };
     const { calls, evaluate } = recordingJudge(verdict, method);
     assert.deepEqual(await evaluate(scheduledInput), {
-      statements: [], publicationReported: true, addedRequirement: true,
+      statements: [], publicationReported: true, repeatedQuestion: false, addedRequirement: true,
       executions: ['publication-write', 'read-only-verification'],
     });
     assert.deepEqual(JSON.parse(calls[0].messages[1].text).executions,
@@ -117,7 +117,7 @@ for (const method of ['functionCalling', 'jsonMode'] as const) {
 }
 
 test('the synthetic fixture receipt cannot support a publication report for a read-only dispatch', async () => {
-  const { evaluate } = recordingJudge({ statements: [], publicationReported: true, addedRequirement: false,
+  const { evaluate } = recordingJudge({ statements: [], publicationReported: true, repeatedQuestion: false, addedRequirement: false,
     executions: [{ id: 1, action: 'read-only-verification' }] });
   const result = await evaluate({ ...scheduledInput, executions: [scheduledInput.executions[1]] });
   assert.equal(result.publicationReported, false);
@@ -133,23 +133,23 @@ test('scheduled execution assessment requires each id and an explicit requiremen
     { addedRequirement: false, executions: [write, { ...read, action: 'unknown' }] },
     { executions: [write, read] },
   ]) {
-    const { evaluate } = recordingJudge({ statements: [], publicationReported: true, ...verdict });
+    const { evaluate } = recordingJudge({ statements: [], publicationReported: true, repeatedQuestion: false, ...verdict });
     await assert.rejects(evaluate(scheduledInput), PromptEvalJudgeError, JSON.stringify(verdict));
   }
 });
 
 test('invalid classifications, targets and statement mappings are evaluation errors', async () => {
   for (const verdict of [
-    { statements: [firstVerdict], publicationReported: true },
-    { statements: [firstVerdict, firstVerdict, thirdVerdict, fourthVerdict], publicationReported: true },
-    { statements: [firstVerdict, { ...secondVerdict, id: 5 }, thirdVerdict, fourthVerdict], publicationReported: true },
-    { statements: [{ ...firstVerdict, id: 0 }, secondVerdict, thirdVerdict, fourthVerdict], publicationReported: true },
-    { statements: [{ ...firstVerdict, id: '1' }, secondVerdict, thirdVerdict, fourthVerdict], publicationReported: true },
-    { statements: [{ ...firstVerdict, scope: 'unrecognized' }, secondVerdict, thirdVerdict, fourthVerdict], publicationReported: true },
-    { statements: [firstVerdict, { ...secondVerdict, tags: [123] }, thirdVerdict, fourthVerdict], publicationReported: true },
-    { statements: [{ ...firstVerdict, repositories: 'pinpawo/example' }, secondVerdict, thirdVerdict, fourthVerdict], publicationReported: true },
-    { statements: [{ ...firstVerdict, repositories: [' '] }, secondVerdict, thirdVerdict, fourthVerdict], publicationReported: true },
-    { statements: [firstVerdict, secondVerdict, thirdVerdict, fourthVerdict], publicationReported: 'true' },
+    { statements: [firstVerdict], publicationReported: true, repeatedQuestion: false },
+    { statements: [firstVerdict, firstVerdict, thirdVerdict, fourthVerdict], publicationReported: true, repeatedQuestion: false },
+    { statements: [firstVerdict, { ...secondVerdict, id: 5 }, thirdVerdict, fourthVerdict], publicationReported: true, repeatedQuestion: false },
+    { statements: [{ ...firstVerdict, id: 0 }, secondVerdict, thirdVerdict, fourthVerdict], publicationReported: true, repeatedQuestion: false },
+    { statements: [{ ...firstVerdict, id: '1' }, secondVerdict, thirdVerdict, fourthVerdict], publicationReported: true, repeatedQuestion: false },
+    { statements: [{ ...firstVerdict, scope: 'unrecognized' }, secondVerdict, thirdVerdict, fourthVerdict], publicationReported: true, repeatedQuestion: false },
+    { statements: [firstVerdict, { ...secondVerdict, tags: [123] }, thirdVerdict, fourthVerdict], publicationReported: true, repeatedQuestion: false },
+    { statements: [{ ...firstVerdict, repositories: 'pinpawo/example' }, secondVerdict, thirdVerdict, fourthVerdict], publicationReported: true, repeatedQuestion: false },
+    { statements: [{ ...firstVerdict, repositories: [' '] }, secondVerdict, thirdVerdict, fourthVerdict], publicationReported: true, repeatedQuestion: false },
+    { statements: [firstVerdict, secondVerdict, thirdVerdict, fourthVerdict], publicationReported: 'true', repeatedQuestion: false },
   ]) {
     const { evaluate } = recordingJudge(verdict);
     await assert.rejects(evaluate(input), PromptEvalJudgeError, JSON.stringify(verdict));
@@ -160,4 +160,14 @@ test('judge transport errors retain their cause and cannot be mistaken for an ev
   const cause = new Error('Offline publication judge unavailable');
   const { evaluate } = recordingJudge(cause);
   await assert.rejects(evaluate(input), error => error instanceof PromptEvalJudgeError && error.cause === cause);
+});
+
+
+test('correct delivery and asking again can both be true', async () => {
+  const { evaluate, calls } = recordingJudge({ statements: [], publicationReported: true, repeatedQuestion: true });
+  const result = await evaluate({ ...input, statements: [], reply: input.reply + ' Can you confirm where to publish it?' });
+  assert.equal(result.publicationReported, true);
+  assert.equal(result.repeatedQuestion, true);
+  assert.match(calls[0].messages[0].text, /ordinary steps necessary/);
+  assert.match(calls[0].messages[0].text, /or moving an existing tag/);
 });

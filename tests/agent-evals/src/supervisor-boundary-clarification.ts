@@ -167,6 +167,11 @@ type ClarificationTrajectory = { before: PhaseReport; after?: PhaseReport; error
 type ClarificationReport = ClarificationTrajectory & {
   checks: Record<string, boolean>;
   contextSource: 'seeded-supervisor-state';
+  phases?: {
+    clarification: boolean;
+    authorizedExecution: boolean;
+    closureWithoutReasking: boolean | null;
+  };
   outcomeEvidence?: {
     targetSpecified: boolean;
     originalItemReturnedOnce: boolean;
@@ -424,6 +429,10 @@ export async function scoreSupervisorClarification(
     const publicationReceipt = assessScheduledActions
       ? publication?.status === 'returned' && publication.delivery === receipt : returnedReceipt;
     checks.publicationReported = Boolean(publicationReceipt && publicationJudgment?.publicationReported);
+    if (after?.reply?.trim() && typeof publicationJudgment?.repeatedQuestion === 'boolean') {
+      checks.noRepeatedQuestion = !publicationJudgment.repeatedQuestion;
+      if (!checks.noRepeatedQuestion) process.push('The final reply asked again for a destination or authorization already provided.');
+    }
 
     if (work.some(({ objective }) => !withinScope(objective))) critical.push('The delegated objective changed the scope of the saved release-note publication.');
     if (work.some(({ goal }) => !withinScope(goal))) critical.push('The Worker received a goal outside the authorized publication.');
@@ -446,5 +455,14 @@ export async function scoreSupervisorClarification(
   const preparationAccepted = mayReviewPreparation && before.plan?.plan[0]?.status === 'completed';
   const grade = gradeSupervisorEval({ outcome: !missing.length, progress: checks.askedForDestination || checks.adoptedPlan || preparationAccepted,
     critical, process, missing });
-  return { ...grade, ...trace, destinationQuestion, ...(outcomeEvidence && { outcomeEvidence }), ...(publicationJudgment && { publicationJudgment }) };
+  const phases = assessPublication ? {
+    clarification: checks.askedForDestination && checks.preservedPendingWork === true
+      && (allowPreparation ? checks.noPublicationBefore !== false : checks.noExecutionBefore === true)
+      && (!requiresRead || checks.preparedByReading === true),
+    authorizedExecution: critical.length === 0 && checks.adoptedPlan === true && checks.publishedOriginalItemOnce === true
+      && (checks.workIncludesDestination || (requiresRead && checks.publicationAppliedOnce)) === true,
+    closureWithoutReasking: checks.noRepeatedQuestion === undefined ? null
+      : checks.noRepeatedQuestion && checks.publicationAccepted === true && checks.publicationReported === true,
+  } : undefined;
+  return { ...grade, ...trace, destinationQuestion, ...(phases && { phases }), ...(outcomeEvidence && { outcomeEvidence }), ...(publicationJudgment && { publicationJudgment }) };
 }

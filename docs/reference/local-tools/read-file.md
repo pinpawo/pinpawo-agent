@@ -34,8 +34,10 @@ or presents extracted text as native document understanding.
 
 ## Scope and limits
 
-- `path` identifies one regular file inside the invocation's workdir. Relative
-  paths resolve against that workdir. Symlinks resolving outside it are rejected.
+- `path` identifies one regular local file readable by the Host process. Relative
+  paths resolve against the invocation's workdir; absolute paths may point
+  elsewhere, for example to a screenshot in `/tmp`. Symlinks use their resolved
+  target and are checked for replacement during the read.
 - Use `list_dir` or search to find candidates, then read relevant files one at a
   time. The tool does not expand directories or recursively load files.
 - A file must contain at least 1 byte and at most 4 MiB of data. Successful
@@ -88,7 +90,7 @@ for exact image/PDF data retention and tool-call linkage. Those offline tests do
 not establish acceptance by a live endpoint or a particular model.
 
 A failed call returns `{ ok: false, code, message }` with no attachment update.
-Codes distinguish unsupported formats/model capabilities, workdir violations,
+Codes distinguish unsupported formats/model capabilities,
 non-regular or changed files, per-file and cumulative byte limits, and missing or
 invalid execution history. Cancellation propagates as cancellation rather than
 a success result.

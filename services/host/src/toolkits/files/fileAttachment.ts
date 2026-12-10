@@ -154,7 +154,7 @@ export const readFileTool = tool(
   },
   {
     name: 'read_file',
-    description: '将一个本地 PNG、JPEG、WebP 或 PDF 文件原样作为标准 message 附件直接给模型，不解析、不截断。图片需要模型 profile 声明 image，PDF 需要明确声明 file 且 endpoint 支持原生 PDF；file 不表示任意文件格式。单文件最多 4 MiB，read_file 历史累计最多 8 MiB，并发调用均分剩余字节额度；字节限制不保证模型 token 或 PDF 页数限制。普通 UTF-8 文本使用 view_file_chunk；Word、表格、音视频等先用合适工具转换。先用 list_dir 定位候选，再按需逐个读取，不接受目录或自动递归加载。',
-    schema: z.object({ path: z.string().min(1).describe('单个本地文件的绝对路径（可在 workdir 外），或相对于 workdir 的路径') }),
+    description: 'Attach one local PNG, JPEG, WebP, or PDF to the model without parsing or truncating it. The model profile must declare image input for images, or file input and endpoint support for native PDFs. Limit: 4 MiB per file and 8 MiB across retained read_file history; parallel calls share the remaining budget equally. The provider may also apply token or PDF page limits. Use view_file_chunk for UTF-8 text and convert unsupported formats first. Use list_dir if you need to find a file; directories are not attachments.',
+    schema: z.object({ path: z.string().min(1).describe('Path to one local file: absolute (can be outside the workdir) or relative to the workdir.') }),
   },
 );

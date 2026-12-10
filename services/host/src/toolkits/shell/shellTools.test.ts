@@ -327,6 +327,11 @@ test('inspect_shell executes allowlisted queries and defers unfamiliar or comple
   const inspect = createInspectShellTool(shell);
   assert.match(String(await inspect.invoke({ command: 'nc -vz -w 5 example.com 443' }, inSession)), /run_shell/);
   await inspect.invoke({ command: "jq '.events | map(.type)' state.json | head" }, inSession);
+  const linkCheck = "echo '=== DIFF ===' && git diff -- wiki/index.md && grep -o 'link' wiki/index.md | sed 's/[][]//g'";
+  assert.equal(await inspect.invoke({ command: linkCheck }, inSession), 'ok');
+  const warning = String(await inspect.invoke({ command: 'echo $HOME' }, inSession));
+  assert.match(warning, /^Warning: inspect_shell 未执行/);
+  assert.match(warning, /run_shell/);
   const control = 'if test -f package.json; then cat package.json; else ls; fi';
   assert.match(String(await inspect.invoke({ command: control }, inSession)), /run_shell/);
   for (const command of ['ls; rm file', 'ls && kill -9 123', 'if true; then rm file; fi',
@@ -335,5 +340,5 @@ test('inspect_shell executes allowlisted queries and defers unfamiliar or comple
   }
   assert.match(String(await inspect.invoke({ command: 'git reset --hard' }, inSession)), /git 写操作改用 run_shell/);
   assert.match(String(await inspect.invoke({ command: 'gh pr merge 1 --squash' }, inSession)), /GitHub 写操作改用 run_shell/);
-  assert.deepEqual(commands, ["jq '.events | map(.type)' state.json | head"]);
+  assert.deepEqual(commands, ["jq '.events | map(.type)' state.json | head", linkCheck]);
 });

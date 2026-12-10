@@ -25,7 +25,7 @@ const READS = new Set(['cat', 'head', 'tail', 'wc', 'ls', 'pwd', 'stat', 'file',
 // These tools have executable/output options. Only the ordinary query forms bypass review.
 const FLAGS: Record<string, RegExp> = {
   file: /^(?:--(?:help|version|mime|mime-type|mime-encoding|brief|dereference)|-[bhiLNz0]+)$/,
-  rg: /^(?:--(?:files|hidden|no-ignore|no-heading|heading|line-number|ignore-case|fixed-strings|count|files-with-matches|files-without-match|glob|type|type-add|context|before-context|after-context|color|sort|stats|max-count|max-depth|no-messages|multiline|pcre2)(?:=.*)?|-[nilLoSsvwFxzUPcHgABCemtf0-9]+)$/,
+  rg: /^(?:--(?:files|hidden|no-ignore|no-heading|heading|line-number|ignore-case|fixed-strings|count|files-with-matches|files-without-match|glob|type|type-add|context|before-context|after-context|color|sort|stats|max-count|max-depth|max-columns|json|trim|no-messages|multiline|pcre2)(?:=.*)?|-[nilLoSsvwFxzUPcHgABCemtf0-9]+)$/,
   grep: /^(?:--(?:color|include|exclude|exclude-dir)(?:=.*)?|-[nrilLEFvwxcsHhoABCe0-9]+)$/,
   jq: /^(?:--(?:arg|argjson|slurpfile|rawfile|raw-output|compact-output|null-input|slurp|raw-input|exit-status|sort-keys|monochrome-output)|-[rscnRejSMC]+)$/,
   sort: /^(?:--(?:numeric-sort|reverse|unique|key|field-separator)(?:=.*)?|-[nruhkVt]+)$/,
@@ -42,9 +42,17 @@ function checkCommand(words: string[]): Refusal | undefined {
   if (name === 'git') { const reason = gitWriteReason(args); return reason ? { reason, redirect: GIT_TOOLS } : undefined; }
   if (name === 'gh') { const reason = ghWriteReason(args); return reason ? { reason, redirect: GH_TOOLS } : undefined; }
   if (name === 'sed') {
-    // No e/w/r extensions, script files or in-place editing. Keep the common range-print query.
-    return args[0] === '-n' && /^\d+(?:,\d+|,\$)?p$/.test(args[1] ?? '')
-      && args.slice(2).every(arg => !arg.startsWith('-')) ? undefined : refuse();
+    const script = args[0] ?? '';
+    // A single substitution with no execution or write flags. Anything more
+    // complex, including general sed scripts, is still reviewed.
+    const substitution = /^s\/(?:\\[^\r\n;]|[^/\\;\x00-\x1f])+\/(?:\\[^\r\n;]|[^/\\;\x00-\x1f])*\/g?$/.test(script);
+    const address = args[1] ?? '';
+    const print = script === '-n' && (
+      /^\d+(?:,\d+|,\$)?p$/.test(address)
+      || /^\/(?:\\[^\r\n;]|[^/\\;\x00-\x1f])+\/p$/.test(address)
+    );
+    return (substitution || print)
+      && args.slice(print ? 2 : 1).every(arg => !arg.startsWith('-') && !/[*?\[\]{}]/.test(arg)) ? undefined : refuse();
   }
   if (name === 'find') {
     const allowed = new Set(['-name', '-iname', '-path', '-ipath', '-type', '-maxdepth', '-mindepth',

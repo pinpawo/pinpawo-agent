@@ -3,7 +3,7 @@ import { operationBlockToText, renderOperationBlock, type AgentOperationEntry } 
 import { truncateTerminalLine } from '../text/terminalText';
 import { tuiText } from '../i18n/text';
 
-export type OperationDisplayTone = 'default' | 'muted' | 'added' | 'removed';
+export type OperationDisplayTone = 'default' | 'muted' | 'added' | 'removed' | 'warning';
 
 export type OperationDisplayLine = {
   text: string;
@@ -192,7 +192,9 @@ function buildOperationOutputLines(
   // Successful operations are one-line receipts. PageUp retains their full
   // output; patches keep their existing bounded diff above this section.
   const isError = entry.phase === 'failed' || hasReturnedError(entry);
-  if (entry.phase === 'completed' && !isError) return [];
+  const returned = entry.raw?.output;
+  const isWarning = typeof returned === 'string' && /^Warning:/i.test(returned.trimStart());
+  if (entry.phase === 'completed' && !isError && !isWarning) return [];
   const raw = isError
     ? entry.raw?.error ?? entry.raw?.output
     : entry.raw?.output;
@@ -207,7 +209,7 @@ function buildOperationOutputLines(
   const budget = OPERATION_OUTPUT_MAX_LINES;
   const visible = lines.slice(0, budget);
   const hidden = lines.length - visible.length;
-  const tone: OperationDisplayTone = isError ? 'removed' : 'muted';
+  const tone: OperationDisplayTone = isError ? 'removed' : isWarning ? 'warning' : 'muted';
   const output = visible.map((line, index) => ({
     text: sanitizeLine(`${index === 0 ? '  ⎿ ' : '    '}${line}`, width),
     tone,

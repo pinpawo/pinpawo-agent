@@ -875,6 +875,8 @@ function lineStyle(line: TimelineDisplayLine): {
       return { fg: '#7fcf9b' };
     case 'operation-completed':
       return { fg: '#a8b6c5' };
+    case 'warning':
+      return { fg: '#d7af5f' };
     case 'system':
     case 'subagent':
     case 'operation-interrupted':

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, realpath, stat } from 'node:fs/promises';
-import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, isAbsolute, resolve } from 'node:path';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command } from '@langchain/langgraph';
@@ -14,11 +14,6 @@ export const MAX_FILE_ATTACHMENT_TOTAL_BYTES = 8 * 1024 * 1024;
 
 class AttachmentError extends Error {
   constructor(readonly code: string, message: string) { super(message); }
-}
-
-function inside(root: string, target: string) {
-  const path = relative(root, target);
-  return path === '' || (path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path));
 }
 
 function detectMimeType(bytes: Buffer): SupportedLocalImageMimeType | 'application/pdf' {
@@ -51,15 +46,11 @@ function attachmentByteAllowance(history: BaseMessage[], toolCallId: string): nu
   return Math.max(0, Math.floor((MAX_FILE_ATTACHMENT_TOTAL_BYTES - usedBytes) / parallelCalls));
 }
 
-/** Bounded read of one regular, workdir-confined file; never recurse or follow a final symlink. */
+/** Bounded read of one resolved regular file; never recurse or follow a replacement symlink. */
 async function readAttachment(path: string, workdir: string, byteAllowance: number, signal?: AbortSignal) {
   signal?.throwIfAborted();
-  const root = await realpath(workdir);
-  const requested = resolve(workdir, path);
+  const requested = isAbsolute(path) ? path : resolve(workdir, path);
   const target = await realpath(requested);
-  if (!inside(root, target)) {
-    throw new AttachmentError('outside_workdir', 'The file must be inside the current workdir, including after resolving symlinks. Copy an authorized source into the workdir first.');
-  }
   const expected = await stat(target);
   if (!expected.isFile()) {
     throw new AttachmentError('not_regular_file', 'Choose one regular file. Use list_dir to inspect a directory, then read only relevant files individually.');
@@ -71,10 +62,8 @@ async function readAttachment(path: string, workdir: string, byteAllowance: numb
       throw new AttachmentError('file_changed', 'The file was replaced while being opened. Retry after filesystem changes finish.');
     }
     const verifyIdentity = async () => {
-      const [currentRoot, currentTarget, currentStat] = await Promise.all([
-        realpath(workdir), realpath(requested), stat(target),
-      ]);
-      if (currentRoot !== root || currentTarget !== target || !inside(currentRoot, currentTarget)
+      const [currentTarget, currentStat] = await Promise.all([realpath(requested), stat(target)]);
+      if (currentTarget !== target
         || currentStat.dev !== before.dev || currentStat.ino !== before.ino) {
         throw new AttachmentError('file_changed', 'The file path changed while being opened or read. Retry after filesystem changes finish.');
       }
@@ -165,7 +154,7 @@ export const readFileTool = tool(
   },
   {
     name: 'read_file',
-    description: '将一个 workdir 内的本地 PNG、JPEG、WebP 或 PDF 文件原样作为标准 message 附件直接给模型，不解析、不截断。图片需要模型 profile 声明 image，PDF 需要明确声明 file 且 endpoint 支持原生 PDF；file 不表示任意文件格式。单文件最多 4 MiB，read_file 历史累计最多 8 MiB，并发调用均分剩余字节额度；字节限制不保证模型 token 或 PDF 页数限制。普通 UTF-8 文本使用 view_file_chunk；Word、表格、音视频等先用合适工具转换。先用 list_dir 定位候选，再按需逐个读取，不接受目录或自动递归加载。',
-    schema: z.object({ path: z.string().min(1).describe('workdir 内单个文件的相对或绝对路径') }),
+    description: '将一个本地 PNG、JPEG、WebP 或 PDF 文件原样作为标准 message 附件直接给模型，不解析、不截断。图片需要模型 profile 声明 image，PDF 需要明确声明 file 且 endpoint 支持原生 PDF；file 不表示任意文件格式。单文件最多 4 MiB，read_file 历史累计最多 8 MiB，并发调用均分剩余字节额度；字节限制不保证模型 token 或 PDF 页数限制。普通 UTF-8 文本使用 view_file_chunk；Word、表格、音视频等先用合适工具转换。先用 list_dir 定位候选，再按需逐个读取，不接受目录或自动递归加载。',
+    schema: z.object({ path: z.string().min(1).describe('单个本地文件的绝对路径（可在 workdir 外），或相对于 workdir 的路径') }),
   },
 );

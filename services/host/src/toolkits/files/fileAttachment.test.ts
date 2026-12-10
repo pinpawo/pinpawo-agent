@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import fs, { mkdtemp, mkdir, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import fs, { mkdtemp, mkdir, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { ChatPromptValue } from '@langchain/core/prompt_values';
@@ -105,23 +105,40 @@ test('profiles must declare each attachment modality; no file payload is emitted
   assert.equal(failure(await attach(root, 'document.pdf', undefined, { modelInputModalities: undefined })).code, 'unsupported_model_input');
 });
 
-test('unsupported/renamed formats, text, directories, missing files and outside symlinks fail explicitly', async (t) => {
+test('unsupported/renamed formats, text, directories and missing files fail explicitly', async (t) => {
   const root = await fixture(t);
   await mkdir(resolve(root, 'directory'));
   await writeFile(resolve(root, 'renamed.pdf'), Buffer.from('PK\x03\x04 Office zip data'));
   await writeFile(resolve(root, 'note.txt'), 'UTF-8 text');
-  const outside = await mkdtemp(resolve(tmpdir(), 'pinpawo-outside-'));
-  t.after(() => rm(outside, { recursive: true, force: true }));
-  await writeFile(resolve(outside, 'image.png'), fixtures['image.png']);
-  await symlink(outside, resolve(root, 'external'));
   for (const name of ['renamed.pdf', 'note.txt']) {
     assert.equal(failure(await attach(root, name)).code, 'unsupported_format');
   }
   assert.match(failure(await attach(root, 'note.txt')).message, /view_file_chunk/);
   assert.equal(failure(await attach(root, 'directory')).code, 'not_regular_file');
   assert.equal(failure(await attach(root, 'missing.pdf')).code, 'file_read_failed');
-  assert.equal(failure(await attach(root, 'external/image.png')).code, 'outside_workdir');
-  assert.equal(failure(await attach(root, resolve(outside, 'image.png'))).code, 'outside_workdir');
+});
+
+test('absolute paths, relative traversal and stable symlinks can read regular files outside workdir', async (t) => {
+  const root = await fixture(t);
+  const outside = await fixture(t);
+  const screenshot = resolve(outside, 'image.png');
+  const canonicalScreenshot = await realpath(screenshot);
+  await symlink(outside, resolve(root, 'external'));
+  for (const path of [screenshot, relative(root, screenshot), 'external/image.png']) {
+    const [receipt, attachment] = messages(await attach(root, path));
+    assert.equal(JSON.parse(String(receipt?.content)).path, canonicalScreenshot);
+    assert.equal(attachment?.contentBlocks[1]?.data, fixtures['image.png'].toString('base64'));
+  }
+});
+
+test('an absolute path does not depend on the workdir still existing', async (t) => {
+  const outside = await fixture(t);
+  const workdir = resolve(outside, 'missing-workdir');
+  const screenshot = resolve(outside, 'image.png');
+  const [receipt, attachment] = messages(await attach(workdir, screenshot));
+  assert.equal(JSON.parse(String(receipt?.content)).path, await realpath(screenshot));
+  assert.equal(attachment?.contentBlocks[1]?.data, fixtures['image.png'].toString('base64'));
+  assert.equal(failure(await attach(workdir, 'image.png')).code, 'file_read_failed');
 });
 
 test('attachment limits reject empty and oversized files without truncation or invented token estimates', async (t) => {
@@ -166,42 +183,51 @@ test('byte allowance counts successful read_file receipts only and rejects inval
   assert.equal(Buffer.byteLength(String(attachment.contentBlocks[1]?.data), 'base64'), MAX_FILE_ATTACHMENT_BYTES);
 });
 
-test('workdir scoping, native graph command and streaming expose the attachment to the next model call', async (t) => {
-  const root = await fixture(t);
-  const calls: BaseMessage[][] = [];
-  class Model extends BaseChatModel {
-    _llmType() { return 'file-attachment-fixture'; }
-    bindTools() { return this; }
-    async _generate(input: BaseMessage[]) {
-      calls.push(input);
-      const message = calls.length === 1 ? new AIMessage({ content: '', tool_calls: [{ id: 'read-1', name: 'read_file', args: { path: 'document.pdf' } }] }) : new AIMessage('inspected attachment');
-      return { generations: [{ message, text: message.text }] };
+for (const kind of ['file', 'image'] as const) {
+  test(`wrapped read_file delivers ${kind === 'image' ? 'an out-of-workdir temp screenshot' : 'a relative PDF'} to the next model call`, async (t) => {
+    const root = await fixture(t);
+    const expected = fixtures[kind === 'image' ? 'image.png' : 'document.pdf'];
+    let path = 'document.pdf';
+    if (kind === 'image') {
+      const outside = await fixture(t);
+      path = resolve(outside, 'v10_home.png');
+      await writeFile(path, expected);
     }
-  }
-  let output: string | null = null;
-  const graph = new StateGraph(MessagesAnnotation)
-    .addNode('inspect', async (state, runnableConfig) => {
-      const result = await createSubagent({ model: new Model({}),
-        tools: [createFilesToolkit().tools.find(definition => definition.tool.name === 'read_file')!.tool],
-        messages: state.messages, promptSections: [], maxIterations: 4, middleware: [toolProtocolMiddleware],
-        contextWindowTokens: 128_000, generationReserveTokens: 4_000,
-        runtimeContext: config(root).context, runnableConfig,
-      });
-      output = result.output;
-      return { messages: result.messages };
-    })
-    .addEdge(START, 'inspect').addEdge('inspect', END).compile();
-  const stream = await graph.streamEvents({ messages: [new HumanMessage('Inspect the PDF')] }, { version: 'v3' });
-  let events = 0;
-  for await (const _event of stream) events++;
-  await stream.output;
-  assert.ok(events > 0);
-  assert.equal(output, 'inspected attachment');
-  assert.equal(calls.length, 2);
-  const file = calls[1]!.find(message => HumanMessage.isInstance(message) && message.contentBlocks.some(block => block.type === 'file'));
-  assert.equal(file?.contentBlocks.find(block => block.type === 'file')?.data, fixtures['document.pdf'].toString('base64'));
-  assert.ok(calls[1]!.some(message => ToolMessage.isInstance(message) && message.tool_call_id === 'read-1'));
-});
+    const calls: BaseMessage[][] = [];
+    class Model extends BaseChatModel {
+      _llmType() { return 'file-attachment-fixture'; }
+      bindTools() { return this; }
+      async _generate(input: BaseMessage[]) {
+        calls.push(input);
+        const message = calls.length === 1 ? new AIMessage({ content: '', tool_calls: [{ id: 'read-1', name: 'read_file', args: { path } }] }) : new AIMessage('inspected attachment');
+        return { generations: [{ message, text: message.text }] };
+      }
+    }
+    let output: string | null = null;
+    const graph = new StateGraph(MessagesAnnotation)
+      .addNode('inspect', async (state, runnableConfig) => {
+        const result = await createSubagent({ model: new Model({}),
+          tools: [createFilesToolkit().tools.find(definition => definition.tool.name === 'read_file')!.tool],
+          messages: state.messages, promptSections: [], maxIterations: 4, middleware: [toolProtocolMiddleware],
+          contextWindowTokens: 128_000, generationReserveTokens: 4_000,
+          runtimeContext: config(root).context, runnableConfig,
+        });
+        output = result.output;
+        return { messages: result.messages };
+      })
+      .addEdge(START, 'inspect').addEdge('inspect', END).compile();
+    const stream = await graph.streamEvents({ messages: [new HumanMessage('Inspect this file')] }, { version: 'v3' });
+    let events = 0;
+    for await (const _event of stream) events++;
+    await stream.output;
+    assert.ok(events > 0);
+    assert.equal(output, 'inspected attachment');
+    assert.equal(calls.length, 2);
+    const file = calls[1]!.find(message => HumanMessage.isInstance(message) && message.contentBlocks.some(block => block.type === kind));
+    assert.equal(file?.contentBlocks.find(block => block.type === kind)?.data, expected.toString('base64'));
+    assert.ok(calls[1]!.some(message => ToolMessage.isInstance(message) && message.tool_call_id === 'read-1'));
+  });
+}
 
 test('cancellation never reports a successful attachment', async (t) => {
   const root = await fixture(t);
@@ -224,8 +250,9 @@ test('descriptor identity rejects an ancestor symlink swap even after the origin
   await writeFile(resolve(outside, 'document.pdf'), '%PDF-1.4\nOUTSIDE');
   const originalOpen = fs.open;
   let swapped = false;
+  const canonicalTarget = await realpath(target);
   fs.open = (async (...args: Parameters<typeof fs.open>) => {
-    if (String(args[0]) !== target || swapped) return originalOpen(...args);
+    if (String(args[0]) !== canonicalTarget || swapped) return originalOpen(...args);
     swapped = true;
     await fs.rename(directory, backup);
     await symlink(outside, directory);

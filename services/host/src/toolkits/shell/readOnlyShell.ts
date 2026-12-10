@@ -25,7 +25,7 @@ const READS = new Set(['cat', 'head', 'tail', 'wc', 'ls', 'pwd', 'stat', 'file',
 // These tools have executable/output options. Only the ordinary query forms bypass review.
 const FLAGS: Record<string, RegExp> = {
   file: /^(?:--(?:help|version|mime|mime-type|mime-encoding|brief|dereference)|-[bhiLNz0]+)$/,
-  rg: /^(?:--(?:files|hidden|no-ignore|no-heading|heading|line-number|ignore-case|fixed-strings|count|files-with-matches|files-without-match|glob|type|type-add|context|before-context|after-context|color|sort|stats|max-count|max-depth|no-messages|multiline|pcre2)(?:=.*)?|-[nilLoSsvwFxzUPcHgABCemtf0-9]+)$/,
+  rg: /^(?:--(?:files|hidden|no-ignore|no-heading|heading|line-number|ignore-case|fixed-strings|count|files-with-matches|files-without-match|glob|type|type-add|context|before-context|after-context|color|sort|stats|max-count|max-depth|max-columns|json|trim|no-messages|multiline|pcre2)(?:=.*)?|-[nilLoSsvwFxzUPcHgABCemtf0-9]+)$/,
   grep: /^(?:--(?:color|include|exclude|exclude-dir)(?:=.*)?|-[nrilLEFvwxcsHhoABCe0-9]+)$/,
   jq: /^(?:--(?:arg|argjson|slurpfile|rawfile|raw-output|compact-output|null-input|slurp|raw-input|exit-status|sort-keys|monochrome-output)|-[rscnRejSMC]+)$/,
   sort: /^(?:--(?:numeric-sort|reverse|unique|key|field-separator)(?:=.*)?|-[nruhkVt]+)$/,
@@ -46,9 +46,13 @@ function checkCommand(words: string[]): Refusal | undefined {
     // A single substitution with no execution or write flags. Anything more
     // complex, including general sed scripts, is still reviewed.
     const substitution = /^s\/(?:\\[^\r\n;]|[^/\\;\x00-\x1f])+\/(?:\\[^\r\n;]|[^/\\;\x00-\x1f])*\/g?$/.test(script);
-    const rangePrint = script === '-n' && /^\d+(?:,\d+|,\$)?p$/.test(args[1] ?? '');
-    return (substitution || rangePrint)
-      && args.slice(rangePrint ? 2 : 1).every(arg => !arg.startsWith('-') && !/[*?\[\]{}]/.test(arg)) ? undefined : refuse();
+    const address = args[1] ?? '';
+    const print = script === '-n' && (
+      /^\d+(?:,\d+|,\$)?p$/.test(address)
+      || /^\/(?:\\[^\r\n;]|[^/\\;\x00-\x1f])+\/p$/.test(address)
+    );
+    return (substitution || print)
+      && args.slice(print ? 2 : 1).every(arg => !arg.startsWith('-') && !/[*?\[\]{}]/.test(arg)) ? undefined : refuse();
   }
   if (name === 'find') {
     const allowed = new Set(['-name', '-iname', '-path', '-ipath', '-type', '-maxdepth', '-mindepth',

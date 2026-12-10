@@ -146,7 +146,7 @@ export function createRunShellTool(
       if (variant) {
         const verdict = variant.admit(shellAction.command);
         if (!verdict.allowed) {
-          return `Error: ${variant.name} 不执行该命令（${verdict.reason}）。${verdict.redirect}`;
+          return `Warning: ${variant.name} 未执行该命令（${verdict.reason}）。${verdict.redirect}`;
         }
       }
 

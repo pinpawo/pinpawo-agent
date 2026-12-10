@@ -23,6 +23,7 @@ export type TimelineDisplayLine = {
     | 'assistant-label'
     | 'muted'
     | 'removed'
+    | 'warning'
     | 'subagent'
     | 'system'
     | 'tool-call'
@@ -119,7 +120,7 @@ export function buildTimelineDisplayLines(
           }
         : {
             text: line.text,
-            tone: line.tone === 'added' || line.tone === 'removed'
+            tone: line.tone === 'added' || line.tone === 'removed' || line.tone === 'warning'
               ? line.tone
               : 'muted',
           }

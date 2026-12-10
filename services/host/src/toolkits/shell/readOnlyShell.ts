@@ -42,9 +42,13 @@ function checkCommand(words: string[]): Refusal | undefined {
   if (name === 'git') { const reason = gitWriteReason(args); return reason ? { reason, redirect: GIT_TOOLS } : undefined; }
   if (name === 'gh') { const reason = ghWriteReason(args); return reason ? { reason, redirect: GH_TOOLS } : undefined; }
   if (name === 'sed') {
-    // No e/w/r extensions, script files or in-place editing. Keep the common range-print query.
-    return args[0] === '-n' && /^\d+(?:,\d+|,\$)?p$/.test(args[1] ?? '')
-      && args.slice(2).every(arg => !arg.startsWith('-')) ? undefined : refuse();
+    const script = args[0] ?? '';
+    // A single substitution with no execution or write flags. Anything more
+    // complex, including general sed scripts, is still reviewed.
+    const substitution = /^s\/(?:\\[^\r\n;]|[^/\\;\x00-\x1f])+\/(?:\\[^\r\n;]|[^/\\;\x00-\x1f])*\/g?$/.test(script);
+    const rangePrint = script === '-n' && /^\d+(?:,\d+|,\$)?p$/.test(args[1] ?? '');
+    return (substitution || rangePrint)
+      && args.slice(rangePrint ? 2 : 1).every(arg => !arg.startsWith('-') && !/[*?\[\]{}]/.test(arg)) ? undefined : refuse();
   }
   if (name === 'find') {
     const allowed = new Set(['-name', '-iname', '-path', '-ipath', '-type', '-maxdepth', '-mindepth',

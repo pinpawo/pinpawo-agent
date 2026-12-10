@@ -82,6 +82,17 @@ test('operation display bounds output, surfaces errors, and sanitizes controls',
   )));
 });
 
+test('completed inspection shows the warning without classifying it as a failure', () => {
+  const output = 'Warning: inspect_shell 未执行该命令。需要执行时改用 run_shell。';
+  const lines = buildOperationDisplayLines(operation({
+    phase: 'completed',
+    raw: { output },
+  }), 0, 120);
+  assert.equal(lines.length, 2);
+  assert.equal(lines[1]?.tone, 'warning');
+  assert.ok(lines[1]?.text.includes('run_shell'));
+});
+
 test('operation display exposes bounded diff blocks with tones', () => {
   const lines = buildOperationDisplayLines(operation({
     phase: 'completed',

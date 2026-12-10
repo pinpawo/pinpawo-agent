@@ -63,7 +63,6 @@ export function createCompactContextNode(params: {
       messages: state.messages,
       model: params.config.models.observe ?? params.config.models.act,
       options: {
-        taskId: state.taskId,
         preserveWorkItemIds,
       },
       runnableConfig,

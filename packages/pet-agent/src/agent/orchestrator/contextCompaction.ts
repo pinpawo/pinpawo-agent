@@ -20,8 +20,6 @@ export type ContextCompactionOptions = {
   /** Call/result records needed for review, the current independent return, or final reply attachments. */
   preserveWorkItemIds?: readonly string[];
   keepMessages?: number;
-  /** Keep the current logical task summary separate from older conversations. */
-  taskId?: string;
 };
 
 export type ContextCompactionResult = {
@@ -166,36 +164,14 @@ export async function compactOrchestratorMessages(params: {
     return { messages: [], compacted: false, mainMessageCount };
   }
 
-  const taskId = params.options?.taskId;
-  // At most two summaries: current task and older history. A later compaction
-  // folds older task summaries together, so task boundaries do not accumulate.
-  const groups = taskId ? [
-    messagesToSummarize.filter((message) => getAgentMessageMetadata(message).taskId !== taskId),
-    messagesToSummarize.filter((message) => getAgentMessageMetadata(message).taskId === taskId),
-  ] : [messagesToSummarize];
-  // The groups are independent, so their summaries are generated concurrently;
-  // output keeps the group order (older history first, then the current task).
-  // Either failure fails the compaction, so it also cancels the other request.
-  const sibling = new AbortController();
-  const callerSignal = params.runnableConfig?.signal;
-  const runnableConfig: RunnableConfig = {
-    ...params.runnableConfig,
-    signal: callerSignal ? AbortSignal.any([callerSignal, sibling.signal]) : sibling.signal,
-  };
-  const summaries = (await Promise.all(groups.map(async (group, index) => {
-    if (group.length === 0 || (group.length === 1 && isContextCompactionMessage(group[0]))) return group;
-    let summary: string | null;
-    try {
-      summary = await summarizeMessages({ model, messages: group, runnableConfig });
-    } catch (error) {
-      sibling.abort(error);
-      throw error;
-    }
-    if (summary === null) return [];
-    const message = createContextCompactionMessage(summary, mainConversationMessages(group).length);
-    if (taskId && index === 1) setAgentMessageMetadata(message, { taskId });
-    return [message];
-  }))).flat();
+  const summary = await summarizeMessages({
+    model,
+    messages: messagesToSummarize,
+    runnableConfig: params.runnableConfig,
+  });
+  const summaries = summary === null ? [] : [
+    createContextCompactionMessage(summary, mainConversationMessages(messagesToSummarize).length),
+  ];
 
   return {
     messages: [

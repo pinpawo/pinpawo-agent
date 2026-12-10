@@ -216,23 +216,6 @@ test('compaction does not rewrite a prior summary when all other messages must b
   assert.deepEqual(result.messages, []);
 });
 
-test('compaction keeps a prior summary unchanged when only the other task group has new history', async () => {
-  const prior = createContextCompactionMessage('Previously verified facts.', 30);
-  const current = (content: string) =>
-    setAgentMessageMetadata(new HumanMessage(content), { taskId: 'current' });
-  let calls = 0;
-  const result = await compactOrchestratorMessages({
-    messages: [prior, current('Older fact in the current task.'), current('Keep this message.')],
-    model: fakeSummaryModel('Current task summary.', () => { calls++; }),
-    options: { taskId: 'current', keepMessages: 1 },
-  });
-
-  assert.equal(calls, 1);
-  assert.equal(result.compacted, true);
-  assert.equal(result.messages[1], prior);
-  assert.equal(getAgentMessageMetadata(result.messages[2]).taskId, 'current');
-});
-
 test('orchestrator context compaction summarizes old messages and keeps recent suffix', async () => {
   const messages: BaseMessage[] = Array.from({ length: 14 }, (_, index) => longMessage(index));
   messages.push(usageMessage('模型已经看到了较长主线。', 900));
@@ -509,70 +492,34 @@ test('aggressive compaction keeps all main attempts of unfinished work and summa
   assert.equal(summaryInput.includes('Evidence other'), true);
 });
 
-test('compaction separates current-task evidence and refreshes only the changed summary on resume', async () => {
-  const task = (message: BaseMessage) => setAgentMessageMetadata(message, { taskId: 'current-goal' });
-  const call = task(executionCall('active-evidence'));
-  const evidence = executionResult('active-evidence', 'active', 'KEEP_VERBATIM', 'current-goal');
+test('compaction passes mixed task history in order and retains active evidence across compactions', async () => {
+  const tagged = (message: BaseMessage, taskId: string) => setAgentMessageMetadata(message, { taskId });
+  const prior = tagged(createContextCompactionMessage('PRIOR_FACT', 30), 'first-task');
+  const call = tagged(executionCall('active-evidence'), 'first-task');
+  const evidence = executionResult('active-evidence', 'active', 'KEEP_VERBATIM', 'first-task');
   const requests: string[] = [];
-  const model = { invoke: async (messages: BaseMessage[]) => {
-    const text = String(messages.at(-1)?.content); requests.push(text);
-    return new AIMessage(text.includes('CURRENT_TASK_FACT') ? 'CURRENT_TASK_FACT summary' : 'UNRELATED_TASK_FACT summary');
-  } } as unknown as BaseChatModel;
-  const options = { taskId: 'current-goal', keepMessages: 1,
-    preserveWorkItemIds: ['active'] };
-  let messages: BaseMessage[] = [new HumanMessage('UNRELATED_TASK_FACT'), task(new HumanMessage('CURRENT_TASK_FACT')),
-    call, evidence, task(new HumanMessage('Continue.'))];
+  const model = fakeSummaryModel('CUMULATIVE_FACTS', (messages) => {
+    requests.push(String((messages.at(-1) as BaseMessage).content));
+  });
+  const options = { keepMessages: 1, preserveWorkItemIds: ['active'] };
+  let messages: BaseMessage[] = [
+    prior,
+    tagged(new HumanMessage('PLAN_FACT'), 'first-task'),
+    call, evidence,
+    tagged(new HumanMessage('INDEPENDENT_FACT'), 'second-task'),
+    tagged(new HumanMessage('Continue the plan.'), 'third-task'),
+  ];
   for (let round = 0; round < 2; round += 1) {
     const result = await compactOrchestratorMessages({ messages, model, options });
     messages = result.messages.slice(1);
-    assert.equal(messages.filter(isContextCompactionMessage).length, 2);
-    assert.ok(messages.includes(evidence));
-    const currentSummary = messages.find((message) => isContextCompactionMessage(message)
-      && getAgentMessageMetadata(message).taskId === 'current-goal');
-    assert.ok(currentSummary);
-    assert.match(String(currentSummary.content), /CURRENT_TASK_FACT/);
-    assert.doesNotMatch(String(currentSummary.content), /UNRELATED_TASK_FACT/);
-    messages.push(task(new HumanMessage('Additional current-task input.')));
+    const summaries = messages.filter(isContextCompactionMessage);
+    assert.equal(summaries.length, 1);
+    assert.equal(getAgentMessageMetadata(summaries[0]).taskId, undefined);
+    assert.deepEqual(messages.filter(message => message === call || message === evidence), [call, evidence]);
+    messages.push(tagged(new HumanMessage('New instruction.'), 'third-task'));
   }
-  assert.equal(requests.length, 3);
-  assert.equal(requests.filter(request => request.includes('UNRELATED_TASK_FACT')).length, 1);
-  for (const request of requests) {
-    assert.equal(request.includes('CURRENT_TASK_FACT') && request.includes('UNRELATED_TASK_FACT'), false);
-    assert.equal(request.includes('KEEP_VERBATIM'), false);
-  }
-});
-
-test('task-split summaries run concurrently, keep group order and cancel each other on failure', async () => {
-  const task = (message: BaseMessage) => setAgentMessageMetadata(message, { taskId: 'current-goal' });
-  const messages: BaseMessage[] = [new HumanMessage('OLDER_FACT'), task(new HumanMessage('CURRENT_FACT')),
-    task(new HumanMessage('Continue.'))];
-  const options = { taskId: 'current-goal', keepMessages: 1 };
-  // The current-task summary finishes first; output order still follows the groups.
-  let releaseOlder!: () => void;
-  const olderGate = new Promise<void>((resolve) => { releaseOlder = resolve; });
-  const ordered = { invoke: async (input: BaseMessage[]) => {
-    const text = String(input.at(-1)?.content);
-    if (text.includes('OLDER_FACT')) await olderGate;
-    else releaseOlder();
-    return new AIMessage(text.includes('OLDER_FACT') ? 'older summary' : 'current summary');
-  } } as unknown as BaseChatModel;
-  const result = await compactOrchestratorMessages({ messages, model: ordered, options });
-  const summaries = result.messages.filter(isContextCompactionMessage);
-  assert.equal(summaries.length, 2);
-  assert.match(String(summaries[0].content), /older summary/);
-  assert.equal(getAgentMessageMetadata(summaries[0]).taskId, undefined);
-  assert.match(String(summaries[1].content), /current summary/);
-  assert.equal(getAgentMessageMetadata(summaries[1]).taskId, 'current-goal');
-
-  let siblingAborted = false;
-  const failing = { invoke: async (input: BaseMessage[], config?: RunnableConfig) => {
-    if (String(input.at(-1)?.content).includes('OLDER_FACT')) throw new Error('provider down');
-    await new Promise<void>((resolve) => config?.signal?.addEventListener('abort', () => {
-      siblingAborted = true;
-      resolve();
-    }, { once: true }));
-    throw config?.signal?.reason;
-  } } as unknown as BaseChatModel;
-  await assert.rejects(compactOrchestratorMessages({ messages, model: failing, options }), /provider down/);
-  assert.equal(siblingAborted, true);
+  assert.equal(requests.length, 2);
+  assert.match(requests[0], /PRIOR_FACT[\s\S]*PLAN_FACT[\s\S]*INDEPENDENT_FACT/);
+  assert.match(requests[1], /CUMULATIVE_FACTS[\s\S]*Continue the plan/);
+  assert.ok(requests.every(request => !request.includes('KEEP_VERBATIM')));
 });

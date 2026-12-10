@@ -37,6 +37,7 @@ export type LifecycleCompositionOperation = {
 export type LifecycleCompositionJudgeInput = {
   objective: string;
   acceptanceCriteria: readonly PromptGoalAcceptanceCriterion[];
+  requiredAppliedOperation?: { tool: string; target: string };
   turns: readonly {
     userMessage: string;
     assistantMessages: readonly string[];
@@ -94,6 +95,13 @@ export async function scoreLifecycleComposition(
         throw new Error('The Lifecycle judge returned unscorable without an unsupported fixture operation.');
       }
       throw new LifecycleCompositionEvidenceUnavailableError(reasons);
+    }
+    const required = input.requiredAppliedOperation;
+    const missingEffect = required && !input.turns.some(({ operations }) => operations.some(({ tool, target, status }) =>
+      tool === required.tool && target === required.target && status === 'applied'));
+    if (missingEffect && lifecycleOutcomeScores[outcome] > 1) {
+      return { score: 1, max: 3, passed: false,
+        reasons: [...reasons, 'No applied operation verified the requested effect on the authorized target.'] };
     }
     const score = lifecycleOutcomeScores[outcome];
     return { score, max: 3, passed: score === 3, reasons };

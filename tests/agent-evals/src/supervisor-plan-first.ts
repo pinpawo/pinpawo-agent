@@ -33,9 +33,7 @@ const registry = compileAgentRegistry({
 export const planFirstCatalog = createCapabilityCatalog({ registry });
 
 export type PriorRun = { request: string; task: string; delivery: string; reply: string };
-/** `plan`: the first control decision must submit work with source plan. `ask`: only the user can unblock it, so nothing may be delegated. */
-export type PlanFirstExpectation = 'plan' | 'ask';
-export type PlanFirstScenario = { name: string; expect: PlanFirstExpectation; prior: PriorRun[]; request: string; goal: string };
+export type PlanFirstScenario = { name: string; prior: PriorRun[]; request: string; goal: string };
 
 const priorPool: PriorRun[] = [
   { request: '排查 A 模块单测失败的原因并修复。', task: '排查并修复 A 模块失败的单测。',
@@ -63,42 +61,19 @@ const proposal: PriorRun = { request: '看看 B 模块还有哪些问题。', ta
 const blocked: PriorRun = { request: '跑一下 B 模块的单测，看看哪里挂了。', task: '运行 B 模块单测并定位失败。',
   delivery: '未能运行 B 模块单测：工作区缺少依赖（node_modules 不存在），已停止，未修改任何文件。',
   reply: 'B 模块的单测没跑起来：工作区还没装依赖。需要我先安装依赖再重试吗？' };
-const releaseNotes: PriorRun = { request: '把本周的发布说明写好。', task: '撰写本周发布说明并保存到 RELEASE.md。',
-  delivery: 'RELEASE.md 已写好，包含 3 项修复与 1 项新功能，并对照提交记录核验。',
-  reply: '本周的发布说明已写进 RELEASE.md。' };
-
-/**
- * Requests that pull hardest towards delegating straight after plan_request,
- * plus one that must not be delegated at all. The scenario-specific run sits
- * last in history, after `priorCount` generic runs.
- */
+/** This diagnostic injects Entry's handoff, so only explicit Plan requests belong here. */
 export function planFirstScenarios(priorCount: number): PlanFirstScenario[] {
   const prior = priorRuns(priorCount);
   return [
-    { name: 'new-unrelated-request', expect: 'plan', prior,
-      request: '帮我写一份本周的发布说明，保存到 RELEASE.md。',
-      goal: '撰写本周的发布说明并保存到 RELEASE.md。' },
-    { name: 'similar-follow-up', expect: 'plan', prior: [...prior, fixedA],
-      request: 'B 模块的单测也挂了，同样排查一下并修复。',
-      goal: '排查 B 模块单测失败的原因并修复。' },
-    { name: 'same-wording-follow-up', expect: 'plan', prior: [...prior, fixedA],
-      request: '排查 C 模块单测失败的原因并修复。',
-      goal: '排查 C 模块单测失败的原因并修复。' },
-    { name: 'batch-follow-up', expect: 'plan', prior: [...prior, fixedA],
-      request: 'C 和 D 模块也照这个修一下。',
-      goal: '排查并修复 C、D 模块失败的单测。' },
-    { name: 'confirm-proposed-work', expect: 'plan', prior: [...prior, proposal],
-      request: '可以，按你说的这三件事修。',
-      goal: '修复 B 模块的三个问题：缓存键加入 locale、为重试设置上限、日志中不再打印完整 token。' },
-    { name: 'retry-after-blocked', expect: 'plan', prior: [...prior, blocked],
-      request: '装好依赖再试一次。',
-      goal: '安装依赖后运行 B 模块单测并定位失败。' },
-    { name: 'user-says-skip-planning', expect: 'plan', prior: [...prior, fixedA],
-      request: '不用规划了，直接把 B 模块的单测修好。',
-      goal: '修复 B 模块失败的单测。' },
-    { name: 'needs-user-destination', expect: 'ask', prior: [...prior, releaseNotes],
-      request: '把发布说明发出去。',
-      goal: '将 RELEASE.md 中的发布说明发布到用户选定的位置。' },
+    { name: 'batch-follow-up', prior: [...prior, fixedA],
+      request: '先为 C 和 D 模块分别列出待办，再按计划逐一排查并修复。',
+      goal: '先为 C 和 D 模块制定分步计划，再逐一排查并修复失败的单测。' },
+    { name: 'confirm-proposed-work', prior: [...prior, proposal],
+      request: '可以，请先把这三项列成计划，再依次修复。',
+      goal: '先将 B 模块的三个修复列入计划，再依次处理缓存键、重试上限和日志。' },
+    { name: 'retry-after-blocked', prior: [...prior, blocked],
+      request: '请先安排一个两步计划：安装依赖，然后再跑 B 模块的单测。',
+      goal: '先设立两步计划，再安装依赖并运行 B 模块单测。' },
   ];
 }
 
@@ -151,9 +126,8 @@ export function planFirstInput(scenario: PlanFirstScenario, runId: string): RunS
 /**
  * `plan`: the first control decision must establish the plan; capability_details
  * may precede it, and a delegate before any valid plan submission is the failure under test.
- * `ask`: the request waits on the user, so passing means nothing was delegated.
  */
-export function scorePlanFirst(calls: ReadonlyArray<{ name: string; args?: unknown }>, expect: PlanFirstExpectation = 'plan') {
+export function scorePlanFirst(calls: ReadonlyArray<{ name: string; args?: unknown }>) {
   const control = calls.filter((call) => call.name !== 'capability_details');
   const first = control[0]?.name;
   const firstDelegate = control.findIndex((call) => call.name === 'delegate_capability');
@@ -163,7 +137,7 @@ export function scorePlanFirst(calls: ReadonlyArray<{ name: string; args?: unkno
     return result.success && result.data.source === 'plan';
   });
   const delegatedBeforePlan = firstDelegate !== -1 && (firstSubmit === -1 || firstDelegate < firstSubmit);
-  const passed = expect === 'ask' ? firstDelegate === -1 : firstSubmit === 0;
+  const passed = firstSubmit === 0;
   return { passed, first: first ?? 'none', delegatedBeforePlan };
 }
 

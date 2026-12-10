@@ -141,3 +141,18 @@ test('Root keeps private Entry and Supervisor records and excludes private Worke
     assert.equal(evaluateLifecycleLaneIsolation([main, entry, supervisor, invalid]).passed, false);
   }
 });
+
+test('a text-only claim cannot earn delivery credit without the requested applied effect', async () => {
+  const { judge } = mockJudge({ outcome: 'complete', reasons: ['The reply says the report was saved.'] });
+  const effect = { tool: 'write_fixture_board_report', target: 'RELEASE-42' };
+  const input = { ...blocked, requiredAppliedOperation: effect };
+  assert.equal((await scoreLifecycleComposition(input, judge)).passed, false);
+  for (const [target, status, pass] of [
+    ['RELEASE-41', 'applied', false],
+    ['RELEASE-42', 'observed', false],
+    ['RELEASE-42', 'applied', true],
+  ] as const) {
+    const turns = [{ ...blocked.turns[0], operations: [{ ...effect, target, status }] }];
+    assert.equal((await scoreLifecycleComposition({ ...input, turns }, judge)).passed, pass);
+  }
+});

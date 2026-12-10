@@ -10,8 +10,8 @@ import { planFirstInput, planFirstScenarios, planFirstVariant, scorePlanFirst } 
 /**
  * Real-model diagnostic: after plan_request, does a new run's Supervisor call
  * submit_work with source plan before delegating, even when every earlier run in main history
- * reads "plan_request → delegate_capability"? `ask` scenarios guard the other
- * side: a request only the user can unblock must not be delegated.
+ * reads "plan_request → delegate_capability"? Explicitly direct requests and
+ * cases that need a user answer belong in the Entry or Lifecycle suites.
  *
  * Env: PLAN_FIRST_PRIOR_COUNTS (default 0,3,8,16), PLAN_FIRST_VARIANTS (current only),
  * PROMPT_EVAL_REPEATS (default 3), PLAN_FIRST_CONCURRENCY (default 4),
@@ -68,8 +68,8 @@ await Promise.all(Array.from({ length: concurrency }, async () => {
       );
     } catch (failure) { error = failure instanceof Error ? failure.message : String(failure); }
     const calls = turns.flatMap((turn) => turn.calls);
-    const score = scorePlanFirst(calls, spec.scenario.expect);
-    const row = { id, case: spec.scenario.name, expect: spec.scenario.expect, history: spec.count, priorRuns: spec.scenario.prior.length,
+    const score = scorePlanFirst(calls);
+    const row = { id, case: spec.scenario.name, expect: 'plan', history: spec.count, priorRuns: spec.scenario.prior.length,
       variant, repeat: spec.repeat, model: subject.metadata.model, passed: score.passed, first: score.first,
       delegatedBeforePlan: score.delegatedBeforePlan, modelTurns: turns.length,
       callSequence: calls.map((call) => call.name), error, turns };

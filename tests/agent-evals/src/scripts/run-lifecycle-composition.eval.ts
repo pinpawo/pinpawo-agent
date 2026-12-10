@@ -120,6 +120,7 @@ export type LifecycleCompositionReport = {
   };
   selection: {
     dataset: string;
+    group?: 'standard' | 'long-e2e' | 'all';
     cases: string[];
     repeats: number;
   };
@@ -328,7 +329,7 @@ export async function runLifecycleCase(params: {
   const started = performance.now();
   const subjectUsage = createPromptEvalUsageCollector();
   const evaluatorUsage = createPromptEvalUsageCollector();
-  const fixture = createLifecycleWorkerFixture();
+  const fixture = createLifecycleWorkerFixture({ board: testCase.input.turns.some(turn => turn.fixture === 'report-board') });
   const requests: ModelRequest[] = [];
   const toolNames = new Set(fixture.toolkit.tools.map(({ tool }) => tool.name));
   const supervisor = recordModel(subjectModel, 'supervisor', requests, toolNames);
@@ -398,6 +399,7 @@ export async function runLifecycleCase(params: {
     grade = await scoreLifecycleComposition({
       objective: testCase.expected.objective,
       acceptanceCriteria: testCase.expected.acceptanceCriteria,
+      requiredAppliedOperation: testCase.expected.requiredAppliedOperation,
       turns,
     }, {
       ...judge,
@@ -446,20 +448,31 @@ function summarize(results: LifecycleRunResult[], plannedRuns: number) {
   };
 }
 
+export function selectLifecycleCompositionCases(groupInput?: string, requestedCases: readonly string[] = []) {
+  const group = groupInput ?? (requestedCases.length ? 'all' : 'standard');
+  if (group !== 'standard' && group !== 'long-e2e' && group !== 'all') {
+    throw new Error('Invalid LIFECYCLE_EVAL_GROUP; expected standard, long-e2e, or all.');
+  }
+  const selectedCases = orchestratorLifecycleCompositionDataset.cases.filter(testCase => {
+    const isLong = testCase.tags.includes('long_e2e');
+    const inGroup = group === 'all' || (group === 'long-e2e' ? isLong : !isLong);
+    return inGroup && (!requestedCases.length || requestedCases.includes(testCase.id) || requestedCases.includes(testCase.name));
+  });
+  if (!selectedCases.length || requestedCases.some(name => !selectedCases.some(testCase => testCase.id === name || testCase.name === name))) {
+    throw new Error('No matching lifecycle composition case for one or more selected cases in this group.');
+  }
+  return { selectedCases, group };
+}
+
 async function main() {
   const repeats = Number(process.env.LIFECYCLE_EVAL_REPEATS ?? DEFAULT_REPEATS);
   if (!Number.isInteger(repeats) || repeats <= 0) {
     throw new Error(`Invalid LIFECYCLE_EVAL_REPEATS: ${process.env.LIFECYCLE_EVAL_REPEATS ?? ''}`);
   }
-  const requestedCases = splitList(process.env.LIFECYCLE_EVAL_CASES);
-  const selectedCases = orchestratorLifecycleCompositionDataset.cases.filter(
-    (testCase) => requestedCases.length === 0
-      || requestedCases.includes(testCase.id)
-      || requestedCases.includes(testCase.name),
+  const { selectedCases, group } = selectLifecycleCompositionCases(
+    process.env.LIFECYCLE_EVAL_GROUP,
+    splitList(process.env.LIFECYCLE_EVAL_CASES),
   );
-  if (selectedCases.length === 0) {
-    throw new Error('No lifecycle composition cases matched LIFECYCLE_EVAL_CASES.');
-  }
   const revision = readRevision();
   const subjectProfileId = (
     process.env.LIFECYCLE_EVAL_MODEL_PROFILE_ID
@@ -528,6 +541,7 @@ async function main() {
       },
       selection: {
         dataset: orchestratorLifecycleCompositionDataset.name,
+        group,
         cases: selectedCases.map(({ id }) => id),
         repeats,
       },

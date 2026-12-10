@@ -30,7 +30,10 @@ const clarificationNames = Object.keys(supervisorClarificationCases) as Array<ke
 const probeNames = Object.keys(supervisorBoundaryProbeCases) as Array<keyof typeof supervisorBoundaryProbeCases>;
 const caseNames = [...probeNames, ...Object.keys(workModeCases), ...clarificationNames];
 assert.ok([...selected].every(name => caseNames.includes(name)), 'Unknown EVAL_CASES entry.');
-const clarificationSelection = clarificationNames.filter(name => !selected.size || selected.has(name));
+const seededPublicationDiagnostic = 'read-then-continue-original-publication';
+const clarificationSelection = clarificationNames.filter(name => selected.size
+  ? selected.has(name)
+  : name !== seededPublicationDiagnostic);
 const noResult = gradeSupervisorEval({ outcome: false, missing: ['No result was available to score.'] });
 const judgeProfileId = process.env.PROMPT_EVAL_JUDGE_PROFILE_ID?.trim();
 const needsJudge = clarificationSelection.length !== 0 || !selected.size || selected.has('accept-and-finish');
@@ -59,7 +62,7 @@ if (judgeModel && clarificationSelection.length) {
   const judgePublication = createPublicationJudge(judgeModel);
   for (const name of clarificationSelection) {
     try {
-      const report = await evaluateSupervisorClarification({ supervisor: subject.model, entry: subject.model }, name, judge, judgePublication);
+      const report = await evaluateSupervisorClarification({ supervisor: subject.model, entry: subject.model, preparationWorker: subject.model }, name, judge, judgePublication);
       if (report.evaluationError) evaluationErrors++;
       else if (!report.passed) failures++;
       console.log(JSON.stringify({ case: name, ...report }));

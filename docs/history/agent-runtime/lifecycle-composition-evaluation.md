@@ -147,3 +147,12 @@ must not change the cases, criteria, executor evidence, or evaluator ownership.
 > Architecture update: the standalone `outcomeDecision` model boundary was
 > removed. Lifecycle evaluation should record the private Planner's typed
 > boundary action instead. See `PERSISTENT_PRIVATE_PLANNER_REFACTOR_ISSUE.md`.
+
+### Run groups
+
+Use the standard `eval:lifecycle-composition` command for the baseline and
+`eval:lifecycle-composition:long` for the long E2E group. The two groups are
+disjoint and report scores separately; execution timeouts are ungraded, not
+zero. The long group currently contains the read-only rounding investigation.
+Its prompt, fixture and scoring are unchanged. An explicit
+`LIFECYCLE_EVAL_CASES` selection without a group can target either group.

@@ -786,19 +786,20 @@ test('a third delegation restores the new private tool exchange after the Worker
   assert.equal(inspection.count(), 1);
 });
 
-test('the Root executor reuses private evidence for the same independent item and isolates a fresh submission', async () => {
+test('Independent A → B → A isolates B and restores A private evidence', async () => {
   const inspection = privateInspection();
   const parked = { runId: 'old-run', goal: 'Complete the release.', plan: [
     { id: 'publish', capability: 'general', objective: 'Publish the release.', status: 'pending' as const },
   ] };
   const supervisor = new ScriptedModel([
     call('submit_work', { source: 'independent', ...task }, 'first-submission'),
-    call('delegate_capability', {}, 'first-attempt'), new AIMessage('The inspection returned.'),
+    call('delegate_capability', {}, 'first-attempt'),
     call('submit_work', { source: 'independent', ...task }, 'fresh-submission'),
     call('delegate_capability', {}, 'fresh-item'), new AIMessage('Both inspections returned.'),
+    new AIMessage('The follow-up returned.'),
   ]);
   const executor = new ScriptedModel([inspection.call, new AIMessage('Inspection returned.'),
-    new AIMessage('Follow-up returned.'), new AIMessage('Fresh inspection returned.')]);
+    new AIMessage('Fresh inspection returned.'), new AIMessage('Follow-up returned.')]);
   const config = { models: { act: supervisor, answer: new ScriptedModel([]), subagent: executor }, checkpoint: new MemorySaver() };
   const graph = createOrchestratorGraph(config);
   const options = { configurable: { thread_id: 'independent-worker-continuation', registry: inspection.registry } };
@@ -809,7 +810,9 @@ test('the Root executor reuses private evidence for the same independent item an
   assert.ok(selected && selected.origin.source === 'independent');
   const settled = await graph.invoke(null, options);
   assert.deepEqual(settled.runSupervisorState, parked);
-  const originalExchange = assertInspectionHistory(executor.modelTurns.at(-1)!, inspection, true);
+  const settledRecords = readCapabilityExecutions(settled.messages);
+  assert.equal(settledRecords.length, 2);
+  const originalExchange = assertInspectionHistory(executor.modelTurns[1], inspection, true);
   assertInspectionHistory(settled.messages, inspection, false);
 
   // Exercise the same-item contract by handing the already confirmed item back to Root.
@@ -821,18 +824,18 @@ test('the Root executor reuses private evidence for the same independent item an
   } }), options);
   const records = readCapabilityExecutions(output.messages);
   assert.deepEqual(records.map(({ call, source }) => [call.id, source]), [
-    ['first-attempt', 'independent'], ['second-attempt', 'independent'], ['fresh-item', 'independent'],
+    ['first-attempt', 'independent'], ['fresh-item', 'independent'], ['second-attempt', 'independent'],
   ]);
-  const [first, second, fresh] = records.map(record => record.execution);
+  const [first, fresh, second] = records.map(record => record.execution);
   assert.equal(first.workItemId, selected.item.id);
   assert.equal(second.workItemId, first.workItemId);
   assert.notEqual(second.delegationId, first.delegationId);
   assert.notEqual(fresh.workItemId, first.workItemId);
-  const retryInput = firstWorkerInput(executor, records[1]);
+  const retryInput = firstWorkerInput(executor, records[2]);
   const inherited = assertInspectionHistory(retryInput, inspection, true);
   assert.deepEqual(inherited.map(message => message.id), originalExchange.map(message => message.id));
   assert.equal(inspection.count(), 1);
-  for (const history of [firstWorkerInput(executor, records[2]), ...supervisor.modelTurns, output.messages]) {
+  for (const history of [firstWorkerInput(executor, records[1]), ...supervisor.modelTurns, output.messages]) {
     assertInspectionHistory(history, inspection, false);
   }
   assert.deepEqual(output.runSupervisorState, parked);

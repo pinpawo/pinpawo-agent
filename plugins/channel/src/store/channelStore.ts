@@ -84,6 +84,8 @@ export interface ChannelStore {
   /** Runs `work` atomically against the store it is given; nested calls join the outer transaction. */
   transaction<T>(work: (store: ChannelStore) => Promise<T>): Promise<T>;
   createChannel(row: ChannelRow): Promise<void>;
+  /** Remove one locked Channel and its records inside the caller's transaction. */
+  deleteChannel(channelId: string): Promise<void>;
   updateChannel(channelId: string, patch: { title?: string; description?: string | null; prompt?: string | null; updatedAt: string }): Promise<void>;
   getChannel(channelId: string): Promise<ChannelRow | undefined>;
   /**

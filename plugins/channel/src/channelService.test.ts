@@ -52,6 +52,45 @@ for (const [backend, config] of backends) {
     } finally { await storage.close(); }
   }
 
+  test(`${backend}: creator dissolution retires Pets before purging only this Channel's records`, () => withService(async (service, store) => {
+    const { channelId } = (await createChannelWithInstances(service, owner, { title: 'Remove me' }, ['executor'])).channel;
+    const other = (await service.createChannel(owner, { title: 'Keep me' })).channel.channelId;
+    await service.addMember(owner, channelId, guest);
+    await service.applyToJoin({ kind: 'human', id: 'other-human' }, channelId);
+    await service.confirmSession(await service.reserveSession(channelId, 'executor', () => 'bound-session'));
+    const { message } = await service.postMessage(owner, channelId, { body: 'Remove this', deliverables: [{ uri: 'artifact://workspace/shared.png', title: 'Shared' }] });
+    const saved = (await service.postMessage(owner, other, { body: 'Keep this', deliverables: message.deliverables })).message;
+    let calls = 0;
+    await assert.rejects(service.dissolveChannel(guest, channelId, async () => { calls++; }), ChannelAccessError);
+    await assert.rejects(service.dissolveChannel({ kind: 'pet', id: owner.id }, channelId, async () => { calls++; }), ChannelAccessError);
+    assert.equal(calls, 0);
+    assert.ok(await store.getMessage(channelId, message.messageId));
+
+    await assert.rejects(service.dissolveChannel(owner, channelId, async () => { throw new Error('Pet did not stop'); }), /did not stop/);
+    assert.ok(await store.getMessage(channelId, message.messageId), 'stop failure must not purge history');
+    assert.equal(service.isDissolving(channelId), false);
+
+    const events: string[] = [];
+    service.subscribe(event => { events.push(event.type); });
+    await service.dissolveChannel(owner, channelId, async id => {
+      assert.equal(id, channelId);
+      assert.ok(await store.getMessage(id, message.messageId), 'history remains until stop finishes');
+      await assert.rejects(service.postMessage(owner, id, { body: 'Late write' }), /being dissolved/);
+      await assert.rejects(service.dissolveChannel(owner, id, async () => { calls++; }), /already being dissolved/);
+      calls++;
+    });
+    assert.equal(calls, 1);
+    assert.deepEqual(events, ['channel.dissolved']);
+    assert.equal(await store.getChannel(channelId), undefined);
+    assert.equal(await store.getMessage(channelId, message.messageId), undefined);
+    assert.deepEqual(await store.listMembers(channelId), []);
+    assert.deepEqual(await store.listSessions(channelId), []);
+    assert.deepEqual(await store.listJoinRequests({ clientId: 'other-human' }), []);
+    assert.deepEqual(await store.getMessage(other, saved.messageId), saved);
+    await assert.rejects(service.dissolveChannel(owner, channelId, async () => { calls++; }), ChannelNotFoundError);
+    assert.equal(calls, 1);
+  }));
+
   test(`${backend}: join requests stay private until the creator approves the exact request once`, () => withService(async service => {
     const member: MemberRef = { kind: 'human', id: 'other-human' };
     const { channelId } = (await service.createChannel(owner, { title: 'Private' })).channel;

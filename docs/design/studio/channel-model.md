@@ -17,6 +17,12 @@
 - **schedule / trigger 是 Pet 的自发行为**：它们驱动某个 Pet 在某个 Channel 里推进工作，本身不是发言者。
 - **持久化可替换**：存储放在 `ChannelStore` 接口后面，接口只做数据操作。
 
+## 解散 Channel
+
+- `POST /channels/dissolve`，请求为 `{ channelId, confirm: true }`。只认认证主体与保存的创建者 ID；普通成员与不是创建者的本机 Host token 均不可执行。
+- 先阻止该 Channel 接收新操作及 Pet 创建/重开，等所属 Pet 停止并结束，再在一笔数据库事务中删除 Channel、聊天消息（包括附件引用）、成员、加入申请和 Channel Session 绑定。其他 Channel 不受影响。成功返回 `{ dissolved: true }`，已不存在的 Channel 返回 404。
+- Pet 停止失败时不删 Channel 历史；已经结束的 Pet 不会回滚，可以重试。解散不是底层文件擦除：工作目录、附件实体及 Pet 私有 checkpoint 由各自的存储生命周期管理，不由 Channel 按消息引用直接删除。
+
 ## Channel 数据
 
 ```sql

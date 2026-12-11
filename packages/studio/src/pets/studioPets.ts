@@ -24,6 +24,8 @@ export type StudioPets = {
   reopenInstance: (petId: unknown) => Promise<StudioPet>;
   /** Stop, wait for quiescence, then permanently remove. Never deletes history. */
   removeInstance: (petId: unknown, options?: { confirmStop?: boolean }) => Promise<StudioPet>;
+  /** Retire all owned instances after the caller fences new Channel ownership. */
+  removeChannelInstances: (channelId: string) => Promise<void>;
   rename: (petId: unknown, name: unknown) => Promise<StudioPet>;
   /** Each Pet's own environment variables for its commands; values are write-only. */
   credentials: StudioPetCredentials;
@@ -179,6 +181,16 @@ export class StudioPetRegistry implements StudioPets {
 
   async removeInstance(petId: unknown, options: { confirmStop?: boolean } = {}): Promise<StudioPet> {
     return this.endInstance(petId, 'remove', options.confirmStop === true);
+  }
+
+  async removeChannelInstances(channelId: string): Promise<void> {
+    // Check after earlier creates have finished recording their ownership.
+    // Do not hold the Registry queue while waiting on runtime shutdown.
+    const petIds = await this.serialize(async () => (await (await this.options.store()).listPets())
+      .filter(row => row.channelId === channelId && !row.removedAt).map(row => row.petId));
+    const results = await Promise.allSettled(petIds.map(petId => this.removeInstance(petId, { confirmStop: true })));
+    const rejected = results.find(result => result.status === 'rejected');
+    if (rejected?.status === 'rejected') throw rejected.reason;
   }
 
   private async endInstance(petId: unknown, kind: 'close' | 'remove', confirmStop = false): Promise<StudioPet> {

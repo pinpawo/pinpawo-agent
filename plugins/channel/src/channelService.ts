@@ -57,6 +57,7 @@ export type ChannelManageAccess = { studio?: boolean; confirmStop?: boolean };
 export type ChannelEvent =
   | { type: 'channel.created'; payload: { channel: ChannelRow; members: ChannelMember[] } }
   | { type: 'channel.updated'; payload: { channel: ChannelRow } }
+  | { type: 'channel.dissolved'; payload: { channelId: string } }
   | { type: 'channel.member.joined' | 'channel.member.left'; payload: { channelId: string; member: MemberRef; actor: MemberRef } }
   | { type: 'channel.message.created'; payload: ChannelMessage };
 
@@ -91,6 +92,7 @@ export class ChannelService {
   private readonly removePet: ChannelServiceOptions['removePet'];
   private readonly petOwner: ChannelServiceOptions['petOwner'];
   private readonly humans: ChannelServiceOptions['humans'];
+  private readonly dissolving = new Set<string>();
   private readonly listeners = new Set<{ listener: (event: ChannelEvent) => unknown; active: boolean }>();
 
   constructor(options: ChannelServiceOptions) {
@@ -130,8 +132,11 @@ export class ChannelService {
     }
   }
 
-  private async requireChannel(store: ChannelStore, channelId: string): Promise<ChannelRow> {
+  isDissolving(channelId: string): boolean { return this.dissolving.has(channelId); }
+
+  private async requireChannel(store: ChannelStore, channelId: string, allowDissolving = false): Promise<ChannelRow> {
     const id = identifier.parse(channelId);
+    if (!allowDissolving && this.isDissolving(id)) throw new Error('This Channel is being dissolved.');
     const channel = await store.getChannel(id);
     if (!channel) throw new ChannelNotFoundError(`Unknown Channel "${id}".`);
     return channel;
@@ -387,6 +392,31 @@ export class ChannelService {
     });
     if (result.joined) this.publish({ type: 'channel.member.joined', payload: { channelId: result.row.channelId, member, actor } });
     return this.memberView(result.row, await this.humanLabels([result.row]));
+  }
+
+  async dissolveChannel(actor: MemberRef, channelId: string, retirePets: (id: string) => Promise<void>): Promise<void> {
+    const id = identifier.parse(channelId);
+    const requireCreator = async (store: ChannelStore) => {
+      const channel = await this.requireChannel(store, id, true);
+      if (actor.kind !== 'human' || channel.createdBy.kind !== 'human' || actor.id !== channel.createdBy.id) {
+        throw new ChannelAccessError('Only the Channel creator can dissolve this Channel.');
+      }
+    };
+    await requireCreator(this.store);
+    if (this.isDissolving(id)) throw new Error('This Channel is already being dissolved.');
+    this.dissolving.add(id);
+    try {
+      // Pet lifecycle uses the same database; never wait for it in a Channel transaction.
+      await retirePets(id);
+      await this.store.transaction(async store => {
+        await store.lockChannel(id);
+        await requireCreator(store);
+        await store.deleteChannel(id);
+      });
+    } finally {
+      this.dissolving.delete(id);
+    }
+    this.publish({ type: 'channel.dissolved', payload: { channelId: id } });
   }
 
   async removeMember(actor: MemberRef, channelId: string, value: unknown, access: ChannelManageAccess = {}): Promise<void> {

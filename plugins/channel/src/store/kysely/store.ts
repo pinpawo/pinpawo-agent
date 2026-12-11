@@ -61,6 +61,14 @@ export class KyselyChannelStore implements ChannelStore {
     }).execute();
   }
 
+  async deleteChannel(channelId: string): Promise<void> {
+    if (!this.db.isTransaction) throw new Error('Channel deletion requires a transaction.');
+    for (const table of ['channel_messages', 'channel_members', 'channel_sessions', 'channel_join_requests'] as const) {
+      await this.db.deleteFrom(table).where('channel_id', '=', channelId).execute();
+    }
+    await this.db.deleteFrom('channels').where('channel_id', '=', channelId).execute();
+  }
+
   async updateChannel(channelId: string, patch: { title?: string; description?: string | null; prompt?: string | null; updatedAt: string }): Promise<void> {
     const result = await this.db.updateTable('channels').set({
       ...(patch.title !== undefined ? { title: patch.title } : {}),

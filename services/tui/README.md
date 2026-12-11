@@ -436,8 +436,9 @@ Earlier manual results are recorded in the historical
 
 Type `/attachments` to list the files from the currently loaded conversation.
 Click an item in the picker or use the arrow keys and Enter to download it.
-The local Host resolves the `artifact://` reference and verifies the bytes
-before saving a temporary copy. The TUI shows it in the file manager instead
-of executing the downloaded file. No HTTP listener is required in the default
-embedded mode. Use PageUp or `/transcript` to copy the full reference, then
+The TUI resolves `artifact://` against the current Host’s authenticated
+attachment endpoint and downloads to a client-local temporary directory. It
+checks size and, when supplied, the published checksum, then reveals the file
+without executing it. The embedded launcher discovers a private loopback endpoint
+on startup; the Agent Session wire and stored references are unchanged. Use PageUp or `/transcript` to copy the full reference, then
 `/attachments artifact://…` to download that specific reference.

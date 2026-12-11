@@ -13,13 +13,15 @@ import {
 } from './attachments/attachmentModel';
 import { ArtifactPicker } from './attachments/artifactPicker';
 import { collectTimelineArtifacts, isArtifactLink } from './attachments/artifactLinks';
-import { revealDownloadedArtifact } from './attachments/artifactDownload';
+import { downloadArtifact, revealDownloadedArtifact } from './attachments/artifactDownload';
 import { handleAttachmentPasteEvent } from './attachments/attachmentPaste';
 import { createEmbeddedHostConnectionFactory } from './client/embeddedHostConnection';
+import { EmbeddedArtifactAccess } from './client/embeddedArtifactAccess';
 import { createEmbeddedHostDiagnosticsSink } from './client/embeddedHostDiagnostics';
 import {
   createLocalHostConnectionFactory,
   readWirePort,
+  readWireToken,
 } from './client/localHostConnection';
 import { parseTuiLaunchOptions } from './cli/launchOptions';
 import { resolveComposerIntent } from './commands/composerIntent';
@@ -182,6 +184,7 @@ if (launchOptions.showVersion) {
 
 const agentSession = launchOptions.agentSession;
 const embeddedHost = launchOptions.embeddedHost;
+const embeddedArtifactAccess = new EmbeddedArtifactAccess();
 /** Host stderr goes to a log file; the terminal belongs to OpenTUI. */
 const embeddedHostDiagnostics = createEmbeddedHostDiagnosticsSink();
 // `--server-port` selects a running Host directly; `LOCAL_SERVER_PORT` only
@@ -298,6 +301,7 @@ const connectionFactory = launchOptions.useDemoConnection
         args: embeddedHost.args,
         cwd: process.cwd(),
         onDiagnostics: embeddedHostDiagnostics,
+        artifactAccess: embeddedArtifactAccess,
       })
     : createLocalHostConnectionFactory({
         port,
@@ -679,6 +683,11 @@ renderer.keyInput.on('keypress', (key) => {
   }
 });
 renderer.keyInput.on('paste', (event) => {
+  if (artifactPicker.open) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
   syncComposerInputOverlays();
   const owner = currentInteractionOwner(
     approvalController.getState(),
@@ -1761,15 +1770,30 @@ function submitComposerInput(input = composer.plainText) {
   }
 }
 
+let attachmentDownloadPending = false;
+
 async function downloadAttachment(uri: string) {
+  if (attachmentDownloadPending) {
+    showErrorNotice('Wait for the current attachment download.');
+    return;
+  }
+  const token = !embeddedHost && !launchOptions.useDemoConnection ? readWireToken() : null;
+  const endpoint = embeddedHost ? embeddedArtifactAccess.read() : token ? { port, token } : undefined;
+  if (!endpoint) {
+    showErrorNotice('This Host has not supplied an attachment endpoint.');
+    return;
+  }
+  attachmentDownloadPending = true;
   localNotice = 'Downloading attachment…';
   refreshStatus();
   let path: string;
   try {
-    path = await controller.downloadArtifact(uri);
+    path = await downloadArtifact(endpoint, uri);
   } catch (error) {
     showErrorNotice(errorMessage(error));
     return;
+  } finally {
+    attachmentDownloadPending = false;
   }
   try {
     await revealDownloadedArtifact(path);

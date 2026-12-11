@@ -37,3 +37,13 @@ test('picker deduplicates by URI and does not pick up streamed or private messag
     { ...report, text: '', deliverables: [{ uri: 'artifact://workspace/session/pending/draft.txt' }], status: 'streaming' },
   ]).length, 2);
 });
+
+test('same artifact URI is discovered in plain text, links, titles and nested list rows', () => {
+  for (const text of [
+    `下载：${one}。`, `<${one}>`, `[报告](${one} "最新报告")`,
+    `[报告](<${one}> "最新报告")`, `1. 主组\n    - [报告](${one})`,
+  ]) {
+    assert.equal(collectMessageArtifacts({ ...report, text, deliverables: [] })[0]?.uri, one);
+    assert.ok(!hideInlineArtifactUris(text).includes(one));
+  }
+});

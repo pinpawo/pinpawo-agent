@@ -39,12 +39,6 @@ test('HTTP authenticates, validates messages and streams without connecting an i
     assert.equal((await fetch(`${base}/messages`, { method: 'POST', headers, body: '{}' })).status, 400);
     assert.equal((await fetch(`${base}/messages`, { method: 'POST', headers, body: '{' })).status, 400);
     assert.equal((await fetch(`${base}/messages`, { method: 'POST', headers, body: 'x'.repeat(1024 * 1024 + 1) })).status, 413);
-    const download = await fetch(`${base}/messages`, { method: 'POST', headers, body: JSON.stringify({
-      type: 'artifact.download', requestId: 'download', uri: 'artifact://workspace/thread/id/report.md',
-    }) });
-    assert.equal(download.status, 400);
-    assert.deepEqual(await download.json(), { error: 'Use the authenticated artifact HTTP route for downloads' });
-    assert.deepEqual(received, []);
     const snapshotResponse = await fetch(`${base}/snapshot`, { headers });
     assert.equal(snapshotResponse.status, 200);
     const snapshot = await snapshotResponse.json() as { queue: { state: string } };

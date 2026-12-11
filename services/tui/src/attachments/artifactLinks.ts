@@ -8,12 +8,19 @@ export function isArtifactLink(uri: string): boolean {
   try { parseArtifactUri(uri); return true; } catch { return false; }
 }
 
-// A delimiter in a published filename is normally percent encoded. Preserve
-// balanced literal parentheses that occur in references from older replies.
-const inlineArtifactLink = /\[((?:\\.|[^\]\\\n])+)\]\((artifact:\/\/(?:[^\s()<>]|\([^()\s<>]*\))+)\)/gu;
+// Preserve Markdown spelling while removing the transport part of a link.
+// Published paths percent-encode delimiters; accept balanced parentheses too.
+const explicitLink = /(!?)\[((?:\\.|[^\]\\\n])*)\]\(\s*(?:<(artifact:\/\/[^\s<>]+)>|(artifact:\/\/(?:[^\s()<>]|\([^()\s<>]*\))+))(?:[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\([^()]*\)))?[ \t]*\)/gu;
+const standalone = /(^|[\s(（:：,，、;；])(?:<(artifact:\/\/[^\s<>]+)>|(artifact:\/\/[^\s<>「」“”。，、；！？，（）]+))/gu;
+const listMarker = /^([ ]*)(?:[-+*]|\d+[.)])\s+/u;
+
+function displayMarkdownLabel(uri: string) {
+  return artifactLabel(uri).replace(/[\\`*_\[\]<>]/gu, '\\$&');
+}
 
 function mapProseArtifactLinks(text: string, visit: (label: string, uri: string) => string): string {
   let fence: { char: string; length: number } | undefined;
+  let hasList = false;
   return text.split('\n').map(line => {
     const marker = /^\s{0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
     if (marker) {
@@ -21,12 +28,31 @@ function mapProseArtifactLinks(text: string, visit: (label: string, uri: string)
       else if (marker[0] === fence.char && marker.length >= fence.length) fence = undefined;
       return line;
     }
-    if (fence || /^(?: {4}|\t)/u.test(line)) return line;
-    // Inline code, escaped links and image syntax are not actionable links.
-    return line.split(/(`+[^\n]*?`+)/gu).map((part, index) => index % 2 ? part : part.replace(
-      inlineArtifactLink, (full, label: string, uri: string, offset: number) =>
-        offset > 0 && /[!\\]/u.test(part[offset - 1]!) || !isArtifactLink(uri) ? full : visit(label, uri),
-    )).join('');
+    if (fence) return line;
+    const list = listMarker.exec(line);
+    const nested = Boolean(list && hasList);
+    if (/^(?: {4}|\t)/u.test(line) && !nested) return line;
+    if (line.trim()) hasList = Boolean(list);
+    // Mask inline code and all explicit Markdown links not handled by us.
+    const parts = line.split(/(`+[^\n]*?`+)/gu);
+    return parts.map((part, index) => {
+      if (index % 2) return part;
+      const literal: string[] = [];
+      const remember = (value: string) => {
+        literal.push(value);
+        return `\u0000${literal.length - 1}\u0000`;
+      };
+      const links = part.replace(explicitLink, (full, image: string, label: string, angle: string, bare: string, offset: number) => {
+        const uri = angle ?? bare;
+        if (image || (offset > 0 && part[offset - 1] === '\\') || !isArtifactLink(uri)) return remember(full);
+        return remember(visit(label || displayMarkdownLabel(uri), uri));
+      });
+      return links.replace(standalone, (full, prefix: string, angle: string, bare: string) => {
+        const uri = angle ?? bare.replace(/[),.!?;:\]]+$/u, '');
+        if (!isArtifactLink(uri)) return full;
+        return prefix + visit(displayMarkdownLabel(uri), uri) + (angle ? '' : bare.slice(uri.length));
+      }).replace(/\u0000(\d+)\u0000/gu, (full, position) => literal[Number(position)] ?? full);
+    }).join('');
   }).join('\n');
 }
 

@@ -7,6 +7,10 @@
  *
  * stdout carries protocol messages only; diagnostics go to stderr.
  */
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createLocalArtifactStore } from '../../../host/src/artifacts/localStore';
+import { startEmbeddedArtifactAccess } from '../../../host/src/artifacts/embeddedAccess';
 import {
   buildAgentContext,
 } from '../../../host/src/contextLoader';
@@ -70,10 +74,20 @@ const handlers = createChatHostHandlers(
   },
 );
 
+const descriptor = process.env.PINPAWO_TUI_ARTIFACT_ENDPOINT_FILE;
+const artifactAccess = descriptor ? await (async () => {
+  const store = createLocalArtifactStore({ workspacesDir: workdir, workspaceId: 'fixture' });
+  const bytes = Buffer.from('embedded artifact fixture\n');
+  const { uri } = await store.put({ threadId: 'fixture-thread', name: '报告.md', mimeType: 'text/markdown',
+    body: new ReadableStream({ start(controller) { controller.enqueue(bytes); controller.close(); } }) });
+  await writeFile(join(workdir, 'fixture-artifact-uri'), uri, { mode: 0o600 });
+  return startEmbeddedArtifactAccess(descriptor, store);
+})() : undefined;
 const transport = attachHostStdioTransport(handlers.peerHandlers);
 
 try {
   await transport.closed;
 } finally {
   handlers.close();
+  await artifactAccess?.close();
 }

@@ -33,8 +33,14 @@ export async function serveArtifactHttp(
     const missing = code === 'ENOENT' || code === 'NoSuchKey' || (error as { statusCode?: number }).statusCode === 404;
     json(missing ? 404 : 500, missing ? 'Artifact not found' : 'Artifact could not be read'); return;
   }
+  const digest = /^[a-f\d]{64}$/i.test(fetched.ref.sha256)
+    ? { 'Content-Digest': `sha-256=:${Buffer.from(fetched.ref.sha256, 'hex').toString('base64')}:` }
+    : {};
   if ('url' in fetched) {
-    response.writeHead(302, { Location: fetched.url, 'Cache-Control': 'no-store' });
+    // Digest describes the artifact bytes on the final response.
+    response.writeHead(302, { Location: fetched.url, 'Cache-Control': 'no-store', ...(digest['Content-Digest'] && {
+      'X-Pinpawo-Artifact-Digest': digest['Content-Digest'],
+    }) });
     response.end(); return;
   }
   response.writeHead(200, {
@@ -43,6 +49,7 @@ export async function serveArtifactHttp(
     'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(fetched.ref.name)}`,
     'Cache-Control': 'private, no-store',
     'X-Content-Type-Options': 'nosniff',
+    ...digest,
   });
   await pipeline(Readable.fromWeb(fetched.body as unknown as import('node:stream/web').ReadableStream<Uint8Array>), response);
 }

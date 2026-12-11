@@ -1,5 +1,4 @@
 import {
-  parseArtifactUri,
   parseDeliverables,
   type Deliverable,
   isOperationBlock,
@@ -124,19 +123,7 @@ export type ModelSelectMessage = {
   modelProfileId: string;
 };
 
-export type LocalArtifactDownloadMessage = {
-  type: 'artifact.download';
-  requestId: string;
-  uri: string;
-};
-
-/** Only carried by local Agent Session transports, never a remote filesystem path. */
-export type LocalArtifactServerMessage =
-  | { type: 'artifact.download.result'; requestId: string; path: string }
-  | { type: 'artifact.download.error'; requestId: string; message: string };
-
 export type AgentClientMessage =
-  | LocalArtifactDownloadMessage
   | ChatRequestMessage
   | RunInterruptMessage
   | InterruptResumeMessage
@@ -245,8 +232,7 @@ export type AgentServerMessage =
   | AgentRuntimeEventEnvelope
   | AgentControlServerMessage
   | AgentSessionServerMessage
-  | AgentModelServerMessage
-  | LocalArtifactServerMessage;
+  | AgentModelServerMessage;
 
 export type AgentClientMessageEnvelope = {
   type?: string;
@@ -724,14 +710,6 @@ export function parseAgentClientMessage(raw: unknown): AgentClientMessage | null
   if (!record) return null;
   const type = readString(record, 'type');
   if (type === 'ping') return { type: 'ping' };
-  if (type === 'artifact.download') {
-    if (!hasOnlyKeys(record, ['type', 'requestId', 'uri'])) return null;
-    const requestId = readString(record, 'requestId');
-    const uri = readString(record, 'uri');
-    if (!requestId || !uri || uri.length > 8192) return null;
-    try { parseArtifactUri(uri); } catch { return null; }
-    return { type, requestId, uri };
-  }
   if (type === 'session.list' || type === 'session.new') {
     if (!hasOnlyKeys(record, ['type', 'requestId'])) return null;
     const requestId = readString(record, 'requestId');
@@ -846,16 +824,6 @@ function parseAgentServerRecord(record: Record<string, unknown>): AgentServerMes
   if (type === 'pong') return { type };
   const requestId = readString(record, 'requestId');
   if (!requestId) return null;
-  if (type === 'artifact.download.result') {
-    if (!hasOnlyKeys(record, ['type', 'requestId', 'path'])) return null;
-    const path = readString(record, 'path');
-    return path && path.length <= 8192 && !/[\x00-\x1f\x7f]/u.test(path) ? { type, requestId, path } : null;
-  }
-  if (type === 'artifact.download.error') {
-    if (!hasOnlyKeys(record, ['type', 'requestId', 'message'])) return null;
-    const message = readString(record, 'message');
-    return message && message.length <= 256 ? { type, requestId, message } : null;
-  }
   if (type === 'session.snapshot.result') {
     if (!hasOnlyKeys(record, ['type', 'requestId', 'snapshot'])) return null;
     const snapshot = parseAgentSessionSnapshot(record.snapshot);

@@ -11,7 +11,6 @@ import {
   type ToolAuthorizationSafetyLevel,
   type ToolAuthorizationMode,
 } from '@pinpawo/agent-session';
-import { ArtifactDownloadCoordinator } from '../attachments/artifactDownload';
 import { formatAttachmentDisplayText } from '../attachments/attachmentModel';
 import { prepareReviewDecision } from './reviewDecision';
 import {
@@ -82,7 +81,6 @@ export class TuiSessionController {
   private readonly listeners = new Set<(state: TuiSessionState) => void>();
   private readonly sessionCommands: SessionCommandCoordinator;
   private readonly modelProfiles: ModelProfileCoordinator;
-  private readonly artifactDownloads: ArtifactDownloadCoordinator;
   private readonly runtimeConfig: RuntimeConfigCoordinator;
   private reviewSubmissionId?: string;
   private state: TuiSessionState = {
@@ -152,11 +150,9 @@ export class TuiSessionController {
       onDisconnected: () => {
         this.sessionCommands.cancelAll('host disconnected');
         this.modelProfiles.cancelAll('host disconnected');
-        this.artifactDownloads.cancel('Host disconnected.');
         this.runtimeConfig.cancel('host disconnected');
       },
     });
-    this.artifactDownloads = new ArtifactDownloadCoordinator(message => this.transport.send(message));
     this.sessionCommands = new SessionCommandCoordinator({
       requestIdFactory: this.requestIdFactory,
       send: (message) => this.transport.send(message),
@@ -217,10 +213,6 @@ export class TuiSessionController {
     });
   }
 
-  downloadArtifact(uri: string) {
-    return this.artifactDownloads.download(uri);
-  }
-
   getState() {
     return this.state;
   }
@@ -238,7 +230,6 @@ export class TuiSessionController {
   }
 
   stop() {
-    this.artifactDownloads.cancel('TUI closed.');
     this.sessionCommands.cancelAll('session command cancelled');
     this.modelProfiles.cancelAll('model command cancelled');
     this.runtimeConfig.cancel('runtime config update cancelled');
@@ -494,11 +485,6 @@ export class TuiSessionController {
   }
 
   private handleMessage(message: SessionApplicationServerMessage) {
-    if (message.type === 'artifact.download.result' || message.type === 'artifact.download.error') {
-      this.artifactDownloads.handle(message);
-      return;
-    }
-    if (this.artifactDownloads.handle(message)) return;
     if (
       message.type === 'model.list.result'
       || message.type === 'model.select.result'

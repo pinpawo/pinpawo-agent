@@ -17,8 +17,6 @@ import type {
   HostSessionServerMessage,
   InterruptResumeMessage,
 } from './wire/protocol';
-import { downloadArtifactSnapshot } from '@pinpawo-toolkit/artifacts';
-import { writeArtifactDownload } from './artifacts/files';
 import { handleLocalHttpRequest } from './httpHandlers';
 import { sendAgentSessionPeerEvent, type ServerPeer } from './wire/peer';
 import type { AgentSessionPeerHandlers } from './wire/messageDispatcher';
@@ -139,7 +137,6 @@ export function createChatHostHandlers(
   options: ServerHandlerOptions = {},
 ): ServerHandlers {
   const initialDeps = runtimeDeps.get();
-  const artifactDownloads = new Map<ServerPeer, AbortController>();
   const effectiveRuntimeConfig = initialDeps.runtimeConfig;
   const chatGraphService = options.chatGraphService ?? new HostGraphService();
   const tuiSessions = options.tuiSessions ?? new ServerTuiSessionService({
@@ -754,28 +751,6 @@ export function createChatHostHandlers(
         snapshot: await loadSnapshot(client, message.timelineLimit),
       }),
     ),
-    onArtifactDownload: async (client, { requestId, uri }) => {
-      const fail = (message: string) => client.send({ type: 'artifact.download.error', requestId, message });
-      const { artifactStore: store, petId } = runtimeDeps.get();
-      if (!store) { fail('Artifact storage is unavailable.'); return; }
-      if (artifactDownloads.has(client)) { fail('Wait for the current attachment download.'); return; }
-      const controller = new AbortController();
-      artifactDownloads.set(client, controller);
-      try {
-        const { path } = await downloadArtifactSnapshot({ store, downloadWriter: writeArtifactDownload }, {
-          uri, threadId: tuiSessions.peekActiveSessionId(petId) ?? 'local-tui', workdir: null,
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]),
-        });
-        if (!controller.signal.aborted) client.send({ type: 'artifact.download.result', requestId, path });
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        const code = (error as { code?: string; statusCode?: number }).code;
-        const missing = code === 'ENOENT' || code === 'NoSuchKey' || (error as { statusCode?: number }).statusCode === 404;
-        fail(missing ? 'Artifact not found.' : 'Artifact could not be downloaded.');
-      } finally {
-        artifactDownloads.delete(client);
-      }
-    },
     onSessionList: (client, message) => respondToSessionRequest(
       client, message.requestId, 'list',
       async () => ({ type: 'session.list.result', requestId: message.requestId, sessions: await listSessions() }),
@@ -844,7 +819,6 @@ export function createChatHostHandlers(
       () => sendModelSelectionError(client, message, 'run_active', RUN_IN_FLIGHT_MESSAGE),
     ),
     onClose: (client) => {
-      artifactDownloads.get(client)?.abort();
       inflightRequests.disconnect(client);
     },
   };
@@ -882,9 +856,7 @@ export function createChatHostHandlers(
       }
     },
     interruptRun: (requestId: string) => inflightRequests.interruptById(requestId) !== null,
-    close: () => {
-      for (const download of artifactDownloads.values()) download.abort();
-      sessionCommands.close(); chatHandler.close(); inflightRequests.close(); },
+    close: () => { sessionCommands.close(); chatHandler.close(); inflightRequests.close(); },
     handleHttpRequest: (req, res, authToken) => handleLocalHttpRequest(req, res, {
       authToken, artifactStore: initialDeps.artifactStore,
     }),

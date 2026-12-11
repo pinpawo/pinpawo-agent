@@ -46,7 +46,6 @@ export function createResidentPetInteraction(
       return () => { context.messageListeners.delete(listener); };
     },
     request: async (message) => {
-      if (message.type === 'artifact.download') throw new Error('Attachment downloads require a local interactive connection.');
       if (context.isClosing()) throw new Error('Resident Pet interaction is closed.');
       await dispatchAgentSessionMessage(context.hostPeer, JSON.stringify(message), peerHandlers, (_label, error) => {
         if (!('requestId' in message) || !message.requestId) {

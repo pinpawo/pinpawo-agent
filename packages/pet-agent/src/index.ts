@@ -28,7 +28,6 @@ export { petDocumentSystemPromptSection } from './prompts/petDocument';
 
 export type {
   SessionScope,
-  TaskScope,
   RunScope,
   DelegationScope,
 } from './types/scope';

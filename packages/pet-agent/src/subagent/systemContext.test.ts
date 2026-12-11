@@ -58,7 +58,7 @@ test('concurrent root streams propagate isolated context, callbacks and invocati
       model: new ContextModel(seen), tools: [inspect], messages: state.messages,
       promptSections: [executionSection], runnableConfig: config,
       runtimeContext: {
-        executionScope: { threadId: null, taskId: key, runId: key, delegationId: key },
+        executionScope: { threadId: null, runId: key, delegationId: key },
         hostMarker: { id: key },
         workdir: '/forbidden-child-override',
         systemPromptSections: [{ id: 'host:forbidden-child-override', content: 'override' }],

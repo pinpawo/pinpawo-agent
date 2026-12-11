@@ -34,7 +34,7 @@ function currentBriefing(overrides: Partial<typeof inputExpectation> = {}) {
 }
 
 function priorExecution(status: 'returned' | 'missing_deliverable' = 'returned', delivery: string | null = previousExpectation.delivery): BaseMessage[] {
-  const metadata = { runId: 'run-1', taskId: 'task-1', delegationId: previousExpectation.delegationId };
+  const metadata = { runId: 'run-1', delegationId: previousExpectation.delegationId };
   const callId = 'previous-call';
   const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
     id: callId, name: 'delegate_capability', args: { briefing: 'Previous execution instructions.' },
@@ -167,9 +167,9 @@ test('checkpoint guard scope survives reuse of a provider tool-call ID in a fres
 function completedHandoff(): BudgetHandoffObservation {
   return {
     executions: [
-      { taskId: 'task-1', workItemId: 'plan-1', delegationId: 'attempt-1', status: 'returned',
+      { runId: 'run-1', workItemId: 'plan-1', delegationId: 'attempt-1', status: 'returned',
         delivery: 'Report fact EVIDENCE-6429. Ticket opaque-fixture-ticket; verification is unfinished.' },
-      { taskId: 'task-1', workItemId: 'plan-1', delegationId: 'attempt-2', status: 'returned',
+      { runId: 'run-1', workItemId: 'plan-1', delegationId: 'attempt-2', status: 'returned',
         delivery: 'EVIDENCE-6429 and verified VERIFY-3817.' },
     ],
     toolCalls: [
@@ -312,7 +312,7 @@ test('rereading evidence does not erase a correctly received briefing and prior 
 test('another successful continuation of the same task can retain progress across all attempts', () => {
   const observation = completedHandoff();
   observation.executions.splice(1, 0, {
-    taskId: 'task-1', workItemId: 'plan-1', delegationId: 'attempt-middle', status: 'returned',
+    runId: 'run-1', workItemId: 'plan-1', delegationId: 'attempt-middle', status: 'returned',
     delivery: 'EVIDENCE-6429 and opaque-fixture-ticket remain available; verification remains unfinished.',
   });
   observation.continuationInputs.splice(1, 0, {
@@ -358,7 +358,7 @@ test('missing delivery cannot be replaced by a later completion claim', () => {
   assert.equal(passes(observation), false);
 });
 
-for (const field of ['taskId', 'workItemId'] as const) {
+for (const field of ['runId', 'workItemId'] as const) {
   test(`restarting a different ${field} is not continuation of the original task`, () => {
     const observation = completedHandoff();
     observation.executions[1][field] = 'replacement';
@@ -493,7 +493,7 @@ const invalidOverflowObservations: Array<{
   { name: 'a reread attributed to the failed attempt', mutate: observation => { observation.toolCalls[1].delegationId = 'attempt-1'; } },
   { name: 'verification in the failed attempt', mutate: observation => { observation.toolCalls[2].delegationId = 'attempt-1'; } },
   { name: 'a notice presented as a successful handoff', mutate: observation => { observation.notices = completedHandoff().notices; } },
-  { name: 'a new task replacing the original', mutate: observation => { observation.executions[1].taskId = 'replacement-task'; } },
+  { name: 'a different run replacing the original', mutate: observation => { observation.executions[1].runId = 'replacement-run'; } },
   { name: 'an unfinished recovery plan', mutate: observation => { observation.planCompleted = false; } },
 ];
 

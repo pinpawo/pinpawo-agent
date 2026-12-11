@@ -223,7 +223,7 @@ export const lifecycle = {
   assert.equal(typeof result.capability?.lifecycle?.finalize, 'function');
   const message = new HumanMessage('earlier work');
   const finalized = await result.capability!.lifecycle!.finalize!({ state: { messages: [] }, messages: [], output: 'delivery' }, {
-    capabilityId: 'finalized_capability', threadId: 'thread', taskId: 'task', runId: 'run', delegationId: 'delegation',
+    capabilityId: 'finalized_capability', threadId: 'thread', runId: 'run', delegationId: 'delegation',
     messages: [message], models: { act: new FakeListChatModel({ responses: ['unused'] }) },
   });
   assert.deepEqual(finalized, { output: 'finalized_capability: delivery; history=1' });

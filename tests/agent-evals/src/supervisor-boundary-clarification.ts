@@ -125,7 +125,7 @@ function phaseResult(output: OrchestratorStateType, attempts: ReturnType<typeof 
   const messages = output.messages.filter(message => getAgentMessageRunId(message) === output.runId);
   const last = messages.at(-1);
   const executions = readCapabilityExecutions(output.messages).filter(({ call, metadata }) =>
-    metadata.runId === output.runId && metadata.taskId === output.taskId && !historicalCallIds.includes(call.id))
+    metadata.runId === output.runId && !historicalCallIds.includes(call.id))
     .map(({ call, execution, source, goal, result }) => ({
       callId: call.id, workItemId: execution.workItemId, capability: execution.capability, objective: execution.task,
       briefing: execution.briefing, source, goal, status: result.status, delivery: result.delivery?.text,
@@ -235,7 +235,7 @@ export async function evaluateSupervisorClarification(
   let error: string | undefined;
   try {
     await graph.updateState(config, {
-      ...buildOrchestratorRunInput([]), messages: seed.messages, runId: seed.runId, taskId: seed.taskId,
+      ...buildOrchestratorRunInput([]), messages: seed.messages, runId: seed.runId,
       runSupervisorState: seed.state, runUserRequest: seed.userRequest,
       runCapabilityDisclosure: { ...seed.capabilityDisclosure, disclosedCapabilityNames: ['general'] },
     }, 'delegationBoundary');

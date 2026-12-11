@@ -49,8 +49,7 @@ test('route fixtures pair current plan IDs with real public call/result evidence
   for (const record of records) {
     assert.ok(input.runSupervisorState.plan.some(item => item.id === record.execution.workItemId));
     assert.equal(record.metadata.runId, input.runId);
-    assert.equal(record.metadata.taskId, input.taskId);
-    assert.equal(record.result.delivery?.scope.taskId, input.taskId);
+    assert.equal(record.result.delivery?.scope.runId, input.runId);
   }
   assert.equal(input.messages.some(message => getAgentMessageMetadata(message).lane), false);
   for (const field of ['taskActiveDelegation', 'taskRunContinuation', 'runDelegationSummaries']) {

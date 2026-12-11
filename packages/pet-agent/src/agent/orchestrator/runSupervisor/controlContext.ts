@@ -5,7 +5,6 @@ import { currentSupervisorTask, type RunSupervisorState } from './state';
 export type SupervisorControlContext = {
   state: RunSupervisorState;
   runId: string;
-  taskId: string;
   userRequest: string;
   mode: 'entry' | 'boundary';
   allowedCapabilityNames: readonly string[];

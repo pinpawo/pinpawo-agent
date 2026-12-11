@@ -11,19 +11,18 @@ function state(): OrchestratorStateType {
     sessionToolAuthorizations: { generation: '', records: [] } };
 }
 
-test('prepare preserves initialized run identity and binds its current human trace', async () => {
+test('prepare preserves initialized run identity without rewriting its current human message', async () => {
   const input = state();
   const command = await createPrepareNode()(input);
   const update = command.update as Partial<OrchestratorStateType>;
   assert.equal(update.runId, undefined);
-  assert.equal(update.taskId, undefined);
-  assert.equal(update.messages?.[0].id, 'human');
-  assert.deepEqual(getAgentMessageMetadata(update.messages![0]), { runId: input.runId, taskId: input.taskId });
+  assert.deepEqual(update.messages, []);
+  assert.deepEqual(getAgentMessageMetadata(input.messages[0]), { runId: input.runId });
 });
 
 test('prepare rejects uninitialized runs and unbound historical input instead of manufacturing a run', async () => {
   const input = state();
-  for (const patch of [{ runId: '' }, { taskId: '' }, { messages: [new HumanMessage('Old unbound message')] }]) {
+  for (const patch of [{ runId: '' }, { messages: [new HumanMessage('Old unbound message')] }]) {
     await assert.rejects(createPrepareNode()({ ...input, ...patch }), /initialized|bound to its runId/);
   }
 });
@@ -37,5 +36,6 @@ test('prepare drops earlier runs\' Supervisor work and keeps main history and th
   const update = command.update as Partial<OrchestratorStateType>;
   const removed = update.messages!.filter((message) => RemoveMessage.isInstance(message)).map(({ id }) => id);
   assert.deepEqual(removed, ['old-work']);
-  assert.equal(update.messages!.at(-1)!.id, 'human');
+  assert.equal(update.messages!.length, 1);
+  assert.equal(input.messages.at(-1)?.id, 'human');
 });

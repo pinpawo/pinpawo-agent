@@ -47,7 +47,6 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       lane: `capability:${capability.name}` as const,
       delegationId: delegation.id,
       runId: delegation.runId,
-      taskId: delegation.taskId,
     };
     if (!scope.delegationId || !scope.runId) {
       throw new Error('Capability execution requires a complete delegation identity.');
@@ -55,7 +54,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     const toolkitList = [...input.capability.toolkits];
     const { runId } = scope;
     const delegationBriefing = materializeDelegation(delegation, `briefing:${scope.delegationId}`);
-    setAgentMessageMetadata(delegationBriefing, { runId, taskId: scope.taskId,
+    setAgentMessageMetadata(delegationBriefing, { runId,
       delegationId: scope.delegationId });
     const historyQuery = queryAgentMessages(input.history);
     const scopedQuery = historyQuery.main();
@@ -158,7 +157,6 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
         modelInputModalities: options.modelInputModalities ?? ['text'],
         executionScope: {
           threadId,
-          taskId: scope.taskId,
           runId,
           delegationId: scope.delegationId,
           workdir: workdir ?? null,
@@ -179,7 +177,6 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
         models: options.models,
         messages: publicInput.messages,
         threadId,
-        taskId: scope.taskId,
         capabilityId: capability.name,
         delegationId: scope.delegationId,
         runId,

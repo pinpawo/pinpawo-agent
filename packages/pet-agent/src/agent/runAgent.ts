@@ -27,8 +27,6 @@ export type AgentInvokeInput = {
   globalReviewPolicy?: GlobalReviewPolicy;
   /** Optional allowlist exposed through the Supervisor document workspace. */
   allowedCapabilityNames?: string[];
-  /** Optional stable task identity supplied by a host that owns task lifecycle. */
-  taskId?: string;
   /** Host may interrupt this invocation at the committed delegation boundary. */
   onDelegationComplete?: () => void | Promise<void>;
 };
@@ -70,7 +68,7 @@ export async function runAgent(
   });
 
   const result = await graph.invoke(
-    buildOrchestratorRunInput(input.messages, input),
+    buildOrchestratorRunInput(input.messages),
     buildAgentRunnableConfig(input, { ...options, registry }),
   );
 

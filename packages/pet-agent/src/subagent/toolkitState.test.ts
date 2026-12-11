@@ -151,7 +151,7 @@ test('Capability uses controls state assembly and registry snapshots its field d
     execute({
       capability: registry.capabilities[0],
       delegation: {
-        id: 'state-delegation', runId: 'state-run', taskId: 'state-task',
+        id: 'state-delegation', runId: 'state-run',
         userRequest: 'Inspect state.', task: 'Inspect selected state.', briefing: 'Return the result.',
       },
       history: [new HumanMessage({ id: 'state-user', content: 'Inspect state.' })],

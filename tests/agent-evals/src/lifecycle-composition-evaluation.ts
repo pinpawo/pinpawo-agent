@@ -4,7 +4,6 @@ import { z } from 'zod';
 import {
   ENTRY_ROUTING_LANE,
   getAgentMessageLane,
-  getAgentMessageMetadata,
   getAgentMessageRunId,
 } from '../../../packages/pet-agent/src/agent/messages/index.ts';
 import { PromptEvalJudgeError, type PromptEvalJudge, type PromptGoalAcceptanceCriterion } from './prompt-goal-evaluator.ts';
@@ -122,11 +121,7 @@ export function evaluateLifecycleLaneIsolation(messages: readonly BaseMessage[])
   const unexpected = retainedLaneMessages.filter((message) => {
     const lane = getAgentMessageLane(message);
     const runId = getAgentMessageRunId(message);
-    if (lane === ENTRY_ROUTING_LANE) {
-      const { taskId } = getAgentMessageMetadata(message);
-      return !runId || typeof taskId !== 'string' || !taskId.trim();
-    }
-    if (lane === 'supervisor') return !runId;
+    if (lane === ENTRY_ROUTING_LANE || lane === 'supervisor') return !runId;
     // Worker tool history belongs to the child graph. Root retains only its public handoff and receipt.
     return true;
   });

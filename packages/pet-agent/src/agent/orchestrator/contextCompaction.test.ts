@@ -37,16 +37,16 @@ function longMessage(index: number) {
 function executionCall(id: string) {
   return setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
     id, name: 'delegate_capability', args: { briefing: 'Execute the confirmed task.' },
-  }] }), { runId: 'run', taskId: 'trace', source: 'supervisor' });
+  }] }), { runId: 'run', source: 'supervisor' });
 }
-function executionResult(id: string, planItemId: string, text: string, taskId = 'trace') {
+function executionResult(id: string, planItemId: string, text: string) {
   const delegationId = `delegation:${planItemId}`;
   const task = `Work on ${planItemId}`;
   return createCapabilityExecutionMessage({ callId: id, goal: 'Execute the plan',
     execution: { workItemId: planItemId, delegationId, capability: 'general', task, briefing: 'Execute the confirmed task.' },
     result: { status: 'returned', delivery: { id: `delivery:${id}`, task, text,
-      scope: { lane: 'capability:general', runId: 'run', taskId, delegationId } } },
-    metadata: { runId: 'run', taskId } });
+      scope: { lane: 'capability:general', runId: 'run', delegationId } } },
+    metadata: { runId: 'run' } });
 }
 
 test('compaction retains unfinished execution, private work and Entry handoff records without exposing them to the summary', async () => {
@@ -100,7 +100,7 @@ test('declared references follow ordinary compaction of completed execution grou
 
 test('boundary compaction keeps pending Plan evidence across runs and releases old independent files', async () => {
   const independentPair = (callId: string, workItemId: string, runId: string, rejected = false): BaseMessage[] => {
-    const metadata = { runId, taskId: 'trace' };
+    const metadata = { runId };
     const briefing = 'Use local evidence';
     const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
       id: callId, name: 'delegate_capability', args: { briefing },
@@ -124,7 +124,7 @@ test('boundary compaction keeps pending Plan evidence across runs and releases o
     ...independentPair('returned-attempt', 'current-report', 'this-run')];
   const pending = [executionCall('prior-plan-call'), executionResult('prior-plan-call', 'pending', 'Prior Plan evidence.')];
   const pairs = [...pending, ...previous, ...current];
-  const state: OrchestratorStateType = { ...buildRunStateReset({ taskId: 'trace' }), runId: 'this-run',
+  const state: OrchestratorStateType = { ...buildRunStateReset(), runId: 'this-run',
     messages: [...pairs, ...Array.from({ length: 11 }, (_, i) => new HumanMessage(`Recent note ${i}`))],
     runSupervisorState: { runId: 'run', goal: 'Review the report', plan: [
       { id: 'pending', capability: 'general', objective: 'Work on pending', status: 'pending' },
@@ -492,11 +492,11 @@ test('aggressive compaction keeps all main attempts of unfinished work and summa
   assert.equal(summaryInput.includes('Evidence other'), true);
 });
 
-test('compaction passes mixed task history in order and retains active evidence across compactions', async () => {
-  const tagged = (message: BaseMessage, taskId: string) => setAgentMessageMetadata(message, { taskId });
-  const prior = tagged(createContextCompactionMessage('PRIOR_FACT', 30), 'first-task');
-  const call = tagged(executionCall('active-evidence'), 'first-task');
-  const evidence = executionResult('active-evidence', 'active', 'KEEP_VERBATIM', 'first-task');
+test('compaction passes mixed run history in order and retains active evidence across compactions', async () => {
+  const tagged = (message: BaseMessage, runId: string) => setAgentMessageMetadata(message, { runId });
+  const prior = tagged(createContextCompactionMessage('PRIOR_FACT', 30), 'run');
+  const call = executionCall('active-evidence');
+  const evidence = executionResult('active-evidence', 'active', 'KEEP_VERBATIM');
   const requests: string[] = [];
   const model = fakeSummaryModel('CUMULATIVE_FACTS', (messages) => {
     requests.push(String((messages.at(-1) as BaseMessage).content));
@@ -504,19 +504,19 @@ test('compaction passes mixed task history in order and retains active evidence 
   const options = { keepMessages: 1, preserveWorkItemIds: ['active'] };
   let messages: BaseMessage[] = [
     prior,
-    tagged(new HumanMessage('PLAN_FACT'), 'first-task'),
+    tagged(new HumanMessage('PLAN_FACT'), 'run'),
     call, evidence,
-    tagged(new HumanMessage('INDEPENDENT_FACT'), 'second-task'),
-    tagged(new HumanMessage('Continue the plan.'), 'third-task'),
+    tagged(new HumanMessage('INDEPENDENT_FACT'), 'second-run'),
+    tagged(new HumanMessage('Continue the plan.'), 'third-run'),
   ];
   for (let round = 0; round < 2; round += 1) {
     const result = await compactOrchestratorMessages({ messages, model, options });
     messages = result.messages.slice(1);
     const summaries = messages.filter(isContextCompactionMessage);
     assert.equal(summaries.length, 1);
-    assert.equal(getAgentMessageMetadata(summaries[0]).taskId, undefined);
+    assert.equal(getAgentMessageMetadata(summaries[0]).runId, undefined);
     assert.deepEqual(messages.filter(message => message === call || message === evidence), [call, evidence]);
-    messages.push(tagged(new HumanMessage('New instruction.'), 'third-task'));
+    messages.push(tagged(new HumanMessage('New instruction.'), 'third-run'));
   }
   assert.equal(requests.length, 2);
   assert.match(requests[0], /PRIOR_FACT[\s\S]*PLAN_FACT[\s\S]*INDEPENDENT_FACT/);

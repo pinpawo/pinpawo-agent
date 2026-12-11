@@ -12,7 +12,7 @@ export function readSupervisorMode(root: OrchestratorStateType): RunSupervisorIn
 
 export function supervisorControlContext(input: RunSupervisorInput): SupervisorControlContext {
   return {
-    state: input.state, runId: input.runId, taskId: input.taskId,
+    state: input.state, runId: input.runId,
     userRequest: input.userRequest, mode: input.mode,
     allowedCapabilityNames: input.catalog.capabilityNames, messages: input.messages,
   };
@@ -34,7 +34,7 @@ export function buildRunSupervisorInput(params: {
     mode,
     work,
     inputId: `${mode}:${root.runId}:${root.runIterationCount}`,
-    runId: root.runId, taskId: root.taskId, userRequest: root.runUserRequest,
+    runId: root.runId, userRequest: root.runUserRequest,
     ...(params.hint === undefined ? {} : { hint: params.hint }),
     state: root.runSupervisorState, messages: root.messages, catalog, capabilityDisclosure,
   };

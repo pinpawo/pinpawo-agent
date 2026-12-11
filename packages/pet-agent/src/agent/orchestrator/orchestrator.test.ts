@@ -365,7 +365,6 @@ function readToolMessageContent(messages: unknown[], toolCallId: string) {
 test('orchestrator state channels encode lifecycle prefixes in their names', () => {
   const invalidChannels = ORCHESTRATOR_STATE_CHANNEL_NAMES.filter((name) =>
     name !== 'messages'
-    && name !== 'taskId'
     && !/^(session|task|run)/.test(name),
   );
 
@@ -376,16 +375,11 @@ test('orchestrator state channels encode lifecycle prefixes in their names', () 
   assert.equal(ORCHESTRATOR_STATE_CHANNEL_NAMES.includes('runCapabilityDisclosure'), true);
 });
 
-test('run identity is fresh while task trace identity can be supplied by the caller', () => {
-  const first = buildOrchestratorRunInput([new HumanMessage('first')], {
-    taskId: 'task-trace-1',
-  });
-  const resumed = buildOrchestratorRunInput([new HumanMessage('resume')], {
-    taskId: first.taskId,
-  });
-
-  assert.equal(first.taskId, 'task-trace-1');
-  assert.equal(resumed.taskId, first.taskId);
+test('new user requests receive distinct full run IDs while preserving saved plan state', () => {
+  const first = buildOrchestratorRunInput([new HumanMessage('first')]);
+  const resumed = buildOrchestratorRunInput([new HumanMessage('continue')]);
+  assert.match(first.runId, /^[0-9a-f-]{36}$/);
+  assert.equal('taskId' in first, false);
   assert.notEqual(resumed.runId, first.runId);
   assert.equal('runSupervisorState' in first, false, 'fresh run reset preserves saved plan');
   assert.equal('runSupervisorSession' in resumed, false);
@@ -1602,12 +1596,12 @@ test('ordinary finalize replaces the delivery without writing legacy artifact re
 
 test('runAgent reuses a host-precompiled toolkit registry', async () => {
   const calls: Array<{
-    input?: { taskId?: string; runId?: string };
+    input?: { runId?: string };
     configurable?: Record<string, unknown>;
   }> = [];
   const graph = {
     invoke: async (
-      graphInput: { taskId?: string; runId?: string },
+      graphInput: { runId?: string },
       options?: { configurable?: Record<string, unknown> },
     ) => {
       calls.push({ input: graphInput, configurable: options?.configurable });
@@ -1636,7 +1630,6 @@ test('runAgent reuses a host-precompiled toolkit registry', async () => {
   const result = await runAgent(graph as never, {
     messages: [new HumanMessage('hello')],
     threadId: 'host-registry-thread',
-    taskId: 'host-task-trace',
     toolkits: [referenceToolkit],
     capabilities: [
       capability(
@@ -1655,7 +1648,6 @@ test('runAgent reuses a host-precompiled toolkit registry', async () => {
 
   assert.equal(result.reply, 'done');
   assert.equal(calls.length, 1);
-  assert.equal(calls[0]?.input?.taskId, 'host-task-trace');
   assert.ok(calls[0]?.input?.runId);
   const registry = calls[0]?.configurable?.registry as {
     toolkits?: AgentToolkit[];

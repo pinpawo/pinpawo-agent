@@ -100,7 +100,7 @@ function entryHandoff(
     throw new Error('Entry routing requires one exclusive tool call.');
   }
   // Keep the handoff in Root for audit; it is not part of model conversation.
-  const routing = { lane: ENTRY_ROUTING_LANE, runId: runtime.state.runId, taskId: runtime.state.taskId };
+  const routing = { lane: ENTRY_ROUTING_LANE, runId: runtime.state.runId };
   const confirmation = setAgentMessageMetadata(new ToolMessage({
     name: last.tool_calls[0].name, tool_call_id: runtime.toolCallId,
     content: 'Request handed to Supervisor.',
@@ -300,7 +300,7 @@ export function createEntryAnswerSubgraph(
       committed = withReplyDeliverables(committed, state.messages, state.runSupervisorState, state.runId);
     }
     return {
-      messages: [setAgentMessageMetadata(stampAgentMessageCreatedAt(committed), { taskId: state.taskId, runId: state.runId })],
+      messages: [setAgentMessageMetadata(stampAgentMessageCreatedAt(committed), { runId: state.runId })],
     };
   };
 

@@ -5,14 +5,14 @@ import { createCapabilityExecutionMessage } from '@pinpawo/pet-agent/testing';
 import { currentPlansEqual, projectCurrentPlan } from './currentPlanProjection';
 
 function execution(workItemId: string, capability: string, lane?: string, source: 'plan' | 'independent' = 'plan') {
-  const metadata = { runId: 'run', taskId: 'trace', lane };
+  const metadata = { runId: 'run', lane };
   const args = { briefing: 'Plan' };
   return [new AIMessage({ content: '', additional_kwargs: { pinpawo: { ...metadata, source: 'supervisor' } },
     tool_calls: [{ id: `call:${workItemId}`, name: 'delegate_capability', args }] }),
   createCapabilityExecutionMessage({ callId: `call:${workItemId}`, metadata, goal: 'Deliver work',
     execution: { workItemId, ...(source === 'independent' && { independent: true }), capability, task: 'Work', delegationId: 'delegation', briefing: 'Plan' },
     result: { status: 'returned', delivery: { id: `delivery:${workItemId}`, task: 'Work', text: 'Delivery',
-      scope: { lane: `capability:${capability}`, runId: 'run', taskId: 'trace', delegationId: 'delegation' } } } })];
+      scope: { lane: `capability:${capability}`, runId: 'run', delegationId: 'delegation' } } } })];
 }
 
 test('projects business progress and derives active execution from Root messages', () => {
@@ -66,17 +66,16 @@ test('compares plans structurally to avoid duplicate transport events', () => {
 });
 
 test('native pending handoff marks only its matching plan item active, including interrupted execution', () => {
-  const identity = { runId: 'run', taskId: 'trace', toolCallId: 'call:a', goal: 'Deliver work', origin: { source: 'plan' } };
+  const identity = { runId: 'run', toolCallId: 'call:a', goal: 'Deliver work', origin: { source: 'plan' } };
   const item = { id: 'a', capability: 'general', objective: 'Inspect' };
   const runPendingDelegation = { ...identity, item, briefing: 'Plan' };
-  const state = { runId: 'run', taskId: 'trace', runPendingDelegation, runSupervisorState: { plan: [
+  const state = { runId: 'run', runPendingDelegation, runSupervisorState: { plan: [
     { id: 'a', capability: 'general', objective: 'Inspect', status: 'pending' },
     { id: 'b', capability: 'general', objective: 'Report', status: 'pending' },
   ] }, messages: [execution('a', 'general')[0]] };
   assert.deepEqual(projectCurrentPlan(state)?.items.map(item => item.status), ['active', 'pending']);
   for (const mismatched of [
     { ...state, runId: 'other' },
-    { ...state, taskId: 'other' },
     { ...state, runPendingDelegation: null },
     { ...state, runPendingDelegation: { ...runPendingDelegation, toolCallId: 'other' } },
     { ...state, runPendingDelegation: { ...runPendingDelegation, item: { ...item, id: 'other-item' } } },
@@ -88,7 +87,7 @@ test('native pending handoff marks only its matching plan item active, including
     } })?.items.map(item => item.status), ['pending', 'pending']);
   }
 
-  const untrusted = new AIMessage({ content: '', additional_kwargs: { pinpawo: { runId: 'run', taskId: 'trace' } },
+  const untrusted = new AIMessage({ content: '', additional_kwargs: { pinpawo: { runId: 'run' } },
     tool_calls: [{ id: 'call:a', name: 'delegate_capability', args: { briefing: 'Plan' } }] });
   assert.deepEqual(projectCurrentPlan({ ...state, messages: [untrusted] })?.items.map(item => item.status), ['pending', 'pending']);
 });

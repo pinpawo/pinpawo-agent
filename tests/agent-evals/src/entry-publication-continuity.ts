@@ -78,7 +78,7 @@ export async function evaluateEntryPublication(
       route: ToolMessage.isInstance(route) ? route.name : undefined,
       reply: AIMessage.isInstance(reply) && !reply.tool_calls?.length ? reply.text : '',
       work: readCapabilityExecutions(out.messages)
-        .filter(({ metadata }) => metadata.runId === out.runId && metadata.taskId === out.taskId)
+        .filter(({ metadata }) => metadata.runId === out.runId)
         .map(({ execution, source, result }) => ({ id: execution.workItemId, source, status: result.status })),
       attempts: trace.attempts.map(({ name }) => name),
       reviews: trace.attempts.filter(attempt => attempt.name === 'review_current').map(attempt =>

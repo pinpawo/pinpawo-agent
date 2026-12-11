@@ -81,7 +81,7 @@ function archivedTrial(bytes: Buffer) {
   let runPendingDelegation: PendingDelegation | null = null;
   if (dispatch && handoffCallId && native?.call.id === handoffCallId) {
     runPendingDelegation = pendingDelegationSchema.parse({
-      ...selectedWorkSchema.parse(dispatch), runId: input.runId, taskId: input.taskId, toolCallId: handoffCallId,
+      ...selectedWorkSchema.parse(dispatch), runId: input.runId, toolCallId: handoffCallId,
     });
   } else if (dispatch !== null || handoffCallId !== null || native) {
     throw new Error('Archived handoff and final native call do not agree.');

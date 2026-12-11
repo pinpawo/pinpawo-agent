@@ -65,7 +65,7 @@ function fixture() {
   });
   const definition = (name: string) => toolkit.tools.find((item) => item.tool.name === name)!;
   const config = (threadId = 'first') => ({ context: { executionScope: {
-    threadId, workdir: '/work', taskId: 'task', runId: 'run', delegationId: 'delegation',
+    threadId, workdir: '/work', runId: 'run', delegationId: 'delegation',
   } } });
   const publish = (path = 'report.txt', title?: string) => definition('publish_artifact').tool.invoke({
     name: 'publish_artifact', id: `publish:${path}`, type: 'tool_call',

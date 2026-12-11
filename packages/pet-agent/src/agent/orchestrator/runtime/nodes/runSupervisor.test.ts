@@ -24,12 +24,12 @@ const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
 const options = { configurable: { registry } };
 const tasks = [{ capability: 'general', objective: 'Prepare the document.' }, { capability: 'general', objective: 'Publish it.' }];
 function state(): OrchestratorStateType {
-  return { ...buildRunStateReset(), runId: 'r1', taskId: 't1', runUserRequest: 'Prepare and publish.',
+  return { ...buildRunStateReset(), runId: 'r1', runUserRequest: 'Prepare and publish.',
     runSupervisorState: { runId: null, goal: null, plan: [] },
     messages: [new HumanMessage({ id: 'human', content: 'Prepare and publish.' }),
       new AIMessage({ content: '', tool_calls: [{ id: 'entry', name: 'plan_request', args: { goal: 'Prepare and publish.' } }] }),
       new ToolMessage({ name: 'plan_request', tool_call_id: 'entry', content: 'Handed off.' }),
-    ].map((message) => setAgentMessageMetadata(message, { runId: 'r1', taskId: 't1' })),
+    ].map((message) => setAgentMessageMetadata(message, { runId: 'r1' })),
     sessionToolAuthorizations: { generation: '', records: [] },
   };
 }
@@ -54,7 +54,7 @@ async function delivered() {
   const planned = apply(initial, await node({ name: 'submit_work', args: { source: 'plan', tasks } })(initial, options));
   const call = readCapabilityCall(planned);
   const delivery = { id: 'delivery', task: call.task, text: 'Draft saved; publication has not run.', scope: {
-    lane: 'capability:general' as const, runId: planned.runId, taskId: planned.taskId, delegationId: call.delegationId,
+    lane: 'capability:general' as const, runId: planned.runId, delegationId: call.delegationId,
   } };
   return { ...planned, messages: [...planned.messages, capabilityResultMessage(planned, call, { status: 'returned', delivery })] };
 }
@@ -95,7 +95,7 @@ test('accepted A and pending B survive an answer and new run without a continuat
   const input = await delivered();
   const accepted = apply(input, await node({ name: 'review_current', args: { completed: true,
     reason: 'Draft verified.', reply: 'Choose a destination.' } })(input, options));
-  const resumed = { ...accepted, ...buildRunStateReset(), runId: 'r2', taskId: 't2',
+  const resumed = { ...accepted, ...buildRunStateReset(), runId: 'r2',
     runSupervisorState: { ...accepted.runSupervisorState, runId: 'r2' } };
   assert.deepEqual(resumed.runSupervisorState.plan.map((task) => task.status), ['completed', 'pending']);
   const next = apply(resumed, await node({ name: 'review_current', args: { reason: 'Proceed with publication.' } })(

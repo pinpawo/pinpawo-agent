@@ -19,7 +19,7 @@ export function readSupervisorHandoff(result: Pick<RunSupervisorResult, 'message
   const dispatch = last && readCapabilityExecutionCall(last);
   if (!dispatch) return null;
   const { call, metadata } = dispatch;
-  const work = readDelegationHandoff({ messages: result.messages, runId: metadata.runId, taskId: metadata.taskId,
+  const work = readDelegationHandoff({ messages: result.messages, runId: metadata.runId,
     runPendingDelegation: result.runPendingDelegation }, call.id);
   return work && { work, call };
 }
@@ -62,7 +62,7 @@ export function supervisorFixture(params: {
     work: 'plan',
     mode: params.task ? 'boundary' : 'entry',
     inputId: `${params.task ? 'boundary' : 'entry'}:${params.runId}`,
-    runId: params.runId, taskId: params.runId, userRequest: params.goal, messages,
+    runId: params.runId, userRequest: params.goal, messages,
     catalog: params.catalog, capabilityDisclosure: createCapabilityDisclosureState({ catalog: params.catalog }),
     state: { runId: params.task ? params.runId : null, goal: params.goal, plan: [
       ...(params.task ? [{ id: itemId, objective: params.task, capability, status: 'pending' as const }] : []),
@@ -71,7 +71,7 @@ export function supervisorFixture(params: {
   };
   if (!params.task || !params.evidence) return input;
   const id = `execute-fixture:${params.runId}`;
-  const metadata = { runId: params.runId, taskId: params.runId };
+  const metadata = { runId: params.runId };
   const briefing = 'Execute the confirmed task.';
   return { ...input, messages: [...messages,
     setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{

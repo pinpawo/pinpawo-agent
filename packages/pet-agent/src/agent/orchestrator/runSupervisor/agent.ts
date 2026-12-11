@@ -63,7 +63,7 @@ export function createRunSupervisorAgent(params: {
       });
       const initialPlan = input.work === 'plan' ? input.state : null;
       const progress = buildWorkProgress({
-        plan: initialPlan, messages: selected, runId: input.runId, taskId: input.taskId,
+        plan: initialPlan, messages: selected, runId: input.runId,
       });
       const agentMessages = [...selected.slice(0, at), runContext, ...selected.slice(at)];
       const progressId = `supervisor-progress:${input.runId}:${input.inputId}`;
@@ -124,7 +124,6 @@ export function createRunSupervisorAgent(params: {
           metadata: {
             ...runnableConfig?.metadata,
             frameworkComponent: 'run_supervisor',
-            taskId: input.taskId,
             runId: input.runId,
             supervisorInputId: input.inputId,
             registryDigest: input.catalog.registryDigest,

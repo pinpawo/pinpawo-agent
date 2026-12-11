@@ -82,7 +82,6 @@ try {
   const channelId = (await api('/channels')).channels[0].channelId;
   assert.deepEqual((await api(`/channels/context?channelId=${channelId}`)).members.map(member => member.participantId), ['human:local']);
   const memberPanel = page.getByRole('region', { name: 'Channel members' });
-  await page.getByLabel('Channel options', { exact: true }).click();
   await page.getByRole('link', { name: 'Manage Channel', exact: true }).click();
   const createPet = async definitionId => {
     const existing = new Set((await api('/pets')).pets.map(pet => pet.petId));

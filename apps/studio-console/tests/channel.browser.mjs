@@ -94,8 +94,11 @@ try {
   await page.locator('.connection-state.connected').waitFor();
   await page.getByRole('button', { name: 'Channel', exact: true }).click();
   const manage = async (on = page) => {
-    await on.getByLabel('Channel options', { exact: true }).click();
-    await on.getByRole('link', { name: 'Manage Channel', exact: true }).click();
+    const settings = on.getByRole('link', { name: 'Manage Channel', exact: true });
+    await settings.waitFor();
+    assert.equal(await settings.textContent(), '', 'Channel settings entry is an icon with an accessible name, without visible copy');
+    assert.equal(await settings.getAttribute('title'), 'Manage Channel');
+    await settings.click();
     await on.getByRole('region', { name: 'Channel settings', exact: true }).waitFor();
   };
   const back = async (on = page) => {

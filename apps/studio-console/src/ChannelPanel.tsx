@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { DispatchRecord } from './dispatchActivity';
-import { Ellipsis, ArrowLeft } from 'lucide-react';
+import { ArrowLeft, Settings } from 'lucide-react';
 import { ChannelManagement } from './ChannelManagement';
 import { ChannelTimeline } from './ChannelConversation';
 import { useChannelBreakpoint, useChannelDialogFocus } from './channelFocus';
@@ -113,7 +113,7 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
   const createDialog = useRef<HTMLFormElement>(null);
   const dissolveDialog = useRef<HTMLElement>(null);
   const managementPage = useRef<HTMLElement>(null);
-  const options = useRef<HTMLDetailsElement>(null);
+  const manageLink = useRef<HTMLAnchorElement>(null);
   const followLatest = useRef(true);
   const viewerPosition = useRef<{ top: number; follow: boolean } | null>(null);
   const focusComposer = useRef(false);
@@ -131,7 +131,7 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
   useEffect(() => {
     if (inManagement && active) managementPage.current?.focus();
     else if (active && listOnly) navigation.current?.focus();
-    else if (active && options.current && document.activeElement === document.body) options.current.querySelector('summary')?.focus();
+    else if (active && document.activeElement === document.body) manageLink.current?.focus();
   }, [inManagement, active, listOnly]);
   useChannelDialogFocus(navigationModal, navigation, () => setNavigationOpen(false));
   useChannelDialogFocus(activityModal, activity, () => setActivityOpen(false));
@@ -482,19 +482,20 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
       <div className="channel-conversation-head">
         {navigationDrawer && <button className="channel-panel-toggle" type="button" aria-label="Show Channel navigation" aria-expanded={navigationOpen}
           onClick={() => { setActivityOpen(false); setNavigationOpen(true); }}>☰</button>}
-        <div className="channel-heading"><h2>{selectedChannel?.title ?? 'Channel workspace'}</h2>
-          <p title={selectedChannel?.description}>{selectedChannel?.description ?? 'A shared conversation between people and Pets.'}</p></div>
-        {currentContext && !listOnly && <details className="channel-technical channel-options" ref={options}>
-          <summary aria-label="Channel options" title="Channel options"><Ellipsis size={20} aria-hidden /></summary>
-          <div><a href={channelManagementHref(selected)} onClick={event => {
-            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            event.preventDefault();
-            if (submitting.current) return;
-            if (options.current) options.current.open = false;
-            setSettingsStatus(''); setSettingsError(''); setMemberError(''); setLifecycleStatus(''); setDissolveFeedback(null);
-            navigate(channelManagementHref(selected), false, true);
-          }}>Manage Channel</a></div>
-        </details>}
+        <div className="channel-heading">
+          <div className="channel-title-row">
+            <h2>{selectedChannel?.title ?? 'Channel workspace'}</h2>
+            {currentContext && !listOnly && <a className="channel-manage-link" ref={manageLink} href={channelManagementHref(selected)}
+              aria-label="Manage Channel" title="Manage Channel" onClick={event => {
+                if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                if (submitting.current) return;
+                setSettingsStatus(''); setSettingsError(''); setMemberError(''); setLifecycleStatus(''); setDissolveFeedback(null);
+                navigate(channelManagementHref(selected), false, true);
+              }}><Settings size={15} strokeWidth={1.75} aria-hidden /></a>}
+          </div>
+          <p title={selectedChannel?.description}>{selectedChannel?.description ?? 'A shared conversation between people and Pets.'}</p>
+        </div>
         {onOpenKnowledge && !clientMode && <button className="channel-panel-toggle channel-wiki-link" type="button"
           aria-label="View project Wiki" onClick={onOpenKnowledge}>Wiki</button>}
         {!listOnly && <button className="channel-panel-toggle activity-toggle" type="button" aria-label={activityOpen ? 'Hide Channel details' : 'Show Channel details'}

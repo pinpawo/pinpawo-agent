@@ -16,7 +16,7 @@ observation and keyboard behavior. Configuration and migration steps live in
 
 A new Channel takes a title and an optional description; no Pet joins implicitly.
 The **Members** sidebar shows current members, work status, and session entrances.
-Use **Channel options → Manage Channel** next to the Channel title to open a separate
+Use the settings gear next to the Channel title to open a separate
 page for Channel settings, member administration, and adding or managing owned Pets.
 The page has a shareable URL, but opening it still requires access on the connected Host.
 The Host directory is read-only after creation. The original Channel creator can dissolve

@@ -23,7 +23,7 @@ Studio core、Agent、checkpoint、hook 或 SQLite。连接地址与 Bearer 是�
 字号统一用 `styles.css` `:root` 的档位变量（`--text-xs` 12px 到 `--text-title` 20px，正文 `--text-body` 15px），
 最小 12px；界面标签用普通无衬线字体和句首大写，等宽字体只用于代码、id 和键位。
 新建 Channel 填标题、可选说明；建好后另行添加 Pet。右侧详情只展示动态信息：成员、Pet 工作状态、队列和 Session 入口。
-标题旁的 **Channel options → Manage Channel** 打开独立的管理页，可编辑名称、说明和成员／Pet 配置，
+标题旁的齿轮图标直接打开独立的管理页，可编辑名称、说明和成员／Pet 配置，
 Studio 身份还可编辑 Channel instructions。Host 目录创建后只读。管理页 URL 可直接打开，
 浏览器返回对话时不重置已加载的消息、滚动位置或草稿。
 支持解散的 Host 只向原创建者显示解散入口。确认框列出会被删除的 Channel 数据和保留的项目文件、

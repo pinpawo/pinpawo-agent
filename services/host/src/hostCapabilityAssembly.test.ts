@@ -58,7 +58,7 @@ test('HostCapabilityAssembly can omit the global Browser runtime for an independ
   })), [{ name: 'browser', enabled: false, restrictedToolkits: ['browser'] }]);
 });
 
-test('HostCapabilityAssembly opt-in reuses the Browser Capability and origin review', async () => {
+test('HostCapabilityAssembly opt-in uses Browser with Shell and keeps the origin review', async () => {
   const disabled = loadStoredConfig().capabilities?.browser === false;
   for (const requested of [true, false]) {
     const root = await mkdtemp(join(tmpdir(), 'pinpawo-caps-browser-opt-in-'));
@@ -84,7 +84,7 @@ test('HostCapabilityAssembly opt-in reuses the Browser Capability and origin rev
         browserToolkit?: import('@pinpawo/pet-agent').AgentToolkit;
       }).browserToolkit;
       if (browserEnabled) {
-        assert.deepEqual(capability?.uses, ['browser', 'artifacts']);
+        assert.deepEqual(capability?.uses, ['browser', 'artifacts', 'shell']);
         assert.equal(toolkit?.name, 'browser');
         const open = toolkit?.tools.find(({ tool }) => tool.name === 'browser_open');
         const context = {

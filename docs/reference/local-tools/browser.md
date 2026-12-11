@@ -12,14 +12,16 @@ companion process of that RS. BrowserRS runs in the local RS service (#862),
 which owns the one bridge, its live snapshot and every Agent session's
 `BrowserSession`; Hosts reach it through `BrowserRSClient`, so several Hosts
 share one extension connection and a Browser session survives a Host restart.
-The Browser Capability only declares `uses: ['browser']`. No Browser-specific
-branch belongs in the generic Host or Agent lifecycle. See
+The Browser Capability composes the Browser, Artifacts and Shell Toolkits.
+No Browser-specific branch belongs in the generic Host or Agent lifecycle. See
 [Toolkit RS](../extensions/toolkit-rs.md) and the accepted
 [domain constraints](../../design/host-agent-capability-toolkit.md).
 
 ## Availability
 
 The Browser Toolkit obtains its availability from the injected BrowserRS. The Host evaluates availability when assembling the Toolkit inventory. BrowserRS distinguishes bridge startup from extension connectivity: a disconnected extension does not by itself make the RS unavailable, and operations report connectivity failures as structured errors. A listening bridge without a registered extension is not command-ready; reconnecting the extension does not require a new Toolkit definition. See [Toolkit RS dependencies](../extensions/toolkit-rs.md) for the RS service and Host client lifecycle.
+
+If `browser_open` fails because the extension is disconnected, the Agent can use Shell to start Chrome and retry once the extension connects.
 
 ## Process boundary
 

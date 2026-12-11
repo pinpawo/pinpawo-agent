@@ -141,6 +141,8 @@ test('two users with their own keys share a Channel with two Pets over HTTP and 
     assert.deepEqual(new Set((await ok(LOCAL_TOKEN, '/channels?all=true')).channels.map((item: any) => item.channelId)), new Set([channelId, bobsOwn]));
 
     // Membership and the Studio-wide token cannot substitute for the immutable creator.
+    assert.equal((await ok(keys.alice!, `/channels/context?channelId=${channelId}`)).canDissolve, true);
+    assert.equal((await ok(keys.bob!, `/channels/context?channelId=${channelId}`)).canDissolve, false);
     const confirm = { channelId, confirm: true };
     assert.equal((await call(keys.bob!, '/channels/dissolve', confirm)).status, 403);
     assert.equal((await call(LOCAL_TOKEN, '/channels/dissolve', confirm)).status, 403);

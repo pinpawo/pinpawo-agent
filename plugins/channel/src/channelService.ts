@@ -64,6 +64,10 @@ export type ChannelEvent =
 /** The actor is not a current member of an existing Channel. */
 export class ChannelAccessError extends Error {}
 export class ChannelNotFoundError extends Error {}
+
+export function isChannelCreator(channel: ChannelRow, actor: MemberRef): boolean {
+  return actor.kind === 'human' && channel.createdBy.kind === 'human' && channel.createdBy.id === actor.id;
+}
 /** Removing this member would leave the Channel without a human. */
 export class ChannelLastHumanError extends Error {}
 
@@ -270,7 +274,7 @@ export class ChannelService {
 
   private async requireCreatorIn(store: ChannelStore, channelId: string, actor: MemberRef): Promise<ChannelRow> {
     const channel = await this.requireMemberIn(store, channelId, actor);
-    if (actor.kind !== 'human' || channel.createdBy.kind !== 'human' || channel.createdBy.id !== actor.id) {
+    if (!isChannelCreator(channel, actor)) {
       throw new ChannelAccessError('Only the Channel creator may admit people.');
     }
     return channel;
@@ -398,7 +402,7 @@ export class ChannelService {
     const id = identifier.parse(channelId);
     const requireCreator = async (store: ChannelStore) => {
       const channel = await this.requireChannel(store, id, true);
-      if (actor.kind !== 'human' || channel.createdBy.kind !== 'human' || actor.id !== channel.createdBy.id) {
+      if (!isChannelCreator(channel, actor)) {
         throw new ChannelAccessError('Only the Channel creator can dissolve this Channel.');
       }
     };

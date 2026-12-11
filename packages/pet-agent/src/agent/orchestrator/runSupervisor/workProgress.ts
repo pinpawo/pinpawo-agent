@@ -30,11 +30,10 @@ export function hasPlanConfirmation(messages: readonly BaseMessage[], plan: RunS
 }
 
 /** Read the work adopted for this invocation and the native receipts visible to the model. */
-export function buildWorkProgress({ plan, messages, runId, taskId }: {
+export function buildWorkProgress({ plan, messages, runId }: {
   plan: RunSupervisorState | null;
   messages: readonly BaseMessage[];
   runId: string;
-  taskId: string;
 }): WorkProgress | null {
   if (!plan || plan.runId !== runId) return null;
   const items = plan.plan.filter(item => item.status !== 'superseded');
@@ -42,7 +41,7 @@ export function buildWorkProgress({ plan, messages, runId, taskId }: {
 
   const visible = toolProtocolSafeMessages(messages);
   const pairs = readCapabilityExecutionPairs(visible);
-  const arrival = pairs.filter(({ metadata }) => metadata.runId === runId && metadata.taskId === taskId).at(-1);
+  const arrival = pairs.filter(({ metadata }) => metadata.runId === runId).at(-1);
   const executions = pairs.flatMap(pair => pair.record.kind === 'executed' && !pair.record.execution.independent
     ? [{ pair, result: pair.record.result, workItemId: pair.record.execution.workItemId }] : []);
   const pending = items.filter(item => item.status === 'pending');

@@ -113,7 +113,7 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
   });
   const before = await graph.getState(options);
   assert.deepEqual(before.values.runPendingDelegation, {
-    runId: input.runId, taskId: input.taskId, toolCallId: 'first', item, briefing: first.briefing, goal, origin: { source: 'plan' },
+    runId: input.runId, toolCallId: 'first', item, briefing: first.briefing, goal, origin: { source: 'plan' },
   });
   const run = await graph.streamEvents(null, { ...options, version: 'v3', interruptBefore: ['runSupervisor'] });
   const events: Array<{ name?: unknown; data?: unknown }> = [];
@@ -159,7 +159,6 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
   const executions = readCapabilityExecutions(output.messages);
   assert.equal(executions.length, 2);
   assert.deepEqual(executions.map(({ result }) => result.status), ['returned', 'returned']);
-  assert.equal(executions[0].metadata.taskId, executions[1].metadata.taskId);
   assert.equal(executions[0].execution.workItemId, output.runSupervisorState.plan[0].id);
   assert.equal(executions[1].execution.workItemId, executions[0].execution.workItemId);
   assert.deepEqual(executions.map(({ call }) => [call.id, call.args]), [['first', first], ['second', second]]);
@@ -303,7 +302,6 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   const executions = readCapabilityExecutions(output.messages);
   assert.equal(executions.length, 2);
   assert.deepEqual(executions.map(({ result }) => result.status), ['returned', 'returned']);
-  assert.equal(executions[0].metadata.taskId, executions[1].metadata.taskId);
   assert.equal(executions[0].execution.workItemId, output.runSupervisorState.plan[0].id);
   assert.equal(executions[1].execution.workItemId, executions[0].execution.workItemId);
   assert.notEqual(executions[0].execution.delegationId, executions[1].execution.delegationId);

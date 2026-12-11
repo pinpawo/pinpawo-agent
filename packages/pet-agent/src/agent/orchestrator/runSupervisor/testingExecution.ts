@@ -15,7 +15,7 @@ export function executionForFixture(work: SelectedWork, runId: string, callId: s
 }
 
 /** Read the current native invocation through the same trusted handoff as Root. */
-export function readCapabilityCall(state: Pick<OrchestratorStateType, 'messages' | 'runId' | 'taskId' | 'runSupervisorState'> & {
+export function readCapabilityCall(state: Pick<OrchestratorStateType, 'messages' | 'runId' | 'runSupervisorState'> & {
   runPendingDelegation?: unknown;
 }) {
   const message = state.messages.at(-1);

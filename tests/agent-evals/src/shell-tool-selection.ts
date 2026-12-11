@@ -208,7 +208,7 @@ export function buildSandboxTools(sandbox: ShellSandbox, approves: (call: ShellC
   const shell = withHome(new PosixShellRS({ commandDir: sandbox.bin }), sandbox.home);
   const config = {
     context: {
-      executionScope: { threadId: 'shell-eval', taskId: 'task-1', runId: 'run-1', delegationId: 'delegation-1', workdir: sandbox.repo },
+      executionScope: { threadId: 'shell-eval', runId: 'run-1', delegationId: 'delegation-1', workdir: sandbox.repo },
     },
   };
   const shellToolkit = createShellToolkit({ shell });
@@ -309,7 +309,7 @@ export function buildShellSelectionMockTools() {
       return 'No recorded observation for this tool.';
     }
     const result = String(await definition.invoke(args, {
-      context: { executionScope: { threadId: 'shell-eval', taskId: 'task', runId: 'run', delegationId: 'delegation', workdir: '/eval/project' } },
+      context: { executionScope: { threadId: 'shell-eval', runId: 'run', delegationId: 'delegation', workdir: '/eval/project' } },
     }));
     const allowed = classifyReadOnlyShellCommand(command).allowed;
     calls.push({ name: definition.name, args, result, outcome: !allowed ? 'refused'

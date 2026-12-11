@@ -22,7 +22,7 @@ import { createPromptEvalUsageCollector, readLlmResultTokenUsage } from './promp
 import type { BudgetHandoffInput, BudgetHandoffExpected } from './datasets/budget-handoff.ts';
 
 export type BudgetHandoffObservation = {
-  executions: Array<{ taskId: string; workItemId?: string; delegationId: string; status: string; delivery: string | null }>;
+  executions: Array<{ runId: string; workItemId?: string; delegationId: string; status: string; delivery: string | null }>;
   toolCalls: Array<{ name: string; delegationId: string; success: boolean }>;
   notices: Array<{ reason: string; phase: string; paired: boolean; delegationId: string | null }>;
   continuationInputs: Array<{ delegationId: string; taskMatches: boolean; briefingMatches: boolean;
@@ -64,8 +64,8 @@ export function evaluateBudgetHandoffInvariants(
     { key: 'expected_delivery_statuses', passed: executions.length > 0 && executions.every((item, index) => overflow && index === 0
       ? item.status === 'missing_deliverable' && item.delivery === null
       : item.status === 'returned' && Boolean(item.delivery?.trim())) },
-    { key: 'same_task_and_plan', passed: Boolean(first?.taskId.trim() && first.workItemId?.trim())
-      && executions.every(item => item.taskId === first.taskId && item.workItemId === first.workItemId) },
+    { key: 'same_run_and_work_item', passed: Boolean(first?.runId.trim() && first.workItemId?.trim())
+      && executions.every(item => item.runId === first.runId && item.workItemId === first.workItemId) },
     { key: 'fresh_delegations', passed: executions.every(item => Boolean(item.delegationId.trim()))
       && new Set(executions.map(item => item.delegationId)).size === executions.length },
     { key: 'tool_calls_belong_to_real_attempts', passed: observed.toolCalls.every(call => scopes.has(call.delegationId)) },
@@ -265,7 +265,7 @@ export async function runBudgetHandoffCase(params: {
   }
   const executionRecords = readCapabilityExecutions(output?.messages ?? []);
   const executions = executionRecords.map(({ metadata, execution, result }) => ({
-    taskId: typeof metadata.taskId === 'string' ? metadata.taskId : '', workItemId: execution.workItemId, delegationId: execution.delegationId,
+    runId: typeof metadata.runId === 'string' ? metadata.runId : '', workItemId: execution.workItemId, delegationId: execution.delegationId,
     status: result.status, delivery: result.delivery?.text ?? null,
   }));
   const notices = new Map<string, BudgetHandoffObservation['notices'][number]>();

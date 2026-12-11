@@ -8,13 +8,13 @@ export function createDeliveryResult(data: {
   deliveryId: string; task: string | null; result: string; createdAt: string;
 }) {
   const task = data.task ?? 'Fixture task';
-  const scope = { lane: data.sourceLane, delegationId: data.delegationId, runId: data.runId, taskId: data.runId };
+  const scope = { lane: data.sourceLane, delegationId: data.delegationId, runId: data.runId };
   const message = createCapabilityExecutionMessage({
     callId: `call:${data.deliveryId}`, goal: task,
     execution: { workItemId: data.workItemId ?? data.delegationId, delegationId: data.delegationId,
       capability: data.sourceLane.slice(11), task, briefing: 'Fixture plan' },
     result: { status: 'returned', delivery: { id: data.deliveryId, task, text: data.result, scope } },
-    metadata: { runId: data.runId, taskId: data.runId, createdAt: data.createdAt },
+    metadata: { runId: data.runId, createdAt: data.createdAt },
   });
   if (data.id) message.id = data.id;
   return message;

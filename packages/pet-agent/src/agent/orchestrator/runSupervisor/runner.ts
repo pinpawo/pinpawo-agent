@@ -15,7 +15,6 @@ export type RunSupervisorInput = {
   /** A final reply may still consume the last receipt when Root's execution budget is exhausted. */
   readonly delegationBudgetReached?: true;
   readonly inputId: string;
-  readonly taskId: string;
   readonly runId: string;
   readonly userRequest: string;
   readonly hint?: AgentInvocationHint;

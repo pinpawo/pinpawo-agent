@@ -6,8 +6,8 @@ import { createCapabilityExecutionMessage, createRejectedCapabilityExecutionMess
 import type { RunSupervisorState, SupervisorPlanItem } from './state';
 import { buildWorkProgress } from './workProgress';
 
-const scope = { runId: 'current-run', taskId: 'current-task' };
-const earlierScope = { runId: 'earlier-run', taskId: 'earlier-task' };
+const scope = { runId: 'current-run' };
+const earlierScope = { runId: 'earlier-run' };
 const first = { id: 'first', capability: 'inspect', objective: 'Inspect the evidence.', status: 'pending' } as const;
 const second = { id: 'second', capability: 'review', objective: 'Review the findings.', status: 'pending' } as const;
 const third = { id: 'third', capability: 'report', objective: 'Publish the report.', status: 'pending' } as const;

@@ -96,7 +96,7 @@ test('graphs take current common context through the root stream entry point', a
 });
 
 test('all invocation entry points preserve scope, trace identity and current metadata', async () => {
-  const seen: Array<{ taskId: string; capabilities: readonly string[]; workdir: unknown }> = [];
+  const seen: Array<{ runId: string; capabilities: readonly string[]; workdir: unknown }> = [];
   const model = {
     invoke: async () => new AIMessage('done'),
     bindTools: () => ({ invoke: async () => new AIMessage({ content: '', tool_calls: [{
@@ -105,7 +105,7 @@ test('all invocation entry points preserve scope, trace identity and current met
   } as unknown as AgentModels['act'];
   const runner: RunSupervisorRunner = {
     async invoke(input, config) {
-      seen.push({ taskId: input.taskId, capabilities: input.catalog.capabilityNames, workdir: getAgentRuntimeContext(config).workdir });
+      seen.push({ runId: input.runId, capabilities: input.catalog.capabilityNames, workdir: getAgentRuntimeContext(config).workdir });
       assert.equal('actor' in (config?.configurable ?? {}), false);
       assert.ok(config?.signal);
       assert.equal(config?.signal?.aborted, false);
@@ -122,23 +122,25 @@ test('all invocation entry points preserve scope, trace identity and current met
   const graph = createOrchestratorGraph(graphConfig);
   for (const path of ['core', 'streamEvents']) {
     for (const allowedCapabilityNames of [['first'], []]) {
-      const taskId = randomUUID();
       const workdir = `/workspace/${randomUUID()}`;
       const input: AgentChannelSetup = {
         registry, graphConfig,
-        input: { messages: [new HumanMessage('inspect')], threadId: randomUUID(), taskId, allowedCapabilityNames,
+        input: { messages: [new HumanMessage('inspect')], threadId: randomUUID(), allowedCapabilityNames,
           context: { workdir }, signal: new AbortController().signal, globalReviewPolicy: { mode: 'full_access' } },
       };
       if (path === 'core') await runAgent(graph, input.input, { registry, reviewCapabilities: { humanReview: false, sessionAuthorization: true } });
       else await runToCompletion(service, input);
-      assert.deepEqual(seen.at(-1), { taskId, capabilities: allowedCapabilityNames, workdir }, path);
+      assert.deepEqual(seen.at(-1)?.capabilities, allowedCapabilityNames, path);
+      assert.equal(seen.at(-1)?.workdir, workdir, path);
     }
   }
   assert.equal(seen.length, 4);
+  assert.ok(seen.every(({ runId }) => runId.length > 0));
+  assert.equal(new Set(seen.map(({ runId }) => runId)).size, 4);
 });
 
-test('local stream resume refreshes invocation metadata while preserving the checkpoint task', async () => {
-  const seen: Array<{ taskId: string; workdir: string | null }> = [];
+test('local stream resume refreshes invocation metadata while preserving the checkpoint run', async () => {
+  const seen: Array<{ runId: string; workdir: string | null }> = [];
   const model = {
     invoke: async () => new AIMessage('done'),
     bindTools: () => ({ invoke: async () => new AIMessage({ content: '', tool_calls: [{
@@ -147,13 +149,12 @@ test('local stream resume refreshes invocation metadata while preserving the che
   } as unknown as AgentModels['act'];
   const service = new HostGraphService();
   const workdirs = [`/workspace/${randomUUID()}`, `/workspace/${randomUUID()}`];
-  const taskId = randomUUID();
   const input: AgentChannelSetup = {
     registry: compileAgentRegistry({ toolkits: [], capabilities: [] }),
     graphConfig: {
       models: { act: model }, checkpoint: new MemorySaver(),
       runSupervisorRunner: { async invoke(input, config) {
-        seen.push({ taskId: input.taskId,
+        seen.push({ runId: input.runId,
           workdir: getAgentRuntimeContext(config).workdir });
         assert.deepEqual(config?.configurable?.allowedCapabilityNames, []);
         interrupt({ kind: 'review', review: buildReviewSpec({ id: 'invocation-review',
@@ -163,14 +164,14 @@ test('local stream resume refreshes invocation metadata while preserving the che
         return scriptedSupervisorResult(input, { reply: 'No execution available.' });
       } },
     },
-    input: { messages: [new HumanMessage('inspect')], threadId: randomUUID(), taskId,
+    input: { messages: [new HumanMessage('inspect')], threadId: randomUUID(),
       allowedCapabilityNames: [], context: { workdir: workdirs[0] } },
   };
   const initial = await service.stream(input);
   for await (const _event of initial) { /* Reach the interrupt. */ }
   assert.equal(seen.length, 1);
   const resumed: AgentChannelSetup = { ...input,
-    input: { ...input.input, taskId: randomUUID(), context: { workdir: workdirs[1] } },
+    input: { ...input.input, context: { workdir: workdirs[1] } },
   };
   // Read the original native review identity from the rebuilt checkpoint.
   const graph = createOrchestratorGraph(input.graphConfig);
@@ -186,9 +187,11 @@ test('local stream resume refreshes invocation metadata while preserving the che
     value: true,
   });
   for await (const _event of stream) { /* Resume through the production streaming path. */ }
+  const runId = snapshot.values.runId;
+  assert.ok(runId);
   assert.deepEqual(seen, [
-    { taskId, workdir: workdirs[0] },
-    { taskId, workdir: workdirs[1] },
+    { runId, workdir: workdirs[0] },
+    { runId, workdir: workdirs[1] },
   ]);
 });
 

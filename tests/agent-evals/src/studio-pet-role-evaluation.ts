@@ -106,7 +106,7 @@ export function buildStudioPetBoundaryInput(testCase: StudioPetRoleCase, catalog
   // Reuse production plan/delegation identities with repeatable opaque seeds.
   const opaque = (kind: string) => createHash('sha256').update(JSON.stringify([testCase.id, kind])).digest('hex').slice(0, 32);
   const runId = opaque('run').slice(0, 8);
-  const metadata = { runId, taskId: opaque('root-task') };
+  const metadata = { runId };
   const callId = `call_${opaque('delegation-call')}`;
   const planCallId = `call_${opaque('plan-call')}`;
   // Valid native call/result pair; this delivery is supplied evidence, never a

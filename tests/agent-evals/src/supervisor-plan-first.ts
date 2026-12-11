@@ -79,7 +79,7 @@ export function planFirstScenarios(priorCount: number): PlanFirstScenario[] {
 
 function priorRunMessages(run: PriorRun, index: number): BaseMessage[] {
   const runId = `prior-${index}`;
-  const metadata = { runId, taskId: runId };
+  const metadata = { runId };
   const planCall = `plan-request:${runId}`;
   const delegateCall = `delegate:${runId}`;
   const workItemId = `${runId}:task`;
@@ -104,10 +104,10 @@ function priorRunMessages(run: PriorRun, index: number): BaseMessage[] {
 
 /** Entry-mode input for a new run after Entry's plan_request, which clears the saved plan. */
 export function planFirstInput(scenario: PlanFirstScenario, runId: string): RunSupervisorInput {
-  const metadata = { runId, taskId: runId };
+  const metadata = { runId };
   const planCall = `plan-request:${runId}`;
   return {
-    work: 'plan', mode: 'entry', inputId: `entry:${runId}:0`, runId, taskId: runId, userRequest: scenario.goal,
+    work: 'plan', mode: 'entry', inputId: `entry:${runId}:0`, runId, userRequest: scenario.goal,
     catalog: planFirstCatalog,
     capabilityDisclosure: { ...createCapabilityDisclosureState({ catalog: planFirstCatalog }), disclosedCapabilityNames: ['general'] },
     state: { runId: null, goal: null, plan: [] },

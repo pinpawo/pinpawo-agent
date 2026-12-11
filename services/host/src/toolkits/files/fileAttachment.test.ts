@@ -30,7 +30,7 @@ async function fixture(t: TestContext) {
 }
 
 function config(workdir: string, modelInputModalities: readonly ModelInputModality[] = ['text', 'image', 'file'], extra = {}) {
-  return { context: { executionScope: { threadId: 'thread', taskId: 'task', runId: 'run', delegationId: 'delegation', workdir },
+  return { context: { executionScope: { threadId: 'thread', runId: 'run', delegationId: 'delegation', workdir },
     modelInputModalities, ...extra },
   state: { messages: [new AIMessage({ content: '', tool_calls: [{ id: 'read-1', name: 'read_file', args: {} }] })] },
   toolCallId: 'read-1', toolCall: { id: 'read-1', name: 'read_file', args: {} } };

@@ -306,7 +306,7 @@ function supervisorInput(
   } = {},
 ): RunSupervisorInput {
   const input: RunSupervisorInput = {
-    work: 'plan', mode: 'entry', inputId: 'trace_started:trace-test', taskId: 'trace-test', runId: 'run-test',
+    work: 'plan', mode: 'entry', inputId: 'trace_started:trace-test', runId: 'run-test',
     userRequest: 'Research the repository and then prepare a review.', messages: [],
     state: { runId: null, goal: null, plan: [] }, catalog,
     capabilityDisclosure: createCapabilityDisclosureState({ catalog }), ...overrides,
@@ -324,7 +324,7 @@ function supervisorInput(
   const messages = [...input.messages.filter((message) => !readFixtureDelivery(message))];
   for (const [i, report] of reports.entries()) {
     const callId = `fixture:${report.delegationId}:${i}`;
-    const metadata = { runId: report.runId, taskId: input.taskId };
+    const metadata = { runId: report.runId };
     messages.push(setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
       id: callId, name: 'delegate_capability', type: 'tool_call',
       args: { briefing: 'Execute the confirmed task.' },
@@ -333,7 +333,7 @@ function supervisorInput(
       execution: { workItemId: current!.delegationId, delegationId: current!.delegationId,
         capability: current!.capability, task: current!.task, briefing: 'Execute the confirmed task.' },
       result: { status: 'returned', delivery: { id: `delivery:${callId}`, task: current!.task, text: report.result, scope: {
-        runId: report.runId, taskId: input.taskId, delegationId: report.delegationId, lane: report.sourceLane,
+        runId: report.runId, delegationId: report.delegationId, lane: report.sourceLane,
       } } },
     }));
   }
@@ -412,7 +412,6 @@ test('completed graph checkpoints retain the decision without replaying the Supe
   const config = { configurable: { thread_id: 'supervisor-lane-root' } };
   const entryA = supervisorInput(catalog, {
     inputId: 'trace_started:trace-a',
-    taskId: 'trace-a',
     runId: 'run-a1',
     userRequest: 'PRIVATE_TRACE_A_GOAL',
     messages: [
@@ -423,7 +422,6 @@ test('completed graph checkpoints retain the decision without replaying the Supe
   const boundaryA = supervisorInput(catalog, {
     mode: 'boundary',
     inputId: 'announce:delegation-a:1',
-    taskId: 'trace-a',
     runId: 'run-a2',
     userRequest: entryA.userRequest,
     currentTask: {
@@ -506,7 +504,6 @@ test('completed graph checkpoints retain the decision without replaying the Supe
 
   const entryB = supervisorInput(catalog, {
     inputId: 'trace_started:trace-b',
-    taskId: 'trace-b',
     runId: 'run-b1',
     userRequest: 'PRIVATE_TRACE_B_GOAL',
   });

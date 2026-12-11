@@ -1,8 +1,7 @@
 /**
  * The identity layers a piece of work belongs to.
  *
- * Session (`threadId`) holds a conversation. Task (`taskId`) is the stable
- * identity a host gives one user-facing task; it outlives a run. Run (`runId`)
+ * Session (`threadId`) holds a conversation. Run (`runId`)
  * is one user request, and a delegation is one dispatched execution within it.
  *
  * These are ours, not LangChain's: its `run_id` identifies a single runnable
@@ -22,11 +21,7 @@ export type SessionScope = {
   threadId: string | null;
 };
 
-export type TaskScope = SessionScope & {
-  taskId: string;
-};
-
-export type RunScope = TaskScope & {
+export type RunScope = SessionScope & {
   runId: string;
 };
 

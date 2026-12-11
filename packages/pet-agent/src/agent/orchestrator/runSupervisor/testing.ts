@@ -208,7 +208,7 @@ export function createRunSupervisorProbe(params: Parameters<typeof createRunSupe
       })
       .addEdge(START, 'runSupervisor').addConditionalEdges('capability', state =>
         ToolMessage.isInstance(state.messages.at(-1)) ? 'runSupervisor' : END, ['runSupervisor', END]).compile();
-    const result = await graph.invoke({ runId: input.runId, taskId: input.taskId,
+    const result = await graph.invoke({ runId: input.runId,
       runSupervisorState: input.state, runUserRequest: input.userRequest, runCapabilityDisclosure: input.capabilityDisclosure }, config);
     return { work: 'plan', messages: result.messages, runSupervisorState: result.runSupervisorState, runPendingDelegation: result.runPendingDelegation,
       capabilityDisclosure: result.runCapabilityDisclosure! };
@@ -216,7 +216,7 @@ export function createRunSupervisorProbe(params: Parameters<typeof createRunSupe
 }
 
 /** Fixture for an actual returned execution, matching the native tool's result artifact. */
-export function capabilityResultMessage(state: Pick<OrchestratorStateType, 'runId' | 'taskId' | 'runPendingDelegation'>,
+export function capabilityResultMessage(state: Pick<OrchestratorStateType, 'runId' | 'runPendingDelegation'>,
   call: { id: string; workItemId: string; independent?: true; delegationId: string; capability: string; task: string; briefing?: string },
   result: { status: string; delivery: unknown }) {
   const { id, ...input } = call;
@@ -225,7 +225,7 @@ export function capabilityResultMessage(state: Pick<OrchestratorStateType, 'runI
   return createCapabilityExecutionMessage({ callId: id, goal: pending.goal,
     execution: { ...input, briefing: input.briefing ?? pending.briefing },
     result: result as CapabilityExecutionResultRecord,
-    metadata: { runId: state.runId, taskId: state.taskId } });
+    metadata: { runId: state.runId } });
 }
 
 /** Evaluation convenience; production replies exist only as committed messages. */

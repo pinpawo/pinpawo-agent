@@ -79,14 +79,13 @@ type SelectedWork = {
 };
 type PendingDelegation = SelectedWork & {
   runId: string;
-  taskId: string;
   toolCallId: string;
 };
 ```
 
 [`delegateCapabilityTool.ts`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool.ts) 从已接纳的状态生成 `SelectedWork`。Plan 使用当前验收目标（有 `adjustedGoal` 时优先使用它），独立项使用本轮请求目标。模型的原生调用参数保持 `{ briefing? }`。Root 私有的 `runPendingDelegation` 保存一次待执行快照，原生审批暂停期间保留该快照。
 
-Root 读取匹配当前 run、task 和原生调用 ID 的快照，再检查能力清单和执行授权。审批恢复使用已保存的完整工单、目标和 briefing。Plan 与 Once 共用一条执行路径，由 [Root 执行图](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts) 把已选工单交给 Worker 子图。
+Root 读取匹配当前 run 和原生调用 ID 的快照，再检查能力清单和执行授权。审批恢复使用已保存的完整工单、目标和 briefing。Plan 与 Once 共用一条执行路径，由 [Root 执行图](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts) 把已选工单交给 Worker 子图。
 
 <a id="delegate-argument-origin"></a>
 

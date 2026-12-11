@@ -103,7 +103,6 @@ test('a boundary abort preserves returned delivery for the next fresh Entry cont
   assert.equal(run.entryInputs.length, 2);
   assert.ok(run.entryInputs[1].some(message => message.id === incoming.id && message.text === incoming.text));
   assert.notEqual(next.runId, interrupted.runId);
-  assert.notEqual(next.taskId, interrupted.taskId);
   assert.equal(next.runSupervisorState.runId, next.runId);
   assert.equal(next.runSupervisorState.goal, interrupted.runSupervisorState.goal);
   assert.deepEqual(next.runSupervisorState.plan.map(task => task.id), interrupted.runSupervisorState.plan.map(task => task.id));

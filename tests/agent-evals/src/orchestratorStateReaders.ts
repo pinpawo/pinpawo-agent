@@ -6,9 +6,9 @@ import { readCapabilityCall } from '../../../packages/pet-agent/src/agent/orches
 export type EvalOrchestratorStateSnapshot = Partial<OrchestratorStateType> & Record<string, unknown>;
 
 export function readPendingDelegation(result: EvalOrchestratorStateSnapshot) {
-  if (!result.messages || !result.runId || !result.taskId || !result.runSupervisorState) return null;
+  if (!result.messages || !result.runId || !result.runSupervisorState) return null;
   try {
-    const call = readCapabilityCall({ messages: result.messages, runId: result.runId, taskId: result.taskId,
+    const call = readCapabilityCall({ messages: result.messages, runId: result.runId,
       runSupervisorState: result.runSupervisorState, runPendingDelegation: result.runPendingDelegation });
     return { id: call.delegationId, lane: `capability:${call.capability}` as const, task: call.task,
       contextSummary: call.briefing };
@@ -44,7 +44,7 @@ export function readTaskActiveDelegation(result: EvalOrchestratorStateSnapshot) 
   if (!latest) return null;
   return { id: latest.execution.delegationId, lane: `capability:${task.capability}` as const,
     task: task.objective, contextSummary: latest.execution.briefing, runId: String(latest.metadata.runId),
-    taskId: String(latest.metadata.taskId), status: latest.result?.status === 'returned' ? 'awaiting_decision' : 'pending',
+    status: latest.result?.status === 'returned' ? 'awaiting_decision' : 'pending',
     resultPreview: null, userRequest: parsed.success ? parsed.data.goal ?? '' : '' };
 }
 export function hasObservedDelegation(result: EvalOrchestratorStateSnapshot): boolean {

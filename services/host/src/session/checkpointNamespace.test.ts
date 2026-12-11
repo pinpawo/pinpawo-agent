@@ -30,7 +30,7 @@ async function verifyNamespace(t: TestContext, host: 'Chat' | 'TUI') {
   const priorRegistryPath = join(root, 'tui-sessions-capability-v6.json');
   saveTuiSessionState(priorState, priorRegistryPath);
   const priorRegistry = await fs.readFile(priorRegistryPath);
-  const metadata = { runId: 'run', taskId: 'task' };
+  const metadata = { runId: 'run' };
   const execution = { planItemId: 'item', delegationId: 'delegation', capability: 'general',
     task: 'Prepare a report.', briefing: 'Prepare the report.' };
   const result = { status: 'returned', delivery: {

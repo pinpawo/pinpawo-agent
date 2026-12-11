@@ -153,8 +153,8 @@ function firstWorkerInput(worker: ScriptedModel, settled: ReturnType<typeof read
   assert.equal(scope.delegationId, settled.execution.delegationId);
   const input = worker.modelTurns.find(messages => messages.some(message => {
     if (!isDelegationBriefingMessage(message)) return false;
-    const { runId, taskId, delegationId } = getAgentMessageMetadata(message);
-    return runId === scope.runId && taskId === scope.taskId && delegationId === scope.delegationId;
+    const { runId, delegationId } = getAgentMessageMetadata(message);
+    return runId === scope.runId && delegationId === scope.delegationId;
   }));
   assert.ok(input, `Missing Worker request for item ${settled.execution.workItemId}, delegation ${scope.delegationId}`);
   return input;
@@ -273,7 +273,6 @@ test('unfinished task resumes in a new run from Root evidence, not the old Super
     .invoke(buildOrchestratorRunInput([new HumanMessage('Check compatibility next.')]), options);
   assert.notEqual(second.runId, first.runId);
   assert.equal('runCapabilityState' in second, false);
-  assert.notEqual(second.taskId, first.taskId);
   // The plan facts survive the boundary; continue adopts them into the new run.
   assert.deepEqual({ goal: second.runSupervisorState.goal, plan: second.runSupervisorState.plan },
     { goal: first.runSupervisorState.goal, plan: first.runSupervisorState.plan });
@@ -532,9 +531,27 @@ test('Root checkpoint writes retain the public delivery and exclude private Work
   assert.ok(savedPublicDelivery);
 });
 
-test('Capability interrupt resumes the original Worker namespace after rebuilding the graph', async () => {
+// Recreate the stored fields of an older process without using a live session.
+class LegacyPendingHandoffSaver extends MemorySaver {
+  writeLegacyFields = true;
+
+  override async put(...args: Parameters<MemorySaver['put']>) {
+    const [config, checkpoint, metadata] = args;
+    const values = checkpoint.channel_values;
+    const pending = values.runPendingDelegation;
+    if (!this.writeLegacyFields || config.configurable?.checkpoint_ns || !pending || typeof pending !== 'object') {
+      return super.put(...args);
+    }
+    return super.put(config, { ...checkpoint, channel_values: { ...values,
+      runPendingDelegation: { ...pending, taskId: 'retired-task' },
+    } }, metadata);
+  }
+}
+
+for (const legacy of [false, true]) test(`Capability interrupt resumes the original Worker namespace after rebuilding the graph (${legacy ? 'legacy snapshot' : 'current snapshot'})`, async () => {
   const briefing = 'Check the relevant source without changing the worktree.';
-  const { config, supervisor } = setup(new MemorySaver(), { briefing });
+  const saver = legacy ? new LegacyPendingHandoffSaver() : new MemorySaver();
+  const { config, supervisor } = setup(saver, { briefing });
   let effects = 0;
   const checked = tool(() => {
     effects += 1;
@@ -562,12 +579,13 @@ test('Capability interrupt resumes the original Worker namespace after rebuildin
   assert.equal(dispatched.id, rawCall.id);
   assert.deepEqual(rawCall.args, { briefing });
   assert.deepEqual(paused.values.runPendingDelegation, {
-    runId: paused.values.runId, taskId: paused.values.taskId, toolCallId: rawCall.id,
+    runId: paused.values.runId, ...(legacy && { taskId: 'retired-task' }), toolCallId: rawCall.id,
     item: { id: paused.values.runSupervisorState.plan[0].id, ...task }, briefing,
     goal: task.objective, origin: { source: 'plan' },
   });
   assert.equal(effects, 0);
   assert.equal(supervisor.inputs.length, 1);
+  if (saver instanceof LegacyPendingHandoffSaver) saver.writeLegacyFields = false;
   const output = await createOrchestratorGraph(graphConfig).invoke(
     new Command({ resume: { decisions: [{ reviewId: 'tool-review:check_repository:inner-check', selectedOptionId: 'approve' }] } }),
     { ...options, context: { workdir: '/work/reopened' } },
@@ -577,6 +595,7 @@ test('Capability interrupt resumes the original Worker namespace after rebuildin
   const workerBriefing = materializeDelegation({ userRequest: task.objective, task: task.objective, briefing }).text;
   assert.deepEqual(executor.inputs.map(messages => messages.find(isDelegationBriefingMessage)?.text), [workerBriefing, workerBriefing]);
   assert.equal(output.runPendingDelegation, null);
+  assert.equal(output.runId, paused.values.runId);
   assert.deepEqual(readCapabilityExecutions(output.messages).map(pair => [pair.call, pair.execution.briefing]), [[rawCall, briefing]]);
   assert.equal(readDelegationDeliveries(output.messages).length, 1);
   assert.equal(supervisor.inputs[1].filter((message) => ToolMessage.isInstance(message)
@@ -818,7 +837,7 @@ test('Independent A → B → A isolates B and restores A private evidence', asy
   // Exercise the same-item contract by handing the already confirmed item back to Root.
   const briefing = 'Check the private inspection findings.';
   const retryCall = setAgentMessageMetadata(call('delegate_capability', { briefing }, 'second-attempt'),
-    { source: 'supervisor', runId: selected.runId, taskId: selected.taskId });
+    { source: 'supervisor', runId: selected.runId });
   const output = await createOrchestratorGraph(config).invoke(new Command({ goto: 'capability', update: {
     messages: [retryCall], runPendingDelegation: { ...selected, briefing, toolCallId: 'second-attempt' },
   } }), options);
@@ -1109,7 +1128,7 @@ test('accepting the first delivery delegates the original second Plan item once 
     }
   }
   assert.deepEqual(transitions, [first, second].flatMap(({ id, capability, objective }, index) => [
-    { runId: output.runId, taskId: output.taskId, toolCallId: supervisor.emittedDelegations[index].id,
+    { runId: output.runId, toolCallId: supervisor.emittedDelegations[index].id,
       item: { id, capability, objective }, briefing: '', goal: task.objective, origin: { source: 'plan' } }, null,
   ]));
   assert.equal(output.runPendingDelegation, null);

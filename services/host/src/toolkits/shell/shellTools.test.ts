@@ -21,7 +21,7 @@ const runShellTool = createRunShellTool(new PosixShellRS());
 const inSession = {
   context: {
     executionScope: {
-      threadId: 'thread-shell', taskId: 'task-1', runId: 'run-1', delegationId: 'delegation-1',
+      threadId: 'thread-shell', runId: 'run-1', delegationId: 'delegation-1',
     },
   },
 };

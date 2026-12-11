@@ -54,7 +54,7 @@ const routingManifest = {
 
 test('run context is stable when the current work changes', () => {
   const input: RunSupervisorInput = {
-    work: 'plan', mode: 'boundary', inputId: 'boundary:run-1:1', taskId: 'trace-1', runId: 'run-1',
+    work: 'plan', mode: 'boundary', inputId: 'boundary:run-1:1', runId: 'run-1',
     catalog: plannerPromptCatalog, userRequest: 'Stable request.', messages: [],
     state: { runId: 'run-1', goal: 'Stable request.', plan: [
       { id: 'task-1', capability: 'browser', objective: 'Volatile objective', status: 'pending' },
@@ -74,7 +74,7 @@ test('Supervisor projects an optional hint beside the unchanged request and omit
   const userRequest = randomUUID();
   const hint = { source: randomUUID(), instruction: randomUUID(), focus: randomUUID() };
   const input: RunSupervisorInput = {
-    work: 'plan', mode: 'entry', inputId: randomUUID(), taskId: randomUUID(), runId: randomUUID(),
+    work: 'plan', mode: 'entry', inputId: randomUUID(), runId: randomUUID(),
     catalog: plannerPromptCatalog, userRequest, messages: [],
     state: { runId: null, goal: null, plan: [] }, capabilityDisclosure: plannerDisclosure,
   };
@@ -97,7 +97,6 @@ test('Run Supervisor entry input represents an empty disclosure explicitly', () 
   const input = buildRunSupervisorContextInput({
     work: 'plan', mode: 'entry',
     inputId: 'trace_started:trace-1',
-    taskId: 'trace-1',
     runId: 'run-1',
     catalog: plannerPromptCatalog,
     userRequest: '打开示例站点并浏览相关内容。\n\n浏览器已经连接。',
@@ -113,7 +112,7 @@ test('Run Supervisor entry input represents an empty disclosure explicitly', () 
 test('dynamic capability documents remain data and do not enter the system prompt', () => {
   const request = 'Inspect target <external> & retain constraints';
   const input: RunSupervisorInput = {
-    work: 'plan', mode: 'entry', inputId: 'human:test', taskId: 'trace-1', runId: 'run-1',
+    work: 'plan', mode: 'entry', inputId: 'human:test', runId: 'run-1',
     catalog: plannerPromptCatalog, userRequest: request, messages: [],
     state: { runId: null, goal: null, plan: [] }, capabilityDisclosure: plannerDisclosure,
   };

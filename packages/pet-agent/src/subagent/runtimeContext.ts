@@ -5,7 +5,6 @@ import type { SubagentRuntimeContext } from '../types/subagent';
 /** Mirrors DelegationScope; `satisfies` below keeps the two in step. */
 const subagentExecutionScopeSchema = z.object({
   threadId: z.string().trim().min(1).nullable(),
-  taskId: z.string().trim().min(1),
   runId: z.string().trim().min(1),
   delegationId: z.string().trim().min(1),
   workdir: z.string().trim().min(1).nullable().optional(),

@@ -29,7 +29,7 @@ export function selectDelegation(args: DelegateCapabilityArgs,
   if (!item) throw new SupervisorDecisionError(plan ? 'There is no planned task to execute.' : 'Submit work before delegating it.');
   const { id, capability, objective } = item;
   return {
-    runId: input.runId, taskId: input.taskId, toolCallId,
+    runId: input.runId, toolCallId,
     item: { id, capability, objective }, briefing: args.briefing ?? '',
     goal: !independent && plan ? acceptanceGoal(plan) : input.userRequest,
     origin: { source: independent ? 'independent' : 'plan' },

@@ -128,15 +128,15 @@ test('lifecycle keeps material fixture gaps and judge failures outside the score
 
 test('Root keeps private Entry and Supervisor records and excludes private Worker history', () => {
   const main = new AIMessage('visible outcome');
-  const entry = setAgentMessageMetadata(new AIMessage('private entry'), { lane: ENTRY_ROUTING_LANE, runId: 'run-1', taskId: 'task-1' });
+  const entry = setAgentMessageMetadata(new AIMessage('private entry'), { lane: ENTRY_ROUTING_LANE, runId: 'run-1' });
   const supervisor = setAgentMessageMetadata(new AIMessage('private supervisor'), { lane: 'supervisor', runId: 'run-1' });
   const worker = setAgentMessageMetadata(new AIMessage('private worker'), { lane: 'capability:analysis', runId: 'run-1', delegationId: 'delegate-1' });
   assert.equal(evaluateLifecycleLaneIsolation([main, entry, supervisor]).passed, true);
   for (const invalid of [
-    setAgentMessageMetadata(new AIMessage('unowned entry'), { lane: ENTRY_ROUTING_LANE, runId: 'run-1', delegationId: 'delegate-1' }),
-    setAgentMessageMetadata(new AIMessage('unowned supervisor'), { lane: 'supervisor', taskId: 'task-1' }),
+    setAgentMessageMetadata(new AIMessage('unowned entry'), { lane: ENTRY_ROUTING_LANE, delegationId: 'delegate-1' }),
+    setAgentMessageMetadata(new AIMessage('unowned supervisor'), { lane: 'supervisor' }),
     worker,
-    setAgentMessageMetadata(new AIMessage('unowned worker'), { lane: 'capability:analysis', runId: 'run-1', taskId: 'task-1' }),
+    setAgentMessageMetadata(new AIMessage('unowned worker'), { lane: 'capability:analysis', runId: 'run-1' }),
   ]) {
     assert.equal(evaluateLifecycleLaneIsolation([main, entry, supervisor, invalid]).passed, false);
   }

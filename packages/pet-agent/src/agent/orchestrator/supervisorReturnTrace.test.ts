@@ -160,7 +160,7 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
 
     const background = approved ? Array.from({ length: 14 }, (_, index) =>
       new AIMessage({ id: `old-${index}`, content: `Background fact ${index}.` })) : [];
-    const input = buildOrchestratorRunInput([...background, new HumanMessage(goal)], { taskId: 'plan-trace-task' });
+    const input = buildOrchestratorRunInput([...background, new HumanMessage(goal)]);
     input.runId = 'plan-trace-run';
     setAgentMessageMetadata(input.messages.at(-1)!, { runId: input.runId });
     await run(input);
@@ -195,7 +195,7 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
     assert.deepEqual(rootMessage.tool_calls, dispatch?.tool_calls);
     assert.deepEqual(rootMessage.tool_calls?.[0]?.args, { briefing: 'Verify the finding.' });
     assert.deepEqual(beforeReturn.values.runPendingDelegation, {
-      runId: input.runId, taskId: input.taskId, toolCallId: delegationId, goal, origin: { source: 'plan' },
+      runId: input.runId, toolCallId: delegationId, goal, origin: { source: 'plan' },
       item: { id: pending.plan[0].id, ...tasks[0] }, briefing: 'Verify the finding.',
     });
     assert.equal(afterReturn.values.runPendingDelegation, null);

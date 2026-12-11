@@ -81,8 +81,10 @@ export const selectedWorkSchema = z.object({
 export type SelectedWork = z.infer<typeof selectedWorkSchema>;
 
 export const pendingDelegationSchema = selectedWorkSchema.extend({
-  runId: z.string().min(1), taskId: z.string().min(1), toolCallId: z.string().min(1),
-});
+  runId: z.string().min(1), toolCallId: z.string().min(1),
+}).extend({ taskId: z.unknown().optional() })
+  // Old pending approvals can still settle without using the retired key.
+  .transform(({ taskId: _retired, ...pending }) => pending);
 export type PendingDelegation = z.infer<typeof pendingDelegationSchema>;
 
 export const capabilityExecutionSnapshotSchema = z.object({

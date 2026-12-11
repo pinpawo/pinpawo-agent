@@ -30,7 +30,7 @@ function buildFixtureExecution(input: SupervisorControlContext, briefing: string
     goal: acceptanceGoal(input.state), origin: { source: 'plan' } }, input.runId, id);
 }
 function context(overrides: Partial<SupervisorControlContext> = {}): SupervisorControlContext {
-  return { state: { runId: null, goal: null, plan: [] }, runId: 'r1', taskId: 't1', userRequest: 'Inspect the project.',
+  return { state: { runId: null, goal: null, plan: [] }, runId: 'r1', userRequest: 'Inspect the project.',
     mode: 'entry', allowedCapabilityNames: ['general'], messages: [], ...overrides };
 }
 function control(name: string, args: Record<string, unknown>, id: string) {
@@ -48,7 +48,7 @@ function resultFor(input: SupervisorControlContext, dispatch: AIMessage) {
   return createCapabilityExecutionMessage({ callId: call.id!, goal, execution, metadata,
     result: { status: 'returned', delivery: {
       id: 'delivery', task: execution.task, text: 'Verified execution evidence.', scope: {
-        runId: metadata.runId as string, taskId: metadata.taskId as string, delegationId: execution.delegationId, lane: `capability:${execution.capability}`,
+        runId: metadata.runId as string as string, delegationId: execution.delegationId, lane: `capability:${execution.capability}`,
       },
     } } });
 }
@@ -276,7 +276,7 @@ test('submitting a plan preserves the independent item and uses the briefing fro
     const handoff = result.messages.at(-1);
     assert.ok(AIMessage.isInstance(handoff));
     assert.deepEqual(handoff.tool_calls![0].args, modelArgs);
-    assert.deepEqual(result.runPendingDelegation, { runId: input.runId, taskId: input.taskId,
+    assert.deepEqual(result.runPendingDelegation, { runId: input.runId,
       toolCallId: 'execute', item, briefing: modelArgs.briefing ?? '', goal: input.userRequest, origin: { source: 'independent' } });
     const history = queryAgentMessages(result.messages);
     const privateRecords = history.supervisor('r1').select().messages;

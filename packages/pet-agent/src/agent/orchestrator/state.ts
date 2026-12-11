@@ -62,10 +62,6 @@ const orchestratorStateChannels = {
     reducer: (_prev, next) => next,
     default: () => '',
   }),
-  taskId: Annotation<string>({
-    reducer: (_prev, next) => next,
-    default: () => '',
-  }),
   sessionToolAuthorizations: Annotation<SessionToolAuthorizationState>({
     // Replace the complete generation-scoped snapshot atomically so grants
     // cannot outlive or become detached from the registry generation that owns them.
@@ -91,33 +87,24 @@ export type OrchestratorRunState = Pick<
   | 'runIterationCount'
   | 'runTerminalError'
   | 'runId'
-  | 'taskId'
 >;
 
-export type BuildOrchestratorRunOptions = {
-  /** Stable user-task identity. A fresh task receives a new value by default. */
-  taskId?: string;
-};
-
-export function buildRunStateReset(
-  options: BuildOrchestratorRunOptions = {},
-): OrchestratorRunState {
+export function buildRunStateReset(): OrchestratorRunState {
   return {
     runCapabilityDisclosure: null,
     runPendingDelegation: null,
     runUserRequest: null,
     runIterationCount: 0,
     runTerminalError: null,
-    runId: randomUUID().slice(0, 8),
-    taskId: options.taskId ?? randomUUID(),
+    // This alone owns run identity, including when providers reuse tool call IDs.
+    runId: randomUUID(),
   };
 }
 
 export function buildOrchestratorRunInput(
   messages: BaseMessage[],
-  options: BuildOrchestratorRunOptions = {},
 ) {
-  const reset = buildRunStateReset(options);
+  const reset = buildRunStateReset();
   messages = messages.map((message) => message._getType() === 'human'
     ? setAgentMessageMetadata(new HumanMessage({ ...message, content: message.content }), { runId: reset.runId })
     : message);

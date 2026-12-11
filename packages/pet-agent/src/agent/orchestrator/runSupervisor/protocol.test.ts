@@ -150,7 +150,7 @@ test('the model receives separate object schemas for submission and adjustment',
 
 test('Supervisor and Root accept the same native delegation arguments', () => {
   const supervisor = convertToOpenAITool(createDelegateCapabilityTool({
-    work: 'plan', mode: 'entry', inputId: 'input', runId: 'run', taskId: 'task', userRequest: 'Verify the change',
+    work: 'plan', mode: 'entry', inputId: 'input', runId: 'run', userRequest: 'Verify the change',
     state: { runId: null, goal: null, plan: [] }, messages: [],
     catalog: { registryDigest: 'digest', entries: [], capabilityNames: [] },
     capabilityDisclosure: { registryDigest: 'digest', disclosedCapabilityNames: [] },

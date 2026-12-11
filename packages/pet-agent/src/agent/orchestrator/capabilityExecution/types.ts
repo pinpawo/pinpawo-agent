@@ -15,7 +15,6 @@ import type { ToolAuthorizationRecord } from '../../../autoReview/reviewAuthoriz
 export type CapabilityExecutionDelegation = Readonly<DelegationSpec> & {
   readonly id: string;
   readonly runId: string;
-  readonly taskId: string;
 };
 
 export type CapabilityExecutionInput = {

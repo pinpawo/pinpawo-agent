@@ -285,7 +285,9 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
   return {
     petChannels: {
       requireChannel: async (channelId, storage) => {
-        if (!await (await openStore(storage)).getChannel(channelId)) throw new StudioPetError(`No owner Channel "${channelId}".`, 'invalid');
+        const row = await (await openStore(storage)).getChannel(channelId);
+        if (!row) throw new StudioPetError(`No owner Channel "${channelId}".`, 'invalid');
+        if (current?.isDissolving(channelId)) throw new StudioPetError('This Channel is being dissolved.', 'invalid');
       },
       getChannelWorkdir: async (channelId, storage) => {
         const channel = await (await openStore(storage)).getChannel(channelId);
@@ -389,6 +391,11 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
           register('POST', '/channels/update', async ({ readJson }, actor, access) => {
             const { channelId, ...patch } = withChannel.parse(await readJson());
             return { kind: 'json', body: await service.updateChannel(actor, channelId, patch, access) };
+          }),
+          register('POST', '/channels/dissolve', async ({ readJson }, actor) => {
+            const { channelId } = applyJoin.extend({ confirm: z.literal(true) }).parse(await readJson());
+            await service.dissolveChannel(actor, channelId, id => studio.pets.removeChannelInstances(id));
+            return { kind: 'json', body: { dissolved: true } };
           }),
           register('POST', '/channels/members', async ({ readJson }, actor, access) => {
             const { channelId, ...member } = withChannel.parse(await readJson());

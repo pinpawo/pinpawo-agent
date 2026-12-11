@@ -140,10 +140,24 @@ test('two users with their own keys share a Channel with two Pets over HTTP and 
     assert.deepEqual((await ok(keys.alice!, '/channels')).channels.map((item: any) => item.channelId), [channelId]);
     assert.deepEqual(new Set((await ok(LOCAL_TOKEN, '/channels?all=true')).channels.map((item: any) => item.channelId)), new Set([channelId, bobsOwn]));
 
+    // Membership and the Studio-wide token cannot substitute for the immutable creator.
+    const confirm = { channelId, confirm: true };
+    assert.equal((await call(keys.bob!, '/channels/dissolve', confirm)).status, 403);
+    assert.equal((await call(LOCAL_TOKEN, '/channels/dissolve', confirm)).status, 403);
+    assert.equal((await call(keys.bob!, '/channels/dissolve', { ...confirm, createdBy: 'alice' })).status, 400);
+    assert.equal((await call(keys.alice!, '/channels/dissolve', { channelId })).status, 400);
+    assert.equal((await ok(keys.alice!, `/channels/context?channelId=${channelId}`)).messages.length, 2);
+
     // Alice removes Bob, who then can no longer read; Alice cannot leave as the last human.
     await ok(keys.alice!, '/channels/members/remove', { channelId, kind: 'human', id: 'bob' });
     await assert.rejects(cli(bobKeyFile, ['channels', 'read', channelId]), /HTTP 403/);
     assert.equal((await call(keys.alice!, '/channels/members/remove', { channelId, kind: 'human', id: 'alice' })).status, 409);
+    assert.deepEqual(await ok(keys.alice!, '/channels/dissolve', confirm), { dissolved: true });
+    assert.equal((await call(keys.alice!, `/channels/context?channelId=${channelId}`)).status, 404);
+    assert.equal((await call(keys.alice!, '/channels/dissolve', confirm)).status, 404);
+    assert.deepEqual((await ok(LOCAL_TOKEN, '/channels?all=true')).channels.map((item: any) => item.channelId), [bobsOwn]);
+    assert.equal(studio.listPets().length, 0);
+    for (const pet of pets) assert.ok((await studio.pets.get(pet.petId))?.removedAt);
   } finally {
     await Promise.all(hosts.map(host => host.close()));
     await studio.shutdown();

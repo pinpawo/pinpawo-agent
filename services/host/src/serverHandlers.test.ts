@@ -1279,3 +1279,83 @@ test('session execution uses the checkpointer supplied by its Host', async () =>
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+test('the default stdio Host downloads the stored attachment via JSONL without starting a Chat turn', async () => {
+  const { PassThrough } = await import('node:stream');
+  const { once } = await import('node:events');
+  const { createLocalArtifactStore } = await import('./artifacts/localStore');
+  const { attachHostStdioTransport } = await import('./wire/stdioTransport');
+  const workdir = mkdtempSync(join(tmpdir(), 'pinpawo-tui-artifact-test-'));
+  const store = createLocalArtifactStore({ workspacesDir: workdir, workspaceId: 'workspace' });
+  const body = Buffer.from('文件快照\n');
+  const ref = await store.put({ threadId: 'published-elsewhere', name: '头图.txt', mimeType: 'text/plain',
+    body: new ReadableStream({ start(controller) { controller.enqueue(body); controller.close(); } }) });
+  const host = createChatHostHandlers({
+    petId: 'pet-a', runtimeConfig: buildHostRuntimeConfig(workdir), ...createTestModelServerDeps(), artifactStore: store,
+  });
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const diagnostics = new PassThrough();
+  const transport = attachHostStdioTransport(host.peerHandlers, { input, output, diagnostics });
+  let download: string | undefined;
+  try {
+    const next = async (requestId: string, uri: string) => {
+      const receipt = once(output, 'data', { signal: AbortSignal.timeout(3000) });
+      input.write(JSON.stringify({ type: 'artifact.download', requestId, uri }) + '\n');
+      const [data] = await receipt;
+      return JSON.parse(data.toString()) as HostServerMessage;
+    };
+    const message = await next('save', ref.uri);
+    assert.equal(message.type, 'artifact.download.result');
+    if (message.type !== 'artifact.download.result') throw new Error('Expected download response.');
+    download = message.path;
+    assert.equal(message.requestId, 'save');
+    assert.match(download, /头图\.txt$/);
+    assert.deepEqual(readFileSync(download), body);
+    assert.deepEqual(await next('missing', ref.uri.replace(/\/[^/]+\/([^/]+)$/, '/00000000-0000-4000-8000-000000000001/$1')),
+      { type: 'artifact.download.error', requestId: 'missing', message: 'Artifact not found.' });
+  } finally {
+    input.end();
+    await transport.closed;
+    host.close();
+    if (download) rmSync(download, { force: true });
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test('a loopback TUI attachment download uses the authenticated Agent Session transport', async () => {
+  const { once } = await import('node:events');
+  const { WebSocket } = await import('ws');
+  const { createLocalArtifactStore } = await import('./artifacts/localStore');
+  const { startHostTransport } = await import('./wire/transport');
+  const workdir = mkdtempSync(join(tmpdir(), 'pinpawo-tui-artifact-ws-'));
+  const artifactStore = createLocalArtifactStore({ workspacesDir: workdir, workspaceId: 'workspace' });
+  const body = Buffer.from('local TUI snapshot');
+  const ref = await artifactStore.put({ threadId: 'thread', name: 'fixture.txt', mimeType: 'text/plain',
+    body: new ReadableStream({ start(controller) { controller.enqueue(body); controller.close(); } }) });
+  const host = createChatHostHandlers({
+    petId: 'pet-a', runtimeConfig: buildHostRuntimeConfig(workdir), ...createTestModelServerDeps(), artifactStore,
+  });
+  const authToken = 'tui-artifact-test-token';
+  const wire = await startHostTransport(0, host.peerHandlers, { authToken });
+  const ws = new WebSocket(`ws://127.0.0.1:${wire.port}`, { headers: { Authorization: `Bearer ${authToken}` } });
+  let download: string | undefined;
+  try {
+    await once(ws, 'open', { signal: AbortSignal.timeout(3000) });
+    const incoming = once(ws, 'message', { signal: AbortSignal.timeout(3000) });
+    ws.send(JSON.stringify({ type: 'artifact.download', requestId: 'loopback', uri: ref.uri }));
+    const [data] = await incoming;
+    const result = JSON.parse(data.toString()) as HostServerMessage;
+    if (result.type !== 'artifact.download.result') throw new Error('Expected a local attachment download.');
+    download = result.path;
+    assert.equal(result.requestId, 'loopback');
+    assert.deepEqual(readFileSync(download), body);
+  } finally {
+    ws.terminate();
+    wire.close();
+    await wire.closed;
+    host.close();
+    if (download) rmSync(download, { force: true });
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});

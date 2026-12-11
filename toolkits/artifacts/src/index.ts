@@ -41,6 +41,33 @@ function markdownLabel(label: string) {
   return label.replace(/[\r\n]+/g, ' ').replace(/[\\\[\]]/g, '\\$&');
 }
 
+/** Fetch and verify a snapshot through the same writer for tools and local clients. */
+export async function downloadArtifactSnapshot(
+  deps: Pick<ArtifactsToolkitDependencies, 'store' | 'downloadWriter'>,
+  { uri, threadId, workdir, path, signal }: {
+    uri: string; threadId: string; workdir: string | null; path?: string; signal?: AbortSignal;
+  },
+) {
+  parseArtifactUri(uri);
+  const fetched = await deps.store.fetch(uri);
+  let body: ReadableStream<Uint8Array>;
+  if ('body' in fetched) {
+    body = fetched.body;
+  } else {
+    const response = await fetch(fetched.url, { signal: signal });
+    if (!response.ok || !response.body) {
+      await response.body?.cancel();
+      throw new Error(`Artifact download failed (${response.status}).`);
+    }
+    body = response.body;
+  }
+  const destination = await deps.downloadWriter({
+    threadId, workdir, ref: fetched.ref,
+    ...(path !== undefined ? { path } : {}), body: limitArtifactBody(body, signal), signal: signal,
+  });
+  return { path: destination, ref: fetched.ref };
+}
+
 export function createArtifactsToolkit(deps: ArtifactsToolkitDependencies): AgentToolkit {
   const publish = tool(async ({ path, title }, config: ToolRuntime) => {
     const { threadId, workdir } = executionContext(config);
@@ -81,24 +108,8 @@ export function createArtifactsToolkit(deps: ArtifactsToolkitDependencies): Agen
 
   const download = tool(async ({ uri, path }, config) => {
     const { threadId, workdir } = executionContext(config);
-    parseArtifactUri(uri);
-    const fetched = await deps.store.fetch(uri);
-    let body: ReadableStream<Uint8Array>;
-    if ('body' in fetched) {
-      body = fetched.body;
-    } else {
-      const response = await fetch(fetched.url, { signal: config.signal });
-      if (!response.ok || !response.body) {
-        await response.body?.cancel();
-        throw new Error(`Artifact download failed (${response.status}).`);
-      }
-      body = response.body;
-    }
-    const destination = await deps.downloadWriter({
-      threadId, workdir, ref: fetched.ref,
-      ...(path !== undefined ? { path } : {}), body: limitArtifactBody(body, config.signal), signal: config.signal,
-    });
-    return JSON.stringify({ path: destination, ref: fetched.ref });
+    const result = await downloadArtifactSnapshot(deps, { uri, threadId, workdir, path, signal: config.signal });
+    return JSON.stringify(result);
   }, {
     name: 'download_artifact',
     description: 'Download a stable artifact reference to a local file without review. Omit path to use this session’s temporary directory. Read the returned path with file tools when needed.',

@@ -74,6 +74,9 @@ export async function handleAgentSessionHttp(
   if (!message || !('requestId' in message) || !message.requestId?.trim()) {
     json(400, { error: 'Expected an AgentClientMessage with requestId' }); return;
   }
+  if (message.type === 'artifact.download') {
+    json(400, { error: 'Use the authenticated artifact HTTP route for downloads' }); return;
+  }
   // The Host owns this operation, independently of either HTTP connection.
   const operation = interaction.request(message);
   json(202, { requestId: message.requestId });

@@ -140,6 +140,7 @@ function admitConversationHandlers(
     // Snapshot is observational and already serialized per peer by the local
     // handler. It must remain reachable while a resident operation is active.
     onSessionSnapshotGet: handlers.onSessionSnapshotGet,
+    ...(handlers.onArtifactDownload ? { onArtifactDownload: handlers.onArtifactDownload } : {}),
     onSessionList: handlers.onSessionList,
     ...(handlers.onSessionCompact ? { onSessionCompact: admit(handlers.onSessionCompact) } : {}),
     onSessionNew: admit(handlers.onSessionNew),

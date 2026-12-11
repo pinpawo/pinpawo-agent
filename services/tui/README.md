@@ -431,3 +431,13 @@ npm run test:native -w @pinpawo/tui
 
 Earlier manual results are recorded in the historical
 [OpenTUI migration capability matrix](../../docs/design/tui/v2-capability-matrix.md).
+
+### Delivered attachments
+
+Type `/attachments` to list the files from the currently loaded conversation.
+Click an item in the picker or use the arrow keys and Enter to download it.
+The local Host resolves the `artifact://` reference and verifies the bytes
+before saving a temporary copy. The TUI shows it in the file manager instead
+of executing the downloaded file. No HTTP listener is required in the default
+embedded mode. Use PageUp or `/transcript` to copy the full reference, then
+`/attachments artifact://…` to download that specific reference.

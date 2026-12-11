@@ -11,6 +11,9 @@ import {
   formatAttachmentStrip,
   removeLastAttachment,
 } from './attachments/attachmentModel';
+import { ArtifactPicker } from './attachments/artifactPicker';
+import { collectTimelineArtifacts, isArtifactLink } from './attachments/artifactLinks';
+import { revealDownloadedArtifact } from './attachments/artifactDownload';
 import { handleAttachmentPasteEvent } from './attachments/attachmentPaste';
 import { createEmbeddedHostConnectionFactory } from './client/embeddedHostConnection';
 import { createEmbeddedHostDiagnosticsSink } from './client/embeddedHostDiagnostics';
@@ -255,6 +258,10 @@ const modelPickerView = new ModelPickerView(renderer);
 const commandOverlayView = new CommandOverlayView(renderer);
 const fileMentionView = new FileMentionView(renderer);
 const noticeOverlayView = new NoticeOverlayView(renderer);
+const artifactPicker = new ArtifactPicker(renderer, item => {
+  composer.focus();
+  void downloadAttachment(item.uri);
+});
 
 let localNotice: string | null = null;
 let pendingComposerNotice: string | null = null;
@@ -431,6 +438,7 @@ root.add(sessionPickerView.frame);
 root.add(policyPickerView.frame);
 root.add(modelPickerView.frame);
 root.add(noticeOverlayView.frame);
+root.add(artifactPicker.frame);
 root.add(approvalView.frame);
 renderer.root.add(root);
 if (smoke.command || demo.command) {
@@ -480,11 +488,20 @@ const unsubscribe = controller.subscribe((state) => {
   if (!terminalHandoffOpen) {
     timeline.render(state.session);
   }
+  if (approvalController.getState().phase !== 'closed') artifactPicker.close();
   refreshStatus();
   qaLifecycle.handleState(state);
 });
 renderer.keyInput.on('keypress', (key) => {
   const approval = approvalController.getState();
+  if (artifactPicker.open && approval.phase !== 'closed') artifactPicker.close();
+  if (artifactPicker.open) {
+    key.preventDefault();
+    key.stopPropagation();
+    artifactPicker.handleKey(key.ctrl && key.name === 'c' ? 'escape' : key.name);
+    if (!artifactPicker.open) composer.focus();
+    return;
+  }
   if (key.ctrl && !key.shift && key.name === 'c') {
     key.preventDefault();
     key.stopPropagation();
@@ -675,6 +692,7 @@ renderer.keyInput.on('paste', (event) => {
   releaseStickyComposerNotice();
 });
 renderer.on('resize', (width) => {
+  if (artifactPicker.open) artifactPicker.render();
   syncComposerLayout();
   refreshLive();
   refreshSessionPicker();
@@ -690,6 +708,7 @@ renderer.on('resize', (width) => {
   scheduleTimelineResizeReplay(width);
 });
 renderer.on('destroy', () => {
+  artifactPicker.close();
   liveActivityController.destroy();
   overlayLoadingController.destroy();
   interruptPendingNoticeController.destroy();
@@ -1702,6 +1721,19 @@ function submitComposerInput(input = composer.plainText) {
     case 'open-editor':
       openExternalEditor(intent.text);
       return;
+    case 'open-attachments': {
+      clearComposerPreservingNotice();
+      if (intent.uri) {
+        if (isArtifactLink(intent.uri)) void downloadAttachment(intent.uri);
+        else showErrorNotice('Use /attachments followed by a valid artifact:// reference.');
+        return;
+      }
+      const items = collectTimelineArtifacts(controller.getState().session.timeline);
+      if (!items.length) { localNotice = 'No attachments in the loaded conversation.'; refreshStatus(); return; }
+      composer.blur();
+      artifactPicker.show(items);
+      return;
+    }
     case 'copy-latest-reply':
       clearComposerPreservingNotice();
       copyLatestAssistantReply();
@@ -1727,6 +1759,25 @@ function submitComposerInput(input = composer.plainText) {
     case 'submit-chat':
       submitChatInput(intent.text);
   }
+}
+
+async function downloadAttachment(uri: string) {
+  localNotice = 'Downloading attachment…';
+  refreshStatus();
+  let path: string;
+  try {
+    path = await controller.downloadArtifact(uri);
+  } catch (error) {
+    showErrorNotice(errorMessage(error));
+    return;
+  }
+  try {
+    await revealDownloadedArtifact(path);
+    localNotice = `Downloaded: ${path}`;
+  } catch {
+    localNotice = `Downloaded: ${path} · file manager unavailable`;
+  }
+  refreshStatus();
 }
 
 function copyLatestAssistantReply() {

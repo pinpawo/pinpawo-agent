@@ -36,6 +36,7 @@ import {
   createAssistantMarkdownSurface,
   type AssistantMarkdownSurface,
 } from './assistantMarkdown';
+import { hideInlineArtifactUris } from '../attachments/artifactLinks';
 import { buildDeliverableDisplayLines, buildToolCallDisplayLines, hasOpenToolCalls, isToolCallMessageEntry, isToolCallStep, toolCallTitle } from './messageDisplay';
 
 const USER_MESSAGE_BACKGROUND = '#303842';
@@ -743,7 +744,7 @@ function populateTimelineRoot(
       const detailSurface = root;
       assistantMarkdown = createAssistantMarkdownSurface(context, {
         id: `${root.id}:${entry.role}:${entryIndex}:${entry.id}`,
-        content: entry.text,
+        content: hideInlineArtifactUris(entry.text),
         syntaxStyle: assistantMarkdownStyle,
       });
       detailSurface.add(assistantMarkdown.container);

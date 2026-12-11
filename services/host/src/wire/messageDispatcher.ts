@@ -3,6 +3,7 @@ import {
   parseHostClientMessage,
   readHostClientMessageEnvelope,
   type ChatRequestMessage,
+  type LocalArtifactDownloadMessage,
   type InterruptResumeMessage,
   type ModelListMessage,
   type ModelSelectMessage,
@@ -35,6 +36,7 @@ export type AgentSessionPeerHandlers = {
     peer: ServerPeer,
     message: RuntimeConfigUpdateMessage,
   ) => MaybePromise<void>;
+  onArtifactDownload?: (peer: ServerPeer, message: LocalArtifactDownloadMessage) => MaybePromise<void>;
   onSessionSnapshotGet: (
     peer: ServerPeer,
     message: SessionSnapshotGetMessage,
@@ -175,6 +177,8 @@ export function dispatchAgentSessionMessage(
       return dispatchOptional(peer, msg, handlers.onNewSession, 'handleNewSession', logError, logWarn);
     } else if (msg.type === 'runtime_config.update') {
       return dispatchOptional(peer, msg, handlers.onRuntimeConfigUpdate, 'handleRuntimeConfigUpdate', logError, logWarn);
+    } else if (msg.type === 'artifact.download') {
+      return dispatchOptional(peer, msg, handlers.onArtifactDownload, 'handleArtifactDownload', logError, logWarn);
     } else if (msg.type === 'session.snapshot.get') {
       return dispatchOptional(peer, msg, handlers.onSessionSnapshotGet, 'handleSessionSnapshotGet', logError, logWarn);
     } else if (msg.type === 'session.list') {

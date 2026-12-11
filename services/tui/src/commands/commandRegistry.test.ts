@@ -18,6 +18,7 @@ test('command registry exposes only implemented OpenTUI commands', () => {
       'export',
       'edit',
       'copy',
+      'attachments',
       'refresh',
       'compact',
       'resume',

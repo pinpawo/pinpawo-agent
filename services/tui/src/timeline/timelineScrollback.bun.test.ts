@@ -186,7 +186,8 @@ test('declared references render with the completed rich reply when prose omits 
     timeline.render(session([completed]));
     const text = setup.cellOutput.takeText();
     assert.match(text, /Report ready\./);
-    assert.match(text, /Report: artifact:\/\/workspace\/thread\/id\/report.md/);
+    assert.match(text, /Attachments \(1\): Report/);
+    assert.doesNotMatch(text, /artifact:\/\//);
     assert.ok(setup.externalOutput.take().length > 0);
     timeline.render(session([completed]));
     assert.deepEqual(setup.externalOutput.take(), []);

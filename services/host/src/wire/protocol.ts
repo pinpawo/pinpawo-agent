@@ -11,6 +11,7 @@ import {
 
 export type {
   ChatRequestMessage,
+  LocalArtifactDownloadMessage,
   ModelListMessage,
   ModelSelectMessage,
   NewSessionMessage,
@@ -44,6 +45,8 @@ const AGENT_SERVER_MESSAGE_TYPES = {
   'runtime_config.result': true,
   'runtime_config.error': true,
   interrupting: true,
+  'artifact.download.result': true,
+  'artifact.download.error': true,
   'session.snapshot.result': true,
   'session.list.result': true,
   'session.new.result': true,

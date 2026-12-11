@@ -74,7 +74,7 @@ const handlers = createChatHostHandlers(
   },
 );
 
-const descriptor = process.env.PINPAWO_TUI_ARTIFACT_ENDPOINT_FILE;
+const descriptor = process.env.PINPAWO_HOST_ENDPOINT_FILE;
 const artifactAccess = descriptor ? await (async () => {
   const store = createLocalArtifactStore({ workspacesDir: workdir, workspaceId: 'fixture' });
   const bytes = Buffer.from('embedded artifact fixture\n');

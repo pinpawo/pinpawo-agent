@@ -440,5 +440,7 @@ The TUI resolves `artifact://` against the current Host’s authenticated
 attachment endpoint and downloads to a client-local temporary directory. It
 checks size and, when supplied, the published checksum, then reveals the file
 without executing it. The embedded launcher discovers a private loopback endpoint
-on startup; the Agent Session wire and stored references are unchanged. Use PageUp or `/transcript` to copy the full reference, then
+on startup; the Agent Session wire and stored references are unchanged.
+The embedded launcher supplies `PINPAWO_HOST_ENDPOINT_FILE` automatically as
+a private path unique to the Host instance. It is not a user setting. Use PageUp or `/transcript` to copy the full reference, then
 `/attachments artifact://…` to download that specific reference.

@@ -11,10 +11,10 @@ export class EmbeddedArtifactAccess {
     this.close();
     // Only the current instance of the launcher can choose the descriptor.
     const next = { ...env };
-    delete next.PINPAWO_TUI_ARTIFACT_ENDPOINT_FILE;
+    delete next.PINPAWO_HOST_ENDPOINT_FILE;
     try {
       this.directory = mkdtempSync(join(tmpdir(), 'pinpawo-tui-access-'));
-      next.PINPAWO_TUI_ARTIFACT_ENDPOINT_FILE = join(this.directory, 'endpoint.json');
+      next.PINPAWO_HOST_ENDPOINT_FILE = join(this.directory, 'endpoint.json');
     } catch {
       // Chat is still useful if temp storage cannot be prepared.
     }

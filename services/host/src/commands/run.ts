@@ -72,7 +72,7 @@ export async function runAgent(options: RunAgentOptions) {
     }
 
     if (options.stdio) {
-      const descriptor = process.env.PINPAWO_TUI_ARTIFACT_ENDPOINT_FILE;
+      const descriptor = process.env.PINPAWO_HOST_ENDPOINT_FILE;
       if (descriptor && deps.artifactStore) {
         try {
           artifactAccess = await startEmbeddedArtifactAccess(descriptor, deps.artifactStore);

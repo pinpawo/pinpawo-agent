@@ -21,7 +21,7 @@ No Browser-specific branch belongs in the generic Host or Agent lifecycle. See
 
 The Browser Toolkit obtains its availability from the injected BrowserRS. The Host evaluates availability when assembling the Toolkit inventory. BrowserRS distinguishes bridge startup from extension connectivity: a disconnected extension does not by itself make the RS unavailable, and operations report connectivity failures as structured errors. A listening bridge without a registered extension is not command-ready; reconnecting the extension does not require a new Toolkit definition. See [Toolkit RS dependencies](../extensions/toolkit-rs.md) for the RS service and Host client lifecycle.
 
-When `browser_open` reports `browser_extension_disconnected`, the Browser Capability can check the host OS and start Google Chrome on macOS through the Shell Toolkit. Once the extension connects, the Agent retries the original URL through `browser_open` and its origin review.
+If `browser_open` fails because the extension is disconnected, the Agent can use Shell to start Chrome and retry once the extension connects.
 
 ## Process boundary
 

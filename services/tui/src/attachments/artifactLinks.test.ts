@@ -47,3 +47,35 @@ test('same artifact URI is discovered in plain text, links, titles and nested li
     assert.ok(!hideInlineArtifactUris(text).includes(one));
   }
 });
+
+test('do not rewrite or collect artifacts inside Markdown code or ordinary links', () => {
+  for (const text of [
+    'Example `` a ` ' + one + ' ` b ``.',
+    '> ```text\n> ' + one + '\n> ```',
+    `[提到 ${one} 的文档](https://example.com/guide)`,
+    `[普通链接](https://example.com "提到 ${one}")`,
+    `![预览 ${one}](https://example.com/image.png)`,
+  ]) {
+    assert.equal(hideInlineArtifactUris(text), text);
+    assert.deepEqual(collectMessageArtifacts({ ...report, text, deliverables: [] }), []);
+  }
+});
+
+test('resolve a reference link without rewriting its Markdown definition', () => {
+  const definition = `[report]: ${one} "源文件"`;
+  const text = `[报告][REPORT]\n\n${definition}`;
+  assert.equal(hideInlineArtifactUris(text), `报告\n\n${definition}`);
+  assert.deepEqual(collectMessageArtifacts({ ...report, text, deliverables: [] }), [
+    { label: '报告', uri: one },
+  ]);
+  assert.equal(hideInlineArtifactUris(definition), definition);
+  assert.deepEqual(collectMessageArtifacts({ ...report, text: definition, deliverables: [] }), []);
+});
+
+test('preserve surrounding Markdown when shortening attachment links', () => {
+  const text = `> **[头图](${one})**\n\n| 附件 |\n| --- |\n| [另一个](${two}) |`;
+  assert.equal(hideInlineArtifactUris(text), '> **头图**\n\n| 附件 |\n| --- |\n| 另一个 |');
+  assert.deepEqual(collectMessageArtifacts({ ...report, text, deliverables: [] }), [
+    { label: '头图', uri: one }, { label: '另一个', uri: two },
+  ]);
+});

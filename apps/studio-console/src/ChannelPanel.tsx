@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { DispatchRecord } from './dispatchActivity';
+import { ArrowLeft, Settings } from 'lucide-react';
+import { ChannelManagement } from './ChannelManagement';
 import { ChannelTimeline } from './ChannelConversation';
 import { useChannelBreakpoint, useChannelDialogFocus } from './channelFocus';
 import { ChannelDispatchQueues } from './ChannelDispatchQueues';
@@ -7,7 +9,7 @@ import { ChannelMessageInput, type ChannelMessageInputHandle } from './ChannelMe
 import { PetSessionView } from './PetSessionView';
 import type { PetSessionTarget } from './petSession';
 import {
-  channelCanEditPrompt, channelInactivePets, channelMemberRemovalInput, channelPetCreateInput, channelMessageIdentity, channelMessageInput, channelMessageSummary, channelPetIdentity,
+  channelManagementId, channelManagementHref, channelSettingsPatch, channelInactivePets, channelMemberRemovalInput, channelPetCreateInput, channelMessageIdentity, channelMessageInput, channelMessageSummary, channelPetIdentity,
   channelPetSession, channelReplyRecipientId, channelWindowAfterEarlier, channelWindowAfterLater, mergeChannelMessages,
   readChannelContext, readChannelLater, readChannelPages, type ChannelWindow,
   type ChannelPetDefinition, type ChannelPetRecord, type ChannelContext, type ChannelMember, type ChannelMessage, type ChannelRow, type ChannelSession, type DispatchQueue,
@@ -41,7 +43,26 @@ export function ChannelDispatchFailures({ channelId, dispatches, pets, petsReady
 
 export function ChannelPanel({ url, token, connected, refreshVersion, active = true, pets, petsReady = true, dispatches = [], failures = [], clientMode = false, onOpenKnowledge, onPetsChanged }: Props) {
   const [channels, setChannels] = useState<ChannelRow[]>([]);
-  const [selected, setSelected] = useState('');
+  const [route, setRoute] = useState(() => typeof window === 'undefined' ? '' : window.location.hash);
+  const managementId = channelManagementId(route);
+  const listOnly = route === '#channels';
+  const inManagement = Boolean(managementId);
+  const [selected, setSelected] = useState(managementId);
+  const navigate = (hash: string, replace = false, fromConversation = false) => {
+    const href = `${window.location.pathname}${window.location.search}${hash}`;
+    window.history[replace ? 'replaceState' : 'pushState']({ channelManagementFromConversation: fromConversation }, '', href);
+    setRoute(hash);
+  };
+  const backToChannel = () => {
+    if (window.history.state?.channelManagementFromConversation) window.history.back();
+    else navigate('', true);
+  };
+  useEffect(() => {
+    const sync = () => setRoute(window.location.hash);
+    window.addEventListener('popstate', sync);
+    window.addEventListener('hashchange', sync);
+    return () => { window.removeEventListener('popstate', sync); window.removeEventListener('hashchange', sync); };
+  }, []);
   const [context, setContext] = useState<OpenChannel | null>(null);
   const [messages, setMessages] = useState<ChannelMessage[]>([]);
   const [sessions, setSessions] = useState<ChannelSession[]>([]);
@@ -55,9 +76,15 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
   const [description, setDescription] = useState('');
   const [createPrompt, setCreatePrompt] = useState('');
   const [createWorkdir, setCreateWorkdir] = useState('');
-  const [promptEditing, setPromptEditing] = useState(false);
-  const [promptDraft, setPromptDraft] = useState('');
-  const [promptError, setPromptError] = useState('');
+  const [settingsStatus, setSettingsStatus] = useState('');
+  const [settingsError, setSettingsError] = useState('');
+  const [dissolveConfirm, setDissolveConfirm] = useState('');
+  const [dissolveFeedback, setDissolveFeedback] = useState<{ channelId: string; text: string } | null>(null);
+  const [checkingDissolutionFor, setCheckingDissolutionFor] = useState('');
+  const dissolveChecking = checkingDissolutionFor === managementId;
+  const [channelNotice, setChannelNotice] = useState('');
+  const [channelsLoaded, setChannelsLoaded] = useState(false);
+  const channelListGeneration = useRef(0);
   const [definitions, setDefinitions] = useState<ChannelPetDefinition[]>([]);
   const [definitionError, setDefinitionError] = useState('');
   const [petRecords, setPetRecords] = useState<ChannelPetRecord[]>([]);
@@ -84,6 +111,9 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
   const navigation = useRef<HTMLElement>(null);
   const activity = useRef<HTMLElement>(null);
   const createDialog = useRef<HTMLFormElement>(null);
+  const dissolveDialog = useRef<HTMLElement>(null);
+  const managementPage = useRef<HTMLElement>(null);
+  const manageLink = useRef<HTMLAnchorElement>(null);
   const followLatest = useRef(true);
   const viewerPosition = useRef<{ top: number; follow: boolean } | null>(null);
   const focusComposer = useRef(false);
@@ -93,8 +123,16 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
   const [highlightedMessage, setHighlightedMessage] = useState('');
   const navigationDrawer = useChannelBreakpoint('(max-width: 700px)');
   const activityDrawer = useChannelBreakpoint('(max-width: 1100px)');
-  const navigationModal = navigationDrawer && navigationOpen;
-  const activityModal = activityDrawer && activityOpen;
+  const navigationModal = !inManagement && navigationDrawer && navigationOpen;
+  const activityModal = !inManagement && activityDrawer && activityOpen;
+  const confirmOpen = active && inManagement && dissolveConfirm === managementId
+    && context?.channel.channelId === managementId && context.canDissolve === true;
+  useChannelDialogFocus(confirmOpen, dissolveDialog, () => { if (!submitting.current) setDissolveConfirm(''); });
+  useEffect(() => {
+    if (inManagement && active) managementPage.current?.focus();
+    else if (active && listOnly) navigation.current?.focus();
+    else if (active && document.activeElement === document.body) manageLink.current?.focus();
+  }, [inManagement, active, listOnly]);
   useChannelDialogFocus(navigationModal, navigation, () => setNavigationOpen(false));
   useChannelDialogFocus(activityModal, activity, () => setActivityOpen(false));
   useChannelDialogFocus(creating, createDialog, () => { if (!submitting.current) setCreating(false); });
@@ -106,7 +144,7 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
     return () => { lifetime.current.abort(); };
   }, []);
   const read = useCallback(async (path: string, signal: AbortSignal = lifetime.current.signal) => {
-    const response = await fetch(`${url}${path}`, { headers: { Authorization: `Bearer ${token}` }, signal });
+    const response = await fetch(`${url}${path}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal });
     const value = await response.json().catch(() => null);
     if (response.status === 404 && path.startsWith('/channels?')) throw new Error('Channel Plugin unavailable (404).');
     if (!response.ok) throw new Error(value?.error ?? `${path} failed (${response.status}).`);
@@ -156,21 +194,23 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
   useEffect(() => {
     if (!connected) return;
     const abort = new AbortController();
+    const generation = ++channelListGeneration.current;
     void readChannelPages<ChannelRow>(path => read(path, abort.signal), '/channels', 'channels')
       .then(values => {
-        setChannels(values); setUnavailable(false);
-        setSelected(current => values.some(item => item.channelId === current) ? current : values[0]?.channelId ?? '');
+        if (abort.signal.aborted || generation !== channelListGeneration.current) return;
+        setChannels(values); setUnavailable(false); setChannelsLoaded(true);
+        setSelected(current => managementId || (listOnly ? '' : values.some(item => item.channelId === current) ? current : values[0]?.channelId ?? ''));
       }).catch(reason => {
         if (abort.signal.aborted) return;
         if (String(reason).includes('(404)')) setUnavailable(true);
         else setError(String(reason));
       });
     return () => abort.abort();
-  }, [connected, refreshVersion, localVersion, read]);
+  }, [connected, refreshVersion, localVersion, read, managementId, listOnly]);
 
   // Opening a Channel reads its newest page; every later refresh reads only what came after the newest message held.
   useEffect(() => {
-    if (!connected || !selected) return;
+    if (!connected || !selected || (managementId && managementId !== selected) || listOnly) { setLoading(false); return; }
     const abort = new AbortController();
     setLoading(true);
     const request = (path: string) => read(path, abort.signal);
@@ -184,14 +224,14 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
       const nextWindow = holding ? channelWindowAfterLater(heldRef.current, holding, next.nextAfter)
         : { channelId: selected, window: ++windows.current, nextAfter: next.nextAfter, nextBefore: next.nextBefore, hasEarlier: next.hasEarlier };
       if (!nextWindow) return;
-      setContext({ channel: next.channel, members: next.members, viewerParticipantId: next.viewerParticipantId, working: next.working ?? [] });
+      setContext({ channel: next.channel, members: next.members, viewerParticipantId: next.viewerParticipantId, working: next.working ?? [], canDissolve: next.canDissolve });
       setMessages(current => holding ? mergeChannelMessages(current, next.messages) : next.messages);
       updateHeld(nextWindow);
       setSessions(Array.isArray(bindings.sessions) ? bindings.sessions : []);
     }).catch(reason => { if (!abort.signal.aborted) setError(String(reason)); })
       .finally(() => { if (!abort.signal.aborted) setLoading(false); });
     return () => abort.abort();
-  }, [selected, connected, refreshVersion, localVersion, read]);
+  }, [selected, connected, refreshVersion, localVersion, read, managementId, listOnly]);
 
   // Older messages are read one page at a time; the reader keeps its place.
   const loadEarlier = async () => {
@@ -215,15 +255,25 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
     }
   };
 
+  const resetChannel = (id: string) => {
+    setSelected(id); setContext(null); setMessages([]); setSessions([]); updateHeld(null); setSessionView(null);
+    setReply(undefined); setBody(''); composer.current?.reset(); setError(''); setMemberError(''); setLifecycleStatus('');
+    setJoiningHuman(''); setPetResponsibility(''); setSettingsError(''); setSettingsStatus('');
+    setDissolveConfirm(''); setDissolveFeedback(null); setHighlightedMessage(''); setNavigationOpen(false);
+    followLatest.current = true; setAtLatest(true);
+  };
+  useEffect(() => {
+    if (managementId && selected !== managementId) resetChannel(managementId);
+    if (listOnly && selected) resetChannel('');
+  }, [managementId, listOnly, selected]);
+
   const selectChannel = (id: string) => {
     if (submitting.current) return;
     // The loader only reruns when the selection changes, so the open Channel keeps its view.
     if (id === selected) { setNavigationOpen(false); return; }
-    setSelected(id); setContext(null); setMessages([]); setSessions([]); updateHeld(null);
-    setReply(undefined); setBody(''); setError(''); setMemberError(''); setLifecycleStatus(''); setJoiningHuman(''); setPetResponsibility('');
-    setPromptEditing(false); setPromptDraft(''); setPromptError('');
-    setHighlightedMessage(''); setNavigationOpen(false);
-    followLatest.current = true; setAtLatest(true);
+    if (listOnly) navigate('', true);
+    setChannelNotice('');
+    resetChannel(id);
   };
   const post = async (path: string, value: unknown) => {
     const response = await fetch(`${url}${path}`, { method: 'POST', signal: lifetime.current.signal,
@@ -233,10 +283,10 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
     return result;
   };
   const submit = async (work: () => Promise<void>, fail: (message: string) => void = message => setError(`${message} Check the timeline before submitting again.`)) => {
-    if (submitting.current || !connected) return;
+    if (submitting.current || !connected) return false;
     submitting.current = true; setPending(true); setError(''); setMemberError('');
-    try { await work(); }
-    catch (reason) { if (!lifetime.current.signal.aborted) fail(reason instanceof Error ? reason.message : String(reason)); }
+    try { await work(); return true; }
+    catch (reason) { if (!lifetime.current.signal.aborted) fail(reason instanceof Error ? reason.message : String(reason)); return false; }
     finally {
       submitting.current = false;
       if (!lifetime.current.signal.aborted) { setPending(false); refresh(); }
@@ -250,12 +300,14 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
         ...(!clientMode && createPrompt.trim() ? { prompt: createPrompt.trim() } : {}),
         ...(!clientMode && createWorkdir.trim() ? { workdir: createWorkdir } : {}), pets: [],
       }) as { channel: ChannelRow; members: ChannelMember[] };
+      if (listOnly) navigate('', true);
+      setChannelNotice('');
       setChannels(current => [...current, value.channel]); setSelected(value.channel.channelId);
       setContext(null); setMessages([]); setSessions([]); updateHeld(null); setReply(undefined); setBody('');
       followLatest.current = true; focusComposer.current = true; setAtLatest(true);
       setHighlightedMessage(''); setNavigationOpen(false);
       setCreating(false); setTitle(''); setDescription(''); setCreatePrompt(''); setCreateWorkdir(''); setActivityOpen(true);
-      setPromptEditing(false); setPromptDraft(''); setPromptError('');
+      setSettingsError(''); setSettingsStatus('');
     });
   };
   const send = (event: FormEvent) => {
@@ -266,16 +318,77 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
       setBody(''); setReply(undefined); composer.current?.reset();
     });
   };
-  const savePrompt = (event: FormEvent) => {
-    event.preventDefault();
-    const channelId = selected;
-    void submit(async () => {
-      const channel = await post('/channels/update', { channelId, prompt: promptDraft.trim() || null }) as ChannelRow;
+  const saveSettings = async (patch: ReturnType<typeof channelSettingsPatch>) => {
+    const channelId = managementId;
+    setSettingsError(''); setSettingsStatus('');
+    return submit(async () => {
+      const channel = await post('/channels/update', { channelId, ...patch }) as ChannelRow;
       setChannels(current => current.map(item => item.channelId === channelId ? channel : item));
       setContext(current => current?.channel.channelId === channelId ? { ...current, channel } : current);
-      setPromptEditing(false); setPromptError('');
-    }, setPromptError);
+      setSettingsStatus('Channel settings saved.');
+      onPetsChanged?.();
+    }, setSettingsError);
   };
+
+  const finishDissolve = (channelId: string, notice: string) => {
+    channelListGeneration.current++;
+    setChannels(current => current.filter(item => item.channelId !== channelId));
+    if (channelManagementId(window.location.hash) === channelId) {
+      setChannelNotice(notice);
+      resetChannel('');
+      navigate('#channels', true);
+    }
+    onPetsChanged?.();
+    refresh();
+  };
+
+  // A failed or lost response cannot establish that the operation did not commit.
+  // Reconcile with the authenticated Channel list; a missing route is not evidence of removal.
+  const checkDissolve = async (channelId: string, reason: string) => {
+    setCheckingDissolutionFor(channelId);
+    try {
+      const visible = await readChannelPages<ChannelRow>(read, '/channels', 'channels');
+      if (lifetime.current.signal.aborted) return;
+      if (!visible.some(item => item.channelId === channelId)) {
+        finishDissolve(channelId, 'The Channel is no longer available on this Host.');
+        return;
+      }
+      setDissolveFeedback({ channelId, text: `Dissolution not confirmed. The Channel is still listed. ${reason}` });
+    } catch {
+      if (!lifetime.current.signal.aborted) setDissolveFeedback({ channelId, text: `Dissolution not confirmed and the Channel list could not be refreshed. ${reason}` });
+    } finally {
+      if (!lifetime.current.signal.aborted) setCheckingDissolutionFor('');
+    }
+  };
+
+  const dissolve = () => {
+    const channelId = managementId;
+    if (!channelId || dissolveConfirm !== channelId || context?.channel.channelId !== channelId
+      || context.canDissolve !== true || submitting.current || !connected) return;
+    setDissolveConfirm(''); setDissolveFeedback(null);
+    void submit(async () => {
+      let reason: string;
+      const timeout = AbortSignal.timeout(45_000);
+      try {
+        const response = await fetch(`${url}/channels/dissolve`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          signal: AbortSignal.any([lifetime.current.signal, timeout]),
+          body: JSON.stringify({ channelId, confirm: true }),
+        });
+        const result = await response.json().catch(() => null);
+        if (response.ok && result?.dissolved === true) {
+          if (!lifetime.current.signal.aborted) finishDissolve(channelId, 'Channel dissolved. Chat history was deleted.');
+          return;
+        }
+        reason = typeof result?.error === 'string' ? result.error : `The Host did not confirm dissolution (${response.status}).`;
+      } catch (failure) {
+        reason = timeout.aborted ? 'The request timed out.' : String(failure);
+      }
+      if (!lifetime.current.signal.aborted) await checkDissolve(channelId, reason);
+    });
+  };
+
   const manageMember = (path: string, member: { kind: string; id: string }, done?: () => void) => {
     void submit(async () => {
       await post(path, { channelId: selected, kind: member.kind, id: member.id });
@@ -315,8 +428,8 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
   const lastSequence = messages.at(-1)?.sequence;
   const working = context?.working ?? [];
   useEffect(() => {
-    if (active && followLatest.current && timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight;
-  }, [active, selected, lastSequence, working.length]);
+    if (active && !inManagement && followLatest.current && timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight;
+  }, [active, inManagement, selected, lastSequence, working.length]);
   useEffect(() => {
     if (context && focusComposer.current) { focusComposer.current = false; composer.current?.focus(); }
   }, [context]);
@@ -332,22 +445,26 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
   };
   const viewSession = (session: ChannelSession) => setSessionView({ petId: session.petId, sessionId: session.sessionId });
 
-  const modalOpen = navigationModal || activityModal || creating;
-  const selectedChannel = context?.channel ?? channels.find(item => item.channelId === selected);
+  const modalOpen = navigationModal || activityModal || creating || confirmOpen;
+  const currentContext = context?.channel.channelId === selected ? context : null;
+  const managementContext = currentContext?.channel.channelId === managementId ? currentContext : null;
+  const managementChannelListed = channels.some(item => item.channelId === managementId);
+  const selectedChannel = currentContext?.channel ?? channels.find(item => item.channelId === selected);
   const selectedFailures = failures.filter(item => item.channelId === selected);
-  const members = context?.members ?? [];
-  const viewerParticipantId = context?.viewerParticipantId;
+  const members = currentContext?.members ?? [];
+  const viewerParticipantId = currentContext?.viewerParticipantId;
   const memberName = (member: ChannelMember) => member.participantId === viewerParticipantId ? 'Me' : member.label;
   const mentionCandidates = members.map(member => ({ participantId: member.participantId, kind: member.kind, label: memberName(member) }));
   const inactivePets = channelInactivePets(petRecords, selected);
   const identityPets = [...petRecords.filter(record => !pets.some(pet => pet.petId === record.petId)), ...pets];
   const definitionToAdd = definitions.find(item => item.definitionId === joiningPet) ?? definitions[0];
-  return <div className={'channel-layout' + (activityOpen && !activityDrawer ? ' with-activity' : '')}>
+  return <>
+  <div hidden={inManagement} className={'channel-layout' + (listOnly ? ' channel-list-page' : activityOpen && !activityDrawer ? ' with-activity' : '')}>
     {(navigationModal || activityModal) && <button className="channel-scrim" type="button" tabIndex={-1} aria-label="Close panel"
       onClick={() => { setNavigationOpen(false); setActivityOpen(false); }} />}
     <aside ref={navigation} aria-label="Channel navigation" role={navigationModal ? 'dialog' : 'navigation'}
       aria-modal={navigationModal ? true : undefined} tabIndex={-1}
-      hidden={navigationDrawer && !navigationOpen} inert={modalOpen && !navigationModal}
+      hidden={navigationDrawer && !navigationOpen && !listOnly} inert={modalOpen && !navigationModal}
       className={'channel-navigation' + (navigationModal ? ' channel-drawer left' : '')}>
       <div className="channel-sidebar-head"><h2>Channels</h2>
         {navigationModal && <button type="button" aria-label="Close Channel navigation" onClick={() => setNavigationOpen(false)}>×</button>}
@@ -365,18 +482,32 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
       <div className="channel-conversation-head">
         {navigationDrawer && <button className="channel-panel-toggle" type="button" aria-label="Show Channel navigation" aria-expanded={navigationOpen}
           onClick={() => { setActivityOpen(false); setNavigationOpen(true); }}>☰</button>}
-        <div className="channel-heading"><h2>{selectedChannel?.title ?? 'Channel workspace'}</h2>
-          <p title={selectedChannel?.description}>{selectedChannel?.description ?? 'A shared conversation between people and Pets.'}</p></div>
+        <div className="channel-heading">
+          <div className="channel-title-row">
+            <h2>{selectedChannel?.title ?? 'Channel workspace'}</h2>
+            {currentContext && !listOnly && <a className="channel-manage-link" ref={manageLink} href={channelManagementHref(selected)}
+              aria-label="Manage Channel" title="Manage Channel" onClick={event => {
+                if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                if (submitting.current) return;
+                setSettingsStatus(''); setSettingsError(''); setMemberError(''); setLifecycleStatus(''); setDissolveFeedback(null);
+                navigate(channelManagementHref(selected), false, true);
+              }}><Settings size={15} strokeWidth={1.75} aria-hidden /></a>}
+          </div>
+          <p title={selectedChannel?.description}>{selectedChannel?.description ?? 'A shared conversation between people and Pets.'}</p>
+        </div>
         {onOpenKnowledge && !clientMode && <button className="channel-panel-toggle channel-wiki-link" type="button"
           aria-label="View project Wiki" onClick={onOpenKnowledge}>Wiki</button>}
-        <button className="channel-panel-toggle activity-toggle" type="button" aria-label={activityOpen ? 'Hide Channel details' : 'Show Channel details'}
+        {!listOnly && <button className="channel-panel-toggle activity-toggle" type="button" aria-label={activityOpen ? 'Hide Channel details' : 'Show Channel details'}
           aria-expanded={activityOpen} aria-controls="channel-activity-panel" onClick={() => { setNavigationOpen(false); setActivityOpen(value => !value); }}>
           Members <span>{members.length}</span>
-        </button>
+        </button>}
       </div>
       {!connected && <div className="channel-connection-note" role="status">Connection interrupted. Stored history remains visible; new messages are unknown until reconnected.</div>}
-      {unavailable ? <div className="empty-state"><strong>Channel Plugin unavailable</strong><span>Enable the Channel Plugin on this Studio Host to use this page.</span></div>
-        : context ? <>
+      {channelNotice && <p className="channel-connection-note" role="status">{channelNotice}</p>}
+      {listOnly && !unavailable ? <div className="empty-state"><strong>Channels</strong><span>Select a Channel or create a new one.</span></div>
+        : unavailable ? <div className="empty-state"><strong>Channel Plugin unavailable</strong><span>Enable the Channel Plugin on this Studio Host to use this page.</span></div>
+        : currentContext ? <>
           <div className="channel-timeline-region">
             <div ref={timeline} className="channel-timeline-scroll" role="log" aria-label="Channel messages" aria-live="polite" aria-relevant="additions"
               onScroll={() => {
@@ -439,33 +570,16 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
           {!loading && <button type="button" disabled={!connected || pending} onClick={() => setCreating(true)}>New Channel</button>}
         </div>}
     </section>
-    <aside id="channel-activity-panel" ref={activity} hidden={!activityOpen} role={activityModal ? 'dialog' : 'complementary'}
+    <aside id="channel-activity-panel" ref={activity} hidden={!activityOpen || listOnly} role={activityModal ? 'dialog' : 'complementary'}
       aria-label="Channel details" aria-modal={activityModal ? true : undefined} tabIndex={-1} inert={modalOpen && !activityModal}
       className={'channel-activity' + (activityModal ? ' channel-drawer right' : '')}>
       <div className="channel-sidebar-head"><h2>Members <span className="channel-count">{members.length}</span></h2>
         <button type="button" aria-label="Close Channel details" onClick={() => setActivityOpen(false)}>×</button></div>
       <div className="channel-activity-scroll">
-        {context && <section className="channel-activity-section channel-instructions" aria-label="Channel instructions">
-          <div className="channel-section-label"><h3>Channel instructions</h3>
-            {!promptEditing && channelCanEditPrompt(clientMode) && <button type="button" disabled={!connected || pending}
-              onClick={() => { setPromptDraft(context.channel.prompt ?? ''); setPromptError(''); setPromptEditing(true); }}>Edit</button>}
-          </div>
-          <p className="channel-history-hint">Used for new Channel tasks. Existing tasks keep their instructions.</p>
-          {!channelCanEditPrompt(clientMode) && <p className="channel-history-hint">Only the Studio owner can edit these instructions.</p>}
-          {promptEditing ? <form onSubmit={savePrompt}>
-            <textarea aria-label="Edit Channel instructions" maxLength={50_000} rows={6} value={promptDraft}
-              disabled={!connected || pending} onChange={event => setPromptDraft(event.target.value)} />
-            {promptError && <p className="channel-record-error" role="alert">{promptError}</p>}
-            <div className="channel-instructions-actions"><button type="button" disabled={pending} onClick={() => { setPromptEditing(false); setPromptError(''); }}>Cancel</button>
-              <button type="submit" disabled={!connected || pending}>Save instructions</button></div>
-          </form> : <p className="channel-instructions-text">{context.channel.prompt || 'No shared instructions yet.'}</p>}
-        </section>}
-        {context && <section className="channel-activity-section" aria-label="Channel members">
-          <p className="channel-history-hint">Only members can read, post and be addressed here.</p>
+        {currentContext && <section className="channel-activity-section" aria-label="Channel members">
           <ul className="channel-members">{members.map(member => {
             const session = member.kind === 'pet' ? channelPetSession(member.id, sessions) : undefined;
             const name = memberName(member);
-            const self = member.participantId === viewerParticipantId;
             return <li className="channel-member" key={member.participantId}>
               <span className={'channel-avatar small ' + member.kind} aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>
               <div className="channel-member-main">
@@ -475,6 +589,55 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
               <div className="channel-member-actions">
                 {session && !clientMode && <button type="button" disabled={!connected} aria-label="View session" onClick={() => viewSession(session)}>Session</button>}
                 {member.kind === 'pet' && !session && <span>No session yet</span>}
+                {working.some(item => item.participantId === member.participantId) && <span>Working</span>}
+              </div>
+            </li>;
+          })}</ul>
+        </section>}
+        {(messages.length > 0 || working.length > 0) && !clientMode && <ChannelDispatchQueues queues={queues} pets={pets} channels={channels} connected={connected} error={queueError} />}
+        <button className="channel-refresh" type="button" disabled={!connected || pending}
+          onClick={() => { updateHeld(null); refresh(); }}>↻ Refresh persisted history</button>
+      </div>
+    </aside>
+    {sessionView && <PetSessionView url={url} token={token} target={sessionView} pets={pets} petsReady={petsReady}
+      onClose={() => setSessionView(null)} />}
+    {creating && <div className="modal-layer" role="presentation" onMouseDown={event => {
+      if (event.target === event.currentTarget && !submitting.current) setCreating(false);
+    }}><form ref={createDialog} aria-label="Create Channel" aria-modal="true" role="dialog" className="connection-modal channel-create-dialog" onSubmit={create}>
+      <div className="modal-title"><span>New Channel</span><strong>Start a shared conversation</strong></div>
+      {error && <div className="modal-error" role="alert">{error}</div>}
+      <label><span>Title</span><input data-initial-focus aria-label="Channel title" required maxLength={160} value={title} onChange={event => setTitle(event.target.value)} /></label>
+      <label><span>Description (optional)</span><textarea aria-label="Channel description" maxLength={50_000} value={description} onChange={event => setDescription(event.target.value)} rows={3} /></label>
+      {!clientMode && <label><span>Channel instructions (optional)</span><textarea aria-label="Channel instructions" maxLength={50_000} value={createPrompt} onChange={event => setCreatePrompt(event.target.value)} rows={3} placeholder="How should members work together?" /></label>}
+      {!clientMode && <label><span>Host directory (optional)</span><input aria-label="Host directory" value={createWorkdir} onChange={event => setCreateWorkdir(event.target.value)} aria-describedby="channel-workdir-hint" />
+        <small id="channel-workdir-hint">All Pets in this Channel use this directory on the Studio Host. Leave blank to use the Studio directory. It cannot be changed after creation.</small></label>}
+      <p>{clientMode ? 'A Studio operator can create Pet instances here after the Channel is created.' : 'Create the Channel first, then create its Pet instances from definitions on the Channel management page.'}</p>
+      <div className="modal-actions"><button type="button" disabled={pending} onClick={() => setCreating(false)}>Cancel</button>
+        <button disabled={pending || !connected || !title.trim()}>{pending ? 'Creating…' : 'Create Channel'}</button></div>
+    </form></div>}
+  </div>
+  {inManagement && <section ref={managementPage} className="channel-management" aria-label="Channel management" tabIndex={-1} inert={confirmOpen}>
+    {managementContext && managementChannelListed ? <ChannelManagement key={managementId} channel={managementContext.channel}
+      connected={connected} pending={pending || dissolveChecking} clientMode={clientMode}
+      canDissolve={managementContext.canDissolve === true} onBack={backToChannel}
+      onSave={saveSettings} onDissolve={() => setDissolveConfirm(managementId)}
+      dissolveFeedback={dissolveChecking ? <p role="status">Checking Channel status…</p>
+        : dissolveFeedback?.channelId === managementId ? <p role="alert">{dissolveFeedback.text} Check the Channel before retrying.</p> : undefined}>
+      {settingsStatus && <p className="channel-history-hint" role="status">{settingsStatus}</p>}
+      {settingsError && <p className="channel-record-error" role="alert">{settingsError}</p>}
+              {managementContext && <section className="channel-management-section" aria-label="Channel members">
+          <div className="channel-section-label"><h3>Members &amp; Pets</h3></div>
+          <p className="channel-history-hint">Only members can read, post and be addressed here.</p>
+          <ul className="channel-members">{members.map(member => {
+            const name = memberName(member);
+            const self = member.participantId === viewerParticipantId;
+            return <li className="channel-member" key={member.participantId}>
+              <span className={'channel-avatar small ' + member.kind} aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>
+              <div className="channel-member-main">
+                <div className="channel-member-head"><strong>{name}</strong><em className={'channel-kind ' + member.kind}>{member.kind === 'pet' ? 'Pet' : 'Human'}</em></div>
+                <code title={member.participantId}>{member.participantId}</code>
+              </div>
+              <div className="channel-member-actions">
                 {member.kind === 'pet' && !clientMode && <button type="button" disabled={!connected || pending} aria-label={'Close Pet ' + name}
                   onClick={() => managePet({ petId: member.id, name, channelId: selected }, 'close')}>Close Pet</button>}
                 {/* The Console cannot remove its own member. */}
@@ -513,7 +676,7 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
           {lifecycleStatus && <p className="channel-history-hint" role="status">{lifecycleStatus}</p>}
           {memberError && <p className="channel-record-error" role="alert">{memberError}</p>}
         </section>}
-        {!clientMode && <section className="channel-activity-section" aria-label="Inactive Pets">
+        {!clientMode && <section className="channel-management-section" aria-label="Inactive Pets">
           <div className="channel-section-label"><h3>Inactive Pets</h3></div>
           {petRecordsError && <p className="channel-record-error" role="alert">{petRecordsError}</p>}
           {!inactivePets.length && !petRecordsError && <p className="channel-history-hint">No closed or permanently removed Pets in this Channel.</p>}
@@ -526,28 +689,25 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
             </div>}
           </li>)}</ul>
         </section>}
-        {messages.length > 0 && !clientMode && <ChannelDispatchQueues queues={queues} pets={pets} channels={channels} connected={connected} error={queueError} />}
-        <button className="channel-refresh" type="button" disabled={!connected || pending}
-          onClick={() => { updateHeld(null); refresh(); }}>↻ Refresh persisted history</button>
+
+    </ChannelManagement> : <div className="channel-management-content">
+      <button type="button" className="channel-panel-toggle" onClick={backToChannel}><ArrowLeft size={16} aria-hidden /> Back to Channels</button>
+      <p role="status">{!connected ? 'Connect to this Channel’s Host.' : !channelsLoaded || loading ? 'Loading Channel…' : 'Channel not found or no longer available to you.'}</p>
+      {error && <p className="channel-record-error" role="alert">{error}</p>}
+    </div>}
+  </section>}
+  {confirmOpen && managementContext?.canDissolve === true && <div className="modal-layer" role="presentation">
+    <section className="connection-modal channel-dissolve-dialog" ref={dissolveDialog} tabIndex={-1} role="alertdialog"
+      aria-modal="true" aria-labelledby="channel-dissolve-title" aria-describedby="channel-dissolve-description">
+      <div className="modal-title"><strong id="channel-dissolve-title">Dissolve “{managementContext.channel.title}”?</strong></div>
+      <p id="channel-dissolve-description">This stops its Pets and permanently deletes the Channel’s chat history, memberships, join requests, and session links. Project files, original attachments, and private Pet execution history are kept.</p>
+      <div className="modal-actions">
+        <button data-initial-focus type="button" onClick={() => setDissolveConfirm('')}>Cancel</button>
+        <button type="button" className="channel-danger-button" disabled={pending || !connected} onClick={dissolve}>Dissolve Channel</button>
       </div>
-    </aside>
-    {sessionView && <PetSessionView url={url} token={token} target={sessionView} pets={pets} petsReady={petsReady}
-      onClose={() => setSessionView(null)} />}
-    {creating && <div className="modal-layer" role="presentation" onMouseDown={event => {
-      if (event.target === event.currentTarget && !submitting.current) setCreating(false);
-    }}><form ref={createDialog} aria-label="Create Channel" aria-modal="true" role="dialog" className="connection-modal channel-create-dialog" onSubmit={create}>
-      <div className="modal-title"><span>New Channel</span><strong>Start a shared conversation</strong></div>
-      {error && <div className="modal-error" role="alert">{error}</div>}
-      <label><span>Title</span><input data-initial-focus aria-label="Channel title" required maxLength={160} value={title} onChange={event => setTitle(event.target.value)} /></label>
-      <label><span>Description (optional)</span><textarea aria-label="Channel description" maxLength={50_000} value={description} onChange={event => setDescription(event.target.value)} rows={3} /></label>
-      {!clientMode && <label><span>Channel instructions (optional)</span><textarea aria-label="Channel instructions" maxLength={50_000} value={createPrompt} onChange={event => setCreatePrompt(event.target.value)} rows={3} placeholder="How should members work together?" /></label>}
-      {!clientMode && <label><span>Host directory (optional)</span><input aria-label="Host directory" value={createWorkdir} onChange={event => setCreateWorkdir(event.target.value)} aria-describedby="channel-workdir-hint" />
-        <small id="channel-workdir-hint">All Pets in this Channel use this directory on the Studio Host. Leave blank to use the Studio directory. It cannot be changed after creation.</small></label>}
-      <p>{clientMode ? 'A Studio operator can create Pet instances here after the Channel is created.' : 'Create the Channel first, then create its Pet instances from definitions in the members panel.'}</p>
-      <div className="modal-actions"><button type="button" disabled={pending} onClick={() => setCreating(false)}>Cancel</button>
-        <button disabled={pending || !connected || !title.trim()}>{pending ? 'Creating…' : 'Create Channel'}</button></div>
-    </form></div>}
-  </div>;
+    </section>
+  </div>}
+  </>;
 }
 
 export { ChannelTimeline } from './ChannelConversation';

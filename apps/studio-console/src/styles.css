@@ -416,10 +416,7 @@ footer { min-width: 0; display: flex; align-items: center; gap: 16px; padding: 0
 .channel-section-label { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
 .channel-section-label h3 { margin: 0; color: #a9bcb6; font-size: var(--text-sm); font-weight: 600; }
 .channel-section-label > span { color: #6f8584; font-size: var(--text-xs); }
-.channel-instructions .channel-section-label button, .channel-instructions-actions button { padding: 4px 9px; border-radius: 6px; font-size: var(--text-xs); }
-.channel-instructions-text { margin: 0; color: #bacac5; font-size: var(--text-sm); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-.channel-instructions form { display: grid; gap: 8px; }
-.channel-instructions textarea { width: 100%; min-height: 96px; padding: 8px; resize: vertical; color: #cbd7d5; border: 1px solid #334246; border-radius: 6px; background: #0c1214; font-size: var(--text-sm); }
+.channel-management .channel-section-label button, .channel-instructions-actions button { padding: 4px 9px; border-radius: 6px; font-size: var(--text-xs); }
 .channel-instructions-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .channel-global-queues { margin-bottom: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
 .channel-queue { padding: 7px 0; }
@@ -451,3 +448,42 @@ footer { min-width: 0; display: flex; align-items: center; gap: 16px; padding: 0
 
 .pet-session-usage { flex: none; padding: 10px 28px; color: #a2b5b4; border-bottom: 1px solid var(--line); font-size: var(--text-xs); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 @media (max-width: 600px) { .pet-session-usage { padding-inline: 12px; } }
+
+/* Channel settings replace conversation chrome without unmounting the conversation. */
+.channel-layout[hidden] { display: none; }
+.channel-management { height: 100%; overflow: auto; outline: none; background: #11191b; }
+.channel-management-content { width: min(100%, 780px); margin-inline: auto; padding: clamp(16px, 4vw, 38px); }
+.channel-management-head { display: flex; align-items: flex-start; gap: 14px; margin-bottom: 24px; }
+.channel-management-head button { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; }
+.channel-management-head p { margin: 0; color: #91a4a0; font-size: var(--text-sm); }
+.channel-management-head h2 { margin: 2px 0 0; overflow-wrap: anywhere; }
+.channel-management-section { margin: 0 0 16px; padding: 18px; border: 1px solid var(--line); border-radius: 10px; }
+.channel-management-section h3 { margin: 0; }
+.channel-management .channel-member-add button { width: auto; white-space: nowrap; }
+.channel-management .channel-member-add-pet select { flex-basis: 90px; }
+.channel-management .channel-member-remove { opacity: 1; }
+.channel-management-section .channel-history-hint { color: #9aaca8; }
+.channel-settings-fields, .channel-settings-fields label { display: grid; gap: 8px; }
+.channel-settings-fields { margin-top: 14px; gap: 12px; }
+.channel-settings-fields input, .channel-settings-fields textarea { width: 100%; }
+.channel-settings-fields small, .channel-settings-values small { display: block; color: #91a4a0; }
+.channel-settings-values { display: grid; grid-template-columns: minmax(110px, 1fr) 3fr; gap: 14px 18px; margin: 14px 0 0; }
+.channel-settings-values dt { color: #9aaca8; }
+.channel-settings-values dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.channel-title-row { display: flex; align-items: center; gap: 5px; min-width: 0; margin-bottom: 3px; }
+.channel-title-row h2 { min-width: 0; margin: 0; }
+.channel-manage-link { display: grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: 6px; color: #91a4a0; }
+.channel-manage-link:hover, .channel-manage-link:focus-visible { background: #214043; color: #e1e9e6; }
+.channel-danger { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; border-color: #603d42; }
+.channel-danger p { margin: 4px 0 0; color: #b6a5a8; }
+.channel-danger-button { display: inline-flex; gap: 6px; align-items: center; justify-content: center; align-self: center; color: #f2afb1; border-color: #77494d; background: #392326; }
+.channel-danger-button:not(:disabled):hover { color: #ffe3e3; background: #552d32; }
+.channel-dissolve-dialog > p { margin: 0; color: #bfcbc7; line-height: 1.5; }
+@media (max-width: 700px) {
+  .channel-layout.channel-list-page:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
+  .channel-list-page .channel-detail { display: none; }
+  .channel-list-page .channel-navigation { position: static; width: auto; }
+  .channel-list-page .channel-sidebar-foot { display: block; }
+  .channel-settings-values { grid-template-columns: 1fr; gap: 5px; }
+  .channel-settings-values dd:not(:last-child) { margin-bottom: 9px; }
+}

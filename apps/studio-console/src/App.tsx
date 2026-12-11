@@ -10,7 +10,7 @@ import { appendDispatchRecord, dispatchRecordFromEvent, markObservationLost, typ
 import { observeStudioEvents } from './studioEvents';
 import { ChannelPanel } from './ChannelPanel';
 import { KnowledgeDocument } from './KnowledgeDocument';
-import { readChannelPages, type ChannelRow } from './channelData';
+import { channelManagementId, readChannelPages, type ChannelRow } from './channelData';
 import { Bell, BookOpen, CalendarClock, MessagesSquare, Plug, Zap, type LucideIcon } from 'lucide-react';
 import logoMark from '../../../assets/brand/pinpawo-primary-white.svg';
 
@@ -118,6 +118,17 @@ export function App() {
   const storedToken = sessionStorage.getItem('studio.token') ?? '';
   const storedUrl = sessionStorage.getItem('studio.url') ?? 'http://127.0.0.1:3211';
   const [page, setPage] = useState<Page>('channel');
+  useEffect(() => {
+    const openChannelRoute = () => {
+      if (window.location.hash === '#channels' || channelManagementId(window.location.hash)) setPage('channel');
+    };
+    window.addEventListener('popstate', openChannelRoute);
+    window.addEventListener('hashchange', openChannelRoute);
+    return () => {
+      window.removeEventListener('popstate', openChannelRoute);
+      window.removeEventListener('hashchange', openChannelRoute);
+    };
+  }, []);
   const [baseUrl, setBaseUrl] = useState(storedUrl);
   const [token, setToken] = useState(storedToken);
   const [connectionUrlDraft, setConnectionUrlDraft] = useState(storedUrl);
@@ -259,7 +270,7 @@ export function App() {
         if (record) setDispatches((current) => appendDispatchRecord(current, record));
         if (['scheduler', 'notice', 'trigger'].includes(event.source)
           || (event.source === 'studio' && event.type.startsWith('pet.'))
-          || (event.source === 'channel' && (event.type === 'channel.created' || event.type === 'channel.updated'))) refreshInBackground();
+          || (event.source === 'channel' && (event.type === 'channel.created' || event.type === 'channel.updated' || event.type === 'channel.dissolved'))) refreshInBackground();
         if (event.source === 'studio' && event.type.startsWith('pet.')) setChannelVersion(value => value + 1);
         if (event.source === 'channel') {
           setChannelVersion(value => value + 1);

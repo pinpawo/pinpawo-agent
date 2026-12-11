@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
-  channelCanEditPrompt, channelInactivePets, channelMemberRemovalInput, channelInlineMentionIds, channelPetCreateInput, channelMentionLabel, channelMentionMarkdown, channelMentionMatches, channelMessageIdentity, channelMessageInput, channelMessagesGroup,
+  channelManagementHref, channelManagementId, channelSettingsPatch, channelCanEditPrompt, channelInactivePets, channelMemberRemovalInput, channelInlineMentionIds, channelPetCreateInput, channelMentionLabel, channelMentionMarkdown, channelMentionMatches, channelMessageIdentity, channelMessageInput, channelMessagesGroup,
   channelMessageSummary, channelParticipantId, channelPetIdentity, channelPetSession, channelQuote, channelReplyRecipientId,
   channelWindowAfterEarlier, channelWindowAfterLater, channelWorkingLabel, mergeChannelMessages, readChannelContext, readChannelLater, readChannelPages, type ChannelMember, type ChannelMessage,
 } from '../src/channelData';
@@ -296,4 +296,20 @@ test('inactive Pets stay in their owner Channel and Pet removal alone carries ex
   assert.throws(() => channelMemberRemovalInput('one', { kind: 'pet', id: 'live' }, false), /Confirm/);
   assert.deepEqual(channelMemberRemovalInput('one', { kind: 'pet', id: 'live' }, true), { channelId: 'one', kind: 'pet', id: 'live', confirmStop: true });
   assert.deepEqual(channelMemberRemovalInput('one', { kind: 'human', id: 'alice' }, false), { channelId: 'one', kind: 'human', id: 'alice' });
+});
+
+test('Channel management deep links round-trip a Channel identity and ignore other routes', () => {
+  assert.equal(channelManagementId(channelManagementHref('id/中')), 'id/中');
+  assert.equal(channelManagementId('#channels'), '');
+  assert.equal(channelManagementId('#channels/%/manage'), '');
+  assert.equal(channelManagementId('#channels/a/manage/not-this-view'), '');
+});
+
+test('saving Channel settings omits unchanged values and never edits an immutable directory', () => {
+  const channel = { channelId: 'a', title: 'Original', description: 'Info', prompt: 'Shared', workdir: '/host/project',
+    createdBy: { kind: 'human', id: 'me' }, createdAt: '', updatedAt: '' };
+  assert.deepEqual(channelSettingsPatch(channel, { title: ' Original ', description: 'Info', prompt: 'Shared' }, false), {});
+  assert.deepEqual(channelSettingsPatch(channel, { title: ' New ', description: '', prompt: ' Not authorized ' }, true),
+    { title: 'New', description: null });
+  assert.deepEqual(channelSettingsPatch(channel, { title: 'Original', description: 'Info', prompt: '' }, false), { prompt: null });
 });

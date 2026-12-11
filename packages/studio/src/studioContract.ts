@@ -199,7 +199,9 @@ type PetSessionPort = import('pinpawo/host-runtime').PetSessionPort;
  * unknown session rejects with `session_not_found`. Neither ever falls back
  * to another Pet or to an active session.
  */
+type PetSessionHistoryReader = NonNullable<PetSessionPort['history']>;
 export type StudioPetSessions = {
+  history?: (petId: string, ...args: Parameters<PetSessionHistoryReader>) => ReturnType<PetSessionHistoryReader>;
   snapshot: (petId: string, ...args: Parameters<PetSessionPort['snapshot']>) => ReturnType<PetSessionPort['snapshot']>;
   observe: (petId: string, ...args: Parameters<PetSessionPort['observe']>) => ReturnType<PetSessionPort['observe']>;
   review: (petId: string, ...args: Parameters<PetSessionPort['review']>) => ReturnType<PetSessionPort['review']>;

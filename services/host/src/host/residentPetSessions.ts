@@ -42,6 +42,14 @@ export function createResidentPetSessions(runtime: ResidentPetRuntime): PetSessi
   };
 
   return {
+    history: async (sessionId, query) => {
+      assertOpen();
+      try {
+        return await context.localHandlers.readSessionHistory(sessionId, query);
+      } catch (error) {
+        throw readSessionNotFound(error, sessionId);
+      }
+    },
     snapshot: async (sessionId, options) => {
       assertOpen();
       return readSnapshot(sessionId, options?.timelineLimit);

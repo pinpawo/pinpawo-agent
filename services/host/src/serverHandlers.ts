@@ -3,7 +3,8 @@ import { compactOrchestratorMessages } from '@pinpawo/pet-agent';
 import type { AgentLlmConfig } from './config/agentConfig';
 import { HostGraphService } from './agent/agentGraphService';
 import { InflightRequestController } from './inflightRequestController';
-import { buildHostSessionSnapshot } from './conversation/agentSessionSnapshot';
+import type { PetSessionHistoryPage, PetSessionHistoryQuery } from './host/contracts';
+import { buildHostSessionSnapshot, readHostTimelinePage } from './conversation/agentSessionSnapshot';
 import {
   agentNoticeMessage,
   agentNoticeToText,
@@ -47,6 +48,7 @@ export type ServerHandlers = {
    * for a session this Pet does not own; it never falls back to the active
    * session and never creates one.
    */
+  readSessionHistory: (sessionId: string, query: PetSessionHistoryQuery) => Promise<PetSessionHistoryPage>;
   readSessionSnapshot: (sessionId: string, timelineLimit?: number) => Promise<AgentSessionSnapshot>;
   /**
    * Answer the current human review of one exact session, in that session's
@@ -213,7 +215,7 @@ export function createChatHostHandlers(
     }
   };
 
-  const readSessionSnapshot = async (sessionId: string, timelineLimit?: number) => {
+  const readExactSessionCheckpoint = async (sessionId: string) => {
     const requestDeps = runtimeDeps.get();
     const session = tuiSessions.getSession(requestDeps.petId, sessionId);
     if (!session) {
@@ -222,6 +224,17 @@ export function createChatHostHandlers(
     const checkpoint = await readCheckpointAtRun(
       () => tuiSessions.readSessionCheckpointPoint(requestDeps, session),
     );
+    return { requestDeps, checkpoint };
+  };
+
+  const readSessionHistory = async (sessionId: string, query: PetSessionHistoryQuery) => {
+    const { checkpoint } = await readExactSessionCheckpoint(sessionId);
+    return readHostTimelinePage(checkpoint.messages,
+      Boolean(checkpoint.pendingInterrupt || activeRuns.read(checkpoint.sessionId)), query.before, query.limit);
+  };
+
+  const readSessionSnapshot = async (sessionId: string, timelineLimit?: number) => {
+    const { requestDeps, checkpoint } = await readExactSessionCheckpoint(sessionId);
     const pendingInterrupt = chatHandler.buildPendingInterruptSnapshot(requestDeps, checkpoint.pendingInterrupt);
     return buildHostSessionSnapshot({
       sessionId: checkpoint.sessionId,
@@ -826,6 +839,7 @@ export function createChatHostHandlers(
   return {
     peerHandlers,
     readSessionSnapshot,
+    readSessionHistory,
     resumeSessionInterrupt: async (peer, sessionId, message, onReceipt) => {
       const requestDeps = runtimeDeps.get();
       const session = tuiSessions.getSession(requestDeps.petId, sessionId);

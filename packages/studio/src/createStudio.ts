@@ -169,6 +169,13 @@ export function prepareStudioWithHead(input: CreateStudioInput, attachHead?: Att
     return port;
   };
   const petSessions: StudioPetSessions = {
+    history: async (petId, sessionId, query) => {
+      const port = petSessionPort(petId);
+      if (!port.history) {
+        throw Object.assign(new Error('Session history paging is unsupported.'), { code: 'history_unsupported' });
+      }
+      return port.history(sessionId, query);
+    },
     snapshot: async (petId, sessionId, options) => petSessionPort(petId).snapshot(sessionId, options),
     observe: async (petId, sessionId, listener, options) => petSessionPort(petId).observe(sessionId, listener, options),
     review: async (petId, sessionId, request) => petSessionPort(petId).review(sessionId, request),

@@ -6,6 +6,7 @@ import type {
   AgentRuntimeEvent,
   AgentServerMessage,
   AgentSessionSnapshot,
+  AgentTimelineEntry,
   AgentMessageCompletedEvent,
   HumanReviewResponse,
 } from '@pinpawo/agent-session';
@@ -187,7 +188,12 @@ export type PetSessionReadOptions = {
   timelineLimit?: number;
 };
 
+export type PetSessionHistoryQuery = { before: string; limit: number };
+export type PetSessionHistoryPage = { entries: AgentTimelineEntry[]; omitted: number };
+
 export interface PetSessionPort {
+  /** A bounded chronological slice strictly before an exact timeline entry. */
+  history?(sessionId: string, query: PetSessionHistoryQuery): Promise<PetSessionHistoryPage>;
   /** The session's authoritative snapshot. */
   snapshot(sessionId: string, options?: PetSessionReadOptions): Promise<AgentSessionSnapshot>;
   /**

@@ -56,6 +56,7 @@ const RESERVED_ROUTE_PATHS = new Set([
   '/me',
   '/me/profile',
   '/pet-sessions/snapshot',
+  '/pet-sessions/history',
   '/pet-sessions/events',
   '/pet-sessions/review',
   '/clients',
@@ -263,6 +264,8 @@ function parseSessionReviewBody(value: unknown) {
 
 function readSessionAccessError(error: unknown): HttpRequestError {
   const code = (error as { code?: unknown } | null)?.code;
+  if (code === 'history_unsupported') return new HttpRequestError(404, 'Not found.');
+  if (code === 'history_cursor_unavailable' && error instanceof Error) return new HttpRequestError(409, error.message);
   if (code === 'pet_unavailable') return new HttpRequestError(404, 'Pet is not available.');
   if (code === 'session_not_found') return new HttpRequestError(404, 'Session does not exist for this Pet.');
   // A refused review answer: the Host never took it, so the caller is told now.
@@ -775,6 +778,25 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
       }
     });
     app.all('/pet-sessions/snapshot', (requestContext) => methodNotAllowed(requestContext, ['GET']));
+
+    app.get('/pet-sessions/history', async (requestContext) => {
+      const petSessions = context?.petSessions;
+      if (!petSessions?.history) throw new HttpRequestError(404, 'Not found.');
+      const { petId, sessionId } = readSessionTarget(requestContext);
+      const before = requestContext.req.query('before');
+      const raw = requestContext.req.query('limit') ?? '100';
+      const limit = /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
+      if (!before?.trim() || !Number.isInteger(limit) || limit > 500) {
+        throw new HttpRequestError(400, 'A before cursor and a page limit from 1 to 500 are required.');
+      }
+      try {
+        const page = await petSessions.history(petId, sessionId, { before, limit });
+        return requestContext.json({ petId, sessionId, before, ...page });
+      } catch (error) {
+        throw readSessionAccessError(error);
+      }
+    });
+    app.all('/pet-sessions/history', (requestContext) => methodNotAllowed(requestContext, ['GET']));
 
     app.get('/pet-sessions/events', async (requestContext) => {
       const petSessions = context?.petSessions;

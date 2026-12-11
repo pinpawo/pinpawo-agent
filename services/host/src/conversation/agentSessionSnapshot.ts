@@ -126,27 +126,67 @@ export function buildHostRuntimeView(
   };
 }
 
+export function readHostTimelinePage(
+  messages: TuiCheckpointMessage[], runOpen: boolean, before: string, limit: number,
+): { entries: AgentTimelineEntry[]; omitted: number } {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new RangeError('Invalid history page size.');
+  const end = messages.findIndex((message, index) => checkpointEntryId(message, index) === before
+    && Boolean(message.text.trim() || message.toolCalls?.length));
+  if (end < 0 || messages.some((message, index) => index > end && checkpointEntryId(message, index) === before
+    && Boolean(message.text.trim() || message.toolCalls?.length))) {
+    throw Object.assign(new Error('History cursor is no longer available; reload the session.'), {
+      code: 'history_cursor_unavailable',
+    });
+  }
+  // The Host reads the existing checkpoint through the native graph service.
+  // Walk older visible rows to count omissions, but project only this page.
+  const entries: AgentTimelineEntry[] = [];
+  const currentRunId = openRunId(messages, runOpen);
+  let omitted = 0;
+  for (let index = end - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    const text = message.text.trim();
+    if (!text && !message.toolCalls?.length) continue;
+    if (entries.length === limit) omitted += 1;
+    else entries.push(projectCheckpointEntry(message, index, text, currentRunId));
+  }
+  return { entries: entries.reverse(), omitted };
+}
+
+function checkpointEntryId(message: TuiCheckpointMessage, index: number): string {
+  return message.id ?? `message:${index}:${message.role}`;
+}
+
+function openRunId(messages: TuiCheckpointMessage[], runOpen: boolean): string | undefined {
+  // A call from any earlier run that has no result can no longer get one.
+  if (runOpen) for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (message.role === 'user' && message.runId) return message.runId;
+  }
+}
+
+function projectCheckpointEntry(
+  message: TuiCheckpointMessage, index: number, text: string, currentRunId: string | undefined,
+): AgentTimelineEntry {
+  const toolCalls = message.toolCalls?.map(call => call.status === 'running' && !(currentRunId && message.runId === currentRunId)
+    ? { ...call, status: 'interrupted' as const } : call);
+  return {
+    id: checkpointEntryId(message, index),
+    type: 'message',
+    role: message.role,
+    text,
+    ...(message.resultReferences?.length ? { resultReferences: message.resultReferences } : {}),
+    ...(message.deliverables?.length ? { deliverables: message.deliverables } : {}),
+    ...(toolCalls?.length ? { toolCalls } : {}),
+    status: 'completed',
+    ...(message.createdAt ? { createdAt: message.createdAt } : {}),
+  };
+}
+
 function timelineFromCheckpointMessages(messages: TuiCheckpointMessage[], runOpen: boolean): AgentTimelineEntry[] {
-  // The open run is the one its latest user message started; a call from any
-  // earlier run that never got a result can no longer get one.
-  const currentRunId = runOpen ? [...messages].reverse().find(message => message.role === 'user' && message.runId)?.runId : undefined;
+  const currentRunId = openRunId(messages, runOpen);
   return messages.flatMap((message, index) => {
     const text = message.text.trim();
-    if (!text && !message.toolCalls?.length) {
-      return [];
-    }
-    const toolCalls = message.toolCalls?.map(call => call.status === 'running' && !(currentRunId && message.runId === currentRunId)
-      ? { ...call, status: 'interrupted' as const } : call);
-    return [{
-      id: message.id ?? `message:${index}:${message.role}`,
-      type: 'message',
-      role: message.role,
-      text,
-      ...(message.resultReferences?.length ? { resultReferences: message.resultReferences } : {}),
-      ...(message.deliverables?.length ? { deliverables: message.deliverables } : {}),
-      ...(toolCalls?.length ? { toolCalls } : {}),
-      status: 'completed',
-      ...(message.createdAt ? { createdAt: message.createdAt } : {}),
-    } satisfies AgentTimelineEntry];
+    return text || message.toolCalls?.length ? [projectCheckpointEntry(message, index, text, currentRunId)] : [];
   });
 }

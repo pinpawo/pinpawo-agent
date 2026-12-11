@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseAgentSessionSnapshot } from '@pinpawo/agent-session';
-import { buildHostSessionSnapshot } from './agentSessionSnapshot';
+import { buildHostSessionSnapshot, readHostTimelinePage } from './agentSessionSnapshot';
 import { readHostPackageVersion } from '../packageVersion';
 import type { ServerDeps } from '../serverTypes';
 import { createTestModelServerDeps } from '../testing/modelProfiles';
@@ -228,4 +228,26 @@ test('Host runtime snapshot preserves native PDF modality through the session pa
   assert.equal(snapshot.session.runtime?.modelProfileCompatible, true);
   assert.deepEqual(parseAgentSessionSnapshot(JSON.parse(JSON.stringify(snapshot)))?.session.runtime?.inputModalities,
     ['text', 'file']);
+});
+
+test('history pages are chronological and disjoint from the live snapshot tail', () => {
+  const messages: TuiCheckpointMessage[] = Array.from({ length: 601 }, (_, i) => ({
+    id: `entry+${i}`, role: 'user', text: 'History fixture',
+  }));
+  const ids: string[] = [];
+  let cursor = 'entry+501';
+  let omitted: number;
+  do {
+    const page = readHostTimelinePage(messages, false, cursor, 100);
+    assert.ok(page.entries.length <= 100);
+    assert.ok(page.entries.every(entry => entry.id !== cursor));
+    cursor = page.entries[0]!.id;
+    ids.unshift(...page.entries.map(entry => entry.id));
+    omitted = page.omitted;
+  } while (omitted);
+  assert.deepEqual(ids, messages.slice(0, 501).map(message => message.id));
+  assert.deepEqual(readHostTimelinePage(messages, false, ids[0]!, 100), { entries: [], omitted: 0 });
+  assert.throws(() => readHostTimelinePage(messages, false, 'unknown', 100), { code: 'history_cursor_unavailable' });
+  assert.throws(() => readHostTimelinePage([...messages, messages[0]!], false, ids[0]!, 100), { code: 'history_cursor_unavailable' });
+  assert.throws(() => readHostTimelinePage(messages, false, ids[0]!, 501), RangeError);
 });

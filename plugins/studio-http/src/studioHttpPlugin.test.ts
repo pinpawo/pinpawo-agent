@@ -849,6 +849,39 @@ test('HTTP Plugin passes a session read\'s timeline limit to the Host', async (t
   assert.deepEqual(reads, [['snapshot', {}], ['snapshot', { timelineLimit: 100 }], ['observe', { timelineLimit: 50 }]]);
 });
 
+test('history GET validates limit and cursor and distinguishes stale cursor from unsupported route', async (t) => {
+  const { harness } = sessionHarness();
+  harness.context.petSessions!.history = async (pet, session, { before, limit }) => {
+    assert.equal(pet, 'pet');
+    if (session !== 'pet:0000000b') throw Object.assign(new Error(), { code: 'session_not_found' });
+    if (before !== 'cursor +/=%') throw Object.assign(new Error('Stale cursor'), { code: 'history_cursor_unavailable' });
+    assert.equal(limit, 25);
+    return { entries: [{ id: 'earlier', type: 'message', role: 'user', text: 'old', status: 'completed' }], omitted: 0 };
+  };
+  const plugin = createStudioHttpPlugin({ port: 0, authToken: AUTH_TOKEN });
+  await plugin.start(harness.context);
+  t.after(() => plugin.stop());
+  const port = plugin.address()!.port;
+  const path = '/pet-sessions/history?petId=pet&sessionId=pet%3A0000000b';
+  const url = (tail: string) => pluginUrl(port, path + tail);
+  const headers = { Authorization: `Bearer ${AUTH_TOKEN}` };
+  const valid = '&before=cursor%20%2B%2F%3D%25&limit=25';
+  assert.equal((await fetch(url(valid))).status, 401);
+  const response = await fetch(url(valid), { headers });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    petId: 'pet', sessionId: 'pet:0000000b', before: 'cursor +/=%',
+    entries: [{ id: 'earlier', type: 'message', role: 'user', text: 'old', status: 'completed' }], omitted: 0,
+  });
+  for (const tail of ['', '&before=abc&limit=0', '&before=abc&limit=501']) {
+    assert.equal((await fetch(url(tail), { headers })).status, 400);
+  }
+  assert.equal((await fetch(url('&before=stale'), { headers })).status, 409);
+  const missing = await fetch(url(valid).replace('0000000b', 'deadbeef'), { headers });
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), { error: 'Session does not exist for this Pet.' });
+});
+
 test('HTTP Plugin accepts only a review answer for an exact Pet session', async (t) => {
   const { harness, reviews } = sessionHarness();
   const plugin = createStudioHttpPlugin({ port: 0, authToken: AUTH_TOKEN });

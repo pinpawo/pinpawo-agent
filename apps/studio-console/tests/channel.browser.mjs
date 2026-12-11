@@ -545,7 +545,24 @@ try {
   await page.getByRole('region', { name: 'Channel management' }).waitFor();
   await page.reload();
   await page.getByRole('region', { name: 'Channel settings' }).waitFor();
+  await page.setViewportSize({ width: 390, height: 800 });
+  assert.ok(await page.getByRole('region', { name: 'Channel management' }).evaluate(element => element.scrollWidth <= element.clientWidth), 'mobile management does not overflow');
+  await page.screenshot({ path: resolve(screenshotDir, '08-channel-management-mobile.png'), fullPage: true });
+  await page.setViewportSize({ width: 1440, height: 1000 });
   const dissolveButton = page.getByRole('button', { name: 'Dissolve Channel', exact: true });
+  await dissolveButton.waitFor();
+  const contextRoute = address => address.pathname === '/channels/context' && address.searchParams.get('channelId') === long.channelId;
+  await page.route(contextRoute, async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    delete json.canDissolve;
+    await route.fulfill({ response, json });
+  });
+  await page.reload();
+  await page.getByRole('region', { name: 'Channel settings' }).waitFor();
+  assert.equal(await dissolveButton.count(), 0, 'an older Host response never exposes dissolve even for the creator');
+  await page.unroute(contextRoute);
+  await page.reload();
   await dissolveButton.waitFor();
   let dissolveRequests = 0;
   const dissolveRoute = `${ready.url}/channels/dissolve`;

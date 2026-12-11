@@ -149,7 +149,8 @@ Inventory 合并必须是确定性的：来源和顺序可追溯，重复 Capabi
 Browser、files、shell、web、git、github 都是普通 Toolkit：
 
 - Browser backend/driver、bridge、session、ownership 和 live state 属于
-  `ChromeExtensionBrowserRS`；Browser Capability 只声明 `uses: ['browser']`。
+  `ChromeExtensionBrowserRS`。Browser Capability 通过 `uses` 组合 Browser、Artifacts
+  和 Shell Toolkit。启动 Chrome 由 Agent 通过 Shell 工具执行。
 - Browser 包分别导出 Capability、Toolkit 工厂、BrowserRS 契约与实现。host 的
   composition root 根据 Host 配置创建 RS 实例并装配 Toolkit；shell、git、github、
   project-inspection 共享 Host 到本机 RS 服务的同一个 ShellRS 连接

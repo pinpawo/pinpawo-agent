@@ -286,6 +286,7 @@ test('HTTP Plugin manages Pets through Studio and maps Pet errors to statuses', 
   const records: StudioPet[] = [];
   const calls: unknown[][] = [];
   const pets: StudioPets = {
+    removeChannelInstances: async () => { throw new Error('not used'); },
     list: async () => records,
     get: async (petId) => records.find(pet => pet.petId === petId),
     definitions: () => [{ definitionId: 'developer', name: 'Developer' }],
@@ -372,6 +373,7 @@ test('HTTP Pet lifecycle routes distinguish records and await confirmed Close an
     return pet;
   };
   const pets: StudioPets = {
+    removeChannelInstances: async () => { throw new Error('not used'); },
     list: async () => records, get: async id => get(id), definitions: () => [],
     create: async () => { throw new Error('not used'); },
     rename: async () => { throw new Error('not used'); },

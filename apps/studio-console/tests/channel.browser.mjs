@@ -93,9 +93,20 @@ try {
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await page.locator('.connection-state.connected').waitFor();
   await page.getByRole('button', { name: 'Channel', exact: true }).click();
+  const manage = async (on = page) => {
+    await on.getByLabel('Channel options', { exact: true }).click();
+    await on.getByRole('link', { name: 'Manage Channel', exact: true }).click();
+    await on.getByRole('region', { name: 'Channel settings', exact: true }).waitFor();
+  };
+  const back = async (on = page) => {
+    await on.getByRole('button', { name: 'Back to Channel', exact: true }).click();
+    await on.getByRole('region', { name: 'Channel conversation', exact: true }).waitFor();
+  };
+  const managedMembers = on => on.getByRole('region', { name: 'Channel management', exact: true }).getByRole('region', { name: 'Channel members', exact: true });
   const createPet = async (channelId, definitionId) => {
     const before = new Set((await api('/pets')).pets.map(pet => pet.petId));
-    const members = page.getByRole('region', { name: 'Channel members' });
+    await manage();
+    const members = managedMembers(page);
     await members.getByLabel('Pet definition').selectOption(definitionId);
     await members.getByRole('button', { name: 'Create Pet here', exact: true }).click();
     const pet = await waitFor(async () => (await api('/pets')).pets.find(pet => !before.has(pet.petId)), 'new owned Pet instance');
@@ -103,6 +114,7 @@ try {
     assert.equal(pet.definitionId, definitionId);
     assert.equal(pet.channelId, channelId);
     await members.getByText(`pet:${pet.petId}`, { exact: true }).waitFor();
+    await back();
     return pet.petId;
   };
   const create = async (title, definitionIds, instructions = '', workdir = '') => {
@@ -136,26 +148,29 @@ try {
   assert.equal(listed.channels[0].description, 'Auditable public messages between members.');
   assert.equal(listed.channels[0].workdir, channelWorkdir);
   const context = () => api(`/channels/context?channelId=${firstId}&limit=200`);
-  const instructions = page.getByRole('region', { name: 'Channel instructions' });
+  await manage();
+  const instructions = page.getByRole('region', { name: 'Channel settings' });
   assert.equal(listed.channels[0].prompt, 'Discuss records together.');
   await instructions.getByText('Discuss records together.', { exact: true }).waitFor();
-  await instructions.getByRole('button', { name: 'Edit', exact: true }).click();
-  await instructions.getByLabel('Edit Channel instructions').fill('Coordinate the work and report results.');
-  await instructions.getByRole('button', { name: 'Save instructions', exact: true }).click();
+  await instructions.getByRole('button', { name: 'Edit settings', exact: true }).click();
+  await instructions.getByLabel('Channel instructions', { exact: false }).fill('Coordinate the work and report results.');
+  await instructions.getByRole('button', { name: 'Save changes', exact: true }).click();
   await waitFor(async () => (await context()).channel.prompt === 'Coordinate the work and report results.', 'updated Channel instructions');
   await instructions.getByText('Coordinate the work and report results.', { exact: true }).waitFor();
-  await instructions.getByRole('button', { name: 'Edit', exact: true }).click();
-  await instructions.getByLabel('Edit Channel instructions').fill('This edit will be cancelled.');
+  await instructions.getByRole('button', { name: 'Edit settings', exact: true }).click();
+  await instructions.getByLabel('Channel instructions', { exact: false }).fill('This edit will be cancelled.');
   await instructions.getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.equal((await context()).channel.prompt, 'Coordinate the work and report results.', 'cancel leaves persisted instructions intact');
-  await instructions.getByRole('button', { name: 'Edit', exact: true }).click();
-  await instructions.getByLabel('Edit Channel instructions').fill('');
-  await instructions.getByRole('button', { name: 'Save instructions', exact: true }).click();
+  await instructions.getByRole('button', { name: 'Edit settings', exact: true }).click();
+  await instructions.getByLabel('Channel instructions', { exact: false }).fill('');
+  await instructions.getByRole('button', { name: 'Save changes', exact: true }).click();
   await waitFor(async () => !(await context()).channel.prompt, 'cleared Channel instructions');
   await instructions.getByText('No shared instructions yet.', { exact: true }).waitFor();
+  await back();
   const publicMessages = async () => (await context()).messages.filter(item => item.author.kind === 'pet');
   assert.deepEqual((await context()).members.map(item => item.participantId), ['human:local', `pet:${firstAlpha}`, `pet:${firstBeta}`]);
   const memberPanel = page.getByRole('region', { name: 'Channel members' });
+  const manageMembers = managedMembers(page);
   // The composer is a rich-text editor: @ opens the member list and a picked member becomes an inline mention.
   const input = page.getByLabel('Message', { exact: true });
   const mentionList = page.getByRole('listbox', { name: 'Members to mention' });
@@ -197,7 +212,7 @@ try {
   await page.locator(`[data-message-id="${changed.messageId}"]`).getByRole('button', { name: 'Reply to Me', exact: true }).click();
   await clearComposer();
   assert.deepEqual(await composerMentions(), []);
-  await page.locator('.channel-composer-hint').getByText('Messages and mentions do not automatically start a Pet.', { exact: false }).waitFor();
+  await page.locator('.channel-composer-hint').getByText('Each online Pet decides whether to respond or act.', { exact: false }).waitFor();
   await page.keyboard.type('Saved reply with recipient cleared.');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await page.getByText('Saved reply with recipient cleared.', { exact: true }).waitFor();
@@ -214,7 +229,9 @@ try {
 
   const { alpha: secondAlpha } = await create('Separate investigation', ['alpha']);
   assert.notEqual(secondAlpha, firstAlpha, 'one definition creates independent instances in different Channels');
-  await page.getByRole('region', { name: 'Channel instructions' }).getByText('No shared instructions yet.', { exact: true }).waitFor();
+  await manage();
+  await page.getByRole('region', { name: 'Channel settings' }).getByText('No shared instructions yet.', { exact: true }).waitFor();
+  await back();
   assert.deepEqual(await composerMentions(), [], 'new Channel requires a fresh explicit recipient');
   assert.deepEqual(await mentionable(), ['human:local', `pet:${secondAlpha}`], 'only members can be addressed');
   await page.screenshot({ path: resolve(screenshotDir, '06-channel-mention-autocomplete.png') });
@@ -246,7 +263,8 @@ try {
 
   // Permanent Remove uses one confirmation, awaits stop, and retains history. Close is a separate temporary operation.
   // Close uses the same confirmed stop path but retains the same recoverable identity and session.
-  const closeBeta = memberPanel.getByRole('button', { name: 'Close Pet Beta', exact: true });
+  await manage();
+  const closeBeta = manageMembers.getByRole('button', { name: 'Close Pet Beta', exact: true });
   const beforeClose = petCloses.length;
   let closeConfirmations = 0;
   let acceptClose = false;
@@ -266,32 +284,32 @@ try {
   });
   acceptClose = true;
   await closeBeta.click();
-  await memberPanel.getByRole('alert').filter({ hasText: 'Close not confirmed' }).waitFor();
+  await manageMembers.getByRole('alert').filter({ hasText: 'Close not confirmed' }).waitFor();
   assert.equal(await closeBeta.isEnabled(), true);
   assert.equal((await api('/pets/records')).pets.find(pet => pet.petId === firstBeta).closedAt, undefined, 'failed stop does not close the instance');
   await closeBeta.click();
   await startedClose;
   assert.equal(await closeBeta.isDisabled(), true);
-  assert.equal(await memberPanel.getByText(`pet:${firstBeta}`, { exact: true }).count(), 1, 'Close does not remove the live member optimistically');
+  assert.equal(await manageMembers.getByText(`pet:${firstBeta}`, { exact: true }).count(), 1, 'Close does not remove the live member optimistically');
   await closeBeta.evaluate(button => { button.click(); button.click(); });
   assert.equal(closeAttempts, 2);
   assert.equal(closeConfirmations, 3, 'Close asks once per deliberate attempt');
   releaseClose();
   const closedBeta = await waitFor(async () => (await api('/pets/records')).pets.find(pet => pet.petId === firstBeta && pet.closedAt), 'Beta closed after stopping');
   assert.equal(closedBeta.removedAt, undefined);
-  await memberPanel.getByText(`pet:${firstBeta}`, { exact: true }).waitFor({ state: 'detached' });
+  await manageMembers.getByText(`pet:${firstBeta}`, { exact: true }).waitFor({ state: 'detached' });
   const inactiveBeta = page.getByRole('region', { name: 'Inactive Pets' }).locator('.channel-member').filter({ hasText: firstBeta });
   await inactiveBeta.getByText('Closed · can reopen', { exact: true }).waitFor();
   await page.unroute(`${ready.url}/pets/close`);
   page.off('dialog', confirmClose);
   assert.deepEqual(petCloses.at(-1), { petId: firstBeta, confirmStop: true });
   await inactiveBeta.getByRole('button', { name: 'Reopen Pet Beta', exact: true }).click();
-  await memberPanel.getByText(`pet:${firstBeta}`, { exact: true }).waitFor();
+  await manageMembers.getByText(`pet:${firstBeta}`, { exact: true }).waitFor();
   const reopenedBeta = (await api('/pets/records')).pets.find(pet => pet.petId === firstBeta);
   assert.equal(reopenedBeta.closedAt, undefined);
   assert.equal(reopenedBeta.removedAt, undefined);
   assert.equal(reopenedBeta.channelId, firstId);
-  const removeBeta = memberPanel.getByRole('button', { name: 'Permanently remove Pet Beta', exact: true });
+  const removeBeta = manageMembers.getByRole('button', { name: 'Permanently remove Pet Beta', exact: true });
   const beforeRemoval = memberRemovals.length;
   let confirmations = 0;
   let acceptRemoval = false;
@@ -312,24 +330,21 @@ try {
   });
   acceptRemoval = true;
   await removeBeta.click();
-  await memberPanel.getByRole('alert').filter({ hasText: 'Removal not confirmed' }).waitFor();
+  await manageMembers.getByRole('alert').filter({ hasText: 'Removal not confirmed' }).waitFor();
   assert.equal(await removeBeta.isEnabled(), true, 'failure keeps the instance and permits a deliberate retry');
   assert.ok((await api('/pets')).pets.some(pet => pet.petId === firstBeta));
   await removeBeta.click();
   await startedRemoval;
   assert.equal(await removeBeta.isDisabled(), true);
-  assert.equal(await memberPanel.getByText(`pet:${firstBeta}`, { exact: true }).count(), 1, 'pending removal is not optimistic');
+  assert.equal(await manageMembers.getByText(`pet:${firstBeta}`, { exact: true }).count(), 1, 'pending removal is not optimistic');
   await removeBeta.evaluate(button => { button.click(); button.click(); });
   assert.equal(attempts, 2, 'repeated clicks during the pending request do not send another operation');
   assert.equal(confirmations, 3, 'each deliberate attempt asks once, without a second delete confirmation');
   releaseRemoval();
 
   await waitFor(async () => !(await api(`/channels/members?channelId=${firstId}`)).members.some(item => item.participantId === `pet:${firstBeta}`), 'Beta left');
-  await memberPanel.getByText(`pet:${firstBeta}`, { exact: true }).waitFor({ state: 'detached' });
-  assert.ok(!(await mentionable()).includes(`pet:${firstBeta}`), 'removed Beta is no longer addressable');
-  await page.keyboard.press('Escape');
-  await clearComposer();
-  assert.equal(await memberPanel.getByRole('button', { name: 'Remove Me', exact: true }).count(), 0, 'the Console cannot remove its own member');
+  await manageMembers.getByText(`pet:${firstBeta}`, { exact: true }).waitFor({ state: 'detached' });
+  assert.equal(await manageMembers.getByRole('button', { name: 'Remove Me', exact: true }).count(), 0, 'the Console cannot remove its own member');
   assert.ok(!(await api('/pets')).pets.some(pet => pet.petId === firstBeta), 'removed instance leaves the live directory');
   await rejectedPost('/channels/members', { channelId: firstId, kind: 'pet', id: firstBeta }, 409);
   await rejectedPost('/channels/members', { channelId: secondId, kind: 'pet', id: firstBeta }, 409);
@@ -342,6 +357,10 @@ try {
   await rejectedPost('/pets/reopen', { petId: firstBeta }, 400);
   const inactive = page.getByRole('region', { name: 'Inactive Pets' }).locator('.channel-member').filter({ hasText: firstBeta });
   assert.equal(await inactive.getByRole('button').count(), 0, 'a removed instance has no reopen control');
+  await back();
+  assert.ok(!(await mentionable()).includes(`pet:${firstBeta}`), 'removed Beta is no longer addressable');
+  await page.keyboard.press('Escape');
+  await clearComposer();
   const replacementBeta = await createPet(firstId, 'beta');
   assert.notEqual(replacementBeta, firstBeta, 'creating the same definition never revives its removed instance');
   await mention(`pet:${replacementBeta}`);
@@ -351,16 +370,20 @@ try {
   assert.deepEqual(await sessions(firstId), []);
   // A human member is a Studio client; it must be registered before it can join.
   await apiPost('/clients', { clientId: 'reviewer-1', label: 'Reviewer One' });
-  await memberPanel.getByLabel('Human member ID').fill('reviewer-1');
-  await memberPanel.getByRole('button', { name: 'Add human', exact: true }).click();
-  await memberPanel.getByText('human:reviewer-1', { exact: true }).waitFor();
+  await manage();
+  await manageMembers.getByLabel('Human member ID').fill('reviewer-1');
+  await manageMembers.getByRole('button', { name: 'Add human', exact: true }).click();
+  await manageMembers.getByText('human:reviewer-1', { exact: true }).waitFor();
+  await back();
   assert.ok((await mentionable()).includes('human:reviewer-1'));
   await mention('human:reviewer-1');
   await page.keyboard.type('A human member is addressed without waking a Pet.');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await page.getByText('A human member is addressed without waking a Pet.', { exact: false }).waitFor();
-  await memberPanel.getByRole('button', { name: 'Remove Reviewer One', exact: true }).click();
+  await manage();
+  await manageMembers.getByRole('button', { name: 'Remove Reviewer One', exact: true }).click();
   await waitFor(async () => !(await api(`/channels/members?channelId=${firstId}`)).members.some(item => item.id === 'reviewer-1'), 'human left');
+  await back();
   const { alpha: loopAlpha, beta: loopBeta } = await create('Participant loop', ['alpha', 'beta']);
   const loopId = (await api('/channels')).channels.find(item => item.title === 'Participant loop').channelId;
   const loopContext = () => api(`/channels/context?channelId=${loopId}&limit=200`);
@@ -398,9 +421,13 @@ try {
   await bob.locator('.connection-state.connected').getByText('bob', { exact: false }).waitFor();
   assert.deepEqual(await bob.getByRole('navigation', { name: 'Studio pages' }).getByRole('button').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))), ['Channel']);
   await bob.getByRole('heading', { name: 'Participant loop', exact: true }).waitFor();
-  const bobInstructions = bob.getByRole('region', { name: 'Channel instructions' });
+  await manage(bob);
+  const bobInstructions = bob.getByRole('region', { name: 'Channel settings' });
   await bobInstructions.getByText('Only the Studio owner can edit these instructions.', { exact: true }).waitFor();
-  assert.equal(await bobInstructions.getByRole('button', { name: 'Edit', exact: true }).count(), 0, 'a client cannot edit Channel instructions');
+  assert.equal(await bob.getByRole('button', { name: 'Dissolve Channel', exact: true }).count(), 0, 'non-creator cannot dissolve');
+  await bobInstructions.getByRole('button', { name: 'Edit settings', exact: true }).click();
+  assert.equal(await bobInstructions.getByLabel('Channel instructions', { exact: true }).count(), 0, 'a client cannot edit Channel instructions');
+  await back(bob);
   await bob.getByRole('button', { name: '+ New Channel', exact: true }).click();
   const bobCreate = bob.getByRole('dialog', { name: 'Create Channel' });
   assert.equal(await bobCreate.getByLabel('Channel instructions', { exact: true }).count(), 0, 'a client cannot set instructions on a new Channel');
@@ -408,9 +435,13 @@ try {
   await bobCreate.getByLabel('Channel title').fill('Bob created Channel');
   await bobCreate.getByRole('button', { name: 'Create Channel', exact: true }).click();
   await bob.getByRole('heading', { name: 'Bob created Channel', exact: true }).waitFor();
-  const bobCreatedInstructions = bob.getByRole('region', { name: 'Channel instructions' });
+  await manage(bob);
+  const bobCreatedInstructions = bob.getByRole('region', { name: 'Channel settings' });
   await bobCreatedInstructions.getByText('Only the Studio owner can edit these instructions.', { exact: true }).waitFor();
-  assert.equal(await bobCreatedInstructions.getByRole('button', { name: 'Edit', exact: true }).count(), 0, 'a client cannot edit instructions even on a Channel they created');
+  assert.equal(await bob.getByRole('button', { name: 'Dissolve Channel', exact: true }).count(), 1, 'creator can dissolve with a client key');
+  await bobCreatedInstructions.getByRole('button', { name: 'Edit settings', exact: true }).click();
+  assert.equal(await bobCreatedInstructions.getByLabel('Channel instructions', { exact: true }).count(), 0, 'a client cannot edit instructions even on a Channel they created');
+  await back(bob);
   await bob.getByRole('button', { name: 'Participant loop', exact: false }).click();
   await bob.getByRole('heading', { name: 'Participant loop', exact: true }).waitFor();
   assert.equal(await bob.getByRole('button', { name: 'Separate investigation', exact: false }).count(), 0, 'a client lists only its own Channels');
@@ -494,6 +525,70 @@ try {
   await loadEarlierButton.click();
   await page.getByText('History 0', { exact: true }).waitFor();
   assert.equal(await shown(), 110, 'nothing is missing between the pages');
+  // Management is a separate, shareable Console page without losing the mounted conversation.
+  const longHistory = page.getByLabel('Message', { exact: true });
+  await longHistory.fill('Unsent in the timeline');
+  const timelineTop = await page.getByRole('log', { name: 'Channel messages' }).evaluate(element => {
+    element.scrollTop = 140; return element.scrollTop;
+  });
+  await manage();
+  const managePath = `#channels/${long.channelId}/manage`;
+  assert.equal(new URL(page.url()).hash, managePath);
+  assert.equal(await page.getByRole('region', { name: 'Channel conversation' }).isVisible(), false);
+  assert.equal(await page.getByRole('complementary', { name: 'Channel details' }).isVisible(), false);
+  await page.screenshot({ path: resolve(screenshotDir, '07-channel-management.png'), fullPage: true });
+  await page.goBack();
+  await longHistory.waitFor();
+  assert.equal(await longHistory.textContent(), 'Unsent in the timeline');
+  assert.equal(await page.getByRole('log', { name: 'Channel messages' }).evaluate(element => element.scrollTop), timelineTop);
+  await page.goForward();
+  await page.getByRole('region', { name: 'Channel management' }).waitFor();
+  await page.reload();
+  await page.getByRole('region', { name: 'Channel settings' }).waitFor();
+  const dissolveButton = page.getByRole('button', { name: 'Dissolve Channel', exact: true });
+  await dissolveButton.waitFor();
+  let dissolveRequests = 0;
+  const dissolveRoute = `${ready.url}/channels/dissolve`;
+  page.on('request', request => {
+    if (request.url() === dissolveRoute && request.method() === 'POST') dissolveRequests++;
+  });
+  const confirmation = page.getByRole('alertdialog', { name: 'Dissolve “Long history”?' });
+  await dissolveButton.click();
+  await confirmation.getByText(/original attachments, and private Pet execution history are kept/).waitFor();
+  assert.equal(await confirmation.getByRole('button', { name: 'Cancel' }).evaluate(element => document.activeElement === element), true);
+  await page.keyboard.press('Escape');
+  await confirmation.waitFor({ state: 'detached' });
+  assert.equal(dissolveRequests, 0, 'cancelling sends no dissolve request');
+  await page.route(dissolveRoute, route => route.fulfill({ status: 404, json: { error: 'Missing route' }, headers: { 'Access-Control-Allow-Origin': 'http://127.0.0.1:5199' } }));
+  await dissolveButton.click();
+  await confirmation.getByRole('button', { name: 'Dissolve Channel', exact: true }).click();
+  await page.getByRole('alert').getByText(/Dissolution not confirmed.*still listed/).waitFor();
+  assert.equal(dissolveRequests, 1, 'an API 404 neither removes the Channel nor retries');
+  assert.ok((await api('/channels')).channels.some(row => row.channelId === long.channelId));
+  await page.unroute(dissolveRoute);
+  // Simulate the Host committing and the network losing its response.
+  await page.route(dissolveRoute, async route => {
+    const request = route.request();
+    assert.deepEqual(request.postDataJSON(), { channelId: long.channelId, confirm: true });
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    await route.abort();
+  });
+  await dissolveButton.click();
+  await confirmation.getByRole('button', { name: 'Dissolve Channel', exact: true }).click();
+  await page.getByRole('status').getByText('The Channel is no longer available on this Host.', { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, '#channels');
+  assert.equal(dissolveRequests, 2, 'a lost response is reconciled with the list, never retried');
+  assert.ok(!(await api('/channels')).channels.some(row => row.channelId === long.channelId));
+  assert.ok((await api('/channels')).channels.some(row => row.channelId === secondId), 'another Channel remains');
+  await page.unroute(dissolveRoute);
+  const { channel: single } = await apiPost('/channels', { title: 'Confirmed dissolution', pets: [] });
+  await page.goto(`http://127.0.0.1:5199/#channels/${single.channelId}/manage`);
+  await page.getByRole('region', { name: 'Channel settings' }).waitFor();
+  await dissolveButton.click();
+  await page.getByRole('alertdialog', { name: 'Dissolve “Confirmed dissolution”?' }).getByRole('button', { name: 'Dissolve Channel', exact: true }).click();
+  await page.getByRole('status').getByText('Channel dissolved. Chat history was deleted.', { exact: true }).waitFor();
+  await page.unroute(dissolveRoute);
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ result: 'passed', coverage: ['Channel instructions', 'message and mention recording without Pet dispatch', 'Reply defaults and editing', 'member lifecycle', 'client permissions', 'history pagination and overlapping reads'], screenshots: screenshotDir }));
 } finally {

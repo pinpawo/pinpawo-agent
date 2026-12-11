@@ -22,7 +22,12 @@ Studio core、Agent、checkpoint、hook 或 SQLite。连接地址与 Bearer 是�
 消息时间线与 composer 限宽约 820px 居中，宽屏不横铺。
 字号统一用 `styles.css` `:root` 的档位变量（`--text-xs` 12px 到 `--text-title` 20px，正文 `--text-body` 15px），
 最小 12px；界面标签用普通无衬线字体和句首大写，等宽字体只用于代码、id 和键位。
-新建 Channel 填标题、可选说明，并显式勾选加入的 Pet；面板里可增删成员（Pet 或人的 id）。
+新建 Channel 填标题、可选说明；建好后另行添加 Pet。右侧详情只展示动态信息：成员、Pet 工作状态、队列和 Session 入口。
+标题旁的 **Channel options → Manage Channel** 打开独立的管理页，可编辑名称、说明和成员／Pet 配置，
+Studio 身份还可编辑 Channel instructions。Host 目录创建后只读。管理页 URL 可直接打开，
+浏览器返回对话时不重置已加载的消息、滚动位置或草稿。
+支持解散的 Host 只向原创建者显示解散入口。确认框列出会被删除的 Channel 数据和保留的项目文件、
+附件原件及 Pet 私有历史；实际权限仍由 Host 检查。没有明确收到成功时重新读 Channel 列表，不自动重试。
 输入框用 Tiptap（Mention 扩展）：键入 `@` 在光标处弹出当前成员列表，选中后成为行内 mention，
 发送时序列化为 `[@label](participant:id)`；手打的 `@text` 不寻址。Enter 发送，Shift+Enter 换行，
 输入法组字时 Enter 不发送。消息里正文已有的 @ 只显示一次，只有正文没写出的 `mentions` 单独列在正文上方。

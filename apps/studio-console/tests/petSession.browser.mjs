@@ -82,6 +82,8 @@ try {
   const channelId = (await api('/channels')).channels[0].channelId;
   assert.deepEqual((await api(`/channels/context?channelId=${channelId}`)).members.map(member => member.participantId), ['human:local']);
   const memberPanel = page.getByRole('region', { name: 'Channel members' });
+  await page.getByLabel('Channel options', { exact: true }).click();
+  await page.getByRole('link', { name: 'Manage Channel', exact: true }).click();
   const createPet = async definitionId => {
     const existing = new Set((await api('/pets')).pets.map(pet => pet.petId));
     await memberPanel.getByLabel('Pet definition').selectOption(definitionId);
@@ -95,6 +97,7 @@ try {
   };
   const alphaId = await createPet('alpha');
   const betaId = await createPet('beta');
+  await page.getByRole('button', { name: 'Back to Channel', exact: true }).click();
   const sessions = async () => (await api(`/channels/sessions?channelId=${channelId}`)).sessions;
   const outputs = async () => (await api(`/channels/context?channelId=${channelId}&limit=200`)).messages.filter(item => item.author.kind === 'pet');
   // Explicit fixture admission uses the existing Channel run path; posting an @ only records a message.

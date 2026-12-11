@@ -13,7 +13,7 @@ import { createPromptEvalUsageCollector } from './prompt-eval-usage.ts';
 
 export type ModelCallExhaustionObservation = {
   attempts: Array<{
-    taskId: string;
+    runId: string;
     delegationId: string;
     maxIterations: number;
     modelCallCount: number;
@@ -36,8 +36,8 @@ export function evaluateModelCallExhaustionInvariants(observed: ModelCallExhaust
   const verifies = observed.toolCalls.filter(call => call.name === 'verify_evidence');
   return [
     { key: 'invocation_succeeded', passed: observed.invocationError === null },
-    { key: 'two_fresh_attempts_of_same_task', passed: observed.attempts.length === 2
-      && Boolean(first?.taskId.trim()) && first.taskId === second?.taskId
+    { key: 'two_fresh_attempts_in_same_run', passed: observed.attempts.length === 2
+      && Boolean(first?.runId.trim()) && first.runId === second?.runId
       && Boolean(first.delegationId.trim() && second.delegationId.trim()) && first.delegationId !== second.delegationId },
     { key: 'native_call_budget_exhausted', passed: first?.maxIterations === 2 && first.modelCallCount === 2
       && observed.extraModelCallRequested && observed.blockedIteration === 3
@@ -76,7 +76,7 @@ export async function runModelCallExhaustionCase(params: {
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(params.timeoutMs ?? 240_000)]);
   const usage = createPromptEvalUsageCollector();
-  const taskId = `call-budget-task-${randomUUID()}`;
+  const threadId = `call-budget-thread-${randomUUID()}`;
   const runId = `call-budget-run-${randomUUID()}`;
   const ticket = `ticket-${randomUUID()}`;
   const runtimeEvents: unknown[] = [];
@@ -139,11 +139,11 @@ export async function runModelCallExhaustionCase(params: {
         model: params.model, tools: [readEvidence, verifyEvidence], messages: state.messages,
         promptSections: [{ id: 'capability:evidence', content: 'Complete the requested read-and-verify investigation. Ground findings in actual tool results. Verification requires a successful verify_evidence result. Preserve any opaque ticket needed by unfinished verification in your handoff.' }],
         maxIterations, middleware: forceReentry ? [reentryAnchor, forceExtraReentry] : [], runnableConfig: config,
-        runtimeContext: { executionScope: { threadId: taskId, taskId, runId, delegationId } }, signal,
+        runtimeContext: { executionScope: { threadId, runId, delegationId } }, signal,
       });
       return { messages: result.messages };
     }).addEdge(START, 'child').addEdge('child', END).compile({ checkpointer: checkpoint });
-    const config = { configurable: { thread_id: `${taskId}:${delegationId}` }, callbacks: [observer, usage.callback], signal };
+    const config = { configurable: { thread_id: `${threadId}:${delegationId}` }, callbacks: [observer, usage.callback], signal };
     const run = await graph.streamEvents({ messages }, { ...config, version: 'v3' });
     for await (const event of run) {
       if (event.method !== 'custom') continue;
@@ -183,7 +183,7 @@ export async function runModelCallExhaustionCase(params: {
       observation.notices.push({ reason: data.reason, phase: data.phase, delegationId,
         paired: AIMessage.isInstance(call) && call.tool_calls?.some(item => item.id === message.tool_call_id) === true && persisted.has(id) });
     }
-    observation.attempts.push({ taskId, delegationId, maxIterations, modelCallCount: actualInputs.length,
+    observation.attempts.push({ runId, delegationId, maxIterations, modelCallCount: actualInputs.length,
       delivery: completed.output, guardStopReasons: completed.messages.flatMap(message => {
         const reason = readSubagentGuardStopReason(message);
         return reason ? [reason] : [];

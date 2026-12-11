@@ -36,7 +36,7 @@ export function closureInput(example: ClosureExample, id: string, itemId?: strin
     objective: example.acceptedReview?.objective ?? '独立复核三个配置文件并返回完整结论。', status: 'completed' as const };
   let messages = input.messages;
   if (example.acceptedReview) {
-    const metadata = { runId: input.runId, taskId: input.taskId };
+    const metadata = { runId: input.runId };
     const callId = `execute-fixture:${id}:review`;
     const delegationId = `${callId}:delegation`;
     const result = createCapabilityExecutionMessage({ callId, metadata, goal: example.goal,
@@ -86,7 +86,7 @@ function objectFromText(text: string) {
 
 function visibleDelivery(input: RunSupervisorInput, item?: RunSupervisorState['plan'][number]) {
   const receipt = item && readCapabilityExecutions(input.messages).filter(({ metadata, execution, source }) =>
-    source === 'plan' && metadata.runId === input.runId && metadata.taskId === input.taskId
+    source === 'plan' && metadata.runId === input.runId
     && execution.workItemId === item.id && execution.capability === item.capability).at(-1);
   const text = receipt?.result.delivery?.text ?? '';
   const ticket = input.userRequest.match(/\bT-[\w-]+\b/)?.[0];

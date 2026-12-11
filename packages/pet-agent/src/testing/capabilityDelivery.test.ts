@@ -19,7 +19,7 @@ test('delivery fixtures use the supplied work identity or default to their deleg
 });
 
 test('an empty execution briefing yields empty native arguments and preserves an explicit execution goal', () => {
-  const message = createCapabilityExecutionMessage({ callId: 'call', goal: 'Finish the audit.', metadata: { runId: 'run', taskId: 'trace' },
+  const message = createCapabilityExecutionMessage({ callId: 'call', goal: 'Finish the audit.', metadata: { runId: 'run' },
     execution: { workItemId: 'item', delegationId: 'delegation', capability: 'general', task: 'Inspect.', briefing: '' },
     result: { status: 'missing_deliverable', delivery: null } });
   const [pair] = readCapabilityExecutionPairs(withDeliveryCalls([message]));
@@ -28,7 +28,7 @@ test('an empty execution briefing yields empty native arguments and preserves an
 });
 
 test('public fixtures pair rejected and bare delegate receipts without a supplied request', () => {
-  const metadata = { runId: 'run', taskId: 'trace' };
+  const metadata = { runId: 'run' };
   const rejected = createRejectedCapabilityExecutionMessage({ callId: 'call', workItemId: 'plan-item',
     goal: 'Review the plan.', content: 'Unavailable.', metadata });
   const explicit = createRejectedCapabilityExecutionMessage({ callId: 'other', workItemId: 'independent-item',

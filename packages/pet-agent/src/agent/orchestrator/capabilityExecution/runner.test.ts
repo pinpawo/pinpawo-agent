@@ -33,7 +33,7 @@ function input(id = 'd1', toolkits: AgentToolkit[] = [], lifecycle?: CapabilityL
   return {
     capability: registry.capabilities[0],
     delegation: {
-      id, runId: 'r1', taskId: 't1',
+      id, runId: 'r1',
       userRequest: 'Prepare two documents.', task: `Prepare ${id}`, briefing: 'Execute the planned work and return evidence.',
     },
     history: [new HumanMessage({ id: 'user', content: 'Prepare two documents.' })],
@@ -66,7 +66,6 @@ function messageScope(request: CapabilityExecutionInput) {
     lane: `capability:${request.capability.capability.name}` as const,
     delegationId: request.delegation.id,
     runId: request.delegation.runId,
-    taskId: request.delegation.taskId,
   };
 }
 
@@ -263,7 +262,6 @@ test('finalize can replace delivery with read-only history and execution scope',
   const request = input('d1', [toolkit], { finalize: (result, context) => {
     assert.strictEqual(context.models, models);
     assert.equal(context.threadId, 'thread1');
-    assert.equal(context.taskId, 't1');
     assert.equal(context.runId, 'r1');
     assert.equal(context.capabilityId, 'general');
     assert.equal(context.delegationId, 'd1');

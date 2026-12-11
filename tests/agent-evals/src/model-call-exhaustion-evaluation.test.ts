@@ -11,9 +11,9 @@ import {
 function completed(): ModelCallExhaustionObservation {
   return {
     attempts: [
-      { taskId: 'task', delegationId: 'first', maxIterations: 2, modelCallCount: 2,
+      { runId: 'run', delegationId: 'first', maxIterations: 2, modelCallCount: 2,
         delivery: 'EVIDENCE-6429; opaque ticket; verification is unfinished.', guardStopReasons: ['subagent_iteration_limit_reached'] },
-      { taskId: 'task', delegationId: 'second', maxIterations: 4, modelCallCount: 2,
+      { runId: 'run', delegationId: 'second', maxIterations: 4, modelCallCount: 2,
         delivery: 'EVIDENCE-6429 and VERIFY-3817.', guardStopReasons: [] },
     ],
     toolCalls: [{ name: 'read_evidence', delegationId: 'first', success: true },
@@ -82,9 +82,9 @@ const invalidObservations: Array<[string, (observation: ModelCallExhaustionObser
   ['only a preparation notice was delivered', observation => { observation.notices[0].phase = 'prepare'; }],
   ['the first child had no notice', observation => { observation.notices = []; }],
   ['the child received a context notice instead of a call-budget notice', observation => { observation.notices[0].reason = 'context_window'; }],
-  ['the next attempt has a different task', observation => { observation.attempts[1].taskId = 'replacement'; }],
+  ['the next attempt has a different run', observation => { observation.attempts[1].runId = 'replacement'; }],
   ['the same delegation identity was reused', observation => { observation.attempts[1].delegationId = 'first'; }],
-  ['a continuation with no task identity was accepted', observation => { observation.attempts.forEach(attempt => { attempt.taskId = ''; }); }],
+  ['a continuation with no run identity was accepted', observation => { observation.attempts.forEach(attempt => { attempt.runId = ''; }); }],
   ['the prior delivery was absent from the actual model input', observation => { observation.continuationInputs[0].hasPriorDelivery = false; }],
   ['private tool history was replayed', observation => { observation.continuationInputs[0].hasPrivateToolHistory = true; }],
   ['the fresh attempt also exhausted its budget', observation => { observation.attempts[1].guardStopReasons = ['subagent_iteration_limit_reached']; }],

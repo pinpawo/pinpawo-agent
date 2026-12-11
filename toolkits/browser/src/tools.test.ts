@@ -47,7 +47,6 @@ function invocation(
     context: {
       executionScope: {
         threadId,
-        taskId: 'task-1',
         runId: 'run-1',
         delegationId: 'delegation-1',
         workdir,

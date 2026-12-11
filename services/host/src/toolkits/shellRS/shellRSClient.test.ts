@@ -238,7 +238,7 @@ test('short and managed tools keep their semantics across the RS service', { ski
   const first = host();
   const toolkit = createShellToolkit({ shell: first });
   const config = { context: { executionScope: {
-    threadId: 'tool-session', taskId: 'task', runId: 'run', delegationId: 'delegation', workdir: process.cwd(),
+    threadId: 'tool-session', runId: 'run', delegationId: 'delegation', workdir: process.cwd(),
   } } };
   const tool = (name: string) => toolkit.tools.find((item) => item.tool.name === name)!.tool;
   const started = JSON.parse(String(await tool('start_process').invoke({ command: 'echo early; sleep 0.2; echo late' }, config)));

@@ -8,7 +8,7 @@ import { reviewViewToText } from '@pinpawo/pet-agent';
 import { PosixShellRS } from '../shellRS/posixShellRS';
 import type { ShellRS, ShellExecRequest } from '../shellRS/shellRS';
 
-const scope = { context: { executionScope: { threadId: 'office-test', taskId: 'task', runId: 'run', delegationId: 'delegation' } } };
+const scope = { context: { executionScope: { threadId: 'office-test', runId: 'run', delegationId: 'delegation' } } };
 
 test('Office requires explicit opt in', () => {
   assert.equal(officeEnabled({}), false);

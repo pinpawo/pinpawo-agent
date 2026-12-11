@@ -25,12 +25,11 @@ import { readCapabilityExecutions } from './executionMessages';
 
 function execution(id: string, workItemId: string, uri: string, options: {
   runId?: string;
-  taskId?: string;
   independent?: true;
   status?: 'returned' | 'missing_deliverable';
 } = {}): BaseMessage[] {
-  const { runId = 'run', taskId = 'task', independent, status = 'returned' } = options;
-  const metadata = { runId, taskId };
+  const { runId = 'run', independent, status = 'returned' } = options;
+  const metadata = { runId };
   const briefing = 'Prepare it';
   return [setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
     id, name: 'delegate_capability', args: { briefing },
@@ -40,7 +39,7 @@ function execution(id: string, workItemId: string, uri: string, options: {
         ...(independent && { independent }) },
       result: { status, deliverables: [{ uri }], delivery: status === 'returned'
         ? { id: `delivery:${id}`, task: 'Write report', text: 'Ready',
-          scope: { lane: 'capability:general', runId, taskId, delegationId: id } }
+          scope: { lane: 'capability:general', runId, delegationId: id } }
         : null },
     })];
 }
@@ -60,13 +59,12 @@ test('reply selects only latest accepted executions from its own run and dedupli
     ...execution('superseded', 'c', 'artifact://superseded/report'),
     ...execution('duplicate', 'd', 'artifact://accepted/report'),
     ...execution('independent', 'independent-work', 'artifact://independent/report', { independent: true }),
-    ...execution('previous-independent', 'old-work', 'artifact://old/independent', { independent: true, runId: 'old-run' }),
-    ...execution('other-task', 'other-work', 'artifact://other/independent', { independent: true, taskId: 'other-task' }),
+    ...execution('independent', 'old-work', 'artifact://old/independent', { independent: true, runId: 'old-run' }),
     ...execution('no-delivery', 'failed-work', 'artifact://failed/independent', { independent: true, status: 'missing_deliverable' }),
   ];
   assert.deepEqual(selectReplyDeliverables(messages, plan, 'run'), [{ uri: 'artifact://accepted/report' }]);
   assert.deepEqual(selectReplyDeliverables(messages, plan, 'new-run'), []);
-  assert.deepEqual(selectReplyDeliverables(messages, plan, 'run', 'task'), [
+  assert.deepEqual(selectReplyDeliverables(messages, plan, 'run', { includeIndependent: true }), [
     { uri: 'artifact://accepted/report' }, { uri: 'artifact://independent/report' },
   ]);
   const reply = new AIMessage({ content: 'Done', additional_kwargs: { deliverables: selectReplyDeliverables(messages, plan, 'run') } });

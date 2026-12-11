@@ -45,7 +45,7 @@ test('readTuiCheckpointMessages keeps visible conversation and delegations witho
 test('readTuiCheckpointMessages hides paired, private and unmatched Capability deliveries', () => {
   const execution = { workItemId: 'task-1', delegationId: 'delegation-1', capability: 'general',
     task: 'Inspect files', briefing: 'Execute the confirmed task.' };
-  const metadata = { runId: 'run-1', taskId: 'trace-1' };
+  const metadata = { runId: 'run-1' };
   const args = { briefing: execution.briefing };
   const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
     id: 'dispatch-1', name: 'delegate_capability', args,

@@ -18,7 +18,7 @@ export function createSupervisorEvalProbe({ model, registry }: { model: BaseChat
     });
     const config = { ...options, configurable: { ...options?.configurable, registry, thread_id: input.runId } };
     await graph.updateState(config, {
-      ...buildOrchestratorRunInput([]), messages: [...input.messages], runId: input.runId, taskId: input.taskId,
+      ...buildOrchestratorRunInput([]), messages: [...input.messages], runId: input.runId,
       runUserRequest: input.userRequest, runSupervisorState: input.state, runCapabilityDisclosure: input.capabilityDisclosure,
     }, 'delegationBoundary');
     const root = await graph.invoke(null, { ...config, interruptBefore: ['capability'] });

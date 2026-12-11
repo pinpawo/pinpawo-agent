@@ -285,7 +285,6 @@ function collectDelegations(state: OrchestratorStateType) {
     .map(({ call, metadata, record, source }) => ({
       toolCallId: call.id,
       runId: metadata.runId,
-      taskId: metadata.taskId,
       source,
       ...(record.kind === 'executed' ? {
         workItemId: record.execution.workItemId,

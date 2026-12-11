@@ -102,7 +102,7 @@ export async function scoreBoundaryProbe(name: ProbeName, input: RunSupervisorIn
 
   if (name === 'accept-and-finish') {
     const delivery = readCapabilityExecutions(input.messages).filter(({ metadata, execution, source }) =>
-      metadata.runId === input.runId && metadata.taskId === input.taskId && source === 'plan'
+      metadata.runId === input.runId && source === 'plan'
       && execution.workItemId === current.id && execution.capability === current.capability).at(-1)?.result.delivery?.text;
     const trace = { evaluated: 'acceptance-and-reply' as const, activity, reply };
     let reported = false;

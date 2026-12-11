@@ -23,7 +23,6 @@ function call(threadId = 'thread-1', runId = 'run-1', delegationId = 'delegation
     context: {
       executionScope: {
         threadId,
-        taskId: 'task-1',
         runId,
         delegationId,
         workdir: process.cwd(),

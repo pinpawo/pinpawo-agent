@@ -15,19 +15,18 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
   }
   const previousRun = lane.length > 0;
   const evidenceRunId = previousRun ? 'fixture-previous-run' : input.runId;
-  const evidenceTaskId = previousRun ? 'fixture-previous-task' : input.taskId;
   const goal = previousRun ? String(inputs.resume_original_user_message ?? userMessage) : userMessage;
   if (previousRun) input.messages.unshift(setAgentMessageMetadata(new HumanMessage(goal), {
-    runId: evidenceRunId, taskId: evidenceTaskId,
+    runId: evidenceRunId,
   }));
 
   let evidenceCount = 0;
   function addEvidence(item: SupervisorPlanItem, text: string) {
     const id = `fixture-execution:${++evidenceCount}`;
-    const scope = { runId: evidenceRunId, taskId: evidenceTaskId, delegationId: id,
+    const scope = { runId: evidenceRunId, delegationId: id,
       lane: `capability:${item.capability}` as const };
     const callId = `call:${id}`;
-    const metadata = { runId: evidenceRunId, taskId: evidenceTaskId };
+    const metadata = { runId: evidenceRunId };
     const briefing = 'Execute the fixture plan item.';
     const request = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
       id: callId, name: 'delegate_capability', args: { briefing },

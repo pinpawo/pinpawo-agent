@@ -332,13 +332,12 @@ test('runAgentSessionTurn replaces the current plan from root values and clears 
       return (async function* () {
         yield graphChunk('updates', { runSupervisor: {} });
         yield graphChunk('values', {
-          messages: [new AIMessage({ content: '', additional_kwargs: { pinpawo: { runId: 'run', taskId: 'trace',
+          messages: [new AIMessage({ content: '', additional_kwargs: { pinpawo: { runId: 'run',
             source: 'supervisor',
           } }, tool_calls: [{ id: 'execution-call', name: 'delegate_capability', args: {} }] })],
           runId: 'run',
-          taskId: 'trace',
           runPendingDelegation: {
-            runId: 'run', taskId: 'trace', toolCallId: 'execution-call', goal: 'Inspect and verify', origin: { source: 'plan' },
+            runId: 'run', toolCallId: 'execution-call', goal: 'Inspect and verify', origin: { source: 'plan' },
             item: { id: 'task-1', capability: 'explore', objective: 'Inspect code' }, briefing: '',
           },
           runSupervisorState: {

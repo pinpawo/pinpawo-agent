@@ -4,7 +4,7 @@ import { AIMessage } from '@langchain/core/messages';
 import { setAgentMessageMetadata } from '../../messages';
 import { readDelegationHandoff } from './delegationHandoff';
 
-const scope = { runId: 'run', taskId: 'task' };
+const scope = { runId: 'run' };
 const toolCallId = 'delegate-once';
 const args = { item: { id: 'independent-item', capability: 'general', objective: 'Check status.' }, briefing: 'Return the status.' };
 const work = { ...args, goal: 'Verify the current status.', origin: { source: 'independent' } };
@@ -15,11 +15,11 @@ function request(args: Record<string, unknown>) {
   }] }), { ...scope, source: 'supervisor' });
 }
 
-test('a private handoff is valid only for the current native request, run and task', () => {
+test('a private handoff is valid only for the current native request and run', () => {
   const state = { ...scope, messages: [request({ briefing: work.briefing })] };
   const handoff = { ...scope, toolCallId, ...work };
   assert.deepEqual(readDelegationHandoff({ ...state, runPendingDelegation: handoff }, toolCallId), work);
-  for (const runPendingDelegation of [null, { ...handoff, runId: 'earlier-run' }, { ...handoff, taskId: 'other-task' },
+  for (const runPendingDelegation of [null, { ...handoff, runId: 'earlier-run' },
     { ...handoff, toolCallId: 'another-call' }, { ...handoff, briefing: undefined }]) {
     assert.equal(readDelegationHandoff({ ...state, runPendingDelegation }, toolCallId), null);
   }

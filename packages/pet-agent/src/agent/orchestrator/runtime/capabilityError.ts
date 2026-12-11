@@ -31,7 +31,7 @@ export function recoverCapabilityError(state: OrchestratorStateType, { error }: 
       goal: error.goal,
       content: independent ? error.message : planDecisionFeedback(plan, error.message),
       ...(independent ? { independent: true as const } : {}),
-      metadata: { runId: state.runId, taskId: state.taskId },
+      metadata: { runId: state.runId },
     })],
     runIterationCount: state.runIterationCount + 1,
     // This path returns to Supervisor without passing through its node, so it

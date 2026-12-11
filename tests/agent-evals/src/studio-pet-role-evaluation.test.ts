@@ -187,7 +187,6 @@ test('Boundary uses a valid native delivery and can finish its own review despit
   assert.equal(records[0]!.result.delivery?.text, delivery);
   assert.equal(records[0]!.execution.workItemId, input.state.plan[0]!.id);
   assert.equal(records[0]!.result.delivery?.scope.runId, input.runId);
-  assert.equal(records[0]!.result.delivery?.scope.taskId, input.taskId);
   assert.equal(records[0]!.result.delivery?.scope.delegationId, records[0]!.execution.delegationId);
   assert.deepEqual(buildStudioPetBoundaryInput(testCase, context.catalog).state, input.state);
   const renamedCase = buildStudioPetBoundaryInput({ ...testCase, id: randomUUID() }, context.catalog);

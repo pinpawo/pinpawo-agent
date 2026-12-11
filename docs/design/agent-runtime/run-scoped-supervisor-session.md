@@ -224,7 +224,7 @@ Supervisor 每次进入时，`independentWork` 为空。它只保存最近一次
 内部工具读取最新 state 并通过 Command 更新它，在 ToolMessage 中返回计划事实供模型决策。
 这份 state 仅属于本次 invoke；不创建另一套持久会话、proposal 或 nextExecution 槽。
 
-Supervisor 委派时优先使用本次已确认的独立项，否则取已采用计划的首个待办。独立工作的目标取本次请求，计划工作的目标取当前验收目标，修订后优先取 `adjustedGoal`。`origin.source` 来自选中的工作项。Supervisor 将该项、本次委派的 briefing、目标和来源写入私有的 `runPendingDelegation = { runId, taskId, toolCallId, item, briefing, goal, origin }`，通过同一个 `Command.PARENT` 把原调用与快照一并交给 Root。
+Supervisor 委派时优先使用本次已确认的独立项，否则取已采用计划的首个待办。独立工作的目标取本次请求，计划工作的目标取当前验收目标，修订后优先取 `adjustedGoal`。`origin.source` 来自选中的工作项。Supervisor 将该项、本次委派的 briefing、目标和来源写入私有的 `runPendingDelegation = { runId, toolCallId, item, briefing, goal, origin }`，通过同一个 `Command.PARENT` 把原调用与快照一并交给 Root。
 
 Root 按调用 ID 和 run、task 身份读取同一份交接快照，再根据执行时的能力目录和授权决定是否执行。它用原调用 ID 返回结果。计划来源的交付可通过 `review_current` 验收，有后续工作时继续推进。独立工作保留旧计划，按本次结果回复或决定是否还需要执行。
 
@@ -249,7 +249,9 @@ Root:      原生 Command 提交最终计划 + 消息
 Root 提交后沿用现有 checkpoint / Capability interrupt 恢复，不重放已提交的执行副作用。
 delegation 交接只接受 delegate_capability 协议，回复只读取 Supervisor 的自然 AIMessage。
 Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后的会话与 v6 隔离，旧目录保留在原处。
-原生审批暂停时，checkpoint 保存这次调用和完整的 `runPendingDelegation`。恢复时，Root 校验原生参数，并核对调用与快照的 `runId`、`taskId` 和 `toolCallId`。三者匹配后，Root 沿用原工单及其 briefing 完成同一次委派。结算时，结果 artifact 记录实际工单、briefing、`goal` 和区分来源的 `independent` 标记，同时清空私有交接字段。
+新请求生成完整 UUID 作为 `runId`；审批恢复仍沿用原 run。工单续跑以 `workItemId` 定位对应的 Worker 上下文，不依赖 run 或过去的业务 `taskId`。SDK 不再接收或提供业务 `taskId`；旧交接和回执中残留的该字段读取时忽略，不重写历史。
+
+原生审批暂停时，checkpoint 保存这次调用和完整的 `runPendingDelegation`。恢复时，Root 校验原生参数，并核对调用与快照的 `runId` 和 `toolCallId`。两者匹配后，Root 沿用原工单及其 briefing 完成同一次委派。结算时，结果 artifact 记录实际工单、briefing、`goal` 和区分来源的 `independent` 标记，同时清空私有交接字段。
 
 执行前拒绝和终止错误也清空交接字段。外层取消如果打断了结算，Host 仍只恢复已经存在的原生审批。新 run 经 Entry 开始时会重置该字段。
 

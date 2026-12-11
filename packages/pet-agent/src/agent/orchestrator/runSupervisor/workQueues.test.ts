@@ -441,7 +441,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   assert.deepEqual(paused.values.runSupervisorState, oldPlan);
   assert.equal('independentWork' in paused.values, false);
   assert.deepEqual(paused.values.runPendingDelegation, {
-    ...selected, runId: input.runId, taskId: input.taskId, toolCallId: 'native-once', goal: request, origin: { source: 'independent' },
+    ...selected, runId: input.runId, toolCallId: 'native-once', goal: request, origin: { source: 'independent' },
   });
   assert.deepEqual(delegationRequest(paused.values.messages, 'native-once').tool_calls, dispatch.tool_calls);
   const pausedHistory = queryAgentMessages(paused.values.messages);
@@ -587,7 +587,7 @@ for (const resume of ['missing-delivery', 'capability-unavailable'] as const) te
   const dispatched = await graph.getState(options);
   assert.deepEqual(dispatched.values.runSupervisorState, oldPlan);
   assert.deepEqual(dispatched.values.runPendingDelegation, {
-    ...selected, runId: input.runId, taskId: input.taskId, toolCallId: 'once-failure', goal: request, origin: { source: 'independent' },
+    ...selected, runId: input.runId, toolCallId: 'once-failure', goal: request, origin: { source: 'independent' },
   });
   assert.deepEqual(delegationRequest(dispatched.values.messages, 'once-failure').tool_calls, dispatch.tool_calls);
   assert.deepEqual(dispatched.next, ['capability']);

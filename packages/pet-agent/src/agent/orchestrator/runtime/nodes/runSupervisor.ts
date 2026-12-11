@@ -21,12 +21,12 @@ export function createRunSupervisorNode(
     model: config.models.act, defaultCapabilityName: config.defaultCapabilityName,
   });
   return async (root: OrchestratorStateType, runnableConfig?: RunnableConfig) => {
-    const independentReceipt = currentIndependentReceipt(root.messages, root.runId, root.taskId);
+    const independentReceipt = currentIndependentReceipt(root.messages, root.runId);
     const budgetReached = runIterationBudgetReached(root, runnableConfig);
     if (!independentReceipt && budgetReached) return new Command({
       update: { messages: [setAgentMessageMetadata(stampAgentMessageCreatedAt(withReplyDeliverables(new AIMessage(
         '主流程循环已达到上限，任务尚未验收完成。你可以继续当前任务。',
-      ), root.messages, root.runSupervisorState, root.runId, root.taskId)), { runId: root.runId, taskId: root.taskId })], runTerminalError: null },
+      ), root.messages, root.runSupervisorState, root.runId, { includeIndependent: true })), { runId: root.runId })], runTerminalError: null },
       goto: END,
     });
     const catalog = createCapabilityCatalog({
@@ -44,7 +44,7 @@ export function createRunSupervisorNode(
     const reply = messages.at(-1);
     if (AIMessage.isInstance(reply) && !reply.tool_calls?.length) {
       messages[messages.length - 1] = withReplyDeliverables(reply, [...root.messages, ...messages],
-        plan ?? root.runSupervisorState, root.runId, root.taskId);
+        plan ?? root.runSupervisorState, root.runId, { includeIndependent: true });
     }
     // Execution leaves through native Command.PARENT; normal return is the final reply.
     return new Command({

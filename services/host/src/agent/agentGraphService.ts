@@ -171,7 +171,7 @@ export class HostGraphService {
         }) : null;
     return await graph.stream(
       (resume === undefined
-        ? buildOrchestratorRunInput(setup.input.messages, setup.input)
+        ? buildOrchestratorRunInput(setup.input.messages)
         : buildResumeCommand(resume)) as Parameters<OrchestratorGraph['stream']>[0],
       {
         streamMode: [...rootStreamModes],
@@ -192,7 +192,7 @@ export class HostGraphService {
     const graph = createOrchestratorGraph(setup.graphConfig);
     return await graph.invoke(
       inputOverride === undefined
-        ? buildOrchestratorRunInput(setup.input.messages, setup.input)
+        ? buildOrchestratorRunInput(setup.input.messages)
         : inputOverride,
       buildAgentGraphRunConfig(setup),
     ) as OrchestratorStateType;

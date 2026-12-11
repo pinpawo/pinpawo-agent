@@ -14,7 +14,7 @@ import { createGitTools } from './gitTools';
 
 const sessionContext = {
   executionScope: {
-    threadId: 'thread-git', taskId: 'task-1', runId: 'run-1', delegationId: 'delegation-1',
+    threadId: 'thread-git', runId: 'run-1', delegationId: 'delegation-1',
   },
 };
 

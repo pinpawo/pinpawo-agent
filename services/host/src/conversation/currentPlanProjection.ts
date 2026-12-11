@@ -9,7 +9,7 @@ export function projectCurrentPlan(state: unknown): AgentPlan | null {
   const messages = Array.isArray(root?.messages) ? root.messages : [];
   const executions = readCapabilityExecutions(messages);
   const pending = readDelegationHandoff({
-    messages, runId: root?.runId, taskId: root?.taskId, runPendingDelegation: root?.runPendingDelegation,
+    messages, runId: root?.runId, runPendingDelegation: root?.runPendingDelegation,
   });
   const pendingItem = pending?.origin.source === 'plan' ? pending.item : undefined;
 

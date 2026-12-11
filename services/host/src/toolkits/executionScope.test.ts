@@ -15,7 +15,6 @@ function call(workdir: string, suffix: string) {
     context: {
       executionScope: {
         threadId: `thread-${suffix}`,
-        taskId: `task-${suffix}`,
         runId: `run-${suffix}`,
         delegationId: `delegation-${suffix}`,
         workdir,

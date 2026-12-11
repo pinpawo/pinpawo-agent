@@ -54,7 +54,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
       try {
         const execution = await executeCapability({
           capability: compiledCapability,
-          delegation: { id: input.delegationId, runId: state.runId, taskId: state.taskId,
+          delegation: { id: input.delegationId, runId: state.runId,
             userRequest: work.goal, task: input.task, briefing: input.briefing },
           history: state.messages,
         }, {
@@ -83,7 +83,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
       result: { status: execution.status, delivery: execution.delivery,
         ...(execution.deliverables.length ? { deliverables: execution.deliverables } : {}),
         ...(execution.reviewDecision ? { reviewDecision: execution.reviewDecision } : {}) },
-      metadata: { runId: state.runId, taskId: state.taskId, delegationId: input.delegationId,
+      metadata: { runId: state.runId, delegationId: input.delegationId,
         sourceCapability: input.capability, runtimeGenerated: true,
         ...(execution.tokenUsage ? { capabilityTokenUsage: execution.tokenUsage } : {}),
         ...(execution.initialInputTokens !== undefined
@@ -92,7 +92,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     return new Command({ update: {
       runPendingDelegation: null,
       messages: [result, ...(execution.reviewDecision ? [buildReviewStopMessage(execution.reviewDecision, {
-        runId: state.runId, taskId: state.taskId,
+        runId: state.runId,
       })] : [])],
       runIterationCount: state.runIterationCount + 1,
       sessionToolAuthorizations: { generation: registry.authorizationGeneration, records: execution.toolAuthorizations },

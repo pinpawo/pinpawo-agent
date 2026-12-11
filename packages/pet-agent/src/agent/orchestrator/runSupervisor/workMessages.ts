@@ -23,6 +23,6 @@ export function supervisorWorkMessages(
       && AIMessage.isInstance(copy) && Boolean(copy.tool_calls?.length);
     copy.id = identity('supervisor-message', context.runId, message.id ?? (ToolMessage.isInstance(message) ? message.tool_call_id : String(index)));
     return setAgentMessageMetadata(copy, { lane: dispatch ? undefined : 'supervisor',
-      runId: context.runId, taskId: context.taskId, ...(dispatch ? { source: 'supervisor' } : {}) });
+      runId: context.runId, ...(dispatch ? { source: 'supervisor' } : {}) });
   });
 }

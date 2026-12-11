@@ -21,6 +21,8 @@ branch belongs in the generic Host or Agent lifecycle. See
 
 The Browser Toolkit obtains its availability from the injected BrowserRS. The Host evaluates availability when assembling the Toolkit inventory. BrowserRS distinguishes bridge startup from extension connectivity: a disconnected extension does not by itself make the RS unavailable, and operations report connectivity failures as structured errors. A listening bridge without a registered extension is not command-ready; reconnecting the extension does not require a new Toolkit definition. See [Toolkit RS dependencies](../extensions/toolkit-rs.md) for the RS service and Host client lifecycle.
 
+On macOS, `browser_open` starts Google Chrome when the Native Messaging host is disconnected. It waits up to 15 seconds for the extension to register before sending the URL through the bridge. Install and enable the extension in the Chrome profile that opens. On Linux, start Chrome before calling `browser_open`.
+
 ## Process boundary
 
 ```text

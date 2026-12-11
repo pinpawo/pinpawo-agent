@@ -109,6 +109,8 @@ export class ChromeExtensionBrowserSession {
   constructor(
     private readonly bridge: Pick<BrowserExtensionBridge, 'sendCommand' | 'getStatus' | 'onRuntimeEvent' | 'onGenerationChanged'>
       & {
+        /** Wait for a cold extension connection before reserving a navigation. */
+        ensureConnected?: (signal?: AbortSignal) => Promise<void>;
         /** Reserve the next navigation generation of this session's context. */
         beginNavigation: () => number;
         /** The navigation generation this session's events carry now. */
@@ -189,6 +191,7 @@ export class ChromeExtensionBrowserSession {
 
   async open(url: string, signal?: AbortSignal): Promise<string> {
     const approvedOrigin = approvedOriginFor(url);
+    if (this.bridge.ensureConnected) await this.bridge.ensureConnected(signal);
     return this.openAndAwaitReadiness(url, approvedOrigin, signal);
   }
 

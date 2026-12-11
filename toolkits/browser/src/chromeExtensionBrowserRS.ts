@@ -1,10 +1,15 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { addAbortListener } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import {
   BrowserExtensionBridge,
   type BrowserBridgeStatus,
 } from './drivers/chromeExtension/bridge';
-import { randomUUID } from 'node:crypto';
 import type { BrowserExtensionCapability } from './drivers/chromeExtension/protocol';
 import { ChromeExtensionBrowserSession } from './drivers/chromeExtension/session';
+import { BrowserOperationError } from './errors';
 import {
   BrowserSession,
   type BrowserElementTarget,
@@ -63,7 +68,21 @@ export type BrowserReadinessSnapshot = Readonly<{
 
 export type ChromeExtensionBrowserRSDependencies = {
   bridge?: BrowserExtensionBridge;
+  launchChrome?: (signal: AbortSignal) => Promise<void>;
+  chromeStartupTimeoutMs?: number;
 };
+
+const CHROME_STARTUP_TIMEOUT_MS = 15_000;
+const EXTENSION_REGISTRATION_POLL_MS = 50;
+const execFileAsync = promisify(execFile);
+
+async function launchGoogleChrome(signal: AbortSignal): Promise<void> {
+  await execFileAsync('/usr/bin/open', ['-g', '-b', 'com.google.Chrome'], { signal });
+}
+
+function cancelledBeforeNavigation(): BrowserOperationError {
+  return new BrowserOperationError('browser_command_cancelled', 'Browser command was cancelled before navigation.', true);
+}
 
 type BrowserGenerationChange = {
   connectionGeneration: number;
@@ -139,6 +158,7 @@ function describeError(error: unknown) {
 export function createContextBoundExtensionSession(
   bridge: BrowserExtensionBridge,
   browserContextId: string = randomUUID(),
+  ensureConnected?: (signal?: AbortSignal) => Promise<void>,
 ): ChromeExtensionBrowserSession {
   return new ChromeExtensionBrowserSession({
     sendCommand: async (command, params, timeoutMs, signal, commandOptions) => await bridge.sendCommand(
@@ -149,6 +169,7 @@ export function createContextBoundExtensionSession(
       commandOptions,
     ),
     getStatus: () => bridge.getStatus(),
+    ensureConnected,
     contextTarget: () => bridge.getStatus().contextTargets?.[browserContextId] ?? null,
     beginNavigation: () => bridge.beginNavigation(browserContextId),
     currentNavigationGeneration: () => bridge.currentNavigationGeneration(browserContextId),
@@ -187,9 +208,15 @@ export class ChromeExtensionBrowserRS implements BrowserRS {
   /** One logical session per Agent session. */
   private readonly sessions = new Map<string, BrowserSession>();
   private readonly bridge: BrowserExtensionBridge;
+  private readonly launchChrome: ChromeExtensionBrowserRSDependencies['launchChrome'];
+  private readonly chromeStartupTimeoutMs: number;
+  private readonly shutdown = new AbortController();
+  private chromeStartup: Promise<void> | null = null;
 
   constructor(dependencies: ChromeExtensionBrowserRSDependencies = {}) {
     this.bridge = dependencies.bridge ?? new BrowserExtensionBridge();
+    this.launchChrome = dependencies.launchChrome ?? (process.platform === 'darwin' ? launchGoogleChrome : undefined);
+    this.chromeStartupTimeoutMs = dependencies.chromeStartupTimeoutMs ?? CHROME_STARTUP_TIMEOUT_MS;
   }
 
   /**
@@ -224,7 +251,11 @@ export class ChromeExtensionBrowserRS implements BrowserRS {
     const existing = this.sessions.get(agentSessionId);
     if (existing) return existing;
 
-    const extensionSession = createContextBoundExtensionSession(this.bridge);
+    const extensionSession = createContextBoundExtensionSession(
+      this.bridge,
+      randomUUID(),
+      (signal) => this.ensureConnected(signal),
+    );
     const session = new BrowserSession({
       requireExecutionOwner: true,
       // A BrowserRS session is one Agent session's; a tab the user hands it
@@ -245,6 +276,56 @@ export class ChromeExtensionBrowserRS implements BrowserRS {
       session,
       owner: { threadId: context.agentSessionId },
     };
+  }
+
+  private extensionReady(): boolean {
+    const { hostConnected, extensionConnected } = this.bridge.getStatus();
+    return hostConnected && extensionConnected;
+  }
+
+  private async ensureConnected(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) throw cancelledBeforeNavigation();
+    this.shutdown.signal.throwIfAborted();
+    if (!this.launchChrome || this.extensionReady()) return;
+
+    // All sessions share the launch and registration wait. An individual
+    // cancellation stops only that caller's wait.
+    const startup = this.chromeStartup ??= this.launchAndWaitForExtension(this.launchChrome).finally(() => {
+      this.chromeStartup = null;
+    });
+    if (!signal) return startup;
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      const abort = addAbortListener(signal, () => rejectPromise(cancelledBeforeNavigation()));
+      void startup.then(resolvePromise, rejectPromise).finally(() => abort[Symbol.dispose]());
+    });
+  }
+
+  private async launchAndWaitForExtension(launchChrome: NonNullable<ChromeExtensionBrowserRSDependencies['launchChrome']>) {
+    const timeout = AbortSignal.timeout(this.chromeStartupTimeoutMs);
+    const signal = AbortSignal.any([timeout, this.shutdown.signal]);
+    try {
+      if (!this.bridge.getStatus().hostConnected) await launchChrome(signal);
+      while (!this.extensionReady()) {
+        await delay(EXTENSION_REGISTRATION_POLL_MS, undefined, { signal });
+      }
+      signal.throwIfAborted();
+    } catch (error) {
+      this.shutdown.signal.throwIfAborted();
+      if (timeout.aborted) {
+        throw new BrowserOperationError(
+          'browser_extension_disconnected',
+          'The PinPawo Chrome extension did not connect after starting Chrome. '
+            + 'Check that it is enabled in the active Chrome profile and run pinpawo browser extension status.',
+          true,
+        );
+      }
+      if (this.extensionReady()) return;
+      throw new BrowserOperationError(
+        'browser_launch_failed',
+        `Could not start Google Chrome. Open it manually and retry. ${describeError(error)}`,
+        true,
+      );
+    }
   }
 
   async open(context: BrowserRSCallContext, url: string) {
@@ -340,6 +421,7 @@ export class ChromeExtensionBrowserRS implements BrowserRS {
    */
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.shutdown.abort(new BrowserOperationError('browser_bridge_stopped', 'Browser RS stopped during Chrome startup.', true));
     // A start still in flight would otherwise complete after this check and
     // leave a disposed instance holding a listening bridge. Let it settle
     // first; if it succeeded, the bridge is stopped below.

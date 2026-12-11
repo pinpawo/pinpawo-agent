@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 
 test('MV3 service worker has no top-level await startup statement', async () => {
   const source = await readFile(
@@ -11,7 +12,50 @@ test('MV3 service worker has no top-level await startup statement', async () => 
   );
 
   assert.doesNotMatch(source, /^await\s/m);
-  assert.match(source, /void initialize\(\)\.catch/);
+});
+
+test('profile startup restores state before registering with the native host once', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const targetsKey = 'pinpawoBrowserTargetsByContext';
+  const groupsKey = 'pinpawoTabGroupsByContext';
+  let onStartup: (() => void) | undefined;
+  let finishTargetRestore!: () => void;
+  const pendingTargetRestore = new Promise<void>((resolveRestore) => {
+    finishTargetRestore = resolveRestore;
+  });
+  const readStorage = t.mock.fn(async (key: string) => {
+    if (key === targetsKey) await pendingTargetRestore;
+    return {};
+  });
+  const event = { addListener() {} };
+  const postMessage = t.mock.fn((_message: { type: string }) => {});
+  const connectNative = t.mock.fn(() => ({ onMessage: event, onDisconnect: event, postMessage }));
+  Object.defineProperty(globalThis, 'chrome', {
+    configurable: true,
+    value: {
+      runtime: {
+        id: 'test-extension',
+        connectNative,
+        onStartup: { addListener(listener: () => void) { onStartup = listener; } },
+      },
+      storage: { local: { get: readStorage, set: async () => {}, remove: async () => {} } },
+      tabs: { onUpdated: event, onCreated: event, onRemoved: event },
+      tabGroups: { onRemoved: event },
+      debugger: { onDetach: event, onEvent: event },
+    },
+  });
+  t.after(() => Reflect.deleteProperty(globalThis, 'chrome'));
+
+  await import('./background.js');
+  assert.ok(onStartup);
+  onStartup();
+  assert.equal(connectNative.mock.callCount(), 0);
+
+  finishTargetRestore();
+  await setImmediate();
+  assert.deepEqual(readStorage.mock.calls.map(({ arguments: [key] }) => key), [targetsKey, groupsKey]);
+  assert.equal(connectNative.mock.callCount(), 1);
+  assert.deepEqual(postMessage.mock.calls.map(({ arguments: [message] }) => message.type), ['browser.register']);
 });
 
 test('snapshot reads enforce snapshot URL and post-read committed origin checks', async () => {

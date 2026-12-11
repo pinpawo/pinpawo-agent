@@ -1823,10 +1823,18 @@ async function initialize() {
   connectNativeHost();
 }
 
-void initialize().catch((error) => {
-  console.error(
-    '[pinpawo-extension] initialization failed:',
-    error instanceof Error ? error.message : String(error),
-  );
-  connectNativeHost();
-});
+let initialization: Promise<void> | undefined;
+
+function startExtension() {
+  initialization ??= initialize().catch((error) => {
+    console.error(
+      '[pinpawo-extension] initialization failed:',
+      error instanceof Error ? error.message : String(error),
+    );
+    connectNativeHost();
+  });
+}
+
+// Register synchronously so profile startup can wake the service worker.
+chrome.runtime.onStartup.addListener(startExtension);
+startExtension();

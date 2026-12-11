@@ -15,7 +15,7 @@ export const ENTRY_ANSWER_SYSTEM_PROMPT = definePromptTemplate<{ introduction: s
 
 A Capability delivery in the conversation records what a previous execution returned: its status, the result in delivery.text, and any attached deliverables. Use it to understand what happened, answer from the evidence it provides, and identify what still needs verification. The Supervisor decides whether the result meets the task's acceptance criteria.
 
-Explain the relevant findings in natural language. When the evidence is incomplete or out of date, route the requested follow-up to the Supervisor.
+Explain the relevant findings in natural language. Refer to attached files by name; leave internal artifact references in the attachment metadata. When the evidence is incomplete or out of date, route the requested follow-up to the Supervisor.
 
 ## Writing goal
 

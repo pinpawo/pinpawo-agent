@@ -431,3 +431,16 @@ npm run test:native -w @pinpawo/tui
 
 Earlier manual results are recorded in the historical
 [OpenTUI migration capability matrix](../../docs/design/tui/v2-capability-matrix.md).
+
+### Delivered attachments
+
+Type `/attachments` to list the files from the currently loaded conversation.
+Click an item in the picker or use the arrow keys and Enter to download it.
+The TUI resolves `artifact://` against the current Host’s authenticated
+attachment endpoint and downloads to a client-local temporary directory. It
+checks size and, when supplied, the published checksum, then reveals the file
+without executing it. The embedded launcher discovers a private loopback endpoint
+on startup; the Agent Session wire and stored references are unchanged.
+The embedded launcher supplies `PINPAWO_HOST_ENDPOINT_FILE` automatically as
+a private path unique to the Host instance. It is not a user setting.
+The picker lists only structured message deliverables, not links in the message body.

@@ -27,6 +27,8 @@ import type {
   AgentHostConnectionHandlers,
 } from './agentHostConnection';
 
+import type { EmbeddedArtifactAccess } from './embeddedArtifactAccess';
+
 const DEFAULT_MAX_DIAGNOSTIC_LINES = 50;
 
 export type EmbeddedHostChild = ChildProcessWithoutNullStreams;
@@ -49,6 +51,7 @@ export type EmbeddedHostConnectionOptions = {
   /** Working directory for the Host; the Host derives its workdir from it. */
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  artifactAccess?: EmbeddedArtifactAccess;
   /** Injectable for tests, matching the other TUI child-process helpers. */
   spawnProcess?: EmbeddedHostSpawn;
   /** Host stderr lines, for a log sink. Never written to the terminal. */
@@ -82,10 +85,12 @@ export class EmbeddedHostConnection implements AgentHostConnection {
     try {
       child = this.spawnProcess(this.options.command, this.options.args ?? [], {
         cwd: this.options.cwd,
-        env: this.options.env ?? process.env,
+        env: this.options.artifactAccess?.prepare(this.options.env ?? process.env)
+          ?? this.options.env ?? process.env,
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch (error) {
+      this.options.artifactAccess?.close();
       this.handlers.onError(describeStartupError(this.options, error));
       this.handlers.onClose();
       return;
@@ -254,6 +259,7 @@ export class EmbeddedHostConnection implements AgentHostConnection {
     this.detachChildListeners?.();
     this.detachChildListeners = null;
     this.child = null;
+    this.options.artifactAccess?.close();
     this.opened = false;
     this.stdoutBuffer = '';
     this.stderrBuffer = '';

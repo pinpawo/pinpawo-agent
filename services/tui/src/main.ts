@@ -11,12 +11,17 @@ import {
   formatAttachmentStrip,
   removeLastAttachment,
 } from './attachments/attachmentModel';
+import { ArtifactPicker } from './attachments/artifactPicker';
+import { collectTimelineArtifacts } from './attachments/artifactLinks';
+import { downloadArtifact, revealDownloadedArtifact } from './attachments/artifactDownload';
 import { handleAttachmentPasteEvent } from './attachments/attachmentPaste';
 import { createEmbeddedHostConnectionFactory } from './client/embeddedHostConnection';
+import { EmbeddedArtifactAccess } from './client/embeddedArtifactAccess';
 import { createEmbeddedHostDiagnosticsSink } from './client/embeddedHostDiagnostics';
 import {
   createLocalHostConnectionFactory,
   readWirePort,
+  readWireToken,
 } from './client/localHostConnection';
 import { parseTuiLaunchOptions } from './cli/launchOptions';
 import { resolveComposerIntent } from './commands/composerIntent';
@@ -179,6 +184,7 @@ if (launchOptions.showVersion) {
 
 const agentSession = launchOptions.agentSession;
 const embeddedHost = launchOptions.embeddedHost;
+const embeddedArtifactAccess = new EmbeddedArtifactAccess();
 /** Host stderr goes to a log file; the terminal belongs to OpenTUI. */
 const embeddedHostDiagnostics = createEmbeddedHostDiagnosticsSink();
 // `--server-port` selects a running Host directly; `LOCAL_SERVER_PORT` only
@@ -255,6 +261,10 @@ const modelPickerView = new ModelPickerView(renderer);
 const commandOverlayView = new CommandOverlayView(renderer);
 const fileMentionView = new FileMentionView(renderer);
 const noticeOverlayView = new NoticeOverlayView(renderer);
+const artifactPicker = new ArtifactPicker(renderer, item => {
+  composer.focus();
+  void downloadAttachment(item.uri);
+});
 
 let localNotice: string | null = null;
 let pendingComposerNotice: string | null = null;
@@ -291,6 +301,7 @@ const connectionFactory = launchOptions.useDemoConnection
         args: embeddedHost.args,
         cwd: process.cwd(),
         onDiagnostics: embeddedHostDiagnostics,
+        artifactAccess: embeddedArtifactAccess,
       })
     : createLocalHostConnectionFactory({
         port,
@@ -431,6 +442,7 @@ root.add(sessionPickerView.frame);
 root.add(policyPickerView.frame);
 root.add(modelPickerView.frame);
 root.add(noticeOverlayView.frame);
+root.add(artifactPicker.frame);
 root.add(approvalView.frame);
 renderer.root.add(root);
 if (smoke.command || demo.command) {
@@ -480,11 +492,20 @@ const unsubscribe = controller.subscribe((state) => {
   if (!terminalHandoffOpen) {
     timeline.render(state.session);
   }
+  if (approvalController.getState().phase !== 'closed') artifactPicker.close();
   refreshStatus();
   qaLifecycle.handleState(state);
 });
 renderer.keyInput.on('keypress', (key) => {
   const approval = approvalController.getState();
+  if (artifactPicker.open && approval.phase !== 'closed') artifactPicker.close();
+  if (artifactPicker.open) {
+    key.preventDefault();
+    key.stopPropagation();
+    artifactPicker.handleKey(key.ctrl && key.name === 'c' ? 'escape' : key.name);
+    if (!artifactPicker.open) composer.focus();
+    return;
+  }
   if (key.ctrl && !key.shift && key.name === 'c') {
     key.preventDefault();
     key.stopPropagation();
@@ -662,6 +683,11 @@ renderer.keyInput.on('keypress', (key) => {
   }
 });
 renderer.keyInput.on('paste', (event) => {
+  if (artifactPicker.open) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
   syncComposerInputOverlays();
   const owner = currentInteractionOwner(
     approvalController.getState(),
@@ -675,6 +701,7 @@ renderer.keyInput.on('paste', (event) => {
   releaseStickyComposerNotice();
 });
 renderer.on('resize', (width) => {
+  if (artifactPicker.open) artifactPicker.render();
   syncComposerLayout();
   refreshLive();
   refreshSessionPicker();
@@ -690,6 +717,7 @@ renderer.on('resize', (width) => {
   scheduleTimelineResizeReplay(width);
 });
 renderer.on('destroy', () => {
+  artifactPicker.close();
   liveActivityController.destroy();
   overlayLoadingController.destroy();
   interruptPendingNoticeController.destroy();
@@ -1702,6 +1730,14 @@ function submitComposerInput(input = composer.plainText) {
     case 'open-editor':
       openExternalEditor(intent.text);
       return;
+    case 'open-attachments': {
+      clearComposerPreservingNotice();
+      const items = collectTimelineArtifacts(controller.getState().session.timeline);
+      if (!items.length) { localNotice = 'No attachments in the loaded conversation.'; refreshStatus(); return; }
+      composer.blur();
+      artifactPicker.show(items);
+      return;
+    }
     case 'copy-latest-reply':
       clearComposerPreservingNotice();
       copyLatestAssistantReply();
@@ -1727,6 +1763,40 @@ function submitComposerInput(input = composer.plainText) {
     case 'submit-chat':
       submitChatInput(intent.text);
   }
+}
+
+let attachmentDownloadPending = false;
+
+async function downloadAttachment(uri: string) {
+  if (attachmentDownloadPending) {
+    showErrorNotice('Wait for the current attachment download.');
+    return;
+  }
+  const token = !embeddedHost && !launchOptions.useDemoConnection ? readWireToken() : null;
+  const endpoint = embeddedHost ? embeddedArtifactAccess.read() : token ? { port, token } : undefined;
+  if (!endpoint) {
+    showErrorNotice('This Host has not supplied an attachment endpoint.');
+    return;
+  }
+  attachmentDownloadPending = true;
+  localNotice = 'Downloading attachment…';
+  refreshStatus();
+  let path: string;
+  try {
+    path = await downloadArtifact(endpoint, uri);
+  } catch (error) {
+    showErrorNotice(errorMessage(error));
+    return;
+  } finally {
+    attachmentDownloadPending = false;
+  }
+  try {
+    await revealDownloadedArtifact(path);
+    localNotice = `Downloaded: ${path}`;
+  } catch {
+    localNotice = `Downloaded: ${path} · file manager unavailable`;
+  }
+  refreshStatus();
 }
 
 function copyLatestAssistantReply() {

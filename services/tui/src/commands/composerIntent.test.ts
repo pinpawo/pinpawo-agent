@@ -78,3 +78,12 @@ test('composer intent treats the removed continuation command as unknown', () =>
     message: 'unknown command: /continue keep the exact patch · use /help',
   });
 });
+
+test('attachments opens the structured picker without accepting a pasted URI', () => {
+  assert.deepEqual(resolveComposerIntent({ text: '/attachments', attachmentCount: 0, mode: 'chat' }), {
+    type: 'open-attachments',
+  });
+  assert.deepEqual(resolveComposerIntent({ text: '/attachments artifact://workspace/session/id/report.txt', attachmentCount: 0, mode: 'chat' }), {
+    type: 'notice', message: 'usage: /attachments',
+  });
+});

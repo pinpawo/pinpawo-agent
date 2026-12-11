@@ -10,7 +10,7 @@ import {
 } from '../terminal/commandLine';
 import { formatTimelineEntry } from '../timeline/timelineModel';
 import { buildOperationDetailText } from '../timeline/operationDisplay';
-import { buildMessageDisplayLines, isToolCallMessageEntry } from '../timeline/messageDisplay';
+import { buildMessageDisplayLines } from '../timeline/messageDisplay';
 import { tuiText } from '../i18n/text';
 
 export type TranscriptPagerSpawn = (
@@ -102,8 +102,8 @@ export function formatTranscriptPagerText(session: AgentSession) {
     lines.push(
       sanitizePagerText(entry.type === 'operation'
         ? buildOperationDetailText(entry)
-        : isToolCallMessageEntry(entry)
-          ? buildMessageDisplayLines(entry, { toolCallDetail: true }).map(line => line.text).join('\n')
+        : entry.type === 'message'
+          ? buildMessageDisplayLines(entry, { toolCallDetail: true, artifactDetails: true }).map(line => line.text).join('\n')
           : formatTimelineEntry(entry)),
       '',
     );

@@ -62,7 +62,7 @@ type Deliverable = { uri: string; title?: string };
 
 1. 浏览器、Office 等工具在生成文件时保存文件，在正常工具结果中提供本地路径。
 2. Capability 子代理模型根据用户目标、业务需求和工具输出，选择需要交付的文件，调用 `publish_artifact(path, title?)`。
-3. `publish_artifact` 校验文件并保存快照，成功后返回 `ArtifactRef`，同时将 `uri` 和可选 `title` 写入 artifacts 的 `publishedRefs` state。
+3. `publish_artifact` 校验文件并保存快照，成功后返回 `ArtifactRef`，同时将 `uri` 和可选 `title` 写入 artifacts 的 `publishedRefs` state。用户可见消息只在 `deliverables` 携带内部引用；正文用文件名或标题说明交付。
 4. artifacts Toolkit 通过原生 reducer 累计发布引用，按 `uri` 去重，并由自己的 `getResult(state)` 返回 `{ deliverables }`。核心汇总本次所选 Toolkit 的公共结果，沿 Capability 返回出口写入执行记录。
 5. 执行记录保存委派状态、文字交付和已汇总的引用：`{ status, delivery: { text }, deliverables }`。
 6. Supervisor 根据用户目标和实际结果验收，Entry 与 Supervisor 按既有回复流程生成最终回复。
@@ -133,7 +133,7 @@ type ArtifactSourceReader = (input: { path: string; workdir: string | null }) =>
 
 | 工具 | 作用 | 审核 |
 |---|---|---|
-| `publish_artifact(path, title?)` | 经 source reader 读取本地文件，保存快照，返回 `ArtifactRef` 成功回执及 Markdown 链接 | 免审 |
+| `publish_artifact(path, title?)` | 经 source reader 读取本地文件，保存快照，返回结构化 `ArtifactRef` 成功回执 | 免审 |
 | `list_artifacts()` | 列出当前 session 发布的 artifacts | 免审 |
 | `download_artifact(uri, path?)` | 将引用下载到本地，默认保存到 session 临时目录，返回本地路径 | 免审 |
 

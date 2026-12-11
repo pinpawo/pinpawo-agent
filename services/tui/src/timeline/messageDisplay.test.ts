@@ -51,7 +51,7 @@ test('declared deliverables are visible when the reply prose omits links', () =>
     { uri: 'https://github.com/pinpawo/pinpawo-agent/pull/1' },
   ] })), [
     { text: '| Done.', tone: 'assistant' },
-    { text: '| Report: artifact://workspace/thread/id/report.md', tone: 'assistant' },
+    { text: '| Attachments (1): Report · /attachments', tone: 'muted' },
     { text: '| https://github.com/pinpawo/pinpawo-agent/pull/1', tone: 'assistant' },
   ]);
 });

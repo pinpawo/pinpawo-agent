@@ -1,4 +1,5 @@
 import type { AgentMessageEntry, AgentMessageToolCall, AgentTimelineEntry } from '@pinpawo/agent-session';
+import { collectMessageArtifacts, isArtifactLink } from '../attachments/artifactLinks';
 import { normalizeAssistantMessageMarkdown } from '../text/messageMarkdown';
 import { formatSubagentProtocolMessage } from './subagentProtocolDisplay';
 import { truncateTerminalLine } from '../text/terminalText';
@@ -22,7 +23,7 @@ export type MessageDisplayLine = {
 
 export function buildMessageDisplayLines(
   entry: AgentMessageEntry,
-  options: { toolCallDetail?: boolean } = {},
+  options: { toolCallDetail?: boolean; artifactDetails?: boolean } = {},
 ): MessageDisplayLine[] {
   const timestamp = entry.updatedAt ?? entry.createdAt;
   const timestampLabel = timestamp
@@ -46,7 +47,7 @@ export function buildMessageDisplayLines(
           text: `  ${line}`,
           tone: 'user' as const,
         })),
-        ...buildDeliverableDisplayLines(entry, 'user'),
+        ...buildDeliverableDisplayLines(entry, 'user', options.artifactDetails),
       ];
     case 'assistant':
       return [
@@ -59,19 +60,29 @@ export function buildMessageDisplayLines(
           tone: 'assistant' as const,
         })) : []),
         ...(options.toolCallDetail ? buildToolCallDetailLines(entry) : buildToolCallDisplayLines(entry)),
-        ...buildDeliverableDisplayLines(entry),
+        ...buildDeliverableDisplayLines(entry, 'assistant', options.artifactDetails),
       ];
     case 'subagent':
       return [];
   }
 }
 
-/** Stable references remain usable in embedded stdio sessions without an HTTP listener. */
-export function buildDeliverableDisplayLines(entry: AgentMessageEntry, tone: MessageDisplayTone = 'assistant'): MessageDisplayLine[] {
-  return (entry.deliverables ?? []).map(item => ({
-    text: `${tone === 'user' ? '  ' : '| '}${item.title ? `${item.title}: ` : ''}${item.uri}`,
-    tone,
-  }));
+/** Artifact references belong to the local attachment picker, not to the terminal URL bar. */
+export function buildDeliverableDisplayLines(entry: AgentMessageEntry, tone: MessageDisplayTone = 'assistant', artifactDetails = false): MessageDisplayLine[] {
+  const prefix = tone === 'user' ? '  ' : '| ';
+  const artifacts = entry.status === 'completed' ? collectMessageArtifacts(entry) : [];
+  const labels = artifacts.slice(0, 3).map(item => item.label);
+  const label = labels.length ? `: ${labels.join(' · ')}` : '';
+  return [
+    ...(artifactDetails ? artifacts.map(({ label, uri }) => ({ text: `${prefix}${label}: ${uri}`, tone })) : artifacts.length ? [{
+      text: `${prefix}Attachments (${artifacts.length})${label} · /attachments`,
+      tone: 'muted' as const,
+    }] : []),
+    ...(entry.deliverables ?? []).filter(item => !isArtifactLink(item.uri)).map(item => ({
+      text: `${prefix}${item.title ? `${item.title}: ` : ''}${item.uri}`,
+      tone,
+    })),
+  ];
 }
 
 /**

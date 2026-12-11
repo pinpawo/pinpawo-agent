@@ -197,24 +197,6 @@ test('declared references render with the completed rich reply when prose omits 
   }
 });
 
-test('reference-style artifact links render as one attachment action', async () => {
-  const setup = await createTimelineRenderer(80);
-  const timeline = new TimelineScrollback(setup.renderer);
-  try {
-    const uri = 'artifact://workspace/thread/id/report.md';
-    const entry = assistantMessage(`[Quarterly report][result]\n\n[result]: ${uri}`, 'completed');
-    timeline.render(session([entry]));
-    const text = setup.cellOutput.takeText();
-    assert.match(text, /Quarterly report/);
-    assert.match(text, /Attachments \(1\).*\/attachments/);
-    assert.doesNotMatch(text, /artifact:\/\//);
-    assert.equal(entry.text, `[Quarterly report][result]\n\n[result]: ${uri}`);
-  } finally {
-    timeline.destroy();
-    setup.renderer.destroy();
-  }
-});
-
 test('assistant tables preserve borders around empty cells', async () => {
   const setup = await createTimelineRenderer(48);
   const timeline = new TimelineScrollback(setup.renderer);

@@ -12,7 +12,7 @@ import {
   removeLastAttachment,
 } from './attachments/attachmentModel';
 import { ArtifactPicker } from './attachments/artifactPicker';
-import { collectTimelineArtifacts, isArtifactLink } from './attachments/artifactLinks';
+import { collectTimelineArtifacts } from './attachments/artifactLinks';
 import { downloadArtifact, revealDownloadedArtifact } from './attachments/artifactDownload';
 import { handleAttachmentPasteEvent } from './attachments/attachmentPaste';
 import { createEmbeddedHostConnectionFactory } from './client/embeddedHostConnection';
@@ -1732,11 +1732,6 @@ function submitComposerInput(input = composer.plainText) {
       return;
     case 'open-attachments': {
       clearComposerPreservingNotice();
-      if (intent.uri) {
-        if (isArtifactLink(intent.uri)) void downloadAttachment(intent.uri);
-        else showErrorNotice('Use /attachments followed by a valid artifact:// reference.');
-        return;
-      }
       const items = collectTimelineArtifacts(controller.getState().session.timeline);
       if (!items.length) { localNotice = 'No attachments in the loaded conversation.'; refreshStatus(); return; }
       composer.blur();

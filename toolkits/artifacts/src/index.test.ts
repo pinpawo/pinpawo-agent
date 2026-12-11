@@ -83,7 +83,7 @@ test('publishing snapshots a local file, records its successful receipt, and lis
   assert.deepEqual(f.toolkit.getResult!(update), { deliverables: [{ uri: ref.uri, title: 'Report' }] });
   assert.deepEqual(update.messages[0].artifact, { ...ref, title: 'Report' });
   assert.equal(update.messages[0].tool_call_id, 'publish:report.txt');
-  assert.ok(String(update.messages[0].content).includes(`[Report](${ref.uri})`));
+  assert.deepEqual(JSON.parse(String(update.messages[0].content)), { ...ref, title: 'Report' });
   assert.deepEqual(f.reads, [{ path: 'report.txt', workdir: '/work' }]);
   f.setSource('changed after publication');
   assert.equal(f.snapshots.get(ref.uri)?.text, 'snapshot');

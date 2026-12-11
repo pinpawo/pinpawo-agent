@@ -442,5 +442,5 @@ checks size and, when supplied, the published checksum, then reveals the file
 without executing it. The embedded launcher discovers a private loopback endpoint
 on startup; the Agent Session wire and stored references are unchanged.
 The embedded launcher supplies `PINPAWO_HOST_ENDPOINT_FILE` automatically as
-a private path unique to the Host instance. It is not a user setting. Use PageUp or `/transcript` to copy the full reference, then
-`/attachments artifact://…` to download that specific reference.
+a private path unique to the Host instance. It is not a user setting.
+The picker lists only structured message deliverables, not links in the message body.

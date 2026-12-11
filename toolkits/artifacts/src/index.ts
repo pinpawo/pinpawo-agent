@@ -37,10 +37,6 @@ function executionContext(config: unknown) {
   return { threadId: agentSessionId, workdir };
 }
 
-function markdownLabel(label: string) {
-  return label.replace(/[\r\n]+/g, ' ').replace(/[\\\[\]]/g, '\\$&');
-}
-
 export function createArtifactsToolkit(deps: ArtifactsToolkitDependencies): AgentToolkit {
   const publish = tool(async ({ path, title }, config: ToolRuntime) => {
     const { threadId, workdir } = executionContext(config);
@@ -57,7 +53,7 @@ export function createArtifactsToolkit(deps: ArtifactsToolkitDependencies): Agen
       publishedRefs,
       messages: [new ToolMessage({
         name: 'publish_artifact', tool_call_id: config.toolCall?.id ?? config.toolCallId,
-        content: `${JSON.stringify(ref)}\n[${markdownLabel(ref.title ?? ref.name)}](${ref.uri})`,
+        content: JSON.stringify(ref),
         artifact: ref,
       })],
     } });
@@ -117,7 +113,7 @@ export function createArtifactsToolkit(deps: ArtifactsToolkitDependencies): Agen
     ],
     instructions: [
       'When you create a file or a tool returns a local file path, decide whether the task requires handing that file to the requester. Publish the files selected for delivery with publish_artifact.',
-      'Publishing saves a file snapshot and returns a stable artifact:// reference. Use the returned references when handing over files.',
+      'Published files are attached automatically through deliverables. In your result, refer to attached files by title or filename; keep artifact:// references out of message text.',
       'Use list_artifacts to find this session’s published snapshots. Shared artifact:// references from other sessions can be downloaded when needed.',
       'Download a reference when you need its file, then read the returned local path with existing file tools. The single-file publication limit is 100 MB.',
       'Use links returned by other tools according to their source contract.',

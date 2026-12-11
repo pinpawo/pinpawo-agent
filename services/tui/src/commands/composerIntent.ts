@@ -16,7 +16,7 @@ export type ComposerIntent =
   | { type: 'export-transcript'; path?: string }
   | { type: 'open-editor'; text: string }
   | { type: 'copy-latest-reply' }
-  | { type: 'open-attachments'; uri?: string }
+  | { type: 'open-attachments' }
   | { type: 'enter-chat' }
   | { type: 'start-new-session' }
   | { type: 'submit-chat'; text: string };
@@ -70,7 +70,9 @@ export function resolveComposerIntent(input: {
         ? { type: 'notice', message: 'usage: /copy' }
         : { type: 'copy-latest-reply' };
     case 'attachments':
-      return { type: 'open-attachments', ...(parsed.args && { uri: parsed.args }) };
+      return parsed.args
+        ? { type: 'notice', message: 'usage: /attachments' }
+        : { type: 'open-attachments' };
     case 'chat':
       return { type: 'enter-chat' };
     case 'new':

@@ -1,5 +1,5 @@
 import type { AgentMessageEntry, AgentMessageToolCall, AgentTimelineEntry } from '@pinpawo/agent-session';
-import { collectMessageArtifacts, hideInlineArtifactUris, inlineArtifactUris, isArtifactLink } from '../attachments/artifactLinks';
+import { collectMessageArtifacts, isArtifactLink } from '../attachments/artifactLinks';
 import { normalizeAssistantMessageMarkdown } from '../text/messageMarkdown';
 import { formatSubagentProtocolMessage } from './subagentProtocolDisplay';
 import { truncateTerminalLine } from '../text/terminalText';
@@ -54,7 +54,7 @@ export function buildMessageDisplayLines(
         // Only the user's own messages carry a timestamp: it marks each turn
         // the user started, and everything after it belongs to that turn.
         ...(entry.text.trim() || !entry.toolCalls?.length ? logicalLines(
-          normalizeAssistantMessageMarkdown(hideInlineArtifactUris(entry.text)),
+          normalizeAssistantMessageMarkdown(entry.text),
         ).map((line) => ({
           text: `| ${line}`,
           tone: 'assistant' as const,
@@ -71,9 +71,8 @@ export function buildMessageDisplayLines(
 export function buildDeliverableDisplayLines(entry: AgentMessageEntry, tone: MessageDisplayTone = 'assistant', artifactDetails = false): MessageDisplayLine[] {
   const prefix = tone === 'user' ? '  ' : '| ';
   const artifacts = entry.status === 'completed' ? collectMessageArtifacts(entry) : [];
-  const inline = artifacts.length ? inlineArtifactUris(entry.text) : null;
-  const extra = artifacts.filter(item => !inline?.has(item.uri)).map(item => item.label).slice(0, 3);
-  const label = extra.length ? `: ${extra.join(' · ')}` : '';
+  const labels = artifacts.slice(0, 3).map(item => item.label);
+  const label = labels.length ? `: ${labels.join(' · ')}` : '';
   return [
     ...(artifactDetails ? artifacts.map(({ label, uri }) => ({ text: `${prefix}${label}: ${uri}`, tone })) : artifacts.length ? [{
       text: `${prefix}Attachments (${artifacts.length})${label} · /attachments`,

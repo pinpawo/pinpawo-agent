@@ -78,7 +78,7 @@ const COMMANDS: readonly TuiCommandDefinition[] = [{
   description: 'Copy the latest completed assistant reply',
 }, {
   name: 'attachments',
-  usage: '/attachments [artifact://…]',
+  usage: '/attachments',
   description: 'Download a delivered attachment from the local Host',
 }, {
   name: 'refresh',

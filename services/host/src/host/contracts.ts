@@ -133,6 +133,15 @@ export interface ResidentPetDispatchService {
   onDispatchLifecycle(listener: (event: PetDispatchLifecycleEvent) => void): () => void;
   /** Accept one-way input for resident execution, which is observed through Agent Session. */
   dispatch(request: PetDispatchRequest): Promise<void>;
+  /**
+   * Hand a review answer to the Host. Resolves once the Host owns it, not
+   * when the review takes effect: the outcome (a resumed run, or an error)
+   * arrives on the session's observation under the same requestId. An answer
+   * the Host can already tell it will not run (the review is no longer
+   * current, or the Pet is running another turn) is refused here instead,
+   * with a `PetSessionReviewRefusedError`.
+   */
+  review(sessionId: string, request: PetSessionReviewRequest): Promise<void>;
   /** Request cancellation of a coordinator-started execution. A true receipt is not settlement. */
   stop(dispatchId: string): boolean;
   /** Admit at the tail and supersede exactly the named pending items in the same scope and Session. */
@@ -144,7 +153,7 @@ export interface ResidentPetDispatchService {
 
 /** The capabilities exposed to callers that only observe and submit, such as Studio. */
 export type PetDispatchPort = Pick<ResidentPetDispatchService,
-  'getQueueSnapshot' | 'onQueueChange' | 'onDispatchLifecycle' | 'dispatch' | 'readExecution'>;
+  'getQueueSnapshot' | 'onQueueChange' | 'onDispatchLifecycle' | 'dispatch' | 'readExecution'> & Partial<Pick<ResidentPetDispatchService, 'review'>>;
 
 export interface ResidentPet {
   readonly dispatch: ResidentPetDispatchService;
@@ -174,14 +183,6 @@ export type PetSessionReviewRequest = {
   value: { decisions: HumanReviewResponse[] };
 };
 
-/**
- * Exact-session observation, plus the one write it allows: answering that
- * session's current review.
- *
- * Nothing here selects, creates, or resumes a session, and observing claims
- * no interactive connection. A session is addressed by id and never falls
- * back to the active one.
- */
 /** How much of a session's timeline a read carries. */
 export type PetSessionReadOptions = {
   /** Only the newest entries; omitted, the whole timeline. */
@@ -191,6 +192,7 @@ export type PetSessionReadOptions = {
 export type PetSessionHistoryQuery = { before: string; limit: number };
 export type PetSessionHistoryPage = { entries: AgentTimelineEntry[]; omitted: number };
 
+/** Read-only; an explicit review targets the same Session through Dispatch. */
 export interface PetSessionPort {
   /** A bounded chronological slice strictly before an exact timeline entry. */
   history?(sessionId: string, query: PetSessionHistoryQuery): Promise<PetSessionHistoryPage>;
@@ -206,15 +208,6 @@ export interface PetSessionPort {
     listener: (message: AgentServerMessage) => void,
     options?: PetSessionReadOptions,
   ): Promise<() => void>;
-  /**
-   * Hand a review answer to the Host. Resolves once the Host owns it, not
-   * when the review takes effect: the outcome (a resumed run, or an error)
-   * arrives on the session's observation under the same requestId. An answer
-   * the Host can already tell it will not run (the review is no longer
-   * current, or the Pet is running another turn) is refused here instead,
-   * with a `PetSessionReviewRefusedError`.
-   */
-  review(sessionId: string, request: PetSessionReviewRequest): Promise<void>;
 }
 
 export interface ResidentPetHost {

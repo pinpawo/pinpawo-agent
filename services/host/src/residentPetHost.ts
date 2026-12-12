@@ -306,6 +306,9 @@ export async function createResidentPetRuntime(
     }
   };
   const runAgentTurn: typeof executeTurn = (input) => withPetExecutionIdentity(deps.petId, async () => {
+    // An injected runner can have effects immediately; only our adapter can
+    // attest that *its* initial read failed before invoking the graph.
+    if (executeTurn !== runAgentSessionTurn) input.onResumePreflightFailure = undefined;
     const invocation = readPetInvocationContext();
     if (!invocation?.sessionId || !invocation.scope) return executeTurn(input);
     const target = { sessionId: invocation.sessionId, scope: invocation.scope };
@@ -342,7 +345,16 @@ export async function createResidentPetRuntime(
     chatGraphService: graphService,
     tuiSessions: sessions,
     loadContext,
-    runAgentTurn: (input) => withoutPetInvocationContext(() => runAgentTurn(input)),
+    runAgentTurn: (input) => withoutPetInvocationContext(() => {
+      if (input.request.kind === 'user_message') {
+        input.setup.runOrigin = { kind: 'interactive', bind: runId => {
+          const session = sessions.findSessionByThread(deps.petId, input.setup.input.threadId);
+          if (!session) throw new Error('The interactive run has no Session.');
+          sessions.bindStandaloneRun(session.id, runId);
+        } };
+      }
+      return runAgentTurn(input);
+    }),
     runReviewTurn,
     // A session-bound origin publishes to its session; any other origin is a
     // turn of the active session.

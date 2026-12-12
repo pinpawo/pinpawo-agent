@@ -152,14 +152,16 @@ test('idle-only dispatch refuses the bound session waiting for review even while
 });
 
 async function fixture(run: (turn: AgentSessionTurnOptions) => Promise<AgentSessionTurnResult>, hooks: {
+  directory?: string;
+  checkpoint?: { runId: string; reviews: Map<string, ReturnType<typeof buildReviewSpec>> };
   beforeContextLoad?: () => Promise<void>;
   beforeReadState?: (threadId: string) => Promise<void>;
   beforeSettleAbort?: (threadId: string) => Promise<void>;
   resolveInvocationContext?: CreateResidentPetRuntimeOptions['resolveInvocationContext'];
 } = {}) {
-  const directory = await mkdtemp(join(tmpdir(), 'pet-incoming-'));
+  const directory = hooks.directory ?? await mkdtemp(join(tmpdir(), 'pet-incoming-'));
   const runtimeConfig = buildHostRuntimeConfig(directory);
-  const reviews = new Map<string, ReturnType<typeof buildReviewSpec>>();
+  const reviews = hooks.checkpoint?.reviews ?? new Map<string, ReturnType<typeof buildReviewSpec>>();
   const pending = (threadId: string) => reviews.has(threadId) ? {
     interruptId: 'review-interrupt', payload: { kind: 'human_review' as const, reviews: [reviews.get(threadId)!] },
   } : null;
@@ -175,7 +177,7 @@ async function fixture(run: (turn: AgentSessionTurnOptions) => Promise<AgentSess
     graphService: {
       readThreadState: async ({ input }: AgentSessionTurnOptions['setup']) => {
         await hooks.beforeReadState?.(input.threadId!);
-        return { messages: [], pendingInterrupt: pending(input.threadId!), acceptsResume: reviews.has(input.threadId!), currentPlan: null };
+        return { runId: hooks.checkpoint?.runId, messages: [], pendingInterrupt: pending(input.threadId!), acceptsResume: reviews.has(input.threadId!), currentPlan: null };
       },
       settleAbortedRun: async ({ input }: AgentSessionTurnOptions['setup']) => {
         await hooks.beforeSettleAbort?.(input.threadId!);
@@ -299,7 +301,7 @@ test('immediate input during review settlement cannot cancel a later human appro
     releaseSettlement.resolve();
     await waitFor(() => h.events.some(event => event.dispatchId === 'first' && event.state === 'waiting'));
     await waitFor(() => h.context.activeRuns.read() === null);
-    await h.sessions.review(sessionId, { requestId: 'human-approval', interruptId: 'review-interrupt',
+    await h.resident.dispatch.review(sessionId, { requestId: 'human-approval', interruptId: 'review-interrupt',
       value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] } });
     await waitFor(() => resumed);
     assert.equal(resumed, true, 'the incoming input must not leave a cancellation flag for the review resume');
@@ -417,7 +419,7 @@ test('an immediate interruption that races with native review preserves approval
     assert.equal(h.context.sessions.getSession('worker', sessionId)?.pendingDispatch?.interruptId, 'review-interrupt');
     assert.ok(!h.events.some(event => event.dispatchId === 'next' && event.state === 'running'));
     await waitFor(() => h.context.activeRuns.read() === null);
-    await h.sessions.review(sessionId, { requestId: 'human-approval', interruptId: 'review-interrupt',
+    await h.resident.dispatch.review(sessionId, { requestId: 'human-approval', interruptId: 'review-interrupt',
       value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] } });
     await resumeStarted.promise;
     const active = h.resident.dispatch.readExecution({ sessionId, scope });
@@ -473,7 +475,7 @@ test('Studio and TUI share one Review admission while ordinary work remains queu
     await waitFor(() => resumes === 1 || messages.some(message => message.type === 'event' && message.event.type === 'error' && message.event.requestId === 'tui-answer'));
     assert.equal(resumes, 1, JSON.stringify(messages));
 
-    await assert.rejects(h.sessions.review(sessionId, { ...answer, requestId: 'studio-duplicate' }), { code: 'session_busy' });
+    await assert.rejects(h.resident.dispatch.review(sessionId, { ...answer, requestId: 'studio-duplicate' }), { code: 'session_busy' });
     await h.interaction.handle(peer, { ...answer, type: 'interrupt.resume', requestId: 'tui-duplicate' });
     assert.ok(messages.some(message => message.type === 'event' && message.event.type === 'error' && message.event.requestId === 'tui-duplicate'));
     const snapshot = h.resident.dispatch.readExecution({ sessionId, scope });
@@ -523,7 +525,7 @@ test('Session and model listings neither occupy the dispatch gate nor block a Re
     const models = h.interaction.request({ type: 'model.list', requestId: 'models', sessionId });
     await waitFor(() => readsToBlock === 0);
     assert.equal(h.resident.dispatch.getQueueSnapshot().queuedConversations, 0);
-    await h.sessions.review(sessionId, { interruptId: 'review-interrupt', requestId: 'approve',
+    await h.resident.dispatch.review(sessionId, { interruptId: 'review-interrupt', requestId: 'approve',
       value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] } });
     await waitFor(() => h.events.some(event => event.resumesDispatchId === 'original' && event.state === 'completed'));
     assert.ok(!messages.some(message => message.type === 'session.list.result' || message.type === 'model.list.result'));
@@ -1166,4 +1168,112 @@ test('concurrent submissions of a dispatch ID admit it only once across context 
     await waitFor(() => h.events.some(event => event.dispatchId === 'same' && event.state === 'completed'));
     assert.deepEqual(turns, ['winner']);
   } finally { release.resolve(); await h.close(); }
+});
+
+
+const approval = { interruptId: 'review-interrupt',
+  value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] } };
+
+function reviewGraph() {
+  const checkpoint = { runId: 'R1', reviews: new Map<string, ReturnType<typeof buildReviewSpec>>() };
+  let started = 0, resumed = 0;
+  const run = async (turn: AgentSessionTurnOptions): Promise<AgentSessionTurnResult> => {
+    const threadId = turn.setup.input.threadId!;
+    if (turn.request.kind === 'resume') {
+      resumed++;
+      checkpoint.reviews.delete(threadId);
+      return reply(turn, 'approved');
+    }
+    turn.setup.runOrigin!.bind(checkpoint.runId);
+    started++;
+    const spec = buildReviewSpec({ id: 'approval', view: { kind: 'plain', body: 'Approve?' },
+      options: [{ id: 'approve', label: 'Approve', decision: { type: 'approve' } }] });
+    checkpoint.reviews.set(threadId, spec);
+    return { status: 'waiting', pendingInterrupt: { interruptId: approval.interruptId,
+      payload: { kind: 'human_review', reviews: [spec] } } };
+  };
+  return { run, checkpoint, calls: () => [started, resumed] };
+}
+
+test('no execution if Dispatch cannot durably bind the native run before its first pause', async t => {
+  const graph = reviewGraph();
+  const h = await fixture(graph.run, graph);
+  try {
+    t.mock.method(h.context.sessions, 'setPendingDispatch', () => { throw new Error('Registry unavailable'); });
+    await h.resident.dispatch.dispatch(head);
+    await waitFor(() => h.events.some(event => event.state === 'failed'));
+    assert.deepEqual(graph.calls(), [0, 0]);
+    assert.equal(h.context.sessions.getSession('worker', sessionId)?.pendingDispatch, undefined);
+  } finally { await h.close(); }
+});
+
+test('lost pause refinement across restart uses the exact run, original scope and message; never a nearby run', async t => {
+  const graph = reviewGraph();
+  const directory = await mkdtemp(join(tmpdir(), 'pet-owner-'));
+  let h = await fixture(graph.run, { ...graph, directory });
+  try {
+    const persist = h.context.sessions.setPendingDispatch.bind(h.context.sessions);
+    t.mock.method(h.context.sessions, 'setPendingDispatch', (...[id, value]: Parameters<typeof persist>) => {
+      if (value?.interruptId) throw new Error('Lost the write after native pause');
+      return persist(id, value);
+    });
+    await h.resident.dispatch.dispatch(head);
+    await waitFor(() => h.events.some(event => event.state === 'waiting'));
+    assert.ok(!h.events.some(event => event.state === 'failed'));
+    await h.resident.close();
+    h = await fixture(graph.run, { ...graph, directory });
+    const restored = h.context.sessions.getSession('worker', sessionId)!;
+    assert.equal(restored.pendingDispatch?.interruptId, undefined);
+    assert.equal(restored.pendingDispatch?.runId, 'R1');
+    graph.checkpoint.runId = 'R2';
+    await assert.rejects(h.resident.dispatch.review(sessionId, { ...approval, requestId: 'wrong-run' }), { code: 'review_closed' });
+    assert.equal((await h.sessions.snapshot(sessionId)).session.reviewSubmission, undefined);
+    assert.equal(h.events.length, 0);
+    assert.deepEqual(graph.calls(), [1, 0]);
+    graph.checkpoint.runId = 'R1';
+    await h.resident.dispatch.review(sessionId, { ...approval, requestId: 'right-run' });
+    await waitFor(() => h.events.some(event => event.state === 'completed'));
+    assert.deepEqual(h.events.map(event => event.state), ['running', 'message', 'completed']);
+    assert.ok(h.events.every(event => event.resumesDispatchId === 'head' && event.sessionId === sessionId
+      && event.scope?.id === scope.id && event.sourceMessageId === head.origin.id));
+    assert.deepEqual(graph.calls(), [1, 1]);
+    assert.equal(h.context.sessions.getSession('worker', sessionId)?.pendingDispatch, undefined);
+  } finally { await h.close(); }
+});
+
+test('Studio cannot resume a standalone interactive run; TUI can only resume its own proven run', async () => {
+  const graph = reviewGraph();
+  const h = await fixture(graph.run, graph);
+  try {
+    await h.interaction.request({ type: 'chat_request', requestId: 'tui', message: 'Inspect' });
+    await waitFor(() => graph.calls()[0] === 1 && !h.context.activeRuns.read());
+    const id = h.context.sessions.getActiveSessionId('worker');
+    await assert.rejects(h.resident.dispatch.review(id, { ...approval, requestId: 'studio' }), { code: 'review_closed' });
+    assert.deepEqual(graph.calls(), [1, 0]);
+    await h.interaction.request({ type: 'interrupt.resume', ...approval, requestId: 'tui-answer' });
+    await waitFor(() => graph.calls()[1] === 1);
+    assert.deepEqual(h.events, []);
+  } finally { await h.close(); }
+});
+
+test('an unowned pause cannot be answered via Studio or by selecting the Session in TUI', async () => {
+  const graph = reviewGraph();
+  const h = await fixture(graph.run, graph);
+  try {
+    await h.resident.dispatch.dispatch(head);
+    await waitFor(() => h.events.some(event => event.state === 'waiting') && !h.context.activeRuns.read());
+    h.context.sessions.setPendingDispatch(sessionId, null);
+    await assert.rejects(h.resident.dispatch.review(sessionId, { ...approval, requestId: 'studio' }), { code: 'review_closed' });
+    await h.interaction.request({ type: 'session.resume', requestId: 'select', sessionId });
+    const errors: string[] = [];
+    const detach = h.interaction.subscribe(m => {
+      if (m.type === 'event' && m.event.type === 'error') errors.push(m.event.requestId);
+    });
+    try {
+      await h.interaction.request({ type: 'interrupt.resume', ...approval, requestId: 'tui-unknown' });
+      assert.deepEqual(errors, ['tui-unknown']);
+    } finally { detach(); }
+    assert.deepEqual(graph.calls(), [1, 0]);
+    assert.equal(h.context.sessions.getSession('worker', sessionId)?.reviewSubmission, undefined);
+  } finally { await h.close(); }
 });

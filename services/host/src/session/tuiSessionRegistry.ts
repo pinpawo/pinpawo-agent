@@ -18,7 +18,9 @@ export type TuiSessionRecord = {
   messageCount: number;
   createdAt: string;
   updatedAt: string;
-  /** The dispatch waiting on this session's pending interrupt, if one is. */
+  /** Positive proof of an interactive root, never inferred from an absent Dispatch. */
+  standaloneRunId?: string;
+  /** Original Dispatch context bound before invoking the native graph. */
   pendingDispatch?: TuiSessionPendingDispatch;
   /** One restart-safe receipt per Session. Never persist the supplied decisions. */
   reviewSubmission?: ReviewSubmission;
@@ -29,8 +31,10 @@ export type TuiSessionRecord = {
  * session keeps it beside its pending interrupt: resuming the same interrupt
  * continues the Session in the original scope under a new dispatch identity.
  */
-export type TuiSessionPendingDispatch = {
-  interruptId: string;
+export type TuiSessionPendingDispatch = (
+  | { runId: string; interruptId?: string }
+  | { runId?: never; interruptId: string }
+) & {
   dispatchId: string;
   request: string;
   scope?: PetInvocationScope;
@@ -261,7 +265,7 @@ export function setTuiSessionPendingDispatch(
 ) {
   const record = state.sessions[sessionId];
   if (!record) return null;
-  const { pendingDispatch: _previous, ...rest } = record;
+  const { pendingDispatch: _previous, standaloneRunId: _standalone, ...rest } = record;
   const next: TuiSessionRecord = pendingDispatch ? { ...rest, pendingDispatch } : rest;
   state.sessions[sessionId] = next;
   return next;
@@ -323,7 +327,10 @@ function parseSessionRecord(id: string, value: unknown): TuiSessionRecord | null
   const messageCount = readNonNegativeInteger(record.messageCount);
   const createdAt = readString(record.createdAt);
   const updatedAt = readString(record.updatedAt);
-  const pendingDispatch = readPendingDispatch(record.pendingDispatch);
+  const pendingDispatch = record.standaloneRunId === undefined ? readPendingDispatch(record.pendingDispatch) : null;
+  const standaloneRunId = readString(record.standaloneRunId);
+  // Never let an invalid or contradictory Dispatch record become standalone.
+  const standalone = record.pendingDispatch === undefined && standaloneRunId ? { standaloneRunId } : {};
   const reviewSubmission = record.reviewSubmission === undefined
     ? undefined
     : parseReviewSubmission(record.reviewSubmission);
@@ -358,7 +365,7 @@ function parseSessionRecord(id: string, value: unknown): TuiSessionRecord | null
     messageCount,
     createdAt,
     updatedAt,
-    ...(pendingDispatch ? { pendingDispatch } : {}),
+    ...(pendingDispatch ? { pendingDispatch } : standalone),
     ...(reviewSubmission ? { reviewSubmission } : {}),
   };
 }
@@ -366,13 +373,15 @@ function parseSessionRecord(id: string, value: unknown): TuiSessionRecord | null
 function readPendingDispatch(value: unknown): TuiSessionPendingDispatch | null {
   const record = readRecord(value);
   if (!record) return null;
+  const runId = readString(record.runId);
   const interruptId = readString(record.interruptId);
   const dispatchId = readString(record.dispatchId);
   const request = readString(record.request);
   const scope = record.scope === undefined ? undefined : readRecord(record.scope);
   const namespace = readString(scope?.namespace);
   const scopeId = readString(scope?.id);
-  if (!interruptId || !dispatchId || request === null || scope === null
+  if ((!runId && !interruptId) || (record.runId !== undefined && !runId)
+    || (record.interruptId !== undefined && !interruptId) || !dispatchId || request === null || scope === null
     || (scope && (!namespace || !scopeId))) {
     return null;
   }
@@ -385,7 +394,7 @@ function readPendingDispatch(value: unknown): TuiSessionPendingDispatch | null {
     });
   } catch { return null; }
   return {
-    interruptId,
+    ...(runId ? { runId, ...(interruptId ? { interruptId } : {}) } : { interruptId: interruptId! }),
     dispatchId,
     request,
     ...(namespace && scopeId ? { scope: { namespace, id: scopeId } } : {}),

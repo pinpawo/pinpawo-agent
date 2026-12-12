@@ -7,14 +7,14 @@ import { AsyncLocalStorageProviderSingleton } from '@langchain/core/singletons';
 
 import type { AgentChannelSetup } from '../agent/agentChannel';
 import { projectPendingInterrupt } from '../conversation/pendingInterruptProjection';
-import { PetDispatchRefusedError, readPetDispatchMessage, type PetDispatchQueueEntry, type PetDispatchRequest, type ResidentPet } from './contracts';
+import { PetSessionNotFoundError, PetSessionReviewRefusedError, PetDispatchRefusedError, readPetDispatchMessage, type PetDispatchQueueEntry, type PetDispatchRequest, type ResidentPet } from './contracts';
 import {
   readResidentPetRuntimeContext,
   type ResidentPetRuntime,
 } from './runtimeContext';
 
 /**
- * The dispatch surface: one-way input, observed rather than steered.
+ * One resident authority for one-way inputs, scoped controls and review answers.
  *
  * A dispatch is another entry into the conversation's own turn pipeline. It
  * keeps only what is its own: admission into the Pet's queue, the session it
@@ -85,15 +85,35 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
       ...(target ? { sessionId: target.id } : {}),
     });
     const readTargetSetup = async () => sessions.buildSessionSetup(runtimeDeps.get(), await loadContext(petId), target!.id);
-    // Whoever resumes this review continues the dispatch; see attributeReviewDispatch.
+    const attribution = {
+      dispatchId, request, ...(scope ? { scope } : {}),
+      ...(origin?.namespace === 'channel' ? { sourceMessageId: origin.id } : {}),
+      ...invocationContext,
+    };
+    let binding: { sessionId: string; runId: string } | undefined;
+    const bind = (threadId: string | undefined, runId: string) => {
+      const session = target ?? sessions.findSessionByThread(petId, threadId);
+      if (!session || session.threadId !== threadId || !runId) throw new Error('Dispatch has no matching Session run.');
+      sessions.setPendingDispatch(session.id, { ...attribution, runId });
+      binding = { sessionId: session.id, runId };
+    };
     const suspend = (threadId: string | undefined, pending: PendingInterruptProjection) => {
       const session = target ?? sessions.findSessionByThread(petId, threadId);
       if (!session) throw new Error('A waiting dispatch has no session to resume from.');
-      sessions.setPendingDispatch(session.id, {
-        interruptId: pending.interruptId, dispatchId, request, ...(scope ? { scope } : {}),
-        ...(origin?.namespace === 'channel' ? { sourceMessageId: origin.id } : {}),
-        ...invocationContext,
-      });
+      // A crash before this optional refinement still leaves the exact native
+      // run bound. An adapter without a native binding must supply a precise pause.
+      try {
+        sessions.setPendingDispatch(session.id, {
+          ...attribution, ...(binding ? { runId: binding.runId } : {}), interruptId: pending.interruptId,
+        });
+      } catch (error) {
+        // A failed refinement must not suppress the Channel's review reminder
+        // when the durable binding already identifies this exact run.
+        const saved = sessions.getSession(petId, session.id)?.pendingDispatch;
+        if (!binding || binding.sessionId !== session.id || saved?.runId !== binding.runId
+          || saved.dispatchId !== dispatchId || saved.interruptId !== undefined) throw error;
+        console.warn('[resident-pet] Review pause could not be saved; retaining the original run binding.');
+      }
     };
 
     let executingRequestId: string | undefined;
@@ -150,7 +170,10 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
                 execution.setup = turn.setup;
                 return runAgentTurn({
                   ...turn,
-                  setup: withInvocationContext(turn.setup, invocationContext),
+                  setup: {
+                    ...withInvocationContext(turn.setup, invocationContext),
+                    runOrigin: { kind: 'dispatch', bind: runId => bind(turn.setup.input.threadId, runId) },
+                  },
                   emitEvent: (event) => {
                     // Dispatch observers follow the conversation whichever session is on screen.
                     const message = readPetDispatchMessage(event);
@@ -163,6 +186,7 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
           }, target?.id);
           executionEnded = true;
           const { outcome, error, pendingInterrupt, reply } = result;
+          if (binding && pendingInterrupt === null) sessions.setPendingDispatch(binding.sessionId, null);
           if (outcome === 'completed') {
             publishLifecycle({ dispatchId, request, requestId, state: 'completed', reply });
             return;
@@ -257,6 +281,39 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
       return () => dispatchLifecycleListeners.delete(listener);
     },
     dispatch: async request => { await submit(request); },
+    review: async (sessionId, request) => {
+      if (context.isClosing()) throw new Error('Resident Pet dispatch is closed.');
+      if (!context.sessions.getSession(runtime.petId, sessionId)) {
+        throw new PetSessionNotFoundError(sessionId);
+      }
+      const { completion } = await context.coordinator.submitReviewAnswer(async (admit) => {
+        const { peer, release } = context.openSessionPeer(sessionId);
+        try {
+          await context.localHandlers.resumeSessionInterrupt(peer, sessionId, {
+            type: 'interrupt.resume',
+            requestId: request.requestId,
+            interruptId: request.interruptId,
+            value: { decisions: request.value.decisions },
+          }, (error) => {
+            if (error) {
+              throw new PetSessionReviewRefusedError(
+                'review_closed',
+                error,
+              );
+            }
+            admit();
+          });
+        } finally {
+          release();
+        }
+      });
+      // Admission may now return 202; the outcome belongs on the stream.
+      void completion.catch((error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error('[resident-pet] session review failed:', message);
+        context.publishSessionEvent(sessionId, { type: 'error', requestId: request.requestId, message });
+      });
+    },
     stop: dispatchId => coordinator.stopDispatch(dispatchId),
     supersede: (request, options) => submit(request, { ...options, pendingDispatchIds: [...options.pendingDispatchIds] }),
   };

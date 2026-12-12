@@ -66,6 +66,7 @@ export type HostTurnOutcome =
 type ReviewAttempt = {
   admitted: boolean;
   enteredRunner: boolean;
+  runId?: string;
   terminal?: AgentRuntimeEvent;
 };
 
@@ -73,7 +74,7 @@ function reviewStatus(attempt: ReviewAttempt, interruptId: string, result?: Host
   if (result?.pendingInterrupt === undefined) return 'unknown';
   const same = result.pendingInterrupt?.interruptId === interruptId;
   // The old checkpoint can survive a side effect. Its presence alone never
-  // permits replay. Only a failure before invoking the runner is safe to retry.
+  // permits replay. Only proven pre-execution failures are safe to retry.
   if (!attempt.enteredRunner) return same ? 'retryable' : 'unknown';
   return same ? 'unknown' : 'consumed';
 }
@@ -83,6 +84,7 @@ export type RunReviewTurn = (
   session: ChatTurnTarget,
   request: Extract<ChatTurnRequest, { kind: 'resume' }>,
   run: (runner?: RunAgentSessionTurn) => Promise<HostTurnOutcome>,
+  admission: { source: 'dispatch' | 'interactive'; runId?: string },
 ) => Promise<HostTurnOutcome>;
 
 /** A Session resolved at the Host boundary, before loading or running the graph. */
@@ -239,12 +241,14 @@ export class ServerChatHandler {
       requestId: msg.requestId,
       resume: { interruptId: pending.interruptId, value: answer.resume },
     };
-    const attempt: ReviewAttempt = { admitted: false, enteredRunner: false };
+    const attempt: ReviewAttempt = { admitted: false, enteredRunner: false, runId: pending.runId };
     const run = (runner?: RunAgentSessionTurn) =>
       this.runChatRequest(peer, request, deps, answer.source, session, runner, !target, onReceipt, attempt);
     let result: HostTurnOutcome | undefined;
     try {
-      result = this.runReviewTurn ? await this.runReviewTurn(session, request, run) : await run();
+      result = this.runReviewTurn ? await this.runReviewTurn(session, request, run, {
+        source: target ? 'dispatch' : 'interactive', runId: pending.runId,
+      }) : await run();
     } finally {
       if (attempt.admitted) {
         // Dispatch has recorded any successor pause. Save the outcome before
@@ -384,7 +388,15 @@ export class ServerChatHandler {
       const setup = turnSetup ?? this.tuiSessions.buildChatSetup(deps, await this.loadContext(deps.petId), threadId);
       let settled: PendingInterrupt | null;
       try {
-        settled = await this.graphService.settleAbortedRun(setup);
+        if (review?.admitted && !review.enteredRunner && target) {
+          const pending = await this.tuiSessions.readSessionPendingInterrupt(deps, target);
+          if (!pending || pending.runId !== review.runId || !wasSubmitted(pending.interruptId)) {
+            throw new Error('Cannot confirm the original review after cancellation.');
+          }
+          settled = pending;
+        } else {
+          settled = await this.graphService.settleAbortedRun(setup);
+        }
       } catch (error) {
         console.error('[chat-host] failed to confirm a cancelled run:', error);
         const failure = await reportFailure(error, runStarted && !invocation.isSuperseded());
@@ -530,6 +542,10 @@ export class ServerChatHandler {
       if (review) review.enteredRunner = true;
       const result = await runAgentTurn({
         request,
+        ...(review ? {
+          reviewRunId: review.runId,
+          onResumePreflightFailure: () => { review.enteredRunner = false; },
+        } : {}),
         setup,
         graphService: this.graphService,
         isCurrent,
@@ -592,10 +608,17 @@ export class ServerChatHandler {
         // A failure and a pending review can coexist. An unreadable state is
         // unknown, not an empty checkpoint; preserve the original failure.
         try {
-          const pending = turnSetup
-            ? await this.graphService.settleAbortedRun(turnSetup)
-            : await this.tuiSessions.readSessionPendingInterrupt(deps, target);
-          pendingInterrupt = pending ? projectPendingInterrupt(pending) : null;
+          if (!review.enteredRunner) {
+            const pending = await this.tuiSessions.readSessionPendingInterrupt(deps, target);
+            // Before Command, only the exact native pause is evidence for a
+            // fresh explicit answer. Never relink a different run or pause.
+            if (pending && pending.runId === review.runId && wasSubmitted(pending.interruptId)) {
+              pendingInterrupt = projectPendingInterrupt(pending);
+            }
+          } else if (turnSetup) {
+            const pending = await this.graphService.settleAbortedRun(turnSetup);
+            pendingInterrupt = pending ? projectPendingInterrupt(pending) : null;
+          }
         } catch (readError) {
           console.warn('[chat-host] failed to confirm review state after resume failure:', readError);
         }

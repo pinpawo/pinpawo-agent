@@ -11,7 +11,7 @@ import { readResidentPetRuntimeContext } from './host/runtimeContext';
 import {
   createResidentPetInteraction,
   createResidentPetRuntime,
-  createResidentPetSessions,
+  createResidentPet,
   type AgentSessionPeer,
 } from './residentPetHost';
 import { createTestModelProfiles } from './testing/modelProfiles';
@@ -62,7 +62,7 @@ for (const entry of ['peer', 'request', 'session'] as const) {
       });
       const context = readResidentPetRuntimeContext(runtime);
       const interaction = createResidentPetInteraction(runtime);
-      const sessions = createResidentPetSessions(runtime);
+      const { dispatch } = createResidentPet(runtime);
       const sessionId = context.sessions.getActiveSessionId('pet');
       const peer: AgentSessionPeer = { isConnected: () => true, send: message => { messages.push(message); return true; } };
       if (entry === 'peer') interaction.connect(peer);
@@ -74,7 +74,7 @@ for (const entry of ['peer', 'request', 'session'] as const) {
         value: decision === 'cancel' ? { action: 'cancel' } : value };
       const resuming = entry === 'peer' ? interaction.handle(peer, message)
         : entry === 'request' ? interaction.request(message)
-        : sessions.review(sessionId, { requestId: 'resume', interruptId: 'pending', value });
+        : dispatch.review(sessionId, { requestId: 'resume', interruptId: 'pending', value });
       await reading.promise;
       let closed = false;
       const closing = context.close().then(() => { closed = true; });
@@ -89,7 +89,7 @@ for (const entry of ['peer', 'request', 'session'] as const) {
       assert.deepEqual(current, pending, 'close must preserve the pending review unchanged');
       assert.ok(!messages.some(message => message.type === 'event' && message.event.type === 'run.started'),
         'an unstarted resume must not be announced as a run');
-      await assert.rejects(sessions.review(sessionId, { requestId: 'late', interruptId: 'pending', value }), /closed/);
+      await assert.rejects(dispatch.review(sessionId, { requestId: 'late', interruptId: 'pending', value }), /closed/);
     });
   }
 }

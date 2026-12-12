@@ -79,6 +79,9 @@ export type AgentSessionTurnOptions = {
    * pending-review checks and before graph invocation.
    */
   prepareUserMessage?: () => Promise<BaseMessage>;
+  /** Host-only evidence from admission, never part of a client request. */
+  reviewRunId?: string;
+  onResumePreflightFailure?: () => void;
 };
 
 /**
@@ -187,7 +190,13 @@ export async function runAgentSessionTurn(
     ? request.attachments ?? []
     : [];
 
-  const initialThreadState = await graphService.readThreadState(setup);
+  let initialThreadState: HostGraphThreadState;
+  try {
+    initialThreadState = await graphService.readThreadState(setup);
+  } catch (error) {
+    if (isResumeRequest) options.onResumePreflightFailure?.();
+    throw error;
+  }
   if (!isCurrent()) {
     return { status: 'interrupted' };
   }
@@ -196,6 +205,8 @@ export async function runAgentSessionTurn(
     initialThreadState.pendingInterrupt
     && !isResumeRequest
   ) {
+    // A newly dispatched input must never claim another turn's existing pause.
+    if (setup.runOrigin?.kind === 'dispatch') throw new Error('Dispatch cannot claim another run’s pending review.');
     // A review holds a tool call open; ordinary input cannot bypass it.
     if (message.trim() || attachments.length > 0 || request.artifactReferences?.length) {
       emitEvent(agentSystemNoticeEvent(requestId, { code: 'review_pending_input_not_sent' }));
@@ -207,7 +218,10 @@ export async function runAgentSessionTurn(
     });
   }
 
-  if (isResumeRequest && !initialThreadState.acceptsResume) {
+  if (isResumeRequest && (!initialThreadState.acceptsResume ||
+    (options.reviewRunId && (options.reviewRunId !== initialThreadState.runId ||
+      initialThreadState.pendingInterrupt?.interruptId !== request.resume.interruptId)))) {
+    options.onResumePreflightFailure?.();
     throw new AgentNoticeError({ code: 'interrupt_closed' });
   }
 

@@ -124,7 +124,7 @@ for (const action of ['close', 'remove'] as const) {
     assert.deepEqual(turns, ['user_message']);
     assert.ok([...threads.values()].every(thread => thread.reviewing));
     assert.match(await readFile(config.tuiSessionPath, 'utf8'), /pending/);
-    await assert.rejects(host.sessions.review(sessionId, { requestId: 'late-review', interruptId: 'pending',
+    await assert.rejects(host.resident.dispatch.review(sessionId, { requestId: 'late-review', interruptId: 'pending',
       value: { decisions: [{ interactionId: 'review', selectedOptionId: 'approve' }] } }), /closed/);
     assert.deepEqual(turns, ['user_message']);
   });

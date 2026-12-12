@@ -3,7 +3,6 @@ import type { AgentServerMessage } from '@pinpawo/agent-session';
 
 import {
   PetSessionNotFoundError,
-  PetSessionReviewRefusedError,
   type PetSessionPort,
 } from './contracts';
 import {
@@ -17,17 +16,7 @@ function readSessionNotFound(error: unknown, sessionId: string): unknown {
     : error;
 }
 
-/**
- * The exact-session surface: read and follow any session of this Pet, and
- * answer its current review.
- *
- * It sits beside the interaction surface rather than inside it. Observing
- * holds no interactive connection and never touches the active selection, so
- * a TUI attached to session A is unaffected by anyone reading session B. A
- * review answer runs through the same admission, checkpoint validation and
- * dispatch continuation as one from the TUI, bound to the addressed session's
- * own thread.
- */
+/** Observe a specific Session without selecting it or owning a command port. */
 export function createResidentPetSessions(runtime: ResidentPetRuntime): PetSessionPort {
   const context = readResidentPetRuntimeContext(runtime);
   const assertOpen = () => {
@@ -74,39 +63,6 @@ export function createResidentPetSessions(runtime: ResidentPetRuntime): PetSessi
         throw error;
       }
       return detach;
-    },
-    review: async (sessionId, request) => {
-      assertOpen();
-      if (!context.sessions.getSession(runtime.petId, sessionId)) {
-        throw new PetSessionNotFoundError(sessionId);
-      }
-      const { completion } = await context.coordinator.submitReviewAnswer(async (admit) => {
-        const { peer, release } = context.openSessionPeer(sessionId);
-        try {
-          await context.localHandlers.resumeSessionInterrupt(peer, sessionId, {
-            type: 'interrupt.resume',
-            requestId: request.requestId,
-            interruptId: request.interruptId,
-            value: { decisions: request.value.decisions },
-          }, (error) => {
-            if (error) {
-              throw new PetSessionReviewRefusedError(
-                'review_closed',
-                error,
-              );
-            }
-            admit();
-          });
-        } finally {
-          release();
-        }
-      });
-      // The caller already has its 202; the outcome belongs on the stream.
-      void completion.catch((error) => {
-        const message = error instanceof Error ? error.message : String(error);
-        console.error('[resident-pet] session review failed:', message);
-        context.publishSessionEvent(sessionId, { type: 'error', requestId: request.requestId, message });
-      });
     },
   };
 }

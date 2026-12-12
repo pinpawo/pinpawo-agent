@@ -795,15 +795,15 @@ function sessionHarness() {
       listeners.add(forward);
       return () => { listeners.delete(forward); };
     },
-    review: async (petId, sessionId, request) => {
-      if (sessionId !== 'pet:0000000b') throw notFound(sessionId);
-      if (request.requestId === 'busy' || request.requestId === 'closed') {
-        throw Object.assign(new Error(`refused: ${request.requestId}`), {
-          code: request.requestId === 'busy' ? 'session_busy' : 'review_closed',
-        });
-      }
-      reviews.push({ petId, sessionId, request });
-    },
+  };
+  harness.context.dispatchReview = async (petId, sessionId, request) => {
+    if (sessionId !== 'pet:0000000b') throw notFound(sessionId);
+    if (request.requestId === 'busy' || request.requestId === 'closed') {
+      throw Object.assign(new Error(`refused: ${request.requestId}`), {
+        code: request.requestId === 'busy' ? 'session_busy' : 'review_closed',
+      });
+    }
+    reviews.push({ petId, sessionId, request });
   };
   return { harness, reviews, reads, listeners, publish: (message: unknown) => { for (const listener of listeners) listener(message); } };
 }

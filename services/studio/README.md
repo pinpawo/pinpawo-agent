@@ -144,7 +144,7 @@ pinpawo-studio pets list
 pinpawo-studio snapshot executor --full
 pinpawo-studio events executor --seconds 30
 pinpawo-studio dispatch executor --file task.txt
-pinpawo-studio send executor --file command.json
+pinpawo-studio review executor --session SESSION_ID --file review.json
 ```
 
 `--studio-url`, `--agent-url`, and `--token-file` select the already-running
@@ -153,6 +153,23 @@ Host and existing Bearer authority. Defaults are `http://127.0.0.1:3211`,
 may precede or follow operator commands; `--file -` reads stdin. Repeat
 `--mention` for current members' participant IDs; `--reply-to` supplies a message
 reference. `channels --help` lists the operator command contract.
+
+Use `review` only for a pending Dispatch approval. Get the exact Pet and
+Session from the binding, then check the current interrupt and choices in the
+[Session view or API](../../docs/reference/api/studio.md#exact-pet-session-observation-and-review).
+Pass a fresh request ID and only the approved decisions, for example:
+
+```json
+{"requestId":"REQUEST_ID","interruptId":"INTERRUPT_ID","value":{"decisions":[{"interactionId":"INTERACTION_ID","selectedOptionId":"OPTION_ID"}]}}
+```
+
+The command uses Studio HTTP (`POST /pet-sessions/review`). A matching
+`202 {requestId}` confirms admission only. Check the same Session for the
+outcome; never resend automatically. The top-level `send` command no longer
+forwards raw Agent Session commands. Use `channels send` for a public message,
+`dispatch` for direct work, and the native TUI for standalone chat, its
+reviews or stopping a run. `snapshot` and `events` still read the interactive
+Session via `--agent-url`; it may differ from the Channel Session.
 
 The local Host token is required to list definitions or create instances. Client
 keys may use Channel commands and live-only `pets list`. Each Pet has one immutable

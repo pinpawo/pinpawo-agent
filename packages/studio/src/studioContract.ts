@@ -141,10 +141,9 @@ export type StudioPluginContext = {
    * Studio neither stores them nor decides how a queue should progress.
    */
   listDispatchQueues: () => StudioDispatchQueue[];
-  /**
-   * Read, follow, and answer the current review of one exact Pet session.
-   * Borrowed from the Pet's Host: Studio adds Pet routing and nothing else.
-   */
+  /** Dispatch a typed answer to an exact pending review, never an ordinary input. */
+  dispatchReview: (petId: string, sessionId: string, request: import('pinpawo/host-runtime').PetSessionReviewRequest) => Promise<void>;
+  /** Read and follow only; no implicit selection or execution. */
   petSessions: StudioPetSessions;
   hooks: StudioPluginHooks;
   /**
@@ -204,7 +203,6 @@ export type StudioPetSessions = {
   history?: (petId: string, ...args: Parameters<PetSessionHistoryReader>) => ReturnType<PetSessionHistoryReader>;
   snapshot: (petId: string, ...args: Parameters<PetSessionPort['snapshot']>) => ReturnType<PetSessionPort['snapshot']>;
   observe: (petId: string, ...args: Parameters<PetSessionPort['observe']>) => ReturnType<PetSessionPort['observe']>;
-  review: (petId: string, ...args: Parameters<PetSessionPort['review']>) => ReturnType<PetSessionPort['review']>;
 };
 
 export class StudioPetUnavailableError extends Error {

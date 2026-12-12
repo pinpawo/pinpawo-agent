@@ -480,6 +480,7 @@ test('Plugin receives dispatch/event/hook context without a Pet runtime referenc
     'allocateSessionId',
     'clients',
     'dispatch',
+    'dispatchReview',
     'hooks',
     'listDispatchQueues',
     'listPets',
@@ -509,18 +510,23 @@ test('Plugin session access routes to the exact Pet and never to another', async
   const sessions: PetSessionPort = {
     snapshot: async (sessionId) => { calls.push(['snapshot', sessionId]); return { sessionId } as never; },
     observe: async (sessionId) => { calls.push(['observe', sessionId]); return () => undefined; },
-    review: async (sessionId, request) => { calls.push(['review', sessionId, request.requestId]); },
   };
+  const worker = binding('worker');
+  worker.dispatch.review = async (sessionId, request) => { calls.push(['review', sessionId, request.requestId]); };
   let access: StudioPluginContext['petSessions'] | undefined;
+  let review: StudioPluginContext['dispatchReview'] | undefined;
   const studio = await createStudio({
     studioId: 's1',
-    pets: [{ ...binding('worker'), sessions }, binding('dispatch-only')],
-    plugins: [{ name: 'http', toolkits: [], start: (context) => { access = context.petSessions; } }],
+    pets: [{ ...worker, sessions }, binding('dispatch-only')],
+    plugins: [{ name: 'http', toolkits: [], start: (context) => { access = context.petSessions; review = context.dispatchReview; } }],
   });
   assert.ok(access);
   await access.snapshot('worker', 'worker:0000000a');
   await access.observe('worker', 'worker:0000000a', () => undefined);
-  await access.review('worker', 'worker:0000000a', { requestId: 'r', interruptId: 'i', value: { decisions: [] } });
+  assert.equal('review' in access, false);
+  assert.ok(review);
+  await assert.rejects(review('dispatch-only', 's', { requestId: 'r', interruptId: 'i', value: { decisions: [] } }), StudioPetUnavailableError);
+  await review('worker', 'worker:0000000a', { requestId: 'r', interruptId: 'i', value: { decisions: [] } });
   assert.deepEqual(calls, [
     ['snapshot', 'worker:0000000a'],
     ['observe', 'worker:0000000a'],

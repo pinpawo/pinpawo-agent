@@ -149,7 +149,7 @@ export type CreateStudioHttpPluginOptions = {
 export type StudioHttpPluginContext = Pick<
   StudioPluginContext,
   'dispatch' | 'listPets' | 'subscribe' | 'hooks'
-> & Partial<Pick<StudioPluginContext, 'listDispatchQueues' | 'petSessions' | 'clients' | 'pets'>>;
+> & Partial<Pick<StudioPluginContext, 'listDispatchQueues' | 'dispatchReview' | 'petSessions' | 'clients' | 'pets'>>;
 
 export type StudioHttpPlugin = StudioPlugin & {
   address: () => StudioHttpPluginAddress | null;
@@ -881,12 +881,12 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
     // took the answer, not that it applied; the outcome arrives on the
     // session's events under the same requestId.
     app.post('/pet-sessions/review', async (requestContext) => {
-      const petSessions = context?.petSessions;
-      if (!petSessions) throw new HttpRequestError(503, 'Session review is unavailable.');
+      const dispatchReview = context?.dispatchReview;
+      if (!dispatchReview) throw new HttpRequestError(503, 'Session review is unavailable.');
       const parsed = parseSessionReviewBody(await readJsonBody(requestContext));
       if (!parsed) throw new HttpRequestError(400, 'Expected a review answer for one Pet session.');
       try {
-        await petSessions.review(parsed.petId, parsed.sessionId, parsed.request);
+        await dispatchReview(parsed.petId, parsed.sessionId, parsed.request);
       } catch (error) {
         throw readSessionAccessError(error);
       }

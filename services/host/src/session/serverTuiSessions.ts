@@ -71,6 +71,7 @@ export {
 
 export type ActivePendingInterrupt = PendingInterrupt & {
   sessionId: string;
+  runId?: string;
 };
 
 export type TuiCheckpointPoint = {
@@ -196,6 +197,19 @@ export class ServerTuiSessionService {
       this.state.sessions[sessionId] = submission.status === 'admitted'
         ? previous
         : { ...previous, reviewSubmission: { ...submission, status: 'unknown' } };
+      throw error;
+    }
+  }
+
+  /** Only a fresh interactive turn can give a resident Session standalone ownership. */
+  bindStandaloneRun(sessionId: string, runId: string) {
+    const previous = this.state.sessions[sessionId];
+    if (!previous || !runId) throw new Error('Standalone run requires a Session and run id.');
+    const { pendingDispatch: _previousDispatch, ...rest } = previous;
+    this.state.sessions[sessionId] = { ...rest, standaloneRunId: runId };
+    try { this.save(); }
+    catch (error) {
+      this.state.sessions[sessionId] = previous;
       throw error;
     }
   }
@@ -398,8 +412,8 @@ export class ServerTuiSessionService {
     deps: ServerDeps,
     session: TuiSessionRecord,
   ): Promise<ActivePendingInterrupt | null> {
-    const { pendingInterrupt } = await this.readSessionThreadState(deps, session);
-    return pendingInterrupt ? { sessionId: session.id, ...pendingInterrupt } : null;
+    const { pendingInterrupt, runId } = await this.readSessionThreadState(deps, session);
+    return pendingInterrupt ? { sessionId: session.id, ...pendingInterrupt, ...(runId ? { runId } : {}) } : null;
   }
 
   async readActiveCheckpointPoint(deps: ServerDeps) {

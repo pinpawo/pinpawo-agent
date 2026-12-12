@@ -141,7 +141,7 @@ test('a review answer has its own Studio dispatch identity and posts one reply i
     const host = f.hosts[0]!;
     const { session } = await host.sessions.snapshot(original.sessionId);
     assert.ok(session.pendingInterrupt);
-    await host.sessions.review(original.sessionId, {
+    await host.resident.dispatch.review(original.sessionId, {
       requestId: 'answer-request',
       interruptId: session.pendingInterrupt.interruptId,
       value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] },

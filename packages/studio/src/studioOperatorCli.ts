@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { hasOnlyKeys, isHumanReviewResponse, isJsonObject } from '@pinpawo/agent-contracts';
 
 export const STUDIO_OPERATOR_HELP = `Operate an already-running Studio (no Host is started):
   pinpawo-studio channels list [--after N] [--limit N]
@@ -31,7 +32,7 @@ export const STUDIO_OPERATOR_HELP = `Operate an already-running Studio (no Host 
   pinpawo-studio snapshot <petId> [--full]
   pinpawo-studio events <petId> [--seconds N]
   pinpawo-studio dispatch <petId> --file <text|-> [--idempotency-key <key>]
-  pinpawo-studio send <petId> --file <AgentClientMessage.json|->
+  pinpawo-studio review <petId> --session <sessionId> --file <review.json|->
 
 Connection options (before or after the command):
   --studio-url <origin>  Studio HTTP (default: http://127.0.0.1:3211)
@@ -46,6 +47,9 @@ reads further back while hasEarlier, --after nextAfter reads newer ones. Channel
 sends return the saved message. No request is retried automatically. Read actual state before
 resubmitting an uncertain mutation. --mention and --member take a participantId
 (human:<id> or pet:<id>), not a display name; --mention must be a current member.
+Review uses Studio HTTP and requires the exact Session and a JSON object with
+requestId, interruptId and value.decisions. A 202 admits the answer only.
+Use the native TUI for standalone conversation or stopping a run.
 Create a Channel first, then create each Pet in that Channel with --channel.
 Only the local Host token can set --workdir; the Host resolves it and all Pets
 in the Channel use it. The directory cannot be changed after creation.
@@ -68,9 +72,9 @@ pets list; everything else needs the local Host token. clients add and add-key p
 new key once; only its hash is stored. Revoking a client stops all its keys.
 `;
 
-const COMMANDS = new Set(['channels', 'clients', 'pets', 'queues', 'snapshot', 'events', 'dispatch', 'send']);
+const COMMANDS = new Set(['channels', 'clients', 'pets', 'queues', 'snapshot', 'events', 'dispatch', 'review']);
 const CONNECTION_OPTIONS = new Set(['--studio-url', '--agent-url', '--token-file']);
-type OperatorCommand = 'channels' | 'clients' | 'pets' | 'queues' | 'snapshot' | 'events' | 'dispatch' | 'send';
+type OperatorCommand = 'channels' | 'clients' | 'pets' | 'queues' | 'snapshot' | 'events' | 'dispatch' | 'review';
 export type StudioOperatorOptions = {
   help: boolean;
   command: OperatorCommand;
@@ -93,6 +97,7 @@ export type StudioOperatorOptions = {
   name?: string;
   env?: string;
   channelId?: string;
+  sessionId?: string;
   member?: { kind: 'human' | 'pet'; id: string };
   idempotencyKey?: string;
   seconds: number;
@@ -114,6 +119,9 @@ function origin(value: string, option: string) {
 export function parseStudioOperatorArgs(args: readonly string[]): StudioOperatorOptions | null {
   let start = 0;
   while (CONNECTION_OPTIONS.has(args[start])) start += 2;
+  if (args[start] === 'send') {
+    throw new Error('Top-level send was removed. Use channels send, dispatch, or review <petId> --session <sessionId> --file <review.json>. For standalone chat or stop, use the native TUI.');
+  }
   if (!COMMANDS.has(args[start])) return null;
   const command = args[start] as OperatorCommand;
   if (args.includes('--help') || args.includes('-h')) {
@@ -157,7 +165,8 @@ export function parseStudioOperatorArgs(args: readonly string[]): StudioOperator
   }
   if (command === 'snapshot') allowed.add('--full');
   if (command === 'events') allowed.add('--seconds');
-  if (command === 'dispatch' || command === 'send') allowed.add('--file');
+  if (command === 'dispatch' || command === 'review') allowed.add('--file');
+  if (command === 'review') allowed.add('--session');
   if (command === 'dispatch') allowed.add('--idempotency-key');
   const values = new Map<string, string>();
   const mentions: string[] = [];
@@ -189,7 +198,8 @@ export function parseStudioOperatorArgs(args: readonly string[]): StudioOperator
   if (command === 'pets' && action === 'create' && !values.has('--definition')) throw new Error('--definition is required.');
   if (command === 'pets' && (action === 'create' || action === 'rename') && !values.has('--name')) throw new Error('--name is required.');
   if (command === 'pets' && (action === 'set-credential' || action === 'unset-credential') && !values.has('--env')) throw new Error('--env is required.');
-  if ((command === 'dispatch' || command === 'send' || (command === 'channels' && action === 'send')
+  if (command === 'review' && !values.has('--session')) throw new Error('--session is required.');
+  if ((command === 'dispatch' || command === 'review' || (command === 'channels' && action === 'send')
     || (command === 'pets' && action === 'set-credential')) && !values.has('--file')) {
     throw new Error('--file is required (use - for stdin).');
   }
@@ -216,6 +226,7 @@ export function parseStudioOperatorArgs(args: readonly string[]): StudioOperator
     limit: integer('--limit', 1, 200),
     seconds: integer('--seconds', 1, 60, 30)!, full: values.has('--full'),
     ...(values.has('--confirm-stop') ? { confirmStop: true } : {}),
+    ...(values.has('--session') ? { sessionId: values.get('--session') } : {}),
     file: values.get('--file'), mentions: [...new Set(mentions)],
     replyTo: values.get('--reply-to'), idempotencyKey: values.get('--idempotency-key'),
     title: values.get('--title'), description: values.get('--description'), workdir: values.get('--workdir'), channelId: values.get('--channel'),
@@ -242,6 +253,21 @@ async function stdinText() {
   let text = '';
   for await (const chunk of process.stdin) text += chunk.toString();
   return text;
+}
+
+/** The caller names the target. A file can supply only a review answer, never a command. */
+function readReviewAnswer(text: string) {
+  let answer: unknown;
+  try { answer = JSON.parse(text); } catch { throw new Error('--file must contain a JSON review answer.'); }
+  if (!isJsonObject(answer) || !hasOnlyKeys(answer, ['requestId', 'interruptId', 'value'])
+    || typeof answer.requestId !== 'string' || !answer.requestId.trim()
+    || typeof answer.interruptId !== 'string' || !answer.interruptId.trim()
+    || !isJsonObject(answer.value) || !hasOnlyKeys(answer.value, ['decisions'])
+    || !Array.isArray(answer.value.decisions) || !answer.value.decisions.length
+    || !answer.value.decisions.every(isHumanReviewResponse)) {
+    throw new Error('Expected requestId, interruptId and value.decisions for one review.');
+  }
+  return { requestId: answer.requestId, interruptId: answer.interruptId, value: { decisions: answer.value.decisions } };
 }
 
 export type StudioOperatorDependencies = {
@@ -280,9 +306,11 @@ export async function runStudioOperator(options: StudioOperatorOptions, dependen
     else if (action === 'close' || action === 'remove') body = { petId: id, ...(options.confirmStop ? { confirmStop: true } : {}) };
     else if (action === 'rename') body = { petId: id, name: options.name };
     else if (action === 'unset-credential') body = { petId: id, envName: options.env };
-  } else if (['snapshot', 'events', 'send'].includes(command)) {
+  } else if (command === 'review') {
+    route = '/pet-sessions/review';
+  } else if (command === 'snapshot' || command === 'events') {
     base = options.agentUrl;
-    route = `/agent-session/pets/${encodeURIComponent(id!)}/${command === 'send' ? 'messages' : command}`;
+    route = `/agent-session/pets/${encodeURIComponent(id!)}/${command}`;
   } else route = command === 'queues' ? '/dispatch/queues' : `/${command}`;
   const url = new URL(route, base);
   if (options.after !== undefined) url.searchParams.set('after', String(options.after));
@@ -306,9 +334,8 @@ export async function runStudioOperator(options: StudioOperatorOptions, dependen
       body = { petId: id, envName: options.env, value: text };
     } else if (command === 'dispatch') {
       body = { petId: id, request: text, idempotencyKey: options.idempotencyKey ?? randomUUID() };
-    } else {
-      try { body = JSON.parse(text); } catch { throw new Error('--file must contain a JSON AgentClientMessage.'); }
-      if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('--file must contain a JSON object.');
+    } else if (command === 'review') {
+      body = { petId: id, sessionId: options.sessionId, ...readReviewAnswer(text) };
     }
   }
   let token: string;
@@ -337,6 +364,10 @@ export async function runStudioOperator(options: StudioOperatorOptions, dependen
       return;
     }
     let result = await response.json();
+    if (command === 'review' && (response.status !== 202 || !isJsonObject(result)
+      || !hasOnlyKeys(result, ['requestId']) || !isJsonObject(body) || result.requestId !== body.requestId)) {
+      throw new Error('Could not confirm review admission for this request.');
+    }
     if (command === 'snapshot' && !options.full) {
       const session = result.snapshot?.session;
       if (!session) throw new Error('Expected an Agent Session snapshot.');

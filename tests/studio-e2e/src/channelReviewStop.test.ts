@@ -43,7 +43,7 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance', 'setu
     const checkpointer = new FileSaver(runtimeConfig.checkpointPath);
     const chained = decision === 'setup failure then two approvals';
     const pauses = new Map<string, { runId: string; threadId?: string }>();
-    let failSetup = false;
+    let failSetup = false, failPreflight = false;
     let entryCalls = 0, supervisorCalls = 0, toolRuns = 0, finalizes = 0;
     const rawTool = tool(async () => { toolRuns++; return 'executed'; }, {
       name: 'reviewed_action', description: 'Review action.', schema: z.object({}),
@@ -90,17 +90,24 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance', 'setu
     } });
     const graphService = {
       async readThreadState(setup: AgentChannelSetup) {
+        if (failPreflight) {
+          failPreflight = false;
+          throw new Error('Read failed before Command.');
+        }
         const snapshot = await graph.getState(config(setup));
         const pendingInterrupt = readPendingInterrupt(snapshot);
         if (pendingInterrupt) pauses.set(pendingInterrupt.interruptId, {
           runId: snapshot.values.runId, threadId: setup.input.threadId,
         });
-        return { messages: snapshot.values.messages ?? [], pendingInterrupt,
+        return { runId: snapshot.values.runId, messages: snapshot.values.messages ?? [], pendingInterrupt,
           acceptsResume: snapshot.next.length > 0, currentPlan: null };
       },
       stream(setup: AgentChannelSetup, resume?: InterruptResume) {
-        return graph.stream(resume ? new Command({ resume: { [resume.interruptId]: resume.value } })
-          : buildOrchestratorRunInput(setup.input.messages), { ...config(setup), streamMode: ['updates', 'values', 'tools', 'custom', 'messages'], subgraphs: true });
+        const input = resume ? new Command({ resume: { [resume.interruptId]: resume.value } })
+          : buildOrchestratorRunInput(setup.input.messages);
+        if ('runId' in input) setup.runOrigin?.bind(input.runId);
+        return graph.stream(input as Parameters<typeof graph.stream>[0],
+          { ...config(setup), streamMode: ['updates', 'values', 'tools', 'custom', 'messages'], subgraphs: true });
       },
     };
     const contextBridge = createInvocationContextBridge();
@@ -208,6 +215,9 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance', 'setu
           if (message.type === 'event' && message.event.type === 'run.started' && message.event.requestId === 'setup') {
             failSetup = true;
           }
+          if (message.type === 'event' && message.event.type === 'run.started' && message.event.requestId === 'preflight') {
+            failPreflight = true;
+          }
           if (message.type === 'event' && message.event.type === 'error') {
             received.set(message.event.requestId, message.event.code);
           }
@@ -240,6 +250,12 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance', 'setu
             assert.deepEqual(retry.reviewSubmission, { requestId: 'setup', interruptId: pending.interruptId, status: 'retryable' });
             assert.equal(retry.pendingInterrupt.interruptId, pending.interruptId);
             assert.equal((await submit('setup', 'approve')).status, 409);
+            assert.equal(toolRuns, 0);
+            assert.equal((await submit('preflight', 'approve')).status, 202);
+            await waitFor(() => received.has('preflight') && !host.resident.dispatch.getQueueSnapshot().queuedConversations);
+            const beforeCommand = await getSession();
+            assert.deepEqual(beforeCommand.reviewSubmission, { requestId: 'preflight', interruptId: pending.interruptId, status: 'retryable' });
+            assert.equal(beforeCommand.pendingInterrupt.interruptId, pending.interruptId);
             assert.equal(toolRuns, 0);
             assert.equal((await submit('first', 'approve')).status, 202);
             await waitFor(() => pauses.size === 2 && !host.resident.dispatch.getQueueSnapshot().queuedConversations);

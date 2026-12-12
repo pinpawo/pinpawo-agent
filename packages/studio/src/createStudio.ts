@@ -178,7 +178,6 @@ export function prepareStudioWithHead(input: CreateStudioInput, attachHead?: Att
     },
     snapshot: async (petId, sessionId, options) => petSessionPort(petId).snapshot(sessionId, options),
     observe: async (petId, sessionId, listener, options) => petSessionPort(petId).observe(sessionId, listener, options),
-    review: async (petId, sessionId, request) => petSessionPort(petId).review(sessionId, request),
   };
 
   function notify(event: Omit<StudioEvent, 'eventId'> & { eventId?: string }): void {
@@ -361,6 +360,11 @@ export function prepareStudioWithHead(input: CreateStudioInput, attachHead?: Att
       pets: registry,
       listDispatchQueues,
       petSessions,
+      dispatchReview: async (petId, sessionId, request) => {
+        const port = registry.getLive(petId)?.runtime.dispatch;
+        if (!port?.review) throw new StudioPetUnavailableError(petId);
+        return port.review(sessionId, request);
+      },
       hooks: pluginHooks.contextFor(plugin.name),
       clients,
       models,

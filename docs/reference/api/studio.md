@@ -52,7 +52,7 @@ the process-local reservation. This is not a durable replay or exactly-once guar
 
 Plugins may declare `contextNamespaces` and register a context provider during startup. The composing Host receives a generic context resolver. For a scoped invocation, the Host asks its owner to resolve system sections from the trusted scope, Pet and session, then snapshots them for the run. Prompt content is not a dispatch parameter. The built-in Studio Host connects this resolver when constructing each resident Pet; embedded applications that assemble their own Pet runtimes must connect it explicitly. Providers are not HTTP inputs, and ordinary unscoped conversations do not acquire a Plugin scope. A declared provider that is unavailable causes scoped admission to fail. Context sections may be sent with each model call, so registration does not itself reduce token use.
 
-Plugins receive `dispatch`, `notify`, `subscribe`, `listPets`, `listDispatchQueues`, Plugin
+Plugins receive `dispatch`, `dispatchReview`, `notify`, `subscribe`, `listPets`, `listDispatchQueues`, Plugin
 hook installation, and `storage`: `storage.open(migrations)` applies the Plugin's pending
 migrations in the shared Studio database (SQLite or Postgres, set by `studio.json` `storage`)
 and returns a Kysely instance. Each Plugin owns its tables and its `<name>_migrations` history;
@@ -96,9 +96,9 @@ queue as unknown; a global waiting gate alone does not establish a human review.
 
 ## Exact Pet session observation and review
 
-Under the same Studio Bearer authority, the HTTP Plugin forwards each resident
-Pet's `PetSessionPort` (Host `resident.sessions`, borrowed by Studio as
-`context.petSessions`). Every route addresses one `petId + sessionId`; an unknown
+Under the same Studio Bearer authority, the HTTP Plugin reads from the read-only
+`context.petSessions` and sends explicit decisions through `context.dispatchReview`
+to `resident.dispatch.review`. Every route addresses one `petId + sessionId`; an unknown
 Pet or session is `404` and never falls back to the active session or creates one.
 
 | Route | Result |
@@ -116,8 +116,10 @@ actions; a historical reminder is not proof that a review is still pending.
 Observing holds no interactive connection and never changes the active session.
 The review route accepts only a human-review answer; it runs through the same
 admission, checkpoint validation and dispatch continuation as a TUI answer, in
-the addressed session's own thread. A stale or invalid decision or a busy Pet
-can be refused before admission with `409 { error }`. Neither `202` nor
+the addressed session's own thread. A stale or invalid decision, unverified
+Dispatch ownership, a standalone interactive pause, or a busy Pet can be refused
+before admission with `409 { error }`. HTTP and SSE can arrive in either order.
+Neither `202` nor
 `run.started` proves consumption. Follow the session stream by `requestId` and
 refresh the snapshot after a terminal event or reconnect. The optional
 `snapshot.session.reviewSubmission` records the latest `requestId`, `interruptId`
@@ -331,10 +333,10 @@ policy, protocol parser and runtime handlers.
 
 HTTP commands and SSE readers do not claim the exclusive TUI connection. The
 Host owns submitted commands, so disconnecting HTTP/SSE does not stop execution.
-To resolve review, read the snapshot and send `interrupt.resume` with its
-interrupt ID and the kind-owned decision value. The runtime validates the same
-IDs and decisions used by the TUI. `run.interrupt` targets a run by request ID
-across HTTP, TUI and dispatch.
+This is a native interactive transport, not a Studio write API. A standalone
+review requires a matching interactive run. Answering a dispatched review from
+TUI still uses the resident Dispatch continuation. Studio must use the explicit
+Studio review route above, never forward raw Agent Session commands.
 
 202 is acceptance, not completion. Events have no persistent replay; subscribe
 before sending commands and reread the snapshot after reconnecting. Do not
@@ -343,8 +345,11 @@ is not an HTTP command; use the current `session.new` protocol instead.
 
 The repository's [Studio skill](../../../skills/studio/SKILL.md) provides
 usage guidance for the project Node.js CLI. `pinpawo-studio channels`,
-`pets list`, `queues`, `snapshot`, `events`, `dispatch`, and `send` wrap existing
-HTTP endpoints; they do not start a Host. The former Python helper has been
+`pets list`, `queues`, `snapshot`, `events`, `dispatch`, and `review` wrap existing
+HTTP endpoints; they do not start a Host. Replace the old top-level raw `send`
+with `dispatch` for messages or `pinpawo-studio review <petId> --session <sessionId> --file review.json`
+for decisions. The file contains only `requestId`, `interruptId` and `value: { decisions }`.
+`channels send` is unchanged. The former Python helper has been
 replaced. See the [CLI commands](../../../services/studio/README.md#operate-a-running-host)
 for connection flags and pagination.
 

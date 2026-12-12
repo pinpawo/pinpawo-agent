@@ -159,13 +159,18 @@ test('an existing pending review blocks artifact loading before the model is inv
   try {
     const { target } = await h.setProfiles('vision', 'text');
     h.resident.dispatch.onDispatchLifecycle(event => {
-      if (event.state === 'running') h.reviews.add(target.threadId);
+      if (event.state === 'running') {
+        h.reviews.add(target.threadId);
+        h.context.sessions.setPendingDispatch(targetId, { dispatchId: 'original', request: 'other', interruptId: 'image-review' });
+      }
     });
     await h.resident.dispatch.dispatch({ request: '', attachments: [{ uri: ref.uri }], session: { id: targetId } });
-    await waitFor(() => h.events.some(event => event.state === 'waiting'));
+    await waitFor(() => h.events.some(event => event.state === 'failed'));
     assert.equal(fetches, 0);
     assert.equal(h.modelInputs.length, 0);
-    assert.equal(h.events.find(event => event.state === 'waiting')?.pendingInterrupt?.interruptId, 'image-review');
+    assert.equal(h.events.some(event => event.state === 'waiting'), false);
+    assert.deepEqual(h.context.sessions.getSession('images', targetId)?.pendingDispatch,
+      { dispatchId: 'original', request: 'other', interruptId: 'image-review' });
   } finally { await h.close(); }
 });
 

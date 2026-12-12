@@ -65,6 +65,8 @@ export type InterruptResume = {
 };
 
 export type HostGraphThreadState = {
+  /** Native logical run, read with the interrupt; not the LangChain callback id. */
+  runId?: string;
   messages: BaseMessage[];
   sessionTokenUsage?: TokenUsageSnapshot & { scope: 'session' };
   /**
@@ -169,14 +171,16 @@ export class HostGraphService {
       ? createSessionUsageTracker({ store, threadId, onUsage,
           baseline: store.readSessionUsage(threadId) ? undefined : await this.readLegacyUsageBaseline(setup),
         }) : null;
+    const fresh = resume === undefined ? buildOrchestratorRunInput(setup.input.messages) : undefined;
+    const input = fresh ?? buildResumeCommand(resume!);
+    const config = buildAgentGraphRunConfig(setup);
+    if (fresh) setup.runOrigin?.bind(fresh.runId);
     return await graph.stream(
-      (resume === undefined
-        ? buildOrchestratorRunInput(setup.input.messages)
-        : buildResumeCommand(resume)) as Parameters<OrchestratorGraph['stream']>[0],
+      input as Parameters<OrchestratorGraph['stream']>[0],
       {
         streamMode: [...rootStreamModes],
         subgraphs: true,
-        ...buildAgentGraphRunConfig(setup),
+        ...config,
         callbacks: [...(callbacks ?? []), ...(tracker ? [tracker.callbacks] : [])],
       },
     );
@@ -219,6 +223,7 @@ export class HostGraphService {
         latestInputTokens: readLatestProviderInputTokens(mainConversationMessages(readSnapshotMessages(snapshot))) ?? undefined,
         scope: 'session' as const } } : {}),
       messages: readSnapshotMessages(snapshot),
+      ...(typeof values?.runId === 'string' && values.runId ? { runId: values.runId } : {}),
       pendingInterrupt: readPendingInterrupt(snapshot),
       acceptsResume: acceptsResume(snapshot),
       currentPlan: projectCurrentPlan(values),

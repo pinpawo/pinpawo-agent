@@ -48,7 +48,7 @@ async function harness() {
         emitEvent: () => {},
       } as unknown as AgentSessionTurnOptions);
       return outcome;
-    });
+    }, { source: 'dispatch' });
   };
   return { deliver, events, context, getSession };
 }
@@ -75,10 +75,10 @@ test('attributes a validated resume using the original invocation context after 
   ]]);
 });
 
-test('a non-dispatched review resumes without creating a Dispatch', async () => {
+test('a stale Dispatch link never falls back to an independent resume', async () => {
   const h = await harness();
   const result = { outcome: 'completed', reply: 'reply', pendingInterrupt: null } as const;
-  assert.equal(await h.deliver(result, 'other'), result);
+  await assert.rejects(h.deliver(result, 'other'), { code: 'review_closed' });
   assert.deepEqual(h.events, []);
   assert.equal(h.getSession().pendingDispatch?.dispatchId, 'dispatch-1');
 });

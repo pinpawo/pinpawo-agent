@@ -1,7 +1,7 @@
 import type { RunReviewTurn } from '../agent/serverChatHandler';
 import type { runAgentSessionTurn } from '../agent/chatSessionAdapter';
 import type { ServerTuiSessionService } from '../session/serverTuiSessions';
-import { readPetDispatchMessage, type PetDispatchLifecycleEvent } from './contracts';
+import { PetSessionReviewRefusedError, readPetDispatchMessage, type PetDispatchLifecycleEvent } from './contracts';
 import type { ResidentPetCoordinator } from './residentPetCoordinator';
 import { withPetInvocationContext, withoutPetInvocationContext } from './petInvocationContext';
 import { withInvocationContext } from './invocationSystemContext';
@@ -15,9 +15,21 @@ export function attributeReviewDispatch(options: {
   run: typeof runAgentSessionTurn;
 }): RunReviewTurn {
   const { petId, sessions, coordinator, publishLifecycle, run } = options;
-  return (session, request, execute) => {
+  return async (session, request, execute, admission) => {
     const suspended = session.pendingDispatch;
-    if (suspended?.interruptId !== request.resume.interruptId) return execute();
+    // Only a verified interactive root can resume without Dispatch. Both
+    // callers of a dispatched run continue it in the original scope.
+    if (!suspended && admission.source === 'interactive' && admission.runId
+      && session.standaloneRunId === admission.runId) return execute();
+    // A prebound root may pause before the interrupt refinement was saved.
+    // An older exact interrupt record is also authoritative on its own.
+    if (!suspended || session.standaloneRunId !== undefined
+      || (suspended.runId !== undefined && suspended.runId !== admission.runId)
+      || (suspended.interruptId !== undefined && suspended.interruptId !== request.resume.interruptId)
+      || (!suspended.runId && !suspended.interruptId)) {
+      throw new PetSessionReviewRefusedError('review_closed',
+        'Cannot verify the original Dispatch for this review. The decision was not applied.');
+    }
     return coordinator.runReviewDispatch(
       {
         resumesDispatchId: suspended.dispatchId, scope: suspended.scope,
@@ -43,8 +55,11 @@ export function attributeReviewDispatch(options: {
         const { outcome, pendingInterrupt, reply, error } = result;
         if (pendingInterrupt === null) {
           sessions.setPendingDispatch(session.id, null);
-        } else if (pendingInterrupt && (outcome === 'waiting' || pendingInterrupt.interruptId !== suspended.interruptId)) {
-          sessions.setPendingDispatch(session.id, { ...suspended, dispatchId, interruptId: pendingInterrupt.interruptId });
+        } else if (pendingInterrupt && (outcome === 'waiting' || pendingInterrupt.interruptId !== request.resume.interruptId)) {
+          sessions.setPendingDispatch(session.id, {
+            ...suspended, ...(admission.runId ? { runId: admission.runId } : {}),
+            dispatchId, interruptId: pendingInterrupt.interruptId,
+          });
         }
         if (outcome === 'failed' || outcome === 'fatal_failed') {
           report({ state: 'failed', error: error instanceof Error ? error.message : 'internal error' });

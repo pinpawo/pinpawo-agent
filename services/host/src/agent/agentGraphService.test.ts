@@ -148,6 +148,7 @@ test('local stream resume refreshes invocation metadata while preserving the che
     }] }) }),
   } as unknown as AgentModels['act'];
   const service = new HostGraphService();
+  const bound: string[] = [];
   const workdirs = [`/workspace/${randomUUID()}`, `/workspace/${randomUUID()}`];
   const input: AgentChannelSetup = {
     registry: compileAgentRegistry({ toolkits: [], capabilities: [] }),
@@ -167,8 +168,10 @@ test('local stream resume refreshes invocation metadata while preserving the che
     input: { messages: [new HumanMessage('inspect')], threadId: randomUUID(),
       allowedCapabilityNames: [], context: { workdir: workdirs[0] } },
   };
+  input.runOrigin = { kind: 'dispatch', bind: id => { bound.push(id); } };
   const initial = await service.stream(input);
   for await (const _event of initial) { /* Reach the interrupt. */ }
+  assert.deepEqual(bound, [(await service.readThreadState(input)).runId]);
   assert.equal(seen.length, 1);
   const resumed: AgentChannelSetup = { ...input,
     input: { ...input.input, context: { workdir: workdirs[1] } },
@@ -189,6 +192,7 @@ test('local stream resume refreshes invocation metadata while preserving the che
   for await (const _event of stream) { /* Resume through the production streaming path. */ }
   const runId = snapshot.values.runId;
   assert.ok(runId);
+  assert.deepEqual(bound, [runId], 'a resume must not bind a fresh run');
   assert.deepEqual(seen, [
     { runId, workdir: workdirs[0] },
     { runId, workdir: workdirs[1] },

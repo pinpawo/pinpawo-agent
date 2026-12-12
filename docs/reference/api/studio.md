@@ -103,7 +103,7 @@ Pet or session is `404` and never falls back to the active session or creates on
 
 | Route | Result |
 | --- | --- |
-| `GET /pet-sessions/snapshot?petId&sessionId` | `{ petId, snapshot }`, the Host's `AgentSessionSnapshot` |
+| `GET /pet-sessions/snapshot?petId&sessionId` | `{ petId, snapshot }`, the exact Pet's `PetSessionSnapshot` |
 | `GET /pet-sessions/events?petId&sessionId` | SSE `agent.session`: first `session.snapshot.result`, then only that session's `AgentServerMessage`s |
 | `POST /dispatch` | `{ kind: "review", petId, sessionId, requestId, interruptId, value: { decisions } }` → `202 { requestId }` |
 
@@ -126,11 +126,20 @@ the addressed session's own thread. A stale or invalid decision, unverified
 Dispatch ownership, a standalone interactive pause, or a busy Pet can be refused
 before admission with `409 { error }`. HTTP and SSE can arrive in either order.
 Neither `202` nor `run.started` proves consumption. Follow the session stream by `requestId` and
-refresh the snapshot after a terminal event or reconnect. The optional
-`snapshot.session.reviewDispatchReceipt` projects the latest review execution
-on this Session: `{ dispatchId?, requestId, interruptId, status }`. The ID is
-the answer Dispatch, not its suspended predecessor. Standalone interactive
-answers and imported legacy records without an ID omit it. No choices are stored.
+refresh the snapshot after a terminal event or reconnect.
+
+The Studio GET response `{ petId, snapshot }` and first SSE frame
+`{ type: "session.snapshot.result", requestId, snapshot }` use the same
+`snapshot: { version, session, reviewDispatchReceipt? }`. The optional receipt
+is a **sibling** of the unmodified Agent Session. It appears only on this
+observation port, not on live deltas, generic Agent Session HTTP, or TUI
+snapshots. No extra request or event is needed to join it to the current pause.
+
+`snapshot.reviewDispatchReceipt` projects the latest review execution as
+`{ dispatchId?, requestId, interruptId, status }`. Use the receipt's request ID,
+not the SSE snapshot frame's request ID. The Dispatch ID is the answer
+Dispatch, not its suspended predecessor. Standalone interactive answers and
+imported records without an ID omit it. No choices are stored.
 
 Match the exact Pet, Session, request and interrupt. `admitted` means wait;
 `retryable` permits a fresh human decision with a new request ID only at the
@@ -142,9 +151,10 @@ when a receipt is missing or belongs to another request.
 See the [Dispatch and Studio Event diagrams](../../design/studio/dispatch-service.md)
 for ID ownership, repeated pauses and recovery rules.
 
-Snapshots re-read the
-checkpoint when a run started or settled during the read, so a reconnect
-straddling a run's end shows its final state. Transient tool `raw` payloads are live
+The Host checks for a change of run or receipt during a checkpoint read.
+If a resume started and settled entirely during the read, it re-reads rather
+than pairing a stale pause with the new receipt. Persistent churn fails the
+observation instead of returning that inconsistent pair. Transient tool `raw` payloads are live
 only; a reconnect rebuilds from the checkpoint snapshot.
 
 ## Channel messages and addressing

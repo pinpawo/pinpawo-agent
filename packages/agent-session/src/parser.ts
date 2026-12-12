@@ -19,7 +19,7 @@ import {
   type AgentSessionSummary,
   type AgentTimelineWindow,
 } from './domain';
-import { parseReviewDispatchReceipt, reviewDispatchBlocksInput, type PendingInterruptProjection } from './review';
+import type { PendingInterruptProjection } from './review';
 import type {
   AgentSessionSnapshot,
   JsonObject,
@@ -95,11 +95,6 @@ function parseAgentSession(value: unknown): AgentSession | null {
     ? null
     : parsePendingInterrupt(value.pendingInterrupt);
   if (value.pendingInterrupt === undefined || (value.pendingInterrupt !== null && !pendingInterrupt)) return null;
-  const reviewDispatchReceipt = value.reviewDispatchReceipt === undefined
-    ? undefined
-    : parseReviewDispatchReceipt(value.reviewDispatchReceipt);
-  if (reviewDispatchReceipt === null) return null;
-  if (pendingInterrupt && reviewDispatchBlocksInput(reviewDispatchReceipt, pendingInterrupt.interruptId)) return null;
   const actor = isRecord(value.actor)
     && typeof value.actor.label === 'string'
     && typeof value.actor.summary === 'string'
@@ -129,7 +124,6 @@ function parseAgentSession(value: unknown): AgentSession | null {
     ...(timelineWindow ? { timelineWindow } : {}),
     activeRun,
     pendingInterrupt,
-    ...(reviewDispatchReceipt ? { reviewDispatchReceipt } : {}),
     ...(currentPlan !== undefined ? { currentPlan } : {}),
     ...(actor ? { actor } : {}),
     ...(runtime ? { runtime } : {}),

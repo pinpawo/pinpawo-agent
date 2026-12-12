@@ -278,6 +278,11 @@ test('previous draft receipt imports once, never reopens an uncertain answer or 
     { ...written, reviewSubmission: prior },
     { ...session, reviewSubmission: null },
     { ...session, reviewDispatchReceipt: { ...prior, dispatchId: '' } },
+    { ...session, reviewDispatchReceipt: { ...prior, dispatchId: 5 } },
+    { ...session, reviewDispatchReceipt: { ...prior, requestId: ' ' } },
+    { ...session, reviewDispatchReceipt: { ...prior, interruptId: '' } },
+    { ...session, reviewDispatchReceipt: { ...prior, decisions: [] } },
+    { ...session, reviewDispatchReceipt: { ...prior, status: 'done' } },
   ]) {
     await seed(invalid);
     assert.equal(loadTuiSessionState(file).sessions[session.id], undefined);

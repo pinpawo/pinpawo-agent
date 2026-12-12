@@ -23,7 +23,7 @@ import {
   type ActivePendingInterrupt,
 } from '../session/serverTuiSessions';
 import type { TuiSessionRecord } from '../session/tuiSessionRegistry';
-import { executeReviewDispatch, uncertainReviewMessage, type ReviewAttempt } from '../host/reviewDispatch';
+import { executeReviewDispatch, reviewDispatchBlocksInput, uncertainReviewMessage, type ReviewAttempt } from '../host/reviewDispatch';
 import type { ServerDeps } from '../serverTypes';
 import { createOperationRegistryForAgentSetup } from '../runtimeOperationRegistry';
 import {
@@ -35,7 +35,6 @@ import {
   type AgentErrorNotice,
   type AgentRuntimeEvent,
   type PendingInterruptProjection,
-  reviewDispatchBlocksInput,
 } from '@pinpawo/agent-session';
 import { AgentNoticeError } from './agentNoticeError';
 import {

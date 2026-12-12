@@ -4,6 +4,7 @@ import type { AgentServerMessage } from '@pinpawo/agent-session';
 import {
   PetSessionNotFoundError,
   type PetSessionPort,
+  type PetSessionSnapshot,
 } from './contracts';
 import {
   readResidentPetRuntimeContext,
@@ -22,9 +23,20 @@ export function createResidentPetSessions(runtime: ResidentPetRuntime): PetSessi
   const assertOpen = () => {
     if (context.isClosing()) throw new Error('Resident Pet sessions are closed.');
   };
-  const readSnapshot = async (sessionId: string, timelineLimit?: number) => {
+  const readSnapshot = async (sessionId: string, timelineLimit?: number): Promise<PetSessionSnapshot> => {
+    const currentReceipt = () => context.sessions.getSession(runtime.petId, sessionId)?.reviewDispatchReceipt;
     try {
-      return await context.localHandlers.readSessionSnapshot(sessionId, timelineLimit);
+      // A whole resume can start and finish during an asynchronous checkpoint
+      // read, leaving no active run at either end. Do not pair an old pause
+      // with a newly settled receipt. Only the Studio observation port joins them.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const receipt = currentReceipt();
+        const snapshot = await context.localHandlers.readSessionSnapshot(sessionId, timelineLimit);
+        if (receipt === currentReceipt()) {
+          return receipt ? { ...snapshot, reviewDispatchReceipt: { ...receipt } } : snapshot;
+        }
+      }
+      throw new Error('Review changed during Session observation. Refresh this Session.');
     } catch (error) {
       throw readSessionNotFound(error, sessionId);
     }

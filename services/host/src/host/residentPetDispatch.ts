@@ -1,4 +1,5 @@
-import { reviewDispatchBlocksInput, type PendingInterruptProjection } from '@pinpawo/agent-session';
+import type { PendingInterruptProjection } from '@pinpawo/agent-session';
+import { reviewDispatchBlocksInput } from './reviewDispatch';
 import { parseDeliverables } from '@pinpawo/agent-contracts';
 import { randomUUID } from 'node:crypto';
 import { copyPetInvocationScope, withPetInvocationContext } from './petInvocationContext';

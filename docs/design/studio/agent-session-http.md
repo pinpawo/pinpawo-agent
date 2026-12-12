@@ -5,8 +5,10 @@
 为外部 coding agent 的 Studio skill 提供会话观察和审批入口。实现放在
 host 的 Agent Session listener，与 WebSocket 共用 Pet registry、鉴权、
 协议解析、snapshot、审批校验和 conversation coordinator。Studio Plugin 可通过
-Studio context 的受限 `petSessions` 接口观察指定 Pet session 并处理当前审核；它不需要
-直接实现 Host 的 HTTP/SSE 或 WebSocket wire 协议。接口见
+Studio context 的只读 `petSessions` 接口观察指定 Pet Session，显式审批答复通过
+`dispatchReview` 进入 Resident Dispatch。Studio 的 GET 和 SSE 首帧在 `snapshot.session`
+旁提供可选的 `snapshot.reviewDispatchReceipt`；原生 Agent Session HTTP/SSE 和 TUI
+不需要也不接收这项派发信息。接口见
 [Studio API](../../reference/api/studio.md#exact-pet-session-observation-and-review)。
 
 ## 接口
@@ -25,7 +27,7 @@ conversation gate；SSE 是多读者，不调用 connect/disconnect。HTTP 请�
 
 运行事件向 TUI 和 SSE 广播；Host peer 的协议响应也广播。GET snapshot 的结果
 只返回调用者。多个审批提交仍由 runtime 的 interrupt id / 当前状态校验决定。
-不新增第二套审批状态，不通过写 checkpoint 恢复，不把 dispatch 当作审批恢复。
+Host 统一校验和结算，原生恢复仍用图的 Command，不通过改写 checkpoint 或普通消息代替审批。
 
 ## 边界
 

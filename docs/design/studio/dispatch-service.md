@@ -52,7 +52,7 @@ flowchart TB
 | Supervisor | `workItemId`、`delegationId` | 一个是计划或独立工作项，另一个是一次具体委托。同一项可以再次委托。两者都不负责审批寻址或 Channel 消息去重。 |
 | 交付 | `message.messageId` → `externalRef`、Channel `messageId` | Agent 公开回复 M1 的 ID 用作外部引用。Channel 新建消息 C1，另分配自己的 ID。没有独立回复 ID 时适配器可以回退到 `requestId`，不能因此混用两种语义。 |
 
-**只在明确的协议边界换名。** [HTTP 插件](../../../plugins/studio-http/src/studioHttpPlugin.ts)将直接派发回执、Studio 和 Resident 的 `dispatch.*` 事件中的 D 序列化为 `invocationId`，接续关系为 `resumesInvocationId`。Scheduler、Trigger 的 HTTP 回执及 Scheduler 事件的嵌套回执保留 `receipt.invocationId`。`GET /dispatch/queues` 与 Session 快照中审批执行回执的 `dispatchId` 仍用进程内名称。不要全局替换字段：[AgentInvocationRequest.invocationId](../../../packages/agent-contracts/src/invocation.ts) 属于另一种调用。PinPawo 已无贯穿这套流程的业务 `taskId`；框架内部的同名字段不参与映射。
+**只在明确的协议边界换名。** [HTTP 插件](../../../plugins/studio-http/src/studioHttpPlugin.ts)将直接派发回执、Studio 和 Resident 的 `dispatch.*` 事件中的 D 序列化为 `invocationId`，接续关系为 `resumesInvocationId`。Scheduler、Trigger 的 HTTP 回执及 Scheduler 事件的嵌套回执保留 `receipt.invocationId`。`GET /dispatch/queues` 与 Studio 快照中审批执行回执的 `dispatchId` 仍用进程内名称。不要全局替换字段：[AgentInvocationRequest.invocationId](../../../packages/agent-contracts/src/invocation.ts) 属于另一种调用。PinPawo 已无贯穿这套流程的业务 `taskId`；框架内部的同名字段不参与映射。
 
 依据：[Session 注册表](../../../services/host/src/session/tuiSessionRegistry.ts)、[图输入](../../../services/host/src/agent/agentGraphService.ts)、[运行状态](../../../packages/pet-agent/src/agent/orchestrator/state.ts)、[委托执行](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts)、[审批类型](../../../packages/agent-contracts/src/interaction.ts)。
 
@@ -153,7 +153,9 @@ sequenceDiagram
 
 `202` 和 `run.started` 都只表示接手。HTTP 响应与 SSE 到达顺序不定。审批时，Host 先保存受理状态，结算后再发布相应的 **Session** 终态通知。Studio 生命周期可能更早出现。收到 `message.completed`、`interrupt.requested`、`error`、`run.interrupted`，或发生断线、超时、重连时，重读目标 Session 的快照。
 
-[审批 Dispatch 的执行回执](../../../packages/agent-session/src/review.ts) 由 Host 在受理和结算时写入，Session 快照通过 `snapshot.session.reviewDispatchReceipt` 展示最近一次的 `dispatchId`、`requestId`、`interruptId` 和 `status`。不保存选择内容，不另建审批实体。独立 TUI 执行和旧草稿中缺少派发号的记录不补造 D。旧草稿的受理状态只在注册表读取时迁入；重启后无法确认的受理按 `unknown` 处理。
+[审批 Dispatch 的执行回执](../../../services/host/src/host/contracts.ts) 由 Host 在受理和结算时写入。[Studio 只读观察接口](../../../services/host/src/host/residentPetSessions.ts) 在 GET 和 SSE 首帧返回相同的 `snapshot: { version, session, reviewDispatchReceipt? }`。其中 `session.pendingInterrupt` 表示当前待答问题；同级的 `reviewDispatchReceipt` 仅记录最近一次的 `dispatchId`、`requestId`、`interruptId` 和 `status`。对账用回执中的 Q，不用 SSE 首帧的读取请求号。读取期间若回执变化，Host 重读快照，不将旧暂停与新回执拼在一起。通用 Agent Session 协议和 TUI 快照都不带派发回执。没有第二份审批状态，不保存选择内容。
+
+独立 TUI 执行和旧草稿中缺少派发号的记录不补造 D。旧草稿的受理状态只在注册表读取时迁入；重启后无法确认的受理按 `unknown` 处理。
 
 例如，窗口 A 答复 I1 后，窗口 B 重读同一 Session，可以同时看到 `consumed(D2,Q2,I1)` 和待处理的 I2。**前者回答“那次决定有没有被图消费”，后者才是“现在能答什么”。** 只按同一 Pet、Session、Q、I 对账；最新回执不是历史账本，缺失或不匹配不等于成功，也不允许自动重发。
 

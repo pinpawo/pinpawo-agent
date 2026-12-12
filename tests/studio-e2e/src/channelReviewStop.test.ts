@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
-import type { AgentServerMessage } from '@pinpawo/agent-session';
+import { parseAgentSessionSnapshot, type AgentServerMessage } from '@pinpawo/agent-session';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,6 +34,25 @@ const me = { kind: 'human' as const, id: 'local' };
 async function waitFor(done: () => boolean | Promise<boolean>) {
   for (let i = 0; i < 1000; i++) { if (await done()) return; await new Promise(resolve => setTimeout(resolve, 5)); }
   throw new Error('Timed out waiting for review/dispatch completion.');
+}
+
+async function readStudioSnapshotFrame(url: string, headers: Record<string, string>) {
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(5000) });
+  assert.equal(response.status, 200);
+  const reader = response.body!.getReader();
+  let data = '';
+  const decoder = new TextDecoder();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error('Missing Studio Session snapshot.');
+      data += decoder.decode(value, { stream: true });
+      const frame = data.match(/event: agent\.session\ndata: ([^\n]+)\n\n/);
+      if (frame) return JSON.parse(frame[1]!);
+    }
+  } finally {
+    await reader.cancel();
+  }
 }
 
 for (const decision of ['reject', 'cancel', 'disconnect after acceptance', 'setup failure then two approvals'] as const) {
@@ -244,42 +263,58 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance', 'setu
               assert.ok(running?.payload.dispatchId && running.payload.resumesDispatchId === waiting.dispatchId);
               return running.payload.dispatchId;
             };
-            const getSession = async () => {
-              const response = await fetch(`http://127.0.0.1:${address.port}/pet-sessions/snapshot?petId=one&sessionId=${encodeURIComponent(binding.sessionId)}`,
-                { headers: { Authorization: `Bearer ${authToken}` } });
+            const getStudioSnapshot = async () => {
+              const url = (path: string) =>
+                `http://127.0.0.1:${address.port}/pet-sessions/${path}?petId=one&sessionId=${encodeURIComponent(binding.sessionId)}`;
+              const headers = { Authorization: `Bearer ${authToken}` };
+              const response = await fetch(url('snapshot'), { headers });
               assert.equal(response.status, 200);
-              return (await response.json()).snapshot.session;
+              const { petId, snapshot } = await response.json();
+              assert.equal(petId, 'one');
+              assert.equal(snapshot.session.sessionId, binding.sessionId);
+              assert.equal('reviewSubmission' in snapshot.session || 'reviewDispatchReceipt' in snapshot.session, false);
+              const frame = await readStudioSnapshotFrame(url('events'), headers);
+              assert.deepEqual(Object.keys(frame).sort(), ['requestId', 'snapshot', 'type']);
+              assert.equal(frame.type, 'session.snapshot.result');
+              assert.deepEqual(frame.snapshot.reviewDispatchReceipt, snapshot.reviewDispatchReceipt);
+              assert.deepEqual(frame.snapshot.session.pendingInterrupt, snapshot.session.pendingInterrupt);
+              assert.equal('reviewDispatchReceipt' in frame.snapshot.session, false);
+              // The generic protocol still parses the inner snapshot but does
+              // not project the Studio-only sibling field.
+              const generic = parseAgentSessionSnapshot(snapshot);
+              assert.ok(generic && !('reviewDispatchReceipt' in generic));
+              return snapshot;
             };
+            assert.equal((await getStudioSnapshot()).reviewDispatchReceipt, undefined);
             assert.equal((await submit('setup', 'approve')).status, 202);
             await waitFor(() => received.has('setup') && !host.resident.dispatch.getQueueSnapshot().queuedConversations);
-            const retry = await getSession();
+            const retry = await getStudioSnapshot();
             assert.deepEqual(retry.reviewDispatchReceipt, { dispatchId: answerDispatch('setup'),
               requestId: 'setup', interruptId: pending.interruptId, status: 'retryable' });
-            assert.equal('reviewSubmission' in retry, false);
-            assert.equal(retry.pendingInterrupt.interruptId, pending.interruptId);
+            assert.equal(retry.session.pendingInterrupt.interruptId, pending.interruptId);
             assert.equal((await submit('setup', 'approve')).status, 409);
             assert.equal(toolRuns, 0);
             assert.equal((await submit('preflight', 'approve')).status, 202);
             await waitFor(() => received.has('preflight') && !host.resident.dispatch.getQueueSnapshot().queuedConversations);
-            const beforeCommand = await getSession();
+            const beforeCommand = await getStudioSnapshot();
             assert.deepEqual(beforeCommand.reviewDispatchReceipt, { dispatchId: answerDispatch('preflight'),
               requestId: 'preflight', interruptId: pending.interruptId, status: 'retryable' });
-            assert.equal(beforeCommand.pendingInterrupt.interruptId, pending.interruptId);
+            assert.equal(beforeCommand.session.pendingInterrupt.interruptId, pending.interruptId);
             assert.equal(toolRuns, 0);
             assert.equal((await submit('first', 'approve')).status, 202);
             await waitFor(() => pauses.size === 2 && !host.resident.dispatch.getQueueSnapshot().queuedConversations);
-            const second = await getSession();
+            const second = await getStudioSnapshot();
             assert.deepEqual(second.reviewDispatchReceipt, { dispatchId: answerDispatch('first'),
               requestId: 'first', interruptId: pending.interruptId, status: 'consumed' });
-            assert.notEqual(second.pendingInterrupt.interruptId, pending.interruptId);
+            assert.notEqual(second.session.pendingInterrupt.interruptId, pending.interruptId);
             assert.ok(pauses.get(pending.interruptId)?.runId);
-            assert.deepEqual(pauses.get(second.pendingInterrupt.interruptId), pauses.get(pending.interruptId));
+            assert.deepEqual(pauses.get(second.session.pendingInterrupt.interruptId), pauses.get(pending.interruptId));
             assert.equal(toolRuns, 1);
             assert.equal((await submit('old', 'approve')).status, 409);
             // The legacy App URL shares the same admission fence and continuation.
             assert.equal((await submit('old-app', 'approve', undefined, undefined, true)).status, 409);
-            assert.equal((await submit('second', 'approve', second.pendingInterrupt.interruptId,
-              second.pendingInterrupt.payload.interactions[0].interactionId, true)).status, 202);
+            assert.equal((await submit('second', 'approve', second.session.pendingInterrupt.interruptId,
+              second.session.pendingInterrupt.payload.interactions[0].interactionId, true)).status, 202);
           } else {
             const accepted = await submit('decline', 'reject');
             assert.equal(accepted.status, 202);
@@ -329,6 +364,18 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance', 'setu
           if (current?.type !== 'session.snapshot.result') throw new Error('missing reconnect snapshot');
           assert.equal(current.snapshot.session.activeRun?.requestId, 'decline');
           assert.equal(current.snapshot.session.pendingInterrupt, null);
+          const studioRead = await host.sessions.snapshot(binding.sessionId);
+          assert.equal(studioRead.reviewDispatchReceipt?.status, 'admitted');
+          assert.ok(studioRead.reviewDispatchReceipt.dispatchId);
+          const native = await fetch(`http://127.0.0.1:${transport.port}/agent-session/pets/one/snapshot`, {
+            headers: { Authorization: `Bearer ${authToken}` },
+          });
+          assert.equal(native.status, 200);
+          for (const frame of [current, await native.json()]) {
+            assert.equal(frame.snapshot.session.sessionId, binding.sessionId);
+            assert.equal('reviewDispatchReceipt' in frame || 'reviewDispatchReceipt' in frame.snapshot
+              || 'reviewDispatchReceipt' in frame.snapshot.session, false);
+          }
           const execution = host.resident.dispatch.readExecution(target);
           assert.equal(execution.queued.length, 2);
           assert.equal(execution.active?.sourceMessageId, waiting.messageId);
@@ -355,7 +402,7 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance', 'setu
         assert.ok(pause?.dispatchId && pause.dispatchId !== waiting.dispatchId);
         assert.equal(answer.resumesDispatchId, pause.dispatchId);
         assert.equal(events.filter(event => event.type === 'dispatch.message' && event.payload.resumesDispatchId).length, 1);
-        const last = (await host.sessions.snapshot(binding.sessionId)).session.reviewDispatchReceipt;
+        const last = (await host.sessions.snapshot(binding.sessionId)).reviewDispatchReceipt;
         assert.deepEqual(last, { dispatchId: answer.dispatchId, requestId: 'second',
           interruptId: pause.pendingInterrupt.interruptId, status: 'consumed' });
       } else assert.equal(answer.resumesDispatchId, waiting.dispatchId);

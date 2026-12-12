@@ -35,6 +35,8 @@ export type {
   PetDispatchSettledState,
   PetDispatchState,
   PetSessionPort,
+  PetSessionSnapshot,
+  ReviewDispatchReceipt,
   PetSessionReviewRequest,
   ResidentPet,
   ResidentPetCoordinatorOptions,

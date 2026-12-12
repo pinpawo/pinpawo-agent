@@ -176,6 +176,16 @@ export interface ResidentPetInteraction {
   close(): Promise<void>;
 }
 
+/** Latest review execution on the addressed Session, not the HTTP acceptance response. */
+export type ReviewDispatchReceipt = {
+  /** The actual answer Dispatch, absent for standalone interactive execution. */
+  dispatchId?: string;
+  requestId: string;
+  interruptId: string;
+  /** consumed means the original pause is gone, not that the tool or turn succeeded. */
+  status: 'admitted' | 'retryable' | 'unknown' | 'consumed';
+};
+
 /** A human-review answer addressed to one session's current interrupt. */
 export type PetSessionReviewRequest = {
   requestId: string;
@@ -192,12 +202,25 @@ export type PetSessionReadOptions = {
 export type PetSessionHistoryQuery = { before: string; limit: number };
 export type PetSessionHistoryPage = { entries: AgentTimelineEntry[]; omitted: number };
 
+/**
+ * Exact Pet observation only. The inner Agent Session and native interaction
+ * snapshots are shared with non-Studio clients and never carry Dispatch state.
+ */
+export type PetSessionSnapshot = AgentSessionSnapshot & {
+  reviewDispatchReceipt?: ReviewDispatchReceipt;
+};
+
+type SnapshotFrame = Extract<AgentServerMessage, { type: 'session.snapshot.result' }>;
+type PetSessionObservation =
+  | Exclude<AgentServerMessage, SnapshotFrame>
+  | (SnapshotFrame & { snapshot: PetSessionSnapshot });
+
 /** Read-only; an explicit review targets the same Session through Dispatch. */
 export interface PetSessionPort {
   /** A bounded chronological slice strictly before an exact timeline entry. */
   history?(sessionId: string, query: PetSessionHistoryQuery): Promise<PetSessionHistoryPage>;
   /** The session's authoritative snapshot. */
-  snapshot(sessionId: string, options?: PetSessionReadOptions): Promise<AgentSessionSnapshot>;
+  snapshot(sessionId: string, options?: PetSessionReadOptions): Promise<PetSessionSnapshot>;
   /**
    * Follow one session. The first message is a `session.snapshot.result`;
    * every later one is a message of that session only, in order. Messages
@@ -205,7 +228,7 @@ export interface PetSessionPort {
    */
   observe(
     sessionId: string,
-    listener: (message: AgentServerMessage) => void,
+    listener: (message: PetSessionObservation) => void,
     options?: PetSessionReadOptions,
   ): Promise<() => void>;
 }

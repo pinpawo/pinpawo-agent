@@ -1227,7 +1227,7 @@ test('lost pause refinement across restart uses the exact run, original scope an
     assert.equal(restored.pendingDispatch?.runId, 'R1');
     graph.checkpoint.runId = 'R2';
     await assert.rejects(h.resident.dispatch.review(sessionId, { ...approval, requestId: 'wrong-run' }), { code: 'review_closed' });
-    assert.equal((await h.sessions.snapshot(sessionId)).session.reviewDispatchReceipt, undefined);
+    assert.equal((await h.sessions.snapshot(sessionId)).reviewDispatchReceipt, undefined);
     assert.equal(h.events.length, 0);
     assert.deepEqual(graph.calls(), [1, 0]);
     graph.checkpoint.runId = 'R1';
@@ -1252,10 +1252,16 @@ test('Studio cannot resume a standalone interactive run; TUI can only resume its
     assert.deepEqual(graph.calls(), [1, 0]);
     await h.interaction.request({ type: 'interrupt.resume', ...approval, requestId: 'tui-answer' });
     await waitFor(() => graph.calls()[1] === 1 && !h.context.activeRuns.read());
-    const current = (await h.sessions.snapshot(id)).session;
+    const current = await h.sessions.snapshot(id);
     assert.deepEqual(current.reviewDispatchReceipt,
       { requestId: 'tui-answer', interruptId: approval.interruptId, status: 'consumed' });
-    assert.equal(current.pendingInterrupt, null);
+    assert.equal(current.session.pendingInterrupt, null);
+    const native = await h.interaction.snapshot();
+    assert.equal(native.type, 'session.snapshot.result');
+    assert.equal(native.snapshot.session.sessionId, id);
+    assert.equal(native.snapshot.session.pendingInterrupt, null);
+    assert.equal('reviewDispatchReceipt' in native.snapshot, false);
+    assert.equal('reviewDispatchReceipt' in native.snapshot.session, false);
     assert.deepEqual(h.events, []);
   } finally { await h.close(); }
 });

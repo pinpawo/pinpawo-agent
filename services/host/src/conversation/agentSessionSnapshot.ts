@@ -27,7 +27,6 @@ export function buildHostSessionSnapshot(params: {
   requiredInputModalities?: readonly AgentInputModality[];
   sessionTokenUsage?: AgentSession['sessionTokenUsage'] | null;
   pendingInterrupt?: PendingInterruptSnapshot | null;
-  reviewDispatchReceipt?: AgentSession['reviewDispatchReceipt'];
   /** Live local transport state; never inferred from checkpoint plan data. */
   activeRun?: Extract<AgentRunView, { state: 'running' }> | null;
   currentPlan?: AgentPlan | null;
@@ -68,7 +67,6 @@ export function buildHostSessionSnapshot(params: {
     ...(timelineWindow ? { timelineWindow } : {}),
     activeRun: params.activeRun ?? null,
     pendingInterrupt,
-    ...(params.reviewDispatchReceipt ? { reviewDispatchReceipt: { ...params.reviewDispatchReceipt } } : {}),
     ...(params.currentPlan !== undefined ? { currentPlan: params.currentPlan } : {}),
     runtime,
     ...(sessionTokenUsage ? { sessionTokenUsage } : {}),

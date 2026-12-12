@@ -24,36 +24,6 @@ export {
   renderOperationBlock,
 } from '@pinpawo/agent-contracts';
 
-/** Latest review execution on the addressed Session, not the HTTP acceptance response. */
-export type ReviewDispatchReceipt = {
-  /** The actual answer Dispatch, absent for standalone interactive execution. */
-  dispatchId?: string;
-  requestId: string;
-  interruptId: string;
-  /** consumed means the original pause is gone, not that the tool or turn succeeded. */
-  status: 'admitted' | 'retryable' | 'unknown' | 'consumed';
-};
-
-export function parseReviewDispatchReceipt(value: unknown): ReviewDispatchReceipt | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const { dispatchId, requestId, interruptId, status } = value as Record<string, unknown>;
-  if (Object.keys(value).some(key => !['dispatchId', 'requestId', 'interruptId', 'status'].includes(key))
-    || (dispatchId !== undefined && (typeof dispatchId !== 'string' || !dispatchId.trim()))
-    || typeof requestId !== 'string' || !requestId.trim()
-    || typeof interruptId !== 'string' || !interruptId.trim()
-    || (status !== 'admitted' && status !== 'retryable' && status !== 'unknown' && status !== 'consumed')) return null;
-  return { ...(dispatchId ? { dispatchId } : {}), requestId, interruptId, status };
-}
-
-/** A receipt may suppress an input, but never makes a pause actionable by itself. */
-export function reviewDispatchBlocksInput(
-  receipt: ReviewDispatchReceipt | undefined, interruptId?: string, requestId?: string,
-): boolean {
-  return !!receipt && (receipt.status === 'admitted' || receipt.status === 'unknown'
-    || receipt.requestId === requestId
-    || (receipt.status === 'consumed' && receipt.interruptId === interruptId));
-}
-
 export type ReviewSpec = HumanReviewRequest;
 export type ReviewOption = HumanReviewOption;
 export type ReviewOptionInput = HumanReviewOptionInput;

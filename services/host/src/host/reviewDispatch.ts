@@ -1,6 +1,27 @@
-import { reviewDispatchBlocksInput, type AgentRuntimeEvent, type ReviewDispatchReceipt } from '@pinpawo/agent-session';
+import type { AgentRuntimeEvent } from '@pinpawo/agent-session';
+import type { ReviewDispatchReceipt } from './contracts';
 import type { HostTurnOutcome } from '../agent/serverChatHandler';
 import type { TuiSessionRecord } from '../session/tuiSessionRegistry';
+
+export function parseReviewDispatchReceipt(value: unknown): ReviewDispatchReceipt | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const { dispatchId, requestId, interruptId, status } = value as Record<string, unknown>;
+  if (Object.keys(value).some(key => !['dispatchId', 'requestId', 'interruptId', 'status'].includes(key))
+    || (dispatchId !== undefined && (typeof dispatchId !== 'string' || !dispatchId.trim()))
+    || typeof requestId !== 'string' || !requestId.trim()
+    || typeof interruptId !== 'string' || !interruptId.trim()
+    || (status !== 'admitted' && status !== 'retryable' && status !== 'unknown' && status !== 'consumed')) return null;
+  return { ...(dispatchId ? { dispatchId } : {}), requestId, interruptId, status };
+}
+
+/** A receipt may suppress an input, but never makes a pause actionable by itself. */
+export function reviewDispatchBlocksInput(
+  receipt: ReviewDispatchReceipt | undefined, interruptId?: string, requestId?: string,
+): boolean {
+  return !!receipt && (receipt.status === 'admitted' || receipt.status === 'unknown'
+    || receipt.requestId === requestId
+    || (receipt.status === 'consumed' && receipt.interruptId === interruptId));
+}
 
 /** Admission and settlement of the same answer. No decisions, responses or new IDs. */
 type ReviewOrigin = Omit<ReviewDispatchReceipt, 'status'> & {

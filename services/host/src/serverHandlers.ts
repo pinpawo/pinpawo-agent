@@ -1,3 +1,4 @@
+import { reviewDispatchBlocksInput } from './host/reviewDispatch';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { compactOrchestratorMessages } from '@pinpawo/pet-agent';
 import type { AgentLlmConfig } from './config/agentConfig';
@@ -7,7 +8,6 @@ import type { PetSessionHistoryPage, PetSessionHistoryQuery } from './host/contr
 import { buildHostSessionSnapshot, readHostTimelinePage } from './conversation/agentSessionSnapshot';
 import {
   agentNoticeMessage,
-  reviewDispatchBlocksInput,
   agentNoticeToText,
   type AgentModelProfileSummary,
   type AgentRuntimeEvent,
@@ -246,7 +246,6 @@ export function createChatHostHandlers(
       requiredInputModalities: checkpoint.requiredInputModalities,
       sessionTokenUsage: checkpoint.sessionTokenUsage,
       pendingInterrupt,
-      reviewDispatchReceipt: tuiSessions.getSession(requestDeps.petId, checkpoint.sessionId)?.reviewDispatchReceipt,
       activeRun: pendingInterrupt ? null : activeRuns.read(checkpoint.sessionId),
       currentPlan: checkpoint.currentPlan,
       timelineLimit,
@@ -274,7 +273,6 @@ export function createChatHostHandlers(
       requiredInputModalities: checkpoint.requiredInputModalities,
       sessionTokenUsage: checkpoint.sessionTokenUsage,
       pendingInterrupt,
-      reviewDispatchReceipt: tuiSessions.getSession(requestDeps.petId, checkpoint.sessionId)?.reviewDispatchReceipt,
       activeRun,
       currentPlan: checkpoint.currentPlan,
       timelineLimit,
@@ -567,7 +565,6 @@ export function createChatHostHandlers(
         requiredInputModalities: result.session.requiredInputModalities,
         sessionTokenUsage: result.sessionTokenUsage,
         pendingInterrupt,
-        reviewDispatchReceipt: result.session.reviewDispatchReceipt,
         currentPlan: result.currentPlan,
         timelineLimit,
       }),

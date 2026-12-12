@@ -1,3 +1,4 @@
+import { reviewDispatchBlocksInput } from './host/reviewDispatch';
 import { readPetInvocationContext, withoutPetInvocationContext } from './host/petInvocationContext';
 import type { PetDispatchTarget } from './host/contracts';
 import { withPetExecutionIdentity } from './host/petCredentials';
@@ -7,7 +8,6 @@ import { HostGraphService } from './agent/agentGraphService';
 import { runAgentSessionTurn } from './agent/chatSessionAdapter';
 import {
   buildAgentEventEnvelope,
-  reviewDispatchBlocksInput,
   type AgentRuntimeEvent,
   type AgentServerMessage,
 } from '@pinpawo/agent-session';
@@ -50,6 +50,8 @@ export {
   type PetDispatchSettledState,
   type PetDispatchState,
   type PetSessionPort,
+  type PetSessionSnapshot,
+  type ReviewDispatchReceipt,
   type PetSessionReviewRequest,
   type ResidentPet,
   type ResidentPetCoordinatorOptions,

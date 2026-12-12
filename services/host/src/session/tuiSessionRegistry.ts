@@ -1,6 +1,8 @@
 import { copyFileSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { parseReviewDispatchReceipt, type AgentInputModality, type ReviewDispatchReceipt } from '@pinpawo/agent-session';
+import type { AgentInputModality } from '@pinpawo/agent-session';
+import type { ReviewDispatchReceipt } from '../host/contracts';
+import { parseReviewDispatchReceipt } from '../host/reviewDispatch';
 import { atomicWriteFile } from '../atomicFile';
 import { buildTuiChatThreadId } from '../chatInterface';
 import type { PetInvocationScope } from '../host/petInvocationContext';

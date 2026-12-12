@@ -186,7 +186,9 @@ test('an exact session is read, followed and reviewed without changing the activ
     assert.ok(completed?.dispatchId && completed.dispatchId !== 'd-1');
     assert.equal(completed.resumesDispatchId, 'd-1');
     assert.equal(completed.requestId, 'approve-b');
-    assert.deepEqual((await host.sessions.snapshot(target)).session.reviewDispatchReceipt, {
+    const settled = await host.sessions.snapshot(target);
+    assert.equal('reviewDispatchReceipt' in settled.session, false);
+    assert.deepEqual(settled.reviewDispatchReceipt, {
       dispatchId: completed.dispatchId, requestId: 'approve-b', interruptId: 'interrupt-1', status: 'consumed',
     });
     assert.deepEqual(host.resident.dispatch.readExecution(dispatchTarget).recent,
@@ -244,8 +246,8 @@ test('review receipt uses one native read and a provider timeout stays failed in
   assert.deepEqual(lifecycle.filter(event => event.requestId === 'timeout').map(event => event.state), ['running', 'failed']);
   assert.ok(events(observed).some(event => event.type === 'error' && event.requestId === 'timeout'));
   assert.deepEqual(settlements, [threadId]);
-  const failed = (await host.sessions.snapshot(sessionId)).session;
-  assert.equal(failed.pendingInterrupt, null);
+  const failed = await host.sessions.snapshot(sessionId);
+  assert.equal(failed.session.pendingInterrupt, null);
   assert.deepEqual(failed.reviewDispatchReceipt, {
     dispatchId: answerDispatch(lifecycle, 'timeout'), requestId: 'timeout', interruptId: 'interrupt-1', status: 'unknown',
   });
@@ -418,9 +420,10 @@ test('a second answer while the first is resuming is refused as busy, and runs n
     await waitFor(() => turns.some((turn) => turn.endsWith(':resume')), 'the first answer did not resume');
     const duringResume = await host.sessions.snapshot(target);
     assert.equal(duringResume.session.activeRun?.requestId, 'first');
-    assert.deepEqual(duringResume.session.reviewDispatchReceipt, {
+    assert.deepEqual(duringResume.reviewDispatchReceipt, {
       dispatchId: answerDispatch(lifecycle, 'first'), requestId: 'first', interruptId: 'interrupt-1', status: 'admitted',
     });
+    assert.equal('reviewDispatchReceipt' in duringResume.session, false);
     assert.equal(duringResume.session.pendingInterrupt, null, 'an accepted review must not reappear on a new observer');
     await assert.rejects(
       host.resident.dispatch.review(target, approve('third')),
@@ -488,11 +491,11 @@ test('a setup failure restores the exact review for a new explicit decision, nev
   await host.resident.dispatch.review(sessionId, approve('setup'));
   await waitFor(() => !!atError && !host.resident.dispatch.getQueueSnapshot().queuedConversations, 'setup did not fail');
   assert.equal(turns.length, 1, 'the failed resume never reached the runner');
-  const state = (await atError!)!.session;
+  const state = await atError!;
   assert.deepEqual(state.reviewDispatchReceipt, {
     dispatchId: answerDispatch(lifecycle, 'setup'), requestId: 'setup', interruptId: 'interrupt-1', status: 'retryable',
   });
-  assert.equal(state.pendingInterrupt?.interruptId, 'interrupt-1');
+  assert.equal(state.session.pendingInterrupt?.interruptId, 'interrupt-1');
   assert.deepEqual(lifecycle.filter(event => event.requestId === 'setup').map(event => event.state), ['running', 'failed']);
   await assert.rejects(host.resident.dispatch.review(sessionId, approve('setup')), PetSessionReviewRefusedError);
   assert.equal(turns.length, 1);
@@ -500,13 +503,13 @@ test('a setup failure restores the exact review for a new explicit decision, nev
   await waitFor(() => lifecycle.some(event => event.state === 'completed'), 'fresh answer did not settle');
   assert.equal(lifecycle.find(event => event.state === 'completed')?.resumesDispatchId, 'd-1');
   assert.equal(turns.length, 2);
-  const final = (await host.sessions.snapshot(sessionId)).session;
+  const final = await host.sessions.snapshot(sessionId);
   assert.deepEqual(final.reviewDispatchReceipt, {
     dispatchId: answerDispatch(lifecycle, 'explicit'), requestId: 'explicit', interruptId: 'interrupt-1', status: 'consumed',
   });
   assert.notEqual(state.reviewDispatchReceipt.dispatchId, final.reviewDispatchReceipt.dispatchId);
-  assert.deepEqual((await Promise.all(passive)).map(({ session }) => [
-    session.reviewDispatchReceipt, session.pendingInterrupt?.interruptId,
+  assert.deepEqual((await Promise.all(passive)).map(({ session, reviewDispatchReceipt }) => [
+    reviewDispatchReceipt, session.pendingInterrupt?.interruptId,
   ]), [[state.reviewDispatchReceipt, 'interrupt-1'], [final.reviewDispatchReceipt, undefined]]);
 });
 
@@ -520,11 +523,11 @@ test('an unreadable settlement fences the Session even if later reads show no pa
   await host.resident.dispatch.review(sessionId, approve('unconfirmed'));
   await waitFor(() => lifecycle.some(event => event.state === 'failed') &&
     !host.resident.dispatch.getQueueSnapshot().queuedConversations, 'failure did not settle');
-  const state = (await host.sessions.snapshot(sessionId)).session;
+  const state = await host.sessions.snapshot(sessionId);
   assert.deepEqual(state.reviewDispatchReceipt, {
     dispatchId: answerDispatch(lifecycle, 'unconfirmed'), requestId: 'unconfirmed', interruptId: 'interrupt-1', status: 'unknown',
   });
-  assert.equal(state.pendingInterrupt, null);
+  assert.equal(state.session.pendingInterrupt, null);
   await assert.rejects(host.resident.dispatch.review(sessionId, approve('retry')), PetSessionReviewRefusedError);
   for (const thread of threads.values()) thread.reviewing = false;
   await host.resident.dispatch.dispatch({ request: 'blocked', dispatchId: 'queued', session: { id: sessionId } });
@@ -533,4 +536,28 @@ test('an unreadable settlement fences the Session even if later reads show no pa
   assert.equal(host.resident.dispatch.getQueueSnapshot().queuedDispatches, 1);
   assert.deepEqual(lifecycle.filter(event => event.dispatchId === 'queued').map(event => event.state), ['queued']);
   assert.equal(turns.length, 3);
+});
+
+test('a complete resume during an idle-to-idle snapshot cannot mix a stale checkpoint and a new receipt', async t => {
+  const waiting = await createWaitingHost();
+  const { host, lifecycle, gates, reads } = waiting;
+  t.after(() => host.close());
+  const id = await waitInReview(waiting);
+  let release!: () => void;
+  gates.read = new Promise(resolve => { release = resolve; });
+  const start = reads.length;
+  const observation = host.sessions.snapshot(id);
+  try {
+    await waitFor(() => reads.length > start, 'snapshot read did not start');
+    await host.resident.dispatch.review(id, approve('fast-answer'));
+    await waitFor(() => lifecycle.some(event => event.state === 'completed') &&
+      !host.resident.dispatch.getQueueSnapshot().queuedConversations, 'answer did not settle');
+  } finally { release(); }
+  const snapshot = await observation;
+  assert.equal(snapshot.session.activeRun, null);
+  assert.equal(snapshot.session.pendingInterrupt, null);
+  assert.ok(JSON.stringify(snapshot.session.timeline).includes('approved'));
+  assert.deepEqual(snapshot.reviewDispatchReceipt, {
+    dispatchId: answerDispatch(lifecycle, 'fast-answer'), requestId: 'fast-answer', interruptId: 'interrupt-1', status: 'consumed',
+  });
 });

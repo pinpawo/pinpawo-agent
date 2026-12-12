@@ -258,3 +258,28 @@ test('tui session registry retains a session with native PDF modality on reload'
   assert.deepEqual(restored.sessions[session.id]?.requiredInputModalities, ['text', 'image', 'file']);
   assert.deepEqual(await readBackups(dir), []);
 });
+
+test('previous draft receipt imports once, never reopens an uncertain answer or keeps two sources', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'tui-review-receipt-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'sessions.json');
+  const state = loadTuiSessionState(file);
+  const session = ensureActiveTuiSession(state, 'pet', 'test-profile');
+  const prior = { requestId: 'Q', interruptId: 'I', status: 'admitted' };
+  const seed = (record: unknown) => writeFile(file, JSON.stringify({ ...state, sessions: { [session.id]: record } }));
+  await seed({ ...session, reviewSubmission: prior });
+  const imported = loadTuiSessionState(file);
+  assert.deepEqual(imported.sessions[session.id]?.reviewDispatchReceipt, { ...prior, status: 'unknown' });
+  saveTuiSessionState(imported, file);
+  const written = JSON.parse(await readFile(file, 'utf8')).sessions[session.id];
+  assert.equal('reviewSubmission' in written, false);
+  assert.deepEqual(written.reviewDispatchReceipt, { ...prior, status: 'unknown' });
+  for (const invalid of [
+    { ...written, reviewSubmission: prior },
+    { ...session, reviewSubmission: null },
+    { ...session, reviewDispatchReceipt: { ...prior, dispatchId: '' } },
+  ]) {
+    await seed(invalid);
+    assert.equal(loadTuiSessionState(file).sessions[session.id], undefined);
+  }
+});

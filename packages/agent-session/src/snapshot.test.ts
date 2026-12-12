@@ -297,16 +297,40 @@ test('protocol parser does not project removed toolset providers', () => {
 test('snapshot and projection preserve the latest review receipt, never the decisions', () => {
   const session = createSession();
   for (const status of ['admitted', 'retryable', 'unknown', 'consumed'] as const) {
-    const reviewSubmission = { requestId: 'answer', interruptId: 'review', status };
-    const snapshot = createAgentSessionSnapshot({ ...session, reviewSubmission });
+    const reviewDispatchReceipt = { dispatchId: 'd2', requestId: 'answer', interruptId: 'review', status };
+    const snapshot = createAgentSessionSnapshot({ ...session, reviewDispatchReceipt });
     const parsed = parseAgentSessionSnapshot(JSON.parse(JSON.stringify(snapshot)));
     assert.ok(parsed);
-    assert.deepEqual(applySessionSnapshot(session, parsed).reviewSubmission, reviewSubmission);
-    assert.equal(applySessionSnapshot(snapshot.session, createAgentSessionSnapshot(session)).reviewSubmission, undefined);
+    assert.deepEqual(applySessionSnapshot(session, parsed).reviewDispatchReceipt, reviewDispatchReceipt);
+    assert.equal(applySessionSnapshot(snapshot.session, createAgentSessionSnapshot(session)).reviewDispatchReceipt, undefined);
     for (const invalid of [
-      { ...reviewSubmission, decisions: [] }, { ...reviewSubmission, status: 'done' }, { ...reviewSubmission, requestId: '' },
+      { ...reviewDispatchReceipt, dispatchId: ' ' }, { ...reviewDispatchReceipt, dispatchId: 5 },
+      { ...reviewDispatchReceipt, decisions: [] }, { ...reviewDispatchReceipt, status: 'done' }, { ...reviewDispatchReceipt, requestId: '' },
     ]) {
-      assert.equal(parseAgentSessionSnapshot({ ...snapshot, session: { ...session, reviewSubmission: invalid } }), null);
+      assert.equal(parseAgentSessionSnapshot({ ...snapshot, session: { ...session, reviewDispatchReceipt: invalid } }), null);
     }
   }
+});
+
+test('a consumed answer and a different pending review coexist without reopening the first', () => {
+  const snapshot = createAgentSessionSnapshot(createSession());
+  const pendingInterrupt = {
+    interruptId: 'I2',
+    payload: { kind: 'human_review', interactions: [{
+      interactionId: 'A2', schemaVersion: 2,
+      view: { kind: 'plain', body: 'Continue?' },
+      options: [{ id: 'allow', label: 'Allow', batchSubmission: 'defer' }],
+    }] },
+  };
+  const receipt = { dispatchId: 'D2', requestId: 'Q2', interruptId: 'I1', status: 'consumed' };
+  const parse = (reviewDispatchReceipt: typeof receipt) => parseAgentSessionSnapshot({
+    ...snapshot, session: { ...snapshot.session, pendingInterrupt, reviewDispatchReceipt },
+  });
+  const next = parse(receipt);
+  assert.ok(next);
+  assert.deepEqual(next.session.reviewDispatchReceipt, receipt);
+  assert.deepEqual(next.session.pendingInterrupt, pendingInterrupt);
+  assert.equal(parse({ ...receipt, interruptId: 'I2' }), null);
+  assert.equal(parse({ ...receipt, status: 'admitted' }), null);
+  assert.equal(parse({ ...receipt, status: 'unknown' }), null);
 });

@@ -7,6 +7,7 @@ import type { AgentSessionTurnOptions } from '../agent/chatSessionAdapter';
 import type { HostTurnOutcome } from '../agent/serverChatHandler';
 import { ensureActiveTuiSession, loadTuiSessionState, saveTuiSessionState, setTuiSessionPendingDispatch } from '../session/tuiSessionRegistry';
 import type { PetDispatchLifecycleEvent } from './contracts';
+import { applyReviewDispatch } from './reviewDispatch';
 import { attributeReviewDispatch } from './dispatchContinuation';
 import { ResidentPetCoordinator } from './residentPetCoordinator';
 import { readPetInvocationContext } from './petInvocationContext';
@@ -29,7 +30,6 @@ async function harness() {
   const bridge = attributeReviewDispatch({
     coordinator: coordin,
     petId: 'pet',
-    sessions: { setPendingDispatch: (id, value) => setTuiSessionPendingDispatch(restored, id, value) },
     publishLifecycle: (event) => events.push(event),
     run: async (options) => {
       context.push([readPetInvocationContext(), options.setup.input.context]);
@@ -38,15 +38,21 @@ async function harness() {
     },
   });
   const getSession = () => restored.sessions[original.id]!;
+  let sequence = 1;
   const deliver = (outcome: HostTurnOutcome, interruptId = 'review-1') => {
     const session = getSession();
-    const request = { kind: 'resume' as const, requestId: 'req-2', resume: { interruptId, value: {} } };
-    return bridge(session, request, async (runner) => {
+    const request = { kind: 'resume' as const, requestId: 'req-' + (++sequence), resume: { interruptId, value: {} } };
+    return bridge(session, request, async (runner, dispatchId) => {
+      const identity = { dispatchId, resumesDispatchId: session.pendingDispatch?.dispatchId, requestId: request.requestId, interruptId };
+      const admitted = applyReviewDispatch(session, { ...identity, phase: 'admit' });
       await runner?.({
         request,
         setup: { input: { threadId: session.threadId, context: { systemPromptSections: [{ id: 'pet:document', content: 'pet identity' }] } } },
         emitEvent: () => {},
       } as unknown as AgentSessionTurnOptions);
+      restored.sessions[session.id] = applyReviewDispatch(admitted, {
+        ...identity, phase: 'settle', enteredRunner: true, pendingInterrupt: outcome.pendingInterrupt,
+      });
       return outcome;
     }, { source: 'dispatch' });
   };
@@ -83,7 +89,7 @@ test('a stale Dispatch link never falls back to an independent resume', async ()
   assert.equal(h.getSession().pendingDispatch?.dispatchId, 'dispatch-1');
 });
 
-test('waiting links the next approval to the answer Dispatch; failure stays failure', async () => {
+test('failure stays failure and cannot authorize a replay', async () => {
   const h = await harness();
   const firstPending = { interruptId: 'review-1', payload: { kind: 'human_review' as const, interactions: [] } };
   const timeout = new DOMException('provider timed out', 'TimeoutError');
@@ -91,13 +97,23 @@ test('waiting links the next approval to the answer Dispatch; failure stays fail
   assert.equal(h.events.at(-1)?.state, 'failed');
   assert.equal(h.events.at(-1)?.error, 'provider timed out');
   assert.equal(h.getSession().pendingDispatch?.dispatchId, 'dispatch-1');
-  await h.deliver({ outcome: 'failed', error: new Error('unconfirmed') });
-  assert.equal(h.getSession().pendingDispatch?.dispatchId, 'dispatch-1');
+  assert.equal(h.getSession().reviewDispatchReceipt?.status, 'unknown');
+  const unconfirmed = await harness();
+  await unconfirmed.deliver({ outcome: 'failed', error: new Error('unconfirmed') });
+  assert.equal(unconfirmed.getSession().pendingDispatch?.dispatchId, 'dispatch-1');
+  assert.equal(unconfirmed.getSession().reviewDispatchReceipt?.status, 'unknown');
+});
+
+test('the next approval follows the actual answer Dispatch, not the previous owner', async () => {
+  const h = await harness();
+  const firstPending = { interruptId: 'review-1', payload: { kind: 'human_review' as const, interactions: [] } };
   const nextPending = { ...firstPending, interruptId: 'review-2' };
   await h.deliver({ outcome: 'waiting', pendingInterrupt: nextPending });
   const answer = h.events.at(-1)!.dispatchId;
   assert.equal(h.events.at(-1)?.state, 'waiting');
   assert.equal(h.getSession().pendingDispatch?.dispatchId, answer);
+  assert.deepEqual(h.getSession().reviewDispatchReceipt,
+    { dispatchId: answer, requestId: 'req-2', interruptId: 'review-1', status: 'consumed' });
   assert.equal(h.getSession().pendingDispatch?.interruptId, nextPending.interruptId);
   await h.deliver({ outcome: 'interrupted', pendingInterrupt: null }, 'review-2');
   assert.equal(h.events.at(-1)?.resumesDispatchId, answer);

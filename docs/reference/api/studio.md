@@ -127,9 +127,18 @@ Dispatch ownership, a standalone interactive pause, or a busy Pet can be refused
 before admission with `409 { error }`. HTTP and SSE can arrive in either order.
 Neither `202` nor `run.started` proves consumption. Follow the session stream by `requestId` and
 refresh the snapshot after a terminal event or reconnect. The optional
-`snapshot.session.reviewSubmission` records the latest `requestId`, `interruptId`
-and `status` (`admitted`, `retryable`, `unknown`, or `consumed`). Only a current
-`pendingInterrupt` offers a decision. Never replay an answer automatically.
+`snapshot.session.reviewDispatchReceipt` projects the latest review execution
+on this Session: `{ dispatchId?, requestId, interruptId, status }`. The ID is
+the answer Dispatch, not its suspended predecessor. Standalone interactive
+answers and imported legacy records without an ID omit it. No choices are stored.
+
+Match the exact Pet, Session, request and interrupt. `admitted` means wait;
+`retryable` permits a fresh human decision with a new request ID only at the
+same visible pause. `unknown` blocks further input until investigated.
+`consumed` means the original pause is gone, not that actions succeeded; a
+new `pendingInterrupt` can already be awaiting a separate decision. Only the
+current pause offers actions. Never replay an answer automatically, including
+when a receipt is missing or belongs to another request.
 See the [Dispatch and Studio Event diagrams](../../design/studio/dispatch-service.md)
 for ID ownership, repeated pauses and recovery rules.
 

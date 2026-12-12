@@ -142,7 +142,7 @@ export function applySessionSnapshot(
       ? normalizeSnapshotRun(incoming.activeRun, session.activeRun, context)
       : null,
     pendingInterrupt: incoming.pendingInterrupt,
-    ...(incoming.reviewSubmission ? { reviewSubmission: { ...incoming.reviewSubmission } } : {}),
+    ...(incoming.reviewDispatchReceipt ? { reviewDispatchReceipt: { ...incoming.reviewDispatchReceipt } } : {}),
     ...(incoming.currentPlan !== undefined
       ? { currentPlan: cloneAgentPlan(incoming.currentPlan) }
       : {}),

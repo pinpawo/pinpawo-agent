@@ -82,7 +82,7 @@ export class TuiSessionController {
   private readonly sessionCommands: SessionCommandCoordinator;
   private readonly modelProfiles: ModelProfileCoordinator;
   private readonly runtimeConfig: RuntimeConfigCoordinator;
-  private reviewSubmissionId?: string;
+  private pendingReviewRequestId?: string;
   private state: TuiSessionState = {
     connection: 'idle',
     session: createPendingSession(),
@@ -134,7 +134,7 @@ export class TuiSessionController {
           options.onManualSnapshotApplied?.(reason);
         }
         if (reason === 'reconnect') {
-          this.reviewSubmissionId = undefined;
+          this.pendingReviewRequestId = undefined;
         }
         if (reason === 'startup' || reason === 'reconnect') {
           this.state = {
@@ -395,15 +395,15 @@ export class TuiSessionController {
   }
 
   isReviewSubmitting() {
-    return this.reviewSubmissionId !== undefined;
+    return this.pendingReviewRequestId !== undefined;
   }
 
   getActionableReview() {
     return readHumanReviewPendingInterrupt(this.state.session.pendingInterrupt);
   }
 
-  private beginReviewSubmission(requestId: string) {
-    this.reviewSubmissionId = requestId;
+  private beginReviewRequest(requestId: string) {
+    this.pendingReviewRequestId = requestId;
     this.transport.invalidateCompletionSnapshotState();
   }
 
@@ -449,7 +449,7 @@ export class TuiSessionController {
     })) {
       return { ok: false, reason: 'send-failed' };
     }
-    this.beginReviewSubmission(requestId);
+    this.beginReviewRequest(requestId);
     return {
       ok: true,
       status: 'sent',
@@ -480,7 +480,7 @@ export class TuiSessionController {
     })) {
       return { ok: false, reason: 'send-failed' };
     }
-    this.beginReviewSubmission(requestId);
+    this.beginReviewRequest(requestId);
     return { ok: true };
   }
 
@@ -515,9 +515,9 @@ export class TuiSessionController {
 
     if (message.type === 'event') {
       const { event } = message;
-      if (this.reviewSubmissionId === event.requestId) {
+      if (this.pendingReviewRequestId === event.requestId) {
         if (event.type === 'run.started' || event.type === 'error') {
-          this.reviewSubmissionId = undefined;
+          this.pendingReviewRequestId = undefined;
         }
         if (event.type === 'error' && this.state.session.activeRun?.requestId !== event.requestId) {
           const notice = readNotice(event);

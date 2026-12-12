@@ -1,4 +1,4 @@
-import type { PendingInterruptProjection } from '@pinpawo/agent-session';
+import { reviewDispatchBlocksInput, type PendingInterruptProjection } from '@pinpawo/agent-session';
 import { parseDeliverables } from '@pinpawo/agent-contracts';
 import { randomUUID } from 'node:crypto';
 import { copyPetInvocationScope, withPetInvocationContext } from './petInvocationContext';
@@ -239,7 +239,7 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
       ...(scope ? { scope: copyPetInvocationScope(scope) } : {}),
     };
     const onAdmitted = () => publishLifecycle({ dispatchId, request, state: 'queued' });
-    const isTargetReady = async () => sessions.getSession(petId, target!.id)?.reviewSubmission?.status !== 'unknown'
+    const isTargetReady = async () => !reviewDispatchBlocksInput(sessions.getSession(petId, target!.id)?.reviewDispatchReceipt)
       && !(await graphService.readThreadState(await readTargetSetup())).pendingInterrupt;
     const onSuperseded = () => publishLifecycle({ dispatchId, request, state: 'superseded' });
     if (delivery === 'idle-only') {

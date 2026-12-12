@@ -5,7 +5,6 @@ import type {
   AgentInputModality,
   AgentLocalAttachment,
   AgentPlan,
-  ReviewSubmission,
 } from '@pinpawo/agent-session';
 import {
   readAgentMessageCreatedAt,
@@ -24,6 +23,7 @@ import {
 } from '../agent/buildChatSetup';
 import { HostGraphService } from '../agent/agentGraphService';
 import { loadAgentContext } from '../contextLoader';
+import { applyReviewDispatch, type ReviewReceiptChange } from '../host/reviewDispatch';
 import { FileSaver } from '../fileSaver';
 import type { ServerDeps } from '../serverTypes';
 import {
@@ -175,28 +175,18 @@ export class ServerTuiSessionService {
       .find((session) => session.petId === petId && session.threadId === threadId) ?? null;
   }
 
-  setReviewSubmission(sessionId: string, submission: ReviewSubmission) {
+  /** Single atomic write: receipt and any successor binding cannot tear across restart. */
+  commitReviewDispatch(sessionId: string, update: ReviewReceiptChange) {
     const previous = this.state.sessions[sessionId];
     if (!previous) throw new Error('session not found');
-    const last = previous.reviewSubmission;
-    if (submission.status === 'admitted') {
-      if (last && (last.status === 'admitted' || last.status === 'unknown'
-        || last.requestId === submission.requestId
-        || (last.status === 'consumed' && last.interruptId === submission.interruptId))) {
-        throw new Error('Review already submitted.');
-      }
-    } else if (last?.status !== 'admitted' || last.requestId !== submission.requestId
-        || last.interruptId !== submission.interruptId) {
-      throw new Error('Review settlement does not match admission.');
-    }
-    this.state.sessions[sessionId] = { ...previous, reviewSubmission: { ...submission } };
+    this.state.sessions[sessionId] = applyReviewDispatch(previous, update);
     try { this.save(); }
     catch (error) {
-      // No admission without a durable fence. If settlement cannot be saved,
-      // the on-disk admission stays blocked and this resident must agree.
-      this.state.sessions[sessionId] = submission.status === 'admitted'
-        ? previous
-        : { ...previous, reviewSubmission: { ...submission, status: 'unknown' } };
+      // The durable state is still the previous record. A persisted admission
+      // means unknown on recovery; block this resident identically.
+      this.state.sessions[sessionId] = update.phase === 'settle'
+        ? { ...previous, reviewDispatchReceipt: { ...previous.reviewDispatchReceipt!, status: 'unknown' } }
+        : previous;
       throw error;
     }
   }

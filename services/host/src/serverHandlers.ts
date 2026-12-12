@@ -7,6 +7,7 @@ import type { PetSessionHistoryPage, PetSessionHistoryQuery } from './host/contr
 import { buildHostSessionSnapshot, readHostTimelinePage } from './conversation/agentSessionSnapshot';
 import {
   agentNoticeMessage,
+  reviewDispatchBlocksInput,
   agentNoticeToText,
   type AgentModelProfileSummary,
   type AgentRuntimeEvent,
@@ -245,7 +246,7 @@ export function createChatHostHandlers(
       requiredInputModalities: checkpoint.requiredInputModalities,
       sessionTokenUsage: checkpoint.sessionTokenUsage,
       pendingInterrupt,
-      reviewSubmission: tuiSessions.getSession(requestDeps.petId, checkpoint.sessionId)?.reviewSubmission,
+      reviewDispatchReceipt: tuiSessions.getSession(requestDeps.petId, checkpoint.sessionId)?.reviewDispatchReceipt,
       activeRun: pendingInterrupt ? null : activeRuns.read(checkpoint.sessionId),
       currentPlan: checkpoint.currentPlan,
       timelineLimit,
@@ -273,7 +274,7 @@ export function createChatHostHandlers(
       requiredInputModalities: checkpoint.requiredInputModalities,
       sessionTokenUsage: checkpoint.sessionTokenUsage,
       pendingInterrupt,
-      reviewSubmission: tuiSessions.getSession(requestDeps.petId, checkpoint.sessionId)?.reviewSubmission,
+      reviewDispatchReceipt: tuiSessions.getSession(requestDeps.petId, checkpoint.sessionId)?.reviewDispatchReceipt,
       activeRun,
       currentPlan: checkpoint.currentPlan,
       timelineLimit,
@@ -566,7 +567,7 @@ export function createChatHostHandlers(
         requiredInputModalities: result.session.requiredInputModalities,
         sessionTokenUsage: result.sessionTokenUsage,
         pendingInterrupt,
-        reviewSubmission: result.session.reviewSubmission,
+        reviewDispatchReceipt: result.session.reviewDispatchReceipt,
         currentPlan: result.currentPlan,
         timelineLimit,
       }),
@@ -675,7 +676,7 @@ export function createChatHostHandlers(
         async () => {
           const deps = runtimeDeps.get();
           const sessionId = tuiSessions.getActiveSessionId(deps.petId);
-          if (tuiSessions.getSession(deps.petId, sessionId)?.reviewSubmission?.status === 'unknown') {
+          if (reviewDispatchBlocksInput(tuiSessions.getSession(deps.petId, sessionId)?.reviewDispatchReceipt)) {
             sendAgentSessionPeerEvent(client, {
               type: 'error',
               requestId: message.requestId,

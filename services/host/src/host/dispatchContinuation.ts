@@ -1,6 +1,5 @@
 import type { RunReviewTurn } from '../agent/serverChatHandler';
 import type { runAgentSessionTurn } from '../agent/chatSessionAdapter';
-import type { ServerTuiSessionService } from '../session/serverTuiSessions';
 import { PetSessionReviewRefusedError, readPetDispatchMessage, type PetDispatchLifecycleEvent } from './contracts';
 import type { ResidentPetCoordinator } from './residentPetCoordinator';
 import { withPetInvocationContext, withoutPetInvocationContext } from './petInvocationContext';
@@ -9,12 +8,11 @@ import { withInvocationContext } from './invocationSystemContext';
 /** Attribute a validated review resume without interpreting Agent state. */
 export function attributeReviewDispatch(options: {
   petId: string;
-  sessions: Pick<ServerTuiSessionService, 'setPendingDispatch'>;
   coordinator: ResidentPetCoordinator;
   publishLifecycle: (event: PetDispatchLifecycleEvent) => void;
   run: typeof runAgentSessionTurn;
 }): RunReviewTurn {
-  const { petId, sessions, coordinator, publishLifecycle, run } = options;
+  const { petId, coordinator, publishLifecycle, run } = options;
   return async (session, request, execute, admission) => {
     const suspended = session.pendingDispatch;
     // Only a verified interactive root can resume without Dispatch. Both
@@ -51,16 +49,8 @@ export function attributeReviewDispatch(options: {
               },
             }),
           ),
-        ));
+        ), dispatchId);
         const { outcome, pendingInterrupt, reply, error } = result;
-        if (pendingInterrupt === null) {
-          sessions.setPendingDispatch(session.id, null);
-        } else if (pendingInterrupt && (outcome === 'waiting' || pendingInterrupt.interruptId !== request.resume.interruptId)) {
-          sessions.setPendingDispatch(session.id, {
-            ...suspended, ...(admission.runId ? { runId: admission.runId } : {}),
-            dispatchId, interruptId: pendingInterrupt.interruptId,
-          });
-        }
         if (outcome === 'failed' || outcome === 'fatal_failed') {
           report({ state: 'failed', error: error instanceof Error ? error.message : 'internal error' });
         } else {

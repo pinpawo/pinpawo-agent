@@ -7,6 +7,7 @@ import { HostGraphService } from './agent/agentGraphService';
 import { runAgentSessionTurn } from './agent/chatSessionAdapter';
 import {
   buildAgentEventEnvelope,
+  reviewDispatchBlocksInput,
   type AgentRuntimeEvent,
   type AgentServerMessage,
 } from '@pinpawo/agent-session';
@@ -208,7 +209,7 @@ export async function createResidentPetRuntime(
     const state = await graphService.readThreadState(setup);
     // An unresolved review stays fenced even when a later checkpoint read
     // no longer shows the pause. It is not safe to replay or start new work.
-    if (state.pendingInterrupt || sessions.findSessionByThread(deps.petId, setup.input.threadId)?.reviewSubmission?.status === 'unknown') return 'waiting';
+    if (state.pendingInterrupt || reviewDispatchBlocksInput(sessions.findSessionByThread(deps.petId, setup.input.threadId)?.reviewDispatchReceipt)) return 'waiting';
     return 'open';
   };
   const activeRuns = new ActiveRunRegister();
@@ -338,7 +339,7 @@ export async function createResidentPetRuntime(
     }
   });
   const runReviewTurn = attributeReviewDispatch({
-    petId: deps.petId, sessions, coordinator, publishLifecycle: publishDispatchLifecycle, run: runAgentTurn,
+    petId: deps.petId, coordinator, publishLifecycle: publishDispatchLifecycle, run: runAgentTurn,
   });
   const localHandlers: ReturnType<typeof createChatHostHandlers> = createChatHostHandlers(runtimeDeps, {
     persistToolAuthorizationMode: options.persistToolAuthorizationMode,

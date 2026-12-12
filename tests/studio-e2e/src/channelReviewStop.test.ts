@@ -239,6 +239,11 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance', 'setu
           assert.equal((await host.sessions.snapshot(binding.sessionId)).session.pendingInterrupt?.interruptId, pending.interruptId);
           assert.equal((await outputs(id)).length, 1);
           if (chained) {
+            const answerDispatch = (requestId: string) => {
+              const running = events.find(event => event.type === 'dispatch.running' && event.payload.requestId === requestId);
+              assert.ok(running?.payload.dispatchId && running.payload.resumesDispatchId === waiting.dispatchId);
+              return running.payload.dispatchId;
+            };
             const getSession = async () => {
               const response = await fetch(`http://127.0.0.1:${address.port}/pet-sessions/snapshot?petId=one&sessionId=${encodeURIComponent(binding.sessionId)}`,
                 { headers: { Authorization: `Bearer ${authToken}` } });
@@ -248,20 +253,24 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance', 'setu
             assert.equal((await submit('setup', 'approve')).status, 202);
             await waitFor(() => received.has('setup') && !host.resident.dispatch.getQueueSnapshot().queuedConversations);
             const retry = await getSession();
-            assert.deepEqual(retry.reviewSubmission, { requestId: 'setup', interruptId: pending.interruptId, status: 'retryable' });
+            assert.deepEqual(retry.reviewDispatchReceipt, { dispatchId: answerDispatch('setup'),
+              requestId: 'setup', interruptId: pending.interruptId, status: 'retryable' });
+            assert.equal('reviewSubmission' in retry, false);
             assert.equal(retry.pendingInterrupt.interruptId, pending.interruptId);
             assert.equal((await submit('setup', 'approve')).status, 409);
             assert.equal(toolRuns, 0);
             assert.equal((await submit('preflight', 'approve')).status, 202);
             await waitFor(() => received.has('preflight') && !host.resident.dispatch.getQueueSnapshot().queuedConversations);
             const beforeCommand = await getSession();
-            assert.deepEqual(beforeCommand.reviewSubmission, { requestId: 'preflight', interruptId: pending.interruptId, status: 'retryable' });
+            assert.deepEqual(beforeCommand.reviewDispatchReceipt, { dispatchId: answerDispatch('preflight'),
+              requestId: 'preflight', interruptId: pending.interruptId, status: 'retryable' });
             assert.equal(beforeCommand.pendingInterrupt.interruptId, pending.interruptId);
             assert.equal(toolRuns, 0);
             assert.equal((await submit('first', 'approve')).status, 202);
             await waitFor(() => pauses.size === 2 && !host.resident.dispatch.getQueueSnapshot().queuedConversations);
             const second = await getSession();
-            assert.deepEqual(second.reviewSubmission, { requestId: 'first', interruptId: pending.interruptId, status: 'consumed' });
+            assert.deepEqual(second.reviewDispatchReceipt, { dispatchId: answerDispatch('first'),
+              requestId: 'first', interruptId: pending.interruptId, status: 'consumed' });
             assert.notEqual(second.pendingInterrupt.interruptId, pending.interruptId);
             assert.ok(pauses.get(pending.interruptId)?.runId);
             assert.deepEqual(pauses.get(second.pendingInterrupt.interruptId), pauses.get(pending.interruptId));
@@ -346,7 +355,9 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance', 'setu
         assert.ok(pause?.dispatchId && pause.dispatchId !== waiting.dispatchId);
         assert.equal(answer.resumesDispatchId, pause.dispatchId);
         assert.equal(events.filter(event => event.type === 'dispatch.message' && event.payload.resumesDispatchId).length, 1);
-        assert.equal((await host.sessions.snapshot(binding.sessionId)).session.reviewSubmission?.status, 'consumed');
+        const last = (await host.sessions.snapshot(binding.sessionId)).session.reviewDispatchReceipt;
+        assert.deepEqual(last, { dispatchId: answer.dispatchId, requestId: 'second',
+          interruptId: pause.pendingInterrupt.interruptId, status: 'consumed' });
       } else assert.equal(answer.resumesDispatchId, waiting.dispatchId);
       assert.equal(answer.sessionId, binding.sessionId);
       assert.ok(events.some(event => event.type === 'dispatch.completed' && event.payload.dispatchId === answer.dispatchId));

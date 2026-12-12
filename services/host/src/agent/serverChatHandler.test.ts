@@ -339,7 +339,7 @@ test('run interrupt during a review resume neither supersedes nor resolves it', 
     graphService: {} as never,
     tuiSessions: {
       getSession: () => ({ id: 'sess-active' }),
-      setReviewSubmission: () => {},
+      commitReviewDispatch: () => {},
       getActiveSession: () => ({ id: 'sess-active', threadId: 'thread-x' }),
       peekActiveSessionId: () => 'sess-active',
       getChatThreadId: () => 'thread-x',
@@ -398,7 +398,7 @@ test('run interrupt re-announces a review that became pending before the client 
     graphService: {} as never,
     tuiSessions: {
       getSession: () => ({ id: 'sess-active' }),
-      setReviewSubmission: () => {},
+      commitReviewDispatch: () => {},
       getActiveSession: () => ({ id: 'sess-active', threadId: 'thread-x' }),
       peekActiveSessionId: () => 'sess-active',
       getChatThreadId: () => 'thread-x',

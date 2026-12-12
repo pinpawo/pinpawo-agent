@@ -2,7 +2,7 @@
 
 **同一次 Agent 运行，为什么能看到三个 dispatchId？** 假设工作需要两次审批：第一段 D1 等待 I1，用户答复后 D2 等待 I2，再答复后 D3 完成。Host 在同一个 Session 的同一个线程上恢复两次，Agent 的 `runId` 始终是 R1。D2、D3 分别记录谁接续了哪一段，不是把原工作重做两次。
 
-> 设计草稿，按实现核对。下文使用进程内字段。基线 `2a8b2e05` 的 Studio 回执和事件仍用 `invocationId`，Resident 已用 `dispatchId`。[#1156](https://github.com/pinpawo/pinpawo-agent/pull/1156) 统一进程内名称，不改旧 HTTP 字段。[#1157](https://github.com/pinpawo/pinpawo-agent/pull/1157) 增加审批提交状态。旧 Host 不提供这项证据；不能把缺字段当成审批成功或可以重试。
+> 设计草稿，按实现核对。下文使用进程内字段。基线 `2a8b2e05` 的 Studio 回执和事件仍用 `invocationId`，Resident 已用 `dispatchId`。[#1156](https://github.com/pinpawo/pinpawo-agent/pull/1156) 统一进程内名称，不改旧 HTTP 字段。[#1157](https://github.com/pinpawo/pinpawo-agent/pull/1157) 为审批类型的 Dispatch 保留执行回执。旧 Host 不提供这项证据；不能把缺字段当成审批成功或可以重试。
 
 ## 一、谁做决定，谁发通知
 
@@ -52,7 +52,7 @@ flowchart TB
 | Supervisor | `workItemId`、`delegationId` | 一个是计划或独立工作项，另一个是一次具体委托。同一项可以再次委托。两者都不负责审批寻址或 Channel 消息去重。 |
 | 交付 | `message.messageId` → `externalRef`、Channel `messageId` | Agent 公开回复 M1 的 ID 用作外部引用。Channel 新建消息 C1，另分配自己的 ID。没有独立回复 ID 时适配器可以回退到 `requestId`，不能因此混用两种语义。 |
 
-**只在明确的协议边界换名。** [HTTP 插件](../../../plugins/studio-http/src/studioHttpPlugin.ts)将直接派发回执、Studio 和 Resident 的 `dispatch.*` 事件中的 D 序列化为 `invocationId`，接续关系为 `resumesInvocationId`。Scheduler、Trigger 的 HTTP 回执及 Scheduler 事件的嵌套回执保留 `receipt.invocationId`。`GET /dispatch/queues` 仍使用 `dispatchId`。不要全局替换字段：[AgentInvocationRequest.invocationId](../../../packages/agent-contracts/src/invocation.ts) 属于另一种调用。PinPawo 已无贯穿这套流程的业务 `taskId`；框架内部的同名字段不参与映射。
+**只在明确的协议边界换名。** [HTTP 插件](../../../plugins/studio-http/src/studioHttpPlugin.ts)将直接派发回执、Studio 和 Resident 的 `dispatch.*` 事件中的 D 序列化为 `invocationId`，接续关系为 `resumesInvocationId`。Scheduler、Trigger 的 HTTP 回执及 Scheduler 事件的嵌套回执保留 `receipt.invocationId`。`GET /dispatch/queues` 与 Session 快照中审批执行回执的 `dispatchId` 仍用进程内名称。不要全局替换字段：[AgentInvocationRequest.invocationId](../../../packages/agent-contracts/src/invocation.ts) 属于另一种调用。PinPawo 已无贯穿这套流程的业务 `taskId`；框架内部的同名字段不参与映射。
 
 依据：[Session 注册表](../../../services/host/src/session/tuiSessionRegistry.ts)、[图输入](../../../services/host/src/agent/agentGraphService.ts)、[运行状态](../../../packages/pet-agent/src/agent/orchestrator/state.ts)、[委托执行](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts)、[审批类型](../../../packages/agent-contracts/src/interaction.ts)。
 
@@ -109,25 +109,24 @@ sequenceDiagram
     U->>H: POST /dispatch(review, S, Q2, I1, decisions)
     H->>H: 独占 Pet 执行槽，核对 R1、I1、派发归属和决定
     H-->>B: dispatch.running(D2, Q2, resumesDispatchId=D1)
-    H->>H: 保存 admitted(Q2, I1)
+    H->>H: 保存 admitted(D2, Q2, I1)
     H-->>U: 202(Q2)，Session 流另发 run.started(Q2)
     H->>G: Command.resume 按 I1 恢复
     G-->>H: 新暂停 I2
-    H->>H: pendingDispatch 改为 D2, I2
-    H-->>B: dispatch.waiting(D2, Q2, I2)
-    H->>H: 保存 consumed(Q2, I1)
+    H->>H: 一次保存 consumed(D2, Q2, I1) 和 pendingDispatch(D2, R1, I2)
     H-->>U: interrupt.requested(Q2, I2)
+    H-->>B: dispatch.waiting(D2, Q2, I2)
     U->>H: 刷新快照，用户对 I2 重新选择
     U->>H: POST /dispatch(review, S, Q3, I2, decisions)
     H-->>B: 再次核对后 dispatch.running(D3, Q3, resumesDispatchId=D2)
-    H-->>U: 保存 admitted 后返回 202(Q3)
+    H->>H: 保存 admitted(D3, Q3, I2)
+    H-->>U: 202(Q3)，Session 流另发 run.started(Q3)
     H->>G: Command.resume 按 I2 恢复
     G-->>H: 公开回复 M1，已无暂停
     H-->>B: dispatch.message(D3, Q3, M1)
-    H->>H: 清除 pendingDispatch
-    H-->>B: dispatch.completed(D3, Q3)
-    H->>H: 保存 consumed(Q3, I2)
+    H->>H: 一次保存 consumed(D3, Q3, I2) 并清除 pendingDispatch
     H-->>U: message.completed(Q3, M1)
+    H-->>B: dispatch.completed(D3, Q3)
 ```
 
 图中省略共同的 `petId`。下面是一份只含一个问题的示意请求，选项 ID 必须来自当前快照。答复者不传 `dispatchId` 或 `runId`。
@@ -154,7 +153,9 @@ sequenceDiagram
 
 `202` 和 `run.started` 都只表示接手。HTTP 响应与 SSE 到达顺序不定。审批时，Host 先保存受理状态，结算后再发布相应的 **Session** 终态通知。Studio 生命周期可能更早出现。收到 `message.completed`、`interrupt.requested`、`error`、`run.interrupted`，或发生断线、超时、重连时，重读目标 Session 的快照。
 
-[#1157 的提交记录](../../../packages/agent-session/src/review.ts) 在 `snapshot.session.reviewSubmission`，只记录最近一次的 `requestId`、`interruptId` 和 `status`，不记录选择内容。先核对 Q 和 I；这不是全部答复的历史账本。**能操作的是快照中当前的 `pendingInterrupt`，不是历史事件或提交记录。**
+[审批 Dispatch 的执行回执](../../../packages/agent-session/src/review.ts) 由 Host 在受理和结算时写入，Session 快照通过 `snapshot.session.reviewDispatchReceipt` 展示最近一次的 `dispatchId`、`requestId`、`interruptId` 和 `status`。不保存选择内容，不另建审批实体。独立 TUI 执行和旧草稿中缺少派发号的记录不补造 D。旧草稿的受理状态只在注册表读取时迁入；重启后无法确认的受理按 `unknown` 处理。
+
+例如，窗口 A 答复 I1 后，窗口 B 重读同一 Session，可以同时看到 `consumed(D2,Q2,I1)` 和待处理的 I2。**前者回答“那次决定有没有被图消费”，后者才是“现在能答什么”。** 只按同一 Pet、Session、Q、I 对账；最新回执不是历史账本，缺失或不匹配不等于成功，也不允许自动重发。
 
 | 状态 | Host 有什么证据 | 客户端该怎么做 |
 |---|---|---|
@@ -165,7 +166,7 @@ sequenceDiagram
 
 [TUI](../../../services/tui/src/session/sessionController.ts) 与 Studio 共用 Host 的防重复提交机制。当前 TUI 按请求号处理受理和刷新，尚无专门的 `unknown` 状态界面。审批按钮消失不等于审批成功。
 
-首次受理记录保存失败时，Host 不进入执行器。若客户端没拿到回执，不代表 Host 没有接手。不要用换一个请求号、重发普通消息或重启来绕过不确定状态。结算判断见 [serverChatHandler](../../../services/host/src/agent/serverChatHandler.ts)，写入与失败处理见 [serverTuiSessions](../../../services/host/src/session/serverTuiSessions.ts)。注册表持久化提交记录和暂停归属，不等于持久化了工作队列或通知流。
+首次受理记录保存失败时，Host 不进入执行器。若客户端没拿到回执，不代表 Host 没有接手。不要用换一个请求号、重发普通消息或重启来绕过不确定状态。[reviewDispatch](../../../services/host/src/host/reviewDispatch.ts) 统一判断受理和结算；[serverTuiSessions](../../../services/host/src/session/serverTuiSessions.ts) 在同一次写入中保存回执和暂停归属。注册表持久化这两项，不等于持久化了工作队列或通知流。
 
 ## 六、排障时看哪一处
 

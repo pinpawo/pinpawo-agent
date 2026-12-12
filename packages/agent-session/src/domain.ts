@@ -10,7 +10,7 @@ import type {
   AgentOperationRaw,
 } from './events';
 import type { AgentNotice } from './notice';
-import type { PendingInterruptProjection, ReviewSubmission } from './review';
+import type { PendingInterruptProjection, ReviewDispatchReceipt } from './review';
 
 export const AGENT_SESSION_SNAPSHOT_VERSION = 5 as const;
 
@@ -189,7 +189,7 @@ export type AgentSession = {
   activeRun: AgentRunView | null;
   pendingInterrupt: PendingInterruptProjection | null;
   /** Latest Host settlement; only pendingInterrupt offers an actionable review. */
-  reviewSubmission?: ReviewSubmission;
+  reviewDispatchReceipt?: ReviewDispatchReceipt;
   /** Ephemeral delegation plan, separate from the durable conversation timeline. */
   currentPlan?: AgentPlan | null;
   runtime?: AgentRuntimeView;

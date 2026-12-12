@@ -1,6 +1,6 @@
 import { copyFileSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { parseReviewSubmission, type AgentInputModality, type ReviewSubmission } from '@pinpawo/agent-session';
+import { parseReviewDispatchReceipt, type AgentInputModality, type ReviewDispatchReceipt } from '@pinpawo/agent-session';
 import { atomicWriteFile } from '../atomicFile';
 import { buildTuiChatThreadId } from '../chatInterface';
 import type { PetInvocationScope } from '../host/petInvocationContext';
@@ -22,8 +22,8 @@ export type TuiSessionRecord = {
   standaloneRunId?: string;
   /** Original Dispatch context bound before invoking the native graph. */
   pendingDispatch?: TuiSessionPendingDispatch;
-  /** One restart-safe receipt per Session. Never persist the supplied decisions. */
-  reviewSubmission?: ReviewSubmission;
+  /** Latest Dispatch receipt, stored with its Session for atomic ownership transfer. */
+  reviewDispatchReceipt?: ReviewDispatchReceipt;
 };
 
 /**
@@ -331,13 +331,14 @@ function parseSessionRecord(id: string, value: unknown): TuiSessionRecord | null
   const standaloneRunId = readString(record.standaloneRunId);
   // Never let an invalid or contradictory Dispatch record become standalone.
   const standalone = record.pendingDispatch === undefined && standaloneRunId ? { standaloneRunId } : {};
-  const reviewSubmission = record.reviewSubmission === undefined
-    ? undefined
-    : parseReviewSubmission(record.reviewSubmission);
+  // One-way import of the earlier draft's receipt, never two authorities.
+  if (record.reviewDispatchReceipt !== undefined && record.reviewSubmission !== undefined) return null;
+  const stored = record.reviewDispatchReceipt === undefined ? record.reviewSubmission : record.reviewDispatchReceipt;
+  const reviewDispatchReceipt = stored === undefined ? undefined : parseReviewDispatchReceipt(stored);
   // Never drop a malformed fence and silently reopen a review.
-  if (reviewSubmission === null) return null;
+  if (reviewDispatchReceipt === null) return null;
   // A restart cannot tell how far an admitted resume got.
-  if (reviewSubmission?.status === 'admitted') reviewSubmission.status = 'unknown';
+  if (reviewDispatchReceipt?.status === 'admitted') reviewDispatchReceipt.status = 'unknown';
   if (
     !recordId
     || recordId !== id
@@ -366,7 +367,7 @@ function parseSessionRecord(id: string, value: unknown): TuiSessionRecord | null
     createdAt,
     updatedAt,
     ...(pendingDispatch ? { pendingDispatch } : standalone),
-    ...(reviewSubmission ? { reviewSubmission } : {}),
+    ...(reviewDispatchReceipt ? { reviewDispatchReceipt } : {}),
   };
 }
 

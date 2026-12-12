@@ -4,6 +4,7 @@
  * package never imports a concrete Plugin implementation.
  */
 
+export { petTimelineText } from './petTimelineText';
 export { createStudio, prepareStudio } from './createStudio';
 export type { CreateStudioInput, PreparedStudio } from './createStudio';
 export { StudioPetError } from './pets/studioPets';

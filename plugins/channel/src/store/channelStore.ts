@@ -43,7 +43,10 @@ export type ChannelMessageRow = {
   occurredAt: string;
   /** The message's id in the system it came from (an Agent Session message id); unique per author. */
   externalRef?: string;
+  /** Canonical reply, including Markdown, for the reader, quotes and Pet context. */
   body: string;
+  /** Optional display-only preview, never used to route messages. */
+  summaryText?: string;
   replyTo?: string;
   mentions: ChannelMention[];
   deliverables?: Deliverable[];
@@ -105,6 +108,7 @@ export interface ChannelStore {
   upsertJoinRequest(row: ChannelJoinRequestRow): Promise<void>;
   /** With an externalRef the author already recorded, returns that earlier row unchanged. */
   appendMessage(row: Omit<ChannelMessageRow, 'sequence'>): Promise<ChannelMessageRow>;
+  hasPetReply(channelId: string, petId: string, externalRef: string): Promise<boolean>;
   getMessage(channelId: string, messageId: string): Promise<ChannelMessageRow | undefined>;
   readMessages(channelId: string, range: MessageRange): Promise<MessagePage>;
   getSession(channelId: string, petId: string): Promise<ChannelSessionRow | undefined>;

@@ -41,7 +41,9 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
   const afterStop = '[@alpha](participant:pet:alpha) Start independent work after Stop.';
   const independent = [becameBusy, alreadyBusy, expires, afterStop];
   let duringDecision: (() => void) | undefined;
-  const finalA = 'This is A’s official result.';
+  const finalA = '# Official result\n\n' + 'A’s full report. '.repeat(100);
+  const previewA = 'A’s report is complete.';
+  const previewInputs: unknown[] = [];
   const canonicalDecisions: HeadDispatchInput[] = [];
   const invalid = '[@alpha](participant:pet:alpha) Invalid Head decision.';
   const held = '[@alpha](participant:pet:alpha) Hold Head judgment through close.';
@@ -62,7 +64,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
         const canRead = names.includes('pet_head_read_session');
         assert.deepEqual(names, relevance ? ['pet_head_ignore', 'pet_head_handle_message']
           : canRead ? ['pet_head_read_session', 'pet_head_respond'] : ['pet_head_respond']);
-        assert.equal(tool_choice, names.length === 2 ? 'required' : 'pet_head_respond');
+        assert.equal(tool_choice, 'auto');
         return {
           invoke: async (messages: Messages, { signal }: { signal: AbortSignal }) => {
             const input = JSON.parse(messages[1]![1]) as HeadDispatchInput;
@@ -94,7 +96,10 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
           },
         };
       },
-      invoke: async () => assert.fail('No second-stage composition call.'),
+      invoke: async (messages: Messages) => {
+        previewInputs.push(JSON.parse(messages[1]![1]));
+        return new AIMessage(previewA);
+      },
     } as unknown as ReturnType<NonNullable<StudioModelEndpoint['createChatModel']>>;
   };
   const scriptedModels: StudioPlugin = {
@@ -334,6 +339,10 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     lifecycle('completed', { reply: finalA });
     recent = [{ dispatchId: a.dispatchId, origin: a.origin, state: 'completed' }];
     await waitFor(() => published.some(({ message }) => message.externalRef === 'public-a'));
+    assert.deepEqual(previewInputs, [{ reply: finalA }], 'only the long completed reply needs an unbound preview call');
+    const output = (await channel.service.readContext(human, ownerChannelId)).messages.find(m => m.externalRef === 'public-a');
+    assert.equal(output?.summaryText, previewA);
+    assert.equal(output?.body, finalA);
     const fence = (await post('alpha fence')).body;
     await waitFor(() => decisions.alpha!.includes(fence));
     assert.equal(decisions.alpha!.length, beforeOfficial + 1, 'resident events or own output must not start another judgment');

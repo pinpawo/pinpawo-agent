@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import type { AIMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command, END } from '@langchain/langgraph';
@@ -5,7 +6,7 @@ import { z } from 'zod';
 import { incompleteToolResponse } from 'pinpawo/host-runtime';
 import type { StudioModelEndpoint } from '../studioContract';
 import type { HeadDispatchInput, HeadInput, HeadResponse } from './petHead';
-import { headDispatchMessages, headRelevanceMessages } from './petHeadPrompts';
+import { headDispatchMessages, headRelevanceMessages, headSummaryMessages } from './petHeadPrompts';
 
 export type HeadRelevanceDiagnostic = {
   petId: string; channelId: string; messageId: string;
@@ -52,7 +53,7 @@ export function createHeadResponseTools<State>(handlers: {
     description: 'Handle the current message. Submit work for execution when the user needs a result that requires action or evidence beyond the supplied context, including searching older Channel history or continuing earlier work. Answer or report what is known without submitting work if that satisfies the request. If both are needed, do both.',
     schema: z.object({
       shouldDispatch: z.boolean().describe('Whether to submit the original message for execution. True requests submission; it does not confirm acceptance, start, or completion.'),
-      reply: z.union([z.string(), z.null()]).describe('What to say to the user now, or null if no reply is needed. A reply can accompany submission.'),
+      reply: z.union([z.string(), z.null()]).describe('A brief plain-text reply, or null if unnecessary. Keep acknowledgements to one short sentence. Never exceed 500 characters.'),
     }).strict(),
   });
   return { readSession, respond };
@@ -105,5 +106,27 @@ export function createHeadModel(resolve: () => StudioModelEndpoint) {
     return requestToolCall(client(), input.canReadSession ? [tools.readSession, tools.respond] : [tools.respond], headDispatchMessages(input), signal);
   }
 
-  return { chooseRoute, chooseResponse };
+  /** Optional presentation only. A slow or unavailable model must not swallow a finished reply. */
+  async function summarizeReply(body: string, signal: AbortSignal): Promise<string | undefined> {
+    if (signal.aborted) return;
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+    let listener: Disposable | undefined;
+    try {
+      // Do not bind the decision tools. Race even providers which ignore cancellation.
+      const result = await Promise.race([
+        new Promise<undefined>(resolve => { listener = addAbortListener(deadline, () => resolve(undefined)); }),
+        client().invoke(headSummaryMessages(body), { signal: deadline }),
+      ]);
+      if (!result || deadline.aborted || incompleteToolResponse(result) ||
+        result.tool_calls?.length || result.invalid_tool_calls?.length) return;
+      const summary = result.text.trim();
+      if (summary && summary !== body.trim()) return summary;
+    } catch {
+      // The canonical Channel message is independent of this optional preview.
+    } finally {
+      listener?.[Symbol.dispose]();
+    }
+  }
+
+  return { chooseRoute, chooseResponse, summarizeReply };
 }

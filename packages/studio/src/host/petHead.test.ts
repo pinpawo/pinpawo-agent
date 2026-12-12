@@ -610,3 +610,35 @@ test('Session progress is read once, only on request; a missing snapshot does no
       : ['readSession', 'respond', ...(mode === 'both' ? ['submit'] : []), ...(mode === 'ignore' ? [] : ['reply'])])]);
   }
 });
+
+test('Head Timeline budget covers direct answers, acknowledgements and the dispatch failure status together', async () => {
+  for (const mode of ['answer', 'ack', 'error', 'timeout']) {
+    for (const n of [499, 500, 501]) {
+      const text = '字'.repeat(n - 1) + '👩🏽‍💻';
+      const published: Array<{ body: string; original?: string }> = [];
+      const handler = createPetHead({
+        readExecution: emptyExecution, pet: pet('a'), chooseRoute: relevant,
+        chooseResponse: async () => response({ shouldDispatch: mode !== 'answer', reply: text }),
+        channel: {
+          subscribe: () => () => {}, readContext: async () => ({ messages: [] }),
+          reply: async (_, __, body, ___, options) => { published.push({ body, original: options?.originalBody }); },
+          dispatch: async () => {
+            if (mode === 'timeout') throw new DOMException('private', 'TimeoutError');
+            if (mode === 'error') throw new Error('private');
+          },
+        },
+      });
+      const handled = handler(message('1'), new AbortController().signal);
+      const note = mode === 'timeout' ? '派发超时，本次没有入队。' : mode === 'error' ? '本次未能确认新任务已提交。' : '';
+      if (note) await assert.rejects(handled, /dispatch/);
+      else await handled;
+      assert.equal(published.length, 1);
+      const { body, original } = published[0]!;
+      const length = Array.from(new Intl.Segmenter().segment(body)).length;
+      assert.equal(length, note ? 500 : Math.min(n, 500));
+      if (note) assert.ok(body.endsWith('\n\n' + note));
+      else assert.equal(body, n > 500 ? '字'.repeat(499) + '…' : text);
+      assert.equal(original, mode === 'answer' && n > 500 ? text : undefined);
+    }
+  }
+});

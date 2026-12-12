@@ -1,6 +1,6 @@
 /** Who started a Pet's spontaneous run in a Channel. */
 export type ChannelRunOrigin = { kind: 'scheduler' | 'trigger'; id: string };
-import type { ChannelMessage } from './channelService';
+import { channelMessageForPet, type ChannelMessage } from './channelService';
 
 function fenced(input: Record<string, unknown>): string {
   const text = JSON.stringify(input, null, 2);
@@ -19,5 +19,8 @@ export function channelTaskInput(channelId: string, origin: ChannelRunOrigin, bo
 
 /** The event's author and references are carried as server-assigned data, not model-generated instructions. */
 export function channelMessageInput(message: ChannelMessage, referencedMessage?: ChannelMessage): string {
-  return fenced({ type: 'channel_message', version: 1, message, ...(referencedMessage ? { referencedMessage } : {}) });
+  return fenced({
+    type: 'channel_message', version: 1, message: channelMessageForPet(message),
+    ...(referencedMessage ? { referencedMessage: channelMessageForPet(referencedMessage) } : {}),
+  });
 }

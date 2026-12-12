@@ -64,7 +64,7 @@ export type ChannelPlugin = StudioPlugin & {
 export type ChannelHeadPort = {
   registerReplySummary: (channelId: string, petId: string, summarize: ReplySummary) => () => void;
   readContext: (channelId: string, petId: string, before: number, replyTo?: string) => Promise<Awaited<ReturnType<ChannelService['readContext']>> & { referencedMessage?: ChannelMessage }>;
-  reply: (channelId: string, petId: string, replyTo: string, body: string, signal: AbortSignal, options?: { preventPetMentions?: boolean; pendingReview?: { sessionId: string; interruptId: string } }) => Promise<void>;
+  reply: (channelId: string, petId: string, replyTo: string, body: string, signal: AbortSignal, options?: { originalBody?: string; preventPetMentions?: boolean; pendingReview?: { sessionId: string; interruptId: string } }) => Promise<void>;
   dispatch: (channelId: string, petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string) => Promise<void>;
   readBoundSessionId: (channelId: string, petId: string) => Promise<string | undefined>;
   readMessage: (channelId: string, petId: string, messageId: string) => Promise<ChannelMessage | undefined>;
@@ -105,16 +105,6 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
   const running = new Map<string, { channelId: string; participantId: string; since: string }>();
   const summaries = new Map<string, { channelId: string; summarize: ReplySummary }>();
   const deliveries = new Map<string, Promise<void>>();
-
-  // An inexpensive eligibility check, not a copy of the client's Markdown layout.
-  // The Head decides whether the reply actually benefits from a summary.
-  function summaryFor(channelId: string, petId: string, body: string): ReplySummary | undefined {
-    const head = summaries.get(petId);
-    if (head?.channelId !== channelId) return;
-    if (body.split(/\r\n?|\n/, 25).length > 24 || (body.length > 1_400 && Array.from(body).length > 1_400)) {
-      return head.summarize;
-    }
-  }
 
   function host(): StudioPluginContext {
     if (!context) throw new Error('Channel Plugin is not started.');
@@ -184,7 +174,8 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
     // may clear `running` while the asynchronous registry lookup is pending.
     const active = running.get(invocationId);
     const acceptedWork = active?.channelId === channelId && active.participantId === channelParticipantId('pet', petId);
-    const summarize = summaryFor(channelId, petId, message.text);
+    const head = summaries.get(petId);
+    const summarize = head?.channelId === channelId ? head.summarize : undefined;
     const previous = deliveries.get(channelId);
 
     // The resident event subscription is Studio-wide. Do not hold it on a
@@ -296,9 +287,8 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
       const service = channelService();
       const { pendingReview, preventPetMentions } = options ?? {};
       if (pendingReview && (await service.getSession(channelId, petId))?.sessionId !== pendingReview.sessionId) return;
-      await service.postMessage({ kind: 'pet', id: petId }, channelId, { replyTo, body }, {
+      await service.postMessage({ kind: 'pet', id: petId }, channelId, { replyTo, body: options?.originalBody ?? body }, {
         signal, preventPetMentions, headReplyTo: replyTo, headReviewInterruptId: pendingReview?.interruptId,
-        summarize: pendingReview ? undefined : summaryFor(channelId, petId, body),
       });
     },
     readBoundSessionId: async (channelId, petId) => {

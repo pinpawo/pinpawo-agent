@@ -91,7 +91,7 @@ test('a long Pet reply adds a presentation-only preview to the original Channel 
   const preview = '本周已更新，报告见附件。';
   const { channel, committed, base, headers, requests, invocations, addPet } = await fixture(t, async () => new AIMessage(preview));
   const { channelId, sessionId, emit } = await addPet('one');
-  const short = '    **Done**  \n';
+  const short = 'Done.\n';
   emit('short', short);
   emit('report', report, files);
   emit('report', report, files);
@@ -123,30 +123,31 @@ test('a long Pet reply adds a presentation-only preview to the original Channel 
   assert.equal(forged.status, 400);
 });
 
-test('the Head can preview a direct answer but not a short reply or an approval reminder', async t => {
+test('the Head projects its own direct reply without another model call', async t => {
   const { channel, committed, invocations, addPet } = await fixture(t, async () => new AIMessage('A short preview.'));
   const { channelId, sessionId } = await addPet('one');
   const signal = new AbortController().signal;
   const source = await channel.service.postMessage(owner, channelId, { body: 'Question' });
   await channel.head.reply(channelId, 'one', source.message.messageId, report, signal);
-  const approval = 'Approval needed.' + ' '.repeat(1500);
+  const approval = 'Approval needed.';
   await channel.head.reply(channelId, 'one', source.message.messageId, approval, signal, {
     pendingReview: { sessionId, interruptId: 'interrupt' },
   });
   const second = await channel.service.postMessage(owner, channelId, { body: 'Next question' });
-  const short = '好'.repeat(1400);
+  const short = '好'.repeat(500);
   await channel.head.reply(channelId, 'one', second.message.messageId, short, signal);
   const replies = committed.filter(m => m.author.kind === 'pet');
   assert.deepEqual(replies.map(m => [m.body, m.summaryText, m.replyTo]), [
-    [report, 'A short preview.', source.message.messageId],
+    [report, '进展\n' + '本周更新。'.repeat(99) + '本…', source.message.messageId],
     [approval, undefined, source.message.messageId],
     [short, undefined, second.message.messageId],
   ]);
-  assert.equal(invocations.length, 1);
+  assert.equal(invocations.length, 0);
 });
 
 test('failed, formatted, empty, unchanged or truncated previews fall back to the exact original', async t => {
   const { committed, invocations, addPet } = await fixture(t, async body => {
+    if (body.startsWith('oversized')) return new AIMessage('字'.repeat(501));
     if (body.startsWith('failed')) throw new Error('offline');
     if (body.startsWith('formatted')) return new AIMessage('**Result**');
     if (body.startsWith('internal')) return new AIMessage('See artifact://report/output.pdf');
@@ -154,13 +155,13 @@ test('failed, formatted, empty, unchanged or truncated previews fall back to the
     return new AIMessage(body.startsWith('empty') ? '' : body);
   });
   const { emit } = await addPet('one');
-  const bodies = ['failed', 'formatted', 'internal', 'empty', 'unchanged', 'truncated'].map(name => name + '\nline'.repeat(24));
+  const bodies = ['failed', 'formatted', 'internal', 'empty', 'unchanged', 'truncated', 'oversized'].map(name => name + '界'.repeat(550));
   bodies.forEach((body, index) => emit(String(index), body, files));
   await until(() => committed.length === bodies.length);
   assert.equal(invocations.length, bodies.length);
   assert.deepEqual(committed.map(m => m.body), bodies);
   for (const m of committed) {
-    assert.ok(!Object.hasOwn(m, 'summaryText'));
+    assert.equal(m.summaryText, m.body.slice(0, 499) + '…');
     assert.deepEqual(m.deliverables, files);
   }
 });
@@ -182,7 +183,10 @@ test('a stuck provider cannot block another Channel, reorder same-Channel replie
   await until(() => committed.length === 3);
   assert.deepEqual(committed.map(m => m.body), ['Independent', report, 'Later']);
   assert.deepEqual(committed[1]!.deliverables, files);
-  assert.ok(committed.every(m => !Object.hasOwn(m, 'summaryText')));
+  assert.ok(committed[1]!.summaryText?.startsWith('进展'));
+  assert.ok(committed[1]!.summaryText!.length <= 500);
+  assert.equal(committed[0]!.summaryText, undefined);
+  assert.equal(committed[2]!.summaryText, undefined);
 });
 
 test('shutdown cancels a non-cooperative summary and drains the accepted reply before storage closes', { timeout: 4000 }, async t => {
@@ -198,5 +202,31 @@ test('shutdown cancels a non-cooperative summary and drains the accepted reply b
   assert.equal(signal?.aborted, true);
   assert.deepEqual(committed.map(m => m.body), [report]);
   assert.deepEqual(committed[0]!.deliverables, files);
-  assert.ok(!Object.hasOwn(committed[0]!, 'summaryText'));
+  assert.ok(committed[0]!.summaryText?.startsWith('进展'));
+  assert.ok(committed[0]!.summaryText!.length <= 500);
+});
+
+test('only a long plain reply needs the Head; canonical 499/500/501 CJK and grapheme clusters survive', async t => {
+  const emoji = '👩🏽‍💻';
+  const { committed, invocations, addPet } = await fixture(t, async () => new AIMessage(emoji.repeat(500)));
+  const { emit } = await addPet('one');
+  const bodies = ['字'.repeat(499), '字'.repeat(500), '字'.repeat(501), emoji.repeat(500), 'e\u0301'.repeat(501)];
+  bodies.forEach((body, index) => emit(String(index), body));
+  await until(() => committed.length === bodies.length);
+  assert.equal(invocations.length, 2);
+  assert.deepEqual(committed.map(m => m.body), bodies);
+  assert.deepEqual(committed.map(m => m.summaryText), [undefined, undefined, emoji.repeat(500), undefined, emoji.repeat(500)]);
+});
+
+test('short rich deliveries have a plain reader reference, not raw code or a table; ordinary attached replies stay plain', async t => {
+  const { committed, invocations, addPet } = await fixture(t, async () => { throw new Error('offline'); });
+  const { emit } = await addPet('one');
+  const bodies = ['# 说明\n\n**还需确认。**', '~~~js\nrun();\n~~~', '| Name | Result |\n|---|---|\n| A | 7 |', '附件见下方。',
+    '# Detail\n\n~~~js\n' + 'run();'.repeat(100) + '\n~~~'];
+  bodies.forEach((body, index) => emit(String(index), body, files));
+  await until(() => committed.length === bodies.length);
+  assert.equal(invocations.length, 3);
+  assert.deepEqual(committed.map(m => m.body), bodies);
+  assert.deepEqual(committed.map(m => m.summaryText), ['说明\n还需确认。', 'Open the full reply.', 'Open the full reply.', undefined, 'Detail']);
+  for (const m of committed) assert.deepEqual(m.deliverables, files);
 });

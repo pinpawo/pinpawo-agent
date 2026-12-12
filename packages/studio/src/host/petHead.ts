@@ -5,6 +5,7 @@ import { Annotation, Command, END, START, StateGraph, type LangGraphRunnableConf
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import type { Deliverable } from '@pinpawo/agent-contracts';
 import type { PetDispatchExecution, PetDispatchPort, PetSessionPort } from 'pinpawo/host-runtime';
+import { petTimelineText } from '../petTimelineText';
 import type { Studio, StudioModelEndpoint } from '../studioContract';
 import type { StudioPetRegistration } from '../types';
 import { createHeadModel, createHeadResponseTools, createHeadRouteTools, HeadDecisionFailure, type HeadRelevanceDiagnostic } from './petHeadModel';
@@ -72,7 +73,7 @@ export function isHeadAddressed(input: Pick<HeadInput, 'pet' | 'context' | 'mess
   return !!member && input.message.mentions.some(item => item.participantId === member.participantId);
 }
 
-type HeadReplyOptions = { preventPetMentions?: boolean; pendingReview?: { sessionId: string; interruptId: string } };
+type HeadReplyOptions = { originalBody?: string; preventPetMentions?: boolean; pendingReview?: { sessionId: string; interruptId: string } };
 
 /** The Head's narrow view of its owner Channel. */
 export type PetHeadChannel = {
@@ -263,7 +264,7 @@ export function createPetHead(options: {
     if (signal.aborted) return;
     const { message } = input;
     const peer = message.author.kind === 'pet';
-    let reply = response.reply?.trim() ?? '';
+    const original = response.reply?.trim() ?? '';
     let dispatchFailure: string | undefined;
     if (response.shouldDispatch) {
       try {
@@ -274,14 +275,17 @@ export function createPetHead(options: {
       }
     }
     if (signal.aborted) return;
-    if (dispatchFailure) {
-      const note = dispatchFailure === 'dispatch timed out' ? '派发超时，本次没有入队。' : '本次未能确认新任务已提交。';
-      reply = reply ? `${reply}\n\n${note}` : note;
-    }
+    const note = dispatchFailure === 'dispatch timed out' ? '派发超时，本次没有入队。'
+      : dispatchFailure ? '本次未能确认新任务已提交。' : undefined;
+    const reply = petTimelineText(original, note);
     let replyFailed = false;
     if (reply) {
       try {
-        await options.channel.reply(options.pet.petId, message.messageId, reply, signal, peer ? { preventPetMentions: true } : undefined);
+        // An acknowledgement is disposable; a direct answer may be the only full result.
+        const preserve = !response.shouldDispatch && original !== reply;
+        await options.channel.reply(options.pet.petId, message.messageId, reply, signal, peer || preserve ? {
+          ...(peer ? { preventPetMentions: true } : {}), ...(preserve ? { originalBody: original } : {}),
+        } : undefined);
       } catch { replyFailed = true; }
     }
     const failures = [replyFailed ? 'reply' : undefined, dispatchFailure].filter(Boolean);

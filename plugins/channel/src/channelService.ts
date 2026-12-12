@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { fromMarkdown } from 'mdast-util-from-markdown';
+import { petReplyPreview, plainPreview } from './channelReplyPreview';
 import { z } from 'zod';
 import { parseDeliverables } from '@pinpawo/agent-contracts';
 import { channelMentionSchema, channelParticipantId, parseChannelMentions, type ChannelParticipant } from './channelParticipants';
@@ -495,18 +495,16 @@ export class ChannelService {
       && await this.petOwner?.(trustedAuthor.id) === identifier.parse(channelId);
     // No model call while holding the write transaction. The existing unique
     // external reference still decides the winner if two writes race.
-    let summaryText: string | undefined;
-    if (trustedAuthor.kind === 'pet' && dedupeRef && options.summarize) {
+    const preview = trustedAuthor.kind === 'pet' ? petReplyPreview(value.body) : undefined;
+    let summaryText = preview?.text;
+    if (preview?.summarize && dedupeRef && options.summarize && trustedAuthor.kind === 'pet') {
       options.signal?.throwIfAborted();
       try {
         if (!await this.store.hasPetReply(channelId, trustedAuthor.id, dedupeRef)) {
-          const preview = await options.summarize(value.body);
-          // A preview is inert text. Links, mentions and formatting belong to the original.
-          if (preview && !preview.includes('artifact://') && fromMarkdown(preview).children.every(
-            block => block.type === 'paragraph' && block.children.every(child => child.type === 'text'),
-          )) summaryText = preview;
+          const summary = await options.summarize(value.body);
+          if (summary && plainPreview(summary)) summaryText = summary;
         }
-      } catch { /* A preview is never a prerequisite for delivery. */ }
+      } catch { /* Keep the bounded plain excerpt. */ }
     }
     // Mentions record labels; read them first (a member who joins meanwhile is labelled by id).
     const labels = await this.humanLabels(await this.store.listMembers(identifier.parse(channelId)));

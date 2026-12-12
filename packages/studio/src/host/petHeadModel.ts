@@ -53,7 +53,7 @@ export function createHeadResponseTools<State>(handlers: {
     description: 'Handle the current message. Submit work for execution when the user needs a result that requires action or evidence beyond the supplied context, including searching older Channel history or continuing earlier work. Answer or report what is known without submitting work if that satisfies the request. If both are needed, do both.',
     schema: z.object({
       shouldDispatch: z.boolean().describe('Whether to submit the original message for execution. True requests submission; it does not confirm acceptance, start, or completion.'),
-      reply: z.union([z.string(), z.null()]).describe('What to say to the user now, or null if no reply is needed. A reply can accompany submission.'),
+      reply: z.union([z.string(), z.null()]).describe('A brief plain-text reply, or null if unnecessary. Keep acknowledgements to one short sentence. Never exceed 500 characters.'),
     }).strict(),
   });
   return { readSession, respond };
@@ -120,7 +120,7 @@ export function createHeadModel(resolve: () => StudioModelEndpoint) {
       if (!result || deadline.aborted || incompleteToolResponse(result) ||
         result.tool_calls?.length || result.invalid_tool_calls?.length) return;
       const summary = result.text.trim();
-      if (summary && summary.length <= 600 && summary.length < body.trim().length) return summary;
+      if (summary && summary !== body.trim()) return summary;
     } catch {
       // The canonical Channel message is independent of this optional preview.
     } finally {

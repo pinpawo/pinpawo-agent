@@ -62,7 +62,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
         const canRead = names.includes('pet_head_read_session');
         assert.deepEqual(names, relevance ? ['pet_head_ignore', 'pet_head_handle_message']
           : canRead ? ['pet_head_read_session', 'pet_head_respond'] : ['pet_head_respond']);
-        assert.equal(tool_choice, names.length === 2 ? 'required' : 'pet_head_respond');
+        assert.equal(tool_choice, 'auto');
         return {
           invoke: async (messages: Messages, { signal }: { signal: AbortSignal }) => {
             const input = JSON.parse(messages[1]![1]) as HeadDispatchInput;

@@ -498,21 +498,34 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
     }));
   }
 
+  function projectEventForHttp(event: StudioEvent): StudioEvent {
+    const payload = event.payload;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return event;
+    const fields = payload as Record<string, unknown>;
+    if ((event.source === 'resident-pet' || event.source === 'studio') && event.type.startsWith('dispatch.')
+      && typeof fields.dispatchId === 'string') {
+      const { dispatchId, resumesDispatchId, ...rest } = fields;
+      return {
+        ...event, payload: { ...rest, invocationId: dispatchId,
+          ...(resumesDispatchId === undefined ? {} : { resumesInvocationId: resumesDispatchId }) },
+      };
+    }
+    // Only Scheduler owns this receipt shape. Never rewrite arbitrary plugin payloads.
+    const receipt = fields.receipt;
+    if (event.source === 'scheduler' && event.type.startsWith('schedule.')
+      && receipt && typeof receipt === 'object' && !Array.isArray(receipt)) {
+      const { dispatchId, ...rest } = receipt as Record<string, unknown>;
+      if (typeof dispatchId === 'string') {
+        return { ...event, payload: { ...fields, receipt: { ...rest, invocationId: dispatchId } } };
+      }
+    }
+    return event;
+  }
+
   async function broadcastEvent(event: StudioEvent): Promise<void> {
     let data: string;
     try {
-      // Keep the deployed Studio client wire shape; the in-process event has one canonical ID.
-      const payload = event.payload;
-      if ((event.source === 'resident-pet' || event.source === 'studio') && event.type.startsWith('dispatch.')
-        && payload && typeof payload === 'object' && !Array.isArray(payload) && 'dispatchId' in payload) {
-        const { dispatchId, resumesDispatchId, ...rest } = payload as Record<string, unknown>;
-        data = JSON.stringify({
-          ...event, payload: { ...rest, invocationId: dispatchId,
-            ...(resumesDispatchId === undefined ? {} : { resumesInvocationId: resumesDispatchId }) },
-        });
-      } else {
-        data = JSON.stringify(event);
-      }
+      data = JSON.stringify(projectEventForHttp(event));
     } catch (error) {
       console.error(
         '[studio-http] event serialization failed:',

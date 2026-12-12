@@ -3,8 +3,15 @@ import type { StudioEvent, StudioPlugin, StudioPluginContext } from '@pinpawo/st
 import type { StudioHttpRoutesHook } from '@pinpawo-plugin/studio-http';
 import type { ChannelInputsHook } from '@pinpawo-plugin/channel';
 import { TriggerService, type TriggerDeliveryReceipt } from './triggerService';
-import type { TriggerStore } from './store/triggerStore';
+import type { TriggerDelivery, TriggerStore } from './store/triggerStore';
 import { KyselyTriggerStore, triggerMigrations, type TriggerDatabase } from './store/kysely';
+
+// Apply at every HTTP exit without changing the stored or in-process receipt.
+function projectDeliveryForHttp({ receipt, ...delivery }: TriggerDelivery) {
+  if (!receipt) return delivery;
+  const { dispatchId, ...fields } = receipt;
+  return { ...delivery, receipt: { ...fields, invocationId: dispatchId } };
+}
 
 export type HttpTriggerSource = {
   kind: 'http';
@@ -503,13 +510,17 @@ export function createTriggerPlugin(options: CreateTriggerPluginOptions): Trigge
               try {
                 unregister.push(routes.register({
                   method: 'GET', path: base,
-                  handle: async () => ({
-                    kind: 'json',
-                    body: {
-                      triggers: [...definitions.values()].map(publicDefinition),
-                      ...(await service.snapshot()),
-                    },
-                  }),
+                  handle: async () => {
+                    const { deliveries, ...snapshot } = await service.snapshot();
+                    return {
+                      kind: 'json',
+                      body: {
+                        triggers: [...definitions.values()].map(publicDefinition),
+                        ...snapshot,
+                        deliveries: deliveries.map(projectDeliveryForHttp),
+                      },
+                    };
+                  },
                 }));
                 unregister.push(routes.register({
                   method: 'GET', path: `${base}/events`,
@@ -548,8 +559,8 @@ export function createTriggerPlugin(options: CreateTriggerPluginOptions): Trigge
                         JSON.stringify(value.payload);
                         const result = await dispatchDelivery(definition, value.idempotencyKey, { kind: 'http', payload: value.payload });
                         return result.error
-                          ? { kind: 'json', status: 422, body: { error: result.error.message, delivery: result.delivery } }
-                          : { kind: 'json', status: result.duplicate ? 200 : 202, body: { duplicate: result.duplicate, delivery: result.delivery } };
+                          ? { kind: 'json', status: 422, body: { error: result.error.message, delivery: projectDeliveryForHttp(result.delivery) } }
+                          : { kind: 'json', status: result.duplicate ? 200 : 202, body: { duplicate: result.duplicate, delivery: projectDeliveryForHttp(result.delivery) } };
                       } catch (error) {
                         return { kind: 'json', status: 422, body: { error: asError(error).message } };
                       }
@@ -602,7 +613,7 @@ export function createTriggerPlugin(options: CreateTriggerPluginOptions): Trigge
                         kind: 'github', event, action, deliveryId, payload,
                       });
                       if (result.error) failed = true;
-                      deliveries.push(result.delivery);
+                      deliveries.push(projectDeliveryForHttp(result.delivery));
                     }
                     return {
                       kind: 'json',
@@ -636,9 +647,9 @@ export function createTriggerPlugin(options: CreateTriggerPluginOptions): Trigge
                         : await service.redeliver(input.deliveryId);
                       try {
                         const receipt = await send(definition, targetPetId, request, delivery.deliveryId);
-                        return { kind: 'json', status: 202, body: { delivery: await service.accept(delivery.deliveryId, receipt) } };
+                        return { kind: 'json', status: 202, body: { delivery: projectDeliveryForHttp(await service.accept(delivery.deliveryId, receipt)) } };
                       } catch (error) {
-                        return { kind: 'json', status: 422, body: { error: asError(error).message, delivery: await service.fail(delivery.deliveryId, asError(error).message) } };
+                        return { kind: 'json', status: 422, body: { error: asError(error).message, delivery: projectDeliveryForHttp(await service.fail(delivery.deliveryId, asError(error).message)) } };
                       }
                     } catch (error) {
                       return { kind: 'json', status: 409, body: { error: asError(error).message } };

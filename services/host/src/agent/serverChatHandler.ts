@@ -34,6 +34,7 @@ import {
   type AgentErrorNotice,
   type AgentRuntimeEvent,
   type PendingInterruptProjection,
+  type ReviewSubmission,
 } from '@pinpawo/agent-session';
 import { AgentNoticeError } from './agentNoticeError';
 import {
@@ -60,6 +61,22 @@ export type HostTurnOutcome =
   | { outcome: 'waiting'; pendingInterrupt: PendingInterruptProjection; reply?: never; error?: never }
   | { outcome: 'interrupted'; pendingInterrupt?: PendingInterruptProjection | null; reply?: never; error?: never }
   | { outcome: 'failed' | 'fatal_failed'; error: unknown; pendingInterrupt?: PendingInterruptProjection | null; settlementFailed?: true; reply?: never };
+
+/** Local to a single validated answer; never carries decisions. */
+type ReviewAttempt = {
+  admitted: boolean;
+  enteredRunner: boolean;
+  terminal?: AgentRuntimeEvent;
+};
+
+function reviewStatus(attempt: ReviewAttempt, interruptId: string, result?: HostTurnOutcome): ReviewSubmission['status'] {
+  if (result?.pendingInterrupt === undefined) return 'unknown';
+  const same = result.pendingInterrupt?.interruptId === interruptId;
+  // The old checkpoint can survive a side effect. Its presence alone never
+  // permits replay. Only a failure before invoking the runner is safe to retry.
+  if (!attempt.enteredRunner) return same ? 'retryable' : 'unknown';
+  return same ? 'unknown' : 'consumed';
+}
 
 /** A Host adapter may attribute an already validated review to a Dispatch. */
 export type RunReviewTurn = (
@@ -98,9 +115,6 @@ export class ServerChatHandler {
   ) => void;
   private readonly interruptHostRun?: (requestId: string) => boolean;
   private readonly threadInvocations = new ThreadInvocationCoordinator();
-  // A submitted interrupt is no longer an actionable card, even if a failed
-  // continuation leaves its native checkpoint intact.
-  private readonly acceptedReviews = new Map<string, string>();
   private closed = false;
 
   constructor(options: {
@@ -134,12 +148,13 @@ export class ServerChatHandler {
   }
 
   buildPendingInterruptSnapshot(
-    _deps: ServerDeps,
+    deps: ServerDeps,
     pending: ActivePendingInterrupt | null,
   ): PendingInterruptSnapshot | null {
-    if (!pending || this.acceptedReviews.get(pending.sessionId) === pending.interruptId) {
-      return null;
-    }
+    if (!pending) return null;
+    const last = this.tuiSessions.getSession(deps.petId, pending.sessionId)?.reviewSubmission;
+    if (last?.status === 'admitted' || last?.status === 'unknown'
+      || (last?.status === 'consumed' && last.interruptId === pending.interruptId)) return null;
     return {
       sessionId: pending.sessionId,
       pendingInterrupt: projectPendingInterrupt(pending),
@@ -195,8 +210,10 @@ export class ServerChatHandler {
       });
       return;
     }
+    const last = session.reviewSubmission;
     if (!pending || pending.interruptId !== msg.interruptId
-      || this.acceptedReviews.get(session.id) === msg.interruptId) {
+      || last?.requestId === msg.requestId || last?.status === 'unknown' || last?.status === 'admitted'
+      || (last?.status === 'consumed' && last.interruptId === msg.interruptId)) {
       if (onReceipt) onReceipt('This review is no longer current.');
       else this.sendClosedReviewError(peer, msg.requestId);
       return;
@@ -222,10 +239,23 @@ export class ServerChatHandler {
       requestId: msg.requestId,
       resume: { interruptId: pending.interruptId, value: answer.resume },
     };
+    const attempt: ReviewAttempt = { admitted: false, enteredRunner: false };
     const run = (runner?: RunAgentSessionTurn) =>
-      this.runChatRequest(peer, request, deps, answer.source, session, runner, !target, onReceipt);
-    if (this.runReviewTurn) await this.runReviewTurn(session, request, run);
-    else await run();
+      this.runChatRequest(peer, request, deps, answer.source, session, runner, !target, onReceipt, attempt);
+    let result: HostTurnOutcome | undefined;
+    try {
+      result = this.runReviewTurn ? await this.runReviewTurn(session, request, run) : await run();
+    } finally {
+      if (attempt.admitted) {
+        // Dispatch has recorded any successor pause. Save the outcome before
+        // notifying observers so even an immediate refresh sees settled state.
+        this.tuiSessions.setReviewSubmission(session.id, {
+          requestId: request.requestId, interruptId: pending.interruptId,
+          status: reviewStatus(attempt, pending.interruptId, result),
+        });
+        if (attempt.terminal) this.publishRuntimeEvent(peer, attempt.terminal);
+      }
+    }
   }
 
   /**
@@ -291,6 +321,7 @@ export class ServerChatHandler {
     runAgentTurn = this.runAgentTurn,
     allowHistoryRecovery = !target,
     onReceipt?: () => void,
+    review?: ReviewAttempt,
   ): Promise<HostTurnOutcome> {
     // Resume validation awaits checkpoint reads before registering an inflight
     // run. Close may already have aborted every registered run in that gap.
@@ -318,7 +349,15 @@ export class ServerChatHandler {
     }
     const threadId = target?.threadId ?? this.tuiSessions.getChatThreadId(deps.petId);
     const sessionId = target?.id ?? this.tuiSessions.getActiveSessionId(deps.petId);
-    const wasSubmitted = (interruptId: string) => this.acceptedReviews.get(sessionId) === interruptId;
+    const wasSubmitted = (interruptId: string) => request.kind === 'resume' && request.resume.interruptId === interruptId;
+    const publish = (event: AgentRuntimeEvent) => {
+      if (review?.admitted && (event.type === 'message.completed' || event.type === 'interrupt.requested'
+        || event.type === 'error' || event.type === 'run.interrupted')) {
+        review.terminal = event;
+      } else {
+        this.publishRuntimeEvent(peer, event);
+      }
+    };
     const refreshSummary = () => target
       ? this.tuiSessions.refreshSessionSummary(deps, target)
       : this.tuiSessions.refreshActiveSessionSummary(deps);
@@ -353,12 +392,12 @@ export class ServerChatHandler {
       }
       const usage = this.graphService.readSessionTokenUsage?.(setup);
       if (usage && !invocation.isSuperseded()) {
-        this.publishRuntimeEvent(peer, { type: 'usage.updated', requestId, usage });
+        publish({ type: 'usage.updated', requestId, usage });
       }
       if (settled && !wasSubmitted(settled.interruptId)) {
         const pendingInterrupt = projectPendingInterrupt(settled);
         this.inflightRequests.finish(peer, inflight, 'interrupted');
-        this.publishRuntimeEvent(peer, {
+        publish({
           type: 'interrupt.requested',
           requestId,
           pendingInterrupt,
@@ -378,7 +417,7 @@ export class ServerChatHandler {
       interruptedFinalized = true;
       this.inflightRequests.finish(peer, inflight, 'interrupted');
       if (runStarted) {
-        this.publishRuntimeEvent(peer, {
+        publish({
           type: 'run.interrupted',
           requestId,
           message: 'Run interrupted.',
@@ -425,7 +464,7 @@ export class ServerChatHandler {
         const notice = protocolRecovery
           ?? (failure.kind === 'fatal' ? fatalAgentRunNotice(failure) : null)
           ?? (err instanceof AgentNoticeError ? err.notice : null);
-        this.publishRuntimeEvent(peer, notice
+        publish(notice
           ? agentErrorEvent(requestId, notice, { diagnostics })
           : { type: 'error', requestId, message: detail, diagnostics });
       }
@@ -455,13 +494,16 @@ export class ServerChatHandler {
           finalizeInterrupted();
           return { outcome: 'interrupted' };
         }
+        if (!review) throw new Error('Missing review admission.');
+        this.tuiSessions.setReviewSubmission(sessionId, {
+          requestId, interruptId: request.resume.interruptId, status: 'admitted',
+        });
+        review.admitted = true;
         this.inflightRequests.keepOnDisconnect(inflight);
-        this.acceptedReviews.set(sessionId, request.resume.interruptId);
         onReceipt?.();
       }
-      // The same run.started event is the client's acknowledgement of a
-      // validated, admitted resume. No optimistic approval state is needed.
-      this.publishRuntimeEvent(peer, {
+      // run.started acknowledges admission only, not checkpoint consumption.
+      publish({
         type: 'run.started',
         requestId,
         initiator: source.type === 'host_dispatch' ? 'host' : 'client',
@@ -472,6 +514,7 @@ export class ServerChatHandler {
       runStarted = true;
       const ctx = await this.loadContext(deps.petId);
       if (!isCurrent()) {
+        if (review?.admitted) return await settleCancellation();
         finalizeInterrupted();
         return { outcome: 'interrupted' };
       }
@@ -482,6 +525,9 @@ export class ServerChatHandler {
         createOperationRegistryForAgentSetup(setup),
       );
       setup.input.signal = controller.signal;
+      // Custom runners can have effects as soon as invoked. From here on
+      // even an unchanged checkpoint is insufficient evidence for a retry.
+      if (review) review.enteredRunner = true;
       const result = await runAgentTurn({
         request,
         setup,
@@ -490,7 +536,7 @@ export class ServerChatHandler {
         emitEvent: (event) => {
           if (!isCurrent()) return;
           if (event.type === 'interrupt.requested' && wasSubmitted(event.pendingInterrupt.interruptId)) return;
-          this.publishRuntimeEvent(peer, event);
+          publish(event);
         },
         projectToolEvent: (payload) => projectToolOperationEvent({ run: inflight, payload }),
         acceptDelegationOperations: (operations) => {
@@ -511,7 +557,7 @@ export class ServerChatHandler {
       if (result.status === 'waiting') {
         if (wasSubmitted(result.pendingInterrupt.interruptId)) {
           return await reportFailure(
-            new Error('The submitted review could not continue. Start a new session to continue working.'),
+            new Error('Review outcome unknown. Verify the action before continuing; do not resubmit.'),
             isCurrent(),
             projectPendingInterrupt(result.pendingInterrupt),
           );
@@ -542,17 +588,21 @@ export class ServerChatHandler {
         return await settleCancellation();
       }
       let pendingInterrupt: PendingInterruptProjection | null | undefined;
-      if (request.kind === 'resume' && turnSetup && this.runReviewTurn) {
+      if (review?.admitted && target) {
         // A failure and a pending review can coexist. An unreadable state is
         // unknown, not an empty checkpoint; preserve the original failure.
         try {
-          const pending = await this.graphService.settleAbortedRun(turnSetup);
+          const pending = turnSetup
+            ? await this.graphService.settleAbortedRun(turnSetup)
+            : await this.tuiSessions.readSessionPendingInterrupt(deps, target);
           pendingInterrupt = pending ? projectPendingInterrupt(pending) : null;
         } catch (readError) {
           console.warn('[chat-host] failed to confirm review state after resume failure:', readError);
         }
       }
-      return await reportFailure(err, isCurrent(), pendingInterrupt);
+      const failure = await reportFailure(err, isCurrent() && (!onReceipt || !review || review.admitted), pendingInterrupt);
+      if (onReceipt && review && !review.admitted) throw err;
+      return failure;
     } finally {
       invocation.settle();
     }

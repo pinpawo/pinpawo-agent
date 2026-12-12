@@ -24,6 +24,24 @@ export {
   renderOperationBlock,
 } from '@pinpawo/agent-contracts';
 
+/** The last submitted answer on this Session, not an approval or a new run. */
+export type ReviewSubmission = {
+  requestId: string;
+  interruptId: string;
+  /** consumed means the original pause is gone, not that the tool or turn succeeded. */
+  status: 'admitted' | 'retryable' | 'unknown' | 'consumed';
+};
+
+export function parseReviewSubmission(value: unknown): ReviewSubmission | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const { requestId, interruptId, status } = value as Record<string, unknown>;
+  if (Object.keys(value).some(key => !['requestId', 'interruptId', 'status'].includes(key))
+    || typeof requestId !== 'string' || !requestId.trim()
+    || typeof interruptId !== 'string' || !interruptId.trim()
+    || (status !== 'admitted' && status !== 'retryable' && status !== 'unknown' && status !== 'consumed')) return null;
+  return { requestId, interruptId, status };
+}
+
 export type ReviewSpec = HumanReviewRequest;
 export type ReviewOption = HumanReviewOption;
 export type ReviewOptionInput = HumanReviewOptionInput;

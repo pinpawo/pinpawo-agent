@@ -150,7 +150,7 @@ export function attachPetHead(input: {
     if (!source) return;
     // Use the authoritative wait, not model output or the global queue status.
     // The current options and command stay in the existing Session review panel.
-    void channel.reply(pet.petId, source, '任务已暂停，等待你确认。请打开此 Pet 的会话查看审批。', signal, {
+    void channel.reply(pet.petId, source, '任务已暂停，等待你确认。请点击这条消息的「Review request」查看审批。', signal, {
       preventPetMentions: true, pendingReview: { sessionId: event.sessionId, interruptId: review.interruptId },
     }).catch(() => {
       if (!signal.aborted) console.warn('[studio] Pet Head could not post a review reminder.');

@@ -215,7 +215,8 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
       ...(scope ? { scope: copyPetInvocationScope(scope) } : {}),
     };
     const onAdmitted = () => publishLifecycle({ dispatchId, request, state: 'queued' });
-    const isTargetReady = async () => !(await graphService.readThreadState(await readTargetSetup())).pendingInterrupt;
+    const isTargetReady = async () => sessions.getSession(petId, target!.id)?.reviewSubmission?.status !== 'unknown'
+      && !(await graphService.readThreadState(await readTargetSetup())).pendingInterrupt;
     const onSuperseded = () => publishLifecycle({ dispatchId, request, state: 'superseded' });
     if (delivery === 'idle-only') {
       const admitted = await coordinator.submitDispatchIfIdle(run, {

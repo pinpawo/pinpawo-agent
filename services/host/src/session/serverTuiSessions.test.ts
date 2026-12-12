@@ -319,3 +319,35 @@ test('reserved dispatch sessions retry failed persistence without changing the a
   delete state.sessions[id];
   assert.throws(() => service.ensureDispatchSession('pet-a', id), /no longer exists/);
 });
+
+test('a review fence must persist before admission and cannot be rolled open by a failed settlement write', async (t) => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'pinpawo-review-restart-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const runtimeConfig = buildHostRuntimeConfig(root);
+  const options = { runtimeConfig, defaultModelProfileId: TEST_MODEL_PROFILE_ID };
+  const service = new ServerTuiSessionService(options);
+  const session = service.getActiveSession('pet');
+  const attempt = { requestId: 'request', interruptId: 'review', status: 'admitted' } as const;
+  service.setPendingDispatch(session.id, { dispatchId: 'dispatch', interruptId: 'review', request: 'fixture' });
+  service.setReviewSubmission(session.id, attempt);
+  const restarted = new ServerTuiSessionService(options);
+  const record = restarted.getSession('pet', session.id);
+  assert.deepEqual(record?.reviewSubmission, { ...attempt, status: 'unknown' });
+  assert.equal(record?.pendingDispatch?.dispatchId, 'dispatch');
+  assert.throws(() => restarted.setReviewSubmission(session.id, { ...attempt, requestId: 'repeat' }));
+
+  let fail = false;
+  const transient = new ServerTuiSessionService({
+    ...options, state: createEmptyTuiSessionState(),
+    saveState: () => { if (fail) throw new Error('storage unavailable'); },
+  });
+  const { id } = transient.getActiveSession('pet');
+  fail = true;
+  assert.throws(() => transient.setReviewSubmission(id, attempt), /storage unavailable/);
+  assert.equal(transient.getSession('pet', id)?.reviewSubmission, undefined);
+  fail = false;
+  transient.setReviewSubmission(id, attempt);
+  fail = true;
+  assert.throws(() => transient.setReviewSubmission(id, { ...attempt, status: 'retryable' }), /storage unavailable/);
+  assert.deepEqual(transient.getSession('pet', id)?.reviewSubmission, { ...attempt, status: 'unknown' });
+});

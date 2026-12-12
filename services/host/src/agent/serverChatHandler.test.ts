@@ -338,6 +338,8 @@ test('run interrupt during a review resume neither supersedes nor resolves it', 
   const handler = new ServerChatHandler({
     graphService: {} as never,
     tuiSessions: {
+      getSession: () => ({ id: 'sess-active' }),
+      setReviewSubmission: () => {},
       getActiveSession: () => ({ id: 'sess-active', threadId: 'thread-x' }),
       peekActiveSessionId: () => 'sess-active',
       getChatThreadId: () => 'thread-x',
@@ -395,6 +397,8 @@ test('run interrupt re-announces a review that became pending before the client 
   const handler = new ServerChatHandler({
     graphService: {} as never,
     tuiSessions: {
+      getSession: () => ({ id: 'sess-active' }),
+      setReviewSubmission: () => {},
       getActiveSession: () => ({ id: 'sess-active', threadId: 'thread-x' }),
       peekActiveSessionId: () => 'sess-active',
       getChatThreadId: () => 'thread-x',
@@ -779,6 +783,7 @@ test('buildPendingInterruptSnapshot projects the active checkpoint interrupt', (
   const handler = new ServerChatHandler({
     graphService: {} as never,
     tuiSessions: {
+      getSession: () => ({ id: 'sess-active' }),
       getActiveSession: () => ({ id: 'sess-active', threadId: 'thread-x' }),
       peekActiveSessionId: () => 'sess-active',
       getChatThreadId: () => 'thread-x',

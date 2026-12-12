@@ -293,3 +293,20 @@ test('protocol parser does not project removed toolset providers', () => {
     undefined,
   );
 });
+
+test('snapshot and projection preserve the latest review receipt, never the decisions', () => {
+  const session = createSession();
+  for (const status of ['admitted', 'retryable', 'unknown', 'consumed'] as const) {
+    const reviewSubmission = { requestId: 'answer', interruptId: 'review', status };
+    const snapshot = createAgentSessionSnapshot({ ...session, reviewSubmission });
+    const parsed = parseAgentSessionSnapshot(JSON.parse(JSON.stringify(snapshot)));
+    assert.ok(parsed);
+    assert.deepEqual(applySessionSnapshot(session, parsed).reviewSubmission, reviewSubmission);
+    assert.equal(applySessionSnapshot(snapshot.session, createAgentSessionSnapshot(session)).reviewSubmission, undefined);
+    for (const invalid of [
+      { ...reviewSubmission, decisions: [] }, { ...reviewSubmission, status: 'done' }, { ...reviewSubmission, requestId: '' },
+    ]) {
+      assert.equal(parseAgentSessionSnapshot({ ...snapshot, session: { ...session, reviewSubmission: invalid } }), null);
+    }
+  }
+});

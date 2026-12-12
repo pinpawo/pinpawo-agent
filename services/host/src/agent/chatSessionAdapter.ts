@@ -272,6 +272,13 @@ export async function runAgentSessionTurn(
     if (!isCurrent()) {
       return { status: 'interrupted' };
     }
+    // A graceful limit notice is not proof of an approval being consumed.
+    // Reconcile a resume with the native pause before reporting completion.
+    if (isResumeRequest) {
+      const { pendingInterrupt } = await graphService.readThreadState(setup);
+      if (!isCurrent()) return { status: 'interrupted' };
+      if (pendingInterrupt) return waitOnInterrupt({ pendingInterrupt, requestId, emitEvent });
+    }
     const visibleReply = streamResult.visibleReply?.text.trim();
     const reply = visibleReply || RECURSION_LIMIT_NOTICE;
     const replyMessageId = streamResult.visibleReply?.messageId ?? requestId;

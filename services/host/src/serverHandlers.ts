@@ -245,6 +245,7 @@ export function createChatHostHandlers(
       requiredInputModalities: checkpoint.requiredInputModalities,
       sessionTokenUsage: checkpoint.sessionTokenUsage,
       pendingInterrupt,
+      reviewSubmission: tuiSessions.getSession(requestDeps.petId, checkpoint.sessionId)?.reviewSubmission,
       activeRun: pendingInterrupt ? null : activeRuns.read(checkpoint.sessionId),
       currentPlan: checkpoint.currentPlan,
       timelineLimit,
@@ -272,6 +273,7 @@ export function createChatHostHandlers(
       requiredInputModalities: checkpoint.requiredInputModalities,
       sessionTokenUsage: checkpoint.sessionTokenUsage,
       pendingInterrupt,
+      reviewSubmission: tuiSessions.getSession(requestDeps.petId, checkpoint.sessionId)?.reviewSubmission,
       activeRun,
       currentPlan: checkpoint.currentPlan,
       timelineLimit,
@@ -564,6 +566,7 @@ export function createChatHostHandlers(
         requiredInputModalities: result.session.requiredInputModalities,
         sessionTokenUsage: result.sessionTokenUsage,
         pendingInterrupt,
+        reviewSubmission: result.session.reviewSubmission,
         currentPlan: result.currentPlan,
         timelineLimit,
       }),
@@ -669,11 +672,19 @@ export function createChatHostHandlers(
       return admitHumanMessage(
         client,
         message.requestId,
-        () => chatHandler.handleChatRequest(
-          client,
-          message,
-          runtimeDeps.get(),
-        ),
+        async () => {
+          const deps = runtimeDeps.get();
+          const sessionId = tuiSessions.getActiveSessionId(deps.petId);
+          if (tuiSessions.getSession(deps.petId, sessionId)?.reviewSubmission?.status === 'unknown') {
+            sendAgentSessionPeerEvent(client, {
+              type: 'error',
+              requestId: message.requestId,
+              message: 'Review outcome unknown. Input not sent. Verify the action before continuing; do not resubmit.',
+            });
+            return;
+          }
+          await chatHandler.handleChatRequest(client, message, deps);
+        },
       );
     },
     onInterruptResume: (client, message) => admitHumanMessage(

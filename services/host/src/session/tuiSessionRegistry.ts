@@ -1,6 +1,6 @@
 import { copyFileSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import type { AgentInputModality } from '@pinpawo/agent-session';
+import { parseReviewSubmission, type AgentInputModality, type ReviewSubmission } from '@pinpawo/agent-session';
 import { atomicWriteFile } from '../atomicFile';
 import { buildTuiChatThreadId } from '../chatInterface';
 import type { PetInvocationScope } from '../host/petInvocationContext';
@@ -20,6 +20,8 @@ export type TuiSessionRecord = {
   updatedAt: string;
   /** The dispatch waiting on this session's pending interrupt, if one is. */
   pendingDispatch?: TuiSessionPendingDispatch;
+  /** One restart-safe receipt per Session. Never persist the supplied decisions. */
+  reviewSubmission?: ReviewSubmission;
 };
 
 /**
@@ -322,6 +324,13 @@ function parseSessionRecord(id: string, value: unknown): TuiSessionRecord | null
   const createdAt = readString(record.createdAt);
   const updatedAt = readString(record.updatedAt);
   const pendingDispatch = readPendingDispatch(record.pendingDispatch);
+  const reviewSubmission = record.reviewSubmission === undefined
+    ? undefined
+    : parseReviewSubmission(record.reviewSubmission);
+  // Never drop a malformed fence and silently reopen a review.
+  if (reviewSubmission === null) return null;
+  // A restart cannot tell how far an admitted resume got.
+  if (reviewSubmission?.status === 'admitted') reviewSubmission.status = 'unknown';
   if (
     !recordId
     || recordId !== id
@@ -350,6 +359,7 @@ function parseSessionRecord(id: string, value: unknown): TuiSessionRecord | null
     createdAt,
     updatedAt,
     ...(pendingDispatch ? { pendingDispatch } : {}),
+    ...(reviewSubmission ? { reviewSubmission } : {}),
   };
 }
 

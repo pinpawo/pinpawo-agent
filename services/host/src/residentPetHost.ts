@@ -206,9 +206,9 @@ export async function createResidentPetRuntime(
     const context = await loadContext(deps.petId);
     const setup = sessions.buildChatSetup(runtimeDeps.get(), context);
     const state = await graphService.readThreadState(setup);
-    // Only a pending native review holds dispatch. Retained plans alone
-    // do not block new input or require recovery.
-    if (state.pendingInterrupt) return 'waiting';
+    // An unresolved review stays fenced even when a later checkpoint read
+    // no longer shows the pause. It is not safe to replay or start new work.
+    if (state.pendingInterrupt || sessions.findSessionByThread(deps.petId, setup.input.threadId)?.reviewSubmission?.status === 'unknown') return 'waiting';
     return 'open';
   };
   const activeRuns = new ActiveRunRegister();

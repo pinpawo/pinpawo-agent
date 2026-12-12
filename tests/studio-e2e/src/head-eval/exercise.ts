@@ -5,7 +5,7 @@ import type { EvalCase } from './cases';
 import type { Observation } from './scorer';
 
 /** Production routing with fixed synthetic state and in-memory effect capture. */
-export async function exercise(test: EvalCase, model: ReturnType<typeof createHeadModel>, signal: AbortSignal, onDiagnostic?: (event: HeadRelevanceDiagnostic) => void): Promise<Observation> {
+export async function exercise(test: EvalCase, model: Pick<ReturnType<typeof createHeadModel>, 'chooseRoute' | 'chooseResponse'>, signal: AbortSignal, onDiagnostic?: (event: HeadRelevanceDiagnostic) => void): Promise<Observation> {
   const result = { relevant: isHeadAddressed(test.input), dispatched: false, hasReply: false };
   const source = test.input.context.messages[0];
   const head = createPetHead({

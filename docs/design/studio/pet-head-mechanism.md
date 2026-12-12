@@ -57,3 +57,10 @@ sequenceDiagram
 | 「你是分析员吗？」 | 直接回复，不因当前有工作而被替换为进度。 |
 
 每条消息调用一次不持久化的 Head Graph。正式提及作为输入直接进入第二阶段；否则第一阶段的 `pet_head_ignore` 结束流程，`pet_head_handle_message` 通过 LangGraph 跳到第二阶段。第二阶段的 `pet_head_read_session` 和 `pet_head_respond` 分别读取与处理，由 LangGraph 执行工具。两个阶段统一使用 Function Calling，不回退到 JSON mode。系统规则和角色前置；Channel 历史保留最近十条和显式引用。不加模型重判、额外回复生成或队列控制。首次 Session 注册仍由 Host 的 idle-only 规则接纳。
+
+## 4. 长回复的 Timeline 摘要
+
+这一步只处理已生成的公开回复，不参与上述两阶段的派发判断。短回复直接交付。正文超过 1,400 个 Unicode 码点或 24 行时，当前 Pet 的 Head 可以生成一到三句纯文本摘要。这里按原文做低成本筛选，不模拟客户端排版。摘要调用只接收本条正文，不绑定工具，不传 Session、其他消息或附件内容。用户消息和审批提醒不参与。
+
+- 一条消息只保存一次。原始 Markdown 仍是 `body`，展示摘要是可选的 `summaryText`。客户端可以在 Timeline 显示摘要，从同一条消息打开全文。提及、附件、引用和后续 Pet 上下文继续使用原文。
+- 模型返回原文、输出不合格式、失败或超过 8 秒时，只交付原文。关闭 Head 会取消摘要；已经接收的执行结果仍按原文落库。对同一 Channel 的执行结果保序，等待模型时不持有数据库事务，也不阻塞其他 Channel。

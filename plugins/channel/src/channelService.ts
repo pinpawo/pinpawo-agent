@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { fromMarkdown } from 'mdast-util-from-markdown';
 import { z } from 'zod';
 import { parseDeliverables } from '@pinpawo/agent-contracts';
 import { channelMentionSchema, channelParticipantId, parseChannelMentions, type ChannelParticipant } from './channelParticipants';
@@ -34,6 +35,10 @@ export const channelMessageSchema = z.object({
   mentions: z.array(channelMentionSchema).max(100).default([]),
   deliverables: channelDeliverablesSchema.optional(),
 }).strict();
+// Indentation and trailing spaces can be significant in a completed Markdown reply.
+const petReplySchema = channelMessageSchema.extend({
+  body: z.string().max(100_000).refine(text => text.trim().length > 0),
+});
 export const channelPageSchema = z.object({
   after: z.number().int().nonnegative().safe().default(0),
   limit: z.number().int().min(1).max(200).default(50),
@@ -46,6 +51,12 @@ export const channelMessagePageSchema = z.object({
 }).strict();
 
 export type ChannelMessage = ChannelMessageRow;
+export type ReplySummary = (body: string) => Promise<string | undefined>;
+
+/** Do not feed a model-generated display preview back into Agent context. */
+export function channelMessageForPet({ summaryText: _summary, ...original }: ChannelMessage): ChannelMessage {
+  return original;
+}
 export type ChannelSessionBinding = ChannelSessionRow;
 export type ChannelMember = ChannelParticipant & { joinedAt: string };
 /**
@@ -261,7 +272,8 @@ export class ChannelService {
     const channel = await this.requireMember(channelId, actor);
     const range = after !== undefined ? { after, limit } : { ...(before !== undefined ? { before } : {}), limit };
     const { items, ...rest } = await this.store.readMessages(channel.channelId, range);
-    return { channel, members: await this.members(channel.channelId), messages: items, ...rest };
+    const messages = actor.kind === 'pet' ? items.map(channelMessageForPet) : items;
+    return { channel, members: await this.members(channel.channelId), messages, ...rest };
   }
 
   async listMembers(actor: MemberRef, channelId: string, access: ChannelManageAccess = {}): Promise<ChannelMember[]> {
@@ -456,11 +468,14 @@ export class ChannelService {
    * With an externalRef already saved for this author, the earlier message
    * is returned and `created` is false.
    */
-  async postMessage(author: MemberRef, channelId: string, input: unknown, options: { externalRef?: string; headReplyTo?: string; headReviewInterruptId?: string; signal?: AbortSignal; preventPetMentions?: boolean } = {}): Promise<{
+  async postMessage(author: MemberRef, channelId: string, input: unknown, options: {
+    externalRef?: string; headReplyTo?: string; headReviewInterruptId?: string; signal?: AbortSignal;
+    preventPetMentions?: boolean; summarize?: ReplySummary;
+  } = {}): Promise<{
     message: ChannelMessage; created: boolean; mentionError?: string;
   }> {
-    const value = channelMessageSchema.parse(input);
     const trustedAuthor = memberRefSchema.parse(author);
+    const value = (trustedAuthor.kind === 'pet' && (options.externalRef || options.headReplyTo) ? petReplySchema : channelMessageSchema).parse(input);
     // Head deduplication is not resident completion authority. A fresh Head
     // write must still be an active member and reference its actual trigger.
     if (options.headReplyTo !== undefined && (options.externalRef !== undefined || trustedAuthor.kind !== 'pet'
@@ -478,6 +493,21 @@ export class ChannelService {
     // Plugin's exact persisted session binding remain valid history authority.
     const retainedPetReply = trustedAuthor.kind === 'pet' && !!options.externalRef
       && await this.petOwner?.(trustedAuthor.id) === identifier.parse(channelId);
+    // No model call while holding the write transaction. The existing unique
+    // external reference still decides the winner if two writes race.
+    let summaryText: string | undefined;
+    if (trustedAuthor.kind === 'pet' && dedupeRef && options.summarize) {
+      options.signal?.throwIfAborted();
+      try {
+        if (!await this.store.hasPetReply(channelId, trustedAuthor.id, dedupeRef)) {
+          const preview = await options.summarize(value.body);
+          // A preview is inert text. Links, mentions and formatting belong to the original.
+          if (preview && !preview.includes('artifact://') && fromMarkdown(preview).children.every(
+            block => block.type === 'paragraph' && block.children.every(child => child.type === 'text'),
+          )) summaryText = preview;
+        }
+      } catch { /* A preview is never a prerequisite for delivery. */ }
+    }
     // Mentions record labels; read them first (a member who joins meanwhile is labelled by id).
     const labels = await this.humanLabels(await this.store.listMembers(identifier.parse(channelId)));
     let mentionError: string | undefined;
@@ -504,6 +534,7 @@ export class ChannelService {
       const message = await store.appendMessage({
         messageId, channelId: channel.channelId, author: trustedAuthor, occurredAt: new Date().toISOString(),
         ...(dedupeRef ? { externalRef: dedupeRef } : {}),
+        ...(summaryText ? { summaryText } : {}),
         body: value.body, ...(value.replyTo ? { replyTo: value.replyTo } : {}), mentions,
         ...(value.deliverables !== undefined ? { deliverables: value.deliverables } : {}),
       });

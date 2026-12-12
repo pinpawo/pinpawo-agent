@@ -9,8 +9,8 @@ import { channelSystemContext } from './channelSystemContext';
 import { channelInvocationHint } from './channelInvocationHint';
 import { channelParticipantId } from './channelParticipants';
 import {
-  ChannelAccessError, ChannelNotFoundError, ChannelService, type ChannelManageAccess, channelMessageSchema, channelMessagePageSchema,
-  memberRefSchema, type ChannelMessage, type ChannelSessionBinding,
+  ChannelAccessError, ChannelNotFoundError, ChannelService, type ChannelManageAccess, channelMessageForPet, channelMessageSchema, channelMessagePageSchema,
+  memberRefSchema, type ChannelMessage, type ChannelSessionBinding, type ReplySummary,
 } from './channelService';
 import type { ChannelStore, MemberRef } from './store/channelStore';
 import { KyselyChannelStore, channelMigrations, type ChannelDatabase } from './store/kysely';
@@ -62,6 +62,7 @@ export type ChannelPlugin = StudioPlugin & {
 };
 
 export type ChannelHeadPort = {
+  registerReplySummary: (channelId: string, petId: string, summarize: ReplySummary) => () => void;
   readContext: (channelId: string, petId: string, before: number, replyTo?: string) => Promise<Awaited<ReturnType<ChannelService['readContext']>> & { referencedMessage?: ChannelMessage }>;
   reply: (channelId: string, petId: string, replyTo: string, body: string, signal: AbortSignal, options?: { preventPetMentions?: boolean; pendingReview?: { sessionId: string; interruptId: string } }) => Promise<void>;
   dispatch: (channelId: string, petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string) => Promise<void>;
@@ -102,6 +103,19 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
   let unexposeInputs: (() => void) | undefined;
   /** Pet runs in a Channel that are executing now, by invocation. */
   const running = new Map<string, { channelId: string; participantId: string; since: string }>();
+  const summaries = new Map<string, { channelId: string; summarize: ReplySummary }>();
+  const deliveries = new Map<string, Promise<void>>();
+
+  // An inexpensive eligibility check, not a copy of the client's Markdown layout.
+  // The Head decides whether the reply actually benefits from a summary.
+  function summaryFor(channelId: string, petId: string, body: string): ReplySummary | undefined {
+    const head = summaries.get(petId);
+    if (head?.channelId !== channelId) return;
+    if (body.split(/\r\n?|\n/, 25).length > 24 || (body.length > 1_400 && Array.from(body).length > 1_400)) {
+      return head.summarize;
+    }
+  }
+
   function host(): StudioPluginContext {
     if (!context) throw new Error('Channel Plugin is not started.');
     return context;
@@ -164,13 +178,32 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
   async function recordPetMessage(payload: unknown): Promise<void> {
     const parsed = petMessageEventSchema.safeParse(payload);
     if (!parsed.success) return;
-    const { invocationId, petId, sessionId, scope: { id: channelId }, message } = parsed.data;
+    const { invocationId, petId, scope: { id: channelId }, message } = parsed.data;
     if (!message.text.trim()) return;
-    const studio = host();
     // Capture authorization when the message event arrives. A terminal event
     // may clear `running` while the asynchronous registry lookup is pending.
     const active = running.get(invocationId);
     const acceptedWork = active?.channelId === channelId && active.participantId === channelParticipantId('pet', petId);
+    const summarize = summaryFor(channelId, petId, message.text);
+    const previous = deliveries.get(channelId);
+
+    // The resident event subscription is Studio-wide. Do not hold it on a
+    // model response, but don't let a later reply in this Channel overtake it.
+    const deliver = () => deliverPetMessage(parsed.data, acceptedWork, summarize);
+    const delivery = previous ? previous.then(deliver) : deliver();
+    deliveries.set(channelId, delivery);
+    const release = () => {
+      if (deliveries.get(channelId) === delivery) deliveries.delete(channelId);
+    };
+    void delivery.then(release, release);
+    if (!previous && !summarize) await delivery;
+  }
+
+  async function deliverPetMessage(
+    { petId, sessionId, scope: { id: channelId }, message }: z.infer<typeof petMessageEventSchema>,
+    acceptedWork: boolean, summarize?: ReplySummary,
+  ) {
+    const studio = host();
     try {
       const service = channelService();
       const pet = await studio.pets.get(petId);
@@ -185,7 +218,7 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
       await service.postMessage(
         { kind: 'pet', id: petId }, channelId,
         { body: message.text, ...(message.deliverables !== undefined ? { deliverables: message.deliverables } : {}) },
-        { externalRef: message.messageId },
+        { externalRef: message.messageId, summarize },
       );
     } catch (error) {
       // Nobody waits on this write; observers are the only ones who can see it failed.
@@ -237,13 +270,18 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
   };
   const inputs: ChannelInputsHook = { run };
   const head: ChannelHeadPort = {
+    registerReplySummary: (channelId, petId, summarize) => {
+      const entry = { channelId, summarize };
+      summaries.set(petId, entry);
+      return () => { if (summaries.get(petId) === entry) summaries.delete(petId); };
+    },
     readContext: async (channelId, petId, before, replyTo) => {
       const service = channelService();
       const context = await service.readContext({ kind: 'pet', id: petId }, channelId, { before, limit: 10 });
       const referencedMessage = replyTo
         ? context.messages.find(message => message.messageId === replyTo) ?? await service.getMessage(channelId, replyTo)
         : undefined;
-      return { ...context, ...(referencedMessage ? { referencedMessage } : {}) };
+      return { ...context, ...(referencedMessage ? { referencedMessage: channelMessageForPet(referencedMessage) } : {}) };
     },
     readMessage: async (channelId, petId, messageId) => {
       const service = channelService();
@@ -251,7 +289,7 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
       await service.requireMember(channelId, actor);
       const message = await service.getMessage(channelId, messageId);
       await service.requireMember(channelId, actor);
-      if (current === service) return message;
+      if (current === service && message) return channelMessageForPet(message);
     },
     reply: async (channelId, petId, replyTo, body, signal, options) => {
       signal.throwIfAborted();
@@ -260,6 +298,7 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
       if (pendingReview && (await service.getSession(channelId, petId))?.sessionId !== pendingReview.sessionId) return;
       await service.postMessage({ kind: 'pet', id: petId }, channelId, { replyTo, body }, {
         signal, preventPetMentions, headReplyTo: replyTo, headReviewInterruptId: pendingReview?.interruptId,
+        summarize: pendingReview ? undefined : summaryFor(channelId, petId, body),
       });
     },
     readBoundSessionId: async (channelId, petId) => {
@@ -415,12 +454,16 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
         return () => { for (const release of remove.reverse()) release(); };
       });
     },
-    stop: () => {
+    stop: async () => {
+      unsubscribeHost?.(); unsubscribeHost = undefined;
+      // Studio has already aborted its Heads; drain accepted replies as originals
+      // before the service and its backing storage become unavailable.
+      await Promise.allSettled(deliveries.values());
+      summaries.clear();
       removeContextProvider?.(); removeContextProvider = undefined;
       removeHttp?.(); removeHttp = undefined;
       unexposeInputs?.(); unexposeInputs = undefined;
       unsubscribe?.(); unsubscribe = undefined;
-      unsubscribeHost?.(); unsubscribeHost = undefined;
       context = undefined;
       current = undefined;
       running.clear();

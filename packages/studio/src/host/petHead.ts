@@ -85,6 +85,7 @@ export type PetHeadChannel = {
 };
 
 export type PetHeadChannelOperations = {
+  registerReplySummary?(channelId: string, petId: string, summarize: (body: string) => Promise<string | undefined>): () => void;
   readContext(channelId: string, petId: string, before: number, replyTo?: string): Promise<HeadContext>;
   reply(channelId: string, petId: string, messageId: string, body: string, signal: AbortSignal, options?: HeadReplyOptions): Promise<unknown>;
   dispatch(channelId: string, petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string): Promise<unknown>;
@@ -156,10 +157,13 @@ export function attachPetHead(input: {
       if (!signal.aborted) console.warn('[studio] Pet Head could not post a review reminder.');
     });
   };
+  let unregisterSummary: (() => void) | undefined;
   try {
+    unregisterSummary = input.channel.registerReplySummary?.(pet.channelId, pet.petId, body => model.summarizeReply(body, signal));
     const unsubscribeDispatch = input.onDispatchLifecycle(notifyReview);
-    return () => { unsubscribeDispatch(); unsubscribeMessages(); };
+    return () => { unregisterSummary?.(); unsubscribeDispatch(); unsubscribeMessages(); };
   } catch (error) {
+    unregisterSummary?.();
     unsubscribeMessages();
     throw error;
   }

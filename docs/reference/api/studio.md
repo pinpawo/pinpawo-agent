@@ -64,7 +64,7 @@ Host catalog assembles these with the Pet's private directory. Plugins do not
 register or automatically add Capabilities. See [configuration](../../studio/configuration.md#per-pet-capability-directory).
 
 A Plugin may define Toolkits; their tools call `readStudioDispatch()` from `@pinpawo/studio-core` to learn which admitted
-dispatch (Pet, invocation, session, scope) they run in, and get `undefined` outside one. A Plugin
+dispatch (Pet, dispatch ID, session, scope) they run in, and get `undefined` outside one. A Plugin
 cannot construct a Pet, inspect a runtime, or participate in Agent Session conversation, and needs
 no import from `pinpawo/host-runtime`.
 
@@ -116,14 +116,17 @@ actions; a historical reminder is not proof that a review is still pending.
 Observing holds no interactive connection and never changes the active session.
 The review route accepts only a human-review answer; it runs through the same
 admission, checkpoint validation and dispatch continuation as a TUI answer, in
-the addressed session's own thread. `202` means the Host took the answer, not
-that it applied: the resumed run's `run.started`, or an `interrupt_closed` /
-`interrupt_stale` / `interrupt_response_invalid` / `interrupt_wrong_session`
-error, arrives on that session's
-event stream under the same `requestId`; a later Host failure is reported there
-as an `error` too. An answer the Host can already refuse gets `409 { error }`
-instead: the review is no longer the session's current one, or the Pet is
-running a turn (including another answer being resumed). Snapshots re-read the
+the addressed session's own thread. A stale or invalid decision or a busy Pet
+can be refused before admission with `409 { error }`. Neither `202` nor
+`run.started` proves consumption. Follow the session stream by `requestId` and
+refresh the snapshot after a terminal event or reconnect. The optional
+`snapshot.session.reviewSubmission` records the latest `requestId`, `interruptId`
+and `status` (`admitted`, `retryable`, `unknown`, or `consumed`). Only a current
+`pendingInterrupt` offers a decision. Never replay an answer automatically.
+See the [Dispatch and Studio Event diagrams](../../design/studio/dispatch-service.md)
+for ID ownership, repeated pauses and recovery rules.
+
+Snapshots re-read the
 checkpoint when a run started or settled during the read, so a reconnect
 straddling a run's end shows its final state. Transient tool `raw` payloads are live
 only; a reconnect rebuilds from the checkpoint snapshot.

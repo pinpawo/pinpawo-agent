@@ -1,15 +1,189 @@
-# Resident Dispatch controls
+# Dispatch、Studio Event 与审批恢复
 
-The Host exposes controls on `resident.dispatch`. Studio's existing submission port and Pet Head are unchanged. The resident coordinator remains the only owner of the work queue and execution slot.
+**同一次 Agent 运行，为什么能看到三个 dispatchId？** 假设工作需要两次审批：第一段 D1 等待 I1，用户答复后 D2 等待 I2，再答复后 D3 完成。Host 在同一个 Session 的同一个线程上恢复两次，Agent 的 `runId` 始终是 R1。D2、D3 分别记录谁接续了哪一段，不是把原工作重做两次。
 
-- `dispatch(request)` accepts ordinary work under the existing admission rules.
-- `stop(target)` requests cancellation of the exact active selection from the queue snapshot. The caller passes only its dispatch ID. The coordinator rejects ID reuse for the lifetime of the resident, even after settlement or supersession. Studio already assigns a fresh UUID and handles retries with its own idempotency key. Dispatch controls do not carry across a resident restart. A selected but unstarted entry does not open an Agent request. An executing entry uses the existing request cancellation. A positive acknowledgement is not completion. The coordinator fences that resident’s queue before signalling cancellation, then retains the slot through Agent settlement and the settled-state read. Writers wait on that barrier without becoming queued work or publishing a lifecycle event. After release, admission uses the live queue as usual. A cancelled or timed-out writer never enters the queue. Observations stay available. If the stopped turn’s checkpoint cannot be read, the queue stays fenced and refresh retries that same checkpoint. A failure to save Dispatch attribution after a confirmed graph outcome reports failure without retrying the graph read. A replacement on the same thread cannot enter before cancellation settlement completes. If writers are already waiting when confirmation fails, they share one automatic retry without resetting their deadlines. The selected TUI Session cannot confirm settlement on its behalf. A native review discovered on that retry stays bound to the stopped dispatch. An execution resumed through the Session's review entry point is controlled through the existing Session path, not this queue control.
-- `supersede(request, options)` requires an existing, explicitly addressed Session and scope; it does not create a Session. It validates every named pending ID against the live queue, removes those pending entries from scheduling, emits an observable `superseded` lifecycle, and admits the replacement at the tail. If any ID is stale, ambiguous or out of scope, neither queue change is applied. Other entries retain their ordering; this is not a priority change. If supplied, an exact stop target in the same Session and scope is handled separately after admission; its receipt (`requested`, `not_active`, or `not_requested`) does not change whether replacement work was admitted.
+> 设计草稿，按实现核对。下文使用进程内字段。基线 `2a8b2e05` 的 Studio 回执和事件仍用 `invocationId`，Resident 已用 `dispatchId`。[#1156](https://github.com/pinpawo/pinpawo-agent/pull/1156) 统一进程内名称，不改旧 HTTP 字段。[#1157](https://github.com/pinpawo/pinpawo-agent/pull/1157) 增加审批提交状态。旧 Host 不提供这项证据；不能把缺字段当成审批成功或可以重试。
 
-An asynchronous readiness check is not a reservation of its candidate. The coordinator rechecks live membership before claiming it, so a superseded candidate cannot execute when its old readiness check finally completes. Ready-item FIFO, not global strict FIFO, still applies. The queue and its lifecycle events do not become durable storage through this change.
+## 一、谁做决定，谁发通知
 
-### Review answers
+`dispatch` 是把工作交给一个 Pet 的动作。Studio Event 是“发生过什么”的通知。**执行由 Host 推进，事件用于观察或触发订阅方自己的业务，不能靠回放事件恢复执行。**
 
-Studio and TUI submit Review answers through the same resident coordinator entry point. An answer reserves the Pet execution gate from admission through settlement, but never enters the Dispatch FIFO. A concurrent answer is refused, not queued. Session and model listings are observations; they do not hold the execution gate or write the Session registry. The Session still checks the target interrupt and uses its existing checkpoint to resume the same run. The coordinator does not decide how to answer, and queue Stop behavior is unchanged. The Host resolves the Session once, then uses that Session to read, validate, and resume the current interrupt through LangGraph, not from the client Session snapshot. The ordinary TUI targets its active Session; the Studio endpoint targets the Session named in the request and does not change TUI selection. The HTTP receipt says the targeted interrupt was current; the Session stream reports whether the answer was valid and applied. The Host execution layer settles the run. A waiting result carries the current interrupt explicitly, and Dispatch records that result without reconstructing it from events or rereading the graph. Session events notify observers; they are not an input to settlement.
+```mermaid
+flowchart TB
+    C["Channel 消息存储"] -->|channel.message.created| B["Studio Event Bus"]
+    B -->|按 Channel 订阅| H["Pet Head"]
+    H -->|选择派发| P["Channel 插件"]
+    A["Scheduler / Trigger"] -->|inputs.run| P
+    P -->|Session 与 scope| S["Studio.dispatch"]
+    W["POST /dispatch"] -->|无 Channel scope| S
+    S -->|提交工作| R["Resident Pet 协调器"]
+    S -->|dispatch.accepted| B
+    R -->|可执行的工作| G["Host Session 与 Agent 图"]
+    G -->|执行结果与公开消息| R
+    R -->|生命周期经 Studio 转发| B
+    B -->|dispatch.message| P
+    P -->|保存公开回复| C
+    B -->|studio.event| E["GET /events"]
+    G -->|agent.session| T["GET /pet-sessions/events"]
+    U["POST /pet-sessions/review 或 TUI"] -->|专用入口，共用执行槽| R
+```
 
-An answer to an interrupt left by a dispatched turn gets its own Dispatch ID and references the dispatch that left that interrupt. If resume fails and the same interrupt is still pending, the answer dispatch reports failure without taking ownership of the original interrupt. A successful continuation that suspends on a new interrupt leaves a new waiting Dispatch. A Session status is only as current as the Session read; the answer's outcome does not substitute for it.
+- **用户消息**先写入 Channel。在线 Pet Head 订阅本 Channel 的新消息，可忽略、直接回复或派发。Channel 插件核对成员，复用或预留该 Pet 的 Session。没有既有绑定时，Head 路径用 `idle-only`；有绑定时，按该绑定派发。不是每条消息都会产生 Dispatch。
+- **定时和触发任务**通过 Channel 的 `inputs.run` 进入相同的派发路径。来源是自动化记录，不一定有原始用户消息；不要人为补一个 `sourceMessageId`。
+- **直接 HTTP 派发**仅接受 `petId`、`request` 和可选的 `metadata`、`idempotencyKey`。不能指定 Session、scope、origin、附件或 delivery。没有显式目标时沿用活动 Session；不能据此推断派发属于某个 Channel。`metadata` 只在 Studio 回执回显，不是给模型的指令。
+- **审批答复**是给已有暂停点的结构化决定，不是第四种普通派发。只有匹配到派发来源时，Host 才为这次恢复生成一段新的 Dispatch 记录。
+
+## 二、用哪个 ID 关联
+
+下表的字母只用于读图，不是新的协议字段。客户端不需要构造一条包含所有 ID 的请求。
+
+| 层 | 字段 | 用途和变化时机 |
+|---|---|---|
+| Channel | `channelId`、`petId` | 前者确定共享空间，后者识别 Pet 实例。Channel 派发的 `scope = { namespace: 'channel', id: channelId }` 是可信业务范围，不是消息 ID。 |
+| 消息来源 | `origin.id`、`sourceMessageId` | Head 派发时，Channel 类型的 origin 指原始公开消息 M0。暂停后保存为 `pendingDispatch.sourceMessageId`，恢复时用于关联原消息和审批提醒。并非所有 Studio Event 都透出它。 |
+| Session | `sessionId` → `threadId` | 客户端按 `petId + sessionId` 找 Session S。Host 从注册表读出图线程 T，用它定位 checkpoint。切换 TUI 当前会话不改变显式寻址的 S。 |
+| Dispatch | `dispatchId`、`resumesDispatchId` | 前者标记一段派发；后者只在接续时指向**留下当前暂停点**的那段。例：D3 指 D2，D2 指 D1。不是始终回指 D1，也不是按时间找上一条事件。 |
+| Studio Event | `eventId`、`source`、`topic` | 一次发布一个事件 ID，多订阅者看到相同 ID。一次派发产生多个事件。来源和主题用于路由，不是权限、队列位置或可重放游标。 |
+| Host / Agent Session | `requestId` | Q1 是普通派发开始执行时 Host 生成的请求号。Q2、Q3 是答复者分别提供的新请求号，用于对应回执与运行事件。`session.snapshot.result` 也有自己的请求号。 |
+| 原生暂停 | `interruptId` | I1 是图当前的暂停点。答复要精确命中它。若之后出现 I2，旧决定不能沿用。 |
+| 审批内容 | `interactionId`、`selectedOptionId` | 一次暂停可以有多个问题。逐项对齐 `payload.interactions`，选择本项 `options[].id`，按需带 `input`。内部 `reviewId` 是问题的内部表示，不是第二个暂停 ID。 |
+| Agent | `runId` | R1 属于 Agent 状态。新输入进入图时生成；原生审批恢复不重置。事件名 `run.started` 不意味着生成了新的 Agent `runId`。 |
+| Supervisor | `workItemId`、`delegationId` | 一个是计划或独立工作项，另一个是一次具体委托。同一项可以再次委托。两者都不负责审批寻址或 Channel 消息去重。 |
+| 交付 | `message.messageId` → `externalRef`、Channel `messageId` | Agent 公开回复 M1 的 ID 用作外部引用。Channel 新建消息 C1，另分配自己的 ID。没有独立回复 ID 时适配器可以回退到 `requestId`，不能因此混用两种语义。 |
+
+**只在明确的协议边界换名。** [HTTP 插件](../../../plugins/studio-http/src/studioHttpPlugin.ts)将直接派发回执、Studio 和 Resident 的 `dispatch.*` 事件中的 D 序列化为 `invocationId`，接续关系为 `resumesInvocationId`。Scheduler、Trigger 的 HTTP 回执及 Scheduler 事件的嵌套回执保留 `receipt.invocationId`。`GET /dispatch/queues` 仍使用 `dispatchId`。不要全局替换字段：[AgentInvocationRequest.invocationId](../../../packages/agent-contracts/src/invocation.ts) 属于另一种调用。PinPawo 已无贯穿这套流程的业务 `taskId`；框架内部的同名字段不参与映射。
+
+依据：[Session 注册表](../../../services/host/src/session/tuiSessionRegistry.ts)、[图输入](../../../services/host/src/agent/agentGraphService.ts)、[运行状态](../../../packages/pet-agent/src/agent/orchestrator/state.ts)、[委托执行](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts)、[审批类型](../../../packages/agent-contracts/src/interaction.ts)。
+
+## 三、普通派发：接收、执行、送达是三件事
+
+```mermaid
+sequenceDiagram
+    participant C as Channel 插件
+    participant S as Studio
+    participant H as Resident Host
+    participant G as Agent Session
+    participant B as Studio Event Bus
+    C->>S: dispatch(Pet, S, scope, request)
+    S->>H: 提交 D1
+    H-->>B: dispatch.queued(D1)，经 Studio 转发
+    par Studio 收到接收确认
+        S-->>B: dispatch.accepted(D1)
+        S-->>C: 回执 D1
+    and Host 选中可执行项
+        H-->>B: dispatch.running(D1, Q1)
+        H->>G: 新输入 Q1，生成 R1
+        G-->>H: message.completed(Q1, M1, text, deliverables)
+        H-->>B: dispatch.message(D1, Q1, message=M1)
+        H-->>B: dispatch.completed(D1, Q1)
+    end
+    B-->>C: 订阅方处理 dispatch.message
+    alt 公开回复非空、归属匹配、首次写入成功
+        C-->>B: channel.message.created(C1, externalRef=M1)
+    else 写入失败
+        C-->>B: channel.message_failed(externalRef=M1)
+    end
+```
+
+图示一条成功执行路径。各订阅者独立工作，Channel 写入不必等 `dispatch.completed`，后者也不等写入。不要把两条流的到达顺序当作执行顺序。
+
+1. **接收**：[Studio](../../../packages/studio/src/createStudio.ts) 在 Resident 接收后才发 `dispatch.accepted`（来源 `studio`）。此时 Resident 的 `queued`、`running` 甚至结束事件可能已先到。以 D1 关联，不因迟到的 accepted 把状态倒退。进程内相同「生产者、Pet、幂等键」共用接收结果；接收失败释放键。重复命中不再发 accepted，不保证重启后只执行一次。
+2. **执行**：[Resident](../../../services/host/src/host/residentPetDispatch.ts) 发出的生命周期由 Studio 转为 `source=resident-pet`、`topic=petId` 的事件。排队后可能被替换（`superseded`）或打断（`interrupted`）。运行中可发非终态 `message`；本段以 `completed`、`waiting`、`interrupted` 或 `failed` 等结果结束。`waiting` 表示本段停下，Agent 尚未完成。
+3. **送达**：[公开消息投影](../../../services/host/src/host/contracts.ts)只转发 `message.completed`，把 Q1 留在派发事件外层。工具调用和增量留在 Session。[Channel 插件](../../../plugins/channel/src/channelPlugin.ts)只接收 Channel scope、目标绑定正确且正文非空的公开回复，检查作者资格，保存正文和附件。未匹配的事件可能直接忽略；处理异常发 `channel.message_failed`。[存储](../../../plugins/channel/src/store/kysely/store.ts)按作者类型、作者 ID、`externalRef` 去重；已有记录不再发 created。查实际交付要看 Channel 历史，不能只看 D1 完成或未见错误。
+
+## 四、审批恢复：同一线程，两次决定
+
+```mermaid
+sequenceDiagram
+    participant U as Studio 客户端
+    participant H as Host Session
+    participant G as 图线程 T，运行 R1
+    participant B as Studio Event Bus
+    G-->>H: 暂停 I1
+    H->>H: 保存 pendingDispatch(D1, I1, scope)
+    H-->>B: dispatch.waiting(D1, Q1, I1)
+    U->>H: 读 S 的快照，得到 I1 与问题列表
+    U->>H: POST /pet-sessions/review(S, Q2, I1, decisions)
+    H->>H: 独占 Pet 执行槽，核对 checkpoint 和决定
+    H-->>B: dispatch.running(D2, Q2, resumesDispatchId=D1)
+    H->>H: 保存 admitted(Q2, I1)
+    H-->>U: 202(Q2)，Session 流另发 run.started(Q2)
+    H->>G: Command.resume 按 I1 恢复
+    G-->>H: 新暂停 I2
+    H->>H: pendingDispatch 改为 D2, I2
+    H-->>B: dispatch.waiting(D2, Q2, I2)
+    H->>H: 保存 consumed(Q2, I1)
+    H-->>U: interrupt.requested(Q2, I2)
+    U->>H: 刷新快照，用户对 I2 重新选择
+    U->>H: POST /pet-sessions/review(S, Q3, I2, decisions)
+    H-->>B: 再次核对后 dispatch.running(D3, Q3, resumesDispatchId=D2)
+    H-->>U: 保存 admitted 后返回 202(Q3)
+    H->>G: Command.resume 按 I2 恢复
+    G-->>H: 公开回复 M1，已无暂停
+    H-->>B: dispatch.message(D3, Q3, M1)
+    H->>H: 清除 pendingDispatch
+    H-->>B: dispatch.completed(D3, Q3)
+    H->>H: 保存 consumed(Q3, I2)
+    H-->>U: message.completed(Q3, M1)
+```
+
+图中省略共同的 `petId`。下面是一份只含一个问题的示意请求，选项 ID 必须来自当前快照。答复者不传 `dispatchId` 或 `runId`。
+
+```json
+{
+  "petId": "P",
+  "sessionId": "S",
+  "requestId": "Q2",
+  "interruptId": "I1",
+  "value": { "decisions": [{ "interactionId": "A1", "selectedOptionId": "O1" }] }
+}
+```
+
+- **谁提示，谁决定？** [Pet Head](../../../packages/studio/src/host/petHead.ts)直接监听 Resident 的 `waiting`。当 `human_review` 属于本 Channel 且有 Session 和来源消息时，Head 发关联原消息、按暂停点去重的提醒，不替用户选择。旧提醒不证明审批仍有效。这里的人工审批与 Supervisor 的 `review_current` 无关。
+- **入口是什么？** Studio 使用显式 [Pet Session 入口](../../../services/host/src/host/residentPetSessions.ts)，TUI 对当前选中的 Session 发送 `interrupt.resume`。两者共用 [submitReviewAnswer](../../../services/host/src/host/residentPetCoordinator.ts)，占用同一 Pet 执行槽但不进入普通 FIFO。并发答复不排队。目标不存在返回 404；Studio 对已失效、与当前问题不符或忙碌等可当场拒绝的答复返回 409。重新读快照，不擅自改投别的 Session。
+- **何时增加一段？** Host 读取原生暂停并[校验决定](../../../services/host/src/pendingHumanReviewInterrupt.ts)。仅当 Session 的 `pendingDispatch.interruptId` 命中，[attributeReviewDispatch](../../../services/host/src/host/dispatchContinuation.ts) 才创建 D2，继承原范围与上下文，直接从 running 开始，没有普通 queued 或 Studio accepted。不是派发留下的暂停也能恢复，但没有 D2。D2 的 running 本身也不证明决定已受理。
+- **何时增加一个 run？** 图适配器将决定转成 `new Command({ resume: { [interruptId]: value } })`，不调用 `buildOrchestratorRunInput`。普通消息“同意”、再次派发、`delivery: 'interrupt'` 和 `session.resume` 都不是原生审批答复。按普通输入进入图才新建运行；即使复用了工作项，也不能据此当作同一次审批恢复。
+
+## 五、失败、断线与重启：何时能再次提交
+
+`202` 和 `run.started` 都只表示接手。审批时，Host 先保存受理状态，结算后再发布相应的 **Session** 终态通知。Studio 生命周期可能更早出现。收到 `message.completed`、`interrupt.requested`、`error`、`run.interrupted`，或发生断线、超时、重连时，重读目标 Session 的快照。
+
+[#1157 的提交记录](../../../packages/agent-session/src/review.ts) 在 `snapshot.session.reviewSubmission`，只记录最近一次的 `requestId`、`interruptId` 和 `status`，不记录选择内容。先核对 Q 和 I；这不是全部答复的历史账本。**能操作的是快照中当前的 `pendingInterrupt`，不是历史事件或提交记录。**
+
+| 状态 | Host 有什么证据 | 客户端该怎么做 |
+|---|---|---|
+| `admitted` | 已保存受理记录，尚未完成结算 | 等待并刷新，不再次提交。 |
+| `retryable` | 没有进入执行器，重读原生状态仍是同一暂停 | 只有快照仍给出同一 I1，才允许用户明确再次决定，使用新 Q。若 D2 失败，暂停仍归 D1，下一次接续仍指向 D1。 |
+| `consumed` | 已进入执行器，原暂停已消失或被新暂停替代 | 不再答 I1。I2 需要新的选择。此状态不证明工具成功、任务完成或 Channel 已收到消息。 |
+| `unknown` | 进入执行器后仍是 I1，或没有可靠结算证据，或结算保存失败，或重启时只找到 admitted | 不显示可提交的暂停，不自动重试，不放行目标 Session 的后续定向工作。需人工核实实际动作，不能根据旧 checkpoint 推断没有副作用。 |
+
+[TUI](../../../services/tui/src/session/sessionController.ts) 与 Studio 共用 Host 的防重复提交机制。当前 TUI 按请求号处理受理和刷新，尚无专门的 `unknown` 状态界面。审批按钮消失不等于审批成功。
+
+首次受理记录保存失败时，Host 不进入执行器。若客户端没拿到回执，不代表 Host 没有接手。不要用换一个请求号、重发普通消息或重启来绕过不确定状态。结算判断见 [serverChatHandler](../../../services/host/src/agent/serverChatHandler.ts)，写入与失败处理见 [serverTuiSessions](../../../services/host/src/session/serverTuiSessions.ts)。注册表持久化提交记录和暂停归属，不等于持久化了工作队列或通知流。
+
+## 六、排障时看哪一处
+
+| 要回答的问题 | 入口 | 不能据此判断 |
+|---|---|---|
+| 有哪些派发在排队？ | `GET /dispatch/queues` 看各 Pet 当前执行槽与条目。审批占槽但不在普通队列里。 | 全局 waiting 不能定位哪个 Session 要审批。 |
+| 刚刚发生了什么？ | `GET /events`，SSE `studio.event`，全局 [StudioEvent](../../../packages/studio/src/studioContract.ts)。 | 不是 Agent 全部操作，也不提供断点重放。 |
+| 这个 Session 的执行过程？ | `GET /pet-sessions/events?petId=P&sessionId=S`，SSE `agent.session`，先发 `session.snapshot.result`，再发该 Session 的 [AgentServerMessage](../../../packages/agent-session/src/protocol.ts)。运行消息在 `type: 'event'` 内，按 Q 关联。 | 首帧请求号不是审批 Q；不能用 Studio `eventId` 关联两条流。 |
+| 现在还能审批吗？ | `GET /pet-sessions/snapshot?petId=P&sessionId=S`，对照当前暂停和最近一次提交。 | 消息提醒、队列位置和旧事件都不能授权恢复。 |
+| 用户实际收到了什么？ | `GET /channels/context` 查目标 Channel 历史，以作者和 `externalRef` 关联 M1。 | 没有看到实时事件不代表没有写入。 |
+
+[总线](../../../packages/studio/src/studioEventBus.ts)仅在进程内投递。可以精确订阅 `source + topic`；各订阅者独立串行处理，不保证跨生产者的全局顺序。Studio HTTP 的全局与精确 Session 观察使用 Studio 权限，不向普通 Channel 成员开放。另一个 [Host Agent Session HTTP 入口](../../reference/api/studio.md#host-agent-session-http) 的 SSE 名为 `message`，不要与上面两种帧混用。
+
+## Resident Dispatch controls
+
+以下是 Host 内部 `resident.dispatch` 的控制面，不是 Studio HTTP 派发参数。队列和执行槽归 [Resident 协调器](../../../services/host/src/host/residentPetCoordinator.ts) 管理。普通派发按可执行项先后调度，不是全局严格 FIFO。异步检查就绪不等于预留，认领前要复核条目。队列、控制目标和生命周期事件均不跨 Resident 重启。
+
+- `dispatch(request)`：同一 Resident 生命周期内不复用已接收的派发 ID。可信调用方可在显式 Session 和 scope 上选用 `idle-only`（不能立即开始则拒绝）或 `interrupt`（接收新输入并尝试打断该范围的当前执行）。两者都不回答审批。
+- `stop(dispatchId)`：只针对快照中选中的活动条目。未启动则不发 Agent 请求；已执行则请求取消。确认收到取消请求不等于已取消。通过 Session 入口恢复的审批仍由 Session 路径控制。
+- Stop 先阻止新写入，保留执行槽直到取消结算和状态确认完成。等待中的写入不入队、不发事件，取消或超时后不会补入队。仍可观察队列。若读 checkpoint 失败，继续阻止写入，刷新只重试同一线程的确认，不能以当前 TUI Session 代替。已有等待者共用一次自动重试，不重置期限。发现的原生暂停仍归被停止的派发。已确认图结果但归属保存失败时报告失败，不重试图读取。
+- `supersede(request, options)`：只在已有的同一 Session 和 scope 中替换明确指定的待执行项。任一 ID 过期、有歧义或越界，替换整体不生效。成功时旧项发 `superseded`，新项排到尾部，其他条目顺序不变。可另指定精确停止目标，停止回执 `requested`、`not_active` 或 `not_requested` 不改变前面的接收结果。
+
+## 回归验证入口
+
+- [Studio Core](../../../packages/studio/src/createStudio.test.ts)：回执、并发幂等、事件归属。[自动化插件](../../../tests/studio-e2e/src/automationPlugins.e2e.test.ts)：内外字段映射。
+- [Channel 与 Session](../../../tests/studio-e2e/src/channelSessions.test.ts)：绑定与公开回复。[审批和停止](../../../tests/studio-e2e/src/channelReviewStop.test.ts)：可重试的启动失败、连续两次暂停、相同线程和运行、一次恢复交付。这里用脚本模型验证协议，不评价真实模型。
+- [Session 审批](../../../services/host/src/host/residentPetSessions.test.ts)、[注册表](../../../services/host/src/session/serverTuiSessions.test.ts)：失败、阻止重复答复及重启后的状态。接口字段见 [Studio API](../../reference/api/studio.md#exact-pet-session-observation-and-review)。

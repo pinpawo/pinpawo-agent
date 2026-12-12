@@ -174,7 +174,7 @@ export class HostGraphService {
     const fresh = resume === undefined ? buildOrchestratorRunInput(setup.input.messages) : undefined;
     const input = fresh ?? buildResumeCommand(resume!);
     const config = buildAgentGraphRunConfig(setup);
-    if (fresh) setup.runOrigin?.bind(fresh.runId);
+    if (fresh) setup.beforeRun?.(fresh.runId);
     return await graph.stream(
       input as Parameters<OrchestratorGraph['stream']>[0],
       {

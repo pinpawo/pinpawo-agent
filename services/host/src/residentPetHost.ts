@@ -1,5 +1,7 @@
-import { reviewDispatchBlocksInput } from './host/reviewDispatch';
-import { readPetInvocationContext, withoutPetInvocationContext } from './host/petInvocationContext';
+import { ResidentReviewStore } from './host/reviewDispatch';
+import { withInvocationContext } from './host/invocationSystemContext';
+import { readPetDispatchMessage } from './host/contracts';
+import { readPetInvocationContext, withPetInvocationContext, withoutPetInvocationContext } from './host/petInvocationContext';
 import type { PetDispatchTarget } from './host/contracts';
 import { withPetExecutionIdentity } from './host/petCredentials';
 import { attributeReviewDispatch } from './host/dispatchContinuation';
@@ -188,11 +190,13 @@ export async function createResidentPetRuntime(
       pet: { id: options.petId, name: options.petName },
       traceUserId: options.traceUserId,
     }));
+  const reviews = new ResidentReviewStore(options.sessionStatePath);
   const sessions = new ServerTuiSessionService({
+    state: reviews.state,
+    saveState: reviews.save,
     graphService,
     loadContext,
     runtimeConfig: deps.runtimeConfig,
-    sessionStatePath: options.sessionStatePath,
     checkpointer: options.checkpointer,
     defaultModelProfileId: deps.modelProfiles.defaultProfileId,
   });
@@ -205,14 +209,14 @@ export async function createResidentPetRuntime(
   }
   sessions.getActiveSession(deps.petId);
 
+  const isReady = async (sessionId: string) => {
+    const session = sessions.getSession(deps.petId, sessionId);
+    return !!session && !reviews.blocksInput(sessionId)
+      && !(await sessions.readSessionPendingInterrupt(runtimeDeps.get(), session));
+  };
   const readSettledState = async (): Promise<PetDispatchSettledState> => {
-    const context = await loadContext(deps.petId);
-    const setup = sessions.buildChatSetup(runtimeDeps.get(), context);
-    const state = await graphService.readThreadState(setup);
-    // An unresolved review stays fenced even when a later checkpoint read
-    // no longer shows the pause. It is not safe to replay or start new work.
-    if (state.pendingInterrupt || reviewDispatchBlocksInput(sessions.findSessionByThread(deps.petId, setup.input.threadId)?.reviewDispatchReceipt)) return 'waiting';
-    return 'open';
+    const active = sessions.peekActiveSessionId(deps.petId);
+    return active && await isReady(active) ? 'open' : 'waiting';
   };
   const activeRuns = new ActiveRunRegister();
   const coordinator = new ResidentPetCoordinator({ readSettledState, hasActiveRun: () => activeRuns.read() !== null });
@@ -340,8 +344,28 @@ export async function createResidentPetRuntime(
       if (scopedTurn === current) scopedTurn = undefined;
     }
   });
+  const dispatchRunner: ResidentPetRuntimeContext['dispatchRunner'] = (attribution, sessionId, onMessage, onBound) =>
+    turn => withoutPetInvocationContext(() => withPetInvocationContext(
+      { petId: deps.petId, dispatchId: attribution.dispatchId, sessionId, scope: attribution.scope },
+      async () => {
+        const setup = withInvocationContext(turn.setup, attribution);
+        if (onBound) {
+          setup.beforeRun = runId => {
+            const session = sessions.findSessionByThread(deps.petId, setup.input.threadId);
+            if (!session || (sessionId && session.id !== sessionId)) throw new Error('No matching Session for this run.');
+            reviews.bind(session, runId, attribution);
+            onBound(session.id, runId);
+          };
+        }
+        return runAgentTurn({ ...turn, setup, emitEvent: event => {
+          const message = readPetDispatchMessage(event);
+          if (message) onMessage(message);
+          turn.emitEvent(event);
+        } });
+      },
+    ));
   const runReviewTurn = attributeReviewDispatch({
-    petId: deps.petId, coordinator, publishLifecycle: publishDispatchLifecycle, run: runAgentTurn,
+    reviews, coordinator, dispatchRunner, isInteractive: peer => !sessionPeers.has(peer), publishLifecycle: publishDispatchLifecycle,
   });
   const localHandlers: ReturnType<typeof createChatHostHandlers> = createChatHostHandlers(runtimeDeps, {
     persistToolAuthorizationMode: options.persistToolAuthorizationMode,
@@ -350,15 +374,16 @@ export async function createResidentPetRuntime(
     loadContext,
     runAgentTurn: (input) => withoutPetInvocationContext(() => {
       if (input.request.kind === 'user_message') {
-        input.setup.runOrigin = { kind: 'interactive', bind: runId => {
+        input.setup.beforeRun = runId => {
           const session = sessions.findSessionByThread(deps.petId, input.setup.input.threadId);
           if (!session) throw new Error('The interactive run has no Session.');
-          sessions.bindStandaloneRun(session.id, runId);
-        } };
+          reviews.bind(session, runId);
+        };
       }
       return runAgentTurn(input);
     }),
     runReviewTurn,
+    inputBlocked: reviews.blocksInput,
     // A session-bound origin publishes to its session; any other origin is a
     // turn of the active session.
     publishRuntimeEvent: (origin, event) => {
@@ -399,10 +424,10 @@ export async function createResidentPetRuntime(
   const context: ResidentPetRuntimeContext = {
     runtime,
     runtimeDeps,
-    graphService,
-    runAgentTurn,
+    reviews,
+    isReady,
+    dispatchRunner,
     ...(options.resolveInvocationContext ? { resolveInvocationContext: options.resolveInvocationContext } : {}),
-    loadContext,
     sessions,
     coordinator,
     localHandlers,

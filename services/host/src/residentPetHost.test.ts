@@ -11,7 +11,7 @@ import {
   type AgentServerMessage,
 } from '@pinpawo/agent-session';
 import {
-  buildReviewSpec,
+  buildOrchestratorRunInput, buildReviewSpec,
 } from '@pinpawo/pet-agent';
 
 import { createResidentPet } from './host/residentPetDispatch';
@@ -250,6 +250,7 @@ test('two resident Pets isolate waiting checkpoints and resume through Agent Ses
   const root = await mkdtemp(join(tmpdir(), 'pinpawo-resident-pets-'));
   const runtimeConfig = buildHostRuntimeConfig(root);
   const states = new Map<string, {
+    runId?: string;
     messages: AIMessage[];
     pendingInterrupt: ReturnType<typeof buildReviewSpec> | null;
   }>();
@@ -260,7 +261,7 @@ test('two resident Pets isolate waiting checkpoints and resume through Agent Ses
         pendingInterrupt: null,
       };
       return {
-        messages: state.messages,
+        runId: state.runId, messages: state.messages,
         pendingInterrupt: state.pendingInterrupt
           ? {
               interruptId: 'interrupt-1',
@@ -298,8 +299,10 @@ test('two resident Pets isolate waiting checkpoints and resume through Agent Ses
             decision: { type: 'approve' },
           }],
         });
+        const { runId } = buildOrchestratorRunInput(setup.input.messages);
+        setup.beforeRun?.(runId);
         states.set(threadId, {
-          messages: [new AIMessage('waiting for approval')],
+          runId, messages: [new AIMessage('waiting for approval')],
           pendingInterrupt: review,
         });
         return { status: 'waiting', pendingInterrupt: { interruptId: 'interrupt-1', payload: { kind: 'human_review', reviews: [review] } } };
@@ -752,7 +755,10 @@ test('an aborted resident dispatch preserves a native review by id', async () =>
     runtimeConfig,
     sessionStatePath: join(runtimeConfig.stateRoot, 'pet-aborted-sessions.json'),
     graphService: graphService as never,
-    runAgentTurn: async () => ({ status: 'interrupted' as const }),
+    runAgentTurn: async ({ setup }) => {
+      setup.beforeRun?.(buildOrchestratorRunInput(setup.input.messages).runId);
+      return { status: 'interrupted' };
+    },
   });
   try {
     pet.resident.dispatch.dispatch({ request: 'gets cancelled mid-delegation' });
@@ -802,7 +808,10 @@ test('an aborted dispatch suspends on the review its settlement returned', async
     runtimeConfig,
     sessionStatePath: join(runtimeConfig.stateRoot, 'pet-abort-settled-sessions.json'),
     graphService: graphService as never,
-    runAgentTurn: async () => ({ status: 'interrupted' as const }),
+    runAgentTurn: async ({ setup }) => {
+      setup.beforeRun?.(buildOrchestratorRunInput(setup.input.messages).runId);
+      return { status: 'interrupted' };
+    },
   });
   const lifecycle: Array<{ state: string; interruptId?: string; error?: string }> = [];
   pet.resident.dispatch.onDispatchLifecycle((event) => lifecycle.push({

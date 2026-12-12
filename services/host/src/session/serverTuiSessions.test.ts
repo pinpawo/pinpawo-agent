@@ -1,4 +1,3 @@
-import { executeReviewDispatch } from '../host/reviewDispatch';
 import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -299,7 +298,7 @@ test('ServerTuiSessionService reads one checkpoint point for messages and pendin
   assert.equal(readCount, 2);
 });
 
-test('reserved dispatch sessions retry failed persistence without changing the active TUI session', () => {
+test('reserved sessions retry failed persistence without changing the active TUI session', () => {
   const state = createEmptyTuiSessionState();
   let fail = false;
   const service = new ServerTuiSessionService({ state, runtimeConfig: buildHostRuntimeConfig('/tmp/pinpawo-reserved-test'),
@@ -310,112 +309,13 @@ test('reserved dispatch sessions retry failed persistence without changing the a
   const active = service.getActiveSession('pet-a');
   const id = 'pet-a:12345678';
   fail = true;
-  assert.throws(() => service.ensureDispatchSession('pet-a', id, true), /disk/);
+  assert.throws(() => service.ensureReservedSession('pet-a', id, true), /disk/);
   assert.equal(state.sessions[id], undefined);
   fail = false;
-  const reserved = service.ensureDispatchSession('pet-a', id, true);
-  assert.equal(service.ensureDispatchSession('pet-a', id, true), reserved);
+  const reserved = service.ensureReservedSession('pet-a', id, true);
+  assert.equal(service.ensureReservedSession('pet-a', id, true), reserved);
   assert.equal(service.getActiveSessionId('pet-a'), active.id);
-  assert.throws(() => service.ensureDispatchSession('pet-b', id), /another Pet/);
+  assert.throws(() => service.ensureReservedSession('pet-b', id), /another Pet/);
   delete state.sessions[id];
-  assert.throws(() => service.ensureDispatchSession('pet-a', id), /no longer exists/);
-});
-
-test('a review fence must persist before admission and cannot be rolled open by a failed settlement write', async (t) => {
-  const root = await fs.mkdtemp(join(tmpdir(), 'pinpawo-review-restart-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const runtimeConfig = buildHostRuntimeConfig(root);
-  const options = { runtimeConfig, defaultModelProfileId: TEST_MODEL_PROFILE_ID };
-  const service = new ServerTuiSessionService(options);
-  const session = service.getActiveSession('pet');
-  const keys = { requestId: 'request', interruptId: 'review', dispatchId: 'answer' };
-  const attempt = { ...keys, resumesDispatchId: 'dispatch', phase: 'admit' } as const;
-  service.setPendingDispatch(session.id, { dispatchId: 'dispatch', interruptId: 'review', request: 'fixture' });
-  service.commitReviewDispatch(session.id, attempt);
-  const restarted = new ServerTuiSessionService(options);
-  const record = restarted.getSession('pet', session.id);
-  assert.deepEqual(record?.reviewDispatchReceipt, { ...keys, status: 'unknown' });
-  assert.equal(record?.pendingDispatch?.dispatchId, 'dispatch');
-  assert.throws(() => restarted.commitReviewDispatch(session.id, { ...attempt, requestId: 'repeat' }));
-
-  let fail = false;
-  const transient = new ServerTuiSessionService({
-    ...options, state: createEmptyTuiSessionState(),
-    saveState: () => { if (fail) throw new Error('storage unavailable'); },
-  });
-  const { id } = transient.getActiveSession('pet');
-  transient.setPendingDispatch(id, { dispatchId: 'dispatch', interruptId: 'review', request: 'fixture' });
-  fail = true;
-  assert.throws(() => transient.commitReviewDispatch(id, attempt), /storage unavailable/);
-  assert.equal(transient.getSession('pet', id)?.reviewDispatchReceipt, undefined);
-  fail = false;
-  transient.commitReviewDispatch(id, attempt);
-  fail = true;
-  const settlement = {
-    ...attempt, phase: 'settle', enteredRunner: true, pendingInterrupt: { interruptId: 'next' },
-  } as const;
-  assert.throws(() => transient.commitReviewDispatch(id, { ...settlement, dispatchId: 'wrong' }), /match admission/);
-  assert.throws(() => transient.commitReviewDispatch(id, settlement), /storage unavailable/);
-  assert.equal(transient.getSession('pet', id)?.pendingDispatch?.dispatchId, 'dispatch');
-  assert.equal(transient.getSession('pet', id)?.pendingDispatch?.interruptId, 'review');
-  assert.deepEqual(transient.getSession('pet', id)?.reviewDispatchReceipt, { ...keys, status: 'unknown' });
-});
-
-test('one registry commit transfers the resume owner and receipt, including across restart', async t => {
-  const root = await fs.mkdtemp(join(tmpdir(), 'pinpawo-dispatch-restart-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const options = { runtimeConfig: buildHostRuntimeConfig(root), defaultModelProfileId: TEST_MODEL_PROFILE_ID };
-  const service = new ServerTuiSessionService(options);
-  const { id } = service.getActiveSession('pet');
-  service.setPendingDispatch(id, { request: 'work', runId: 'R1', dispatchId: 'D1', interruptId: 'I1' });
-  const identity = { dispatchId: 'D2', resumesDispatchId: 'D1', runId: 'R1', requestId: 'Q2', interruptId: 'I1' };
-  assert.throws(() => service.commitReviewDispatch(id, { ...identity, phase: 'admit', runId: 'R2' }));
-  assert.throws(() => service.commitReviewDispatch(id, { ...identity, phase: 'admit', dispatchId: 'D1' }));
-  assert.throws(() => service.commitReviewDispatch(id, { ...identity, phase: 'admit', resumesDispatchId: 'other' }));
-  service.commitReviewDispatch(id, { ...identity, phase: 'admit' });
-  service.commitReviewDispatch(id, { ...identity, phase: 'settle', enteredRunner: true,
-    pendingInterrupt: { interruptId: 'I2' } });
-  const restarted = new ServerTuiSessionService(options);
-  const restored = restarted.getSession('pet', id)!;
-  assert.deepEqual(restored.reviewDispatchReceipt,
-    { dispatchId: 'D2', requestId: 'Q2', interruptId: 'I1', status: 'consumed' });
-  assert.deepEqual(restored.pendingDispatch, { request: 'work', runId: 'R1', dispatchId: 'D2', interruptId: 'I2' });
-  assert.throws(() => restarted.commitReviewDispatch(id, { ...identity, phase: 'admit' }));
-  restarted.commitReviewDispatch(id, { dispatchId: 'D3', resumesDispatchId: 'D2', runId: 'R1',
-    requestId: 'Q3', interruptId: 'I2', phase: 'admit' });
-  assert.equal(restarted.getSession('pet', id)?.reviewDispatchReceipt?.dispatchId, 'D3');
-});
-
-test('failed standalone settlement notifies observers once, after fencing and without a synthetic Dispatch ID', async t => {
-  const root = await fs.mkdtemp(join(tmpdir(), 'pinpawo-interactive-settlement-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const service = new ServerTuiSessionService({
-    runtimeConfig: buildHostRuntimeConfig(root),
-    state: createEmptyTuiSessionState(), defaultModelProfileId: TEST_MODEL_PROFILE_ID,
-    saveState: state => {
-      if (Object.values(state.sessions).some(s => s.reviewDispatchReceipt?.status === 'consumed')) {
-        throw new Error('storage unavailable');
-      }
-    },
-  });
-  const { id } = service.getActiveSession('pet');
-  service.bindStandaloneRun(id, 'R1');
-  const seen: string[] = [];
-  const outcome = await executeReviewDispatch({ requestId: 'Q', runId: 'R1', interruptId: 'I' }, {
-    commit: update => service.commitReviewDispatch(id, update),
-    execute: async attempt => {
-      attempt.admit();
-      attempt.enteredRunner = true;
-      attempt.terminal = { type: 'message.completed', requestId: 'Q', messageId: 'M', role: 'assistant', text: 'done' };
-      return { outcome: 'completed', reply: 'done', pendingInterrupt: null };
-    },
-    notify: event => {
-      seen.push(event.type);
-      assert.deepEqual(service.getSession('pet', id)?.reviewDispatchReceipt, {
-        requestId: 'Q', interruptId: 'I', status: 'unknown',
-      });
-    },
-  });
-  assert.equal(outcome.outcome, 'failed');
-  assert.deepEqual(seen, ['error']);
+  assert.throws(() => service.ensureReservedSession('pet-a', id), /no longer exists/);
 });

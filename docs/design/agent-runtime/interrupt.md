@@ -14,16 +14,18 @@ A valid respond choice supplies new guidance to the reviewed child. Invalid
 responses re-interrupt without executing tools or repeating auto-review.
 Fresh chat input cannot bypass a pending review.
 
-The Host validates a submitted answer before admitting the resumed turn. TUI
-closes the form on the Host's normal `run.started`; Studio HTTP returns
-`202` at the same boundary. A refusal is a submission error. Once admitted,
-the outcome is a conversation/Dispatch outcome, not a form result. Losing the
-submitting connection does not stop an admitted review; an explicit Stop or
-Host shutdown still can. A reconnect reads the latest Session snapshot. In a
-running Host process the submitted interrupt is no longer actionable, even
-if execution fails before LangGraph consumes the checkpoint. This does not
-rewrite the checkpoint, automatically retry the answer, or promise recovery
-across a Host restart.
+Host Session validates each explicit answer against the current native interrupt.
+The TUI closes the form on `run.started`. A disconnect does not cancel an
+admitted answer. An explicit Stop or Host shutdown still can. Reconnect reads
+the latest Session snapshot and never resends a decision automatically.
+
+A standalone Host guards accepted interrupts in memory. Only a confirmed
+pre-execution failure at the same run and pause permits another explicit
+attempt. This process-local guard offers no restart guarantee. A connected
+resident also enforces [Dispatch ownership and recovery](../studio/dispatch-service.md).
+It records admission before Studio HTTP returns `202` and records the outcome
+with any successor binding before announcing completion. The generic Session
+protocol carries only native state.
 
 Rejection or cancellation stops the current round. The reviewed action is not
 executed; rejection retains its paired cancellation tool results, while
@@ -40,13 +42,13 @@ pause mode, empty-input resume, or held Capability execution remains. Ordinary
 questions and iteration limits end normally. Aborting execution creates no
 synthetic interrupt; an already-pending human review remains pending.
 
-The Channel queue waits only for genuine pending human review. Review decline
+A pending human review or an uncertain answer holds work for its target Session. Review decline
 settles as completed and releases the queue. Channel stores historical review
 notifications separately from message context; the existing TUI approval surface
 resumes human review. A TUI-origin restored run has no Channel publication scope.
 
-Channel has not entered production. Old pause checkpoints and Channel bindings
-are outside the compatibility scope; no migration or recovery API is provided.
+The resident imports legacy attribution from its own file. This does not
+migrate historical Agent checkpoints or add a recovery API.
 Raw checkpoint interrupts are validated before graph reconstruction because
 LangGraph can omit unknown nodes from its state view. Unknown or invalid review
 payloads fail explicitly rather than being treated as idle. Session/protocol

@@ -1,65 +1,57 @@
 import type { RunReviewTurn } from '../agent/serverChatHandler';
-import type { runAgentSessionTurn } from '../agent/chatSessionAdapter';
-import { PetSessionReviewRefusedError, readPetDispatchMessage, type PetDispatchLifecycleEvent } from './contracts';
-import type { ResidentPetCoordinator } from './residentPetCoordinator';
-import { withPetInvocationContext, withoutPetInvocationContext } from './petInvocationContext';
-import { withInvocationContext } from './invocationSystemContext';
+import type { ServerPeer } from '../wire/peer';
+import { PetSessionReviewRefusedError, type PetDispatchLifecycleEvent, type PetDispatchMessage } from './contracts';
+import type { ResidentReviewStore } from './reviewDispatch';
+import type { ResidentPetRuntimeContext } from './runtimeContext';
 
-/** Attribute a validated review resume without interpreting Agent state. */
+/** Both resident transports continue a bound run in its original scope. */
 export function attributeReviewDispatch(options: {
-  petId: string;
-  coordinator: ResidentPetCoordinator;
+  reviews: ResidentReviewStore;
+  coordinator: ResidentPetRuntimeContext['coordinator'];
+  isInteractive: (peer: ServerPeer) => boolean;
   publishLifecycle: (event: PetDispatchLifecycleEvent) => void;
-  run: typeof runAgentSessionTurn;
+  dispatchRunner: ResidentPetRuntimeContext['dispatchRunner'];
 }): RunReviewTurn {
-  const { petId, coordinator, publishLifecycle, run } = options;
-  return async (session, request, execute, admission) => {
-    const suspended = session.pendingDispatch;
-    // Only a verified interactive root can resume without Dispatch. Both
-    // callers of a dispatched run continue it in the original scope.
-    if (!suspended && admission.source === 'interactive' && admission.runId
-      && session.standaloneRunId === admission.runId) return execute();
-    // A prebound root may pause before the interrupt refinement was saved.
-    // An older exact interrupt record is also authoritative on its own.
-    if (!suspended || session.standaloneRunId !== undefined
-      || (suspended.runId !== undefined && suspended.runId !== admission.runId)
-      || (suspended.interruptId !== undefined && suspended.interruptId !== request.resume.interruptId)
-      || (!suspended.runId && !suspended.interruptId)) {
-      throw new PetSessionReviewRefusedError('review_closed',
-        'Cannot verify the original Dispatch for this review. The decision was not applied.');
+  const { reviews, publishLifecycle, dispatchRunner } = options;
+  return async ({ peer, session, requestId, interruptId, runId }, execute) => {
+    const binding = reviews.read(session.id)?.binding;
+    const owner = binding?.dispatch;
+    if (!runId || !binding || (!owner && !options.isInteractive(peer))) {
+      throw new PetSessionReviewRefusedError('review_closed', 'Cannot verify the original run for this review.');
     }
-    return coordinator.runReviewDispatch(
-      {
-        resumesDispatchId: suspended.dispatchId, scope: suspended.scope,
-        ...(suspended.sourceMessageId ? { sourceMessageId: suspended.sourceMessageId } : {}),
-        request: suspended.request, requestId: request.requestId, sessionId: session.id,
+    if (!owner) {
+      return execute({
+        beforeResume: () => reviews.admit(session, { runId, requestId, interruptId }),
+      });
+    }
+
+    const dispatchId = options.coordinator.allocateReviewDispatchId();
+    const source = {
+      dispatchId, resumesDispatchId: owner.dispatchId, requestId, sessionId: session.id,
+      request: owner.request, scope: owner.scope,
+      ...(owner.sourceMessageId ? { sourceMessageId: owner.sourceMessageId } : {}),
+    };
+    let admitted = false;
+    let message: PetDispatchMessage | undefined;
+    const result = await execute({
+      beforeResume: () => {
+        const settle = reviews.admit(session, { runId, requestId, interruptId, dispatchId, resumesDispatchId: owner.dispatchId });
+        admitted = true;
+        publishLifecycle({ ...source, state: 'running' });
+        return settle;
       },
-      publishLifecycle,
-      async (dispatchId, report) => {
-        const result = await execute((turn) => withoutPetInvocationContext(() =>
-          withPetInvocationContext(
-            { petId, dispatchId, sessionId: session.id, ...(suspended.scope ? { scope: suspended.scope } : {}) },
-            () => run({
-              ...turn,
-              setup: withInvocationContext(turn.setup, suspended),
-              emitEvent: (event) => {
-                const message = readPetDispatchMessage(event);
-                if (message) report({ state: 'message', message });
-                turn.emitEvent(event);
-              },
-            }),
-          ),
-        ), dispatchId);
-        const { outcome, pendingInterrupt, reply, error } = result;
-        if (outcome === 'failed' || outcome === 'fatal_failed') {
-          report({ state: 'failed', error: error instanceof Error ? error.message : 'internal error' });
-        } else {
-          report({ state: outcome, ...(reply === undefined ? {} : { reply }),
-            ...(outcome === 'waiting' ? { pendingInterrupt } : {}),
-          });
-        }
-        return result;
-      },
-    );
+      runAgentTurn: dispatchRunner({ ...owner, dispatchId }, session.id, reply => { message = reply; }),
+    });
+    if (!admitted) return result;
+    const { outcome, pendingInterrupt, reply, error } = result;
+    if (outcome === 'failed' || outcome === 'fatal_failed') {
+      publishLifecycle({ ...source, state: 'failed', error: error instanceof Error ? error.message : 'internal error' });
+    } else {
+      // Never deliver an uncommitted completion to Channel.
+      if (outcome === 'completed' && message) publishLifecycle({ ...source, state: 'message', message });
+      publishLifecycle({ ...source, state: outcome, ...(reply === undefined ? {} : { reply }),
+        ...(outcome === 'waiting' ? { pendingInterrupt } : {}) });
+    }
+    return result;
   };
 }

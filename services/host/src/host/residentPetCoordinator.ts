@@ -14,8 +14,6 @@ import {
   type ResidentPetCoordinatorOptions,
 } from './contracts';
 
-type ReviewDispatchUpdate = Pick<PetDispatchLifecycleEvent, 'state' | 'reply' | 'error' | 'pendingInterrupt' | 'message'>;
-
 const STOP_WRITE_WAIT_MS = 30_000;
 
 function defaultLogError(message: string, error: unknown): void {
@@ -242,26 +240,6 @@ export class ResidentPetCoordinator {
     return { completion };
   }
 
-  async runReviewDispatch<T>(
-    source: Pick<PetDispatchLifecycleEvent, 'resumesDispatchId' | 'sourceMessageId' | 'sessionId' | 'scope' | 'request' | 'requestId'>,
-    publish: (event: PetDispatchLifecycleEvent) => void,
-    resume: (dispatchId: string, report: (update: ReviewDispatchUpdate) => void) => Promise<T>,
-  ): Promise<T> {
-    const dispatchId = randomUUID();
-    let settled = false;
-    const report = (update: ReviewDispatchUpdate) => {
-      settled ||= update.state !== 'running' && update.state !== 'message';
-      publish({ ...source, ...update, dispatchId });
-    };
-    report({ state: 'running' });
-    try {
-      return await resume(dispatchId, report);
-    } catch (error) {
-      if (!settled) report({ state: 'failed', error: error instanceof Error ? error.message : 'internal error' });
-      throw error;
-    }
-  }
-
   /** Accept a one-way dispatch and own every later execution outcome inside the runtime. */
   submitDispatch(operation: () => Promise<void>, ready?: () => Promise<boolean>, observation?: PetDispatchQueueEntry, controls?: Pick<QueuedOperation, 'stop' | 'confirmStop' | 'onSuperseded'>): void {
     this.assertDispatchWritable();
@@ -401,6 +379,12 @@ export class ResidentPetCoordinator {
     if (this.admittedDispatchIds.has(dispatchId)) {
       throw new PetDispatchRefusedError('Dispatch ID has already been admitted.');
     }
+  }
+
+  allocateReviewDispatchId(): string {
+    const dispatchId = randomUUID();
+    this.recordDispatchId(dispatchId);
+    return dispatchId;
   }
 
   private recordDispatchId(dispatchId: string): void {

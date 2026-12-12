@@ -895,6 +895,24 @@ test('runAgentSessionTurn allows a user message after an aborted non-review run 
   );
 });
 
+test('a validated native review still requires its exact pause at execution, even without a run ID', async () => {
+  let preflightFailures = 0;
+  let executions = 0;
+  await assert.rejects(runAgentSessionTurn({
+    request: { kind: 'resume', requestId: 'r', resume: { interruptId: 'original', value: { action: 'cancel' } } },
+    reviewRunId: undefined,
+    onResumePreflightFailure: () => { preflightFailures++; },
+    setup: { input: { messages: [] }, graphConfig: {} } as unknown as AgentChannelSetup,
+    graphService: {
+      readThreadState: async () => ({ messages: [], pendingInterrupt: null, acceptsResume: true, currentPlan: null }),
+      stream() { executions++; throw new Error('Unexpected execution'); },
+    },
+    isCurrent: () => true,
+    emitEvent: () => {},
+  }), (error: unknown) => error instanceof AgentNoticeError && error.notice.code === 'interrupt_closed');
+  assert.deepEqual([preflightFailures, executions], [1, 0]);
+});
+
 test('runAgentSessionTurn rejects stale resume with user-facing message', async () => {
   const setup = {
     graphConfig: {},

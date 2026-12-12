@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AIMessage } from '@langchain/core/messages';
-import { buildReviewSpec } from '@pinpawo/pet-agent';
+import { buildOrchestratorRunInput, buildReviewSpec } from '@pinpawo/pet-agent';
 import { createStudio, prepareStudio } from '@pinpawo/studio-core';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
 import { createResidentPetHost, buildHostRuntimeConfig, FileSaver } from 'pinpawo/host-runtime';
@@ -84,21 +84,23 @@ for (const action of ['close', 'remove'] as const) {
     const config = buildHostRuntimeConfig(root);
     const review = buildReviewSpec({ id: 'review', view: { kind: 'plain', body: 'Approve?' },
       options: [{ id: 'approve', label: 'Approve', decision: { type: 'approve' } }] });
-    const threads = new Map<string, { reviewing: boolean }>();
+    const threads = new Map<string, { reviewing: boolean; runId: string }>();
     const turns: string[] = [];
     const host = await createResidentPetHost({ petId: 'pet', petName: 'Pet', runtimeConfig: config,
       modelProfiles: createTestModelProfiles(), capabilities: [], toolkitInventory: new HostToolkitInventoryStore(),
       checkpointer: new FileSaver(config.checkpointPath), sessionStatePath: config.tuiSessionPath,
       toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
       graphService: { readThreadState: async (setup: { input: { threadId?: string } }) => {
-        const reviewing = threads.get(setup.input.threadId ?? '')?.reviewing;
-        return { messages: reviewing ? [new AIMessage('Needs approval')] : [],
+        const { reviewing, runId } = threads.get(setup.input.threadId ?? '') ?? {};
+        return { runId, messages: reviewing ? [new AIMessage('Needs approval')] : [],
           pendingInterrupt: reviewing ? { interruptId: 'pending', payload: { kind: 'human_review', reviews: [review] } } : null,
           acceptsResume: !!reviewing, currentPlan: null };
       }, settleAbortedRun: async () => null } as never,
       runAgentTurn: async ({ request, setup, emitEvent }) => {
         turns.push(request.kind);
-        threads.set(setup.input.threadId ?? '', { reviewing: true });
+        const { runId } = buildOrchestratorRunInput(setup.input.messages);
+        setup.beforeRun?.(runId);
+        threads.set(setup.input.threadId ?? '', { reviewing: true, runId });
         emitEvent({ type: 'interrupt.requested', requestId: request.requestId,
           pendingInterrupt: { interruptId: 'pending', payload: { kind: 'human_review', interactions: [] } } });
         return { status: 'waiting', pendingInterrupt: { interruptId: 'pending', payload: { kind: 'human_review', reviews: [review] } } };
@@ -113,7 +115,7 @@ for (const action of ['close', 'remove'] as const) {
     const channelId = (await channel.service.createChannel(human, { title: 'Owner' })).channel.channelId;
     await studio.pets.create({ petId: 'pet', definitionId: 'worker', name: 'Pet', channelId });
     const sessionId = 'pet:00000001';
-    await studio.dispatch({ petId: 'pet', request: 'needs review', session: { id: sessionId, create: true } });
+    const original = await studio.dispatch({ petId: 'pet', request: 'needs review', session: { id: sessionId, create: true } });
     await waitFor(() => threads.size === 1 && host.resident.dispatch.getQueueSnapshot().activeOperation === null);
     const before = await host.sessions.snapshot(sessionId);
     assert.equal(before.session.pendingInterrupt?.interruptId, 'pending');
@@ -123,7 +125,11 @@ for (const action of ['close', 'remove'] as const) {
     else await studio.pets.removeInstance('pet', { confirmStop: true });
     assert.deepEqual(turns, ['user_message']);
     assert.ok([...threads.values()].every(thread => thread.reviewing));
-    assert.match(await readFile(config.tuiSessionPath, 'utf8'), /pending/);
+    const saved = JSON.parse(await readFile(config.tuiSessionPath, 'utf8'));
+    const { binding } = saved.studioReviews[sessionId];
+    assert.equal(binding.runId, threads.get(saved.sessions[sessionId].threadId)?.runId);
+    assert.equal(binding.dispatch.dispatchId, original.dispatchId);
+    assert.equal('pendingDispatch' in saved.sessions[sessionId], false);
     await assert.rejects(host.resident.dispatch.review(sessionId, { requestId: 'late-review', interruptId: 'pending',
       value: { decisions: [{ interactionId: 'review', selectedOptionId: 'approve' }] } }), /closed/);
     assert.deepEqual(turns, ['user_message']);
@@ -158,6 +164,7 @@ test('confirmed Close and Reopen rebuild a real Host on the same identity, owner
         runAgentTurn: async ({ setup, request, emitEvent }) => {
           turns++;
           if (turns === 2) {
+            setup.beforeRun?.(buildOrchestratorRunInput(setup.input.messages).runId);
             reviewing.add(setup.input.threadId ?? '');
             emitEvent({ type: 'interrupt.requested', requestId: request.requestId,
               pendingInterrupt: { interruptId: 'reopen-pending', payload: { kind: 'human_review', interactions: [] } } });

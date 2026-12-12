@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
-import type { HostGraphService } from './agent/agentGraphService';
+import { buildOrchestratorRunInput, buildReviewSpec } from '@pinpawo/pet-agent';
+import { HostGraphService } from './agent/agentGraphService';
 import { ActiveRunRegister } from './agent/activeRunRegister';
 import { createChatHostHandlers as createProductionChatHostHandlers } from './serverHandlers';
 import type { HostServerMessage } from './wire/protocol';
@@ -1277,5 +1278,73 @@ test('session execution uses the checkpointer supplied by its Host', async () =>
   } finally {
     handlers.close();
     rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test('standalone approval survives peer replacement and runs once without resident state', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'standalone-approval-'));
+  const runtimeConfig = buildHostRuntimeConfig(root);
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  const { runId } = buildOrchestratorRunInput([]);
+  const review = buildReviewSpec({ id: 'counter', view: { kind: 'plain', body: 'Increment the test counter?' },
+    options: [{ id: 'approve', label: 'Approve', decision: { type: 'approve' } }] });
+  const pendingInterrupt = { interruptId: 'counter-pause', payload: { kind: 'human_review' as const, reviews: [review] } };
+  const resumed: unknown[] = [];
+  const handlers = createChatHostHandlers({ petId: 'pet-a', runtimeConfig, ...createTestModelServerDeps() }, {
+    loadContext: loadTestContext,
+    chatGraphService: Object.assign(new HostGraphService(), {
+      readThreadState: async () => ({ runId, messages: [], pendingInterrupt, acceptsResume: true, currentPlan: null }),
+      settleAbortedRun: async () => pendingInterrupt,
+      stream: async (setup, resume) => {
+        assert.equal(setup.beforeRun, undefined);
+        assert.ok(resume);
+        resumed.push(resume);
+        entered.resolve();
+        await release.promise;
+        assert.equal(setup.input.signal?.aborted, false);
+        throw new Error('Synthetic failure after execution began');
+      },
+    } satisfies Pick<HostGraphService, 'readThreadState' | 'settleAbortedRun' | 'stream'>),
+  });
+  t.after(() => { release.resolve(); handlers.close(); rmSync(root, { recursive: true, force: true }); });
+  const sent: HostServerMessage[] = [];
+  const first = createPeer(sent);
+  const next = createPeer(sent);
+  const { onChatRequest, onSessionSnapshotGet, onInterruptResume, onClose } = handlers.peerHandlers;
+  const snapshot = async (peer: ServerPeer, requestId: string) => {
+    await onSessionSnapshotGet(peer, { type: 'session.snapshot.get', requestId });
+    const frame = sent.at(-1);
+    assert.equal(frame?.type, 'session.snapshot.result');
+    return frame.snapshot.session;
+  };
+  const answer = (requestId: string) => ({
+    type: 'interrupt.resume' as const, requestId, interruptId: pendingInterrupt.interruptId,
+    value: { decisions: [{ interactionId: review.id, selectedOptionId: 'approve' }] },
+  });
+  await onChatRequest(first, { type: 'chat_request', requestId: 'text', message: 'approve' });
+  assert.equal((await snapshot(first, 'initial')).pendingInterrupt?.interruptId, pendingInterrupt.interruptId);
+  assert.equal(resumed.length, 0);
+  const accepted = onInterruptResume(first, answer('explicit'));
+  await entered.promise;
+  await onClose(first);
+  const live = await snapshot(next, 'reconnect');
+  assert.equal(live.activeRun?.requestId, 'explicit');
+  assert.equal(live.pendingInterrupt, null);
+  // A second concurrent call cannot enter the executor. Transport feedback
+  // about a busy register is independent of this execution guarantee.
+  await Promise.allSettled([onInterruptResume(next, answer('concurrent'))]);
+  release.resolve();
+  await accepted;
+  await onInterruptResume(next, answer('repeat'));
+  const settled = await snapshot(next, 'after');
+  assert.equal(settled.pendingInterrupt, null);
+  assert.equal(settled.activeRun, null);
+  assert.deepEqual(resumed, [{ interruptId: pendingInterrupt.interruptId,
+    value: { decisions: [{ reviewId: review.id, selectedOptionId: 'approve' }] } }]);
+  const stored = JSON.parse(readFileSync(runtimeConfig.tuiSessionPath, 'utf8'));
+  assert.deepEqual(Object.keys(stored).sort(), ['activeSessionIds', 'sessions', 'version']);
+  for (const data of [stored, sent]) {
+    assert.doesNotMatch(JSON.stringify(data), /"(dispatchId|reviewSubmission|reviewDispatchReceipt|pendingDispatch|standaloneRunId|runOrigin|scope)":/);
   }
 });

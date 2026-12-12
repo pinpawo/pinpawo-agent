@@ -11,7 +11,6 @@ import {
   loadTuiSessionState,
   resumeTuiSession,
   saveTuiSessionState,
-  setTuiSessionPendingDispatch,
   updateTuiSessionSummary,
 } from './tuiSessionRegistry';
 
@@ -177,37 +176,6 @@ test('tui session registry persists versioned state', async () => {
   );
 });
 
-test('tui session registry persists a suspended dispatch across restart and summary updates', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'tui-pending-dispatch-'));
-  const filePath = path.join(dir, 'sessions.json');
-  const state = loadTuiSessionState(filePath);
-  const session = ensureActiveTuiSession(state, 'pet', 'test-profile');
-  const pendingDispatch = { interruptId: 'review-1', dispatchId: 'dispatch-1', request: 'do it', scope: { namespace: 'channel', id: 'ch-1' }, systemPromptSections: [{ id: 'channel:collaboration', owner: 'channel', content: 'original channel prompt' }], hint: { source: 'channel', instruction: 'original instruction', focus: 'original focus' } };
-  setTuiSessionPendingDispatch(state, session.id, pendingDispatch);
-  updateTuiSessionSummary(state, session.id, { title: 'renamed' });
-  saveTuiSessionState(state, filePath);
-  assert.deepEqual(loadTuiSessionState(filePath).sessions[session.id]?.pendingDispatch, pendingDispatch);
-
-  const { hint: _hint, ...legacyPending } = pendingDispatch;
-  setTuiSessionPendingDispatch(state, session.id, legacyPending);
-  saveTuiSessionState(state, filePath);
-  const legacy = loadTuiSessionState(filePath).sessions[session.id]?.pendingDispatch;
-  assert.deepEqual(legacy, legacyPending);
-  assert.equal(Object.hasOwn(legacy!, 'hint'), false);
-
-  setTuiSessionPendingDispatch(state, session.id, null);
-  saveTuiSessionState(state, filePath);
-  assert.equal('pendingDispatch' in loadTuiSessionState(filePath).sessions[session.id]!, false);
-
-  const raw = JSON.parse(await readFile(filePath, 'utf-8'));
-  raw.sessions[session.id].pendingDispatch = { interruptId: 'review-1', dispatchId: 'dispatch-1', request: 'x', scope: { namespace: '' } };
-  await writeFile(filePath, JSON.stringify(raw));
-  const reloaded = loadTuiSessionState(filePath).sessions[session.id];
-  assert.ok(reloaded, 'a malformed suspension does not drop the session');
-  assert.equal(reloaded.pendingDispatch, undefined);
-  assert.deepEqual(await readBackups(dir), [JSON.stringify(raw)], 'the dropped suspension stays in the backup');
-});
-
 test('tui session registry keeps a backup through load and save when a container or field is discarded', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'pinpawo-tui-sessions-'));
   const filePath = path.join(dir, 'tui-sessions.json');
@@ -218,8 +186,7 @@ test('tui session registry keeps a backup through load and save when a container
     { version: 4, activeSessionIds: [session.id], sessions: { [session.id]: session } },
     { version: 4, activeSessionIds: { 'pet-a': 7 }, sessions: { [session.id]: session } },
     { version: 4, activeSessionIds: { 'pet-a': session.id }, sessions: { [session.id]: {
-      ...session,
-      pendingDispatch: { interruptId: 'review-1', dispatchId: 'dispatch-1', request: 'x', scope: 'channel' },
+      ...session, title: 1,
     } } },
   ];
   for (const persisted of cases) {
@@ -257,34 +224,4 @@ test('tui session registry retains a session with native PDF modality on reload'
   assert.deepEqual(restored, state);
   assert.deepEqual(restored.sessions[session.id]?.requiredInputModalities, ['text', 'image', 'file']);
   assert.deepEqual(await readBackups(dir), []);
-});
-
-test('previous draft receipt imports once, never reopens an uncertain answer or keeps two sources', async t => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'tui-review-receipt-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const file = path.join(dir, 'sessions.json');
-  const state = loadTuiSessionState(file);
-  const session = ensureActiveTuiSession(state, 'pet', 'test-profile');
-  const prior = { requestId: 'Q', interruptId: 'I', status: 'admitted' };
-  const seed = (record: unknown) => writeFile(file, JSON.stringify({ ...state, sessions: { [session.id]: record } }));
-  await seed({ ...session, reviewSubmission: prior });
-  const imported = loadTuiSessionState(file);
-  assert.deepEqual(imported.sessions[session.id]?.reviewDispatchReceipt, { ...prior, status: 'unknown' });
-  saveTuiSessionState(imported, file);
-  const written = JSON.parse(await readFile(file, 'utf8')).sessions[session.id];
-  assert.equal('reviewSubmission' in written, false);
-  assert.deepEqual(written.reviewDispatchReceipt, { ...prior, status: 'unknown' });
-  for (const invalid of [
-    { ...written, reviewSubmission: prior },
-    { ...session, reviewSubmission: null },
-    { ...session, reviewDispatchReceipt: { ...prior, dispatchId: '' } },
-    { ...session, reviewDispatchReceipt: { ...prior, dispatchId: 5 } },
-    { ...session, reviewDispatchReceipt: { ...prior, requestId: ' ' } },
-    { ...session, reviewDispatchReceipt: { ...prior, interruptId: '' } },
-    { ...session, reviewDispatchReceipt: { ...prior, decisions: [] } },
-    { ...session, reviewDispatchReceipt: { ...prior, status: 'done' } },
-  ]) {
-    await seed(invalid);
-    assert.equal(loadTuiSessionState(file).sessions[session.id], undefined);
-  }
 });

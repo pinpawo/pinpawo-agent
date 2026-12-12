@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Annotation, Command, END, START, StateGraph, interrupt } from '@langchain/langgraph';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
-import { buildReviewSpec, readPendingInterrupt } from '@pinpawo/pet-agent';
+import { buildOrchestratorRunInput, buildReviewSpec, readPendingInterrupt } from '@pinpawo/pet-agent';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
 
 import { buildHostRuntimeConfig, createResidentPetHost, FileSaver, readPetInvocationContext } from 'pinpawo/host-runtime';
@@ -34,7 +34,7 @@ async function fixture(root: string, pets = ['one'], reply?: (input: string) => 
   for (const petId of pets) {
     const runtimeConfig = buildHostRuntimeConfig(join(root, petId));
     const checkpointer = new FileSaver(runtimeConfig.checkpointPath);
-    const State = Annotation.Root({ messages: Annotation<BaseMessage[]>({ reducer: (a, b) => [...a, ...b], default: () => [] }) });
+    const State = Annotation.Root({ runId: Annotation<string>(), messages: Annotation<BaseMessage[]>({ reducer: (a, b) => [...a, ...b], default: () => [] }) });
     const graph = new StateGraph(State).addNode('reply', async (state) => {
       const raw = state.messages.at(-1)!.text;
       const input = undefined;
@@ -56,11 +56,14 @@ async function fixture(root: string, pets = ['one'], reply?: (input: string) => 
     const graphService = {
       async readThreadState(setup: AgentChannelSetup) {
         const snapshot = await graph.getState(config(setup));
-        return { messages: snapshot.values.messages ?? [], pendingInterrupt: readPendingInterrupt(snapshot),
+        return { runId: snapshot.values.runId, messages: snapshot.values.messages ?? [], pendingInterrupt: readPendingInterrupt(snapshot),
           acceptsResume: snapshot.next.length > 0 || snapshot.tasks.length > 0, currentPlan: null };
       },
       async stream(setup: AgentChannelSetup, resume?: InterruptResume) {
-        return graph.stream(resume ? new Command({ resume: { [resume.interruptId]: resume.value } }) : { messages: setup.input.messages },
+        const fresh = resume ? undefined : buildOrchestratorRunInput(setup.input.messages);
+        if (fresh) setup.beforeRun?.(fresh.runId);
+        return graph.stream(fresh ? { messages: fresh.messages, runId: fresh.runId }
+          : new Command({ resume: { [resume!.interruptId]: resume!.value } }),
           { ...config(setup), streamMode: ['updates', 'values', 'tools', 'custom', 'messages'], subgraphs: true });
       },
     };

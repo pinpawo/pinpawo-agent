@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { buildReviewSpec } from '@pinpawo/pet-agent';
+import { buildOrchestratorRunInput, buildReviewSpec } from '@pinpawo/pet-agent';
 import type { AgentServerMessage } from '@pinpawo/agent-session';
 import type { AgentSessionTurnOptions, AgentSessionTurnResult } from '../agent/chatSessionAdapter';
 import { createResidentPetRuntime, type CreateResidentPetRuntimeOptions } from '../residentPetHost';
@@ -14,6 +14,7 @@ import { FileSaver } from '../fileSaver';
 import { createResidentPet } from './residentPetDispatch';
 import { createResidentPetInteraction } from './residentPetInteraction';
 import { createResidentPetSessions } from './residentPetSessions';
+import { ResidentReviewStore } from './reviewDispatch';
 import { readResidentPetRuntimeContext } from './runtimeContext';
 import { readPetInvocationContext } from './petInvocationContext';
 import { PetDispatchRefusedError, type PetDispatchLifecycleEvent } from './contracts';
@@ -122,7 +123,7 @@ test('idle-only dispatch cannot use readiness read across a conversation that al
 test('idle-only dispatch refuses the bound session waiting for review even while the interactive session is idle', async () => {
   const h = await fixture(async turn => reply(turn, 'done'));
   try {
-    const session = h.context.sessions.ensureDispatchSession('worker', sessionId, true);
+    const session = h.context.sessions.ensureReservedSession('worker', sessionId, true);
     assert.notEqual(h.context.sessions.getActiveSession('worker').id, session.id);
     h.reviews.set(session.threadId, buildReviewSpec({ id: 'approval',
       view: { kind: 'plain', body: 'Approve this operation?' },
@@ -161,6 +162,7 @@ async function fixture(run: (turn: AgentSessionTurnOptions) => Promise<AgentSess
 } = {}) {
   const directory = hooks.directory ?? await mkdtemp(join(tmpdir(), 'pet-incoming-'));
   const runtimeConfig = buildHostRuntimeConfig(directory);
+  const runs = new Map<string, string>();
   const reviews = hooks.checkpoint?.reviews ?? new Map<string, ReturnType<typeof buildReviewSpec>>();
   const pending = (threadId: string) => reviews.has(threadId) ? {
     interruptId: 'review-interrupt', payload: { kind: 'human_review' as const, reviews: [reviews.get(threadId)!] },
@@ -177,14 +179,21 @@ async function fixture(run: (turn: AgentSessionTurnOptions) => Promise<AgentSess
     graphService: {
       readThreadState: async ({ input }: AgentSessionTurnOptions['setup']) => {
         await hooks.beforeReadState?.(input.threadId!);
-        return { runId: hooks.checkpoint?.runId, messages: [], pendingInterrupt: pending(input.threadId!), acceptsResume: reviews.has(input.threadId!), currentPlan: null };
+        return { runId: hooks.checkpoint?.runId ?? runs.get(input.threadId!), messages: [], pendingInterrupt: pending(input.threadId!), acceptsResume: reviews.has(input.threadId!), currentPlan: null };
       },
       settleAbortedRun: async ({ input }: AgentSessionTurnOptions['setup']) => {
         await hooks.beforeSettleAbort?.(input.threadId!);
         return pending(input.threadId!);
       },
     } as never,
-    runAgentTurn: run,
+    runAgentTurn: async turn => {
+      if (!hooks.checkpoint && turn.request.kind === 'user_message') {
+        const { runId } = buildOrchestratorRunInput(turn.setup.input.messages);
+        turn.setup.beforeRun?.(runId);
+        runs.set(turn.setup.input.threadId!, runId);
+      }
+      return run(turn);
+    },
   });
   const resident = createResidentPet(runtime);
   const context = readResidentPetRuntimeContext(runtime);
@@ -306,7 +315,7 @@ test('immediate input during review settlement cannot cancel a later human appro
     await waitFor(() => resumed);
     assert.equal(resumed, true, 'the incoming input must not leave a cancellation flag for the review resume');
     await waitFor(() => h.events.some(event => event.dispatchId === 'next' && event.state === 'completed'));
-    assert.equal(h.context.sessions.getSession('worker', sessionId)?.pendingDispatch, undefined);
+    assert.equal(h.context.reviews.read(sessionId)?.binding?.dispatch, undefined);
     const answer = h.events.find(event => event.resumesDispatchId === 'first' && event.state === 'completed');
     assert.ok(answer && answer.dispatchId !== 'first');
     assert.deepEqual(h.events.filter(event => event.state === 'message').map(event => event.dispatchId), [answer.dispatchId, 'next']);
@@ -416,7 +425,7 @@ test('an immediate interruption that races with native review preserves approval
     await waitFor(() => h.events.some(event => event.dispatchId === 'first' && event.state === 'waiting'));
     assert.equal(resumed, false);
     assert.equal(h.resident.dispatch.getQueueSnapshot().queuedDispatches, 1);
-    assert.equal(h.context.sessions.getSession('worker', sessionId)?.pendingDispatch?.interruptId, 'review-interrupt');
+    assert.equal(h.context.reviews.read(sessionId)?.binding?.dispatch?.dispatchId, 'first');
     assert.ok(!h.events.some(event => event.dispatchId === 'next' && event.state === 'running'));
     await waitFor(() => h.context.activeRuns.read() === null);
     await h.resident.dispatch.review(sessionId, { requestId: 'human-approval', interruptId: 'review-interrupt',
@@ -431,7 +440,7 @@ test('an immediate interruption that races with native review preserves approval
     assert.equal(h.resident.dispatch.getQueueSnapshot().activeDispatch, undefined, 'review answer does not enter FIFO');
     resumeBoundary.resolve();
     await waitFor(() => h.events.some(event => event.dispatchId === 'next' && event.state === 'completed'));
-    assert.equal(h.context.sessions.getSession('worker', sessionId)?.pendingDispatch, undefined);
+    assert.equal(h.context.reviews.read(sessionId)?.binding?.dispatch, undefined);
     const answer = h.events.find(event => event.resumesDispatchId === 'first' && event.state === 'completed');
     assert.ok(answer && answer.dispatchId !== 'first');
     assert.deepEqual(h.events.filter(event => event.state === 'message').map(event => event.dispatchId), [answer.dispatchId, 'next']);
@@ -888,7 +897,7 @@ test('stop cannot settle a bound dispatch with the open TUI Session checkpoint',
   try {
     const service = h.resident.dispatch;
     const tui = h.context.sessions.getActiveSession('worker');
-    const bound = h.context.sessions.ensureDispatchSession('worker', sessionId, true);
+    const bound = h.context.sessions.ensureReservedSession('worker', sessionId, true);
     assert.notEqual(bound.threadId, tui.threadId);
     await service.dispatch({ ...target, request: 'A', dispatchId: 'a' });
     await started.promise;
@@ -919,7 +928,7 @@ test('stop cannot settle a bound dispatch with the open TUI Session checkpoint',
     await waitFor(() => h.events.some(event => event.dispatchId === 'c' && event.state === 'completed'));
     assert.deepEqual(turns, ['A', 'C']);
     assert.ok(reads.every(threadId => threadId === bound.threadId));
-    assert.equal(h.context.sessions.getSession('worker', sessionId)?.pendingDispatch?.dispatchId, 'a');
+    assert.equal(h.context.reviews.read(sessionId)?.binding?.dispatch?.dispatchId, 'a');
     assert.deepEqual(h.events.filter(event => event.dispatchId === 'a').map(event => event.state),
       ['queued', 'running', 'waiting']);
     assert.deepEqual(service.getQueueSnapshot().entries?.map(entry => entry.dispatchId), ['b']);
@@ -927,8 +936,32 @@ test('stop cannot settle a bound dispatch with the open TUI Session checkpoint',
   } finally { exit.resolve(); await h.close(); }
 });
 
+test('a retried Stop confirmation releases the original binding when no review remains', async () => {
+  const started = deferred(), release = deferred();
+  let reads = 0;
+  const h = await fixture(async turn => {
+    started.resolve();
+    await release.promise;
+    turn.setup.input.signal!.throwIfAborted();
+    return reply(turn, 'unexpected');
+  }, { beforeSettleAbort: async () => {
+    if (++reads === 1) throw new Error('First confirmation unavailable');
+  } });
+  try {
+    const dispatch = h.resident.dispatch;
+    await dispatch.dispatch({ ...target, request: 'stop me', dispatchId: 'stopped' });
+    await started.promise;
+    assert.equal(h.context.reviews.read(sessionId)?.binding?.dispatch?.dispatchId, 'stopped');
+    assert.equal(dispatch.stop('stopped'), true);
+    release.resolve();
+    await waitFor(() => h.events.some(event => event.state === 'failed'));
+    assert.equal(reads, 2);
+    assert.equal(h.context.reviews.read(sessionId)?.binding, undefined);
+  } finally { release.resolve(); await h.close(); }
+});
+
 for (const failFirstRead of [false, true]) {
-  test(`a stopped turn does not retry a confirmed graph when the review link cannot save (first read fails: ${failFirstRead})`, async (t) => {
+  test(`a stopped turn keeps its initial binding without any post-pause save (first read fails: ${failFirstRead})`, async (t) => {
     const started = deferred(), release = deferred();
     let reads = 0;
     let h!: Awaited<ReturnType<typeof fixture>>;
@@ -949,18 +982,16 @@ for (const failFirstRead of [false, true]) {
     } });
     try {
       const dispatch = h.resident.dispatch;
-      const persist = t.mock.method(h.context.sessions, 'setPendingDispatch', () => {
-        throw new Error('review link write failed');
-      });
+      const persist = t.mock.method(h.context.reviews, 'save');
       await dispatch.dispatch({ ...target, request: 'stop me', dispatchId: 'stopped' });
       await started.promise;
       assert.equal(dispatch.stop('stopped'), true);
       release.resolve();
-      await waitFor(() => h.events.some(event => event.dispatchId === 'stopped' && event.state === 'failed'));
+      await waitFor(() => h.events.some(event => event.dispatchId === 'stopped' && event.state === 'waiting'));
       await waitFor(() => dispatch.getQueueSnapshot().activeOperation === null);
       assert.equal(reads, failFirstRead ? 2 : 1);
       assert.equal(persist.mock.callCount(), 1);
-      assert.equal(h.events.find(event => event.dispatchId === 'stopped' && event.state === 'failed')?.error, 'review link write failed');
+      assert.equal(h.context.reviews.read(sessionId)?.binding?.dispatch?.dispatchId, 'stopped');
       await dispatch.dispatch({ request: 'other', dispatchId: 'other', session: { id: 'worker:00000002', create: true }, scope });
       await waitFor(() => h.events.some(event => event.dispatchId === 'other' && event.state === 'completed'));
       assert.equal(reads, failFirstRead ? 2 : 1);
@@ -1113,7 +1144,7 @@ test('a standalone stop that settles into review keeps same-Session work waiting
     assert.deepEqual(turns, ['A', 'C']);
     assert.deepEqual(service.getQueueSnapshot().entries?.map(entry => entry.dispatchId), ['b']);
     assert.ok(h.events.some(event => event.dispatchId === 'a' && event.state === 'waiting'));
-    assert.equal(h.context.sessions.getSession('worker', sessionId)?.pendingDispatch?.dispatchId, 'a');
+    assert.equal(h.context.reviews.read(sessionId)?.binding?.dispatch?.dispatchId, 'a');
   } finally { release.resolve(); await h.close(); }
 });
 
@@ -1184,7 +1215,7 @@ function reviewGraph() {
       checkpoint.reviews.delete(threadId);
       return reply(turn, 'approved');
     }
-    turn.setup.runOrigin!.bind(checkpoint.runId);
+    turn.setup.beforeRun!(checkpoint.runId);
     started++;
     const spec = buildReviewSpec({ id: 'approval', view: { kind: 'plain', body: 'Approve?' },
       options: [{ id: 'approve', label: 'Approve', decision: { type: 'approve' } }] });
@@ -1199,32 +1230,29 @@ test('no execution if Dispatch cannot durably bind the native run before its fir
   const graph = reviewGraph();
   const h = await fixture(graph.run, graph);
   try {
-    t.mock.method(h.context.sessions, 'setPendingDispatch', () => { throw new Error('Registry unavailable'); });
+    t.mock.method(h.context.reviews, 'save', () => { throw new Error('Registry unavailable'); });
     await h.resident.dispatch.dispatch(head);
     await waitFor(() => h.events.some(event => event.state === 'failed'));
     assert.deepEqual(graph.calls(), [0, 0]);
-    assert.equal(h.context.sessions.getSession('worker', sessionId)?.pendingDispatch, undefined);
+    assert.equal(h.context.reviews.read(sessionId)?.binding?.dispatch, undefined);
   } finally { await h.close(); }
 });
 
-test('lost pause refinement across restart uses the exact run, original scope and message; never a nearby run', async t => {
+test('one initial write survives restart with the exact run, original scope and source message', async t => {
   const graph = reviewGraph();
   const directory = await mkdtemp(join(tmpdir(), 'pet-owner-'));
   let h = await fixture(graph.run, { ...graph, directory });
   try {
-    const persist = h.context.sessions.setPendingDispatch.bind(h.context.sessions);
-    t.mock.method(h.context.sessions, 'setPendingDispatch', (...[id, value]: Parameters<typeof persist>) => {
-      if (value?.interruptId) throw new Error('Lost the write after native pause');
-      return persist(id, value);
-    });
+    const persist = t.mock.method(h.context.reviews, 'save');
     await h.resident.dispatch.dispatch(head);
     await waitFor(() => h.events.some(event => event.state === 'waiting'));
     assert.ok(!h.events.some(event => event.state === 'failed'));
+    assert.equal(persist.mock.callCount(), 1);
     await h.resident.close();
     h = await fixture(graph.run, { ...graph, directory });
-    const restored = h.context.sessions.getSession('worker', sessionId)!;
-    assert.equal(restored.pendingDispatch?.interruptId, undefined);
-    assert.equal(restored.pendingDispatch?.runId, 'R1');
+    const restored = h.context.reviews.read(sessionId)!;
+    assert.equal(restored.binding?.legacyInterruptId, undefined);
+    assert.equal(restored.binding?.runId, 'R1');
     graph.checkpoint.runId = 'R2';
     await assert.rejects(h.resident.dispatch.review(sessionId, { ...approval, requestId: 'wrong-run' }), { code: 'review_closed' });
     assert.equal((await h.sessions.snapshot(sessionId)).reviewDispatchReceipt, undefined);
@@ -1237,7 +1265,7 @@ test('lost pause refinement across restart uses the exact run, original scope an
     assert.ok(h.events.every(event => event.resumesDispatchId === 'head' && event.sessionId === sessionId
       && event.scope?.id === scope.id && event.sourceMessageId === head.origin.id));
     assert.deepEqual(graph.calls(), [1, 1]);
-    assert.equal(h.context.sessions.getSession('worker', sessionId)?.pendingDispatch, undefined);
+    assert.equal(h.context.reviews.read(sessionId)?.binding?.dispatch, undefined);
   } finally { await h.close(); }
 });
 
@@ -1248,13 +1276,19 @@ test('Studio cannot resume a standalone interactive run; TUI can only resume its
     await h.interaction.request({ type: 'chat_request', requestId: 'tui', message: 'Inspect' });
     await waitFor(() => graph.calls()[0] === 1 && !h.context.activeRuns.read());
     const id = h.context.sessions.getActiveSessionId('worker');
+    const path = h.context.runtimeDeps.get().runtimeConfig.tuiSessionPath;
+    assert.deepEqual(new ResidentReviewStore(path).read(id)?.binding,
+      { runId: graph.checkpoint.runId, interactive: true });
     await assert.rejects(h.resident.dispatch.review(id, { ...approval, requestId: 'studio' }), { code: 'review_closed' });
     assert.deepEqual(graph.calls(), [1, 0]);
     await h.interaction.request({ type: 'interrupt.resume', ...approval, requestId: 'tui-answer' });
     await waitFor(() => graph.calls()[1] === 1 && !h.context.activeRuns.read());
     const current = await h.sessions.snapshot(id);
-    assert.deepEqual(current.reviewDispatchReceipt,
+    assert.equal('reviewDispatchReceipt' in current, false);
+    const restored = new ResidentReviewStore(path);
+    assert.deepEqual(restored.read(id)?.receipt,
       { requestId: 'tui-answer', interruptId: approval.interruptId, status: 'consumed' });
+    assert.equal(restored.blocksInput(id, approval.interruptId), true);
     assert.equal(current.session.pendingInterrupt, null);
     const native = await h.interaction.snapshot();
     assert.equal(native.type, 'session.snapshot.result');
@@ -1272,7 +1306,7 @@ test('an unowned pause cannot be answered via Studio or by selecting the Session
   try {
     await h.resident.dispatch.dispatch(head);
     await waitFor(() => h.events.some(event => event.state === 'waiting') && !h.context.activeRuns.read());
-    h.context.sessions.setPendingDispatch(sessionId, null);
+    h.context.reviews.finish(sessionId, graph.checkpoint.runId);
     await assert.rejects(h.resident.dispatch.review(sessionId, { ...approval, requestId: 'studio' }), { code: 'review_closed' });
     await h.interaction.request({ type: 'session.resume', requestId: 'select', sessionId });
     const errors: string[] = [];
@@ -1284,6 +1318,37 @@ test('an unowned pause cannot be answered via Studio or by selecting the Session
       assert.deepEqual(errors, ['tui-unknown']);
     } finally { detach(); }
     assert.deepEqual(graph.calls(), [1, 0]);
-    assert.equal(h.context.sessions.getSession('worker', sessionId)?.reviewDispatchReceipt, undefined);
+    assert.equal(h.context.reviews.read(sessionId)?.receipt, undefined);
   } finally { await h.close(); }
+});
+
+test('unstable native reads never emit a mixed first frame or turn a missing Session into a retry', async t => {
+  const h = await fixture(async turn => reply(turn, 'done'));
+  t.after(h.close);
+  const { localHandlers, activeRuns, sessions } = h.context;
+  const id = sessions.getActiveSessionId('worker');
+  const read = sessions.readSessionCheckpointPoint.bind(sessions);
+  let count = 0;
+  const changing = t.mock.method(sessions, 'readSessionCheckpointPoint', async (...args: Parameters<typeof read>) => {
+    const snapshot = await read(...args);
+    const current = activeRuns.read();
+    count++;
+    if (current) activeRuns.finish(current);
+    else activeRuns.begin('concurrent', id);
+    return snapshot;
+  });
+  assert.equal(await localHandlers.tryReadSessionSnapshot(id), null);
+  await assert.rejects(h.sessions.snapshot('worker:deadbeef'), { code: 'session_not_found' });
+  assert.equal(count, 1);
+  const frames: AgentServerMessage[] = [];
+  await assert.rejects(h.sessions.observe(id, frame => frames.push(frame)), /changed during observation/);
+  assert.equal(count, 6);
+  assert.equal(frames.length, 0);
+  changing.mock.restore();
+  activeRuns.clear();
+  await h.interaction.request({ type: 'chat_request', requestId: 'after', message: 'normal' });
+  assert.equal(frames.length, 0, 'a failed observation detaches the listener');
+  const detach = await h.sessions.observe(id, frame => frames.push(frame));
+  detach();
+  assert.equal(frames[0]?.type, 'session.snapshot.result');
 });

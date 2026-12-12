@@ -23,7 +23,6 @@ import {
 } from '../agent/buildChatSetup';
 import { HostGraphService } from '../agent/agentGraphService';
 import { loadAgentContext } from '../contextLoader';
-import { applyReviewDispatch, type ReviewReceiptChange } from '../host/reviewDispatch';
 import { FileSaver } from '../fileSaver';
 import type { ServerDeps } from '../serverTypes';
 import {
@@ -35,17 +34,15 @@ import { ImageAttachmentAdmission } from '../agent/attachmentAdmission';
 import type { HostRuntimeConfig } from '../config/runtimeConfig';
 import {
   createTuiSession,
-  ensureDispatchSession,
+  ensureReservedSession,
   createTuiSessionForThread,
   ensureActiveTuiSession,
   listTuiSessions,
   loadTuiSessionState,
   resumeTuiSession,
   saveTuiSessionState,
-  setTuiSessionPendingDispatch,
   updateTuiSessionModelProfile,
   updateTuiSessionSummary,
-  type TuiSessionPendingDispatch,
   type TuiSessionRecord,
   type TuiSessionState,
 } from './tuiSessionRegistry';
@@ -86,7 +83,6 @@ export type TuiCheckpointPoint = {
 
 export type TuiSessionCheckpointer = BaseCheckpointSaver & Pick<FileSaver, 'deleteThread'>;
 type TuiSessionGraphService = Pick<HostGraphService, 'readThreadState'>;
-
 
 export class ServerTuiSessionService {
   private readonly state: TuiSessionState;
@@ -175,61 +171,15 @@ export class ServerTuiSessionService {
       .find((session) => session.petId === petId && session.threadId === threadId) ?? null;
   }
 
-  /** Single atomic write: receipt and any successor binding cannot tear across restart. */
-  commitReviewDispatch(sessionId: string, update: ReviewReceiptChange) {
+  ensureReservedSession(petId: string, sessionId: string, create = false) {
     const previous = this.state.sessions[sessionId];
-    if (!previous) throw new Error('session not found');
-    this.state.sessions[sessionId] = applyReviewDispatch(previous, update);
-    try { this.save(); }
-    catch (error) {
-      // The durable state is still the previous record. A persisted admission
-      // means unknown on recovery; block this resident identically.
-      this.state.sessions[sessionId] = update.phase === 'settle'
-        ? { ...previous, reviewDispatchReceipt: { ...previous.reviewDispatchReceipt!, status: 'unknown' } }
-        : previous;
-      throw error;
-    }
-  }
-
-  /** Only a fresh interactive turn can give a resident Session standalone ownership. */
-  bindStandaloneRun(sessionId: string, runId: string) {
-    const previous = this.state.sessions[sessionId];
-    if (!previous || !runId) throw new Error('Standalone run requires a Session and run id.');
-    const { pendingDispatch: _previousDispatch, ...rest } = previous;
-    this.state.sessions[sessionId] = { ...rest, standaloneRunId: runId };
-    try { this.save(); }
-    catch (error) {
-      this.state.sessions[sessionId] = previous;
-      throw error;
-    }
-  }
-
-  setPendingDispatch(sessionId: string, pendingDispatch: TuiSessionPendingDispatch | null) {
-    const previous = this.state.sessions[sessionId];
-    if (!previous) throw new Error('session not found');
-    setTuiSessionPendingDispatch(this.state, sessionId, pendingDispatch);
-    try { this.save(); }
-    catch (error) {
-      this.state.sessions[sessionId] = previous;
-      throw error;
-    }
-  }
-
-  ensureDispatchSession(petId: string, sessionId: string, create = false) {
-    const previous = this.state.sessions[sessionId];
-    const record = ensureDispatchSession(this.state, petId, sessionId, this.defaultModelProfileId, create);
+    const record = ensureReservedSession(this.state, petId, sessionId, this.defaultModelProfileId, create);
     try { this.save(); }
     catch (error) {
       if (!previous) delete this.state.sessions[sessionId];
       throw error;
     }
     return record;
-  }
-
-  buildSessionSetup(deps: ServerDeps, ctx: Awaited<ReturnType<typeof loadAgentContext>>, sessionId: string) {
-    const session = this.getSession(deps.petId, sessionId);
-    if (!session) throw new Error('Target session does not exist or belongs to another Pet.');
-    return this.buildChatSetup(deps, ctx, session.threadId);
   }
 
   createNewSession(petId: string) {

@@ -168,7 +168,7 @@ test('local stream resume refreshes invocation metadata while preserving the che
     input: { messages: [new HumanMessage('inspect')], threadId: randomUUID(),
       allowedCapabilityNames: [], context: { workdir: workdirs[0] } },
   };
-  input.runOrigin = { kind: 'dispatch', bind: id => { bound.push(id); } };
+  input.beforeRun = id => { bound.push(id); };
   const initial = await service.stream(input);
   for await (const _event of initial) { /* Reach the interrupt. */ }
   assert.deepEqual(bound, [(await service.readThreadState(input)).runId]);

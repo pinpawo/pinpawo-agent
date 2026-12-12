@@ -1,3 +1,4 @@
+import type { DispatchAttribution, ResidentReviewStore } from './reviewDispatch';
 import type { InvocationContextResult } from './invocationSystemContext';
 import type {
   AgentCapability,
@@ -22,6 +23,7 @@ import type {
   AgentSessionPeer,
   PetDispatchLifecycleEvent,
   PetDispatchTarget,
+  PetDispatchMessage,
 } from './contracts';
 import type { ResidentPetCoordinator } from './residentPetCoordinator';
 import type { PetInvocationScope } from './petInvocationContext';
@@ -83,10 +85,13 @@ export interface ResidentPetRuntime {
 export type ResidentPetRuntimeContext = {
   runtime: ResidentPetRuntime;
   runtimeDeps: ServerRuntimeDepsStore;
-  graphService: HostGraphService;
-  runAgentTurn: (options: AgentSessionTurnOptions) => Promise<AgentSessionTurnResult>;
+  reviews: ResidentReviewStore;
+  isReady: (sessionId: string) => Promise<boolean>;
+  dispatchRunner: (
+    attribution: DispatchAttribution, sessionId: string | undefined, onMessage: (message: PetDispatchMessage) => void,
+    onBound?: (sessionId: string, runId: string) => void,
+  ) => NonNullable<CreateResidentPetRuntimeOptions['runAgentTurn']>;
   resolveInvocationContext?: CreateResidentPetRuntimeOptions['resolveInvocationContext'];
-  loadContext: typeof loadAgentContext;
   sessions: ServerTuiSessionService;
   coordinator: ResidentPetCoordinator;
   localHandlers: ReturnType<typeof createChatHostHandlers>;

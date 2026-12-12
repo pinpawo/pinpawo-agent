@@ -23,7 +23,6 @@ import {
   type ActivePendingInterrupt,
 } from '../session/serverTuiSessions';
 import type { TuiSessionRecord } from '../session/tuiSessionRegistry';
-import { executeReviewDispatch, reviewDispatchBlocksInput, uncertainReviewMessage, type ReviewAttempt } from '../host/reviewDispatch';
 import type { ServerDeps } from '../serverTypes';
 import { createOperationRegistryForAgentSetup } from '../runtimeOperationRegistry';
 import {
@@ -53,22 +52,40 @@ type ChatTurnRequest = AgentSessionTurnRequest;
 type RunAgentSessionTurn = typeof runAgentSessionTurn;
 type ChatTurnSource =
   | { type: 'chat_request' }
-  | { type: 'host_dispatch' }
+  | { type: 'host_turn' }
   | HumanReviewResolutionSource;
 
 export type HostTurnOutcome =
   | { outcome: 'completed'; reply: string; pendingInterrupt: null; error?: never }
   | { outcome: 'waiting'; pendingInterrupt: PendingInterruptProjection; reply?: never; error?: never }
   | { outcome: 'interrupted'; pendingInterrupt?: PendingInterruptProjection | null; reply?: never; error?: never }
-  | { outcome: 'failed' | 'fatal_failed'; error: unknown; pendingInterrupt?: PendingInterruptProjection | null; settlementFailed?: true; reply?: never };
+  | { outcome: 'failed' | 'fatal_failed'; error: unknown; pendingInterrupt?: PendingInterruptProjection | null; confirmStop?: () => Promise<PendingInterruptProjection | null>; reply?: never };
 
-/** A Host adapter may attribute an already validated review to a Dispatch. */
+/** Evidence from one validated resume. Only the native executor can establish this. */
+export type ReviewSettlement =
+  | { consumed: true; pendingInterrupt: PendingInterruptProjection | null }
+  | { consumed: false; safeToRetry: boolean };
+
+type ReviewAttempt = {
+  runId?: string;
+  admitted: boolean;
+  enteredRunner: boolean;
+  admit: () => void;
+  terminal?: AgentRuntimeEvent;
+};
+
 export type RunReviewTurn = (
-  session: ChatTurnTarget,
-  request: Extract<ChatTurnRequest, { kind: 'resume' }>,
-  run: (runner?: RunAgentSessionTurn, dispatchId?: string) => Promise<HostTurnOutcome>,
-  admission: { source: 'dispatch' | 'interactive'; runId?: string },
+  review: { peer: ServerPeer; session: ChatTurnTarget; runId?: string; interruptId: string; requestId: string },
+  execute: (options?: {
+    runAgentTurn?: RunAgentSessionTurn;
+    /** A successful admission returns the settlement for that attempt only. */
+    beforeResume?: () => (result: ReviewSettlement) => void;
+  }) => Promise<HostTurnOutcome>,
 ) => Promise<HostTurnOutcome>;
+
+export type InputBlocked = (sessionId: string, interruptId?: string, requestId?: string) => boolean;
+
+const uncertainReviewMessage = 'Review outcome unknown. Verify the action before continuing. Do not resubmit.';
 
 /** A Session resolved at the Host boundary, before loading or running the graph. */
 export type ChatTurnTarget = TuiSessionRecord;
@@ -94,6 +111,9 @@ export class ServerChatHandler {
   private readonly loadContext: typeof loadAgentContext;
   private readonly runAgentTurn: RunAgentSessionTurn;
   private readonly runReviewTurn?: RunReviewTurn;
+  private readonly inputBlocked?: InputBlocked;
+  // A disconnect or an execution failure does not grant a second attempt.
+  private readonly acceptedReviews = new Map<string, string>();
   private readonly publishRuntimeEvent: (
     origin: ServerPeer,
     event: AgentRuntimeEvent,
@@ -109,6 +129,7 @@ export class ServerChatHandler {
     loadContext?: typeof loadAgentContext;
     runAgentTurn?: RunAgentSessionTurn;
     runReviewTurn?: RunReviewTurn;
+    inputBlocked?: InputBlocked;
     publishRuntimeEvent?: (
       origin: ServerPeer,
       event: AgentRuntimeEvent,
@@ -121,6 +142,7 @@ export class ServerChatHandler {
     this.loadContext = options.loadContext ?? loadAgentContext;
     this.runAgentTurn = options.runAgentTurn ?? runAgentSessionTurn;
     this.runReviewTurn = options.runReviewTurn;
+    this.inputBlocked = options.inputBlocked;
     this.publishRuntimeEvent = options.publishRuntimeEvent
       ?? ((peer, event) => {
         sendAgentSessionPeerEvent(peer, event);
@@ -133,12 +155,11 @@ export class ServerChatHandler {
   }
 
   buildPendingInterruptSnapshot(
-    deps: ServerDeps,
     pending: ActivePendingInterrupt | null,
   ): PendingInterruptSnapshot | null {
     if (!pending) return null;
-    const last = this.tuiSessions.getSession(deps.petId, pending.sessionId)?.reviewDispatchReceipt;
-    if (reviewDispatchBlocksInput(last, pending.interruptId)) return null;
+    if (this.acceptedReviews.get(pending.sessionId) === pending.interruptId
+      || this.inputBlocked?.(pending.sessionId, pending.interruptId)) return null;
     return {
       sessionId: pending.sessionId,
       pendingInterrupt: projectPendingInterrupt(pending),
@@ -195,7 +216,8 @@ export class ServerChatHandler {
       return;
     }
     if (!pending || pending.interruptId !== msg.interruptId
-      || reviewDispatchBlocksInput(session.reviewDispatchReceipt, msg.interruptId, msg.requestId)) {
+      || this.acceptedReviews.get(session.id) === msg.interruptId
+      || this.inputBlocked?.(session.id, msg.interruptId, msg.requestId)) {
       if (onReceipt) onReceipt('This review is no longer current.');
       else this.sendClosedReviewError(peer, msg.requestId);
       return;
@@ -207,8 +229,7 @@ export class ServerChatHandler {
       else this.publishRuntimeEvent(peer, agentErrorEvent(msg.requestId, { code: answer.code }));
       return;
     }
-    // The implicit TUI target must still be selected, but Studio's explicit
-    // target is independent of which Session the TUI currently has open.
+    // Only an implicit target depends on the current selection.
     if (!target && this.tuiSessions.peekActiveSessionId(deps.petId) !== session.id) {
       sendAgentSessionPeerEvent(peer, agentErrorEvent(msg.requestId, { code: 'interrupt_wrong_session' }));
       return;
@@ -221,25 +242,55 @@ export class ServerChatHandler {
       requestId: msg.requestId,
       resume: { interruptId: pending.interruptId, value: answer.resume },
     };
-    const run = (runner?: RunAgentSessionTurn, dispatchId?: string) => executeReviewDispatch({
-      requestId: request.requestId, interruptId: pending.interruptId, runId: pending.runId,
-      dispatchId, resumesDispatchId: session.pendingDispatch?.dispatchId,
-    }, {
-      commit: update => this.tuiSessions.commitReviewDispatch(session.id, update),
-      execute: attempt => this.runChatRequest(peer, request, deps, answer.source, session, runner, !target, onReceipt, attempt),
-      notify: event => this.publishRuntimeEvent(peer, event),
-    });
+    const { interruptId, runId } = pending;
+    const execute: Parameters<RunReviewTurn>[1] = async (options = {}) => {
+      let settle: ((result: ReviewSettlement) => void) | undefined;
+      const attempt: ReviewAttempt = {
+        runId, admitted: false, enteredRunner: false,
+        admit: () => {
+          if (this.acceptedReviews.get(session.id) === interruptId) {
+            throw new AgentNoticeError({ code: 'interrupt_closed' });
+          }
+          settle = options.beforeResume?.();
+          this.acceptedReviews.set(session.id, interruptId);
+          attempt.admitted = true;
+        },
+      };
+      const uncertain = { type: 'error', requestId: msg.requestId, message: uncertainReviewMessage } as const;
+      let result: HostTurnOutcome;
+      try {
+        result = await this.runChatRequest(peer, request, deps, answer.source, session,
+          options.runAgentTurn, !target, onReceipt, attempt);
+      } catch (error) {
+        if (!attempt.admitted) throw error;
+        result = { outcome: 'failed', error };
+        attempt.terminal = uncertain;
+      }
+      if (!attempt.admitted) return result;
+      const next = result.pendingInterrupt;
+      const same = next?.interruptId === interruptId;
+      const evidence: ReviewSettlement = attempt.enteredRunner && next !== undefined && !same
+        ? { consumed: true, pendingInterrupt: next }
+        : { consumed: false, safeToRetry: !attempt.enteredRunner && same };
+      // Keep the native terminal event private until the caller has committed
+      // the result. An unconfirmed commit must never announce success.
+      try {
+        settle?.(evidence);
+      } catch (error) {
+        this.publishRuntimeEvent(peer, uncertain);
+        return { outcome: 'failed', error };
+      }
+      if (!evidence.consumed && evidence.safeToRetry) this.acceptedReviews.delete(session.id);
+      if (attempt.terminal) this.publishRuntimeEvent(peer, attempt.terminal);
+      return result;
+    };
     if (this.runReviewTurn) {
-      await this.runReviewTurn(session, request, run, {
-        source: target ? 'dispatch' : 'interactive', runId: pending.runId,
-      });
-    } else await run();
+      await this.runReviewTurn({ peer, session, interruptId, runId, requestId: msg.requestId }, execute);
+    } else await execute();
   }
 
   /**
-   * A Host-initiated turn, such as a resident Pet's dispatch. It runs through
-   * the same pipeline as a chat request; it only has no client to answer, so
-   * the outcome is returned instead of being reported to a requester.
+   * Run a Host-initiated turn through the chat pipeline and return its outcome.
    */
   async runHostTurn(
     peer: ServerPeer,
@@ -252,7 +303,7 @@ export class ServerChatHandler {
       requestId: turn.requestId,
       message: turn.message,
       ...(turn.artifactReferences ? { artifactReferences: turn.artifactReferences } : {}),
-    }, deps, { type: 'host_dispatch' }, target, turn.runAgentTurn);
+    }, deps, { type: 'host_turn' }, target, turn.runAgentTurn);
   }
 
   async handleRunInterrupt(
@@ -278,7 +329,7 @@ export class ServerChatHandler {
     // behalf. The interface reconciles and the person acts on what is pending.
     const pending = await this.tuiSessions.readActivePendingInterrupt(deps);
     const snapshot = pending
-      ? this.buildPendingInterruptSnapshot(deps, pending)
+      ? this.buildPendingInterruptSnapshot(pending)
       : null;
     if (snapshot) {
       this.publishRuntimeEvent(peer, {
@@ -311,7 +362,7 @@ export class ServerChatHandler {
     const { requestId } = request;
     const message = request.kind === 'user_message' ? request.message : '';
 
-    if (source.type === 'chat_request' || source.type === 'host_dispatch') {
+    if (source.type === 'chat_request' || source.type === 'host_turn') {
       console.log(`[chat-host] ${source.type} requestId=${requestId} message="${message.slice(0, 80)}"`);
     } else if (source.type === 'review_decision') {
       console.log(
@@ -327,7 +378,12 @@ export class ServerChatHandler {
     }
     const threadId = target?.threadId ?? this.tuiSessions.getChatThreadId(deps.petId);
     const sessionId = target?.id ?? this.tuiSessions.getActiveSessionId(deps.petId);
-    const wasSubmitted = (interruptId: string) => request.kind === 'resume' && request.resume.interruptId === interruptId;
+    const wasSubmitted = (interruptId: string) => this.acceptedReviews.get(sessionId) === interruptId;
+    if (request.kind === 'user_message' && this.inputBlocked?.(sessionId)) {
+      const error = new Error(uncertainReviewMessage);
+      sendAgentSessionPeerEvent(peer, { type: 'error', requestId, message: error.message });
+      return { outcome: 'failed', error };
+    }
     const confirmOriginalPause = async () => {
       if (!target || !review) throw new Error('Missing review target.');
       const pending = await this.tuiSessions.readSessionPendingInterrupt(deps, target);
@@ -376,7 +432,10 @@ export class ServerChatHandler {
       } catch (error) {
         console.error('[chat-host] failed to confirm a cancelled run:', error);
         const failure = await reportFailure(error, runStarted && !invocation.isSuperseded());
-        return { ...failure, settlementFailed: true };
+        return { ...failure, confirmStop: async () => {
+          const pending = await this.graphService.settleAbortedRun(setup);
+          return pending ? projectPendingInterrupt(pending) : null;
+        } };
       }
       const usage = this.graphService.readSessionTokenUsage?.(setup);
       if (usage && !invocation.isSuperseded()) {
@@ -433,7 +492,7 @@ export class ServerChatHandler {
         JSON.stringify({ requestId, diagnostics }),
       );
       // A history the provider rejects is switched away from, never deleted: the old
-      // session stays in the list. Studio exact-session turns never switch the TUI.
+      // session stays in the list. Explicitly targeted turns never switch the TUI.
       const detail = err instanceof Error ? err.message : 'internal error';
       let protocolRecovery: AgentErrorNotice | null = null;
       if (allowHistoryRecovery && isToolProtocolHistoryError(err)) {
@@ -491,7 +550,7 @@ export class ServerChatHandler {
       publish({
         type: 'run.started',
         requestId,
-        initiator: source.type === 'host_dispatch' ? 'host' : 'client',
+        initiator: source.type === 'host_turn' ? 'host' : 'client',
         ...(request.kind === 'user_message'
           ? { input: { role: 'user', text: request.message } as const }
           : {}),

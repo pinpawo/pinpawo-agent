@@ -72,7 +72,7 @@ workspace、session、路径、URI 或覆盖目标；Host 使用 `studio-uploads
 按 `petId + sessionId` 精确寻址；未知 Pet/session 返回 `404`，绝不回落到 active
 session，也不创建 session。缺少端口时返回 `503`。
 
-- `GET /pet-sessions/snapshot?petId&sessionId`：该 session 的版本化 `AgentSessionSnapshot`。
+- `GET /pet-sessions/snapshot?petId&sessionId`：返回 `{petId, snapshot}`。GET 和 SSE 首帧共用 `PetSessionSnapshot`。最近一次答复属于 Studio 派发时，`reviewDispatchReceipt` 与 `session` 同级。
 - `GET /pet-sessions/events?petId&sessionId`：SSE `agent.session`，首帧
   `session.snapshot.result`，之后只有该 session 的 `AgentServerMessage`；与 `/events`
   共用连接上限，不占用 TUI 的交互连接。

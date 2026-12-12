@@ -39,8 +39,8 @@ export type AgentChannelSetup = {
   registry: CompiledAgentRegistry;
   /** Host-only attribution; never included in Agent invocation/configurable. */
   traceUserId?: string;
-  /** Persist Host provenance synchronously before a fresh native run can pause. */
-  runOrigin?: { kind: 'dispatch' | 'interactive'; bind: (runId: string) => void };
+  /** Called once with the actual native run id, before a fresh execution starts. */
+  beforeRun?: (runId: string) => void;
   interfaceContext?: AgentInterfaceContext;
 };
 

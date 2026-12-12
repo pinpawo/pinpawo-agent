@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { AgentServerMessage } from '@pinpawo/agent-session';
-import { buildReviewSpec, type AgentInvocationHint } from '@pinpawo/pet-agent';
+import { buildOrchestratorRunInput, buildReviewSpec, type AgentInvocationHint } from '@pinpawo/pet-agent';
 
 import {
   createResidentPetHost,
@@ -50,6 +50,7 @@ const review = buildReviewSpec({
 async function createWaitingHost(resolveInvocationContext?: Parameters<typeof createResidentPetHost>[0]['resolveInvocationContext']) {
   const root = await mkdtemp(join(tmpdir(), 'pinpawo-session-port-'));
   const runtimeConfig = buildHostRuntimeConfig(root);
+  const runs = new Map<string, string>();
   const threads = new Map<string, { messages: AIMessage[]; reviewing: boolean }>();
   const turns: string[] = [];
   const promptSnapshots: Array<{ threadId: string; kind: string; sections: readonly { id: string; owner?: string; content: string }[]; hint?: AgentInvocationHint }> = [];
@@ -90,7 +91,7 @@ async function createWaitingHost(resolveInvocationContext?: Parameters<typeof cr
         gates.read = undefined;
         await read;
         return {
-          messages: thread?.messages ?? [],
+          runId: runs.get(threadId), messages: thread?.messages ?? [],
           pendingInterrupt: thread?.reviewing
             ? { interruptId: 'interrupt-1', payload: { kind: 'human_review' as const, reviews: [review] } }
             : null,
@@ -112,6 +113,9 @@ async function createWaitingHost(resolveInvocationContext?: Parameters<typeof cr
       turns.push(`${threadId}:${request.kind}`);
       promptSnapshots.push({ threadId, kind: request.kind, sections: [...(setup.input.context?.systemPromptSections ?? [])], ...(setup.input.context?.hint ? { hint: setup.input.context.hint } : {}) });
       if (request.kind === 'user_message') {
+        const { runId } = buildOrchestratorRunInput(setup.input.messages);
+        setup.beforeRun?.(runId);
+        runs.set(threadId, runId);
         threads.set(threadId, { messages: [new AIMessage('needs approval')], reviewing: true });
         emitEvent({
           type: 'interrupt.requested',
@@ -441,7 +445,7 @@ test('a second answer while the first is resuming is refused as busy, and runs n
 
 test('a snapshot read across the end of a run is read again, so the final reply is not lost', async () => {
   const waiting = await createWaitingHost();
-  const { host, turns, lifecycle, gates } = waiting;
+  const { host, turns, lifecycle, gates, reads } = waiting;
   let finishRun!: () => void;
   gates.resume = new Promise((resolve) => { finishRun = resolve; });
   try {
@@ -453,6 +457,9 @@ test('a snapshot read across the end of a run is read again, so the final reply 
     // from before it; the run settles in between.
     let releaseRead!: () => void;
     gates.read = new Promise((resolve) => { releaseRead = resolve; });
+    const targetThread = turns[0]!.split(':user_message')[0]!;
+    const countReads = () => reads.filter(id => id === targetThread).length;
+    const before = countReads();
     const reading = host.sessions.snapshot(target);
     await new Promise((resolve) => setTimeout(resolve, 0));
     finishRun();
@@ -460,6 +467,9 @@ test('a snapshot read across the end of a run is read again, so the final reply 
     releaseRead();
 
     const snapshot = await reading;
+    // Initial observation, execution summary, then just one new observation
+    // even though both the active run and the receipt changed.
+    assert.equal(countReads() - before, 3);
     assert.equal(snapshot.session.activeRun, null);
     assert.equal(snapshot.session.pendingInterrupt, null);
     assert.ok(JSON.stringify(snapshot.session.timeline).includes('approved'));

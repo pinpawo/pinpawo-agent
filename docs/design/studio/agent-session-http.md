@@ -6,9 +6,9 @@
 host 的 Agent Session listener，与 WebSocket 共用 Pet registry、鉴权、
 协议解析、snapshot、审批校验和 conversation coordinator。Studio Plugin 可通过
 Studio context 的只读 `petSessions` 接口观察指定 Pet Session，显式审批答复通过
-`dispatchReview` 进入 Resident Dispatch。Studio 的 GET 和 SSE 首帧在 `snapshot.session`
-旁提供可选的 `snapshot.reviewDispatchReceipt`；原生 Agent Session HTTP/SSE 和 TUI
-不需要也不接收这项派发信息。接口见
+`dispatchReview` 进入 Resident Dispatch。最近一次答复属于 Studio 派发时，Studio 的 GET 和
+SSE 首帧在 `snapshot.session` 旁提供 `snapshot.reviewDispatchReceipt`。TUI 自己发起的
+运行没有这项派发回执。原生 Agent Session HTTP/SSE 和 TUI 始终只接收原生状态。接口见
 [Studio API](../../reference/api/studio.md#exact-pet-session-observation-and-review)。
 
 ## 接口
@@ -27,7 +27,9 @@ conversation gate；SSE 是多读者，不调用 connect/disconnect。HTTP 请�
 
 运行事件向 TUI 和 SSE 广播；Host peer 的协议响应也广播。GET snapshot 的结果
 只返回调用者。多个审批提交仍由 runtime 的 interrupt id / 当前状态校验决定。
-Host 统一校验和结算，原生恢复仍用图的 Command，不通过改写 checkpoint 或普通消息代替审批。
+Host Session 校验当前暂停和决定并返回原生执行结果。连接 Resident 时，原派发的审批
+由 [Dispatch](dispatch-service.md) 继承运行范围，原子保存回执与归属。独立 TUI
+直接使用 Host Session，无需创建派发。
 
 ## 边界
 

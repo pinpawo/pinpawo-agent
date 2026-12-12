@@ -1,4 +1,3 @@
-import { reviewDispatchBlocksInput } from './host/reviewDispatch';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { compactOrchestratorMessages } from '@pinpawo/pet-agent';
 import type { AgentLlmConfig } from './config/agentConfig';
@@ -24,7 +23,7 @@ import { sendAgentSessionPeerEvent, type ServerPeer } from './wire/peer';
 import type { AgentSessionPeerHandlers } from './wire/messageDispatcher';
 import { SessionAdmission } from './session/sessionAdmission';
 import { SessionCommandQueue } from './session/sessionCommandQueue';
-import { ServerChatHandler, type HostTurnOutcome, type RunReviewTurn } from './agent/serverChatHandler';
+import { ServerChatHandler, type HostTurnOutcome, type InputBlocked, type RunReviewTurn } from './agent/serverChatHandler';
 import type {
   AgentSessionTurnOptions,
   AgentSessionTurnResult,
@@ -50,11 +49,12 @@ export type ServerHandlers = {
    * session and never creates one.
    */
   readSessionHistory: (sessionId: string, query: PetSessionHistoryQuery) => Promise<PetSessionHistoryPage>;
-  readSessionSnapshot: (sessionId: string, timelineLimit?: number) => Promise<AgentSessionSnapshot>;
+  /** One exact read. Null means the active run changed mid-read. Missing sessions throw. */
+  tryReadSessionSnapshot: (sessionId: string, timelineLimit?: number) => Promise<AgentSessionSnapshot | null>;
   /**
    * Answer the current human review of one exact session, in that session's
-   * own thread. Admission, validation and dispatch continuation are the same
-   * as for the active session; the active selection does not change.
+   * own thread with the same admission and validation as the active session.
+   * The active selection does not change.
    */
   resumeSessionInterrupt: (
     peer: ServerPeer,
@@ -63,7 +63,7 @@ export type ServerHandlers = {
     onReceipt: (error?: string) => void,
   ) => Promise<void>;
   /**
-   * Run one Host-initiated turn (a resident dispatch) through the chat
+   * Run one Host-initiated turn through the chat
    * pipeline. With a session id it runs in that session's own thread and
    * throws `session_not_found` once that session is gone; without one it runs
    * in the active session. The caller admits it: no conversation runs
@@ -95,6 +95,7 @@ export type ServerHandlerOptions = {
     options: AgentSessionTurnOptions,
   ) => Promise<AgentSessionTurnResult>;
   runReviewTurn?: RunReviewTurn;
+  inputBlocked?: InputBlocked;
   /** Publish one run event to every observer of the resident Agent Session. */
   publishRuntimeEvent?: (origin: ServerPeer, event: AgentRuntimeEvent) => void;
   /** Optional Host-owned run control used by resident headless inputs. */
@@ -169,6 +170,7 @@ export function createChatHostHandlers(
       && inflightRequests.interruptById(requestId) !== null),
     ...(options.loadContext ? { loadContext: options.loadContext } : {}),
     ...(options.runAgentTurn ? { runAgentTurn: options.runAgentTurn } : {}),
+    inputBlocked: options.inputBlocked,
     ...(options.runReviewTurn ? { runReviewTurn: options.runReviewTurn } : {}),
   });
   const sessionAdmission = new SessionAdmission();
@@ -216,27 +218,27 @@ export function createChatHostHandlers(
     }
   };
 
-  const readExactSessionCheckpoint = async (sessionId: string) => {
+  const exactSessionReader = (sessionId: string) => {
     const requestDeps = runtimeDeps.get();
     const session = tuiSessions.getSession(requestDeps.petId, sessionId);
     if (!session) {
       throw Object.assign(new Error('session not found'), { code: 'session_not_found' });
     }
-    const checkpoint = await readCheckpointAtRun(
-      () => tuiSessions.readSessionCheckpointPoint(requestDeps, session),
-    );
-    return { requestDeps, checkpoint };
+    return { requestDeps, read: () => tuiSessions.readSessionCheckpointPoint(requestDeps, session) };
   };
 
   const readSessionHistory = async (sessionId: string, query: PetSessionHistoryQuery) => {
-    const { checkpoint } = await readExactSessionCheckpoint(sessionId);
+    const checkpoint = await readCheckpointAtRun(exactSessionReader(sessionId).read);
     return readHostTimelinePage(checkpoint.messages,
       Boolean(checkpoint.pendingInterrupt || activeRuns.read(checkpoint.sessionId)), query.before, query.limit);
   };
 
-  const readSessionSnapshot = async (sessionId: string, timelineLimit?: number) => {
-    const { requestDeps, checkpoint } = await readExactSessionCheckpoint(sessionId);
-    const pendingInterrupt = chatHandler.buildPendingInterruptSnapshot(requestDeps, checkpoint.pendingInterrupt);
+  const tryReadSessionSnapshot = async (sessionId: string, timelineLimit?: number) => {
+    const { requestDeps, read } = exactSessionReader(sessionId);
+    const before = activeRuns.read(sessionId);
+    const checkpoint = await read();
+    if (activeRuns.read(sessionId) !== before) return null;
+    const pendingInterrupt = chatHandler.buildPendingInterruptSnapshot(checkpoint.pendingInterrupt);
     return buildHostSessionSnapshot({
       sessionId: checkpoint.sessionId,
       kind: 'chat',
@@ -258,7 +260,6 @@ export function createChatHostHandlers(
       () => tuiSessions.readActiveCheckpointPoint(requestDeps),
     );
     const pendingInterrupt = chatHandler.buildPendingInterruptSnapshot(
-      requestDeps,
       checkpoint.pendingInterrupt,
     );
     // Admission holds the register during validation. If a review is still
@@ -551,7 +552,6 @@ export function createChatHostHandlers(
     const requestDeps = runtimeDeps.get();
     const result = await tuiSessions.resumeSession(requestDeps, sessionId);
     const pendingInterrupt = chatHandler.buildPendingInterruptSnapshot(
-      requestDeps,
       result.pendingInterrupt,
     );
     return {
@@ -670,19 +670,7 @@ export function createChatHostHandlers(
       return admitHumanMessage(
         client,
         message.requestId,
-        async () => {
-          const deps = runtimeDeps.get();
-          const sessionId = tuiSessions.getActiveSessionId(deps.petId);
-          if (reviewDispatchBlocksInput(tuiSessions.getSession(deps.petId, sessionId)?.reviewDispatchReceipt)) {
-            sendAgentSessionPeerEvent(client, {
-              type: 'error',
-              requestId: message.requestId,
-              message: 'Review outcome unknown. Input not sent. Verify the action before continuing; do not resubmit.',
-            });
-            return;
-          }
-          await chatHandler.handleChatRequest(client, message, deps);
-        },
+        () => chatHandler.handleChatRequest(client, message, runtimeDeps.get()),
       );
     },
     onInterruptResume: (client, message) => admitHumanMessage(
@@ -847,7 +835,7 @@ export function createChatHostHandlers(
 
   return {
     peerHandlers,
-    readSessionSnapshot,
+    tryReadSessionSnapshot,
     readSessionHistory,
     resumeSessionInterrupt: async (peer, sessionId, message, onReceipt) => {
       const requestDeps = runtimeDeps.get();

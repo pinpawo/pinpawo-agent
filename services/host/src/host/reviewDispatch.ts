@@ -1,129 +1,212 @@
-import type { AgentRuntimeEvent } from '@pinpawo/agent-session';
-import type { ReviewDispatchReceipt } from './contracts';
-import type { HostTurnOutcome } from '../agent/serverChatHandler';
-import type { TuiSessionRecord } from '../session/tuiSessionRegistry';
+import type { ReviewSettlement } from '../agent/serverChatHandler';
+import { atomicWriteFile } from '../atomicFile';
+import { readTuiSessionFile, type TuiSessionRecord, type TuiSessionState } from '../session/tuiSessionRegistry';
+import { PetSessionReviewRefusedError, type ReviewDispatchReceipt } from './contracts';
+import { snapshotInvocationContext, type InvocationInputContext } from './invocationSystemContext';
+import { copyPetInvocationScope, type PetInvocationScope } from './petInvocationContext';
 
-export function parseReviewDispatchReceipt(value: unknown): ReviewDispatchReceipt | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const { dispatchId, requestId, interruptId, status } = value as Record<string, unknown>;
-  if (Object.keys(value).some(key => !['dispatchId', 'requestId', 'interruptId', 'status'].includes(key))
-    || (dispatchId !== undefined && (typeof dispatchId !== 'string' || !dispatchId.trim()))
-    || typeof requestId !== 'string' || !requestId.trim()
-    || typeof interruptId !== 'string' || !interruptId.trim()
-    || (status !== 'admitted' && status !== 'retryable' && status !== 'unknown' && status !== 'consumed')) return null;
-  return { ...(dispatchId ? { dispatchId } : {}), requestId, interruptId, status };
-}
-
-/** A receipt may suppress an input, but never makes a pause actionable by itself. */
-export function reviewDispatchBlocksInput(
-  receipt: ReviewDispatchReceipt | undefined, interruptId?: string, requestId?: string,
-): boolean {
-  return !!receipt && (receipt.status === 'admitted' || receipt.status === 'unknown'
-    || receipt.requestId === requestId
-    || (receipt.status === 'consumed' && receipt.interruptId === interruptId));
-}
-
-/** Admission and settlement of the same answer. No decisions, responses or new IDs. */
-type ReviewOrigin = Omit<ReviewDispatchReceipt, 'status'> & {
-  resumesDispatchId?: string;
-  runId?: string;
+export type DispatchAttribution = InvocationInputContext & {
+  dispatchId: string;
+  request: string;
+  scope?: PetInvocationScope;
+  sourceMessageId?: string;
 };
 
-export type ReviewReceiptChange = ReviewOrigin & (
-  | { phase: 'admit' }
-  | { phase: 'settle'; enteredRunner: boolean; pendingInterrupt?: { interruptId: string } | null }
-);
+type Binding = { runId: string; interactive: true; dispatch?: never; legacyInterruptId?: never } | {
+  runId?: string;
+  dispatch: DispatchAttribution;
+  /** Only imported records may need an exact pause to identify their first run. */
+  legacyInterruptId?: string;
+};
 
-function statusOf(update: ReviewReceiptChange): ReviewDispatchReceipt['status'] {
-  if (update.phase === 'admit') return 'admitted';
-  if (update.pendingInterrupt === undefined) return 'unknown';
-  const same = update.pendingInterrupt?.interruptId === update.interruptId;
-  // Execution may have had effects even if the checkpoint still shows the old
-  // pause. Only a proven pre-execution failure at that exact pause permits retry.
-  if (!update.enteredRunner) return same ? 'retryable' : 'unknown';
-  return same ? 'unknown' : 'consumed';
+type ReviewRecord = {
+  threadId: string;
+  binding?: Binding;
+  receipt?: ReviewDispatchReceipt;
+};
+
+function record(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid resident review record.');
+  return value as Record<string, unknown>;
 }
 
-/** Apply the Host's execution evidence once, alongside the original Dispatch binding. */
-export function applyReviewDispatch(current: TuiSessionRecord, update: ReviewReceiptChange): TuiSessionRecord {
-  const { requestId, interruptId, dispatchId, resumesDispatchId, runId } = update;
-  const { pendingDispatch: owner, reviewDispatchReceipt: last } = current;
-  if (owner?.dispatchId !== resumesDispatchId || (owner !== undefined) !== (dispatchId !== undefined)
-    || (dispatchId !== undefined && (!dispatchId.trim() || dispatchId === resumesDispatchId))
-    || (owner?.runId !== undefined && owner.runId !== runId)
-    || (owner?.interruptId !== undefined && owner.interruptId !== interruptId)
-    || (current.standaloneRunId !== undefined && current.standaloneRunId !== runId)) {
-    throw new Error('Review no longer belongs to this execution.');
-  }
-  if (update.phase === 'admit') {
-    if (reviewDispatchBlocksInput(last, interruptId, requestId)) throw new Error('Review already submitted.');
-  } else if (last?.status !== 'admitted' || last.requestId !== requestId
-    || last.interruptId !== interruptId || last.dispatchId !== dispatchId) {
-    throw new Error('Review settlement does not match admission.');
-  }
+function id(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('Invalid resident review identity.');
+  return value;
+}
 
-  const status = statusOf(update);
-  const reviewDispatchReceipt = { ...(dispatchId ? { dispatchId } : {}), requestId, interruptId, status };
-  const next = { ...current, reviewDispatchReceipt };
-  // A retry still belongs to the original Dispatch. Only consumption transfers
-  // the binding to the successor pause (or ends it), atomically with the receipt.
-  if (update.phase === 'settle' && status === 'consumed' && owner && dispatchId) {
-    if (update.pendingInterrupt) {
-      next.pendingDispatch = {
-        ...owner, ...(runId ? { runId } : {}), dispatchId, interruptId: update.pendingInterrupt.interruptId,
-      };
-    } else {
-      delete next.pendingDispatch;
+function readDispatch(value: unknown): DispatchAttribution {
+  const raw = record(value);
+  if (typeof raw.request !== 'string') throw new Error('Invalid original Dispatch request.');
+  const scope = raw.scope === undefined ? undefined : copyPetInvocationScope(raw.scope as PetInvocationScope);
+  if (raw.sourceMessageId !== undefined && scope?.namespace !== 'channel') throw new Error('Invalid Dispatch source.');
+  return {
+    dispatchId: id(raw.dispatchId), request: raw.request,
+    ...(scope ? { scope } : {}),
+    ...(raw.sourceMessageId !== undefined ? { sourceMessageId: id(raw.sourceMessageId) } : {}),
+    ...snapshotInvocationContext({
+      ...(raw.systemPromptSections !== undefined ? { systemPromptSections: raw.systemPromptSections } : {}),
+      ...(raw.hint !== undefined ? { hint: raw.hint } : {}),
+    }),
+  };
+}
+
+function readReceipt(value: unknown): ReviewDispatchReceipt {
+  const raw = record(value);
+  const { dispatchId, requestId, interruptId, status } = raw;
+  if (Object.keys(raw).some(key => !['dispatchId', 'requestId', 'interruptId', 'status'].includes(key))
+    || (status !== 'admitted' && status !== 'retryable' && status !== 'unknown' && status !== 'consumed')) {
+    throw new Error('Invalid resident review receipt.');
+  }
+  return {
+    ...(dispatchId !== undefined ? { dispatchId: id(dispatchId) } : {}),
+    requestId: id(requestId), interruptId: id(interruptId),
+    // A new process has no evidence of how far the admitted answer got.
+    status: status === 'admitted' ? 'unknown' : status,
+  };
+}
+
+// One-way import. The next atomic replacement writes only the resident section.
+function importLegacy(raw: Record<string, unknown>, threadId: string) {
+  const { pendingDispatch, standaloneRunId, reviewSubmission, reviewDispatchReceipt } = raw;
+  if ((pendingDispatch !== undefined && standaloneRunId !== undefined)
+    || (reviewSubmission !== undefined && reviewDispatchReceipt !== undefined)) {
+    throw new Error('Conflicting legacy review records.');
+  }
+  const receipt = reviewDispatchReceipt === undefined ? reviewSubmission : reviewDispatchReceipt;
+  let binding;
+  if (pendingDispatch !== undefined) {
+    const owner = record(pendingDispatch);
+    binding = {
+      dispatch: owner,
+      ...(owner.runId !== undefined ? { runId: id(owner.runId) } : {}),
+      ...(owner.interruptId !== undefined ? { legacyInterruptId: id(owner.interruptId) } : {}),
+    };
+  } else if (standaloneRunId !== undefined) binding = { runId: id(standaloneRunId), interactive: true };
+  if (binding || receipt !== undefined) return { threadId, binding, receipt };
+}
+
+/** The resident owns the file envelope. Session sees only its native state. */
+export class ResidentReviewStore {
+  readonly state: TuiSessionState;
+  private readonly records: Record<string, ReviewRecord> = {};
+
+  constructor(private readonly path: string) {
+    const { state, raw } = readTuiSessionFile(path);
+    this.state = state;
+    if (raw === undefined) return;
+    const file = record(raw);
+    if (file.version !== state.version) throw new Error('Cannot verify resident Session version.');
+    const stored = file.studioReviews === undefined ? {} : record(file.studioReviews);
+    const sessions = record(file.sessions ?? {});
+    for (const [sessionId, value] of Object.entries(sessions)) {
+      const session = state.sessions[sessionId];
+      if (!session) throw new Error('Cannot verify resident Session identity.');
+      const legacy = importLegacy(record(value), session.threadId);
+      if (legacy && file.studioReviews !== undefined) throw new Error('Conflicting resident review records.');
+      if (legacy) stored[sessionId] = legacy;
+    }
+    for (const [sessionId, value] of Object.entries(stored)) {
+      const { threadId, binding, receipt } = record(value);
+      if (!state.sessions[sessionId] || threadId !== state.sessions[sessionId].threadId) {
+        throw new Error('Resident review belongs to another thread.');
+      }
+      const restored: ReviewRecord = { threadId };
+      if (binding !== undefined) {
+        const owner = record(binding);
+        const dispatch = owner.dispatch === undefined ? undefined : readDispatch(owner.dispatch);
+        const legacyInterruptId = owner.legacyInterruptId === undefined ? undefined : id(owner.legacyInterruptId);
+        const runId = owner.runId === undefined ? undefined : id(owner.runId);
+        if (dispatch && owner.interactive === undefined && (runId || legacyInterruptId)) {
+          restored.binding = { runId, dispatch, legacyInterruptId };
+        } else if (!dispatch && owner.interactive === true && runId && !legacyInterruptId) {
+          restored.binding = { runId, interactive: true };
+        } else throw new Error('Invalid resident run binding.');
+      }
+      if (receipt !== undefined) restored.receipt = readReceipt(receipt);
+      this.records[sessionId] = restored;
     }
   }
-  return next;
-}
 
-export const uncertainReviewMessage = 'Review outcome unknown. Verify the action before continuing; do not resubmit.';
-
-/** Local to a single validated answer; never carries decisions. */
-export type ReviewAttempt = {
-  admit: () => void;
-  admitted: boolean;
-  enteredRunner: boolean;
-  runId?: string;
-  terminal?: AgentRuntimeEvent;
-};
-
-// The thread gate calls admit exactly once before 202/run.started. Keep the
-// terminal notice until the receipt and successor binding have settled together.
-export async function executeReviewDispatch(origin: ReviewOrigin, handlers: {
-  commit: (change: ReviewReceiptChange) => void;
-  execute: (attempt: ReviewAttempt) => Promise<HostTurnOutcome>;
-  notify: (event: AgentRuntimeEvent) => void;
-}): Promise<HostTurnOutcome> {
-  const attempt: ReviewAttempt = {
-    runId: origin.runId, admitted: false, enteredRunner: false,
-    admit() {
-      handlers.commit({ ...origin, phase: 'admit' });
-      attempt.admitted = true;
-    },
+  save = () => {
+    atomicWriteFile(this.path, JSON.stringify({ ...this.state, studioReviews: this.records }, null, 2));
   };
-  const uncertain = { type: 'error', requestId: origin.requestId, message: uncertainReviewMessage } as const;
-  let result: HostTurnOutcome;
-  try {
-    result = await handlers.execute(attempt);
-  } catch (error) {
-    if (!attempt.admitted) throw error;
-    result = { outcome: 'failed', error };
-    attempt.terminal = uncertain;
+
+  read(sessionId: string): Readonly<ReviewRecord> | undefined {
+    return this.records[sessionId];
   }
-  if (!attempt.admitted) return result;
-  try {
-    handlers.commit({
-      ...origin, phase: 'settle', enteredRunner: attempt.enteredRunner, pendingInterrupt: result.pendingInterrupt,
+
+  blocksInput = (sessionId: string, interruptId?: string, requestId?: string) => {
+    const receipt = this.records[sessionId]?.receipt;
+    return !!receipt && (receipt.status === 'admitted' || receipt.status === 'unknown'
+      || receipt.requestId === requestId
+      || (receipt.status === 'consumed' && receipt.interruptId === interruptId));
+  };
+
+  private write(sessionId: string, next: ReviewRecord) {
+    const previous = this.records[sessionId];
+    this.records[sessionId] = next;
+    try { this.save(); }
+    catch (error) {
+      if (previous) this.records[sessionId] = previous;
+      else delete this.records[sessionId];
+      throw error;
+    }
+  }
+
+  bind(session: TuiSessionRecord, runId: string, dispatch?: DispatchAttribution) {
+    if (this.state.sessions[session.id]?.threadId !== session.threadId || this.blocksInput(session.id)) {
+      throw new Error('Cannot start a run on this Session.');
+    }
+    this.write(session.id, {
+      ...this.read(session.id), threadId: session.threadId,
+      binding: dispatch ? { runId: id(runId), dispatch } : { runId: id(runId), interactive: true },
     });
-  } catch (error) {
-    // Even passive observers must reconcile against the fenced receipt rather
-    // than the completion we could not persist.
-    handlers.notify(uncertain);
-    return { outcome: 'failed', error };
   }
-  if (attempt.terminal) handlers.notify(attempt.terminal);
-  return result;
+
+  finish(sessionId: string, runId: string) {
+    const current = this.records[sessionId];
+    if (current?.binding?.runId !== runId || this.blocksInput(sessionId)) throw new Error('Resident run changed.');
+    this.write(sessionId, { ...current, binding: undefined });
+  }
+
+  /** Compare the validated native facts again inside the synchronous admission write. */
+  admit(session: TuiSessionRecord, answer: {
+    runId: string; requestId: string; interruptId: string; dispatchId?: string; resumesDispatchId?: string;
+  }) {
+    const { runId, requestId, interruptId, dispatchId, resumesDispatchId } = answer;
+    const current = this.records[session.id];
+    const owner = current?.binding;
+    if (!owner || !runId || current.threadId !== session.threadId || this.state.sessions[session.id]?.threadId !== session.threadId
+      || (owner.runId !== undefined && owner.runId !== runId)
+      || (owner.legacyInterruptId !== undefined && owner.legacyInterruptId !== interruptId)
+      || owner.dispatch?.dispatchId !== resumesDispatchId || !!owner.dispatch !== !!dispatchId
+      || (dispatchId !== undefined && (!dispatchId.trim() || dispatchId === resumesDispatchId))
+      || this.blocksInput(session.id, interruptId, requestId)) {
+      throw new PetSessionReviewRefusedError('review_closed', 'Cannot verify ownership of this review.');
+    }
+    const receipt: ReviewDispatchReceipt = {
+      ...(dispatchId ? { dispatchId } : {}), requestId: id(requestId), interruptId: id(interruptId), status: 'admitted',
+    };
+    const binding: Binding = owner.dispatch ? { runId, dispatch: owner.dispatch } : owner;
+    const admitted = { threadId: session.threadId, binding, receipt };
+    this.write(session.id, admitted);
+    // The old owner and the new receipt together retain the continuation link.
+    // A settlement may replace only its own admission, in one file replacement.
+    return (evidence: ReviewSettlement) => {
+      if (this.records[session.id] !== admitted) throw new Error('Review settlement does not match admission.');
+      const status = evidence.consumed ? 'consumed' : evidence.safeToRetry ? 'retryable' : 'unknown';
+      let next: Binding | undefined = binding;
+      if (evidence.consumed) {
+        if (!evidence.pendingInterrupt) next = undefined;
+        else if (owner.dispatch && dispatchId) next = { runId, dispatch: { ...owner.dispatch, dispatchId } };
+      }
+      try {
+        this.write(session.id, { threadId: session.threadId, binding: next, receipt: { ...receipt, status } });
+      } catch (error) {
+        this.records[session.id] = { ...admitted, receipt: { ...receipt, status: 'unknown' } };
+        throw error;
+      }
+    };
+  }
 }

@@ -1,13 +1,8 @@
 import { copyFileSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { AgentInputModality } from '@pinpawo/agent-session';
-import type { ReviewDispatchReceipt } from '../host/contracts';
-import { parseReviewDispatchReceipt } from '../host/reviewDispatch';
 import { atomicWriteFile } from '../atomicFile';
 import { buildTuiChatThreadId } from '../chatInterface';
-import type { PetInvocationScope } from '../host/petInvocationContext';
-import type { AgentInvocationHint, SystemPromptSection } from '@pinpawo/pet-agent';
-import { snapshotInvocationContext } from '../host/invocationSystemContext';
 
 export type TuiSessionRecord = {
   id: string;
@@ -20,29 +15,6 @@ export type TuiSessionRecord = {
   messageCount: number;
   createdAt: string;
   updatedAt: string;
-  /** Positive proof of an interactive root, never inferred from an absent Dispatch. */
-  standaloneRunId?: string;
-  /** Original Dispatch context bound before invoking the native graph. */
-  pendingDispatch?: TuiSessionPendingDispatch;
-  /** Latest Dispatch receipt, stored with its Session for atomic ownership transfer. */
-  reviewDispatchReceipt?: ReviewDispatchReceipt;
-};
-
-/**
- * A dispatch stopped on a review belongs to whoever resumes that review. The
- * session keeps it beside its pending interrupt: resuming the same interrupt
- * continues the Session in the original scope under a new dispatch identity.
- */
-export type TuiSessionPendingDispatch = (
-  | { runId: string; interruptId?: string }
-  | { runId?: never; interruptId: string }
-) & {
-  dispatchId: string;
-  request: string;
-  scope?: PetInvocationScope;
-  sourceMessageId?: string;
-  systemPromptSections?: readonly SystemPromptSection[];
-  hint?: AgentInvocationHint;
 };
 
 export type TuiSessionState = {
@@ -70,20 +42,21 @@ export function createEmptyTuiSessionState(): TuiSessionState {
  * whole (bad JSON, another version, dropped records) is copied aside before
  * the empty or partial state can be saved over it.
  */
-export function loadTuiSessionState(
-  filePath: string,
-): TuiSessionState {
+export function readTuiSessionFile(filePath: string): { state: TuiSessionState; raw?: unknown } {
   let raw: string;
   try {
     raw = readFileSync(filePath, 'utf-8');
   } catch (error) {
-    if (isMissingFile(error)) return createEmptyTuiSessionState();
+    if (isMissingFile(error)) return { state: createEmptyTuiSessionState() };
     throw error;
   }
+  let value: unknown;
   let parsed: ParsedTuiSessionState;
   try {
-    parsed = parseTuiSessionState(JSON.parse(raw) as unknown);
+    value = JSON.parse(raw);
+    parsed = parseTuiSessionState(value);
   } catch {
+    value = null;
     parsed = { state: createEmptyTuiSessionState(), complete: false };
   }
   if (!parsed.complete) {
@@ -91,7 +64,11 @@ export function loadTuiSessionState(
     copyFileSync(filePath, backupPath);
     console.warn(`[chat-host] TUI session registry ${filePath} was not fully readable; kept the original at ${backupPath}`);
   }
-  return parsed.state;
+  return { state: parsed.state, raw: value };
+}
+
+export function loadTuiSessionState(filePath: string): TuiSessionState {
+  return readTuiSessionFile(filePath).state;
 }
 
 export function saveTuiSessionState(
@@ -118,8 +95,8 @@ export function allocatePetSessionId(petId: string): string {
   return `${petId}:${randomUUID().slice(0, 8)}`;
 }
 
-/** Register a reserved dispatch session without changing the TUI selection. */
-export function ensureDispatchSession(state: TuiSessionState, petId: string,
+/** Register a reserved session without changing the TUI selection. */
+export function ensureReservedSession(state: TuiSessionState, petId: string,
   sessionId: string, defaultModelProfileId: string, create = false): TuiSessionRecord {
   const existing = state.sessions[sessionId];
   if (existing) {
@@ -260,19 +237,6 @@ export function updateTuiSessionModelProfile(
   return next;
 }
 
-export function setTuiSessionPendingDispatch(
-  state: TuiSessionState,
-  sessionId: string,
-  pendingDispatch: TuiSessionPendingDispatch | null,
-) {
-  const record = state.sessions[sessionId];
-  if (!record) return null;
-  const { pendingDispatch: _previous, standaloneRunId: _standalone, ...rest } = record;
-  const next: TuiSessionRecord = pendingDispatch ? { ...rest, pendingDispatch } : rest;
-  state.sessions[sessionId] = next;
-  return next;
-}
-
 type ParsedTuiSessionState = {
   state: TuiSessionState;
   /** False when anything in the file was not understood and was left out. */
@@ -304,9 +268,7 @@ function parseTuiSessionState(value: unknown): ParsedTuiSessionState {
   for (const [sessionId, rawSession] of Object.entries(sessions ?? {})) {
     const parsed = parseSessionRecord(sessionId, rawSession);
     if (parsed) state.sessions[parsed.id] = parsed;
-    // A dropped pendingDispatch loses the dispatch identity just as a dropped record would.
-    const droppedPendingDispatch = readRecord(rawSession)?.pendingDispatch !== undefined && !parsed?.pendingDispatch;
-    if (!parsed || droppedPendingDispatch) complete = false;
+    else complete = false;
   }
   for (const [petId, activeId] of Object.entries(state.activeSessionIds)) {
     if (!state.sessions[activeId] || state.sessions[activeId]?.petId !== petId) {
@@ -329,18 +291,6 @@ function parseSessionRecord(id: string, value: unknown): TuiSessionRecord | null
   const messageCount = readNonNegativeInteger(record.messageCount);
   const createdAt = readString(record.createdAt);
   const updatedAt = readString(record.updatedAt);
-  const pendingDispatch = record.standaloneRunId === undefined ? readPendingDispatch(record.pendingDispatch) : null;
-  const standaloneRunId = readString(record.standaloneRunId);
-  // Never let an invalid or contradictory Dispatch record become standalone.
-  const standalone = record.pendingDispatch === undefined && standaloneRunId ? { standaloneRunId } : {};
-  // One-way import of the earlier draft's receipt, never two authorities.
-  if (record.reviewDispatchReceipt !== undefined && record.reviewSubmission !== undefined) return null;
-  const stored = record.reviewDispatchReceipt === undefined ? record.reviewSubmission : record.reviewDispatchReceipt;
-  const reviewDispatchReceipt = stored === undefined ? undefined : parseReviewDispatchReceipt(stored);
-  // Never drop a malformed fence and silently reopen a review.
-  if (reviewDispatchReceipt === null) return null;
-  // A restart cannot tell how far an admitted resume got.
-  if (reviewDispatchReceipt?.status === 'admitted') reviewDispatchReceipt.status = 'unknown';
   if (
     !recordId
     || recordId !== id
@@ -368,41 +318,6 @@ function parseSessionRecord(id: string, value: unknown): TuiSessionRecord | null
     messageCount,
     createdAt,
     updatedAt,
-    ...(pendingDispatch ? { pendingDispatch } : standalone),
-    ...(reviewDispatchReceipt ? { reviewDispatchReceipt } : {}),
-  };
-}
-
-function readPendingDispatch(value: unknown): TuiSessionPendingDispatch | null {
-  const record = readRecord(value);
-  if (!record) return null;
-  const runId = readString(record.runId);
-  const interruptId = readString(record.interruptId);
-  const dispatchId = readString(record.dispatchId);
-  const request = readString(record.request);
-  const scope = record.scope === undefined ? undefined : readRecord(record.scope);
-  const namespace = readString(scope?.namespace);
-  const scopeId = readString(scope?.id);
-  if ((!runId && !interruptId) || (record.runId !== undefined && !runId)
-    || (record.interruptId !== undefined && !interruptId) || !dispatchId || request === null || scope === null
-    || (scope && (!namespace || !scopeId))) {
-    return null;
-  }
-  const sourceMessageId = namespace === 'channel' ? readString(record.sourceMessageId) : null;
-  let invocationContext;
-  try {
-    invocationContext = snapshotInvocationContext({
-      ...(record.systemPromptSections !== undefined ? { systemPromptSections: record.systemPromptSections } : {}),
-      ...(record.hint !== undefined ? { hint: record.hint } : {}),
-    });
-  } catch { return null; }
-  return {
-    ...(runId ? { runId, ...(interruptId ? { interruptId } : {}) } : { interruptId: interruptId! }),
-    dispatchId,
-    request,
-    ...(namespace && scopeId ? { scope: { namespace, id: scopeId } } : {}),
-    ...(sourceMessageId ? { sourceMessageId } : {}),
-    ...invocationContext,
   };
 }
 

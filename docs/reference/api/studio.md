@@ -3,9 +3,12 @@
 > Status: current contract. The public API is exported by
 > [`@pinpawo/studio-core`](../../../packages/studio/src/index.ts).
 
-Studio is a small one-way dispatch and Plugin-event substrate. It receives only
-Pet registration metadata and `PetDispatchPort`; it does not receive Agent
-Session, checkpoint, Capability inventory, or private actor data.
+Studio builds on Host to run Pet Agent. Studio uses the resident adapter's
+`PetDispatchPort` for work and an optional read-only `PetSessionPort` for
+observation. Studio owns Dispatch attribution and receipts. Host validates
+review answers and runs Pet Agent through the same execution gate used by
+the native TUI. These ports expose no checkpoint access, Capability inventory,
+or private actor data.
 
 ```ts
 type StudioPetRegistration = {
@@ -32,15 +35,17 @@ type StudioDispatchRequest = {
 };
 ```
 
-The ordinary `POST /dispatch` input omits `session` and `scope`; unknown targeting fields are
-rejected. They are trusted Plugin-to-Host fields, not client metadata.
+Ordinary `POST /dispatch` rejects client-supplied `session` and `scope`.
+Direct Pet input runs in the Session active when execution starts. It belongs
+to a Studio Dispatch without Channel scope. An explicit review resumes the
+same native run in that Session. Read the reply in `snapshot.session.timeline`.
+No Channel reply is sent.
 
 `Studio.dispatch()` validates the live Pet, allocates a `dispatchId`, and
 returns an admission receipt after the resident dispatch port accepts the input.
 The receipt has no completion, execution status, output, error, or cancellation
-handle. Queueing and the dispatch gate belong to the resident runtime; execution
-is observed through Agent Session events, checkpoints, or Plugin-owned domain
-state rather than a Studio result.
+handle. The resident queues ordinary work. Observe execution through Session
+events and snapshots or through Plugin-owned domain state.
 
 After admission, Studio publishes a live `dispatch.accepted` event with the
 `dispatchId`, target `petId`, request text, and producer name. This is an
@@ -121,7 +126,7 @@ actions; a historical reminder is not proof that a review is still pending.
 
 Observing holds no interactive connection and never changes the active session.
 The review form accepts only a human-review answer; it runs through the same
-admission, checkpoint validation and dispatch continuation as a TUI answer, in
+admission, native review validation and Dispatch continuation as a connected TUI answer, in
 the addressed session's own thread. A stale or invalid decision, unverified
 Dispatch ownership, a standalone interactive pause, or a busy Pet can be refused
 before admission with `409 { error }`. HTTP and SSE can arrive in either order.
@@ -135,11 +140,14 @@ is a **sibling** of the unmodified Agent Session. It appears only on this
 observation port, not on live deltas, generic Agent Session HTTP, or TUI
 snapshots. No extra request or event is needed to join it to the current pause.
 
-`snapshot.reviewDispatchReceipt` projects the latest review execution as
-`{ dispatchId?, requestId, interruptId, status }`. Use the receipt's request ID,
-not the SSE snapshot frame's request ID. The Dispatch ID is the answer
-Dispatch, not its suspended predecessor. Standalone interactive answers and
-imported records without an ID omit it. No choices are stored.
+`snapshot.reviewDispatchReceipt` has the wire shape
+`{ dispatchId?, requestId, interruptId, status }`. The current resident exposes
+this field only when the latest answer has its own Dispatch ID. This includes
+a TUI answer to a Studio-owned run. For a TUI-originated run, the resident
+keeps duplicate protection internal and omits the entire receipt. Older
+senders may omit `dispatchId` within a receipt. Match the answer using the
+receipt's request ID. The SSE snapshot frame has its own request ID.
+The receipt never stores choices.
 
 Match the exact Pet, Session, request and interrupt. `admitted` means wait;
 `retryable` permits a fresh human decision with a new request ID only at the
@@ -151,11 +159,15 @@ when a receipt is missing or belongs to another request.
 See the [Dispatch and Studio Event diagrams](../../design/studio/dispatch-service.md)
 for ID ownership, repeated pauses and recovery rules.
 
-The Host checks for a change of run or receipt during a checkpoint read.
-If a resume started and settled entirely during the read, it re-reads rather
-than pairing a stale pause with the new receipt. Persistent churn fails the
-observation instead of returning that inconsistent pair. Transient tool `raw` payloads are live
-only; a reconnect rebuilds from the checkpoint snapshot.
+The resident checks the native run and the stored binding and receipt together.
+If any changes during the read, the observer retries the whole snapshot, up to
+five attempts. Persistent changes fail the observation. The internal retry signal
+never appears on the wire. Transient tool `raw` payloads are live only.
+
+The resident commits the answer receipt and its predecessor together before
+acknowledging admission. It commits the outcome and successor binding together
+before publishing completion. On restart, an unsettled admission becomes
+`unknown` even if the original pause has disappeared. No decision is replayed.
 
 ## Channel messages and addressing
 

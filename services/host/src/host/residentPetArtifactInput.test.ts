@@ -81,7 +81,7 @@ async function fixture(store?: ArtifactStore) {
   resident.dispatch.onDispatchLifecycle(event => events.push(event));
   const setProfiles = async (targetProfile: string, activeProfile: string) => {
     const active = context.sessions.getActiveSession('images');
-    const target = context.sessions.ensureDispatchSession('images', targetId, true);
+    const target = context.sessions.ensureReservedSession('images', targetId, true);
     await context.sessions.resumeSession(context.runtimeDeps.get(), targetId);
     context.sessions.selectModelProfile('images', targetId, targetProfile);
     await context.sessions.resumeSession(context.runtimeDeps.get(), active.id);
@@ -161,7 +161,7 @@ test('an existing pending review blocks artifact loading before the model is inv
     h.resident.dispatch.onDispatchLifecycle(event => {
       if (event.state === 'running') {
         h.reviews.add(target.threadId);
-        h.context.sessions.setPendingDispatch(targetId, { dispatchId: 'original', request: 'other', interruptId: 'image-review' });
+        h.context.reviews.bind(target, 'original-run', { dispatchId: 'original', request: 'other' });
       }
     });
     await h.resident.dispatch.dispatch({ request: '', attachments: [{ uri: ref.uri }], session: { id: targetId } });
@@ -169,8 +169,8 @@ test('an existing pending review blocks artifact loading before the model is inv
     assert.equal(fetches, 0);
     assert.equal(h.modelInputs.length, 0);
     assert.equal(h.events.some(event => event.state === 'waiting'), false);
-    assert.deepEqual(h.context.sessions.getSession('images', targetId)?.pendingDispatch,
-      { dispatchId: 'original', request: 'other', interruptId: 'image-review' });
+    assert.deepEqual(h.context.reviews.read(targetId)?.binding,
+      { runId: 'original-run', dispatch: { dispatchId: 'original', request: 'other' } });
   } finally { await h.close(); }
 });
 

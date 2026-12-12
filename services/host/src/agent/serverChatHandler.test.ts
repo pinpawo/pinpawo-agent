@@ -339,7 +339,6 @@ test('run interrupt during a review resume neither supersedes nor resolves it', 
     graphService: {} as never,
     tuiSessions: {
       getSession: () => ({ id: 'sess-active' }),
-      commitReviewDispatch: () => {},
       getActiveSession: () => ({ id: 'sess-active', threadId: 'thread-x' }),
       peekActiveSessionId: () => 'sess-active',
       getChatThreadId: () => 'thread-x',
@@ -398,7 +397,6 @@ test('run interrupt re-announces a review that became pending before the client 
     graphService: {} as never,
     tuiSessions: {
       getSession: () => ({ id: 'sess-active' }),
-      commitReviewDispatch: () => {},
       getActiveSession: () => ({ id: 'sess-active', threadId: 'thread-x' }),
       peekActiveSessionId: () => 'sess-active',
       getChatThreadId: () => 'thread-x',
@@ -797,7 +795,7 @@ test('buildPendingInterruptSnapshot projects the active checkpoint interrupt', (
       sendControl: () => {},
     }),
   });
-  assert.deepEqual(handler.buildPendingInterruptSnapshot({ petId: 'pet-1' } as never, {
+  assert.deepEqual(handler.buildPendingInterruptSnapshot({
     sessionId: 'sess-active',
     interruptId: 'interrupt-1',
     payload: { kind: 'human_review', reviews: [review] },

@@ -1,14 +1,10 @@
-import type { PendingInterruptProjection } from '@pinpawo/agent-session';
-import { reviewDispatchBlocksInput } from './reviewDispatch';
 import { parseDeliverables } from '@pinpawo/agent-contracts';
 import { randomUUID } from 'node:crypto';
-import { copyPetInvocationScope, withPetInvocationContext } from './petInvocationContext';
-import { snapshotInvocationContext, withInvocationContext } from './invocationSystemContext';
+import { copyPetInvocationScope } from './petInvocationContext';
+import { snapshotInvocationContext } from './invocationSystemContext';
 import { AsyncLocalStorageProviderSingleton } from '@langchain/core/singletons';
 
-import type { AgentChannelSetup } from '../agent/agentChannel';
-import { projectPendingInterrupt } from '../conversation/pendingInterruptProjection';
-import { PetSessionNotFoundError, PetSessionReviewRefusedError, PetDispatchRefusedError, readPetDispatchMessage, type PetDispatchQueueEntry, type PetDispatchRequest, type ResidentPet } from './contracts';
+import { PetSessionNotFoundError, PetSessionReviewRefusedError, PetDispatchRefusedError, type PetDispatchQueueEntry, type PetDispatchRequest, type ResidentPet } from './contracts';
 import {
   readResidentPetRuntimeContext,
   type ResidentPetRuntime,
@@ -27,11 +23,10 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
   const context = readResidentPetRuntimeContext(runtime);
   const {
     coordinator,
-    runtimeDeps,
-    graphService,
-    runAgentTurn,
+    reviews,
+    dispatchRunner,
+    isReady,
     resolveInvocationContext,
-    loadContext,
     sessions,
     localHandlers,
     hostPeer,
@@ -78,45 +73,19 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
     const target = session
       ? replacement
         ? sessions.getSession(petId, session.id)
-        : sessions.ensureDispatchSession(petId, session.id, session.create === true)
+        : sessions.ensureReservedSession(petId, session.id, session.create === true)
       : undefined;
     if (replacement && !target) throw new PetDispatchRefusedError('The target Session does not exist.');
     const publishLifecycle: typeof publishDispatchLifecycle = (event) => publishDispatchLifecycle({
       ...event, ...(origin ? { origin: copyPetInvocationScope(origin) } : {}), ...(scope ? { scope: copyPetInvocationScope(scope) } : {}),
       ...(target ? { sessionId: target.id } : {}),
     });
-    const readTargetSetup = async () => sessions.buildSessionSetup(runtimeDeps.get(), await loadContext(petId), target!.id);
     const attribution = {
       dispatchId, request, ...(scope ? { scope } : {}),
       ...(origin?.namespace === 'channel' ? { sourceMessageId: origin.id } : {}),
       ...invocationContext,
     };
     let binding: { sessionId: string; runId: string } | undefined;
-    const bind = (threadId: string | undefined, runId: string) => {
-      const session = target ?? sessions.findSessionByThread(petId, threadId);
-      if (!session || session.threadId !== threadId || !runId) throw new Error('Dispatch has no matching Session run.');
-      sessions.setPendingDispatch(session.id, { ...attribution, runId });
-      binding = { sessionId: session.id, runId };
-    };
-    const suspend = (threadId: string | undefined, pending: PendingInterruptProjection) => {
-      const session = target ?? sessions.findSessionByThread(petId, threadId);
-      if (!session) throw new Error('A waiting dispatch has no session to resume from.');
-      // A crash before this optional refinement still leaves the exact native
-      // run bound. An adapter without a native binding must supply a precise pause.
-      try {
-        sessions.setPendingDispatch(session.id, {
-          ...attribution, ...(binding ? { runId: binding.runId } : {}), interruptId: pending.interruptId,
-        });
-      } catch (error) {
-        // A failed refinement must not suppress the Channel's review reminder
-        // when the durable binding already identifies this exact run.
-        const saved = sessions.getSession(petId, session.id)?.pendingDispatch;
-        if (!binding || binding.sessionId !== session.id || saved?.runId !== binding.runId
-          || saved.dispatchId !== dispatchId || saved.interruptId !== undefined) throw error;
-        console.warn('[resident-pet] Review pause could not be saved; retaining the original run binding.');
-      }
-    };
-
     let executingRequestId: string | undefined;
     let stopRequested = false;
     let executionEnded = false;
@@ -145,7 +114,6 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
         }
         // The run belongs to its target; a legacy dispatch runs in the active session.
         const opened = target ? openSessionPeer(target.id) : null;
-        const execution: { setup?: AgentChannelSetup } = {};
         const reportFailure = (failure: unknown) => publishLifecycle({
           dispatchId,
           request,
@@ -165,36 +133,19 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
             requestId,
             message: request,
             ...(artifactReferences.length ? { artifactReferences } : {}),
-            runAgentTurn: (turn) => withPetInvocationContext(
-              { petId, dispatchId, scope, sessionId: target?.id },
-              async () => {
-                execution.setup = turn.setup;
-                return runAgentTurn({
-                  ...turn,
-                  setup: {
-                    ...withInvocationContext(turn.setup, invocationContext),
-                    runOrigin: { kind: 'dispatch', bind: runId => bind(turn.setup.input.threadId, runId) },
-                  },
-                  emitEvent: (event) => {
-                    // Dispatch observers follow the conversation whichever session is on screen.
-                    const message = readPetDispatchMessage(event);
-                    if (message) publishLifecycle({ dispatchId, request, requestId, state: 'message', message });
-                    turn.emitEvent(event);
-                  },
-                });
-              },
-            ),
+            runAgentTurn: dispatchRunner(attribution, target?.id,
+              message => publishLifecycle({ dispatchId, request, requestId, state: 'message', message }),
+              (sessionId, runId) => { binding = { sessionId, runId }; }),
           }, target?.id);
           executionEnded = true;
           const { outcome, error, pendingInterrupt, reply } = result;
-          if (binding && pendingInterrupt === null) sessions.setPendingDispatch(binding.sessionId, null);
+          if (binding && pendingInterrupt === null) reviews.finish(binding.sessionId, binding.runId);
           if (outcome === 'completed') {
             publishLifecycle({ dispatchId, request, requestId, state: 'completed', reply });
             return;
           }
           if (outcome === 'waiting') {
-            // The Session's result already names the review that holds this turn.
-            suspend(execution.setup?.input.threadId, pendingInterrupt);
+            if (!binding) throw new Error('A fresh input cannot claim an existing review.');
             publishLifecycle({ dispatchId, request, requestId, state: 'waiting', pendingInterrupt });
             return;
           }
@@ -202,22 +153,18 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
             publishLifecycle({ dispatchId, request, requestId, state: 'interrupted' });
             return;
           }
-          if (stopRequested && result.settlementFailed && execution.setup) {
-            // Retry an unconfirmed graph read, not an already-settled turn
-            // whose Dispatch metadata could not be saved.
-            const setup = execution.setup;
+          if (stopRequested && result.confirmStop) {
+            const confirm = result.confirmStop;
             confirmFailedStop = async () => {
-              const pending = await graphService.settleAbortedRun(setup);
+              const pendingInterrupt = await confirm();
               confirmFailedStop = undefined;
-              if (pending) {
-                try {
-                  const pendingInterrupt = projectPendingInterrupt(pending);
-                  suspend(setup.input.threadId, pendingInterrupt);
-                  publishLifecycle({ dispatchId, request, requestId, state: 'waiting', pendingInterrupt });
-                } catch (failure) {
-                  reportFailure(failure);
-                }
+              if (pendingInterrupt && binding) {
+                publishLifecycle({ dispatchId, request, requestId, state: 'waiting', pendingInterrupt });
               } else {
+                if (binding && !pendingInterrupt) {
+                  try { reviews.finish(binding.sessionId, binding.runId); }
+                  catch (failure) { return reportFailure(failure); }
+                }
                 reportFailure(error);
               }
             };
@@ -240,13 +187,11 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
       ...(scope ? { scope: copyPetInvocationScope(scope) } : {}),
     };
     const onAdmitted = () => publishLifecycle({ dispatchId, request, state: 'queued' });
-    const isTargetReady = async () => !reviewDispatchBlocksInput(sessions.getSession(petId, target!.id)?.reviewDispatchReceipt)
-      && !(await graphService.readThreadState(await readTargetSetup())).pendingInterrupt;
     const onSuperseded = () => publishLifecycle({ dispatchId, request, state: 'superseded' });
     if (delivery === 'idle-only') {
       const admitted = await coordinator.submitDispatchIfIdle(run, {
         signal, observation, onAdmitted, stop, confirmStop,
-        ready: async () => !!sessions.getSession(petId, target!.id) && await isTargetReady(),
+        ready: () => isReady(target!.id),
       });
       if (!admitted) throw new PetDispatchRefusedError();
       return { stop: 'not_requested' };
@@ -255,7 +200,7 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
       // A vanished target is not held by a review. Admit it so the run fails
       // through its own failed lifecycle instead of parking forever.
       // Read failures propagate: the Coordinator keeps this work queued.
-      return !sessions.getSession(petId, target.id) || await isTargetReady();
+      return !sessions.getSession(petId, target.id) || await isReady(target.id);
     } : undefined;
     if (replacement) {
       const matches = (item: PetDispatchQueueEntry) => item.sessionId === target!.id &&

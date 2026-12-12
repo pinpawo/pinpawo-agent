@@ -20,7 +20,7 @@ import {
   type StudioPluginContext,
 } from '@pinpawo/studio-core';
 import { readWireAuthToken } from 'pinpawo/wire';
-import { parseArtifactUri, parseHumanReviewResponse, type HumanReviewResponse } from '@pinpawo/agent-contracts';
+import { isJsonObject, parseArtifactUri } from '@pinpawo/agent-contracts';
 import { buildHostRuntimeConfig, createHostArtifactStore, MAX_ARTIFACT_BYTES, type ArtifactStore } from 'pinpawo/host-runtime';
 
 import {
@@ -235,31 +235,6 @@ function readSessionReadOptions(context: StudioHttpContext): { timelineLimit?: n
   const timelineLimit = /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
   if (!Number.isSafeInteger(timelineLimit)) throw new HttpRequestError(400, 'timelineLimit must be a positive integer.');
   return { timelineLimit };
-}
-
-/** Only a review answer is accepted; any other Agent Session command is refused. */
-function parseSessionReviewBody(value: unknown) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const body = value as Record<string, unknown>;
-  const allowed = ['petId', 'sessionId', 'requestId', 'interruptId', 'value'];
-  if (Object.keys(body).some((key) => !allowed.includes(key))) return null;
-  const fields = ['petId', 'sessionId', 'requestId', 'interruptId'] as const;
-  if (fields.some((field) => typeof body[field] !== 'string' || !(body[field] as string).trim())) return null;
-  const answer = body.value;
-  if (!answer || typeof answer !== 'object' || Array.isArray(answer)) return null;
-  const record = answer as Record<string, unknown>;
-  if (Object.keys(record).length !== 1 || !Array.isArray(record.decisions) || !record.decisions.length) return null;
-  const decisions = record.decisions.map(parseHumanReviewResponse);
-  if (decisions.some((decision) => decision === null)) return null;
-  return {
-    petId: (body.petId as string).trim(),
-    sessionId: (body.sessionId as string).trim(),
-    request: {
-      requestId: body.requestId as string,
-      interruptId: body.interruptId as string,
-      value: { decisions: decisions as HumanReviewResponse[] },
-    },
-  };
 }
 
 function readSessionAccessError(error: unknown): HttpRequestError {
@@ -609,10 +584,22 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
     });
     app.all('/artifacts/upload', (requestContext) => methodNotAllowed(requestContext, ['POST']));
 
-    app.post('/dispatch', async (requestContext) => {
-      const parsed = parseStudioDispatchRequest(await readJsonBody(requestContext));
+    // One wire parser and admission path. Never route by text or metadata.
+    const submitDispatch = async (requestContext: StudioHttpContext, body: unknown) => {
+      const parsed = parseStudioDispatchRequest(body);
       if (!parsed) throw new HttpRequestError(400, 'Invalid Studio dispatch request.');
       if (!context) throw new HttpRequestError(503, 'Studio HTTP Plugin is not running.');
+      if ('kind' in parsed) {
+        if (!context.dispatchReview) throw new HttpRequestError(503, 'Session review is unavailable.');
+        const { kind: _kind, petId, sessionId, ...answer } = parsed;
+        try {
+          await context.dispatchReview(petId, sessionId, answer);
+        } catch (error) {
+          throw readSessionAccessError(error);
+        }
+        // Acknowledges admission only. Observe the target Session for the outcome.
+        return requestContext.json({ requestId: answer.requestId }, 202);
+      }
       try {
         const receipt = await context.dispatch(parsed);
         return requestContext.json({
@@ -626,8 +613,17 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
           error instanceof Error ? error.message : String(error),
         );
       }
-    });
+    };
+    app.post('/dispatch', async (c) => submitDispatch(c, await readJsonBody(c)));
     app.all('/dispatch', (requestContext) => methodNotAllowed(requestContext, ['POST']));
+
+    // Older Studio Apps omit the discriminant. This alias accepts only that shape.
+    app.post('/pet-sessions/review', async (c) => {
+      const body = await readJsonBody(c);
+      if (!isJsonObject(body) || 'kind' in body) throw new HttpRequestError(400, 'Invalid review answer.');
+      return submitDispatch(c, { ...body, kind: 'review' });
+    });
+    app.all('/pet-sessions/review', (requestContext) => methodNotAllowed(requestContext, ['POST']));
 
     // Bearer-authorized operator observation of the existing global dispatch domain.
     // Runtime entries contain identities only, never private request/model content.
@@ -876,23 +872,6 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
       return response;
     });
     app.all('/pet-sessions/events', (requestContext) => methodNotAllowed(requestContext, ['GET']));
-
-    // The one write: answer the session's current review. 202 means the Host
-    // took the answer, not that it applied; the outcome arrives on the
-    // session's events under the same requestId.
-    app.post('/pet-sessions/review', async (requestContext) => {
-      const dispatchReview = context?.dispatchReview;
-      if (!dispatchReview) throw new HttpRequestError(503, 'Session review is unavailable.');
-      const parsed = parseSessionReviewBody(await readJsonBody(requestContext));
-      if (!parsed) throw new HttpRequestError(400, 'Expected a review answer for one Pet session.');
-      try {
-        await dispatchReview(parsed.petId, parsed.sessionId, parsed.request);
-      } catch (error) {
-        throw readSessionAccessError(error);
-      }
-      return requestContext.json({ requestId: parsed.request.requestId }, 202);
-    });
-    app.all('/pet-sessions/review', (requestContext) => methodNotAllowed(requestContext, ['POST']));
 
     // Client management. Keys are returned only when created.
     const clients = () => {

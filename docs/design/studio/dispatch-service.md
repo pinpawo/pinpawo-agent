@@ -6,7 +6,7 @@
 
 ## 一、谁做决定，谁发通知
 
-`dispatch` 是把工作交给一个 Pet 的动作。Studio Event 是“发生过什么”的通知。**Studio 对 Pet Agent 的写操作由 Resident Dispatch 统一接收。** 普通输入进队列，定向打断按目标处理，审批答复不进普通队列。三种操作不是三条任意调用图的通道，也不要求使用同一个 HTTP 地址。Session 负责读取、校验和原生恢复。事件只通知，不回放执行。
+`dispatch` 是把工作交给一个 Pet 的动作。Studio Event 是“发生过什么”的通知。**Studio 对 Pet Agent 的写操作由 Resident Dispatch 统一接收。** 普通输入进队列，定向打断按目标处理，审批答复不进普通队列。消息和审批共用 `POST /dispatch`，不把审批决定变成普通任务。定向打断仍是可信内部操作。Session 负责读取、校验和原生恢复。事件只通知，不回放执行。
 
 ```mermaid
 flowchart TB
@@ -15,9 +15,9 @@ flowchart TB
     H -->|选择派发| P["Channel 插件"]
     A["Scheduler / Trigger"] -->|inputs.run| P
     P -->|Session 与 scope| S["Studio.dispatch"]
-    W["POST /dispatch"] -->|无 Channel scope| S
+    W["POST /dispatch"] -->|普通输入，无 Channel scope| S
     S -->|输入或定向打断| R["Resident Dispatch"]
-    U["POST /pet-sessions/review"] -->|dispatchReview| R
+    W -->|kind: review，原派发范围| R
     S -->|dispatch.accepted| B
     R -->|可执行的工作| G["Host Session 与 Agent 图"]
     G -->|执行结果与公开消息| R
@@ -31,8 +31,8 @@ flowchart TB
 
 - **用户消息**先写入 Channel。在线 Pet Head 订阅本 Channel 的新消息，可忽略、直接回复或派发。Channel 插件核对成员，复用或预留该 Pet 的 Session。没有既有绑定时，Head 路径用 `idle-only`；有绑定时，按该绑定派发。不是每条消息都会产生 Dispatch。
 - **定时和触发任务**通过 Channel 的 `inputs.run` 进入相同的派发路径。来源是自动化记录，不一定有原始用户消息；不要人为补一个 `sourceMessageId`。
-- **直接 HTTP 派发**仅接受 `petId`、`request` 和可选的 `metadata`、`idempotencyKey`。不能指定 Session、scope、origin、附件或 delivery。没有显式目标时沿用活动 Session；不能据此推断派发属于某个 Channel。`metadata` 只在 Studio 回执回显，不是给模型的指令。
-- **审批答复**是给已有暂停点的结构化决定，不是第四种普通派发。只有匹配到派发来源时，Host 才为这次恢复生成一段新的 Dispatch 记录。
+- **普通 HTTP 输入**仅接受 `petId`、`request` 和可选的 `metadata`、`idempotencyKey`。不能指定 Session、scope、origin、附件或 delivery。没有显式目标时沿用活动 Session；不能据此推断派发属于某个 Channel。`metadata` 只在 Studio 回执回显，不是给模型的指令。
+- **审批答复**也走 `POST /dispatch`，显式指定 `kind: "review"` 和目标 Session。普通消息和附件、metadata 不能替代结构化决定。只有匹配到派发来源时，Host 才为这次恢复生成一段新的 Dispatch 记录。
 
 ## 二、用哪个 ID 关联
 
@@ -106,7 +106,7 @@ sequenceDiagram
     H->>H: 补记 I1
     H-->>B: dispatch.waiting(D1, Q1, I1)
     U->>H: 读 S 的快照，得到 I1 与问题列表
-    U->>H: POST /pet-sessions/review(S, Q2, I1, decisions)
+    U->>H: POST /dispatch(review, S, Q2, I1, decisions)
     H->>H: 独占 Pet 执行槽，核对 R1、I1、派发归属和决定
     H-->>B: dispatch.running(D2, Q2, resumesDispatchId=D1)
     H->>H: 保存 admitted(Q2, I1)
@@ -118,7 +118,7 @@ sequenceDiagram
     H->>H: 保存 consumed(Q2, I1)
     H-->>U: interrupt.requested(Q2, I2)
     U->>H: 刷新快照，用户对 I2 重新选择
-    U->>H: POST /pet-sessions/review(S, Q3, I2, decisions)
+    U->>H: POST /dispatch(review, S, Q3, I2, decisions)
     H-->>B: 再次核对后 dispatch.running(D3, Q3, resumesDispatchId=D2)
     H-->>U: 保存 admitted 后返回 202(Q3)
     H->>G: Command.resume 按 I2 恢复
@@ -134,6 +134,7 @@ sequenceDiagram
 
 ```json
 {
+  "kind": "review",
   "petId": "P",
   "sessionId": "S",
   "requestId": "Q2",
@@ -143,7 +144,7 @@ sequenceDiagram
 ```
 
 - **谁提示，谁决定？** [Pet Head](../../../packages/studio/src/host/petHead.ts)直接监听 Resident 的 `waiting`。当 `human_review` 属于本 Channel 且有 Session 和来源消息时，Head 发关联原消息、按暂停点去重的提醒，不替用户选择。旧提醒不证明审批仍有效。这里的人工审批与 Supervisor 的 `review_current` 无关。
-- **入口是什么？** Studio 通过 [dispatch.review](../../../services/host/src/host/residentPetDispatch.ts) 指定 Session，TUI 对当前选中的 Session 发送 `interrupt.resume`。两者共用 [submitReviewAnswer](../../../services/host/src/host/residentPetCoordinator.ts)，占用同一 Pet 执行槽但不进入普通 FIFO。并发答复不排队。目标不存在返回 404；Studio 对已失效、与当前问题不符或忙碌等可当场拒绝的答复返回 409。重新读快照，不擅自改投别的 Session。
+- **入口是什么？** CLI 使用 `dispatch <petId> --session <sessionId> --review-file review.json`；这是同一命令的输入类型，不是第二条队列。旧 App 的 `POST /pet-sessions/review` 仅补齐 `kind` 后走同一解析和处理函数。Studio 通过 [dispatch.review](../../../services/host/src/host/residentPetDispatch.ts) 指定 Session，TUI 对当前选中的 Session 发送 `interrupt.resume`。两者共用 [submitReviewAnswer](../../../services/host/src/host/residentPetCoordinator.ts)，占用同一 Pet 执行槽但不进入普通 FIFO。并发答复不排队。目标不存在返回 404；Studio 对已失效、与当前问题不符或忙碌等可当场拒绝的答复返回 409。重新读快照，不擅自改投别的 Session。
 - **何时增加一段？** Host 读取原生暂停并[校验决定](../../../services/host/src/pendingHumanReviewInterrupt.ts)。确认属于原派发后，[attributeReviewDispatch](../../../services/host/src/host/dispatchContinuation.ts) 才创建 D2，继承原范围与上下文，直接从 running 开始，没有普通 queued 或 Studio accepted。D2 的 running 本身也不证明决定已受理。
 - **如何确认归属？** Host 构造新输入后、调用图之前，先把 R1 及 D1 的范围、来源和上下文写到 S 的注册表。保存失败则不执行。暂停时补记 I1。如果这一次补记失败且原归属完整，仍发等待通知，重启后也可用同一线程上读到的 R1 与当前 I1 核对：R1 必须匹配已保存的运行，I1 必须匹配用户选择的当前暂停点和任何已保存的暂停号。旧版仅有精确 I1 的合法派发记录仍可用。不能按“本 Session 最近一条”猜测，也不允许把缺失记录当成独立会话。
 - **独立 TUI 会话呢？** 只有原生交互入口能恢复由它发起、且已记录同一运行的独立暂停。Studio 不能代答。旧版不含任何归属证据的暂停会被拒绝；升级前先处理这类待审项。

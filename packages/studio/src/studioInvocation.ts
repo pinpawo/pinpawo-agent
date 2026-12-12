@@ -1,5 +1,5 @@
-import { readPetInvocationContext, type PetInvocationScope } from 'pinpawo/host-runtime';
-import { isJsonObject, isJsonValue, type Deliverable, type JsonObject } from '@pinpawo/agent-contracts';
+import { readPetInvocationContext, type PetInvocationScope, type PetSessionReviewRequest } from 'pinpawo/host-runtime';
+import { isJsonObject, isJsonValue, parseHumanReviewResponse, type Deliverable, type JsonObject } from '@pinpawo/agent-contracts';
 
 export type StudioDispatchRequest = {
   petId: string;
@@ -24,8 +24,10 @@ export type StudioDispatchRequest = {
   delivery?: 'interrupt' | 'idle-only';
 };
 
-/** The public wire form: Host-trusted fields are deliberately absent. */
-export type StudioWireDispatchRequest = Omit<StudioDispatchRequest, 'session' | 'scope' | 'origin' | 'delivery' | 'attachments' | 'signal'>;
+/** Only a typed review addresses a Session. Neither input can supply trusted scope. */
+export type StudioWireDispatchRequest =
+  | Omit<StudioDispatchRequest, 'session' | 'scope' | 'origin' | 'delivery' | 'attachments' | 'signal'>
+  | ({ kind: 'review'; petId: string; sessionId: string } & PetSessionReviewRequest);
 
 /** Proof that Studio accepted the one-way dispatch; not an Agent execution handle. */
 export type StudioDispatchReceipt = {
@@ -71,6 +73,19 @@ function readNonEmptyString(record: Record<string, unknown>, key: string): strin
 export function parseStudioDispatchRequest(value: unknown): StudioWireDispatchRequest | null {
   if (!isJsonObject(value)) return null;
   const petId = readNonEmptyString(value, 'petId');
+  if (value.kind === 'review') {
+    const sessionId = readNonEmptyString(value, 'sessionId')?.trim();
+    const requestId = readNonEmptyString(value, 'requestId');
+    const interruptId = readNonEmptyString(value, 'interruptId');
+    const answer = value.value;
+    if (!petId?.trim() || !sessionId || !requestId?.trim() || !interruptId?.trim()
+      || !hasOnlyKeys(value, ['kind', 'petId', 'sessionId', 'requestId', 'interruptId', 'value'])
+      || !isJsonObject(answer) || !hasOnlyKeys(answer, ['decisions'])
+      || !Array.isArray(answer.decisions) || !answer.decisions.length) return null;
+    const decisions = answer.decisions.map(parseHumanReviewResponse);
+    if (!decisions.every(decision => decision !== null)) return null;
+    return { kind: 'review', petId: petId.trim(), sessionId, requestId, interruptId, value: { decisions } };
+  }
   const request = typeof value.request === 'string' ? value.request : null;
   const idempotencyKey = value.idempotencyKey === undefined
     ? undefined

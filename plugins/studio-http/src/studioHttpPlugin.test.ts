@@ -900,48 +900,71 @@ test('history GET validates limit and cursor and distinguishes stale cursor from
   assert.deepEqual(await missing.json(), { error: 'Session does not exist for this Pet.' });
 });
 
-test('HTTP Plugin accepts only a review answer for an exact Pet session', async (t) => {
+for (const route of ['/dispatch', '/pet-sessions/review']) {
+  test('HTTP Plugin accepts only an exact review answer via ' + route, async (t) => {
+    const { harness, reviews } = sessionHarness();
+    const plugin = createStudioHttpPlugin({ port: 0, authToken: AUTH_TOKEN });
+    await plugin.start(harness.context);
+    t.after(() => plugin.stop());
+    const address = plugin.address();
+    assert.ok(address);
+    const post = (body: unknown) => fetch(pluginUrl(address.port, route), {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${AUTH_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const answer = {
+      ...(route === '/dispatch' ? { kind: 'review' } : {}),
+      petId: 'pet', sessionId: 'pet:0000000b', requestId: 'review-1', interruptId: 'interrupt-1',
+      value: { decisions: [{ interactionId: 'review-1', selectedOptionId: 'approve', input: { message: 'ok' } }] },
+    };
+
+    const accepted = await post(answer);
+    assert.equal(accepted.status, 202);
+    assert.deepEqual(await accepted.json(), { requestId: 'review-1' });
+    assert.deepEqual(reviews, [{
+      petId: 'pet', sessionId: 'pet:0000000b',
+      request: { requestId: 'review-1', interruptId: 'interrupt-1', value: answer.value },
+    }]);
+
+    for (const body of [
+      { ...answer, type: 'chat_request', message: 'hi' },
+      { ...answer, kind: route === '/dispatch' ? undefined : 'review' },
+      { ...answer, request: 'yes' },
+      { ...answer, scope: { namespace: 'channel', id: 'c' } },
+      { ...answer, value: { action: 'cancel' } },
+      { ...answer, value: { decisions: [] } },
+      { ...answer, value: { decisions: [{ interactionId: 'review-1' }] } },
+      { petId: 'pet', sessionId: 'pet:0000000b', type: 'session.resume', requestId: 'x' },
+    ]) {
+      assert.equal((await post(body)).status, 400, JSON.stringify(body));
+    }
+    assert.equal((await post({ ...answer, sessionId: 'pet:deadbeef' })).status, 404);
+    // A refused answer is told now, with the Host's reason, instead of a 202.
+    for (const requestId of ['busy', 'closed']) {
+      const refused = await post({ ...answer, requestId });
+      assert.equal(refused.status, 409);
+      assert.deepEqual(await refused.json(), { error: `refused: ${requestId}` });
+    }
+    assert.equal(reviews.length, 1);
+    assert.deepEqual(harness.requests, [], 'no fallback to ordinary work');
+  });
+}
+
+test('ordinary dispatch text and metadata never authorize review', async (t) => {
   const { harness, reviews } = sessionHarness();
   const plugin = createStudioHttpPlugin({ port: 0, authToken: AUTH_TOKEN });
   await plugin.start(harness.context);
   t.after(() => plugin.stop());
-  const address = plugin.address();
-  assert.ok(address);
-  const post = (body: unknown) => fetch(pluginUrl(address.port, '/pet-sessions/review'), {
+  const input = { petId: 'pet', request: '同意', metadata: { kind: 'review', interruptId: 'i' } };
+  const response = await fetch(pluginUrl(plugin.address()!.port, '/dispatch'), {
     method: 'POST',
-    headers: { Authorization: `Bearer ${AUTH_TOKEN}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    headers: { Authorization: 'Bearer ' + AUTH_TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
   });
-  const answer = {
-    petId: 'pet', sessionId: 'pet:0000000b', requestId: 'review-1', interruptId: 'interrupt-1',
-    value: { decisions: [{ interactionId: 'review-1', selectedOptionId: 'approve', input: { message: 'ok' } }] },
-  };
-
-  const accepted = await post(answer);
-  assert.equal(accepted.status, 202);
-  assert.deepEqual(await accepted.json(), { requestId: 'review-1' });
-  assert.deepEqual(reviews, [{
-    petId: 'pet', sessionId: 'pet:0000000b',
-    request: { requestId: 'review-1', interruptId: 'interrupt-1', value: answer.value },
-  }]);
-
-  for (const body of [
-    { ...answer, type: 'chat_request', message: 'hi' },
-    { ...answer, value: { action: 'cancel' } },
-    { ...answer, value: { decisions: [] } },
-    { ...answer, value: { decisions: [{ interactionId: 'review-1' }] } },
-    { petId: 'pet', sessionId: 'pet:0000000b', type: 'session.resume', requestId: 'x' },
-  ]) {
-    assert.equal((await post(body)).status, 400, JSON.stringify(body));
-  }
-  assert.equal((await post({ ...answer, sessionId: 'pet:deadbeef' })).status, 404);
-  // A refused answer is told now, with the Host's reason, instead of a 202.
-  for (const requestId of ['busy', 'closed']) {
-    const refused = await post({ ...answer, requestId });
-    assert.equal(refused.status, 409);
-    assert.deepEqual(await refused.json(), { error: `refused: ${requestId}` });
-  }
-  assert.equal(reviews.length, 1);
+  assert.equal(response.status, 202);
+  assert.deepEqual(harness.requests, [input]);
+  assert.deepEqual(reviews, []);
 });
 
 test('HTTP Plugin reports session access as unavailable without a session port', async (t) => {
@@ -1003,6 +1026,11 @@ test('HTTP Plugin authenticates Studio clients: the Host token has the global AP
   assert.deepEqual(await (await call('/whoami', key)).json(), { clientId: 'alice', scope: 'client' });
   for (const path of ['/studio-only', '/clients', '/dispatch/queues', '/events', '/pet-sessions/snapshot', '/pet-credentials?petId=local', '/pets/records']) {
     assert.equal((await call(path, key)).status, 403, path);
+  }
+  for (const path of ['/dispatch', '/pet-sessions/review']) {
+    const answer = { ...(path === '/dispatch' ? { kind: 'review' } : {}), petId: 'pet',
+      sessionId: 's', requestId: 'q', interruptId: 'i', value: { decisions: [{ interactionId: 'a', selectedOptionId: 'approve' }] } };
+    assert.equal((await call(path, key, answer)).status, 403, path);
   }
   for (const path of ['/pet-credentials', '/pet-credentials/remove', '/pets/close', '/pets/reopen', '/pets/remove']) {
     assert.equal((await call(path, key, { petId: 'local', envName: 'GH_TOKEN', value: 'fake' })).status, 403, path);

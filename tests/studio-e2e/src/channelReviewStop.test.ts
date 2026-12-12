@@ -224,11 +224,12 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance', 'setu
         });
         try {
           const submit = (requestId: string, selectedOptionId: string, interruptId = pending.interruptId,
-            interactionId = pending.payload.interactions[0]!.interactionId) =>
-            fetch(`http://127.0.0.1:${address.port}/pet-sessions/review`, {
+            interactionId = pending.payload.interactions[0]!.interactionId, legacyApp = false) =>
+            fetch(`http://127.0.0.1:${address.port}${legacyApp ? '/pet-sessions/review' : '/dispatch'}`, {
               method: 'POST',
               headers: { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ petId: 'one', sessionId: binding.sessionId, requestId, interruptId,
+              body: JSON.stringify({ ...(legacyApp ? {} : { kind: 'review' }),
+                petId: 'one', sessionId: binding.sessionId, requestId, interruptId,
                 value: { decisions: [{ interactionId, selectedOptionId }] },
               }),
             });
@@ -266,8 +267,10 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance', 'setu
             assert.deepEqual(pauses.get(second.pendingInterrupt.interruptId), pauses.get(pending.interruptId));
             assert.equal(toolRuns, 1);
             assert.equal((await submit('old', 'approve')).status, 409);
+            // The legacy App URL shares the same admission fence and continuation.
+            assert.equal((await submit('old-app', 'approve', undefined, undefined, true)).status, 409);
             assert.equal((await submit('second', 'approve', second.pendingInterrupt.interruptId,
-              second.pendingInterrupt.payload.interactions[0].interactionId)).status, 202);
+              second.pendingInterrupt.payload.interactions[0].interactionId, true)).status, 202);
           } else {
             const accepted = await submit('decline', 'reject');
             assert.equal(accepted.status, 202);

@@ -23,3 +23,18 @@ test('wire dispatch rejects session targets, scope and attachments reserved for 
     assert.equal(parseStudioDispatchRequest({ petId: 'worker', request: 'work', ...claim }), null);
   }
 });
+
+test('the wire accepts an exact typed review, never a text/approval hybrid or a new target', () => {
+  const answer = { petId: 'p', sessionId: 's', requestId: 'q', interruptId: 'i',
+    value: { decisions: [{ interactionId: 'a', selectedOptionId: 'reject' }] } };
+  const input = { kind: 'review', ...answer };
+  assert.deepEqual(parseStudioDispatchRequest(input), input);
+  assert.equal(parseStudioDispatchRequest(answer), null, 'no implicit review on /dispatch');
+  for (const extra of [
+    { request: 'approve' }, { kind: 'resume' }, { sessionId: ' ' }, { interruptId: ' ' },
+    { requestId: '' }, { runId: 'r' }, { dispatchId: 'd' }, { idempotencyKey: 'k' },
+    { metadata: {} }, { session: { id: 's', create: true } }, { delivery: 'interrupt' },
+    { scope: { namespace: 'channel', id: 'c' } }, { origin: { namespace: 'channel', id: 'm' } },
+    { value: { ...answer.value, action: 'cancel' } }, { value: { decisions: [] } },
+  ]) assert.equal(parseStudioDispatchRequest({ ...input, ...extra }), null);
+});

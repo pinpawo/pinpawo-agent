@@ -32,7 +32,7 @@ type StudioDispatchRequest = {
 };
 ```
 
-The HTTP wire form omits `session` and `scope`; unknown targeting fields are
+The ordinary `POST /dispatch` input omits `session` and `scope`; unknown targeting fields are
 rejected. They are trusted Plugin-to-Host fields, not client metadata.
 
 `Studio.dispatch()` validates the live Pet, allocates a `dispatchId`, and
@@ -105,7 +105,13 @@ Pet or session is `404` and never falls back to the active session or creates on
 | --- | --- |
 | `GET /pet-sessions/snapshot?petId&sessionId` | `{ petId, snapshot }`, the Host's `AgentSessionSnapshot` |
 | `GET /pet-sessions/events?petId&sessionId` | SSE `agent.session`: first `session.snapshot.result`, then only that session's `AgentServerMessage`s |
-| `POST /pet-sessions/review` | `{ petId, sessionId, requestId, interruptId, value: { decisions } }` → `202 { requestId }` |
+| `POST /dispatch` | `{ kind: "review", petId, sessionId, requestId, interruptId, value: { decisions } }` → `202 { requestId }` |
+
+The review form cannot include ordinary work, metadata, idempotency keys, a
+new Session, or a caller-selected scope. Only explicit decisions address a
+pause. Ordinary text, including “approve”, remains ordinary input. Older Apps
+may still POST the same answer without `kind` to `/pet-sessions/review`; this
+alias supplies only the missing discriminator and uses the same handler.
 
 While Studio is running, the owning Pet Head posts a short reply to the original
 Channel message when that dispatch pauses for human review. The reply is stored
@@ -114,13 +120,12 @@ or tool arguments. The Pet Session view still owns the current review and its
 actions; a historical reminder is not proof that a review is still pending.
 
 Observing holds no interactive connection and never changes the active session.
-The review route accepts only a human-review answer; it runs through the same
+The review form accepts only a human-review answer; it runs through the same
 admission, checkpoint validation and dispatch continuation as a TUI answer, in
 the addressed session's own thread. A stale or invalid decision, unverified
 Dispatch ownership, a standalone interactive pause, or a busy Pet can be refused
 before admission with `409 { error }`. HTTP and SSE can arrive in either order.
-Neither `202` nor
-`run.started` proves consumption. Follow the session stream by `requestId` and
+Neither `202` nor `run.started` proves consumption. Follow the session stream by `requestId` and
 refresh the snapshot after a terminal event or reconnect. The optional
 `snapshot.session.reviewSubmission` records the latest `requestId`, `interruptId`
 and `status` (`admitted`, `retryable`, `unknown`, or `consumed`). Only a current
@@ -336,7 +341,7 @@ Host owns submitted commands, so disconnecting HTTP/SSE does not stop execution.
 This is a native interactive transport, not a Studio write API. A standalone
 review requires a matching interactive run. Answering a dispatched review from
 TUI still uses the resident Dispatch continuation. Studio must use the explicit
-Studio review route above, never forward raw Agent Session commands.
+review form of `POST /dispatch`, never forward raw Agent Session commands.
 
 202 is acceptance, not completion. Events have no persistent replay; subscribe
 before sending commands and reread the snapshot after reconnecting. Do not
@@ -345,9 +350,9 @@ is not an HTTP command; use the current `session.new` protocol instead.
 
 The repository's [Studio skill](../../../skills/studio/SKILL.md) provides
 usage guidance for the project Node.js CLI. `pinpawo-studio channels`,
-`pets list`, `queues`, `snapshot`, `events`, `dispatch`, and `review` wrap existing
+`pets list`, `queues`, `snapshot`, `events`, and `dispatch` wrap existing
 HTTP endpoints; they do not start a Host. Replace the old top-level raw `send`
-with `dispatch` for messages or `pinpawo-studio review <petId> --session <sessionId> --file review.json`
+with `dispatch` for messages or `pinpawo-studio dispatch <petId> --session <sessionId> --review-file review.json`
 for decisions. The file contains only `requestId`, `interruptId` and `value: { decisions }`.
 `channels send` is unchanged. The former Python helper has been
 replaced. See the [CLI commands](../../../services/studio/README.md#operate-a-running-host)

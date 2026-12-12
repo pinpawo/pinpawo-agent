@@ -20,7 +20,7 @@ Host. Operator commands do not start, update, or configure it.
   `services/studio/dist/cli.js` with Node.js 24+; do not silently use another
   checkout, download a package, or substitute the `pinpawo` CLI. Help for this
   contract lists `channels create --workdir`, `pets create --channel` and
-  `review <petId> --session <sessionId>`.
+  `dispatch <petId> --session <sessionId> --review-file`.
 - Set `STUDIO_CLI` to an executable path and set `STUDIO_URL` and
   `STUDIO_TOKEN_FILE` for the verified Host. If the built entry point cannot be
   executed directly, use an executable wrapper that calls `node` with that file. A local Host typically uses
@@ -174,8 +174,9 @@ creates a new message; do not blindly resend if a reply is delayed or absent.
   or answer a different review to unblock a queue.
 - For a Dispatch approval, match the exact Pet, Session, pending interrupt
   and current choices. Submit only explicitly authorized decisions:
-  `studio review "$PET_ID" --session "$SESSION_ID" --file "$REVIEW_FILE"`.
-  Use Studio HTTP, not the Agent URL. The JSON file contains only a fresh
+  `studio dispatch "$PET_ID" --session "$SESSION_ID" --review-file "$REVIEW_FILE"`.
+  Do not add `--file` or `--idempotency-key`. Use Studio HTTP, not the Agent URL.
+  The JSON file contains only a fresh
   `requestId`, the current `interruptId` and `value.decisions` (each with
   `interactionId`, `selectedOptionId` and optional requested `input`).
   A matching 202 receipt confirms admission, not completion. Verify the
@@ -185,7 +186,8 @@ creates a new message; do not blindly resend if a reply is delayed or absent.
   Channel message. Standalone conversation, its reviews and run-stop controls
   belong in the native TUI; never simulate a stop by posting a message.
 - A generic `studio dispatch "$PET_ID" --file "$TASK_FILE"` admits work
-  directly and does not publish into a Channel. Do not substitute it for a
+  directly as text, even if the file contains JSON. It neither answers a
+  review nor publishes into a Channel. Do not substitute it for a
   Channel request. Accepted is not completed; verify start, tool results
   where authorized, and delivery separately. SSE is live, has no replay, and
   closing it does not cancel a run. Recheck the exact Session after reconnect.

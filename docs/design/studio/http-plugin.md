@@ -8,7 +8,8 @@ composition 把它作为唯一 control-plane transport 装配；它把 dispatch/
 HTTP，并暴露 HTTP-owned route hook：
 
 ```text
-POST /dispatch  ──> context.dispatch(request) ──> receipt identity
+POST /dispatch  ─┬─> 普通输入：context.dispatch(request) ──> receipt identity
+                 └─> kind: review：context.dispatchReview(...) ──> requestId
 
 Studio core event bus ──> context.subscribe(event)
                                 └─> GET /events (live SSE) ──> HTTP client
@@ -67,7 +68,7 @@ workspace、session、路径、URI 或覆盖目标；Host 使用 `studio-uploads
 
 ### `/pet-sessions/*`（#923）
 
-使用现有 Studio Bearer，经 `context.petSessions` 转发 Host 的 `PetSessionPort`，
+读取使用现有 Studio Bearer，经只读 `context.petSessions` 转发 Host 的 `PetSessionPort`，
 按 `petId + sessionId` 精确寻址；未知 Pet/session 返回 `404`，绝不回落到 active
 session，也不创建 session。缺少端口时返回 `503`。
 
@@ -75,7 +76,7 @@ session，也不创建 session。缺少端口时返回 `503`。
 - `GET /pet-sessions/events?petId&sessionId`：SSE `agent.session`，首帧
   `session.snapshot.result`，之后只有该 session 的 `AgentServerMessage`；与 `/events`
   共用连接上限，不占用 TUI 的交互连接。
-- `POST /pet-sessions/review`：只接受
+- `POST /pet-sessions/review`：旧版 App 兼容别名，补齐 `kind: "review"` 后交给下面同一个 Dispatch 处理函数。只接受
   `{petId, sessionId, requestId, interruptId, value: {decisions}}`；其他命令（chat、
   session.resume、cancel 等）一律 `400`。`202` 只表示 Host 接手，结果（包括接手后的
   失败）在该 session 的事件流里按 requestId 返回。Host 当场能判定的拒绝返回 `409`：
@@ -84,7 +85,13 @@ session，也不创建 session。缺少端口时返回 `503`。
 
 ### `POST /dispatch`
 
-请求体是 `StudioWireDispatchRequest` 的 JSON 形态：
+同一个入口接收两种互斥的 `StudioWireDispatchRequest`，使用相同的 Studio 权限：
+
+- 审批：`{kind: "review", petId, sessionId, requestId, interruptId, value: {decisions}}`。
+  只答复目标 Session 的当前暂停，不接受新任务、scope、metadata 或幂等键。经
+  `context.dispatchReview` 交给 Resident Dispatch，返回 `202 {requestId}`；结果和拒绝语义
+  与上面的兼容入口相同。不进入普通队列，也不从消息文本推断授权。
+- 普通输入（以下回执、幂等规则仅适用于普通输入）：
 
 ```json
 {

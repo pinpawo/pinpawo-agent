@@ -28,10 +28,14 @@ test('operator parser accepts connection flags on either side and rejects incomp
     ['channels', 'participants'], ['channels', 'executions', 'c'], ['channels', 'create'], ['channels', 'create', 'c', '--title', 't'],
     ['channels', 'add-member', 'c'], ['channels', 'add-member', 'c', '--member', 'bot:x'], ['channels', 'members', 'c', '--after', '1'],
     ['events', 'p', '--seconds', '0'], ['events', 'p', '--seconds', '61'],
-    ['review', 'p', '--file', '-'], ['review', 'p', '--session', 's'],
-    ['review', '--session', 's', '--file', '-'], ['review', 'p', '--session', ' ', '--file', '-'],
-    ['review', 'p', '--session', 's', '--session', 'other', '--file', '-'],
+    ['dispatch', 'p'], ['dispatch', 'p', '--review-file', '-'], ['dispatch', 'p', '--session', 's'],
+    ['dispatch', '--session', 's', '--review-file', '-'], ['dispatch', 'p', '--session', ' ', '--review-file', '-'],
+    ['dispatch', 'p', '--session', 's', '--session', 'other', '--review-file', '-'],
+    ['dispatch', 'p', '--session', 's', '--review-file', 'a', '--review-file', 'b'],
     ['dispatch', 'p', '--session', 's', '--file', '-'],
+    ['dispatch', 'p', '--session', 's', '--review-file', 'a', '--file', 'b'],
+    ['dispatch', 'p', '--session', 's', '--review-file', '-', '--idempotency-key', 'key'],
+    ['channels', 'send', 'c', '--session', 's', '--review-file', '-'],
     ['pets', 'list', '--studio-url', 'https://user:secret@example.com'],
     ['pets', 'list', '--agent-url', 'http://localhost/path'],
     ['pets', 'create', 'a', '--definition', 'd', '--name', 'A'],
@@ -77,7 +81,7 @@ test('operator commands send the existing wire protocol without retries or start
     if (request.url === '/channels/messages' && seen.at(-1)?.body?.channelId === 'failed') {
       response.writeHead(409);
       response.end(JSON.stringify({ error: 'Unknown participant test-local-authority' }));
-    } else if (request.url === '/pet-sessions/review') {
+    } else if (request.url === '/dispatch' && seen.at(-1)?.body?.kind === 'review') {
       response.writeHead(202);
       response.end(JSON.stringify({ requestId: seen.at(-1)?.body?.requestId }));
     } else if (request.url?.endsWith('/snapshot')) {
@@ -166,16 +170,24 @@ test('operator commands send the existing wire protocol without retries or start
   await run(['clients', 'revoke', 'alice']);
   assert.deepEqual([seen.at(-1)?.url, seen.at(-1)?.body], ['/clients/revoke', { clientId: 'alice' }]);
   await run(['dispatch', 'executor', '--file', join(dir, 'body.md'), '--idempotency-key', 'stable-key']);
-  assert.equal(seen.at(-1)?.url, '/dispatch');
-  assert.equal(seen.at(-1)?.body?.idempotencyKey, 'stable-key');
-  assert.equal(seen.at(-1)?.body?.petId, 'executor');
+  assert.deepEqual(seen.at(-1), {
+    method: 'POST', url: '/dispatch', auth: 'Bearer test-local-authority',
+    body: { petId: 'executor', request: '**Hello**\n\n```text\n@label\n```', idempotencyKey: 'stable-key' },
+  });
+  assert.deepEqual(JSON.parse(output), { accepted: true, nextAfter: 7, hasMore: true });
+  // Input is not a protocol selector: even a valid answer is ordinary text under --file.
+  await run(['dispatch', 'executor', '--file', join(dir, 'review.json')]);
+  assert.equal(seen.at(-1)?.body?.request, JSON.stringify(review));
+  assert.equal(seen.at(-1)?.body?.kind, undefined);
+  assert.equal(typeof seen.at(-1)?.body?.idempotencyKey, 'string');
   const beforeReview = seen.length;
   await assert.rejects(run(['send', 'executor', '--file', join(dir, 'review.json')]), /Top-level send was removed/);
+  await assert.rejects(run(['review', 'executor', '--session', 'executor:b', '--file', join(dir, 'review.json')]), /dispatch .*--review-file/);
   assert.equal(seen.length, beforeReview);
-  await run(['review', 'executor', '--session', 'executor:b', '--file', join(dir, 'review.json')]);
+  await run(['dispatch', 'executor', '--session', 'executor:b', '--review-file', join(dir, 'review.json')]);
   assert.deepEqual(seen.slice(beforeReview), [{
-    method: 'POST', url: '/pet-sessions/review', auth: 'Bearer test-local-authority',
-    body: { petId: 'executor', sessionId: 'executor:b', ...review },
+    method: 'POST', url: '/dispatch', auth: 'Bearer test-local-authority',
+    body: { kind: 'review', petId: 'executor', sessionId: 'executor:b', ...review },
   }]);
   assert.deepEqual(JSON.parse(output), { requestId: 'r' });
   await run(['snapshot', 'pet space']);
@@ -210,7 +222,7 @@ test('stdin, token errors, JSON validation and operational help do not expose cr
   await runStudioOperator(parseStudioOperatorArgs(['channels', 'send', 'c', '--file', '-'])!, dependencies);
   assert.equal(fetched, 1);
   assert.equal(JSON.parse(output).messageId, 'saved');
-  await assert.rejects(runStudioOperator(parseStudioOperatorArgs(['review', 'p', '--session', 's', '--file', '-'])!, dependencies), /JSON/);
+  await assert.rejects(runStudioOperator(parseStudioOperatorArgs(['dispatch', 'p', '--session', 's', '--review-file', '-'])!, dependencies), /JSON/);
   assert.equal(fetched, 1);
   await assert.rejects(runStudioOperator(parseStudioOperatorArgs(['pets', 'list'])!, {
     ...dependencies, readText: async () => { throw new Error('secret-token'); },
@@ -219,10 +231,11 @@ test('stdin, token errors, JSON validation and operational help do not expose cr
   await runStudioHostCli(['channels', '--help'], { runHost: () => assert.fail('started Host'), writeOutput: () => {} });
 });
 
-test('review rejects raw Session commands and ambiguous or malformed decisions before reading credentials', async () => {
-  const options = parseStudioOperatorArgs(['review', 'p', '--session', 's', '--file', '-'])!;
+test('dispatch --review-file rejects raw Session commands and ambiguous or malformed decisions before reading credentials', async () => {
+  const options = parseStudioOperatorArgs(['dispatch', 'p', '--session', 's', '--review-file', '-'])!;
   for (const value of [
     { type: 'run.interrupt', requestId: 'r' }, { type: 'chat_request', requestId: 'r', message: 'new work' },
+    { ...review, kind: 'review' }, { ...review, request: 'new work' }, { ...review, idempotencyKey: 'key' },
     { ...review, type: 'interrupt.resume' }, { ...review, petId: 'other' }, { ...review, sessionId: 'other' },
     { ...review, requestId: ' ' }, { ...review, interruptId: '' }, { ...review, value: { action: 'cancel' } },
     { ...review, value: { ...review.value, action: 'cancel' } }, { ...review, value: { decisions: [] } },
@@ -236,9 +249,9 @@ test('review rejects raw Session commands and ambiguous or malformed decisions b
   }
 });
 
-test('review only accepts an exact Studio receipt and never retries or falls back to Agent Session', async () => {
-  const options = parseStudioOperatorArgs(['--agent-url', 'http://localhost:3292', 'review', 'p',
-    '--session', 's', '--file', '-', '--studio-url', 'http://localhost:3291'])!;
+test('dispatch --review-file only accepts an exact Studio receipt and never retries or falls back to Agent Session', async () => {
+  const options = parseStudioOperatorArgs(['--agent-url', 'http://localhost:3292', 'dispatch', 'p',
+    '--session', 's', '--review-file', '-', '--studio-url', 'http://localhost:3291'])!;
   for (const [status, requestId] of [[409, 'r'], [200, 'r'], [202, 'other']] as const) {
     const routes: string[] = [];
     await assert.rejects(runStudioOperator(options, {
@@ -248,7 +261,7 @@ test('review only accepts an exact Studio receipt and never retries or falls bac
         return Response.json({ requestId }, { status });
       },
     }), /not retried/);
-    assert.deepEqual(routes, ['http://localhost:3291/pet-sessions/review']);
+    assert.deepEqual(routes, ['http://localhost:3291/dispatch']);
   }
 });
 

@@ -159,7 +159,7 @@ test('artifact upload needs writable storage and remains a reserved built-in rou
 function receipt(request: StudioDispatchRequest): StudioDispatchReceipt {
   return {
     petId: request.petId,
-    invocationId: 'invocation-1',
+    dispatchId: 'invocation-1',
     ...(request.metadata ? { metadata: request.metadata } : {}),
   };
 }
@@ -726,6 +726,24 @@ test('HTTP Plugin projects live Studio events over SSE and releases the subscrip
   const stream = await readStreamUntil(reader, (text) => text.includes('task.done'));
   assert.match(stream, /event: studio\.event/);
   assert.match(stream, /"source":"example-work"/);
+
+  const resumed: StudioEvent = {
+    eventId: 'event-2',
+    type: 'dispatch.running',
+    source: 'resident-pet',
+    payload: { petId: 'planner', dispatchId: 'answer', resumesDispatchId: 'original', requestId: 'request-1' },
+    occurredAt: event.occurredAt,
+  };
+  await harness.emit(resumed);
+  const resumedStream = await readStreamUntil(reader, (text) => text.includes('event-2') && text.endsWith('\n\n'));
+  const data = resumedStream.split('\n').find((line) => line.startsWith('data: '));
+  assert.ok(data);
+  assert.deepEqual(JSON.parse(data.slice(6)).payload, {
+    petId: 'planner', invocationId: 'answer', resumesInvocationId: 'original', requestId: 'request-1',
+  });
+  assert.deepEqual(resumed.payload, {
+    petId: 'planner', dispatchId: 'answer', resumesDispatchId: 'original', requestId: 'request-1',
+  });
 
   await plugin.stop();
   assert.equal(plugin.address(), null);

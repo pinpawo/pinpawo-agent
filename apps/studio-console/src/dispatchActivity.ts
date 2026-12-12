@@ -1,7 +1,7 @@
 export type LiveEvent = { type: string; source: string; occurredAt: string; payload?: unknown };
 export type DispatchState = 'queued' | 'running' | 'waiting' | 'completed' | 'interrupted' | 'failed';
 export type DispatchRecord = {
-  invocationId: string;
+  dispatchId: string;
   petId: string;
   request: string;
   producer: string;
@@ -29,13 +29,14 @@ export function dispatchRecordFromEvent(event: LiveEvent): DispatchRecord | null
     return null;
   }
   const payload = event.payload as Record<string, unknown>;
+  // The legacy HTTP transport calls this value invocationId.
   if (typeof payload.invocationId !== 'string' || typeof payload.petId !== 'string'
     || typeof payload.request !== 'string') {
     return null;
   }
   const scope = payload.scope as Record<string, unknown> | undefined;
   return {
-    invocationId: payload.invocationId,
+    dispatchId: payload.invocationId,
     petId: payload.petId,
     request: payload.request,
     producer: typeof payload.producer === 'string' ? payload.producer : 'resident-pet',
@@ -52,7 +53,7 @@ export function dispatchRecordFromEvent(event: LiveEvent): DispatchRecord | null
 }
 
 export function appendDispatchRecord(records: DispatchRecord[], record: DispatchRecord): DispatchRecord[] {
-  const existingIndex = records.findIndex(({ invocationId }) => invocationId === record.invocationId);
+  const existingIndex = records.findIndex(({ dispatchId }) => dispatchId === record.dispatchId);
   if (existingIndex < 0) return [...records.slice(-199), record];
   const existing = records[existingIndex];
   if (!existing) return records;

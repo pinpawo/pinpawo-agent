@@ -99,7 +99,7 @@ Plugin 直接设置；wire 形态不接受它们，携带即 `400`，否则 HTTP
 把回复发布到其他 Plugin 的领域（如 Channel）。
 
 HTTP Plugin 校验结构后调用 `context.dispatch()`。接受成功返回 `202` 和
-`petId/invocationId`；仅当调用方显式提供可选 `metadata` 时才原样回显它。
+`petId/invocationId`（兼容现有 HTTP 客户端，值是内部 `dispatchId`）；仅当调用方显式提供可选 `metadata` 时才原样回显它。
 Plugin 不为 HTTP、前端或领域 Plugin 生成额外关联字段，也不等待 Agent execution；Studio
 receipt 本身就没有 completion，HTTP 连接也不是 cancellation owner。
 调用方如需观察完整 Agent execution（消息、工具、review 或结果），应连接目标 Pet 的

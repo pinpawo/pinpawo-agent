@@ -35,7 +35,7 @@ type StudioDispatchRequest = {
 The HTTP wire form omits `session` and `scope`; unknown targeting fields are
 rejected. They are trusted Plugin-to-Host fields, not client metadata.
 
-`Studio.dispatch()` validates the live Pet, allocates an `invocationId`, and
+`Studio.dispatch()` validates the live Pet, allocates a `dispatchId`, and
 returns an admission receipt after the resident dispatch port accepts the input.
 The receipt has no completion, execution status, output, error, or cancellation
 handle. Queueing and the dispatch gate belong to the resident runtime; execution
@@ -43,7 +43,7 @@ is observed through Agent Session events, checkpoints, or Plugin-owned domain
 state rather than a Studio result.
 
 After admission, Studio publishes a live `dispatch.accepted` event with the
-`invocationId`, target `petId`, request text, and producer name. This is an
+`dispatchId`, target `petId`, request text, and producer name. This is an
 observability fact on the same non-durable event bus, not a completion signal or
 a dispatch result store. Idempotent replay returns the original receipt without
 publishing another accepted event. Simultaneous submissions share the pending
@@ -63,7 +63,7 @@ may explicitly reference shared definitions with `sharedCapabilities`; the exist
 Host catalog assembles these with the Pet's private directory. Plugins do not
 register or automatically add Capabilities. See [configuration](../../studio/configuration.md#per-pet-capability-directory).
 
-A Plugin may define Toolkits; their tools call `readStudioInvocation()` from `@pinpawo/studio-core` to learn which admitted
+A Plugin may define Toolkits; their tools call `readStudioDispatch()` from `@pinpawo/studio-core` to learn which admitted
 dispatch (Pet, invocation, session, scope) they run in, and get `undefined` outside one. A Plugin
 cannot construct a Pet, inspect a runtime, or participate in Agent Session conversation, and needs
 no import from `pinpawo/host-runtime`.
@@ -344,3 +344,7 @@ usage guidance for the project Node.js CLI. `pinpawo-studio channels`,
 HTTP endpoints; they do not start a Host. The former Python helper has been
 replaced. See the [CLI commands](../../../services/studio/README.md#operate-a-running-host)
 for connection flags and pagination.
+
+### Dispatch identity across transports
+
+Use `dispatchId` in Studio Core, Plugins and lifecycle events; approval continuations link to the previous segment using `resumesDispatchId`. The existing HTTP dispatch receipt and event stream still serialize those same values as `invocationId` and `resumesInvocationId` for existing Studio clients, never as two IDs on one event. Scheduler and Trigger HTTP snapshots, Trigger responses and Scheduler SSE receipts also retain the legacy `receipt.invocationId` spelling. The in-process Plugin receipt field is `dispatchId`. An Agent run or a generic Agent invocation has its own identity; neither changes as a result of this rename. Existing Scheduler and Trigger receipt columns remain unchanged.

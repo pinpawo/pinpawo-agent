@@ -121,7 +121,7 @@ CREATE TABLE channel_sessions (                   -- 保留：Channel 里的某�
   Pet 的公开消息照常以 Pet 身份写入 `channel_messages`；@ 不触发派发。
 - 指令不写入 Channel 时间线，只进入 Pet 的 session，封装为
   `{type:'channel_task', version:1, channelId, origin, body}`（没有 author）。
-- `run()` 返回 Host 的派发回执（invocationId）和 sessionId。触发记录和原始指令由 scheduler / trigger 自己的 delivery 日志保存，
+- `run()` 返回 Host 的派发回执（dispatchId）和 sessionId。触发记录和原始指令由 scheduler / trigger 自己的 delivery 日志保存，
   关联方向是它们指向 Channel。
 
 ## 身份（Studio）

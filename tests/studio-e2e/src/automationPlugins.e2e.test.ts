@@ -38,6 +38,34 @@ async function waitFor(predicate: () => Promise<boolean>): Promise<void> {
   throw new Error('timed out waiting for automation state');
 }
 
+function legacyReceipt(receipt: { dispatchId: string; sessionId?: string } | undefined) {
+  assert.ok(receipt?.dispatchId);
+  return { invocationId: receipt.dispatchId, ...(receipt.sessionId ? { sessionId: receipt.sessionId } : {}) };
+}
+
+async function readScheduleFired(response: Response): Promise<unknown> {
+  assert.ok(response.body);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error('SSE closed before Schedule fired');
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        const event = JSON.parse(line.slice(6)) as { source: string; type: string; payload?: { receipt?: unknown } };
+        if (event.source === 'scheduler' && event.type === 'schedule.fired') return event.payload?.receipt;
+      }
+    }
+  } finally {
+    await reader.cancel();
+  }
+}
+
 test('Scheduler and Trigger contribute independent durable APIs through HTTP', async (t) => {
   const received: string[] = [];
   const worker: LivePet = {
@@ -86,6 +114,11 @@ test('Scheduler and Trigger contribute independent durable APIs through HTTP', a
     body: JSON.stringify({ petId: 'worker', request: 'unbound', runAt: new Date().toISOString() }),
   });
   assert.equal(unbound.status, 400);
+  const eventResponse = await fetch(`${base}/events`, { headers: studioHeaders, signal: AbortSignal.timeout(4_000) });
+  assert.equal(eventResponse.status, 200);
+  const scheduleReceipt = readScheduleFired(eventResponse);
+  // Clean up an early test failure without an unhandled SSE rejection.
+  void scheduleReceipt.catch(() => undefined);
   const scheduleResponse = await fetch(`${base}/scheduler`, {
     method: 'POST',
     headers: studioHeaders,
@@ -99,6 +132,11 @@ test('Scheduler and Trigger contribute independent durable APIs through HTTP', a
   assert.equal(scheduleResponse.status, 201);
   await waitFor(async () => (await scheduler.service.snapshot()).schedules[0]?.status === 'dispatched');
   assert.ok(received.includes('scheduled request'));
+  const expectedSchedule = legacyReceipt((await scheduler.service.snapshot()).schedules[0]?.receipt);
+  const scheduleSnapshot = await fetch(`${base}/scheduler`, { headers: studioHeaders });
+  assert.equal(scheduleSnapshot.status, 200);
+  assert.deepEqual((await scheduleSnapshot.json()).schedules[0].receipt, expectedSchedule);
+  assert.deepEqual(await scheduleReceipt, expectedSchedule);
 
   const unauthorizedTrigger = await fetch(`${base}/triggers/invoke`, {
     method: 'POST',
@@ -117,17 +155,34 @@ test('Scheduler and Trigger contribute independent durable APIs through HTTP', a
   });
   const accepted = await invoke();
   assert.equal(accepted.status, 202);
-  assert.equal((await invoke()).status, 200);
+  const acceptedDelivery = (await accepted.json()).delivery;
+  const expectedTrigger = legacyReceipt((await trigger.service.snapshot()).deliveries[0]?.receipt);
+  assert.deepEqual(acceptedDelivery.receipt, expectedTrigger);
+  const duplicate = await invoke();
+  assert.equal(duplicate.status, 200);
+  assert.deepEqual((await duplicate.json()).delivery.receipt, expectedTrigger);
   assert.equal(received.filter((request) => request.includes('build notification')).length, 1);
 
   const triggerSnapshot = await fetch(`${base}/triggers`, { headers: studioHeaders });
   assert.equal(triggerSnapshot.status, 200);
   const value = await triggerSnapshot.json() as {
     triggers: Array<Record<string, unknown>>;
-    deliveries: Array<{ status: string }>;
+    deliveries: Array<{ status: string; receipt?: unknown }>;
   };
   assert.equal('secret' in (value.triggers[0] ?? {}), false);
   assert.deepEqual(value.deliveries.map(({ status }) => status), ['accepted']);
+  assert.deepEqual(value.deliveries[0]?.receipt, expectedTrigger);
+
+  const redelivery = await fetch(`${base}/triggers/control`, {
+    method: 'POST',
+    headers: studioHeaders,
+    body: JSON.stringify({ action: 'redeliver', deliveryId: acceptedDelivery.deliveryId }),
+  });
+  assert.equal(redelivery.status, 202);
+  const redelivered = (await redelivery.json()).delivery;
+  const savedRedelivery = (await trigger.service.snapshot()).deliveries.find(({ deliveryId }) => deliveryId === redelivered.deliveryId);
+  assert.deepEqual(redelivered.receipt, legacyReceipt(savedRedelivery?.receipt));
+  assert.notEqual(redelivered.receipt.invocationId, expectedTrigger.invocationId);
 });
 
 test('Scheduler queue audit creates a durable Notice without dispatching recovery work', async (t) => {
@@ -244,8 +299,13 @@ test('GitHub webhook Trigger verifies signatures, filters event action, and dedu
     body,
   });
 
-  assert.equal((await request()).status, 202);
-  assert.equal((await request()).status, 202);
+  const first = await request();
+  assert.equal(first.status, 202);
+  const expected = legacyReceipt((await trigger.service.snapshot()).deliveries[0]?.receipt);
+  assert.deepEqual((await first.json()).deliveries[0].receipt, expected);
+  const duplicate = await request();
+  assert.equal(duplicate.status, 202);
+  assert.deepEqual((await duplicate.json()).deliveries[0].receipt, expected);
   assert.equal(received.length, 1);
   assert.match(received[0]!, /Review PR #42 after opened/);
   assert.match(received[0]!, /"source.deliveryId":"delivery-42"/);

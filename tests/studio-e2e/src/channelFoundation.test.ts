@@ -68,7 +68,7 @@ test('HTTP acts as the authenticated client: rejects spoofing and non-members, m
     assert.equal(dispatched.length, 0);
     for (const forged of [
       { author: { kind: 'pet', id: 'reviewer' } },
-      { source: { petId: 'reviewer', sessionId: 'forged', invocationId: 'forged' } },
+      { source: { petId: 'reviewer', sessionId: 'forged', dispatchId: 'forged' } },
       { scope: { namespace: 'channel', id: channelId } },
       { participantId: 'pet:reviewer' },
       { mentions: [{ petId: 'reviewer' }] },
@@ -257,7 +257,7 @@ test('a Pet message is its Channel session public reply, written once without di
     const failures = () => events.filter(event => event.type === 'channel.message_failed').map(event => event.payload);
     const emit = (message: Record<string, unknown>, payload: Record<string, unknown> = {}) => studio.notify({
       source: 'resident-pet', type: 'dispatch.message', occurredAt: new Date().toISOString(),
-      payload: { petId: 'one', invocationId: 'test-invocation', sessionId, scope: { namespace: 'channel', id }, message, ...payload },
+      payload: { petId: 'one', dispatchId: 'test-invocation', sessionId, scope: { namespace: 'channel', id }, message, ...payload },
     });
     const completed = (messageId: string, text: string) => ({ type: 'message.completed', messageId, role: 'assistant', text });
     const handoff = 'Over to [@Two](participant:pet:two).';
@@ -288,7 +288,7 @@ test('a Pet message is its Channel session public reply, written once without di
     const twoBinding = await channel.service.reserveSession(id, 'two', () => 'two:test-session');
     await channel.service.confirmSession(twoBinding);
     studio.notify({ source: 'resident-pet', type: 'dispatch.message', occurredAt: new Date().toISOString(),
-      payload: { petId: 'two', invocationId: 'two-reply', sessionId: twoBinding.sessionId,
+      payload: { petId: 'two', dispatchId: 'two-reply', sessionId: twoBinding.sessionId,
         scope: { namespace: 'channel', id }, message: completed('reply-5', 'Not saved.') } });
     await waitFor(() => failures().length === 3);
     channel.service.postMessage = postMessage;

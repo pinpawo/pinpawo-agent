@@ -152,7 +152,7 @@ export function App() {
   const dispatchSubmittingRef = useRef(false);
   const refreshRef = useRef<() => Promise<void>>(async () => undefined);
   const observationEpoch = useRef(0);
-  const [retryingInvocationId, setRetryingInvocationId] = useState('');
+  const [retryingDispatchId, setRetryingDispatchId] = useState('');
   const [retryingDeliveryId, setRetryingDeliveryId] = useState('');
   const [schedulePet, setSchedulePet] = useState('');
   const [scheduleChannels, setScheduleChannels] = useState<ChannelRow[]>([]);
@@ -532,7 +532,7 @@ export function App() {
       setDispatchGoal('');
       setDispatchDrawerOpen(false);
       setDispatches((current) => appendDispatchRecord(current, {
-        invocationId: receipt.invocationId,
+        dispatchId: receipt.invocationId,
         petId: receipt.petId,
         request,
         producer: 'http',
@@ -556,14 +556,14 @@ export function App() {
 
   const retryDispatch = (dispatch: DispatchRecord) => {
     if (!canRetryDispatch(dispatch) || connectionState !== 'connected') return;
-    setRetryingInvocationId(dispatch.invocationId);
+    setRetryingDispatchId(dispatch.dispatchId);
     const submittedEpoch = observationEpoch.current;
     void post<{ petId: string; invocationId: string }>('/dispatch', {
       petId: dispatch.petId,
       request: dispatch.request,
     }).then((receipt) => {
       setDispatches((current) => appendDispatchRecord(current, {
-        invocationId: receipt.invocationId,
+        dispatchId: receipt.invocationId,
         petId: receipt.petId,
         request: dispatch.request,
         producer: 'http',
@@ -574,7 +574,7 @@ export function App() {
       }));
       setNotice(`Retry accepted for ${receipt.petId}.`);
     }).catch((error) => setNotice(connectionErrorMessage(error))).finally(() => {
-      setRetryingInvocationId('');
+      setRetryingDispatchId('');
     });
   };
 
@@ -729,13 +729,13 @@ export function App() {
           </form>
           <div className="drawer-activity">
             <div className="section-title"><span>Recent activity</span><b>{dispatches.length}</b></div>
-            {dispatches.length > 0 ? dispatches.slice(-6).reverse().map((dispatch) => <div className="dispatch-activity" key={dispatch.invocationId}>
+            {dispatches.length > 0 ? dispatches.slice(-6).reverse().map((dispatch) => <div className="dispatch-activity" key={dispatch.dispatchId}>
               <em className={dispatch.observationLost ? 'unknown' : dispatch.state}>{dispatch.observationLost ? 'status unknown' : dispatch.state === 'completed' ? 'invocation ended' : dispatch.state}</em>
               <strong>{dispatch.request}</strong>
               {dispatch.observationLost && <small>Observation interrupted. Last seen: {dispatch.state}. Check this Pet’s session for its current state.</small>}
               {!dispatch.observationLost && dispatch.state === 'completed' && <small>Check the Pet session for its reply and verify the requested outcome.</small>}
               {!dispatch.observationLost && dispatch.state === 'waiting' && <small>Interaction needed. Use the Pet TUI connection command from the Host startup output with Pet {dispatch.petId}. Review details and approval are available there.</small>}
-              <span>{dispatch.petId}{dispatch.error ? ` · ${dispatch.error}` : ''}{dispatch.state === 'failed' && canRetryDispatch(dispatch) && <button className="inline-action" disabled={connectionState !== 'connected' || retryingInvocationId === dispatch.invocationId} onClick={() => retryDispatch(dispatch)} type="button">retry</button>}</span>
+              <span>{dispatch.petId}{dispatch.error ? ` · ${dispatch.error}` : ''}{dispatch.state === 'failed' && canRetryDispatch(dispatch) && <button className="inline-action" disabled={connectionState !== 'connected' || retryingDispatchId === dispatch.dispatchId} onClick={() => retryDispatch(dispatch)} type="button">retry</button>}</span>
             </div>) : <div className="compact-empty">No dispatch activity in this Console session.</div>}
           </div>
         </aside>

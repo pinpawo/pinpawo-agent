@@ -1,7 +1,7 @@
 export type TriggerDeliveryStatus = 'dispatching' | 'accepted' | 'failed';
 
 /** Host's receipt for the run a delivery started; sessionId is set for a Channel run. */
-export type TriggerDeliveryReceipt = { invocationId: string; sessionId?: string };
+export type TriggerDeliveryReceipt = { dispatchId: string; sessionId?: string };
 
 export type TriggerDelivery = {
   deliveryId: string;

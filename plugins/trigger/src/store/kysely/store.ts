@@ -14,7 +14,7 @@ function deliveryRow(record: Selectable<TriggerDatabase['trigger_deliveries']>):
     status: record.status,
     ...(record.note === null ? {} : { note: record.note }),
     ...(record.invocation_id === null ? {} : {
-      receipt: { invocationId: record.invocation_id, ...(record.session_id === null ? {} : { sessionId: record.session_id }) },
+      receipt: { dispatchId: record.invocation_id, ...(record.session_id === null ? {} : { sessionId: record.session_id }) },
     }),
     occurredAt: record.occurred_at,
     updatedAt: record.updated_at,
@@ -51,7 +51,7 @@ export class KyselyTriggerStore implements TriggerStore {
       request: delivery.request ?? null,
       status: delivery.status,
       note: delivery.note ?? null,
-      invocation_id: delivery.receipt?.invocationId ?? null,
+      invocation_id: delivery.receipt?.dispatchId ?? null,
       session_id: delivery.receipt?.sessionId ?? null,
       occurred_at: delivery.occurredAt,
       updated_at: delivery.updatedAt,
@@ -85,7 +85,7 @@ export class KyselyTriggerStore implements TriggerStore {
       status: change.status,
       note: change.note ?? null,
       updated_at: change.updatedAt,
-      ...(change.receipt ? { invocation_id: change.receipt.invocationId, session_id: change.receipt.sessionId ?? null } : {}),
+      ...(change.receipt ? { invocation_id: change.receipt.dispatchId, session_id: change.receipt.sessionId ?? null } : {}),
     }).where('delivery_id', '=', deliveryId).where('status', '=', change.from).executeTakeFirst();
     return Number(result.numUpdatedRows) === 1;
   }

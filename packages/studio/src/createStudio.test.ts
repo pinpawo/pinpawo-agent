@@ -86,7 +86,7 @@ test('Studio dispatches request-only input and returns no thread or continuation
 
   const receipt = await studio.dispatch({ petId: 'worker', request: 'draft' });
   assert.deepEqual(seen, ['draft']);
-  assert.deepEqual(Object.keys(receipt).sort(), ['invocationId', 'petId']);
+  assert.deepEqual(Object.keys(receipt).sort(), ['dispatchId', 'petId']);
   assert.equal('completion' in receipt, false);
   assert.equal('status' in receipt, false);
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -96,7 +96,7 @@ test('Studio dispatches request-only input and returns no thread or continuation
     source: 'studio',
     occurredAt: (events[0] as { occurredAt: string }).occurredAt,
     payload: {
-      invocationId: receipt.invocationId,
+      dispatchId: receipt.dispatchId,
       petId: 'worker',
       request: 'draft',
       producer: 'studio',
@@ -173,7 +173,7 @@ test('Studio routes resident dispatch lifecycle by Pet instance while preserving
     type: 'message.completed', messageId: 'm1', role: 'assistant', text: 'draft ready',
   });
   assert.deepEqual(events[3]!.payload, {
-    invocationId: receipt.invocationId,
+    dispatchId: receipt.dispatchId,
     petId: 'first-pet',
     request: 'draft',
     requestId: 'host-1',
@@ -262,7 +262,7 @@ test('scoped context providers resolve from the snapshotted target and do not ch
     assert.deepEqual(seen[0]?.session, { id: 'worker:00000001', create: true });
     assert.deepEqual(seen[0]?.attachments, [{ uri: 'artifact://workspace/session/image.png', title: 'Original image' }]);
     const retried = await studio.dispatch({ petId: 'worker', request: 'ignored', idempotencyKey: 'key-a' });
-    assert.equal(retried.invocationId, receipt.invocationId);
+    assert.equal(retried.dispatchId, receipt.dispatchId);
     assert.equal(seen.length, 1, 'the original idempotency key was reserved');
     assert.equal(resolves, 1);
     sections[0]!.content = 'updated';
@@ -314,7 +314,7 @@ test('trusted interrupt delivery snapshots its explicit target and idempotency a
     request.scope = { namespace: 'channel', id: 'two' };
     const receipt = await pending;
     const repeated = await studio.dispatch({ petId: 'worker', request: 'ignored retry', idempotencyKey: 'once' });
-    assert.equal(repeated.invocationId, receipt.invocationId);
+    assert.equal(repeated.dispatchId, receipt.dispatchId);
     assert.equal(seen.length, 1);
     assert.equal(seen[0]!.delivery, 'interrupt');
     assert.deepEqual(seen[0]!.session, { id: 'worker:00000001' });
@@ -401,7 +401,7 @@ test('declined idle-only input emits no accepted event and does not consume the 
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(attempts, 2);
   assert.equal(accepted.length, 1);
-  assert.equal((accepted[0]!.payload as { invocationId: string }).invocationId, receipt.invocationId);
+  assert.equal((accepted[0]!.payload as { dispatchId: string }).dispatchId, receipt.dispatchId);
 });
 
 test('dispatch owns simultaneous admission deduplication and isolates producer keys', async () => {

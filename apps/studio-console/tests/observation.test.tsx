@@ -4,7 +4,7 @@ import { appendDispatchRecord, dispatchRecordFromEvent, markObservationLost, typ
 import { observeStudioEvents } from '../src/studioEvents';
 
 function record(state: DispatchRecord['state']): DispatchRecord {
-  return { invocationId: 'one', petId: 'wiki', request: 'Check sources', producer: 'resident-pet',
+  return { dispatchId: 'one', petId: 'wiki', request: 'Check sources', producer: 'resident-pet',
     state, updatedAt: '2026-09-14T00:00:00Z', source: 'lifecycle' };
 }
 
@@ -19,13 +19,13 @@ test('a late HTTP receipt does not regress running or completed lifecycle', () =
 });
 
 test('reconnection keeps terminal facts and leaves active observations unknown until new lifecycle', () => {
-  const records = markObservationLost([record('running'), { ...record('completed'), invocationId: 'two' }]);
+  const records = markObservationLost([record('running'), { ...record('completed'), dispatchId: 'two' }]);
   assert.equal(records[0]?.observationLost, true);
   assert.equal(records[1]?.observationLost, undefined);
   const receipt = { ...record('queued'), producer: 'http', source: 'admission_receipt' as const };
   assert.equal(appendDispatchRecord(records, receipt)[0]?.observationLost, true);
   const event = dispatchRecordFromEvent({ source: 'resident-pet', type: 'dispatch.waiting',
-    occurredAt: '2026-09-14T00:01:00Z', payload: record('waiting') });
+    occurredAt: '2026-09-14T00:01:00Z', payload: wireRecord('waiting') });
   assert.ok(event);
   const updated = appendDispatchRecord(records, event);
   assert.equal(updated[0]?.state, 'waiting');
@@ -33,13 +33,18 @@ test('reconnection keeps terminal facts and leaves active observations unknown u
   assert.equal(updated[1]?.state, 'completed');
 });
 
+function wireRecord(state: DispatchRecord['state']) {
+  const { dispatchId, ...recordFields } = record(state);
+  return { ...recordFields, invocationId: dispatchId };
+}
+
 function stream(chunks: string[]) {
   return new Response(new ReadableStream<Uint8Array>({ start(controller) {
     for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
     controller.close();
   } }), { headers: { 'Content-Type': 'text/event-stream' } });
 }
-const event = { type: 'dispatch.running', source: 'resident-pet', occurredAt: '2026-09-14T00:00:00Z', payload: record('running') };
+const event = { type: 'dispatch.running', source: 'resident-pet', occurredAt: '2026-09-14T00:00:00Z', payload: wireRecord('running') };
 
 test('fragmented CRLF and multiline SSE frames arrive before any domain refresh is needed', async () => {
   const abort = new AbortController();
@@ -104,7 +109,7 @@ test('a receipt delivered after disconnection cannot restore an admission-only r
 
 test('failed dispatch keeps its Channel and error across duplicate observations and a late receipt', () => {
   const failed = dispatchRecordFromEvent({ source: 'resident-pet', type: 'dispatch.failed', occurredAt: 'now', payload: {
-    ...record('failed'), scope: { namespace: 'channel', id: 'a' }, error: 'terminated',
+    ...wireRecord('failed'), scope: { namespace: 'channel', id: 'a' }, error: 'terminated',
   } })!;
   const records = appendDispatchRecord(appendDispatchRecord([], failed), failed);
   assert.equal(records.length, 1);
@@ -113,7 +118,7 @@ test('failed dispatch keeps its Channel and error across duplicate observations 
   assert.equal(merged.error, 'terminated');
   assert.deepEqual(merged.scope, { namespace: 'channel', id: 'a' });
   const invalid = dispatchRecordFromEvent({ source: 'resident-pet', type: 'dispatch.failed', occurredAt: 'now', payload: {
-    ...record('failed'), error: 'terminated', scope: { namespace: 1, id: 'a' },
+    ...wireRecord('failed'), error: 'terminated', scope: { namespace: 1, id: 'a' },
   } })!;
   assert.equal(invalid.scope, undefined);
   assert.equal(invalid.error, 'terminated');

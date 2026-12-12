@@ -5,6 +5,13 @@ import { SchedulerService, type Schedule, type ScheduleReceipt } from './schedul
 import type { ScheduleStore } from './store/scheduleStore';
 import { KyselyScheduleStore, schedulerMigrations, type SchedulerDatabase } from './store/kysely';
 
+// HTTP clients still receive the existing field name, not a second Dispatch ID.
+function projectScheduleForHttp({ receipt, ...schedule }: Schedule) {
+  if (!receipt) return schedule;
+  const { dispatchId, ...fields } = receipt;
+  return { ...schedule, receipt: { ...fields, invocationId: dispatchId } };
+}
+
 export type CreateSchedulerPluginOptions = {
   /** Defaults to the Scheduler tables in the Studio database. */
   store?: ScheduleStore;
@@ -189,7 +196,10 @@ export function createSchedulerPlugin(options: CreateSchedulerPluginOptions = {}
               try {
                 unregister.push(routes.register({
                   method: 'GET', path: base,
-                  handle: async () => ({ kind: 'json', body: await service.snapshot() }),
+                  handle: async () => {
+                    const { schedules, ...snapshot } = await service.snapshot();
+                    return { kind: 'json', body: { ...snapshot, schedules: schedules.map(projectScheduleForHttp) } };
+                  },
                 }));
                 unregister.push(routes.register({
                   method: 'POST', path: base,
@@ -212,7 +222,7 @@ export function createSchedulerPlugin(options: CreateSchedulerPluginOptions = {}
                         request: value.request,
                         runAt: value.runAt,
                       });
-                      return { kind: 'json', status: 201, body: { schedule } };
+                      return { kind: 'json', status: 201, body: { schedule: projectScheduleForHttp(schedule) } };
                     } catch (error) {
                       return { kind: 'json', status: 400, body: { error: asError(error).message } };
                     }
@@ -229,7 +239,7 @@ export function createSchedulerPlugin(options: CreateSchedulerPluginOptions = {}
                       const schedule = await service.cancel(value.scheduleId);
                       return {
                         kind: 'json',
-                        body: { schedule },
+                        body: { schedule: projectScheduleForHttp(schedule) },
                       };
                     } catch (error) {
                       return { kind: 'json', status: 400, body: { error: asError(error).message } };

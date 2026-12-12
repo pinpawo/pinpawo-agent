@@ -186,13 +186,12 @@ type StudioPetBinding = {
 不再用 `lazy/disabled` port 表达“尚未启动”。Studio 自己负责：
 
 1. 由 `petId` 选中当前存活的 target；
-2. 创建 `invocationId` 与 admission receipt；
-3. 把 `{ request, dispatchId: invocationId }` 交给 `PetDispatchPort.dispatch()`；
+2. 创建 `dispatchId` 与 admission receipt；
+3. 把 `{ request, dispatchId }` 交给 `PetDispatchPort.dispatch()`；
 4. 将 port 的只读 lifecycle observation 投影为 live Studio event。
 
-`invocationId`、producer `metadata`、idempotency 与 transport delivery identity 不成为
-Pet port 的领域语义。Studio 可把自己的 `invocationId` 原样作为 opaque `dispatchId` 传入，
-以关联只读 lifecycle event；receipt 仍只证明 resident queue 已接纳本次 dispatch，不是
+producer `metadata`、idempotency 与 transport delivery identity 不成为
+Pet port 的领域语义。Studio 和 Pet port 使用同一个不透明的 `dispatchId` 关联只读 lifecycle event；receipt 仍只证明 resident queue 已接纳本次 dispatch，不是
 Agent execution handle，也没有 completion、output、waiting 或 cancellation API。Studio
 也不把当前 Agent Session thread 复制成 Studio identity；
 dispatch 真正开始时选择哪条 thread 是 resident runtime 内部行为。

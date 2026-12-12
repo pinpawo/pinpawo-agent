@@ -16,7 +16,7 @@ test('messages retain references and mentions without dispatching a Pet', async 
   const context = {
     dispatch: async (request: StudioDispatchRequest) => {
       dispatched.push(request);
-      return { petId: request.petId, invocationId: `dispatch-${dispatched.length}` };
+      return { petId: request.petId, dispatchId: `dispatch-${dispatched.length}` };
     },
     allocateSessionId: () => 'writer-session',
     registerContextProvider: () => () => undefined,
@@ -149,11 +149,11 @@ test('a Pet works in a Channel only while its run there is running, and context 
   assert.equal((await update('admin', 'studio', { prompt: 'Recovered' })).status ?? 200, 200);
   assert.equal((await plugin.service.readContext(owner, protectedChannel)).channel.prompt, 'Recovered');
   let at = 0;
-  const lifecycle = async (state: string, invocationId: string, petId = 'writer', scope: unknown = { namespace: 'channel', id: channelId }) => {
+  const lifecycle = async (state: string, dispatchId: string, petId = 'writer', scope: unknown = { namespace: 'channel', id: channelId }) => {
     const event: StudioEvent = {
-      eventId: `${invocationId}:${state}`, type: `dispatch.${state}`, source: 'resident-pet',
+      eventId: `${dispatchId}:${state}`, type: `dispatch.${state}`, source: 'resident-pet',
       occurredAt: new Date(Date.UTC(2026, 9, 28, 0, 0, at++)).toISOString(),
-      payload: { invocationId, petId, request: 'r', scope },
+      payload: { dispatchId, petId, request: 'r', scope },
     };
     for (const listener of listeners) await listener(event);
   };
@@ -202,7 +202,7 @@ test('a Pet works in a Channel only while its run there is running, and context 
   const reply = async (messageId: string, refs: unknown) => {
     for (const listener of listeners) await listener({
       eventId: messageId, type: 'dispatch.message', source: 'resident-pet', occurredAt: '2026-11-05T00:00:00Z',
-      payload: { petId: 'writer', invocationId: messageId, sessionId: binding.sessionId, scope: { namespace: 'channel', id: channelId },
+      payload: { petId: 'writer', dispatchId: messageId, sessionId: binding.sessionId, scope: { namespace: 'channel', id: channelId },
         message: { type: 'message.completed', messageId, text: 'Ready.', deliverables: refs } },
     });
   };
@@ -256,10 +256,10 @@ test('an accepted Pet output survives a terminal event during a registry lookup'
   live.push({ petId: 'writer', name: 'Writer', definitionId: 'writer', channelId, createdAt: new Date().toISOString() });
   const binding = await plugin.service.reserveSession(channelId, 'writer', () => 'writer-session');
   await plugin.service.confirmSession(binding);
-  const event = (type: string, invocationId: string, sessionId = binding.sessionId): StudioEvent => ({
-    eventId: `${invocationId}:${type}`, type: `dispatch.${type}`, source: 'resident-pet', occurredAt: '2026-11-05T00:00:00Z',
-    payload: { invocationId, petId: 'writer', sessionId, scope: { namespace: 'channel', id: channelId },
-      ...(type === 'message' ? { message: { type: 'message.completed', messageId: invocationId, text: 'Finished.' } } : {}) },
+  const event = (type: string, dispatchId: string, sessionId = binding.sessionId): StudioEvent => ({
+    eventId: `${dispatchId}:${type}`, type: `dispatch.${type}`, source: 'resident-pet', occurredAt: '2026-11-05T00:00:00Z',
+    payload: { dispatchId, petId: 'writer', sessionId, scope: { namespace: 'channel', id: channelId },
+      ...(type === 'message' ? { message: { type: 'message.completed', messageId: dispatchId, text: 'Finished.' } } : {}) },
   });
   const emit = async (value: StudioEvent) => { for (const listener of listeners) await listener(value); };
   await emit(event('running', 'accepted'));

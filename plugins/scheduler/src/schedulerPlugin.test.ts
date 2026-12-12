@@ -69,7 +69,7 @@ test('Scheduler audits configured dispatch queues without changing their admissi
     httpRoute: false,
   });
   await plugin.start({
-    dispatch: async () => ({ petId: 'worker', invocationId: 'unused' }),
+    dispatch: async () => ({ petId: 'worker', dispatchId: 'unused' }),
     registerContextProvider: () => () => undefined,
     allocateSessionId: () => 'unused',
     notify: (event) => { events.push(event); },
@@ -137,7 +137,7 @@ test('a channel-bound schedule runs its Pet in the Channel without posting there
   const stored = await scheduler.service.get(schedule.scheduleId);
   assert.equal(stored?.status, 'dispatched');
   assert.equal(stored?.receipt?.sessionId, dispatched[0]?.session?.id);
-  assert.ok(stored?.receipt?.invocationId);
+  assert.ok(stored?.receipt?.dispatchId);
 });
 
 test('a channel-bound schedule fails when its Pet is not a member of the Channel', async (t) => {

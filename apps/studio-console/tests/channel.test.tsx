@@ -244,14 +244,14 @@ test('the timeline ends with the Pets running a turn in the Channel, earliest fi
 
 test('Channel shows its own execution error without internal IDs or unrelated failures', () => {
   const failure = dispatchRecordFromEvent({ type: 'dispatch.failed', source: 'resident-pet', occurredAt: 'now', payload: {
-    invocationId: 'internal-invocation', petId: 'worker', request: 'work', requestId: 'internal-request', sessionId: 'internal-session',
+    invocationId: 'internal-dispatch', petId: 'worker', request: 'work', requestId: 'internal-request', sessionId: 'internal-session',
     scope: { namespace: 'channel', id: 'a' }, error: 'terminated',
   } })!;
   const markup = renderToStaticMarkup(<ChannelDispatchFailures channelId="a" pets={[{ petId: 'worker', name: 'Analyst' }]} petsReady={true}
-    dispatches={[failure, { ...failure, invocationId: 'other', scope: { namespace: 'channel', id: 'b' }, error: 'Other Channel private' },
-      { ...failure, invocationId: 'not-channel', scope: { namespace: 'other', id: 'a' }, error: 'Other scope private' },
-      { ...failure, invocationId: 'unscoped', scope: undefined, error: 'Unscoped private' },
-      { ...failure, invocationId: 'waiting', state: 'waiting', error: 'Still waiting private' }]} />);
+    dispatches={[failure, { ...failure, dispatchId: 'other', scope: { namespace: 'channel', id: 'b' }, error: 'Other Channel private' },
+      { ...failure, dispatchId: 'not-channel', scope: { namespace: 'other', id: 'a' }, error: 'Other scope private' },
+      { ...failure, dispatchId: 'unscoped', scope: undefined, error: 'Unscoped private' },
+      { ...failure, dispatchId: 'waiting', state: 'waiting', error: 'Still waiting private' }]} />);
   assert.match(markup, /role="alert"/);
   assert.match(markup, /Analyst execution failed: terminated/);
   assert.doesNotMatch(markup, /internal-|private|<button|reply was not saved|Message was not delivered/);

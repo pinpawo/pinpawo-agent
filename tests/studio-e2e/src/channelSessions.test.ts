@@ -99,7 +99,7 @@ test('a bound session alone does not publish; invalid scopes and late replies fa
     const sessionId = first.sessionId;
     await waitFor(async () => (await outputs(f, a)).length === 1);
     const receipt = await f.studio.dispatch({ petId: 'one', request: 'not public', session: { id: sessionId }, metadata: { channelId: a } });
-    await waitFor(() => f.events.some(e => e.type === 'dispatch.completed' && e.payload.invocationId === receipt.invocationId));
+    await waitFor(() => f.events.some(e => e.type === 'dispatch.completed' && e.payload.dispatchId === receipt.dispatchId));
     assert.equal((await outputs(f, a)).length, 1);
     const acceptedCalls = f.calls.length;
     await assert.rejects(f.studio.dispatch({ petId: 'one', request: 'wrong destination', session: { id: sessionId }, scope: { namespace: 'channel', id: b } }), /binding/);
@@ -107,7 +107,7 @@ test('a bound session alone does not publish; invalid scopes and late replies fa
     // Late or forged Host events must still fail safely even though new runs
     // are rejected at admission.
     const lateReply = (channelId: string, id: string) => f.studio.notify({ source: 'resident-pet', type: 'dispatch.message', occurredAt: new Date().toISOString(),
-      payload: { petId: 'one', invocationId: id, sessionId, scope: { namespace: 'channel', id: channelId },
+      payload: { petId: 'one', dispatchId: id, sessionId, scope: { namespace: 'channel', id: channelId },
         message: { type: 'message.completed', messageId: id, role: 'assistant', text: 'Must not be published.' } } });
     lateReply(b, 'wrong-destination');
     await waitFor(() => failures(f).length === 1);
@@ -137,7 +137,7 @@ test('a review answer has its own Studio dispatch identity and posts one reply i
   try {
     const channelId = await open(f);
     const original = await f.channel.run(channelId, 'one', 'approval', { kind: 'trigger', id: 'test' });
-    await waitFor(() => f.events.some(event => event.type === 'dispatch.waiting' && event.payload.invocationId === original.invocationId));
+    await waitFor(() => f.events.some(event => event.type === 'dispatch.waiting' && event.payload.dispatchId === original.dispatchId));
     const host = f.hosts[0]!;
     const { session } = await host.sessions.snapshot(original.sessionId);
     assert.ok(session.pendingInterrupt);
@@ -147,12 +147,12 @@ test('a review answer has its own Studio dispatch identity and posts one reply i
       value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] },
     });
     await waitFor(() => f.events.some(event => event.type === 'dispatch.completed' &&
-      event.payload.resumesInvocationId === original.invocationId));
-    const answer = f.events.filter(event => event.payload?.resumesInvocationId === original.invocationId);
-    const invocationId = answer[0]?.payload.invocationId;
-    assert.ok(invocationId && invocationId !== original.invocationId && invocationId !== 'answer-request');
+      event.payload.resumesDispatchId === original.dispatchId));
+    const answer = f.events.filter(event => event.payload?.resumesDispatchId === original.dispatchId);
+    const dispatchId = answer[0]?.payload.dispatchId;
+    assert.ok(dispatchId && dispatchId !== original.dispatchId && dispatchId !== 'answer-request');
     assert.deepEqual(answer.map(({ type }) => type), ['dispatch.running', 'dispatch.message', 'dispatch.completed']);
-    assert.ok(answer.every(({ payload }) => payload.invocationId === invocationId && payload.sessionId === original.sessionId));
+    assert.ok(answer.every(({ payload }) => payload.dispatchId === dispatchId && payload.sessionId === original.sessionId));
     await waitFor(async () => (await outputs(f, channelId)).length === 1);
     assert.deepEqual((await outputs(f, channelId)).map(message => message.body), ['Answer 1: approval']);
   } finally { await f.close(); await rm(root, { recursive: true, force: true }); }

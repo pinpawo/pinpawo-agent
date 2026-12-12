@@ -41,8 +41,8 @@ export type {
   StudioStorageConfig,
   StudioStorageDialect,
 } from './storage/studioStorage';
-export { parseStudioDispatchRequest, readStudioInvocation } from './studioInvocation';
-export type { StudioInvocation, StudioWireDispatchRequest } from './studioInvocation';
+export { parseStudioDispatchRequest, readStudioDispatch } from './studioInvocation';
+export type { StudioDispatchContext, StudioWireDispatchRequest } from './studioInvocation';
 
 export {
   resolveStudio,

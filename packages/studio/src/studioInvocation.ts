@@ -30,14 +30,14 @@ export type StudioWireDispatchRequest = Omit<StudioDispatchRequest, 'session' | 
 /** Proof that Studio accepted the one-way dispatch; not an Agent execution handle. */
 export type StudioDispatchReceipt = {
   petId: string;
-  invocationId: string;
+  dispatchId: string;
   metadata?: JsonObject;
 };
 
 /** The dispatch a Plugin's tool is running in, as Studio admitted it. */
-export type StudioInvocation = {
+export type StudioDispatchContext = {
   petId: string;
-  invocationId: string;
+  dispatchId: string;
   sessionId?: string;
   scope?: PetInvocationScope;
 };
@@ -46,12 +46,12 @@ export type StudioInvocation = {
  * Read from inside a Plugin Toolkit's tool: the admitted dispatch this call
  * belongs to, or undefined outside one. Tool arguments can never supply it.
  */
-export function readStudioInvocation(): StudioInvocation | undefined {
+export function readStudioDispatch(): StudioDispatchContext | undefined {
   const context = readPetInvocationContext();
   if (!context) return undefined;
   return {
     petId: context.petId,
-    invocationId: context.dispatchId,
+    dispatchId: context.dispatchId,
     ...(context.sessionId ? { sessionId: context.sessionId } : {}),
     ...(context.scope ? { scope: context.scope } : {}),
   };

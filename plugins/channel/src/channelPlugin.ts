@@ -2,7 +2,7 @@ import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import type { Deliverable } from '@pinpawo/agent-contracts';
 import type { AgentToolkit } from '@pinpawo/pet-agent';
-import { readStudioInvocation, StudioPetError, type StudioPlugin, type StudioPluginContext, type StudioPluginStorage } from '@pinpawo/studio-core';
+import { readStudioDispatch, StudioPetError, type StudioPlugin, type StudioPluginContext, type StudioPluginStorage } from '@pinpawo/studio-core';
 import type { StudioHttpRoute, StudioHttpRouteRequest, StudioHttpRoutesHook } from '@pinpawo-plugin/studio-http';
 import { channelMessageInput, channelTaskInput, type ChannelRunOrigin } from './channelDispatchInput';
 import { channelSystemContext } from './channelSystemContext';
@@ -16,11 +16,11 @@ import type { ChannelStore, MemberRef } from './store/channelStore';
 import { KyselyChannelStore, channelMigrations, type ChannelDatabase } from './store/kysely';
 
 function requireChannelInvocation() {
-  const invocation = readStudioInvocation();
-  if (!invocation || invocation.scope?.namespace !== 'channel') {
+  const dispatch = readStudioDispatch();
+  if (!dispatch || dispatch.scope?.namespace !== 'channel') {
     throw new Error('Channel tools require a Host-admitted Channel invocation.');
   }
-  return { channelId: invocation.scope.id, petId: invocation.petId };
+  return { channelId: dispatch.scope.id, petId: dispatch.petId };
 }
 
 export type CreateChannelPluginOptions = {
@@ -49,7 +49,7 @@ export type ChannelInputsHook = {
     request: string,
     origin: ChannelRunOrigin,
     options?: { idempotencyKey?: string },
-  ) => Promise<{ invocationId: string; sessionId: string }>;
+  ) => Promise<{ dispatchId: string; sessionId: string }>;
 };
 export type ChannelPlugin = StudioPlugin & {
   /** Available once the Plugin has started. */
@@ -71,7 +71,7 @@ export type ChannelHeadPort = {
 
 const runOriginSchema = z.object({ kind: z.enum(['scheduler', 'trigger']), id: z.string().trim().min(1).max(256) }).strict();
 const petMessageEventSchema = z.object({
-  invocationId: z.string().min(1),
+  dispatchId: z.string().min(1),
   petId: z.string().min(1),
   sessionId: z.string().min(1),
   scope: z.object({ namespace: z.literal('channel'), id: z.string().min(1) }),
@@ -79,7 +79,7 @@ const petMessageEventSchema = z.object({
 });
 
 const channelRunEventSchema = z.object({
-  invocationId: z.string().min(1),
+  dispatchId: z.string().min(1),
   petId: z.string().min(1),
   scope: z.object({ namespace: z.literal('channel'), id: z.string().min(1) }),
 });
@@ -114,7 +114,7 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
     request: string,
     idempotencyKey?: string,
     headInput?: { attachments?: readonly Deliverable[]; signal: AbortSignal; messageId: string; boundSessionId?: string },
-  ): Promise<{ invocationId: string; binding: ChannelSessionBinding }> {
+  ): Promise<{ dispatchId: string; binding: ChannelSessionBinding }> {
     const service = channelService();
     const studio = host();
     const check = () => {
@@ -144,7 +144,7 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
       session: { id: binding.sessionId, ...(!binding.registered ? { create: true } : {}) },
       scope: { namespace: 'channel', id: channelId },
     });
-    return { invocationId: receipt.invocationId, binding: await service.confirmSession(binding) };
+    return { dispatchId: receipt.dispatchId, binding: await service.confirmSession(binding) };
   }
 
   async function sendMessage(channelId: string, input: unknown, author: MemberRef) {
@@ -156,20 +156,20 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
     const value = runOriginSchema.parse(origin);
     const body = z.string().trim().min(1).max(100_000).parse(request);
     const channel = await channelService().requireMember(channelId, { kind: 'pet', id: petId });
-    const { invocationId, binding } = await dispatchPet(channel.channelId, petId, channelTaskInput(channel.channelId, value, body), runOptions.idempotencyKey);
-    return { invocationId, sessionId: binding.sessionId };
+    const { dispatchId, binding } = await dispatchPet(channel.channelId, petId, channelTaskInput(channel.channelId, value, body), runOptions.idempotencyKey);
+    return { dispatchId, sessionId: binding.sessionId };
   };
 
   /** A Pet's public reply in its Channel session is its message in the Channel. */
   async function recordPetMessage(payload: unknown): Promise<void> {
     const parsed = petMessageEventSchema.safeParse(payload);
     if (!parsed.success) return;
-    const { invocationId, petId, sessionId, scope: { id: channelId }, message } = parsed.data;
+    const { dispatchId, petId, sessionId, scope: { id: channelId }, message } = parsed.data;
     if (!message.text.trim()) return;
     const studio = host();
     // Capture authorization when the message event arrives. A terminal event
     // may clear `running` while the asynchronous registry lookup is pending.
-    const active = running.get(invocationId);
+    const active = running.get(dispatchId);
     const acceptedWork = active?.channelId === channelId && active.participantId === channelParticipantId('pet', petId);
     try {
       const service = channelService();
@@ -210,12 +210,12 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
     if (type === 'dispatch.message') return;
     const parsed = channelRunEventSchema.safeParse(payload);
     if (!parsed.success) return;
-    const { invocationId, petId, scope: { id: channelId } } = parsed.data;
+    const { dispatchId, petId, scope: { id: channelId } } = parsed.data;
     const participantId = channelParticipantId('pet', petId);
     const isWorking = () => workingIn(channelId).some(item => item.participantId === participantId);
     const before = isWorking();
-    if (type !== 'dispatch.running') running.delete(invocationId);
-    else if (!running.has(invocationId)) running.set(invocationId, { channelId, participantId, since: occurredAt });
+    if (type !== 'dispatch.running') running.delete(dispatchId);
+    else if (!running.has(dispatchId)) running.set(dispatchId, { channelId, participantId, since: occurredAt });
     const working = isWorking();
     if (working !== before) host().notify({ type: 'channel.working', payload: { channelId, participantId, working } });
   }

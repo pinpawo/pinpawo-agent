@@ -147,7 +147,7 @@ for (const delivery of ['boundary', 'interrupt'] as const) {
       if (delivery === 'boundary') {
         const reviewer = await channel.run(cid, 'reviewer', 'Return the controlled review.', { kind: 'trigger', id: 'test-review' });
         studio.notify({ source: 'resident-pet', type: 'dispatch.message', occurredAt: new Date().toISOString(),
-          payload: { petId: 'reviewer', invocationId: reviewer.invocationId, sessionId: reviewer.sessionId,
+          payload: { petId: 'reviewer', dispatchId: reviewer.dispatchId, sessionId: reviewer.sessionId,
             scope: { namespace: 'channel', id: cid },
             message: { type: 'message.completed', messageId: 'review-result', role: 'assistant', text: update } },
         });

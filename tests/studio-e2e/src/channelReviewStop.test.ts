@@ -163,7 +163,7 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
       const waiting = await ask('Inspect and report.');
       const binding = (await channel.service.getSession(id, 'one'))!;
       const target = { sessionId: binding.sessionId, scope: { namespace: 'channel', id } };
-      await waitFor(() => events.some(event => event.type === 'dispatch.waiting' && event.payload.invocationId === waiting!.invocationId));
+      await waitFor(() => events.some(event => event.type === 'dispatch.waiting' && event.payload.dispatchId === waiting!.dispatchId));
       assert.equal((await outputs(id)).length, 1, 'a wait is not a resident delivery');
       if (http) {
         await waitFor(async () => (await petMessages(id)).some(isReminder));
@@ -275,11 +275,11 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
       // The review answer reports through its own lifecycle before queued work runs.
       const replyOf = (externalRef?: string) => events.find(event => event.type === 'dispatch.message' && event.payload.message.messageId === externalRef)?.payload;
       const answer = replyOf((await outputs(id))[1]!.externalRef);
-      assert.ok(answer?.invocationId && answer.invocationId !== waiting!.invocationId);
-      assert.equal(answer.resumesInvocationId, waiting!.invocationId);
+      assert.ok(answer?.dispatchId && answer.dispatchId !== waiting!.dispatchId);
+      assert.equal(answer.resumesDispatchId, waiting!.dispatchId);
       assert.equal(answer.sessionId, binding.sessionId);
-      assert.ok(events.some(event => event.type === 'dispatch.completed' && event.payload.invocationId === answer.invocationId));
-      const completedAnswer = host.resident.dispatch.readExecution(target).recent.find(item => item.dispatchId === answer.invocationId);
+      assert.ok(events.some(event => event.type === 'dispatch.completed' && event.payload.dispatchId === answer.dispatchId));
+      const completedAnswer = host.resident.dispatch.readExecution(target).recent.find(item => item.dispatchId === answer.dispatchId);
       assert.equal(completedAnswer?.sourceMessageId, waiting.messageId);
       assert.equal(completedAnswer?.origin, undefined);
       assert.ok((await outputs(id))[2]!.body.includes('Continue with different constraints.'));

@@ -12,7 +12,7 @@ function scheduleRow(record: Selectable<SchedulerDatabase['schedules']>): Schedu
     status: record.status,
     ...(record.note === null ? {} : { note: record.note }),
     ...(record.invocation_id === null ? {} : {
-      receipt: { invocationId: record.invocation_id, ...(record.session_id === null ? {} : { sessionId: record.session_id }) },
+      receipt: { dispatchId: record.invocation_id, ...(record.session_id === null ? {} : { sessionId: record.session_id }) },
     }),
     createdAt: record.created_at,
     updatedAt: record.updated_at,
@@ -47,7 +47,7 @@ export class KyselyScheduleStore implements ScheduleStore {
       run_at: schedule.runAt,
       status: schedule.status,
       note: schedule.note ?? null,
-      invocation_id: schedule.receipt?.invocationId ?? null,
+      invocation_id: schedule.receipt?.dispatchId ?? null,
       session_id: schedule.receipt?.sessionId ?? null,
       created_at: schedule.createdAt,
       updated_at: schedule.updatedAt,
@@ -73,7 +73,7 @@ export class KyselyScheduleStore implements ScheduleStore {
       status: change.status,
       note: change.note ?? null,
       updated_at: change.updatedAt,
-      ...(change.receipt ? { invocation_id: change.receipt.invocationId, session_id: change.receipt.sessionId ?? null } : {}),
+      ...(change.receipt ? { invocation_id: change.receipt.dispatchId, session_id: change.receipt.sessionId ?? null } : {}),
     }).where('schedule_id', '=', scheduleId).where('status', '=', change.from).executeTakeFirst();
     return Number(result.numUpdatedRows) === 1;
   }

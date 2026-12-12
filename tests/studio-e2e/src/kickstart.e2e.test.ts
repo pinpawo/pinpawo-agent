@@ -181,7 +181,7 @@ test('shipped Plugins support explicit Wiki work and Knowledge without opening h
   studio.notify({
     source: 'resident-pet', type: 'dispatch.completed',
     occurredAt: new Date().toISOString(),
-    payload: { petId: 'executor', invocationId: 'completed-work', reply: 'Delivery evidence' },
+    payload: { petId: 'executor', dispatchId: 'completed-work', reply: 'Delivery evidence' },
   });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(received, [], 'Invocation completion does not dispatch Wiki maintenance');

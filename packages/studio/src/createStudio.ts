@@ -193,8 +193,8 @@ export function prepareStudioWithHead(input: CreateStudioInput, attachHead?: Att
         topic: pet.registration.petId,
         occurredAt: new Date().toISOString(),
         payload: {
-          invocationId: event.dispatchId,
-          ...(event.resumesDispatchId ? { resumesInvocationId: event.resumesDispatchId } : {}),
+          dispatchId: event.dispatchId,
+          ...(event.resumesDispatchId ? { resumesDispatchId: event.resumesDispatchId } : {}),
           petId: pet.registration.petId,
           request: event.request,
           ...(event.requestId ? { requestId: event.requestId } : {}),
@@ -277,7 +277,7 @@ export function prepareStudioWithHead(input: CreateStudioInput, attachHead?: Att
     // admission. Failed admissions release the reservation, in this domain.
     const admission = Promise.resolve().then(async () => {
       signal?.throwIfAborted();
-      const invocationId = randomUUID();
+      const dispatchId = randomUUID();
 
       if (scope) {
         if (source && pluginNames.has(scope.namespace) && source !== scope.namespace) {
@@ -291,14 +291,14 @@ export function prepareStudioWithHead(input: CreateStudioInput, attachHead?: Att
       }
 
       console.log(
-        `[studio] dispatch petId=${petId} source=${source ?? 'studio'} invocation=${invocationId}`,
+        `[studio] dispatch petId=${petId} source=${source ?? 'studio'} dispatch=${dispatchId}`,
       );
       signal?.throwIfAborted();
       await pet.runtime.dispatch.dispatch({
         request: requestText,
         ...(signal ? { signal } : {}),
         ...(attachments?.length ? { attachments } : {}),
-        dispatchId: invocationId,
+        dispatchId,
         ...(session ? { session } : {}),
         ...(scope ? { scope } : {}),
         ...(origin ? { origin } : {}),
@@ -307,7 +307,7 @@ export function prepareStudioWithHead(input: CreateStudioInput, attachHead?: Att
 
       const receipt: StudioDispatchReceipt = Object.freeze({
         petId,
-        invocationId,
+        dispatchId,
         ...(metadata ? { metadata } : {}),
       });
       notify({
@@ -315,7 +315,7 @@ export function prepareStudioWithHead(input: CreateStudioInput, attachHead?: Att
         source: 'studio',
         occurredAt: new Date().toISOString(),
         payload: {
-          invocationId,
+          dispatchId,
           petId,
           request: requestText,
           producer: source ?? 'studio',

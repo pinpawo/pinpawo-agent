@@ -34,7 +34,7 @@ function fakeStudio(events: string[]): Studio {
   return {
     dispatch: async () => ({
       petId: 'planner',
-      invocationId: 'invocation-1',
+      dispatchId: 'invocation-1',
     }),
     notify: () => undefined,
     subscribe: () => () => undefined,

@@ -35,8 +35,8 @@ for (const [backend, config] of backends) {
     const claimed = await service.claimDue();
     assert.equal(claimed?.status, 'dispatching');
     assert.equal(await service.claimDue(), null);
-    const done = await service.markDispatched(schedule.scheduleId, { invocationId: 'inv-1', sessionId: 's-1' });
-    assert.deepEqual([done.status, done.receipt], ['dispatched', { invocationId: 'inv-1', sessionId: 's-1' }]);
+    const done = await service.markDispatched(schedule.scheduleId, { dispatchId: 'inv-1', sessionId: 's-1' });
+    assert.deepEqual([done.status, done.receipt], ['dispatched', { dispatchId: 'inv-1', sessionId: 's-1' }]);
     await assert.rejects(service.cancel(schedule.scheduleId), /is dispatched/);
 
     const later = await service.create({ petId: 'worker', channelId: 'ops', request: 'later', runAt: new Date(Date.now() + 60_000).toISOString() });

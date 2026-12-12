@@ -501,7 +501,18 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
   async function broadcastEvent(event: StudioEvent): Promise<void> {
     let data: string;
     try {
-      data = JSON.stringify(event);
+      // Keep the deployed Studio client wire shape; the in-process event has one canonical ID.
+      const payload = event.payload;
+      if ((event.source === 'resident-pet' || event.source === 'studio') && event.type.startsWith('dispatch.')
+        && payload && typeof payload === 'object' && !Array.isArray(payload) && 'dispatchId' in payload) {
+        const { dispatchId, resumesDispatchId, ...rest } = payload as Record<string, unknown>;
+        data = JSON.stringify({
+          ...event, payload: { ...rest, invocationId: dispatchId,
+            ...(resumesDispatchId === undefined ? {} : { resumesInvocationId: resumesDispatchId }) },
+        });
+      } else {
+        data = JSON.stringify(event);
+      }
     } catch (error) {
       console.error(
         '[studio-http] event serialization failed:',
@@ -593,7 +604,7 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
         const receipt = await context.dispatch(parsed);
         return requestContext.json({
           petId: receipt.petId,
-          invocationId: receipt.invocationId,
+          invocationId: receipt.dispatchId,
           ...(receipt.metadata ? { metadata: receipt.metadata } : {}),
         }, 202);
       } catch (error) {

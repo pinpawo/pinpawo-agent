@@ -34,7 +34,7 @@ export function ChannelDispatchFailures({ channelId, dispatches, pets, petsReady
   channelId: string; dispatches: DispatchRecord[]; pets: { petId: string; name: string }[]; petsReady: boolean;
 }) {
   return <>{dispatches.filter(item => item.state === 'failed' && item.scope?.namespace === 'channel'
-    && item.scope.id === channelId).map(item => <p className="channel-record-error" role="alert" key={item.invocationId}>
+    && item.scope.id === channelId).map(item => <p className="channel-record-error" role="alert" key={item.dispatchId}>
       {channelPetIdentity(item.petId, pets, petsReady).name} execution failed: {item.error ?? 'Unknown error'}
     </p>)}</>;
 }

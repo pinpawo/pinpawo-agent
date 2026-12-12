@@ -307,7 +307,7 @@ test('a channel-bound Trigger runs its Pet in the Channel without posting there,
   const [delivery] = (await trigger.service.snapshot()).deliveries;
   assert.equal(delivery?.status, 'accepted');
   assert.equal(delivery?.receipt?.sessionId, input?.session?.id);
-  assert.ok(delivery?.receipt?.invocationId);
+  assert.ok(delivery?.receipt?.dispatchId);
 });
 
 test('a channel-bound Trigger fails its delivery when no Channel Plugin runs', async (t) => {

@@ -23,7 +23,7 @@ function fakeStudio(onShutdown: () => void): Studio {
   return {
     dispatch: async () => ({
       petId: 'pet-1',
-      invocationId: 'invocation-1',
+      dispatchId: 'invocation-1',
     }),
     notify: () => {},
     subscribe: () => () => {},

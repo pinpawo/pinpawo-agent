@@ -259,7 +259,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     activeDispatch = { dispatchId: a.dispatchId, sessionId: a.session.id, scope: a.scope, origin: a.origin, enqueuedAt: new Date().toISOString() };
     const lifecycle = (type: string, extra: object = {}) => studio.notify({
       source: 'resident-pet', topic: 'alpha', type: `dispatch.${type}`, occurredAt: new Date().toISOString(),
-      payload: { invocationId: a.dispatchId, petId: 'alpha', sessionId: a.session!.id, scope: a.scope,
+      payload: { dispatchId: a.dispatchId, petId: 'alpha', sessionId: a.session!.id, scope: a.scope,
         requestId: 'opaque-live-request', origin: a.origin, ...extra },
     });
     lifecycle('running');

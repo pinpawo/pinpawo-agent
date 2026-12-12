@@ -32,8 +32,8 @@ for (const [backend, config] of backends) {
     assert.equal(duplicate.delivery.deliveryId, first.delivery.deliveryId);
     assert.equal((await service.claim('deploy', 'delivery-1')).duplicate, false, 'keys are per trigger');
 
-    const accepted = await service.accept(first.delivery.deliveryId, { invocationId: 'inv-1', sessionId: 's-1' });
-    assert.deepEqual([accepted.status, accepted.receipt], ['accepted', { invocationId: 'inv-1', sessionId: 's-1' }]);
+    const accepted = await service.accept(first.delivery.deliveryId, { dispatchId: 'inv-1', sessionId: 's-1' });
+    assert.deepEqual([accepted.status, accepted.receipt], ['accepted', { dispatchId: 'inv-1', sessionId: 's-1' }]);
     await assert.rejects(service.fail(first.delivery.deliveryId, 'late'), /is not dispatching/);
     assert.deepEqual(seen, ['received', 'received', 'accepted']);
     const events = await service.events();
@@ -67,7 +67,7 @@ for (const [backend, config] of backends) {
   test(`${backend}: an accepted delivery can be explicitly redelivered without rewriting its receipt`, () => withServices(async (open) => {
     const service = await open();
     const original = await service.claim('build', 'delivery-1', { targetPetId: 'worker', request: 'Build the release.' });
-    await service.accept(original.delivery.deliveryId, { invocationId: 'inv-1' });
+    await service.accept(original.delivery.deliveryId, { dispatchId: 'inv-1' });
 
     const redelivery = await service.redeliver(original.delivery.deliveryId);
     assert.notEqual(redelivery.deliveryId, original.delivery.deliveryId);
@@ -76,7 +76,7 @@ for (const [backend, config] of backends) {
     assert.equal(redelivery.request, 'Build the release.');
     assert.match(redelivery.note ?? '', new RegExp(original.delivery.deliveryId));
     const kept = await service.getDelivery(original.delivery.deliveryId);
-    assert.deepEqual([kept?.status, kept?.receipt], ['accepted', { invocationId: 'inv-1' }]);
+    assert.deepEqual([kept?.status, kept?.receipt], ['accepted', { dispatchId: 'inv-1' }]);
     assert.deepEqual(await service.getDelivery(redelivery.deliveryId), redelivery);
     assert.deepEqual(
       (await service.events()).map(({ eventType }) => eventType),

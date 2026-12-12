@@ -109,7 +109,7 @@ test('a receipt delivered after disconnection cannot restore an admission-only r
 
 test('failed dispatch keeps its Channel and error across duplicate observations and a late receipt', () => {
   const failed = dispatchRecordFromEvent({ source: 'resident-pet', type: 'dispatch.failed', occurredAt: 'now', payload: {
-    ...record('failed'), scope: { namespace: 'channel', id: 'a' }, error: 'terminated',
+    ...wireRecord('failed'), scope: { namespace: 'channel', id: 'a' }, error: 'terminated',
   } })!;
   const records = appendDispatchRecord(appendDispatchRecord([], failed), failed);
   assert.equal(records.length, 1);
@@ -118,7 +118,7 @@ test('failed dispatch keeps its Channel and error across duplicate observations 
   assert.equal(merged.error, 'terminated');
   assert.deepEqual(merged.scope, { namespace: 'channel', id: 'a' });
   const invalid = dispatchRecordFromEvent({ source: 'resident-pet', type: 'dispatch.failed', occurredAt: 'now', payload: {
-    ...record('failed'), error: 'terminated', scope: { namespace: 1, id: 'a' },
+    ...wireRecord('failed'), error: 'terminated', scope: { namespace: 1, id: 'a' },
   } })!;
   assert.equal(invalid.scope, undefined);
   assert.equal(invalid.error, 'terminated');

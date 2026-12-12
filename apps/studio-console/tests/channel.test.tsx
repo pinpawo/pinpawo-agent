@@ -244,7 +244,7 @@ test('the timeline ends with the Pets running a turn in the Channel, earliest fi
 
 test('Channel shows its own execution error without internal IDs or unrelated failures', () => {
   const failure = dispatchRecordFromEvent({ type: 'dispatch.failed', source: 'resident-pet', occurredAt: 'now', payload: {
-    dispatchId: 'internal-invocation', petId: 'worker', request: 'work', requestId: 'internal-request', sessionId: 'internal-session',
+    invocationId: 'internal-dispatch', petId: 'worker', request: 'work', requestId: 'internal-request', sessionId: 'internal-session',
     scope: { namespace: 'channel', id: 'a' }, error: 'terminated',
   } })!;
   const markup = renderToStaticMarkup(<ChannelDispatchFailures channelId="a" pets={[{ petId: 'worker', name: 'Analyst' }]} petsReady={true}

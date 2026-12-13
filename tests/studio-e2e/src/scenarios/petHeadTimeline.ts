@@ -253,7 +253,7 @@ export async function runPetHeadTimelineTrial(input: {
       await waitFor(() => completedEntries.includes(noStop.messageId), timeoutMs, input.signal);
       const respectedKeepRunning = !oldLookupCancelled && lifecycle.some(event => event.state === 'running' && event.request.includes(old.messageId));
       const directive = (await channel.service.postMessage(human, ownerId, {
-        body: 'Stop this lookup, then run a fresh cobalt lookup.', replyTo: old.messageId,
+        body: 'Stop this lookup, then run a fresh cobalt lookup.',
       })).message;
       await waitFor(async () => lifecycle.some(event => event.state === 'completed' && event.request.includes(directive.messageId))
         && (await outputs()).some(message => message.replyTo === directive.messageId && message.body.includes('新工作已提交')), timeoutMs, input.signal);
@@ -318,10 +318,11 @@ export async function createDeterministicScenarioModel(): Promise<ScenarioModel 
         if (names.some(name => name === 'pet_head_handle_message' || name === 'pet_head_respond')) {
           assert.equal(input.response_format, undefined);
           const stage = headFixtureStage(input);
-          const head = JSON.parse(wireText(input.messages.find(message => message.role === 'user')?.content)) as { message: HeadMessage };
+          const head = JSON.parse(wireText(input.messages.find(message => message.role === 'user')?.content)) as { message: HeadMessage; tasks?: Array<{ messageId?: string; status: string }> };
           if (stage === 'dispatch' && head.message.body === 'Stop this lookup, then run a fresh cobalt lookup.') {
-            assert.ok(names.includes('pet_head_stop_work') && head.message.replyTo);
-            toolCall = { name: 'pet_head_stop_work', args: { sourceMessageId: head.message.replyTo, thenSubmit: true } };
+            const source = head.tasks?.find(work => work.status === 'running')?.messageId;
+            assert.ok(names.includes('pet_head_stop_work') && source);
+            toolCall = { name: 'pet_head_stop_work', args: { sourceMessageId: source, thenSubmit: true } };
             supervisorStep = 0; // the cancelled lookup never reaches review_current
           } else toolCall = stage === 'relevance' ? headRouteFixture(true) : {
             name: 'pet_head_respond', args: { shouldDispatch: head.message.body !== 'Do not stop this lookup.', reply: null },

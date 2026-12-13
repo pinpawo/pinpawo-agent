@@ -283,7 +283,7 @@ test('an accepted Pet output survives a terminal event during a registry lookup'
   assert.deepEqual(failures, ['not-accepted', 'wrong-session', 'wrong-owner']);
 });
 
-test('Head stop uses committed identity, rejects an ambiguous multi-Pet stop, and forwards the original message once', async t => {
+test('Head can select a stop target without an @mention or reply while multiple Pets are working', async t => {
   const storage = createStudioStorage({ kind: 'sqlite', path: ':memory:' });
   t.after(() => storage.close());
   const plugin = createChannelPlugin({ httpRoute: false });
@@ -322,15 +322,21 @@ test('Head stop uses committed identity, rejects an ambiguous multi-Pet stop, an
     });
   }
   const signal = new AbortController().signal;
-  const ambiguous = (await plugin.sendMessage(channelId, { body: 'Stop the work.' }, human)).message;
-  for (const [i, id] of ['red', 'blue'].entries()) {
-    await assert.rejects(plugin.head.stop(channelId, id, ambiguous.messageId, targets[i]!, true, signal), /does not identify one/);
-  }
+  const implicit = (await plugin.sendMessage(channelId, { body: 'Red, the one you are working on can stop.' }, human)).message;
+  assert.deepEqual(implicit.mentions, []);
+  assert.equal(implicit.replyTo, undefined);
+  await assert.rejects(plugin.head.stop(channelId, 'red', implicit.messageId,
+    { ...targets[0]!, dispatchId: 'stale-run' }, false, signal), /no longer active/);
+  assert.equal(dispatched.length, 0);
+  await plugin.head.stop(channelId, 'red', implicit.messageId, targets[0]!, false, signal);
+  await assert.rejects(plugin.head.stop(channelId, 'blue', implicit.messageId, targets[1]!, false, signal), /already handled/);
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0]!.petId, 'red');
+  dispatched.length = 0;
   const selected = (await plugin.sendMessage(channelId, {
     body: 'Stop and work on this attachment instead.', replyTo: targets[0]!.sourceMessageId,
     deliverables: [{ uri: 'artifact://workspace/replacement.txt', title: 'Replacement' }],
   }, human)).message;
-  await assert.rejects(plugin.head.stop(channelId, 'blue', selected.messageId, targets[1]!, true, signal), /does not identify one/);
   revoked = true;
   await assert.rejects(plugin.head.stop(channelId, 'red', selected.messageId, targets[0]!, true, signal), /no longer active/);
   revoked = false;

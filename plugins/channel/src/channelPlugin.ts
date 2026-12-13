@@ -292,18 +292,13 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
       signal.throwIfAborted();
       if (current !== service || context !== studio || service.isDissolving(channelId)) throw new Error('Channel is unavailable.');
 
-      const pets = studio.listPets().filter(pet => pet.channelId === channelId);
-      const mentioned = pets.filter(pet => canonical.mentions.some(mention => mention.participantId === channelParticipantId('pet', pet.petId)));
-      const active = studio.listDispatchQueues().flatMap(({ petId: owner, activeDispatch: item }) =>
-        item?.scope?.namespace === 'channel' && item.scope.id === channelId ? [{ owner, item }] : []);
-      const seen = active.find(({ owner, item }) => owner === petId && item.dispatchId === target.dispatchId
-        && item.sessionId === target.sessionId && item.origin?.id === target.sourceMessageId);
-      const matching = canonical.replyTo ? active.filter(({ item }) => item.origin?.id === canonical.replyTo) : active;
-      const addressedElsewhere = canonical.mentions.length > 0 && mentioned.length === 0;
-      if (!seen || (canonical.replyTo && canonical.replyTo !== target.sourceMessageId)
-        || addressedElsewhere
-        || (mentioned.length ? mentioned.length !== 1 || mentioned[0]!.petId !== petId : matching.length !== 1)) {
-        throw new ChannelAccessError('The Channel message does not identify one running Pet work item.');
+      // Head decides whom the message concerns. Only revalidate the exact
+      // execution it saw, never infer intent from mentions or queue size.
+      const active = studio.listDispatchQueues().find(queue => queue.petId === petId)?.activeDispatch;
+      if (active?.scope?.namespace !== 'channel' || active.scope.id !== channelId
+        || active.dispatchId !== target.dispatchId || active.sessionId !== target.sessionId
+        || active.origin?.id !== target.sourceMessageId) {
+        throw new ChannelAccessError('The observed Channel execution is no longer active.');
       }
 
       const key = JSON.stringify([channelId, messageId]);

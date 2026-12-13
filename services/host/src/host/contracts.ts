@@ -58,8 +58,10 @@ export type PetDispatchExecution = {
 };
 
 export type PetDispatchRequest = {
-  /** Source identity for queue observation only; not execution or review context. */
+  /** Source identity for observing this submission. */
   origin?: PetInvocationScope;
+  /** In-process only. The caller may identify the origin as a message for later review attribution. */
+  sourceMessageId?: string;
   request: string;
   /** In-process cancellation until the resident accepts the request. */
   signal?: AbortSignal;
@@ -106,7 +108,7 @@ export function readPetDispatchMessage(event: AgentRuntimeEvent): PetDispatchMes
 export type PetDispatchLifecycleEvent = {
   /** Independent answer to the interrupt left by this earlier dispatch. */
   resumesDispatchId?: string;
-  /** Original public Channel message, not the origin of this approval answer. */
+  /** Opaque ID of the original message carried across review answers. */
   sourceMessageId?: string;
   /** Public source identity for read-only correlation, not execution context. */
   origin?: PetInvocationScope;

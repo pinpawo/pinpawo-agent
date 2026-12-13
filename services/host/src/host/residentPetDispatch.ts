@@ -42,7 +42,8 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
   type Supersede = ResidentPet['dispatch']['supersede'];
 
   async function submit(
-    { request, attachments, dispatchId: suppliedDispatchId, scope: suppliedScope, origin: suppliedOrigin, session: suppliedSession, delivery, signal }: PetDispatchRequest,
+    { request, attachments, dispatchId: suppliedDispatchId, scope: suppliedScope, origin: suppliedOrigin,
+      sourceMessageId, session: suppliedSession, delivery, signal }: PetDispatchRequest,
     replacement?: Parameters<Supersede>[1],
   ): ReturnType<Supersede> {
     let wait;
@@ -62,6 +63,9 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
     const scope = suppliedScope ? copyPetInvocationScope(suppliedScope) : undefined;
     const origin = suppliedOrigin ? copyPetInvocationScope(suppliedOrigin) : undefined;
     if (origin && (!scope || origin.namespace !== scope.namespace)) throw new Error('Dispatch origin requires a matching scope namespace.');
+    if (sourceMessageId !== undefined && sourceMessageId !== origin?.id) {
+      throw new Error('Dispatch source message ID must match the origin ID.');
+    }
     const session = suppliedSession ? { ...suppliedSession } : undefined;
     const petId = runtime.petId;
     const resolved = scope && resolveInvocationContext
@@ -91,7 +95,7 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
       if (!session) throw new Error('A waiting dispatch has no session to resume from.');
       sessions.setPendingDispatch(session.id, {
         interruptId: pending.interruptId, dispatchId, request, ...(scope ? { scope } : {}),
-        ...(origin?.namespace === 'channel' ? { sourceMessageId: origin.id } : {}),
+        ...(sourceMessageId ? { sourceMessageId } : {}),
         ...invocationContext,
       });
     };

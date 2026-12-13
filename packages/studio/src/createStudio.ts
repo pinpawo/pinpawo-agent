@@ -302,6 +302,7 @@ export function prepareStudioWithHead(input: CreateStudioInput, attachHead?: Att
         ...(session ? { session } : {}),
         ...(scope ? { scope } : {}),
         ...(origin ? { origin } : {}),
+        ...(origin?.namespace === 'channel' ? { sourceMessageId: origin.id } : {}),
         ...(delivery ? { delivery } : {}),
       });
 

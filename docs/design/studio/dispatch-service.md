@@ -26,4 +26,4 @@ not an approval input. Studio verifies it matches the origin and validates the s
 
 ### Upgrade note
 
-Existing suspended work written with the former Host-specific Dispatch record is not migrated into the new opaque field. Settle outstanding Studio reviews before upgrading a running resident. This does not require deleting Session files.
+Suspended Studio reviews written with the former Host-specific Dispatch record are not compatible with the new opaque field and are not migrated. Session files do not need to be deleted.

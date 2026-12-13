@@ -78,8 +78,6 @@ export type { PetCredentialSource } from './host/petCredentials';
 
 export { snapshotInvocationContextResult } from './host/invocationSystemContext';
 export { createResidentWork } from './host/residentWork';
-export type { ResidentHooks, TurnObserver, ReviewTarget } from './host/residentWork';
-export type { HostTurnOutcome } from './agent/serverChatHandler';
-export type { GateSnapshot, QueuedOperation } from './host/contracts';
+export type { GateSnapshot, HostTurnOutcome, QueuedOperation, ResidentHooks, TurnObserver, ReviewTarget } from './host/contracts';
 export { snapshotInvocationContext } from './host/invocationSystemContext';
 export type { InvocationContextResult, InvocationInputContext } from './host/invocationSystemContext';

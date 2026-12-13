@@ -123,3 +123,22 @@ test('waiting links the next approval to the answer Dispatch; failure stays fail
   assert.equal(h.events.at(-1)?.state, 'interrupted');
   assert.equal(h.getSession().continuation, undefined);
 });
+
+test('a failed answer preserves a confirmed next interrupt for Studio without reporting success', async () => {
+  const h = await harness();
+  const pending = { interruptId: 'review-2', payload: { kind: 'human_review' as const, interactions: [] } };
+  const failure = { outcome: 'failed', error: new Error('provider failed after the new pause'), pendingInterrupt: pending } as const;
+  assert.equal(await h.deliver(failure), failure);
+  const terminal = h.events.at(-1)!;
+  assert.equal(terminal.state, 'failed');
+  assert.equal(terminal.error, failure.error.message);
+  assert.equal(h.getSession().continuation?.interruptId, pending.interruptId);
+  assert.equal(h.getSession().continuation?.dispatchId, terminal.dispatchId);
+
+  const before = h.events.length;
+  await h.deliver({ outcome: 'completed', reply: 'stale', pendingInterrupt: null }, 'review-1');
+  assert.equal(h.events.length, before);
+  await h.deliver({ outcome: 'completed', reply: 'approved', pendingInterrupt: null }, pending.interruptId);
+  assert.equal(h.events.at(-1)?.resumesDispatchId, terminal.dispatchId);
+  assert.equal(h.events.at(-1)?.sourceMessageId, 'original-message');
+});

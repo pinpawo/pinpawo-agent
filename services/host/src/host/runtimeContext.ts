@@ -1,4 +1,3 @@
-import type { ResidentHooks } from './residentWork';
 import type {
   AgentCapability,
   PetDocument,
@@ -18,7 +17,7 @@ import type { ServerTuiSessionService, TuiSessionCheckpointer } from '../session
 import type { ServerDeps, ServerRuntimeDepsStore } from '../serverTypes';
 import type { HostExecutionConfig } from '../config/hostExecutionConfig';
 import type { LocalModelProfileRegistry } from '../config/llmConfig';
-import type { AgentSessionPeer } from './contracts';
+import type { AgentSessionPeer, ResidentHooks } from './contracts';
 import type { ResidentPetCoordinator } from './residentPetCoordinator';
 
 /**

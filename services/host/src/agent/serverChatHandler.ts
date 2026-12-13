@@ -1,4 +1,5 @@
 import type { PendingInterrupt } from '@pinpawo/pet-agent';
+import type { HostTurnOutcome } from '../host/contracts';
 import { loadAgentContext } from '../contextLoader';
 import {
   type ChatRequestMessage,
@@ -55,11 +56,7 @@ type ChatTurnSource =
   | { type: 'host_turn' }
   | HumanReviewResolutionSource;
 
-export type HostTurnOutcome =
-  | { outcome: 'completed'; reply: string; pendingInterrupt: null; error?: never }
-  | { outcome: 'waiting'; pendingInterrupt: PendingInterruptProjection; reply?: never; error?: never }
-  | { outcome: 'interrupted'; pendingInterrupt?: PendingInterruptProjection | null; reply?: never; error?: never }
-  | { outcome: 'failed' | 'fatal_failed'; error: unknown; pendingInterrupt?: PendingInterruptProjection | null; settlementFailed?: true; reply?: never };
+export type { HostTurnOutcome } from '../host/contracts';
 
 /** Observe an already validated review. */
 export type RunReviewTurn = (
@@ -332,6 +329,7 @@ export class ServerChatHandler {
     });
     const isCurrent = invocation.isCurrent;
     let runStarted = false;
+    let turnAttempted = false;
     let interruptedFinalized = false;
     let turnSetup: ReturnType<ServerTuiSessionService['buildChatSetup']> | undefined;
     /**
@@ -482,6 +480,7 @@ export class ServerChatHandler {
         createOperationRegistryForAgentSetup(setup),
       );
       setup.input.signal = controller.signal;
+      turnAttempted = true;
       const result = await runAgentTurn({
         request,
         setup,
@@ -542,7 +541,7 @@ export class ServerChatHandler {
         return await settleCancellation();
       }
       let pendingInterrupt: PendingInterruptProjection | null | undefined;
-      if (request.kind === 'resume' && turnSetup && this.runReviewTurn) {
+      if (request.kind === 'resume' && turnSetup && turnAttempted) {
         // A failure and a pending review can coexist. An unreadable state is
         // unknown, not an empty checkpoint; preserve the original failure.
         try {
@@ -551,8 +550,11 @@ export class ServerChatHandler {
         } catch (readError) {
           console.warn('[chat-host] failed to confirm review state after resume failure:', readError);
         }
+        // A stop during this read cannot undo the failure. Only a replacement
+        // owning the same thread suppresses this request's terminal event.
+        return await reportFailure(err, !invocation.isSuperseded(), pendingInterrupt);
       }
-      return await reportFailure(err, isCurrent(), pendingInterrupt);
+      return await reportFailure(err, isCurrent());
     } finally {
       invocation.settle();
     }

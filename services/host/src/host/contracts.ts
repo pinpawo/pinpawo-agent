@@ -1,10 +1,42 @@
 import type {
   AgentClientMessage,
+  AgentRuntimeEvent,
   AgentServerMessage,
   AgentSessionSnapshot,
   AgentTimelineEntry,
   HumanReviewResponse,
+  PendingInterruptProjection,
 } from '@pinpawo/agent-session';
+import type { InvocationInputContext } from './invocationSystemContext';
+
+export type HostTurnOutcome =
+  | { outcome: 'completed'; reply: string; pendingInterrupt: null; error?: never }
+  | { outcome: 'waiting'; pendingInterrupt: PendingInterruptProjection; reply?: never; error?: never }
+  | { outcome: 'interrupted'; pendingInterrupt?: PendingInterruptProjection | null; reply?: never; error?: never }
+  | { outcome: 'failed' | 'fatal_failed'; error: unknown; pendingInterrupt?: PendingInterruptProjection | null; settlementFailed?: true; reply?: never };
+
+/** Persistence is opaque to Host; the observer owns the payload. */
+export type PersistTurnContinuation = (value: Record<string, unknown> | null) => void;
+export type ReviewTarget = {
+  sessionId: string;
+  requestId: string;
+  interruptId: string;
+  continuation?: Record<string, unknown>;
+  persist: PersistTurnContinuation;
+};
+
+export type TurnObserver = {
+  input: InvocationInputContext;
+  within<T>(run: () => Promise<T>): Promise<T>;
+  event(event: AgentRuntimeEvent): void;
+  settled(result: HostTurnOutcome): void;
+  failed(error: unknown): void;
+};
+
+export type ResidentHooks = {
+  isolate?<T>(run: () => Promise<T>): Promise<T>;
+  review?(target: ReviewTarget): TurnObserver | undefined;
+};
 
 export type GateState = 'open' | 'busy' | 'waiting' | 'blocked';
 export type GateSnapshot = {

@@ -1,35 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorageProviderSingleton } from '@langchain/core/singletons';
 import type { Deliverable } from '@pinpawo/agent-contracts';
-import type { AgentRuntimeEvent } from '@pinpawo/agent-session';
 import type { AgentChannelSetup } from '../agent/agentChannel';
 import type { runAgentSessionTurn } from '../agent/chatSessionAdapter';
-import type { HostTurnOutcome } from '../agent/serverChatHandler';
 import { projectPendingInterrupt } from '../conversation/pendingInterruptProjection';
-import { withInvocationContext, type InvocationInputContext } from './invocationSystemContext';
+import { withInvocationContext } from './invocationSystemContext';
+import type { HostTurnOutcome, PersistTurnContinuation, TurnObserver } from './contracts';
 import { readResidentPetRuntimeContext, type ResidentPetRuntime } from './runtimeContext';
-
-type Persist = (value: Record<string, unknown> | null) => void;
-export type ReviewTarget = {
-  sessionId: string;
-  requestId: string;
-  interruptId: string;
-  continuation?: Record<string, unknown>;
-  persist: Persist;
-};
-
-export type TurnObserver = {
-  input: InvocationInputContext;
-  within<T>(run: () => Promise<T>): Promise<T>;
-  event(event: AgentRuntimeEvent): void;
-  settled(result: HostTurnOutcome): void;
-  failed(error: unknown): void;
-};
-
-export type ResidentHooks = {
-  isolate?<T>(run: () => Promise<T>): Promise<T>;
-  review?(target: ReviewTarget): TurnObserver | undefined;
-};
 
 type Runner = typeof runAgentSessionTurn;
 
@@ -85,7 +62,7 @@ export function createResidentWork(runtime: ResidentPetRuntime) {
       sessionId?: string;
       message: string;
       artifactReferences: readonly Deliverable[];
-      start(requestId: string, persist: Persist): TurnObserver;
+      start(requestId: string, persist: PersistTurnContinuation): TurnObserver;
       cancelled(): void;
     }) {
       const { sessionId, message, artifactReferences } = options;

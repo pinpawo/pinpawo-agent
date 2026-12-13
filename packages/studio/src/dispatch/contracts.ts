@@ -71,7 +71,18 @@ export type PetReviewDispatch = {
   dispatchId?: string;
 };
 
-export type PetDispatchCommand = PetWorkDispatch | PetReviewDispatch;
+/**
+ * In-process Studio control. The target is captured before deciding to stop,
+ * never supplied by the model or by the Studio HTTP wire.
+ */
+export type PetStopDispatch = {
+  kind: 'stop';
+  target: PetDispatchTarget & { dispatchId: string };
+  signal?: AbortSignal;
+  replacement?: Omit<PetWorkDispatch, 'kind' | 'delivery' | 'session' | 'scope' | 'signal'>;
+};
+
+export type PetDispatchCommand = PetWorkDispatch | PetReviewDispatch | PetStopDispatch;
 
 export type PetDispatchLifecycleState =
   | 'queued'

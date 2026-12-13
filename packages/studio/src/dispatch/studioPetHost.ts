@@ -9,7 +9,7 @@ import { copyPetInvocationScope, withoutPetInvocationContext, type PetInvocation
 import { attributeReviewDispatch, observeDispatch } from './dispatchContinuation';
 import { DispatchQueue, matchesTarget } from './dispatchQueue';
 import { DispatchExecutionProjection } from './dispatchExecution';
-import { PetDispatchRefusedError, type PetDispatchLifecycleEvent, type PetWorkDispatch, type ResidentPet } from './contracts';
+import { PetDispatchRefusedError, type PetDispatchLifecycleEvent, type PetWorkDispatch, type PetStopDispatch, type ResidentPet } from './contracts';
 
 export type StudioPetOptions = Omit<CreateResidentPetRuntimeOptions, 'hooks'> & {
   resolveInvocationContext?: (target: Readonly<{
@@ -60,12 +60,36 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
   const work = createResidentWork(runtime);
   const { coordinator, close } = work;
   const queue = new DispatchQueue(coordinator);
+  const reservedReplacements = new Set<string>();
+  const assertAvailable = (id: string) => {
+    if (reservedReplacements.has(id)) throw new PetDispatchRefusedError('Dispatch ID is reserved for a replacement.');
+    queue.assertAvailable(id);
+  };
+  async function stopExact(target: PetStopDispatch['target'], replacing: boolean, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const snapshot = queue.getQueueSnapshot();
+    const execution = dispatchExecution.read(target, snapshot);
+    if (execution.active?.dispatchId !== target.dispatchId
+      || (replacing && (snapshot.queuedDispatches > 0 || snapshot.queuedConversations > 0))
+      || !queue.stop(target.dispatchId, target)) {
+      throw new PetDispatchRefusedError('The observed dispatch is no longer stoppable without changing other work.');
+    }
+    let wait;
+    while ((wait = coordinator.workWriteBarrier(signal))) await wait;
+    const terminal = dispatchExecution.read(target, queue.getQueueSnapshot()).recent
+      .find(event => event.dispatchId === target.dispatchId);
+    if (terminal?.state !== 'interrupted') {
+      throw new PetDispatchRefusedError('The observed dispatch did not settle as interrupted.');
+    }
+  }
+
   type Supersede = ResidentPet['dispatch']['supersede'];
 
   async function submit(
     { request, attachments, dispatchId: suppliedDispatchId, scope: suppliedScope, origin: suppliedOrigin,
       sourceMessageId, session: suppliedSession, delivery, signal }: Omit<PetWorkDispatch, 'kind'>,
     replacement?: Parameters<Supersede>[1],
+    stopBeforeSubmit?: PetStopDispatch['target'],
   ): ReturnType<Supersede> {
     let wait;
     while ((wait = coordinator.workWriteBarrier(signal))) await wait;
@@ -80,7 +104,7 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
         : 'Idle-only delivery requires an explicit session and scope.');
     }
     const dispatchId = suppliedDispatchId?.trim() || randomUUID();
-    queue.assertAvailable(dispatchId);
+    assertAvailable(dispatchId);
     const scope = suppliedScope ? copyPetInvocationScope(suppliedScope) : undefined;
     const origin = suppliedOrigin ? copyPetInvocationScope(suppliedOrigin) : undefined;
     if (origin && (!scope || origin.namespace !== scope.namespace)) throw new Error('Dispatch origin requires a matching scope namespace.');
@@ -93,12 +117,12 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
       : undefined;
     signal?.throwIfAborted();
     while ((wait = coordinator.workWriteBarrier(signal))) await wait;
-    queue.assertAvailable(dispatchId);
+    assertAvailable(dispatchId);
     const invocationContext = snapshotInvocationContext(resolved);
     // Replacement only targets an existing binding. Legacy dispatch can
     // register a reserved Session before it admits ordinary work.
-    if (replacement && !work.exists(session!.id)) throw new PetDispatchRefusedError('The target Session does not exist.');
-    const target = session && !replacement ? { id: work.ensure(session.id, session.create === true) } : session;
+    if ((replacement || stopBeforeSubmit) && !work.exists(session!.id)) throw new PetDispatchRefusedError('The target Session does not exist.');
+    const target = session && !replacement && !stopBeforeSubmit ? { id: work.ensure(session.id, session.create === true) } : session;
     const publishLifecycle: typeof publishDispatchLifecycle = (event) => publishDispatchLifecycle({
       ...event, ...(origin ? { origin: copyPetInvocationScope(origin) } : {}), ...(scope ? { scope: copyPetInvocationScope(scope) } : {}),
       ...(target ? { sessionId: target.id } : {}),
@@ -133,6 +157,17 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
       // Read failures propagate: the Coordinator keeps this work queued.
       return !work.exists(target.id) || await isTargetReady();
     } : undefined;
+    if (stopBeforeSubmit) {
+      reservedReplacements.add(dispatchId);
+      try {
+        await stopExact(stopBeforeSubmit, true, signal);
+        while ((wait = coordinator.workWriteBarrier(signal))) await wait;
+        if (!work.exists(target!.id)) throw new PetDispatchRefusedError('The target Session no longer exists.');
+      } finally {
+        reservedReplacements.delete(dispatchId);
+      }
+      queue.assertAvailable(dispatchId);
+    }
     queue.submit(observation, { run, ready, stop, confirmStop, onSuperseded }, replacement?.pendingDispatchIds);
     onAdmitted();
     if (replacement?.stopDispatchId !== undefined) {
@@ -161,6 +196,16 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
       if (command.kind === 'review') {
         const { sessionId, answer, dispatchId } = command;
         return resume(sessionId, answer, { requireObserver: target => observeReview(target, dispatchId) });
+      }
+      if (command.kind === 'stop') {
+        const { target, signal, replacement } = command;
+        const observed = { ...target, scope: copyPetInvocationScope(target.scope) };
+        if (replacement) {
+          await submit({ ...replacement, scope: observed.scope, session: { id: observed.sessionId }, signal }, undefined, observed);
+        } else {
+          await stopExact(observed, false, signal);
+        }
+        return;
       }
       await submit(command);
     },

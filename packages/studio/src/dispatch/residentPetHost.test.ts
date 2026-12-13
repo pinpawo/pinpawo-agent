@@ -1010,3 +1010,93 @@ test('the Dispatch port returns scoped active, pending and settled facts without
     await close();
   }
 });
+
+test('exact Studio stop refuses stale targets, waits for settlement, and does not replace a review', async t => {
+  for (const outcome of ['replace', 'stop-only', 'review', 'pending'] as const) {
+    await t.test(outcome, async () => {
+      const root = await mkdtemp(join(tmpdir(), 'pinpawo-resident-exact-stop-'));
+      const runtimeConfig = buildHostRuntimeConfig(root);
+      const started = deferred();
+      const cancelled = deferred();
+      const settling = deferred();
+      const sessionId = 'pet-exact:00000001';
+      const scope = { namespace: 'channel', id: 'channel-a' };
+      const review = { interruptId: 'new-review', payload: { kind: 'human_review' as const, reviews: [] } };
+      let pendingInterrupt: typeof review | null = null;
+      const starts: string[] = [];
+      const pet = await createStudioPetHost({
+        petId: 'pet-exact', petName: 'Exact Pet', modelProfiles: createTestModelProfiles(),
+        toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict', capabilities: [],
+        toolkitInventory: new HostToolkitInventoryStore(), checkpointer: new FileSaver(runtimeConfig.checkpointPath),
+        runtimeConfig, sessionStatePath: join(runtimeConfig.stateRoot, 'pet-exact-sessions.json'),
+        graphService: {
+          readThreadState: async () => ({ messages: [], pendingInterrupt, acceptsResume: !!pendingInterrupt, currentPlan: null }),
+          settleAbortedRun: async () => {
+            await settling.promise;
+            return (pendingInterrupt = outcome === 'review' ? review : null);
+          },
+        } as never,
+        runAgentTurn: async ({ request, setup }) => {
+          const text = request.kind === 'user_message' ? request.message : 'resumed';
+          starts.push(text);
+          if (text !== 'old work') return { status: 'completed', reply: text };
+          started.resolve();
+          await new Promise<void>(resolve => {
+            const signal = setup.input.signal!;
+            if (signal.aborted) resolve();
+            else signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+          cancelled.resolve();
+          return { status: 'interrupted' };
+        },
+      });
+      const dispatch = pet.resident.dispatch;
+      const events: string[] = [];
+      dispatch.onDispatchLifecycle(event => events.push(event.dispatchId + ':' + event.state));
+      const target = { sessionId, scope, dispatchId: 'old' };
+      const replacement = { dispatchId: 'replacement', request: 'next work' };
+      try {
+        await dispatch.dispatch({ kind: 'work', request: 'old work', dispatchId: 'old', scope, session: { id: sessionId, create: true } });
+        await started.promise;
+        for (const stale of [
+          { ...target, dispatchId: 'stale' }, { ...target, scope: { ...scope, id: 'other' } },
+          { ...target, sessionId: 'pet-exact:00000002' },
+        ]) {
+          await assert.rejects(dispatch.dispatch({ kind: 'stop', target: stale, replacement }), { name: 'PetDispatchRefusedError' });
+        }
+        assert.deepEqual(starts, ['old work']);
+        if (outcome === 'pending') {
+          await dispatch.dispatch({ kind: 'work', request: 'queued work', dispatchId: 'queued', scope, session: { id: sessionId } });
+          await assert.rejects(dispatch.dispatch({ kind: 'stop', target, replacement }), { name: 'PetDispatchRefusedError' });
+          assert.equal(dispatch.getQueueSnapshot().queuedDispatches, 1);
+          const stopped = dispatch.dispatch({ kind: 'stop', target });
+          await cancelled.promise;
+          settling.resolve();
+          await stopped;
+          await waitFor(() => events.includes('queued:completed'), 'ordinary work did not retain its order');
+          assert.deepEqual(starts, ['old work', 'queued work']);
+          return;
+        }
+        const result = dispatch.dispatch({ kind: 'stop', target, ...(outcome === 'stop-only' ? {} : { replacement }) });
+        const verified = outcome === 'review' ? assert.rejects(result, /did not settle as interrupted/) : result;
+        await cancelled.promise;
+        assert.deepEqual(starts, ['old work']);
+        assert.equal(events.includes('replacement:queued'), false);
+        settling.resolve();
+        await verified;
+        if (outcome === 'replace') {
+          await waitFor(() => events.includes('replacement:completed'), 'replacement did not complete');
+          assert.ok(events.indexOf('old:interrupted') < events.indexOf('replacement:queued'));
+          assert.deepEqual(starts, ['old work', 'next work']);
+        } else {
+          assert.deepEqual(starts, ['old work']);
+          assert.equal(events.includes('replacement:queued'), false);
+          if (outcome === 'review') assert.ok(events.includes('old:waiting'));
+        }
+      } finally {
+        settling.resolve();
+        await pet.close();
+      }
+    });
+  }
+});

@@ -82,7 +82,6 @@ test('Scheduler audits configured dispatch queues without changing their admissi
     petSessions: {
       snapshot: async () => { throw new Error('not used'); },
       observe: async () => { throw new Error('not used'); },
-      review: async () => { throw new Error('not used'); },
     },
     hooks: {
       expose: () => () => undefined,

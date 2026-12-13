@@ -3,7 +3,7 @@ import { parseDeliverables } from '@pinpawo/agent-contracts';
 import {
   createResidentPetRuntime, createResidentPetInteraction, createResidentPetSessions, createResidentWork,
   snapshotInvocationContext, type CreateResidentPetRuntimeOptions, type InvocationContextResult,
-  type ResidentHooks, type TurnObserver,
+  type ReviewTarget, type TurnObserver,
 } from 'pinpawo/host-runtime';
 import { copyPetInvocationScope, withoutPetInvocationContext, type PetInvocationScope } from './petInvocationContext';
 import { attributeReviewDispatch, observeDispatch } from './dispatchContinuation';
@@ -36,8 +36,8 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
     }
   };
   let activeReview: { sessionId: string; scope: PetInvocationScope; requestId: string } | undefined;
-  const review: ResidentHooks['review'] = target => {
-    const observer = attributeReviewDispatch(petId, target, publishDispatchLifecycle);
+  const review = (target: ReviewTarget, dispatchId?: string) => {
+    const observer = attributeReviewDispatch(petId, target, publishDispatchLifecycle, dispatchId);
     if (!observer || !target.continuation?.scope) return observer;
     const scope = copyPetInvocationScope(target.continuation.scope as PetInvocationScope);
     const { sessionId, requestId } = target;
@@ -50,6 +50,7 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
     } satisfies TurnObserver;
   };
   const runtime = await createResidentPetRuntime({ ...options, hooks: { isolate: withoutPetInvocationContext, review } });
+  const { review: resume, ...sessions } = createResidentPetSessions(runtime);
   const work = createResidentWork(runtime);
   const { coordinator, close } = work;
   const queue = new DispatchQueue(coordinator);
@@ -151,13 +152,16 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
       return () => dispatchLifecycleListeners.delete(listener);
     },
     dispatch: async request => { await submit(request); },
+    review: (sessionId, request, dispatchId) => resume(sessionId, request, {
+      requireObserver: target => review(target, dispatchId),
+    }),
     stop: dispatchId => queue.stop(dispatchId),
     supersede: (request, options) => submit(request, { ...options, pendingDispatchIds: [...options.pendingDispatchIds] }),
   };
 
   const interaction = createResidentPetInteraction(runtime);
   return {
-    runtime, resident: { dispatch, close }, sessions: createResidentPetSessions(runtime), close,
+    runtime, resident: { dispatch, close }, sessions, close,
     interaction: { ...interaction, getQueueSnapshot: dispatch.getQueueSnapshot },
   };
 }

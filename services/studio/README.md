@@ -144,7 +144,7 @@ pinpawo-studio pets list
 pinpawo-studio snapshot executor --full
 pinpawo-studio events executor --seconds 30
 pinpawo-studio dispatch executor --file task.txt
-pinpawo-studio send executor --file command.json
+pinpawo-studio dispatch --json answer.json
 ```
 
 `--studio-url`, `--agent-url`, and `--token-file` select the already-running
@@ -153,6 +153,12 @@ Host and existing Bearer authority. Defaults are `http://127.0.0.1:3211`,
 may precede or follow operator commands; `--file -` reads stdin. Repeat
 `--mention` for current members' participant IDs; `--reply-to` supplies a message
 reference. `channels --help` lists the operator command contract.
+
+`dispatch <petId> --file` always sends new work as text. `dispatch --json`
+accepts a complete [Studio request](../../docs/reference/api/studio.md#exact-pet-session-observation-and-review)
+including `petId`, from a file or stdin (`-`). Use `kind: "review"` only for a
+current Studio Dispatch pause. Follow the exact Session for the outcome.
+The CLI exposes no raw Host command transport.
 
 The local Host token is required to list definitions or create instances. Client
 keys may use Channel commands and live-only `pets list`. Each Pet has one immutable
@@ -181,7 +187,7 @@ and removed identities; closed-session inspection remains deferred.
 Output is JSON, with bounded live SSE observations emitted as JSON lines.
 Reads return one page and preserve `nextAfter`/`hasMore`; `channels read`
 starts from the newest messages and also returns `nextBefore`/`hasEarlier`.
-Commands do not retry. Dispatch accepts an optional `--idempotency-key`, scoped
+Commands do not retry. Text dispatch accepts an optional `--idempotency-key`, scoped
 by the Host's process-local admission contract; Channel sends create a new
 message each time. Saved/accepted/completed does not establish acceptance.
 

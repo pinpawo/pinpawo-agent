@@ -173,11 +173,12 @@ creates a new message; do not blindly resend if a reply is delayed or absent.
   or answer a different review to unblock a queue.
 - Match the Pet, Session, pending interrupt and current choices before any
   approval. Submit only explicitly authorized decisions and verify the
-  result. For a matching interactive Session, `send "$PET_ID" --file` takes a
-  JSON `interrupt.resume` with a fresh `requestId`, its `interruptId` and
-  `value.decisions` (`interactionId` and `selectedOptionId`); pass
-  `--agent-url "$AGENT_URL"`. Other interrupt kinds own their own payload.
-  Use `channels send` for a Channel continuation, not interactive `chat_request`.
+  result. For a Studio Dispatch pause, use `studio dispatch --json "$ANSWER_FILE"`
+  with the complete [review body](../../docs/reference/api/studio.md#exact-pet-session-observation-and-review).
+  Set `kind` to `review` and supply the exact `petId`, `sessionId`, `interruptId`,
+  a fresh `requestId` and the selected `value.decisions`. A receipt confirms
+  admission only. Follow the Session by request ID and never retry automatically.
+  Leave independent Chat and TUI pauses to their native clients.
 - A generic `studio dispatch "$PET_ID" --file "$TASK_FILE"` admits work
   directly and does not publish into a Channel. Do not substitute it for a
   Channel request. Accepted is not completed; verify start, tool results

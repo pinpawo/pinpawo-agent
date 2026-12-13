@@ -52,12 +52,11 @@ SSE 是 live-only，断线后重读各领域自己的持久事实，不用事件
 Channel 完整读取消息分页和 session 绑定。completed 不代表业务验收。
 直接 dispatch 的 receipt 只表示接纳，不是可恢复 execution handle。
 
-Console 不接管独占 TUI WebSocket，也不提供 chat、dispatch、resume、cancel 或其他
-Agent Session 控制。成员列表里的 Pet 和 Pet 发的消息都有 “View session” 入口（#923）：
+Console 不接管独占 TUI WebSocket，也不转发原生 Host 命令。成员列表里的 Pet 和 Pet 发的消息都有 “View session” 入口（#923）：
 按 `GET /channels/sessions` 给出的 `petId + sessionId` 打开只读阅读视图，首帧是
 Host 权威 snapshot，之后只收该 session 的事件；打开、关闭、重连都不切换 active session。
-唯一写操作是回答该 session **当前** review（服务端 view/options、`defer/immediate`
-批量语义），提交后等待同一 requestId 的 `run.started` 或 closed/stale 错误；结果不明时
+视图只通过 `POST /dispatch` 回答当前 Dispatch 的审批（`kind: "review"`，服务端 view/options、
+`defer/immediate` 批量语义）。收到 `202` 后按同一 requestId 关联 `run.started` 或错误。结果不明时
 重读 snapshot，不自动重发。断线期间保留已读内容、禁用审批。
 Agent Session HTTP 工具是独立操作入口，见 [API](../../reference/api/studio.md#host-agent-session-http)。
 

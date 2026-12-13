@@ -75,7 +75,7 @@ export function createResidentPetSessions(runtime: ResidentPetRuntime): PetSessi
       }
       return detach;
     },
-    review: async (sessionId, request) => {
+    review: async (sessionId, request, options) => {
       assertOpen();
       if (!context.sessions.getSession(runtime.petId, sessionId)) {
         throw new PetSessionNotFoundError(sessionId);
@@ -96,7 +96,7 @@ export function createResidentPetSessions(runtime: ResidentPetRuntime): PetSessi
               );
             }
             admit();
-          });
+          }, options);
         } finally {
           release();
         }

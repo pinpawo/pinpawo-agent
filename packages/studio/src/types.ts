@@ -35,8 +35,8 @@ export type StudioPetRegistration = Pick<StudioPet, 'petId' | 'name' | 'definiti
  */
 export type StudioPetRuntime = {
   dispatch: PetDispatchPort;
-  /** Exact-session observation and review; absent for dispatch-only Pets. */
-  sessions?: PetSessionPort;
+  /** Read-only exact-session access. All actions go through dispatch. */
+  sessions?: Pick<PetSessionPort, 'history' | 'snapshot' | 'observe'>;
   close: () => Promise<void>;
 };
 

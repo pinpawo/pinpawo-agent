@@ -3,6 +3,7 @@
 Studio exposes `resident.dispatch` through [its resident adapter](../../../packages/studio/src/dispatch/studioPetHost.ts). [Studio queue policy](../../../packages/studio/src/dispatch/dispatchQueue.ts) maps IDs, Session and scope to opaque work tokens. The [Host coordinator](../../../services/host/src/host/residentPetCoordinator.ts) holds the only work queue and execution slot. It handles readiness, selection, stop fencing and atomic replacement without interpreting the tokens. Independent Host and TUI sessions have no Dispatch port.
 
 - `dispatch(request)` accepts ordinary work under the existing admission rules.
+- `review(sessionId, request, dispatchId)` admits an answer to an owned pause through the native review gate.
 - `stop(target)` requests cancellation of the exact active selection from the queue snapshot. The caller passes only its dispatch ID. The Studio adapter rejects ID reuse for the lifetime of the resident, even after settlement or supersession. Studio already assigns a fresh UUID and handles retries with its own idempotency key. Dispatch controls do not carry across a resident restart. A selected but unstarted entry does not open an Agent request. An executing entry uses the existing request cancellation. A positive acknowledgement is not completion. The coordinator fences that resident’s queue before signalling cancellation, then retains the slot through Agent settlement and the settled-state read. Writers wait on that barrier without becoming queued work or publishing a lifecycle event. After release, admission uses the live queue as usual. A cancelled or timed-out writer never enters the queue. Observations stay available. If the stopped turn’s checkpoint cannot be read, the queue stays fenced and refresh retries that same checkpoint. A failure to save Dispatch attribution after a confirmed graph outcome reports failure without retrying the graph read. A replacement on the same thread cannot enter before cancellation settlement completes. If writers are already waiting when confirmation fails, they share one automatic retry without resetting their deadlines. The selected TUI Session cannot confirm settlement on its behalf. A native review discovered on that retry stays bound to the stopped dispatch. An execution resumed through the Session's review entry point is controlled through the existing Session path, not this queue control.
 - `supersede(request, options)` requires an existing, explicitly addressed Session and scope; it does not create a Session. It validates every named pending ID against the live queue, removes those pending entries from scheduling, emits an observable `superseded` lifecycle, and admits the replacement at the tail. If any ID is stale, ambiguous or out of scope, neither queue change is applied. Other entries retain their ordering; this is not a priority change. If supplied, an exact stop target in the same Session and scope is handled separately after admission; its receipt (`requested`, `not_active`, or `not_requested`) does not change whether replacement work was admitted.
 
@@ -10,7 +11,21 @@ An asynchronous readiness check is not a reservation of its candidate. The coord
 
 ### Review answers
 
-Studio and TUI submit Review answers through the same resident coordinator entry point. An answer reserves the Pet execution gate from admission through settlement, but never enters the Dispatch FIFO. A concurrent answer is refused, not queued. Session and model listings are observations; they do not hold the execution gate or write the Session registry. The Session still checks the target interrupt and uses its existing checkpoint to resume the same run. The coordinator does not decide how to answer, and queue Stop behavior is unchanged. The Host resolves the Session once, then uses that Session to read, validate, and resume the current interrupt through LangGraph, not from the client Session snapshot. The ordinary TUI targets its active Session; the Studio endpoint targets the Session named in the request and does not change TUI selection. The HTTP receipt says the targeted interrupt was current; the Session stream reports whether the answer was valid and applied. The Host execution layer settles the run. A waiting result carries the current interrupt explicitly, and Dispatch records that result without reconstructing it from events or rereading the graph. Session events notify observers; they are not an input to settlement.
+The Console, native Studio App and CLI send a structured [review Dispatch](../../reference/api/studio.md#exact-pet-session-observation-and-review).
+Studio routes the live Pet to its resident Dispatch port. The port asks Host to
+require an observer during native admission. After validating the current
+LangGraph interrupt and decisions, Host reads the exact Session's current
+opaque continuation under the same gate. Studio must attribute the answer to
+the Dispatch that paused on that interrupt. Missing or invalid ownership
+refuses the answer before native acceptance, with no fallback to Chat.
+
+The gate stays held through settlement. Review answers bypass the work FIFO
+and concurrent answers are refused. Session and model listings remain reads.
+The TUI uses native `interrupt.resume` on its active Session. It can still
+answer independent reviews. Its `run.interrupt` targets a running request ID.
+Studio's in-process `delivery: 'interrupt'` admits replacement input and has
+different semantics from stopping a run. Neither operation is a public
+Studio HTTP action.
 
 An answer to an interrupt left by a dispatched turn gets its own Dispatch ID and references the dispatch that left that interrupt. If resume fails and the same interrupt is still pending, the answer dispatch reports failure without taking ownership of the original interrupt. A successful continuation that suspends on a new interrupt leaves a new waiting Dispatch. A Session status is only as current as the Session read; the answer's outcome does not substitute for it.
 
@@ -26,4 +41,6 @@ not an approval input. Studio verifies it matches the origin and validates the s
 
 ### Upgrade note
 
-Suspended Studio reviews written with the former Host-specific Dispatch record are not compatible with the new opaque field and are not migrated. Session files do not need to be deleted.
+Release the Agent Studio service, CLI, Console and native Studio App together.
+No compatibility route or migration of older suspended approvals is provided.
+Keep existing Session files.

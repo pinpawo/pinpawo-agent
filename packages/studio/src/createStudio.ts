@@ -17,7 +17,7 @@ import {
 } from './studioContract';
 import type {
   StudioDispatchReceipt,
-  StudioDispatchRequest,
+  StudioDispatchInput,
 } from './studioInvocation';
 import type { StudioPetAssembler, StudioPetDefinition, StudioPetRegistration } from './types';
 import { StudioEventBus } from './studioEventBus';
@@ -179,7 +179,6 @@ export function prepareStudioWithHead(input: CreateStudioInput, attachHead?: Att
     },
     snapshot: async (petId, sessionId, options) => petSessionPort(petId).snapshot(sessionId, options),
     observe: async (petId, sessionId, listener, options) => petSessionPort(petId).observe(sessionId, listener, options),
-    review: async (petId, sessionId, request) => petSessionPort(petId).review(sessionId, request),
   };
 
   function notify(event: Omit<StudioEvent, 'eventId'> & { eventId?: string }): void {
@@ -233,12 +232,25 @@ export function prepareStudioWithHead(input: CreateStudioInput, attachHead?: Att
   };
 
   async function dispatch(
-    request: StudioDispatchRequest,
+    request: StudioDispatchInput,
     source?: string,
   ): Promise<StudioDispatchReceipt> {
     if (stopped) throw new Error(`studio "${input.studioId}": already shut down`);
     // Snapshot the complete Plugin request before asynchronous admission.
     const petId = request.petId;
+    if (request.kind === 'review') {
+      const { sessionId, requestId, interruptId, value } = request;
+      const answer = { requestId, interruptId, value: structuredClone(value) };
+      const port = registry.getLive(petId)?.runtime.dispatch;
+      if (!port?.review) throw new StudioPetUnavailableError(petId);
+      const invocationId = randomUUID();
+      await port.review(sessionId, answer, invocationId);
+      notify({
+        type: 'dispatch.accepted', source: 'studio', occurredAt: new Date().toISOString(),
+        payload: { kind: 'review', invocationId, petId, sessionId, requestId, producer: source ?? 'studio' },
+      });
+      return Object.freeze({ petId, invocationId });
+    }
     const signal = request.signal;
     signal?.throwIfAborted();
     const requestText = request.request;

@@ -38,6 +38,11 @@ export type ResidentHooks = {
   review?(target: ReviewTarget): TurnObserver | undefined;
 };
 
+/** An exact-session caller can require ownership at admission. No observer means refusal. */
+export type ReviewAdmissionOptions = {
+  requireObserver: NonNullable<ResidentHooks['review']>;
+};
+
 export type GateState = 'open' | 'busy' | 'waiting' | 'blocked';
 export type GateSnapshot = {
   state: GateState;
@@ -111,7 +116,7 @@ export interface PetSessionPort {
    * current, or the Pet is running another turn) is refused here instead,
    * with a `PetSessionReviewRefusedError`.
    */
-  review(sessionId: string, request: PetSessionReviewRequest): Promise<void>;
+  review(sessionId: string, request: PetSessionReviewRequest, options?: ReviewAdmissionOptions): Promise<void>;
 }
 
 export interface ResidentPetHost {

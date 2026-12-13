@@ -11,8 +11,10 @@ export type { StudioPets } from './pets/studioPets';
 export type { StudioPetCredential, StudioPetCredentials } from './pets/petCredentials';
 export type {
   Studio,
+  StudioDispatchInput,
   StudioDispatchReceipt,
   StudioDispatchRequest,
+  StudioReviewDispatch,
   StudioDispatchQueue,
   StudioEvent,
   StudioEventHandler,

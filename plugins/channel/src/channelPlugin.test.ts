@@ -116,7 +116,6 @@ test('a Pet works in a Channel only while its run there is running, and context 
     petSessions: {
       snapshot: async () => { throw new Error('not used'); },
       observe: async () => { throw new Error('not used'); },
-      review: async () => { throw new Error('not used'); },
     },
     hooks: {
       expose: () => () => undefined,

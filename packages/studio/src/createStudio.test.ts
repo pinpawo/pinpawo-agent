@@ -528,12 +528,19 @@ test('Plugin session access routes to the exact Pet and never to another', async
   assert.ok(access);
   await access.snapshot('worker', 'worker:0000000a');
   await access.observe('worker', 'worker:0000000a', () => undefined);
-  await access.review('worker', 'worker:0000000a', { requestId: 'r', interruptId: 'i', value: { decisions: [] } });
+  assert.equal('review' in access, false);
   assert.deepEqual(calls, [
     ['snapshot', 'worker:0000000a'],
     ['observe', 'worker:0000000a'],
-    ['review', 'worker:0000000a', 'r'],
   ]);
+  // A native Session port alone never grants Studio admission.
+  for (const petId of ['worker', 'dispatch-only', 'missing']) {
+    await assert.rejects(studio.dispatch({
+      kind: 'review', petId, sessionId: 'worker:0000000a', requestId: 'r', interruptId: 'i',
+      value: { decisions: [{ interactionId: 'tool', selectedOptionId: 'approve' }] },
+    }), StudioPetUnavailableError);
+  }
+  assert.equal(calls.length, 2);
   await assert.rejects(access.snapshot('dispatch-only', 's'), StudioPetUnavailableError);
   await assert.rejects(access.snapshot('missing', 's'), StudioPetUnavailableError);
   await studio.shutdown();

@@ -1,5 +1,6 @@
 import type { PetInvocationScope } from './petInvocationContext';
 import type { Deliverable } from '@pinpawo/agent-contracts';
+import type { PetSessionReviewRequest } from 'pinpawo/host-runtime';
 import type {
   PendingInterruptProjection,
   AgentRuntimeEvent,
@@ -119,6 +120,8 @@ export interface ResidentPetDispatchService {
   onDispatchLifecycle(listener: (event: PetDispatchLifecycleEvent) => void): () => void;
   /** Accept one-way input for resident execution, which is observed through Agent Session. */
   dispatch(request: PetDispatchRequest): Promise<void>;
+  /** Admit a new segment only for an interrupt owned by an earlier Dispatch. */
+  review(sessionId: string, request: PetSessionReviewRequest, dispatchId?: string): Promise<void>;
   /** Request cancellation of a coordinator-started execution. A true receipt is not settlement. */
   stop(dispatchId: string): boolean;
   /** Admit at the tail and supersede exactly the named pending items in the same scope and Session. */
@@ -130,7 +133,8 @@ export interface ResidentPetDispatchService {
 
 /** The capabilities exposed to callers that only observe and submit, such as Studio. */
 export type PetDispatchPort = Pick<ResidentPetDispatchService,
-  'getQueueSnapshot' | 'onQueueChange' | 'onDispatchLifecycle' | 'dispatch' | 'readExecution'>;
+  'getQueueSnapshot' | 'onQueueChange' | 'onDispatchLifecycle' | 'dispatch' | 'readExecution'>
+  & Partial<Pick<ResidentPetDispatchService, 'review'>>;
 
 export interface ResidentPet {
   readonly dispatch: ResidentPetDispatchService;

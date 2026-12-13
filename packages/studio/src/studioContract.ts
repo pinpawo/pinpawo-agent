@@ -32,12 +32,14 @@ import type { StudioPets } from './pets/studioPets';
 import type { StudioPluginStorage } from './storage/studioStorage';
 import type { StudioClients } from './clients/studioClients';
 import type {
+  StudioDispatchInput,
   StudioDispatchReceipt,
-  StudioDispatchRequest,
 } from './studioInvocation';
 export type {
+  StudioDispatchInput,
   StudioDispatchReceipt,
   StudioDispatchRequest,
+  StudioReviewDispatch,
 } from './studioInvocation';
 
 /* ─────────────── 入:event ─────────────── */
@@ -121,7 +123,7 @@ export type StudioContextProvider = (target: Readonly<{
  */
 export type StudioPluginContext = {
   /** 单向派活。Promise 只覆盖 Studio/Pet 的接纳，不代表 Agent 执行完成。 */
-  dispatch: (input: StudioDispatchRequest) => Promise<StudioDispatchReceipt>;
+  dispatch: (input: StudioDispatchInput) => Promise<StudioDispatchReceipt>;
   /** Register the current Plugin as the owner of a scope's invocation context. */
   registerContextProvider: (namespace: string, provider: StudioContextProvider) => () => void;
   /**
@@ -141,10 +143,7 @@ export type StudioPluginContext = {
    * Studio neither stores them nor decides how a queue should progress.
    */
   listDispatchQueues: () => StudioDispatchQueue[];
-  /**
-   * Read, follow, and answer the current review of one exact Pet session.
-   * Borrowed from the Pet's Host: Studio adds Pet routing and nothing else.
-   */
+  /** Read and follow an exact Pet session. Submit answers through dispatch. */
   petSessions: StudioPetSessions;
   hooks: StudioPluginHooks;
   /**
@@ -204,7 +203,6 @@ export type StudioPetSessions = {
   history?: (petId: string, ...args: Parameters<PetSessionHistoryReader>) => ReturnType<PetSessionHistoryReader>;
   snapshot: (petId: string, ...args: Parameters<PetSessionPort['snapshot']>) => ReturnType<PetSessionPort['snapshot']>;
   observe: (petId: string, ...args: Parameters<PetSessionPort['observe']>) => ReturnType<PetSessionPort['observe']>;
-  review: (petId: string, ...args: Parameters<PetSessionPort['review']>) => ReturnType<PetSessionPort['review']>;
 };
 
 export class StudioPetUnavailableError extends Error {
@@ -267,7 +265,7 @@ export type StudioPlugin = {
 /* ─────────────── Studio ─────────────── */
 
 export type Studio = {
-  dispatch: (input: StudioDispatchRequest) => Promise<StudioDispatchReceipt>;
+  dispatch: (input: StudioDispatchInput) => Promise<StudioDispatchReceipt>;
   /** eventId 省略时由 studio 分配。 */
   notify: (event: Omit<StudioEvent, 'eventId'> & { eventId?: string }) => void;
   subscribe: (handler: StudioEventHandler, filter?: StudioEventSubscriptionFilter) => () => void;

@@ -12,8 +12,6 @@ import { buildHostRuntimeConfig } from '../../../../services/host/src/config/run
 import { createTestModelProfiles } from '../../../../services/host/src/testing/modelProfiles';
 import { HostToolkitInventoryStore } from '../../../../services/host/src/toolkits/toolkitInventory';
 import { FileSaver } from '../../../../services/host/src/fileSaver';
-import { createResidentPetInteraction } from '../../../../services/host/src/host/residentPetInteraction';
-import { createResidentPetSessions } from '../../../../services/host/src/host/residentPetSessions';
 import { readResidentPetRuntimeContext } from '../../../../services/host/src/host/runtimeContext';
 import { readPetInvocationContext } from './petInvocationContext';
 import { PetDispatchRefusedError, type PetDispatchLifecycleEvent } from './contracts';
@@ -163,7 +161,7 @@ async function fixture(run: (turn: AgentSessionTurnOptions) => Promise<AgentSess
   const pending = (threadId: string) => reviews.has(threadId) ? {
     interruptId: 'review-interrupt', payload: { kind: 'human_review' as const, reviews: [reviews.get(threadId)!] },
   } : null;
-  const { runtime, resident } = await createStudioPetHost({
+  const { runtime, resident, sessions, interaction } = await createStudioPetHost({
     petId: 'worker', petName: 'Worker', runtimeConfig,
     modelProfiles: createTestModelProfiles(), capabilities: [],
     toolkitInventory: new HostToolkitInventoryStore(),
@@ -189,7 +187,7 @@ async function fixture(run: (turn: AgentSessionTurnOptions) => Promise<AgentSess
   resident.dispatch.onDispatchLifecycle(event => events.push(event));
   return {
     resident, context, events, reviews,
-    interaction: createResidentPetInteraction(runtime), sessions: createResidentPetSessions(runtime),
+    interaction, sessions,
     close: async () => { await resident.close(); await rm(directory, { recursive: true, force: true }); },
   };
 }
@@ -298,7 +296,7 @@ test('immediate input during review settlement cannot cancel a later human appro
     releaseSettlement.resolve();
     await waitFor(() => h.events.some(event => event.dispatchId === 'first' && event.state === 'waiting'));
     await waitFor(() => h.context.activeRuns.read() === null);
-    await h.sessions.review(sessionId, { requestId: 'human-approval', interruptId: 'review-interrupt',
+    await h.resident.dispatch.review(sessionId, { requestId: 'human-approval', interruptId: 'review-interrupt',
       value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] } });
     await waitFor(() => resumed);
     assert.equal(resumed, true, 'the incoming input must not leave a cancellation flag for the review resume');
@@ -416,7 +414,7 @@ test('an immediate interruption that races with native review preserves approval
     assert.equal(h.context.sessions.getSession('worker', sessionId)?.continuation?.interruptId, 'review-interrupt');
     assert.ok(!h.events.some(event => event.dispatchId === 'next' && event.state === 'running'));
     await waitFor(() => h.context.activeRuns.read() === null);
-    await h.sessions.review(sessionId, { requestId: 'human-approval', interruptId: 'review-interrupt',
+    await h.resident.dispatch.review(sessionId, { requestId: 'human-approval', interruptId: 'review-interrupt',
       value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] } });
     await resumeStarted.promise;
     const active = h.resident.dispatch.readExecution({ sessionId, scope });
@@ -472,7 +470,7 @@ test('Studio and TUI share one Review admission while ordinary work remains queu
     await waitFor(() => resumes === 1 || messages.some(message => message.type === 'event' && message.event.type === 'error' && message.event.requestId === 'tui-answer'));
     assert.equal(resumes, 1, JSON.stringify(messages));
 
-    await assert.rejects(h.sessions.review(sessionId, { ...answer, requestId: 'studio-duplicate' }), { code: 'session_busy' });
+    await assert.rejects(h.resident.dispatch.review(sessionId, { ...answer, requestId: 'studio-duplicate' }), { code: 'session_busy' });
     await h.interaction.handle(peer, { ...answer, type: 'interrupt.resume', requestId: 'tui-duplicate' });
     assert.ok(messages.some(message => message.type === 'event' && message.event.type === 'error' && message.event.requestId === 'tui-duplicate'));
     const snapshot = h.resident.dispatch.readExecution({ sessionId, scope });
@@ -522,7 +520,7 @@ test('Session and model listings neither occupy the dispatch gate nor block a Re
     const models = h.interaction.request({ type: 'model.list', requestId: 'models', sessionId });
     await waitFor(() => readsToBlock === 0);
     assert.equal(h.resident.dispatch.getQueueSnapshot().queuedConversations, 0);
-    await h.sessions.review(sessionId, { interruptId: 'review-interrupt', requestId: 'approve',
+    await h.resident.dispatch.review(sessionId, { interruptId: 'review-interrupt', requestId: 'approve',
       value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] } });
     await waitFor(() => h.events.some(event => event.resumesDispatchId === 'original' && event.state === 'completed'));
     assert.ok(!messages.some(message => message.type === 'session.list.result' || message.type === 'model.list.result'));

@@ -205,17 +205,25 @@ for (const decision of ['approve', 'approve twice', 'reject', 'cancel', 'disconn
           }
         });
         try {
-          const submit = (requestId: string, selectedOptionId: string, interruptId = pending.interruptId, action = 'reviewed-action') =>
-            fetch(`http://127.0.0.1:${address.port}/pet-sessions/review`, {
+          const submit = (requestId: string, selectedOptionId: string, interruptId = pending.interruptId,
+            action = 'reviewed-action', target = { petId: 'one', sessionId: binding.sessionId }) =>
+            fetch(`http://127.0.0.1:${address.port}/dispatch`, {
               method: 'POST',
               headers: { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ petId: 'one', sessionId: binding.sessionId, requestId, interruptId,
+              body: JSON.stringify({ kind: 'review', ...target, requestId, interruptId,
                 value: { decisions: [{ interactionId: `tool-review:reviewed_action:${action}`, selectedOptionId }] },
               }),
             });
+          assert.equal((await submit('wrong-pet', 'approve', pending.interruptId, 'reviewed-action',
+            { petId: 'unknown', sessionId: binding.sessionId })).status, 404);
+          assert.equal((await submit('wrong-session', 'approve', pending.interruptId, 'reviewed-action',
+            { petId: 'one', sessionId: activeSessionId })).status, 409);
           assert.equal((await submit('closed', 'reject', 'closed')).status, 409);
           assert.equal((await submit('invalid-option', 'no-such-option')).status, 409);
           assert.equal(received.has('invalid-option'), false);
+          assert.equal(events.some(event => event.payload?.resumesInvocationId), false);
+          assert.deepEqual(resumed, []);
+          assert.equal(toolRuns, 0);
           assert.equal((await host.sessions.snapshot(binding.sessionId)).session.pendingInterrupt?.interruptId, pending.interruptId);
           assert.equal((await outputs(id)).length, 1);
           const accepted = await submit('answer', repeated ? 'approve' : decision);
@@ -231,7 +239,9 @@ for (const decision of ['approve', 'approve twice', 'reject', 'cancel', 'disconn
             assert.ok(next && next.interruptId !== pending.interruptId);
             assert.equal((await outputs(id)).length, 1);
             assert.equal((await submit('stale', 'approve')).status, 409);
-            assert.equal((await submit('again', 'approve', next.interruptId, 'second-action')).status, 202);
+            const second = await submit('again', 'approve', next.interruptId, 'second-action');
+            assert.equal(second.status, 202);
+            assert.deepEqual(await second.json(), { requestId: 'again' });
             assert.ok(started[1]);
             await waitFor(() => resumed.length === 2);
             assert.deepEqual(resumed, [pending, next].map(item => ({ interruptId: item.interruptId, runId: started[1] })));
@@ -302,6 +312,15 @@ for (const decision of ['approve', 'approve twice', 'reject', 'cancel', 'disconn
       assert.ok(answer?.invocationId && answer.invocationId !== waiting!.invocationId);
       assert.equal(answer.resumesInvocationId, parentId);
       assert.notEqual(answer.invocationId, parentId);
+      if (repeated) {
+        const segments = events.filter(event => event.type === 'dispatch.running' && event.payload.resumesInvocationId);
+        assert.deepEqual(segments.map(({ payload }) => [
+          payload.requestId, payload.invocationId, payload.resumesInvocationId, payload.sessionId, payload.scope,
+        ]), [
+          ['answer', parentId, waiting.invocationId, binding.sessionId, target.scope],
+          ['again', answer.invocationId, parentId, binding.sessionId, target.scope],
+        ]);
+      }
       assert.equal((await outputs(id)).filter(message => message.externalRef === answer.message.messageId).length, 1);
       assert.equal(answer.sessionId, binding.sessionId);
       assert.ok(events.some(event => event.type === 'dispatch.completed' && event.payload.invocationId === answer.invocationId));

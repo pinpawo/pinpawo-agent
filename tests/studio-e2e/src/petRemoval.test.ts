@@ -125,8 +125,10 @@ for (const action of ['close', 'remove'] as const) {
     assert.deepEqual(turns, ['user_message']);
     assert.ok([...threads.values()].every(thread => thread.reviewing));
     assert.match(await readFile(config.tuiSessionPath, 'utf8'), /pending/);
-    await assert.rejects(host.sessions.review(sessionId, { requestId: 'late-review', interruptId: 'pending',
-      value: { decisions: [{ interactionId: 'review', selectedOptionId: 'approve' }] } }), /closed/);
+    await assert.rejects(studio.dispatch({
+      kind: 'review', petId: 'pet', sessionId, requestId: 'late-review', interruptId: 'pending',
+      value: { decisions: [{ interactionId: 'review', selectedOptionId: 'approve' }] },
+    }), { code: 'pet_unavailable' });
     assert.deepEqual(turns, ['user_message']);
   });
 

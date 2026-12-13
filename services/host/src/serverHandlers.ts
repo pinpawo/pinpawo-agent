@@ -3,7 +3,7 @@ import { compactOrchestratorMessages } from '@pinpawo/pet-agent';
 import type { AgentLlmConfig } from './config/agentConfig';
 import { HostGraphService } from './agent/agentGraphService';
 import { InflightRequestController } from './inflightRequestController';
-import type { PetSessionHistoryPage, PetSessionHistoryQuery } from './host/contracts';
+import type { PetSessionHistoryPage, PetSessionHistoryQuery, ReviewAdmissionOptions } from './host/contracts';
 import { buildHostSessionSnapshot, readHostTimelinePage } from './conversation/agentSessionSnapshot';
 import {
   agentNoticeMessage,
@@ -60,6 +60,7 @@ export type ServerHandlers = {
     sessionId: string,
     message: InterruptResumeMessage,
     onReceipt: (error?: string) => void,
+    options?: ReviewAdmissionOptions,
   ) => Promise<void>;
   /**
    * Run one Host-initiated turn through the chat
@@ -840,7 +841,7 @@ export function createChatHostHandlers(
     peerHandlers,
     readSessionSnapshot,
     readSessionHistory,
-    resumeSessionInterrupt: async (peer, sessionId, message, onReceipt) => {
+    resumeSessionInterrupt: async (peer, sessionId, message, onReceipt, admission) => {
       const requestDeps = runtimeDeps.get();
       const session = tuiSessions.getSession(requestDeps.petId, sessionId);
       if (!session) {
@@ -849,7 +850,7 @@ export function createChatHostHandlers(
       await admitHumanMessage(
         peer,
         message.requestId,
-        () => chatHandler.handleInterruptResume(peer, message, runtimeDeps.get(), session, onReceipt),
+        () => chatHandler.handleInterruptResume(peer, message, runtimeDeps.get(), session, onReceipt, admission),
         session.id,
       );
     },

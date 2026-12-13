@@ -118,7 +118,7 @@ test('review answers follow the server options: defer collects, immediate sends,
   assert.deepEqual(second, {
     kind: 'send',
     body: {
-      petId: 'worker', sessionId: 'worker:0000000b', requestId: 'req-2', interruptId: 'interrupt-1',
+      kind: 'review', petId: 'worker', sessionId: 'worker:0000000b', requestId: 'req-2', interruptId: 'interrupt-1',
       value: { decisions: [
         { interactionId: 'first', selectedOptionId: 'approve' },
         { interactionId: 'second', selectedOptionId: 'approve' },

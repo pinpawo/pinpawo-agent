@@ -310,17 +310,18 @@ export function PetSessionView({ url, token, target, pets, petsReady = true, onC
   const send = async (body: PetSessionReviewBody) => {
     updateSubmission({ phase: 'sending', requestId: body.requestId });
     try {
-      const response = await fetch(`${url}/pet-sessions/review`, {
+      const response = await fetch(`${url}/dispatch`, {
         method: 'POST', signal: lifetime.current?.signal,
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
-      const value = await response.json().catch(() => null) as { error?: string } | null;
+      const value = await response.json().catch(() => null) as { error?: string; requestId?: string } | null;
       if (!response.ok) {
         updateSubmission({ phase: 'error', message: `${value?.error ?? `Review failed (${response.status}).`} The current state was reloaded.` });
         setDraft(null);
         void refreshSnapshot();
         return;
       }
+      if (response.status !== 202 || value?.requestId !== body.requestId) throw new Error('Unconfirmed review receipt.');
       const current = submissionRef.current;
       if (current && 'requestId' in current && current.requestId === body.requestId) {
         updateSubmission({ phase: 'waiting', requestId: body.requestId });

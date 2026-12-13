@@ -3,7 +3,7 @@ import { parseDeliverables } from '@pinpawo/agent-contracts';
 import {
   createResidentPetRuntime, createResidentPetInteraction, createResidentPetSessions, createResidentWork,
   snapshotInvocationContext, type CreateResidentPetRuntimeOptions, type InvocationContextResult,
-  type ReviewTarget, type TurnObserver,
+  type PetSessionPort, type ResidentPetInteraction, type ResidentPetRuntime, type ReviewTarget, type TurnObserver,
 } from 'pinpawo/host-runtime';
 import { copyPetInvocationScope, withoutPetInvocationContext, type PetInvocationScope } from './petInvocationContext';
 import { attributeReviewDispatch, observeDispatch } from './dispatchContinuation';
@@ -20,9 +20,15 @@ export type StudioPetOptions = Omit<CreateResidentPetRuntimeOptions, 'hooks'> & 
   }>) => Promise<InvocationContextResult>;
 };
 
-export type StudioPetHost = Awaited<ReturnType<typeof createStudioPetHost>>;
+export type StudioPetHost = {
+  runtime: ResidentPetRuntime;
+  resident: ResidentPet;
+  sessions: Pick<PetSessionPort, 'history' | 'snapshot' | 'observe'>;
+  close: ResidentPet['close'];
+  interaction: ResidentPetInteraction & Pick<ResidentPet['dispatch'], 'getQueueSnapshot'>;
+};
 
-export async function createStudioPetHost({ resolveInvocationContext, ...options }: StudioPetOptions) {
+export async function createStudioPetHost({ resolveInvocationContext, ...options }: StudioPetOptions): Promise<StudioPetHost> {
   const { petId } = options;
   const dispatchExecution = new DispatchExecutionProjection();
   const dispatchLifecycleListeners = new Set<(event: PetDispatchLifecycleEvent) => void>();

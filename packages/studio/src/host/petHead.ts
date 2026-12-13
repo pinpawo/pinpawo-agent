@@ -34,6 +34,8 @@ class HeadResponseFailure extends Error {}
 
 export type HeadResponse = { shouldDispatch: boolean; reply: string | null };
 export type HeadInput = { pet: StudioPetRegistration; description?: string; message: HeadMessage; context: HeadContext; addressed?: boolean };
+export type HeadStopIntent = { sourceMessageId: string; thenSubmit: boolean };
+export type HeadStopTarget = { sessionId: string; dispatchId: string; sourceMessageId: string };
 type HeadTaskFact = {
   messageId?: string;
   kind?: 'review-answer';
@@ -44,7 +46,7 @@ type HeadSession = {
   activeRunState: 'running' | 'interrupting' | null;
   recordedPlan?: Array<{ status: string; description: string }>;
 };
-export type HeadDispatchInput = HeadInput & { tasks?: HeadTaskFact[]; activeSource?: HeadMessage; session?: HeadSession | null; canReadSession?: boolean };
+export type HeadDispatchInput = HeadInput & { tasks?: HeadTaskFact[]; activeSource?: HeadMessage; session?: HeadSession | null; canReadSession?: boolean; canStop?: boolean };
 
 async function readSessionFacts(read: ReadSession, sessionId: string, signal: AbortSignal): Promise<HeadSession | undefined> {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(2500)]);
@@ -81,6 +83,7 @@ export type PetHeadChannel = {
   readContext(petId: string, before: number, replyTo?: string): Promise<HeadContext>;
   reply(petId: string, messageId: string, body: string, signal: AbortSignal, options?: HeadReplyOptions): Promise<unknown>;
   dispatch(petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string): Promise<unknown>;
+  stop?(petId: string, messageId: string, target: HeadStopTarget, thenSubmit: boolean, signal: AbortSignal): Promise<void>;
   readBoundSessionId?(petId: string): Promise<string | undefined>;
   readMessage?(petId: string, messageId: string): Promise<HeadMessage | undefined>;
 };
@@ -89,6 +92,7 @@ export type PetHeadChannelOperations = {
   readContext(channelId: string, petId: string, before: number, replyTo?: string): Promise<HeadContext>;
   reply(channelId: string, petId: string, messageId: string, body: string, signal: AbortSignal, options?: HeadReplyOptions): Promise<unknown>;
   dispatch(channelId: string, petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string): Promise<unknown>;
+  stop?(channelId: string, petId: string, messageId: string, target: HeadStopTarget, thenSubmit: boolean, signal: AbortSignal): Promise<void>;
   readBoundSessionId?(channelId: string, petId: string): Promise<string | undefined>;
   readMessage?(channelId: string, petId: string, messageId: string): Promise<HeadMessage | undefined>;
 };
@@ -111,6 +115,7 @@ export function bindPetHeadChannel(
     readContext: (petId, before, replyTo) => operations.readContext(channelId, petId, before, replyTo),
     reply: (petId, messageId, body, signal, options) => operations.reply(channelId, petId, messageId, body, signal, options),
     dispatch: (...args) => operations.dispatch(channelId, ...args),
+    ...(operations.stop ? { stop: (...args) => operations.stop!(channelId, ...args) } : {}),
     ...(readBoundSessionId ? { readBoundSessionId: (petId: string) => readBoundSessionId(channelId, petId) } : {}),
     ...(readMessage ? { readMessage: (petId: string, messageId: string) => readMessage(channelId, petId, messageId) } : {}),
   };
@@ -182,6 +187,7 @@ export function createPetHead(options: {
     ...InputState.spec,
     messages: Annotation<AIMessage[]>(),
     boundSessionId: Annotation<string | undefined>(),
+    stopTarget: Annotation<HeadStopTarget | undefined>(),
     responseInput: Annotation<HeadDispatchInput>(),
   });
   type State = typeof State.State;
@@ -247,10 +253,13 @@ export function createPetHead(options: {
       }
     }
     if (signal.aborted) return;
+    const stopTarget = options.channel.stop && message.author.kind === 'human' && active && !active.resumesDispatchId
+      && active.scope?.namespace === 'channel' && active.scope.id === message.channelId && boundSessionId && activeId
+      ? { sessionId: boundSessionId, dispatchId: active.dispatchId, sourceMessageId: activeId } : undefined;
     return {
-      boundSessionId,
+      boundSessionId, stopTarget,
       responseInput: {
-        ...input, ...(tasks.length ? { tasks } : {}), ...(activeSource ? { activeSource } : {}),
+        ...input, ...(stopTarget ? { canStop: true } : {}), ...(tasks.length ? { tasks } : {}), ...(activeSource ? { activeSource } : {}),
         ...(active && boundSessionId && options.readSession ? { canReadSession: true } : {}),
       },
     };
@@ -298,9 +307,27 @@ export function createPetHead(options: {
       });
     },
     respond: (response, { state, signal }) => respond(state, response, signal!),
+    async stop(intent, { state: { input, stopTarget }, signal }) {
+      if (!signal || signal.aborted) return;
+      const { message, pet } = input;
+      if (!stopTarget || !options.channel.stop || message.author.kind !== 'human' || intent.sourceMessageId !== stopTarget.sourceMessageId) {
+        await options.channel.reply(pet.petId, message.messageId, '没能确认你要停的是哪项工作，没有发起停止。', signal);
+        return;
+      }
+      let text: string;
+      try {
+        await options.channel.stop(pet.petId, message.messageId, stopTarget, intent.thenSubmit, signal);
+        text = intent.thenSubmit ? '原工作已停止，新工作已提交。' : '原工作已停止。';
+      } catch {
+        text = intent.thenSubmit ? '未能确认停止并转做。本次没有提交新工作。' : '未能确认原工作已停止。';
+      }
+      if (!signal.aborted) await options.channel.reply(pet.petId, message.messageId, text, signal);
+    },
   });
   const responseToolNode = new ToolNode<State>([responseTools.readSession, responseTools.respond], { handleToolErrors: false });
   const finalToolNode = new ToolNode<State>([responseTools.respond], { handleToolErrors: false });
+  const stopToolNode = new ToolNode<State>([responseTools.respond, responseTools.stop], { handleToolErrors: false });
+  const allResponseToolNode = new ToolNode<State>([responseTools.readSession, responseTools.respond, responseTools.stop], { handleToolErrors: false });
 
   const graph = new StateGraph({ stateSchema: State, input: InputState })
     .addNode('relevance', async ({ input }, { signal }) => {
@@ -318,7 +345,8 @@ export function createPetHead(options: {
       return { messages: [response] };
     })
     .addNode('responseTools', async (state: State, config: LangGraphRunnableConfig) => {
-      const node = state.responseInput.canReadSession ? responseToolNode : finalToolNode;
+      const { canReadSession, canStop } = state.responseInput;
+      const node = canStop ? (canReadSession ? allResponseToolNode : stopToolNode) : (canReadSession ? responseToolNode : finalToolNode);
       try {
         return await node.invoke(state, config);
       } catch (error) {

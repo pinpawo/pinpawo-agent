@@ -287,7 +287,7 @@ function mockEndpoint(outputs: unknown[], method?: StudioModelEndpoint['structur
 
 const routeTools = createHeadRouteTools(() => assert.fail('model must not run tools'));
 const readSessionName = 'pet_head_read_session';
-const responseTools = createHeadResponseTools({ readSession: async () => assert.fail('model must not run tools'), respond: async () => assert.fail('model must not run tools') });
+const responseTools = createHeadResponseTools({ readSession: async () => assert.fail('model must not run tools'), respond: async () => assert.fail('model must not run tools'), stop: async () => assert.fail('model must not run tools') });
 
 const contracts = [
   { name: dispatchName, invoke: 'chooseResponse', value: { shouldDispatch: true, reply: null },

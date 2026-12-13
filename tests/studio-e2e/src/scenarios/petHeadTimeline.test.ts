@@ -66,3 +66,11 @@ test('a rejected Head model request reports failed and blocked cases without hid
     await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
   }
 });
+
+test('Channel messages stop and replace through the real Studio Dispatch path', { timeout: 60_000 }, async t => {
+  const model = await createDeterministicScenarioModel();
+  t.after(() => model.close());
+  const result = await runPetHeadTimelineTrial({ trial: 1, model, verifyStop: true, timeoutMs: 10000 });
+  const stop = result.cases.find(item => item.id === 'stop-and-replace');
+  assert.equal(stop?.status, 'passed', JSON.stringify(result));
+});

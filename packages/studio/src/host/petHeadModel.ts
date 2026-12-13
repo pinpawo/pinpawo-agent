@@ -4,7 +4,7 @@ import { Command, END } from '@langchain/langgraph';
 import { z } from 'zod';
 import { incompleteToolResponse } from 'pinpawo/host-runtime';
 import type { StudioModelEndpoint } from '../studioContract';
-import type { HeadDispatchInput, HeadInput, HeadResponse } from './petHead';
+import type { HeadDispatchInput, HeadInput, HeadResponse, HeadStopIntent } from './petHead';
 import { headDispatchMessages, headRelevanceMessages } from './petHeadPrompts';
 
 export type HeadRelevanceDiagnostic = {
@@ -38,6 +38,7 @@ export function createHeadRouteTools(
 export function createHeadResponseTools<State>(handlers: {
   readSession: (runtime: ToolRuntime<State>) => Promise<Command>;
   respond: (response: HeadResponse, runtime: ToolRuntime<State>) => Promise<void>;
+  stop: (intent: HeadStopIntent, runtime: ToolRuntime<State>) => Promise<void>;
 }) {
   const readSession = tool(async (_, runtime: ToolRuntime<State>) => handlers.readSession(runtime), {
     name: 'pet_head_read_session',
@@ -55,7 +56,18 @@ export function createHeadResponseTools<State>(handlers: {
       reply: z.union([z.string(), z.null()]).describe('What to say to the user now, or null if no reply is needed. A reply can accompany submission.'),
     }).strict(),
   });
-  return { readSession, respond };
+  const stop = tool(async (intent, runtime: ToolRuntime<State>) => {
+    await handlers.stop(intent, runtime);
+    return new Command({ goto: END });
+  }, {
+    name: 'pet_head_stop_work',
+    description: 'Stop the running work that the user is asking to stop. Use thenSubmit only if the user asks to start different work after stopping. For requests to keep going or to add later work, use the ordinary response tool.',
+    schema: z.object({
+      sourceMessageId: z.string().min(1).describe('Public message ID of the running work the user is asking to stop.'),
+      thenSubmit: z.boolean().describe('Whether the current message also requests replacement work after stopping.'),
+    }).strict(),
+  });
+  return { readSession, respond, stop };
 }
 
 export class HeadDecisionFailure extends Error {
@@ -102,7 +114,7 @@ export function createHeadModel(resolve: () => StudioModelEndpoint) {
 
   async function chooseResponse(input: HeadDispatchInput, signal: AbortSignal, tools: HeadResponseTools): Promise<AIMessage> {
     signal.throwIfAborted();
-    return requestToolCall(client(), input.canReadSession ? [tools.readSession, tools.respond] : [tools.respond], headDispatchMessages(input), signal);
+    return requestToolCall(client(), [...(input.canReadSession ? [tools.readSession] : []), tools.respond, ...(input.canStop ? [tools.stop] : [])], headDispatchMessages(input), signal);
   }
 
   return { chooseRoute, chooseResponse };

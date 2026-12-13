@@ -65,6 +65,9 @@ export type ChannelHeadPort = {
   readContext: (channelId: string, petId: string, before: number, replyTo?: string) => Promise<Awaited<ReturnType<ChannelService['readContext']>> & { referencedMessage?: ChannelMessage }>;
   reply: (channelId: string, petId: string, replyTo: string, body: string, signal: AbortSignal, options?: { preventPetMentions?: boolean; pendingReview?: { sessionId: string; interruptId: string } }) => Promise<void>;
   dispatch: (channelId: string, petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string) => Promise<void>;
+  stop: (channelId: string, petId: string, messageId: string,
+    target: { sessionId: string; dispatchId: string; sourceMessageId: string },
+    thenSubmit: boolean, signal: AbortSignal) => Promise<void>;
   readBoundSessionId: (channelId: string, petId: string) => Promise<string | undefined>;
   readMessage: (channelId: string, petId: string, messageId: string) => Promise<ChannelMessage | undefined>;
 };
@@ -102,6 +105,9 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
   let unexposeInputs: (() => void) | undefined;
   /** Pet runs in a Channel that are executing now, by invocation. */
   const running = new Map<string, { channelId: string; participantId: string; since: string }>();
+  // A single committed Channel message must not stop two Pets if their
+  // independently delivered decisions run at different times.
+  const controlMessages = new Map<string, boolean>();
   function host(): StudioPluginContext {
     if (!context) throw new Error('Channel Plugin is not started.');
     return context;
@@ -268,6 +274,63 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
       const binding = await service.getSession(channelId, petId);
       return binding?.registered ? binding.sessionId : undefined;
     },
+    stop: async (channelId, petId, messageId, target, thenSubmit, signal) => {
+      signal.throwIfAborted();
+      const service = channelService();
+      const studio = host();
+      const canonical = await service.getMessage(channelId, messageId);
+      if (canonical?.author.kind !== 'human') throw new ChannelAccessError('Stopping work requires a human Channel message.');
+      await service.requireMember(channelId, canonical.author);
+      const client = await studio.clients.get(canonical.author.id);
+      if (!client || client.revokedAt) throw new ChannelAccessError('The Channel author is no longer active.');
+      await service.requireMember(channelId, { kind: 'pet', id: petId });
+      const binding = await service.getSession(channelId, petId);
+      if (!binding?.registered || binding.sessionId !== target.sessionId) {
+        throw new ChannelAccessError('The registered Channel Session changed before stopping.');
+      }
+      const referencedMessage = canonical.replyTo ? await service.getMessage(channelId, canonical.replyTo) : undefined;
+      signal.throwIfAborted();
+      if (current !== service || context !== studio || service.isDissolving(channelId)) throw new Error('Channel is unavailable.');
+
+      const pets = studio.listPets().filter(pet => pet.channelId === channelId);
+      const mentioned = pets.filter(pet => canonical.mentions.some(mention => mention.participantId === channelParticipantId('pet', pet.petId)));
+      const active = studio.listDispatchQueues().flatMap(({ petId: owner, activeDispatch: item }) =>
+        item?.scope?.namespace === 'channel' && item.scope.id === channelId ? [{ owner, item }] : []);
+      const seen = active.find(({ owner, item }) => owner === petId && item.dispatchId === target.dispatchId
+        && item.sessionId === target.sessionId && item.origin?.id === target.sourceMessageId);
+      const matching = canonical.replyTo ? active.filter(({ item }) => item.origin?.id === canonical.replyTo) : active;
+      const addressedElsewhere = canonical.mentions.length > 0 && mentioned.length === 0;
+      if (!seen || (canonical.replyTo && canonical.replyTo !== target.sourceMessageId)
+        || addressedElsewhere
+        || (mentioned.length ? mentioned.length !== 1 || mentioned[0]!.petId !== petId : matching.length !== 1)) {
+        throw new ChannelAccessError('The Channel message does not identify one running Pet work item.');
+      }
+
+      const key = JSON.stringify([channelId, messageId]);
+      if (controlMessages.has(key)) throw new ChannelAccessError('This Channel stop was already handled.');
+      controlMessages.set(key, false);
+      try {
+        const attachments = [...new Map([...(canonical.deliverables ?? []), ...(referencedMessage?.deliverables ?? [])].map(item => [item.uri, item])).values()];
+        await studio.dispatch({
+          kind: 'stop', petId, signal,
+          target: { sessionId: target.sessionId, dispatchId: target.dispatchId, scope: { namespace: 'channel', id: channelId } },
+          ...(thenSubmit ? { replacement: {
+            request: channelMessageInput(canonical, referencedMessage), origin: { namespace: 'channel', id: messageId }, attachments,
+          } } : {}),
+        });
+      } finally {
+        // A failed settlement may still have cancelled the old run. Do not
+        // let another consumer replay the same instruction against new work.
+        if (current === service) {
+          controlMessages.set(key, true);
+          while (controlMessages.size > 1024) {
+            const settled = [...controlMessages].find(([, done]) => done);
+            if (!settled) break;
+            controlMessages.delete(settled[0]);
+          }
+        }
+      }
+    },
     dispatch: async (channelId, petId, messageId, signal, boundSessionId) => {
       signal.throwIfAborted();
       const service = channelService();
@@ -424,6 +487,7 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
       context = undefined;
       current = undefined;
       running.clear();
+      controlMessages.clear();
     },
   };
 }

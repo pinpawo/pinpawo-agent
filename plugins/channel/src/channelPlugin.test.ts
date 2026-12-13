@@ -282,3 +282,68 @@ test('an accepted Pet output survives a terminal event during a registry lookup'
   const failures = notified.filter(item => item.type === 'channel.message_failed').map(item => (item.payload as { externalRef: string }).externalRef);
   assert.deepEqual(failures, ['not-accepted', 'wrong-session', 'wrong-owner']);
 });
+
+test('Head stop uses committed identity, rejects an ambiguous multi-Pet stop, and forwards the original message once', async t => {
+  const storage = createStudioStorage({ kind: 'sqlite', path: ':memory:' });
+  t.after(() => storage.close());
+  const plugin = createChannelPlugin({ httpRoute: false });
+  const dispatched: Parameters<StudioPluginContext['dispatch']>[0][] = [];
+  const pets: ReturnType<StudioPluginContext['listPets']> = [];
+  const queues: ReturnType<StudioPluginContext['listDispatchQueues']> = [];
+  let revoked = false;
+  await plugin.start!({
+    dispatch: async (request: Parameters<StudioPluginContext['dispatch']>[0]) => {
+      dispatched.push(request);
+      return { petId: request.petId, invocationId: 'next' };
+    },
+    listPets: () => pets, listDispatchQueues: () => queues,
+    clients: { get: async (clientId: string) => ({ clientId, label: clientId, ...(revoked ? { revokedAt: 'now' } : {}) }) },
+    storage: { dialect: 'sqlite', open: (migrations: Parameters<typeof storage.open>[1]) => storage.open('channel', migrations) },
+    notify: () => {}, subscribe: () => () => {}, hooks: { expose: () => () => {} },
+    registerContextProvider: () => () => {},
+  } as unknown as StudioPluginContext);
+  t.after(() => plugin.stop?.());
+  const human = { kind: 'human' as const, id: 'owner' };
+  const { channel } = await plugin.service.createChannel(human, { title: 'Assignees', pets: [] });
+  const channelId = channel.channelId;
+  const scope = { namespace: 'channel', id: channelId };
+  const at = new Date().toISOString();
+  const targets = [];
+  for (const id of ['red', 'blue']) {
+    pets.push({ petId: id, name: id, definitionId: id, channelId, createdAt: at });
+    const binding = await plugin.service.reserveSession(channelId, id, () => id + '-session');
+    await plugin.service.confirmSession(binding);
+    const original = (await plugin.sendMessage(channelId, { body: 'Synthetic work for ' + id }, human)).message;
+    const target = { sessionId: binding.sessionId, dispatchId: id + '-run', sourceMessageId: original.messageId };
+    targets.push(target);
+    queues.push({
+      petId: id, state: 'busy', activeOperation: 'dispatch', queuedConversations: 0, queuedDispatches: 0,
+      activeDispatch: { ...target, enqueuedAt: at, scope, origin: { namespace: 'channel', id: original.messageId } },
+    });
+  }
+  const signal = new AbortController().signal;
+  const ambiguous = (await plugin.sendMessage(channelId, { body: 'Stop the work.' }, human)).message;
+  for (const [i, id] of ['red', 'blue'].entries()) {
+    await assert.rejects(plugin.head.stop(channelId, id, ambiguous.messageId, targets[i]!, true, signal), /does not identify one/);
+  }
+  const selected = (await plugin.sendMessage(channelId, {
+    body: 'Stop and work on this attachment instead.', replyTo: targets[0]!.sourceMessageId,
+    deliverables: [{ uri: 'artifact://workspace/replacement.txt', title: 'Replacement' }],
+  }, human)).message;
+  await assert.rejects(plugin.head.stop(channelId, 'blue', selected.messageId, targets[1]!, true, signal), /does not identify one/);
+  revoked = true;
+  await assert.rejects(plugin.head.stop(channelId, 'red', selected.messageId, targets[0]!, true, signal), /no longer active/);
+  revoked = false;
+  assert.equal(dispatched.length, 0);
+  await plugin.head.stop(channelId, 'red', selected.messageId, targets[0]!, true, signal);
+  await assert.rejects(plugin.head.stop(channelId, 'red', selected.messageId, targets[0]!, true, signal), /already handled/);
+  const request = dispatched[0]!;
+  assert.ok(request.kind === 'stop');
+  assert.equal(dispatched.length, 1);
+  assert.deepEqual(request.target, { sessionId: targets[0]!.sessionId, dispatchId: targets[0]!.dispatchId, scope });
+  assert.equal(request.replacement?.origin.id, selected.messageId);
+  assert.deepEqual(request.replacement?.attachments, selected.deliverables);
+  const envelope = JSON.parse(request.replacement!.request.split('\n').slice(1, -1).join('\n'));
+  assert.equal(envelope.message.messageId, selected.messageId);
+  assert.equal(envelope.referencedMessage.messageId, targets[0]!.sourceMessageId);
+});

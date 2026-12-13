@@ -251,6 +251,31 @@ export function prepareStudioWithHead(input: CreateStudioInput, attachHead?: Att
       });
       return Object.freeze({ petId, invocationId });
     }
+    if (request.kind === 'stop') {
+      const { signal, replacement } = request;
+      signal?.throwIfAborted();
+      const target = { ...request.target, scope: copyPetInvocationScope(request.target.scope) };
+      if (!source || contextProviderOwners.get(target.scope.namespace) !== source || !contextProviders.has(target.scope.namespace)) {
+        throw new Error('Only the active Studio Plugin that owns this scope can stop its dispatch.');
+      }
+      const port = registry.getLive(petId)?.runtime.dispatch;
+      if (!port) throw new StudioPetUnavailableError(petId);
+      const invocationId = replacement ? randomUUID() : target.dispatchId;
+      if (replacement && replacement.origin.namespace !== target.scope.namespace) throw new Error('Replacement origin must match its scope.');
+      await port.dispatch({
+        kind: 'stop', target, signal,
+        ...(replacement ? { replacement: {
+          request: replacement.request, dispatchId: invocationId, origin: copyPetInvocationScope(replacement.origin),
+          sourceMessageId: replacement.origin.id,
+          ...(replacement.attachments ? { attachments: parseDeliverables(replacement.attachments) } : {}),
+        } } : {}),
+      });
+      if (replacement) notify({
+        type: 'dispatch.accepted', source: 'studio', occurredAt: new Date().toISOString(),
+        payload: { invocationId, petId, request: replacement.request, producer: source },
+      });
+      return Object.freeze({ petId, invocationId });
+    }
     const signal = request.signal;
     signal?.throwIfAborted();
     const requestText = request.request;

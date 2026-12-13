@@ -33,7 +33,16 @@ export type StudioReviewDispatch = PetSessionReviewRequest & {
   sessionId: string;
 };
 
-export type StudioDispatchInput = StudioDispatchRequest | StudioReviewDispatch;
+/** Only the in-process Plugin that owns the scope may request this control. */
+export type StudioStopDispatch = {
+  kind: 'stop';
+  petId: string;
+  target: { sessionId: string; scope: PetInvocationScope; dispatchId: string };
+  signal?: AbortSignal;
+  replacement?: { request: string; origin: PetInvocationScope; attachments?: readonly Deliverable[] };
+};
+
+export type StudioDispatchInput = StudioDispatchRequest | StudioReviewDispatch | StudioStopDispatch;
 
 /** The public wire form: Host-trusted fields are deliberately absent. */
 export type StudioWireDispatchRequest = StudioReviewDispatch

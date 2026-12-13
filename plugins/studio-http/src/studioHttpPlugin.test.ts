@@ -160,7 +160,7 @@ function receipt(request: StudioDispatchInput): StudioDispatchReceipt {
   return {
     petId: request.petId,
     invocationId: 'invocation-1',
-    ...(request.kind !== 'review' && request.metadata ? { metadata: request.metadata } : {}),
+    ...(request.kind === undefined && request.metadata ? { metadata: request.metadata } : {}),
   };
 }
 
@@ -559,6 +559,7 @@ test('HTTP Plugin rejects Host-trusted session and scope fields from the wire', 
 
   for (const claim of [
     { scope: { namespace: 'channel', id: 'channel-1' } },
+    { kind: 'stop', target: { dispatchId: 'run', sessionId: 'planner:12345678', scope: { namespace: 'channel', id: 'channel-1' } } },
     { session: { id: 'planner:12345678' } },
     { session: { id: 'planner:12345678', create: true }, scope: { namespace: 'channel', id: 'channel-1' } },
   ]) {

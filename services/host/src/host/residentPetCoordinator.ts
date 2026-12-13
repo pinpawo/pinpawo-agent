@@ -189,7 +189,7 @@ export class ResidentPetCoordinator {
     });
   }
 
-  stopWork(token: object): boolean {
+  stopWork(token: object, discardPending: readonly object[] = []): boolean {
     const entry = this.activeEntry;
     if (this.closing || this.stopping || !entry?.stop || entry.token !== token) return false;
     // Cancellation notifies listeners synchronously. Fence writes before asking
@@ -198,6 +198,23 @@ export class ResidentPetCoordinator {
     let accepted = false;
     try {
       accepted = entry.stop();
+      if (accepted && discardPending.length) {
+        // Only explicitly selected pending work is discarded. This writes
+        // under the stop barrier, before callbacks or admission can drain it.
+        const tokens = new Set(discardPending);
+        const removed = this.workQueue.filter(item => item.token && tokens.has(item.token));
+        for (const item of removed) this.workQueue.splice(this.workQueue.indexOf(item), 1);
+        if (this.preferredWork && removed.includes(this.preferredWork)) this.preferredWork = undefined;
+        if (removed.length) {
+          this.schedulingVersion++;
+          for (const item of removed) {
+            try { item.onSuperseded?.(); } catch (error) {
+              this.logError('[resident-pet] discarded work observer failed:', error);
+            }
+          }
+          this.publishQueueSnapshot();
+        }
+      }
       return accepted;
     } finally {
       if (!accepted) this.releaseStopBarrier();

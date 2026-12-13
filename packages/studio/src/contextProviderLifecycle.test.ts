@@ -1,7 +1,7 @@
 import { withTestPetChannel } from './testing/petChannel';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { PetDispatchPort } from 'pinpawo/host-runtime';
+import type { PetDispatchPort } from './dispatch/contracts';
 
 import { prepareStudio, type PreparedStudio } from './createStudio';
 import type { StudioPlugin, StudioPluginContext } from './studioContract';

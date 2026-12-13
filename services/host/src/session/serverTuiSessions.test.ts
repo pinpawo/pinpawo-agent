@@ -298,7 +298,7 @@ test('ServerTuiSessionService reads one checkpoint point for messages and pendin
   assert.equal(readCount, 2);
 });
 
-test('reserved dispatch sessions retry failed persistence without changing the active TUI session', () => {
+test('reserved sessions retry failed persistence without changing the active TUI session', () => {
   const state = createEmptyTuiSessionState();
   let fail = false;
   const service = new ServerTuiSessionService({ state, runtimeConfig: buildHostRuntimeConfig('/tmp/pinpawo-reserved-test'),
@@ -309,13 +309,13 @@ test('reserved dispatch sessions retry failed persistence without changing the a
   const active = service.getActiveSession('pet-a');
   const id = 'pet-a:12345678';
   fail = true;
-  assert.throws(() => service.ensureDispatchSession('pet-a', id, true), /disk/);
+  assert.throws(() => service.ensureSession('pet-a', id, true), /disk/);
   assert.equal(state.sessions[id], undefined);
   fail = false;
-  const reserved = service.ensureDispatchSession('pet-a', id, true);
-  assert.equal(service.ensureDispatchSession('pet-a', id, true), reserved);
+  const reserved = service.ensureSession('pet-a', id, true);
+  assert.equal(service.ensureSession('pet-a', id, true), reserved);
   assert.equal(service.getActiveSessionId('pet-a'), active.id);
-  assert.throws(() => service.ensureDispatchSession('pet-b', id), /another Pet/);
+  assert.throws(() => service.ensureSession('pet-b', id), /another Pet/);
   delete state.sessions[id];
-  assert.throws(() => service.ensureDispatchSession('pet-a', id), /no longer exists/);
+  assert.throws(() => service.ensureSession('pet-a', id), /no longer exists/);
 });

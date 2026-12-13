@@ -1,4 +1,5 @@
 import type { PendingInterrupt } from '@pinpawo/pet-agent';
+import type { HostTurnOutcome } from '../host/contracts';
 import { loadAgentContext } from '../contextLoader';
 import {
   type ChatRequestMessage,
@@ -52,16 +53,12 @@ type ChatTurnRequest = AgentSessionTurnRequest;
 type RunAgentSessionTurn = typeof runAgentSessionTurn;
 type ChatTurnSource =
   | { type: 'chat_request' }
-  | { type: 'host_dispatch' }
+  | { type: 'host_turn' }
   | HumanReviewResolutionSource;
 
-export type HostTurnOutcome =
-  | { outcome: 'completed'; reply: string; pendingInterrupt: null; error?: never }
-  | { outcome: 'waiting'; pendingInterrupt: PendingInterruptProjection; reply?: never; error?: never }
-  | { outcome: 'interrupted'; pendingInterrupt?: PendingInterruptProjection | null; reply?: never; error?: never }
-  | { outcome: 'failed' | 'fatal_failed'; error: unknown; pendingInterrupt?: PendingInterruptProjection | null; settlementFailed?: true; reply?: never };
+export type { HostTurnOutcome } from '../host/contracts';
 
-/** A Host adapter may attribute an already validated review to a Dispatch. */
+/** Observe an already validated review. */
 export type RunReviewTurn = (
   session: ChatTurnTarget,
   request: Extract<ChatTurnRequest, { kind: 'resume' }>,
@@ -229,7 +226,7 @@ export class ServerChatHandler {
   }
 
   /**
-   * A Host-initiated turn, such as a resident Pet's dispatch. It runs through
+   * A Host-initiated turn. It runs through
    * the same pipeline as a chat request; it only has no client to answer, so
    * the outcome is returned instead of being reported to a requester.
    */
@@ -244,7 +241,7 @@ export class ServerChatHandler {
       requestId: turn.requestId,
       message: turn.message,
       ...(turn.artifactReferences ? { artifactReferences: turn.artifactReferences } : {}),
-    }, deps, { type: 'host_dispatch' }, target, turn.runAgentTurn);
+    }, deps, { type: 'host_turn' }, target, turn.runAgentTurn);
   }
 
   async handleRunInterrupt(
@@ -302,7 +299,7 @@ export class ServerChatHandler {
     const { requestId } = request;
     const message = request.kind === 'user_message' ? request.message : '';
 
-    if (source.type === 'chat_request' || source.type === 'host_dispatch') {
+    if (source.type === 'chat_request' || source.type === 'host_turn') {
       console.log(`[chat-host] ${source.type} requestId=${requestId} message="${message.slice(0, 80)}"`);
     } else if (source.type === 'review_decision') {
       console.log(
@@ -332,6 +329,7 @@ export class ServerChatHandler {
     });
     const isCurrent = invocation.isCurrent;
     let runStarted = false;
+    let turnAttempted = false;
     let interruptedFinalized = false;
     let turnSetup: ReturnType<ServerTuiSessionService['buildChatSetup']> | undefined;
     /**
@@ -464,7 +462,7 @@ export class ServerChatHandler {
       this.publishRuntimeEvent(peer, {
         type: 'run.started',
         requestId,
-        initiator: source.type === 'host_dispatch' ? 'host' : 'client',
+        initiator: source.type === 'host_turn' ? 'host' : 'client',
         ...(request.kind === 'user_message'
           ? { input: { role: 'user', text: request.message } as const }
           : {}),
@@ -482,6 +480,7 @@ export class ServerChatHandler {
         createOperationRegistryForAgentSetup(setup),
       );
       setup.input.signal = controller.signal;
+      turnAttempted = true;
       const result = await runAgentTurn({
         request,
         setup,
@@ -542,7 +541,7 @@ export class ServerChatHandler {
         return await settleCancellation();
       }
       let pendingInterrupt: PendingInterruptProjection | null | undefined;
-      if (request.kind === 'resume' && turnSetup && this.runReviewTurn) {
+      if (request.kind === 'resume' && turnSetup && turnAttempted) {
         // A failure and a pending review can coexist. An unreadable state is
         // unknown, not an empty checkpoint; preserve the original failure.
         try {
@@ -551,8 +550,11 @@ export class ServerChatHandler {
         } catch (readError) {
           console.warn('[chat-host] failed to confirm review state after resume failure:', readError);
         }
+        // A stop during this read cannot undo the failure. Only a replacement
+        // owning the same thread suppresses this request's terminal event.
+        return await reportFailure(err, !invocation.isSuperseded(), pendingInterrupt);
       }
-      return await reportFailure(err, isCurrent(), pendingInterrupt);
+      return await reportFailure(err, isCurrent());
     } finally {
       invocation.settle();
     }

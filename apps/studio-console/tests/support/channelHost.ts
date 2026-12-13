@@ -9,7 +9,9 @@ import { buildReviewSpec, readPendingInterrupt } from '@pinpawo/pet-agent';
 import { createStudioHttpPlugin, type StudioHttpRoutesHook } from '@pinpawo-plugin/studio-http';
 import { prepareStudio, type StudioPetAssembler, type StudioPlugin } from '@pinpawo/studio-core';
 import { createChannelPlugin } from '../../../../plugins/channel/src/channelPlugin';
-import { buildHostRuntimeConfig, createResidentPetHost, FileSaver, readPetInvocationContext } from 'pinpawo/host-runtime';
+import { buildHostRuntimeConfig, FileSaver } from 'pinpawo/host-runtime';
+import { createStudioPetHost } from '../../../../packages/studio/src/dispatch/studioPetHost';
+import { readPetInvocationContext } from '../../../../packages/studio/src/dispatch/petInvocationContext';
 import { createTestModelProfiles } from '../../../../services/host/src/testing/modelProfiles';
 import { HostToolkitInventoryStore } from '../../../../services/host/src/toolkits/toolkitInventory';
 import type { AgentChannelSetup } from '../../../../services/host/src/agent/agentChannel';
@@ -84,7 +86,7 @@ const assemblePet: StudioPetAssembler = async ({ petId, name }) => {
     return { messages: [fixtureReply(`Public delivery from ${petId}.\n\nQuoted request:\n> ${last.replace(/\n/g, '\n> ')}\n\nTask origin: ${input ? `${input.origin.kind}:${input.origin.id}` : 'direct dispatch'}.\n\nSession: ${invocation.sessionId}\n\nPrior public deliveries read: ${prior.length}.\n\nFull handoff evidence: checked the Channel title, members and messages. Remaining work: user acceptance.`)] };
   }).addEdge(START, 'reply').addEdge('reply', END).compile({ checkpointer });
   const config = (setup: AgentChannelSetup) => ({ configurable: { thread_id: setup.input.threadId } });
-  const host = await createResidentPetHost({ petId, petName: name, runtimeConfig,
+  const host = await createStudioPetHost({ petId, petName: name, runtimeConfig,
     modelProfiles: createTestModelProfiles(), toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
     capabilities: [], toolkitInventory: new HostToolkitInventoryStore(), checkpointer, sessionStatePath: runtimeConfig.tuiSessionPath,
     resolveInvocationContext: async target => prepared.resolveInvocationContext(target),

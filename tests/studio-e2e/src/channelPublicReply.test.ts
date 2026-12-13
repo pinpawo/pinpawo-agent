@@ -10,7 +10,8 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
 
-import { buildHostRuntimeConfig, createResidentPetHost, FileSaver, loadCapabilityDirectory, loadPetDocumentFile } from 'pinpawo/host-runtime';
+import { buildHostRuntimeConfig, FileSaver, loadCapabilityDirectory, loadPetDocumentFile } from 'pinpawo/host-runtime';
+import { createStudioPetHost } from '../../../packages/studio/src/dispatch/studioPetHost';
 import { createTestModelProfiles } from '../../../services/host/src/testing/modelProfiles';
 import { buildHostToolkitInventory, HostToolkitInventoryStore } from '../../../services/host/src/toolkits/toolkitInventory';
 import { HostGraphService } from '../../../services/host/src/agent/agentGraphService';
@@ -100,7 +101,7 @@ test('capability handoff reaches Channel only through the selected final root re
   let arrivedAtCapability = false, releaseCapability!: () => void;
   const holdFinal = new Promise<void>(resolve => { release = resolve; });
   const holdCapability = new Promise<void>(resolve => { releaseCapability = resolve; });
-  const hosts: Awaited<ReturnType<typeof createResidentPetHost>>[] = [];
+  const hosts: Awaited<ReturnType<typeof createStudioPetHost>>[] = [];
   const contextBridge = createInvocationContextBridge();
   const channel = createChannelPlugin({ httpRoute: false });
   let studio: Studio | undefined;
@@ -166,7 +167,7 @@ test('capability handoff reaches Channel only through the selected final root re
         assert.ok(setup);
         return (await service.readThreadState(modelSetup(setup))).messages;
       });
-      hosts.push(await createResidentPetHost({ petId, petName: petId === 'acceptance-a' ? 'A' : 'B · Reviewer', runtimeConfig,
+      hosts.push(await createStudioPetHost({ petId, petName: petId === 'acceptance-a' ? 'A' : 'B · Reviewer', runtimeConfig,
         resolveInvocationContext: contextBridge.resolveInvocationContext,
         modelProfiles: createTestModelProfiles(), toolAuthorizationMode: 'full_access', autoAuthorizationSafetyLevel: 'strict',
         capabilities, petDocument, toolkitInventory: new HostToolkitInventoryStore(inventory), checkpointer, sessionStatePath: runtimeConfig.tuiSessionPath,

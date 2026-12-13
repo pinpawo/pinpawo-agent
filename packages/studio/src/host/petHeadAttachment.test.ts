@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { StudioEventSubscriptionFilter } from '../studioContract';
-import type { PetDispatchLifecycleEvent } from 'pinpawo/host-runtime';
+import type { PetDispatchLifecycleEvent } from '../dispatch/contracts';
 import { attachPetHead } from './petHead';
 
 const pet = {

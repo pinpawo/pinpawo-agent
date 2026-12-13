@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { Kysely } from 'kysely';
 import { parseDeliverables } from '@pinpawo/agent-contracts';
-import { allocatePetSessionId, copyPetInvocationScope, snapshotInvocationContextResult, type PetCredentialSource } from 'pinpawo/host-runtime';
+import { allocatePetSessionId, snapshotInvocationContextResult, type PetCredentialSource } from 'pinpawo/host-runtime';
+import { copyPetInvocationScope } from './dispatch/petInvocationContext';
 
 import {
   StudioPetUnavailableError,

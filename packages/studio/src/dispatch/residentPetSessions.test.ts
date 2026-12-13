@@ -7,17 +7,13 @@ import { test } from 'node:test';
 import type { AgentServerMessage } from '@pinpawo/agent-session';
 import { buildReviewSpec, type AgentInvocationHint } from '@pinpawo/pet-agent';
 
-import {
-  createResidentPetHost,
-  PetSessionNotFoundError,
-  PetSessionReviewRefusedError,
-  type AgentSessionPeer,
-  type PetDispatchLifecycleEvent,
-} from '../residentPetHost';
-import { FileSaver } from '../fileSaver';
-import { buildHostRuntimeConfig } from '../config/runtimeConfig';
-import { createTestModelProfiles } from '../testing/modelProfiles';
-import { HostToolkitInventoryStore } from '../toolkits/toolkitInventory';
+import { createStudioPetHost } from './studioPetHost';
+import { PetSessionNotFoundError, PetSessionReviewRefusedError, type AgentSessionPeer } from '../../../../services/host/src/residentPetHost';
+import { type PetDispatchLifecycleEvent } from './contracts';
+import { FileSaver } from '../../../../services/host/src/fileSaver';
+import { buildHostRuntimeConfig } from '../../../../services/host/src/config/runtimeConfig';
+import { createTestModelProfiles } from '../../../../services/host/src/testing/modelProfiles';
+import { HostToolkitInventoryStore } from '../../../../services/host/src/toolkits/toolkitInventory';
 
 async function waitFor(predicate: () => boolean, message: string): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
@@ -41,7 +37,7 @@ const review = buildReviewSpec({
  * One Pet whose TUI sits on its active session while a Channel dispatch waits
  * for review in another. Each thread's checkpoint is a plain map entry.
  */
-async function createWaitingHost(resolveInvocationContext?: Parameters<typeof createResidentPetHost>[0]['resolveInvocationContext']) {
+async function createWaitingHost(resolveInvocationContext?: Parameters<typeof createStudioPetHost>[0]['resolveInvocationContext']) {
   const root = await mkdtemp(join(tmpdir(), 'pinpawo-session-port-'));
   const runtimeConfig = buildHostRuntimeConfig(root);
   const threads = new Map<string, { messages: AIMessage[]; reviewing: boolean }>();
@@ -51,7 +47,7 @@ async function createWaitingHost(resolveInvocationContext?: Parameters<typeof cr
   const gates: { resume?: Promise<void>; read?: Promise<void>; resumeFailure?: Error } = {};
   const reads: string[] = [];
   const settlements: string[] = [];
-  const host = await createResidentPetHost({
+  const host = await createStudioPetHost({
     petId: 'pet',
     petName: 'Pet',
     modelProfiles: createTestModelProfiles(),
@@ -356,8 +352,8 @@ test('an unknown session is refused without creating one', async () => {
   }
 });
 
-test('observing the active session follows its conversation turns', async () => {
-  const { host } = await createWaitingHost();
+test('observing the active session follows a native review without creating a Dispatch', async () => {
+  const { host, lifecycle } = await createWaitingHost();
   const tuiPeer: AgentSessionPeer = { isConnected: () => true, send: () => true };
   try {
     await host.interaction.connect(tuiPeer);
@@ -369,6 +365,10 @@ test('observing the active session follows its conversation turns', async () => 
     assert.ok(events(observed).some((event) => event.type === 'run.started' && event.requestId === 'chat-1'));
     const snapshot = await host.sessions.snapshot(activeId);
     assert.equal(snapshot.session.pendingInterrupt?.interruptId, 'interrupt-1');
+    await host.interaction.handle(tuiPeer, { type: 'interrupt.resume', ...approve('native-answer') });
+    assert.deepEqual(events(observed).filter(event => event.requestId === 'native-answer').map(event => event.type),
+      ['run.started', 'message.completed']);
+    assert.deepEqual(lifecycle, []);
     detach();
   } finally {
     await host.close();

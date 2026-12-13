@@ -38,7 +38,7 @@ function waitForMessage(ws: WebSocket): Promise<unknown> {
 function interaction(petId: string, handled: string[]): ResidentPetInteraction {
   return {
     snapshot: async () => ({ type: 'pong' }),
-    getQueueSnapshot: () => ({ state: 'open', activeOperation: null, queuedConversations: 0, queuedDispatches: 0 }),
+    getQueueSnapshot: () => ({ state: 'open' }),
     subscribe: () => () => undefined,
     request: async () => undefined,
     connect: () => undefined,

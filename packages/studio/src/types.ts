@@ -1,4 +1,5 @@
-import type { PetDispatchPort, PetSessionPort } from 'pinpawo/host-runtime';
+import type { PetDispatchPort } from './dispatch/contracts';
+import type { PetSessionPort } from 'pinpawo/host-runtime';
 
 /** A Pet definition this Studio may create Pets from: how a Pet works, not who it is. */
 export type StudioPetDefinition = {

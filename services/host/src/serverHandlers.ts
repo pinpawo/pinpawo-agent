@@ -52,7 +52,7 @@ export type ServerHandlers = {
   readSessionSnapshot: (sessionId: string, timelineLimit?: number) => Promise<AgentSessionSnapshot>;
   /**
    * Answer the current human review of one exact session, in that session's
-   * own thread. Admission, validation and dispatch continuation are the same
+   * own thread. Admission, validation and resume pipeline are the same
    * as for the active session; the active selection does not change.
    */
   resumeSessionInterrupt: (
@@ -62,7 +62,7 @@ export type ServerHandlers = {
     onReceipt: (error?: string) => void,
   ) => Promise<void>;
   /**
-   * Run one Host-initiated turn (a resident dispatch) through the chat
+   * Run one Host-initiated turn through the chat
    * pipeline. With a session id it runs in that session's own thread and
    * throws `session_not_found` once that session is gone; without one it runs
    * in the active session. The caller admits it: no conversation runs
@@ -99,10 +99,10 @@ export type ServerHandlerOptions = {
   /** Optional Host-owned run control used by resident headless inputs. */
   interruptHostRun?: (requestId: string) => boolean;
   /**
-   * The Host's run register, shared when the Host also dispatches.
+   * The Host's run register, shared across all turn sources.
    *
    * A resident Host runs turns from two sources — this handler's conversation
-   * and its own dispatch queue — and both must claim the same register, or a
+   * and its own work queue — and both must claim the same register, or a
    * snapshot cannot say which run is live. Left unset (the local CLI), the
    * handler owns a register of its own.
    */

@@ -11,7 +11,8 @@ import path from 'node:path';
 import {
   defineInstructionDocument, definePetDocument, GENERAL_CAPABILITY_NAME, readToolExecutionContext,
 } from '@pinpawo/pet-agent';
-import { buildHostRuntimeConfig, FileSaver, readPetInvocationContext } from 'pinpawo/host-runtime';
+import { buildHostRuntimeConfig, FileSaver } from 'pinpawo/host-runtime';
+import { readPetInvocationContext } from '../../../../packages/studio/src/dispatch/petInvocationContext';
 import { buildStudio } from '../../../../packages/studio/src/host/buildStudio';
 import { resolveStudio } from '../../../../packages/studio/src/host/studioConfig';
 import type { HeadInput, HeadMessage } from '../../../../packages/studio/src/host/petHead';

@@ -9,12 +9,10 @@
 export { buildModel, buildHostModels, incompleteToolResponse, resolveLlmGenerationReserveTokens } from './agent/agentModels';
 export type { HostModelGenerationOptions } from './agent/agentModels';
 export {
-  createResidentPet,
   createResidentPetHost,
   createResidentPetInteraction,
   createResidentPetRuntime,
   createResidentPetSessions,
-  PetDispatchRefusedError,
   PetSessionNotFoundError,
   PetSessionReviewRefusedError,
   ResidentPetCoordinator,
@@ -23,20 +21,8 @@ export type {
   AgentSessionPeer,
   CreateResidentPetHostOptions,
   CreateResidentPetRuntimeOptions,
-  PetDispatchLifecycleEvent,
-  PetDispatchLifecycleState,
-  PetDispatchMessage,
-  PetDispatchExecution,
-  PetDispatchPort,
-  ResidentPetDispatchService,
-  PetDispatchQueueSnapshot,
-  PetDispatchQueueEntry,
-  PetDispatchRequest,
-  PetDispatchSettledState,
-  PetDispatchState,
   PetSessionPort,
   PetSessionReviewRequest,
-  ResidentPet,
   ResidentPetCoordinatorOptions,
   ResidentPetHost,
   ResidentPetInteraction,
@@ -86,12 +72,12 @@ export {
 export type { PetConfig } from './config/petConfig';
 export { isSafePetPathSegment } from './petId';
 
-export { readPetInvocationContext } from './host/petInvocationContext';
-export { copyPetInvocationScope } from './host/petInvocationContext';
-export type { PetInvocationContext, PetInvocationScope } from './host/petInvocationContext';
-
 export { allocatePetSessionId } from './session/tuiSessionRegistry';
 
 export type { PetCredentialSource } from './host/petCredentials';
 
 export { snapshotInvocationContextResult } from './host/invocationSystemContext';
+export { createResidentWork } from './host/residentWork';
+export type { GateSnapshot, HostTurnOutcome, QueuedOperation, ResidentHooks, TurnObserver, ReviewTarget } from './host/contracts';
+export { snapshotInvocationContext } from './host/invocationSystemContext';
+export type { InvocationContextResult, InvocationInputContext } from './host/invocationSystemContext';

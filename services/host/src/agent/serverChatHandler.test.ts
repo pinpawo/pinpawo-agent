@@ -1429,3 +1429,77 @@ test('a review resolution that settles into a task pause finalizes as waiting, n
   assert.deepEqual(controls, []);
   assert.deepEqual(interruptedRuns(sent), []);
 });
+
+for (const failurePoint of ['before-turn', 'runner'] as const) {
+  for (const readback of failurePoint === 'runner' ? ['none', 'unavailable', 'next', 'stop-during-read'] as const : ['none'] as const) {
+    test(`resume failure at ${failurePoint} with ${readback} has the same native handling with or without an observer`, async (t) => {
+      t.mock.method(console, 'error', () => {});
+      const review = buildReviewSpec({
+        id: 'review-1', view: { kind: 'plain', body: 'Approve?' },
+        options: [{ id: 'approve', label: 'Approve', decision: { type: 'approve' } }],
+      });
+      const error = new Error('original failure');
+      const attempts: Array<{ runs: number; reads: number; events: unknown[] }> = [];
+      for (const observe of [false, true]) {
+        let runs = 0;
+        let reads = 0;
+        const events: unknown[] = [];
+        const peer = createFakePeer(events);
+        const deps = { petId: 'pet-1' } as never;
+        const hasNext = readback === 'next' || readback === 'stop-during-read';
+        const handler = new ServerChatHandler({
+          graphService: {
+            settleAbortedRun: async () => {
+              reads++;
+              if (readback === 'unavailable') throw new Error('readback unavailable');
+              if (readback === 'stop-during-read') {
+                await handler.handleRunInterrupt(peer, { type: 'run.interrupt', requestId: 'req-1' }, deps);
+              }
+              return hasNext
+                ? { interruptId: 'interrupt-2', payload: { kind: 'human_review', reviews: [review] } }
+                : null;
+            },
+          } as never,
+          tuiSessions: {
+            getActiveSession: () => ({ id: 'session', threadId: 'thread' }),
+            peekActiveSessionId: () => 'session',
+            readSessionPendingInterrupt: async () => ({
+              sessionId: 'session', interruptId: 'interrupt-1',
+              payload: { kind: 'human_review', reviews: [review] },
+            }),
+            buildChatSetup: () => ({ graphConfig: {}, input: { messages: [] } }),
+          } as never,
+          inflightRequests: new InflightRequestController({ emitOperation: () => {}, sendControl: () => {} }),
+          loadContext: async () => {
+            if (failurePoint === 'before-turn') throw error;
+            return {} as never;
+          },
+          runAgentTurn: async () => { runs++; throw error; },
+          ...(observe ? {
+            runReviewTurn: (async (_session, _request, run) => {
+              const outcome = await run();
+              assert.equal(outcome.outcome, 'failed');
+              assert.equal(outcome.error, error);
+              assert.deepEqual(outcome.pendingInterrupt,
+                failurePoint === 'before-turn' || readback === 'unavailable' ? undefined : readback === 'none' ? null : {
+                  interruptId: 'interrupt-2',
+                  payload: { kind: 'human_review', interactions: [projectHumanReviewRequest(review)] },
+                });
+              return outcome;
+            }) satisfies NonNullable<ConstructorParameters<typeof ServerChatHandler>[0]['runReviewTurn']>,
+          } : {}),
+        });
+        await handler.handleInterruptResume(peer, humanReviewResponse('review-1'), deps);
+        attempts.push({ runs, reads, events });
+      }
+
+      assert.deepEqual(attempts[0], attempts[1]);
+      const { runs, reads, events } = attempts[0]!;
+      assert.equal(runs, failurePoint === 'runner' ? 1 : 0);
+      assert.equal(reads, failurePoint === 'runner' ? 1 : 0);
+      const runtimeEvents = (events as Array<{ event?: { type: string; message?: string } }>).flatMap(x => x.event ?? []);
+      assert.deepEqual(runtimeEvents.map(x => x.type), ['run.started', 'error']);
+      assert.equal(runtimeEvents[1]?.message, error.message);
+    });
+  }
+}

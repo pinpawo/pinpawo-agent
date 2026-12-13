@@ -5,13 +5,16 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AIMessage } from '@langchain/core/messages';
 import { defineInstructionDocument, GENERAL_CAPABILITY_NAME } from '@pinpawo/pet-agent';
-import { buildHostRuntimeConfig, FileSaver, type PetDispatchExecution, type PetDispatchRequest } from 'pinpawo/host-runtime';
+import { buildHostRuntimeConfig, FileSaver } from 'pinpawo/host-runtime';
+import { type PetDispatchExecution, type PetDispatchRequest } from '../../../packages/studio/src/dispatch/contracts';
 import { buildStudio } from '../../../packages/studio/src/host/buildStudio';
 import { resolveStudio } from '../../../packages/studio/src/host/studioConfig';
 import type { HeadDispatchInput, HeadMessage } from '../../../packages/studio/src/host/petHead';
 import type { StudioEventSubscriptionFilter, StudioModelEndpoint, StudioPlugin } from '../../../packages/studio/src/studioContract';
 import { createChannelPlugin } from '../../../plugins/channel/src/channelPlugin';
 import { createTestModelProfiles } from '../../../services/host/src/testing/modelProfiles';
+import { DispatchExecutionProjection } from '../../../packages/studio/src/dispatch/dispatchExecution';
+import { DispatchQueue } from '../../../packages/studio/src/dispatch/dispatchQueue';
 import { ResidentPetCoordinator } from '../../../services/host/src/host/residentPetCoordinator';
 import { HostToolkitInventoryStore } from '../../../services/host/src/toolkits/toolkitInventory';
 
@@ -345,22 +348,24 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     assert.deepEqual(canonicalDecisions.at(-1)!.tasks, [{ messageId: sourceA.messageId, status: 'completed' }]);
 
     // Real Host coordinator, scripted model, and controlled execution settlement.
-    const coordinator = new ResidentPetCoordinator({ readSettledState: () => 'open' });
+    const gate = new ResidentPetCoordinator({ readSettledState: () => 'open' });
+    const coordinator = new DispatchQueue(gate);
+    const projection = new DispatchExecutionProjection();
     let releaseA!: () => void;
     const heldA = new Promise<void>(resolve => { releaseA = resolve; });
     const seen: PetDispatchRequest[] = [];
     const started: string[] = [];
     const realExecution = resident.resident.dispatch.readExecution;
     const realDispatch = resident.resident.dispatch.dispatch;
-    resident.resident.dispatch.readExecution = target => ({ ...coordinator.readExecution(target), recent });
+    resident.resident.dispatch.readExecution = target => ({ ...projection.read(target, coordinator.getQueueSnapshot()), recent });
     resident.resident.dispatch.dispatch = async request => {
       seen.push(request);
       let wait;
-      while ((wait = coordinator.dispatchWriteBarrier(request.signal))) await wait;
-      coordinator.submitDispatch(async () => { started.push(request.origin!.id); }, undefined, {
+      while ((wait = gate.workWriteBarrier(request.signal))) await wait;
+      coordinator.submit({
         dispatchId: request.dispatchId!, origin: request.origin, scope: request.scope,
         sessionId: request.session?.id, enqueuedAt: new Date().toISOString(),
-      });
+      }, { run: async () => { started.push(request.origin!.id); } });
     };
     const timeout = new AbortController();
     const normalTimeout = AbortSignal.timeout.bind(AbortSignal);
@@ -368,7 +373,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     try {
       const blocker = { ...activeA, dispatchId: 'controlled-blocker', origin: undefined };
       duringDecision = () => {
-        coordinator.submitDispatch(async () => { await heldA; }, undefined, blocker, { stop: () => true });
+        coordinator.submit(blocker, { run: async () => { await heldA; }, stop: () => true });
         assert.equal(coordinator.getQueueSnapshot().activeDispatch?.dispatchId, blocker.dispatchId);
       };
       const raceTask = await post(becameBusy);
@@ -391,7 +396,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
       assert.equal(sessionReads.length, readsBeforeNewWork, 'independent new work needs no Session sample');
       assert.equal(coordinator.getQueueSnapshot().queuedDispatches, 2);
 
-      assert.equal(coordinator.stopDispatch(blocker.dispatchId), true);
+      assert.equal(coordinator.stop(blocker.dispatchId), true);
       const timedOut = await post(expires, sourceA.messageId);
       await waitFor(() => seen.length === 3);
       assert.equal(seen[2]?.delivery, undefined);
@@ -414,7 +419,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     } finally {
       clock.mock.restore();
       releaseA();
-      await coordinator.close();
+      await gate.close();
       resident.resident.dispatch.readExecution = realExecution;
       resident.resident.dispatch.dispatch = realDispatch;
     }

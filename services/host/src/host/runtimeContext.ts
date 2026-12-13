@@ -1,4 +1,3 @@
-import type { InvocationContextResult } from './invocationSystemContext';
 import type {
   AgentCapability,
   PetDocument,
@@ -18,18 +17,13 @@ import type { ServerTuiSessionService, TuiSessionCheckpointer } from '../session
 import type { ServerDeps, ServerRuntimeDepsStore } from '../serverTypes';
 import type { HostExecutionConfig } from '../config/hostExecutionConfig';
 import type { LocalModelProfileRegistry } from '../config/llmConfig';
-import type {
-  AgentSessionPeer,
-  PetDispatchLifecycleEvent,
-  PetDispatchTarget,
-} from './contracts';
+import type { AgentSessionPeer, ResidentHooks } from './contracts';
 import type { ResidentPetCoordinator } from './residentPetCoordinator';
-import type { PetInvocationScope } from './petInvocationContext';
 
 /**
  * What the two surfaces share.
  *
- * `createResidentPet` and `createResidentPetInteraction` are constructed
+ * `createResidentWork` and `createResidentPetInteraction` are constructed
  * independently but serve one Pet, so neither owns the runtime: they receive
  * an opaque `ResidentPetRuntime` handle and read this context from it. The
  * handle is branded and the map is private, so a surface cannot be built from
@@ -60,14 +54,7 @@ export type CreateResidentPetRuntimeOptions = HostExecutionConfig & {
   persistToolAuthorizationMode?: ServerHandlerOptions['persistToolAuthorizationMode'];
   /** Existing opaque checkpoint thread, adopted only when no Agent Session exists. */
   adoptThreadId?: string;
-  /** Resolve common invocation context from a trusted scope at admission. */
-  resolveInvocationContext?: (target: Readonly<{
-    petId: string;
-    sessionId?: string;
-    scope: PetInvocationScope;
-    /** The admitted request, before any queue wait or model processing. */
-    request?: string;
-  }>) => Promise<InvocationContextResult>;
+  hooks?: ResidentHooks;
 };
 
 export type CreateResidentPetHostOptions = CreateResidentPetRuntimeOptions;
@@ -85,7 +72,6 @@ export type ResidentPetRuntimeContext = {
   runtimeDeps: ServerRuntimeDepsStore;
   graphService: HostGraphService;
   runAgentTurn: (options: AgentSessionTurnOptions) => Promise<AgentSessionTurnResult>;
-  resolveInvocationContext?: CreateResidentPetRuntimeOptions['resolveInvocationContext'];
   loadContext: typeof loadAgentContext;
   sessions: ServerTuiSessionService;
   coordinator: ResidentPetCoordinator;
@@ -110,12 +96,7 @@ export type ResidentPetRuntimeContext = {
    * publishes with it as origin, reaches that session's observers.
    */
   openSessionPeer: (sessionId: string) => { peer: AgentSessionPeer; release: () => void };
-  dispatchLifecycleListeners: Set<(event: PetDispatchLifecycleEvent) => void>;
-  publishDispatchLifecycle: (event: PetDispatchLifecycleEvent) => void;
-  /** Shared with the local handlers: conversation and dispatch claim one register. */
   activeRuns: ActiveRunRegister;
-  /** Called only after the new dispatch has been accepted into this runtime's queue. */
-  interruptDispatchForInput: (target: PetDispatchTarget) => void;
   close: () => Promise<void>;
   isClosing: () => boolean;
 };

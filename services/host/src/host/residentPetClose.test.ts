@@ -17,11 +17,11 @@ function deferred() {
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-test('close waits for an active conversation and cancels conversation waiting behind dispatch', async () => {
+test('close waits for an active conversation and cancels conversation waiting behind work', async () => {
   const coordinator = new ResidentPetCoordinator({ readSettledState: () => 'open' });
   const release = deferred();
   const started = deferred();
-  coordinator.submitDispatch(async () => { started.resolve(); await release.promise; });
+  coordinator.submitWork(async () => { started.resolve(); await release.promise; });
   await started.promise;
   let ran = false;
   const waiting = coordinator.holdForConversation(async () => { ran = true; });
@@ -95,10 +95,10 @@ test('Host close cancels queued session changes and waits for the executing comm
 });
 
 
-test('close cancels a selected dispatch before its first execution microtask', async () => {
+test('close cancels a selected operation before its first execution microtask', async () => {
   const coordinator = new ResidentPetCoordinator({ readSettledState: () => 'open' });
   let turns = 0;
-  coordinator.submitDispatch(async () => { turns++; });
+  coordinator.submitWork(async () => { turns++; });
   await coordinator.close();
   assert.equal(turns, 0, 'selected but unstarted work must not begin after stop');
 });
@@ -117,7 +117,7 @@ test('same-turn Host stop prevents a selected but unstarted Agent turn', async t
     runAgentTurn: async () => { turns++; return { status: 'completed', reply: '' }; },
   });
   t.after(async () => { await host.close(); await rm(root, { recursive: true, force: true }); });
-  const admission = host.resident.dispatch.dispatch({ request: 'not yet started' });
+  const admission = host.interaction.request({ type: 'chat_request', requestId: 'closing', message: 'not yet started' });
   const closing = host.close();
   await Promise.all([admission, closing]);
   assert.equal(turns, 0);

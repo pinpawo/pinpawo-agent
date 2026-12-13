@@ -12,7 +12,6 @@ import type { StudioPetAssembler, StudioPetRuntime } from '../types';
 import {
   buildHostRuntimeConfig,
   buildModel,
-  createResidentPetHost,
   type FileSaver,
   type ArtifactStore,
   type HostToolkitInventoryStore,
@@ -21,9 +20,9 @@ import {
   type LocalModelProfileRegistry,
   type PetConfig,
   type PetCredentialSource,
-  type ResidentPetHost,
   type ResidentPetInteraction,
 } from 'pinpawo/host-runtime';
+import { createStudioPetHost, type StudioPetHost } from '../dispatch/studioPetHost';
 import { loadPetConfigs } from 'pinpawo/host-runtime';
 import { loadStudioLocalConfig, resolveStudio, type ResolvedStudio } from './studioConfig';
 import type { StudioStorageSettings } from '../configSchema';
@@ -112,7 +111,7 @@ export type BuildStudioResult = {
   /**
    * The live Pets' Host resources by petId, kept current as Pets are created. Studio core receives only their dispatch and session ports.
    */
-  residentPets: ReadonlyMap<string, ResidentPetHost>;
+  residentPets: ReadonlyMap<string, StudioPetHost>;
   /** The live Pets' Agent Session surfaces by petId, kept current the same way. */
   residentPetInteractions: ReadonlyMap<string, ResidentPetInteraction>;
   /** Idempotently activate configured Plugin lifecycles. */
@@ -273,7 +272,7 @@ export async function buildStudio(input: BuildStudioInput): Promise<BuildStudioR
     });
   }
 
-  const residentPets = new Map<string, ResidentPetHost>();
+  const residentPets = new Map<string, StudioPetHost>();
   const residentPetInteractions = new Map<string, ResidentPetInteraction>();
   // Pets are restored only after prepareStudio returns; this late-bound bridge
   // keeps Plugin context owned by Studio without extending the dispatch port.
@@ -296,7 +295,7 @@ export async function buildStudio(input: BuildStudioInput): Promise<BuildStudioR
         ? { workspace: { ...input.runtimeConfig.workspace, rootPath: workdir } }
         : {}),
     };
-    const resident = await createResidentPetHost({
+    const resident = await createStudioPetHost({
       petId: pet.petId,
       petName: pet.name,
       modelProfiles: input.modelProfiles,

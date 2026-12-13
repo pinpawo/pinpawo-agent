@@ -1,4 +1,4 @@
-import { readPetInvocationContext, type PetInvocationScope } from 'pinpawo/host-runtime';
+import { readPetInvocationContext, type PetInvocationScope } from './dispatch/petInvocationContext';
 import { isJsonObject, isJsonValue, type Deliverable, type JsonObject } from '@pinpawo/agent-contracts';
 
 export type StudioDispatchRequest = {

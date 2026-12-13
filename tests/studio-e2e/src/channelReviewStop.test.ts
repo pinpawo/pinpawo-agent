@@ -19,7 +19,8 @@ import { attachPetHead } from '../../../packages/studio/src/host/petHead';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
 import { createStudioHttpPlugin } from '@pinpawo-plugin/studio-http';
 
-import { buildHostRuntimeConfig, createResidentPetHost, FileSaver } from 'pinpawo/host-runtime';
+import { buildHostRuntimeConfig, FileSaver } from 'pinpawo/host-runtime';
+import { createStudioPetHost } from '../../../packages/studio/src/dispatch/studioPetHost';
 import { createTestModelProfiles } from '../../../services/host/src/testing/modelProfiles';
 import { HostToolkitInventoryStore } from '../../../services/host/src/toolkits/toolkitInventory';
 import type { AgentChannelSetup } from '../../../services/host/src/agent/agentChannel';
@@ -36,11 +37,14 @@ async function waitFor(done: () => boolean | Promise<boolean>) {
   throw new Error('Timed out waiting for review/dispatch completion.');
 }
 
-for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as const) {
+for (const decision of ['approve', 'approve twice', 'reject', 'cancel', 'disconnect after acceptance'] as const) {
   test(`Channel review ${decision} releases queued messages and replyTo on the same binding`, async () => {
     const root = await mkdtemp(join(tmpdir(), 'channel-review-stop-'));
     const runtimeConfig = buildHostRuntimeConfig(join(root, 'one'));
     const checkpointer = new FileSaver(runtimeConfig.checkpointPath);
+    const repeated = decision === 'approve twice';
+    const resumed: Array<{ interruptId: string; runId: string }> = [];
+    const started: string[] = [];
     let entryCalls = 0, supervisorCalls = 0, toolRuns = 0, finalizes = 0;
     const rawTool = tool(async () => { toolRuns++; return 'executed'; }, {
       name: 'reviewed_action', description: 'Review action.', schema: z.object({}),
@@ -67,7 +71,8 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
     } }) } as unknown as AgentModels['act'];
     const graph = createOrchestratorGraph({
       models: { act: entry, answer: entry, subagent: new FakeToolCallingModel({
-        toolCalls: [[{ id: 'reviewed-action', name: 'reviewed_action', args: {} }]],
+        toolCalls: [[{ id: 'reviewed-action', name: 'reviewed_action', args: {} }],
+          ...(repeated ? [[{ id: 'second-action', name: 'reviewed_action', args: {} }]] : []), []],
       }) }, checkpoint: checkpointer,
       runSupervisorRunner: withScriptedDelegation({ invoke: async (input) => {
         supervisorCalls++;
@@ -88,9 +93,12 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
         return { messages: snapshot.values.messages ?? [], pendingInterrupt: readPendingInterrupt(snapshot),
           acceptsResume: snapshot.next.length > 0, currentPlan: null };
       },
-      stream(setup: AgentChannelSetup, resume?: InterruptResume) {
+      async stream(setup: AgentChannelSetup, resume?: InterruptResume) {
+        const input = resume ? undefined : buildOrchestratorRunInput(setup.input.messages);
+        if (input) started.push(input.runId);
+        if (resume) resumed.push({ interruptId: resume.interruptId, runId: (await graph.getState(config(setup))).values.runId });
         return graph.stream(resume ? new Command({ resume: { [resume.interruptId]: resume.value } })
-          : buildOrchestratorRunInput(setup.input.messages), { ...config(setup), streamMode: ['updates', 'values', 'tools', 'custom', 'messages'], subgraphs: true });
+          : input!, { ...config(setup), streamMode: ['updates', 'values', 'tools', 'custom', 'messages'], subgraphs: true });
       },
     };
     const contextBridge = createInvocationContextBridge();
@@ -98,7 +106,7 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
     let contextBlocked = false;
     let releaseContext!: () => void;
     const contextGate = new Promise<void>(resolve => { releaseContext = resolve; });
-    const host = await createResidentPetHost({ petId: 'one', petName: 'One', runtimeConfig,
+    const host = await createStudioPetHost({ petId: 'one', petName: 'One', runtimeConfig,
       resolveInvocationContext: contextBridge.resolveInvocationContext,
       modelProfiles: createTestModelProfiles(), toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
       ...(decision === 'disconnect after acceptance' ? {
@@ -116,7 +124,7 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
     });
     const channel = createChannelPlugin({ httpRoute: false });
     const authToken = 'test-channel-review-token';
-    const http = decision === 'reject' ? createStudioHttpPlugin({ authToken, port: 0 }) : undefined;
+    const http = repeated || decision === 'approve' || decision === 'reject' ? createStudioHttpPlugin({ authToken, port: 0 }) : undefined;
     const studio = await createStudioWithPets({ studioId: 'review-stop', plugins: http ? [channel, http] : [channel],
       onPreparedContextResolver: contextBridge.onPreparedContextResolver,
       storage: { kind: 'sqlite', path: join(root, 'channel.sqlite') },
@@ -161,6 +169,7 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
         }, headSignal.signal);
       }
       const waiting = await ask('Inspect and report.');
+      let parentId = waiting.invocationId;
       const binding = (await channel.service.getSession(id, 'one'))!;
       const target = { sessionId: binding.sessionId, scope: { namespace: 'channel', id } };
       await waitFor(() => events.some(event => event.type === 'dispatch.waiting' && event.payload.invocationId === waiting!.invocationId));
@@ -196,12 +205,12 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
           }
         });
         try {
-          const submit = (requestId: string, selectedOptionId: string, interruptId = pending.interruptId) =>
+          const submit = (requestId: string, selectedOptionId: string, interruptId = pending.interruptId, action = 'reviewed-action') =>
             fetch(`http://127.0.0.1:${address.port}/pet-sessions/review`, {
               method: 'POST',
               headers: { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' },
               body: JSON.stringify({ petId: 'one', sessionId: binding.sessionId, requestId, interruptId,
-                value: { decisions: [{ interactionId: 'tool-review:reviewed_action:reviewed-action', selectedOptionId }] },
+                value: { decisions: [{ interactionId: `tool-review:reviewed_action:${action}`, selectedOptionId }] },
               }),
             });
           assert.equal((await submit('closed', 'reject', 'closed')).status, 409);
@@ -209,9 +218,24 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
           assert.equal(received.has('invalid-option'), false);
           assert.equal((await host.sessions.snapshot(binding.sessionId)).session.pendingInterrupt?.interruptId, pending.interruptId);
           assert.equal((await outputs(id)).length, 1);
-          const accepted = await submit('decline', 'reject');
+          const accepted = await submit('answer', repeated ? 'approve' : decision);
           assert.equal(accepted.status, 202);
-          assert.deepEqual(await accepted.json(), { requestId: 'decline' });
+          assert.deepEqual(await accepted.json(), { requestId: 'answer' });
+          if (repeated) {
+            const secondWait = () => events.find(event => event.type === 'dispatch.waiting' &&
+              event.payload.resumesInvocationId === waiting.invocationId);
+            await waitFor(() => !!secondWait() && host.resident.dispatch.getQueueSnapshot().queuedConversations === 0);
+            parentId = secondWait()!.payload.invocationId;
+            assert.ok(parentId && parentId !== waiting.invocationId);
+            const next = (await host.sessions.snapshot(binding.sessionId)).session.pendingInterrupt;
+            assert.ok(next && next.interruptId !== pending.interruptId);
+            assert.equal((await outputs(id)).length, 1);
+            assert.equal((await submit('stale', 'approve')).status, 409);
+            assert.equal((await submit('again', 'approve', next.interruptId, 'second-action')).status, 202);
+            assert.ok(started[1]);
+            await waitFor(() => resumed.length === 2);
+            assert.deepEqual(resumed, [pending, next].map(item => ({ interruptId: item.interruptId, runId: started[1] })));
+          }
         } finally { detach(); }
       } else if (decision === 'disconnect after acceptance') {
         let disconnected = false;
@@ -270,13 +294,15 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
         });
       }
       await waitFor(async () => (await outputs(id)).length === 4 && host.resident.dispatch.getQueueSnapshot().queuedDispatches === 0);
-      assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes], [4, 3, 0, 0]);
+      assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes], repeated ? [4, 4, 2, 1] : decision === 'approve' ? [4, 4, 1, 1] : [4, 3, 0, 0]);
       assert.equal((await channel.service.getSession(id, 'one'))?.sessionId, binding.sessionId);
       // The review answer reports through its own lifecycle before queued work runs.
       const replyOf = (externalRef?: string) => events.find(event => event.type === 'dispatch.message' && event.payload.message.messageId === externalRef)?.payload;
       const answer = replyOf((await outputs(id))[1]!.externalRef);
       assert.ok(answer?.invocationId && answer.invocationId !== waiting!.invocationId);
-      assert.equal(answer.resumesInvocationId, waiting!.invocationId);
+      assert.equal(answer.resumesInvocationId, parentId);
+      assert.notEqual(answer.invocationId, parentId);
+      assert.equal((await outputs(id)).filter(message => message.externalRef === answer.message.messageId).length, 1);
       assert.equal(answer.sessionId, binding.sessionId);
       assert.ok(events.some(event => event.type === 'dispatch.completed' && event.payload.invocationId === answer.invocationId));
       const completedAnswer = host.resident.dispatch.readExecution(target).recent.find(item => item.dispatchId === answer.invocationId);

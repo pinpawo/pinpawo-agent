@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { parseStudioDispatchRequest } from './studioInvocation';
 
 export const STUDIO_OPERATOR_HELP = `Operate an already-running Studio (no Host is started):
   pinpawo-studio channels list [--after N] [--limit N]
@@ -31,7 +32,7 @@ export const STUDIO_OPERATOR_HELP = `Operate an already-running Studio (no Host 
   pinpawo-studio snapshot <petId> [--full]
   pinpawo-studio events <petId> [--seconds N]
   pinpawo-studio dispatch <petId> --file <text|-> [--idempotency-key <key>]
-  pinpawo-studio send <petId> --file <AgentClientMessage.json|->
+  pinpawo-studio dispatch --json <dispatch.json|->
 
 Connection options (before or after the command):
   --studio-url <origin>  Studio HTTP (default: http://127.0.0.1:3211)
@@ -43,7 +44,8 @@ Output is JSON; events emits live SSE data as JSON lines for 1–60 seconds
 (default: 30). Pagination is one page, limit 1–200 (default: 50); use nextAfter
 while hasMore. channels read starts from the newest messages; --before nextBefore
 reads further back while hasEarlier, --after nextAfter reads newer ones. Channel
-sends return the saved message. No request is retried automatically. Read actual state before
+sends return the saved message. dispatch --json takes a complete Studio dispatch
+body including petId. --file always sends text. No request is retried automatically. Read actual state before
 resubmitting an uncertain mutation. --mention and --member take a participantId
 (human:<id> or pet:<id>), not a display name; --mention must be a current member.
 Create a Channel first, then create each Pet in that Channel with --channel.
@@ -68,9 +70,9 @@ pets list; everything else needs the local Host token. clients add and add-key p
 new key once; only its hash is stored. Revoking a client stops all its keys.
 `;
 
-const COMMANDS = new Set(['channels', 'clients', 'pets', 'queues', 'snapshot', 'events', 'dispatch', 'send']);
+const COMMANDS = new Set(['channels', 'clients', 'pets', 'queues', 'snapshot', 'events', 'dispatch']);
 const CONNECTION_OPTIONS = new Set(['--studio-url', '--agent-url', '--token-file']);
-type OperatorCommand = 'channels' | 'clients' | 'pets' | 'queues' | 'snapshot' | 'events' | 'dispatch' | 'send';
+type OperatorCommand = 'channels' | 'clients' | 'pets' | 'queues' | 'snapshot' | 'events' | 'dispatch';
 export type StudioOperatorOptions = {
   help: boolean;
   command: OperatorCommand;
@@ -83,6 +85,7 @@ export type StudioOperatorOptions = {
   before?: number;
   limit?: number;
   file?: string;
+  json?: string;
   mentions: string[];
   replyTo?: string;
   title?: string;
@@ -157,8 +160,7 @@ export function parseStudioOperatorArgs(args: readonly string[]): StudioOperator
   }
   if (command === 'snapshot') allowed.add('--full');
   if (command === 'events') allowed.add('--seconds');
-  if (command === 'dispatch' || command === 'send') allowed.add('--file');
-  if (command === 'dispatch') allowed.add('--idempotency-key');
+  if (command === 'dispatch') { allowed.add('--file'); allowed.add('--json'); allowed.add('--idempotency-key'); }
   const values = new Map<string, string>();
   const mentions: string[] = [];
   const positional: string[] = [];
@@ -170,13 +172,16 @@ export function parseStudioOperatorArgs(args: readonly string[]): StudioOperator
     if (values.has(argument) && argument !== '--mention') throw new Error(`Duplicate option: ${argument}`);
     if (argument === '--full' || argument === '--confirm-stop') { values.set(argument, 'true'); continue; }
     const value = args[++index];
-    if (!value?.trim() || (value.startsWith('-') && !(argument === '--file' && value === '-'))) {
+    if (!value?.trim() || (value.startsWith('-') && !(['--file', '--json'].includes(argument) && value === '-'))) {
       throw new Error(`${argument} requires a value.`);
     }
     if (argument === '--mention') mentions.push(value);
     else values.set(argument, value);
   }
-  const needsId = command !== 'queues'
+  if (values.has('--json') && (values.has('--file') || values.has('--idempotency-key'))) {
+    throw new Error('--json takes the complete dispatch body and cannot be combined with --file or --idempotency-key.');
+  }
+  const needsId = command !== 'queues' && !values.has('--json')
     && !(command === 'channels' && ['list', 'create'].includes(action!))
     && !(command === 'clients' && action === 'list')
     && !(command === 'pets' && ['list', 'records', 'definitions'].includes(action!));
@@ -189,7 +194,7 @@ export function parseStudioOperatorArgs(args: readonly string[]): StudioOperator
   if (command === 'pets' && action === 'create' && !values.has('--definition')) throw new Error('--definition is required.');
   if (command === 'pets' && (action === 'create' || action === 'rename') && !values.has('--name')) throw new Error('--name is required.');
   if (command === 'pets' && (action === 'set-credential' || action === 'unset-credential') && !values.has('--env')) throw new Error('--env is required.');
-  if ((command === 'dispatch' || command === 'send' || (command === 'channels' && action === 'send')
+  if (((command === 'dispatch' && !values.has('--json')) || (command === 'channels' && action === 'send')
     || (command === 'pets' && action === 'set-credential')) && !values.has('--file')) {
     throw new Error('--file is required (use - for stdin).');
   }
@@ -216,7 +221,7 @@ export function parseStudioOperatorArgs(args: readonly string[]): StudioOperator
     limit: integer('--limit', 1, 200),
     seconds: integer('--seconds', 1, 60, 30)!, full: values.has('--full'),
     ...(values.has('--confirm-stop') ? { confirmStop: true } : {}),
-    file: values.get('--file'), mentions: [...new Set(mentions)],
+    file: values.get('--file'), json: values.get('--json'), mentions: [...new Set(mentions)],
     replyTo: values.get('--reply-to'), idempotencyKey: values.get('--idempotency-key'),
     title: values.get('--title'), description: values.get('--description'), workdir: values.get('--workdir'), channelId: values.get('--channel'),
     label: values.get('--label'), definition: values.get('--definition'), name: values.get('--name'), env: values.get('--env'),
@@ -280,9 +285,9 @@ export async function runStudioOperator(options: StudioOperatorOptions, dependen
     else if (action === 'close' || action === 'remove') body = { petId: id, ...(options.confirmStop ? { confirmStop: true } : {}) };
     else if (action === 'rename') body = { petId: id, name: options.name };
     else if (action === 'unset-credential') body = { petId: id, envName: options.env };
-  } else if (['snapshot', 'events', 'send'].includes(command)) {
+  } else if (command === 'snapshot' || command === 'events') {
     base = options.agentUrl;
-    route = `/agent-session/pets/${encodeURIComponent(id!)}/${command === 'send' ? 'messages' : command}`;
+    route = `/agent-session/pets/${encodeURIComponent(id!)}/${command}`;
   } else route = command === 'queues' ? '/dispatch/queues' : `/${command}`;
   const url = new URL(route, base);
   if (options.after !== undefined) url.searchParams.set('after', String(options.after));
@@ -296,19 +301,21 @@ export async function runStudioOperator(options: StudioOperatorOptions, dependen
   } else if (action === 'add-member' || action === 'remove-member') {
     body = { channelId: id, ...options.member, ...(action === 'remove-member' && options.member?.kind === 'pet' && options.confirmStop ? { confirmStop: true } : {}) };
   }
-  if (options.file) {
-    const text = options.file === '-' ? await (dependencies.readStdin ?? stdinText)() : await read(options.file);
+  const file = options.json ?? options.file;
+  if (file) {
+    const text = file === '-' ? await (dependencies.readStdin ?? stdinText)() : await read(file);
     if (command === 'channels') {
       body = { channelId: id, body: text, mentions: options.mentions.map(participantId => ({ participantId })),
         ...(options.replyTo ? { replyTo: options.replyTo } : {}) };
     } else if (command === 'pets') {
       // Stored byte for byte; a trailing newline stays part of the value.
       body = { petId: id, envName: options.env, value: text };
+    } else if (command === 'dispatch' && options.json) {
+      try { body = parseStudioDispatchRequest(JSON.parse(text)); }
+      catch { throw new Error('--json must contain valid JSON.'); }
+      if (!body) throw new Error('Invalid Studio dispatch request.');
     } else if (command === 'dispatch') {
       body = { petId: id, request: text, idempotencyKey: options.idempotencyKey ?? randomUUID() };
-    } else {
-      try { body = JSON.parse(text); } catch { throw new Error('--file must contain a JSON AgentClientMessage.'); }
-      if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('--file must contain a JSON object.');
     }
   }
   let token: string;

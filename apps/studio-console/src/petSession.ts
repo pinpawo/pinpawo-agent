@@ -146,6 +146,7 @@ export type PetSessionReviewStep =
   | { kind: 'stale' };
 
 export type PetSessionReviewBody = {
+  kind: 'review';
   petId: string;
   sessionId: string;
   requestId: string;
@@ -175,6 +176,7 @@ export function choosePetSessionReviewOption(params: {
   return {
     kind: 'send',
     body: {
+      kind: 'review',
       petId: params.target.petId,
       sessionId: params.target.sessionId,
       requestId: params.requestId,

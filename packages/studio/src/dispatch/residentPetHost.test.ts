@@ -117,7 +117,7 @@ test('two resident Pets isolate waiting checkpoints and resume through Agent Ses
   const petB = await createPet('pet-b');
 
   try {
-    petA.resident.dispatch.dispatch({ request: 'needs review' });
+    petA.resident.dispatch.dispatch({ kind: 'work', request: 'needs review' });
     await waitFor(
       () => petA.resident.dispatch.getQueueSnapshot().state === 'waiting',
       'resident dispatch queue did not enter waiting for human review',
@@ -264,7 +264,7 @@ test('dispatch and conversation publish the same Agent Session event stream', as
       callbacks: [],
       metadata: { caller: 'studio-plugin-run' },
     }, () => {
-      host.resident.dispatch.dispatch({ request: 'from host', dispatchId: 'studio-dispatch-1' });
+      host.resident.dispatch.dispatch({ kind: 'work', request: 'from host', dispatchId: 'studio-dispatch-1' });
     });
     await waitFor(
       () => sourceMessages.some((message) => (
@@ -297,6 +297,7 @@ test('dispatch and conversation publish the same Agent Session event stream', as
     ]);
 
     host.resident.dispatch.dispatch({
+      kind: 'work',
       request: 'failing host turn',
       dispatchId: 'studio-dispatch-failed',
     });
@@ -334,6 +335,7 @@ test('dispatch and conversation publish the same Agent Session event stream', as
 
     sourceMessages.length = 0;
     host.resident.dispatch.dispatch({
+      kind: 'work',
       request: 'blocking host turn',
     });
     await blockingTurnStarted.promise;
@@ -418,7 +420,7 @@ test('a TUI attaching mid-dispatch snapshots the resident run and projects later
   const observer = peer(messages);
 
   try {
-    await host.resident.dispatch.dispatch({ request: 'already running' });
+    await host.resident.dispatch.dispatch({ kind: 'work', request: 'already running' });
     await turnStarted.promise;
     await host.interaction.connect(observer);
     await host.interaction.handle(observer, {
@@ -506,8 +508,8 @@ test('resident policy updates reach conversation and dispatch without changing a
     await hostA.interaction.handle(connection, {
       type: 'chat_request', requestId: 'chat', message: 'from conversation',
     });
-    hostA.resident.dispatch.dispatch({ request: 'from dispatch' });
-    hostB.resident.dispatch.dispatch({ request: 'from other Host' });
+    hostA.resident.dispatch.dispatch({ kind: 'work', request: 'from dispatch' });
+    hostB.resident.dispatch.dispatch({ kind: 'work', request: 'from other Host' });
     await waitFor(() => seen.length === 3, 'both dispatches must reach the shared run boundary');
     assert.deepEqual(persisted, [{ mode: 'require_authorization', safetyLevel: 'strict' }]);
     const a = seen.filter(entry => entry.petId === 'a');
@@ -560,7 +562,7 @@ test('an aborted resident dispatch preserves a native review by id', async () =>
     runAgentTurn: async () => ({ status: 'interrupted' as const }),
   });
   try {
-    pet.resident.dispatch.dispatch({ request: 'gets cancelled mid-delegation' });
+    pet.resident.dispatch.dispatch({ kind: 'work', request: 'gets cancelled mid-delegation' });
     await waitFor(
       () => settleCalls > 0,
       'an aborted dispatch never asked the Runtime whether it paused',
@@ -616,7 +618,7 @@ test('an aborted dispatch suspends on the review its settlement returned', async
     ...(event.error ? { error: event.error } : {}),
   }));
   try {
-    pet.resident.dispatch.dispatch({ request: 'cancelled into a review', dispatchId: 'settled-dispatch' });
+    pet.resident.dispatch.dispatch({ kind: 'work', request: 'cancelled into a review', dispatchId: 'settled-dispatch' });
     await waitFor(
       () => lifecycle.some((event) => event.state === 'waiting' || event.state === 'failed'),
       'an aborted dispatch reported no terminal lifecycle',
@@ -672,7 +674,7 @@ test('a stopped dispatch whose settlement fails still reports a runtime failure'
       : []
   ));
   try {
-    pet.resident.dispatch.dispatch({ request: 'stopped mid-run' });
+    pet.resident.dispatch.dispatch({ kind: 'work', request: 'stopped mid-run' });
     await waitFor(() => events().includes('run.started'), 'the dispatch never started');
     const started = messages.find((message) => (
       (message as { event?: { type?: string } }).event?.type === 'run.started'
@@ -724,7 +726,7 @@ test('a native review holds dispatch waiting without a resumability guess', asyn
 
   try {
     assert.equal(pet.resident.dispatch.getQueueSnapshot().state, 'open');
-    pet.resident.dispatch.dispatch({ request: 'gets paused by a review' });
+    pet.resident.dispatch.dispatch({ kind: 'work', request: 'gets paused by a review' });
     await waitFor(
       () => pet.resident.dispatch.getQueueSnapshot().state === 'waiting',
       'resident dispatch queue did not enter waiting for an explicit task pause',
@@ -829,7 +831,7 @@ test('interactive roots never inherit another dispatch invocation context', asyn
     assert.deepEqual(seen, [undefined]);
     assert.deepEqual(credentialInstances, ['interactive-pet']);
     await host.interaction.disconnect(connection);
-    await host.resident.dispatch.dispatch({ request: 'headless turn', dispatchId: 'credential-dispatch' });
+    await host.resident.dispatch.dispatch({ kind: 'work', request: 'headless turn', dispatchId: 'credential-dispatch' });
     await waitFor(() => credentialInstances.length === 2, 'dispatch did not resolve its credentials');
     assert.deepEqual(credentialInstances, ['interactive-pet', 'interactive-pet']);
   } finally { await host.close(); }
@@ -879,7 +881,7 @@ test('targeted dispatch survives a transient checkpoint read and fails visibly o
   resident.dispatch.onDispatchLifecycle((event) => lifecycle.push(`${event.request}:${event.state}`));
   try {
     readFails = true;
-    await resident.dispatch.dispatch({ request: 'transient', session: { id: sessionId, create: true } });
+    await resident.dispatch.dispatch({ kind: 'work', request: 'transient', session: { id: sessionId, create: true } });
     await waitFor(() => resident.dispatch.getQueueSnapshot().state === 'blocked', 'a failed target read did not block the gate');
     assert.deepEqual(lifecycle, ['transient:queued']);
     readFails = false;
@@ -888,7 +890,7 @@ test('targeted dispatch survives a transient checkpoint read and fails visibly o
     assert.deepEqual(turns, ['transient']);
 
     reviewing = true;
-    await resident.dispatch.dispatch({ request: 'orphaned', session: { id: sessionId } });
+    await resident.dispatch.dispatch({ kind: 'work', request: 'orphaned', session: { id: sessionId } });
     await waitFor(() => resident.dispatch.getQueueSnapshot().state === 'waiting', 'a reviewed target did not wait');
     await context.sessions.resumeSession(context.runtimeDeps.get(), sessionId);
     // No Host path deletes a session any more; drop the record the way an outside edit of the registry would.
@@ -922,7 +924,7 @@ test('a dispatch reports its public reply as a non-terminal message, whichever s
   const lifecycle: PetDispatchLifecycleEvent[] = [];
   host.resident.dispatch.onDispatchLifecycle((event) => lifecycle.push(event));
   try {
-    await host.resident.dispatch.dispatch({ request: 'inspect', scope: { namespace: 'channel', id: 'ch-1' } });
+    await host.resident.dispatch.dispatch({ kind: 'work', request: 'inspect', scope: { namespace: 'channel', id: 'ch-1' } });
     await waitFor(() => lifecycle.some(event => event.state === 'completed'), 'the dispatch did not complete');
     assert.deepEqual(lifecycle.map(event => event.state), ['queued', 'running', 'message', 'completed']);
     assert.deepEqual(lifecycle[2].message, { type: 'message.completed', messageId: 'm2', role: 'assistant', text: 'done' });
@@ -948,7 +950,7 @@ test('a dispatch fails through the conversation pipeline: a broken tool history 
   const lifecycle: PetDispatchLifecycleEvent[] = [];
   resident.dispatch.onDispatchLifecycle((event) => lifecycle.push(event));
   try {
-    await resident.dispatch.dispatch({ request: 'continue' });
+    await resident.dispatch.dispatch({ kind: 'work', request: 'continue' });
     await waitFor(() => lifecycle.some(event => event.state === 'failed'), 'the dispatch did not fail');
     assert.match(lifecycle.at(-1)?.error ?? '', /must be followed by tool messages/);
     assert.notEqual(sessions.getActiveSessionId('failure-pet'), before);
@@ -982,6 +984,7 @@ test('the Dispatch port returns scoped active, pending and settled facts without
   const scope = { namespace: 'channel', id: 'ch-1' };
   const target = { sessionId, scope };
   const queue = (id: string, channel = scope) => dispatch.dispatch({
+    kind: 'work',
     request: id, dispatchId: id, session: { id: sessionId }, scope: channel, origin: { namespace: 'channel', id: `msg-${id}` },
   });
   const lifecycle: PetDispatchLifecycleEvent[] = [];

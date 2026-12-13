@@ -1,5 +1,5 @@
 import type { PendingInterrupt } from '@pinpawo/pet-agent';
-import type { HostTurnOutcome } from '../host/contracts';
+import type { HostTurnOutcome, ReviewAdmissionOptions } from '../host/contracts';
 import { loadAgentContext } from '../contextLoader';
 import {
   type ChatRequestMessage,
@@ -63,6 +63,7 @@ export type RunReviewTurn = (
   session: ChatTurnTarget,
   request: Extract<ChatTurnRequest, { kind: 'resume' }>,
   run: (runner?: RunAgentSessionTurn) => Promise<HostTurnOutcome>,
+  admission?: ReviewAdmissionOptions,
 ) => Promise<HostTurnOutcome>;
 
 /** A Session resolved at the Host boundary, before loading or running the graph. */
@@ -175,6 +176,7 @@ export class ServerChatHandler {
     deps: ServerDeps,
     target?: ChatTurnTarget,
     onReceipt?: (error?: string) => void,
+    admission?: ReviewAdmissionOptions,
   ) {
     const session = target ?? this.tuiSessions.getActiveSession(deps.petId);
     let pending: Awaited<ReturnType<ServerTuiSessionService['readSessionPendingInterrupt']>>;
@@ -205,8 +207,7 @@ export class ServerChatHandler {
       else this.publishRuntimeEvent(peer, agentErrorEvent(msg.requestId, { code: answer.code }));
       return;
     }
-    // The implicit TUI target must still be selected, but Studio's explicit
-    // target is independent of which Session the TUI currently has open.
+    // Only the implicit target must still be selected.
     if (!target && this.tuiSessions.peekActiveSessionId(deps.petId) !== session.id) {
       sendAgentSessionPeerEvent(peer, agentErrorEvent(msg.requestId, { code: 'interrupt_wrong_session' }));
       return;
@@ -221,7 +222,8 @@ export class ServerChatHandler {
     };
     const run = (runner?: RunAgentSessionTurn) =>
       this.runChatRequest(peer, request, deps, answer.source, session, runner, !target, onReceipt);
-    if (this.runReviewTurn) await this.runReviewTurn(session, request, run);
+    if (this.runReviewTurn) await this.runReviewTurn(session, request, run, admission);
+    else if (admission) throw new Error('Review observation is unavailable.');
     else await run();
   }
 
@@ -404,7 +406,7 @@ export class ServerChatHandler {
         JSON.stringify({ requestId, diagnostics }),
       );
       // A history the provider rejects is switched away from, never deleted: the old
-      // session stays in the list. Studio exact-session turns never switch the TUI.
+      // session stays in the list. Exact-session turns never switch the TUI.
       const detail = err instanceof Error ? err.message : 'internal error';
       let protocolRecovery: AgentErrorNotice | null = null;
       if (allowHistoryRecovery && isToolProtocolHistoryError(err)) {

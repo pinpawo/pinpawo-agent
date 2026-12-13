@@ -35,7 +35,7 @@ export function observeDispatch(petId: string, source: Source, input: Invocation
   };
 }
 
-export function attributeReviewDispatch(petId: string, target: ReviewTarget, publish: Publish): TurnObserver | undefined {
+export function attributeReviewDispatch(petId: string, target: ReviewTarget, publish: Publish, answerId: string = randomUUID()): TurnObserver | undefined {
   const { continuation, interruptId, requestId, sessionId, persist } = target;
   if (!continuation || continuation.interruptId !== interruptId) return;
   const { dispatchId, request, sourceMessageId, systemPromptSections, hint } = continuation;
@@ -47,7 +47,7 @@ export function attributeReviewDispatch(petId: string, target: ReviewTarget, pub
     input = snapshotInvocationContext({ systemPromptSections, hint });
   } catch { return; }
   return observeDispatch(petId, {
-    dispatchId: randomUUID(), resumesDispatchId: dispatchId, request, requestId, sessionId, scope,
+    dispatchId: answerId, resumesDispatchId: dispatchId, request, requestId, sessionId, scope,
     ...(scope && typeof sourceMessageId === 'string' && sourceMessageId ? { sourceMessageId } : {}),
   }, input, persist, publish, interruptId);
 }

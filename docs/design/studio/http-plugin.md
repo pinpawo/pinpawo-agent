@@ -67,7 +67,7 @@ workspace、session、路径、URI 或覆盖目标；Host 使用 `studio-uploads
 
 ### `/pet-sessions/*`（#923）
 
-使用现有 Studio Bearer，经 `context.petSessions` 转发 Host 的 `PetSessionPort`，
+使用现有 Studio Bearer，经 `context.petSessions` 只读访问 Host 的 Session，
 按 `petId + sessionId` 精确寻址；未知 Pet/session 返回 `404`，绝不回落到 active
 session，也不创建 session。缺少端口时返回 `503`。
 
@@ -75,16 +75,18 @@ session，也不创建 session。缺少端口时返回 `503`。
 - `GET /pet-sessions/events?petId&sessionId`：SSE `agent.session`，首帧
   `session.snapshot.result`，之后只有该 session 的 `AgentServerMessage`；与 `/events`
   共用连接上限，不占用 TUI 的交互连接。
-- `POST /pet-sessions/review`：只接受
-  `{petId, sessionId, requestId, interruptId, value: {decisions}}`；其他命令（chat、
-  session.resume、cancel 等）一律 `400`。`202` 只表示 Host 接手，结果（包括接手后的
-  失败）在该 session 的事件流里按 requestId 返回。Host 当场能判定的拒绝返回 `409`：
-  审批已不是该 session 当前的（`review_closed`），或该 Pet 正在运行（含另一个正在续跑
-  的应答，`session_busy`）。两个窗口同时应答时，第二个直接收到 `409`。
+- `GET /pet-sessions/history?petId&sessionId&before&limit` 按游标读取更早的记录。
 
 ### `POST /dispatch`
 
-请求体是 `StudioWireDispatchRequest` 的 JSON 形态：
+普通派发和审批都使用现有 Studio 权限，经 `context.dispatch()` 接纳。
+[审批请求](../../reference/api/studio.md#exact-pet-session-observation-and-review)
+显式指定 `kind: "review"`、Pet、Session、中断、请求 ID 和选项。Host 校验当前中断和选项后，
+Studio 必须能从该 Session 的续跑记录确认 Dispatch 归属。无归属、过期、选择不匹配或
+并发审批返回 `409`，未知 Pet 或 Session 返回 `404`，无效结构或原生命令返回 `400`。
+`202 { requestId }` 只确认接纳。客户端通过 Session 事件关联结果，不自动重发审批。
+
+普通派发沿用原来的请求体。
 
 ```json
 {
@@ -98,14 +100,14 @@ session，也不创建 session。缺少端口时返回 `503`。
 Plugin 直接设置；wire 形态不接受它们，携带即 `400`，否则 HTTP 调用方可借已知 session
 把回复发布到其他 Plugin 的领域（如 Channel）。
 
-HTTP Plugin 校验结构后调用 `context.dispatch()`。接受成功返回 `202` 和
+普通派发接纳后返回 `202` 和
 `petId/invocationId`；仅当调用方显式提供可选 `metadata` 时才原样回显它。
 Plugin 不为 HTTP、前端或领域 Plugin 生成额外关联字段，也不等待 Agent execution；Studio
 receipt 本身就没有 completion，HTTP 连接也不是 cancellation owner。
 调用方如需观察完整 Agent execution（消息、工具、review 或结果），应连接目标 Pet 的
 Agent Session event stream。Studio event bus 转发与 receipt 关联的 dispatch lifecycle，
 可含本轮请求、公开 reply 和 waiting 投影，仍不等于完整 Agent stream 或执行控制。
-Console 可显示 queued/running/failed 并发起新的 retry dispatch；Console 只重试自己经 HTTP 直接发起的请求，Plugin-owned dispatch 由来源 Plugin
+Console 可显示 queued/running/failed 并发起新的 retry dispatch；Console 只重试自己经 HTTP 直接发起的普通派发，Plugin-owned dispatch 由来源 Plugin
 处理。它不能替代 Agent Session，也不能从 receipt 推导 Plugin 领域状态。
 
 ### `GET /events`

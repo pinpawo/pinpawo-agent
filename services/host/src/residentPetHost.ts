@@ -44,6 +44,7 @@ export {
 export { ResidentPetCoordinator } from './host/residentPetCoordinator';
 
 import {
+  PetSessionReviewRefusedError,
   type AgentSessionPeer,
   type MaybePromise,
   type GateState,
@@ -266,15 +267,21 @@ export async function createResidentPetRuntime(
     tuiSessions: sessions,
     loadContext,
     runAgentTurn: input => isolate ? isolate(() => runAgentTurn(input)) : runAgentTurn(input),
-    runReviewTurn: review && (async (session, request, execute) => {
-      const observer = review({
+    runReviewTurn: async (session, request, execute, admission) => {
+      // Resolve the continuation under the gate, after the asynchronous native
+      // interrupt check. Registry writes replace the session record.
+      const observe = admission ? admission.requireObserver : review;
+      const observer = observe?.({
         sessionId: session.id, requestId: request.requestId, interruptId: request.resume.interruptId,
-        continuation: session.continuation,
+        continuation: sessions.getSession(deps.petId, session.id)?.continuation,
         persist: value => sessions.setContinuation(session.id, value),
       });
+      if (!observer && admission) {
+        throw new PetSessionReviewRefusedError('review_closed', 'This review is no longer current.');
+      }
       if (!observer) return execute();
       return observeTurn(observer, execute, runAgentTurn);
-    }),
+    },
     // A session-bound origin publishes to its session; any other origin is a
     // turn of the active session.
     publishRuntimeEvent: (origin, event) => {

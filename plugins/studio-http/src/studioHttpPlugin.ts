@@ -20,7 +20,7 @@ import {
   type StudioPluginContext,
 } from '@pinpawo/studio-core';
 import { readWireAuthToken } from 'pinpawo/wire';
-import { parseArtifactUri, parseHumanReviewResponse, type HumanReviewResponse } from '@pinpawo/agent-contracts';
+import { parseArtifactUri } from '@pinpawo/agent-contracts';
 import { buildHostRuntimeConfig, createHostArtifactStore, MAX_ARTIFACT_BYTES, type ArtifactStore } from 'pinpawo/host-runtime';
 
 import {
@@ -58,7 +58,6 @@ const RESERVED_ROUTE_PATHS = new Set([
   '/pet-sessions/snapshot',
   '/pet-sessions/history',
   '/pet-sessions/events',
-  '/pet-sessions/review',
   '/clients',
   '/clients/revoke',
   '/clients/keys',
@@ -235,31 +234,6 @@ function readSessionReadOptions(context: StudioHttpContext): { timelineLimit?: n
   const timelineLimit = /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
   if (!Number.isSafeInteger(timelineLimit)) throw new HttpRequestError(400, 'timelineLimit must be a positive integer.');
   return { timelineLimit };
-}
-
-/** Only a review answer is accepted; any other Agent Session command is refused. */
-function parseSessionReviewBody(value: unknown) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const body = value as Record<string, unknown>;
-  const allowed = ['petId', 'sessionId', 'requestId', 'interruptId', 'value'];
-  if (Object.keys(body).some((key) => !allowed.includes(key))) return null;
-  const fields = ['petId', 'sessionId', 'requestId', 'interruptId'] as const;
-  if (fields.some((field) => typeof body[field] !== 'string' || !(body[field] as string).trim())) return null;
-  const answer = body.value;
-  if (!answer || typeof answer !== 'object' || Array.isArray(answer)) return null;
-  const record = answer as Record<string, unknown>;
-  if (Object.keys(record).length !== 1 || !Array.isArray(record.decisions) || !record.decisions.length) return null;
-  const decisions = record.decisions.map(parseHumanReviewResponse);
-  if (decisions.some((decision) => decision === null)) return null;
-  return {
-    petId: (body.petId as string).trim(),
-    sessionId: (body.sessionId as string).trim(),
-    request: {
-      requestId: body.requestId as string,
-      interruptId: body.interruptId as string,
-      value: { decisions: decisions as HumanReviewResponse[] },
-    },
-  };
 }
 
 function readSessionAccessError(error: unknown): HttpRequestError {
@@ -591,12 +565,14 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
       if (!context) throw new HttpRequestError(503, 'Studio HTTP Plugin is not running.');
       try {
         const receipt = await context.dispatch(parsed);
+        if (parsed.kind === 'review') return requestContext.json({ requestId: parsed.requestId }, 202);
         return requestContext.json({
           petId: receipt.petId,
           invocationId: receipt.invocationId,
           ...(receipt.metadata ? { metadata: receipt.metadata } : {}),
         }, 202);
       } catch (error) {
+        if (parsed.kind === 'review') throw readSessionAccessError(error);
         throw new HttpRequestError(
           422,
           error instanceof Error ? error.message : String(error),
@@ -852,23 +828,6 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
       return response;
     });
     app.all('/pet-sessions/events', (requestContext) => methodNotAllowed(requestContext, ['GET']));
-
-    // The one write: answer the session's current review. 202 means the Host
-    // took the answer, not that it applied; the outcome arrives on the
-    // session's events under the same requestId.
-    app.post('/pet-sessions/review', async (requestContext) => {
-      const petSessions = context?.petSessions;
-      if (!petSessions) throw new HttpRequestError(503, 'Session review is unavailable.');
-      const parsed = parseSessionReviewBody(await readJsonBody(requestContext));
-      if (!parsed) throw new HttpRequestError(400, 'Expected a review answer for one Pet session.');
-      try {
-        await petSessions.review(parsed.petId, parsed.sessionId, parsed.request);
-      } catch (error) {
-        throw readSessionAccessError(error);
-      }
-      return requestContext.json({ requestId: parsed.request.requestId }, 202);
-    });
-    app.all('/pet-sessions/review', (requestContext) => methodNotAllowed(requestContext, ['POST']));
 
     // Client management. Keys are returned only when created.
     const clients = () => {

@@ -156,7 +156,7 @@ test('real graph review/resume injects the running Pet\'s credential only at She
     host.interaction.subscribe(message => events.push(message));
     const lifecycle: string[] = [];
     host.resident.dispatch.onDispatchLifecycle(event => lifecycle.push(event.state));
-    await host.resident.dispatch.dispatch({ request: 'Use the configured credential.', dispatchId: 'credential-dispatch' });
+    await host.resident.dispatch.dispatch({ kind: 'work', request: 'Use the configured credential.', dispatchId: 'credential-dispatch' });
     await waitFor(() => lifecycle.includes('waiting'));
     assert.deepEqual(resolvedInstances, [], 'approval pauses before source resolution');
     await assert.rejects(access(proofPath), { code: 'ENOENT' });

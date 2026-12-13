@@ -3,9 +3,9 @@
 > Status: current contract. The public API is exported by
 > [`@pinpawo/studio-core`](../../../packages/studio/src/index.ts).
 
-Studio is a small one-way dispatch and Plugin-event substrate. It receives only
-Pet registration metadata and `PetDispatchPort`; it does not receive Agent
-Session, checkpoint, Capability inventory, or private actor data.
+Studio controls each live Pet through its Dispatch port. Plugins can also
+observe exact Sessions through a read-only port. The Host owns native Session
+execution and checkpoints.
 
 ```ts
 type StudioPetRegistration = {
@@ -18,7 +18,7 @@ type StudioPetRegistration = {
 
 type StudioPetRuntime = {
   dispatch: PetDispatchPort;
-  sessions?: PetSessionPort;
+  sessions?: Pick<PetSessionPort, 'history' | 'snapshot' | 'observe'>;
   close: () => Promise<void>;
 };
 
@@ -30,10 +30,14 @@ type StudioDispatchRequest = {
   metadata?: JsonObject;
   idempotencyKey?: string;
 };
+
+type StudioDispatchInput = StudioDispatchRequest | StudioReviewDispatch;
 ```
 
-The HTTP wire form omits `session` and `scope`; unknown targeting fields are
-rejected. They are trusted Plugin-to-Host fields, not client metadata.
+Ordinary `POST /dispatch` accepts `{ petId, request, metadata?, idempotencyKey? }`
+and returns `202 { petId, invocationId, metadata? }`. Request text always
+means new work. Only in-process Plugins may set `session` and `scope`.
+See [review dispatch](#exact-pet-session-observation-and-review) for the other wire form.
 
 `Studio.dispatch()` validates the live Pet, allocates an `invocationId`, and
 returns an admission receipt after the resident dispatch port accepts the input.
@@ -42,7 +46,7 @@ handle. Queueing and the dispatch gate belong to the resident runtime; execution
 is observed through Agent Session events, checkpoints, or Plugin-owned domain
 state rather than a Studio result.
 
-After admission, Studio publishes a live `dispatch.accepted` event with the
+After ordinary admission, Studio publishes a live `dispatch.accepted` event with the
 `invocationId`, target `petId`, request text, and producer name. This is an
 observability fact on the same non-durable event bus, not a completion signal or
 a dispatch result store. Idempotent replay returns the original receipt without
@@ -96,16 +100,44 @@ queue as unknown; a global waiting gate alone does not establish a human review.
 
 ## Exact Pet session observation and review
 
-Under the same Studio Bearer authority, the HTTP Plugin forwards each resident
-Pet's `PetSessionPort` (Host `resident.sessions`, borrowed by Studio as
-`context.petSessions`). Every route addresses one `petId + sessionId`; an unknown
-Pet or session is `404` and never falls back to the active session or creates one.
+The HTTP Plugin uses `context.petSessions` for reads and `context.dispatch` for
+answers. Both require Studio scope on the existing credential and an allowed
+Origin when present. An unknown Pet or Session returns `404`. No operation
+creates a Session or falls back to the active one.
 
 | Route | Result |
 | --- | --- |
 | `GET /pet-sessions/snapshot?petId&sessionId` | `{ petId, snapshot }`, the Host's `AgentSessionSnapshot` |
+| `GET /pet-sessions/history?petId&sessionId&before&limit` | Earlier timeline entries and the remaining omitted count |
 | `GET /pet-sessions/events?petId&sessionId` | SSE `agent.session`: first `session.snapshot.result`, then only that session's `AgentServerMessage`s |
-| `POST /pet-sessions/review` | `{ petId, sessionId, requestId, interruptId, value: { decisions } }` → `202 { requestId }` |
+| `POST /dispatch` | `StudioReviewDispatch` → `202 { requestId }` |
+
+Submit a fresh `requestId` and the exact pending interrupt and choices from
+the Session. The review body has this shape.
+
+```json
+{
+  "kind": "review",
+  "petId": "executor",
+  "sessionId": "executor:0000000b",
+  "requestId": "answer-1",
+  "interruptId": "interrupt-1",
+  "value": { "decisions": [{ "interactionId": "operation-1", "selectedOptionId": "allow" }] }
+}
+```
+
+Decisions may include the option's `input` object. A malformed body, extra
+targeting fields, an idempotency key or a raw Host command returns `400`.
+The Host validates the current interrupt and decisions under the Pet gate.
+Studio requires a matching Dispatch continuation on that exact Pet and Session.
+An unrelated Chat/TUI pause, missing or stale continuation, mismatched
+decision, duplicate answer or busy Pet returns `409` without resuming.
+
+Each admitted answer resumes the same native run in a new Dispatch linked
+to the segment that paused. Its `dispatch.accepted` event carries `kind`,
+`invocationId`, `petId`, `sessionId`, `requestId` and `producer`, without decisions.
+The original Channel receives the public reply once. A direct Dispatch stays
+Session-only, even in a Session bound to a Channel.
 
 While Studio is running, the owning Pet Head posts a short reply to the original
 Channel message when that dispatch pauses for human review. The reply is stored
@@ -114,19 +146,15 @@ or tool arguments. The Pet Session view still owns the current review and its
 actions; a historical reminder is not proof that a review is still pending.
 
 Observing holds no interactive connection and never changes the active session.
-The review route accepts only a human-review answer; it runs through the same
-admission, checkpoint validation and dispatch continuation as a TUI answer, in
-the addressed session's own thread. `202` means the Host took the answer, not
-that it applied: the resumed run's `run.started`, or an `interrupt_closed` /
-`interrupt_stale` / `interrupt_response_invalid` / `interrupt_wrong_session`
-error, arrives on that session's
-event stream under the same `requestId`; a later Host failure is reported there
-as an `error` too. An answer the Host can already refuse gets `409 { error }`
-instead: the review is no longer the session's current one, or the Pet is
-running a turn (including another answer being resumed). Snapshots re-read the
+The `202` receipt confirms admission only. Follow `run.started` and subsequent
+events or errors by `requestId`. If the result is uncertain, reread the Session.
+Never automatically resend an answer or try another endpoint. Snapshots re-read the
 checkpoint when a run started or settled during the read, so a reconnect
 straddling a run's end shows its final state. Transient tool `raw` payloads are live
 only; a reconnect rebuilds from the checkpoint snapshot.
+
+Release the Agent Studio service, CLI, Console and native Studio App together.
+There is no compatibility endpoint or migration for older suspended approvals.
 
 ## Channel messages and addressing
 
@@ -328,7 +356,7 @@ policy, protocol parser and runtime handlers.
 
 HTTP commands and SSE readers do not claim the exclusive TUI connection. The
 Host owns submitted commands, so disconnecting HTTP/SSE does not stop execution.
-To resolve review, read the snapshot and send `interrupt.resume` with its
+Native Host clients read the snapshot and send `interrupt.resume` with its
 interrupt ID and the kind-owned decision value. The runtime validates the same
 IDs and decisions used by the TUI. `run.interrupt` targets a run by request ID
 across HTTP, TUI and dispatch.
@@ -340,7 +368,8 @@ is not an HTTP command; use the current `session.new` protocol instead.
 
 The repository's [Studio skill](../../../skills/studio/SKILL.md) provides
 usage guidance for the project Node.js CLI. `pinpawo-studio channels`,
-`pets list`, `queues`, `snapshot`, `events`, `dispatch`, and `send` wrap existing
-HTTP endpoints; they do not start a Host. The former Python helper has been
-replaced. See the [CLI commands](../../../services/studio/README.md#operate-a-running-host)
+`pets list`, `queues`, `snapshot`, `events` and `dispatch` use a running Host.
+Only `snapshot` and `events` read the native listener. `dispatch --json <file|->`
+validates a complete Studio wire body and submits it to Studio HTTP.
+See the [CLI commands](../../../services/studio/README.md#operate-a-running-host)
 for connection flags and pagination.

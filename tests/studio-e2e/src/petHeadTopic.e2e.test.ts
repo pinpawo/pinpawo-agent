@@ -6,7 +6,7 @@ import path from 'node:path';
 import { AIMessage } from '@langchain/core/messages';
 import { defineInstructionDocument, GENERAL_CAPABILITY_NAME } from '@pinpawo/pet-agent';
 import { buildHostRuntimeConfig, FileSaver } from 'pinpawo/host-runtime';
-import { type PetDispatchExecution, type PetDispatchRequest } from '../../../packages/studio/src/dispatch/contracts';
+import { type PetDispatchExecution, type PetWorkDispatch } from '../../../packages/studio/src/dispatch/contracts';
 import { buildStudio } from '../../../packages/studio/src/host/buildStudio';
 import { resolveStudio } from '../../../packages/studio/src/host/studioConfig';
 import type { HeadDispatchInput, HeadMessage } from '../../../packages/studio/src/host/petHead';
@@ -211,12 +211,12 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     const otherDispatch = result.residentPets.get('beta')!.resident.dispatch;
     let otherExecutionReads = 0;
     otherDispatch.readExecution = () => { otherExecutionReads++; return { queued: [], recent: [] }; };
-    const admissions: PetDispatchRequest[] = [];
+    const admissions: PetWorkDispatch[] = [];
     const sessionReads: string[] = [];
     let activeDispatch: PetDispatchExecution['active'];
     let sessionUnavailable = false;
     let recent: PetDispatchExecution['recent'] = [];
-    resident.resident.dispatch.dispatch = async request => { admissions.push(request); };
+    resident.resident.dispatch.dispatch = async request => { assert.ok(request.kind === 'work'); admissions.push(request); };
     const recordedPublicTask = 'Verify public reference:  https://example.com/';
     resident.resident.dispatch.readExecution = target => {
       assert.equal(target.scope.id, ownerChannelId);
@@ -353,12 +353,13 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     const projection = new DispatchExecutionProjection();
     let releaseA!: () => void;
     const heldA = new Promise<void>(resolve => { releaseA = resolve; });
-    const seen: PetDispatchRequest[] = [];
+    const seen: PetWorkDispatch[] = [];
     const started: string[] = [];
     const realExecution = resident.resident.dispatch.readExecution;
     const realDispatch = resident.resident.dispatch.dispatch;
     resident.resident.dispatch.readExecution = target => ({ ...projection.read(target, coordinator.getQueueSnapshot()), recent });
     resident.resident.dispatch.dispatch = async request => {
+      assert.ok(request.kind === 'work');
       seen.push(request);
       let wait;
       while ((wait = gate.workWriteBarrier(request.signal))) await wait;
@@ -448,7 +449,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     assert.equal(factoryCalls.length, 2, 'reopening still defers client construction');
     // If the old Head incorrectly dispatches into the new activation, capture
     // it locally rather than allowing the resident to call a real endpoint.
-    result.residentPets.get('alpha')!.resident.dispatch.dispatch = async request => { admissions.push(request); };
+    result.residentPets.get('alpha')!.resident.dispatch.dispatch = async request => { assert.ok(request.kind === 'work'); admissions.push(request); };
     const newRegistrations = registrations.filter(entry => entry.petId === 'alpha').slice(1);
     assert.equal(newRegistrations.length, 1, 'reopening establishes just one fresh subscription');
     assert.deepEqual(newRegistrations.map(entry => entry.filter).sort((a, b) => a!.source.localeCompare(b!.source)), [

@@ -96,8 +96,9 @@ Studio 事件总线按 subscriber 隔离 FIFO，并按 Plugin lifecycle owner �
 关联的 lifecycle 可以包含本轮 request、公开 reply、waiting 投影与失败，仍不等于完整
 Agent conversation stream。领域 Plugin 对结果的持久保存负责，事件没有 durable replay。
 
-Pet 保留 humanReview/sessionAuthorization。原生 interrupt 与 continuation 位于 checkpoint，
-当前审批通过同一 Pet 的 Agent Session 投射/恢复；core 和 Plugin 不维护第二份审批状态。
+Pet 保留 humanReview/sessionAuthorization。Host 从原生 checkpoint 校验中断与选项。
+Studio 通过 `dispatch` 提交审批，并在 Host 准入时核对该 Session 注册表中的 Dispatch 续跑记录。
+core 和 Plugin 不维护第二份审批状态。
 Host listener 在连接阶段选择 Pet，复用原 AgentClientMessage / AgentServerMessage。
 具体 transport 与安全边界见 [HTTP Plugin](http-plugin.md) 和
 [Agent Session HTTP](agent-session-http.md)。Channel 的历史通知和 TUI 恢复回程限制见统一设计。

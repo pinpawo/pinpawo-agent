@@ -22,6 +22,8 @@ test('operator parser accepts connection flags on either side and rejects incomp
     ['channels', 'list', '--after', '1e3'], ['channels', 'list', '--limit', '1', '--limit', '2'],
     ['channels', 'participants'], ['channels', 'executions', 'c'], ['channels', 'create'], ['channels', 'create', 'c', '--title', 't'],
     ['channels', 'add-member', 'c'], ['channels', 'add-member', 'c', '--member', 'bot:x'], ['channels', 'members', 'c', '--after', '1'],
+    ['dispatch', 'p', '--json', '-'], ['dispatch', '--json', 'a', '--file', 'b'],
+    ['dispatch', '--json', '-', '--idempotency-key', 'retry'],
     ['events', 'p', '--seconds', '0'], ['events', 'p', '--seconds', '61'],
     ['pets', 'list', '--studio-url', 'https://user:secret@example.com'],
     ['pets', 'list', '--agent-url', 'http://localhost/path'],
@@ -49,7 +51,9 @@ test('operator commands send the existing wire protocol without retries or start
   const tokenFile = join(dir, 'token');
   await writeFile(tokenFile, 'test-local-authority\n');
   await writeFile(join(dir, 'body.md'), '**Hello**\n\n```text\n@label\n```');
-  await writeFile(join(dir, 'resume.json'), JSON.stringify({ type: 'interrupt.resume', requestId: 'r', interruptId: 'i', value: {} }));
+  const answer = { kind: 'review', petId: 'executor', sessionId: 's', requestId: 'r', interruptId: 'i',
+    value: { decisions: [{ interactionId: 'tool', selectedOptionId: 'approve' }] } };
+  await writeFile(join(dir, 'answer.json'), JSON.stringify(answer));
   const seen: { method: string; url: string; body?: Record<string, unknown>; auth?: string }[] = [];
   const server = createServer(async (request, response) => {
     let text = '';
@@ -156,9 +160,17 @@ test('operator commands send the existing wire protocol without retries or start
   await run(['dispatch', 'executor', '--file', join(dir, 'body.md'), '--idempotency-key', 'stable-key']);
   assert.equal(seen.at(-1)?.body?.idempotencyKey, 'stable-key');
   assert.equal(seen.at(-1)?.body?.petId, 'executor');
-  await run(['send', 'executor', '--file', join(dir, 'resume.json')]);
-  assert.equal(seen.at(-1)?.url, '/agent-session/pets/executor/messages');
-  assert.equal(seen.at(-1)?.body?.interruptId, 'i');
+  await run(['dispatch', 'executor', '--file', join(dir, 'answer.json')]);
+  assert.equal(seen.at(-1)?.body?.request, JSON.stringify(answer), 'text files cannot trigger a review');
+  await run(['dispatch', '--json', join(dir, 'answer.json')]);
+  assert.deepEqual([seen.at(-1)?.method, seen.at(-1)?.url, seen.at(-1)?.body], ['POST', '/dispatch', answer]);
+  const beforeInvalid = seen.length;
+  for (const command of ['send', 'review']) {
+    const args = [command, 'executor', '--file', join(dir, 'answer.json'), ...connection];
+    assert.equal(parseStudioOperatorArgs(args), null);
+    await assert.rejects(runStudioHostCli(args, { runHost: () => assert.fail('started Host') }), /Unknown/);
+  }
+  assert.equal(seen.length, beforeInvalid);
   await run(['snapshot', 'pet space']);
   assert.equal(seen.at(-1)?.url, '/agent-session/pets/pet%20space/snapshot');
   assert.equal(JSON.parse(output).recentTimeline.length, 4);
@@ -191,7 +203,11 @@ test('stdin, token errors, JSON validation and operational help do not expose cr
   await runStudioOperator(parseStudioOperatorArgs(['channels', 'send', 'c', '--file', '-'])!, dependencies);
   assert.equal(fetched, 1);
   assert.equal(JSON.parse(output).messageId, 'saved');
-  await assert.rejects(runStudioOperator(parseStudioOperatorArgs(['send', 'p', '--file', '-'])!, dependencies), /JSON/);
+  const structured = parseStudioOperatorArgs(['dispatch', '--json', '-'])!;
+  await assert.rejects(runStudioOperator(structured, dependencies), /JSON/);
+  await assert.rejects(runStudioOperator(structured, {
+    ...dependencies, readStdin: async () => JSON.stringify({ type: 'run.interrupt', requestId: 'r' }),
+  }), /Invalid Studio dispatch/);
   assert.equal(fetched, 1);
   await assert.rejects(runStudioOperator(parseStudioOperatorArgs(['pets', 'list'])!, {
     ...dependencies, readText: async () => { throw new Error('secret-token'); },

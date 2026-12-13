@@ -143,7 +143,8 @@ test('a review answer has its own Studio dispatch identity and posts one reply i
     const host = f.hosts[0]!;
     const { session } = await host.sessions.snapshot(original.sessionId);
     assert.ok(session.pendingInterrupt);
-    await host.sessions.review(original.sessionId, {
+    const accepted = await f.studio.dispatch({
+      kind: 'review', petId: 'one', sessionId: original.sessionId,
       requestId: 'answer-request',
       interruptId: session.pendingInterrupt.interruptId,
       value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] },
@@ -153,6 +154,8 @@ test('a review answer has its own Studio dispatch identity and posts one reply i
     const answer = f.events.filter(event => event.payload?.resumesInvocationId === original.invocationId);
     const invocationId = answer[0]?.payload.invocationId;
     assert.ok(invocationId && invocationId !== original.invocationId && invocationId !== 'answer-request');
+    assert.deepEqual(accepted, { petId: 'one', invocationId });
+    assert.equal(f.events.filter(event => event.type === 'dispatch.accepted' && event.payload.invocationId === invocationId).length, 1);
     assert.deepEqual(answer.map(({ type }) => type), ['dispatch.running', 'dispatch.message', 'dispatch.completed']);
     assert.ok(answer.every(({ payload }) => payload.invocationId === invocationId && payload.sessionId === original.sessionId));
     await waitFor(async () => (await outputs(f, channelId)).length === 1);
@@ -163,7 +166,8 @@ test('a review answer has its own Studio dispatch identity and posts one reply i
     await waitFor(() => f.events.some(event => event.type === 'dispatch.waiting' && event.payload.invocationId === direct.invocationId));
     const pending = (await host.sessions.snapshot(original.sessionId)).session.pendingInterrupt;
     assert.ok(pending);
-    await host.sessions.review(original.sessionId, {
+    await f.studio.dispatch({
+      kind: 'review', petId: 'one', sessionId: original.sessionId,
       requestId: 'direct-answer', interruptId: pending.interruptId,
       value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] },
     });
@@ -210,7 +214,7 @@ test('a failed explicit run retains its reserved session for a retry', async () 
       readExecution: () => ({ queued: [], recent: [] }),
       getQueueSnapshot: () => ({ state: 'open', activeOperation: null, queuedConversations: 0, queuedDispatches: 0 }),
       onQueueChange: () => () => {}, onDispatchLifecycle: () => () => {},
-      dispatch: async input => { targets.push(input.session!.id); if (fail) throw Error('registration unavailable'); },
+      dispatch: async input => { assert.ok(input.kind === 'work'); targets.push(input.session!.id); if (fail) throw Error('registration unavailable'); },
     },
   }] });
   try {

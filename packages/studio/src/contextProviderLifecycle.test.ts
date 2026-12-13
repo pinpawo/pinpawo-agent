@@ -13,7 +13,7 @@ function withContextResolver(
   onResolved?: (value: unknown) => void,
 ): PetDispatchPort {
   return { ...port, dispatch: async request => {
-    if (request.scope) {
+    if (request.kind === 'work' && request.scope) {
       const resolved = await getPrepared().resolveInvocationContext({
         petId: 'worker', request: request.request, ...(request.session ? { sessionId: request.session.id } : {}), scope: request.scope,
       });

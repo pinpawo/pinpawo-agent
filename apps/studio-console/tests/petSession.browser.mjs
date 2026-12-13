@@ -135,12 +135,15 @@ try {
   assert.equal(await viewer.getByLabel('Message', { exact: true }).count(), 0, 'the reader has no chat composer');
   assert.equal(writes.length, writesBeforeReading, 'reading a session sends nothing');
   await page.screenshot({ path: resolve(screenshotDir, '01-session-review.png') });
+  const reviewPost = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === '/dispatch');
   await viewer.getByRole('button', { name: 'Approve', exact: true }).click();
+  const review = (await reviewPost).postDataJSON();
+  assert.deepEqual([review.kind, review.petId, review.sessionId], ['review', betaId, betaRun.sessionId]);
   await waitFor(async () => (await outputs()).some(item => item.author.id === betaId), 'approved dispatch continues and Beta posts to the Channel');
   await viewer.getByText('Idle', { exact: true }).waitFor();
   await viewer.getByText(`Public delivery from ${betaId}.`, { exact: false }).first().waitFor();
   assert.equal(await viewer.getByRole('button', { name: 'Approve', exact: true }).count(), 0, 'an answered review is no longer offered');
-  assert.deepEqual(writes.slice(writesBeforeReading), ['/pet-sessions/review'], 'the review answer is the only write');
+  assert.deepEqual(writes.slice(writesBeforeReading), ['/dispatch'], 'the review answer is the only write');
   await viewer.getByLabel('Session token usage').filter({ hasText: /cache: 50%/ }).waitFor();
   await page.screenshot({ path: resolve(screenshotDir, '02-session-after-review.png') });
   await page.keyboard.press('Escape');

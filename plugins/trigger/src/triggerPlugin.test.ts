@@ -3,14 +3,14 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { createStudioStorage, type StudioDispatchRequest, type Studio } from '@pinpawo/studio-core';
+import { createStudioStorage, type Studio } from '@pinpawo/studio-core';
 import {
   ChannelService, KyselyChannelStore, channelMigrations, createChannelPlugin, type ChannelDatabase,
 } from '@pinpawo-plugin/channel';
 import { createStudioPlugin, createTriggerPlugin } from './triggerPlugin';
 import { TriggerService } from './triggerService';
 import { KyselyTriggerStore, triggerMigrations, type TriggerDatabase } from './store/kysely';
-import { createStudioWithPets } from '../../../tests/support/livePets';
+import { createStudioWithPets, type LivePet } from '../../../tests/support/livePets';
 
 /** Trigger rules name their Channel up front, so it exists before the Studio starts. */
 async function seedChannel(t: TestContext, petIds: string[]) {
@@ -31,7 +31,9 @@ function taskBody(request: string): string {
   return (JSON.parse(request.slice(request.indexOf('{'), request.lastIndexOf('}') + 1)) as { body: string }).body;
 }
 
-function channelStudioPet(petId: string, dispatched: StudioDispatchRequest[]) {
+type DispatchedWork = Extract<Parameters<LivePet['dispatch']['dispatch']>[0], { kind: 'work' }>;
+
+function channelStudioPet(petId: string, dispatched: DispatchedWork[]): LivePet {
   return {
     registration: { petId, name: petId },
     dispatch: {
@@ -41,7 +43,7 @@ function channelStudioPet(petId: string, dispatched: StudioDispatchRequest[]) {
       }),
       onQueueChange: () => () => undefined,
       onDispatchLifecycle: () => () => undefined,
-      dispatch: async (input: StudioDispatchRequest) => { dispatched.push(input); },
+      dispatch: async input => { assert.ok(input.kind === 'work'); dispatched.push(input); },
     },
   };
 }
@@ -111,7 +113,7 @@ test('Trigger dispatches when a configured Studio event condition matches', asyn
         }),
         onQueueChange: () => () => undefined,
         onDispatchLifecycle: () => () => undefined,
-        dispatch: async (input) => { requests.push(taskBody(input.request)); },
+        dispatch: async input => { assert.ok(input.kind === 'work'); requests.push(taskBody(input.request)); },
       },
     }],
     plugins: [plugin, channel],
@@ -162,7 +164,7 @@ test('Trigger keys event deliveries by event identity, not by the millisecond', 
         }),
         onQueueChange: () => () => undefined,
         onDispatchLifecycle: () => () => undefined,
-        dispatch: async (input) => { requests.push(taskBody(input.request)); },
+        dispatch: async input => { assert.ok(input.kind === 'work'); requests.push(taskBody(input.request)); },
       },
     }],
     plugins: [plugin, channel],
@@ -268,7 +270,7 @@ test('a Trigger rule names the Channel its Pet runs in', () => {
 });
 
 test('a channel-bound Trigger runs its Pet in the Channel without posting there, and keeps the receipt', async (t) => {
-  const dispatched: StudioDispatchRequest[] = [];
+  const dispatched: DispatchedWork[] = [];
   const { channelId, channel, service, provisionPets } = await seedChannel(t, ['reporter']);
   const trigger = createTriggerPlugin({
     httpRoute: false,
@@ -311,7 +313,7 @@ test('a channel-bound Trigger runs its Pet in the Channel without posting there,
 });
 
 test('a channel-bound Trigger fails its delivery when no Channel Plugin runs', async (t) => {
-  const dispatched: StudioDispatchRequest[] = [];
+  const dispatched: DispatchedWork[] = [];
   const trigger = createTriggerPlugin({
     httpRoute: false,
     triggers: [{
@@ -339,7 +341,7 @@ test('a channel-bound Trigger fails its delivery when no Channel Plugin runs', a
 });
 
 test('event data in a channel-bound request addresses nobody: it reaches only the rule target', async (t) => {
-  const dispatched: StudioDispatchRequest[] = [];
+  const dispatched: DispatchedWork[] = [];
   const { channelId, channel, service, provisionPets } = await seedChannel(t, ['reporter', 'other']);
   const trigger = createTriggerPlugin({
     httpRoute: false,

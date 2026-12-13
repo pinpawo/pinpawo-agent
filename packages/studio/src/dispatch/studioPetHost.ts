@@ -3,13 +3,13 @@ import { parseDeliverables } from '@pinpawo/agent-contracts';
 import {
   createResidentPetRuntime, createResidentPetInteraction, createResidentPetSessions, createResidentWork,
   snapshotInvocationContext, type CreateResidentPetRuntimeOptions, type InvocationContextResult,
-  type ResidentHooks, type TurnObserver,
+  type PetSessionPort, type ResidentPetInteraction, type ResidentPetRuntime, type ReviewTarget, type TurnObserver,
 } from 'pinpawo/host-runtime';
 import { copyPetInvocationScope, withoutPetInvocationContext, type PetInvocationScope } from './petInvocationContext';
 import { attributeReviewDispatch, observeDispatch } from './dispatchContinuation';
 import { DispatchQueue, matchesTarget } from './dispatchQueue';
 import { DispatchExecutionProjection } from './dispatchExecution';
-import { PetDispatchRefusedError, type PetDispatchLifecycleEvent, type PetDispatchRequest, type ResidentPet } from './contracts';
+import { PetDispatchRefusedError, type PetDispatchLifecycleEvent, type PetWorkDispatch, type ResidentPet } from './contracts';
 
 export type StudioPetOptions = Omit<CreateResidentPetRuntimeOptions, 'hooks'> & {
   resolveInvocationContext?: (target: Readonly<{
@@ -20,9 +20,15 @@ export type StudioPetOptions = Omit<CreateResidentPetRuntimeOptions, 'hooks'> & 
   }>) => Promise<InvocationContextResult>;
 };
 
-export type StudioPetHost = Awaited<ReturnType<typeof createStudioPetHost>>;
+export type StudioPetHost = {
+  runtime: ResidentPetRuntime;
+  resident: ResidentPet;
+  sessions: Pick<PetSessionPort, 'history' | 'snapshot' | 'observe'>;
+  close: ResidentPet['close'];
+  interaction: ResidentPetInteraction & Pick<ResidentPet['dispatch'], 'getQueueSnapshot'>;
+};
 
-export async function createStudioPetHost({ resolveInvocationContext, ...options }: StudioPetOptions) {
+export async function createStudioPetHost({ resolveInvocationContext, ...options }: StudioPetOptions): Promise<StudioPetHost> {
   const { petId } = options;
   const dispatchExecution = new DispatchExecutionProjection();
   const dispatchLifecycleListeners = new Set<(event: PetDispatchLifecycleEvent) => void>();
@@ -36,8 +42,8 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
     }
   };
   let activeReview: { sessionId: string; scope: PetInvocationScope; requestId: string } | undefined;
-  const review: ResidentHooks['review'] = target => {
-    const observer = attributeReviewDispatch(petId, target, publishDispatchLifecycle);
+  const observeReview = (target: ReviewTarget, dispatchId?: string) => {
+    const observer = attributeReviewDispatch(petId, target, publishDispatchLifecycle, dispatchId);
     if (!observer || !target.continuation?.scope) return observer;
     const scope = copyPetInvocationScope(target.continuation.scope as PetInvocationScope);
     const { sessionId, requestId } = target;
@@ -49,7 +55,8 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
       },
     } satisfies TurnObserver;
   };
-  const runtime = await createResidentPetRuntime({ ...options, hooks: { isolate: withoutPetInvocationContext, review } });
+  const runtime = await createResidentPetRuntime({ ...options, hooks: { isolate: withoutPetInvocationContext, review: observeReview } });
+  const { review: resume, ...sessions } = createResidentPetSessions(runtime);
   const work = createResidentWork(runtime);
   const { coordinator, close } = work;
   const queue = new DispatchQueue(coordinator);
@@ -57,7 +64,7 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
 
   async function submit(
     { request, attachments, dispatchId: suppliedDispatchId, scope: suppliedScope, origin: suppliedOrigin,
-      sourceMessageId, session: suppliedSession, delivery, signal }: PetDispatchRequest,
+      sourceMessageId, session: suppliedSession, delivery, signal }: Omit<PetWorkDispatch, 'kind'>,
     replacement?: Parameters<Supersede>[1],
   ): ReturnType<Supersede> {
     let wait;
@@ -150,14 +157,20 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
       dispatchLifecycleListeners.add(listener);
       return () => dispatchLifecycleListeners.delete(listener);
     },
-    dispatch: async request => { await submit(request); },
+    async dispatch(command) {
+      if (command.kind === 'review') {
+        const { sessionId, answer, dispatchId } = command;
+        return resume(sessionId, answer, { requireObserver: target => observeReview(target, dispatchId) });
+      }
+      await submit(command);
+    },
     stop: dispatchId => queue.stop(dispatchId),
     supersede: (request, options) => submit(request, { ...options, pendingDispatchIds: [...options.pendingDispatchIds] }),
   };
 
   const interaction = createResidentPetInteraction(runtime);
   return {
-    runtime, resident: { dispatch, close }, sessions: createResidentPetSessions(runtime), close,
+    runtime, resident: { dispatch, close }, sessions, close,
     interaction: { ...interaction, getQueueSnapshot: dispatch.getQueueSnapshot },
   };
 }

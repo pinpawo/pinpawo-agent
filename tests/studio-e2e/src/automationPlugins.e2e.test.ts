@@ -49,7 +49,7 @@ test('Scheduler and Trigger contribute independent durable APIs through HTTP', a
       }),
       onQueueChange: () => () => undefined,
       onDispatchLifecycle: () => () => undefined,
-      dispatch: async ({ request }) => { received.push(taskBody(request)); },
+      dispatch: async command => { assert.ok(command.kind === 'work'); const { request } = command; received.push(taskBody(request)); },
     },
   };
   const { channelId, channel } = await seedChannel(t, ['worker']);
@@ -203,7 +203,7 @@ test('GitHub webhook Trigger verifies signatures, filters event action, and dedu
       }),
       onQueueChange: () => () => undefined,
       onDispatchLifecycle: () => () => undefined,
-      dispatch: async ({ request }) => { received.push(taskBody(request)); },
+      dispatch: async command => { assert.ok(command.kind === 'work'); const { request } = command; received.push(taskBody(request)); },
     },
   };
   const githubSecret = 'github-webhook-secret-at-least-16-characters';

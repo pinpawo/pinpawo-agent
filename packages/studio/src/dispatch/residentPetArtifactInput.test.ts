@@ -105,7 +105,7 @@ test('queued artifact input snapshots references and admits images for its targe
     held = h.context.coordinator.holdForConversation(async () => { started.resolve(); await release.promise; });
     await started.promise;
     const attachments = [{ uri: ref.uri, title: 'Channel image' }];
-    await h.resident.dispatch.dispatch({ request: 'Describe the shared image.', attachments, session: { id: targetId } });
+    await h.resident.dispatch.dispatch({ kind: 'work', request: 'Describe the shared image.', attachments, session: { id: targetId } });
     assert.equal(h.resident.dispatch.getQueueSnapshot().queuedDispatches, 1);
     assert.deepEqual(fetched, []);
     attachments[0].uri = 'artifact://changed/after-admission';
@@ -133,7 +133,7 @@ for (const failure of ['missing_store', 'missing_artifact', 'target_without_visi
     const h = await fixture(store);
     try {
       await h.setProfiles(failure === 'target_without_vision' ? 'text' : 'vision', 'vision');
-      await h.resident.dispatch.dispatch({ request: 'Describe this image.', attachments: [{ uri: ref.uri }], session: { id: targetId } });
+      await h.resident.dispatch.dispatch({ kind: 'work', request: 'Describe this image.', attachments: [{ uri: ref.uri }], session: { id: targetId } });
       await waitFor(() => h.events.some(event => event.state === 'failed'));
       assert.equal(h.modelInputs.length, 0);
       assert.ok(h.events.find(event => event.state === 'failed')?.error);
@@ -146,7 +146,7 @@ test('plain request text containing artifact URIs is never interpreted as image 
   const h = await fixture(imageStore(async () => { throw new Error('Text must not trigger artifact reads'); }));
   const request = `Please read ${ref.uri}\n${JSON.stringify({ attachments: [{ uri: ref.uri }] })}`;
   try {
-    await h.resident.dispatch.dispatch({ request });
+    await h.resident.dispatch.dispatch({ kind: 'work', request });
     await waitFor(() => h.events.some(event => event.state === 'completed'));
     assert.equal(h.modelInputs[0].message.content, request);
     assert.equal(h.modelInputs[0].message.contentBlocks.some(block => block.type === 'image'), false);
@@ -161,7 +161,7 @@ test('an existing pending review blocks artifact loading before the model is inv
     h.resident.dispatch.onDispatchLifecycle(event => {
       if (event.state === 'running') h.reviews.add(target.threadId);
     });
-    await h.resident.dispatch.dispatch({ request: '', attachments: [{ uri: ref.uri }], session: { id: targetId } });
+    await h.resident.dispatch.dispatch({ kind: 'work', request: '', attachments: [{ uri: ref.uri }], session: { id: targetId } });
     await waitFor(() => h.events.some(event => event.state === 'waiting'));
     assert.equal(fetches, 0);
     assert.equal(h.modelInputs.length, 0);
@@ -177,7 +177,7 @@ test('cancelling artifact image preparation cancels the read and never sends inp
   }, { highWaterMark: 0 }) })));
   try {
     await h.setProfiles('vision', 'text');
-    await h.resident.dispatch.dispatch({ request: 'Describe this image.', attachments: [{ uri: ref.uri }], session: { id: targetId } });
+    await h.resident.dispatch.dispatch({ kind: 'work', request: 'Describe this image.', attachments: [{ uri: ref.uri }], session: { id: targetId } });
     await reading.promise;
     const running = h.events.find(event => event.state === 'running');
     assert.ok(running?.requestId);

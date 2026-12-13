@@ -259,6 +259,7 @@ test('scoped context providers resolve from the snapshotted target and do not ch
     assert.deepEqual(targets, [{ petId: 'worker', request: 'work', sessionId: 'worker:00000001', scope: { namespace: 'channel', id: 'a' } }]);
     assert.deepEqual(seen[0]?.scope, { namespace: 'channel', id: 'a' });
     assert.deepEqual(seen[0]?.origin, { namespace: 'channel', id: 'source-a' });
+    assert.equal(seen[0]?.sourceMessageId, 'source-a');
     assert.deepEqual(seen[0]?.session, { id: 'worker:00000001', create: true });
     assert.deepEqual(seen[0]?.attachments, [{ uri: 'artifact://workspace/session/image.png', title: 'Original image' }]);
     const retried = await studio.dispatch({ petId: 'worker', request: 'ignored', idempotencyKey: 'key-a' });
@@ -269,11 +270,17 @@ test('scoped context providers resolve from the snapshotted target and do not ch
     await studio.dispatch({ petId: 'worker', request: 'next', scope: { namespace: 'channel', id: 'a' }, session: { id: 'worker:00000001' } });
     assert.equal(resolves, 2, 'a new scoped invocation resolves context');
     assert.equal(Object.hasOwn(seen[1]!, 'systemPromptSections'), false);
+    assert.equal(Object.hasOwn(seen[1]!, 'sourceMessageId'), false);
     await studio.dispatch({ petId: 'worker', request: 'ordinary artifact://workspace/text.png', session: { id: 'worker:00000001' },
-      metadata: { attachments: [{ uri: 'artifact://workspace/metadata.png' }] } });
+      metadata: { sourceMessageId: 'untrusted', attachments: [{ uri: 'artifact://workspace/metadata.png' }] } });
     assert.equal(resolves, 2, 'an unscoped invocation does not resolve Plugin context');
     assert.equal(Object.hasOwn(seen[2]!, 'systemPromptSections'), false);
+    assert.equal(Object.hasOwn(seen[2]!, 'sourceMessageId'), false);
     assert.equal(Object.hasOwn(seen[2]!, 'attachments'), false, 'metadata and request text do not become attachments');
+    const other = { namespace: 'other', id: 'source' };
+    await studio.dispatch({ petId: 'worker', request: 'other work', scope: { namespace: 'other', id: 'a' }, origin: other });
+    assert.deepEqual(seen[3]?.origin, other);
+    assert.equal(Object.hasOwn(seen[3]!, 'sourceMessageId'), false);
   } finally {
     await studio.shutdown();
   }

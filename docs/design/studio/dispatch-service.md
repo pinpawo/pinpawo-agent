@@ -13,3 +13,13 @@ An asynchronous readiness check is not a reservation of its candidate. The coord
 Studio and TUI submit Review answers through the same resident coordinator entry point. An answer reserves the Pet execution gate from admission through settlement, but never enters the Dispatch FIFO. A concurrent answer is refused, not queued. Session and model listings are observations; they do not hold the execution gate or write the Session registry. The Session still checks the target interrupt and uses its existing checkpoint to resume the same run. The coordinator does not decide how to answer, and queue Stop behavior is unchanged. The Host resolves the Session once, then uses that Session to read, validate, and resume the current interrupt through LangGraph, not from the client Session snapshot. The ordinary TUI targets its active Session; the Studio endpoint targets the Session named in the request and does not change TUI selection. The HTTP receipt says the targeted interrupt was current; the Session stream reports whether the answer was valid and applied. The Host execution layer settles the run. A waiting result carries the current interrupt explicitly, and Dispatch records that result without reconstructing it from events or rereading the graph. Session events notify observers; they are not an input to settlement.
 
 An answer to an interrupt left by a dispatched turn gets its own Dispatch ID and references the dispatch that left that interrupt. If resume fails and the same interrupt is still pending, the answer dispatch reports failure without taking ownership of the original interrupt. A successful continuation that suspends on a new interrupt leaves a new waiting Dispatch. A Session status is only as current as the Session read; the answer's outcome does not substitute for it.
+
+### Source attribution boundary
+
+Studio interprets a Channel origin and supplies the original message ID at the
+in-process Dispatch boundary. This ID is for attribution across review answers,
+not an approval input. Host preserves it as opaque metadata and checks it
+matches the submitted origin; it does not interpret the Channel namespace
+during execution or when reading a suspended Dispatch. The public Studio wire
+request cannot set the message ID. This does not change which Session is
+resumed, who may approve, or where a result is delivered.

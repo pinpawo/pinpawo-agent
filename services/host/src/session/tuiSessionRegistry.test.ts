@@ -195,6 +195,11 @@ test('tui session registry persists a suspended dispatch across restart and summ
   assert.deepEqual(legacy, legacyPending);
   assert.equal(Object.hasOwn(legacy!, 'hint'), false);
 
+  const attributed = { ...pendingDispatch, scope: { namespace: 'other', id: 'one' }, sourceMessageId: 'source' };
+  setTuiSessionPendingDispatch(state, session.id, attributed);
+  saveTuiSessionState(state, filePath);
+  assert.deepEqual(loadTuiSessionState(filePath).sessions[session.id]?.pendingDispatch, attributed);
+
   setTuiSessionPendingDispatch(state, session.id, null);
   saveTuiSessionState(state, filePath);
   assert.equal('pendingDispatch' in loadTuiSessionState(filePath).sessions[session.id]!, false);

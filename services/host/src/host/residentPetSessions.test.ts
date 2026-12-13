@@ -135,7 +135,7 @@ test('an exact session is read, followed and reviewed without changing the activ
     const dispatchTarget = { scope, sessionId: target };
     await host.resident.dispatch.dispatch({
       request: 'work in B', dispatchId: 'd-1', session: { id: target, create: true }, scope,
-      origin: { namespace: 'channel', id: 'original-message' },
+      origin: { namespace: 'channel', id: 'original-message' }, sourceMessageId: 'original-message',
     });
     await waitFor(() => lifecycle.some((event) => event.state === 'waiting'), 'B did not wait for review');
 
@@ -189,6 +189,25 @@ test('an exact session is read, followed and reviewed without changing the activ
   } finally {
     await host.close();
   }
+});
+
+test('the Host does not infer review attribution from an origin namespace', async (t) => {
+  const { host, lifecycle } = await createWaitingHost();
+  t.after(() => host.close());
+  const sessionId = 'pet:0000000b';
+  const input = {
+    request: 'review', dispatchId: 'original', session: { id: sessionId, create: true },
+    scope: { namespace: 'channel', id: 'one' }, origin: { namespace: 'channel', id: 'source' },
+  };
+  await assert.rejects(host.resident.dispatch.dispatch({ ...input, sourceMessageId: 'different' }), /origin/);
+  await host.resident.dispatch.dispatch(input);
+  await waitFor(() => lifecycle.some(event => event.state === 'waiting'), 'dispatch did not suspend');
+  await host.sessions.review(sessionId, approve('answer'));
+  await waitFor(() => lifecycle.some(event => event.state === 'completed'), 'review did not complete');
+  const answer = lifecycle.find(event => event.state === 'completed')!;
+  assert.equal(answer.resumesDispatchId, input.dispatchId);
+  assert.equal(answer.origin, undefined);
+  assert.equal(answer.sourceMessageId, undefined);
 });
 
 test('review receipt uses one native read and a provider timeout stays failed in both surfaces', async (t) => {

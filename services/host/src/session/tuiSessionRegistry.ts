@@ -366,7 +366,7 @@ function readPendingDispatch(value: unknown): TuiSessionPendingDispatch | null {
     || (scope && (!namespace || !scopeId))) {
     return null;
   }
-  const sourceMessageId = namespace === 'channel' ? readString(record.sourceMessageId) : null;
+  const sourceMessageId = scope ? readString(record.sourceMessageId) : null;
   let invocationContext;
   try {
     invocationContext = snapshotInvocationContext({

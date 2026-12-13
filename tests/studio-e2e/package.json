@@ -9,6 +9,7 @@
     "test:scenarios": "node --import ../support/isolateSessions.mjs --import tsx/esm --test src/scenarios/*.test.ts",
     "scenario:live": "node --import ../support/isolateSessions.mjs --import tsx/esm scripts/petHeadTimelineLive.ts",
     "scenario:roundtable": "node --import ../support/isolateSessions.mjs --import tsx/esm --test src/scenarios/philosophyRoundtable.test.ts",
+    "eval:head-stop": "node --import tsx/esm scripts/headStopDecisionEval.ts",
     "eval:head": "node --import tsx/esm scripts/headDecisionEval.ts"
   },
   "devDependencies": {

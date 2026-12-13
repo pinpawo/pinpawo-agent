@@ -14,7 +14,7 @@ import {
   ChannelAccessError, createChannelPlugin, type ChannelMessage,
 } from '@pinpawo-plugin/channel';
 import { readChannelTestTask } from '../../support/channelDispatchInput';
-import { createChannelWithPets, createStudioWithPets } from '../../../tests/support/livePets';
+import { createChannelWithPets, createStudioWithPets, type LivePet } from '../../../tests/support/livePets';
 import { createInvocationContextBridge } from './invocationContextBridge';
 
 /** The local Host token's Studio client, as a Channel member. */
@@ -29,12 +29,12 @@ async function waitFor(done: () => boolean | Promise<boolean>) {
 }
 
 type Dispatched = { request: string; session?: { id: string; create?: boolean }; scope?: PetInvocationScope };
-const fakePet = (petId: string, dispatched: Dispatched[]) => ({
+const fakePet = (petId: string, dispatched: Dispatched[]): LivePet => ({
   registration: { petId, name: petId[0]!.toUpperCase() + petId.slice(1) }, dispatch: {
     readExecution: () => ({ queued: [], recent: [] }),
     getQueueSnapshot: () => ({ state: 'open' as const, activeOperation: null, queuedConversations: 0, queuedDispatches: 0 }),
     onQueueChange: () => () => {}, onDispatchLifecycle: () => () => {},
-    dispatch: async (input: Dispatched) => { dispatched.push(input); },
+    dispatch: async input => { assert.ok(input.kind === 'work'); dispatched.push(input); },
   },
 });
 

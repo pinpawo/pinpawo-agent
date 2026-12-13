@@ -214,7 +214,7 @@ test('a failed explicit run retains its reserved session for a retry', async () 
       readExecution: () => ({ queued: [], recent: [] }),
       getQueueSnapshot: () => ({ state: 'open', activeOperation: null, queuedConversations: 0, queuedDispatches: 0 }),
       onQueueChange: () => () => {}, onDispatchLifecycle: () => () => {},
-      dispatch: async input => { targets.push(input.session!.id); if (fail) throw Error('registration unavailable'); },
+      dispatch: async input => { assert.ok(input.kind === 'work'); targets.push(input.session!.id); if (fail) throw Error('registration unavailable'); },
     },
   }] });
   try {

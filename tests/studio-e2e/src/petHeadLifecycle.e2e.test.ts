@@ -42,7 +42,7 @@ test('real Channel events follow Pet close, reopen and remove without replay or 
         readExecution: () => ({ queued: [], recent: [] }),
         getQueueSnapshot: () => ({ state: 'open', activeOperation: null, queuedConversations: 0, queuedDispatches: 0 }),
         onQueueChange: () => () => {}, onDispatchLifecycle: () => () => {},
-        dispatch: async request => { dispatched.push(request); },
+        dispatch: async request => { assert.ok(request.kind === 'work'); dispatched.push(request); },
       }, close: async () => {},
     }),
     subscribePetTimeline: ({ registration, runtime }, signal) => {
@@ -142,7 +142,7 @@ test('response and work both use Host admission without Head final text and pres
         readExecution: () => ({ queued: [], recent: [] }),
         getQueueSnapshot: () => ({ state: 'open', activeOperation: null, queuedConversations: 0, queuedDispatches: 0 }),
         onQueueChange: () => () => {}, onDispatchLifecycle: () => () => {},
-        dispatch: async request => { dispatched.push(request); },
+        dispatch: async request => { assert.ok(request.kind === 'work'); dispatched.push(request); },
       }, close: async () => {},
     }),
     subscribePetTimeline: ({ registration, runtime }, signal) => {

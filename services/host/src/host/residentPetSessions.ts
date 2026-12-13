@@ -25,7 +25,7 @@ function readSessionNotFound(error: unknown, sessionId: string): unknown {
  * holds no interactive connection and never touches the active selection, so
  * a TUI attached to session A is unaffected by anyone reading session B. A
  * review answer runs through the same admission, checkpoint validation and
- * dispatch continuation as one from the TUI, bound to the addressed session's
+ * resume pipeline as one from the TUI, bound to the addressed session's
  * own thread.
  */
 export function createResidentPetSessions(runtime: ResidentPetRuntime): PetSessionPort {

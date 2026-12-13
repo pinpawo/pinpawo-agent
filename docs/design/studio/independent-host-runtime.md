@@ -26,9 +26,10 @@ host 公共 surface ← @pinpawo/studio ← concrete Plugins
                   application composition root
 ```
 
-`host-runtime` 分开提供 resident 与 interaction builder，组合成 ResidentPetHost。
-Studio Host 外层管理资源，Studio core 只持有 PetDispatchPort；不构造 Agent Session、
-不读取 checkpoint、不构造 LangGraph command。TUI 连接 Host 的 Pet listener。
+`pinpawo/host-runtime` 提供 Session、interaction、工作准入与执行。Studio 的
+`createStudioPetHost` 在同一个 runtime 上装配 [Dispatch](dispatch-service.md)；
+它持有归属、队列策略和生命周期，不读取 checkpoint、不构造 LangGraph command。
+TUI 连接 Host 的 Pet listener，不依赖 Studio。
 
 Plugin 按配置名由外部 StudioPluginResolver 解析；core 不 import、扫描或安装具体 Plugin。
 Plugin 可提供 Toolkit definitions，Host 与其他来源合成 inventory，Capability 按 uses

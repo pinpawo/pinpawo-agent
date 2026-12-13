@@ -1,7 +1,7 @@
-import type { CreateResidentPetHostOptions } from '../../../services/host/src/host/runtimeContext';
+import type { StudioPetOptions } from '../../../packages/studio/src/dispatch/studioPetHost';
 import type { StudioContextProvider } from '../../../packages/studio/src/studioContract';
 
-type Resolver = NonNullable<CreateResidentPetHostOptions['resolveInvocationContext']>;
+type Resolver = NonNullable<StudioPetOptions['resolveInvocationContext']>;
 
 /** Connect prebuilt test Hosts to the owning Studio's live provider registry. */
 export function createInvocationContextBridge() {

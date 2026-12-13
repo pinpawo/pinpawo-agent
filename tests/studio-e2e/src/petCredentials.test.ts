@@ -10,7 +10,8 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { defineInstructionDocument } from '@pinpawo/pet-agent';
 import type { AgentServerMessage } from '@pinpawo/agent-session';
-import { buildHostRuntimeConfig, createResidentPetHost, FileSaver } from '../../../services/host/src/hostRuntime';
+import { buildHostRuntimeConfig, FileSaver } from '../../../services/host/src/hostRuntime';
+import { createStudioPetHost } from '../../../packages/studio/src/dispatch/studioPetHost';
 import { prepareStudio } from '../../../packages/studio/src/createStudio';
 import { HostGraphService, type InterruptResume } from '../../../services/host/src/agent/agentGraphService';
 import type { AgentChannelSetup } from '../../../services/host/src/agent/agentChannel';
@@ -134,7 +135,7 @@ test('real graph review/resume injects the running Pet\'s credential only at She
       threads.add(setup.input.threadId!);
       return { ...setup, graphConfig: { ...setup.graphConfig, models: { act: supervisor, answer: entry, subagent } } };
     };
-    const host = await createResidentPetHost({
+    const host = await createStudioPetHost({
       petId: 'credential-pet', petName: 'Credential Pet', runtimeConfig,
       modelProfiles: createTestModelProfiles(), toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
       capabilities: [{ name: 'general', description: 'Credential check.', uses: ['shell'],

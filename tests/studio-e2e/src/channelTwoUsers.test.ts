@@ -8,7 +8,8 @@ import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
 
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
 import { createStudioHttpPlugin } from '@pinpawo-plugin/studio-http';
-import { buildHostRuntimeConfig, createResidentPetHost, FileSaver } from 'pinpawo/host-runtime';
+import { buildHostRuntimeConfig, FileSaver } from 'pinpawo/host-runtime';
+import { createStudioPetHost } from '../../../packages/studio/src/dispatch/studioPetHost';
 import { readChannelTestInput, type ChannelTestInput } from '../../support/channelDispatchInput';
 import { parseStudioOperatorArgs, runStudioOperator } from '../../../packages/studio/src/studioOperatorCli';
 import { createTestModelProfiles } from '../../../services/host/src/testing/modelProfiles';
@@ -33,7 +34,7 @@ test('two users with their own keys share a Channel with two Pets over HTTP and 
   const contextBridge = createInvocationContextBridge();
   const channel = createChannelPlugin();
   const http = createStudioHttpPlugin({ port: 0, authToken: LOCAL_TOKEN });
-  const hosts: Awaited<ReturnType<typeof createResidentPetHost>>[] = [];
+  const hosts: Awaited<ReturnType<typeof createStudioPetHost>>[] = [];
   const inputs: Array<{ petId: string; input: ChannelTestInput }> = [];
   const pets = [{ petId: 'alpha', name: 'Alpha', definitionId: 'alpha' }, { petId: 'beta', name: 'Beta', definitionId: 'beta' }];
   for (const { petId, name } of pets) {
@@ -48,7 +49,7 @@ test('two users with their own keys share a Channel with two Pets over HTTP and 
       return { messages: [new AIMessage(`[@${label}](participant:${participantId}) ${name} heard ${label}: ${input.body}`)] };
     }).addEdge(START, 'reply').addEdge('reply', END).compile({ checkpointer });
     const graphConfig = (setup: AgentChannelSetup) => ({ configurable: { thread_id: setup.input.threadId } });
-    hosts.push(await createResidentPetHost({ petId, petName: name, runtimeConfig: config,
+    hosts.push(await createStudioPetHost({ petId, petName: name, runtimeConfig: config,
       resolveInvocationContext: contextBridge.resolveInvocationContext,
       modelProfiles: createTestModelProfiles(), toolAuthorizationMode: 'full_access', autoAuthorizationSafetyLevel: 'strict',
       capabilities: [], toolkitInventory: new HostToolkitInventoryStore(), checkpointer, sessionStatePath: config.tuiSessionPath,

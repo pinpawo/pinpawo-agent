@@ -1,3 +1,4 @@
+import { createStudioPetHost } from './studioPetHost';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -5,16 +6,15 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { buildReviewSpec } from '@pinpawo/pet-agent';
 import type { AgentServerMessage } from '@pinpawo/agent-session';
-import type { AgentSessionTurnOptions, AgentSessionTurnResult } from '../agent/chatSessionAdapter';
-import { createResidentPetRuntime, type CreateResidentPetRuntimeOptions } from '../residentPetHost';
-import { buildHostRuntimeConfig } from '../config/runtimeConfig';
-import { createTestModelProfiles } from '../testing/modelProfiles';
-import { HostToolkitInventoryStore } from '../toolkits/toolkitInventory';
-import { FileSaver } from '../fileSaver';
-import { createResidentPet } from './residentPetDispatch';
-import { createResidentPetInteraction } from './residentPetInteraction';
-import { createResidentPetSessions } from './residentPetSessions';
-import { readResidentPetRuntimeContext } from './runtimeContext';
+import type { AgentSessionTurnOptions, AgentSessionTurnResult } from '../../../../services/host/src/agent/chatSessionAdapter';
+import { type StudioPetOptions } from './studioPetHost';
+import { buildHostRuntimeConfig } from '../../../../services/host/src/config/runtimeConfig';
+import { createTestModelProfiles } from '../../../../services/host/src/testing/modelProfiles';
+import { HostToolkitInventoryStore } from '../../../../services/host/src/toolkits/toolkitInventory';
+import { FileSaver } from '../../../../services/host/src/fileSaver';
+import { createResidentPetInteraction } from '../../../../services/host/src/host/residentPetInteraction';
+import { createResidentPetSessions } from '../../../../services/host/src/host/residentPetSessions';
+import { readResidentPetRuntimeContext } from '../../../../services/host/src/host/runtimeContext';
 import { readPetInvocationContext } from './petInvocationContext';
 import { PetDispatchRefusedError, type PetDispatchLifecycleEvent } from './contracts';
 
@@ -122,7 +122,7 @@ test('idle-only dispatch cannot use readiness read across a conversation that al
 test('idle-only dispatch refuses the bound session waiting for review even while the interactive session is idle', async () => {
   const h = await fixture(async turn => reply(turn, 'done'));
   try {
-    const session = h.context.sessions.ensureDispatchSession('worker', sessionId, true);
+    const session = h.context.sessions.ensureSession('worker', sessionId, true);
     assert.notEqual(h.context.sessions.getActiveSession('worker').id, session.id);
     h.reviews.set(session.threadId, buildReviewSpec({ id: 'approval',
       view: { kind: 'plain', body: 'Approve this operation?' },
@@ -155,7 +155,7 @@ async function fixture(run: (turn: AgentSessionTurnOptions) => Promise<AgentSess
   beforeContextLoad?: () => Promise<void>;
   beforeReadState?: (threadId: string) => Promise<void>;
   beforeSettleAbort?: (threadId: string) => Promise<void>;
-  resolveInvocationContext?: CreateResidentPetRuntimeOptions['resolveInvocationContext'];
+  resolveInvocationContext?: StudioPetOptions['resolveInvocationContext'];
 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'pet-incoming-'));
   const runtimeConfig = buildHostRuntimeConfig(directory);
@@ -163,7 +163,7 @@ async function fixture(run: (turn: AgentSessionTurnOptions) => Promise<AgentSess
   const pending = (threadId: string) => reviews.has(threadId) ? {
     interruptId: 'review-interrupt', payload: { kind: 'human_review' as const, reviews: [reviews.get(threadId)!] },
   } : null;
-  const runtime = await createResidentPetRuntime({
+  const { runtime, resident } = await createStudioPetHost({
     petId: 'worker', petName: 'Worker', runtimeConfig,
     modelProfiles: createTestModelProfiles(), capabilities: [],
     toolkitInventory: new HostToolkitInventoryStore(),
@@ -184,7 +184,6 @@ async function fixture(run: (turn: AgentSessionTurnOptions) => Promise<AgentSess
     } as never,
     runAgentTurn: run,
   });
-  const resident = createResidentPet(runtime);
   const context = readResidentPetRuntimeContext(runtime);
   const events: PetDispatchLifecycleEvent[] = [];
   resident.dispatch.onDispatchLifecycle(event => events.push(event));
@@ -304,7 +303,7 @@ test('immediate input during review settlement cannot cancel a later human appro
     await waitFor(() => resumed);
     assert.equal(resumed, true, 'the incoming input must not leave a cancellation flag for the review resume');
     await waitFor(() => h.events.some(event => event.dispatchId === 'next' && event.state === 'completed'));
-    assert.equal(h.context.sessions.getSession('worker', sessionId)?.pendingDispatch, undefined);
+    assert.equal(h.context.sessions.getSession('worker', sessionId)?.continuation, undefined);
     const answer = h.events.find(event => event.resumesDispatchId === 'first' && event.state === 'completed');
     assert.ok(answer && answer.dispatchId !== 'first');
     assert.deepEqual(h.events.filter(event => event.state === 'message').map(event => event.dispatchId), [answer.dispatchId, 'next']);
@@ -414,7 +413,7 @@ test('an immediate interruption that races with native review preserves approval
     await waitFor(() => h.events.some(event => event.dispatchId === 'first' && event.state === 'waiting'));
     assert.equal(resumed, false);
     assert.equal(h.resident.dispatch.getQueueSnapshot().queuedDispatches, 1);
-    assert.equal(h.context.sessions.getSession('worker', sessionId)?.pendingDispatch?.interruptId, 'review-interrupt');
+    assert.equal(h.context.sessions.getSession('worker', sessionId)?.continuation?.interruptId, 'review-interrupt');
     assert.ok(!h.events.some(event => event.dispatchId === 'next' && event.state === 'running'));
     await waitFor(() => h.context.activeRuns.read() === null);
     await h.sessions.review(sessionId, { requestId: 'human-approval', interruptId: 'review-interrupt',
@@ -429,7 +428,7 @@ test('an immediate interruption that races with native review preserves approval
     assert.equal(h.resident.dispatch.getQueueSnapshot().activeDispatch, undefined, 'review answer does not enter FIFO');
     resumeBoundary.resolve();
     await waitFor(() => h.events.some(event => event.dispatchId === 'next' && event.state === 'completed'));
-    assert.equal(h.context.sessions.getSession('worker', sessionId)?.pendingDispatch, undefined);
+    assert.equal(h.context.sessions.getSession('worker', sessionId)?.continuation, undefined);
     const answer = h.events.find(event => event.resumesDispatchId === 'first' && event.state === 'completed');
     assert.ok(answer && answer.dispatchId !== 'first');
     assert.deepEqual(h.events.filter(event => event.state === 'message').map(event => event.dispatchId), [answer.dispatchId, 'next']);
@@ -886,7 +885,7 @@ test('stop cannot settle a bound dispatch with the open TUI Session checkpoint',
   try {
     const service = h.resident.dispatch;
     const tui = h.context.sessions.getActiveSession('worker');
-    const bound = h.context.sessions.ensureDispatchSession('worker', sessionId, true);
+    const bound = h.context.sessions.ensureSession('worker', sessionId, true);
     assert.notEqual(bound.threadId, tui.threadId);
     await service.dispatch({ ...target, request: 'A', dispatchId: 'a' });
     await started.promise;
@@ -917,7 +916,7 @@ test('stop cannot settle a bound dispatch with the open TUI Session checkpoint',
     await waitFor(() => h.events.some(event => event.dispatchId === 'c' && event.state === 'completed'));
     assert.deepEqual(turns, ['A', 'C']);
     assert.ok(reads.every(threadId => threadId === bound.threadId));
-    assert.equal(h.context.sessions.getSession('worker', sessionId)?.pendingDispatch?.dispatchId, 'a');
+    assert.equal(h.context.sessions.getSession('worker', sessionId)?.continuation?.dispatchId, 'a');
     assert.deepEqual(h.events.filter(event => event.dispatchId === 'a').map(event => event.state),
       ['queued', 'running', 'waiting']);
     assert.deepEqual(service.getQueueSnapshot().entries?.map(entry => entry.dispatchId), ['b']);
@@ -947,7 +946,7 @@ for (const failFirstRead of [false, true]) {
     } });
     try {
       const dispatch = h.resident.dispatch;
-      const persist = t.mock.method(h.context.sessions, 'setPendingDispatch', () => {
+      const persist = t.mock.method(h.context.sessions, 'setContinuation', () => {
         throw new Error('review link write failed');
       });
       await dispatch.dispatch({ ...target, request: 'stop me', dispatchId: 'stopped' });
@@ -1111,7 +1110,7 @@ test('a standalone stop that settles into review keeps same-Session work waiting
     assert.deepEqual(turns, ['A', 'C']);
     assert.deepEqual(service.getQueueSnapshot().entries?.map(entry => entry.dispatchId), ['b']);
     assert.ok(h.events.some(event => event.dispatchId === 'a' && event.state === 'waiting'));
-    assert.equal(h.context.sessions.getSession('worker', sessionId)?.pendingDispatch?.dispatchId, 'a');
+    assert.equal(h.context.sessions.getSession('worker', sessionId)?.continuation?.dispatchId, 'a');
   } finally { release.resolve(); await h.close(); }
 });
 

@@ -1,12 +1,8 @@
 import {
   ResidentPetOperationCancelledError,
-  PetDispatchRefusedError,
   PetSessionReviewRefusedError,
-  type PetDispatchQueueSnapshot,
-  type PetDispatchQueueEntry,
-  type PetDispatchTarget,
-  type PetDispatchSettledState,
-  type PetDispatchState,
+  type GateSnapshot,
+  type GateState,
   type QueuedOperation,
   type ResidentPetCoordinatorOptions,
 } from './contracts';
@@ -17,30 +13,28 @@ function defaultLogError(message: string, error: unknown): void {
   console.error(message, error instanceof Error ? error.message : error);
 }
 
-/** One non-preemptive graph admission point shared by conversation and dispatch. */
+/** One non-preemptive graph admission point shared by conversation and work. */
 export class ResidentPetCoordinator {
-  private readonly dispatchQueue: QueuedOperation[] = [];
-  // Retain admitted IDs for the lifetime of this resident, including settled entries.
-  private readonly admittedDispatchIds = new Set<string>();
+  private readonly workQueue: QueuedOperation[] = [];
   /** Conversations currently holding the gate busy; they never enter a queue. */
   private conversations = 0;
   private reviewAnswer: Promise<void> | undefined;
   private readonly conversationHolds = new Set<Promise<void>>();
-  private readonly listeners = new Set<(state: PetDispatchState) => void>();
-  private readonly queueListeners = new Set<(snapshot: PetDispatchQueueSnapshot) => void>();
+  private readonly listeners = new Set<(state: GateState) => void>();
+  private readonly queueListeners = new Set<(snapshot: GateSnapshot) => void>();
   private readonly readSettledState: ResidentPetCoordinatorOptions['readSettledState'];
   private readonly hasActiveRun: NonNullable<ResidentPetCoordinatorOptions['hasActiveRun']>;
   private readonly logError: NonNullable<ResidentPetCoordinatorOptions['logError']>;
-  private state: PetDispatchState;
+  private state: GateState;
   private active: Promise<void> | null = null;
-  private activeOperation: PetDispatchQueueSnapshot['activeOperation'] = null;
+  private activeOperation: GateSnapshot['activeOperation'] = null;
   private activeEntry: QueuedOperation | undefined;
-  private refreshing: Promise<PetDispatchState> | null = null;
+  private refreshing: Promise<GateState> | null = null;
   private closing = false;
   private stopping: { entry: QueuedOperation; release: AbortController; waiters: number; confirmed?: boolean } | undefined;
   /** Admission/refresh changes observed while an asynchronous scan owns the slot. */
   private schedulingVersion = 0;
-  private preferredDispatch: QueuedOperation | undefined;
+  private preferredWork: QueuedOperation | undefined;
 
   constructor(options: ResidentPetCoordinatorOptions) {
     this.state = options.initialState ?? 'open';
@@ -49,70 +43,46 @@ export class ResidentPetCoordinator {
     this.logError = options.logError ?? defaultLogError;
   }
 
-  getState(): PetDispatchState {
+  getState(): GateState {
     return this.state;
   }
 
-  getQueueSnapshot(): PetDispatchQueueSnapshot {
-    const activeDispatch = this.activeEntry?.observation;
+  get selectedToken(): object | undefined {
+    return this.activeEntry?.token;
+  }
+
+  getQueueSnapshot(): GateSnapshot {
+    const activeWork = this.activeEntry?.token;
     return {
       state: this.state,
       activeOperation: this.activeOperation,
-      // Conversations hold the gate but never queue, so this is the count of
-      // conversations currently holding it. Kept because StudioDispatchQueue
-      // publishes the field.
       queuedConversations: this.conversations,
-      queuedDispatches: this.dispatchQueue.length,
-      ...(this.dispatchQueue.some(entry => entry.observation) ? {
-        entries: this.dispatchQueue.flatMap(entry => entry.observation ? [structuredClone(entry.observation)] : []),
+      queuedWork: this.workQueue.length,
+      ...(this.workQueue.some(entry => entry.token) ? {
+        entries: this.workQueue.flatMap(entry => entry.token ? [entry.token] : []),
       } : {}),
-      ...(activeDispatch ? { activeDispatch: structuredClone(activeDispatch) } : {}),
+      ...(activeWork ? { activeWork } : {}),
     };
   }
 
-  get selectedDispatchId(): string | undefined {
-    return this.activeEntry?.observation?.dispatchId;
-  }
-
-  onStateChange(listener: (state: PetDispatchState) => void): () => void {
+  onStateChange(listener: (state: GateState) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
-  onQueueChange(listener: (snapshot: PetDispatchQueueSnapshot) => void): () => void {
+  onQueueChange(listener: (snapshot: GateSnapshot) => void): () => void {
     this.queueListeners.add(listener);
     return () => this.queueListeners.delete(listener);
   }
 
-  /** Select, but do not consume, the next input for an executing scoped turn. */
-  prioritizePendingDispatch(target: PetDispatchTarget): boolean {
+  prioritize(token: object): boolean {
     if (this.stopping || this.closing) return false;
-    const matching = this.dispatchQueue.find(({ observation }) => observation
-      && observation.sessionId === target.sessionId
-      && observation.scope?.namespace === target.scope.namespace
-      && observation.scope.id === target.scope.id);
+    const matching = this.workQueue.find(entry => entry.token === token);
     if (!matching) return false;
-    // An immediate input may wake the turn, but earlier inputs to this same
-    // session still come first. Unrelated sessions retain their relative order.
-    this.preferredDispatch = matching;
+    this.preferredWork = matching;
     return true;
   }
 
-  /**
-   * Run a conversation operation while holding the gate busy.
-   *
-   * Conversation does not join the dispatch queue. dispatch is Studio's
-   * scheduling concept and this coordinator is the gate that answers "can
-   * this Agent take new work"; conversation is not a competitor for that
-   * gate, it is one of the reasons the Agent becomes busy. Conversation has
-   * its own admission (SessionAdmission) and thread-level coordination
-   * (ThreadInvocationCoordinator), so queueing it here would be a second,
-   * unrelated queue.
-   *
-   * The gate is still held for the operation's duration and refreshed after
-   * it settles, so a dispatch cannot start mid-conversation and a pending
-   * interrupt raised by the conversation leaves the gate `waiting`.
-   */
   async holdForConversation<T>(operation: () => Promise<T>): Promise<T> {
     while (this.reviewAnswer) await this.reviewAnswer;
     return this.holdConversationGate(operation);
@@ -123,7 +93,7 @@ export class ResidentPetCoordinator {
       throw new ResidentPetOperationCancelledError('Resident Pet Host is closing.');
     }
     // Claim both admission and lifetime synchronously, including the wait for
-    // an active dispatch. Close cancels a hold that has not started its work.
+    // active work. Close cancels a hold that has not started its work.
     this.conversations += 1;
     let release!: () => void;
     const settled = new Promise<void>(resolve => { release = resolve; });
@@ -138,7 +108,7 @@ export class ResidentPetCoordinator {
         throw new ResidentPetOperationCancelledError('Resident Pet Host is closing.');
       }
       let wait;
-      while ((wait = this.dispatchWriteBarrier())) await wait;
+      while ((wait = this.workWriteBarrier())) await wait;
       this.setState('busy');
       this.publishQueueSnapshot();
       if (this.closing) {
@@ -201,32 +171,27 @@ export class ResidentPetCoordinator {
     return { completion };
   }
 
-  /** Accept a one-way dispatch and own every later execution outcome inside the runtime. */
-  submitDispatch(operation: () => Promise<void>, ready?: () => Promise<boolean>, observation?: PetDispatchQueueEntry, controls?: Pick<QueuedOperation, 'stop' | 'confirmStop' | 'onSuperseded'>): void {
-    this.assertDispatchWritable();
-    if (observation) this.recordDispatchId(observation.dispatchId);
+  isSelected(operation: QueuedOperation['run']): boolean {
+    return !this.closing && this.activeEntry?.run === operation;
+  }
+
+  submitWork(operation: () => Promise<void>, ready?: () => Promise<boolean>, controls?: Omit<QueuedOperation, 'kind' | 'run' | 'ready'>): void {
+    this.assertWorkWritable();
     this.schedulingVersion++;
-    this.dispatchQueue.push({
-      kind: 'dispatch', run: operation, ready,
-      ...(observation ? { observation: structuredClone(observation) } : {}),
-      ...controls,
-    });
+    this.workQueue.push({ kind: 'work', run: operation, ready, ...controls });
     this.publishQueueSnapshot();
     this.drain();
     // A pending review can be resolved through a reconnect or another
     // session client. Do not let the queue keep that old settled state and
-    // strand a later one-way dispatch behind it.
+    // strand later work behind it.
     void this.refreshState().catch((error) => {
-      this.logError('[resident-pet] failed to refresh dispatch admission state:', error);
+      this.logError('[resident-pet] failed to refresh work admission state:', error);
     });
   }
 
-  stopDispatch(dispatchId: string, matches?: (entry: PetDispatchQueueEntry) => boolean): boolean {
+  stopWork(token: object): boolean {
     const entry = this.activeEntry;
-    const observation = entry?.observation;
-    if (this.closing || this.stopping || !observation || !entry.stop ||
-        observation.dispatchId !== dispatchId ||
-        (matches && !matches(observation))) return false;
+    if (this.closing || this.stopping || !entry?.stop || entry.token !== token) return false;
     // Cancellation notifies listeners synchronously. Fence writes before asking
     // the Agent to stop, including writes from those listeners.
     this.stopping = { entry, release: new AbortController(), waiters: 0 };
@@ -240,56 +205,55 @@ export class ResidentPetCoordinator {
   }
 
   /** Publish no intermediate queue snapshot between invalidating old input and admitting its replacement. */
-  supersedeDispatch(entry: Pick<QueuedOperation, 'run' | 'ready' | 'stop' | 'confirmStop' | 'onSuperseded'> & { observation: PetDispatchQueueEntry }, ids: readonly string[], matches: (entry: PetDispatchQueueEntry) => boolean): void {
-    this.assertDispatchWritable();
-    const expected = new Set(ids);
-    const removed = this.dispatchQueue.filter(item => item.observation && expected.has(item.observation.dispatchId));
-    if (!expected.size || expected.size !== ids.length || removed.length !== expected.size ||
-        removed.some(item => !matches(item.observation!))) {
-      throw new PetDispatchRefusedError('A dispatch to supersede is no longer pending in the target Session and scope.');
+  replacePending(entry: Omit<QueuedOperation, 'kind'>, tokens: readonly object[]): void {
+    this.assertWorkWritable();
+    const expected = new Set(tokens);
+    const removed = this.workQueue.filter(item => item.token && expected.has(item.token));
+    if (!expected.size || expected.size !== tokens.length || removed.length !== expected.size) {
+      throw new Error('Pending work changed before replacement.');
     }
-    this.recordDispatchId(entry.observation.dispatchId);
-    for (const item of removed) this.dispatchQueue.splice(this.dispatchQueue.indexOf(item), 1);
-    if (this.preferredDispatch && removed.includes(this.preferredDispatch)) this.preferredDispatch = undefined;
-    this.dispatchQueue.push({ ...entry, kind: 'dispatch' });
+    for (const item of removed) this.workQueue.splice(this.workQueue.indexOf(item), 1);
+    if (this.preferredWork && removed.includes(this.preferredWork)) this.preferredWork = undefined;
+    this.workQueue.push({ ...entry, kind: 'work' });
     this.schedulingVersion++;
     for (const item of removed) item.onSuperseded?.();
     this.publishQueueSnapshot();
-    void this.refreshState().catch(error => this.logError('[resident-pet] failed to refresh dispatch admission state:', error));
+    void this.refreshState().catch(error => this.logError('[resident-pet] failed to refresh work admission state:', error));
   }
 
   /** Check the exact target without reserving the gate, then claim it without an intervening await. */
-  async submitDispatchIfIdle(
+  async submitWorkIfIdle(
     operation: () => Promise<void>,
     options: {
       signal?: AbortSignal;
       ready: () => Promise<boolean>;
-      observation: PetDispatchQueueEntry;
+      token: object;
+      claim: () => void;
       onAdmitted: () => void;
       stop?: QueuedOperation['stop'];
       confirmStop?: QueuedOperation['confirmStop'];
     },
   ): Promise<boolean> {
     let wait;
-    while ((wait = this.dispatchWriteBarrier(options.signal))) await wait;
-    if (!this.isDispatchSlotIdle()) return false;
+    while ((wait = this.workWriteBarrier(options.signal))) await wait;
+    if (!this.isWorkSlotIdle()) return false;
     const version = this.schedulingVersion;
     // A turn might have started and already finished while reading the
     // checkpoint. Do not use readiness observed before intervening work.
     const ready = await options.ready();
-    while ((wait = this.dispatchWriteBarrier(options.signal))) await wait;
-    if (!ready || version !== this.schedulingVersion || !this.isDispatchSlotIdle()) return false;
-    this.recordDispatchId(options.observation.dispatchId);
+    while ((wait = this.workWriteBarrier(options.signal))) await wait;
+    if (!ready || version !== this.schedulingVersion || !this.isWorkSlotIdle()) return false;
+    options.claim();
     this.schedulingVersion++;
-    this.startDispatch({
-      kind: 'dispatch', run: operation, observation: structuredClone(options.observation), stop: options.stop, confirmStop: options.confirmStop,
+    this.startWork({
+      kind: 'work', run: operation, token: options.token, stop: options.stop, confirmStop: options.confirmStop,
     });
     options.onAdmitted();
     return true;
   }
 
   /** Wait outside the work queue. Call again after each await before writing. */
-  dispatchWriteBarrier(signal?: AbortSignal): Promise<void> | undefined {
+  workWriteBarrier(signal?: AbortSignal): Promise<void> | undefined {
     signal?.throwIfAborted();
     if (this.closing) throw new ResidentPetOperationCancelledError('Resident Pet Host is closing.');
     const stop = this.stopping;
@@ -304,7 +268,7 @@ export class ResidentPetCoordinator {
     }).then(() => {
       signal?.throwIfAborted();
       if (timeout.aborted && wake.reason === timeout.reason) {
-        throw new DOMException('Timed out waiting for Dispatch Stop settlement.', 'TimeoutError');
+        throw new DOMException('Timed out waiting for Work Stop settlement.', 'TimeoutError');
       }
     }).finally(() => { stop.waiters--; });
   }
@@ -315,9 +279,9 @@ export class ResidentPetCoordinator {
     }
   }
 
-  private assertDispatchWritable(): void {
+  private assertWorkWritable(): void {
     if (this.closing) throw new ResidentPetOperationCancelledError('Resident Pet Host is closing.');
-    if (this.stopping) throw new Error('Dispatch write attempted before Stop settlement.');
+    if (this.stopping) throw new Error('Work write attempted before Stop settlement.');
   }
 
   private releaseStopBarrier(): void {
@@ -336,28 +300,17 @@ export class ResidentPetCoordinator {
     else this.retryStopConfirmation();
   }
 
-  assertDispatchIdAvailable(dispatchId: string): void {
-    if (this.admittedDispatchIds.has(dispatchId)) {
-      throw new PetDispatchRefusedError('Dispatch ID has already been admitted.');
-    }
-  }
-
-  private recordDispatchId(dispatchId: string): void {
-    this.assertDispatchIdAvailable(dispatchId);
-    this.admittedDispatchIds.add(dispatchId);
-  }
-
-  private isDispatchSlotIdle(): boolean {
+  private isWorkSlotIdle(): boolean {
     return this.state === 'open' && !this.closing && !this.active && !this.refreshing &&
-      this.conversations === 0 && this.dispatchQueue.length === 0;
+      this.conversations === 0 && this.workQueue.length === 0;
   }
 
-  private reportDispatchFailure(error: unknown): void {
+  private reportWorkFailure(error: unknown): void {
     if (error instanceof ResidentPetOperationCancelledError) return;
-    this.logError('[resident-pet] dispatch execution failed:', error);
+    this.logError('[resident-pet] work execution failed:', error);
   }
 
-  async refreshState(): Promise<PetDispatchState> {
+  async refreshState(): Promise<GateState> {
     this.schedulingVersion++;
     if (this.active) return this.state;
     if (this.refreshing) return this.refreshing;
@@ -386,7 +339,7 @@ export class ResidentPetCoordinator {
     if (!this.closing) {
       this.closing = true;
       this.releaseStopBarrier();
-      this.dispatchQueue.length = 0;
+      this.workQueue.length = 0;
       this.publishQueueSnapshot();
     }
     // Execution failures belong to their callers, not to resource cleanup.
@@ -394,18 +347,18 @@ export class ResidentPetCoordinator {
   }
 
   private drain(): void {
-    // A conversation holding the gate keeps dispatch waiting, same as an
-    // active dispatch does.
+    // A conversation holding the gate keeps work waiting, same as an
+    // active work does.
     if (this.active || this.refreshing || this.closing || this.stopping || this.conversations > 0) return;
-    if (this.dispatchQueue.some((entry) => entry.ready)) {
+    if (this.workQueue.some((entry) => entry.ready)) {
       // Own the single slot while checking targets. Waiting sessions stay queued;
       // another session may run, but no two executions overlap.
       const schedulingVersion = this.schedulingVersion;
       let ran = false;
       let blocked = false;
       const active = Promise.resolve().then(async () => {
-        const candidates = [...this.dispatchQueue];
-        const preferred = this.preferredDispatch && candidates.indexOf(this.preferredDispatch);
+        const candidates = [...this.workQueue];
+        const preferred = this.preferredWork && candidates.indexOf(this.preferredWork);
         if (preferred !== undefined && preferred > 0) candidates.unshift(...candidates.splice(preferred, 1));
         for (const candidate of candidates) {
           if (this.closing || this.conversations > 0) return;
@@ -416,16 +369,16 @@ export class ResidentPetCoordinator {
             // report the gate blocked, as a failed settled-state refresh does; the
             // next admission or refresh scans again.
             blocked = true;
-            this.logError('[resident-pet] failed to read dispatch readiness:', error);
+            this.logError('[resident-pet] failed to read work readiness:', error);
             continue;
           }
           if (this.closing || this.conversations > 0) return;
           if (!ready) continue;
           // A concurrent supersede can invalidate a candidate during readiness.
-          const index = this.dispatchQueue.indexOf(candidate);
+          const index = this.workQueue.indexOf(candidate);
           if (index < 0) continue;
-          this.dispatchQueue.splice(index, 1);
-          if (this.preferredDispatch === candidate) this.preferredDispatch = undefined;
+          this.workQueue.splice(index, 1);
+          if (this.preferredWork === candidate) this.preferredWork = undefined;
           ran = true;
           this.activeOperation = candidate.kind;
           this.activeEntry = candidate;
@@ -433,7 +386,7 @@ export class ResidentPetCoordinator {
           await this.run(candidate);
           return;
         }
-        if (this.dispatchQueue.length) this.setState(blocked ? 'blocked' : 'waiting');
+        if (this.workQueue.length) this.setState(blocked ? 'blocked' : 'waiting');
       });
       this.active = active;
       void active.finally(() => {
@@ -443,14 +396,14 @@ export class ResidentPetCoordinator {
       });
       return;
     }
-    const index = this.preferredDispatch ? this.dispatchQueue.indexOf(this.preferredDispatch) : -1;
-    const entry = this.state === 'open' ? this.dispatchQueue.splice(index < 0 ? 0 : index, 1)[0] : undefined;
+    const index = this.preferredWork ? this.workQueue.indexOf(this.preferredWork) : -1;
+    const entry = this.state === 'open' ? this.workQueue.splice(index < 0 ? 0 : index, 1)[0] : undefined;
     if (!entry) return;
-    if (this.preferredDispatch === entry) this.preferredDispatch = undefined;
-    this.startDispatch(entry);
+    if (this.preferredWork === entry) this.preferredWork = undefined;
+    this.startWork(entry);
   }
 
-  private startDispatch(entry: QueuedOperation): void {
+  private startWork(entry: QueuedOperation): void {
     this.activeOperation = entry.kind;
     this.activeEntry = entry;
     const active = Promise.resolve().then(() => this.run(entry));
@@ -483,10 +436,10 @@ export class ResidentPetCoordinator {
       if (operationError === undefined) operationError = error;
       else this.logError('[resident-pet] failed to refresh settled state:', error);
     }
-    if (operationError !== undefined) this.reportDispatchFailure(operationError);
+    if (operationError !== undefined) this.reportWorkFailure(operationError);
   }
 
-  private async readNextSettledState(): Promise<PetDispatchSettledState> {
+  private async readNextSettledState(): Promise<Exclude<GateState, 'busy'>> {
     await this.stopping?.entry.confirmStop?.();
     const next = await this.readSettledState();
     if (next === 'busy') {
@@ -495,7 +448,7 @@ export class ResidentPetCoordinator {
     return next;
   }
 
-  private setState(next: PetDispatchState): void {
+  private setState(next: GateState): void {
     if (this.state === next) return;
     this.state = next;
     for (const listener of this.listeners) {

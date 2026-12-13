@@ -15,44 +15,27 @@ WebSocket 仍单客户端；同一 interaction 另外提供非独占观察和 Ho
 
 ## 1. 决策
 
-同一个 resident Pet 可以同时被两类调用者使用，但两类调用不是同一个概念。下图保留原设计的派发与交互边界；当前实现还向 Studio 借出受限的 `PetSessionPort`，见下文：
+同一个 resident Pet 可以同时被两类调用者使用。2026-12-13 实现将原设计中的
+Dispatch 端口移入 Studio；[Dispatch 控制与归属](../studio/dispatch-service.md)说明当前行为。
 
 ```text
-                         host composition
-                                  │
-                         ResidentPetHost
-                         ┌────────┴─────────┐
-                         │                  │
-                PetDispatchPort   ResidentPetInteraction
-                         │                  │
-                      Studio       Agent Session contract
-                                               │
-                                 local Agent Session WebSocket
-                                               │
-                                              TUI
+Studio → Dispatch（身份、归属、队列策略、生命周期）→ Host 工作入口 ┐
+Studio HTTP → PetSessionPort（精确 Session review）             ├→ Host gate → Agent
+TUI → Agent Session wire → ResidentPetInteraction             ┘
 ```
 
-- `PetDispatchPort` 是工作派发面。Studio 还借用 `PetSessionPort`，用于精确 session 的 snapshot、observe 和 review。
-- `ResidentPetInteraction` 是人与同一个 Pet 持续对话的 adapter。TUI 通过 host
-  已有的 Agent Session projection 与 wire adapter 使用它。
-- 两个入口不是平级能力：conversation 在功能上覆盖 dispatch，并额外拥有观察、控制、
-  session/thread 切换与中断；调度上 conversation 永远高于 dispatch。
-- 两个 surface 共享 Agent Session 当前选择的 thread。Resident Pet 不绑定一条永不变化
-  的 thread；conversation 切换 session/thread 后，后续 dispatch 沿用新的 active thread。
-- 两个 port 的创建、共享 Agent runtime、线程隔离和整体关闭均由
-  `pinpawo/host-runtime`（位于 `services/host`）封装。
-- `@pinpawo/studio` 不拥有 conversation registry，不注册 TUI，不依赖
-  `@pinpawo/agent-session`，也不向 TUI 暴露 Studio WebSocket。Studio control plane
-  只通过 HTTP Plugin 暴露 dispatch、event 与其他 Plugin route。
+- Studio 使用 `@pinpawo/agent-session` 的事件类型观察 Host 执行，不创建第二个执行器。
+- Host 负责 Session、当前 interrupt 校验、准入、执行和结算。Host 不依赖 Studio。
+- TUI 仍使用 Agent Session 协议。即使 TUI 回答了 Studio 工作留下的 review，也只有
+  Studio 根据匹配的归属记录发布 Dispatch 生命周期。普通会话不产生 Dispatch。
 - Studio Plugin 可使用 dispatch、event、hook、受限 `petSessions` 等上下文，并可定义 Toolkit。
   `petSessions` 只针对明确的 Pet 和 session 提供 snapshot、observe、review；它不授予
   任意 conversation 控制或 Pet runtime 的所有权。接口与限制见 [Studio API](../../reference/api/studio.md#exact-pet-session-observation-and-review)。
 - 配置中的 Pet 在对应 Host 启动时全部构造成 resident runtime；port contract 不表达
   `lazy` 或 `disabled`。
 
-`ResidentPetHost` 是 host 的装配结果，不是 Studio 的新领域对象。Studio Host
-启动时可以调用 host 工厂完成装配，将 `resident.dispatch` 与受限的 `resident.sessions`
-交给 Studio registry；`interaction` 仍留在 host 的 Agent Session adapter/registry 中。
+`ResidentPetHost` 包含 `interaction`、`sessions` 和 `close`。Studio 装配层在同一个
+runtime 上创建 `resident.dispatch`，把它和受限的 `sessions` 交给 Studio registry。
 
 ## 2. 词汇约束
 
@@ -72,55 +55,9 @@ contract，不是 resident Pet 的领域模型。
 
 ## 3. 目标 TypeScript 契约
 
-这些类型由 `pinpawo/host-runtime` 导出。Studio 不再复制同构的 runtime 类型。
-
-```ts
-export interface ResidentPet {
-  readonly dispatch: PetDispatchPort;
-  close(): Promise<void>;
-}
-
-export interface ResidentPetInteraction {
-  connect(peer: AgentSessionPeer): Promise<void> | void;
-  handle(peer: AgentSessionPeer, message: AgentClientMessage): Promise<void>;
-  disconnect(peer: AgentSessionPeer): Promise<void> | void;
-  close(): Promise<void>;
-}
-
-export interface AgentSessionPeer {
-  isConnected(): boolean;
-  send(message: AgentServerMessage): boolean;
-}
-
-export interface ResidentPetHost {
-  readonly resident: ResidentPet;
-  readonly interaction: ResidentPetInteraction;
-  close(): Promise<void>;
-}
-
-export interface PetDispatchPort {
-  getState(): PetDispatchState;
-  onStateChange(listener: (state: PetDispatchState) => void): () => void;
-  onDispatchLifecycle(listener: (event: PetDispatchLifecycleEvent) => void): () => void;
-  dispatch(request: PetDispatchRequest): Promise<void>;
-}
-
-export type PetDispatchRequest = {
-  request: string;
-  /** Caller-owned opaque correlation only; the runtime does not interpret it. */
-  dispatchId?: string;
-};
-
-export type PetDispatchState = 'open' | 'busy' | 'waiting' | 'blocked';
-
-export type PetDispatchLifecycleEvent = {
-  dispatchId: string;
-  request: string;
-  state: 'queued' | 'running' | 'waiting' | 'completed' | 'interrupted' | 'failed';
-  requestId?: string;
-  error?: string;
-};
-```
+[Host 端口](../../../services/host/src/host/contracts.ts)与[工作回调](../../../services/host/src/host/residentWork.ts)
+由 `pinpawo/host-runtime` 提供。[Dispatch 契约](../../../packages/studio/src/dispatch/contracts.ts)
+由 Studio 定义；[装配入口](../../../packages/studio/src/dispatch/studioPetHost.ts)将它接到 Host。
 
 两个访问面都不提供 `describe()`。Pet identity、Studio registration 和 Agent
 Capability inventory 是不同的观察面，不能为了复用当前 descriptor 把它们合成一个
@@ -143,10 +80,8 @@ message 和 server projection 继续原样复用 `@pinpawo/agent-session` contra
 属于 host transport，不属于 Studio protocol，也不进入 Studio config 或 Plugin
 hook。
 
-`ResidentPet` 与 `ResidentPetInteraction` 必须由两个独立 factory 构造，`ResidentPetHost`
-只是 Host composition 持有的配套资源句柄；不能要求构造 runtime 时必须先构造 transport。
-两个 factory 共享一个 host 私有的 Coordinator/session service 引用，不把该引用
-暴露给 Studio。
+Host 私有的 Session service 不暴露给 Studio。Studio 使用中性工作端口和同一 Coordinator
+的队列操作，不要求构造 runtime 时先构造 transport。
 
 Thread identity、session registry 与 active thread pointer 沿用 host 现有 Agent
 Session service。Host 启动 interaction 时提供中性的 Host/Pet namespace，并在进入 ready
@@ -154,16 +89,14 @@ Session service。Host 启动 interaction 时提供中性的 Host/Pet namespace�
 立即创建默认 session，而不是等第一个 TUI 连接。目标 Host service 可以收敛该名称，但
 不能假装存在另一套 `ensureActiveSession()` API。`session.new` / `session.resume` 后续更新
 同一个 Pet-scoped active pointer。dispatch 不缓存 threadId，而是在真正从队列开始执行时
-通过共享 service 读取 active thread；因此排队期间的 conversation thread 切换会自然影响
-它。
+由 Host 解析目标。显式指定 Session 时不随 TUI 切换；未指定时使用当时的 active thread。
 
 同样，构造输入包含 Host 的 Pet 标识，以及执行所需的 models、Capability、Toolkit、
 checkpointer、Agent Session state store、workdir 与 runtime limits。旧 `AgentActor` 已移除。Chat Host 与 Studio
 Host 都从 composition root 注入自己的 store/root；公共 builder 不推导 Studio identity
 或路径。它不接收 `StudioHostConfig`、`studioConfigPath`、Plugin、Studio registration 或
-invocation/receipt 配置。`dispatchId` 只是调用方提供的 opaque correlation，runtime
-不把它解释为 Studio identity，也不将它写入 Agent/checkpoint。`dispatch` 在这里是中性的
-工作交付动作，不表示 Studio protocol。
+invocation/receipt 配置。Host 不接收 `dispatchId` 参数；工作队列用不透明 token，
+Session 只持久化不透明的 continuation 数据。Studio 解释并校验其中的归属。
 
 ## 4. Studio 映射
 
@@ -187,12 +120,12 @@ type StudioPetBinding = {
 
 1. 由 `petId` 选中当前存活的 target；
 2. 创建 `invocationId` 与 admission receipt；
-3. 把 `{ request, dispatchId: invocationId }` 交给 `PetDispatchPort.dispatch()`；
-4. 将 port 的只读 lifecycle observation 投影为 live Studio event。
+3. 把 `{ request, dispatchId: invocationId }` 交给 Studio 自己的 `PetDispatchPort.dispatch()`；
+4. 用 Host 返回的执行事实维护 Dispatch 归属，再发布 Studio event。
 
 `invocationId`、producer `metadata`、idempotency 与 transport delivery identity 不成为
-Pet port 的领域语义。Studio 可把自己的 `invocationId` 原样作为 opaque `dispatchId` 传入，
-以关联只读 lifecycle event；receipt 仍只证明 resident queue 已接纳本次 dispatch，不是
+Host port 的领域语义。Studio 在内部沿用 `invocationId` 作为 `dispatchId`，
+Host 排队接口只接收不透明的工作 token 和回调，不接收两种 ID。receipt 仍只证明队列已接纳本次 dispatch，不是
 Agent execution handle，也没有 completion、output、waiting 或 cancellation API。Studio
 也不把当前 Agent Session thread 复制成 Studio identity；
 dispatch 真正开始时选择哪条 thread 是 resident runtime 内部行为。
@@ -210,9 +143,9 @@ thread：
 - active pointer 是 Host 内 Pet-scoped 状态，不是某个 WebSocket peer 的 UI focus。多个
   Agent Session client 连接同一 Pet 时，共享并观察同一个 active selection；切换操作按
   conversation FIFO 串行；
-- conversation 切换 active thread 后，后续 dispatch 沿用这个结果；
+- conversation 切换 active thread 后，未指定 Session 的 dispatch 沿用这个结果；
 - dispatch 在排队和接收时不捕获 threadId；Coordinator 选中该 dispatch、把它从 queued
-  变成 active 时，在同一临界区内读取一次 active thread，并把选择固定在该 operation
+  变成 active 时，由 Host 解析目标 thread，并把选择固定在该 operation
   内部；
 - 已经开始的 graph execution 在它选定的 thread 上完成。排队中的 conversation thread
   切换随后生效，再影响之后的 dispatch；
@@ -222,14 +155,14 @@ Dispatch 不提供 resume，也不返回 continuation payload。Pet 处于 `wait
 snapshot 投射 Agent Session 已有的 pending interrupt；用户通过 conversation 的 typed
 review/interrupt input 恢复。
 普通 conversation 文本是否允许以及如何报错，继续遵循 Agent Session/runtime contract，
-Studio、dispatch 与 Plugin 均不解释 continuation，也不构造 checkpoint command。
+Studio 只解释自己存放的 Dispatch 归属数据，不解释 Agent 的恢复状态，也不构造 checkpoint command。
 
 两个入口共享一个由 `ResidentPetHost` 持有的简单 Coordinator。它不是 workflow engine，
 也不拥有重试、历史、Studio invocation 或 transport request：
 
 1. 同一个 resident runtime 同时最多执行一个 graph operation；
 2. active operation 是非抢占的：无论来源是 conversation 还是 dispatch，都先自然完成；
-3. runtime 空闲时，先取 conversation 队列，再取 dispatch 队列；两个队列内部均为 FIFO；
+3. conversation 持有 gate 而不进入工作队列；队列按 ready FIFO 选择工作，允许跳过等待 review 的 Session；
 4. 新到达的 conversation 排在所有尚未开始的 dispatch 之前，但不会取消正在运行的
    dispatch；
 5. conversation 连接处于 idle 不算 pending operation，因此不阻塞 dispatch；
@@ -253,13 +186,13 @@ runtime 投射成 Agent Session runtime event；Studio 仅将相同 dispatch 的
 live observation 转发，不把它重新包装成 invocation result。
 
 resident runtime 内部的所有 Agent turn 统一经过 host Agent Session turn runner。
-无论输入来自 conversation peer 还是 Host 持有的单向 dispatch，runner 都产生相同的
+无论输入来自 conversation peer 还是 Studio 提交的工作，runner 都产生相同的
 message/tool/plan/review runtime event。已连接同一 Pet interaction 的 Agent Session peer
 是当前 session 的观察者：idle 连接不阻塞 dispatch，但会从 `run.started` 开始实时投射
 之后发生的 turn。运行中才接入的 peer 不要求事件重放，但 startup snapshot 必须包含 resident
 当前 `activeRun`，使后续实时事件仍能投射到同一个 run；snapshot 读取不排在 active dispatch
 后面。没有 peer 时 Agent Session event 可以丢弃；checkpoint 仍是持久权威。与之分离的
-`PetDispatchPort.onDispatchLifecycle()` 是没有模型内容的 invocation observation，可由
+`PetDispatchPort.onDispatchLifecycle()` 包含生命周期与公开回复，不转发工具调用，由
 Studio 转发到 Plugin event bus，供 Console 显示 queued/running/failed。Console 只能为自己
 直接经 HTTP 发起的失败输入提供重试入口；Plugin-owned dispatch 必须由来源 Plugin 的领域
 control/history 处理。它不替代 Agent Session stream，也不提供执行控制。

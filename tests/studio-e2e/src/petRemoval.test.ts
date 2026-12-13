@@ -7,7 +7,8 @@ import { AIMessage } from '@langchain/core/messages';
 import { buildReviewSpec } from '@pinpawo/pet-agent';
 import { createStudio, prepareStudio } from '@pinpawo/studio-core';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
-import { createResidentPetHost, buildHostRuntimeConfig, FileSaver } from 'pinpawo/host-runtime';
+import { createStudioPetHost } from '../../../packages/studio/src/dispatch/studioPetHost';
+import { buildHostRuntimeConfig, FileSaver } from 'pinpawo/host-runtime';
 import { createTestModelProfiles } from '../../../services/host/src/testing/modelProfiles';
 import { HostToolkitInventoryStore } from '../../../services/host/src/toolkits/toolkitInventory';
 
@@ -30,7 +31,7 @@ for (const action of ['close', 'remove'] as const) {
       const config = buildHostRuntimeConfig(root);
       const started = deferred(), release = deferred();
       let aborted = false, turns = 0;
-      const host = await createResidentPetHost({ petId: 'pet', petName: 'Pet', runtimeConfig: config,
+      const host = await createStudioPetHost({ petId: 'pet', petName: 'Pet', runtimeConfig: config,
         modelProfiles: createTestModelProfiles(), capabilities: [], toolkitInventory: new HostToolkitInventoryStore(),
         checkpointer: new FileSaver(config.checkpointPath), sessionStatePath: config.tuiSessionPath,
         toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
@@ -86,7 +87,7 @@ for (const action of ['close', 'remove'] as const) {
       options: [{ id: 'approve', label: 'Approve', decision: { type: 'approve' } }] });
     const threads = new Map<string, { reviewing: boolean }>();
     const turns: string[] = [];
-    const host = await createResidentPetHost({ petId: 'pet', petName: 'Pet', runtimeConfig: config,
+    const host = await createStudioPetHost({ petId: 'pet', petName: 'Pet', runtimeConfig: config,
       modelProfiles: createTestModelProfiles(), capabilities: [], toolkitInventory: new HostToolkitInventoryStore(),
       checkpointer: new FileSaver(config.checkpointPath), sessionStatePath: config.tuiSessionPath,
       toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
@@ -136,7 +137,7 @@ test('confirmed Close and Reopen rebuild a real Host on the same identity, owner
   const root = await mkdtemp(join(tmpdir(), 'pet-close-reopen-'));
   const config = buildHostRuntimeConfig(join(root, 'pet'));
   const channel = createChannelPlugin({ httpRoute: false });
-  const hosts: Awaited<ReturnType<typeof createResidentPetHost>>[] = [];
+  const hosts: Awaited<ReturnType<typeof createStudioPetHost>>[] = [];
   let turns = 0;
   const reviewing = new Set<string>();
   const review = buildReviewSpec({ id: 'reopen-review', view: { kind: 'plain', body: 'Approve?' },
@@ -145,7 +146,7 @@ test('confirmed Close and Reopen rebuild a real Host on the same identity, owner
   prepared = prepareStudio({ studioId: 'close-reopen-runtime', plugins: [channel], credentialsKey: new Uint8Array(32).fill(7),
     definitions: [{ definitionId: 'worker', name: 'Worker' }],
     assemblePet: async () => {
-      const host = await createResidentPetHost({ petId: 'pet', petName: 'Pet', runtimeConfig: config,
+      const host = await createStudioPetHost({ petId: 'pet', petName: 'Pet', runtimeConfig: config,
         modelProfiles: createTestModelProfiles(), capabilities: [], toolkitInventory: new HostToolkitInventoryStore(),
         checkpointer: new FileSaver(config.checkpointPath), sessionStatePath: config.tuiSessionPath,
         resolveInvocationContext: async target => prepared.resolveInvocationContext(target),

@@ -1,8 +1,5 @@
-import { readPetInvocationContext, withoutPetInvocationContext } from './host/petInvocationContext';
-import type { PetDispatchTarget } from './host/contracts';
+import { observeTurn } from './host/residentWork';
 import { withPetExecutionIdentity } from './host/petCredentials';
-import { attributeReviewDispatch } from './host/dispatchContinuation';
-import { DispatchExecutionProjection } from './host/dispatchExecution';
 import { ActiveRunRegister } from './agent/activeRunRegister';
 import { HostGraphService } from './agent/agentGraphService';
 import { runAgentSessionTurn } from './agent/chatSessionAdapter';
@@ -27,31 +24,19 @@ import type { LocalModelProfileRegistry } from './config/llmConfig';
  * that serve it.
  *
  * The port contracts live in host/contracts, and the admission gate shared by
- * conversation and dispatch lives in host/residentPetCoordinator. Both are
+ * conversation and queued work lives in host/residentPetCoordinator. Both are
  * re-exported here: this module is the Host's entry point, and callers should
  * not have to know which file inside host/ declares what.
  */
 export {
-  PetDispatchRefusedError,
   PetSessionNotFoundError,
   PetSessionReviewRefusedError,
   ResidentPetInteractionBusyError,
   ResidentPetOperationCancelledError,
   type AgentSessionPeer,
-  type PetDispatchLifecycleEvent,
-  type PetDispatchLifecycleState,
-  type PetDispatchMessage,
-  type PetDispatchExecution,
-  type PetDispatchPort,
-  type ResidentPetDispatchService,
-  type PetDispatchQueueSnapshot,
-  type PetDispatchQueueEntry,
-  type PetDispatchRequest,
-  type PetDispatchSettledState,
-  type PetDispatchState,
+  type GateState,
   type PetSessionPort,
   type PetSessionReviewRequest,
-  type ResidentPet,
   type ResidentPetCoordinatorOptions,
   type ResidentPetHost,
   type ResidentPetInteraction,
@@ -61,8 +46,7 @@ export { ResidentPetCoordinator } from './host/residentPetCoordinator';
 import {
   type AgentSessionPeer,
   type MaybePromise,
-  type PetDispatchLifecycleEvent,
-  type PetDispatchSettledState,
+  type GateState,
   type ResidentPetHost,
 } from './host/contracts';
 import { ResidentPetCoordinator } from './host/residentPetCoordinator';
@@ -76,7 +60,6 @@ export {
   type CreateResidentPetRuntimeOptions,
   type ResidentPetRuntime,
 } from './host/runtimeContext';
-export { createResidentPet } from './host/residentPetDispatch';
 export { createResidentPetInteraction } from './host/residentPetInteraction';
 export { createResidentPetSessions } from './host/residentPetSessions';
 
@@ -88,7 +71,6 @@ import {
   type ResidentPetRuntime,
   type ResidentPetRuntimeContext,
 } from './host/runtimeContext';
-import { createResidentPet } from './host/residentPetDispatch';
 import { createResidentPetInteraction } from './host/residentPetInteraction';
 import { createResidentPetSessions } from './host/residentPetSessions';
 
@@ -105,8 +87,7 @@ function admitConversationHandlers(
   handlers: AgentSessionPeerHandlers,
   coordinator: ResidentPetCoordinator,
 ): AgentSessionPeerHandlers {
-  // Conversation no longer enters the dispatch queue; it holds the gate for
-  // its duration so a dispatch cannot start mid-conversation. Its own
+  // Conversation holds the gate so queued work cannot start in the middle. Its
   // admission and ordering live in the local layer (SessionAdmission,
   // ServerSessionCommandQueue, ThreadInvocationCoordinator).
   const admit = <TMessage>(
@@ -203,11 +184,11 @@ export async function createResidentPetRuntime(
   }
   sessions.getActiveSession(deps.petId);
 
-  const readSettledState = async (): Promise<PetDispatchSettledState> => {
+  const readSettledState = async (): Promise<Exclude<GateState, 'busy'>> => {
     const context = await loadContext(deps.petId);
     const setup = sessions.buildChatSetup(runtimeDeps.get(), context);
     const state = await graphService.readThreadState(setup);
-    // Only a pending native review holds dispatch. Retained plans alone
+    // Only a pending native review holds queued work. Retained plans alone
     // do not block new input or require recovery.
     if (state.pendingInterrupt) return 'waiting';
     return 'open';
@@ -215,8 +196,6 @@ export async function createResidentPetRuntime(
   const activeRuns = new ActiveRunRegister();
   const coordinator = new ResidentPetCoordinator({ readSettledState, hasActiveRun: () => activeRuns.read() !== null });
   const interactivePeer: { current: AgentSessionPeer | null } = { current: null };
-  const dispatchExecution = new DispatchExecutionProjection();
-  const dispatchLifecycleListeners = new Set<(event: PetDispatchLifecycleEvent) => void>();
   const messageListeners = new Set<(message: AgentServerMessage) => void>();
   const sessionListeners = new Map<string, Set<(message: AgentServerMessage) => void>>();
   const sessionPeers = new WeakMap<AgentSessionPeer, string>();
@@ -278,74 +257,24 @@ export async function createResidentPetRuntime(
     isConnected: () => closing === null,
     send: (message) => { publishMessage(message); return closing === null; },
   };
-  const publishDispatchLifecycle = (event: PetDispatchLifecycleEvent) => {
-    dispatchExecution.observe(event, coordinator.selectedDispatchId);
-    for (const listener of dispatchLifecycleListeners) {
-      try {
-        listener(event);
-      } catch (error) {
-        defaultLogError('[resident-pet] dispatch lifecycle listener failed:', error);
-      }
-    }
-  };
   const executeTurn = options.runAgentTurn ?? runAgentSessionTurn;
-  let scopedTurn: { target: PetDispatchTarget; interrupt: () => void } | undefined;
-  const matchesTarget = (left: { sessionId?: string; scope?: PetDispatchTarget['scope'] }, right: PetDispatchTarget) => (
-    left.sessionId === right.sessionId && left.scope?.namespace === right.scope.namespace && left.scope.id === right.scope.id
-  );
-  const interruptDispatchForInput = (target: PetDispatchTarget) => {
-    if (scopedTurn && matchesTarget(scopedTurn.target, target)) {
-      scopedTurn.interrupt();
-      return;
-    }
-    // The run register also covers setup before the Agent wrapper starts.
-    // Interrupt that concrete request; never save a flag that could later
-    // cancel a human-review resume under the same dispatch identity.
-    const active = coordinator.getQueueSnapshot().activeDispatch;
-    const run = activeRuns.read(target.sessionId);
-    if (active && run && matchesTarget(active, target) && coordinator.prioritizePendingDispatch(target)) {
-      localHandlers.interruptRun(run.requestId);
-    }
-  };
-  const runAgentTurn: typeof executeTurn = (input) => withPetExecutionIdentity(deps.petId, async () => {
-    const invocation = readPetInvocationContext();
-    if (!invocation?.sessionId || !invocation.scope) return executeTurn(input);
-    const target = { sessionId: invocation.sessionId, scope: invocation.scope };
-    const interrupt = () => {
-      if (!input.setup.input.signal?.aborted && coordinator.prioritizePendingDispatch(target)) {
-        localHandlers.interruptRun(input.request.requestId);
-      }
-    };
-    const current = { target, interrupt };
-    scopedTurn = current;
-    try {
-      input.setup.input.signal?.throwIfAborted();
-      return await executeTurn({
-        ...input,
-        setup: { ...input.setup, input: {
-          ...input.setup.input,
-          onDelegationComplete: async () => {
-            await input.setup.input.onDelegationComplete?.();
-            input.setup.input.signal?.throwIfAborted();
-            // Queue presence is not permission to preempt accepted work. Only
-            // explicit delivery=interrupt (or Stop) may interrupt this turn.
-          },
-        } },
-      });
-    } finally {
-      if (scopedTurn === current) scopedTurn = undefined;
-    }
-  });
-  const runReviewTurn = attributeReviewDispatch({
-    petId: deps.petId, sessions, publishLifecycle: publishDispatchLifecycle, run: runAgentTurn,
-  });
+  const runAgentTurn: typeof executeTurn = input => withPetExecutionIdentity(deps.petId, () => executeTurn(input));
+  const { isolate, review } = options.hooks ?? {};
   const localHandlers: ReturnType<typeof createChatHostHandlers> = createChatHostHandlers(runtimeDeps, {
     persistToolAuthorizationMode: options.persistToolAuthorizationMode,
     chatGraphService: graphService,
     tuiSessions: sessions,
     loadContext,
-    runAgentTurn: (input) => withoutPetInvocationContext(() => runAgentTurn(input)),
-    runReviewTurn,
+    runAgentTurn: input => isolate ? isolate(() => runAgentTurn(input)) : runAgentTurn(input),
+    runReviewTurn: review && (async (session, request, execute) => {
+      const observer = review({
+        sessionId: session.id, requestId: request.requestId, interruptId: request.resume.interruptId,
+        continuation: session.continuation,
+        persist: value => sessions.setContinuation(session.id, value),
+      });
+      if (!observer) return execute();
+      return observeTurn(observer, execute, runAgentTurn);
+    }),
     // A session-bound origin publishes to its session; any other origin is a
     // turn of the active session.
     publishRuntimeEvent: (origin, event) => {
@@ -354,7 +283,7 @@ export async function createResidentPetRuntime(
       else publishRuntimeEvent(event);
     },
     activeRuns,
-    // A dispatch or a Host-owned request runs on a peer other than the one
+    // A Host-owned request runs on a peer other than the one
     // asking to stop it.
     interruptHostRun: (requestId) => localHandlers.interruptRun(requestId),
   });
@@ -388,7 +317,6 @@ export async function createResidentPetRuntime(
     runtimeDeps,
     graphService,
     runAgentTurn,
-    ...(options.resolveInvocationContext ? { resolveInvocationContext: options.resolveInvocationContext } : {}),
     loadContext,
     sessions,
     coordinator,
@@ -402,11 +330,7 @@ export async function createResidentPetRuntime(
     publishSessionEvent,
     observeSession,
     openSessionPeer,
-    dispatchExecution,
-    dispatchLifecycleListeners,
-    publishDispatchLifecycle,
     activeRuns,
-    interruptDispatchForInput,
     close,
     isClosing: () => closing !== null,
   };
@@ -415,18 +339,15 @@ export async function createResidentPetRuntime(
   return runtime;
 }
 
-/** Derive the one-way dispatch surface from an existing resident runtime. */
 /** Compose the two independently constructible surfaces for a Host owner. */
 export async function createResidentPetHost(
   options: CreateResidentPetHostOptions,
 ): Promise<ResidentPetHost> {
   const runtime = await createResidentPetRuntime(options);
-  const resident = createResidentPet(runtime);
   const interaction = createResidentPetInteraction(runtime);
   const sessions = createResidentPetSessions(runtime);
   const { close } = readResidentPetRuntimeContext(runtime);
   return {
-    resident,
     interaction,
     sessions,
     close,

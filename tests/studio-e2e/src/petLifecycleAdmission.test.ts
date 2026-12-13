@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createStudio, type StudioPetRuntime } from '@pinpawo/studio-core';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
-import type { PetDispatchLifecycleEvent } from 'pinpawo/host-runtime';
+import type { PetDispatchLifecycleEvent } from '../../../packages/studio/src/dispatch/contracts';
 
 function deferred() {
   let resolve!: () => void;

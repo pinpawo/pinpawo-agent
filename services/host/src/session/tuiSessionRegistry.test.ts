@@ -11,7 +11,7 @@ import {
   loadTuiSessionState,
   resumeTuiSession,
   saveTuiSessionState,
-  setTuiSessionPendingDispatch,
+  setTuiSessionContinuation,
   updateTuiSessionSummary,
 } from './tuiSessionRegistry';
 
@@ -177,39 +177,27 @@ test('tui session registry persists versioned state', async () => {
   );
 });
 
-test('tui session registry persists a suspended dispatch across restart and summary updates', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'tui-pending-dispatch-'));
+test('tui session registry persists a continuation across restart and summary updates', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'tui-continuation-'));
   const filePath = path.join(dir, 'sessions.json');
   const state = loadTuiSessionState(filePath);
   const session = ensureActiveTuiSession(state, 'pet', 'test-profile');
-  const pendingDispatch = { interruptId: 'review-1', dispatchId: 'dispatch-1', request: 'do it', scope: { namespace: 'channel', id: 'ch-1' }, systemPromptSections: [{ id: 'channel:collaboration', owner: 'channel', content: 'original channel prompt' }], hint: { source: 'channel', instruction: 'original instruction', focus: 'original focus' } };
-  setTuiSessionPendingDispatch(state, session.id, pendingDispatch);
+  const continuation = { opaque: 'value' };
+  setTuiSessionContinuation(state, session.id, continuation);
   updateTuiSessionSummary(state, session.id, { title: 'renamed' });
   saveTuiSessionState(state, filePath);
-  assert.deepEqual(loadTuiSessionState(filePath).sessions[session.id]?.pendingDispatch, pendingDispatch);
+  assert.deepEqual(loadTuiSessionState(filePath).sessions[session.id]?.continuation, continuation);
 
-  const { hint: _hint, ...legacyPending } = pendingDispatch;
-  setTuiSessionPendingDispatch(state, session.id, legacyPending);
+  setTuiSessionContinuation(state, session.id, null);
   saveTuiSessionState(state, filePath);
-  const legacy = loadTuiSessionState(filePath).sessions[session.id]?.pendingDispatch;
-  assert.deepEqual(legacy, legacyPending);
-  assert.equal(Object.hasOwn(legacy!, 'hint'), false);
-
-  const attributed = { ...pendingDispatch, scope: { namespace: 'other', id: 'one' }, sourceMessageId: 'source' };
-  setTuiSessionPendingDispatch(state, session.id, attributed);
-  saveTuiSessionState(state, filePath);
-  assert.deepEqual(loadTuiSessionState(filePath).sessions[session.id]?.pendingDispatch, attributed);
-
-  setTuiSessionPendingDispatch(state, session.id, null);
-  saveTuiSessionState(state, filePath);
-  assert.equal('pendingDispatch' in loadTuiSessionState(filePath).sessions[session.id]!, false);
+  assert.equal('continuation' in loadTuiSessionState(filePath).sessions[session.id]!, false);
 
   const raw = JSON.parse(await readFile(filePath, 'utf-8'));
-  raw.sessions[session.id].pendingDispatch = { interruptId: 'review-1', dispatchId: 'dispatch-1', request: 'x', scope: { namespace: '' } };
+  raw.sessions[session.id].continuation = 42;
   await writeFile(filePath, JSON.stringify(raw));
   const reloaded = loadTuiSessionState(filePath).sessions[session.id];
   assert.ok(reloaded, 'a malformed suspension does not drop the session');
-  assert.equal(reloaded.pendingDispatch, undefined);
+  assert.equal(reloaded.continuation, undefined);
   assert.deepEqual(await readBackups(dir), [JSON.stringify(raw)], 'the dropped suspension stays in the backup');
 });
 
@@ -224,7 +212,7 @@ test('tui session registry keeps a backup through load and save when a container
     { version: 4, activeSessionIds: { 'pet-a': 7 }, sessions: { [session.id]: session } },
     { version: 4, activeSessionIds: { 'pet-a': session.id }, sessions: { [session.id]: {
       ...session,
-      pendingDispatch: { interruptId: 'review-1', dispatchId: 'dispatch-1', request: 'x', scope: 'channel' },
+      continuation: 42,
     } } },
   ];
   for (const persisted of cases) {

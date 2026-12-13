@@ -9,7 +9,9 @@ import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { buildReviewSpec, readPendingInterrupt } from '@pinpawo/pet-agent';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
 
-import { buildHostRuntimeConfig, createResidentPetHost, FileSaver, readPetInvocationContext } from 'pinpawo/host-runtime';
+import { buildHostRuntimeConfig, FileSaver } from 'pinpawo/host-runtime';
+import { createStudioPetHost } from '../../../packages/studio/src/dispatch/studioPetHost';
+import { readPetInvocationContext } from '../../../packages/studio/src/dispatch/petInvocationContext';
 import { createTestModelProfiles } from '../../../services/host/src/testing/modelProfiles';
 import { HostToolkitInventoryStore } from '../../../services/host/src/toolkits/toolkitInventory';
 import type { AgentChannelSetup } from '../../../services/host/src/agent/agentChannel';
@@ -27,7 +29,7 @@ async function waitFor(done: () => boolean | Promise<boolean>) {
 async function fixture(root: string, pets = ['one'], reply?: (input: string) => string) {
   const contextBridge = createInvocationContextBridge();
   const channel = createChannelPlugin({ httpRoute: false });
-  const hosts: Awaited<ReturnType<typeof createResidentPetHost>>[] = [];
+  const hosts: Awaited<ReturnType<typeof createStudioPetHost>>[] = [];
   const calls: Array<{ petId: string; thread: string; text: string; count: number; input?: ChannelTestInput }> = [];
   let active = 0, maxActive = 0;
   const barrier: { wait?: Promise<void> } = {};
@@ -64,7 +66,7 @@ async function fixture(root: string, pets = ['one'], reply?: (input: string) => 
           { ...config(setup), streamMode: ['updates', 'values', 'tools', 'custom', 'messages'], subgraphs: true });
       },
     };
-    hosts.push(await createResidentPetHost({ petId, petName: petId, runtimeConfig,
+    hosts.push(await createStudioPetHost({ petId, petName: petId, runtimeConfig,
       resolveInvocationContext: contextBridge.resolveInvocationContext,
       modelProfiles: createTestModelProfiles(), toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
       capabilities: [], toolkitInventory: new HostToolkitInventoryStore(), checkpointer, sessionStatePath: runtimeConfig.tuiSessionPath,

@@ -9,7 +9,8 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { defineInstructionDocument, type AgentInvocationHint } from '@pinpawo/pet-agent';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
-import { buildHostRuntimeConfig, createResidentPetHost, FileSaver } from 'pinpawo/host-runtime';
+import { buildHostRuntimeConfig, FileSaver } from 'pinpawo/host-runtime';
+import { createStudioPetHost } from '../../../packages/studio/src/dispatch/studioPetHost';
 import { HostGraphService } from '../../../services/host/src/agent/agentGraphService';
 import type { AgentChannelSetup } from '../../../services/host/src/agent/agentChannel';
 import { createTestModelProfiles } from '../../../services/host/src/testing/modelProfiles';
@@ -36,7 +37,7 @@ test('a separate Channel hint reaches planning and Channel context is read befor
   const goal = randomUUID(), original = randomUUID(), evidence = randomUUID(), final = randomUUID();
   const bridge = createInvocationContextBridge();
   const channel = createChannelPlugin({ httpRoute: false });
-  let host: Awaited<ReturnType<typeof createResidentPetHost>> | undefined;
+  let host: Awaited<ReturnType<typeof createStudioPetHost>> | undefined;
   let studio: Awaited<ReturnType<typeof createStudioWithPets>> | undefined;
   let observedHint: AgentInvocationHint | undefined;
   let read = false, business = false, settled = false;
@@ -87,7 +88,7 @@ test('a separate Channel hint reaches planning and Channel context is read befor
       observedHint = setup.input.context?.hint;
       return { ...setup, graphConfig: { ...setup.graphConfig, models: { answer: entry, act: supervisor, subagent: child } } };
     };
-    host = await createResidentPetHost({ petId: 'reviewer', petName: 'Reviewer', runtimeConfig: config,
+    host = await createStudioPetHost({ petId: 'reviewer', petName: 'Reviewer', runtimeConfig: config,
       modelProfiles: createTestModelProfiles(), resolveInvocationContext: bridge.resolveInvocationContext,
       capabilities: [
         { name: 'channel_context', description: 'Read and summarize current Channel background.', uses: ['channel'], instructions: defineInstructionDocument({ content: 'Read relevant Channel messages and return their background.' }) },

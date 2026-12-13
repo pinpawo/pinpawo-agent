@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
 
-import { buildHostRuntimeConfig, createResidentPetHost, FileSaver } from 'pinpawo/host-runtime';
+import { buildHostRuntimeConfig, FileSaver } from 'pinpawo/host-runtime';
+import { createStudioPetHost } from '../../../packages/studio/src/dispatch/studioPetHost';
 import { createTestModelProfiles } from '../../../services/host/src/testing/modelProfiles';
 import { HostToolkitInventoryStore } from '../../../services/host/src/toolkits/toolkitInventory';
 import { createChannelWithPets, createStudioWithPets } from '../../../tests/support/livePets';
@@ -39,7 +40,7 @@ test('a run ending on the recursion limit lands its notice as the Pet message, n
     },
   };
   const contextBridge = createInvocationContextBridge();
-  const host = await createResidentPetHost({ petId: 'one', petName: 'One', runtimeConfig,
+  const host = await createStudioPetHost({ petId: 'one', petName: 'One', runtimeConfig,
     resolveInvocationContext: contextBridge.resolveInvocationContext,
     modelProfiles: createTestModelProfiles(), toolAuthorizationMode: 'full_access', autoAuthorizationSafetyLevel: 'strict',
     capabilities: [], toolkitInventory: new HostToolkitInventoryStore(), checkpointer, sessionStatePath: runtimeConfig.tuiSessionPath,

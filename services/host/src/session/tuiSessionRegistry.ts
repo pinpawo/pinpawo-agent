@@ -3,10 +3,6 @@ import { randomUUID } from 'node:crypto';
 import type { AgentInputModality } from '@pinpawo/agent-session';
 import { atomicWriteFile } from '../atomicFile';
 import { buildTuiChatThreadId } from '../chatInterface';
-import type { PetInvocationScope } from '../host/petInvocationContext';
-import type { AgentInvocationHint, SystemPromptSection } from '@pinpawo/pet-agent';
-import { snapshotInvocationContext } from '../host/invocationSystemContext';
-
 export type TuiSessionRecord = {
   id: string;
   petId: string;
@@ -18,23 +14,7 @@ export type TuiSessionRecord = {
   messageCount: number;
   createdAt: string;
   updatedAt: string;
-  /** The dispatch waiting on this session's pending interrupt, if one is. */
-  pendingDispatch?: TuiSessionPendingDispatch;
-};
-
-/**
- * A dispatch stopped on a review belongs to whoever resumes that review. The
- * session keeps it beside its pending interrupt: resuming the same interrupt
- * continues the Session in the original scope under a new dispatch identity.
- */
-export type TuiSessionPendingDispatch = {
-  interruptId: string;
-  dispatchId: string;
-  request: string;
-  scope?: PetInvocationScope;
-  sourceMessageId?: string;
-  systemPromptSections?: readonly SystemPromptSection[];
-  hint?: AgentInvocationHint;
+  continuation?: Record<string, unknown>;
 };
 
 export type TuiSessionState = {
@@ -110,8 +90,8 @@ export function allocatePetSessionId(petId: string): string {
   return `${petId}:${randomUUID().slice(0, 8)}`;
 }
 
-/** Register a reserved dispatch session without changing the TUI selection. */
-export function ensureDispatchSession(state: TuiSessionState, petId: string,
+/** Register a reserved session without changing the TUI selection. */
+export function ensureSession(state: TuiSessionState, petId: string,
   sessionId: string, defaultModelProfileId: string, create = false): TuiSessionRecord {
   const existing = state.sessions[sessionId];
   if (existing) {
@@ -252,15 +232,15 @@ export function updateTuiSessionModelProfile(
   return next;
 }
 
-export function setTuiSessionPendingDispatch(
+export function setTuiSessionContinuation(
   state: TuiSessionState,
   sessionId: string,
-  pendingDispatch: TuiSessionPendingDispatch | null,
+  continuation: Record<string, unknown> | null,
 ) {
   const record = state.sessions[sessionId];
   if (!record) return null;
-  const { pendingDispatch: _previous, ...rest } = record;
-  const next: TuiSessionRecord = pendingDispatch ? { ...rest, pendingDispatch } : rest;
+  const { continuation: _previous, ...rest } = record;
+  const next: TuiSessionRecord = continuation ? { ...rest, continuation } : rest;
   state.sessions[sessionId] = next;
   return next;
 }
@@ -296,9 +276,8 @@ function parseTuiSessionState(value: unknown): ParsedTuiSessionState {
   for (const [sessionId, rawSession] of Object.entries(sessions ?? {})) {
     const parsed = parseSessionRecord(sessionId, rawSession);
     if (parsed) state.sessions[parsed.id] = parsed;
-    // A dropped pendingDispatch loses the dispatch identity just as a dropped record would.
-    const droppedPendingDispatch = readRecord(rawSession)?.pendingDispatch !== undefined && !parsed?.pendingDispatch;
-    if (!parsed || droppedPendingDispatch) complete = false;
+    const droppedContinuation = readRecord(rawSession)?.continuation !== undefined && !parsed?.continuation;
+    if (!parsed || droppedContinuation) complete = false;
   }
   for (const [petId, activeId] of Object.entries(state.activeSessionIds)) {
     if (!state.sessions[activeId] || state.sessions[activeId]?.petId !== petId) {
@@ -321,7 +300,7 @@ function parseSessionRecord(id: string, value: unknown): TuiSessionRecord | null
   const messageCount = readNonNegativeInteger(record.messageCount);
   const createdAt = readString(record.createdAt);
   const updatedAt = readString(record.updatedAt);
-  const pendingDispatch = readPendingDispatch(record.pendingDispatch);
+  const continuation = readRecord(record.continuation);
   if (
     !recordId
     || recordId !== id
@@ -349,38 +328,7 @@ function parseSessionRecord(id: string, value: unknown): TuiSessionRecord | null
     messageCount,
     createdAt,
     updatedAt,
-    ...(pendingDispatch ? { pendingDispatch } : {}),
-  };
-}
-
-function readPendingDispatch(value: unknown): TuiSessionPendingDispatch | null {
-  const record = readRecord(value);
-  if (!record) return null;
-  const interruptId = readString(record.interruptId);
-  const dispatchId = readString(record.dispatchId);
-  const request = readString(record.request);
-  const scope = record.scope === undefined ? undefined : readRecord(record.scope);
-  const namespace = readString(scope?.namespace);
-  const scopeId = readString(scope?.id);
-  if (!interruptId || !dispatchId || request === null || scope === null
-    || (scope && (!namespace || !scopeId))) {
-    return null;
-  }
-  const sourceMessageId = scope ? readString(record.sourceMessageId) : null;
-  let invocationContext;
-  try {
-    invocationContext = snapshotInvocationContext({
-      ...(record.systemPromptSections !== undefined ? { systemPromptSections: record.systemPromptSections } : {}),
-      ...(record.hint !== undefined ? { hint: record.hint } : {}),
-    });
-  } catch { return null; }
-  return {
-    interruptId,
-    dispatchId,
-    request,
-    ...(namespace && scopeId ? { scope: { namespace, id: scopeId } } : {}),
-    ...(sourceMessageId ? { sourceMessageId } : {}),
-    ...invocationContext,
+    ...(continuation ? { continuation } : {}),
   };
 }
 

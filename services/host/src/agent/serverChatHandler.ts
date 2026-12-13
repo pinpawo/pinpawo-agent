@@ -52,7 +52,7 @@ type ChatTurnRequest = AgentSessionTurnRequest;
 type RunAgentSessionTurn = typeof runAgentSessionTurn;
 type ChatTurnSource =
   | { type: 'chat_request' }
-  | { type: 'host_dispatch' }
+  | { type: 'host_turn' }
   | HumanReviewResolutionSource;
 
 export type HostTurnOutcome =
@@ -61,7 +61,7 @@ export type HostTurnOutcome =
   | { outcome: 'interrupted'; pendingInterrupt?: PendingInterruptProjection | null; reply?: never; error?: never }
   | { outcome: 'failed' | 'fatal_failed'; error: unknown; pendingInterrupt?: PendingInterruptProjection | null; settlementFailed?: true; reply?: never };
 
-/** A Host adapter may attribute an already validated review to a Dispatch. */
+/** Observe an already validated review. */
 export type RunReviewTurn = (
   session: ChatTurnTarget,
   request: Extract<ChatTurnRequest, { kind: 'resume' }>,
@@ -229,7 +229,7 @@ export class ServerChatHandler {
   }
 
   /**
-   * A Host-initiated turn, such as a resident Pet's dispatch. It runs through
+   * A Host-initiated turn. It runs through
    * the same pipeline as a chat request; it only has no client to answer, so
    * the outcome is returned instead of being reported to a requester.
    */
@@ -244,7 +244,7 @@ export class ServerChatHandler {
       requestId: turn.requestId,
       message: turn.message,
       ...(turn.artifactReferences ? { artifactReferences: turn.artifactReferences } : {}),
-    }, deps, { type: 'host_dispatch' }, target, turn.runAgentTurn);
+    }, deps, { type: 'host_turn' }, target, turn.runAgentTurn);
   }
 
   async handleRunInterrupt(
@@ -302,7 +302,7 @@ export class ServerChatHandler {
     const { requestId } = request;
     const message = request.kind === 'user_message' ? request.message : '';
 
-    if (source.type === 'chat_request' || source.type === 'host_dispatch') {
+    if (source.type === 'chat_request' || source.type === 'host_turn') {
       console.log(`[chat-host] ${source.type} requestId=${requestId} message="${message.slice(0, 80)}"`);
     } else if (source.type === 'review_decision') {
       console.log(
@@ -464,7 +464,7 @@ export class ServerChatHandler {
       this.publishRuntimeEvent(peer, {
         type: 'run.started',
         requestId,
-        initiator: source.type === 'host_dispatch' ? 'host' : 'client',
+        initiator: source.type === 'host_turn' ? 'host' : 'client',
         ...(request.kind === 'user_message'
           ? { input: { role: 'user', text: request.message } as const }
           : {}),

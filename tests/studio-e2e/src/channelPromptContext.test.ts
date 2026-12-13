@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
-import { buildHostRuntimeConfig, createResidentPetHost, FileSaver, loadPetDocumentFile } from 'pinpawo/host-runtime';
+import { buildHostRuntimeConfig, FileSaver, loadPetDocumentFile } from 'pinpawo/host-runtime';
+import { createStudioPetHost } from '../../../packages/studio/src/dispatch/studioPetHost';
 import { createTestModelProfiles } from '../../../services/host/src/testing/modelProfiles';
 import { buildHostToolkitInventory, HostToolkitInventoryStore } from '../../../services/host/src/toolkits/toolkitInventory';
 import { HostGraphService } from '../../../services/host/src/agent/agentGraphService';
@@ -51,7 +52,7 @@ test('Channel instructions reach the actual Pet model per invocation without rep
   });
   const channel = createChannelPlugin({ httpRoute: false });
   const contextBridge = createInvocationContextBridge();
-  const hosts: Awaited<ReturnType<typeof createResidentPetHost>>[] = [];
+  const hosts: Awaited<ReturnType<typeof createStudioPetHost>>[] = [];
   let studio: Awaited<ReturnType<typeof createStudioWithPets>> | undefined;
   try {
     const config = buildHostRuntimeConfig(root);
@@ -70,7 +71,7 @@ Pet identity marker: ${petMarker}
     });
     for (const petId of ['worker', 'worker-b']) {
       const runtimeConfig = buildHostRuntimeConfig(join(root, petId));
-      hosts.push(await createResidentPetHost({ petId, petName: 'Worker', runtimeConfig,
+      hosts.push(await createStudioPetHost({ petId, petName: 'Worker', runtimeConfig,
       resolveInvocationContext: contextBridge.resolveInvocationContext,
       modelProfiles: createTestModelProfiles(), toolAuthorizationMode: 'full_access', autoAuthorizationSafetyLevel: 'strict',
       capabilities: [], petDocument, toolkitInventory: new HostToolkitInventoryStore(inventory),

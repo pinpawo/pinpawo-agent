@@ -5,10 +5,9 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { createStudioHttpPlugin } from '@pinpawo-plugin/studio-http';
-import {
-  buildHostRuntimeConfig, createResidentPetHost, FileSaver,
-  type PetInvocationScope,
-} from 'pinpawo/host-runtime';
+import { buildHostRuntimeConfig, FileSaver } from 'pinpawo/host-runtime';
+import { createStudioPetHost } from '../../../packages/studio/src/dispatch/studioPetHost';
+import { type PetInvocationScope } from '../../../packages/studio/src/dispatch/petInvocationContext';
 import { HostToolkitInventoryStore } from '../../../services/host/src/toolkits/toolkitInventory';
 import { createTestModelProfiles } from '../../../services/host/src/testing/modelProfiles';
 import {
@@ -185,7 +184,7 @@ test('real resident queue binds tools to current Channel and Pet, rejects spoofi
   let started = false;
   let release!: () => void;
   const blocked = new Promise<void>((resolve) => { release = resolve; });
-  const host = await createResidentPetHost({
+  const host = await createStudioPetHost({
     petId: 'executor', petName: 'Not the author ID', modelProfiles: createTestModelProfiles(),
     resolveInvocationContext: contextBridge.resolveInvocationContext,
     runtimeConfig, toolAuthorizationMode: 'full_access', autoAuthorizationSafetyLevel: 'strict',

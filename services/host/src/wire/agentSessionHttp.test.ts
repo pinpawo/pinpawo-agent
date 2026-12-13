@@ -18,7 +18,7 @@ test('HTTP authenticates, validates messages and streams without connecting an i
       type: 'session.snapshot.result', requestId: 'snapshot',
       snapshot: createAgentSessionSnapshot({ sessionId: 'executor:1', kind: 'chat', timeline: [], activeRun: null, pendingInterrupt: null }),
     }),
-    getQueueSnapshot: () => ({ state: 'waiting', activeOperation: null, queuedConversations: 0, queuedDispatches: 1 }),
+    getQueueSnapshot: () => ({ state: 'waiting' }),
     subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     request: async (message) => {
       received.push(message);

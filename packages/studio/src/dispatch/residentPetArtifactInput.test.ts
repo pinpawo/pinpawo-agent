@@ -1,3 +1,4 @@
+import { createStudioPetHost } from './studioPetHost';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -7,14 +8,14 @@ import test from 'node:test';
 import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import type { ArtifactRef } from '@pinpawo/agent-contracts';
 import type { ArtifactStore } from '@pinpawo-toolkit/artifacts';
-import type { AgentChannelSetup } from '../agent/agentChannel';
-import { buildHostRuntimeConfig } from '../config/runtimeConfig';
-import { FileSaver } from '../fileSaver';
-import { createResidentPet, createResidentPetRuntime } from '../residentPetHost';
-import { createTestModelProfileRegistry } from '../testing/modelProfiles';
-import { HostToolkitInventoryStore } from '../toolkits/toolkitInventory';
+import type { AgentChannelSetup } from '../../../../services/host/src/agent/agentChannel';
+import { buildHostRuntimeConfig } from '../../../../services/host/src/config/runtimeConfig';
+import { FileSaver } from '../../../../services/host/src/fileSaver';
+
+import { createTestModelProfileRegistry } from '../../../../services/host/src/testing/modelProfiles';
+import { HostToolkitInventoryStore } from '../../../../services/host/src/toolkits/toolkitInventory';
 import type { PetDispatchLifecycleEvent } from './contracts';
-import { readResidentPetRuntimeContext } from './runtimeContext';
+import { readResidentPetRuntimeContext } from '../../../../services/host/src/host/runtimeContext';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jw1sAAAAASUVORK5CYII=', 'base64');
 const ref: ArtifactRef = { uri: 'artifact://shared/source/photo.bin', name: 'photo.bin', mimeType: 'image/png',
@@ -47,7 +48,7 @@ async function fixture(store?: ArtifactStore) {
   const transcript = new Map<string, BaseMessage[]>();
   const reviews = new Set<string>();
   const modelInputs: Array<{ threadId: string; message: BaseMessage }> = [];
-  const runtime = await createResidentPetRuntime({
+  const { runtime, resident } = await createStudioPetHost({
     petId: 'images', petName: 'Images', runtimeConfig, artifactStore: store,
     modelProfiles: createTestModelProfileRegistry([
       { modelProfileId: 'text', inputModalities: ['text'] },
@@ -75,13 +76,12 @@ async function fixture(store?: ArtifactStore) {
       },
     } as never,
   });
-  const resident = createResidentPet(runtime);
   const context = readResidentPetRuntimeContext(runtime);
   const events: PetDispatchLifecycleEvent[] = [];
   resident.dispatch.onDispatchLifecycle(event => events.push(event));
   const setProfiles = async (targetProfile: string, activeProfile: string) => {
     const active = context.sessions.getActiveSession('images');
-    const target = context.sessions.ensureDispatchSession('images', targetId, true);
+    const target = context.sessions.ensureSession('images', targetId, true);
     await context.sessions.resumeSession(context.runtimeDeps.get(), targetId);
     context.sessions.selectModelProfile('images', targetId, targetProfile);
     await context.sessions.resumeSession(context.runtimeDeps.get(), active.id);

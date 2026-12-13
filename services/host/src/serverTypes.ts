@@ -88,7 +88,7 @@ export function getToolkitInventory(
   return deps.toolkitInventory.getSnapshot();
 }
 
-/** One Host-owned current snapshot shared by conversation and dispatch surfaces. */
+/** One Host-owned current snapshot shared by conversation and queued work surfaces. */
 export function createChatHostDepsStore(
   deps: ServerDeps,
 ): ServerRuntimeDepsStore {

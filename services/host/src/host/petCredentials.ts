@@ -8,7 +8,7 @@ export interface PetCredentialSource {
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const identities = new AsyncLocalStorage<{ petId: string; active: boolean }>();
 
-/** The resident turn runner binds its Pet here for interactive, dispatch and resumed turns. */
+/** The resident turn runner binds its Pet here for interactive, queued and resumed turns. */
 export async function withPetExecutionIdentity<T>(petId: string, run: () => Promise<T>): Promise<T> {
   const identity = { petId, active: true };
   return identities.run(identity, async () => {

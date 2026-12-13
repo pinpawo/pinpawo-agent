@@ -12,7 +12,8 @@ import { z } from 'zod';
 import { defineInstructionDocument } from '@pinpawo/pet-agent';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
 import { channelDispatchInput } from '../../support/channelDispatchInput';
-import { buildHostRuntimeConfig, createResidentPetHost, FileSaver } from 'pinpawo/host-runtime';
+import { buildHostRuntimeConfig, FileSaver } from 'pinpawo/host-runtime';
+import { createStudioPetHost } from '../../../packages/studio/src/dispatch/studioPetHost';
 import { HostGraphService } from '../../../services/host/src/agent/agentGraphService';
 import type { AgentChannelSetup } from '../../../services/host/src/agent/agentChannel';
 import { createTestModelProfiles } from '../../../services/host/src/testing/modelProfiles';
@@ -51,7 +52,7 @@ for (const delivery of ['boundary', 'interrupt'] as const) {
     const channel = createChannelPlugin({ httpRoute: false });
     const bridge = createInvocationContextBridge();
     const lifecycle: Array<{ state: string; dispatchId: string }> = [];
-    let host: Awaited<ReturnType<typeof createResidentPetHost>> | undefined;
+    let host: Awaited<ReturnType<typeof createStudioPetHost>> | undefined;
     let studio: Awaited<ReturnType<typeof createStudioWithPets>> | undefined;
     let started = false, aborted = false, toolCalls = 0, entryCalls = 0;
     let release!: () => void;
@@ -112,7 +113,7 @@ for (const delivery of ['boundary', 'interrupt'] as const) {
       const modelSetup = (setup: AgentChannelSetup): AgentChannelSetup => ({ ...setup,
         graphConfig: { ...setup.graphConfig, models: { act: supervisor, answer: entry, subagent: child } },
       });
-      host = await createResidentPetHost({ petId: 'worker', petName: 'Worker', runtimeConfig: config,
+      host = await createStudioPetHost({ petId: 'worker', petName: 'Worker', runtimeConfig: config,
         resolveInvocationContext: bridge.resolveInvocationContext, modelProfiles: createTestModelProfiles(),
         capabilities: [{ name: 'inspect', description: 'Perform controlled work.', uses: ['probe', 'channel'],
           instructions: defineInstructionDocument({ content: 'Perform the requested controlled work.' }) }],

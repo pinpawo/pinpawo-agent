@@ -34,17 +34,16 @@ import { ImageAttachmentAdmission } from '../agent/attachmentAdmission';
 import type { HostRuntimeConfig } from '../config/runtimeConfig';
 import {
   createTuiSession,
-  ensureDispatchSession,
+  ensureSession,
   createTuiSessionForThread,
   ensureActiveTuiSession,
   listTuiSessions,
   loadTuiSessionState,
   resumeTuiSession,
   saveTuiSessionState,
-  setTuiSessionPendingDispatch,
+  setTuiSessionContinuation,
   updateTuiSessionModelProfile,
   updateTuiSessionSummary,
-  type TuiSessionPendingDispatch,
   type TuiSessionRecord,
   type TuiSessionState,
 } from './tuiSessionRegistry';
@@ -173,10 +172,10 @@ export class ServerTuiSessionService {
       .find((session) => session.petId === petId && session.threadId === threadId) ?? null;
   }
 
-  setPendingDispatch(sessionId: string, pendingDispatch: TuiSessionPendingDispatch | null) {
+  setContinuation(sessionId: string, continuation: Record<string, unknown> | null) {
     const previous = this.state.sessions[sessionId];
     if (!previous) throw new Error('session not found');
-    setTuiSessionPendingDispatch(this.state, sessionId, pendingDispatch);
+    setTuiSessionContinuation(this.state, sessionId, continuation);
     try { this.save(); }
     catch (error) {
       this.state.sessions[sessionId] = previous;
@@ -184,9 +183,9 @@ export class ServerTuiSessionService {
     }
   }
 
-  ensureDispatchSession(petId: string, sessionId: string, create = false) {
+  ensureSession(petId: string, sessionId: string, create = false) {
     const previous = this.state.sessions[sessionId];
-    const record = ensureDispatchSession(this.state, petId, sessionId, this.defaultModelProfileId, create);
+    const record = ensureSession(this.state, petId, sessionId, this.defaultModelProfileId, create);
     try { this.save(); }
     catch (error) {
       if (!previous) delete this.state.sessions[sessionId];

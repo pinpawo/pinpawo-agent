@@ -8,8 +8,8 @@
  *
  * - `dispatch` 是 studio 对外的**动作**。所有派活必经它 —— 插件不能绕过
  *   studio 直接碰 pet,否则 pet registry、身份与可派发性判断会在每个插件
- *   里重复一遍。Studio 只完成 target 选择与 admission identity；多个输入的
- *   queue/gate 协调由 `PetDispatchPort` 后面的 resident runtime 负责。
+ *   里重复一遍。Studio 负责 Dispatch 身份、归属、队列策略和生命周期；Host
+ *   在同一个 resident gate 上协调所有输入并执行 Agent。
  * - `event` 是 studio **接收**的通知,并通过统一 pub/sub 总线广播给其他插件。它是**插件之间的
  *   共享总线** —— 让互不认识的插件能交换信息。
  *
@@ -25,7 +25,7 @@
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { JsonObject } from '@pinpawo/agent-contracts';
 import type { AgentInvocationHint, AgentToolkit, SystemPromptSection } from '@pinpawo/pet-agent';
-import type { PetInvocationScope } from 'pinpawo/host-runtime';
+import type { PetInvocationScope } from './dispatch/petInvocationContext';
 
 import type { StudioPetRegistration } from './types';
 import type { StudioPets } from './pets/studioPets';
@@ -223,8 +223,8 @@ export type StudioDispatchQueue = {
   activeOperation: 'conversation' | 'dispatch' | null;
   queuedConversations: number;
   queuedDispatches: number;
-  entries?: import('pinpawo/host-runtime').PetDispatchQueueEntry[];
-  activeDispatch?: import('pinpawo/host-runtime').PetDispatchQueueEntry;
+  entries?: import('./dispatch/contracts').PetDispatchQueueEntry[];
+  activeDispatch?: import('./dispatch/contracts').PetDispatchQueueEntry;
 };
 
 /**

@@ -18,8 +18,8 @@ function defaultLogError(message: string, error: unknown): void {
 /**
  * The interaction surface: the Host's single interactive connection.
  *
- * Exactly one client may hold it (domains §一.3b); everything else reaches the
- * Pet through dispatch. connect() refuses the extra client by throwing, and
+ * Exactly one client may hold it (domains §一.3b).
+ * connect() refuses the extra client by throwing, and
  * the transport is responsible for turning that into a closed socket rather
  * than an unhandled exception — see wire/agentSessionRoute.
  */
@@ -40,7 +40,7 @@ export function createResidentPetInteraction(
       if (!result) throw new Error('Session snapshot did not return a response.');
       return result;
     },
-    getQueueSnapshot: () => context.coordinator.getQueueSnapshot(),
+    getQueueSnapshot: () => ({ state: context.coordinator.getState() }),
     subscribe: (listener) => {
       context.messageListeners.add(listener);
       return () => { context.messageListeners.delete(listener); };

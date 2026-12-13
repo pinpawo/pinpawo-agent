@@ -15,7 +15,7 @@ import { z } from 'zod';
 import { buildOrchestratorRunInput, buildReviewSpec, compileAgentRegistry, createOrchestratorGraph,
   defineInstructionDocument, readPendingInterrupt, type AgentModels } from '@pinpawo/pet-agent';
 import { withScriptedDelegation } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
-import { attachPetHead } from '../../../packages/studio/src/host/petHead';
+import { attachPetHead, bindPetHeadChannel, createPetHead } from '../../../packages/studio/src/host/petHead';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
 import { createStudioHttpPlugin } from '@pinpawo-plugin/studio-http';
 
@@ -35,6 +35,119 @@ const me = { kind: 'human' as const, id: 'local' };
 async function waitFor(done: () => boolean | Promise<boolean>) {
   for (let i = 0; i < 1000; i++) { if (await done()) return; await new Promise(resolve => setTimeout(resolve, 5)); }
   throw new Error('Timed out waiting for review/dispatch completion.');
+}
+
+for (const outcome of ['interrupted', 'failed'] as const) {
+  test(`Head stops a resumed scheduler task without a source message (Host outcome: ${outcome})`, { timeout: 15_000 }, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'channel-exact-stop-'));
+    const runtimeConfig = buildHostRuntimeConfig(root);
+    const review = buildReviewSpec({ id: 'approval', view: { kind: 'plain', body: 'Approve?' },
+      options: [{ id: 'approve', label: 'Approve', decision: { type: 'approve' } }] });
+    const pending = { interruptId: 'review', payload: { kind: 'human_review' as const, reviews: [review] } };
+    let waiting = false;
+    let resumed: AbortSignal | undefined;
+    let confirmAbort!: () => void;
+    const settling = new Promise<void>(resolve => { confirmAbort = resolve; });
+    let release!: () => void;
+    const settlement = new Promise<void>(resolve => { release = resolve; });
+    const turns: string[] = [];
+    const host = await createStudioPetHost({
+      petId: 'one', petName: 'One', runtimeConfig,
+      modelProfiles: createTestModelProfiles(), capabilities: [], toolkitInventory: new HostToolkitInventoryStore(),
+      toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
+      checkpointer: new FileSaver(runtimeConfig.checkpointPath), sessionStatePath: runtimeConfig.tuiSessionPath,
+      graphService: {
+        readThreadState: async () => ({ messages: [], pendingInterrupt: waiting ? pending : null, acceptsResume: waiting, currentPlan: null }),
+        settleAbortedRun: async () => {
+          confirmAbort();
+          await settlement;
+          if (outcome === 'failed') throw new Error('Synthetic settlement failure');
+          return null;
+        },
+      } as never,
+      runAgentTurn: async ({ request, setup }) => {
+        turns.push(request.kind === 'resume' ? 'resume' : request.message);
+        if (turns.length === 1) {
+          waiting = true;
+          return { status: 'waiting', pendingInterrupt: pending };
+        }
+        if (request.kind === 'resume') {
+          waiting = false;
+          const signal = resumed = setup.input.signal!;
+          await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+          return { status: 'interrupted' };
+        }
+        return { status: 'completed', reply: 'done' };
+      },
+    });
+    const channel = createChannelPlugin({ httpRoute: false });
+    const dispatch = host.resident.dispatch;
+    const events: string[] = [];
+    dispatch.onDispatchLifecycle(event => events.push(event.dispatchId + ':' + event.state));
+    const studio = await createStudioWithPets({
+      studioId: 'exact-stop', storage: { kind: 'sqlite', path: ':memory:' },
+      plugins: [channel, { name: 'member', toolkits: [], start: async ctx => { await ctx.clients.ensure({ clientId: me.id, label: 'Member' }); } }],
+      pets: [{ registration: { petId: 'one', name: 'One' }, dispatch, sessions: host.sessions }],
+    });
+    t.after(async () => { release(); await host.close(); await studio.shutdown(); await rm(root, { recursive: true, force: true }); });
+    const { channel: { channelId } } = await createChannelWithPets(studio, channel.service, me, { title: 'Team', pets: ['one'] });
+    const original = await channel.run(channelId, 'one', 'Scheduled work', { kind: 'scheduler', id: 'schedule' });
+    const { sessionId } = original;
+    const target = { sessionId, scope: { namespace: 'channel', id: channelId }, dispatchId: original.invocationId };
+    await waitFor(() => events.includes(original.invocationId + ':waiting') && !dispatch.getQueueSnapshot().activeOperation);
+    const queued = await channel.run(channelId, 'one', 'Pending work', { kind: 'trigger', id: 'trigger' });
+    await assert.rejects(dispatch.dispatch({ kind: 'stop', target }), { name: 'PetDispatchRefusedError' });
+    assert.equal((await host.sessions.snapshot(sessionId)).session.pendingInterrupt?.interruptId, pending.interruptId);
+    assert.equal(dispatch.getQueueSnapshot().queuedDispatches, 1);
+    assert.equal(turns.length, 1);
+
+    const answer = await studio.dispatch({ kind: 'review', petId: 'one', sessionId, requestId: 'native-answer',
+      interruptId: pending.interruptId, value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] } });
+    await waitFor(() => !!resumed);
+    assert.equal(dispatch.readExecution(target).active?.dispatchId, answer.invocationId);
+    await assert.rejects(dispatch.dispatch({ kind: 'stop', target }), { name: 'PetDispatchRefusedError' });
+    assert.equal(resumed?.aborted, false);
+    assert.equal(dispatch.getQueueSnapshot().queuedDispatches, 1);
+
+    const directive = (await channel.sendMessage(channelId, { body: 'Stop and check the report instead.' }, me)).message;
+    const call = (name: string, args = {}) => new AIMessage({ content: '', tool_calls: [{ id: 'call', name, args }] });
+    const handle = createPetHead({
+      pet: (await studio.pets.get('one'))!, channel: bindPetHeadChannel(channelId, channel.head, studio.subscribe),
+      readExecution: dispatch.readExecution, chooseRoute: async () => call('pet_head_handle_message'),
+      chooseResponse: async input => {
+        assert.equal(input.canStop, true);
+        assert.equal(input.tasks?.find(task => task.status === 'running')?.messageId, undefined);
+        return call('pet_head_stop_work', { thenSubmit: true });
+      },
+    });
+    const nativeInput = host.interaction.request({ type: 'chat_request', requestId: 'native-input', message: 'Native conversation' });
+    const stopping = handle(directive, new AbortController().signal);
+    assert.equal(await Promise.race([stopping.then(() => 'returned'), settling.then(() => 'settling')]), 'settling');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(resumed?.aborted, true);
+    assert.equal(turns.length, 2);
+    assert.ok(events.includes(queued.invocationId + ':superseded'));
+    assert.equal(dispatch.getQueueSnapshot().queuedDispatches, 0);
+    assert.equal(events.filter(event => event.endsWith(':queued')).length, 2);
+    release();
+    await Promise.all([stopping, nativeInput]);
+    assert.equal(turns[1], 'resume');
+    assert.ok(turns.includes('Native conversation'));
+    assert.deepEqual(await channel.service.getMessage(channelId, directive.messageId), directive);
+    assert.ok(events.includes(answer.invocationId + ':' + outcome));
+    if (outcome === 'failed') {
+      assert.equal(events.filter(event => event.endsWith(':queued')).length, 2);
+      assert.equal(turns.length, 3);
+      return;
+    }
+    await waitFor(() => turns.length === 4);
+    const text = turns.slice(2).find(turn => turn !== 'Native conversation')!;
+    const replacement = JSON.parse(text.split('\n').slice(1, -1).join('\n'));
+    assert.equal(replacement.message.messageId, directive.messageId);
+    assert.equal(replacement.message.body, directive.body);
+    const interrupted = events.indexOf(answer.invocationId + ':interrupted');
+    assert.ok(interrupted >= 0 && events.slice(interrupted + 1).some(event => event.endsWith(':queued')));
+  });
 }
 
 for (const decision of ['approve', 'approve twice', 'reject', 'cancel', 'disconnect after acceptance'] as const) {

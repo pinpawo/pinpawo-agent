@@ -66,7 +66,7 @@ export type ChannelHeadPort = {
   reply: (channelId: string, petId: string, replyTo: string, body: string, signal: AbortSignal, options?: { preventPetMentions?: boolean; pendingReview?: { sessionId: string; interruptId: string } }) => Promise<void>;
   dispatch: (channelId: string, petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string) => Promise<void>;
   stop: (channelId: string, petId: string, messageId: string,
-    target: { sessionId: string; dispatchId: string; sourceMessageId: string },
+    target: { sessionId: string; dispatchId: string },
     thenSubmit: boolean, signal: AbortSignal) => Promise<void>;
   readBoundSessionId: (channelId: string, petId: string) => Promise<string | undefined>;
   readMessage: (channelId: string, petId: string, messageId: string) => Promise<ChannelMessage | undefined>;
@@ -284,20 +284,19 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
       const client = await studio.clients.get(canonical.author.id);
       if (!client || client.revokedAt) throw new ChannelAccessError('The Channel author is no longer active.');
       await service.requireMember(channelId, { kind: 'pet', id: petId });
+      const referencedMessage = thenSubmit && canonical.replyTo ? await service.getMessage(channelId, canonical.replyTo) : undefined;
       const binding = await service.getSession(channelId, petId);
       if (!binding?.registered || binding.sessionId !== target.sessionId) {
         throw new ChannelAccessError('The registered Channel Session changed before stopping.');
       }
-      const referencedMessage = canonical.replyTo ? await service.getMessage(channelId, canonical.replyTo) : undefined;
       signal.throwIfAborted();
       if (current !== service || context !== studio || service.isDissolving(channelId)) throw new Error('Channel is unavailable.');
 
-      // Head decides whom the message concerns. Only revalidate the exact
-      // execution it saw, never infer intent from mentions or queue size.
+      // A different selected dispatch rules out this target. A running review
+      // answer has no queue entry, so Studio checks the exact execution in all cases.
       const active = studio.listDispatchQueues().find(queue => queue.petId === petId)?.activeDispatch;
-      if (active?.scope?.namespace !== 'channel' || active.scope.id !== channelId
-        || active.dispatchId !== target.dispatchId || active.sessionId !== target.sessionId
-        || active.origin?.id !== target.sourceMessageId) {
+      if (active && (active.scope?.namespace !== 'channel' || active.scope.id !== channelId
+        || active.dispatchId !== target.dispatchId || active.sessionId !== target.sessionId)) {
         throw new ChannelAccessError('The observed Channel execution is no longer active.');
       }
 
@@ -305,12 +304,12 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
       if (controlMessages.has(key)) throw new ChannelAccessError('This Channel stop was already handled.');
       controlMessages.set(key, false);
       try {
-        const attachments = [...new Map([...(canonical.deliverables ?? []), ...(referencedMessage?.deliverables ?? [])].map(item => [item.uri, item])).values()];
         await studio.dispatch({
           kind: 'stop', petId, signal,
           target: { sessionId: target.sessionId, dispatchId: target.dispatchId, scope: { namespace: 'channel', id: channelId } },
           ...(thenSubmit ? { replacement: {
-            request: channelMessageInput(canonical, referencedMessage), origin: { namespace: 'channel', id: messageId }, attachments,
+            request: channelMessageInput(canonical, referencedMessage), origin: { namespace: 'channel', id: messageId },
+            attachments: [...new Map([...(canonical.deliverables ?? []), ...(referencedMessage?.deliverables ?? [])].map(item => [item.uri, item])).values()],
           } } : {}),
         });
       } finally {

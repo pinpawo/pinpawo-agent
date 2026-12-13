@@ -59,15 +59,18 @@ export class DispatchQueue {
     return !!token && this.gate.prioritize(token);
   }
 
-  stop(id: string, target?: PetDispatchTarget, clearPending = false) {
+  stop(id: string, target?: PetDispatchTarget) {
     const snapshot = this.gate.getQueueSnapshot();
     const token = snapshot.activeWork;
     const active = token && this.entries.get(token);
     if (!token || active?.dispatchId !== id || (target && !matchesTarget(active, target))) return false;
-    // The resident gate is shared with Host input. Only clear Studio's own
-    // pending commands for this Pet, not conversations or another Pet's work.
-    const discard = clearPending ? snapshot.entries?.filter(key => this.entries.has(key)) : undefined;
-    return this.gate.stopWork(token, discard);
+    return this.gate.stopWork(token);
+  }
+
+  stopRequest(sessionId: string, requestId: string, signal?: AbortSignal) {
+    // Only discard pending work owned by this Pet's Studio queue.
+    const discard = this.gate.getQueueSnapshot().entries?.filter(key => this.entries.has(key)) ?? [];
+    return this.gate.stopRequest(sessionId, requestId, discard, signal);
   }
 
   submit(entry: PetDispatchQueueEntry, work: Work, replacement?: readonly string[]) {

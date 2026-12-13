@@ -3,11 +3,19 @@ import {
   PetSessionReviewRefusedError,
   type GateSnapshot,
   type GateState,
+  type HostTurnOutcome,
   type QueuedOperation,
   type ResidentPetCoordinatorOptions,
 } from './contracts';
 
 const STOP_WRITE_WAIT_MS = 30_000;
+
+type RunningRequest = {
+  sessionId?: string;
+  requestId: string;
+  interrupt: () => boolean;
+  outcome?: HostTurnOutcome['outcome'];
+};
 
 function defaultLogError(message: string, error: unknown): void {
   console.error(message, error instanceof Error ? error.message : error);
@@ -31,7 +39,8 @@ export class ResidentPetCoordinator {
   private activeEntry: QueuedOperation | undefined;
   private refreshing: Promise<GateState> | null = null;
   private closing = false;
-  private stopping: { entry: QueuedOperation; release: AbortController; waiters: number; confirmed?: boolean } | undefined;
+  private runningRequest?: RunningRequest;
+  private stopping: { entry?: QueuedOperation; release: AbortController; waiters: number; confirmed?: boolean } | undefined;
   /** Admission/refresh changes observed while an asynchronous scan owns the slot. */
   private schedulingVersion = 0;
   private preferredWork: QueuedOperation | undefined;
@@ -159,6 +168,12 @@ export class ResidentPetCoordinator {
       });
     }).finally(() => {
       this.reviewAnswer = undefined;
+      // An answer holds the conversation gate outside the work queue. Only
+      // its completion can release its stop, even if a refresh ran mid-turn.
+      if (this.stopping && !this.stopping.entry) {
+        this.releaseStopBarrier();
+        this.drain();
+      }
       release();
     });
     // Before admission, return validation errors to the caller. Afterwards the
@@ -189,15 +204,48 @@ export class ResidentPetCoordinator {
     });
   }
 
-  stopWork(token: object, discardPending: readonly object[] = []): boolean {
+  /** Bind exact control to the lifetime and result of this one observed turn. */
+  async runRequest(
+    sessionId: string | undefined,
+    requestId: string,
+    interrupt: () => boolean,
+    execute: () => Promise<HostTurnOutcome>,
+  ): Promise<HostTurnOutcome> {
+    const request: RunningRequest = { sessionId, requestId, interrupt };
+    this.runningRequest = request;
+    try {
+      const result = await execute();
+      request.outcome = result.outcome;
+      return result;
+    } finally {
+      this.runningRequest = undefined;
+    }
+  }
+
+  /** Only an accepted interruption may discard pending tokens. Return the exact turn's outcome after the gate releases. */
+  async stopRequest(sessionId: string, requestId: string, discardPending: readonly object[], signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const request = this.runningRequest;
+    if (!request || request.sessionId !== sessionId || request.requestId !== requestId
+      || !this.beginStop(request.interrupt, discardPending)) return;
+    let wait;
+    while ((wait = this.workWriteBarrier(signal))) await wait;
+    return request.outcome;
+  }
+
+  stopWork(token: object): boolean {
     const entry = this.activeEntry;
-    if (this.closing || this.stopping || !entry?.stop || entry.token !== token) return false;
+    return !!entry?.stop && entry.token === token && this.beginStop(entry.stop, []);
+  }
+
+  private beginStop(interrupt: () => boolean, discardPending: readonly object[]): boolean {
+    if (this.closing || this.stopping || (!this.activeEntry && !this.reviewAnswer)) return false;
     // Cancellation notifies listeners synchronously. Fence writes before asking
     // the Agent to stop, including writes from those listeners.
-    this.stopping = { entry, release: new AbortController(), waiters: 0 };
+    this.stopping = { entry: this.activeEntry, release: new AbortController(), waiters: 0 };
     let accepted = false;
     try {
-      accepted = entry.stop();
+      accepted = interrupt();
       if (accepted && discardPending.length) {
         // Only explicitly selected pending work is discarded. This writes
         // under the stop barrier, before callbacks or admission can drain it.
@@ -291,7 +339,7 @@ export class ResidentPetCoordinator {
   }
 
   private retryStopConfirmation(): void {
-    if (!this.active && !this.refreshing && this.stopping?.waiters) {
+    if (!this.active && !this.refreshing && this.stopping?.entry && this.stopping.waiters) {
       void this.refreshState().catch(error => this.logError('[resident-pet] failed to confirm stopped state:', error));
     }
   }
@@ -344,7 +392,7 @@ export class ResidentPetCoordinator {
     this.refreshing = refreshing;
     try {
       const next = await refreshing;
-      this.releaseStopBarrier();
+      if (this.stopping?.entry) this.releaseStopBarrier();
       return next;
     } finally {
       if (this.refreshing === refreshing) this.refreshing = null;
@@ -457,7 +505,7 @@ export class ResidentPetCoordinator {
   }
 
   private async readNextSettledState(): Promise<Exclude<GateState, 'busy'>> {
-    await this.stopping?.entry.confirmStop?.();
+    await this.stopping?.entry?.confirmStop?.();
     const next = await this.readSettledState();
     if (next === 'busy') {
       throw new Error('Resident Pet remained busy after its active operation settled.');

@@ -62,17 +62,12 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
   const queue = new DispatchQueue(coordinator);
   async function stopExact(target: PetStopDispatch['target'], signal?: AbortSignal) {
     signal?.throwIfAborted();
-    const snapshot = queue.getQueueSnapshot();
-    const execution = dispatchExecution.read(target, snapshot);
-    if (execution.active?.dispatchId !== target.dispatchId
-      || !queue.stop(target.dispatchId, target, true)) {
+    const requestId = dispatchExecution.runningRequestId(target, queue.getQueueSnapshot());
+    const outcome = requestId && await queue.stopRequest(target.sessionId, requestId, signal);
+    if (!outcome) {
       throw new PetDispatchRefusedError('The observed dispatch is no longer stoppable.');
     }
-    let wait;
-    while ((wait = coordinator.workWriteBarrier(signal))) await wait;
-    const terminal = dispatchExecution.read(target, queue.getQueueSnapshot()).recent
-      .find(event => event.dispatchId === target.dispatchId);
-    if (terminal?.state !== 'interrupted') {
+    if (outcome !== 'interrupted') {
       throw new PetDispatchRefusedError('The observed dispatch did not settle as interrupted.');
     }
   }

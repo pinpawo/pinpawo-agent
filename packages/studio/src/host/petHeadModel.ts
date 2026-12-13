@@ -63,7 +63,7 @@ export function createHeadResponseTools<State>(handlers: {
     name: 'pet_head_stop_work',
     description: 'Stop the running work that the user is asking to stop. Use thenSubmit only if the user asks to start different work after stopping. For requests to keep going or to add later work, use the ordinary response tool.',
     schema: z.object({
-      sourceMessageId: z.string().min(1).describe('Public message ID of the running work the user is asking to stop.'),
+      sourceMessageId: z.string().min(1).optional().describe('Public message ID of the running work, if known. Omit when there is no source message.'),
       thenSubmit: z.boolean().describe('Whether the current message also requests replacement work after stopping.'),
     }).strict(),
   });

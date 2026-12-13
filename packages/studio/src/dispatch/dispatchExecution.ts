@@ -4,13 +4,14 @@ import type {
   PetDispatchQueueEntry,
   PetDispatchQueueSnapshot,
   PetDispatchTarget,
+  PetStopDispatch,
 } from './contracts';
 
 /** Per-resident lifecycle observations. Queue order and selection always come from the Host. */
 export class DispatchExecutionProjection {
   private readonly recent = new Map<string, PetDispatchExecution['recent'][number] & PetDispatchTarget>();
   private activeReview?: PetDispatchExecution['active'];
-  private activeLifecycle?: { dispatchId: string; state: 'running' | 'settled' };
+  private activeLifecycle?: { dispatchId: string; state: 'running' | 'settled'; requestId?: string };
 
   observe(event: PetDispatchLifecycleEvent, selectedDispatchId: string | undefined): void {
     const { dispatchId, sessionId, scope, origin, state, resumesDispatchId, sourceMessageId } = event;
@@ -21,13 +22,25 @@ export class DispatchExecutionProjection {
       if (resumesDispatchId) {
         this.recent.delete(resumesDispatchId);
         this.activeReview = { dispatchId, sessionId, scope, resumesDispatchId, ...(sourceMessageId ? { sourceMessageId } : {}), enqueuedAt: new Date().toISOString() };
-      } else if (selectedDispatchId === dispatchId) this.activeLifecycle = { dispatchId, state };
+      }
+      if (resumesDispatchId || selectedDispatchId === dispatchId) {
+        this.activeLifecycle = { dispatchId, state, requestId: event.requestId };
+      }
       return;
     }
     if (this.activeReview?.dispatchId === dispatchId) this.activeReview = undefined;
-    if (selectedDispatchId === dispatchId) this.activeLifecycle = { dispatchId, state: 'settled' };
+    if (selectedDispatchId === dispatchId || this.activeLifecycle?.dispatchId === dispatchId) {
+      this.activeLifecycle = { dispatchId, state: 'settled' };
+    }
     this.recent.set(dispatchId, { dispatchId, sessionId, scope, origin: origin ?? previous?.origin, state, resumesDispatchId, sourceMessageId });
     if (this.recent.size > 10) this.recent.delete(this.recent.keys().next().value!);
+  }
+
+  /** Only a live scoped dispatch can resolve to a Host request. Never follow a continuation to a newer turn. */
+  runningRequestId(target: PetStopDispatch['target'], snapshot: PetDispatchQueueSnapshot) {
+    const current = this.activeLifecycle;
+    if (current?.state === 'running' && current.dispatchId === target.dispatchId
+      && this.read(target, snapshot).active?.dispatchId === target.dispatchId) return current.requestId;
   }
 
   read(target: PetDispatchTarget, { activeDispatch, entries = [] }: PetDispatchQueueSnapshot): PetDispatchExecution {

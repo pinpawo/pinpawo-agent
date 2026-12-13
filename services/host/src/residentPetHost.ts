@@ -280,7 +280,9 @@ export async function createResidentPetRuntime(
         throw new PetSessionReviewRefusedError('review_closed', 'This review is no longer current.');
       }
       if (!observer) return execute();
-      return observeTurn(observer, execute, runAgentTurn);
+      return coordinator.runRequest(session.id, request.requestId,
+        () => activeRuns.read(session.id)?.requestId === request.requestId && localHandlers.interruptRun(request.requestId),
+        () => observeTurn(observer, execute, runAgentTurn));
     },
     // A session-bound origin publishes to its session; any other origin is a
     // turn of the active session.

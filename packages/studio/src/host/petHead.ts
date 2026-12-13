@@ -34,8 +34,8 @@ class HeadResponseFailure extends Error {}
 
 export type HeadResponse = { shouldDispatch: boolean; reply: string | null };
 export type HeadInput = { pet: StudioPetRegistration; description?: string; message: HeadMessage; context: HeadContext; addressed?: boolean };
-export type HeadStopIntent = { sourceMessageId: string; thenSubmit: boolean };
-export type HeadStopTarget = { sessionId: string; dispatchId: string; sourceMessageId: string };
+export type HeadStopIntent = { sourceMessageId?: string; thenSubmit: boolean };
+export type HeadStopTarget = { sessionId: string; dispatchId: string; sourceMessageId?: string };
 type HeadTaskFact = {
   messageId?: string;
   kind?: 'review-answer';
@@ -253,9 +253,9 @@ export function createPetHead(options: {
       }
     }
     if (signal.aborted) return;
-    const stopTarget = options.channel.stop && message.author.kind === 'human' && active && !active.resumesDispatchId
-      && active.scope?.namespace === 'channel' && active.scope.id === message.channelId && boundSessionId && activeId
-      ? { sessionId: boundSessionId, dispatchId: active.dispatchId, sourceMessageId: activeId } : undefined;
+    const stopTarget = options.channel.stop && message.author.kind === 'human' && boundSessionId
+      && active?.sessionId === boundSessionId && active.scope?.namespace === 'channel' && active.scope.id === message.channelId
+      ? { sessionId: boundSessionId, dispatchId: active.dispatchId, ...(activeId ? { sourceMessageId: activeId } : {}) } : undefined;
     return {
       boundSessionId, stopTarget,
       responseInput: {
@@ -310,7 +310,8 @@ export function createPetHead(options: {
     async stop(intent, { state: { input, stopTarget }, signal }) {
       if (!signal || signal.aborted) return;
       const { message, pet } = input;
-      if (!stopTarget || !options.channel.stop || message.author.kind !== 'human' || intent.sourceMessageId !== stopTarget.sourceMessageId) {
+      if (!stopTarget || !options.channel.stop || message.author.kind !== 'human'
+        || (intent.sourceMessageId !== undefined && intent.sourceMessageId !== stopTarget.sourceMessageId)) {
         await options.channel.reply(pet.petId, message.messageId, '没能确认你要停的是哪项工作，没有发起停止。', signal);
         return;
       }

@@ -74,6 +74,38 @@ test('Coordinator keeps the active operation non-preemptive and holds work behin
   );
 });
 
+test('exact interruption checks the running request and waits for its outcome across a gate refresh', async () => {
+  const coordinator = new ResidentPetCoordinator({ readSettledState: () => 'open' });
+  const finish = deferred();
+  let interrupted = 0;
+  const { completion } = await coordinator.submitReviewAnswer(async admit => {
+    await coordinator.runRequest('session', 'answer', () => { interrupted++; return true; }, async () => {
+      admit();
+      await finish.promise;
+      return { outcome: 'completed', reply: 'already finished', pendingInterrupt: null };
+    });
+  });
+  const remove = { id: 'remove' }, keep = { id: 'keep' };
+  const ran: object[] = [];
+  for (const token of [remove, keep]) coordinator.submitWork(async () => { ran.push(token); }, undefined, { token });
+  assert.equal(await coordinator.stopRequest('other', 'answer', [remove]), undefined);
+  assert.equal(await coordinator.stopRequest('session', 'stale', [remove]), undefined);
+  assert.equal(interrupted, 0);
+  assert.deepEqual(coordinator.getQueueSnapshot().entries, [remove, keep]);
+
+  let returned = false;
+  const stopping = coordinator.stopRequest('session', 'answer', [remove]).finally(() => { returned = true; });
+  assert.equal(interrupted, 1);
+  await coordinator.refreshState();
+  assert.equal(returned, false);
+  assert.deepEqual(coordinator.getQueueSnapshot().entries, [keep]);
+  finish.resolve();
+  await completion;
+  assert.equal(await stopping, 'completed', 'a cancellation receipt cannot override the actual outcome');
+  await coordinator.close();
+  assert.deepEqual(ran, [keep]);
+});
+
 test('state listeners cannot reenter admission while an operation is becoming active', async () => {
   let settledState: GateState = 'open';
   const coordinator = new ResidentPetCoordinator({

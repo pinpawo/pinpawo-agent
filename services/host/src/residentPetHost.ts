@@ -2,6 +2,7 @@ import { readPetInvocationContext, withoutPetInvocationContext } from './host/pe
 import type { PetDispatchTarget } from './host/contracts';
 import { withPetExecutionIdentity } from './host/petCredentials';
 import { attributeReviewDispatch } from './host/dispatchContinuation';
+import { DispatchExecutionProjection } from './host/dispatchExecution';
 import { ActiveRunRegister } from './agent/activeRunRegister';
 import { HostGraphService } from './agent/agentGraphService';
 import { runAgentSessionTurn } from './agent/chatSessionAdapter';
@@ -214,6 +215,7 @@ export async function createResidentPetRuntime(
   const activeRuns = new ActiveRunRegister();
   const coordinator = new ResidentPetCoordinator({ readSettledState, hasActiveRun: () => activeRuns.read() !== null });
   const interactivePeer: { current: AgentSessionPeer | null } = { current: null };
+  const dispatchExecution = new DispatchExecutionProjection();
   const dispatchLifecycleListeners = new Set<(event: PetDispatchLifecycleEvent) => void>();
   const messageListeners = new Set<(message: AgentServerMessage) => void>();
   const sessionListeners = new Map<string, Set<(message: AgentServerMessage) => void>>();
@@ -277,7 +279,7 @@ export async function createResidentPetRuntime(
     send: (message) => { publishMessage(message); return closing === null; },
   };
   const publishDispatchLifecycle = (event: PetDispatchLifecycleEvent) => {
-    coordinator.observeDispatchLifecycle(event);
+    dispatchExecution.observe(event, coordinator.selectedDispatchId);
     for (const listener of dispatchLifecycleListeners) {
       try {
         listener(event);
@@ -335,7 +337,7 @@ export async function createResidentPetRuntime(
     }
   });
   const runReviewTurn = attributeReviewDispatch({
-    petId: deps.petId, sessions, coordinator, publishLifecycle: publishDispatchLifecycle, run: runAgentTurn,
+    petId: deps.petId, sessions, publishLifecycle: publishDispatchLifecycle, run: runAgentTurn,
   });
   const localHandlers: ReturnType<typeof createChatHostHandlers> = createChatHostHandlers(runtimeDeps, {
     persistToolAuthorizationMode: options.persistToolAuthorizationMode,
@@ -400,6 +402,7 @@ export async function createResidentPetRuntime(
     publishSessionEvent,
     observeSession,
     openSessionPeer,
+    dispatchExecution,
     dispatchLifecycleListeners,
     publishDispatchLifecycle,
     activeRuns,

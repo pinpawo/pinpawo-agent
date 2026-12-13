@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import {
   ResidentPetOperationCancelledError,
   PetDispatchRefusedError,
@@ -6,15 +5,11 @@ import {
   type PetDispatchQueueSnapshot,
   type PetDispatchQueueEntry,
   type PetDispatchTarget,
-  type PetDispatchExecution,
-  type PetDispatchLifecycleEvent,
   type PetDispatchSettledState,
   type PetDispatchState,
   type QueuedOperation,
   type ResidentPetCoordinatorOptions,
 } from './contracts';
-
-type ReviewDispatchUpdate = Pick<PetDispatchLifecycleEvent, 'state' | 'reply' | 'error' | 'pendingInterrupt' | 'message'>;
 
 const STOP_WRITE_WAIT_MS = 30_000;
 
@@ -32,9 +27,6 @@ export class ResidentPetCoordinator {
   private reviewAnswer: Promise<void> | undefined;
   private readonly conversationHolds = new Set<Promise<void>>();
   private readonly listeners = new Set<(state: PetDispatchState) => void>();
-  private readonly recent = new Map<string, PetDispatchExecution['recent'][number] & PetDispatchTarget>();
-  private activeReview?: PetDispatchExecution['active'];
-  private activeLifecycle?: { dispatchId: string; state: 'running' | 'settled' };
   private readonly queueListeners = new Set<(snapshot: PetDispatchQueueSnapshot) => void>();
   private readonly readSettledState: ResidentPetCoordinatorOptions['readSettledState'];
   private readonly hasActiveRun: NonNullable<ResidentPetCoordinatorOptions['hasActiveRun']>;
@@ -78,41 +70,8 @@ export class ResidentPetCoordinator {
     };
   }
 
-  observeDispatchLifecycle({ dispatchId, sessionId, scope, origin, state, resumesDispatchId, sourceMessageId }: PetDispatchLifecycleEvent): void {
-    if (!sessionId || !scope || state === 'queued' || state === 'message') return;
-    const previous = this.recent.get(dispatchId);
-    this.recent.delete(dispatchId);
-    if (state === 'running') {
-      if (resumesDispatchId) {
-        this.recent.delete(resumesDispatchId);
-        this.activeReview = { dispatchId, sessionId, scope, resumesDispatchId, ...(sourceMessageId ? { sourceMessageId } : {}), enqueuedAt: new Date().toISOString() };
-      } else if (this.activeEntry?.observation?.dispatchId === dispatchId) this.activeLifecycle = { dispatchId, state };
-      return;
-    }
-    if (this.activeReview?.dispatchId === dispatchId) this.activeReview = undefined;
-    if (this.activeEntry?.observation?.dispatchId === dispatchId) this.activeLifecycle = { dispatchId, state: 'settled' };
-    this.recent.set(dispatchId, { dispatchId, sessionId, scope, origin: origin ?? previous?.origin, state, resumesDispatchId, sourceMessageId });
-    if (this.recent.size > 10) this.recent.delete(this.recent.keys().next().value!);
-  }
-
-  readExecution(target: PetDispatchTarget): PetDispatchExecution {
-    const matches = (item: Pick<PetDispatchQueueEntry, 'scope' | 'sessionId'>) =>
-      item.sessionId === target.sessionId && item.scope?.namespace === target.scope.namespace && item.scope.id === target.scope.id;
-    const entry = this.activeEntry?.observation;
-    const selected = entry && matches(entry) ? entry : undefined;
-    const lifecycle = this.activeLifecycle;
-    const active = this.activeReview && matches(this.activeReview) ? this.activeReview
-      : selected && lifecycle?.dispatchId === selected.dispatchId && lifecycle.state === 'running' ? selected : undefined;
-    return structuredClone({
-      ...(active ? { active } : {}),
-      queued: [
-        ...(selected && selected.dispatchId !== lifecycle?.dispatchId ? [selected] : []),
-        ...this.dispatchQueue.flatMap(({ observation }) => observation && matches(observation) ? [observation] : []),
-      ],
-      recent: [...this.recent.values()].reverse().filter(matches).map(({ dispatchId, state, origin, resumesDispatchId, sourceMessageId }) =>
-        ({ dispatchId, state, ...(origin ? { origin } : {}), ...(resumesDispatchId ? { resumesDispatchId } : {}),
-          ...(sourceMessageId ? { sourceMessageId } : {}) })),
-    });
+  get selectedDispatchId(): string | undefined {
+    return this.activeEntry?.observation?.dispatchId;
   }
 
   onStateChange(listener: (state: PetDispatchState) => void): () => void {
@@ -240,26 +199,6 @@ export class ResidentPetCoordinator {
     );
     await admitted;
     return { completion };
-  }
-
-  async runReviewDispatch<T>(
-    source: Pick<PetDispatchLifecycleEvent, 'resumesDispatchId' | 'sourceMessageId' | 'sessionId' | 'scope' | 'request' | 'requestId'>,
-    publish: (event: PetDispatchLifecycleEvent) => void,
-    resume: (dispatchId: string, report: (update: ReviewDispatchUpdate) => void) => Promise<T>,
-  ): Promise<T> {
-    const dispatchId = randomUUID();
-    let settled = false;
-    const report = (update: ReviewDispatchUpdate) => {
-      settled ||= update.state !== 'running' && update.state !== 'message';
-      publish({ ...source, ...update, dispatchId });
-    };
-    report({ state: 'running' });
-    try {
-      return await resume(dispatchId, report);
-    } catch (error) {
-      if (!settled) report({ state: 'failed', error: error instanceof Error ? error.message : 'internal error' });
-      throw error;
-    }
   }
 
   /** Accept a one-way dispatch and own every later execution outcome inside the runtime. */

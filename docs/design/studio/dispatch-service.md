@@ -14,6 +14,17 @@ Studio and TUI submit Review answers through the same resident coordinator entry
 
 An answer to an interrupt left by a dispatched turn gets its own Dispatch ID and references the dispatch that left that interrupt. If resume fails and the same interrupt is still pending, the answer dispatch reports failure without taking ownership of the original interrupt. A successful continuation that suspends on a new interrupt leaves a new waiting Dispatch. A Session status is only as current as the Session read; the answer's outcome does not substitute for it.
 
+### Execution and Dispatch observation
+
+The Host coordinator continues to own the shared execution slot, queue ordering,
+and Review admission. The Host Session handler validates and resumes the
+interrupt and returns the execution outcome. The Resident Dispatch adapter uses
+that outcome to link its Review dispatch and publish lifecycle events. Its
+read-only execution view combines those events with the existing queue snapshot.
+Neither the adapter nor the execution view admits work, reruns validation, or
+decides the Host outcome. A Review without a matching Dispatch association has
+no Dispatch ID or lifecycle.
+
 ### Source attribution boundary
 
 Studio interprets a Channel origin and supplies the original message ID at the

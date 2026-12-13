@@ -8,7 +8,6 @@ import type { HostTurnOutcome } from '../agent/serverChatHandler';
 import { ensureActiveTuiSession, loadTuiSessionState, saveTuiSessionState, setTuiSessionPendingDispatch } from '../session/tuiSessionRegistry';
 import type { PetDispatchLifecycleEvent } from './contracts';
 import { attributeReviewDispatch } from './dispatchContinuation';
-import { ResidentPetCoordinator } from './residentPetCoordinator';
 import { readPetInvocationContext } from './petInvocationContext';
 
 async function harness() {
@@ -23,11 +22,9 @@ async function harness() {
   });
   saveTuiSessionState(state, file);
   const restored = loadTuiSessionState(file);
-  const coordin = new ResidentPetCoordinator({ readSettledState: () => 'open' });
   const events: PetDispatchLifecycleEvent[] = [];
   const context: unknown[] = [];
   const bridge = attributeReviewDispatch({
-    coordinator: coordin,
     petId: 'pet',
     sessions: { setPendingDispatch: (id, value) => setTuiSessionPendingDispatch(restored, id, value) },
     publishLifecycle: (event) => events.push(event),
@@ -38,10 +35,11 @@ async function harness() {
     },
   });
   const getSession = () => restored.sessions[original.id]!;
-  const deliver = (outcome: HostTurnOutcome, interruptId = 'review-1') => {
+  const deliver = (outcome: HostTurnOutcome | Error, interruptId = 'review-1') => {
     const session = getSession();
     const request = { kind: 'resume' as const, requestId: 'req-2', resume: { interruptId, value: {} } };
     return bridge(session, request, async (runner) => {
+      if (outcome instanceof Error) throw outcome;
       await runner?.({
         request,
         setup: { input: { threadId: session.threadId, context: { systemPromptSections: [{ id: 'pet:document', content: 'pet identity' }] } } },
@@ -83,18 +81,29 @@ test('a non-dispatched review resumes without creating a Dispatch', async () => 
   assert.equal(h.getSession().pendingDispatch?.dispatchId, 'dispatch-1');
 });
 
+test('an exception before Host settlement fails the answer once and preserves the original attribution', async () => {
+  const h = await harness();
+  const error = new Error('Host is closing.');
+  await assert.rejects(h.deliver(error), cause => cause === error);
+  assert.deepEqual(h.events.map(event => event.state), ['running', 'failed']);
+  assert.equal(h.events[1]?.dispatchId, h.events[0]?.dispatchId);
+  assert.equal(h.getSession().pendingDispatch?.dispatchId, 'dispatch-1');
+});
+
 test('waiting links the next approval to the answer Dispatch; failure stays failure', async () => {
   const h = await harness();
   const firstPending = { interruptId: 'review-1', payload: { kind: 'human_review' as const, interactions: [] } };
   const timeout = new DOMException('provider timed out', 'TimeoutError');
-  await h.deliver({ outcome: 'failed', error: timeout, pendingInterrupt: firstPending });
+  const failure = { outcome: 'failed', error: timeout, pendingInterrupt: firstPending } as const;
+  assert.equal(await h.deliver(failure), failure);
   assert.equal(h.events.at(-1)?.state, 'failed');
   assert.equal(h.events.at(-1)?.error, 'provider timed out');
   assert.equal(h.getSession().pendingDispatch?.dispatchId, 'dispatch-1');
   await h.deliver({ outcome: 'failed', error: new Error('unconfirmed') });
   assert.equal(h.getSession().pendingDispatch?.dispatchId, 'dispatch-1');
   const nextPending = { ...firstPending, interruptId: 'review-2' };
-  await h.deliver({ outcome: 'waiting', pendingInterrupt: nextPending });
+  const waiting = { outcome: 'waiting', pendingInterrupt: nextPending } as const;
+  assert.equal(await h.deliver(waiting), waiting);
   const answer = h.events.at(-1)!.dispatchId;
   assert.equal(h.events.at(-1)?.state, 'waiting');
   assert.equal(h.getSession().pendingDispatch?.dispatchId, answer);

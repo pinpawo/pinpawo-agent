@@ -356,8 +356,8 @@ test('an unknown session is refused without creating one', async () => {
   }
 });
 
-test('observing the active session follows its conversation turns', async () => {
-  const { host } = await createWaitingHost();
+test('observing the active session follows a native review without creating a Dispatch', async () => {
+  const { host, lifecycle } = await createWaitingHost();
   const tuiPeer: AgentSessionPeer = { isConnected: () => true, send: () => true };
   try {
     await host.interaction.connect(tuiPeer);
@@ -369,6 +369,10 @@ test('observing the active session follows its conversation turns', async () => 
     assert.ok(events(observed).some((event) => event.type === 'run.started' && event.requestId === 'chat-1'));
     const snapshot = await host.sessions.snapshot(activeId);
     assert.equal(snapshot.session.pendingInterrupt?.interruptId, 'interrupt-1');
+    await host.interaction.handle(tuiPeer, { type: 'interrupt.resume', ...approve('native-answer') });
+    assert.deepEqual(events(observed).filter(event => event.requestId === 'native-answer').map(event => event.type),
+      ['run.started', 'message.completed']);
+    assert.deepEqual(lifecycle, []);
     detach();
   } finally {
     await host.close();

@@ -253,7 +253,7 @@ export function createResidentPet(runtime: ResidentPetRuntime): ResidentPet {
 
   const dispatch: ResidentPet['dispatch'] = {
     getQueueSnapshot: () => coordinator.getQueueSnapshot(),
-    readExecution: target => coordinator.readExecution(target),
+    readExecution: target => context.dispatchExecution.read(target, coordinator.getQueueSnapshot()),
     onQueueChange: listener => coordinator.onQueueChange(listener),
     onDispatchLifecycle: listener => {
       dispatchLifecycleListeners.add(listener);

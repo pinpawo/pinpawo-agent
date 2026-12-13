@@ -36,7 +36,7 @@ async function waitFor(done: () => boolean | Promise<boolean>) {
   throw new Error('Timed out waiting for review/dispatch completion.');
 }
 
-for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as const) {
+for (const decision of ['approve', 'reject', 'cancel', 'disconnect after acceptance'] as const) {
   test(`Channel review ${decision} releases queued messages and replyTo on the same binding`, async () => {
     const root = await mkdtemp(join(tmpdir(), 'channel-review-stop-'));
     const runtimeConfig = buildHostRuntimeConfig(join(root, 'one'));
@@ -67,7 +67,7 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
     } }) } as unknown as AgentModels['act'];
     const graph = createOrchestratorGraph({
       models: { act: entry, answer: entry, subagent: new FakeToolCallingModel({
-        toolCalls: [[{ id: 'reviewed-action', name: 'reviewed_action', args: {} }]],
+        toolCalls: [[{ id: 'reviewed-action', name: 'reviewed_action', args: {} }], []],
       }) }, checkpoint: checkpointer,
       runSupervisorRunner: withScriptedDelegation({ invoke: async (input) => {
         supervisorCalls++;
@@ -116,7 +116,7 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
     });
     const channel = createChannelPlugin({ httpRoute: false });
     const authToken = 'test-channel-review-token';
-    const http = decision === 'reject' ? createStudioHttpPlugin({ authToken, port: 0 }) : undefined;
+    const http = decision === 'approve' || decision === 'reject' ? createStudioHttpPlugin({ authToken, port: 0 }) : undefined;
     const studio = await createStudioWithPets({ studioId: 'review-stop', plugins: http ? [channel, http] : [channel],
       onPreparedContextResolver: contextBridge.onPreparedContextResolver,
       storage: { kind: 'sqlite', path: join(root, 'channel.sqlite') },
@@ -209,9 +209,9 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
           assert.equal(received.has('invalid-option'), false);
           assert.equal((await host.sessions.snapshot(binding.sessionId)).session.pendingInterrupt?.interruptId, pending.interruptId);
           assert.equal((await outputs(id)).length, 1);
-          const accepted = await submit('decline', 'reject');
+          const accepted = await submit('answer', decision);
           assert.equal(accepted.status, 202);
-          assert.deepEqual(await accepted.json(), { requestId: 'decline' });
+          assert.deepEqual(await accepted.json(), { requestId: 'answer' });
         } finally { detach(); }
       } else if (decision === 'disconnect after acceptance') {
         let disconnected = false;
@@ -270,7 +270,7 @@ for (const decision of ['reject', 'cancel', 'disconnect after acceptance'] as co
         });
       }
       await waitFor(async () => (await outputs(id)).length === 4 && host.resident.dispatch.getQueueSnapshot().queuedDispatches === 0);
-      assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes], [4, 3, 0, 0]);
+      assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes], decision === 'approve' ? [4, 4, 1, 1] : [4, 3, 0, 0]);
       assert.equal((await channel.service.getSession(id, 'one'))?.sessionId, binding.sessionId);
       // The review answer reports through its own lifecycle before queued work runs.
       const replyOf = (externalRef?: string) => events.find(event => event.type === 'dispatch.message' && event.payload.message.messageId === externalRef)?.payload;

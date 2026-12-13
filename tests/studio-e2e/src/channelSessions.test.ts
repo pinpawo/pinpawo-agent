@@ -155,6 +155,21 @@ test('a review answer has its own Studio dispatch identity and posts one reply i
     assert.ok(answer.every(({ payload }) => payload.invocationId === invocationId && payload.sessionId === original.sessionId));
     await waitFor(async () => (await outputs(f, channelId)).length === 1);
     assert.deepEqual((await outputs(f, channelId)).map(message => message.body), ['Answer 1: approval']);
+
+    // A direct Studio invocation can reuse this Session without acquiring its Channel scope.
+    const direct = await f.studio.dispatch({ petId: 'one', request: 'approval', session: { id: original.sessionId } });
+    await waitFor(() => f.events.some(event => event.type === 'dispatch.waiting' && event.payload.invocationId === direct.invocationId));
+    const pending = (await host.sessions.snapshot(original.sessionId)).session.pendingInterrupt;
+    assert.ok(pending);
+    await host.sessions.review(original.sessionId, {
+      requestId: 'direct-answer', interruptId: pending.interruptId,
+      value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] },
+    });
+    const directEvents = () => f.events.filter(event => event.payload?.resumesInvocationId === direct.invocationId);
+    await waitFor(() => directEvents().some(event => event.type === 'dispatch.completed'));
+    assert.deepEqual(directEvents().map(event => event.type), ['dispatch.running', 'dispatch.message', 'dispatch.completed']);
+    assert.ok(directEvents().every(event => event.payload.scope === undefined));
+    assert.equal((await outputs(f, channelId)).length, 1);
   } finally { await f.close(); await rm(root, { recursive: true, force: true }); }
 });
 

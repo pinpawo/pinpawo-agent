@@ -23,6 +23,7 @@ import type {
   PetDispatchLifecycleEvent,
   PetDispatchTarget,
 } from './contracts';
+import type { DispatchExecutionProjection } from './dispatchExecution';
 import type { ResidentPetCoordinator } from './residentPetCoordinator';
 import type { PetInvocationScope } from './petInvocationContext';
 
@@ -110,6 +111,7 @@ export type ResidentPetRuntimeContext = {
    * publishes with it as origin, reaches that session's observers.
    */
   openSessionPeer: (sessionId: string) => { peer: AgentSessionPeer; release: () => void };
+  dispatchExecution: DispatchExecutionProjection;
   dispatchLifecycleListeners: Set<(event: PetDispatchLifecycleEvent) => void>;
   publishDispatchLifecycle: (event: PetDispatchLifecycleEvent) => void;
   /** Shared with the local handlers: conversation and dispatch claim one register. */

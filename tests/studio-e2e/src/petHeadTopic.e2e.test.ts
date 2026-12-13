@@ -12,6 +12,7 @@ import type { HeadDispatchInput, HeadMessage } from '../../../packages/studio/sr
 import type { StudioEventSubscriptionFilter, StudioModelEndpoint, StudioPlugin } from '../../../packages/studio/src/studioContract';
 import { createChannelPlugin } from '../../../plugins/channel/src/channelPlugin';
 import { createTestModelProfiles } from '../../../services/host/src/testing/modelProfiles';
+import { DispatchExecutionProjection } from '../../../services/host/src/host/dispatchExecution';
 import { ResidentPetCoordinator } from '../../../services/host/src/host/residentPetCoordinator';
 import { HostToolkitInventoryStore } from '../../../services/host/src/toolkits/toolkitInventory';
 
@@ -346,13 +347,14 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
 
     // Real Host coordinator, scripted model, and controlled execution settlement.
     const coordinator = new ResidentPetCoordinator({ readSettledState: () => 'open' });
+    const projection = new DispatchExecutionProjection();
     let releaseA!: () => void;
     const heldA = new Promise<void>(resolve => { releaseA = resolve; });
     const seen: PetDispatchRequest[] = [];
     const started: string[] = [];
     const realExecution = resident.resident.dispatch.readExecution;
     const realDispatch = resident.resident.dispatch.dispatch;
-    resident.resident.dispatch.readExecution = target => ({ ...coordinator.readExecution(target), recent });
+    resident.resident.dispatch.readExecution = target => ({ ...projection.read(target, coordinator.getQueueSnapshot()), recent });
     resident.resident.dispatch.dispatch = async request => {
       seen.push(request);
       let wait;

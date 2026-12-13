@@ -3,16 +3,18 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { createStudioStorage, StudioClients, type StudioDispatchRequest } from '@pinpawo/studio-core';
+import { createStudioStorage, StudioClients } from '@pinpawo/studio-core';
 import {
   createChannelPlugin,
 } from '@pinpawo-plugin/channel';
 import { createSchedulerPlugin } from './schedulerPlugin';
 import { SchedulerService } from './schedulerService';
 import { KyselyScheduleStore, schedulerMigrations, type SchedulerDatabase } from './store/kysely';
-import { createChannelWithPets, createStudioWithPets } from '../../../tests/support/livePets';
+import { createChannelWithPets, createStudioWithPets, type LivePet } from '../../../tests/support/livePets';
 
-function recordingPet(petId: string, dispatched: StudioDispatchRequest[]) {
+type DispatchedWork = Extract<Parameters<LivePet['dispatch']['dispatch']>[0], { kind: 'work' }>;
+
+function recordingPet(petId: string, dispatched: DispatchedWork[]): LivePet {
   return {
     registration: { petId, name: petId },
     dispatch: {
@@ -22,13 +24,13 @@ function recordingPet(petId: string, dispatched: StudioDispatchRequest[]) {
       }),
       onQueueChange: () => () => undefined,
       onDispatchLifecycle: () => () => undefined,
-      dispatch: async (input: StudioDispatchRequest) => { dispatched.push(input); },
+      dispatch: async input => { assert.ok(input.kind === 'work'); dispatched.push(input); },
     },
   };
 }
 
 test('Scheduler runs one due schedule exactly once', async (t) => {
-  const dispatched: StudioDispatchRequest[] = [];
+  const dispatched: DispatchedWork[] = [];
   const events: string[] = [];
   const channel = createChannelPlugin({ httpRoute: false });
   const plugin = createSchedulerPlugin({ pollIntervalMs: 10, httpRoute: false });
@@ -110,7 +112,7 @@ test('Scheduler audits configured dispatch queues without changing their admissi
 });
 
 test('a channel-bound schedule runs its Pet in the Channel without posting there, and keeps the receipt', async (t) => {
-  const dispatched: StudioDispatchRequest[] = [];
+  const dispatched: DispatchedWork[] = [];
   const channel = createChannelPlugin({ httpRoute: false });
   const scheduler = createSchedulerPlugin({ pollIntervalMs: 10, httpRoute: false });
   const studio = await createStudioWithPets({
@@ -140,7 +142,7 @@ test('a channel-bound schedule runs its Pet in the Channel without posting there
 });
 
 test('a channel-bound schedule fails when its Pet is not a member of the Channel', async (t) => {
-  const dispatched: StudioDispatchRequest[] = [];
+  const dispatched: DispatchedWork[] = [];
   const channel = createChannelPlugin({ httpRoute: false });
   const scheduler = createSchedulerPlugin({ pollIntervalMs: 10, httpRoute: false });
   const studio = await createStudioWithPets({
@@ -164,7 +166,7 @@ test('a channel-bound schedule fails when its Pet is not a member of the Channel
 });
 
 test('a channel-bound schedule fails when no Channel Plugin runs', async (t) => {
-  const dispatched: StudioDispatchRequest[] = [];
+  const dispatched: DispatchedWork[] = [];
   const scheduler = createSchedulerPlugin({ pollIntervalMs: 10, httpRoute: false });
   const studio = await createStudioWithPets({
     studioId: 'scheduler-no-channel',
@@ -210,7 +212,7 @@ for (const order of ['scheduler first', 'channel first'] as const) {
     await storage.close();
     const channel = createChannelPlugin({ httpRoute: false });
 
-    const dispatched: StudioDispatchRequest[] = [];
+    const dispatched: DispatchedWork[] = [];
     const scheduler = createSchedulerPlugin({ pollIntervalMs: 10, httpRoute: false });
     const studio = await createStudioWithPets({
       studioId: 'scheduler-restart',

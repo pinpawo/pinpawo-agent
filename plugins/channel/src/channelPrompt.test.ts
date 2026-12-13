@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { StudioContextProvider, StudioInvocationContext } from '@pinpawo/studio-core';
 import type { AgentInvocationHint, SystemPromptSection } from '@pinpawo/pet-agent';
-import { createChannelWithPets, createStudioWithPets } from '../../../tests/support/livePets';
+import { createChannelWithPets, createStudioWithPets, type LivePet } from '../../../tests/support/livePets';
 import { readChannelTestTask } from '../../../tests/support/channelDispatchInput';
 import { createChannelPlugin } from './channelPlugin';
 
@@ -35,12 +35,13 @@ test('each Channel dispatch supplies only its own current prompt to its own Pet 
       readExecution: () => ({ queued: [], recent: [] }),
       getQueueSnapshot: () => ({ state: 'open' as const, activeOperation: null, queuedConversations: 0, queuedDispatches: 0 }),
       onQueueChange: () => () => {}, onDispatchLifecycle: () => () => {},
-      dispatch: async (input: Dispatched) => {
+      dispatch: (async input => {
+        assert.ok(input.kind === 'work');
         const context = contextObject(input.scope ? await resolver({ petId, sessionId: input.session?.id, scope: input.scope, request: input.request }) : undefined);
         resolved.push(context?.systemPromptSections);
         hints.push(context?.hint);
         dispatched.push(input);
-      },
+      }) satisfies LivePet['dispatch']['dispatch'],
     } })),
   });
   try {
@@ -103,10 +104,11 @@ test('provider uses the persisted binding and current membership after Studio re
     readExecution: () => ({ queued: [], recent: [] }),
     getQueueSnapshot: () => ({ state: 'open' as const, activeOperation: null, queuedConversations: 0, queuedDispatches: 0 }),
     onQueueChange: () => () => {}, onDispatchLifecycle: () => () => {},
-    dispatch: async (input: Dispatched) => {
+    dispatch: (async input => {
+      assert.ok(input.kind === 'work');
       observedSections.push(contextObject(input.scope ? await resolver({ petId, sessionId: input.session?.id, scope: input.scope, request: input.request }) : undefined)?.systemPromptSections);
       observed.push(input);
-    },
+    }) satisfies LivePet['dispatch']['dispatch'],
   } });
   const pets = [pet('one', 'One'), pet('two', 'Two')];
   let studio: Awaited<ReturnType<typeof createStudioWithPets>> | undefined;

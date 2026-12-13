@@ -65,12 +65,11 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
     if (reservedReplacements.has(id)) throw new PetDispatchRefusedError('Dispatch ID is reserved for a replacement.');
     queue.assertAvailable(id);
   };
-  async function stopExact(target: PetStopDispatch['target'], replacing: boolean, signal?: AbortSignal) {
+  async function stopExact(target: PetStopDispatch['target'], signal?: AbortSignal) {
     signal?.throwIfAborted();
     const snapshot = queue.getQueueSnapshot();
     const execution = dispatchExecution.read(target, snapshot);
     if (execution.active?.dispatchId !== target.dispatchId
-      || (replacing && (snapshot.queuedDispatches > 0 || snapshot.queuedConversations > 0))
       || !queue.stop(target.dispatchId, target)) {
       throw new PetDispatchRefusedError('The observed dispatch is no longer stoppable without changing other work.');
     }
@@ -160,7 +159,7 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
     if (stopBeforeSubmit) {
       reservedReplacements.add(dispatchId);
       try {
-        await stopExact(stopBeforeSubmit, true, signal);
+        await stopExact(stopBeforeSubmit, signal);
         while ((wait = coordinator.workWriteBarrier(signal))) await wait;
         if (!work.exists(target!.id)) throw new PetDispatchRefusedError('The target Session no longer exists.');
       } finally {
@@ -203,7 +202,7 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
         if (replacement) {
           await submit({ ...replacement, scope: observed.scope, session: { id: observed.sessionId }, signal }, undefined, observed);
         } else {
-          await stopExact(observed, false, signal);
+          await stopExact(observed, signal);
         }
         return;
       }

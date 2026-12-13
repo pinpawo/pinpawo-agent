@@ -1066,15 +1066,17 @@ test('exact Studio stop refuses stale targets, waits for settlement, and does no
         }
         assert.deepEqual(starts, ['old work']);
         if (outcome === 'pending') {
-          await dispatch.dispatch({ kind: 'work', request: 'queued work', dispatchId: 'queued', scope, session: { id: sessionId } });
-          await assert.rejects(dispatch.dispatch({ kind: 'stop', target, replacement }), { name: 'PetDispatchRefusedError' });
-          assert.equal(dispatch.getQueueSnapshot().queuedDispatches, 1);
-          const stopped = dispatch.dispatch({ kind: 'stop', target });
+          await dispatch.dispatch({ kind: 'work', request: 'queued work', dispatchId: 'queued',
+            scope, session: { id: 'pet-exact:00000002', create: true } });
+          const stopped = dispatch.dispatch({ kind: 'stop', target, replacement });
           await cancelled.promise;
+          assert.equal(dispatch.getQueueSnapshot().queuedDispatches, 1);
+          assert.equal(events.includes('replacement:queued'), false);
           settling.resolve();
           await stopped;
-          await waitFor(() => events.includes('queued:completed'), 'ordinary work did not retain its order');
-          assert.deepEqual(starts, ['old work', 'queued work']);
+          await waitFor(() => events.includes('replacement:completed'), 'replacement remained blocked behind ordinary work');
+          assert.deepEqual(starts, ['old work', 'queued work', 'next work']);
+          assert.ok(events.indexOf('old:interrupted') < events.indexOf('replacement:queued'));
           return;
         }
         const result = dispatch.dispatch({ kind: 'stop', target, ...(outcome === 'stop-only' ? {} : { replacement }) });

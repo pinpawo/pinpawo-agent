@@ -122,7 +122,7 @@ export async function runPetHeadTimelineTrial(input: {
           { definitionId: 'worker', name: 'Scenario Worker' },
         ]),
         plugins: [channel, ...(input.verifyStop ? [{
-          name: 'synthetic-human-fixture',
+          name: 'synthetic-human-fixture', toolkits: [],
           start: async (ctx: import('@pinpawo/studio-core').StudioPluginContext) => {
             await ctx.clients.ensure({ clientId: human.id, label: 'Synthetic current member' });
           },

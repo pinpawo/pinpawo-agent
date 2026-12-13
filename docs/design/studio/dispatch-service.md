@@ -31,6 +31,12 @@ An answer to an interrupt left by a dispatched turn gets its own Dispatch ID and
 
 ### Execution and Dispatch observation
 
+The Studio resident port has one submission method, `dispatch(command)`. Its
+`work` command uses normal queue admission. Its `review` command checks the
+exact Session and prior Dispatch at native review admission; it does not join
+the work queue or start a new run. The Host Session's native review interface
+remains separate and does not take a Studio command.
+
 The Host Session handler validates the current interrupt and decision before calling the optional review hook. Host owns admission, execution, cancellation and settlement through the [same turn pipeline](../../../services/host/src/host/residentWork.ts). HTTP 202 acknowledges acceptance, not successful resume. [Studio attribution](../../../packages/studio/src/dispatch/dispatchContinuation.ts) gives a matching answer D2 its own ID and links it to D1. A second pause links the next answer to D2, not D1. Studio observes the Host outcome, not checkpoint contents or reconstructed Session events. A native review with no matching attribution produces no Dispatch. The Studio execution view projects lifecycle events and the gate's current selection; it never schedules another executor.
 
 ### Source attribution boundary

@@ -1,7 +1,7 @@
 import { withTestPetChannel } from './testing/petChannel';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PetDispatchRefusedError, type PetDispatchPort } from './dispatch/contracts';
+import { PetDispatchRefusedError, type PetDispatchPort, type PetWorkDispatch, type PetDispatchCommand } from './dispatch/contracts';
 import { type PetSessionPort } from 'pinpawo/host-runtime';
 
 import { prepareStudio, type CreateStudioInput, type PreparedStudio } from './createStudio';
@@ -28,7 +28,7 @@ async function createStudio(input: Omit<CreateStudioInput, 'definitions' | 'asse
       // A real resident Host resolves its admitted invocation context through
       // the composition port. This fake exercises that same boundary.
       const dispatch: PetDispatchPort = { ...pet.dispatch, dispatch: async (request) => {
-        if (request.scope) await prepared.resolveInvocationContext({
+        if (request.kind === 'work' && request.scope) await prepared.resolveInvocationContext({
           petId, request: request.request, ...(request.session ? { sessionId: request.session.id } : {}), scope: request.scope,
         });
         return pet.dispatch.dispatch(request);
@@ -63,7 +63,10 @@ function binding(
     }),
     onQueueChange: () => () => undefined,
     onDispatchLifecycle: () => () => undefined,
-    dispatch: async ({ request }) => { await run(request); },
+    dispatch: async command => {
+      if (command.kind === 'review') throw new StudioPetUnavailableError(petId);
+      await run(command.request);
+    },
   };
   return {
     registration: {
@@ -120,7 +123,9 @@ test('Studio routes resident dispatch lifecycle by Pet instance while preserving
         if (lifecycleListeners.get(petId) === listener) lifecycleListeners.delete(petId);
       };
     },
-    dispatch: async ({ request, dispatchId, origin }) => {
+    dispatch: async command => {
+      assert.ok(command.kind === 'work');
+      const { request, dispatchId, origin } = command;
       assert.ok(dispatchId);
       const listener = lifecycleListeners.get(petId);
       listener?.({ dispatchId, request, state: 'queued' });
@@ -225,11 +230,11 @@ test('receipt echoes producer metadata while the Pet sees request text only', as
 });
 
 test('scoped context providers resolve from the snapshotted target and do not change idempotency', async () => {
-  const seen: Array<Parameters<PetDispatchPort['dispatch']>[0]> = [];
+  const seen: PetWorkDispatch[] = [];
   const targets: unknown[] = [];
   let resolves = 0;
   const worker = binding('worker');
-  worker.dispatch = { ...worker.dispatch, dispatch: async (request) => { seen.push(request); } };
+  worker.dispatch = { ...worker.dispatch, dispatch: async (request) => { assert.ok(request.kind === 'work'); seen.push(request); } };
   const sections = [{ id: 'channel:collaboration', owner: 'channel', content: 'original A' }];
   const plugin: StudioPlugin = { name: 'channel', toolkits: [], contextNamespaces: ['channel'], start(context) {
     context.registerContextProvider('channel', async (target) => { targets.push(target); resolves++; return sections; });
@@ -301,9 +306,9 @@ test('Studio rejects malformed explicit attachments before sending input to the 
 });
 
 test('trusted interrupt delivery snapshots its explicit target and idempotency admits it only once', async () => {
-  const seen: Array<Parameters<PetDispatchPort['dispatch']>[0]> = [];
+  const seen: PetWorkDispatch[] = [];
   const worker = binding('worker');
-  worker.dispatch = { ...worker.dispatch, dispatch: async request => { seen.push(request); } };
+  worker.dispatch = { ...worker.dispatch, dispatch: async request => { assert.ok(request.kind === 'work'); seen.push(request); } };
   const studio = await createStudio({ studioId: 'interrupt', pets: [worker] });
   try {
     for (const request of [
@@ -390,8 +395,9 @@ test('idempotency returns the same receipt and invokes the port once', async () 
 test('declined idle-only input emits no accepted event and does not consume the admission key', async (t) => {
   const pet = binding('worker');
   let attempts = 0;
-  pet.dispatch.dispatch = async ({ delivery }) => {
-    assert.equal(delivery, 'idle-only');
+  pet.dispatch.dispatch = async command => {
+    assert.ok(command.kind === 'work');
+    assert.equal(command.delivery, 'idle-only');
     if (++attempts === 1) throw new PetDispatchRefusedError();
   };
   const studio = await createStudio({ studioId: 'idle-only', pets: [pet] });
@@ -544,6 +550,29 @@ test('Plugin session access routes to the exact Pet and never to another', async
   await assert.rejects(access.snapshot('dispatch-only', 's'), StudioPetUnavailableError);
   await assert.rejects(access.snapshot('missing', 's'), StudioPetUnavailableError);
   await studio.shutdown();
+});
+
+test('Studio sends work and review over the same resident port with distinct commands', async (t) => {
+  const worker = binding('worker');
+  const received: PetDispatchCommand[] = [];
+  worker.dispatch.dispatch = async command => { received.push(command); };
+  const studio = await createStudio({ studioId: 'dispatch-commands', pets: [worker] });
+  t.after(() => studio.shutdown());
+
+  const work = await studio.dispatch({ petId: 'worker', request: 'prepare report' });
+  const value = { decisions: [{ interactionId: 'tool', selectedOptionId: 'approve' }] };
+  const admission = studio.dispatch({
+    kind: 'review', petId: 'worker', sessionId: 'worker:00000001', requestId: 'answer', interruptId: 'pause', value,
+  });
+  value.decisions[0]!.selectedOptionId = 'reject';
+  const review = await admission;
+
+  assert.notEqual(work.invocationId, review.invocationId);
+  assert.deepEqual(received, [
+    { kind: 'work', request: 'prepare report', dispatchId: work.invocationId },
+    { kind: 'review', sessionId: 'worker:00000001', dispatchId: review.invocationId,
+      answer: { requestId: 'answer', interruptId: 'pause', value: { decisions: [{ interactionId: 'tool', selectedOptionId: 'approve' }] } } },
+  ]);
 });
 
 test('prepared Studio does not start Plugins until the Host activates them', async () => {

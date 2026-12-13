@@ -120,7 +120,7 @@ test('shipped Plugins support explicit Wiki work and Knowledge without opening h
         readExecution: () => ({ queued: [], recent: [] }),
         getQueueSnapshot: () => ({ state: 'open' as const, activeOperation: null, queuedConversations: 0, queuedDispatches: 0 }),
         onQueueChange: () => () => {}, onDispatchLifecycle: () => () => {},
-        dispatch: async ({ request }) => { received.push({ petId, request }); },
+        dispatch: async command => { assert.ok(command.kind === 'work'); const { request } = command; received.push({ petId, request }); },
       },
       close: async () => undefined,
     }),

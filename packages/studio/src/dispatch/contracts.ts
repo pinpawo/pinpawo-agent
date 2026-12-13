@@ -42,7 +42,8 @@ export type PetDispatchExecution = {
   }>;
 };
 
-export type PetDispatchRequest = {
+export type PetWorkDispatch = {
+  kind: 'work';
   /** Source identity for observing this submission. */
   origin?: PetInvocationScope;
   /** In-process only. The caller may identify the origin as a message for later review attribution. */
@@ -61,6 +62,16 @@ export type PetDispatchRequest = {
   /** Trusted Host caller only: interrupt the target, or admit only if it can start without queueing. */
   delivery?: 'interrupt' | 'idle-only';
 };
+
+/** Resume an interrupt belonging to an earlier Studio dispatch, never ordinary queued work. */
+export type PetReviewDispatch = {
+  kind: 'review';
+  sessionId: string;
+  answer: PetSessionReviewRequest;
+  dispatchId?: string;
+};
+
+export type PetDispatchCommand = PetWorkDispatch | PetReviewDispatch;
 
 export type PetDispatchLifecycleState =
   | 'queued'
@@ -110,18 +121,16 @@ export type PetDispatchLifecycleEvent = {
   pendingInterrupt?: PendingInterruptProjection;
 };
 
-type ScopedDispatchRequest = Omit<PetDispatchRequest, 'delivery' | 'session' | 'scope'> &
-  Required<Pick<PetDispatchRequest, 'scope'>> & { session: { id: string } };
+type ScopedDispatchRequest = Omit<PetWorkDispatch, 'kind' | 'delivery' | 'session' | 'scope'> &
+  Required<Pick<PetWorkDispatch, 'scope'>> & { session: { id: string } };
 
 export interface ResidentPetDispatchService {
   getQueueSnapshot(): PetDispatchQueueSnapshot;
   readExecution(target: PetDispatchTarget): PetDispatchExecution;
   onQueueChange(listener: (snapshot: PetDispatchQueueSnapshot) => void): () => void;
   onDispatchLifecycle(listener: (event: PetDispatchLifecycleEvent) => void): () => void;
-  /** Accept one-way input for resident execution, which is observed through Agent Session. */
-  dispatch(request: PetDispatchRequest): Promise<void>;
-  /** Admit a new segment only for an interrupt owned by an earlier Dispatch. */
-  review(sessionId: string, request: PetSessionReviewRequest, dispatchId?: string): Promise<void>;
+  /** Admit queued work or resume the exact interrupt owned by a prior dispatch. */
+  dispatch(command: PetDispatchCommand): Promise<void>;
   /** Request cancellation of a coordinator-started execution. A true receipt is not settlement. */
   stop(dispatchId: string): boolean;
   /** Admit at the tail and supersede exactly the named pending items in the same scope and Session. */
@@ -133,8 +142,7 @@ export interface ResidentPetDispatchService {
 
 /** The capabilities exposed to callers that only observe and submit, such as Studio. */
 export type PetDispatchPort = Pick<ResidentPetDispatchService,
-  'getQueueSnapshot' | 'onQueueChange' | 'onDispatchLifecycle' | 'dispatch' | 'readExecution'>
-  & Partial<Pick<ResidentPetDispatchService, 'review'>>;
+  'getQueueSnapshot' | 'onQueueChange' | 'onDispatchLifecycle' | 'dispatch' | 'readExecution'>;
 
 export interface ResidentPet {
   readonly dispatch: ResidentPetDispatchService;

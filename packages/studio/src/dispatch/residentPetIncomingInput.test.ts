@@ -44,7 +44,7 @@ test('cancellation during context resolution prevents admission', async () => {
   });
   try {
     const controller = new AbortController();
-    const admission = h.resident.dispatch.dispatch({ ...target, request: 'cancelled', signal: controller.signal });
+    const admission = h.resident.dispatch.dispatch({ kind: 'work', ...target, request: 'cancelled', signal: controller.signal });
     await entered.promise;
     controller.abort();
     release.resolve();
@@ -71,10 +71,10 @@ test('idle-only dispatch does not join or interrupt a scheduler dispatch admitte
     return undefined;
   } });
   try {
-    const admission = h.resident.dispatch.dispatch(head);
+    const admission = h.resident.dispatch.dispatch({ kind: 'work', ...head });
     await preparing.promise;
     assert.equal(h.resident.dispatch.getQueueSnapshot().state, 'open');
-    await h.resident.dispatch.dispatch({ ...target, request: 'scheduled', dispatchId: 'scheduler' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, request: 'scheduled', dispatchId: 'scheduler' });
     await started.promise;
     releaseContext.resolve();
     await assert.rejects(admission, PetDispatchRefusedError);
@@ -104,7 +104,7 @@ test('idle-only dispatch cannot use readiness read across a conversation that al
   } });
   try {
     holdRead = true;
-    const admission = h.resident.dispatch.dispatch(head);
+    const admission = h.resident.dispatch.dispatch({ kind: 'work', ...head });
     await reading.promise;
     // TUI owns this same resident gate for a conversation. Even if it has
     // finished by the time the target read returns, that read must not win.
@@ -128,12 +128,12 @@ test('idle-only dispatch refuses the bound session waiting for review even while
     }));
     const dispatch = h.resident.dispatch;
     assert.equal(await h.context.coordinator.refreshState(), 'open');
-    await assert.rejects(dispatch.dispatch(head), PetDispatchRefusedError);
+    await assert.rejects(dispatch.dispatch({ kind: 'work', ...head }), PetDispatchRefusedError);
     assert.equal(dispatch.getQueueSnapshot().queuedDispatches, 0);
     assert.equal(h.events.length, 0);
     assert.equal((await h.sessions.snapshot(sessionId)).session.pendingInterrupt?.interruptId, 'review-interrupt');
     // Ordinary producers still queue for the same target and run after review.
-    await dispatch.dispatch({ ...target, request: 'scheduled', dispatchId: 'scheduler' });
+    await dispatch.dispatch({ kind: 'work', ...target, request: 'scheduled', dispatchId: 'scheduler' });
     assert.equal(dispatch.getQueueSnapshot().queuedDispatches, 1);
     assert.deepEqual(h.events.map(event => [event.dispatchId, event.state]), [['scheduler', 'queued']]);
     await waitFor(() => dispatch.getQueueSnapshot().state === 'waiting');
@@ -141,7 +141,7 @@ test('idle-only dispatch refuses the bound session waiting for review even while
     await h.context.coordinator.refreshState();
     await waitFor(() => dispatch.getQueueSnapshot().activeOperation === null && dispatch.getQueueSnapshot().queuedDispatches === 0);
 
-    await dispatch.dispatch(head);
+    await dispatch.dispatch({ kind: 'work', ...head });
     assert.equal(dispatch.getQueueSnapshot().queuedDispatches, 0);
     await waitFor(() => h.events.some(event => event.dispatchId === 'head' && event.state === 'completed'));
     assert.deepEqual(h.events.filter(event => event.dispatchId === 'head').map(event => [event.state, event.sessionId]),
@@ -218,9 +218,9 @@ test('ordinary same-session queued input waits through delegation completion and
     return reply(turn, message);
   });
   try {
-    await h.resident.dispatch.dispatch({ ...target, dispatchId: 'first', request: 'first' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, dispatchId: 'first', request: 'first' });
     await started.promise;
-    await h.resident.dispatch.dispatch({ ...target, dispatchId: 'next', request: incoming });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, dispatchId: 'next', request: incoming });
     assert.equal(firstSignal.aborted, false, 'ordinary dispatch does not interrupt');
     assert.equal(h.resident.dispatch.getQueueSnapshot().queuedDispatches, 1);
     delivered.resolve();
@@ -252,9 +252,9 @@ test('immediate input during setup interrupts the admitted request without cance
     if (event.dispatchId === 'first' && event.state === 'running') blockSetup = true;
   });
   try {
-    await h.resident.dispatch.dispatch({ ...target, dispatchId: 'first', request: 'first' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, dispatchId: 'first', request: 'first' });
     await preparing.promise;
-    await h.resident.dispatch.dispatch({ ...target, dispatchId: 'next', request: 'next', delivery: 'interrupt' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, dispatchId: 'next', request: 'next', delivery: 'interrupt' });
     releaseSetup.resolve();
     await waitFor(() => h.events.some(event => event.dispatchId === 'next' && event.state === 'completed'));
     assert.deepEqual(turns, ['next']);
@@ -289,15 +289,15 @@ test('immediate input during review settlement cannot cancel a later human appro
     settling.resolve(); await releaseSettlement.promise;
   } });
   try {
-    await h.resident.dispatch.dispatch({ ...target, dispatchId: 'first', request: 'first' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, dispatchId: 'first', request: 'first' });
     await settling.promise;
     assert.equal(h.resident.dispatch.getQueueSnapshot().activeDispatch?.dispatchId, 'first');
-    await h.resident.dispatch.dispatch({ ...target, dispatchId: 'next', request: 'next', delivery: 'interrupt' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, dispatchId: 'next', request: 'next', delivery: 'interrupt' });
     releaseSettlement.resolve();
     await waitFor(() => h.events.some(event => event.dispatchId === 'first' && event.state === 'waiting'));
     await waitFor(() => h.context.activeRuns.read() === null);
-    await h.resident.dispatch.review(sessionId, { requestId: 'human-approval', interruptId: 'review-interrupt',
-      value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] } });
+    await h.resident.dispatch.dispatch({ kind: 'review', sessionId, answer: { requestId: 'human-approval', interruptId: 'review-interrupt',
+      value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] } } });
     await waitFor(() => resumed);
     assert.equal(resumed, true, 'the incoming input must not leave a cancellation flag for the review resume');
     await waitFor(() => h.events.some(event => event.dispatchId === 'next' && event.state === 'completed'));
@@ -322,15 +322,15 @@ test('ordinary queued input preserves admission FIFO across sessions and scopes'
     return reply(turn, text);
   });
   try {
-    await h.resident.dispatch.dispatch({ ...target, request: 'first' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, request: 'first' });
     await started.promise;
-    await h.resident.dispatch.dispatch({ session: { id: 'worker:00000002', create: true }, scope, request: 'other-session' });
-    await h.resident.dispatch.dispatch({ ...target, scope: { namespace: 'other-plugin', id: scope.id }, request: 'other-namespace' });
-    await h.resident.dispatch.dispatch({ ...target, scope: { ...scope, id: 'two' }, request: 'other-channel' });
-    await h.resident.dispatch.dispatch({ ...target, scope: undefined, request: 'unscoped' });
-    await h.resident.dispatch.dispatch({ scope, request: 'implicit-session' });
-    await h.resident.dispatch.dispatch({ ...target, request: 'next-1' });
-    await h.resident.dispatch.dispatch({ ...target, request: 'next-2' });
+    await h.resident.dispatch.dispatch({ kind: 'work', session: { id: 'worker:00000002', create: true }, scope, request: 'other-session' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, scope: { namespace: 'other-plugin', id: scope.id }, request: 'other-namespace' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, scope: { ...scope, id: 'two' }, request: 'other-channel' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, scope: undefined, request: 'unscoped' });
+    await h.resident.dispatch.dispatch({ kind: 'work', scope, request: 'implicit-session' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, request: 'next-1' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, request: 'next-2' });
     boundary.resolve();
     await waitFor(() => h.events.filter(event => event.state === 'completed').length === 8);
     assert.deepEqual(turns, ['first', 'other-session', 'other-namespace', 'other-channel', 'unscoped', 'implicit-session', 'next-1', 'next-2']);
@@ -352,20 +352,20 @@ test('explicit interrupt is immediate only for the same scoped session', async (
     return reply(turn, text);
   });
   try {
-    await assert.rejects(h.resident.dispatch.dispatch({ request: 'invalid', delivery: 'interrupt' }), /explicit session and scope/);
-    await assert.rejects(h.resident.dispatch.dispatch({ ...target, request: 'invalid', delivery: 'bad' as 'interrupt' }), /Unsupported/);
-    await h.resident.dispatch.dispatch({ ...target, request: 'first', dispatchId: 'first' });
+    await assert.rejects(h.resident.dispatch.dispatch({ kind: 'work', request: 'invalid', delivery: 'interrupt' }), /explicit session and scope/);
+    await assert.rejects(h.resident.dispatch.dispatch({ kind: 'work', ...target, request: 'invalid', delivery: 'bad' as 'interrupt' }), /Unsupported/);
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, request: 'first', dispatchId: 'first' });
     await started.promise;
     for (const other of [
       { session: { id: 'worker:00000002', create: true }, scope },
       { session: target.session, scope: { ...scope, namespace: 'another' } },
       { session: target.session, scope: { ...scope, id: 'another' } },
     ]) {
-      await h.resident.dispatch.dispatch({ ...other, request: JSON.stringify(other), delivery: 'interrupt' });
+      await h.resident.dispatch.dispatch({ kind: 'work', ...other, request: JSON.stringify(other), delivery: 'interrupt' });
       assert.equal(activeSignal.aborted, false);
     }
-    await h.resident.dispatch.dispatch({ ...target, request: 'earlier' });
-    await h.resident.dispatch.dispatch({ ...target, request: 'urgent', delivery: 'interrupt' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, request: 'earlier' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, request: 'urgent', delivery: 'interrupt' });
     assert.equal(activeSignal.aborted, true);
     await waitFor(() => h.events.filter(event => event.state === 'completed').length === 5);
     assert.deepEqual(turns.slice(0, 2), ['first', 'earlier']);
@@ -405,17 +405,17 @@ test('an immediate interruption that races with native review preserves approval
     return reply(turn, turn.request.message);
   });
   try {
-    await h.resident.dispatch.dispatch({ ...target, dispatchId: 'first', request: 'first' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, dispatchId: 'first', request: 'first' });
     await started.promise;
-    await h.resident.dispatch.dispatch({ ...target, dispatchId: 'next', request: 'next', delivery: 'interrupt' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, dispatchId: 'next', request: 'next', delivery: 'interrupt' });
     await waitFor(() => h.events.some(event => event.dispatchId === 'first' && event.state === 'waiting'));
     assert.equal(resumed, false);
     assert.equal(h.resident.dispatch.getQueueSnapshot().queuedDispatches, 1);
     assert.equal(h.context.sessions.getSession('worker', sessionId)?.continuation?.interruptId, 'review-interrupt');
     assert.ok(!h.events.some(event => event.dispatchId === 'next' && event.state === 'running'));
     await waitFor(() => h.context.activeRuns.read() === null);
-    await h.resident.dispatch.review(sessionId, { requestId: 'human-approval', interruptId: 'review-interrupt',
-      value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] } });
+    await h.resident.dispatch.dispatch({ kind: 'review', sessionId, answer: { requestId: 'human-approval', interruptId: 'review-interrupt',
+      value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] } } });
     await resumeStarted.promise;
     const active = h.resident.dispatch.readExecution({ sessionId, scope });
     const answerRunning = h.events.find(event => event.resumesDispatchId === 'first' && event.state === 'running');
@@ -459,18 +459,18 @@ test('Studio and TUI share one Review admission while ordinary work remains queu
   const answer = { interruptId: 'review-interrupt',
     value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] } };
   try {
-    await h.resident.dispatch.dispatch({ ...target, dispatchId: 'original', request: 'review this' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, dispatchId: 'original', request: 'review this' });
     await waitFor(() => h.events.some(event => event.dispatchId === 'original' && event.state === 'waiting') &&
       h.context.activeRuns.read() === null);
     await h.interaction.connect(peer);
     await h.interaction.handle(peer, { type: 'session.resume', requestId: 'select', sessionId });
     assert.equal(h.context.sessions.getActiveSessionId('worker'), sessionId);
-    await h.resident.dispatch.dispatch({ ...target, dispatchId: 'queued', request: 'ordinary work' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, dispatchId: 'queued', request: 'ordinary work' });
     const tui = h.interaction.handle(peer, { ...answer, type: 'interrupt.resume', requestId: 'tui-answer' });
     await waitFor(() => resumes === 1 || messages.some(message => message.type === 'event' && message.event.type === 'error' && message.event.requestId === 'tui-answer'));
     assert.equal(resumes, 1, JSON.stringify(messages));
 
-    await assert.rejects(h.resident.dispatch.review(sessionId, { ...answer, requestId: 'studio-duplicate' }), { code: 'session_busy' });
+    await assert.rejects(h.resident.dispatch.dispatch({ kind: 'review', sessionId, answer: { ...answer, requestId: 'studio-duplicate' } }), { code: 'session_busy' });
     await h.interaction.handle(peer, { ...answer, type: 'interrupt.resume', requestId: 'tui-duplicate' });
     assert.ok(messages.some(message => message.type === 'event' && message.event.type === 'error' && message.event.requestId === 'tui-duplicate'));
     const snapshot = h.resident.dispatch.readExecution({ sessionId, scope });
@@ -509,7 +509,7 @@ test('Session and model listings neither occupy the dispatch gate nor block a Re
   const messages: AgentServerMessage[] = [];
   const detach = h.interaction.subscribe(message => messages.push(message));
   try {
-    await h.resident.dispatch.dispatch({ ...target, dispatchId: 'original', request: 'review this' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, dispatchId: 'original', request: 'review this' });
     await waitFor(() => h.events.some(event => event.dispatchId === 'original' && event.state === 'waiting') &&
       h.resident.dispatch.getQueueSnapshot().activeOperation === null);
     await h.interaction.request({ type: 'session.resume', requestId: 'select', sessionId });
@@ -520,8 +520,8 @@ test('Session and model listings neither occupy the dispatch gate nor block a Re
     const models = h.interaction.request({ type: 'model.list', requestId: 'models', sessionId });
     await waitFor(() => readsToBlock === 0);
     assert.equal(h.resident.dispatch.getQueueSnapshot().queuedConversations, 0);
-    await h.resident.dispatch.review(sessionId, { interruptId: 'review-interrupt', requestId: 'approve',
-      value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] } });
+    await h.resident.dispatch.dispatch({ kind: 'review', sessionId, answer: { interruptId: 'review-interrupt', requestId: 'approve',
+      value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] } } });
     await waitFor(() => h.events.some(event => event.resumesDispatchId === 'original' && event.state === 'completed'));
     assert.ok(!messages.some(message => message.type === 'session.list.result' || message.type === 'model.list.result'));
     release.resolve();
@@ -549,18 +549,18 @@ test('queued dispatches retain separate request and hint snapshots across scopes
       hint: target.request === 'first request' ? first : second };
   } });
   try {
-    await h.resident.dispatch.dispatch({ ...target, request: 'first request', dispatchId: 'first' });
+    await h.resident.dispatch.dispatch({ kind: 'work', ...target, request: 'first request', dispatchId: 'first' });
     await started.promise;
     const other = { request: 'second request', dispatchId: 'second', session: { id: 'worker:00000002', create: true },
       scope: { namespace: 'domain', id: 'two' } };
-    await h.resident.dispatch.dispatch(other);
+    await h.resident.dispatch.dispatch({ kind: 'work', ...other });
     other.request = 'mutated request';
     other.scope.id = 'mutated scope';
     first.focus = 'first changed'; second.instruction = 'second changed'; second.focus = 'second changed';
     assert.equal(h.resident.dispatch.getQueueSnapshot().queuedDispatches, 1);
     release.resolve();
     await waitFor(() => h.events.some(event => event.dispatchId === 'second' && event.state === 'completed'));
-    await h.resident.dispatch.dispatch({ request: 'plain request', dispatchId: 'plain', session: { id: sessionId } });
+    await h.resident.dispatch.dispatch({ kind: 'work', request: 'plain request', dispatchId: 'plain', session: { id: sessionId } });
     await waitFor(() => h.events.some(event => event.dispatchId === 'plain' && event.state === 'completed'));
     assert.deepEqual(seen.map(turn => [turn.message, turn.hint]), [
       ['first request', { source: 'domain', instruction: 'first instruction', focus: 'first focus' }],
@@ -595,9 +595,9 @@ test('explicit interruption is retained on either side of a delegation boundary'
       return reply(turn, text);
     });
     try {
-      await h.resident.dispatch.dispatch({ ...target, request: 'first', dispatchId: 'first' });
+      await h.resident.dispatch.dispatch({ kind: 'work', ...target, request: 'first', dispatchId: 'first' });
       await boundary.promise;
-      await h.resident.dispatch.dispatch({ ...target, request: 'urgent', dispatchId: 'urgent', delivery: 'interrupt' });
+      await h.resident.dispatch.dispatch({ kind: 'work', ...target, request: 'urgent', dispatchId: 'urgent', delivery: 'interrupt' });
       assert.equal(signal.aborted, true);
       release.resolve();
       await waitFor(() => h.events.some(event => event.dispatchId === 'urgent' && event.state === 'completed'));
@@ -629,10 +629,10 @@ test('standalone stop holds the dispatch slot until Agent settlement; a late sto
   });
   try {
     const service = h.resident.dispatch;
-    await service.dispatch({ ...target, request: 'A', dispatchId: 'a' });
+    await service.dispatch({ kind: 'work', ...target, request: 'A', dispatchId: 'a' });
     await started.promise;
-    await assert.rejects(service.dispatch({ ...target, request: 'duplicate A', dispatchId: 'a' }), /already been admitted/);
-    await service.dispatch({ ...target, request: 'B', dispatchId: 'b' });
+    await assert.rejects(service.dispatch({ kind: 'work', ...target, request: 'duplicate A', dispatchId: 'a' }), /already been admitted/);
+    await service.dispatch({ kind: 'work', ...target, request: 'B', dispatchId: 'b' });
     const stop = service.getQueueSnapshot().activeDispatch!.dispatchId;
     assert.equal(service.stop(stop), true);
     assert.equal(signal.aborted, true);
@@ -642,7 +642,7 @@ test('standalone stop holds the dispatch slot until Agent settlement; a late sto
     release.resolve();
     await nextStarted.promise;
     assert.equal(service.getQueueSnapshot().activeDispatch?.dispatchId, 'b');
-    await assert.rejects(service.dispatch({ ...target, request: 'duplicate A after settlement', dispatchId: 'a' }), /already been admitted/);
+    await assert.rejects(service.dispatch({ kind: 'work', ...target, request: 'duplicate A after settlement', dispatchId: 'a' }), /already been admitted/);
     assert.equal(service.stop(stop), false);
     assert.equal(signal.aborted, false);
     assert.deepEqual(turns, ['A', 'B']);
@@ -680,15 +680,15 @@ test('Stop waits silently before admitting writes, including during Host confirm
   });
   try {
     const service = h.resident.dispatch;
-    await service.dispatch({ ...target, request: 'A', dispatchId: 'a' });
+    await service.dispatch({ kind: 'work', ...target, request: 'A', dispatchId: 'a' });
     await started.promise;
-    await service.dispatch({ ...target, request: 'B', dispatchId: 'b' });
+    await service.dispatch({ kind: 'work', ...target, request: 'B', dispatchId: 'b' });
     const r = { ...target, request: 'R', dispatchId: 'r' };
-    const inFlightWrite = service.dispatch(r);
+    const inFlightWrite = service.dispatch({ kind: 'work', ...r });
     await resolving.promise;
     let writeFromAbort: Promise<void> | undefined;
     signal.addEventListener('abort', () => {
-      writeFromAbort = service.dispatch({ ...target, request: 'from abort', dispatchId: 'sync' });
+      writeFromAbort = service.dispatch({ kind: 'work', ...target, request: 'from abort', dispatchId: 'sync' });
     }, { once: true });
     let terminalStop: boolean | undefined;
     service.onDispatchLifecycle(event => {
@@ -702,7 +702,7 @@ test('Stop waits silently before admitting writes, including during Host confirm
     assert.ok(writeFromAbort);
     resolveInput.resolve();
     const cancel = new AbortController();
-    const cancelled = assert.rejects(service.dispatch({ ...target, request: 'Cancel', dispatchId: 'cancel', signal: cancel.signal }), { name: 'AbortError' });
+    const cancelled = assert.rejects(service.dispatch({ kind: 'work', ...target, request: 'Cancel', dispatchId: 'cancel', signal: cancel.signal }), { name: 'AbortError' });
     cancel.abort();
     await cancelled;
     assert.deepEqual(service.getQueueSnapshot().entries?.map(entry => entry.dispatchId), ['b']);
@@ -710,7 +710,7 @@ test('Stop waits silently before admitting writes, including during Host confirm
     await confirming.promise;
     assert.equal(terminalStop, false);
     assert.equal(service.getQueueSnapshot().activeDispatch?.dispatchId, 'a');
-    const duringConfirmation = service.dispatch({ ...target, request: 'C', dispatchId: 'c' });
+    const duringConfirmation = service.dispatch({ kind: 'work', ...target, request: 'C', dispatchId: 'c' });
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(turns, ['A']);
     assert.deepEqual(h.events.filter(event => event.state === 'queued').map(event => event.dispatchId), ['a', 'b']);
@@ -738,10 +738,10 @@ test('idle-only dispatch waits for Stop before testing the free slot', async () 
   });
   try {
     const service = h.resident.dispatch;
-    await service.dispatch({ ...target, request: 'A', dispatchId: 'a' });
+    await service.dispatch({ kind: 'work', ...target, request: 'A', dispatchId: 'a' });
     await started.promise;
     assert.equal(service.stop('a'), true);
-    const write = service.dispatch(head);
+    const write = service.dispatch({ kind: 'work', ...head });
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(h.events.map(event => [event.dispatchId, event.state]), [['a', 'queued'], ['a', 'running']]);
     exit.resolve();
@@ -761,9 +761,9 @@ test('supersede waits for Stop, then validates and replaces only live pending wo
   });
   try {
     const service = h.resident.dispatch;
-    await service.dispatch({ ...target, request: 'A', dispatchId: 'a' });
+    await service.dispatch({ kind: 'work', ...target, request: 'A', dispatchId: 'a' });
     await started.promise;
-    await service.dispatch({ ...target, request: 'B', dispatchId: 'b' });
+    await service.dispatch({ kind: 'work', ...target, request: 'B', dispatchId: 'b' });
     const session = h.context.sessions.getSession('worker', sessionId)!;
     h.reviews.set(session.threadId, buildReviewSpec({ id: 'approval',
       view: { kind: 'plain', body: 'Approve this operation?' },
@@ -802,7 +802,7 @@ test('already waiting writes share one retry when the first Stop confirmation fa
   const cancel = new AbortController();
   try {
     const service = h.resident.dispatch;
-    await service.dispatch({ ...target, request: 'A', dispatchId: 'a' });
+    await service.dispatch({ kind: 'work', ...target, request: 'A', dispatchId: 'a' });
     await started.promise;
     service.onDispatchLifecycle(event => {
       if (event.dispatchId === 'a' && event.state === 'interrupted') interrupted = true;
@@ -810,8 +810,8 @@ test('already waiting writes share one retry when the first Stop confirmation fa
     });
     assert.equal(service.stop('a'), true);
     const writes = Promise.all([
-      service.dispatch({ ...target, request: 'B', dispatchId: 'b', signal: cancel.signal }),
-      service.dispatch({ ...target, request: 'C', dispatchId: 'c', signal: cancel.signal }),
+      service.dispatch({ kind: 'work', ...target, request: 'B', dispatchId: 'b', signal: cancel.signal }),
+      service.dispatch({ kind: 'work', ...target, request: 'C', dispatchId: 'c', signal: cancel.signal }),
     ]);
     void writes.catch(() => {});
     exit.resolve();
@@ -838,9 +838,9 @@ test('failed stop confirmation keeps the queue fenced until a successful refresh
   }, { beforeReadState: async () => { if (failRead) throw new Error('confirmation unavailable'); } });
   try {
     const service = h.resident.dispatch;
-    await service.dispatch({ ...target, request: 'A', dispatchId: 'a' });
+    await service.dispatch({ kind: 'work', ...target, request: 'A', dispatchId: 'a' });
     await started.promise;
-    await service.dispatch({ ...target, request: 'B', dispatchId: 'b' });
+    await service.dispatch({ kind: 'work', ...target, request: 'B', dispatchId: 'b' });
     service.onDispatchLifecycle(event => {
       if (event.dispatchId === 'a' && event.state === 'interrupted') failRead = true;
     });
@@ -850,7 +850,7 @@ test('failed stop confirmation keeps the queue fenced until a successful refresh
       service.getQueueSnapshot().activeOperation === null);
     assert.deepEqual(turns, ['A']);
     assert.deepEqual(service.getQueueSnapshot().entries?.map(entry => entry.dispatchId), ['b']);
-    const write = service.dispatch({ ...target, request: 'C', dispatchId: 'c' });
+    const write = service.dispatch({ kind: 'work', ...target, request: 'C', dispatchId: 'c' });
     await assert.rejects(h.context.coordinator.refreshState(), /confirmation unavailable/);
     failRead = false;
     await h.context.coordinator.refreshState();
@@ -885,12 +885,12 @@ test('stop cannot settle a bound dispatch with the open TUI Session checkpoint',
     const tui = h.context.sessions.getActiveSession('worker');
     const bound = h.context.sessions.ensureSession('worker', sessionId, true);
     assert.notEqual(bound.threadId, tui.threadId);
-    await service.dispatch({ ...target, request: 'A', dispatchId: 'a' });
+    await service.dispatch({ kind: 'work', ...target, request: 'A', dispatchId: 'a' });
     await started.promise;
-    await service.dispatch({ ...target, request: 'B', dispatchId: 'b' });
+    await service.dispatch({ kind: 'work', ...target, request: 'B', dispatchId: 'b' });
     // C targets the open TUI Session and could run ahead of B if the
     // coordinator mistook that Session's readiness for A's confirmation.
-    await service.dispatch({ request: 'C', dispatchId: 'c', session: { id: tui.id } });
+    await service.dispatch({ kind: 'work', request: 'C', dispatchId: 'c', session: { id: tui.id } });
     h.reviews.set(bound.threadId, buildReviewSpec({ id: 'approval',
       view: { kind: 'plain', body: 'Approve this operation?' },
       options: [{ id: 'approve', label: 'Approve', decision: { type: 'approve' } }],
@@ -904,7 +904,7 @@ test('stop cannot settle a bound dispatch with the open TUI Session checkpoint',
     assert.deepEqual(service.getQueueSnapshot().entries?.map(entry => entry.dispatchId), ['b', 'c']);
     const timeout = new AbortController();
     t.mock.method(AbortSignal, 'timeout', () => timeout.signal);
-    const timedOut = assert.rejects(service.dispatch({ ...target, request: 'D', dispatchId: 'd' }), { name: 'TimeoutError' });
+    const timedOut = assert.rejects(service.dispatch({ kind: 'work', ...target, request: 'D', dispatchId: 'd' }), { name: 'TimeoutError' });
     timeout.abort(new DOMException('Stop settlement timed out', 'TimeoutError'));
     await timedOut;
     await assert.rejects(h.context.coordinator.refreshState(), /Stopped checkpoint unavailable/);
@@ -947,7 +947,7 @@ for (const failFirstRead of [false, true]) {
       const persist = t.mock.method(h.context.sessions, 'setContinuation', () => {
         throw new Error('review link write failed');
       });
-      await dispatch.dispatch({ ...target, request: 'stop me', dispatchId: 'stopped' });
+      await dispatch.dispatch({ kind: 'work', ...target, request: 'stop me', dispatchId: 'stopped' });
       await started.promise;
       assert.equal(dispatch.stop('stopped'), true);
       release.resolve();
@@ -956,7 +956,7 @@ for (const failFirstRead of [false, true]) {
       assert.equal(reads, failFirstRead ? 2 : 1);
       assert.equal(persist.mock.callCount(), 1);
       assert.equal(h.events.find(event => event.dispatchId === 'stopped' && event.state === 'failed')?.error, 'review link write failed');
-      await dispatch.dispatch({ request: 'other', dispatchId: 'other', session: { id: 'worker:00000002', create: true }, scope });
+      await dispatch.dispatch({ kind: 'work', request: 'other', dispatchId: 'other', session: { id: 'worker:00000002', create: true }, scope });
       await waitFor(() => h.events.some(event => event.dispatchId === 'other' && event.state === 'completed'));
       assert.equal(reads, failFirstRead ? 2 : 1);
     } finally { release.resolve(); await h.close(); }
@@ -990,8 +990,8 @@ test('standalone stop can cancel a selected Dispatch before the Host opens its A
     service.onQueueChange(snapshot => {
       if (snapshot.activeDispatch?.dispatchId === 'a' && !stopped.length) stopped.push(service.stop(snapshot.activeDispatch.dispatchId));
     });
-    await service.dispatch({ ...target, request: 'A', dispatchId: 'a' });
-    await service.dispatch({ ...target, request: 'B', dispatchId: 'b' });
+    await service.dispatch({ kind: 'work', ...target, request: 'A', dispatchId: 'a' });
+    await service.dispatch({ kind: 'work', ...target, request: 'B', dispatchId: 'b' });
     await waitFor(() => h.events.some(event => event.dispatchId === 'b' && event.state === 'completed'));
     assert.deepEqual(stopped, [true]);
     assert.deepEqual(turns, ['B']);
@@ -1018,10 +1018,10 @@ test('supersede cancels a pending candidate during readiness without touching th
   } });
   try {
     const service = h.resident.dispatch;
-    await service.dispatch({ ...target, request: 'A', dispatchId: 'a' });
+    await service.dispatch({ kind: 'work', ...target, request: 'A', dispatchId: 'a' });
     await started.promise;
-    await service.dispatch({ ...candidate, request: 'B', dispatchId: 'b' });
-    await service.dispatch({ ...target, scope: { ...scope, id: 'unrelated' }, request: 'U', dispatchId: 'u' });
+    await service.dispatch({ kind: 'work', ...candidate, request: 'B', dispatchId: 'b' });
+    await service.dispatch({ kind: 'work', ...target, scope: { ...scope, id: 'unrelated' }, request: 'U', dispatchId: 'u' });
     const replacement = { ...candidate, request: 'D', dispatchId: 'd' };
     await assert.rejects(service.supersede(replacement, { pendingDispatchIds: ['b', 'u'] }), PetDispatchRefusedError);
     assert.deepEqual(service.getQueueSnapshot().entries?.map(entry => entry.dispatchId), ['b', 'u']);
@@ -1055,11 +1055,11 @@ test('a scoped supersede commits pending replacements before requesting stop on 
   });
   try {
     const service = h.resident.dispatch;
-    await service.dispatch({ ...target, request: 'A', dispatchId: 'a' });
+    await service.dispatch({ kind: 'work', ...target, request: 'A', dispatchId: 'a' });
     await started.promise;
     const stopDispatchId = service.getQueueSnapshot().activeDispatch!.dispatchId;
-    await service.dispatch({ ...target, request: 'B', dispatchId: 'b' });
-    await service.dispatch({ ...target, request: 'U', dispatchId: 'u' });
+    await service.dispatch({ kind: 'work', ...target, request: 'B', dispatchId: 'b' });
+    await service.dispatch({ kind: 'work', ...target, request: 'U', dispatchId: 'u' });
     const replacement = { ...target, request: 'D', dispatchId: 'd' };
     await assert.rejects(service.supersede(replacement, { pendingDispatchIds: ['b', 'missing'], stopDispatchId }), PetDispatchRefusedError);
     assert.equal(signal.aborted, false);
@@ -1097,10 +1097,10 @@ test('a standalone stop that settles into review keeps same-Session work waiting
   });
   try {
     const service = h.resident.dispatch;
-    await service.dispatch({ ...target, request: 'A', dispatchId: 'a' });
+    await service.dispatch({ kind: 'work', ...target, request: 'A', dispatchId: 'a' });
     await started.promise;
-    await service.dispatch({ ...target, request: 'B', dispatchId: 'b' });
-    await service.dispatch({ ...target, session: { id: 'worker:00000002', create: true }, request: 'C', dispatchId: 'c' });
+    await service.dispatch({ kind: 'work', ...target, request: 'B', dispatchId: 'b' });
+    await service.dispatch({ kind: 'work', ...target, session: { id: 'worker:00000002', create: true }, request: 'C', dispatchId: 'c' });
     assert.equal(service.stop(service.getQueueSnapshot().activeDispatch!.dispatchId), true);
     release.resolve();
     await waitFor(() => h.events.some(event => event.dispatchId === 'c' && event.state === 'completed'));
@@ -1121,12 +1121,12 @@ test('dispatch IDs cannot be reused after settlement or supersession; stale repl
   });
   try {
     const service = h.resident.dispatch;
-    await service.dispatch({ ...target, request: 'settled', dispatchId: 'old' });
+    await service.dispatch({ kind: 'work', ...target, request: 'settled', dispatchId: 'old' });
     await waitFor(() => h.events.some(event => event.dispatchId === 'old' && event.state === 'completed'));
-    await service.dispatch({ ...target, request: 'active', dispatchId: 'active' });
+    await service.dispatch({ kind: 'work', ...target, request: 'active', dispatchId: 'active' });
     await started.promise;
-    await assert.rejects(service.dispatch({ ...target, request: 'reuse old', dispatchId: 'old' }), /already been admitted/);
-    await service.dispatch({ ...target, request: 'pending', dispatchId: 'pending' });
+    await assert.rejects(service.dispatch({ kind: 'work', ...target, request: 'reuse old', dispatchId: 'old' }), /already been admitted/);
+    await service.dispatch({ kind: 'work', ...target, request: 'pending', dispatchId: 'pending' });
     await assert.rejects(service.supersede({ ...target, request: 'stale', dispatchId: 'new' },
       { pendingDispatchIds: ['old', 'pending'] }), PetDispatchRefusedError);
     await assert.rejects(service.supersede({ ...target, request: 'reuse old as replacement', dispatchId: 'old' },
@@ -1134,7 +1134,7 @@ test('dispatch IDs cannot be reused after settlement or supersession; stale repl
     assert.deepEqual(service.getQueueSnapshot().entries?.map(entry => entry.dispatchId), ['pending']);
     assert.deepEqual(await service.supersede({ ...target, request: 'valid', dispatchId: 'new' },
       { pendingDispatchIds: ['pending'], stopDispatchId: 'old' }), { stop: 'not_active' });
-    await assert.rejects(service.dispatch({ ...target, request: 'reuse superseded', dispatchId: 'pending' }), /already been admitted/);
+    await assert.rejects(service.dispatch({ kind: 'work', ...target, request: 'reuse superseded', dispatchId: 'pending' }), /already been admitted/);
     assert.deepEqual(service.getQueueSnapshot().entries?.map(entry => entry.dispatchId), ['new']);
     assert.deepEqual(h.events.filter(event => event.dispatchId === 'pending').map(event => event.state), ['queued', 'superseded']);
     release.resolve();
@@ -1155,9 +1155,9 @@ test('concurrent submissions of a dispatch ID admit it only once across context 
   } });
   try {
     const service = h.resident.dispatch;
-    const slow = service.dispatch({ ...target, request: 'slower', dispatchId: 'same' });
+    const slow = service.dispatch({ kind: 'work', ...target, request: 'slower', dispatchId: 'same' });
     await resolving.promise;
-    await service.dispatch({ ...target, request: 'winner', dispatchId: 'same' });
+    await service.dispatch({ kind: 'work', ...target, request: 'winner', dispatchId: 'same' });
     release.resolve();
     await assert.rejects(slow, /already been admitted/);
     await waitFor(() => h.events.some(event => event.dispatchId === 'same' && event.state === 'completed'));

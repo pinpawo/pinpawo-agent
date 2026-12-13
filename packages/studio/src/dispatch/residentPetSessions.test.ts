@@ -132,6 +132,7 @@ test('an exact session is read, followed and reviewed without changing the activ
     const scope = { namespace: 'channel', id: 'test-channel' };
     const dispatchTarget = { scope, sessionId: target };
     await host.resident.dispatch.dispatch({
+      kind: 'work',
       request: 'work in B', dispatchId: 'd-1', session: { id: target, create: true }, scope,
       origin: { namespace: 'channel', id: 'original-message' }, sourceMessageId: 'original-message',
     });
@@ -150,13 +151,13 @@ test('an exact session is read, followed and reviewed without changing the activ
     assert.equal(observed[0]?.type, 'session.snapshot.result');
 
     // An answer to an interrupt that is not current is refused before the Host takes it.
-    await assert.rejects(host.resident.dispatch.review(target, {
+    await assert.rejects(host.resident.dispatch.dispatch({ kind: 'review', sessionId: target, answer: {
       requestId: 'stale', interruptId: 'old-interrupt', value: { decisions: [{ interactionId: 'review-1', selectedOptionId: 'approve' }] },
-    }), (error) => error instanceof PetSessionReviewRefusedError && error.code === 'review_closed');
+    } }), (error) => error instanceof PetSessionReviewRefusedError && error.code === 'review_closed');
 
-    await host.resident.dispatch.review(target, {
+    await host.resident.dispatch.dispatch({ kind: 'review', sessionId: target, answer: {
       requestId: 'approve-b', interruptId: 'interrupt-1', value: { decisions: [{ interactionId: 'review-1', selectedOptionId: 'approve' }] },
-    });
+    } });
     await waitFor(() => lifecycle.some((event) => event.state === 'completed'), 'the dispatch did not continue');
 
     // Same Session, distinct submissions. Only the first came from a Channel message.
@@ -179,9 +180,9 @@ test('an exact session is read, followed and reviewed without changing the activ
 
     // A second answer to the same review finds it closed and runs nothing.
     const turnCount = turns.length;
-    await assert.rejects(host.resident.dispatch.review(target, {
+    await assert.rejects(host.resident.dispatch.dispatch({ kind: 'review', sessionId: target, answer: {
       requestId: 'again', interruptId: 'interrupt-1', value: { decisions: [{ interactionId: 'review-1', selectedOptionId: 'approve' }] },
-    }), (error) => error instanceof PetSessionReviewRefusedError && error.code === 'review_closed');
+    } }), (error) => error instanceof PetSessionReviewRefusedError && error.code === 'review_closed');
     assert.equal(turns.length, turnCount);
     detach();
   } finally {
@@ -197,10 +198,10 @@ test('the Host does not infer review attribution from an origin namespace', asyn
     request: 'review', dispatchId: 'original', session: { id: sessionId, create: true },
     scope: { namespace: 'channel', id: 'one' }, origin: { namespace: 'channel', id: 'source' },
   };
-  await assert.rejects(host.resident.dispatch.dispatch({ ...input, sourceMessageId: 'different' }), /origin/);
-  await host.resident.dispatch.dispatch(input);
+  await assert.rejects(host.resident.dispatch.dispatch({ kind: 'work', ...input, sourceMessageId: 'different' }), /origin/);
+  await host.resident.dispatch.dispatch({ kind: 'work', ...input });
   await waitFor(() => lifecycle.some(event => event.state === 'waiting'), 'dispatch did not suspend');
-  await host.resident.dispatch.review(sessionId, approve('answer'));
+  await host.resident.dispatch.dispatch({ kind: 'review', sessionId, answer: approve('answer') });
   await waitFor(() => lifecycle.some(event => event.state === 'completed'), 'review did not complete');
   const answer = lifecycle.find(event => event.state === 'completed')!;
   assert.equal(answer.resumesDispatchId, input.dispatchId);
@@ -213,7 +214,7 @@ test('review receipt uses one native read and a provider timeout stays failed in
   t.after(() => host.close());
   const sessionId = 'pet:0000000b';
   const scope = { namespace: 'channel', id: 'review-channel' };
-  await host.resident.dispatch.dispatch({ request: 'review', dispatchId: 'original', session: { id: sessionId, create: true }, scope });
+  await host.resident.dispatch.dispatch({ kind: 'work', request: 'review', dispatchId: 'original', session: { id: sessionId, create: true }, scope });
   await waitFor(() => lifecycle.some(event => event.state === 'waiting') &&
     !host.resident.dispatch.getQueueSnapshot().activeDispatch, 'original dispatch did not settle');
   const threadId = turns[0]!.split(':user_message')[0]!;
@@ -221,9 +222,9 @@ test('review receipt uses one native read and a provider timeout stays failed in
   const detach = await host.sessions.observe(sessionId, message => observed.push(message));
   t.after(detach);
   reads.length = 0;
-  const answer = (requestId: string, selectedOptionId: string) => host.resident.dispatch.review(sessionId, {
+  const answer = (requestId: string, selectedOptionId: string) => host.resident.dispatch.dispatch({ kind: 'review', sessionId, answer: {
     requestId, interruptId: 'interrupt-1', value: { decisions: [{ interactionId: 'review-1', selectedOptionId }] },
-  });
+  } });
 
   await assert.rejects(answer('invalid-option', 'unknown'), PetSessionReviewRefusedError);
   await waitFor(() => host.resident.dispatch.getQueueSnapshot().queuedConversations === 0, 'invalid answer did not settle');
@@ -267,6 +268,7 @@ test('provider snapshots stay scoped across dispatch, mutation, resume and ordin
     const a = 'pet:0000000a';
     const b = 'pet:0000000b';
     await host.resident.dispatch.dispatch({
+      kind: 'work',
       request: 'A', dispatchId: 'dispatch-a', session: { id: a, create: true },
       scope: { namespace: 'channel', id: 'A' },
     });
@@ -274,6 +276,7 @@ test('provider snapshots stay scoped across dispatch, mutation, resume and ordin
     originalHint.focus = 'A edited focus';
     await waitFor(() => lifecycle.some((event) => event.dispatchId === 'dispatch-a' && event.state === 'waiting'), 'A did not suspend');
     await host.resident.dispatch.dispatch({
+      kind: 'work',
       request: 'B', dispatchId: 'dispatch-b', session: { id: b, create: true },
       scope: { namespace: 'channel', id: 'B' },
     });
@@ -283,9 +286,9 @@ test('provider snapshots stay scoped across dispatch, mutation, resume and ordin
       [{ id, owner: 'channel', content: 'Channel A original' }],
       [{ id, owner: 'channel', content: 'Channel B' }],
     ]);
-    await host.resident.dispatch.review(a, {
+    await host.resident.dispatch.dispatch({ kind: 'review', sessionId: a, answer: {
       requestId: 'resume-a', interruptId: 'interrupt-1', value: { decisions: [{ interactionId: 'review-1', selectedOptionId: 'approve' }] },
-    });
+    } });
     await waitFor(() => lifecycle.some((event) => event.resumesDispatchId === 'dispatch-a' && event.state === 'completed'), 'A did not resume');
     assert.deepEqual(starts.map(entry => entry.hint), [
       { source: 'channel', instruction: 'A original instruction', focus: 'A original focus' },
@@ -310,6 +313,7 @@ test('a failing context provider rejects admission without creating a session', 
   const { host, lifecycle } = await createWaitingHost(async () => { throw new Error('context unavailable'); });
   try {
     await assert.rejects(host.resident.dispatch.dispatch({
+      kind: 'work',
       request: 'work', session: { id: 'pet:0000000c', create: true }, scope: { namespace: 'channel', id: 'c' },
     }), /context unavailable/);
     await assert.rejects(host.sessions.snapshot('pet:0000000c'), PetSessionNotFoundError);
@@ -330,7 +334,7 @@ test('provider receives a stable target while admission waits, and a closed Host
   });
   const session = { id: 'pet:0000000d', create: true };
   const scope = { namespace: 'channel', id: 'A' };
-  const admission = host.resident.dispatch.dispatch({ request: 'work', session, scope });
+  const admission = host.resident.dispatch.dispatch({ kind: 'work', request: 'work', session, scope });
   session.id = 'pet:0000000e';
   scope.id = 'B';
   assert.deepEqual(targetSeen, { petId: 'pet', sessionId: 'pet:0000000d', scope: { namespace: 'channel', id: 'A' }, request: 'work' });
@@ -345,9 +349,9 @@ test('an unknown session is refused without creating one', async () => {
   try {
     await assert.rejects(host.sessions.snapshot('pet:deadbeef'), PetSessionNotFoundError);
     await assert.rejects(host.sessions.observe('pet:deadbeef', () => undefined), PetSessionNotFoundError);
-    await assert.rejects(host.resident.dispatch.review('pet:deadbeef', {
+    await assert.rejects(host.resident.dispatch.dispatch({ kind: 'review', sessionId: 'pet:deadbeef', answer: {
       requestId: 'r', interruptId: 'i', value: { decisions: [] },
-    }), PetSessionNotFoundError);
+    } }), PetSessionNotFoundError);
     await assert.rejects(host.sessions.snapshot('pet:deadbeef'), PetSessionNotFoundError);
   } finally {
     await host.close();
@@ -367,7 +371,7 @@ test('Studio cannot answer an independent TUI pause, which remains available to 
     assert.ok(events(observed).some((event) => event.type === 'run.started' && event.requestId === 'chat-1'));
     const snapshot = await host.sessions.snapshot(activeId);
     assert.equal(snapshot.session.pendingInterrupt?.interruptId, 'interrupt-1');
-    await assert.rejects(host.resident.dispatch.review(activeId, approve('studio-answer'), 'd-2'), { code: 'review_closed' });
+    await assert.rejects(host.resident.dispatch.dispatch({ kind: 'review', sessionId: activeId, answer: approve('studio-answer'), dispatchId: 'd-2' }), { code: 'review_closed' });
     assert.equal(turns.length, 1);
     assert.equal(events(observed).some(event => event.requestId === 'studio-answer'), false);
     assert.equal((await host.sessions.snapshot(activeId)).session.pendingInterrupt?.interruptId, 'interrupt-1');
@@ -383,7 +387,7 @@ test('Studio cannot answer an independent TUI pause, which remains available to 
 
 async function waitInReview(host: Awaited<ReturnType<typeof createWaitingHost>>) {
   const target = 'pet:0000000b';
-  await host.host.resident.dispatch.dispatch({ request: 'work in B', dispatchId: 'd-1', session: { id: target, create: true } });
+  await host.host.resident.dispatch.dispatch({ kind: 'work', request: 'work in B', dispatchId: 'd-1', session: { id: target, create: true } });
   await waitFor(() => host.lifecycle.some((event) => event.state === 'waiting'), 'B did not wait for review');
   return target;
 }
@@ -401,7 +405,7 @@ test('Studio requires a matching continuation at native admission even when it c
   const { sessions } = readResidentPetRuntimeContext(host.runtime);
   const owner = sessions.getSession('pet', sessionId)!.continuation!;
   assert.equal(owner.dispatchId, 'd-1');
-  const answer = () => host.resident.dispatch.review(sessionId, approve('answer'), 'd-2');
+  const answer = () => host.resident.dispatch.dispatch({ kind: 'review', sessionId, answer: approve('answer'), dispatchId: 'd-2' });
   const before = reads.length;
   let release!: () => void;
   gates.read = new Promise(resolve => { release = resolve; });
@@ -437,13 +441,13 @@ test('a second answer while the first is resuming is refused as busy, and runs n
     // Two windows answer the same review together.
     const readsBefore = reads.length;
     gates.read = new Promise(resolve => { finishValidation = resolve; });
-    const first = host.resident.dispatch.review(target, approve('first'), 'd-2');
+    const first = host.resident.dispatch.dispatch({ kind: 'review', sessionId: target, answer: approve('first'), dispatchId: 'd-2' });
     await waitFor(() => reads.length > readsBefore, 'the first answer never entered validation');
     const beforeAcceptance = await host.sessions.snapshot(target);
     assert.equal(beforeAcceptance.session.activeRun, null);
     assert.equal(beforeAcceptance.session.pendingInterrupt?.interruptId, 'interrupt-1');
     await assert.rejects(
-      host.resident.dispatch.review(target, approve('second'), 'd-3'),
+      host.resident.dispatch.dispatch({ kind: 'review', sessionId: target, answer: approve('second'), dispatchId: 'd-3' }),
       (error) => error instanceof PetSessionReviewRefusedError && error.code === 'session_busy',
     );
     finishValidation();
@@ -453,7 +457,7 @@ test('a second answer while the first is resuming is refused as busy, and runs n
     assert.equal(duringResume.session.activeRun?.requestId, 'first');
     assert.equal(duringResume.session.pendingInterrupt, null, 'an accepted review must not reappear on a new observer');
     await assert.rejects(
-      host.resident.dispatch.review(target, approve('third'), 'd-4'),
+      host.resident.dispatch.dispatch({ kind: 'review', sessionId: target, answer: approve('third'), dispatchId: 'd-4' }),
       (error) => error instanceof PetSessionReviewRefusedError && error.code === 'session_busy',
     );
     open();
@@ -473,7 +477,7 @@ test('a snapshot read across the end of a run is read again, so the final reply 
   gates.resume = new Promise((resolve) => { finishRun = resolve; });
   try {
     const target = await waitInReview(waiting);
-    await host.resident.dispatch.review(target, approve('approve-b'));
+    await host.resident.dispatch.dispatch({ kind: 'review', sessionId: target, answer: approve('approve-b') });
     await waitFor(() => turns.some((turn) => turn.endsWith(':resume')), 'the answer did not resume');
 
     // The checkpoint read starts while the run is live and returns the state

@@ -35,6 +35,7 @@ function createOrchestratorGraph(config: Omit<OrchestratorConfig, 'runSupervisor
 import { captureRunUserRequest, createEntryRoutingTools, entryPlanMessage, PLAN_REQUEST_TOOL_NAME } from './entryAnswer';
 import { createContextCompactionMessage } from '../../contextCompaction';
 import {
+  isEntryRoutingMessage,
   mainConversationMessages,
   setAgentMessageMetadata,
 } from '../../../messages';
@@ -526,6 +527,73 @@ test('Entry routing accepts a tool call whose provider omitted the id', async ()
   assert.deepEqual(requests, ['截图所有页面']);
 });
 
+test('Entry answers an unbound call locally and hands off only the corrected streamed route', async () => {
+  const objective = 'Inspect the fixture.';
+  const streamed = (name: string, args: Record<string, string>) => {
+    const call = { id: 'reused', name, args };
+    return new AIMessage({
+      content: [{ type: 'tool_call', ...call }], tool_calls: [call],
+      additional_kwargs: { tool_calls: [{ id: call.id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] },
+      response_metadata: { output_version: 'v1' },
+    });
+  };
+  const { graph, seen, requests } = routingScript([
+    streamed('delegate_capability', {}),
+    streamed('delegate_once', { objective }),
+  ]);
+  const output = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Please check.')]), invokeConfig());
+  assert.equal(seen.length, 2);
+  assert.deepEqual(seen[1].slice(0, -2), seen[0]);
+  const [attempt, feedback] = seen[1].slice(-2);
+  assert.ok(AIMessage.isInstance(attempt) && ToolMessage.isInstance(feedback));
+  assert.equal(feedback.tool_call_id, attempt.tool_calls?.[0].id);
+  assert.equal(feedback.name, 'delegate_capability');
+  assert.equal(feedback.status, 'error');
+  for (const tool of createEntryRoutingTools()) assert.ok(feedback.text.includes(tool.name), tool.name);
+  assert.deepEqual(requests, [objective]);
+  assert.equal(output.runEntryWork, 'once');
+  assert.deepEqual(output.messages.map(message => message._getType()), ['human', 'ai', 'tool', 'ai']);
+  const [route, receipt] = output.messages.filter(isEntryRoutingMessage);
+  assert.ok(AIMessage.isInstance(route) && ToolMessage.isInstance(receipt));
+  assert.equal(receipt.name, 'delegate_once');
+  assert.notEqual(receipt.tool_call_id, feedback.tool_call_id);
+  assert.equal(route.tool_calls?.[0].id, receipt.tool_call_id);
+  assert.equal(route.additional_kwargs.tool_calls?.[0].id, receipt.tool_call_id);
+  assert.ok(Array.isArray(route.content));
+  assert.deepEqual(route.content, [{ type: 'tool_call', name: 'delegate_once', args: { objective }, id: receipt.tool_call_id }]);
+});
+
+test('Entry keeps an unknown call and its error out of direct replies and subsequent turns', async () => {
+  const { graph, seen, requests } = routingScript([
+    new AIMessage({ content: '', tool_calls: [{ name: 'unbound_tool', args: {} }] }),
+    new AIMessage('Which fixture?'), new AIMessage('Understood.'),
+  ]);
+  const turn = (text: string) => graph.invoke(buildOrchestratorRunInput([new HumanMessage(text)]), invokeConfig());
+  const output = await turn('Please check.');
+  const [attempt, feedback] = seen[1].slice(-2);
+  assert.ok(AIMessage.isInstance(attempt) && ToolMessage.isInstance(feedback));
+  assert.ok(feedback.tool_call_id);
+  assert.equal(feedback.tool_call_id, attempt.tool_calls?.[0].id);
+  assert.equal(feedback.name, 'unbound_tool');
+  assert.equal(feedback.status, 'error');
+  assert.deepEqual(output.messages.map(message => message.text), ['Please check.', 'Which fixture?']);
+  await turn('Never mind.');
+  assert.deepEqual(seen[2].slice(-3).map(message => message.text), ['Please check.', 'Which fixture?', 'Never mind.']);
+  assert.deepEqual(requests, []);
+});
+
+test('Entry stops after one correction for unbound calls even when the name changes', async () => {
+  const { graph, seen, requests } = routingScript(['delegate_capability', 'submit_work'].map(name =>
+    new AIMessage({ content: '', tool_calls: [{ name, args: {}, id: 'same' }] })));
+  await assert.rejects(graph.invoke(buildOrchestratorRunInput([new HumanMessage('Check.')]), invokeConfig()), /submit_work/);
+  assert.equal(seen.length, 2);
+  assert.deepEqual(requests, []);
+  const saved = await graph.getState(invokeConfig());
+  assert.equal(saved.values.runTerminalError?.node, 'entryAnswer');
+  assert.equal(saved.values.runPendingDelegation, null);
+  assert.equal(saved.values.messages.length, 1);
+});
+
 test('Entry routing collapses a repeated identical call into one handoff', async () => {
   const call = { name: PLAN_REQUEST_TOOL_NAME, args: { goal: '截图所有页面' } };
   const { graph, seen, requests } = routingScript([new AIMessage({
@@ -547,6 +615,7 @@ test('Entry routing fails on distinct calls without a repair turn', async () => 
   for (const tool_calls of [
     [{ ...call, id: 'a' }, { ...call, id: 'b', args: { goal: '只截首页' } }],
     [{ id: 'a', name: 'continue', args: {} }, { ...call, id: 'b' }],
+    [{ id: 'a', name: 'delegate_capability', args: {} }, { ...call, id: 'b' }],
   ]) {
     const { graph, seen, requests } = routingScript([new AIMessage({ content: '', tool_calls })]);
     await assert.rejects(

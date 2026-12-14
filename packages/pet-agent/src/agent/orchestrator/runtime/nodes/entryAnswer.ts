@@ -244,6 +244,25 @@ function withoutRepeatedCalls(message: AIMessage, kept: ToolCall[]) {
   });
 }
 
+function entryDecision(response: BaseMessage) {
+  if (!AIMessage.isInstance(response)) {
+    throw new Error('Entry Answer model must return an AIMessage.');
+  }
+  // Some providers ignore parallel_tool_calls and repeat one route under
+  // different IDs. Collapse identical calls before checking tool availability.
+  const calls = response.tool_calls ?? [];
+  const distinct = calls.filter((call, index) => calls.findIndex((other) =>
+    other.name === call.name && isDeepStrictEqual(other.args, call.args)) === index);
+  if (distinct.length > 1) {
+    const names = distinct.map((call) => call.name).join(', ');
+    throw new Error(`Entry routing requires one tool call, got ${distinct.length} distinct: ${names}.`);
+  }
+  if (!distinct.length && !response.text.trim()) {
+    throw new Error('Entry Answer must reply or request routing.');
+  }
+  return distinct.length === calls.length ? response : withoutRepeatedCalls(response, distinct);
+}
+
 export function createEntryAnswerSubgraph(
   config: Pick<OrchestratorConfig, 'models' | 'entryAnswerToolOptions' | 'defaultCapabilityName'>,
 ) {
@@ -258,6 +277,7 @@ export function createEntryAnswerSubgraph(
     config.entryAnswerToolOptions ?? { parallel_tool_calls: false };
   const model = answerModel.bindTools(tools, routingOptions);
   const routingTools = new ToolNode<typeof OrchestratorState.State>(tools);
+  const routeNames: string[] = tools.map(tool => tool.name);
 
   const invokeModel = async (
     state: OrchestratorStateType,
@@ -286,33 +306,40 @@ export function createEntryAnswerSubgraph(
       prompt.push(buildCapabilityRoutingManifest(manifest));
     }
     const systemMessage = new SystemMessage(prompt.join('\n\n'));
-    const snapshot = entryPlanMessage(state.runSupervisorState, state.runId);
-    const response = await invokeOrchestratorModel(model, {
-      systemMessage,
-      messages: [snapshot,
-        ...(runtimeContext.hint ? [new HumanMessage(buildInvocationHintContext(runtimeContext.hint, 'entry'))] : []),
-        ...mainSelection.messages],
-      history: state.messages,
-    }, runnableConfig);
-    if (!AIMessage.isInstance(response)) {
-      throw new Error('Entry Answer model must return an AIMessage.');
+    const messages = [
+      entryPlanMessage(state.runSupervisorState, state.runId),
+      ...(runtimeContext.hint ? [new HumanMessage(buildInvocationHintContext(runtimeContext.hint, 'entry'))] : []),
+      ...mainSelection.messages,
+    ];
+    const decide = async (feedback?: [AIMessage, ToolMessage]) => {
+      const response = await invokeOrchestratorModel(model, {
+        systemMessage,
+        messages: feedback ? [...messages, ...feedback] : messages,
+        history: feedback ? [...state.messages, ...feedback] : state.messages,
+      }, runnableConfig);
+      return entryDecision(response);
+    };
+    let committed = await decide();
+    const call = committed.tool_calls?.[0];
+    if (call && !routeNames.includes(call.name)) {
+      // A normal subgraph return publishes its messages to Root. Keep this
+      // pair local to one correction and reserve its call ID on the retry.
+      const feedback = new ToolMessage({
+        name: call.name, tool_call_id: call.id!, status: 'error',
+        content: [
+          'This tool is unavailable at Entry. Only the Supervisor can delegate to a Capability.',
+          'Answer from existing evidence, ask for clarification, or choose one route.',
+          ...tools.map(({ name, description }) => `${name} — ${description}`),
+        ].join('\n'),
+      });
+      runnableConfig?.signal?.throwIfAborted();
+      committed = await decide([committed, feedback]);
+      const retry = committed.tool_calls?.[0];
+      if (retry && !routeNames.includes(retry.name)) {
+        throw new Error(`Entry routing failed after one correction. Tool "${retry.name}" is unavailable at Entry.`);
+      }
     }
-    // Routing picks one path per turn and a reply must say something; any other
-    // output is a protocol error, not something to repair or paper over.
-    // Some providers ignore parallel_tool_calls and emit the same call twice
-    // under different IDs; repeats of one name and arguments are still one
-    // route, so they collapse to the first. Calls that differ in either fail.
-    const toolCalls = response.tool_calls?.filter((call, index, calls) => calls.findIndex((other) =>
-      other.name === call.name && isDeepStrictEqual(other.args, call.args)) === index);
-    if ((toolCalls?.length ?? 0) > 1) {
-      const names = toolCalls!.map((call) => call.name).join(', ');
-      throw new Error(`Entry routing requires one tool call, got ${toolCalls!.length} distinct: ${names}.`);
-    }
-    if (!toolCalls?.length && !response.text.trim()) {
-      throw new Error('Entry Answer must reply or request routing.');
-    }
-    let committed = toolCalls?.length === response.tool_calls?.length ? response : withoutRepeatedCalls(response, toolCalls!);
-    if (!toolCalls?.length) {
+    if (!committed.tool_calls?.length) {
       // Capture acceptance while this run's plan is available; later projections
       // read the reply itself rather than reinterpreting a future plan snapshot.
       committed = withReplyDeliverables(committed, state.messages, state.runSupervisorState, state.runId);

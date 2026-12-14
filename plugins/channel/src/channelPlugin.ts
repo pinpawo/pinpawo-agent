@@ -2,12 +2,13 @@ import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import type { Deliverable } from '@pinpawo/agent-contracts';
 import type { AgentToolkit } from '@pinpawo/pet-agent';
-import { readStudioInvocation, StudioPetError, type StudioPlugin, type StudioPluginContext, type StudioPluginStorage } from '@pinpawo/studio-core';
+import { readStudioInvocation, StudioPetError, type BoundHeadReview, type HeadReplyOptions, type StudioPlugin, type StudioPluginContext, type StudioPluginStorage } from '@pinpawo/studio-core';
 import type { StudioHttpRoute, StudioHttpRouteRequest, StudioHttpRoutesHook } from '@pinpawo-plugin/studio-http';
 import { channelMessageInput, channelTaskInput, type ChannelRunOrigin } from './channelDispatchInput';
 import { channelSystemContext } from './channelSystemContext';
 import { channelInvocationHint } from './channelInvocationHint';
 import { channelParticipantId } from './channelParticipants';
+import { bindChannelReview, isReviewReminder, reviewAuthority } from './channelReview';
 import {
   ChannelAccessError, ChannelNotFoundError, ChannelService, type ChannelManageAccess, channelMessageSchema, channelMessagePageSchema,
   memberRefSchema, type ChannelMessage, type ChannelSessionBinding,
@@ -63,8 +64,12 @@ export type ChannelPlugin = StudioPlugin & {
 
 export type ChannelHeadPort = {
   readContext: (channelId: string, petId: string, before: number, replyTo?: string) => Promise<Awaited<ReturnType<ChannelService['readContext']>> & { referencedMessage?: ChannelMessage }>;
-  reply: (channelId: string, petId: string, replyTo: string, body: string, signal: AbortSignal, options?: { preventPetMentions?: boolean; pendingReview?: { sessionId: string; interruptId: string } }) => Promise<void>;
-  dispatch: (channelId: string, petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string) => Promise<void>;
+  reply: (channelId: string, petId: string, replyTo: string, body: string, signal: AbortSignal, options?: HeadReplyOptions) => Promise<void>;
+  bindReview: (channelId: string, petId: string, messageId: string, signal: AbortSignal) => Promise<BoundHeadReview | null | undefined>;
+  dispatch: (channelId: string, petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string, priority?: boolean, independentInput?: string) => Promise<void>;
+  stop: (channelId: string, petId: string, messageId: string,
+    target: { sessionId: string; dispatchId: string },
+    signal: AbortSignal) => Promise<void>;
   readBoundSessionId: (channelId: string, petId: string) => Promise<string | undefined>;
   readMessage: (channelId: string, petId: string, messageId: string) => Promise<ChannelMessage | undefined>;
 };
@@ -84,6 +89,19 @@ const channelRunEventSchema = z.object({
   scope: z.object({ namespace: z.literal('channel'), id: z.string().min(1) }),
 });
 
+// Head joins verbatim excerpts with newlines. Recheck the handoff against
+// the stored message, including source order and non-overlap.
+function isPartialMessage(body: string, input: string): boolean {
+  if (!input.trim() || input.replace(/\s/g, '') === body.replace(/\s/g, '')) return false;
+  let offset = 0;
+  for (const line of input.split('\n')) {
+    const start = body.indexOf(line, offset);
+    if (start < 0) return false;
+    offset = start + line.length;
+  }
+  return true;
+}
+
 export function createChannelPlugin(options: CreateChannelPluginOptions = {}): ChannelPlugin {
   // Studio owns database/open caching. Do not retain a connection here across
   // stop/reuse of this Plugin object with a different Studio lifecycle.
@@ -102,6 +120,17 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
   let unexposeInputs: (() => void) | undefined;
   /** Pet runs in a Channel that are executing now, by invocation. */
   const running = new Map<string, { channelId: string; participantId: string; since: string }>();
+  // Never interpret one committed control twice, even if the first decision
+  // was ambiguous. Host independently prevents duplicate interrupt consumption.
+  const controlMessages = new Map<string, boolean>();
+  function rememberControl(key: string) {
+    controlMessages.set(key, true);
+    while (controlMessages.size > 1024) {
+      const settled = [...controlMessages].find(([, done]) => done);
+      if (!settled) break;
+      controlMessages.delete(settled[0]);
+    }
+  }
   function host(): StudioPluginContext {
     if (!context) throw new Error('Channel Plugin is not started.');
     return context;
@@ -113,7 +142,7 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
     petId: string,
     request: string,
     idempotencyKey?: string,
-    headInput?: { attachments?: readonly Deliverable[]; signal: AbortSignal; messageId: string; boundSessionId?: string },
+    headInput?: { attachments?: readonly Deliverable[]; signal: AbortSignal; messageId: string; boundSessionId?: string; priority?: boolean },
   ): Promise<{ invocationId: string; binding: ChannelSessionBinding }> {
     const service = channelService();
     const studio = host();
@@ -135,7 +164,7 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
     const receipt = await studio.dispatch({
       petId, request,
       ...(headInput ? {
-        ...(!boundSessionId ? { delivery: 'idle-only' as const } : {}),
+        ...(!boundSessionId ? { delivery: 'idle-only' as const } : headInput.priority ? { delivery: 'priority' as const } : {}),
         signal: headInput.signal,
         origin: { namespace: 'channel', id: headInput.messageId },
       } : {}),
@@ -236,6 +265,13 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
     ],
   };
   const inputs: ChannelInputsHook = { run };
+  async function requireActiveAuthor(service: ChannelService, studio: StudioPluginContext, message: ChannelMessage) {
+    if (message.author.kind !== 'human') throw new ChannelAccessError('This instruction requires a human Channel message.');
+    await service.requireMember(message.channelId, message.author);
+    const client = await studio.clients.get(message.author.id);
+    if (!client || client.revokedAt) throw new ChannelAccessError('The Channel author is no longer active.');
+  }
+
   const head: ChannelHeadPort = {
     readContext: async (channelId, petId, before, replyTo) => {
       const service = channelService();
@@ -260,7 +296,21 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
       if (pendingReview && (await service.getSession(channelId, petId))?.sessionId !== pendingReview.sessionId) return;
       await service.postMessage({ kind: 'pet', id: petId }, channelId, { replyTo, body }, {
         signal, preventPetMentions, headReplyTo: replyTo, headReviewInterruptId: pendingReview?.interruptId,
+        authority: options && reviewAuthority(options),
       });
+    },
+    bindReview: async (channelId, petId, messageId, signal) => {
+      const service = channelService();
+      const studio = host();
+      const target = await bindChannelReview(service, studio, channelId, petId, messageId, () => {
+        signal.throwIfAborted();
+        if (current !== service || context !== studio || service.isDissolving(channelId)) throw new Error('Channel is unavailable.');
+      });
+      if (!target) return target;
+      const key = JSON.stringify([channelId, messageId]);
+      if (controlMessages.has(key)) return null;
+      rememberControl(key);
+      return target;
     },
     readBoundSessionId: async (channelId, petId) => {
       const service = channelService();
@@ -268,17 +318,65 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
       const binding = await service.getSession(channelId, petId);
       return binding?.registered ? binding.sessionId : undefined;
     },
-    dispatch: async (channelId, petId, messageId, signal, boundSessionId) => {
+    stop: async (channelId, petId, messageId, target, signal) => {
+      signal.throwIfAborted();
+      const service = channelService();
+      const studio = host();
+      const canonical = await service.getMessage(channelId, messageId);
+      if (!canonical) throw new ChannelAccessError('Head source message does not exist in this Channel.');
+      if (canonical.replyTo) {
+        const reference = await service.store.getMessage(channelId, canonical.replyTo);
+        if (!reference || isReviewReminder(reference)) throw new ChannelAccessError('Invalid stop reference.');
+      }
+      await requireActiveAuthor(service, studio, canonical);
+      await service.requireMember(channelId, { kind: 'pet', id: petId });
+      const binding = await service.getSession(channelId, petId);
+      if (!binding?.registered || binding.sessionId !== target.sessionId) {
+        throw new ChannelAccessError('The registered Channel Session changed before stopping.');
+      }
+      signal.throwIfAborted();
+      if (current !== service || context !== studio || service.isDissolving(channelId)) throw new Error('Channel is unavailable.');
+
+      // A different selected dispatch rules out this target. A running review
+      // answer has no queue entry, so Studio checks the exact execution in all cases.
+      const active = studio.listDispatchQueues().find(queue => queue.petId === petId)?.activeDispatch;
+      if (active && (active.scope?.namespace !== 'channel' || active.scope.id !== channelId
+        || active.dispatchId !== target.dispatchId || active.sessionId !== target.sessionId)) {
+        throw new ChannelAccessError('The observed Channel execution is no longer active.');
+      }
+
+      const key = JSON.stringify([channelId, messageId]);
+      if (controlMessages.has(key)) throw new ChannelAccessError('This Channel stop was already handled.');
+      controlMessages.set(key, false);
+      try {
+        await studio.dispatch({
+          kind: 'stop', petId, signal,
+          target: { sessionId: target.sessionId, dispatchId: target.dispatchId, scope: { namespace: 'channel', id: channelId } },
+        });
+      } finally {
+        // A failed settlement may still have cancelled the old run. Do not
+        // let another consumer replay the same instruction against new work.
+        if (current === service) rememberControl(key);
+      }
+    },
+    dispatch: async (channelId, petId, messageId, signal, boundSessionId, priority, independentInput) => {
       signal.throwIfAborted();
       const service = channelService();
       await service.requireMember(channelId, { kind: 'pet', id: petId });
       signal.throwIfAborted();
       const canonical = await service.getMessage(channelId, messageId);
       if (!canonical) throw new Error('Head source message does not exist in this Channel.');
+      if ((priority && boundSessionId) || independentInput !== undefined) await requireActiveAuthor(service, host(), canonical);
+      if (independentInput !== undefined && !isPartialMessage(canonical.body, independentInput)) {
+        throw new ChannelAccessError('An independent instruction must be an excerpt of the original message.');
+      }
       const referencedMessage = canonical.replyTo ? await service.getMessage(channelId, canonical.replyTo) : undefined;
+      if (referencedMessage && isReviewReminder(referencedMessage)) throw new ChannelAccessError('A review reply cannot submit work.');
       signal.throwIfAborted();
       const attachments = [...new Map([...(canonical.deliverables ?? []), ...(referencedMessage?.deliverables ?? [])].map(item => [item.uri, item])).values()];
-      await dispatchPet(channelId, petId, channelMessageInput(canonical, referencedMessage), JSON.stringify(['head-dispatch', channelId, petId, canonical.messageId]), { attachments, signal, messageId: canonical.messageId, boundSessionId });
+      await dispatchPet(channelId, petId, channelMessageInput(canonical, referencedMessage, independentInput),
+        JSON.stringify(['head-dispatch', channelId, petId, canonical.messageId]),
+        { attachments, signal, messageId: canonical.messageId, boundSessionId, priority });
     },
   };
 
@@ -406,9 +504,11 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
             await service.removeMember(actor, channelId, member, { ...access, confirmStop });
             return { kind: 'json', body: { removed: true } };
           }),
-          register('POST', '/channels/messages', async ({ readJson }, actor) => {
+          register('POST', '/channels/messages', async ({ readJson }, actor, access) => {
             const { channelId, ...message } = channelMessageSchema.extend({ channelId: z.string().min(1) }).strict().parse(await readJson());
-            const result = await sendMessage(channelId, message, actor);
+            // Only this authenticated principal can also read the exact Session
+            // and POST a typed review. A client key can have the same clientId.
+            const result = await service.postMessage(actor, channelId, message, access.studio ? { authority: { kind: 'studio' } } : {});
             return { kind: 'json', status: 201, body: result.message };
           }),
         ];
@@ -424,6 +524,7 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
       context = undefined;
       current = undefined;
       running.clear();
+      controlMessages.clear();
     },
   };
 }

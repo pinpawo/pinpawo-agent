@@ -35,7 +35,9 @@ Channel 标题栏向本地 Studio 身份提供 Wiki 入口，打开相同的项�
 Channel 只显示成员的公开消息；工具调用和运行过程不在 Channel 里显示。
 登记 label 用于显示，同名选择器携带身份，移除作者标明历史身份。
 
-Reply 预选、改选/清除与全局队列按 Channel 设计处理。消息和 @ 只记录对话，不自动启动 Pet。
+Reply 支持预选、改选和清除。在线 Head 独立判断消息，@ 不保证启动 Pet。
+本机 Studio 身份可查看各 Pet 的当前状态和所选来源。Channel 不展示尚未开始的输入数量或列表。
+运行中的成员由 Channel 的 working 状态标识。
 未发送草稿不保存；重复提交保护只防本次表单并发提交，不承诺网络重试恰好一次。
 阅读旧消息时 SSE 不移动阅读位置；切换全局页保留位置，切换 Channel/Host 清除草稿、
 引用与目标。拒绝提交保留草稿，不自动重试。
@@ -50,7 +52,8 @@ Console 用本机 Host token 连接（它要用 `/events`、`/pets` 和 Pet sess
 
 SSE 是 live-only，断线后重读各领域自己的持久事实，不用事件流重建历史。
 Channel 完整读取消息分页和 session 绑定。completed 不代表业务验收。
-直接 dispatch 的 receipt 只表示接纳，不是可恢复 execution handle。
+直接 dispatch 的 receipt 只证明接纳。活动记录收到 `dispatch.superseded` 就标明输入已被替换。
+断线、迟到的接纳回执或初始生命周期事件都不会恢复该输入。
 
 Console 不接管独占 TUI WebSocket，也不转发原生 Host 命令。成员列表里的 Pet 和 Pet 发的消息都有 “View session” 入口（#923）：
 按 `GET /channels/sessions` 给出的 `petId + sessionId` 打开只读阅读视图，首帧是
@@ -63,7 +66,7 @@ Agent Session HTTP 工具是独立操作入口，见 [API](../../reference/api/s
 ## 验证与迁移
 
 启动与验证命令集中在 [应用 README](../../../apps/studio-console/README.md)。
-确定性浏览器覆盖长正文、默认 Reply、真实队列、失败/断线/重启与 1440/900/390/320px，
+确定性浏览器覆盖长正文、默认 Reply、Pet 活动、失败/断线/重启与 1440/900/390/320px，
 不替代真实模型验收；按 head 的运行记录见 [#904](https://github.com/pinpawo/pinpawo-agent/pull/904)。
 
 Kanban 专属页/API/消费者已退役；迁移只按[配置步骤](../../studio/configuration.md#retired-kanban-workdirs)

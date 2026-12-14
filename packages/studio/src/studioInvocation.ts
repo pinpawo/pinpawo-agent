@@ -1,4 +1,5 @@
 import { readPetInvocationContext, type PetInvocationScope } from './dispatch/petInvocationContext';
+import type { PetReviewDispatch, PetWorkDispatch } from './dispatch/contracts';
 import { isJsonObject, isJsonValue, parseHumanReviewResponse, type Deliverable, type JsonObject } from '@pinpawo/agent-contracts';
 import type { PetSessionReviewRequest } from 'pinpawo/host-runtime';
 
@@ -22,8 +23,8 @@ export type StudioDispatchRequest = {
   scope?: PetInvocationScope;
   /** Trusted source identity for queue observation only; not Agent execution context. */
   origin?: PetInvocationScope;
-  /** In-process only: interrupt this scoped session or refuse if it cannot start without queueing. */
-  delivery?: 'interrupt' | 'idle-only';
+  /** In-process only. Accepted priority supersedes this Pet's pending Studio inputs without interrupting work. */
+  delivery?: PetWorkDispatch['delivery'];
 };
 
 /** Only the resident continuation can supply the parent, scope and source. */
@@ -31,12 +32,21 @@ export type StudioReviewDispatch = PetSessionReviewRequest & {
   kind: 'review';
   petId: string;
   sessionId: string;
+  expectedContinuation?: PetReviewDispatch['expectedContinuation'];
 };
 
-export type StudioDispatchInput = StudioDispatchRequest | StudioReviewDispatch;
+/** Only the in-process Plugin that owns the scope may request this control. */
+export type StudioStopDispatch = {
+  kind: 'stop';
+  petId: string;
+  target: { sessionId: string; scope: PetInvocationScope; dispatchId: string };
+  signal?: AbortSignal;
+};
+
+export type StudioDispatchInput = StudioDispatchRequest | StudioReviewDispatch | StudioStopDispatch;
 
 /** The public wire form: Host-trusted fields are deliberately absent. */
-export type StudioWireDispatchRequest = StudioReviewDispatch
+export type StudioWireDispatchRequest = Omit<StudioReviewDispatch, 'expectedContinuation'>
   | Omit<StudioDispatchRequest, 'session' | 'scope' | 'origin' | 'delivery' | 'attachments' | 'signal'>;
 
 /** Proof that Studio accepted the one-way dispatch; not an Agent execution handle. */

@@ -149,16 +149,18 @@ test('a Pet message opens its Channel session only once that session is register
   assert.ok(!unregistered.includes('session<'));
 });
 
-test('global queue rendering uses runtime entries from every Channel and hides private request context', () => {
+test('Channel activity shows current selection without presenting unstarted inputs or leaking private context', () => {
   const markup = renderToStaticMarkup(<ChannelDispatchQueues connected={true} pets={[{ petId: 'worker', name: 'Worker' }]}
     channels={[{ channelId: 'b', title: 'Other Channel', createdBy: { kind: 'human', id: 'owner' }, createdAt: 'now', updatedAt: 'now' }]}
-    queues={[{ petId: 'worker', state: 'busy', activeOperation: 'dispatch', queuedConversations: 0, queuedDispatches: 2,
+    queues={[{ petId: 'worker', state: 'busy', activeOperation: 'dispatch', queuedConversations: 3, queuedDispatches: 2,
+      activeDispatch: { dispatchId: 'active', enqueuedAt: message.occurredAt, scope: { namespace: 'channel', id: 'b' } },
       entries: [
-        { dispatchId: 'one', enqueuedAt: message.occurredAt, scope: { namespace: 'channel', id: 'b' } },
+        { dispatchId: 'one', enqueuedAt: message.occurredAt, scope: { namespace: 'channel', id: 'pending' } },
         { dispatchId: 'two', enqueuedAt: message.occurredAt, sessionId: 'private-session' },
       ] }]} />);
-  assert.ok(markup.includes('2 queued')); assert.ok(markup.includes('Other Channel'));
-  assert.ok(markup.includes('Other session')); assert.ok(!markup.includes('private-session'));
+  assert.ok(markup.includes('>busy<'));
+  assert.ok(markup.includes('Selected · Other Channel'));
+  assert.doesNotMatch(markup, /queued|<ol|<li|<time|Other session|private-session|Conversation in progress/);
   const queues = [{ petId: 'worker', state: 'waiting' as const, activeOperation: null, queuedConversations: 0, queuedDispatches: 1,
     activeDispatch: { dispatchId: 'active', enqueuedAt: message.occurredAt, sessionId: 'private-session' } }];
   const waiting = renderToStaticMarkup(<ChannelDispatchQueues connected={true} pets={[]} channels={[]} queues={queues} />);

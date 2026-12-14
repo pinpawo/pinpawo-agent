@@ -93,10 +93,10 @@ correlation, with no request text or model content. Conversation holds are count
 not a second dispatch queue. This read-only endpoint neither schedules nor restores work.
 The local operator's existing Bearer authority can observe all configured Pets;
 the JSON includes other Channels' scope IDs and session / dispatch correlation IDs.
-There is no new per-Channel ACL. Console shows known Channel titles or generic
-source labels, never another session's ID or request body. Model context does not
-include this queue endpoint. Disconnected or failed reads show the last observed
-queue as unknown; a global waiting gate alone does not establish a human review.
+The Channel activity panel shows current Pet state and the selected source,
+without pending counts, input lists, session IDs or request bodies. The model
+does not consume this endpoint. Disconnected or failed reads mark current
+activity unknown. A waiting gate alone does not establish a human review.
 
 ## Exact Pet session observation and review
 
@@ -228,7 +228,7 @@ deduplication. A newly committed message publishes a live
 awaiting asynchronous listeners; the Channel Plugin also forwards it to the
 Studio event bus described above. Missed events are not replayed, though history
 remains queryable. Each online Pet Instance has a Head that independently decides
-whether to ignore a message, reply, or request a Host dispatch. A mention does
+whether to reply, submit input or request an exact stop. A mention does
 not guarantee a response. Explicit Host dispatch and scheduler/trigger entry
 points remain independent. See the [Channel model](../../design/studio/channel-model.md)
 and [addressing design](../../design/studio/channel-addressing-and-execution.md).
@@ -268,7 +268,7 @@ local-authority management routes. Channel members may manage humans and remove
 a Pet member under the existing Channel permissions.
 
 For a resident instance, both Close and Remove require `confirmStop: true`.
-This confirms stopping current work and cancelling unstarted queued tasks.
+This confirms stopping current work and cancelling inputs that have not started.
 The backend waits for business work to stop, then persists the distinct final
 state in the same operation; a second removal request is not needed. Without
 confirmation the action is refused. Stop failure or an uncertain outcome is not

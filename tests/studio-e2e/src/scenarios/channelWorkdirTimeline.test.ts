@@ -79,7 +79,7 @@ async function createWorkdirModel() {
           assert.equal(roleId, pet.petId);
           record('Head');
           if (stage === 'dispatch') decisions.push({ petId: pet.petId, channelId: message.channelId, messageId: message.messageId });
-          call = stage === 'relevance' ? headRouteFixture(true) : { name: 'pet_head_respond', args: { shouldDispatch: true, reply: null } };
+          call = stage === 'relevance' ? headRouteFixture(true) : { name: 'pet_head_submit_work', args: {} };
         } else if (names.includes('plan_request')) {
           call = { name: 'plan_request', args: { goal: 'Read marker.txt and report the exact result.' } };
         } else if (names.includes('view_file_chunk')) {

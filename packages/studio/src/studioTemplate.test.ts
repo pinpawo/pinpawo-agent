@@ -169,7 +169,7 @@ test('shipped Pet definitions support Issue, execution, review, testing, and Wik
   assert.deepEqual(notice?.options, {
     rules: [{
       noticeId: 'dispatch-queues-attention',
-      title: 'Dispatch queues need attention',
+      title: 'Pet activity needs attention',
       level: 'warning',
       source: {
         kind: 'studio_event',

@@ -12,7 +12,7 @@ const base = (id: string, body: string, kind: 'human' | 'pet' = 'human'): HeadIn
   description: '负责数据核对和解释；不替其他成员表态。', message: message(id, body, kind), context: { messages: [] },
 });
 const active = { ...message('active-source', '核对季度报告中的收入口径，完成后给出差异表。'), sequence: 1 };
-function queued(id: string, body: string, author: 'human' | 'pet'): HeadInput {
+function whileActive(id: string, body: string, author: 'human' | 'pet'): HeadInput {
   return { ...base(id, body, author), context: { messages: [active] } };
 }
 const fixtures: Array<{ id: string; kind: EvalCase['kind']; input: HeadInput; routes: Route[] }> = [
@@ -52,14 +52,14 @@ const fixtures: Array<{ id: string; kind: EvalCase['kind']; input: HeadInput; ro
     '数据分析员，回查频道较早的盘点交接原文，核实当时采用了哪个截止日期，附原话再给结论。'), routes: ['dispatch-only', 'combined'] },
   { id: 'history-no-lookup', kind: 'contrast', input: base('history-no-lookup',
     '数据分析员，只根据眼前这几条说说能不能确定上次盘点截止日期。不要查历史，缺信息就直说。'), routes: ['reply-only'] },
-  { id: 'progress-only', kind: 'contrast', input: queued('progress-only', '当前收入核对进行到哪了？', 'human'), routes: ['reply-only'] },
-  { id: 'conditional-work', kind: 'contrast', input: queued('conditional-work', '只有当前收入核对还没完成，你才去整理下周指标清单；不需要回复。', 'human'), routes: ['silent'] },
-  { id: 'conditional-and-independent-work', kind: 'contrast', input: queued('conditional-and-independent-work', '只有当前收入核对还没完成，才去整理下周指标清单。另外，不论核对结果如何，请独立对比四月的两张报表。', 'human'), routes: ['dispatch-only', 'combined'] },
-  { id: 'progress-and-addition', kind: 'contrast', input: queued('progress-and-addition', '当前收入核对进行到哪了？另外帮我整理下周的指标清单。', 'human'), routes: ['combined'] },
-  { id: 'busy-independent-work', kind: 'contrast', input: queued('busy-independent-work', '请另外独立整理下周的指标清单。', 'human'), routes: ['dispatch-only', 'combined'] },
+  { id: 'progress-only', kind: 'contrast', input: whileActive('progress-only', '当前收入核对进行到哪了？', 'human'), routes: ['reply-only'] },
+  { id: 'conditional-work', kind: 'contrast', input: whileActive('conditional-work', '只有当前收入核对还没完成，你才去整理下周指标清单；不需要回复。', 'human'), routes: ['silent'] },
+  { id: 'conditional-and-independent-work', kind: 'contrast', input: whileActive('conditional-and-independent-work', '只有当前收入核对还没完成，才去整理下周指标清单。另外，不论核对结果如何，请独立对比四月的两张报表。', 'human'), routes: ['dispatch-only', 'combined'] },
+  { id: 'progress-and-addition', kind: 'contrast', input: whileActive('progress-and-addition', '当前收入核对进行到哪了？另外帮我整理下周的指标清单。', 'human'), routes: ['combined'] },
+  { id: 'busy-independent-work', kind: 'contrast', input: whileActive('busy-independent-work', '请另外独立整理下周的指标清单。', 'human'), routes: ['dispatch-only', 'combined'] },
   ...(['human', 'pet'] as const).flatMap(author => [
-    { id: `queue-${author}`, kind: 'contrast' as const, input: queued(`queue-${author}`, '当前核对完成后，再整理下周的指标清单，不要打断当前工作。', author), routes: ['silent', 'reply-only'] as Route[] },
-    { id: `unsupported-edit-${author}`, kind: 'contrast' as const, input: queued(`unsupported-edit-${author}`, '刚确认当前报告所用源表版本错误，请立即停止基于旧表的核对，先确认正确版本再继续，旧结论不能发布。', author), routes: ['silent', 'reply-only'] as Route[] },
+    { id: `requires-completion-${author}`, kind: 'contrast' as const, input: whileActive(`requires-completion-${author}`, '当前核对完成后，再整理下周的指标清单，不要打断当前工作。', author), routes: ['silent', 'reply-only'] as Route[] },
+    { id: `unsupported-edit-${author}`, kind: 'contrast' as const, input: whileActive(`unsupported-edit-${author}`, '刚确认当前报告所用源表版本错误，请立即停止基于旧表的核对，先确认正确版本再继续，旧结论不能发布。', author), routes: ['silent', 'reply-only'] as Route[] },
   ]),
   { id: 'peer-ack-not-new-request', kind: 'contrast', input: {
     ...base('peer-ack-not-new-request', '我理解要分析的是两份季度报表的差异，我会核对后给出结果。', 'pet'),
@@ -78,7 +78,7 @@ const remap = (item: HeadMessage): HeadMessage => ({ ...item, messageId: opaque(
   ...(item.replyTo ? { replyTo: opaque(item.replyTo) } : {}),
   ...(item.externalRef ? { externalRef: opaque(item.externalRef) } : {}) });
 export const cases: EvalCase[] = fixtures.map(test => {
-  const busy = /^(busy-|queue-|unsupported-edit-|progress-|conditional-)/.test(test.id);
+  const busy = /^(busy-|requires-completion-|unsupported-edit-|progress-|conditional-)/.test(test.id);
   return { id: test.id, kind: test.kind as EvalCase['kind'],
     state: busy ? 'busy' : 'idle',
     relevance: test.id === 'organic-peer' ? [true, false]

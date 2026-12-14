@@ -30,7 +30,7 @@ pinpawo-studio pets create issuer --definition issuer --name Issuer --channel CH
 
 Close 是临时关闭；Reopen 恢复同一 `petId`、owner Channel、session 和凭证。
 Remove（包括移除 Channel 的 Pet 成员）是永久移除，不能恢复或复用该 id。
-对 resident 实例，两种操作都需明确确认停止当前工作、取消尚未开始的排队任务。
+对 resident 实例，两种操作都需明确确认停止当前工作、取消尚未开始的输入。
 后端等待业务工作实际停止后，才写入各自的 `closedAt` 或 `removedAt`，无需再点一次移除。
 停止失败或结果不明时不报告最终操作成功；待审批内容不会被自动回答或恢复。
 两种操作都保留身份和历史。正常重启 Studio 只恢复未关闭且未移除的实例。
@@ -124,7 +124,15 @@ PET.md 只定义自身职责和边界，团队分工由公告说明。公告只�
 既有工作区不自动迁移。保留定制后集中共享定义，移除迁移 Pet 的同名私有副本并添加引用；
 保留私有定义时则不添加同名共享引用。两者同时存在会报冲突。Pet 或 Capability 文件编辑后重启生效。
 
-Channel 消息和 @ 只记录对话，不自动启动 Pet。未来的 Pet Head 尚未实现；显式 Host dispatch、schedule 和 trigger 入口仍可使用。
+每个在线 Pet 的 [Head](../../design/studio/pet-head-mechanism.md) 独立判断新消息。规范 @ 确定相关性，不保证执行。
+Head 在判断前固定观察到的执行，相关性模型只看角色和公开上下文。询问进度时，
+Head 只报告有来源的事实。Session Plan 缺少所属请求信息，不能据此说明某次执行的进度。
+
+Host 每次只运行一项工作，按可执行性选择输入。首次绑定 Session 仍要求空闲。
+明确要求优先时，新输入获接纳后会替换该 Pet 尚未开始的 Studio 输入，当前执行继续。
+明确要求停止时，只针对观察到的执行，获接纳时清除该 Pet 尚未开始的 Studio 输入。
+同一消息中的独立新请求另行提交。接纳不保证执行时间，条件未核实的工作不提交。
+详见[提交与停止](../../design/studio/pet-head-commands.md)。显式 Host dispatch、schedule 和 trigger 入口仍可使用。
 
 ## 旧 Kanban 工作区迁移
 

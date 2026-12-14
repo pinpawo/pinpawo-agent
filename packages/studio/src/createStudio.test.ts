@@ -64,7 +64,7 @@ function binding(
     onQueueChange: () => () => undefined,
     onDispatchLifecycle: () => () => undefined,
     dispatch: async command => {
-      if (command.kind === 'review') throw new StudioPetUnavailableError(petId);
+      if (command.kind !== 'work') throw new StudioPetUnavailableError(petId);
       await run(command.request);
     },
   };

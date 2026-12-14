@@ -56,7 +56,7 @@ can be reused for new instances; existing instances cannot join other Channels.
 Close is temporary; reopen restores the same instance in its owner Channel.
 Remove permanently ends the instance and preserves its history. Closing or
 removing a live Pet requires --confirm-stop: interrupt its
-current task, cancel unstarted queued tasks, wait for it to stop, then close or remove it.
+current task, cancel inputs that have not started, wait for it to stop, then close or remove it.
 Pending approvals are never answered or resumed. An unsuccessful stop does not
 close or remove the instance. channels remove-member permanently removes a Pet
 and uses the same --confirm-stop consent. pets records includes closed and removed instances.

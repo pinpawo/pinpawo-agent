@@ -1,5 +1,5 @@
 import { currentPlanWorkForFixture } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
-import { headFixtureStage, headRouteFixture } from './headFixtureStage';
+import { headActionCalls, headFixtureStage, headRouteFixture } from './headFixtureStage';
 import { readChannelEnvelope } from './channelWire';
 import './isolateScenarioConfig';
 import assert from 'node:assert/strict';
@@ -70,7 +70,7 @@ async function fixture() {
           const action = route ? 'dispatch' : 'ignore';
           const stage = headFixtureStage(input);
           if (stage === 'dispatch' || !route) heads.push({ petId, messageId: head.message.messageId, action, addressed: head.addressed });
-          call = stage === 'relevance' ? headRouteFixture(!!route) : { name: 'pet_head_respond', args: { shouldDispatch: !!route, reply: null } };
+          call = stage === 'relevance' ? headRouteFixture(!!route) : headActionCalls(!!route)[0];
         } else if (composition) {
           assert.deepEqual(names, [], 'reply composition cannot expose scheduling or execution tools');
           assert.equal(input.response_format, undefined);
@@ -147,7 +147,7 @@ async function fixture() {
 }
 
 for (const activeAuthor of ['human', 'peer'] as const) for (const queuedAuthor of ['human', 'peer'] as const) {
-  test(`busy ${queuedAuthor} mention queues independent work without interrupting active ${activeAuthor} work`, { timeout: 120_000 }, async () => {
+  test(`busy ${queuedAuthor} mention submits independent work without interrupting active ${activeAuthor} work`, { timeout: 120_000 }, async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'studio-queued-peer-'));
     const model = await fixture();
     const channel = createChannelPlugin({ httpRoute: false });
@@ -199,7 +199,10 @@ for (const activeAuthor of ['human', 'peer'] as const) for (const queuedAuthor o
       assert.deepEqual(queued.mentions.map(mention => mention.participantId), ['pet:target']);
       assert.deepEqual(model.heads.filter(turn => turn.petId === 'target' && turn.messageId === queued.messageId),
         [{ petId: 'target', messageId: queued.messageId, action: 'dispatch', addressed: true }], 'mention skips relevance, not the work decision');
-      assert.deepEqual(sampled, [{ sessionId: binding!.sessionId, sourceId: original.messageId }]);
+      // A peer request has a preceding human message to the other Pet.
+      // Each message observes the original execution before relevance.
+      const observed = { sessionId: binding!.sessionId, sourceId: original.messageId };
+      assert.deepEqual(sampled, queuedAuthor === 'peer' ? [observed, observed] : [observed]);
       assert.deepEqual(sessionPlans, [], 'independent work does not read the active Session plan');
       assert.deepEqual(model.composed, [], 'independent work does not compose a progress reply');
       assert.equal(model.state().aborted, false);

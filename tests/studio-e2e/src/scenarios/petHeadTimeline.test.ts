@@ -66,3 +66,25 @@ test('a rejected Head model request reports failed and blocked cases without hid
     await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
   }
 });
+
+for (const [verifyStop, outcome, excerpts] of [
+  ['standalone', 'no submission', undefined],
+  ['independent', 'a separate submission', ['run a fresh cobalt lookup.']],
+  ['split', 'the task and all constraints on either side of the stop', ['导出退款表。', '退款表只含四月，不含五月。']],
+] as const) {
+  test(`Channel requests an exact stop with ${outcome}`, { timeout: 60_000 }, async t => {
+    const model = await createDeterministicScenarioModel(['keep-running', { stop: true, excerpts }]);
+    t.after(() => model.close());
+    const result = await runPetHeadTimelineTrial({ trial: 1, model, verifyStop, timeoutMs: 10000 });
+    const stop = result.cases.find(item => item.id === 'exact-stop');
+    assert.equal(stop?.status, 'passed', JSON.stringify(result));
+  });
+}
+
+test('Channel priority supersedes ordinary and earlier priority work while the active lookup finishes', { timeout: 60_000 }, async t => {
+  const model = await createDeterministicScenarioModel(['ordinary', 'replace-pending', 'replace-pending']);
+  t.after(() => model.close());
+  const result = await runPetHeadTimelineTrial({ trial: 1, model, verifyPriority: true });
+  const priority = result.cases.find(item => item.id === 'priority-work');
+  assert.equal(priority?.status, 'passed', JSON.stringify(result));
+});

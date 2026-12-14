@@ -86,7 +86,7 @@ export function createResidentWork(runtime: ResidentPetRuntime) {
         const requestId = `host-${randomUUID()}`;
         const opened = sessionId ? context.openSessionPeer(sessionId) : null;
         let setup: AgentChannelSetup | undefined;
-        try {
+        const execute = async (): Promise<HostTurnOutcome> => {
           const observer = options.start(requestId, value => {
             const id = sessionId ?? sessions.findSessionByThread(petId, setup?.input.threadId)?.id;
             if (!id) throw new Error('A waiting turn has no session to resume from.');
@@ -94,10 +94,12 @@ export function createResidentWork(runtime: ResidentPetRuntime) {
           });
           if (stopped) {
             ended = true;
-            return observer.settled({ outcome: 'interrupted' });
+            const result = { outcome: 'interrupted' } as const;
+            observer.settled(result);
+            return result;
           }
           executing = requestId;
-          const result = await observeTurn({
+          return observeTurn({
             ...observer,
             settled(result) {
               ended = true;
@@ -119,6 +121,9 @@ export function createResidentWork(runtime: ResidentPetRuntime) {
               return runner(turn);
             },
           }, sessionId), context.runAgentTurn);
+        };
+        try {
+          const result = await coordinator.runRequest(sessionId, requestId, stop, execute);
           if (result.outcome === 'failed' || result.outcome === 'fatal_failed') throw result.error ?? new Error('internal error');
         } finally {
           ended = true;

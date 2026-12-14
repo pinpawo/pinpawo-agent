@@ -74,6 +74,38 @@ test('Coordinator keeps the active operation non-preemptive and holds work behin
   );
 });
 
+test('exact interruption checks the running request and waits for its outcome across a gate refresh', async () => {
+  const coordinator = new ResidentPetCoordinator({ readSettledState: () => 'open' });
+  const finish = deferred();
+  let interrupted = 0;
+  const { completion } = await coordinator.submitReviewAnswer(async admit => {
+    await coordinator.runRequest('session', 'answer', () => { interrupted++; return true; }, async () => {
+      admit();
+      await finish.promise;
+      return { outcome: 'completed', reply: 'already finished', pendingInterrupt: null };
+    });
+  });
+  const remove = { id: 'remove' }, keep = { id: 'keep' };
+  const ran: object[] = [];
+  for (const token of [remove, keep]) coordinator.submitWork(async () => { ran.push(token); }, undefined, { token });
+  assert.equal(await coordinator.stopRequest('other', 'answer', [remove]), undefined);
+  assert.equal(await coordinator.stopRequest('session', 'stale', [remove]), undefined);
+  assert.equal(interrupted, 0);
+  assert.deepEqual(coordinator.getQueueSnapshot().entries, [remove, keep]);
+
+  let returned = false;
+  const stopping = coordinator.stopRequest('session', 'answer', [remove]).finally(() => { returned = true; });
+  assert.equal(interrupted, 1);
+  await coordinator.refreshState();
+  assert.equal(returned, false);
+  assert.deepEqual(coordinator.getQueueSnapshot().entries, [keep]);
+  finish.resolve();
+  await completion;
+  assert.equal(await stopping, 'completed', 'a cancellation receipt cannot override the actual outcome');
+  await coordinator.close();
+  assert.deepEqual(ran, [keep]);
+});
+
 test('state listeners cannot reenter admission while an operation is becoming active', async () => {
   let settledState: GateState = 'open';
   const coordinator = new ResidentPetCoordinator({
@@ -222,6 +254,38 @@ test('targeted waiting work does not strand work on an open active session', asy
   await waitFor(() => events.includes('target'), 'targeted work did not run');
   assert.deepEqual(events, ['legacy', 'target']);
   await coordinator.close();
+});
+
+test('atomic replacement during readiness invalidates the scan and preserves unrelated work', async () => {
+  const coordinator = new ResidentPetCoordinator({ readSettledState: () => 'open' });
+  const reading = deferred(), release = deferred();
+  const first = { id: 'first' }, second = { id: 'second' }, keep = { id: 'keep' }, next = { id: 'next' };
+  const events: string[] = [];
+  const replacement = { token: next, run: async () => { events.push(next.id); }, ready: async () => true };
+  try {
+    coordinator.submitWork(async () => { events.push(first.id); }, async () => {
+      reading.resolve();
+      await release.promise;
+      return true;
+    }, { token: first, onSuperseded: () => events.push('removed first') });
+    coordinator.submitWork(async () => { events.push(second.id); }, async () => {
+      events.push('read second');
+      return true;
+    }, { token: second, onSuperseded: () => events.push('removed second') });
+    coordinator.submitWork(async () => { events.push(keep.id); }, undefined, { token: keep });
+    await reading.promise;
+    const snapshots: object[][] = [];
+    const unsubscribe = coordinator.onQueueChange(snapshot => snapshots.push(snapshot.entries ?? []));
+    assert.throws(() => coordinator.replacePending(replacement, [first, {}]), /Pending work changed/);
+    assert.deepEqual(coordinator.getQueueSnapshot().entries, [first, second, keep]);
+    coordinator.replacePending(replacement, [first, second]);
+    unsubscribe();
+    assert.deepEqual(snapshots, [[keep, next]]);
+    assert.deepEqual(events, ['removed first', 'removed second']);
+    release.resolve();
+    await waitFor(() => events.includes(next.id), 'replacement did not run');
+    assert.deepEqual(events, ['removed first', 'removed second', 'keep', 'next']);
+  } finally { release.resolve(); await coordinator.close(); }
 });
 
 test('a failed readiness read keeps targeted work queued and blocks the gate until the next scan', async () => {

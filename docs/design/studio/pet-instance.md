@@ -94,14 +94,14 @@ Studio Console 的「Create Pet here」和 Studio authority 的 `POST /pets` 共
 | --- | --- |
 | 创建 | 选择既有 Channel 和定义、指定 `petId` 和名称，写入 `studio_pets`，随即装配 resident runtime，发 `pet.created` |
 | 改名 | 只改 `name`，发 `pet.renamed`；历史消息作者是 `pet:<petId>`，显示随名称变化。Pet 运行时自己看到的名字在下次装配（Host 重启）时更新 |
-| Close | 明确确认停止当前工作和取消未开始的排队任务，等待业务工作实际停止，再写入 `closedAt`；保留记录 |
+| Close | 明确确认停止当前工作和取消未开始的输入，等待业务工作实际停止，再写入 `closedAt`；保留记录 |
 | Reopen | 清除临时关闭状态，以同一 `petId`、owner Channel、Session 与凭据重新装配；不自动恢复审批 |
 | Remove | 与 Close 共用确认和停止路径；实际停止后写入 `removedAt`，永久移除，不可恢复或复用 id |
 | Host 启动 | 只读取既未关闭也未移除的 Pet，逐个装配；定义缺失时启动失败并指出是哪个 Pet |
 | Studio 关闭 | 先停 Plugin，再关闭每个 Pet 的 runtime；runtime 关完之前它的 dispatch 生命周期事件照常发布 |
 
 Close 是临时关闭，Remove 是永久移除；从 Channel 移除 Pet 成员采用 Remove。
-对 resident 实例，两者都必须明确确认停止当前工作、取消尚未开始的排队任务，即使队列
+对 resident 实例，两者都必须明确确认停止当前工作、取消尚未开始的输入，即使队列
 快照看起来空闲也不能省略。后端先停止接纳并等待业务工作实际停止，再持久化各自的最终
 状态；一次确认完成整个操作，不需要停止后再点一次移除。停止失败或无法确认业务已停止时，
 不写入最终关闭或移除状态，也不报告成功。请求结果不明时保留身份与历史，先核实再重试。
@@ -207,5 +207,5 @@ Studio 关闭时，先停 Plugin，再关闭所有 Pet 的 runtime。
 - [ ] 目标 Pet 不存在时失败，不落到其他 Pet 或默认 Pet。
 
 - [ ] 一个实例不能加入第二个 Channel；关闭后重启不恢复 runtime，Reopen 保留原身份、归属、Session 与凭据。
-- [ ] Close 与 Remove 都先明确确认停止当前工作和取消未开始的排队任务；实际停止后才持久化各自最终状态。
+- [ ] Close 与 Remove 都先明确确认停止当前工作和取消未开始的输入；实际停止后才持久化各自最终状态。
 - [ ] 停止失败或结果不明时无最终操作成功；审批不被自动回答或恢复；Remove 后 id 不可恢复或复用。

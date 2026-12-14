@@ -47,6 +47,10 @@ export type ChannelMessageRow = {
   replyTo?: string;
   mentions: ChannelMention[];
   deliverables?: Deliverable[];
+  /** Written only by the authenticated HTTP route or the waiting Pet's Head. Never projected. */
+  authority?: { kind: 'studio' } | {
+    kind: 'review'; sessionId: string; interruptId: string; dispatchId: string; fingerprint: string;
+  };
 };
 
 export type ChannelSessionRow = {

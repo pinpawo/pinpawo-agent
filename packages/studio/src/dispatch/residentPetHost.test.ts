@@ -996,6 +996,8 @@ test('the Dispatch port returns scoped active, pending and settled facts without
     await queue('other', { ...scope, id: 'ch-2' });
     const current = dispatch.readExecution(target);
     assert.equal(current.active?.origin?.id, 'msg-A');
+    assert.ok(current.active?.requestId);
+    assert.equal(current.active.requestId, lifecycle.find(event => event.dispatchId === 'A' && event.state === 'running')?.requestId);
     assert.deepEqual(current.queued.map(item => item.origin?.id), ['msg-B']);
     assert.deepEqual(current.recent, []);
     assert.deepEqual(dispatch.readExecution({ ...target, sessionId: 'wrong' }), { queued: [], recent: [] });
@@ -1003,10 +1005,108 @@ test('the Dispatch port returns scoped active, pending and settled facts without
     await waitFor(() => lifecycle.some(event => event.dispatchId === 'B' && event.state === 'running'), 'B did not start');
     const next = dispatch.readExecution(target);
     assert.equal(next.active?.origin?.id, 'msg-B');
+    assert.ok(next.active?.requestId);
+    assert.notEqual(next.active.requestId, current.active.requestId);
+    assert.equal(next.active.requestId, lifecycle.find(event => event.dispatchId === 'B' && event.state === 'running')?.requestId);
     assert.deepEqual(next.recent, [{ dispatchId: 'A', origin: { namespace: 'channel', id: 'msg-A' }, state: 'completed' }]);
   } finally {
     releaseA.resolve();
     releaseB.resolve();
     await close();
+  }
+});
+
+test('exact Studio stop clears prior inputs only on acceptance and Host fences independent writers', async t => {
+  for (const outcome of ['stop-only', 'review', 'pending', 'writer'] as const) {
+    await t.test(outcome, async () => {
+      const root = await mkdtemp(join(tmpdir(), 'pinpawo-resident-exact-stop-'));
+      const runtimeConfig = buildHostRuntimeConfig(root);
+      const started = deferred();
+      const cancelled = deferred();
+      const settling = deferred();
+      const sessionId = 'pet-exact:00000001';
+      const scope = { namespace: 'channel', id: 'channel-a' };
+      const review = { interruptId: 'new-review', payload: { kind: 'human_review' as const, reviews: [] } };
+      let pendingInterrupt: typeof review | null = null;
+      const starts: string[] = [];
+      const pet = await createStudioPetHost({
+        petId: 'pet-exact', petName: 'Exact Pet', modelProfiles: createTestModelProfiles(),
+        toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict', capabilities: [],
+        toolkitInventory: new HostToolkitInventoryStore(), checkpointer: new FileSaver(runtimeConfig.checkpointPath),
+        runtimeConfig, sessionStatePath: join(runtimeConfig.stateRoot, 'pet-exact-sessions.json'),
+        graphService: {
+          readThreadState: async () => ({ messages: [], pendingInterrupt, acceptsResume: !!pendingInterrupt, currentPlan: null }),
+          settleAbortedRun: async () => {
+            await settling.promise;
+            return (pendingInterrupt = outcome === 'review' ? review : null);
+          },
+        } as never,
+        runAgentTurn: async ({ request, setup }) => {
+          const text = request.kind === 'user_message' ? request.message : 'resumed';
+          starts.push(text);
+          if (text !== 'old work') return { status: 'completed', reply: text };
+          started.resolve();
+          await new Promise<void>(resolve => {
+            const signal = setup.input.signal!;
+            if (signal.aborted) resolve();
+            else signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+          cancelled.resolve();
+          return { status: 'interrupted' };
+        },
+      });
+      const dispatch = pet.resident.dispatch;
+      const events: string[] = [];
+      dispatch.onDispatchLifecycle(event => events.push(event.dispatchId + ':' + event.state));
+      const target = { sessionId, scope, dispatchId: 'old' };
+      try {
+        await dispatch.dispatch({ kind: 'work', request: 'old work', dispatchId: 'old', scope, session: { id: sessionId, create: true } });
+        await started.promise;
+        for (const stale of [
+          { ...target, dispatchId: 'stale' }, { ...target, scope: { ...scope, id: 'other' } },
+          { ...target, sessionId: 'pet-exact:00000002' },
+        ]) {
+          await assert.rejects(dispatch.dispatch({ kind: 'stop', target: stale }), { name: 'PetDispatchRefusedError' });
+        }
+        assert.deepEqual(starts, ['old work']);
+        if (outcome === 'pending') {
+          await dispatch.dispatch({ kind: 'work', request: 'priority work', dispatchId: 'priority',
+            scope, session: { id: sessionId }, delivery: 'priority' });
+          await dispatch.dispatch({ kind: 'work', request: 'queued work', dispatchId: 'queued',
+            scope, session: { id: 'pet-exact:00000002', create: true } });
+          await assert.rejects(dispatch.dispatch({ kind: 'stop', target: { ...target, dispatchId: 'stale' } }),
+            { name: 'PetDispatchRefusedError' });
+          assert.deepEqual(dispatch.getQueueSnapshot().entries?.map(item => item.dispatchId), ['priority', 'queued']);
+          assert.ok(!events.some(event => event.endsWith(':superseded')));
+        }
+        const result = dispatch.dispatch({ kind: 'stop', target });
+        const verified = outcome === 'review' ? assert.rejects(result, /did not settle as interrupted/) : result;
+        await cancelled.promise;
+        assert.equal(dispatch.getQueueSnapshot().queuedDispatches, 0);
+        if (outcome === 'pending') {
+          assert.ok(events.includes('queued:superseded'));
+          assert.ok(events.includes('priority:superseded'));
+        }
+        const writer = outcome === 'writer' ? dispatch.dispatch({
+          kind: 'work', dispatchId: 'new', request: 'independent work', scope, session: { id: sessionId },
+        }) : undefined;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        assert.deepEqual(starts, ['old work']);
+        assert.equal(events.includes('new:queued'), false);
+        settling.resolve();
+        await Promise.all([verified, writer]);
+        if (writer) {
+          await waitFor(() => events.includes('new:completed'), 'independent work did not complete');
+          assert.ok(events.indexOf('old:interrupted') >= 0 && events.indexOf('old:interrupted') < events.indexOf('new:running'));
+          assert.deepEqual(starts, ['old work', 'independent work']);
+        } else {
+          assert.deepEqual(starts, ['old work']);
+          assert.ok(events.includes(outcome === 'review' ? 'old:waiting' : 'old:interrupted'));
+        }
+      } finally {
+        settling.resolve();
+        await pet.close();
+      }
+    });
   }
 });

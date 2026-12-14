@@ -3,6 +3,7 @@ import type { Kysely } from 'kysely';
 import { parseDeliverables } from '@pinpawo/agent-contracts';
 import { allocatePetSessionId, snapshotInvocationContextResult, type PetCredentialSource } from 'pinpawo/host-runtime';
 import { copyPetInvocationScope } from './dispatch/petInvocationContext';
+import { validateWorkDelivery } from './dispatch/contracts';
 
 import {
   StudioPetUnavailableError,
@@ -244,12 +245,25 @@ export function prepareStudioWithHead(input: CreateStudioInput, attachHead?: Att
       const port = registry.getLive(petId)?.runtime.dispatch;
       if (!port) throw new StudioPetUnavailableError(petId);
       const invocationId = randomUUID();
-      await port.dispatch({ kind: 'review', sessionId, answer, dispatchId: invocationId });
+      await port.dispatch({ kind: 'review', sessionId, answer, dispatchId: invocationId,
+        ...(request.expectedContinuation ? { expectedContinuation: structuredClone(request.expectedContinuation) } : {}) });
       notify({
         type: 'dispatch.accepted', source: 'studio', occurredAt: new Date().toISOString(),
         payload: { kind: 'review', invocationId, petId, sessionId, requestId, producer: source ?? 'studio' },
       });
       return Object.freeze({ petId, invocationId });
+    }
+    if (request.kind === 'stop') {
+      const { signal } = request;
+      signal?.throwIfAborted();
+      const target = { ...request.target, scope: copyPetInvocationScope(request.target.scope) };
+      if (!source || contextProviderOwners.get(target.scope.namespace) !== source || !contextProviders.has(target.scope.namespace)) {
+        throw new Error('Only the active Studio Plugin that owns this scope can stop its dispatch.');
+      }
+      const port = registry.getLive(petId)?.runtime.dispatch;
+      if (!port) throw new StudioPetUnavailableError(petId);
+      await port.dispatch({ kind: 'stop', target, signal });
+      return Object.freeze({ petId, invocationId: target.dispatchId });
     }
     const signal = request.signal;
     signal?.throwIfAborted();
@@ -262,12 +276,7 @@ export function prepareStudioWithHead(input: CreateStudioInput, attachHead?: Att
     const origin = request.origin ? copyPetInvocationScope(request.origin) : undefined;
     if (origin && (!scope || origin.namespace !== scope.namespace)) throw new Error('Dispatch origin requires a matching scope namespace.');
     const delivery = request.delivery;
-    if (delivery !== undefined && delivery !== 'interrupt' && delivery !== 'idle-only') throw new Error('Unsupported dispatch delivery.');
-    if (delivery && (!session?.id || !scope)) {
-      throw new Error(delivery === 'interrupt'
-        ? 'Interrupt delivery requires an explicit session and scope.'
-        : 'Idle-only delivery requires an explicit session and scope.');
-    }
+    validateWorkDelivery(delivery, session, scope);
     await registry.restore();
     signal?.throwIfAborted();
     if (stopped) throw new Error(`studio "${input.studioId}": already shut down`);

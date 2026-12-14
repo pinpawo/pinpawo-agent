@@ -93,6 +93,19 @@ test('messages retain references and mentions without dispatching a Pet', async 
     type: 'channel_message', version: 1, message: mentioned.message, referencedMessage: original.message,
   });
   assert.deepEqual(request.attachments, [current[0], ...original.message.deliverables!]);
+
+  const priority = (await plugin.sendMessage(channelId, {
+    body: 'Check this one first.', replyTo: original.message.messageId, deliverables: current,
+  }, owner)).message;
+  await assert.rejects(plugin.head.dispatch(channelId, 'writer', priority.messageId, signal, 'stale', true), ChannelAccessError);
+  await assert.rejects(plugin.head.dispatch(channelId, 'writer', original.message.messageId, signal, 'writer-session', true), ChannelAccessError);
+  await plugin.head.dispatch(channelId, 'writer', priority.messageId, signal, 'writer-session', true);
+  assert.equal(dispatched.length, 2);
+  assert.equal(dispatched[1]!.delivery, 'priority');
+  assert.deepEqual(dispatched[1]!.attachments, request.attachments);
+  assert.deepEqual(JSON.parse(dispatched[1]!.request.split('\n').slice(1, -1).join('\n')), {
+    type: 'channel_message', version: 1, message: priority, referencedMessage: original.message,
+  });
 });
 
 test('a Pet works in a Channel only while its run there is running, and context reads say so', async (t) => {
@@ -281,4 +294,110 @@ test('an accepted Pet output survives a terminal event during a registry lookup'
   assert.deepEqual((await plugin.service.readContext(owner, channelId)).messages.map(message => message.externalRef), ['accepted']);
   const failures = notified.filter(item => item.type === 'channel.message_failed').map(item => (item.payload as { externalRef: string }).externalRef);
   assert.deepEqual(failures, ['not-accepted', 'wrong-session', 'wrong-owner']);
+});
+
+test('Head can select a stop target without an @mention or reply while multiple Pets are working', async t => {
+  const storage = createStudioStorage({ kind: 'sqlite', path: ':memory:' });
+  t.after(() => storage.close());
+  const plugin = createChannelPlugin({ httpRoute: false });
+  const dispatched: Parameters<StudioPluginContext['dispatch']>[0][] = [];
+  const pets: ReturnType<StudioPluginContext['listPets']> = [];
+  const queues: ReturnType<StudioPluginContext['listDispatchQueues']> = [];
+  let revoked = false;
+  await plugin.start!({
+    dispatch: async (request: Parameters<StudioPluginContext['dispatch']>[0]) => {
+      dispatched.push(request);
+      return { petId: request.petId, invocationId: 'next' };
+    },
+    listPets: () => pets, listDispatchQueues: () => queues,
+    clients: { get: async (clientId: string) => ({ clientId, label: clientId, ...(revoked ? { revokedAt: 'now' } : {}) }) },
+    storage: { dialect: 'sqlite', open: (migrations: Parameters<typeof storage.open>[1]) => storage.open('channel', migrations) },
+    notify: () => {}, subscribe: () => () => {}, hooks: { expose: () => () => {} },
+    registerContextProvider: () => () => {},
+  } as unknown as StudioPluginContext);
+  t.after(() => plugin.stop?.());
+  const human = { kind: 'human' as const, id: 'owner' };
+  const { channel } = await plugin.service.createChannel(human, { title: 'Assignees', pets: [] });
+  const channelId = channel.channelId;
+  const scope = { namespace: 'channel', id: channelId };
+  const at = new Date().toISOString();
+  const targets: Array<{ sessionId: string; dispatchId: string; sourceMessageId: string }> = [];
+  for (const id of ['red', 'blue']) {
+    pets.push({ petId: id, name: id, definitionId: id, channelId, createdAt: at });
+    const binding = await plugin.service.reserveSession(channelId, id, () => id + '-session');
+    await plugin.service.confirmSession(binding);
+    const original = (await plugin.sendMessage(channelId, { body: 'Synthetic work for ' + id }, human)).message;
+    const target = { sessionId: binding.sessionId, dispatchId: id + '-run', sourceMessageId: original.messageId };
+    targets.push(target);
+    queues.push({
+      petId: id, state: 'busy', activeOperation: 'dispatch', queuedConversations: 0, queuedDispatches: 0,
+      activeDispatch: { ...target, enqueuedAt: at, scope, origin: { namespace: 'channel', id: original.messageId } },
+    });
+  }
+  const signal = new AbortController().signal;
+  const implicit = (await plugin.sendMessage(channelId, { body: 'Red, the one you are working on can stop.' }, human)).message;
+  assert.deepEqual(implicit.mentions, []);
+  assert.equal(implicit.replyTo, undefined);
+  await assert.rejects(plugin.head.stop(channelId, 'red', implicit.messageId,
+    { ...targets[0]!, dispatchId: 'stale-run' }, signal), /no longer active/);
+  assert.equal(dispatched.length, 0);
+  await plugin.head.stop(channelId, 'red', implicit.messageId, targets[0]!, signal);
+  await assert.rejects(plugin.head.stop(channelId, 'blue', implicit.messageId, targets[1]!, signal), /already handled/);
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0]!.petId, 'red');
+  dispatched.length = 0;
+  const selected = (await plugin.sendMessage(channelId, {
+    body: 'Stop the current work. Check this attachment.', replyTo: targets[0]!.sourceMessageId,
+    deliverables: [{ uri: 'artifact://workspace/report.txt', title: 'Report' }],
+  }, human)).message;
+  revoked = true;
+  await assert.rejects(plugin.head.dispatch(channelId, 'red', selected.messageId, signal, targets[0]!.sessionId, true), /no longer active/);
+  await assert.rejects(plugin.head.stop(channelId, 'red', selected.messageId, targets[0]!, signal), /no longer active/);
+  revoked = false;
+  assert.equal(dispatched.length, 0);
+  await plugin.head.stop(channelId, 'red', selected.messageId, targets[0]!, signal);
+  await assert.rejects(plugin.head.stop(channelId, 'red', selected.messageId, targets[0]!, signal), /already handled/);
+  const request = dispatched[0]!;
+  assert.ok(request.kind === 'stop');
+  assert.equal(dispatched.length, 1);
+  assert.deepEqual(request.target, { sessionId: targets[0]!.sessionId, dispatchId: targets[0]!.dispatchId, scope });
+  assert.deepEqual(Object.keys(request).sort(), ['kind', 'petId', 'signal', 'target']);
+  const submit = (text: string) => plugin.head.dispatch(channelId, 'red', selected.messageId, signal,
+    targets[0]!.sessionId, true, text);
+  await assert.rejects(submit('Invented request'), ChannelAccessError);
+  await assert.rejects(submit(selected.body), ChannelAccessError);
+  await submit('Check this attachment.');
+  assert.equal(dispatched.length, 2);
+  const work = dispatched[1]!;
+  assert.equal(work.kind, undefined);
+  assert.equal(work.delivery, 'priority');
+  assert.equal(work.origin?.id, selected.messageId);
+  assert.deepEqual(work.attachments, selected.deliverables);
+  const envelope = JSON.parse(work.request.split('\n').slice(1, -1).join('\n'));
+  assert.equal(envelope.message.body, 'Check this attachment.');
+  assert.equal(envelope.excerpt, true);
+  assert.deepEqual(await plugin.service.getMessage(channelId, selected.messageId), selected);
+  assert.equal(envelope.message.messageId, selected.messageId);
+  assert.equal(envelope.referencedMessage.messageId, targets[0]!.sourceMessageId);
+
+  const mixed = (await plugin.sendMessage(channelId, {
+    body: '导出退款表。旧的核对停掉。退款表只含四月，不含五月。', replyTo: selected.messageId,
+    deliverables: [{ uri: 'artifact://workspace/april.csv' }],
+  }, human)).message;
+  const forward = (text: string) => plugin.head.dispatch(channelId, 'red', mixed.messageId, signal,
+    targets[0]!.sessionId, false, text);
+  for (const invalid of ['导出退款表。\n含六月。', '只含四月\n导出退款表。', '导出退款表。\n导出退款表。',
+    '导出退款表。\n旧的核对停掉。\n退款表只含四月，不含五月。']) {
+    await assert.rejects(forward(invalid), ChannelAccessError);
+  }
+  const body = '导出退款表。\n退款表只含四月，不含五月。';
+  await forward(body);
+  assert.equal(dispatched.length, 3);
+  const forwarded = dispatched[2]!;
+  assert.equal(forwarded.kind, undefined);
+  assert.deepEqual(JSON.parse(forwarded.request.split('\n').slice(1, -1).join('\n')), {
+    type: 'channel_message', version: 1, excerpt: true, message: { ...mixed, body }, referencedMessage: selected,
+  });
+  assert.deepEqual(forwarded.attachments, [...mixed.deliverables!, ...selected.deliverables!]);
+  assert.deepEqual(await plugin.service.getMessage(channelId, mixed.messageId), mixed);
 });

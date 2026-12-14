@@ -4,56 +4,72 @@
 
 ![Channel Timeline、Pet Head、Dispatch 和 Agent Session 的关系](assets/pet-head-mechanism.svg)
 
-- **Channel Timeline → EventBus → Head。** Head 跟随 Pet 实例，订阅自己的 Channel。离线不补投，自己的消息和其他 Head 的自动回复不触发新判断。
-- **Head → Studio Dispatch → Host Dispatch Coordinator。** Head 只判断是否提交明确请求的工作，包括继续或修改。Channel 校验成员和绑定，交付原消息、附件和一层明确引用。Coordinator 负责接纳、FIFO 和 Stop 等待；Head 不复制队列规则。
-- **Dispatch Coordinator → `readExecution` → Head。** 协调器提供本 Pet、当前 Channel 和绑定 Session 的执行事实。Head 不另行订阅派发生命周期，也不在 Dispatch 中读取 Agent Session。
+- 每个在线 Pet 实例的 [Head](../../../packages/studio/src/host/petHead.ts) 订阅所属 Channel 的新消息。离线不补投，自己的消息和其他 Head 的自动回复不触发新判断。
+- Head 通过 [Channel](../../../plugins/channel/src/channelPlugin.ts) 答复、提交输入或请求停止。Channel 核验身份和绑定。[提交与停止](pet-head-commands.md) 各自使用原有接口。Host 负责准入、审批与执行顺序。
+- Head 另行订阅本 Pet 的 Dispatch 生命周期，仅在本 Channel 有可归属的人类审批等待时发出提醒。审批详情留在 Session。正式交付仍由 Channel 将执行产生的公开回复写入 Timeline。
 
-## 2. 两阶段
+## 2. 普通消息的两阶段
 
-1. **相关性判断。** 规范 `@Pet` 直接通过；其他消息由模型调用 `pet_head_ignore` 或 `pet_head_handle_message`。忽略时结束，不读 Session。
-2. **派发判断。** 先取得协调器的基础派发事实；模型可以直接调用 `pet_head_respond`，也可以先调用一次 `pet_head_read_session` 补充进度。读取结果只写入本次 Graph，随后模型调用 `pet_head_respond`，由工具实际提交或回复。回复和提交不是互斥分支。用户需要查明的事实超出当前上下文时，由 Agent 用已配置的能力取证，例如回查较早的 Channel 消息。Head 不把自己的可见范围当成 Agent 的能力范围，也不把历史加入派发包。模型不改写原任务，不根据忙闲决定是否允许提交。
+每条消息使用一次无持久化的 Head Graph。收取消息时先取得当前绑定和对应的 [Dispatch 观察结果](../../../packages/studio/src/dispatch/dispatchExecution.ts)，固定本次可控制的目标。
 
-`readExecution` 是运行时准备上下文的只读入口，不增加模型工具。当前执行、队列和最多十项近期生命周期不受聊天窗口限制。原消息 ID 标注来源，不用来匹配或过滤任务；当前执行的原消息不在窗口里时，只补读这条公开消息。存在当前执行且模型需要更多进度证据时，`pet_head_read_session` 最多取一次已绑定 Session 的现有快照，只提供执行状态和可选的已记录 Plan。这个快照和 Dispatch 事实独立，不把 Plan 和任何一条派发绑定。不读取 Session 消息给模型。快照不可用时仍可报告已知状态和提交明确请求的工作。完成必须有真实生命周期事件，不从队列消失推断；重启后不重建历史。正式交付仍经原有 Channel 桥接。
+1. **相关性判断。** 规范 `@Pet` 直接通过。否则模型只看到角色和公开 Channel 上下文，包括最近十条和显式引用。它调用 `pet_head_ignore` 或 `pet_head_handle_message`，看不到执行事实和 Session 内容。
+2. **响应判断。** 模型分别看到当前执行、尚未开始且可被替换的输入来源和近期结果。近期记录在内存中最多保留十项。必要时补读当前执行在窗口外的公开源消息。需要核实更多历史或其他证据时，可把明确的工作请求交给 Agent。模型可以答复、提交、停止或保持沉默。
+
+第二阶段的系统提示只负责说明判断时考虑哪些情境。具体工具的选择条件、入参和效果由工具说明负责。
+
+`pet_head_read_session` 最多单独调用一次。有公开来源和请求身份时，Head 才读取绑定 Session 的活动状态。它核对 Session、请求、Dispatch、Channel 和公开来源。无法确认时只使用已有的派发事实。[Session Plan](../../../services/host/src/conversation/currentPlanProjection.ts) 可能跨执行保留，没有可验证的所属请求，因此不提供给模型。Session 对话和工具输出也不会进入 Head。
 
 ```mermaid
 sequenceDiagram
     participant C as Channel Timeline
     participant H as Pet Head
     participant M as Head 模型
-    participant D as Dispatch Coordinator
+    participant D as Dispatch
     participant S as Agent Session
-    C->>H: 提交后的消息
+    C->>H: 已提交的消息
+    H->>D: 观察当前绑定的执行和输入
     opt 无规范 @
-        H->>M: 只判断相关性
-        M-->>H: 调用 ignore 或 handle_message
+        H->>M: 只传公开上下文，判断相关性
+        M-->>H: ignore 或 handle_message
     end
     Note over H: 无关则结束
-    H->>D: 一次读取当前绑定的执行快照
-    D-->>H: 当前执行、排队和近期结果
-    H->>M: 原消息、公开上下文和基础派发事实
-    opt 当前有执行，且模型需要更多进度证据
+    H->>M: 原消息、公开上下文和分开的执行事实
+    opt 需要活动证据
         M-->>H: read_session()
-        H->>S: 读一次绑定 Session 快照
-        S-->>H: 快照状态及可选的已记录 Plan
-        H->>M: 本次 Graph 的上下文 + 一次快照结果
+        H->>S: 只读一次绑定 Session
+        H->>D: 核对观察到的执行身份
+        H->>M: 可归属的活动状态或无可用证据
     end
-    M-->>H: respond(shouldDispatch, reply)
-    opt 用户明确请求执行
-        H->>D: 经 Channel 提交原消息
-        D-->>H: 接纳或异常；Stop 期间静默等待
+    M-->>H: 独立选择 stop_work、submit_work、respond
+    opt 明确停止
+        H->>D: 经 Channel 请求停止观察到的执行
     end
-    opt 有回复或派发异常
-        H->>C: 回复原消息；异常不抹掉已有状态答复
+    opt 独立新工作
+        H->>D: 经 Channel 提交，可指定接纳时替换未启动的输入
+    end
+    opt 有回复或需报告操作结果
+        H->>C: 答复原消息
     end
 ```
+
+### 直接回复审批提醒
+
+有审批权限的原请求人可以先在 Session 确认具体操作，再直接回复 Head 的提醒。Studio 在同一个 Channel 和 Pet 上绑定原来的等待；模型只判断回复表达了一次性允许、拒绝，还是尚未决定，不按关键词分流。普通聊天里的「允许」不会提交审批。
+
+Head 仅在这个上下文提供 `pet_head_review`。它不参与普通的提交和停止，也不改变这些输入。Studio 继续使用原有的 Dispatch 审批入口，Host 恢复原执行。多个审批项、长期授权或需要输入参数时仍使用 Session 界面。频道消息和模型输入不暴露审批详情、会话标识或内部审批标识。
 
 ## 3. 场景与边界
 
 | 用户消息 | 处理 |
 | --- | --- |
-| 「A 做到哪了？」 | 只按事实回答。A 排队不说成在跑，已完成不读取新任务的 Plan。 |
-| 「A 到哪了？另外做 B。」 | 同一个响应工具完成回复和提交；不要求把每个指代绑定到独立任务。B 未接纳时不声称已排队。 |
-| 「如果 A 没做完就换 B。」 | 不是普通独立派发；不把未知当失败，本次不接入 Stop 或替换工具。 |
-| 「你是分析员吗？」 | 直接回复，不因当前有工作而被替换为进度。 |
+| 「A 做到哪了？」 | 只按 A 的来源报告事实。区分尚未开始、已被替换、执行中、等待审批和执行结束。无法归属时说明未知，不引用其他工作的进度。 |
+| 「A 到哪了？另外做 B。」 | 答复 A 的已知进度，独立提交 B。接纳不代表 B 已开始。 |
+| 「先做这件。」 | 当前执行继续。`replacePending` 在新请求获接纳时替换该 Pet 尚未开始的 Studio 输入。 |
+| 「停下 A，告诉我做到哪了。」 | 核验并请求停止 A，附上可验证的进度，不提交新输入。 |
+| 「停下 A。另外做 B。」 | 分别请求停止 A 和提交 B。停止目标即使失效，也不会改停其他执行。 |
+| 「导出退款表。旧的核对停掉。退款表只含四月，不含五月。」 | 请求停止旧核对。提交「导出退款表。」和「退款表只含四月，不含五月。」两段原文。 |
+| 「确定 A 停了才能做 B。」 | 未证实停止时不提交 B，也不承诺稍后执行。 |
+| 「如果 A 失败才做 B。」 | A 的结果不明时只答复或澄清。 |
+| 「你是分析员吗？」 | 直接回复。 |
 
-每条消息调用一次不持久化的 Head Graph。正式提及作为输入直接进入第二阶段；否则第一阶段的 `pet_head_ignore` 结束流程，`pet_head_handle_message` 通过 LangGraph 跳到第二阶段。第二阶段的 `pet_head_read_session` 和 `pet_head_respond` 分别读取与处理，由 LangGraph 执行工具。两个阶段统一使用 Function Calling，不回退到 JSON mode。系统规则和角色前置；Channel 历史保留最近十条和显式引用。不加模型重判、额外回复生成或队列控制。首次 Session 注册仍由 Host 的 idle-only 规则接纳。
+执行结束、目标达成和公开消息送达分别需要相应证据。不能根据输入消失推断其中任何一项。

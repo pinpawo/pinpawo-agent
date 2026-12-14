@@ -114,7 +114,7 @@ export class PetInstance {
     // An older closed marker does not prove a failed-Reopen runtime stopped.
     if (kind === 'close' && row.closedAt && !this.resident) return { promise: Promise.resolve(publicPet(row)) };
     if (this.resident && !confirmStop) {
-      throw new StudioPetError(`Confirm ${kind === 'remove' ? 'permanent removal' : 'temporary Close'}: stop current task and cancel unstarted queued tasks, retain history.`, 'confirmation_required');
+      throw new StudioPetError(`Confirm ${kind === 'remove' ? 'permanent removal' : 'temporary Close'}: stop current task and cancel inputs that have not started, retain history.`, 'confirmation_required');
     }
     // Stop observing before any asynchronous teardown, including while the
     // Host waits for accepted work to settle. Abort any in-flight decision and

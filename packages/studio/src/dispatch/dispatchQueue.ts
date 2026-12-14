@@ -60,19 +60,23 @@ export class DispatchQueue {
   }
 
   stop(id: string, target?: PetDispatchTarget) {
-    const token = this.gate.getQueueSnapshot().activeWork;
+    const snapshot = this.gate.getQueueSnapshot();
+    const token = snapshot.activeWork;
     const active = token && this.entries.get(token);
-    return !!token && active?.dispatchId === id && (!target || matchesTarget(active, target)) && this.gate.stopWork(token);
+    if (!token || active?.dispatchId !== id || (target && !matchesTarget(active, target))) return false;
+    return this.gate.stopWork(token);
   }
 
-  submit(entry: PetDispatchQueueEntry, work: Work, replacement?: readonly string[]) {
-    const token = {};
-    if (!replacement) {
-      this.claim(entry, token);
-      const { run, ready, ...controls } = work;
-      this.gate.submitWork(run, ready, { ...controls, token });
-      return;
-    }
+  private pendingTokens() {
+    // Ownership is per resident, across all Studio Sessions and scopes. Native work shares the gate.
+    return this.gate.getQueueSnapshot().entries?.filter(key => this.entries.has(key)) ?? [];
+  }
+
+  stopRequest(sessionId: string, requestId: string, signal?: AbortSignal) {
+    return this.gate.stopRequest(sessionId, requestId, this.pendingTokens(), signal);
+  }
+
+  private scopedTokens(entry: PetDispatchQueueEntry, replacement: readonly string[]) {
     const ids = new Set(replacement);
     const target = { sessionId: entry.sessionId!, scope: entry.scope! };
     const removed = this.gate.getQueueSnapshot().entries?.filter(key => {
@@ -82,8 +86,23 @@ export class DispatchQueue {
     if (!ids.size || ids.size !== replacement.length || removed.length !== ids.size) {
       throw new PetDispatchRefusedError('A dispatch to supersede is no longer pending in the target Session and scope.');
     }
+    return removed;
+  }
+
+  submit(entry: PetDispatchQueueEntry, work: Work, replace?: 'all' | readonly string[]) {
+    const token = {};
+    let removed: object[] = [];
+    if (replace === 'all') {
+      removed = this.pendingTokens();
+      const selected = this.gate.unstartedToken;
+      if (selected && this.entries.has(selected)) removed.unshift(selected);
+    } else if (replace) {
+      removed = this.scopedTokens(entry, replace);
+    }
     this.claim(entry, token);
-    this.gate.replacePending({ ...work, token }, removed);
+    if (removed.length) return this.gate.replacePending({ ...work, token }, removed);
+    const { run, ready, ...controls } = work;
+    this.gate.submitWork(run, ready, { ...controls, token });
   }
 
   submitIfIdle(entry: PetDispatchQueueEntry, work: Work & { ready: () => Promise<boolean>; onAdmitted: () => void; signal?: AbortSignal }) {

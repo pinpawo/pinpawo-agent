@@ -193,36 +193,56 @@ test('Head relevance accepts exactly the two no-argument routing tools', async t
   const answer = { ...completion, choices: [{ index: 0,
     message: { role: 'assistant', content: '', tool_calls: [decision] }, finish_reason: 'tool_calls' }] };
   const value = await gateway(t, asFetch(async () => Response.json(answer)));
-  assert.equal((await post(value, { ...request(), tools, tool_choice: 'required' })).status, 200);
-  assert.equal((await post(value, { ...request(), tools, tool_choice: 'auto' })).status, 400);
-  assert.equal((await post(value, { ...request(), tools: [tools[0]], tool_choice: 'required' })).status, 400);
-  assert.equal((await post(value, { ...request(), tools: [...tools, lookup()], tool_choice: 'required' })).status, 400);
+  assert.equal((await post(value, { ...request(), tools, tool_choice: 'auto' })).status, 200);
+  assert.equal((await post(value, { ...request(), tools, tool_choice: 'required' })).status, 400);
+  assert.equal((await post(value, { ...request(), tools: [tools[0]], tool_choice: 'auto' })).status, 400);
+  assert.equal((await post(value, { ...request(), tools: [...tools, lookup()], tool_choice: 'auto' })).status, 400);
 });
 
-for (const [name, properties, args] of [
-  ['pet_head_respond', { shouldDispatch: { type: 'boolean' }, reply: { type: ['string', 'null'] } }, { shouldDispatch: false, reply: null }],
-] as const) {
-  test(`Head ${name} declaration supports configured formats, never execution history`, async t => {
-    const decision = { id: 'call', type: 'function', function: { name, arguments: JSON.stringify(args) } };
-    const schema = { type: 'object', properties, required: Object.keys(properties), additionalProperties: false };
-    const tool = { type: 'function', function: { name, parameters: schema } };
-    const answer = { ...completion, choices: [{ index: 0, message: { role: 'assistant', content: '', tool_calls: [decision] }, finish_reason: 'tool_calls' }] };
-    const value = await gateway(t, asFetch(async () => Response.json(answer)));
-    const response = await post(value, { ...request(), tools: [tool], tool_choice: { type: 'function', function: { name } } });
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), answer);
-    assert.equal((await post(value, { ...request(), tools: [tool, lookup()] })).status, 400);
-    assert.equal((await post(value, { ...request(), stream: true, tools: [tool] })).status, 400);
-    assert.equal((await post(value, { ...request(), messages: [...request().messages, { role: 'assistant', content: '', tool_calls: [decision] }] })).status, 400);
-    assert.equal((await post(value, request())).status, 502, 'unbound composer cannot receive a Head declaration');
-    const json = await gateway(t, asFetch(async () => Response.json({ ...completion, choices: [{ index: 0,
-      message: { role: 'assistant', content: JSON.stringify(args) }, finish_reason: 'stop' }] })));
-    for (const response_format of [{ type: 'json_object' }, { type: 'json_schema', json_schema: { name, schema, strict: true } }]) {
-      assert.equal((await post(json, { ...request(), response_format })).status, 200);
-    }
-    assert.equal((await post(json, { ...request(), response_format: { type: 'json_schema', json_schema: { name: 'unapproved', schema } } })).status, 400);
+test('Head action declarations travel together and stay out of execution history', async t => {
+  const declaration = (name: string, properties: object, required: string[] = []) => ({
+    type: 'function', function: { name, parameters: { type: 'object', properties, required, additionalProperties: false } },
   });
-}
+  const submit = declaration('pet_head_submit_work', { replacePending: { type: 'boolean' },
+    excerpts: { type: 'array', items: { type: 'string' }, minItems: 1 } });
+  const stop = declaration('pet_head_stop_work', { sourceMessageId: { type: 'string' } });
+  const reply = declaration('pet_head_respond', { reply: { type: ['string', 'null'] } }, ['reply']);
+  const read = declaration('pet_head_read_session', {});
+  const tools = [read, submit, stop, reply];
+  const call = (name: string, args: object) => ({ id: 'call-' + name, type: 'function',
+    function: { name, arguments: JSON.stringify(args) } });
+  const actions = [
+    call(submit.function.name, { excerpts: ['Read the synthetic cobalt record.'] }),
+    call(stop.function.name, { sourceMessageId: 'source' }),
+    call(reply.function.name, { reply: 'Checking.' }),
+  ];
+  const answer = { ...completion, choices: [{ index: 0,
+    message: { role: 'assistant', content: '', tool_calls: actions }, finish_reason: 'tool_calls' }] };
+  const value = await gateway(t, asFetch(async () => Response.json(answer)));
+  const body = { model, messages: [{ role: 'user', content: 'Stop the old lookup. Read the synthetic cobalt record.' }],
+    tools, tool_choice: 'auto' };
+  const response = await post(value, body);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), answer);
+  for (const invalid of [[reply], [submit], [submit, reply, reply], [...tools, lookup()],
+    [submit, declaration('pet_head_respond', { replacePending: { type: 'boolean' } })],
+    [reply, declaration('pet_head_submit_work', { priority: { type: 'boolean' } })],
+    [submit, reply, declaration('pet_head_stop_work', { dispatchId: { type: 'string' } })]]) {
+    assert.equal((await post(value, { ...body, tools: invalid })).status, 400);
+  }
+  assert.equal((await post(value, { ...body, stream: true })).status, 400);
+  assert.equal((await post(value, { ...body, tool_choice: 'required' })).status, 400);
+  assert.equal((await post(value, { ...request(), messages: [...request().messages, answer.choices[0]!.message] })).status, 400);
+  assert.equal((await post(value, request())).status, 502, 'unbound composer cannot receive a Head declaration');
+
+  const json = await gateway(t, asFetch(async () => Response.json({ ...completion, choices: [{ index: 0,
+    message: { role: 'assistant', content: JSON.stringify({ reply: null }) }, finish_reason: 'stop' }] })));
+  const { name, parameters: schema } = reply.function;
+  for (const response_format of [{ type: 'json_object' }, { type: 'json_schema', json_schema: { name, schema, strict: true } }]) {
+    assert.equal((await post(json, { ...request(), response_format })).status, 200);
+  }
+  assert.equal((await post(json, { ...request(), response_format: { type: 'json_schema', json_schema: { name: 'unapproved', schema } } })).status, 400);
+});
 
 test('provider errors, redirects and transport exceptions expose only fixed codes', async t => {
   const sensitive = `${providerKey} /Users/private-person/data https://private.invalid`;

@@ -284,8 +284,8 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
   };
 
   const confirmPetStop = (name: string, action: 'close' | 'remove') => window.confirm(action === 'close'
-    ? `Close ${name}? This will interrupt its current task, cancel unstarted queued tasks, and wait for it to stop before automatically closing it. History is retained and you can reopen this instance. Pending approvals will not be answered or resumed.`
-    : `Permanently remove ${name}? This will interrupt its current task, cancel unstarted queued tasks, and wait for it to stop before automatically removing it. History is retained. Pending approvals will not be answered or resumed. This cannot be undone.`);
+    ? `Close ${name}? This will interrupt its current task, cancel inputs that have not started, and wait for it to stop before automatically closing it. History is retained and you can reopen this instance. Pending approvals will not be answered or resumed.`
+    : `Permanently remove ${name}? This will interrupt its current task, cancel inputs that have not started, and wait for it to stop before automatically removing it. History is retained. Pending approvals will not be answered or resumed. This cannot be undone.`);
   const removeMember = (member: ChannelMember) => {
     if (submitting.current || !connected) return;
     if (member.kind === 'pet' && !confirmPetStop(member.label, 'remove')) return;

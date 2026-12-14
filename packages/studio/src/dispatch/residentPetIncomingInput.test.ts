@@ -150,11 +150,13 @@ test('idle-only dispatch refuses the bound session waiting for review even while
 });
 
 async function fixture(run: (turn: AgentSessionTurnOptions) => Promise<AgentSessionTurnResult>, hooks: {
+  petId?: string;
   beforeContextLoad?: () => Promise<void>;
   beforeReadState?: (threadId: string) => Promise<void>;
   beforeSettleAbort?: (threadId: string) => Promise<void>;
   resolveInvocationContext?: StudioPetOptions['resolveInvocationContext'];
 } = {}) {
+  const petId = hooks.petId ?? 'worker';
   const directory = await mkdtemp(join(tmpdir(), 'pet-incoming-'));
   const runtimeConfig = buildHostRuntimeConfig(directory);
   const reviews = new Map<string, ReturnType<typeof buildReviewSpec>>();
@@ -162,13 +164,13 @@ async function fixture(run: (turn: AgentSessionTurnOptions) => Promise<AgentSess
     interruptId: 'review-interrupt', payload: { kind: 'human_review' as const, reviews: [reviews.get(threadId)!] },
   } : null;
   const { runtime, resident, sessions, interaction } = await createStudioPetHost({
-    petId: 'worker', petName: 'Worker', runtimeConfig,
+    petId, petName: 'Worker', runtimeConfig,
     modelProfiles: createTestModelProfiles(), capabilities: [],
     toolkitInventory: new HostToolkitInventoryStore(),
     checkpointer: new FileSaver(runtimeConfig.checkpointPath),
     sessionStatePath: runtimeConfig.tuiSessionPath,
     toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
-    loadContext: async () => { await hooks.beforeContextLoad?.(); return { pet: { id: 'worker', name: 'Worker' } }; },
+    loadContext: async () => { await hooks.beforeContextLoad?.(); return { pet: { id: petId, name: 'Worker' } }; },
     resolveInvocationContext: hooks.resolveInvocationContext ?? (async ({ scope }) => [{ id: 'domain', owner: scope.namespace, content: scope.id }]),
     graphService: {
       readThreadState: async ({ input }: AgentSessionTurnOptions['setup']) => {
@@ -335,6 +337,144 @@ test('ordinary queued input preserves admission FIFO across sessions and scopes'
     await waitFor(() => h.events.filter(event => event.state === 'completed').length === 8);
     assert.deepEqual(turns, ['first', 'other-session', 'other-namespace', 'other-channel', 'unscoped', 'implicit-session', 'next-1', 'next-2']);
   } finally { boundary.resolve(); await h.close(); }
+});
+
+test('priority replaces only this Pet’s pending Studio inputs and still waits for its Session review', async () => {
+  const started = deferred(), release = deferred();
+  const turns: string[] = [];
+  let nativeSignal!: AbortSignal;
+  const h = await fixture(async turn => {
+    assert.equal(turn.request.kind, 'user_message');
+    const text = turn.request.message;
+    turns.push(text);
+    if (text === 'conversation') {
+      nativeSignal = turn.setup.input.signal!;
+      started.resolve();
+      await release.promise;
+      nativeSignal.throwIfAborted();
+    }
+    return reply(turn, text);
+  });
+  const other = await fixture(async turn => reply(turn, 'done'), { petId: 'other' });
+  const dispatch = h.resident.dispatch;
+  try {
+    const hold = other.context.coordinator.holdForConversation(() => release.promise);
+    await other.resident.dispatch.dispatch({ kind: 'work', request: 'other Pet', dispatchId: 'ordinary' });
+    const blocked = h.context.sessions.ensureSession('worker', 'worker:00000002', true);
+    h.reviews.set(blocked.threadId, buildReviewSpec({ id: 'approval', view: { kind: 'plain', body: 'Approve?' },
+      options: [{ id: 'approve', label: 'Approve', decision: { type: 'approve' } }],
+    }));
+    const conversation = h.interaction.request({ type: 'chat_request', requestId: 'native', message: 'conversation' });
+    await started.promise;
+    h.context.coordinator.submitWork(async () => { turns.push('other owner'); }, undefined, { token: {} });
+    await dispatch.dispatch({ kind: 'work', request: 'ordinary', dispatchId: 'ordinary' });
+    await dispatch.dispatch({ kind: 'work', ...target, scope: { namespace: 'other-plugin', id: 'two' },
+      request: 'different scope', dispatchId: 'different' });
+    await dispatch.dispatch({ kind: 'work', ...target, request: 'priority', dispatchId: 'priority', delivery: 'priority' });
+    assert.deepEqual(dispatch.getQueueSnapshot().entries?.map(item => item.dispatchId), ['priority']);
+    await dispatch.dispatch({ kind: 'work', session: { id: blocked.id }, scope, request: 'blocked', dispatchId: 'blocked', delivery: 'priority' });
+    await dispatch.dispatch({ kind: 'work', ...target, request: 'later', dispatchId: 'later' });
+    assert.deepEqual(dispatch.getQueueSnapshot().entries?.map(item => item.dispatchId), ['blocked', 'later']);
+    assert.deepEqual(h.events.filter(event => event.state === 'superseded').map(event => event.dispatchId),
+      ['ordinary', 'different', 'priority']);
+    assert.deepEqual(other.resident.dispatch.getQueueSnapshot().entries?.map(item => item.dispatchId), ['ordinary']);
+    assert.equal(nativeSignal.aborted, false);
+    assert.deepEqual(turns, ['conversation']);
+    release.resolve();
+    await Promise.all([conversation, hold]);
+    await waitFor(() => other.events.some(event => event.state === 'completed'));
+    await waitFor(() => dispatch.getQueueSnapshot().state === 'waiting');
+    assert.deepEqual(turns, ['conversation', 'other owner', 'later']);
+    assert.deepEqual(dispatch.getQueueSnapshot().entries?.map(item => item.dispatchId), ['blocked']);
+    assert.equal((await h.sessions.snapshot(blocked.id)).session.pendingInterrupt?.interruptId, 'review-interrupt');
+  } finally { release.resolve(); await Promise.all([h.close(), other.close()]); }
+});
+
+test('a refused or cancelled priority leaves earlier pending inputs and their lifecycle intact', async () => {
+  const resolving = deferred(), resume = deferred(), release = deferred();
+  const turns: string[] = [];
+  const h = await fixture(async turn => {
+    assert.equal(turn.request.kind, 'user_message');
+    turns.push(turn.request.message);
+    return reply(turn, 'done');
+  }, { resolveInvocationContext: async ({ request }) => {
+    if (request === 'cancelled') { resolving.resolve(); await resume.promise; }
+    if (request === 'refused') throw new Error('context unavailable');
+    return [];
+  } });
+  const service = h.resident.dispatch;
+  const priority = { kind: 'work', ...target, delivery: 'priority', request: 'new', dispatchId: 'new' } as const;
+  try {
+    const hold = h.context.coordinator.holdForConversation(() => release.promise);
+    await service.dispatch({ ...priority, request: 'first', dispatchId: 'first' });
+    await service.dispatch({ kind: 'work', ...target, request: 'second', dispatchId: 'second' });
+    const pending = service.getQueueSnapshot().entries;
+    const controller = new AbortController();
+    const cancelled = service.dispatch({ ...priority, request: 'cancelled', signal: controller.signal });
+    await resolving.promise;
+    controller.abort();
+    resume.resolve();
+    await assert.rejects(cancelled, { name: 'AbortError' });
+    await assert.rejects(service.dispatch({ ...priority, request: 'refused' }), /context unavailable/);
+    await assert.rejects(service.dispatch({ ...priority, session: { id: 'worker:deadbeef' } }), /no longer exists/);
+    await assert.rejects(service.dispatch({ ...priority, dispatchId: 'second' }), PetDispatchRefusedError);
+    assert.deepEqual(service.getQueueSnapshot().entries, pending);
+    assert.deepEqual(h.events.map(event => [event.dispatchId, event.state]), [['first', 'queued'], ['second', 'queued']]);
+    release.resolve();
+    await hold;
+    await waitFor(() => h.events.some(event => event.dispatchId === 'second' && event.state === 'completed'));
+    assert.deepEqual(turns, ['first', 'second']);
+  } finally { resume.resolve(); release.resolve(); await h.close(); }
+});
+
+test('a priority admitted during a pending readiness read prevents the stale input from starting', async () => {
+  const reading = deferred(), release = deferred();
+  const turns: string[] = [];
+  let heldThread: string | undefined;
+  const h = await fixture(async turn => {
+    assert.equal(turn.request.kind, 'user_message');
+    turns.push(turn.request.message);
+    return reply(turn, 'done');
+  }, { beforeReadState: async thread => {
+    if (thread !== heldThread) return;
+    heldThread = undefined;
+    reading.resolve();
+    await release.promise;
+  } });
+  const service = h.resident.dispatch;
+  try {
+    heldThread = h.context.sessions.ensureSession('worker', sessionId, true).threadId;
+    await service.dispatch({ kind: 'work', ...target, dispatchId: 'old', request: 'old' });
+    await reading.promise;
+    await service.dispatch({ kind: 'work', ...target, delivery: 'priority', dispatchId: 'new', request: 'new' });
+    assert.deepEqual(service.getQueueSnapshot().entries?.map(item => item.dispatchId), ['new']);
+    assert.deepEqual(service.readExecution({ sessionId, scope }).recent, [{ dispatchId: 'old', state: 'superseded' }]);
+    assert.deepEqual(turns, []);
+    release.resolve();
+    await waitFor(() => h.events.some(event => event.dispatchId === 'new' && event.state === 'completed'));
+    assert.deepEqual(turns, ['new']);
+    assert.deepEqual(h.events.filter(event => event.dispatchId === 'old').map(event => event.state), ['queued', 'superseded']);
+  } finally { release.resolve(); await h.close(); }
+});
+
+test('priority uses the live inputs at admission, including a selection before its execution microtask', async () => {
+  const turns: string[] = [];
+  const h = await fixture(async turn => {
+    assert.equal(turn.request.kind, 'user_message');
+    turns.push(turn.request.message);
+    return reply(turn, 'done');
+  });
+  const service = h.resident.dispatch;
+  try {
+    // While priority awaits its context, an unscoped input synchronously claims the open slot.
+    const priority = service.dispatch({ kind: 'work', ...target, delivery: 'priority', dispatchId: 'new', request: 'new' });
+    const selected = service.dispatch({ kind: 'work', dispatchId: 'old', request: 'old' });
+    assert.equal(service.getQueueSnapshot().activeDispatch?.dispatchId, 'old');
+    await Promise.all([selected, priority]);
+    await waitFor(() => h.events.some(event => event.dispatchId === 'new' && event.state === 'completed'));
+    assert.deepEqual(turns, ['new']);
+    assert.deepEqual(h.events.filter(event => event.dispatchId === 'old').map(event => event.state), ['queued', 'superseded']);
+  } finally { await h.close(); }
 });
 
 test('explicit interrupt is immediate only for the same scoped session', async () => {

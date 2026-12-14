@@ -35,7 +35,7 @@ export type PetDispatchTarget = { sessionId: string; scope: PetInvocationScope }
 
 /** Scoped execution facts; not an admission check or a durable history. */
 export type PetDispatchExecution = {
-  active?: PetDispatchQueueEntry & Pick<PetDispatchLifecycleEvent, 'resumesDispatchId' | 'sourceMessageId'>;
+  active?: PetDispatchQueueEntry & Pick<PetDispatchLifecycleEvent, 'resumesDispatchId' | 'sourceMessageId' | 'requestId'>;
   queued: PetDispatchQueueEntry[];
   recent: Array<Pick<PetDispatchLifecycleEvent, 'dispatchId' | 'origin' | 'resumesDispatchId' | 'sourceMessageId'> & {
     state: Exclude<PetDispatchLifecycleState, 'queued' | 'running' | 'message'>;
@@ -59,9 +59,17 @@ export type PetWorkDispatch = {
   session?: { id: string; create?: boolean };
   /** Explicit Host-admitted domain scope, independent of the Agent Session. */
   scope?: PetInvocationScope;
-  /** Trusted Host caller only: interrupt the target, or admit only if it can start without queueing. */
-  delivery?: 'interrupt' | 'idle-only';
+  /** Accepted priority replaces this Pet's pending Studio inputs and leaves running work alone. */
+  delivery?: 'priority' | 'interrupt' | 'idle-only';
 };
+
+export function validateWorkDelivery(
+  delivery: PetWorkDispatch['delivery'], session?: PetWorkDispatch['session'], scope?: PetInvocationScope,
+) {
+  if (delivery === undefined) return;
+  if (delivery !== 'priority' && delivery !== 'interrupt' && delivery !== 'idle-only') throw new Error('Unsupported dispatch delivery.');
+  if (!session?.id || !scope) throw new Error(`${delivery} delivery requires an explicit session and scope.`);
+}
 
 /** Resume an interrupt belonging to an earlier Studio dispatch, never ordinary queued work. */
 export type PetReviewDispatch = {
@@ -69,9 +77,21 @@ export type PetReviewDispatch = {
   sessionId: string;
   answer: PetSessionReviewRequest;
   dispatchId?: string;
+  /** An in-process assertion about the saved continuation, never its source of truth. */
+  expectedContinuation?: { dispatchId: string; scope: PetInvocationScope; sourceMessageId: string };
 };
 
-export type PetDispatchCommand = PetWorkDispatch | PetReviewDispatch;
+/**
+ * In-process Studio control. The target is captured before deciding to stop,
+ * never supplied by the model or by the Studio HTTP wire.
+ */
+export type PetStopDispatch = {
+  kind: 'stop';
+  target: PetDispatchTarget & { dispatchId: string };
+  signal?: AbortSignal;
+};
+
+export type PetDispatchCommand = PetWorkDispatch | PetReviewDispatch | PetStopDispatch;
 
 export type PetDispatchLifecycleState =
   | 'queued'

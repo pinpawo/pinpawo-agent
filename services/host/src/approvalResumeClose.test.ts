@@ -128,3 +128,68 @@ test('Host close fences a validated approval before graph execution', { timeout:
   await closing;
   assert.equal(turns, 0, 'a validated answer must not start after Host close');
 });
+
+test('Host queues fresh input behind an executing resume and interrupts it by its exact request', { timeout: 10_000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pinpawo-resume-next-input-'));
+  const config = buildHostRuntimeConfig(root);
+  const running = deferred();
+  const settling = deferred();
+  const finishSettlement = deferred();
+  const review = buildReviewSpec({ id: 'review', view: { kind: 'plain', body: 'Approve?' },
+    options: [{ id: 'approve', label: 'Approve', decision: { type: 'approve' } }] });
+  const pending = { interruptId: 'pending', payload: { kind: 'human_review' as const, reviews: [review] } };
+  let current: typeof pending | null = pending;
+  let resumeSignal: AbortSignal | undefined;
+  const order: string[] = [];
+  const runtime = await createResidentPetRuntime({
+    petId: 'pet', petName: 'Pet', runtimeConfig: config,
+    modelProfiles: createTestModelProfiles(), capabilities: [], toolkitInventory: new HostToolkitInventoryStore(),
+    checkpointer: new FileSaver(config.checkpointPath), sessionStatePath: config.tuiSessionPath,
+    toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
+    graphService: {
+      readThreadState: async () => ({ messages: [], pendingInterrupt: current, acceptsResume: !!current, currentPlan: null }),
+      settleAbortedRun: async () => {
+        settling.resolve();
+        await finishSettlement.promise;
+        order.push('settled');
+        return current;
+      },
+    } as never,
+    runAgentTurn: async ({ request, setup }) => {
+      if (request.kind !== 'resume') {
+        order.push('new-input');
+        return { status: 'completed', reply: 'done' };
+      }
+      current = null;
+      order.push('resume');
+      const signal = resumeSignal = setup.input.signal!;
+      running.resolve();
+      await new Promise<void>(resolve => {
+        if (signal.aborted) resolve();
+        else signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      return { status: 'interrupted' };
+    },
+  });
+  const context = readResidentPetRuntimeContext(runtime);
+  const interaction = createResidentPetInteraction(runtime);
+  const sessions = createResidentPetSessions(runtime);
+  t.after(async () => { finishSettlement.resolve(); await context.close(); await rm(root, { recursive: true, force: true }); });
+
+  await sessions.review(context.sessions.getActiveSessionId('pet'), {
+    requestId: 'resume-request', interruptId: 'pending',
+    value: { decisions: [{ interactionId: 'review', selectedOptionId: 'approve' }] },
+  });
+  await running.promise;
+  const input = interaction.request({ type: 'chat_request', requestId: 'new-request', message: 'New input' });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(order, ['resume']);
+  await interaction.request({ type: 'run.interrupt', requestId: 'stale-request' });
+  assert.equal(resumeSignal?.aborted, false);
+  await interaction.request({ type: 'run.interrupt', requestId: 'resume-request' });
+  await settling.promise;
+  assert.deepEqual(order, ['resume']);
+  finishSettlement.resolve();
+  await input;
+  assert.deepEqual(order, ['resume', 'settled', 'new-input']);
+});

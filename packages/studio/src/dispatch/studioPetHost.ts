@@ -9,7 +9,7 @@ import { copyPetInvocationScope, withoutPetInvocationContext, type PetInvocation
 import { attributeReviewDispatch, observeDispatch } from './dispatchContinuation';
 import { DispatchQueue, matchesTarget } from './dispatchQueue';
 import { DispatchExecutionProjection } from './dispatchExecution';
-import { PetDispatchRefusedError, type PetDispatchLifecycleEvent, type PetWorkDispatch, type ResidentPet } from './contracts';
+import { PetDispatchRefusedError, validateWorkDelivery, type PetDispatchLifecycleEvent, type PetWorkDispatch, type PetStopDispatch, type ResidentPet } from './contracts';
 
 export type StudioPetOptions = Omit<CreateResidentPetRuntimeOptions, 'hooks'> & {
   resolveInvocationContext?: (target: Readonly<{
@@ -60,6 +60,18 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
   const work = createResidentWork(runtime);
   const { coordinator, close } = work;
   const queue = new DispatchQueue(coordinator);
+  async function stopExact(target: PetStopDispatch['target'], signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const requestId = dispatchExecution.runningRequestId(target, queue.getQueueSnapshot());
+    const outcome = requestId && await queue.stopRequest(target.sessionId, requestId, signal);
+    if (!outcome) {
+      throw new PetDispatchRefusedError('The observed dispatch is no longer stoppable.');
+    }
+    if (outcome !== 'interrupted') {
+      throw new PetDispatchRefusedError('The observed dispatch did not settle as interrupted.');
+    }
+  }
+
   type Supersede = ResidentPet['dispatch']['supersede'];
 
   async function submit(
@@ -73,12 +85,7 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
     if (replacement && (delivery !== undefined || !suppliedSession?.id || !suppliedScope)) {
       throw new Error('Supersede requires an explicit session and scope, without a delivery mode.');
     }
-    if (delivery !== undefined && delivery !== 'interrupt' && delivery !== 'idle-only') throw new Error('Unsupported dispatch delivery.');
-    if (delivery && (!suppliedSession?.id || !suppliedScope)) {
-      throw new Error(delivery === 'interrupt'
-        ? 'Interrupt delivery requires an explicit session and scope.'
-        : 'Idle-only delivery requires an explicit session and scope.');
-    }
+    validateWorkDelivery(delivery, suppliedSession, suppliedScope);
     const dispatchId = suppliedDispatchId?.trim() || randomUUID();
     queue.assertAvailable(dispatchId);
     const scope = suppliedScope ? copyPetInvocationScope(suppliedScope) : undefined;
@@ -121,7 +128,7 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
     const onSuperseded = () => publishLifecycle({ dispatchId, request, state: 'superseded' });
     if (delivery === 'idle-only') {
       const admitted = await queue.submitIfIdle(observation, {
-        signal, run, onAdmitted, stop, confirmStop,
+        signal, run, onAdmitted, onSuperseded, stop, confirmStop,
         ready: async () => work.exists(target!.id) && await isTargetReady(),
       });
       if (!admitted) throw new PetDispatchRefusedError();
@@ -133,7 +140,8 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
       // Read failures propagate: the Coordinator keeps this work queued.
       return !work.exists(target.id) || await isTargetReady();
     } : undefined;
-    queue.submit(observation, { run, ready, stop, confirmStop, onSuperseded }, replacement?.pendingDispatchIds);
+    queue.submit(observation, { run, ready, stop, confirmStop, onSuperseded },
+      delivery === 'priority' ? 'all' : replacement?.pendingDispatchIds);
     onAdmitted();
     if (replacement?.stopDispatchId !== undefined) {
       const requested = queue.stop(replacement.stopDispatchId, { sessionId: target!.id, scope: scope! });
@@ -159,8 +167,21 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
     },
     async dispatch(command) {
       if (command.kind === 'review') {
-        const { sessionId, answer, dispatchId } = command;
-        return resume(sessionId, answer, { requireObserver: target => observeReview(target, dispatchId) });
+        const { sessionId, answer, dispatchId, expectedContinuation: expected } = command;
+        return resume(sessionId, answer, { requireObserver: target => {
+          // Host resolves this record under the admission gate, after validating the interrupt.
+          if (expected) {
+            const saved = target.continuation;
+            const scope = saved?.scope as PetInvocationScope | undefined;
+            if (saved?.dispatchId !== expected.dispatchId || saved?.sourceMessageId !== expected.sourceMessageId
+              || scope?.namespace !== expected.scope.namespace || scope?.id !== expected.scope.id) return;
+          }
+          return observeReview(target, dispatchId);
+        } });
+      }
+      if (command.kind === 'stop') {
+        const { target, signal } = command;
+        return stopExact({ ...target, scope: copyPetInvocationScope(target.scope) }, signal);
       }
       await submit(command);
     },

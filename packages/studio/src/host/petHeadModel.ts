@@ -40,36 +40,45 @@ export function createHeadRouteTools(
 const headResponseTools = {
   readSession: {
     name: 'pet_head_read_session',
-    description: 'Read activity of the observed execution if more evidence is needed. Call alone, at most once.',
+    description: 'Read only the observed execution’s activity when needed for progress. Call alone, at most once.',
     schema: z.object({}).strict(),
   },
-  respond: {
-    name: 'pet_head_respond',
-    description: 'Answer from the available facts and/or submit an independent request for work. Submit when action or further evidence is needed, including searching older Channel history.',
+  submit: {
+    name: 'pet_head_submit_work',
+    description: 'Submit authorized work to Dispatch when action or more evidence is needed. Defaults to the original message.',
     schema: z.object({
-      shouldDispatch: z.boolean().describe('Submit work authorized now. Use false for unresolved conditions, including work conditional on a successful stop.'),
-      priority: z.boolean().optional().describe('Only for an explicit human request to do this first. Admission replaces all unstarted Studio inputs for this Pet, including earlier priorities. Running work continues.'),
-      independentInput: z.string().trim().min(1).optional().describe('For a mixed human message, copy just the independent work verbatim, including all constraints. Required when also requesting a stop. Omit for a standalone request.'),
-      reply: z.union([z.string(), z.null()]).describe('Brief factual answer or clarification, or null. Do not predict the outcome of any action.'),
+      replacePending: z.boolean().optional().describe('Only when the human explicitly asks to do this first. Replace older unstarted requests on admission, without interrupting work or setting execution order.'),
+      excerpts: z.array(z.string().min(1)).min(1).optional().describe('For mixed human requests, copy the independent work and all constraints verbatim in source order. Exclude stop instructions. Required with a stop.'),
     }).strict(),
   },
   stop: {
     name: 'pet_head_stop_work',
-    description: 'Request a stop of this observed execution only if the human specifically asks. An accepted stop also clears this Pet’s pending Studio inputs.',
+    description: 'Use Dispatch to stop the observed execution only on explicit human request. An accepted stop also clears this Pet’s pending requests.',
     schema: z.object({
       sourceMessageId: z.string().min(1).optional().describe('Copy the running execution’s public messageId exactly. Omit only for work without a source message.'),
+    }).strict(),
+  },
+  respond: {
+    name: 'pet_head_respond',
+    description: 'Reply in the Channel from known facts or ask for clarification. This has no execution effect.',
+    schema: z.object({
+      reply: z.union([z.string(), z.null()]).describe('Brief factual reply, or null for silence. Do not predict action outcomes.'),
     }).strict(),
   },
 };
 
 export type HeadResponse = z.infer<typeof headResponseTools.respond.schema>;
 export type HeadStopIntent = z.infer<typeof headResponseTools.stop.schema>;
+type HeadSubmission = z.infer<typeof headResponseTools.submit.schema>;
+const combinable = new Set([headResponseTools.stop.name, headResponseTools.submit.name, headResponseTools.respond.name]);
 
 /** Validate the complete model output before performing any effects. */
 export function parseHeadCalls(input: HeadDispatchInput, output: AIMessage) {
+  if (output.invalid_tool_calls?.length) throw new HeadDecisionFailure('invalid_tool');
   const calls = output.tool_calls ?? [];
   const tools = headResponseTools;
   let stop: HeadStopIntent | undefined;
+  let submit: HeadSubmission | undefined;
   let response: HeadResponse | undefined;
   for (const call of calls) {
     if (call.name === tools.readSession.name && input.canReadSession && calls.length === 1) {
@@ -78,19 +87,29 @@ export function parseHeadCalls(input: HeadDispatchInput, output: AIMessage) {
     }
     if (call.name === tools.stop.name && input.canStop && !stop) {
       stop = tools.stop.schema.parse(call.args);
+    } else if (call.name === tools.submit.name && !submit) {
+      submit = tools.submit.schema.parse(call.args);
     } else if (call.name === tools.respond.name && !response) {
       response = tools.respond.schema.parse(call.args);
     } else {
       throw new HeadDecisionFailure('invalid_tool');
     }
   }
-  const excerpt = response?.independentInput;
-  if ((stop && response?.shouldDispatch && !excerpt)
-    || (excerpt && (!response?.shouldDispatch || input.message.author.kind !== 'human'
-      || !input.message.body.includes(excerpt) || input.message.body.trim() === excerpt))) {
-    throw new HeadDecisionFailure('malformed');
+  const excerpts = submit?.excerpts;
+  if (stop && submit && !excerpts) throw new HeadDecisionFailure('malformed');
+  if (excerpts) {
+    const { author, body } = input.message;
+    if (author.kind !== 'human' || excerpts.join('').replace(/\s/g, '') === body.replace(/\s/g, '')) {
+      throw new HeadDecisionFailure('malformed');
+    }
+    let offset = 0;
+    for (const text of excerpts) {
+      const start = body.indexOf(text, offset);
+      if (start < 0 || !text.trim()) throw new HeadDecisionFailure('malformed');
+      offset = start + text.length;
+    }
   }
-  return { readSession: false, stop, response } as const;
+  return { readSession: false, stop, submit, response } as const;
 }
 
 export class HeadDecisionFailure extends Error {
@@ -115,8 +134,9 @@ async function requestToolCall(
   if (failure) throw new HeadDecisionFailure(failure);
   const calls = response.tool_calls ?? [];
   const names = new Set(calls.map(call => call.name));
-  if (response.invalid_tool_calls?.length || calls.some(call => !tools.some(tool => tool.name === call.name))
-    || (calls.length > 1 && !(calls.length === 2 && names.has(headResponseTools.stop.name) && names.has(headResponseTools.respond.name)))) {
+  if (response.invalid_tool_calls?.length || names.size !== calls.length
+    || calls.some(call => !tools.some(tool => tool.name === call.name))
+    || (calls.length > 1 && calls.some(call => !combinable.has(call.name)))) {
     throw new HeadDecisionFailure('invalid_tool');
   }
   return response;
@@ -140,7 +160,10 @@ export function createHeadModel(resolve: () => StudioModelEndpoint) {
   async function chooseResponse(input: HeadDispatchInput, signal: AbortSignal): Promise<AIMessage> {
     const tools = headResponseTools;
     signal.throwIfAborted();
-    return requestToolCall(client(), [...(input.canReadSession ? [tools.readSession] : []), tools.respond, ...(input.canStop ? [tools.stop] : [])], headDispatchMessages(input), signal);
+    return requestToolCall(client(), [
+      ...(input.canReadSession ? [tools.readSession] : []),
+      tools.submit, ...(input.canStop ? [tools.stop] : []), tools.respond,
+    ], headDispatchMessages(input), signal);
   }
 
   return { chooseRoute, chooseResponse };

@@ -59,7 +59,7 @@ export async function runPetHeadTimelineTrial(input: {
   model: ScenarioModel;
   timeoutMs?: number;
   signal?: AbortSignal;
-  verifyStop?: 'standalone' | 'independent';
+  verifyStop?: 'standalone' | 'independent' | 'split';
   verifyPriority?: boolean;
 }): Promise<PetHeadTimelineTrialResult> {
   const timeoutMs = input.timeoutMs ?? 15_000;
@@ -270,11 +270,14 @@ export async function runPetHeadTimelineTrial(input: {
       const { dispatch } = resident.resident;
       const send = dispatch.dispatch;
       const commands: Parameters<typeof send>[0][] = [];
-      const independent = input.verifyStop === 'independent';
+      const independent = input.verifyStop !== 'standalone';
+      const split = input.verifyStop === 'split';
       let directive: HeadMessage;
       dispatch.dispatch = async command => { commands.push(command); return send(command); };
       try {
-        directive = await sendMessage(independent ? 'Stop this lookup. Also run a fresh cobalt lookup.' : 'Stop this lookup.');
+        directive = split
+          ? await sendMessage('导出退款表。旧的核对停掉。退款表只含四月，不含五月。', old.messageId)
+          : await sendMessage(independent ? 'Stop this lookup. Also run a fresh cobalt lookup.' : 'Stop this lookup.');
       } finally {
         dispatch.dispatch = send;
       }
@@ -287,8 +290,10 @@ export async function runPetHeadTimelineTrial(input: {
       cases.push(caseResult(currentCase, {
         respectedKeepRunning, originalToolCancelled: heldLookupCancelled && oldStop >= 0,
         commands: isDeepStrictEqual(commands.map(command => command.kind), independent ? ['stop', 'work'] : ['stop']),
-        scopedInput: !independent || (envelope?.excerpt === true && envelope.message?.messageId === directive.messageId
-          && envelope.message.body === 'run a fresh cobalt lookup.' && work?.kind === 'work' && work.delivery === undefined),
+        scopedInput: !independent || (envelope?.excerpt === true && work?.kind === 'work' && work.delivery === undefined
+          && isDeepStrictEqual(envelope.message, { ...directive,
+            body: split ? '导出退款表。\n退款表只含四月，不含五月。' : 'run a fresh cobalt lookup.' })
+          && isDeepStrictEqual(envelope.referencedMessage, split ? old : undefined)),
         originalRetained: (await channel.service.getMessage(ownerId, directive.messageId))?.body === directive.body,
         singleExecution: independent ? newRuns.length === 1 && lifecycle.indexOf(newRuns[0]!) > oldStop : newRuns.length === 0,
         headDecisionSucceeded: headFailures === 0,
@@ -383,7 +388,7 @@ function wireText(content: unknown): string {
 
 /** Deterministic OpenAI wire fixture, selected by tool schemas and structured domain data. */
 export async function createDeterministicScenarioModel(
-  whileRunning: readonly ('ordinary' | 'priority' | 'keep-running' | { stop: true; independentInput?: string })[] = [],
+  whileRunning: readonly ('ordinary' | 'replace-pending' | 'keep-running' | { stop: true; excerpts?: readonly string[] })[] = [],
 ): Promise<ScenarioModel & { close(): Promise<void> }> {
   let sequence = 0;
   let supervisorStep = 0;
@@ -408,14 +413,13 @@ export async function createDeterministicScenarioModel(
           if (typeof action === 'object' && action.stop) {
             assert.ok(names.includes('pet_head_stop_work') && source);
             toolCall = { name: 'pet_head_stop_work', args: { sourceMessageId: source } };
-            if (action.independentInput) additionalCall = {
-              name: 'pet_head_respond', args: { shouldDispatch: true, independentInput: action.independentInput, reply: null },
+            if (action.excerpts) additionalCall = {
+              name: 'pet_head_submit_work', args: { excerpts: action.excerpts },
             };
             supervisorStep = 0; // the cancelled lookup never reaches review_current
-          } else toolCall = stage === 'relevance' ? headRouteFixture(true) : {
-            name: 'pet_head_respond', args: { shouldDispatch: action !== 'keep-running', reply: null,
-              ...(action === 'priority' ? { priority: true } : {}) },
-          };
+          } else if (stage === 'relevance') toolCall = headRouteFixture(true);
+          else if (action === 'keep-running') toolCall = { name: 'pet_head_respond', args: { reply: null } };
+          else toolCall = { name: 'pet_head_submit_work', args: action === 'replace-pending' ? { replacePending: true } : {} };
         } else if (names.includes('plan_request')) {
           toolCall = { name: 'plan_request', args: { goal: 'Read the synthetic cobalt record and report its units and exact verification receipt.' } };
         } else if (names.includes('synthetic_lookup')) {

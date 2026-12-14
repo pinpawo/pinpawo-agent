@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { isHeadActionStage } from './headFixtureStage';
 
 const localKey = 'scenario-local-only';
 const maxRequestBytes = 512 * 1024;
@@ -22,7 +23,9 @@ const headDeclarations: Record<string, readonly string[]> = {
   pet_head_ignore: [],
   pet_head_handle_message: [],
   pet_head_read_session: [],
-  pet_head_respond: ['shouldDispatch', 'priority', 'independentInput', 'reply'],
+  pet_head_submit_work: ['replacePending', 'excerpts'],
+  pet_head_stop_work: ['sourceMessageId'],
+  pet_head_respond: ['reply'],
 };
 function headToolName(tool: unknown): string | undefined {
   return record(tool) && record(tool.function) && typeof tool.function.name === 'string'
@@ -174,10 +177,8 @@ function validateRequest(value: unknown, model: string): asserts value is Record
     const declarations = value.tools.map(headToolName);
     if (declarations.some(Boolean)) {
       if (value.stream === true || value.response_format !== undefined) blocked();
-      const dispatch = declarations.length === 1 && declarations[0] === 'pet_head_respond';
       const route = declarations.length === 2 && declarations.includes('pet_head_ignore') && declarations.includes('pet_head_handle_message');
-      const optionalRead = declarations.length === 2 && declarations.includes('pet_head_respond') && declarations.includes('pet_head_read_session');
-      if ((!dispatch && !route && !optionalRead) || ((route || optionalRead) && value.tool_choice !== 'auto')) blocked();
+      if ((!route && !isHeadActionStage(declarations)) || value.tool_choice !== 'auto') blocked();
     }
     for (const tool of value.tools) {
       if (!record(tool) || tool.type !== 'function' || !record(tool.function)) blocked();
@@ -201,9 +202,7 @@ function validateRequest(value: unknown, model: string): asserts value is Record
     onlyKeys(value.tool_choice, ['type', 'function']);
     if (value.tool_choice.type !== 'function' || !record(value.tool_choice.function)) blocked();
     onlyKeys(value.tool_choice.function, ['name']);
-    if (!safeTool(value.tool_choice.function.name)
-      && !(Array.isArray(value.tools) && value.tools.length === 1
-        && headToolName(value.tools[0]) === value.tool_choice.function.name)) blocked();
+    if (!safeTool(value.tool_choice.function.name)) blocked();
   } else if (value.tool_choice !== undefined && !['auto', 'none', 'required'].includes(String(value.tool_choice))) blocked();
   if (value.response_format !== undefined) {
     if (!record(value.response_format)) blocked();

@@ -325,15 +325,18 @@ it along with the transcript and tool output.
 
 A submission requests work. Admission alone gives no start time or guarantee
 of execution. First registration still requires an idle Pet. Host owns the
-single execution slot and selects the first eligible input. An explicit human
-priority request replaces this Pet's unstarted Studio inputs across Sessions
-and scopes on admission, including earlier priorities. Running work continues.
+single execution slot and selects the first eligible input. When a human
+explicitly asks to do this first, the Head can set `replacePending: true`.
+On admission this replaces the Pet's older unstarted Studio inputs across
+Sessions and scopes. Running work continues. Replacement gives no scheduling guarantee.
 
 A human can request a stop of the exact observed execution. Acceptance clears
 the Pet's unstarted Studio inputs. A stale target cannot stop a later execution.
 If one message independently asks for new work too, the Head makes separate
-calls and reports each outcome. Channel checks the new instruction against the
-original text and retains attribution, references and attachments. Work subject
+calls and reports each outcome. Simple submissions use the original message.
+When combining stop and submit, the Head must provide ordered `excerpts` of
+the new work and all its constraints, excluding the stop instruction. Channel
+checks the text and retains attribution, references and attachments. Work subject
 to an unverified condition stays unsubmitted. See [Head commands](../design/studio/pet-head-commands.md).
 
 Direct Head replies deduplicate durably by Channel/Pet/trigger through a distinct
@@ -347,9 +350,10 @@ ignores acknowledgement-only chatter while allowing useful peer contributions.
 
 Pet Head uses named Function Calling in both stages. The first uses
 `pet_head_ignore` or `pet_head_handle_message`. In the second, an optional
-`pet_head_read_session` call runs alone. The model may call `pet_head_respond`
-for a reply, submission or both, and `pet_head_stop_work` for a stop. Each
-can appear once in a decision. The Head validates all arguments before acting
+`pet_head_read_session` call runs alone. Dispatch provides `pet_head_submit_work`
+and, for a human message with a matching observed execution, `pet_head_stop_work`.
+`pet_head_respond` only replies. The model can combine all three in one decision,
+each at most once. The Head validates all arguments before acting
 and issues a requested stop first so it cannot clear the new input.
 The graph has no checkpointer. Invalid decisions produce no commands. A failed
 notification does not retry the actions or change their outcomes.
@@ -478,7 +482,7 @@ For dispatch, gate, and event behavior, read the [Studio API](../reference/api/s
 
 The earlier reply/action/intent/timing experiment is historical. See the
 [current Head mechanism](../design/studio/pet-head-mechanism.md) for routing,
-priority, explicit stops and factual progress reports. These operations do
+replacement of pending requests, explicit stops and factual progress reports. These operations do
 not add durable responsibility tracking or automatic recovery.
 
 ### Pet Head model settings

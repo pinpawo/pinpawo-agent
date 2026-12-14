@@ -40,7 +40,7 @@ async function main() {
           const answer = await model.chooseResponse(input, signal);
           const calls = parseHeadCalls(input, answer);
           if (calls.readSession || !answer.tool_calls?.length) throw new Error('invalid-candidate');
-          choice = { stop: !!calls.stop, submit: !!calls.response?.shouldDispatch, sourceMessageId: calls.stop?.sourceMessageId ?? null };
+          choice = { stop: !!calls.stop, submit: !!calls.submit, sourceMessageId: calls.stop?.sourceMessageId ?? null };
           return answer;
         },
       });
@@ -55,7 +55,7 @@ async function main() {
       action: rows.filter(x => x.score.action === true).length, actionTotal: rows.filter(x => x.score.action !== null).length,
       target: rows.filter(x => x.score.target === true).length, targetTotal: rows.filter(x => x.score.target !== null).length,
       errors: rows.filter(x => x.error).length, complete: rows.filter(x => x.score.pass && !x.error).length };
-    const report = { suite: 'head-dispatch-handoff-v2', profile, model: config.model, summary, rows };
+    const report = { suite: 'head-dispatch-handoff-v3', profile, model: config.model, summary, rows };
     await f.writeFile(JSON.stringify(report, null, 2) + '\n');
     console.log(JSON.stringify({ summary, failing: rows.filter(x => !x.score.pass || x.error).map(x => ({ id: x.id, score: x.score, error: x.error })) }));
     if (summary.complete !== summary.total) process.exitCode = 1;

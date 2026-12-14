@@ -1,5 +1,5 @@
 import { currentPlanWorkForFixture } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
-import { headFixtureStage, headRouteFixture } from './headFixtureStage';
+import { headActionCalls, headFixtureStage, headRouteFixture } from './headFixtureStage';
 import { readChannelEnvelope } from './channelWire';
 import './isolateScenarioConfig';
 import assert from 'node:assert/strict';
@@ -70,7 +70,7 @@ async function fixture() {
           const action = route ? 'dispatch' : 'ignore';
           const stage = headFixtureStage(input);
           if (stage === 'dispatch' || !route) heads.push({ petId, messageId: head.message.messageId, action, addressed: head.addressed });
-          call = stage === 'relevance' ? headRouteFixture(!!route) : { name: 'pet_head_respond', args: { shouldDispatch: !!route, reply: null } };
+          call = stage === 'relevance' ? headRouteFixture(!!route) : headActionCalls(!!route)[0];
         } else if (composition) {
           assert.deepEqual(names, [], 'reply composition cannot expose scheduling or execution tools');
           assert.equal(input.response_format, undefined);

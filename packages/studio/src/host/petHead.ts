@@ -333,16 +333,16 @@ export function createPetHead(options: {
     // A stop clears earlier unstarted inputs. Issue it first, independently
     // of the new submission. Only Host controls when admitted work can run.
     const { message, pet } = input;
-    const { response, stop } = calls;
+    const { response, stop, submit } = calls;
     const peer = message.author.kind === 'pet';
     const notes = [response?.reply?.trim()];
     if (stop) notes.push(await stopObserved(state, stop, signal));
     if (signal.aborted) return;
     let dispatchFailure: string | undefined;
-    if (response?.shouldDispatch) {
+    if (submit) {
       try {
-        await options.channel.dispatch(pet.petId, message.messageId, signal, boundSessionId, !peer && response.priority,
-          response.independentInput);
+        await options.channel.dispatch(pet.petId, message.messageId, signal, boundSessionId, !peer && submit.replacePending,
+          submit.excerpts?.join('\n'));
         if (stop) notes.push('新请求已提交。');
       } catch (error) {
         const timedOut = error instanceof Error && error.name === 'TimeoutError';

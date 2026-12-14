@@ -1,5 +1,5 @@
 import { currentPlanWorkForFixture } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
-import { headFixtureStage, headRouteFixture } from './headFixtureStage';
+import { headActionCalls, headFixtureStage, headRouteFixture } from './headFixtureStage';
 import './isolateScenarioConfig';
 import { readChannelEnvelope, type ChannelEnvelope } from './channelWire';
 import assert from 'node:assert/strict';
@@ -81,7 +81,7 @@ async function scriptedModel(waitForReviewSlot: () => Promise<void>) {
           attempts.set(key, attempt);
           assert.equal(attempt, 1, 'One model request per Head decision');
           assert.ok(head.context.messages.every(entry => entry.sequence < head!.message.sequence), 'Current message is not duplicated in Head history');
-          assert.deepEqual(input.tool_choice, names.length > 1 ? 'required' : { type: 'function', function: { name: 'pet_head_respond' } });
+          assert.equal(input.tool_choice, 'auto');
           assert.equal(input.response_format, undefined);
           if (head.pet.petId === 'roundtable-being' && head.message.body.includes('RESULT_2_roundtable-language')) {
             assert.equal(head.message.body, peerReport);
@@ -98,7 +98,7 @@ async function scriptedModel(waitForReviewSlot: () => Promise<void>) {
           if (stage === 'dispatch' || !eligible) decisions.push({ petId: head.pet.petId, channelId: head.message.channelId, messageId: head.message.messageId, action,
             mentioned: head.addressed === true });
           call = stage === 'relevance' ? headRouteFixture(eligible)
-            : { name: 'pet_head_respond', args: { shouldDispatch: eligible, reply: null } };
+            : headActionCalls(eligible)[0];
         } else {
           const all = input.messages.map(message => text(message.content)).join('\n');
           const envelope = readChannelEnvelope(input.messages, text);
@@ -202,7 +202,7 @@ test('manual three-Pet roundtable retains execution sessions and bounded Head to
       hostCapabilities: [{ name: GENERAL_CAPABILITY_NAME, uses: ['channel'], description: 'Produce a concise synthetic philosophical response.',
         instructions: defineInstructionDocument({ content: 'Answer the current synthetic request as this Pet. No external resources or tools are required.' }) }],
       petDocuments: new Map(philosophers.map(role => [role.definitionId, definePetDocument({ content: `# Synthetic Pet\nSynthetic roundtable identity: ${role.petId}.` })])),
-      petCapabilities: new Map(), toolkitInventory: createTestHostToolkitInventory([]),
+      petCapabilities: new Map(), toolkitInventory: createTestHostToolkitInventory(channel.toolkits),
       checkpoint: new FileSaver(runtimeConfig.checkpointPath), runtimeConfig,
       toolAuthorizationMode: 'full_access', autoAuthorizationSafetyLevel: 'strict',
     });

@@ -379,4 +379,25 @@ test('Head can select a stop target without an @mention or reply while multiple 
   assert.deepEqual(await plugin.service.getMessage(channelId, selected.messageId), selected);
   assert.equal(envelope.message.messageId, selected.messageId);
   assert.equal(envelope.referencedMessage.messageId, targets[0]!.sourceMessageId);
+
+  const mixed = (await plugin.sendMessage(channelId, {
+    body: '导出退款表。旧的核对停掉。退款表只含四月，不含五月。', replyTo: selected.messageId,
+    deliverables: [{ uri: 'artifact://workspace/april.csv' }],
+  }, human)).message;
+  const forward = (text: string) => plugin.head.dispatch(channelId, 'red', mixed.messageId, signal,
+    targets[0]!.sessionId, false, text);
+  for (const invalid of ['导出退款表。\n含六月。', '只含四月\n导出退款表。', '导出退款表。\n导出退款表。',
+    '导出退款表。\n旧的核对停掉。\n退款表只含四月，不含五月。']) {
+    await assert.rejects(forward(invalid), ChannelAccessError);
+  }
+  const body = '导出退款表。\n退款表只含四月，不含五月。';
+  await forward(body);
+  assert.equal(dispatched.length, 3);
+  const forwarded = dispatched[2]!;
+  assert.equal(forwarded.kind, undefined);
+  assert.deepEqual(JSON.parse(forwarded.request.split('\n').slice(1, -1).join('\n')), {
+    type: 'channel_message', version: 1, excerpt: true, message: { ...mixed, body }, referencedMessage: selected,
+  });
+  assert.deepEqual(forwarded.attachments, [...mixed.deliverables!, ...selected.deliverables!]);
+  assert.deepEqual(await plugin.service.getMessage(channelId, mixed.messageId), mixed);
 });

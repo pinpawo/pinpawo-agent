@@ -1,3 +1,4 @@
+import { headActionCalls, headRouteFixture } from './scenarios/headFixtureStage';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -71,7 +72,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
             const { pet, message, addressed } = input;
             const canStop = message.author.kind === 'human' && !!input.activeExecution;
             assert.deepEqual(names, relevance ? ['pet_head_ignore', 'pet_head_handle_message']
-              : [...(canRead ? ['pet_head_read_session'] : []), 'pet_head_respond', ...(canStop ? ['pet_head_stop_work'] : [])]);
+              : [...(canRead ? ['pet_head_read_session'] : []), 'pet_head_submit_work', ...(canStop ? ['pet_head_stop_work'] : []), 'pet_head_respond']);
             if (canRead && [progress, mixed, expires].includes(message.body)) {
               assert.equal(input.session, undefined);
               return new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_read_session', args: {}, id: 'head-read' }] });
@@ -90,14 +91,14 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
             const reply = message.body === direct ? 'Yes, I am.' :
               [progress, mixed, expires, alreadyBusy].includes(message.body) ? statusReply :
               message.body === held ? 'This reply is too late.' : independent.includes(message.body) ? 'I see the request.' : '';
-            const name = relevance
-              ? ([startA, mixed, held, progress, direct].includes(message.body) ? 'pet_head_handle_message' : 'pet_head_ignore')
-              : 'pet_head_respond';
-            const parsed = relevance ? {} : { shouldDispatch: dispatch, reply: reply || null };
-            const args = message.body === invalid
-              ? { shouldDispatch: true, reply: null, unexpected: 'upstream details should not be published' }
-              : parsed;
-            return new AIMessage({ content: '', tool_calls: [{ name, args, id: 'head-route' }] });
+            if (relevance) {
+              const route = headRouteFixture([startA, mixed, held, progress, direct].includes(message.body));
+              return new AIMessage({ content: '', tool_calls: [{ ...route, id: 'head-route' }] });
+            }
+            const calls = message.body === invalid
+              ? [{ name: 'pet_head_submit_work', args: { unexpected: 'upstream details should not be published' }, id: 'invalid' }]
+              : headActionCalls(dispatch, reply || null);
+            return new AIMessage({ content: '', tool_calls: calls });
           },
         };
       },

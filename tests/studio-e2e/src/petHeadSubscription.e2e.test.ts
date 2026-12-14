@@ -1,8 +1,9 @@
+import { headActionCalls } from './scenarios/headFixtureStage';
 import { AIMessage } from '@langchain/core/messages';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prepareStudio } from '../../../packages/studio/src/createStudio';
-import { bindPetHeadChannel, createPetHead, type HeadResponse, type HeadInput } from '../../../packages/studio/src/host/petHead';
+import { bindPetHeadChannel, createPetHead, type HeadInput } from '../../../packages/studio/src/host/petHead';
 import { createChannelPlugin } from '../../../plugins/channel/src/channelPlugin';
 
 const human = { kind: 'human' as const, id: 'local' };
@@ -19,15 +20,15 @@ async function waitFor(predicate: () => boolean) {
   throw new Error('Timed out waiting for Timeline delivery.');
 }
 
-function response(args: HeadResponse) {
-  return new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_respond', args, id: 'dispatch' }] });
+function response(submit: boolean) {
+  return new AIMessage({ content: '', tool_calls: headActionCalls(submit) });
 }
 
 test('live Timeline subscriptions isolate slow instances and discard queued and offline events on reactivation', async () => {
   const channel = createChannelPlugin({ httpRoute: false });
   const seen: Record<string, string[]> = { slow: [], fast: [], elsewhere: [] };
   const dispatches: string[] = [];
-  const held = deferred<HeadResponse>();
+  const held = deferred<boolean>();
   let inFlightSignal: AbortSignal | undefined;
   const chooseResponse = async ({ pet, message }: HeadInput, signal: AbortSignal): Promise<AIMessage> => {
     seen[pet.petId]!.push(message.body);
@@ -35,7 +36,7 @@ test('live Timeline subscriptions isolate slow instances and discard queued and 
       inFlightSignal = signal;
       return response(await held.promise);
     }
-    return response({ shouldDispatch: false, reply: null });
+    return response(false);
   };
   const prepared = prepareStudio({
     studioId: 'head-subscription-fifo', definitions: [{ definitionId: 'worker', name: 'Worker' }], plugins: [channel],
@@ -76,7 +77,7 @@ test('live Timeline subscriptions isolate slow instances and discard queued and 
 
     await studio.pets.closeInstance('slow', { confirmStop: true });
     assert.equal(inFlightSignal?.aborted, true);
-    held.resolve({ shouldDispatch: true, reply: null });
+    held.resolve(true);
     await post('offline');
     await waitFor(() => seen.fast!.includes('offline'));
     await studio.pets.reopenInstance('slow');
@@ -87,7 +88,7 @@ test('live Timeline subscriptions isolate slow instances and discard queued and 
     assert.deepEqual(seen.elsewhere, ['another Channel'], 'each Channel has an independent live subscription');
     assert.deepEqual(dispatches, [], 'cancelled in-flight work cannot dispatch after Close');
   } finally {
-    held.resolve({ shouldDispatch: false, reply: null });
+    held.resolve(false);
     await studio.shutdown();
   }
 });

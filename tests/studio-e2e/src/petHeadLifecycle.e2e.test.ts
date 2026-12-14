@@ -1,8 +1,9 @@
+import { headActionCalls } from './scenarios/headFixtureStage';
 import { AIMessage } from '@langchain/core/messages';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prepareStudio } from '../../../packages/studio/src/createStudio';
-import { bindPetHeadChannel, createPetHead, type HeadResponse, type HeadInput } from '../../../packages/studio/src/host/petHead';
+import { bindPetHeadChannel, createPetHead, type HeadInput } from '../../../packages/studio/src/host/petHead';
 import { createChannelPlugin } from '../../../plugins/channel/src/channelPlugin';
 
 const human = { kind: 'human' as const, id: 'local' };
@@ -20,8 +21,8 @@ async function waitFor(predicate: () => boolean) {
   throw new Error('Timed out waiting for a Head decision.');
 }
 
-function response(args: HeadResponse) {
-  return new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_respond', args, id: 'dispatch' }] });
+function response(submit: boolean) {
+  return new AIMessage({ content: '', tool_calls: headActionCalls(submit) });
 }
 
 test('real Channel events follow Pet close, reopen and remove without replay or late dispatch', async () => {
@@ -29,11 +30,11 @@ test('real Channel events follow Pet close, reopen and remove without replay or 
   const subscriptionTopics: string[] = [];
   const observed: string[] = [];
   const dispatched: unknown[] = [];
-  const pending = new Map<string, ReturnType<typeof deferred<HeadResponse>>>();
+  const pending = new Map<string, ReturnType<typeof deferred<boolean>>>();
   const chooseResponse = async ({ message }: HeadInput): Promise<AIMessage> => {
     observed.push(message.body);
     const wait = pending.get(message.body);
-    return response(wait ? await wait.promise : { shouldDispatch: false, reply: null });
+    return response(wait ? await wait.promise : false);
   };
   const prepared = prepareStudio({
     studioId: 'head-lifecycle', definitions: [{ definitionId: 'worker', name: 'Worker' }], plugins: [channel],
@@ -62,12 +63,12 @@ test('real Channel events follow Pet close, reopen and remove without replay or 
     const { channel: { channelId } } = await channel.service.createChannel(human, { title: 'Lifecycle', pets: [] });
     await studio.pets.create({ petId: 'worker', definitionId: 'worker', name: 'Worker', channelId });
     const post = async (body: string) => channel.service.postMessage(human, channelId, { body });
-    const first = deferred<HeadResponse>();
+    const first = deferred<boolean>();
     pending.set('held before close', first);
     await post('held before close');
     await waitFor(() => observed.includes('held before close'));
     await studio.pets.closeInstance('worker', { confirmStop: true });
-    first.resolve({ shouldDispatch: true, reply: null });
+    first.resolve(true);
     await post('while closed');
     await studio.pets.reopenInstance('worker');
     assert.deepEqual(subscriptionTopics, [channelId, channelId], 'reopening creates a fresh owner-Channel subscription');
@@ -75,12 +76,12 @@ test('real Channel events follow Pet close, reopen and remove without replay or 
     await waitFor(() => observed.includes('after reopen'));
     assert.deepEqual(observed, ['held before close', 'after reopen']);
     assert.equal(dispatched.length, 0, 'a decision finishing after Close cannot dispatch');
-    const second = deferred<HeadResponse>();
+    const second = deferred<boolean>();
     pending.set('held before remove', second);
     await post('held before remove');
     await waitFor(() => observed.includes('held before remove'));
     await studio.pets.removeInstance('worker', { confirmStop: true });
-    second.resolve({ shouldDispatch: true, reply: null });
+    second.resolve(true);
     await post('after remove');
     await tick();
     assert.deepEqual(observed, ['held before close', 'after reopen', 'held before remove']);
@@ -103,7 +104,7 @@ test('a live Head consumes Agent output once and a human reply, but not an autom
     subscribePetTimeline: ({ registration, runtime }, signal) => {
       const bound = bindPetHeadChannel(registration.channelId, channel.head, prepared.studio.subscribe);
       const handle = createPetHead({ pet: registration, channel: bound, readExecution: runtime.dispatch.readExecution, chooseRoute: async () => new AIMessage({ content: '', tool_calls: [{ name: 'pet_head_handle_message', args: {}, id: 'route' }] }),
-        chooseResponse: async ({ pet, message }) => { if (pet.petId === 'observer') observed.push(message.body); return response({ shouldDispatch: false, reply: null }); },
+        chooseResponse: async ({ pet, message }) => { if (pet.petId === 'observer') observed.push(message.body); return response(false); },
       });
       return bound.subscribe(message => handle(message, signal));
     },
@@ -130,7 +131,7 @@ test('a live Head consumes Agent output once and a human reply, but not an autom
   } finally { await studio.shutdown(); }
 });
 
-test('response and work both use Host admission without Head final text and preserve source attachments', async () => {
+test('submitting a question or attachment uses Host admission and preserves source attachments without a Head reply', async () => {
   const channel = createChannelPlugin({ httpRoute: false });
   const observed: string[] = [];
   const dispatched: Array<{ request: string; attachments?: unknown; scope?: unknown; session?: unknown; delivery?: unknown }> = [];
@@ -152,9 +153,7 @@ test('response and work both use Host admission without Head final text and pres
           const { message } = input;
           observed.push(message.body);
           if (message.body === 'inspect attachment') triggerInput = input;
-          if (message.body === 'short question') return response({ shouldDispatch: true, reply: null });
-          if (message.body === 'inspect attachment') return response({ shouldDispatch: true, reply: null });
-          return response({ shouldDispatch: false, reply: null });
+          return response(message.body === 'short question' || message.body === 'inspect attachment');
         },
       });
       return bound.subscribe(message => handle(message, signal));

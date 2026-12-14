@@ -87,6 +87,19 @@ const channelRunEventSchema = z.object({
   scope: z.object({ namespace: z.literal('channel'), id: z.string().min(1) }),
 });
 
+// Head joins verbatim excerpts with newlines. Recheck the handoff against
+// the stored message, including source order and non-overlap.
+function isPartialMessage(body: string, input: string): boolean {
+  if (!input.trim() || input.replace(/\s/g, '') === body.replace(/\s/g, '')) return false;
+  let offset = 0;
+  for (const line of input.split('\n')) {
+    const start = body.indexOf(line, offset);
+    if (start < 0) return false;
+    offset = start + line.length;
+  }
+  return true;
+}
+
 export function createChannelPlugin(options: CreateChannelPluginOptions = {}): ChannelPlugin {
   // Studio owns database/open caching. Do not retain a connection here across
   // stop/reuse of this Plugin object with a different Studio lifecycle.
@@ -333,8 +346,7 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
       const canonical = await service.getMessage(channelId, messageId);
       if (!canonical) throw new Error('Head source message does not exist in this Channel.');
       if ((priority && boundSessionId) || independentInput !== undefined) await requireActiveAuthor(service, host(), canonical);
-      if (independentInput !== undefined && (!independentInput.trim() || !canonical.body.includes(independentInput)
-        || independentInput.trim() === canonical.body.trim())) {
+      if (independentInput !== undefined && !isPartialMessage(canonical.body, independentInput)) {
         throw new ChannelAccessError('An independent instruction must be an excerpt of the original message.');
       }
       const referencedMessage = canonical.replyTo ? await service.getMessage(channelId, canonical.replyTo) : undefined;

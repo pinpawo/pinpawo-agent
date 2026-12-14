@@ -1,4 +1,4 @@
-import { headFixtureStage, headRouteFixture } from './headFixtureStage';
+import { headActionCalls, headFixtureStage, headRouteFixture } from './headFixtureStage';
 import { readChannelEnvelope } from './channelWire';
 import './isolateScenarioConfig';
 import assert from 'node:assert/strict';
@@ -40,7 +40,7 @@ async function fixture() {
           try { const value = JSON.parse(text(m.content)); if (value.pet?.petId && value.message?.messageId && value.context) head = value; } catch { /* Executor. */ }
         }
         let content = '';
-        let call: { name: string; args: Record<string, unknown> } | undefined;
+        let calls: Array<{ name: string; args: Record<string, unknown> }> = [];
         if (head) {
           assert.equal(input.response_format, undefined);
           const stage = headFixtureStage(input);
@@ -48,7 +48,7 @@ async function fixture() {
           const source = head.pet.petId === 'target' && head.message.author.kind === 'human' ? head.message.body : '';
           const dispatch = source === 'DISPATCH' || source === 'COMBINED';
           const reply = source === 'DIRECT' || source === 'COMBINED' ? `HEAD_${source}` : '';
-          call = stage === 'relevance' ? headRouteFixture(!!source && source !== 'EMPTY') : { name: 'pet_head_respond', args: { shouldDispatch: dispatch, reply: reply || null } };
+          calls = stage === 'relevance' ? [headRouteFixture(!!source && source !== 'EMPTY')] : headActionCalls(dispatch, reply || null);
         } else if (input.messages.some(m => m.role === 'user' && /^\{"message":.*"evidence":/.test(text(m.content)))) {
           assert.equal(input.tools?.length ?? 0, 0);
           assert.equal(input.response_format, undefined);
@@ -61,11 +61,14 @@ async function fixture() {
           content = `FINAL_${body}`;
         }
         const id = `reply-axis-model-${++sequence}`;
-        const message = { role: 'assistant', content, ...(call ? { tool_calls: [{ id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } }] } : {}) };
-        const finish = call ? 'tool_calls' : 'stop';
+        const tool_calls = calls.map((call, index) => ({
+          id: id + '-' + index, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) },
+        }));
+        const message = { role: 'assistant', content, ...(calls.length ? { tool_calls } : {}) };
+        const finish = calls.length ? 'tool_calls' : 'stop';
         if (input.stream) {
           response.writeHead(200, { 'content-type': 'text/event-stream' });
-          const delta = { ...message, ...(call ? { tool_calls: [{ index: 0, ...message.tool_calls![0] }] } : {}) };
+          const delta = { ...message, ...(calls.length ? { tool_calls: tool_calls.map((call, index) => ({ index, ...call })) } : {}) };
           response.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1, model: input.model, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
           response.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1, model: input.model, choices: [{ index: 0, delta: {}, finish_reason: finish }] })}\n\n`);
           response.end('data: [DONE]\n\n');

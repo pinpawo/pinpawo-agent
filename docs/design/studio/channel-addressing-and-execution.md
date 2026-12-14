@@ -23,13 +23,14 @@ active, and cancels that subscription when it is deactivated. Channel publishes
 new messages with its Channel id as the topic; each instance registers that exact
 source/topic before handler delivery, so other Channels do not wake its subscriber.
 Its Head decides whether to respond, submit work or request an exact stop.
-See [Head commands](pet-head-commands.md) for independent decisions and priority. Events missed while inactive are not replayed. Mentions
-and replies provide context, not an automatic dispatch rule.
+See [Head commands](pet-head-commands.md) for independent decisions and
+replacement of pending requests. Events missed while inactive are not replayed.
+Mentions and replies provide context, not an automatic dispatch rule.
 A Head filters its own output. To prevent lightweight confirmation loops, a
 direct Head reply to another Pet cannot mention Pets. Dispatch carries the
 triggering message, its reply target and their attachments through the existing
 Channel session admission path. For a mixed instruction, Channel verifies the
-independent work excerpt against the saved message. History retains the full text.
+ordered excerpts of independent work against the saved message. History retains the full text.
 
 Channel maps a resident Pet's public final message for an admitted Channel-scoped
 run to a Timeline message after checking the scope, session and member identity.

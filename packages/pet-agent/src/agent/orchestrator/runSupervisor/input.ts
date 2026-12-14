@@ -24,11 +24,11 @@ export function buildRunSupervisorInput(params: {
   capabilityDisclosure: RunSupervisorInput['capabilityDisclosure'];
   hint?: RunSupervisorInput['hint'];
   work: RunSupervisorInput['work'];
+  mode?: RunSupervisorInput['mode'];
 }): RunSupervisorInput {
   const { root, catalog, capabilityDisclosure, work } = params;
   if (!root.runUserRequest) throw new Error('Supervisor requires the current user request.');
-  // Through Root, Once reaches Supervisor again only with its paired receipt.
-  const mode = work === 'once' ? 'boundary' : readSupervisorMode(root);
+  const mode = params.mode ?? (work === 'once' ? 'entry' : readSupervisorMode(root));
 
   return {
     mode,

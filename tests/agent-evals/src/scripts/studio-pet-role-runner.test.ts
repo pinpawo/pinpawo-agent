@@ -303,7 +303,7 @@ test('the built-in baseline executes the existing Entry route and schema scorer'
       log: () => {},
     });
     assert.equal(exitCode, 0);
-    assert.deepEqual(bound, [['plan_request', 'continue']]);
+    assert.deepEqual(bound, [['plan_request', 'continue', 'delegate_once']]);
     const report = JSON.parse(readFileSync(join(outputDir, 'report.json'), 'utf8'));
     assert.equal(report.baseline.results[0].output.route, 'plan_request');
     assert.deepEqual(report.baseline.results[0].scores.map((score: DecisionContractScore) => [score.key, score.evaluator, score.score]),

@@ -27,6 +27,7 @@ import { getInvokeOptions, getInvokeRegistry } from '../config';
 import { getAgentRuntimeContext } from '../../../../runtime/context';
 import { buildInvocationHintContext } from '../../../../prompts/invocationHint';
 import { withReplyDeliverables } from '../../replyDeliverables';
+import { DELEGATE_ONCE_TOOL_NAME } from '../../entryRouting';
 
 export const PLAN_REQUEST_TOOL_NAME = 'plan_request';
 
@@ -134,7 +135,7 @@ export function createContinueTool() {
     });
   }, {
     name: 'continue',
-    description: 'Continue the unfinished tasks in the current plan. Do not use it when the plan has no unfinished tasks; use plan_request for a new request.',
+    description: 'Continue the unfinished tasks in the current plan. Use it only when the user is resuming unfinished work in the saved plan.',
     schema: z.object({
       goal: z.string().trim().min(1).max(MAX_PLAN_REQUEST_GOAL_CHARS).optional()
         .describe('Fill in only when the user adjusted the goal or scope while continuing: combine the original goal with what the user said this time and write the complete updated goal, in the output language the user asked for if they named one. Omit it to keep the original goal.'),
@@ -163,6 +164,23 @@ export function createPlanRequestTool() {
       }).strict(),
     },
   );
+}
+
+export function createDelegateOnceTool() {
+  return tool(async ({ objective }: { objective: string }, runtime: ToolRuntime<OrchestratorStateType>) =>
+    entryHandoff(runtime, resolveRunUserRequest(runtime.state, objective)), {
+    name: DELEGATE_ONCE_TOOL_NAME,
+    description: 'Send one self-contained request that needs execution to the Supervisor without creating, replacing or continuing a plan. The Supervisor selects the Capability.',
+    schema: z.object({
+      objective: z.string().trim().min(1).max(MAX_PLAN_REQUEST_GOAL_CHARS)
+        .describe('The outcome to deliver now, with the user’s constraints and requested output language. Do not include work the user left for another turn.'),
+    }).strict(),
+  });
+}
+
+/** Shared by runtime and Entry evaluations. */
+export function createEntryRoutingTools() {
+  return [createPlanRequestTool(), createContinueTool(), createDelegateOnceTool()];
 }
 
 /**
@@ -228,8 +246,7 @@ function withoutRepeatedCalls(message: AIMessage, kept: ToolCall[]) {
 export function createEntryAnswerSubgraph(
   config: Pick<OrchestratorConfig, 'models' | 'entryAnswerToolOptions' | 'defaultCapabilityName'>,
 ) {
-  const planRequest = createPlanRequestTool();
-  const continuePlan = createContinueTool();
+  const tools = createEntryRoutingTools();
   const answerModel = config.models.answer ?? config.models.act;
   if (!answerModel.bindTools) {
     throw new Error('Entry Answer model must support tool binding.');
@@ -238,8 +255,8 @@ export function createEntryAnswerSubgraph(
   // calls fails the protocol check below; the hint is not paired with a repair turn.
   const routingOptions: Parameters<NonNullable<typeof answerModel.bindTools>>[1] =
     config.entryAnswerToolOptions ?? { parallel_tool_calls: false };
-  const model = answerModel.bindTools([planRequest, continuePlan], routingOptions);
-  const routingTools = new ToolNode<typeof OrchestratorState.State>([planRequest, continuePlan]);
+  const model = answerModel.bindTools(tools, routingOptions);
+  const routingTools = new ToolNode<typeof OrchestratorState.State>(tools);
 
   const invokeModel = async (
     state: OrchestratorStateType,

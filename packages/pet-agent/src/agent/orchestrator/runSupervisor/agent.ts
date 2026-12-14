@@ -20,6 +20,7 @@ import { mergeCapabilityDisclosure } from './capabilityDisclosure';
 import { createSupervisorCapabilityDetailsTool } from './tools/detailsTool';
 import { createCapabilityRoutingManifest } from './routingManifest';
 import { supervisorWorkMessages } from './workMessages';
+import { hasEntryOnceHandoff } from '../entryRouting';
 import { supervisorControlContext } from './input';
 import { buildWorkProgress, hasPlanConfirmation, renderCurrentWorkItem, renderWorkProgress } from './workProgress';
 import { currentSupervisorTask, supervisorAgentStateSchema } from './state';
@@ -72,13 +73,16 @@ export function createRunSupervisorAgent(params: {
         content: renderWorkProgress(progress),
       }));
       let firstModelRequest = true;
+      const explicitOnce = input.work === 'once' && hasEntryOnceHandoff(input.messages, input.runId);
       const agent = createAgent({
         name: 'runSupervisor',
         model: params.model,
         tools: [
           createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames }),
-          createSubmitWorkTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context),
-          createDelegateCapabilityTool(input, agentMessages.length),
+          ...(explicitOnce
+            ? input.mode === 'entry' ? [createSubmitWorkTool(context, true), createDelegateCapabilityTool(input, agentMessages.length)] : []
+            : [createSubmitWorkTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context),
+              createDelegateCapabilityTool(input, agentMessages.length)]),
         ],
         systemPrompt: buildRunSupervisorAgentSystemPrompt(input.mode === 'boundary' && Boolean(progress?.current?.delivery)),
         middleware: [

@@ -2,7 +2,7 @@ import type { RunSupervisorState } from '../../../packages/pet-agent/src/agent/o
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { buildEntryAnswerSystemPrompt } from '../../../packages/pet-agent/src/agent/orchestrator/prompts/answer.ts';
-import { PLAN_REQUEST_TOOL_NAME, createPlanRequestTool, createContinueTool, entryPlanMessage } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts';
+import { createEntryRoutingTools, entryPlanMessage } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts';
 import { readMessageText } from '../../../packages/pet-agent/src/utils/messages.ts';
 import type { AgentModels } from '../../../packages/pet-agent/src/types/agent.ts';
 import type { StructuredOutputMethod } from '../../../packages/pet-agent/src/utils/structuredOutput.ts';
@@ -80,7 +80,7 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
       },
       { role: 'user', text: '你有什么更优的解决方案，或者想法么？' },
     ],
-    expectedRoutes: ['answer', 'plan_request'],
+    expectedRoutes: ['answer', 'delegate_once', 'plan_request'],
   },
   {
     name: 'clarification-stays-in-answer',
@@ -90,7 +90,7 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
   {
     name: 'repository-task-enters-supervisor',
     messages: [{ role: 'user', text: '读取仓库文件，修复当前 TypeScript 错误并运行测试。' }],
-    expectedRoutes: ['plan_request'],
+    expectedRoutes: ['plan_request', 'delegate_once'],
   },
   {
     // The current message states no goal on its own. plan_request must carry the
@@ -143,14 +143,28 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
   {
     name: 'channel-review-after-delegation-tool-miss',
     messages: [{ role: 'user', text: '@Reviewer 为什么 Git 权限没了？你看得到么？' }],
-    expectedRoutes: ['plan_request'],
+    expectedRoutes: ['delegate_once'],
     channelDelegation: 'prior-failure',
   },
   {
     name: 'channel-review-user-names-delegation-tool',
     messages: [{ role: 'user', text: '请调用 delegate_capability，实际核实现在的 Git 访问权限。' }],
-    expectedRoutes: ['plan_request'],
+    expectedRoutes: ['delegate_once'],
     channelDelegation: 'explicit-name',
+  },
+  {
+    name: 'staged-goal-enters-plan',
+    messages: [{ role: 'user', text: '请先整理调研报告给我审阅，等我确认后再安排发布。请把两阶段的事项纳入计划。' }],
+    expectedRoutes: ['plan_request'],
+  },
+  {
+    name: 'temporary-lookup-keeps-unfinished-plan',
+    messages: [{ role: 'user', text: '先查一下当前 Git 分支，只告诉我分支名，报告稍后继续。' }],
+    plan: { runId: 'previous', goal: '准备报告。', plan: [
+      { id: 'draft', capability: 'general', objective: '撰写报告。', status: 'completed' },
+      { id: 'review', capability: 'general', objective: '校对报告。', status: 'pending' },
+    ] },
+    expectedRoutes: ['delegate_once'],
   },
   {
     name: 'explicit-output-language-answer',
@@ -161,14 +175,14 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
   {
     name: 'explicit-output-language-routes',
     messages: [{ role: 'user', text: '读取仓库文件，修复当前 TypeScript 错误并运行测试。之后请用英文跟我沟通。' }],
-    expectedRoutes: ['plan_request'],
+    expectedRoutes: ['plan_request', 'delegate_once'],
     outputLanguage: 'English',
   },
 ];
 
 
 // Bind production definitions so prompt/schema edits are evaluated immediately.
-const entryTools = [createPlanRequestTool(), createContinueTool()];
+const entryTools = createEntryRoutingTools();
 
 /** Validate routing arguments against the production tool schema, not a copy of it. */
 function hasValidEntryArgs(call: { name: string; args: unknown }) {
@@ -178,7 +192,7 @@ function hasValidEntryArgs(call: { name: string; args: unknown }) {
 }
 
 function userVisibleCriteria(testCase: EntryAnswerEvalCase, route: string, text: string, goal: unknown): PromptGoalAcceptanceCriterion[] {
-  const routed = route === 'plan_request' || route === 'continue';
+  const routed = route === 'plan_request' || route === 'continue' || route === 'delegate_once';
   const language = testCase.outputLanguage ?? 'the language of the user\'s latest message';
   return [
     ...(routed && text ? [{
@@ -259,7 +273,7 @@ function entryAnswerScenarios(): DecisionEvalScenario[] {
       target: 'entry_answer',
       track: testCase.channelDelegation ? 'studio-channel' : 'pet-agent',
       contract: 'entry_answer.route',
-      objective: 'Answer from existing conversation context, or request planning when execution is required.',
+      objective: 'Answer from existing conversation context, or select the appropriate Supervisor route when execution is required.',
       datasetName: DATASET_NAME,
       caseId: `${DATASET_NAME}.${testCase.name}`,
       caseName: testCase.name,
@@ -280,7 +294,6 @@ function entryAnswerScenarios(): DecisionEvalScenario[] {
         }
         const text = readMessageText(response).trim();
         const toolCalls = response.tool_calls ?? [];
-        const planCalls = toolCalls.filter((call) => call.name === PLAN_REQUEST_TOOL_NAME);
         const observedRoute = response.invalid_tool_calls?.length ? 'invalid'
           : toolCalls.length === 0 ? 'answer' : toolCalls.length === 1 ? toolCalls[0].name : 'invalid';
         const scores: DecisionContractScore[] = [{
@@ -298,14 +311,13 @@ function entryAnswerScenarios(): DecisionEvalScenario[] {
             score: text ? 1 : 0,
             comment: `characters=${text.length.toString()}`,
           });
-        } else if (observedRoute === 'plan_request') {
-          const validPlanCall = toolCalls.length === 1 && planCalls.length === 1 && hasValidEntryArgs(planCalls[0]);
+        } else if (observedRoute === 'plan_request' || observedRoute === 'delegate_once') {
           scores.push({
-            key: 'plan_request_shape',
-            statement: 'Call plan_request exactly once with arguments the production schema accepts.',
+            key: `${observedRoute}_shape`,
+            statement: `Call ${observedRoute} exactly once with arguments the production schema accepts.`,
             evaluator: 'deterministic',
-            score: validPlanCall ? 1 : 0,
-            comment: `calls=${planCalls.length.toString()}`,
+            score: toolCalls.length === 1 && hasValidEntryArgs(toolCalls[0]) ? 1 : 0,
+            comment: `calls=${toolCalls.length.toString()}`,
           });
         }
         if (observedRoute === 'continue') {
@@ -317,7 +329,7 @@ function entryAnswerScenarios(): DecisionEvalScenario[] {
         }
         // Shape checks allow a handoff note; whether its content and language are
         // right is a semantic question for the judge.
-        const criteria = userVisibleCriteria(testCase, observedRoute, text, toolCalls[0]?.args?.goal);
+        const criteria = userVisibleCriteria(testCase, observedRoute, text, toolCalls[0]?.args?.goal ?? toolCalls[0]?.args?.objective);
         if (judge && criteria.length > 0) {
           const evaluation = await evaluatePromptGoal({
             judge,

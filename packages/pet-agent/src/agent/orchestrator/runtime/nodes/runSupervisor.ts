@@ -11,6 +11,7 @@ import type { OrchestratorConfig } from '../../types';
 import { getInvokeOptions, getInvokeRegistry } from '../config';
 import { runIterationBudgetReached } from '../guards/runIterationBudget';
 import { getAgentRuntimeContext } from '../../../../runtime/context';
+import { hasEntryOnceHandoff } from '../../entryRouting';
 import { currentIndependentReceipt } from '../../executionMessages';
 import { withReplyDeliverables } from '../../replyDeliverables';
 
@@ -33,7 +34,8 @@ export function createRunSupervisorNode(
       registry: getInvokeRegistry(runnableConfig),
       allowedCapabilityNames: getInvokeOptions(runnableConfig).allowedCapabilityNames,
     });
-    const input = buildRunSupervisorInput({ root, catalog, work: independentReceipt ? 'once' : 'plan',
+    const input = buildRunSupervisorInput({ root, catalog, work: independentReceipt || hasEntryOnceHandoff(root.messages, root.runId) ? 'once' : 'plan',
+      ...(independentReceipt && { mode: 'boundary' }),
       capabilityDisclosure: resolveCapabilityDisclosureState({ current: root.runCapabilityDisclosure, catalog }),
       hint: getAgentRuntimeContext(runnableConfig).hint,
     });

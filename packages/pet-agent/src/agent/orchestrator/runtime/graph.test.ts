@@ -167,3 +167,95 @@ test('the invocation hook is a validated Host callback, absent by default', () =
     assert.throws(() => getInvokeOptions({ configurable: { onDelegationComplete: malformed } }));
   }
 });
+
+test('Entry delegates one independent lookup and resumes the same parked plan item', async () => {
+  const inspection = 'Check the currently checked-out branch.';
+  const entries = [
+    ['plan_request', { goal: 'Prepare and proofread the report.' }],
+    ['delegate_once', { objective: inspection }],
+    ['continue', {}],
+  ] as const;
+  const workerOutputs = ['Report draft.', 'Current branch: fixture-main.', 'Proofread report.'];
+  const observedTools: string[][] = [];
+  const oncePhases: string[] = [];
+  const call = (id: string, name: string, args: Record<string, unknown>) =>
+    new AIMessage({ content: '', tool_calls: [{ id, name, args }] });
+  const entry = { bindTools: (tools: Array<{ name: string }>) => {
+    assert.deepEqual(tools.map(tool => tool.name), ['plan_request', 'continue', 'delegate_once']);
+    return { invoke: async () => {
+      const turn = entries[entryIndex];
+      assert.ok(turn);
+      return call(`entry-${entryIndex++}`, turn[0], turn[1]);
+    } };
+  } } as unknown as AgentModels['act'];
+  let entryIndex = 0;
+  class Scripted extends BaseChatModel {
+    constructor(private readonly turns: AIMessage[], private readonly onBind?: (names: string[]) => void) { super({}); }
+    _llmType() { return 'entry-once-fixture'; }
+    bindTools(tools: Array<{ name: string }>) {
+      this.onBind?.(tools.map(tool => tool.name));
+      return this;
+    }
+    async _generate() {
+      const message = this.turns.shift();
+      assert.ok(message, 'unexpected model call');
+      return { generations: [{ message, text: message.text }] };
+    }
+  }
+  const model = new Scripted([
+    call('once-submit', 'submit_work', { source: 'independent', capability: 'general', objective: inspection }),
+    call('once-delegate', 'delegate_capability', {}),
+    new AIMessage(workerOutputs[1]),
+  ], names => observedTools.push(names));
+  const { createRunSupervisorAgent } = await import('../runSupervisor/agent');
+  const once = createRunSupervisorAgent({ model });
+  const plan = withScriptedDelegation({ invoke: async input => {
+    if (input.mode === 'entry') return { name: 'submit_work', args: { source: 'plan', tasks: [
+      { capability: 'general', objective: 'Draft the report.' },
+      { capability: 'general', objective: 'Proofread the report.' },
+    ] } };
+    if (input.state.plan[0].status === 'pending') {
+      return { name: 'review_current', args: { completed: true, reason: 'Draft returned.', reply: 'Draft ready; proofreading is next.' } };
+    }
+    if (input.state.runId === input.runId && !readCapabilityExecutions(input.messages)
+      .some(record => record.execution.workItemId === input.state.plan[1].id && record.result?.status === 'returned')) {
+      return { name: 'review_current', args: { reason: 'Proceed with the saved proofreading item.' } };
+    }
+    return { name: 'review_current', args: { completed: true, reason: 'Proofreading returned.', reply: 'Proofreading complete.' } };
+  } });
+  const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
+    name: 'general', description: 'Carry out the current objective.', uses: [],
+    instructions: defineInstructionDocument({ content: 'Carry out the current objective.' }),
+  }] });
+  const graph = createOrchestratorGraph({
+    models: { act: model, answer: entry, subagent: new Scripted(workerOutputs.map(text => new AIMessage(text))) },
+    checkpoint: new MemorySaver(),
+    runSupervisorRunner: { invoke: (input, config) => {
+      if (input.work === 'plan') return plan.invoke(input, config);
+      oncePhases.push(input.mode);
+      assert.equal(input.userRequest, inspection);
+      return once.invoke(input, config);
+    } },
+  });
+  const config = buildAgentRunnableConfig({ messages: [], threadId: randomUUID() }, { registry });
+  const turn = (message: string) => graph.invoke(buildOrchestratorRunInput([new HumanMessage(message)]), config);
+  const first = await turn('Please start the report.');
+  assert.deepEqual(first.runSupervisorState.plan.map(item => item.status), ['completed', 'pending']);
+  const parkedPlan = structuredClone(first.runSupervisorState);
+  const second = await turn('First check the current branch. Continue the report later.');
+  assert.deepEqual(oncePhases, ['entry', 'boundary']);
+  assert.ok(observedTools.length >= 2);
+  for (const tools of observedTools.slice(0, -1)) {
+    assert.deepEqual(tools, ['capability_details', 'submit_work', 'delegate_capability']);
+  }
+  assert.deepEqual(observedTools.at(-1), ['capability_details']);
+  assert.deepEqual(second.runSupervisorState, parkedPlan);
+  assert.equal(second.messages.at(-1)?.text, workerOutputs[1]);
+  const resumed = await turn('Continue proofreading the report.');
+  assert.deepEqual(resumed.runSupervisorState.plan.map(item => item.id), parkedPlan.plan.map(item => item.id));
+  assert.deepEqual(resumed.runSupervisorState.plan.map(item => item.status), ['completed', 'completed']);
+  const records = readCapabilityExecutions(resumed.messages);
+  assert.deepEqual(records.map(record => record.result?.delivery?.text), workerOutputs);
+  assert.deepEqual(records.map(record => record.execution.independent === true), [false, true, false]);
+  assert.equal(records[2].execution.workItemId, parkedPlan.plan[1].id);
+});

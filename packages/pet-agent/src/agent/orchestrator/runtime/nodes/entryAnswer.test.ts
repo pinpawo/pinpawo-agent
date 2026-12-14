@@ -32,7 +32,7 @@ function createOrchestratorGraph(config: Omit<OrchestratorConfig, 'runSupervisor
     runSupervisorRunner: config.runSupervisorRunner ? withScriptedDelegation(config.runSupervisorRunner) : undefined,
   });
 }
-import { captureRunUserRequest, createContinueTool, createPlanRequestTool, entryPlanMessage, PLAN_REQUEST_TOOL_NAME } from './entryAnswer';
+import { captureRunUserRequest, createEntryRoutingTools, entryPlanMessage, PLAN_REQUEST_TOOL_NAME } from './entryAnswer';
 import { createContextCompactionMessage } from '../../contextCompaction';
 import {
   mainConversationMessages,
@@ -75,11 +75,11 @@ function entryCapability(): AgentCapability {
   };
 }
 
-type EntryRoutingTool = ReturnType<typeof createPlanRequestTool> | ReturnType<typeof createContinueTool>;
+type EntryRoutingTool = ReturnType<typeof createEntryRoutingTools>[number];
 
 function entryToolDescriptions(tools: readonly EntryRoutingTool[]) {
   return tools.map(({ name, description, schema }) => ({
-    name, description, goalDescription: schema.shape.goal.description,
+    name, description, argumentDescription: Object.values(schema.shape)[0].description,
   }));
 }
 
@@ -258,9 +258,7 @@ test('Entry routes the goal while runtime hints reach Supervisor independently a
     assert.equal(input.userRequest, goals[index]);
     assert.equal(result.runUserRequest, goals[index]);
     const invocation = observed.invocations[index];
-    assert.deepEqual(entryToolDescriptions(invocation.tools), entryToolDescriptions([
-      createPlanRequestTool(), createContinueTool(),
-    ]));
+    assert.deepEqual(entryToolDescriptions(invocation.tools), entryToolDescriptions(createEntryRoutingTools()));
     assert.equal(invocation.messages[0].text, buildEntryAnswerSystemPrompt(false));
     const hintMessages = invocation.messages.filter(message => message.text.startsWith('<invocation_hint '));
     assert.equal(hintMessages.length, hints[index] ? 1 : 0);
@@ -615,15 +613,15 @@ test('root invocation context reaches direct Entry replies and final Answer with
 
 test('Entry routing goals retain validation and optional continuation semantics', () => {
   const goal = randomUUID();
-  for (const makeTool of [createPlanRequestTool, createContinueTool]) {
-    const routingTool = makeTool();
-    assert.deepEqual(Object.keys(routingTool.schema.shape), ['goal']);
-    assert.deepEqual(routingTool.schema.parse({ goal: `  ${goal}\n` }), { goal });
+  for (const routingTool of createEntryRoutingTools()) {
+    const field = routingTool.name === 'delegate_once' ? 'objective' : 'goal';
+    assert.deepEqual(Object.keys(routingTool.schema.shape), [field]);
+    assert.deepEqual(routingTool.schema.parse({ [field]: `  ${goal}\n` }), { [field]: goal });
     assert.equal(routingTool.schema.safeParse({}).success, routingTool.name === 'continue');
-    for (const input of [{ goal: '' }, { goal: ' \n ' },
-      { goal: 7 }, { goal: null }, { goal, unexpected: true }, { goal: goal.repeat(100) }]) {
-      assert.equal(routingTool.schema.safeParse(input).success, false);
+    for (const value of ['', ' \n ', 7, null, goal.repeat(100)]) {
+      assert.equal(routingTool.schema.safeParse({ [field]: value }).success, false);
     }
+    assert.equal(routingTool.schema.safeParse({ [field]: goal, unexpected: true }).success, false);
   }
 });
 
@@ -659,9 +657,7 @@ test('external system sections select role-aware Entry input while sharing the s
     assert.equal(observed.invocations.length, 1);
     const { messages, tools, options } = observed.invocations[0];
     assert.deepEqual(options, { parallel_tool_calls: false });
-    assert.deepEqual(entryToolDescriptions(tools), entryToolDescriptions([
-      createPlanRequestTool(), createContinueTool(),
-    ]));
+    assert.deepEqual(entryToolDescriptions(tools), entryToolDescriptions(createEntryRoutingTools()));
     const systems = messages.filter(message => message._getType() === 'system');
     assert.equal(systems.length, 1);
     const system = systems[0].text;
@@ -709,9 +705,7 @@ test('one Entry graph switches external context on, off and on without retaining
     const { messages, tools } = observed.invocations[index];
     const system = messages[0].text;
     const scoped = index !== 1;
-    assert.deepEqual(entryToolDescriptions(tools), entryToolDescriptions([
-      createPlanRequestTool(), createContinueTool(),
-    ]));
+    assert.deepEqual(entryToolDescriptions(tools), entryToolDescriptions(createEntryRoutingTools()));
     if (scoped) {
       assert.deepEqual(readCapabilityManifest(system).capabilities, [{
         name: capabilities[index].name, purpose: capabilities[index].description, toolkits: [],
@@ -832,7 +826,7 @@ for (const { status, hasExternalContext } of (['empty', 'completed', 'superseded
     ] };
     let turns = 0;
     const model = { bindTools: (tools: Array<{ name: string }>) => {
-      assert.deepEqual(tools.map(tool => tool.name), ['plan_request', 'continue']);
+      assert.deepEqual(tools.map(tool => tool.name), ['plan_request', 'continue', 'delegate_once']);
       return { invoke: async (messages: BaseMessage[]) => {
         assert.deepEqual(readSnapshot(messages[1].text), {
           origin: status === 'empty' ? 'none' : 'previous_run',

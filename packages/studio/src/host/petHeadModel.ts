@@ -4,7 +4,7 @@ import { Command, END } from '@langchain/langgraph';
 import { z } from 'zod';
 import { incompleteToolResponse } from 'pinpawo/host-runtime';
 import type { StudioModelEndpoint } from '../studioContract';
-import type { HeadDispatchInput, HeadInput } from './petHead';
+import type { BoundHeadReview, HeadDispatchInput, HeadInput } from './petHead';
 import { headDispatchMessages, headRelevanceMessages } from './petHeadPrompts';
 
 export type HeadRelevanceDiagnostic = {
@@ -40,12 +40,12 @@ export function createHeadRouteTools(
 const headResponseTools = {
   readSession: {
     name: 'pet_head_read_session',
-    description: 'Read only the observed execution’s activity when needed for progress. Call alone, at most once.',
+    description: 'Use only when a progress question needs more evidence about the observed execution. Match it to the requested source. Do not substitute another execution. Call alone, at most once.',
     schema: z.object({}).strict(),
   },
   submit: {
     name: 'pet_head_submit_work',
-    description: 'Submit authorized work to Dispatch when action or more evidence is needed. Defaults to the original message.',
+    description: 'Submit work the human asks the Pet to carry out now, including work that needs more evidence or capabilities. Do not submit background, progress questions, or work that depends on an unconfirmed condition. Defaults to the original message. If called alongside stop, stop is attempted first and submission still proceeds if stop fails; submit independent work only.',
     schema: z.object({
       replacePending: z.boolean().optional().describe('Only when the human explicitly asks to do this first. Replace older unstarted requests on admission, without interrupting work or setting execution order.'),
       excerpts: z.array(z.string().min(1)).min(1).optional().describe('For mixed human requests, copy the independent work and all constraints verbatim in source order. Exclude stop instructions. Required with a stop.'),
@@ -53,16 +53,16 @@ const headResponseTools = {
   },
   stop: {
     name: 'pet_head_stop_work',
-    description: 'Use Dispatch to stop the observed execution only on explicit human request. An accepted stop also clears this Pet’s pending requests.',
+    description: 'Stop the observed execution on an explicit human request. A mention or a reply alone does not authorize stopping. Ask if the intended execution is unclear. An accepted stop clears this Pet’s older unstarted Studio inputs.',
     schema: z.object({
       sourceMessageId: z.string().min(1).optional().describe('Copy the running execution’s public messageId exactly. Omit only for work without a source message.'),
     }).strict(),
   },
   respond: {
     name: 'pet_head_respond',
-    description: 'Reply in the Channel from known facts or ask for clarification. This has no execution effect.',
+    description: 'Reply in the Channel from observed facts or ask for clarification. Do not claim an action was accepted, started, stopped or completed without evidence. Inputs not yet admitted may be displaced; do not promise execution. An approval or end of a run is not proof the user’s goal was achieved. This tool has no execution effect.',
     schema: z.object({
-      reply: z.union([z.string(), z.null()]).describe('Brief factual reply, or null for silence. Do not predict action outcomes.'),
+      reply: z.union([z.string(), z.null()]).describe('Brief factual reply. Use null when no response is useful or the user wants silence. Do not address another Pet in a peer reply.'),
     }).strict(),
   },
 };
@@ -120,9 +120,17 @@ type HeadRouteTools = ReturnType<typeof createHeadRouteTools>;
 type HeadResponseTools = typeof headResponseTools;
 type HeadChatClient = ReturnType<NonNullable<StudioModelEndpoint['createChatModel']>>;
 
+function reviewTool(optionIds: BoundHeadReview['optionIds']) {
+  return {
+    name: 'pet_head_review',
+    description: 'Record the human’s clear decision to allow the referenced action once or reject it. Do not use this tool for acknowledgements, questions, requests to wait or a decision that is still conditional.',
+    schema: z.object({ selectedOptionId: z.enum(optionIds) }).strict(),
+  };
+}
+
 async function requestToolCall(
   model: HeadChatClient,
-  tools: (HeadRouteTools[number] | HeadResponseTools[keyof HeadResponseTools])[],
+  tools: (HeadRouteTools[number] | HeadResponseTools[keyof HeadResponseTools] | ReturnType<typeof reviewTool>)[],
   messages: Array<[string, string]>,
   signal: AbortSignal,
 ): Promise<AIMessage> {
@@ -166,5 +174,22 @@ export function createHeadModel(resolve: () => StudioModelEndpoint) {
     ], headDispatchMessages(input), signal);
   }
 
-  return { chooseRoute, chooseResponse };
+  async function chooseReview({ body, optionIds }: Pick<BoundHeadReview, 'body' | 'optionIds'>, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const review = reviewTool(optionIds);
+    const respond = headResponseTools.respond;
+    const response = await requestToolCall(client(), [review, respond], [
+      ['system', [
+        'Understand what the human is saying in their direct reply to a pending approval reminder. Distinguish a decision from discussion, quotation, uncertainty or a request to wait. Call exactly one available tool.',
+      ].join(' ')],
+      ['human', JSON.stringify({ reply: body, optionIds })],
+    ], signal);
+    const [call] = response.tool_calls ?? [];
+    if (call?.name === review.name) return review.schema.parse(call.args).selectedOptionId;
+    if (call?.name === respond.name) respond.schema.parse(call.args);
+    // Free-form output never becomes a public reply on this path.
+    return undefined;
+  }
+
+  return { chooseRoute, chooseResponse, chooseReview };
 }

@@ -1,5 +1,5 @@
 import { readPetInvocationContext, type PetInvocationScope } from './dispatch/petInvocationContext';
-import type { PetWorkDispatch } from './dispatch/contracts';
+import type { PetReviewDispatch, PetWorkDispatch } from './dispatch/contracts';
 import { isJsonObject, isJsonValue, parseHumanReviewResponse, type Deliverable, type JsonObject } from '@pinpawo/agent-contracts';
 import type { PetSessionReviewRequest } from 'pinpawo/host-runtime';
 
@@ -32,6 +32,7 @@ export type StudioReviewDispatch = PetSessionReviewRequest & {
   kind: 'review';
   petId: string;
   sessionId: string;
+  expectedContinuation?: PetReviewDispatch['expectedContinuation'];
 };
 
 /** Only the in-process Plugin that owns the scope may request this control. */
@@ -45,7 +46,7 @@ export type StudioStopDispatch = {
 export type StudioDispatchInput = StudioDispatchRequest | StudioReviewDispatch | StudioStopDispatch;
 
 /** The public wire form: Host-trusted fields are deliberately absent. */
-export type StudioWireDispatchRequest = StudioReviewDispatch
+export type StudioWireDispatchRequest = Omit<StudioReviewDispatch, 'expectedContinuation'>
   | Omit<StudioDispatchRequest, 'session' | 'scope' | 'origin' | 'delivery' | 'attachments' | 'signal'>;
 
 /** Proof that Studio accepted the one-way dispatch; not an Agent execution handle. */

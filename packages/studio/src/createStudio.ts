@@ -245,7 +245,8 @@ export function prepareStudioWithHead(input: CreateStudioInput, attachHead?: Att
       const port = registry.getLive(petId)?.runtime.dispatch;
       if (!port) throw new StudioPetUnavailableError(petId);
       const invocationId = randomUUID();
-      await port.dispatch({ kind: 'review', sessionId, answer, dispatchId: invocationId });
+      await port.dispatch({ kind: 'review', sessionId, answer, dispatchId: invocationId,
+        ...(request.expectedContinuation ? { expectedContinuation: structuredClone(request.expectedContinuation) } : {}) });
       notify({
         type: 'dispatch.accepted', source: 'studio', occurredAt: new Date().toISOString(),
         payload: { kind: 'review', invocationId, petId, sessionId, requestId, producer: source ?? 'studio' },

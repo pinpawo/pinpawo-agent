@@ -77,6 +77,8 @@ export type PetReviewDispatch = {
   sessionId: string;
   answer: PetSessionReviewRequest;
   dispatchId?: string;
+  /** An in-process assertion about the saved continuation, never its source of truth. */
+  expectedContinuation?: { dispatchId: string; scope: PetInvocationScope; sourceMessageId: string };
 };
 
 /**

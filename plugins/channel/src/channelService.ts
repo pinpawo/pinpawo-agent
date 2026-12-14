@@ -45,7 +45,15 @@ export const channelMessagePageSchema = z.object({
   limit: z.number().int().min(1).max(200).default(50),
 }).strict();
 
-export type ChannelMessage = ChannelMessageRow;
+export type ChannelMessage = Omit<ChannelMessageRow, 'authority'>;
+
+// Keep the deduplication key and the server's evidence off every public path,
+// including committed events, context pages, quotes and channel_read_context.
+function publicMessage({ authority: _authority, ...message }: ChannelMessageRow): ChannelMessage {
+  const marker = `head-reply:${message.replyTo}:review:`;
+  if (message.externalRef?.startsWith(marker)) message.externalRef = marker;
+  return message;
+}
 export type ChannelSessionBinding = ChannelSessionRow;
 export type ChannelMember = ChannelParticipant & { joinedAt: string };
 /**
@@ -261,7 +269,7 @@ export class ChannelService {
     const channel = await this.requireMember(channelId, actor);
     const range = after !== undefined ? { after, limit } : { ...(before !== undefined ? { before } : {}), limit };
     const { items, ...rest } = await this.store.readMessages(channel.channelId, range);
-    return { channel, members: await this.members(channel.channelId), messages: items, ...rest };
+    return { channel, members: await this.members(channel.channelId), messages: items.map(publicMessage), ...rest };
   }
 
   async listMembers(actor: MemberRef, channelId: string, access: ChannelManageAccess = {}): Promise<ChannelMember[]> {
@@ -456,7 +464,10 @@ export class ChannelService {
    * With an externalRef already saved for this author, the earlier message
    * is returned and `created` is false.
    */
-  async postMessage(author: MemberRef, channelId: string, input: unknown, options: { externalRef?: string; headReplyTo?: string; headReviewInterruptId?: string; signal?: AbortSignal; preventPetMentions?: boolean } = {}): Promise<{
+  async postMessage(author: MemberRef, channelId: string, input: unknown, options: {
+    externalRef?: string; headReplyTo?: string; headReviewInterruptId?: string; signal?: AbortSignal;
+    preventPetMentions?: boolean; authority?: ChannelMessageRow['authority'];
+  } = {}): Promise<{
     message: ChannelMessage; created: boolean; mentionError?: string;
   }> {
     const value = channelMessageSchema.parse(input);
@@ -469,6 +480,11 @@ export class ChannelService {
     }
     if (options.headReviewInterruptId !== undefined && !options.headReplyTo) {
       throw new Error('A Head review reminder must reference its source.');
+    }
+    const { authority } = options;
+    if ((authority?.kind === 'studio' && trustedAuthor.kind !== 'human')
+      || (authority?.kind === 'review' && (!options.headReviewInterruptId || options.headReviewInterruptId !== authority.interruptId))) {
+      throw new Error('Invalid Channel message authority.');
     }
     const dedupeRef = options.headReplyTo !== undefined
       ? `head-reply:${options.headReplyTo}${options.headReviewInterruptId ? `:review:${options.headReviewInterruptId}` : ''}`
@@ -504,17 +520,19 @@ export class ChannelService {
       const message = await store.appendMessage({
         messageId, channelId: channel.channelId, author: trustedAuthor, occurredAt: new Date().toISOString(),
         ...(dedupeRef ? { externalRef: dedupeRef } : {}),
+        ...(authority ? { authority } : {}),
         body: value.body, ...(value.replyTo ? { replyTo: value.replyTo } : {}), mentions,
         ...(value.deliverables !== undefined ? { deliverables: value.deliverables } : {}),
       });
-      return { message, created: message.messageId === messageId };
+      return { message: publicMessage(message), created: message.messageId === messageId };
     });
     if (result.created) this.publish({ type: 'channel.message.created', payload: result.message });
     return { ...result, ...(result.created && mentionError ? { mentionError } : {}) };
   }
 
-  getMessage(channelId: string, messageId: string): Promise<ChannelMessage | undefined> {
-    return this.store.getMessage(channelId, messageId);
+  async getMessage(channelId: string, messageId: string): Promise<ChannelMessage | undefined> {
+    const message = await this.store.getMessage(channelId, messageId);
+    return message && publicMessage(message);
   }
 
   /** The (Channel, Pet) session, reserved on first use. */

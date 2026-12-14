@@ -8,12 +8,14 @@
 - Head 通过 [Channel](../../../plugins/channel/src/channelPlugin.ts) 答复、提交输入或请求停止。Channel 核验身份和绑定。[提交与停止](pet-head-commands.md) 各自使用原有接口。Host 负责准入、审批与执行顺序。
 - Head 另行订阅本 Pet 的 Dispatch 生命周期，仅在本 Channel 有可归属的人类审批等待时发出提醒。审批详情留在 Session。正式交付仍由 Channel 将执行产生的公开回复写入 Timeline。
 
-## 2. 两阶段
+## 2. 普通消息的两阶段
 
 每条消息使用一次无持久化的 Head Graph。收取消息时先取得当前绑定和对应的 [Dispatch 观察结果](../../../packages/studio/src/dispatch/dispatchExecution.ts)，固定本次可控制的目标。
 
 1. **相关性判断。** 规范 `@Pet` 直接通过。否则模型只看到角色和公开 Channel 上下文，包括最近十条和显式引用。它调用 `pet_head_ignore` 或 `pet_head_handle_message`，看不到执行事实和 Session 内容。
 2. **响应判断。** 模型分别看到当前执行、尚未开始且可被替换的输入来源和近期结果。近期记录在内存中最多保留十项。必要时补读当前执行在窗口外的公开源消息。需要核实更多历史或其他证据时，可把明确的工作请求交给 Agent。模型可以答复、提交、停止或保持沉默。
+
+第二阶段的系统提示只负责说明判断时考虑哪些情境。具体工具的选择条件、入参和效果由工具说明负责。
 
 `pet_head_read_session` 最多单独调用一次。有公开来源和请求身份时，Head 才读取绑定 Session 的活动状态。它核对 Session、请求、Dispatch、Channel 和公开来源。无法确认时只使用已有的派发事实。[Session Plan](../../../services/host/src/conversation/currentPlanProjection.ts) 可能跨执行保留，没有可验证的所属请求，因此不提供给模型。Session 对话和工具输出也不会进入 Head。
 
@@ -49,6 +51,12 @@ sequenceDiagram
         H->>C: 答复原消息
     end
 ```
+
+### 直接回复审批提醒
+
+有审批权限的原请求人可以先在 Session 确认具体操作，再直接回复 Head 的提醒。Studio 在同一个 Channel 和 Pet 上绑定原来的等待；模型只判断回复表达了一次性允许、拒绝，还是尚未决定，不按关键词分流。普通聊天里的「允许」不会提交审批。
+
+Head 仅在这个上下文提供 `pet_head_review`。它不参与普通的提交和停止，也不改变这些输入。Studio 继续使用原有的 Dispatch 审批入口，Host 恢复原执行。多个审批项、长期授权或需要输入参数时仍使用 Session 界面。频道消息和模型输入不暴露审批详情、会话标识或内部审批标识。
 
 ## 3. 场景与边界
 

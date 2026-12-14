@@ -4,6 +4,7 @@ import { ToolInputParsingException } from '@langchain/core/tools';
 import { Annotation, Command, END, START, StateGraph, type LangGraphRunnableConfig } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import type { Deliverable } from '@pinpawo/agent-contracts';
+import type { PendingInterruptProjection } from '@pinpawo/agent-session';
 import type { PetDispatchExecution, PetDispatchPort } from '../dispatch/contracts';
 import type { PetSessionPort } from 'pinpawo/host-runtime';
 import type { Studio, StudioModelEndpoint } from '../studioContract';
@@ -89,7 +90,18 @@ export function isHeadAddressed(input: Pick<HeadInput, 'pet' | 'context' | 'mess
   return !!member && input.message.mentions.some(item => item.participantId === member.participantId);
 }
 
-type HeadReplyOptions = { preventPetMentions?: boolean; pendingReview?: { sessionId: string; interruptId: string } };
+export type HeadReplyOptions = {
+  preventPetMentions?: boolean;
+  pendingReview?: { sessionId: string; interruptId: string };
+  reviewWait?: { dispatchId: string; pendingInterrupt: PendingInterruptProjection };
+};
+
+/** Only the authenticated reply and the two eligible choices cross into the model. */
+export type BoundHeadReview = {
+  body: string;
+  optionIds: ['approve', 'reject'];
+  submit(selectedOptionId: 'approve' | 'reject'): Promise<void>;
+};
 
 /** The Head's narrow view of its owner Channel. */
 export type PetHeadChannel = {
@@ -100,6 +112,8 @@ export type PetHeadChannel = {
   stop?(petId: string, messageId: string, target: HeadStopTarget, signal: AbortSignal): Promise<void>;
   readBoundSessionId?(petId: string): Promise<string | undefined>;
   readMessage?(petId: string, messageId: string): Promise<HeadMessage | undefined>;
+  /** Undefined for ordinary chat, null for a review reply this Head must ignore. */
+  bindReview?(petId: string, messageId: string, signal: AbortSignal): Promise<BoundHeadReview | null | undefined>;
 };
 
 export type PetHeadChannelOperations = {
@@ -109,6 +123,7 @@ export type PetHeadChannelOperations = {
   stop?(channelId: string, petId: string, messageId: string, target: HeadStopTarget, signal: AbortSignal): Promise<void>;
   readBoundSessionId?(channelId: string, petId: string): Promise<string | undefined>;
   readMessage?(channelId: string, petId: string, messageId: string): Promise<HeadMessage | undefined>;
+  bindReview?(channelId: string, petId: string, messageId: string, signal: AbortSignal): Promise<BoundHeadReview | null | undefined>;
 };
 
 /** Bind Channel operations and the Studio live bus to this instance's owner Channel. */
@@ -130,6 +145,7 @@ export function bindPetHeadChannel(
     reply: (petId, messageId, body, signal, options) => operations.reply(channelId, petId, messageId, body, signal, options),
     dispatch: (...args) => operations.dispatch(channelId, ...args),
     ...(operations.stop ? { stop: (...args) => operations.stop!(channelId, ...args) } : {}),
+    ...(operations.bindReview ? { bindReview: (...args) => operations.bindReview!(channelId, ...args) } : {}),
     ...(readBoundSessionId ? { readBoundSessionId: (petId: string) => readBoundSessionId(channelId, petId) } : {}),
     ...(readMessage ? { readMessage: (petId: string, messageId: string) => readMessage(channelId, petId, messageId) } : {}),
   };
@@ -160,6 +176,7 @@ export function attachPetHead(input: {
     chooseRoute: model.chooseRoute,
     onDiagnostic: input.onDiagnostic,
     chooseResponse: model.chooseResponse,
+    chooseReview: model.chooseReview,
   });
   const unsubscribeMessages = channel.subscribe(message => handleMessage(message, signal));
   const notifyReview: Parameters<PetDispatchPort['onDispatchLifecycle']>[0] = event => {
@@ -170,8 +187,9 @@ export function attachPetHead(input: {
     if (!source) return;
     // Use the authoritative wait, not model output or the global queue status.
     // The current options and command stay in the existing Session review panel.
-    void channel.reply(pet.petId, source, '任务已暂停，等待你确认。请打开此 Pet 的会话查看审批。', signal, {
+    void channel.reply(pet.petId, source, '任务已暂停。请先打开此 Pet 的会话，在审批页核对具体操作和参数。单项审批可由有权限的原请求人直接回复本条提醒，允许一次或拒绝。其他情况请在审批页处理。', signal, {
       preventPetMentions: true, pendingReview: { sessionId: event.sessionId, interruptId: review.interruptId },
+      reviewWait: { dispatchId: event.dispatchId, pendingInterrupt: review },
     }).catch(() => {
       if (!signal.aborted) console.warn('[studio] Pet Head could not post a review reminder.');
     });
@@ -195,6 +213,7 @@ export function createPetHead(options: {
   chooseRoute: ReturnType<typeof createHeadModel>['chooseRoute'];
   onDiagnostic?: (event: HeadRelevanceDiagnostic) => void;
   chooseResponse: ReturnType<typeof createHeadModel>['chooseResponse'];
+  chooseReview?: ReturnType<typeof createHeadModel>['chooseReview'];
 }): (message: HeadMessage, signal: AbortSignal) => Promise<void> {
   const InputState = Annotation.Root({ input: Annotation<HeadInput>() });
   const State = Annotation.Root({
@@ -391,6 +410,22 @@ export function createPetHead(options: {
     if (message.author.kind === 'pet' && message.replyTo) {
       const replyRef = `head-reply:${message.replyTo}`;
       if (message.externalRef === replyRef || message.externalRef?.startsWith(`${replyRef}:review:`)) return;
+    }
+    // A direct reply to a reminder never enters the ordinary relevance/work
+    // graph, including on another Pet, failed lookup, or stale authorization.
+    if (message.replyTo && options.channel.bindReview) {
+      const target = await options.channel.bindReview(options.pet.petId, message.messageId, signal).catch(() => null);
+      if (target !== undefined) {
+        if (!target || !options.chooseReview || signal.aborted) return;
+        try {
+          const choice = await options.chooseReview({ body: target.body, optionIds: target.optionIds }, signal);
+          if (signal.aborted) return;
+          if (choice) return await target.submit(choice);
+        } catch { /* Never forward model text, provider errors or review details. */ }
+        if (!signal.aborted) await options.channel.reply(options.pet.petId, message.messageId,
+          '未能确认审批结果。请在此 Pet 的会话中核对并处理。', signal, { preventPetMentions: true });
+        return;
+      }
     }
     // The exclusive bound keeps the current message out of its own history.
     const context = await options.channel.readContext(options.pet.petId, message.sequence, message.replyTo);

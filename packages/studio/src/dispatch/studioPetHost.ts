@@ -167,8 +167,17 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
     },
     async dispatch(command) {
       if (command.kind === 'review') {
-        const { sessionId, answer, dispatchId } = command;
-        return resume(sessionId, answer, { requireObserver: target => observeReview(target, dispatchId) });
+        const { sessionId, answer, dispatchId, expectedContinuation: expected } = command;
+        return resume(sessionId, answer, { requireObserver: target => {
+          // Host resolves this record under the admission gate, after validating the interrupt.
+          if (expected) {
+            const saved = target.continuation;
+            const scope = saved?.scope as PetInvocationScope | undefined;
+            if (saved?.dispatchId !== expected.dispatchId || saved?.sourceMessageId !== expected.sourceMessageId
+              || scope?.namespace !== expected.scope.namespace || scope?.id !== expected.scope.id) return;
+          }
+          return observeReview(target, dispatchId);
+        } });
       }
       if (command.kind === 'stop') {
         const { target, signal } = command;

@@ -62,6 +62,7 @@ export * from './types';
 /* ─────────────── Host/runtime layer ─────────────── */
 
 export { StudioHost } from './host/StudioHost';
+export type { BoundHeadReview, HeadReplyOptions } from './host/petHead';
 export type { StudioHostOptions } from './host/StudioHost';
 export {
   buildStudio,

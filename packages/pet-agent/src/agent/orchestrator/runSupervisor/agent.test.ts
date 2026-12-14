@@ -27,7 +27,7 @@ import {
 } from './tools/detailsTool';
 import type { CapabilityCatalog } from './capabilityCatalog';
 import { createRunSupervisorProbe as createRunSupervisorAgent } from './testing';
-import { RUN_SUPERVISOR_RECURSION_LIMIT, RUN_SUPERVISOR_STEP_LIMIT_NOTICE } from './agent';
+import { createRunSupervisorAgent as createProductionSupervisor, RUN_SUPERVISOR_RECURSION_LIMIT, RUN_SUPERVISOR_STEP_LIMIT_NOTICE } from './agent';
 import { ORCHESTRATOR_RECURSION_LIMIT } from '../controlPrimitives';
 import type { RunSupervisorInput } from './runner';
 import { createCapabilityDisclosureState } from './capabilityDisclosure';
@@ -1918,6 +1918,22 @@ test('a runaway Supervisor tool loop stops with a notice and keeps the invocatio
   assert.deepEqual(result.runSupervisorState, input.state);
   assert.deepEqual(result.capabilityDisclosure, input.capabilityDisclosure);
   assert.equal(result.messages.length, 1);
+});
+
+test('an independent Supervisor step limit does not promise a saved plan', async () => {
+  const catalog = createTestCatalog({ general: capabilityDocument({
+    name: 'general', description: 'Inspect a fixture.', instructions: 'Inspect a fixture.',
+  }) });
+  for (const mode of ['entry', 'boundary'] as const) {
+    const model = new ScriptedSupervisorModel(Array.from({ length: RUN_SUPERVISOR_RECURSION_LIMIT }, (_, index) => ({
+      toolCalls: [{ id: `details-${index}`, name: RUN_SUPERVISOR_CAPABILITY_DETAILS_TOOL_NAME, args: { names: ['general'] } }],
+    })));
+    const result = await createProductionSupervisor({ model }).invoke({
+      ...supervisorInput(catalog), mode, work: 'once', entryWork: 'once',
+    }, { recursionLimit: ORCHESTRATOR_RECURSION_LIMIT });
+    assert.equal(result.work, 'once');
+    assert.equal(supervisorReply(result), '本轮独立任务达到决策步数上限，已结束。');
+  }
 });
 
 test('details uses exact manifest names and distinguishes new, known, and unknown names', async (t) => {

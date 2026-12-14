@@ -147,7 +147,9 @@ export function createRunSupervisorAgent(params: {
           disclosedCapabilityNames: [],
           messages: [...agentMessages, new AIMessage({
             id: `supervisor-step-limit:${input.runId}:${input.inputId}`,
-            content: RUN_SUPERVISOR_STEP_LIMIT_NOTICE,
+            content: input.work === 'once'
+              ? '本轮独立任务达到决策步数上限，已结束。'
+              : RUN_SUPERVISOR_STEP_LIMIT_NOTICE,
           })],
         };
       }

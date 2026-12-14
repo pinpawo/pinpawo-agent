@@ -25,7 +25,9 @@ export function createRunSupervisorNode(
     const budgetReached = runIterationBudgetReached(root, runnableConfig);
     if (!independentReceipt && budgetReached) return new Command({
       update: { messages: [setAgentMessageMetadata(stampAgentMessageCreatedAt(withReplyDeliverables(new AIMessage(
-        '主流程循环已达到上限，任务尚未验收完成。你可以继续当前任务。',
+        root.runEntryWork === 'once'
+          ? '本轮独立任务达到执行步数上限，已结束。'
+          : '主流程循环已达到上限，任务尚未验收完成。你可以继续当前任务。',
       ), root.messages, root.runSupervisorState, root.runId, { includeIndependent: true })), { runId: root.runId })], runTerminalError: null },
       goto: END,
     });

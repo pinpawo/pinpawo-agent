@@ -55,7 +55,7 @@ Plan 与 Once 之间的显式打断沿用[新输入、取消与结算边界](inc
 
 ### Tools → Command → 可写状态
 
-Entry、Boundary、Plan 和 Once 使用同一组五个 Supervisor 工具。模型从当时的工作事实和回执决定下一步。自然回复由原生 AIMessage 提交。
+通常使用下列五个 Supervisor 工具。Entry 显式发起 Once 时，首次只提供 `capability_details`、独立形式的 `submit_work` 和 `delegate_capability`；收到回执后只保留只读的 `capability_details`。自然回复由原生 AIMessage 提交。
 
 | 工具 | 模型输入 | 成功后的写入 |
 | --- | --- | --- |

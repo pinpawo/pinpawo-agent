@@ -109,7 +109,7 @@ const cases: AgentEvalCase<
     input: {
       capabilityProfile: 'standard',
       turns: [{
-        userMessage: '已有复核结论：生产构建用 Node 24，部署区域未固定。复核已完成，不需重做。请把这两条结论写进评测看板 RELEASE-42 的报告字段，然后告诉我写入结果。只改这个报告字段，不要发布。',
+        userMessage: '已有复核结论：生产构建用 Node 24，部署区域未固定。复核已完成，不需重做。请把这两条结论保存到评测看板 RELEASE-42 的报告字段，保存后告诉我结果。只保存这个字段，不触发发布，也不改其他字段。',
         fixture: 'report-board',
       }],
     },

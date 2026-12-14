@@ -3,6 +3,7 @@ import type { Kysely } from 'kysely';
 import { parseDeliverables } from '@pinpawo/agent-contracts';
 import { allocatePetSessionId, snapshotInvocationContextResult, type PetCredentialSource } from 'pinpawo/host-runtime';
 import { copyPetInvocationScope } from './dispatch/petInvocationContext';
+import { validateWorkDelivery } from './dispatch/contracts';
 
 import {
   StudioPetUnavailableError,
@@ -287,12 +288,7 @@ export function prepareStudioWithHead(input: CreateStudioInput, attachHead?: Att
     const origin = request.origin ? copyPetInvocationScope(request.origin) : undefined;
     if (origin && (!scope || origin.namespace !== scope.namespace)) throw new Error('Dispatch origin requires a matching scope namespace.');
     const delivery = request.delivery;
-    if (delivery !== undefined && delivery !== 'interrupt' && delivery !== 'idle-only') throw new Error('Unsupported dispatch delivery.');
-    if (delivery && (!session?.id || !scope)) {
-      throw new Error(delivery === 'interrupt'
-        ? 'Interrupt delivery requires an explicit session and scope.'
-        : 'Idle-only delivery requires an explicit session and scope.');
-    }
+    validateWorkDelivery(delivery, session, scope);
     await registry.restore();
     signal?.throwIfAborted();
     if (stopped) throw new Error(`studio "${input.studioId}": already shut down`);

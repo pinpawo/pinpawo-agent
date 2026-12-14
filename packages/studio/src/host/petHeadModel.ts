@@ -53,6 +53,7 @@ export function createHeadResponseTools<State>(handlers: {
     description: 'Handle the current message. Submit work for execution when the user needs a result that requires action or evidence beyond the supplied context, including searching older Channel history or continuing earlier work. Answer or report what is known without submitting work if that satisfies the request. If both are needed, do both.',
     schema: z.object({
       shouldDispatch: z.boolean().describe('Whether to submit the original message for execution. True requests submission; it does not confirm acceptance, start, or completion.'),
+      priority: z.boolean().optional().describe('When submitting, set true only if the human wants this work done before other pending work. Otherwise omit or use false. This never stops running work or discards other requests.'),
       reply: z.union([z.string(), z.null()]).describe('What to say to the user now, or null if no reply is needed. A reply can accompany submission.'),
     }).strict(),
   });
@@ -61,7 +62,7 @@ export function createHeadResponseTools<State>(handlers: {
     return new Command({ goto: END });
   }, {
     name: 'pet_head_stop_work',
-    description: 'Stop the running work that the user is asking to stop. Use thenSubmit only if the user asks to start different work after stopping. For requests to keep going or to add later work, use the ordinary response tool.',
+    description: 'Stop the running work only when the user asks to stop it. Use thenSubmit only for different work requested after stopping. To do something first without stopping, use pet_head_respond with priority.',
     schema: z.object({
       sourceMessageId: z.string().min(1).optional().describe('Public message ID of the running work, if known. Omit when there is no source message.'),
       thenSubmit: z.boolean().describe('Whether the current message also requests replacement work after stopping.'),

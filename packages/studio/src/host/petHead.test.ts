@@ -153,6 +153,30 @@ test('the Dispatch decision can choose publication and dispatch independently wi
   }
 });
 
+test('only the Head decision on human work requests priority, independent of mentions, replies and active work', async () => {
+  const submitted: Array<[string, boolean]> = [];
+  const decisions = [false, true, true];
+  const handle = createPetHead({ pet: pet('a'), readExecution: emptyExecution, chooseRoute: relevant,
+    chooseResponse: async () => tool({ shouldDispatch: true, priority: decisions.shift(), reply: null }, dispatchName),
+    channel: {
+      subscribe: () => () => {}, readBoundSessionId: async () => 'bound',
+      readContext: async () => ({ messages: [], members: [{ kind: 'pet', id: 'a', participantId: 'pet:a' }] }),
+      dispatch: async (_, id, _signal, session, priority) => {
+        assert.equal(session, 'bound');
+        submitted.push([id, priority === true]);
+      },
+      reply: async () => assert.fail('unexpected reply'),
+      stop: async () => assert.fail('priority cannot stop work'),
+    },
+  });
+  const signal = new AbortController().signal;
+  const body = '核对这份记录。';
+  await handle(message('2', { body, mentions: [{ participantId: 'pet:a' }], replyTo: '1' }), signal);
+  await handle(message('3', { body }), signal);
+  await handle(message('4', { body, author: { kind: 'pet', id: 'peer' } }), signal);
+  assert.deepEqual(submitted, [['2', false], ['3', true], ['4', false]]);
+});
+
 test('publication and admission failures are independent and do not leak provider errors', async () => {
   for (const fail of ['reply', 'dispatch', 'both']) {
     const calls: string[] = [];
@@ -290,8 +314,9 @@ const readSessionName = 'pet_head_read_session';
 const responseTools = createHeadResponseTools({ readSession: async () => assert.fail('model must not run tools'), respond: async () => assert.fail('model must not run tools'), stop: async () => assert.fail('model must not run tools') });
 
 const contracts = [
-  { name: dispatchName, invoke: 'chooseResponse', value: { shouldDispatch: true, reply: null },
-    invalid: [{ shouldDispatch: true }, { shouldDispatch: true, reply: 42 }, { shouldDispatch: true, reply: null, intent: 'rewritten work' }] },
+  { name: dispatchName, invoke: 'chooseResponse', value: { shouldDispatch: true, priority: true, reply: null },
+    invalid: [{ shouldDispatch: true }, { shouldDispatch: true, reply: 42 }, { shouldDispatch: true, reply: null, priority: 'interrupt' },
+      { shouldDispatch: true, reply: null, intent: 'rewritten work' }] },
 ] as const;
 
 test('response binds function calling regardless of preset', async () => {

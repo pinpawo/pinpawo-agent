@@ -64,7 +64,7 @@ export type ChannelPlugin = StudioPlugin & {
 export type ChannelHeadPort = {
   readContext: (channelId: string, petId: string, before: number, replyTo?: string) => Promise<Awaited<ReturnType<ChannelService['readContext']>> & { referencedMessage?: ChannelMessage }>;
   reply: (channelId: string, petId: string, replyTo: string, body: string, signal: AbortSignal, options?: { preventPetMentions?: boolean; pendingReview?: { sessionId: string; interruptId: string } }) => Promise<void>;
-  dispatch: (channelId: string, petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string) => Promise<void>;
+  dispatch: (channelId: string, petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string, priority?: boolean) => Promise<void>;
   stop: (channelId: string, petId: string, messageId: string,
     target: { sessionId: string; dispatchId: string },
     thenSubmit: boolean, signal: AbortSignal) => Promise<void>;
@@ -119,7 +119,7 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
     petId: string,
     request: string,
     idempotencyKey?: string,
-    headInput?: { attachments?: readonly Deliverable[]; signal: AbortSignal; messageId: string; boundSessionId?: string },
+    headInput?: { attachments?: readonly Deliverable[]; signal: AbortSignal; messageId: string; boundSessionId?: string; priority?: boolean },
   ): Promise<{ invocationId: string; binding: ChannelSessionBinding }> {
     const service = channelService();
     const studio = host();
@@ -141,7 +141,7 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
     const receipt = await studio.dispatch({
       petId, request,
       ...(headInput ? {
-        ...(!boundSessionId ? { delivery: 'idle-only' as const } : {}),
+        ...(!boundSessionId ? { delivery: 'idle-only' as const } : headInput.priority ? { delivery: 'priority' as const } : {}),
         signal: headInput.signal,
         origin: { namespace: 'channel', id: headInput.messageId },
       } : {}),
@@ -242,6 +242,13 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
     ],
   };
   const inputs: ChannelInputsHook = { run };
+  async function requireActiveAuthor(service: ChannelService, studio: StudioPluginContext, message: ChannelMessage) {
+    if (message.author.kind !== 'human') throw new ChannelAccessError('This instruction requires a human Channel message.');
+    await service.requireMember(message.channelId, message.author);
+    const client = await studio.clients.get(message.author.id);
+    if (!client || client.revokedAt) throw new ChannelAccessError('The Channel author is no longer active.');
+  }
+
   const head: ChannelHeadPort = {
     readContext: async (channelId, petId, before, replyTo) => {
       const service = channelService();
@@ -279,10 +286,8 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
       const service = channelService();
       const studio = host();
       const canonical = await service.getMessage(channelId, messageId);
-      if (canonical?.author.kind !== 'human') throw new ChannelAccessError('Stopping work requires a human Channel message.');
-      await service.requireMember(channelId, canonical.author);
-      const client = await studio.clients.get(canonical.author.id);
-      if (!client || client.revokedAt) throw new ChannelAccessError('The Channel author is no longer active.');
+      if (!canonical) throw new ChannelAccessError('Head source message does not exist in this Channel.');
+      await requireActiveAuthor(service, studio, canonical);
       await service.requireMember(channelId, { kind: 'pet', id: petId });
       const referencedMessage = thenSubmit && canonical.replyTo ? await service.getMessage(channelId, canonical.replyTo) : undefined;
       const binding = await service.getSession(channelId, petId);
@@ -325,17 +330,20 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
         }
       }
     },
-    dispatch: async (channelId, petId, messageId, signal, boundSessionId) => {
+    dispatch: async (channelId, petId, messageId, signal, boundSessionId, priority) => {
       signal.throwIfAborted();
       const service = channelService();
       await service.requireMember(channelId, { kind: 'pet', id: petId });
       signal.throwIfAborted();
       const canonical = await service.getMessage(channelId, messageId);
       if (!canonical) throw new Error('Head source message does not exist in this Channel.');
+      if (priority && boundSessionId) await requireActiveAuthor(service, host(), canonical);
       const referencedMessage = canonical.replyTo ? await service.getMessage(channelId, canonical.replyTo) : undefined;
       signal.throwIfAborted();
       const attachments = [...new Map([...(canonical.deliverables ?? []), ...(referencedMessage?.deliverables ?? [])].map(item => [item.uri, item])).values()];
-      await dispatchPet(channelId, petId, channelMessageInput(canonical, referencedMessage), JSON.stringify(['head-dispatch', channelId, petId, canonical.messageId]), { attachments, signal, messageId: canonical.messageId, boundSessionId });
+      await dispatchPet(channelId, petId, channelMessageInput(canonical, referencedMessage),
+        JSON.stringify(['head-dispatch', channelId, petId, canonical.messageId]),
+        { attachments, signal, messageId: canonical.messageId, boundSessionId, priority });
     },
   };
 

@@ -337,6 +337,47 @@ test('ordinary queued input preserves admission FIFO across sessions and scopes'
   } finally { boundary.resolve(); await h.close(); }
 });
 
+test('priority only reorders this resident’s pending Studio work and still waits for its Session review', async () => {
+  const started = deferred(), release = deferred();
+  const turns: string[] = [];
+  let nativeSignal!: AbortSignal;
+  const h = await fixture(async turn => {
+    assert.equal(turn.request.kind, 'user_message');
+    const text = turn.request.message;
+    turns.push(text);
+    if (text === 'conversation') {
+      nativeSignal = turn.setup.input.signal!;
+      started.resolve();
+      await release.promise;
+      nativeSignal.throwIfAborted();
+    }
+    return reply(turn, text);
+  });
+  const dispatch = h.resident.dispatch;
+  try {
+    const blocked = h.context.sessions.ensureSession('worker', 'worker:00000002', true);
+    h.reviews.set(blocked.threadId, buildReviewSpec({ id: 'approval', view: { kind: 'plain', body: 'Approve?' },
+      options: [{ id: 'approve', label: 'Approve', decision: { type: 'approve' } }],
+    }));
+    const conversation = h.interaction.request({ type: 'chat_request', requestId: 'native', message: 'conversation' });
+    await started.promise;
+    h.context.coordinator.submitWork(async () => { turns.push('other owner'); }, undefined, { token: {} });
+    await dispatch.dispatch({ kind: 'work', request: 'ordinary', dispatchId: 'ordinary' });
+    await dispatch.dispatch({ kind: 'work', ...target, request: 'priority', dispatchId: 'priority', delivery: 'priority' });
+    await dispatch.dispatch({ kind: 'work', session: { id: blocked.id }, scope, request: 'blocked', dispatchId: 'blocked', delivery: 'priority' });
+    await dispatch.dispatch({ kind: 'work', ...target, request: 'later', dispatchId: 'later' });
+    assert.deepEqual(dispatch.getQueueSnapshot().entries?.map(item => item.dispatchId), ['blocked', 'priority', 'ordinary', 'later']);
+    assert.equal(nativeSignal.aborted, false);
+    assert.deepEqual(turns, ['conversation']);
+    release.resolve();
+    await conversation;
+    await waitFor(() => dispatch.getQueueSnapshot().state === 'waiting');
+    assert.deepEqual(turns, ['conversation', 'other owner', 'priority', 'ordinary', 'later']);
+    assert.deepEqual(dispatch.getQueueSnapshot().entries?.map(item => item.dispatchId), ['blocked']);
+    assert.equal((await h.sessions.snapshot(blocked.id)).session.pendingInterrupt?.interruptId, 'review-interrupt');
+  } finally { release.resolve(); await h.close(); }
+});
+
 test('explicit interrupt is immediate only for the same scoped session', async () => {
   const started = deferred();
   const turns: string[] = [];

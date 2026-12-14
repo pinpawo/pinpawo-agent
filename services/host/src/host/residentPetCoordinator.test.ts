@@ -256,6 +256,33 @@ test('targeted waiting work does not strand work on an open active session', asy
   await coordinator.close();
 });
 
+test('a new insertion during readiness gets considered before the earlier candidate can claim the slot', async () => {
+  const coordinator = new ResidentPetCoordinator({ readSettledState: () => 'open' });
+  const reading = deferred(), release = deferred();
+  const first = { id: 'first' }, next = { id: 'next' }, waiting = { id: 'waiting' };
+  const ran: string[] = [];
+  let ready = false;
+  try {
+    coordinator.submitWork(async () => { ran.push(first.id); }, async () => {
+      reading.resolve();
+      await release.promise;
+      return true;
+    }, { token: first });
+    await reading.promise;
+    coordinator.submitWork(async () => { ran.push(next.id); }, async () => true, { token: next, beforeToken: first });
+    coordinator.submitWork(async () => { ran.push(waiting.id); }, async () => ready, { token: waiting, beforeToken: next });
+    assert.deepEqual(coordinator.getQueueSnapshot().entries, [waiting, next, first]);
+    release.resolve();
+    await waitFor(() => coordinator.getState() === 'waiting', 'unready work did not stay queued');
+    assert.deepEqual(ran, ['next', 'first']);
+    assert.deepEqual(coordinator.getQueueSnapshot().entries, [waiting]);
+    ready = true;
+    await coordinator.refreshState();
+    await waitFor(() => ran.length === 3, 'waiting work was lost');
+    assert.deepEqual(ran, ['next', 'first', 'waiting']);
+  } finally { release.resolve(); await coordinator.close(); }
+});
+
 test('a failed readiness read keeps targeted work queued and blocks the gate until the next scan', async () => {
   const errors: unknown[] = [];
   const coordinator = new ResidentPetCoordinator({ readSettledState: () => 'open', logError: (_message, error) => errors.push(error) });

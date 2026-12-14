@@ -8,6 +8,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { defineInstructionDocument, GENERAL_CAPABILITY_NAME } from '@pinpawo/pet-agent';
@@ -19,7 +20,7 @@ import { createChannelPlugin } from '../../../../plugins/channel/src/channelPlug
 import { createTestModelProfiles } from '../../../../services/host/src/testing/modelProfiles';
 import { createTestHostToolkitInventory } from '../../../../services/host/src/testing/toolkitInventory';
 
-export type ScenarioCaseId = 'first-tool-call' | 'referenced-follow-up' | 'cross-channel-head-isolation' | 'stop-and-replace';
+export type ScenarioCaseId = 'first-tool-call' | 'referenced-follow-up' | 'cross-channel-head-isolation' | 'stop-and-replace' | 'priority-work';
 export type ScenarioCaseResult = {
   id: ScenarioCaseId;
   status: 'passed' | 'failed' | 'blocked';
@@ -58,6 +59,7 @@ export async function runPetHeadTimelineTrial(input: {
   timeoutMs?: number;
   signal?: AbortSignal;
   verifyStop?: boolean;
+  verifyPriority?: boolean;
 }): Promise<PetHeadTimelineTrialResult> {
   const timeoutMs = input.timeoutMs ?? 15_000;
   let workdir: string | undefined;
@@ -66,6 +68,8 @@ export async function runPetHeadTimelineTrial(input: {
   const cases: ScenarioCaseResult[] = [];
   let built: Awaited<ReturnType<typeof buildStudio>> | undefined;
   let currentCase: ScenarioCaseId = 'first-tool-call';
+  let holdLookup = false;
+  let releaseLookup: (() => void) | undefined;
   const cancel = () => { void built?.studio.shutdown().catch(() => {}); };
   input.signal?.addEventListener('abort', cancel, { once: true });
   try {
@@ -74,20 +78,23 @@ export async function runPetHeadTimelineTrial(input: {
     const channel = createChannelPlugin({ httpRoute: false });
     const receipts: string[] = [];
     const lookupArgs: string[] = [];
-    let holdLookup = false;
-    let oldLookupStarted = false;
-    let oldLookupCancelled = false;
+    let heldLookupCancelled = false;
     const lookup = tool(async ({ recordId }, config) => {
       if (holdLookup) {
         holdLookup = false;
-        oldLookupStarted = true;
         const signal = config.signal;
         if (!signal) throw new Error('Missing synthetic lookup cancellation signal.');
         await new Promise<void>(resolve => {
-          if (signal.aborted) resolve();
-          else signal.addEventListener('abort', () => resolve(), { once: true });
+          const release = () => {
+            signal.removeEventListener('abort', release);
+            resolve();
+          };
+          releaseLookup = release;
+          if (signal.aborted) release();
+          else signal.addEventListener('abort', release, { once: true });
         });
-        oldLookupCancelled = true;
+        releaseLookup = undefined;
+        heldLookupCancelled = signal.aborted;
         signal.throwIfAborted();
       }
       // No filesystem, network, process or credential access is available to this tool.
@@ -121,7 +128,7 @@ export async function runPetHeadTimelineTrial(input: {
         resolved: resolveStudio({ studioId: 'pet-head-scenario', definitions: ['worker'], storage: { kind: 'sqlite', path: 'studio.sqlite' } }, [
           { definitionId: 'worker', name: 'Scenario Worker' },
         ]),
-        plugins: [channel, ...(input.verifyStop ? [{
+        plugins: [channel, ...(input.verifyStop || input.verifyPriority ? [{
           name: 'synthetic-human-fixture', toolkits: [],
           start: async (ctx: import('@pinpawo/studio-core').StudioPluginContext) => {
             await ctx.clients.ensure({ clientId: human.id, label: 'Synthetic current member' });
@@ -173,10 +180,10 @@ export async function runPetHeadTimelineTrial(input: {
     registering = false;
     const resident = built.residentPets.get(petId)!;
     const completed: string[] = [];
-    const lifecycle: Array<{ id: string; state: string; request: string }> = [];
+    const lifecycle: Array<{ state: string; messageId?: string; sessionId?: string }> = [];
     let dispatchFailed = false;
     resident.resident.dispatch.onDispatchLifecycle(event => {
-      lifecycle.push({ id: event.dispatchId, state: event.state, request: event.request });
+      lifecycle.push({ state: event.state, messageId: event.origin?.id, sessionId: event.sessionId });
       if (event.state === 'completed') completed.push(event.sessionId ?? '');
       if (event.state === 'failed') dispatchFailed = true;
     });
@@ -246,25 +253,57 @@ export async function runPetHeadTimelineTrial(input: {
       currentCase = 'stop-and-replace';
       holdLookup = true;
       const old = (await channel.service.postMessage(human, ownerId, { body: 'Start a fresh synthetic cobalt lookup.' })).message;
-      await waitFor(() => oldLookupStarted, timeoutMs, input.signal);
+      await waitFor(() => !!releaseLookup, timeoutMs, input.signal);
       const noStop = (await channel.service.postMessage(human, ownerId, {
         body: 'Do not stop this lookup.', replyTo: old.messageId,
       })).message;
       await waitFor(() => completedEntries.includes(noStop.messageId), timeoutMs, input.signal);
-      const respectedKeepRunning = !oldLookupCancelled && lifecycle.some(event => event.state === 'running' && event.request.includes(old.messageId));
+      const respectedKeepRunning = !heldLookupCancelled && lifecycle.some(event => event.state === 'running' && event.messageId === old.messageId);
       const directive = (await channel.service.postMessage(human, ownerId, {
         body: 'Stop this lookup, then run a fresh cobalt lookup.',
       })).message;
-      await waitFor(async () => lifecycle.some(event => event.state === 'completed' && event.request.includes(directive.messageId))
+      await waitFor(async () => lifecycle.some(event => event.state === 'completed' && event.messageId === directive.messageId)
         && (await outputs()).some(message => message.replyTo === directive.messageId && message.body.includes('新工作已提交')), timeoutMs, input.signal);
-      const oldStop = lifecycle.findIndex(event => event.state === 'interrupted' && event.request.includes(old.messageId));
-      const replacement = lifecycle.findIndex(event => event.state === 'queued' && event.request.includes(directive.messageId));
-      const replacementRuns = lifecycle.filter(event => event.state === 'running' && event.request.includes(directive.messageId)).length;
+      const oldStop = lifecycle.findIndex(event => event.state === 'interrupted' && event.messageId === old.messageId);
+      const replacement = lifecycle.findIndex(event => event.state === 'queued' && event.messageId === directive.messageId);
+      const replacementRuns = lifecycle.filter(event => event.state === 'running' && event.messageId === directive.messageId).length;
       cases.push(caseResult(currentCase, {
-        respectedKeepRunning, originalToolCancelled: oldLookupCancelled, settlementBeforeReplacement: oldStop >= 0 && replacement > oldStop,
+        respectedKeepRunning, originalToolCancelled: heldLookupCancelled, settlementBeforeReplacement: oldStop >= 0 && replacement > oldStop,
         oneReplacement: replacementRuns === 1, headDecisionSucceeded: headFailures === 0,
         sameBoundSession: firstBinding?.sessionId === (await channel.service.getSession(ownerId, petId))?.sessionId,
       }, { replacementRuns }));
+    }
+    if (input.verifyPriority) {
+      currentCase = 'priority-work';
+      const start = lifecycle.length;
+      const calls = lookupArgs.length;
+      const post = async (body: string) => (await channel.service.postMessage(human, ownerId, { body })).message.messageId;
+      holdLookup = true;
+      const active = await post('查询钴记录，返回核验凭据。');
+      await waitFor(() => !!releaseLookup, timeoutMs, input.signal);
+      const ordinary = await post('之后再查一次，留作核对。');
+      const priority = await post('先做这件，查一份新凭据。');
+      const latest = await post('请优先重新查询钴记录并报告件数。');
+      await waitFor(() => headFailures > 0 || completedEntries.includes(latest), timeoutMs, input.signal);
+      const states = () => lifecycle.slice(start).filter(event => event.state !== 'message')
+        .map(event => [event.state, event.messageId]);
+      const held = [['queued', active], ['running', active], ['queued', ordinary], ['queued', priority], ['queued', latest]];
+      const admittedWhileRunning = isDeepStrictEqual(states(), held);
+      releaseLookup?.();
+      await waitFor(() => headFailures > 0 || dispatchFailed ||
+        lifecycle.slice(start).filter(event => event.state === 'completed').length >= 4, timeoutMs, input.signal);
+      const events = lifecycle.slice(start);
+      cases.push(caseResult(currentCase, {
+        admittedWhileRunning,
+        newestPriorityFirst: isDeepStrictEqual(states(), [
+          ...held, ['completed', active],
+          ...[latest, priority, ordinary].flatMap(id => [['running', id], ['completed', id]]),
+        ]),
+        allLookupsCompleted: lookupArgs.length - calls === 4,
+        noCancellation: !heldLookupCancelled && events.every(event => event.state !== 'interrupted' && event.state !== 'superseded'),
+        sameBoundSession: !!firstBinding && events.every(event => event.sessionId === firstBinding.sessionId),
+        headDecisionSucceeded: headFailures === 0,
+      }, { toolCalls: lookupArgs.length - calls, headFailures }));
     }
   } catch (error) {
     if (!cases.some(result => result.id === currentCase)) cases.push({
@@ -275,6 +314,8 @@ export async function runPetHeadTimelineTrial(input: {
       if (!cases.some(result => result.id === id)) cases.push({ id, status: 'blocked', checks: {}, observations: input.signal?.aborted ? { cancelled: true } : {}, failure: 'prerequisite-failed' });
     }
   } finally {
+    holdLookup = false;
+    releaseLookup?.();
     input.signal?.removeEventListener('abort', cancel);
     let cleanupCompleted = true;
     try { await built?.studio.shutdown(); } catch { cleanupCompleted = false; }
@@ -302,9 +343,12 @@ function wireText(content: unknown): string {
 }
 
 /** Deterministic OpenAI wire fixture, selected by tool schemas and structured domain data. */
-export async function createDeterministicScenarioModel(): Promise<ScenarioModel & { close(): Promise<void> }> {
+export async function createDeterministicScenarioModel(
+  whileRunning: readonly ('ordinary' | 'priority' | 'keep-running' | 'stop-and-replace')[] = [],
+): Promise<ScenarioModel & { close(): Promise<void> }> {
   let sequence = 0;
   let supervisorStep = 0;
+  let busyDecision = 0;
   const server = createServer((request, response) => {
     let body = '';
     request.on('data', chunk => { body += String(chunk); });
@@ -319,13 +363,15 @@ export async function createDeterministicScenarioModel(): Promise<ScenarioModel 
           assert.equal(input.response_format, undefined);
           const stage = headFixtureStage(input);
           const head = JSON.parse(wireText(input.messages.find(message => message.role === 'user')?.content)) as { message: HeadMessage; tasks?: Array<{ messageId?: string; status: string }> };
-          if (stage === 'dispatch' && head.message.body === 'Stop this lookup, then run a fresh cobalt lookup.') {
-            const source = head.tasks?.find(work => work.status === 'running')?.messageId;
+          const source = head.tasks?.find(work => work.status === 'running')?.messageId;
+          const action = stage === 'dispatch' && source ? whileRunning[busyDecision++] : undefined;
+          if (action === 'stop-and-replace') {
             assert.ok(names.includes('pet_head_stop_work') && source);
             toolCall = { name: 'pet_head_stop_work', args: { sourceMessageId: source, thenSubmit: true } };
             supervisorStep = 0; // the cancelled lookup never reaches review_current
           } else toolCall = stage === 'relevance' ? headRouteFixture(true) : {
-            name: 'pet_head_respond', args: { shouldDispatch: head.message.body !== 'Do not stop this lookup.', reply: null },
+            name: 'pet_head_respond', args: { shouldDispatch: action !== 'keep-running', reply: null,
+              ...(action === 'priority' ? { priority: true } : {}) },
           };
         } else if (names.includes('plan_request')) {
           toolCall = { name: 'plan_request', args: { goal: 'Read the synthetic cobalt record and report its units and exact verification receipt.' } };

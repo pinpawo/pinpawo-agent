@@ -68,9 +68,17 @@ test('a rejected Head model request reports failed and blocked cases without hid
 });
 
 test('Channel messages stop and replace through the real Studio Dispatch path', { timeout: 60_000 }, async t => {
-  const model = await createDeterministicScenarioModel();
+  const model = await createDeterministicScenarioModel(['keep-running', 'stop-and-replace']);
   t.after(() => model.close());
   const result = await runPetHeadTimelineTrial({ trial: 1, model, verifyStop: true, timeoutMs: 10000 });
   const stop = result.cases.find(item => item.id === 'stop-and-replace');
   assert.equal(stop?.status, 'passed', JSON.stringify(result));
+});
+
+test('newer Channel priorities run first after active work finishes and preserve earlier work', { timeout: 60_000 }, async t => {
+  const model = await createDeterministicScenarioModel(['ordinary', 'priority', 'priority']);
+  t.after(() => model.close());
+  const result = await runPetHeadTimelineTrial({ trial: 1, model, verifyPriority: true });
+  const priority = result.cases.find(item => item.id === 'priority-work');
+  assert.equal(priority?.status, 'passed', JSON.stringify(result));
 });

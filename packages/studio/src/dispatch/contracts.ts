@@ -59,9 +59,17 @@ export type PetWorkDispatch = {
   session?: { id: string; create?: boolean };
   /** Explicit Host-admitted domain scope, independent of the Agent Session. */
   scope?: PetInvocationScope;
-  /** Trusted Host caller only: interrupt the target, or admit only if it can start without queueing. */
-  delivery?: 'interrupt' | 'idle-only';
+  /** Priority orders pending work only. Interrupt and idle-only have separate admission rules. */
+  delivery?: 'priority' | 'interrupt' | 'idle-only';
 };
+
+export function validateWorkDelivery(
+  delivery: PetWorkDispatch['delivery'], session?: PetWorkDispatch['session'], scope?: PetInvocationScope,
+) {
+  if (delivery === undefined) return;
+  if (delivery !== 'priority' && delivery !== 'interrupt' && delivery !== 'idle-only') throw new Error('Unsupported dispatch delivery.');
+  if (!session?.id || !scope) throw new Error(`${delivery} delivery requires an explicit session and scope.`);
+}
 
 /** Resume an interrupt belonging to an earlier Studio dispatch, never ordinary queued work. */
 export type PetReviewDispatch = {

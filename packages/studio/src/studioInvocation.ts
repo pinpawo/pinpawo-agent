@@ -1,4 +1,5 @@
 import { readPetInvocationContext, type PetInvocationScope } from './dispatch/petInvocationContext';
+import type { PetWorkDispatch } from './dispatch/contracts';
 import { isJsonObject, isJsonValue, parseHumanReviewResponse, type Deliverable, type JsonObject } from '@pinpawo/agent-contracts';
 import type { PetSessionReviewRequest } from 'pinpawo/host-runtime';
 
@@ -22,8 +23,8 @@ export type StudioDispatchRequest = {
   scope?: PetInvocationScope;
   /** Trusted source identity for queue observation only; not Agent execution context. */
   origin?: PetInvocationScope;
-  /** In-process only: interrupt this scoped session or refuse if it cannot start without queueing. */
-  delivery?: 'interrupt' | 'idle-only';
+  /** In-process only. Priority requests the next eligible slot without interrupting work. */
+  delivery?: PetWorkDispatch['delivery'];
 };
 
 /** Only the resident continuation can supply the parent, scope and source. */

@@ -1,31 +1,41 @@
-# Pet Head：停止当前执行并转做（设计草案）
+# Pet Head 的工作优先级与停止（设计草案）
 
 ## 范围
 
-用户仍只在 Channel 里说一句话。Pet Head 判断这句话是只答复、提交工作、只停止当前执行，还是停止当前执行再转做。不让用户或模型操作队列位置，不新增 Studio HTTP 路由，不更改独立 Host/TUI 的行为。
+用户在 Channel 里说「先做这件」时，Pet Head 根据语义判断要优先提交的工作。当前执行继续，下一次可以执行时先做这件，原先排队的工作仍会执行。只有用户明确要求停止时，才走停止或停后转做流程。用户和模型无需指定队列位置。Studio HTTP 路由和独立 Host/TUI 的行为保持不变。
 
 ## 责任分界
 
-1. **Pet Head** 结合上下文判断消息指向和用户意图，用现有 Function Calling 表达是否停止、是否转做。普通追加、追问、汇报进度不隐式停止。目标取自判断时观察到的执行，模型不传 Dispatch ID 或 Session ID。
-2. **Channel** 提供已提交的消息、发送者和 Pet 的 Session 绑定，按现有规则核对发送者和 Pet 的成员身份、客户端有效性及绑定。无需发送者是原任务发起人。仅在转做时用原消息、引用和附件构建新输入，保留用户原话。
-3. **Studio 协调器** 核对 Pet、Channel scope、绑定 Session 和活跃 Dispatch ID，将观察到的工作对应到确切的 Host 请求。协调停止、清理该 Pet 的待处理指令，并在 Host 确认中断后通过普通 Dispatch 入口提交转做。目标失效时不改停其他执行，也不提交替代工作。
-4. **Host** 负责按 Session 和请求身份中断正在运行的执行，确认并返回终态。审批的校验、恢复与结算仍由 Host 处理。等待审批时没有正在运行的执行，停止指令不会同意、拒绝或重放审批。
+1. **Pet Head** 用 `pet_head_respond` 决定答复和派发。提交时，`priority: true` 表达用户明确要求先做，省略或为假时普通追加。停止单独使用 `pet_head_stop_work`。模型不传 Dispatch ID 或 Session ID。@、回复和引用只提供语境，不决定优先级或停止。
+2. **Channel** 从已提交的原消息、引用和附件构建工作输入。首次注册 Session 仍要求空闲。对已绑定 Session 的优先指令和停止指令，Channel 核对人类发送者的成员身份、客户端有效性、Pet 成员身份及绑定。其他 Pet 的消息只能普通提交。
+3. **Studio 协调器** 决定该 Pet 待处理输入的顺序。只有停止时才核对观察到的活跃 Dispatch、Channel scope 和绑定 Session，定位确切的 Host 请求。
+4. **Host** 持有唯一执行槽和队列，按不透明 token 排序，逐项检查可执行性。审批校验、恢复、中断与结算仍由 Host 处理。等待审批的 Session 不能靠优先或停止指令绕过审批。
 
-## 正式 Channel 与协调器边界
+## 工作顺序
+
+- [Studio 队列](../../../packages/studio/src/dispatch/dispatchQueue.ts)把进程内 `delivery: 'priority'` 的工作插在该 Pet 第一项待处理 Studio 输入前。连续指定优先时，最后接纳的优先工作在前。普通输入按接纳顺序追加。已有条目保留原身份和相对顺序。
+- [Host 协调器](../../../services/host/src/host/residentPetCoordinator.ts)在异步检查期间遇到插队会重新按当前顺序选择。优先项尚不可执行时保留它，后续可执行项仍可运行。已选定的工作、原生会话和其他 Pet 不受影响。
+- 每次只提交当前消息。无需重建旧输入、等待时间窗口或合并消息。输入累积留给 #1163。
+
+## 显式停止与转做
 
 - Studio Resident Dispatch 的进程内 `kind: "stop"` 接受观察到的 Dispatch、Session 和 scope，可带一份转做请求。普通启动和审批恢复后正在运行的执行共用同一停止入口。恢复后以本次执行的身份为准，不能用先前等待审批的 Dispatch 代替。外部 wire 不接受这组控制字段。
 - 明确的停止指令优先于待处理输入。接纳停止时，使该 Pet 已排队但未执行的 Studio 输入失效；不删 Channel 消息，不动其他 Pet 或 Host 会话指令。只有原执行经 Host 确认结算为 `interrupted`，才用普通 Dispatch 接纳转做；结算成审批等待、失败或不可确认时，不接纳替代工作。只停不提交新的工作。
 - 对于人类消息，Pet Head 在已绑定的 Channel Session 有正在运行的工作时提供停止工具。公开源消息可帮助模型判断目标；若模型给出源消息 ID，须与观察到的来源一致。Scheduler 或 Trigger 发起的工作即使没有公开源消息也可以停止。
-- 停止不要求 @、显式回复或只有一个 Pet 正在工作。同一条消息不重复执行停止。多 Pet 输入收集与等待由 #1163 单独跟踪。
+- 停止不要求 @、显式回复或只有一个 Pet 正在工作。同一条消息不重复执行停止。
 
 ## 验收
 
+- [确定性 Channel 场景](../../../tests/studio-e2e/src/scenarios/petHeadTimeline.test.ts)中，A 执行时依次提交普通 B、优先 C 和优先 D。全部可执行时，A 正常完成，随后依次执行 D、C、B，各执行一次，无中断和作废。
+- [调度测试](../../../services/host/src/host/residentPetCoordinator.test.ts)覆盖旧项正在检查可执行性时到达的新优先项。[Resident 测试](../../../packages/studio/src/dispatch/residentPetIncomingInput.test.ts)覆盖原生会话、其他来源和待审批的优先项。
 - 同一 Channel 一条「停下这个，改做另一件事」：原 Dispatch 收到一次停止，Host 确认结算后才启动新 Dispatch；原消息和附件仍走现有入口。
 - 判断过程里原执行已结束、换了执行或 Session：不误杀，不自动重试，不静默新增工作。
 - 只是追问、补充或追加：不发停止请求。只停止：不发新任务。
 - 其他 Channel、非人类自动消息和待审批暂停点不触发停止并转做。审批恢复后，停止只作用于本次运行的请求。过期的控制指令保留待处理工作。
 
 ## Eval
+
+确定性场景用脚本指定模型工具调用，验证从 Channel 到 Host 的实际执行顺序。以下两项候选评测关注停止和转做，未单独评分普通与优先派发的语义区分。
 
 - 在 Mac mini 用真实模型运行候选决策：
   `npm -w @pinpawo-tests/studio-e2e run eval:head-stop -- --live <profile> <new-output.json>`。

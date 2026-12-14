@@ -5,7 +5,7 @@
 ![Channel Timeline、Pet Head、Dispatch 和 Agent Session 的关系](assets/pet-head-mechanism.svg)
 
 - **Channel Timeline → EventBus → Head。** Head 跟随 Pet 实例，订阅自己的 Channel。离线不补投，自己的消息和其他 Head 的自动回复不触发新判断。
-- **Head → Studio Dispatch → Host Dispatch Coordinator。** Head 只判断是否提交明确请求的工作，包括继续或修改。Channel 校验成员和绑定，交付原消息、附件和一层明确引用。Coordinator 负责接纳、FIFO 和 Stop 等待；Head 不复制队列规则。
+- **Head → Studio Dispatch → Host Dispatch Coordinator。** Head 判断用户要普通提交、优先做、停止或停后转做。Channel 校验成员和绑定，交付原消息、附件和一层明确引用。Studio 决定[工作优先级与停止](pet-head-stop-then-work.md)，Host 按可执行性接纳并确认中断。
 - **Dispatch Coordinator → `readExecution` → Head。** 协调器提供本 Pet、当前 Channel 和绑定 Session 的执行事实。Head 不另行订阅派发生命周期，也不在 Dispatch 中读取 Agent Session。
 
 ## 2. 两阶段
@@ -37,10 +37,13 @@ sequenceDiagram
         S-->>H: 快照状态及可选的已记录 Plan
         H->>M: 本次 Graph 的上下文 + 一次快照结果
     end
-    M-->>H: respond(shouldDispatch, reply)
-    opt 用户明确请求执行
-        H->>D: 经 Channel 提交原消息
-        D-->>H: 接纳或异常；Stop 期间静默等待
+    M-->>H: respond(shouldDispatch, priority, reply) 或 stop_work(thenSubmit)
+    alt 用户要求停止当前工作
+        H->>D: 经 Channel 提交观察到的停止目标和可选转做请求
+        D-->>H: 确认中断后才提交转做，返回处理结果
+    else 用户请求执行工作
+        H->>D: 经 Channel 普通或优先提交原消息
+        D-->>H: 接纳或异常，Stop 期间静默等待
     end
     opt 有回复或派发异常
         H->>C: 回复原消息；异常不抹掉已有状态答复
@@ -53,7 +56,9 @@ sequenceDiagram
 | --- | --- |
 | 「A 做到哪了？」 | 只按事实回答。A 排队不说成在跑，已完成不读取新任务的 Plan。 |
 | 「A 到哪了？另外做 B。」 | 同一个响应工具完成回复和提交；不要求把每个指代绑定到独立任务。B 未接纳时不声称已排队。 |
-| 「如果 A 没做完就换 B。」 | 不是普通独立派发；不把未知当失败，本次不接入 Stop 或替换工具。 |
+| 「先做这件。」 | 明确要求优先时，当前工作继续，新工作在下一次可执行时优先，旧输入保留。 |
+| 「停下 A，改做 B。」 | 停止观察到的 A，清理该 Pet 待处理的 Studio 输入，确认中断后再提交 B。 |
+| 「如果 A 没做完就换 B。」 | 条件未确认时，不停止或提交替代工作。 |
 | 「你是分析员吗？」 | 直接回复，不因当前有工作而被替换为进度。 |
 
-每条消息调用一次不持久化的 Head Graph。正式提及作为输入直接进入第二阶段；否则第一阶段的 `pet_head_ignore` 结束流程，`pet_head_handle_message` 通过 LangGraph 跳到第二阶段。第二阶段的 `pet_head_read_session` 和 `pet_head_respond` 分别读取与处理，由 LangGraph 执行工具。两个阶段统一使用 Function Calling，不回退到 JSON mode。系统规则和角色前置；Channel 历史保留最近十条和显式引用。不加模型重判、额外回复生成或队列控制。首次 Session 注册仍由 Host 的 idle-only 规则接纳。
+每条消息调用一次不持久化的 Head Graph。正式提及直接进入第二阶段。否则第一阶段的 `pet_head_ignore` 结束流程，`pet_head_handle_message` 通过 LangGraph 跳到第二阶段。第二阶段可用 `pet_head_read_session` 补充进度，再用 `pet_head_respond` 处理消息。仅当人类发送消息且绑定 Session 有活跃执行时，才提供 `pet_head_stop_work`。两个阶段统一使用 Function Calling。Channel 历史保留最近十条和显式引用。首次 Session 注册仍由 Host 的 idle-only 规则接纳。

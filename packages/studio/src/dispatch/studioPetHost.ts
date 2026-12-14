@@ -9,7 +9,7 @@ import { copyPetInvocationScope, withoutPetInvocationContext, type PetInvocation
 import { attributeReviewDispatch, observeDispatch } from './dispatchContinuation';
 import { DispatchQueue, matchesTarget } from './dispatchQueue';
 import { DispatchExecutionProjection } from './dispatchExecution';
-import { PetDispatchRefusedError, type PetDispatchLifecycleEvent, type PetWorkDispatch, type PetStopDispatch, type ResidentPet } from './contracts';
+import { PetDispatchRefusedError, validateWorkDelivery, type PetDispatchLifecycleEvent, type PetWorkDispatch, type PetStopDispatch, type ResidentPet } from './contracts';
 
 export type StudioPetOptions = Omit<CreateResidentPetRuntimeOptions, 'hooks'> & {
   resolveInvocationContext?: (target: Readonly<{
@@ -85,12 +85,7 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
     if (replacement && (delivery !== undefined || !suppliedSession?.id || !suppliedScope)) {
       throw new Error('Supersede requires an explicit session and scope, without a delivery mode.');
     }
-    if (delivery !== undefined && delivery !== 'interrupt' && delivery !== 'idle-only') throw new Error('Unsupported dispatch delivery.');
-    if (delivery && (!suppliedSession?.id || !suppliedScope)) {
-      throw new Error(delivery === 'interrupt'
-        ? 'Interrupt delivery requires an explicit session and scope.'
-        : 'Idle-only delivery requires an explicit session and scope.');
-    }
+    validateWorkDelivery(delivery, suppliedSession, suppliedScope);
     const dispatchId = suppliedDispatchId?.trim() || randomUUID();
     queue.assertAvailable(dispatchId);
     const scope = suppliedScope ? copyPetInvocationScope(suppliedScope) : undefined;
@@ -145,7 +140,9 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
       // Read failures propagate: the Coordinator keeps this work queued.
       return !work.exists(target.id) || await isTargetReady();
     } : undefined;
-    queue.submit(observation, { run, ready, stop, confirmStop, onSuperseded }, replacement?.pendingDispatchIds);
+    queue.submit(observation, { run, ready, stop, confirmStop, onSuperseded }, {
+      priority: delivery === 'priority', replacement: replacement?.pendingDispatchIds,
+    });
     onAdmitted();
     if (replacement?.stopDispatchId !== undefined) {
       const requested = queue.stop(replacement.stopDispatchId, { sessionId: target!.id, scope: scope! });

@@ -73,12 +73,16 @@ export class DispatchQueue {
     return this.gate.stopRequest(sessionId, requestId, discard, signal);
   }
 
-  submit(entry: PetDispatchQueueEntry, work: Work, replacement?: readonly string[]) {
+  submit(entry: PetDispatchQueueEntry, work: Work, { priority, replacement }: {
+    priority?: boolean; replacement?: readonly string[];
+  } = {}) {
     const token = {};
     if (!replacement) {
       this.claim(entry, token);
       const { run, ready, ...controls } = work;
-      this.gate.submitWork(run, ready, { ...controls, token });
+      // The latest explicit choice goes before this Pet's pending Studio inputs, including prior choices.
+      const beforeToken = priority ? this.gate.getQueueSnapshot().entries?.find(key => this.entries.has(key)) : undefined;
+      this.gate.submitWork(run, ready, { ...controls, token, beforeToken });
       return;
     }
     const ids = new Set(replacement);

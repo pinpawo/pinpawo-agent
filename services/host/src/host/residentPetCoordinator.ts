@@ -43,7 +43,8 @@ export class ResidentPetCoordinator {
   private stopping: { entry?: QueuedOperation; release: AbortController; waiters: number; confirmed?: boolean } | undefined;
   /** Admission/refresh changes observed while an asynchronous scan owns the slot. */
   private schedulingVersion = 0;
-  private preferredWork: QueuedOperation | undefined;
+  /** Only changes that can put another candidate ahead invalidate a pending readiness read. */
+  private orderVersion = 0;
 
   constructor(options: ResidentPetCoordinatorOptions) {
     this.state = options.initialState ?? 'open';
@@ -86,9 +87,14 @@ export class ResidentPetCoordinator {
 
   prioritize(token: object): boolean {
     if (this.stopping || this.closing) return false;
-    const matching = this.workQueue.find(entry => entry.token === token);
-    if (!matching) return false;
-    this.preferredWork = matching;
+    const index = this.workQueue.findIndex(entry => entry.token === token);
+    if (index < 0) return false;
+    if (index > 0) {
+      this.workQueue.unshift(...this.workQueue.splice(index, 1));
+      this.orderVersion++;
+      this.schedulingVersion++;
+      this.publishQueueSnapshot();
+    }
     return true;
   }
 
@@ -190,10 +196,20 @@ export class ResidentPetCoordinator {
     return !this.closing && this.activeEntry?.run === operation;
   }
 
-  submitWork(operation: () => Promise<void>, ready?: () => Promise<boolean>, controls?: Omit<QueuedOperation, 'kind' | 'run' | 'ready'>): void {
+  submitWork(
+    operation: () => Promise<void>,
+    ready?: () => Promise<boolean>,
+    { beforeToken, ...controls }: Omit<QueuedOperation, 'kind' | 'run' | 'ready'> & { beforeToken?: object } = {},
+  ): void {
     this.assertWorkWritable();
     this.schedulingVersion++;
-    this.workQueue.push({ kind: 'work', run: operation, ready, ...controls });
+    const entry: QueuedOperation = { kind: 'work', run: operation, ready, ...controls };
+    const index = beforeToken ? this.workQueue.findIndex(item => item.token === beforeToken) : -1;
+    if (index < 0) this.workQueue.push(entry);
+    else {
+      this.workQueue.splice(index, 0, entry);
+      this.orderVersion++;
+    }
     this.publishQueueSnapshot();
     this.drain();
     // A pending review can be resolved through a reconnect or another
@@ -252,7 +268,6 @@ export class ResidentPetCoordinator {
         const tokens = new Set(discardPending);
         const removed = this.workQueue.filter(item => item.token && tokens.has(item.token));
         for (const item of removed) this.workQueue.splice(this.workQueue.indexOf(item), 1);
-        if (this.preferredWork && removed.includes(this.preferredWork)) this.preferredWork = undefined;
         if (removed.length) {
           this.schedulingVersion++;
           for (const item of removed) {
@@ -278,7 +293,6 @@ export class ResidentPetCoordinator {
       throw new Error('Pending work changed before replacement.');
     }
     for (const item of removed) this.workQueue.splice(this.workQueue.indexOf(item), 1);
-    if (this.preferredWork && removed.includes(this.preferredWork)) this.preferredWork = undefined;
     this.workQueue.push({ ...entry, kind: 'work' });
     this.schedulingVersion++;
     for (const item of removed) item.onSuperseded?.();
@@ -422,11 +436,9 @@ export class ResidentPetCoordinator {
       let ran = false;
       let blocked = false;
       const active = Promise.resolve().then(async () => {
-        const candidates = [...this.workQueue];
-        const preferred = this.preferredWork && candidates.indexOf(this.preferredWork);
-        if (preferred !== undefined && preferred > 0) candidates.unshift(...candidates.splice(preferred, 1));
-        for (const candidate of candidates) {
-          if (this.closing || this.conversations > 0) return;
+        const orderVersion = this.orderVersion;
+        for (const candidate of [...this.workQueue]) {
+          if (this.closing || this.conversations > 0 || orderVersion !== this.orderVersion) return;
           let ready: boolean;
           try { ready = candidate.ready ? await candidate.ready() : (await this.readNextSettledState()) === 'open'; }
           catch (error) {
@@ -437,13 +449,13 @@ export class ResidentPetCoordinator {
             this.logError('[resident-pet] failed to read work readiness:', error);
             continue;
           }
-          if (this.closing || this.conversations > 0) return;
+          // Readiness doesn't reserve the candidate. A new order triggers a fresh scan in finally.
+          if (this.closing || this.conversations > 0 || orderVersion !== this.orderVersion) return;
           if (!ready) continue;
           // A concurrent supersede can invalidate a candidate during readiness.
           const index = this.workQueue.indexOf(candidate);
           if (index < 0) continue;
           this.workQueue.splice(index, 1);
-          if (this.preferredWork === candidate) this.preferredWork = undefined;
           ran = true;
           this.activeOperation = candidate.kind;
           this.activeEntry = candidate;
@@ -461,10 +473,8 @@ export class ResidentPetCoordinator {
       });
       return;
     }
-    const index = this.preferredWork ? this.workQueue.indexOf(this.preferredWork) : -1;
-    const entry = this.state === 'open' ? this.workQueue.splice(index < 0 ? 0 : index, 1)[0] : undefined;
+    const entry = this.state === 'open' ? this.workQueue.shift() : undefined;
     if (!entry) return;
-    if (this.preferredWork === entry) this.preferredWork = undefined;
     this.startWork(entry);
   }
 

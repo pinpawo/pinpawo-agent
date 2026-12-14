@@ -93,6 +93,19 @@ test('messages retain references and mentions without dispatching a Pet', async 
     type: 'channel_message', version: 1, message: mentioned.message, referencedMessage: original.message,
   });
   assert.deepEqual(request.attachments, [current[0], ...original.message.deliverables!]);
+
+  const priority = (await plugin.sendMessage(channelId, {
+    body: 'Check this one first.', replyTo: original.message.messageId, deliverables: current,
+  }, owner)).message;
+  await assert.rejects(plugin.head.dispatch(channelId, 'writer', priority.messageId, signal, 'stale', true), ChannelAccessError);
+  await assert.rejects(plugin.head.dispatch(channelId, 'writer', original.message.messageId, signal, 'writer-session', true), ChannelAccessError);
+  await plugin.head.dispatch(channelId, 'writer', priority.messageId, signal, 'writer-session', true);
+  assert.equal(dispatched.length, 2);
+  assert.equal(dispatched[1]!.delivery, 'priority');
+  assert.deepEqual(dispatched[1]!.attachments, request.attachments);
+  assert.deepEqual(JSON.parse(dispatched[1]!.request.split('\n').slice(1, -1).join('\n')), {
+    type: 'channel_message', version: 1, message: priority, referencedMessage: original.message,
+  });
 });
 
 test('a Pet works in a Channel only while its run there is running, and context reads say so', async (t) => {
@@ -338,6 +351,7 @@ test('Head can select a stop target without an @mention or reply while multiple 
     deliverables: [{ uri: 'artifact://workspace/replacement.txt', title: 'Replacement' }],
   }, human)).message;
   revoked = true;
+  await assert.rejects(plugin.head.dispatch(channelId, 'red', selected.messageId, signal, targets[0]!.sessionId, true), /no longer active/);
   await assert.rejects(plugin.head.stop(channelId, 'red', selected.messageId, targets[0]!, true, signal), /no longer active/);
   revoked = false;
   assert.equal(dispatched.length, 0);

@@ -32,7 +32,7 @@ export type HeadContext = {
 };
 class HeadResponseFailure extends Error {}
 
-export type HeadResponse = { shouldDispatch: boolean; reply: string | null };
+export type HeadResponse = { shouldDispatch: boolean; priority?: boolean; reply: string | null };
 export type HeadInput = { pet: StudioPetRegistration; description?: string; message: HeadMessage; context: HeadContext; addressed?: boolean };
 export type HeadStopIntent = { sourceMessageId?: string; thenSubmit: boolean };
 export type HeadStopTarget = { sessionId: string; dispatchId: string; sourceMessageId?: string };
@@ -82,7 +82,7 @@ export type PetHeadChannel = {
   subscribe(handler: (message: HeadMessage) => Promise<void>): () => void;
   readContext(petId: string, before: number, replyTo?: string): Promise<HeadContext>;
   reply(petId: string, messageId: string, body: string, signal: AbortSignal, options?: HeadReplyOptions): Promise<unknown>;
-  dispatch(petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string): Promise<unknown>;
+  dispatch(petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string, priority?: boolean): Promise<unknown>;
   stop?(petId: string, messageId: string, target: HeadStopTarget, thenSubmit: boolean, signal: AbortSignal): Promise<void>;
   readBoundSessionId?(petId: string): Promise<string | undefined>;
   readMessage?(petId: string, messageId: string): Promise<HeadMessage | undefined>;
@@ -91,7 +91,7 @@ export type PetHeadChannel = {
 export type PetHeadChannelOperations = {
   readContext(channelId: string, petId: string, before: number, replyTo?: string): Promise<HeadContext>;
   reply(channelId: string, petId: string, messageId: string, body: string, signal: AbortSignal, options?: HeadReplyOptions): Promise<unknown>;
-  dispatch(channelId: string, petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string): Promise<unknown>;
+  dispatch(channelId: string, petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string, priority?: boolean): Promise<unknown>;
   stop?(channelId: string, petId: string, messageId: string, target: HeadStopTarget, thenSubmit: boolean, signal: AbortSignal): Promise<void>;
   readBoundSessionId?(channelId: string, petId: string): Promise<string | undefined>;
   readMessage?(channelId: string, petId: string, messageId: string): Promise<HeadMessage | undefined>;
@@ -273,8 +273,7 @@ export function createPetHead(options: {
     let dispatchFailure: string | undefined;
     if (response.shouldDispatch) {
       try {
-        if (boundSessionId) await options.channel.dispatch(options.pet.petId, message.messageId, signal, boundSessionId);
-        else await options.channel.dispatch(options.pet.petId, message.messageId, signal);
+        await options.channel.dispatch(options.pet.petId, message.messageId, signal, boundSessionId, !peer && response.priority);
       } catch (error) {
         dispatchFailure = error instanceof Error && error.name === 'TimeoutError' ? 'dispatch timed out' : 'dispatch';
       }

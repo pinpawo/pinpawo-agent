@@ -62,7 +62,7 @@ workspace、session、路径、URI 或覆盖目标；Host 使用 `studio-uploads
 
 使用现有 Studio Bearer，直接转发 `context.listDispatchQueues()` 的只读全局投影。
 队列来自原 resident Coordinator，不在 HTTP 保存或估算。条目只含 dispatch 身份、
-入队时间与已有 session/scope 关联，不含请求正文或模型内容。缺少观察 port 时返回
+接纳时间与已有 session/scope 关联，不含请求正文或模型内容。缺少观察 port 时返回
 `503`，不制造空闲或空队列；不支持通过这个接口修改队列。
 
 ### `/pet-sessions/*`（#923）
@@ -107,7 +107,7 @@ receipt 本身就没有 completion，HTTP 连接也不是 cancellation owner。
 调用方如需观察完整 Agent execution（消息、工具、review 或结果），应连接目标 Pet 的
 Agent Session event stream。Studio event bus 转发与 receipt 关联的 dispatch lifecycle，
 可含本轮请求、公开 reply 和 waiting 投影，仍不等于完整 Agent stream 或执行控制。
-Console 可显示 queued/running/failed 并发起新的 retry dispatch；Console 只重试自己经 HTTP 直接发起的普通派发，Plugin-owned dispatch 由来源 Plugin
+Console 区分已接纳、执行中、已被替换和失败等事实，失败时可发起新的 retry dispatch；Console 只重试自己经 HTTP 直接发起的普通派发，Plugin-owned dispatch 由来源 Plugin
 处理。它不能替代 Agent Session，也不能从 receipt 推导 Plugin 领域状态。
 
 ### `GET /events`

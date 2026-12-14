@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendDispatchRecord, dispatchRecordFromEvent, markObservationLost, type DispatchRecord } from '../src/dispatchActivity';
+import { appendDispatchRecord, dispatchLabel, dispatchRecordFromEvent, markObservationLost, type DispatchRecord } from '../src/dispatchActivity';
 import { observeStudioEvents } from '../src/studioEvents';
 
 function record(state: DispatchRecord['state']): DispatchRecord {
@@ -16,6 +16,27 @@ test('a late HTTP receipt does not regress running or completed lifecycle', () =
     assert.equal(merged?.source, 'lifecycle');
     assert.equal(merged?.producer, 'http');
   }
+});
+
+test('supersession ends the input even across disconnects and delayed receipts or lifecycle events', () => {
+  const read = (type: string, source = 'resident-pet') => {
+    const event = dispatchRecordFromEvent({ source, type, occurredAt: 'now', payload: {
+      invocationId: 'old', petId: 'wiki', request: 'Check sources', scope: { namespace: 'channel', id: 'team' },
+      ...(source === 'studio' ? { producer: 'channel' } : {}),
+    } });
+    assert.ok(event);
+    return event;
+  };
+  const initial = read('dispatch.queued');
+  const end = read('dispatch.superseded');
+  const receipt = read('dispatch.accepted', 'studio');
+  let records = markObservationLost(appendDispatchRecord([initial], end));
+  records = appendDispatchRecord(appendDispatchRecord(records, receipt), initial);
+  assert.deepEqual(records, [{ ...end, producer: 'channel' }]);
+  assert.equal(records[0]?.state, 'superseded');
+  assert.equal(records[0]?.observationLost, false);
+  assert.equal(dispatchLabel(end.state), 'input superseded');
+  assert.equal(dispatchLabel(initial.state), 'input accepted');
 });
 
 test('reconnection keeps terminal facts and leaves active observations unknown until new lifecycle', () => {

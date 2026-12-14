@@ -61,7 +61,7 @@ both reserve Console port 5199 and refuse to replace an existing listener.
 
 The functional suite covers explicit Pet selection, member add/remove, default Reply
 without manual recipient selection, changed/cleared and human recipients, same-session
-continuation, participant loops, global cross-Channel queues, duplicate submission,
+continuation, participant loops, local-only Pet activity, duplicate submission,
 reconnect and restart. The session suite opens Pet sessions from the member list and
 from a Pet's message and answers a review there.
 The layout suite covers duplicate/removed authors, long Markdown/code,

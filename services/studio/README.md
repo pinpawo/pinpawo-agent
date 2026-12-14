@@ -167,7 +167,7 @@ owner Channel; reuse its definition with a new `petId` for another Channel.
 
 Close is temporary; Reopen restores the same identity, owner, sessions and
 credentials. Remove is permanent and never permits id reuse. After explicit
-consent to stop current work and cancel unstarted queued tasks, use:
+consent to stop current work and cancel inputs that have not started, use:
 
 ```sh
 pinpawo-studio pets close executor --confirm-stop

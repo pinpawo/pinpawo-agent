@@ -100,13 +100,13 @@ CREATE TABLE channel_sessions (                   -- 保留：Channel 里的某�
 ## Pet 在 Channel 里
 
 - **Pet 的消息就是普通消息。** Channel 校验 resident 的 Channel scope、绑定 session 和成员身份后，将公开最终回复写入 `channel_messages`，作者为 `pet:<id>`，Agent Session 消息 id 作为 `external_ref` 去重。Human 与 Pet Instance 是对等生产者，保存后发布相同的实时消息事件；工具调用和私有过程不写入 Timeline。
-- **@ 只记录寻址。** 当前成员的 mentions 和同 Channel 的 `replyTo` 随消息保存；Channel 不决定回应或 dispatch。每个在线 Pet Instance 的 Head 独立判断是否忽略、直接回复或请求 Host dispatch；@ 本身不保证启动。
-- **过程不存，成员也不看过程。** Pet 的 operation（工具执行等）、subagent 消息和运行状态（排队、运行、等待审批、失败）
+- **@ 只记录寻址。** 当前成员的 mentions 和同 Channel 的 `replyTo` 随消息保存；Channel 不决定回应或 dispatch。每个在线 Pet Instance 的 Head 独立判断是否回复、提交输入或请求停止当前执行；@ 本身不保证启动。
+- **过程不存，成员也不看过程。** Pet 的 operation（工具执行等）、subagent 消息和执行状态（运行、等待审批、失败）
   不写进 Channel，Channel 成员只能看到主对话的公开消息（和下面的"正在输入"）。持本机 token 的人仍可通过 `channel_sessions` 找到 session，
   用 `PetSessionView` 读取 Session 快照、历史和事件，通过 `POST /dispatch` 提交 `kind: "review"` 审批。
   这属于全局 Studio API，不是 Channel 成员权限。
 - **正在输入是在场状态，不是过程。** Pet 在本 Channel 的 run 处于 running 时，所有成员都能看到它"正在输入"；
-  排队、等待审批、结束都不算。Channel 从 Host 的 dispatch 生命周期（`scope:{namespace:'channel'}`）在内存里维护这一状态，
+  尚未开始、等待审批、结束都不算。Channel 从 Host 的 dispatch 生命周期（`scope:{namespace:'channel'}`）在内存里维护这一状态，
   不落库、不写进时间线；`GET /channels/context` 返回 `working: [{participantId, since}]`（只含当前成员），
   变化时发布 `channel.working {channelId, participantId, working}`。Host 重启时 run 本来也会结束，内存从空开始即可。
   `channel_read_context`（Pet 视角）不带这一项。

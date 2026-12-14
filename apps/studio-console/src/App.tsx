@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { appendDispatchRecord, dispatchRecordFromEvent, markObservationLost, type DispatchRecord } from './dispatchActivity';
+import { appendDispatchRecord, dispatchLabel, dispatchRecordFromEvent, markObservationLost, type DispatchRecord } from './dispatchActivity';
 import { observeStudioEvents } from './studioEvents';
 import { ChannelPanel } from './ChannelPanel';
 import { KnowledgeDocument } from './KnowledgeDocument';
@@ -730,9 +730,9 @@ export function App() {
           <div className="drawer-activity">
             <div className="section-title"><span>Recent activity</span><b>{dispatches.length}</b></div>
             {dispatches.length > 0 ? dispatches.slice(-6).reverse().map((dispatch) => <div className="dispatch-activity" key={dispatch.invocationId}>
-              <em className={dispatch.observationLost ? 'unknown' : dispatch.state}>{dispatch.observationLost ? 'status unknown' : dispatch.state === 'completed' ? 'invocation ended' : dispatch.state}</em>
+              <em className={dispatch.observationLost ? 'unknown' : dispatch.state}>{dispatch.observationLost ? 'status unknown' : dispatchLabel(dispatch.state)}</em>
               <strong>{dispatch.request}</strong>
-              {dispatch.observationLost && <small>Observation interrupted. Last seen: {dispatch.state}. Check this Pet’s session for its current state.</small>}
+              {dispatch.observationLost && <small>Observation interrupted. Last seen: {dispatchLabel(dispatch.state)}. Check this Pet’s session for its current state.</small>}
               {!dispatch.observationLost && dispatch.state === 'completed' && <small>Check the Pet session for its reply and verify the requested outcome.</small>}
               {!dispatch.observationLost && dispatch.state === 'waiting' && <small>Interaction needed. Use the Pet TUI connection command from the Host startup output with Pet {dispatch.petId}. Review details and approval are available there.</small>}
               <span>{dispatch.petId}{dispatch.error ? ` · ${dispatch.error}` : ''}{dispatch.state === 'failed' && canRetryDispatch(dispatch) && <button className="inline-action" disabled={connectionState !== 'connected' || retryingInvocationId === dispatch.invocationId} onClick={() => retryDispatch(dispatch)} type="button">retry</button>}</span>

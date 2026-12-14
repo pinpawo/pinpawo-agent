@@ -2,8 +2,8 @@
 
 Status: implemented opt-in audit. Queue facts come from resident runtime through
 `Studio.listDispatchQueues()`; the [Studio API](../reference/api/studio.md#global-dispatch-observation)
-defines the snapshot. This audit is separate from Channel's immediate queue UI
-and deferred automatic send acknowledgement.
+defines the snapshot. The default template enables this operational check.
+Channel shows Pet activity without listing unstarted inputs.
 
 Scheduler owns when to audit; Notice owns durable notification projection.
 Neither schedules recovery work, retries dispatch, unblocks a Pet or changes gate state.
@@ -40,7 +40,7 @@ Notice delivery is selected independently:
   "options": {
     "rules": [{
       "noticeId": "dispatch-queues-attention",
-      "title": "Dispatch queues need attention",
+      "title": "Pet activity needs attention",
       "level": "warning",
       "source": {
         "kind": "studio_event",

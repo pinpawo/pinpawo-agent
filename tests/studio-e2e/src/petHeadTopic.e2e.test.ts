@@ -37,13 +37,14 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
   const startA = 'Start work A.';
   const direct = '[@alpha](participant:pet:alpha) Are you the analyst?';
   const progress = '[@alpha](participant:pet:alpha) How is A going?';
-  const mixed = '[@alpha](participant:pet:alpha) How is A going? If A has failed, switch to B.';
+  const mixed = '[@alpha](participant:pet:alpha) How is A going? If A has failed, investigate B.';
   const becameBusy = '[@alpha](participant:pet:alpha) Start independent work while the slot changes.';
   const alreadyBusy = '[@alpha](participant:pet:alpha) How did A go? Also verify the inventory file.';
   const expires = '[@alpha](participant:pet:alpha) How is A going? Also start a new task whose admission will time out.';
-  const afterStop = '[@alpha](participant:pet:alpha) Start independent work after Stop.';
+  const afterStop = '[@alpha](participant:pet:alpha) Run a separate inventory check.';
   const independent = [becameBusy, alreadyBusy, expires, afterStop];
   let duringDecision: (() => void) | undefined;
+  const endedReply = 'The execution for A ended.';
   const finalA = 'This is A’s official result.';
   const canonicalDecisions: HeadDispatchInput[] = [];
   const invalid = '[@alpha](participant:pet:alpha) Invalid Head decision.';
@@ -68,7 +69,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
           invoke: async (messages: Messages, { signal }: { signal: AbortSignal }) => {
             const input = JSON.parse(messages[1]![1]) as HeadDispatchInput;
             const { pet, message, addressed } = input;
-            const canStop = message.author.kind === 'human' && input.tasks?.some(task => task.status === 'running');
+            const canStop = message.author.kind === 'human' && !!input.activeExecution;
             assert.deepEqual(names, relevance ? ['pet_head_ignore', 'pet_head_handle_message']
               : [...(canRead ? ['pet_head_read_session'] : []), 'pet_head_respond', ...(canStop ? ['pet_head_stop_work'] : [])]);
             if (canRead && [progress, mixed, expires].includes(message.body)) {
@@ -81,9 +82,11 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
             if (message.body === held) { heldSignal = signal; await holdJudgment; }
             if (!relevance && message.body === becameBusy) duringDecision?.();
             const dispatch = [startA, held, ...independent].includes(message.body);
-            const state = input.tasks?.find(task => task.messageId === (message.replyTo ?? input.activeSource?.messageId))?.status;
-            const statusReply = state === 'running' ? 'A is still running.' : state === 'completed' ? 'A completed.' :
-              state === 'queued' ? 'A is queued.' : 'I cannot verify the current status.';
+            const source = message.replyTo ?? input.activeSource?.messageId;
+            const statusReply = source && input.activeExecution?.messageId === source ? 'A is still running.'
+              : input.recent?.some(item => item.messageId === source && item.status === 'completed') ? endedReply
+              : input.pendingInputs?.some(item => item.messageId === source) ? 'This input has not started and can be replaced.'
+              : 'I cannot verify the current status.';
             const reply = message.body === direct ? 'Yes, I am.' :
               [progress, mixed, expires, alreadyBusy].includes(message.body) ? statusReply :
               message.body === held ? 'This reply is too late.' : independent.includes(message.body) ? 'I see the request.' : '';
@@ -260,7 +263,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     assert.equal(a.delivery, 'idle-only', 'first binding still uses its original admission policy');
     assert.equal(a.origin?.id, sourceA.messageId);
     assert.ok(a.dispatchId && a.session && a.scope && a.origin);
-    activeDispatch = { dispatchId: a.dispatchId, sessionId: a.session.id, scope: a.scope, origin: a.origin, enqueuedAt: new Date().toISOString() };
+    activeDispatch = { dispatchId: a.dispatchId, requestId: 'opaque-live-request', sessionId: a.session.id, scope: a.scope, origin: a.origin, enqueuedAt: new Date().toISOString() };
     const lifecycle = (type: string, extra: object = {}) => studio.notify({
       source: 'resident-pet', topic: 'alpha', type: `dispatch.${type}`, occurredAt: new Date().toISOString(),
       payload: { invocationId: a.dispatchId, petId: 'alpha', sessionId: a.session!.id, scope: a.scope,
@@ -292,20 +295,14 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     assert.equal(resolutionCount, 2, 'each active Head resolves only one client');
     assert.equal(factoryCalls.length, 2);
     const alphaClient = decisionClients.find(turn => turn.body === startA)!.client;
-    assert.deepEqual(canonicalDecisions.slice(1).map(input => input.tasks), [directWhileBusy, check, both].map(() => [{
-      messageId: sourceA.messageId, status: 'running',
-    }]));
+    assert.deepEqual(canonicalDecisions.slice(1).map(input => input.activeExecution),
+      [directWhileBusy, check, both].map(() => ({ messageId: sourceA.messageId })));
     assert.equal(canonicalDecisions[1]?.session, undefined);
     assert.deepEqual(canonicalDecisions.slice(2).map(input => input.session), [check, both].map(() => ({
-      activeRunState: 'running', recordedPlan: [
-        { status: 'completed', description: 'Gather inputs.' },
-        { status: 'active', description: 'Check the report.' },
-        { status: 'pending', description: 'Verify the figures.' },
-        { status: 'pending', description: recordedPublicTask },
-      ],
+      messageId: sourceA.messageId, activeRunState: 'running', activity: 'thinking',
     })));
     for (const input of canonicalDecisions.slice(1)) {
-      assert.doesNotMatch(JSON.stringify(input), /dispatchId|sessionId|queuedDispatches|opaque-live-request|internal transcript/);
+      assert.doesNotMatch(JSON.stringify(input), /dispatchId|sessionId|queuedDispatches|opaque-live-request|internal transcript|Gather inputs|Verify public reference/);
     }
     assert.equal(otherExecutionReads, 0, 'alpha Head samples only its own dispatch port');
     assert.equal(admissions.length, 1, 'a request conditional on unknown progress cannot admit new work');
@@ -327,7 +324,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     await waitFor(() => !!replyFor(didNotRead.messageId));
     assert.equal(replyFor(didNotRead.messageId)?.body, 'A is still running.');
     assert.equal(sessionReads.length, 4);
-    assert.deepEqual(canonicalDecisions.at(-1)!.tasks, [{ messageId: sourceA.messageId, status: 'running' }]);
+    assert.deepEqual(canonicalDecisions.at(-1)!.activeExecution, { messageId: sourceA.messageId });
     assert.equal(canonicalDecisions.at(-1)!.session, null);
     assert.equal(admissions.length, 1);
 
@@ -345,8 +342,8 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
     assert.equal(admissions.length, 1);
     const completedCheck = await post(progress, sourceA.messageId);
     await waitFor(() => !!replyFor(completedCheck.messageId));
-    assert.equal(replyFor(completedCheck.messageId)?.body, 'A completed.');
-    assert.deepEqual(canonicalDecisions.at(-1)!.tasks, [{ messageId: sourceA.messageId, status: 'completed' }]);
+    assert.equal(replyFor(completedCheck.messageId)?.body, endedReply);
+    assert.deepEqual(canonicalDecisions.at(-1)!.recent, [{ messageId: sourceA.messageId, status: 'completed' }]);
 
     // Real Host coordinator, scripted model, and controlled execution settlement.
     const gate = new ResidentPetCoordinator({ readSettledState: () => 'open' });
@@ -388,11 +385,15 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
 
       const queueCheck = await post(progress, raceTask.messageId);
       await waitFor(() => !!replyFor(queueCheck.messageId));
-      assert.equal(replyFor(queueCheck.messageId)?.body, 'A is queued.');
+      assert.equal(replyFor(queueCheck.messageId)?.body, 'This input has not started and can be replaced.');
+      const observation = canonicalDecisions.at(-1)!;
+      assert.deepEqual(observation.pendingInputs, [{ messageId: raceTask.messageId }]);
+      assert.equal(observation.activeExecution, undefined);
+      assert.equal('tasks' in observation, false);
       const readsBeforeNewWork = sessionReads.length;
       const busyTask = await post(alreadyBusy, sourceA.messageId);
       await waitFor(() => !!replyFor(busyTask.messageId));
-      assert.equal(replyFor(busyTask.messageId)?.body, 'A completed.');
+      assert.equal(replyFor(busyTask.messageId)?.body, endedReply);
       assert.equal(seen[1]?.origin?.id, busyTask.messageId);
       assert.equal(seen[1]?.session?.id, a.session.id);
       assert.equal(sessionReads.length, readsBeforeNewWork, 'independent new work needs no Session sample');
@@ -406,7 +407,7 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
       timeout.abort(new DOMException('Controlled timeout', 'TimeoutError'));
       await waitFor(() => handled.includes(timedOut.messageId));
       assert.match(headFailures.get(timedOut.messageId) ?? '', /dispatch timed out/);
-      assert.match(replyFor(timedOut.messageId)?.body ?? '', /^A completed\.[\s\S]*本次没有入队/);
+      assert.equal(replyFor(timedOut.messageId)?.body, endedReply + '\n\n提交超时，未能确认新请求已提交。');
       clock.mock.restore();
 
       const waiting = await post(afterStop);
@@ -414,10 +415,10 @@ test('production Head stays scoped to its Channel, samples only live runs, and s
       assert.equal(seen[3]?.session?.id, a.session.id);
       assert.equal(seen[3]?.delivery, undefined);
       assert.equal(replyFor(waiting.messageId), undefined, 'no acknowledgement while Stop is unsettled');
-      assert.equal(coordinator.getQueueSnapshot().queuedDispatches, 2, 'Stop waits outside FIFO');
+      assert.equal(coordinator.getQueueSnapshot().queuedDispatches, 2, 'Host has not admitted the waiting writer');
       releaseA();
       await waitFor(() => started.length === 3 && !!replyFor(waiting.messageId));
-      assert.deepEqual(started, [raceTask.messageId, busyTask.messageId, waiting.messageId], 'FIFO continues and timed-out work never runs');
+      assert.deepEqual(started, [raceTask.messageId, busyTask.messageId, waiting.messageId], 'only admitted independent inputs run');
     } finally {
       clock.mock.restore();
       releaseA();

@@ -16,9 +16,9 @@ test('Relevance and observable reply/admission effects are scored separately; er
   assert.deepEqual(summary.contrast.conditionalPass, { pass: 1, total: 2 });
   assert.equal(summary.contrast.total, 3); assert.equal(summary.errors, 1);
 });
-test('Busy additions are relevant but cannot admit work for either author', () => {
+test('An unmet completion condition withholds submission for either author', () => {
   for (const author of ['human', 'pet']) {
-    const item = fixture('queue-' + author);
+    const item = fixture('requires-completion-' + author);
     assert.equal(score(item, { relevant: true, dispatched: false, hasReply: false }).pass, true);
     assert.equal(score(item, { relevant: false, dispatched: false, hasReply: false }).pass, false);
     assert.equal(score(item, { relevant: true, dispatched: true, hasReply: false }).pass, false);
@@ -39,7 +39,7 @@ test('Fixture identities do not disclose route labels and preserve references', 
   }
 });
 test('Production routing exercise runs relevance then one Dispatch decision', async () => {
-  for (const id of ['combined', 'queue-human', 'bare-mention-idle', 'bare-mention-busy', 'bare-mention-unknown', 'ignore-unrelated']) {
+  for (const id of ['combined', 'requires-completion-human', 'bare-mention-idle', 'bare-mention-busy', 'bare-mention-unknown', 'ignore-unrelated']) {
     const item = fixture(id);
     const calls: string[] = [];
     const result = await exercise(item, {

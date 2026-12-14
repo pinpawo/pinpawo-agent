@@ -35,7 +35,7 @@ export type PetDispatchTarget = { sessionId: string; scope: PetInvocationScope }
 
 /** Scoped execution facts; not an admission check or a durable history. */
 export type PetDispatchExecution = {
-  active?: PetDispatchQueueEntry & Pick<PetDispatchLifecycleEvent, 'resumesDispatchId' | 'sourceMessageId'>;
+  active?: PetDispatchQueueEntry & Pick<PetDispatchLifecycleEvent, 'resumesDispatchId' | 'sourceMessageId' | 'requestId'>;
   queued: PetDispatchQueueEntry[];
   recent: Array<Pick<PetDispatchLifecycleEvent, 'dispatchId' | 'origin' | 'resumesDispatchId' | 'sourceMessageId'> & {
     state: Exclude<PetDispatchLifecycleState, 'queued' | 'running' | 'message'>;
@@ -87,7 +87,6 @@ export type PetStopDispatch = {
   kind: 'stop';
   target: PetDispatchTarget & { dispatchId: string };
   signal?: AbortSignal;
-  replacement?: Omit<PetWorkDispatch, 'kind' | 'delivery' | 'session' | 'scope' | 'signal'>;
 };
 
 export type PetDispatchCommand = PetWorkDispatch | PetReviewDispatch | PetStopDispatch;

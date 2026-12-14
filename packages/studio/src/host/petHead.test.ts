@@ -4,7 +4,7 @@ import { toJsonSchema, Validator } from '@langchain/core/utils/json_schema';
 import { buildModel } from 'pinpawo/host-runtime';
 import test from 'node:test';
 import { bindPetHeadChannel, createPetHead, isHeadAddressed, type HeadMessage, type PetHeadChannel } from './petHead';
-import { createHeadModel, createHeadResponseTools, createHeadRouteTools } from './petHeadModel';
+import { createHeadModel, createHeadRouteTools } from './petHeadModel';
 import type { StudioModelEndpoint } from '../studioContract';
 import type { StudioPetRegistration } from '../types';
 import type { StudioEvent, StudioEventHandler, StudioEventSubscriptionFilter } from '../studioContract';
@@ -311,10 +311,8 @@ function mockEndpoint(outputs: unknown[], method?: StudioModelEndpoint['structur
 
 const routeTools = createHeadRouteTools(() => assert.fail('model must not run tools'));
 const readSessionName = 'pet_head_read_session';
-const responseTools = createHeadResponseTools({ readSession: async () => assert.fail('model must not run tools'), respond: async () => assert.fail('model must not run tools'), stop: async () => assert.fail('model must not run tools') });
-
 const contracts = [
-  { name: dispatchName, invoke: 'chooseResponse', value: { shouldDispatch: true, priority: true, reply: null },
+  { name: dispatchName, invoke: 'chooseResponse', value: { shouldDispatch: true, priority: true, independentInput: 'Review this.', reply: null },
     invalid: [{ shouldDispatch: true }, { shouldDispatch: true, reply: 42 }, { shouldDispatch: true, reply: null, priority: 'interrupt' },
       { shouldDispatch: true, reply: null, intent: 'rewritten work' }] },
 ] as const;
@@ -324,7 +322,7 @@ test('response binds function calling regardless of preset', async () => {
     const mock = mockEndpoint([tool(contract.value, contract.name)], method);
     const signal = new AbortController().signal;
     const model = createHeadModel(() => mock.endpoint);
-    assert.deepEqual((await model[contract.invoke](decisionInput, signal, responseTools)).tool_calls?.[0]?.args, contract.value);
+    assert.deepEqual((await model[contract.invoke](decisionInput, signal)).tool_calls?.[0]?.args, contract.value);
     assert.deepEqual(mock.factory(), { maxRetries: 0, preferDeterministic: true, streaming: false });
     assert.deepEqual(mock.binding(), { names: [contract.name], options: { tool_choice: 'auto' } });
     assert.deepEqual(mock.calls.map(call => call.mode), ['bound']);
@@ -470,7 +468,7 @@ test('A JSON-mode DeepSeek preset still sends only the named Head decision tool'
       usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
   });
   const head = createHeadModel(() => nativeEndpoint('openai-compatible', 'deepseek-flash', 'jsonMode', 'https://gateway.test/v1'));
-  for (const { invoke, value } of contracts) assert.deepEqual((await head[invoke](decisionInput, new AbortController().signal, responseTools)).tool_calls?.[0]?.args, value);
+  for (const { invoke, value } of contracts) assert.deepEqual((await head[invoke](decisionInput, new AbortController().signal)).tool_calls?.[0]?.args, value);
   assert.equal(count, contracts.length);
 });
 
@@ -533,10 +531,10 @@ test('native Anthropic accepts zero or one tool call for the stage and does not 
     const declaration = (id: string, name: string = contract.name) => ({ type: 'tool_use', id, name, input: contract.value });
     content = [declaration('valid')];
     stopReason = 'tool_use';
-    assert.deepEqual((await head[contract.invoke](decisionInput, signal, responseTools)).tool_calls?.[0]?.args, contract.value);
+    assert.deepEqual((await head[contract.invoke](decisionInput, signal)).tool_calls?.[0]?.args, contract.value);
     content = [{ type: 'text', text: JSON.stringify(contract.value) }];
     stopReason = 'end_turn';
-    assert.equal((await head[contract.invoke](decisionInput, signal, responseTools)).tool_calls?.length ?? 0, 0);
+    assert.equal((await head[contract.invoke](decisionInput, signal)).tool_calls?.length ?? 0, 0);
     let attempts = 2;
     for (const [blocks, stop] of [
       [[declaration('first'), declaration('second')], 'tool_use'],
@@ -544,7 +542,7 @@ test('native Anthropic accepts zero or one tool call for the stage and does not 
       [[declaration('truncated')], 'max_tokens'],
     ] as const) {
       content = [...blocks]; stopReason = stop;
-      await assert.rejects(head[contract.invoke](decisionInput, signal, responseTools));
+      await assert.rejects(head[contract.invoke](decisionInput, signal));
       assert.equal(calls.length, start + ++attempts);
     }
     for (const body of calls.slice(start)) {
@@ -593,14 +591,14 @@ test('Session progress is read once, only on request; a missing snapshot does no
         reply: async (_, _id, text) => { assert.equal(text, 'Progress reply'); calls.push('reply'); },
       },
       chooseRoute: async input => {
-        assert.equal('tasks' in input, false);
+        assert.deepEqual(Object.keys(input).sort(), ['addressed', 'context', 'message', 'pet']);
         calls.push('relevance');
         return route(input.message.messageId === '3');
       },
       readExecution: target => {
         assert.deepEqual(target, { sessionId: 'session', scope: { namespace: 'channel', id: source.channelId } });
         calls.push('readExecution');
-        return { active: { dispatchId: 'dispatch-a-answer', enqueuedAt: '', resumesDispatchId: 'dispatch-a', sourceMessageId: source.messageId },
+        return { active: { dispatchId: 'dispatch-a-answer', sessionId: 'session', scope: target.scope, requestId: 'request-a', enqueuedAt: '', resumesDispatchId: 'dispatch-a', sourceMessageId: source.messageId },
           queued: [], recent: [{ dispatchId: 'dispatch-b-answer', state: 'completed',
             resumesDispatchId: 'dispatch-b', sourceMessageId: 'older-message' }] };
       },
@@ -608,11 +606,11 @@ test('Session progress is read once, only on request; a missing snapshot does no
         assert.equal(id, 'session');
         calls.push('readSession');
         if (mode === 'both') throw new Error('Session unavailable');
-        return { session: { sessionId: id, currentPlan: { items: [{ task: 'Verified milestone', status: 'completed' }] } } } as Awaited<ReturnType<import('pinpawo/host-runtime').PetSessionPort['snapshot']>>;
+        return { session: { sessionId: id, activeRun: { state: 'running', requestId: 'request-a', activity: 'using_tool' }, currentPlan: { items: [{ task: 'Unattributed milestone', status: 'completed' }] } } } as Awaited<ReturnType<import('pinpawo/host-runtime').PetSessionPort['snapshot']>>;
       },
       chooseResponse: async input => {
-        assert.deepEqual(input.tasks, [
-          { messageId: '1', status: 'running', kind: 'review-answer' },
+        assert.deepEqual(input.activeExecution, { messageId: '1', kind: 'review-answer' });
+        assert.deepEqual(input.recent, [
           { messageId: 'older-message', status: 'completed', kind: 'review-answer' },
         ]);
         assert.equal(input.activeSource, source);
@@ -622,7 +620,7 @@ test('Session progress is read once, only on request; a missing snapshot does no
           return mode === 'submit' ? response({ shouldDispatch: true, reply: null }) : tool({}, readSessionName);
         }
         assert.deepEqual(input.session, mode !== 'both'
-          ? { activeRunState: null, recordedPlan: [{ description: 'Verified milestone', status: 'completed' }] } : null);
+          ? { messageId: '1', activeRunState: 'running', activity: 'using_tool' } : null);
         calls.push('respond');
         return mode === 'ignore' ? new AIMessage('Not a tool call') : response({ shouldDispatch: mode === 'both', reply: 'Progress reply' });
       },
@@ -630,8 +628,164 @@ test('Session progress is read once, only on request; a missing snapshot does no
     const signal = new AbortController().signal;
     await handle(message('2'), signal);
     await handle(message('3'), signal);
-    const prefix = ['relevance', 'relevance', 'binding', 'readExecution', 'source', 'choose'];
+    const prefix = ['binding', 'readExecution', 'relevance', 'binding', 'readExecution', 'relevance', 'source', 'choose'];
     assert.deepEqual(calls, [...prefix, ...(mode === 'submit' ? ['submit']
-      : ['readSession', 'respond', ...(mode === 'both' ? ['submit'] : []), ...(mode === 'ignore' ? [] : ['reply'])])]);
+      : ['readSession', ...(mode === 'both' ? [] : ['binding', 'readExecution']), 'respond', ...(mode === 'both' ? ['submit'] : []), ...(mode === 'ignore' ? [] : ['reply'])])]);
+  }
+});
+
+const observed = (id: string) => ({
+  dispatchId: 'dispatch-' + id, requestId: 'request-' + id, sessionId: 'bound', enqueuedAt: '',
+  scope: { namespace: 'channel', id: 'team' }, origin: { namespace: 'channel', id },
+});
+const stopCall = { name: 'pet_head_stop_work', id: 'stop', args: { sourceMessageId: 'A' } };
+const submitCall = { name: dispatchName, id: 'submit', args: {
+  shouldDispatch: true, independentInput: '优先检查 B。', priority: true, reply: null,
+} };
+
+test('relevance sees no execution data and cannot move an unaddressed stop from A to B', async () => {
+  for (const [changed, sourceMessageId] of [
+    [true, 'A'], [true, 'B'], [true, undefined], [false, 'B'], [false, undefined],
+  ] as const) {
+    const active = observed('A');
+    const effects: string[] = [];
+    const mock = mockEndpoint([
+      () => { if (changed) Object.assign(active, observed('B')); return route(true); },
+      tool(sourceMessageId ? { sourceMessageId } : {}, stopCall.name),
+    ]);
+    const model = createHeadModel(() => mock.endpoint);
+    const handle = createPetHead({
+      pet: pet('a'), ...model, readExecution: () => ({ active, queued: [], recent: [] }),
+      channel: {
+        subscribe: () => () => {}, readContext: async () => ({ messages: [] }),
+        readBoundSessionId: async () => 'bound',
+        stop: async (_, __, target) => { effects.push(target.dispatchId); },
+        dispatch: async () => { effects.push('submit'); },
+        reply: async () => { effects.push('reply'); },
+      },
+    });
+    await handle(message('3', { body: '停掉刚才那个。' }), new AbortController().signal);
+    const [relevance, decision] = mock.calls.map(call => JSON.parse((call.messages as string[][])[1]![1]!));
+    assert.deepEqual(Object.keys(relevance), ['pet', 'context', 'message', 'addressed']);
+    assert.deepEqual(decision.activeExecution, { messageId: 'A' });
+    assert.deepEqual(effects, ['reply']);
+  }
+});
+
+test('the Session sample cannot attribute another request, a later execution or a retained Plan to A', async () => {
+  for (const change of ['request', 'execution', 'source', 'session', 'none']) {
+    let active = observed('A');
+    const mock = mockEndpoint([route(true), tool({}, readSessionName), response({ shouldDispatch: false, reply: 'Status only.' })]);
+    const handle = createPetHead({
+      pet: pet('a'), ...createHeadModel(() => mock.endpoint),
+      readExecution: () => ({ active, queued: [], recent: [] }),
+      readSession: async sessionId => {
+        if (change === 'execution') active = observed('B');
+        if (change === 'source') active = { ...active, origin: observed('B').origin };
+        return { version: 5, session: { sessionId: change === 'session' ? 'other' : sessionId, kind: 'chat',
+          activeRun: { requestId: change === 'request' ? 'request-B' : 'request-A', state: 'running', activity: 'using_tool' },
+          pendingInterrupt: null, timeline: [],
+          currentPlan: { items: [{ id: 'p', capability: 'private', task: 'B only', status: 'active' }] },
+        } };
+      },
+      channel: {
+        subscribe: () => () => {}, readContext: async () => ({ messages: [] }), readBoundSessionId: async () => 'bound',
+        reply: async () => {}, dispatch: async () => assert.fail('progress is read-only'),
+      },
+    });
+    await handle(message('3', { body: 'A 做到哪了？', replyTo: 'A' }), new AbortController().signal);
+    const payload = JSON.parse((mock.calls[2]!.messages as string[][])[1]![1]!);
+    assert.deepEqual(payload.session, change === 'none'
+      ? { messageId: 'A', activeRunState: 'running', activity: 'using_tool' } : null);
+    assert.doesNotMatch(JSON.stringify(payload), /B only|request-A|request-B|dispatch-A|dispatch-B/);
+  }
+});
+
+test('independent priority submission survives stop refusal, runs serially, and is never retried on a failed notice', async () => {
+  for (const failed of ['stop', 'dispatch', 'reply']) {
+    const entered = deferred<void>(), release = deferred<void>();
+    const effects: unknown[] = [];
+    const mock = mockEndpoint([route(true), new AIMessage({ content: '', tool_calls: [submitCall, stopCall] })]);
+    const handle = createPetHead({
+      pet: pet('a'), ...createHeadModel(() => mock.endpoint),
+      readExecution: () => ({ active: observed('A'), queued: [], recent: [] }),
+      channel: {
+        subscribe: () => () => {}, readContext: async () => ({ messages: [] }), readBoundSessionId: async () => 'bound',
+        stop: async (_, __, target) => {
+          effects.push(target.dispatchId);
+          entered.resolve();
+          await release.promise;
+          if (failed === 'stop') throw new Error('refused');
+        },
+        dispatch: async (_, id, _signal, session, priority, text) => {
+          effects.push({ id, session, priority, text });
+          if (failed === 'dispatch') throw new Error('refused');
+        },
+        reply: async (_, __, body) => {
+          effects.push(body);
+          if (failed === 'reply') throw new Error('notification failed');
+        },
+      },
+    });
+    const result = handle(message('3', { body: '停止 A。另外，优先检查 B。' }), new AbortController().signal);
+    await entered.promise;
+    assert.deepEqual(effects, ['dispatch-A']);
+    release.resolve();
+    if (failed === 'stop') await result;
+    else await assert.rejects(result, new RegExp('processing failed: ' + failed));
+    assert.deepEqual(effects, ['dispatch-A', { id: '3', session: 'bound', priority: true, text: '优先检查 B。' },
+      [failed === 'stop' ? '未能确认原执行已停止。' : '原执行已中断。',
+        failed === 'dispatch' ? '未能确认新请求已提交。' : '新请求已提交。'].join('\n\n')]);
+  }
+});
+
+for (const { condition, refuse } of [
+  { condition: '财务确认', refuse: false },
+  { condition: '确认 A 停止', refuse: true },
+]) {
+  test(`an explicit stop does not authorize work conditional on ${condition}`, async () => {
+    const effects: string[] = [];
+    const clarification = `未核实「${condition}」，未提交 B。`;
+    const handle = createPetHead({
+      pet: pet('a'), chooseRoute: relevant, readExecution: () => ({ active: observed('A'), queued: [], recent: [] }),
+      chooseResponse: async () => new AIMessage({ content: '', tool_calls: [
+        stopCall, { name: dispatchName, args: { shouldDispatch: false, reply: clarification }, id: 'reply' },
+      ] }),
+      channel: {
+        subscribe: () => () => {}, readContext: async () => ({ messages: [] }), readBoundSessionId: async () => 'bound',
+        stop: async (_, __, target) => {
+          effects.push(target.dispatchId);
+          if (refuse) throw new Error('refused');
+        },
+        dispatch: async () => { effects.push('submit'); },
+        reply: async (_, __, text) => { effects.push(text); },
+      },
+    });
+    await handle(message('3', { body: `停止 A。只有${condition}以后才能做 B。` }), new AbortController().signal);
+    const outcome = refuse ? '未能确认原执行已停止。' : '原执行已中断。';
+    assert.deepEqual(effects, ['dispatch-A', clarification + '\n\n' + outcome]);
+  });
+}
+
+test('ambiguous work excerpts and malformed sibling calls are rejected before any control effect', async () => {
+  const body = '停止 A。另外，优先检查 B。';
+  for (const invalid of [
+    stopCall, { name: readSessionName, args: {}, id: 'read' },
+    ...[undefined, body, 'Not part of the request'].map(independentInput => ({
+      ...submitCall, args: { ...submitCall.args, independentInput },
+    })),
+  ]) {
+    const effects: string[] = [];
+    const handle = createPetHead({
+      pet: pet('a'), chooseRoute: relevant, readExecution: () => ({ active: observed('A'), queued: [], recent: [] }),
+      chooseResponse: async () => new AIMessage({ content: '', tool_calls: [stopCall, invalid] }),
+      channel: {
+        subscribe: () => () => {}, readContext: async () => ({ messages: [] }), readBoundSessionId: async () => 'bound',
+        stop: async () => { effects.push('stop'); }, dispatch: async () => { effects.push('submit'); },
+        reply: async () => { effects.push('reply'); },
+      },
+    });
+    await assert.rejects(handle(message('3', { body }), new AbortController().signal), /Invalid Pet Head/);
+    assert.deepEqual(effects, ['reply']);
   }
 });

@@ -171,13 +171,8 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
         return resume(sessionId, answer, { requireObserver: target => observeReview(target, dispatchId) });
       }
       if (command.kind === 'stop') {
-        const { target, signal, replacement } = command;
-        const observed = { ...target, scope: copyPetInvocationScope(target.scope) };
-        await stopExact(observed, signal);
-        if (replacement) {
-          await submit({ ...replacement, scope: observed.scope, session: { id: observed.sessionId }, signal });
-        }
-        return;
+        const { target, signal } = command;
+        return stopExact({ ...target, scope: copyPetInvocationScope(target.scope) }, signal);
       }
       await submit(command);
     },

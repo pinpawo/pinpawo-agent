@@ -193,10 +193,10 @@ test('Head relevance accepts exactly the two no-argument routing tools', async t
   const answer = { ...completion, choices: [{ index: 0,
     message: { role: 'assistant', content: '', tool_calls: [decision] }, finish_reason: 'tool_calls' }] };
   const value = await gateway(t, asFetch(async () => Response.json(answer)));
-  assert.equal((await post(value, { ...request(), tools, tool_choice: 'required' })).status, 200);
-  assert.equal((await post(value, { ...request(), tools, tool_choice: 'auto' })).status, 400);
-  assert.equal((await post(value, { ...request(), tools: [tools[0]], tool_choice: 'required' })).status, 400);
-  assert.equal((await post(value, { ...request(), tools: [...tools, lookup()], tool_choice: 'required' })).status, 400);
+  assert.equal((await post(value, { ...request(), tools, tool_choice: 'auto' })).status, 200);
+  assert.equal((await post(value, { ...request(), tools, tool_choice: 'required' })).status, 400);
+  assert.equal((await post(value, { ...request(), tools: [tools[0]], tool_choice: 'auto' })).status, 400);
+  assert.equal((await post(value, { ...request(), tools: [...tools, lookup()], tool_choice: 'auto' })).status, 400);
 });
 
 for (const [name, properties, args] of [

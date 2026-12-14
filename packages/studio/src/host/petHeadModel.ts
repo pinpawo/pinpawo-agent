@@ -4,7 +4,7 @@ import { Command, END } from '@langchain/langgraph';
 import { z } from 'zod';
 import { incompleteToolResponse } from 'pinpawo/host-runtime';
 import type { StudioModelEndpoint } from '../studioContract';
-import type { HeadDispatchInput, HeadInput, HeadResponse, HeadStopIntent } from './petHead';
+import type { HeadDispatchInput, HeadInput } from './petHead';
 import { headDispatchMessages, headRelevanceMessages } from './petHeadPrompts';
 
 export type HeadRelevanceDiagnostic = {
@@ -35,40 +35,62 @@ export function createHeadRouteTools(
   ];
 }
 
-export function createHeadResponseTools<State>(handlers: {
-  readSession: (runtime: ToolRuntime<State>) => Promise<Command>;
-  respond: (response: HeadResponse, runtime: ToolRuntime<State>) => Promise<void>;
-  stop: (intent: HeadStopIntent, runtime: ToolRuntime<State>) => Promise<void>;
-}) {
-  const readSession = tool(async (_, runtime: ToolRuntime<State>) => handlers.readSession(runtime), {
+// Response declarations share their schemas with the serial interpreter below.
+// They are never passed to ToolNode, which would run sibling calls concurrently.
+const headResponseTools = {
+  readSession: {
     name: 'pet_head_read_session',
-    description: 'Read the latest available Session progress for this Pet. Use when the user asks about ongoing work and the provided facts are not enough to answer accurately. This does not submit, stop, or change work.',
+    description: 'Read activity of the observed execution if more evidence is needed. Call alone, at most once.',
     schema: z.object({}).strict(),
-  });
-  const respond = tool(async (response, runtime: ToolRuntime<State>) => {
-    await handlers.respond(response, runtime);
-    return new Command({ goto: END });
-  }, {
+  },
+  respond: {
     name: 'pet_head_respond',
-    description: 'Handle the current message. Submit work for execution when the user needs a result that requires action or evidence beyond the supplied context, including searching older Channel history or continuing earlier work. Answer or report what is known without submitting work if that satisfies the request. If both are needed, do both.',
+    description: 'Answer from the available facts and/or submit an independent request for work. Submit when action or further evidence is needed, including searching older Channel history.',
     schema: z.object({
-      shouldDispatch: z.boolean().describe('Whether to submit the original message for execution. True requests submission; it does not confirm acceptance, start, or completion.'),
-      priority: z.boolean().optional().describe('Set true only when the human explicitly asks to do this work first. If accepted, it replaces all pending Studio inputs for this Pet, including earlier priorities. Running work continues. Otherwise omit or use false.'),
-      reply: z.union([z.string(), z.null()]).describe('What to say to the user now, or null if no reply is needed. A reply can accompany submission.'),
+      shouldDispatch: z.boolean().describe('Submit work authorized now. Use false for unresolved conditions, including work conditional on a successful stop.'),
+      priority: z.boolean().optional().describe('Only for an explicit human request to do this first. Admission replaces all unstarted Studio inputs for this Pet, including earlier priorities. Running work continues.'),
+      independentInput: z.string().trim().min(1).optional().describe('For a mixed human message, copy just the independent work verbatim, including all constraints. Required when also requesting a stop. Omit for a standalone request.'),
+      reply: z.union([z.string(), z.null()]).describe('Brief factual answer or clarification, or null. Do not predict the outcome of any action.'),
     }).strict(),
-  });
-  const stop = tool(async (intent, runtime: ToolRuntime<State>) => {
-    await handlers.stop(intent, runtime);
-    return new Command({ goto: END });
-  }, {
+  },
+  stop: {
     name: 'pet_head_stop_work',
-    description: 'Stop the running work only when the user asks to stop it. Use thenSubmit only for different work requested after stopping. To do something first without stopping, use pet_head_respond with priority.',
+    description: 'Request a stop of this observed execution only if the human specifically asks. An accepted stop also clears this Pet’s pending Studio inputs.',
     schema: z.object({
-      sourceMessageId: z.string().min(1).optional().describe('Public message ID of the running work, if known. Omit when there is no source message.'),
-      thenSubmit: z.boolean().describe('Whether the current message also requests replacement work after stopping.'),
+      sourceMessageId: z.string().min(1).optional().describe('Copy the running execution’s public messageId exactly. Omit only for work without a source message.'),
     }).strict(),
-  });
-  return { readSession, respond, stop };
+  },
+};
+
+export type HeadResponse = z.infer<typeof headResponseTools.respond.schema>;
+export type HeadStopIntent = z.infer<typeof headResponseTools.stop.schema>;
+
+/** Validate the complete model output before performing any effects. */
+export function parseHeadCalls(input: HeadDispatchInput, output: AIMessage) {
+  const calls = output.tool_calls ?? [];
+  const tools = headResponseTools;
+  let stop: HeadStopIntent | undefined;
+  let response: HeadResponse | undefined;
+  for (const call of calls) {
+    if (call.name === tools.readSession.name && input.canReadSession && calls.length === 1) {
+      tools.readSession.schema.parse(call.args);
+      return { readSession: true } as const;
+    }
+    if (call.name === tools.stop.name && input.canStop && !stop) {
+      stop = tools.stop.schema.parse(call.args);
+    } else if (call.name === tools.respond.name && !response) {
+      response = tools.respond.schema.parse(call.args);
+    } else {
+      throw new HeadDecisionFailure('invalid_tool');
+    }
+  }
+  const excerpt = response?.independentInput;
+  if ((stop && response?.shouldDispatch && !excerpt)
+    || (excerpt && (!response?.shouldDispatch || input.message.author.kind !== 'human'
+      || !input.message.body.includes(excerpt) || input.message.body.trim() === excerpt))) {
+    throw new HeadDecisionFailure('malformed');
+  }
+  return { readSession: false, stop, response } as const;
 }
 
 export class HeadDecisionFailure extends Error {
@@ -76,7 +98,7 @@ export class HeadDecisionFailure extends Error {
 }
 
 type HeadRouteTools = ReturnType<typeof createHeadRouteTools>;
-type HeadResponseTools = ReturnType<typeof createHeadResponseTools>;
+type HeadResponseTools = typeof headResponseTools;
 type HeadChatClient = ReturnType<NonNullable<StudioModelEndpoint['createChatModel']>>;
 
 async function requestToolCall(
@@ -91,8 +113,10 @@ async function requestToolCall(
   signal.throwIfAborted();
   const failure = incompleteToolResponse(response);
   if (failure) throw new HeadDecisionFailure(failure);
-  // ToolNode runs all calls it receives. This Graph permits at most one per turn.
-  if ((response.tool_calls?.length ?? 0) > 1 || response.invalid_tool_calls?.length) {
+  const calls = response.tool_calls ?? [];
+  const names = new Set(calls.map(call => call.name));
+  if (response.invalid_tool_calls?.length || calls.some(call => !tools.some(tool => tool.name === call.name))
+    || (calls.length > 1 && !(calls.length === 2 && names.has(headResponseTools.stop.name) && names.has(headResponseTools.respond.name)))) {
     throw new HeadDecisionFailure('invalid_tool');
   }
   return response;
@@ -113,7 +137,8 @@ export function createHeadModel(resolve: () => StudioModelEndpoint) {
     return requestToolCall(client(), tools, headRelevanceMessages(input), signal);
   }
 
-  async function chooseResponse(input: HeadDispatchInput, signal: AbortSignal, tools: HeadResponseTools): Promise<AIMessage> {
+  async function chooseResponse(input: HeadDispatchInput, signal: AbortSignal): Promise<AIMessage> {
+    const tools = headResponseTools;
     signal.throwIfAborted();
     return requestToolCall(client(), [...(input.canReadSession ? [tools.readSession] : []), tools.respond, ...(input.canStop ? [tools.stop] : [])], headDispatchMessages(input), signal);
   }

@@ -321,7 +321,7 @@ test('Head can select a stop target without an @mention or reply while multiple 
   const channelId = channel.channelId;
   const scope = { namespace: 'channel', id: channelId };
   const at = new Date().toISOString();
-  const targets = [];
+  const targets: Array<{ sessionId: string; dispatchId: string; sourceMessageId: string }> = [];
   for (const id of ['red', 'blue']) {
     pets.push({ petId: id, name: id, definitionId: id, channelId, createdAt: at });
     const binding = await plugin.service.reserveSession(channelId, id, () => id + '-session');
@@ -339,31 +339,44 @@ test('Head can select a stop target without an @mention or reply while multiple 
   assert.deepEqual(implicit.mentions, []);
   assert.equal(implicit.replyTo, undefined);
   await assert.rejects(plugin.head.stop(channelId, 'red', implicit.messageId,
-    { ...targets[0]!, dispatchId: 'stale-run' }, false, signal), /no longer active/);
+    { ...targets[0]!, dispatchId: 'stale-run' }, signal), /no longer active/);
   assert.equal(dispatched.length, 0);
-  await plugin.head.stop(channelId, 'red', implicit.messageId, targets[0]!, false, signal);
-  await assert.rejects(plugin.head.stop(channelId, 'blue', implicit.messageId, targets[1]!, false, signal), /already handled/);
+  await plugin.head.stop(channelId, 'red', implicit.messageId, targets[0]!, signal);
+  await assert.rejects(plugin.head.stop(channelId, 'blue', implicit.messageId, targets[1]!, signal), /already handled/);
   assert.equal(dispatched.length, 1);
   assert.equal(dispatched[0]!.petId, 'red');
   dispatched.length = 0;
   const selected = (await plugin.sendMessage(channelId, {
-    body: 'Stop and work on this attachment instead.', replyTo: targets[0]!.sourceMessageId,
-    deliverables: [{ uri: 'artifact://workspace/replacement.txt', title: 'Replacement' }],
+    body: 'Stop the current work. Check this attachment.', replyTo: targets[0]!.sourceMessageId,
+    deliverables: [{ uri: 'artifact://workspace/report.txt', title: 'Report' }],
   }, human)).message;
   revoked = true;
   await assert.rejects(plugin.head.dispatch(channelId, 'red', selected.messageId, signal, targets[0]!.sessionId, true), /no longer active/);
-  await assert.rejects(plugin.head.stop(channelId, 'red', selected.messageId, targets[0]!, true, signal), /no longer active/);
+  await assert.rejects(plugin.head.stop(channelId, 'red', selected.messageId, targets[0]!, signal), /no longer active/);
   revoked = false;
   assert.equal(dispatched.length, 0);
-  await plugin.head.stop(channelId, 'red', selected.messageId, targets[0]!, true, signal);
-  await assert.rejects(plugin.head.stop(channelId, 'red', selected.messageId, targets[0]!, true, signal), /already handled/);
+  await plugin.head.stop(channelId, 'red', selected.messageId, targets[0]!, signal);
+  await assert.rejects(plugin.head.stop(channelId, 'red', selected.messageId, targets[0]!, signal), /already handled/);
   const request = dispatched[0]!;
   assert.ok(request.kind === 'stop');
   assert.equal(dispatched.length, 1);
   assert.deepEqual(request.target, { sessionId: targets[0]!.sessionId, dispatchId: targets[0]!.dispatchId, scope });
-  assert.equal(request.replacement?.origin.id, selected.messageId);
-  assert.deepEqual(request.replacement?.attachments, selected.deliverables);
-  const envelope = JSON.parse(request.replacement!.request.split('\n').slice(1, -1).join('\n'));
+  assert.deepEqual(Object.keys(request).sort(), ['kind', 'petId', 'signal', 'target']);
+  const submit = (text: string) => plugin.head.dispatch(channelId, 'red', selected.messageId, signal,
+    targets[0]!.sessionId, true, text);
+  await assert.rejects(submit('Invented request'), ChannelAccessError);
+  await assert.rejects(submit(selected.body), ChannelAccessError);
+  await submit('Check this attachment.');
+  assert.equal(dispatched.length, 2);
+  const work = dispatched[1]!;
+  assert.equal(work.kind, undefined);
+  assert.equal(work.delivery, 'priority');
+  assert.equal(work.origin?.id, selected.messageId);
+  assert.deepEqual(work.attachments, selected.deliverables);
+  const envelope = JSON.parse(work.request.split('\n').slice(1, -1).join('\n'));
+  assert.equal(envelope.message.body, 'Check this attachment.');
+  assert.equal(envelope.excerpt, true);
+  assert.deepEqual(await plugin.service.getMessage(channelId, selected.messageId), selected);
   assert.equal(envelope.message.messageId, selected.messageId);
   assert.equal(envelope.referencedMessage.messageId, targets[0]!.sourceMessageId);
 });

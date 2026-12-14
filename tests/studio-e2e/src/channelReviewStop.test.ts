@@ -109,15 +109,15 @@ for (const outcome of ['interrupted', 'failed'] as const) {
     assert.equal(resumed?.aborted, false);
     assert.equal(dispatch.getQueueSnapshot().queuedDispatches, 1);
 
-    const directive = (await channel.sendMessage(channelId, { body: 'Stop and check the report instead.' }, me)).message;
+    const directive = (await channel.sendMessage(channelId, { body: 'Stop the scheduled work.' }, me)).message;
     const call = (name: string, args = {}) => new AIMessage({ content: '', tool_calls: [{ id: 'call', name, args }] });
     const handle = createPetHead({
       pet: (await studio.pets.get('one'))!, channel: bindPetHeadChannel(channelId, channel.head, studio.subscribe),
       readExecution: dispatch.readExecution, chooseRoute: async () => call('pet_head_handle_message'),
       chooseResponse: async input => {
         assert.equal(input.canStop, true);
-        assert.equal(input.tasks?.find(task => task.status === 'running')?.messageId, undefined);
-        return call('pet_head_stop_work', { thenSubmit: true });
+        assert.deepEqual(input.activeExecution, { kind: 'review-answer', messageId: undefined });
+        return call('pet_head_stop_work');
       },
     });
     const nativeInput = host.interaction.request({ type: 'chat_request', requestId: 'native-input', message: 'Native conversation' });
@@ -135,18 +135,10 @@ for (const outcome of ['interrupted', 'failed'] as const) {
     assert.ok(turns.includes('Native conversation'));
     assert.deepEqual(await channel.service.getMessage(channelId, directive.messageId), directive);
     assert.ok(events.includes(answer.invocationId + ':' + outcome));
-    if (outcome === 'failed') {
-      assert.equal(events.filter(event => event.endsWith(':queued')).length, 2);
-      assert.equal(turns.length, 3);
-      return;
-    }
-    await waitFor(() => turns.length === 4);
-    const text = turns.slice(2).find(turn => turn !== 'Native conversation')!;
-    const replacement = JSON.parse(text.split('\n').slice(1, -1).join('\n'));
-    assert.equal(replacement.message.messageId, directive.messageId);
-    assert.equal(replacement.message.body, directive.body);
-    const interrupted = events.indexOf(answer.invocationId + ':interrupted');
-    assert.ok(interrupted >= 0 && events.slice(interrupted + 1).some(event => event.endsWith(':queued')));
+    assert.equal(events.filter(event => event.endsWith(':queued')).length, 2);
+    assert.equal(turns.length, 3);
+    const replies = (await channel.service.readContext(me, channelId)).messages.filter(item => item.replyTo === directive.messageId);
+    assert.deepEqual(replies.map(item => item.body), [outcome === 'failed' ? '未能确认原执行已停止。' : '原执行已中断。']);
   });
 }
 

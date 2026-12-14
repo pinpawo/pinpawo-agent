@@ -25,6 +25,10 @@ The three cases form one user journey within each trial:
 | `referenced-follow-up` | Keep the first reply and its session binding. | Post a follow-up with `replyTo` referencing that reply. | The reference reaches the Head and session history; the prior answer remains; the same session performs one fresh lookup and publishes its new receipt. |
 | `cross-channel-head-isolation` | Create a second Channel and observe the owner's Head subscription boundary. | Post a message in the other Channel; the harness then posts a self-authored owner-Channel barrier. | The foreign event is committed and published but never enters the owner's Head handler; its subscription has the exact owner topic; the owner barrier still reaches the handler. |
 
+Additional offline trials post to the Console's authenticated `/channels/messages`
+endpoint. They check standalone stops, independent stop and work calls in one
+decision, and priority supersession while the current execution continues.
+
 These assertions inspect structured events, tool calls, session identities, and
 Timeline records. They do not grade model prose. The offline profile is
 `scripted-openai`, with model `scenario-fixture`.
@@ -186,4 +190,4 @@ The JSON includes source commit, fixture version, model/profile, each case and r
 
 Provider-reported `wire[].cacheHitTokens` and `cacheMissTokens` are operational token counters, not case passes/misses. Missing counters remain absent rather than being counted as zero. They do not enter accuracy scores or change the decision denominator; cache performance and routing quality must be reported separately.
 
-`src/head-eval/relevanceCases.ts` prepares three **offline design contrasts** for relevance-first evaluation: “A先不做了，做B” (replacement), “A继续，做完再做B” (ordered/conditional), and “A继续，另外做B” (guidance). All are relevant, but differ on retaining A and requiring B to follow A. Expected relations and case labels stay outside the input. These fixtures are intentionally not passed to the current runtime-effect scorer or live runner, and are not selectable with `--cases`. They do not assert that the existing runtime can replace, interrupt, or conditionally dispatch work. A future evaluator must use an agreed relevance/relationship contract before making accuracy claims from them.
+`src/head-eval/relevanceCases.ts` prepares three **offline design contrasts** for relevance-first evaluation: “A先不做了，做B” (explicit stop and independent new input), “A继续，做完再做B” (ordered/conditional), and “A继续，另外做B” (guidance). All are relevant, but differ on retaining A and requiring B to follow A. Expected relations and case labels stay outside the input. These fixtures are intentionally not passed to the current runtime-effect scorer or live runner, and are not selectable with `--cases`. They do not assert that the existing runtime can infer the relationship reliably. A future evaluator must use an agreed relevance/relationship contract before making accuracy claims from them.

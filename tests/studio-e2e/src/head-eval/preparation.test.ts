@@ -19,7 +19,7 @@ test('Explicit subsets and repeats obey the offline decision cap', () => {
 test('Relevance contrasts stay separate from runtime-effect scoring and have distinct expectations', () => {
   assert.equal(relevanceCases.length, 3);
   assert.deepEqual(relevanceCases.map(row => row.expected), [
-    { relevant: true, relation: 'replacement', preserveA: false, bAfterA: false },
+    { relevant: true, relation: 'independent', preserveA: false, bAfterA: false },
     { relevant: true, relation: 'ordered', preserveA: true, bAfterA: true },
     { relevant: true, relation: 'guidance', preserveA: true, bAfterA: false },
   ]);

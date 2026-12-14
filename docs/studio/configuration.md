@@ -218,7 +218,7 @@ independently configured. See the [Channel API](../reference/api/studio.md#chann
 Close is temporary. Reopen restores the same `petId`, owner Channel, sessions and
 credentials. Remove, including Channel Pet member removal, is permanent; that id
 cannot reopen or be reused. For a resident instance, either action requires
-explicit consent to stop current work and cancel unstarted queued tasks.
+explicit consent to stop current work and cancel inputs that have not started.
 The backend awaits business stop before saving `closedAt` or `removedAt`, without
 a second action. A failed or uncertain stop is not success. Pending reviews are
 not answered or resumed. Both actions retain identity and history. Normal Studio
@@ -310,28 +310,31 @@ a conflict rather than replacing either one. Compare PET.md and dedicated
 Capabilities for duplicated Channel rules. Restart the Host after changing these
 files; editing a Channel announcement uses the next-run behavior described above.
 
-An online Pet Head first establishes relevance. A server-resolved mention of
-this Pet establishes relevance without a model call; otherwise the relevance model
-must choose exactly one routing tool. Relevance never grants execution admission.
-After relevance, the Head reads one scoped execution snapshot from Dispatch.
-The snapshot includes the active and queued dispatches and up to ten recent live
-outcomes for the bound Channel and Session, independent of the chat window.
-Queue absence is not completion. When there is an active dispatch, the Head also
-samples the existing bound Session snapshot. It passes the Session's run state
-and optional recorded Plan separately, not as facts attributed to a dispatch.
-An unavailable Session snapshot does not affect admission. No Session transcript
-or tool output goes to the model. If needed, the Head fetches the active
-dispatch's single public source message without expanding the history window.
+An online Pet Head observes the bound Channel Session and its scoped Dispatch
+facts before deciding relevance. A server-resolved mention establishes relevance
+directly. Otherwise the routing model sees only the Pet role and public Channel
+context. It can ignore the message or pass it to the response stage.
 
-The second Head Graph stage receives these facts and the original Channel context in one
-model call, returning { shouldDispatch: boolean, reply: string | null }.
-Status reporting and independent new work can coexist; a bare mention or
-progress question alone does not require execution. The runtime submits the
-original message. Host owns admission, FIFO and Stop waits; the Head does not
-interrupt or change existing work. First-time Session registration retains
-Host's idle-only admission. During the admission wait the Head stays silent;
-a failed submission does not discard a separate factual reply and is not
-reported as admitted. Cancellation fences remaining actions.
+The response model sees the current execution, public sources of unstarted
+inputs and recent outcomes separately. A missing input proves nothing about
+completion. For a progress question, the Head can fetch the current execution's
+public source message and sample Session activity once. It checks the binding,
+source, Dispatch and active request before reporting that activity. The Session
+Plan lacks request provenance and may describe earlier work. The Head withholds
+it along with the transcript and tool output.
+
+A submission requests work. Admission alone gives no start time or guarantee
+of execution. First registration still requires an idle Pet. Host owns the
+single execution slot and selects the first eligible input. An explicit human
+priority request replaces this Pet's unstarted Studio inputs across Sessions
+and scopes on admission, including earlier priorities. Running work continues.
+
+A human can request a stop of the exact observed execution. Acceptance clears
+the Pet's unstarted Studio inputs. A stale target cannot stop a later execution.
+If one message independently asks for new work too, the Head makes separate
+calls and reports each outcome. Channel checks the new instruction against the
+original text and retains attribution, references and attachments. Work subject
+to an unverified condition stays unsubmitted. See [Head commands](../design/studio/pet-head-commands.md).
 
 Direct Head replies deduplicate durably by Channel/Pet/trigger through a distinct
 internal Head-write option that always checks active membership and the actual
@@ -342,17 +345,14 @@ is no claim of exactly-once dispatch across Host restarts. Events are not replay
 automatically. Peer replies cannot add Pet mentions, and the Head instruction
 ignores acknowledgement-only chatter while allowing useful peer contributions.
 
-Pet Head uses Function Calling for both stages, regardless of the resolved
-profile's structured-output method elsewhere. The model must return exactly one
-valid call per model request. The first chooses `pet_head_ignore` or
-`pet_head_handle_message`; a verified mention starts at the second stage.
-The second can call `pet_head_read_session` once when more progress evidence is needed,
-then use the result from ephemeral graph state. `pet_head_respond` directly requests
-submission of the original message, posts a reply, or does both or neither. LangGraph
-runs the tools and validates their input. The message graph has no checkpointer. On a failed decision, the Head does not dispatch;
-it posts a plain error linked to the original human message or to a relevant Pet
-request whose dispatch decision failed. The Head does not repair output, retry,
-or switch formats. Choose a model that supports named tool calls for the Head.
+Pet Head uses named Function Calling in both stages. The first uses
+`pet_head_ignore` or `pet_head_handle_message`. In the second, an optional
+`pet_head_read_session` call runs alone. The model may call `pet_head_respond`
+for a reply, submission or both, and `pet_head_stop_work` for a stop. Each
+can appear once in a decision. The Head validates all arguments before acting
+and issues a requested stop first so it cannot clear the new input.
+The graph has no checkpointer. Invalid decisions produce no commands. A failed
+notification does not retry the actions or change their outcomes.
 
 Safe `pet.head.relevance` diagnostics identify Pet, Channel, source message,
 outcome (`related`, `unrelated`, `error`), attempt count and a finite error code.
@@ -476,13 +476,10 @@ For dispatch, gate, and event behavior, read the [Studio API](../reference/api/s
 
 ### Historical timing trial and current routing
 
-The earlier reply/action/intent/timing experiment is historical, not the current
-contract. The current contract separates relevance from independent-work decisions
-and factual progress replies. Ordinary Dispatch owns admission for registered
-Sessions; Head does not request preemption.
-Explicit Stop and review retain their own existing interfaces. This does not add
-durable responsibility tracking, restart recovery or autonomous-loop guarantees.
-See [the operative mechanism and historical diagram link](../design/studio/pet-head-mechanism.md).
+The earlier reply/action/intent/timing experiment is historical. See the
+[current Head mechanism](../design/studio/pet-head-mechanism.md) for routing,
+priority, explicit stops and factual progress reports. These operations do
+not add durable responsibility tracking or automatic recovery.
 
 ### Pet Head model settings
 

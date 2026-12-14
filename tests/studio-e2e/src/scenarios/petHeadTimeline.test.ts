@@ -67,13 +67,17 @@ test('a rejected Head model request reports failed and blocked cases without hid
   }
 });
 
-test('Channel messages stop and replace through the real Studio Dispatch path', { timeout: 60_000 }, async t => {
-  const model = await createDeterministicScenarioModel(['keep-running', 'stop-and-replace']);
-  t.after(() => model.close());
-  const result = await runPetHeadTimelineTrial({ trial: 1, model, verifyStop: true, timeoutMs: 10000 });
-  const stop = result.cases.find(item => item.id === 'stop-and-replace');
-  assert.equal(stop?.status, 'passed', JSON.stringify(result));
-});
+for (const verifyStop of ['standalone', 'independent'] as const) {
+  test(`Channel requests an exact stop with ${verifyStop === 'standalone' ? 'no submission' : 'a separate submission'}`, { timeout: 60_000 }, async t => {
+    const model = await createDeterministicScenarioModel(['keep-running', {
+      stop: true, ...(verifyStop === 'independent' ? { independentInput: 'run a fresh cobalt lookup.' } : {}),
+    }]);
+    t.after(() => model.close());
+    const result = await runPetHeadTimelineTrial({ trial: 1, model, verifyStop, timeoutMs: 10000 });
+    const stop = result.cases.find(item => item.id === 'exact-stop');
+    assert.equal(stop?.status, 'passed', JSON.stringify(result));
+  });
+}
 
 test('Channel priority supersedes ordinary and earlier priority work while the active lookup finishes', { timeout: 60_000 }, async t => {
   const model = await createDeterministicScenarioModel(['ordinary', 'priority', 'priority']);

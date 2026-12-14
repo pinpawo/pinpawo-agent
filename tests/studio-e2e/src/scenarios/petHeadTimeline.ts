@@ -15,12 +15,13 @@ import { defineInstructionDocument, GENERAL_CAPABILITY_NAME } from '@pinpawo/pet
 import { buildHostRuntimeConfig, FileSaver } from 'pinpawo/host-runtime';
 import { buildStudio } from '../../../../packages/studio/src/host/buildStudio';
 import { resolveStudio } from '../../../../packages/studio/src/host/studioConfig';
-import type { HeadMessage } from '../../../../packages/studio/src/host/petHead';
+import type { HeadDispatchInput, HeadMessage } from '../../../../packages/studio/src/host/petHead';
+import { createStudioHttpPlugin } from '@pinpawo-plugin/studio-http';
 import { createChannelPlugin } from '../../../../plugins/channel/src/channelPlugin';
 import { createTestModelProfiles } from '../../../../services/host/src/testing/modelProfiles';
 import { createTestHostToolkitInventory } from '../../../../services/host/src/testing/toolkitInventory';
 
-export type ScenarioCaseId = 'first-tool-call' | 'referenced-follow-up' | 'cross-channel-head-isolation' | 'stop-and-replace' | 'priority-work';
+export type ScenarioCaseId = 'first-tool-call' | 'referenced-follow-up' | 'cross-channel-head-isolation' | 'exact-stop' | 'priority-work';
 export type ScenarioCaseResult = {
   id: ScenarioCaseId;
   status: 'passed' | 'failed' | 'blocked';
@@ -58,7 +59,7 @@ export async function runPetHeadTimelineTrial(input: {
   model: ScenarioModel;
   timeoutMs?: number;
   signal?: AbortSignal;
-  verifyStop?: boolean;
+  verifyStop?: 'standalone' | 'independent';
   verifyPriority?: boolean;
 }): Promise<PetHeadTimelineTrialResult> {
   const timeoutMs = input.timeoutMs ?? 15_000;
@@ -75,7 +76,9 @@ export async function runPetHeadTimelineTrial(input: {
   try {
     if (input.signal?.aborted) throw new ScenarioCancelled();
     workdir = await mkdtemp(path.join(tmpdir(), 'pet-head-scenario-'));
-    const channel = createChannelPlugin({ httpRoute: false });
+    const authToken = randomUUID();
+    const http = input.verifyStop || input.verifyPriority ? createStudioHttpPlugin({ port: 0, authToken }) : undefined;
+    const channel = createChannelPlugin(http ? {} : { httpRoute: false });
     const receipts: string[] = [];
     const lookupArgs: string[] = [];
     let heldLookupCancelled = false;
@@ -128,12 +131,7 @@ export async function runPetHeadTimelineTrial(input: {
         resolved: resolveStudio({ studioId: 'pet-head-scenario', definitions: ['worker'], storage: { kind: 'sqlite', path: 'studio.sqlite' } }, [
           { definitionId: 'worker', name: 'Scenario Worker' },
         ]),
-        plugins: [channel, ...(input.verifyStop || input.verifyPriority ? [{
-          name: 'synthetic-human-fixture', toolkits: [],
-          start: async (ctx: import('@pinpawo/studio-core').StudioPluginContext) => {
-            await ctx.clients.ensure({ clientId: human.id, label: 'Synthetic current member' });
-          },
-        }] : [])],
+        plugins: http ? [channel, http] : [channel],
       },
       modelProfiles: createTestModelProfiles({ ...input.model, apiKey: input.model.apiKey ?? 'scenario-only', timeoutMs, maxRetries: 0 }),
       hostCapabilities: [{
@@ -249,39 +247,59 @@ export async function runPetHeadTimelineTrial(input: {
         filters[0]?.source === 'channel' && filters[0].topic === ownerId,
       ownerHandlerStillActive: entries.some(message => message.messageId === barrier.messageId),
     }, { foreignHandlerEntries: foreignEntries, foreignPublishedEvents: published.filter(message => message.channelId === foreignId).length }));
+    // Exercise the Console's authenticated message entry with synthetic local fixtures.
+    const sendMessage = async (body: string, replyTo?: string) => {
+      const address = http?.address();
+      assert.ok(address);
+      const response = await fetch(`http://127.0.0.1:${address.port}/channels/messages`, {
+        method: 'POST', headers: { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channelId: ownerId, body, replyTo }),
+      });
+      assert.equal(response.status, 201);
+      const message = await response.json() as HeadMessage;
+      await waitFor(() => headFailures > 0 || dispatchFailed || completedEntries.includes(message.messageId), timeoutMs, input.signal);
+      return message;
+    };
     if (input.verifyStop) {
-      currentCase = 'stop-and-replace';
+      currentCase = 'exact-stop';
       holdLookup = true;
-      const old = (await channel.service.postMessage(human, ownerId, { body: 'Start a fresh synthetic cobalt lookup.' })).message;
+      const old = await sendMessage('Start a fresh synthetic cobalt lookup.');
       await waitFor(() => !!releaseLookup, timeoutMs, input.signal);
-      const noStop = (await channel.service.postMessage(human, ownerId, {
-        body: 'Do not stop this lookup.', replyTo: old.messageId,
-      })).message;
-      await waitFor(() => completedEntries.includes(noStop.messageId), timeoutMs, input.signal);
+      await sendMessage('Do not stop this lookup.', old.messageId);
       const respectedKeepRunning = !heldLookupCancelled && lifecycle.some(event => event.state === 'running' && event.messageId === old.messageId);
-      const directive = (await channel.service.postMessage(human, ownerId, {
-        body: 'Stop this lookup, then run a fresh cobalt lookup.',
-      })).message;
-      await waitFor(async () => lifecycle.some(event => event.state === 'completed' && event.messageId === directive.messageId)
-        && (await outputs()).some(message => message.replyTo === directive.messageId && message.body.includes('新工作已提交')), timeoutMs, input.signal);
+      const { dispatch } = resident.resident;
+      const send = dispatch.dispatch;
+      const commands: Parameters<typeof send>[0][] = [];
+      const independent = input.verifyStop === 'independent';
+      let directive: HeadMessage;
+      dispatch.dispatch = async command => { commands.push(command); return send(command); };
+      try {
+        directive = await sendMessage(independent ? 'Stop this lookup. Also run a fresh cobalt lookup.' : 'Stop this lookup.');
+      } finally {
+        dispatch.dispatch = send;
+      }
+      if (independent) await waitFor(() => headFailures > 0 ||
+        lifecycle.some(event => event.state === 'completed' && event.messageId === directive.messageId), timeoutMs, input.signal);
       const oldStop = lifecycle.findIndex(event => event.state === 'interrupted' && event.messageId === old.messageId);
-      const replacement = lifecycle.findIndex(event => event.state === 'queued' && event.messageId === directive.messageId);
-      const replacementRuns = lifecycle.filter(event => event.state === 'running' && event.messageId === directive.messageId).length;
+      const newRuns = lifecycle.filter(event => event.state === 'running' && event.messageId === directive.messageId);
+      const work = commands[1];
+      const envelope = work?.kind === 'work' ? JSON.parse(work.request.split('\n').slice(1, -1).join('\n')) : undefined;
       cases.push(caseResult(currentCase, {
-        respectedKeepRunning, originalToolCancelled: heldLookupCancelled, settlementBeforeReplacement: oldStop >= 0 && replacement > oldStop,
-        oneReplacement: replacementRuns === 1, headDecisionSucceeded: headFailures === 0,
+        respectedKeepRunning, originalToolCancelled: heldLookupCancelled && oldStop >= 0,
+        commands: isDeepStrictEqual(commands.map(command => command.kind), independent ? ['stop', 'work'] : ['stop']),
+        scopedInput: !independent || (envelope?.excerpt === true && envelope.message?.messageId === directive.messageId
+          && envelope.message.body === 'run a fresh cobalt lookup.' && work?.kind === 'work' && work.delivery === undefined),
+        originalRetained: (await channel.service.getMessage(ownerId, directive.messageId))?.body === directive.body,
+        singleExecution: independent ? newRuns.length === 1 && lifecycle.indexOf(newRuns[0]!) > oldStop : newRuns.length === 0,
+        headDecisionSucceeded: headFailures === 0,
         sameBoundSession: firstBinding?.sessionId === (await channel.service.getSession(ownerId, petId))?.sessionId,
-      }, { replacementRuns }));
+      }, { newRuns: newRuns.length }));
     }
     if (input.verifyPriority) {
       currentCase = 'priority-work';
       const start = lifecycle.length;
       const calls = lookupArgs.length;
-      const post = async (body: string) => {
-        const { message } = await channel.service.postMessage(human, ownerId, { body });
-        await waitFor(() => headFailures > 0 || dispatchFailed || completedEntries.includes(message.messageId), timeoutMs, input.signal);
-        return message.messageId;
-      };
+      const post = async (body: string) => (await sendMessage(body)).messageId;
       holdLookup = true;
       const active = await post('查询钴记录，返回核验凭据。');
       await waitFor(() => !!releaseLookup, timeoutMs, input.signal);
@@ -365,7 +383,7 @@ function wireText(content: unknown): string {
 
 /** Deterministic OpenAI wire fixture, selected by tool schemas and structured domain data. */
 export async function createDeterministicScenarioModel(
-  whileRunning: readonly ('ordinary' | 'priority' | 'keep-running' | 'stop-and-replace')[] = [],
+  whileRunning: readonly ('ordinary' | 'priority' | 'keep-running' | { stop: true; independentInput?: string })[] = [],
 ): Promise<ScenarioModel & { close(): Promise<void> }> {
   let sequence = 0;
   let supervisorStep = 0;
@@ -380,15 +398,19 @@ export async function createDeterministicScenarioModel(
         const names = input.tools?.map(entry => entry.function.name) ?? [];
         let content = '';
         let toolCall: { name: string; args: Record<string, unknown> } | undefined;
+        let additionalCall: typeof toolCall;
         if (names.some(name => name === 'pet_head_handle_message' || name === 'pet_head_respond')) {
           assert.equal(input.response_format, undefined);
           const stage = headFixtureStage(input);
-          const head = JSON.parse(wireText(input.messages.find(message => message.role === 'user')?.content)) as { message: HeadMessage; tasks?: Array<{ messageId?: string; status: string }> };
-          const source = head.tasks?.find(work => work.status === 'running')?.messageId;
+          const head = JSON.parse(wireText(input.messages.find(message => message.role === 'user')?.content)) as HeadDispatchInput;
+          const source = head.activeExecution?.messageId;
           const action = stage === 'dispatch' && source ? whileRunning[busyDecision++] : undefined;
-          if (action === 'stop-and-replace') {
+          if (typeof action === 'object' && action.stop) {
             assert.ok(names.includes('pet_head_stop_work') && source);
-            toolCall = { name: 'pet_head_stop_work', args: { sourceMessageId: source, thenSubmit: true } };
+            toolCall = { name: 'pet_head_stop_work', args: { sourceMessageId: source } };
+            if (action.independentInput) additionalCall = {
+              name: 'pet_head_respond', args: { shouldDispatch: true, independentInput: action.independentInput, reply: null },
+            };
             supervisorStep = 0; // the cancelled lookup never reaches review_current
           } else toolCall = stage === 'relevance' ? headRouteFixture(true) : {
             name: 'pet_head_respond', args: { shouldDispatch: action !== 'keep-running', reply: null,
@@ -421,12 +443,14 @@ export async function createDeterministicScenarioModel(
         } else throw new Error('Unknown fixture tool schema');
         const id = `scenario-call-${++sequence}`;
         const message = { role: 'assistant', content,
-          ...(toolCall ? { tool_calls: [{ id, type: 'function', function: { name: toolCall.name, arguments: JSON.stringify(toolCall.args) } }] } : {}),
+          ...(toolCall ? { tool_calls: [toolCall, ...(additionalCall ? [additionalCall] : [])].map((call, index) => ({
+            id: id + '-' + index, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) },
+          })) } : {}),
         };
         const finish = toolCall ? 'tool_calls' : 'stop';
         if (input.stream) {
           response.writeHead(200, { 'content-type': 'text/event-stream' });
-          const delta = { ...message, ...(toolCall ? { tool_calls: [{ index: 0, ...message.tool_calls![0] }] } : {}) };
+          const delta = { ...message, ...(toolCall ? { tool_calls: message.tool_calls!.map((call, index) => ({ index, ...call })) } : {}) };
           response.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1, model: input.model, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
           response.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1, model: input.model, choices: [{ index: 0, delta: {}, finish_reason: finish }] })}\n\n`);
           response.end('data: [DONE]\n\n');

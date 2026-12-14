@@ -10,9 +10,9 @@ test('an ignored message is not assigned a fake second-stage score', () => {
   assert.equal(row.target, null);
 });
 
-test('a correct stop-and-replace can still be refused after identity drift', () => {
+test('an independent submission does not authorize stopping a changed execution', () => {
   const input = handoffCases.find(c => c.id === 'target-moved-after-model')!;
-  const row = scoreHandoff(input, { relevant: true, choice: { action: 'stop_then_submit', sourceMessageId: input.active.sourceMessageId } });
+  const row = scoreHandoff(input, { relevant: true, choice: { stop: true, submit: true, sourceMessageId: input.active.sourceMessageId } });
   assert.equal(row.target, true);
   assert.equal(row.admission, 'refuse');
   assert.equal(row.pass, true);
@@ -20,7 +20,7 @@ test('a correct stop-and-replace can still be refused after identity drift', () 
 
 test('the admission oracle refuses a wrong reference or a changed Channel/Session', () => {
   const { active } = handoffCases[0]!;
-  const action = { action: 'stop', sourceMessageId: active.sourceMessageId } as const;
+  const action = { stop: true, submit: false, sourceMessageId: active.sourceMessageId } as const;
   assert.equal(expectedHandoff(active, active, action), 'admit');
   assert.equal(expectedHandoff(active, active, { ...action, sourceMessageId: 'm-nope' }), 'refuse');
   assert.equal(expectedHandoff(active, { ...active, scopeId: 'other-channel' }, action), 'refuse');

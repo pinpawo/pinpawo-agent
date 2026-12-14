@@ -22,7 +22,7 @@ const headDeclarations: Record<string, readonly string[]> = {
   pet_head_ignore: [],
   pet_head_handle_message: [],
   pet_head_read_session: [],
-  pet_head_respond: ['shouldDispatch', 'reply'],
+  pet_head_respond: ['shouldDispatch', 'priority', 'independentInput', 'reply'],
 };
 function headToolName(tool: unknown): string | undefined {
   return record(tool) && record(tool.function) && typeof tool.function.name === 'string'
@@ -177,7 +177,7 @@ function validateRequest(value: unknown, model: string): asserts value is Record
       const dispatch = declarations.length === 1 && declarations[0] === 'pet_head_respond';
       const route = declarations.length === 2 && declarations.includes('pet_head_ignore') && declarations.includes('pet_head_handle_message');
       const optionalRead = declarations.length === 2 && declarations.includes('pet_head_respond') && declarations.includes('pet_head_read_session');
-      if ((!dispatch && !route && !optionalRead) || ((route || optionalRead) && value.tool_choice !== 'required')) blocked();
+      if ((!dispatch && !route && !optionalRead) || ((route || optionalRead) && value.tool_choice !== 'auto')) blocked();
     }
     for (const tool of value.tools) {
       if (!record(tool) || tool.type !== 'function' || !record(tool.function)) blocked();

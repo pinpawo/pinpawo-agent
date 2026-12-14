@@ -40,7 +40,6 @@ export type StudioStopDispatch = {
   petId: string;
   target: { sessionId: string; scope: PetInvocationScope; dispatchId: string };
   signal?: AbortSignal;
-  replacement?: { request: string; origin: PetInvocationScope; attachments?: readonly Deliverable[] };
 };
 
 export type StudioDispatchInput = StudioDispatchRequest | StudioReviewDispatch | StudioStopDispatch;

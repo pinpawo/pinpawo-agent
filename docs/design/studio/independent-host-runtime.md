@@ -51,7 +51,7 @@ HostCapabilityCatalog 统一装配；未引用的共享能力不会进入该 Pet
   StudioHost 随后 close 所有 resident，最后释放共享 Toolkit/lease；durable interrupt
   已结束当前 invocation，shutdown 不删除 checkpoint continuation。
 - Close 是临时关闭，Remove（包括移除 Channel 的 Pet 成员）是永久移除。对 resident 实例，
-  两者都先明确确认停止当前工作、取消未开始的排队任务，等待业务工作实际停止后才保存各自最终状态。
+  两者都先明确确认停止当前工作、取消未开始的输入，等待业务工作实际停止后才保存各自最终状态。
   一次确认完成后端操作；停止失败或结果不明不报告最终操作成功，保留实例与历史。
 - Reopen 恢复关闭实例的同一 id、owner Channel、Session 与凭据；移除实例不可重开或复用 id。
   Close 与 Remove 不自动回答或恢复待审批内容；实例不能改绑 Channel，正常重启只恢复未关闭且未移除实例。

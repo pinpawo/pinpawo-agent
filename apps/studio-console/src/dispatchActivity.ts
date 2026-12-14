@@ -1,5 +1,5 @@
 export type LiveEvent = { type: string; source: string; occurredAt: string; payload?: unknown };
-export type DispatchState = 'queued' | 'running' | 'waiting' | 'completed' | 'interrupted' | 'failed';
+export type DispatchState = 'queued' | 'running' | 'waiting' | 'completed' | 'interrupted' | 'superseded' | 'failed';
 export type DispatchRecord = {
   invocationId: string;
   petId: string;
@@ -13,10 +13,17 @@ export type DispatchRecord = {
   observationLost?: boolean;
 };
 
+export function dispatchLabel(state: DispatchState) {
+  if (state === 'queued') return 'input accepted';
+  if (state === 'completed') return 'invocation ended';
+  if (state === 'superseded') return 'input superseded';
+  return state;
+}
+
 export function dispatchRecordFromEvent(event: LiveEvent): DispatchRecord | null {
   const source = event.source === 'studio' && event.type === 'dispatch.accepted'
     ? 'admission_receipt'
-    : event.source === 'resident-pet' && /^dispatch\.(queued|running|waiting|completed|interrupted|failed)$/.test(event.type)
+    : event.source === 'resident-pet' && /^dispatch\.(queued|running|waiting|completed|interrupted|superseded|failed)$/.test(event.type)
       ? 'lifecycle'
       : null;
   const state = source === 'admission_receipt'
@@ -69,6 +76,9 @@ export function appendDispatchRecord(records: DispatchRecord[], record: Dispatch
     };
     return next;
   }
+  // A displaced input can never start. Even a delayed initial lifecycle
+  // notification must not restore it as pending after supersession.
+  if (existing.state === 'superseded') return records;
   const next = [...records];
   next[existingIndex] = {
     ...existing,

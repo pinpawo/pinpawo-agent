@@ -48,8 +48,9 @@ export class DispatchExecutionProjection {
       item.sessionId === target.sessionId && item.scope?.namespace === target.scope.namespace && item.scope.id === target.scope.id;
     const selected = activeDispatch && matches(activeDispatch) ? activeDispatch : undefined;
     const lifecycle = this.activeLifecycle;
-    const active = this.activeReview && matches(this.activeReview) ? this.activeReview
-      : selected && lifecycle?.dispatchId === selected.dispatchId && lifecycle.state === 'running' ? selected : undefined;
+    const candidate = this.activeReview && matches(this.activeReview) ? this.activeReview : selected;
+    const active = candidate && lifecycle?.state === 'running' && lifecycle.dispatchId === candidate.dispatchId
+      ? { ...candidate, ...(lifecycle.requestId ? { requestId: lifecycle.requestId } : {}) } : undefined;
     return structuredClone({
       ...(active ? { active } : {}),
       queued: [

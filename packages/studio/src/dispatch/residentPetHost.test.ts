@@ -996,6 +996,8 @@ test('the Dispatch port returns scoped active, pending and settled facts without
     await queue('other', { ...scope, id: 'ch-2' });
     const current = dispatch.readExecution(target);
     assert.equal(current.active?.origin?.id, 'msg-A');
+    assert.ok(current.active?.requestId);
+    assert.equal(current.active.requestId, lifecycle.find(event => event.dispatchId === 'A' && event.state === 'running')?.requestId);
     assert.deepEqual(current.queued.map(item => item.origin?.id), ['msg-B']);
     assert.deepEqual(current.recent, []);
     assert.deepEqual(dispatch.readExecution({ ...target, sessionId: 'wrong' }), { queued: [], recent: [] });
@@ -1003,6 +1005,9 @@ test('the Dispatch port returns scoped active, pending and settled facts without
     await waitFor(() => lifecycle.some(event => event.dispatchId === 'B' && event.state === 'running'), 'B did not start');
     const next = dispatch.readExecution(target);
     assert.equal(next.active?.origin?.id, 'msg-B');
+    assert.ok(next.active?.requestId);
+    assert.notEqual(next.active.requestId, current.active.requestId);
+    assert.equal(next.active.requestId, lifecycle.find(event => event.dispatchId === 'B' && event.state === 'running')?.requestId);
     assert.deepEqual(next.recent, [{ dispatchId: 'A', origin: { namespace: 'channel', id: 'msg-A' }, state: 'completed' }]);
   } finally {
     releaseA.resolve();
@@ -1011,8 +1016,8 @@ test('the Dispatch port returns scoped active, pending and settled facts without
   }
 });
 
-test('exact Studio stop refuses stale targets, waits for settlement, and does not replace a review', async t => {
-  for (const outcome of ['replace', 'stop-only', 'review', 'pending', 'pending-stop-only', 'replacement-error'] as const) {
+test('exact Studio stop clears prior inputs only on acceptance and Host fences independent writers', async t => {
+  for (const outcome of ['stop-only', 'review', 'pending', 'writer'] as const) {
     await t.test(outcome, async () => {
       const root = await mkdtemp(join(tmpdir(), 'pinpawo-resident-exact-stop-'));
       const runtimeConfig = buildHostRuntimeConfig(root);
@@ -1023,20 +1028,12 @@ test('exact Studio stop refuses stale targets, waits for settlement, and does no
       const scope = { namespace: 'channel', id: 'channel-a' };
       const review = { interruptId: 'new-review', payload: { kind: 'human_review' as const, reviews: [] } };
       let pendingInterrupt: typeof review | null = null;
-      let replacementPrepared = false;
       const starts: string[] = [];
       const pet = await createStudioPetHost({
         petId: 'pet-exact', petName: 'Exact Pet', modelProfiles: createTestModelProfiles(),
         toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict', capabilities: [],
         toolkitInventory: new HostToolkitInventoryStore(), checkpointer: new FileSaver(runtimeConfig.checkpointPath),
         runtimeConfig, sessionStatePath: join(runtimeConfig.stateRoot, 'pet-exact-sessions.json'),
-        resolveInvocationContext: async ({ request }) => {
-          if (request === 'next work') {
-            replacementPrepared = true;
-            if (outcome === 'replacement-error') throw new Error('replacement context unavailable');
-          }
-          return undefined;
-        },
         graphService: {
           readThreadState: async () => ({ messages: [], pendingInterrupt, acceptsResume: !!pendingInterrupt, currentPlan: null }),
           settleAbortedRun: async () => {
@@ -1062,7 +1059,6 @@ test('exact Studio stop refuses stale targets, waits for settlement, and does no
       const events: string[] = [];
       dispatch.onDispatchLifecycle(event => events.push(event.dispatchId + ':' + event.state));
       const target = { sessionId, scope, dispatchId: 'old' };
-      const replacement = { dispatchId: 'replacement', request: 'next work' };
       try {
         await dispatch.dispatch({ kind: 'work', request: 'old work', dispatchId: 'old', scope, session: { id: sessionId, create: true } });
         await started.promise;
@@ -1070,10 +1066,10 @@ test('exact Studio stop refuses stale targets, waits for settlement, and does no
           { ...target, dispatchId: 'stale' }, { ...target, scope: { ...scope, id: 'other' } },
           { ...target, sessionId: 'pet-exact:00000002' },
         ]) {
-          await assert.rejects(dispatch.dispatch({ kind: 'stop', target: stale, replacement }), { name: 'PetDispatchRefusedError' });
+          await assert.rejects(dispatch.dispatch({ kind: 'stop', target: stale }), { name: 'PetDispatchRefusedError' });
         }
         assert.deepEqual(starts, ['old work']);
-        if (outcome === 'pending' || outcome === 'pending-stop-only') {
+        if (outcome === 'pending') {
           await dispatch.dispatch({ kind: 'work', request: 'priority work', dispatchId: 'priority',
             scope, session: { id: sessionId }, delivery: 'priority' });
           await dispatch.dispatch({ kind: 'work', request: 'queued work', dispatchId: 'queued',
@@ -1082,41 +1078,30 @@ test('exact Studio stop refuses stale targets, waits for settlement, and does no
             { name: 'PetDispatchRefusedError' });
           assert.deepEqual(dispatch.getQueueSnapshot().entries?.map(item => item.dispatchId), ['priority', 'queued']);
           assert.ok(!events.some(event => event.endsWith(':superseded')));
-          const shouldReplace = outcome === 'pending';
-          const stopped = dispatch.dispatch({ kind: 'stop', target, ...(shouldReplace ? { replacement } : {}) });
-          await cancelled.promise;
-          assert.equal(dispatch.getQueueSnapshot().queuedDispatches, 0, 'accepted stop discards earlier pending work');
+        }
+        const result = dispatch.dispatch({ kind: 'stop', target });
+        const verified = outcome === 'review' ? assert.rejects(result, /did not settle as interrupted/) : result;
+        await cancelled.promise;
+        assert.equal(dispatch.getQueueSnapshot().queuedDispatches, 0);
+        if (outcome === 'pending') {
           assert.ok(events.includes('queued:superseded'));
           assert.ok(events.includes('priority:superseded'));
-          assert.equal(events.includes('replacement:queued'), false);
-          assert.deepEqual(starts, ['old work']);
-          settling.resolve();
-          await stopped;
-          if (shouldReplace) {
-            await waitFor(() => events.includes('replacement:completed'), 'replacement did not start after stop');
-            assert.ok(events.indexOf('old:interrupted') < events.indexOf('replacement:queued'));
-          }
-          assert.deepEqual(starts, shouldReplace ? ['old work', 'next work'] : ['old work']);
-          return;
         }
-        const result = dispatch.dispatch({ kind: 'stop', target, ...(outcome === 'stop-only' ? {} : { replacement }) });
-        const verified = outcome === 'review' ? assert.rejects(result, /did not settle as interrupted/)
-          : outcome === 'replacement-error' ? assert.rejects(result, /replacement context unavailable/) : result;
-        await cancelled.promise;
+        const writer = outcome === 'writer' ? dispatch.dispatch({
+          kind: 'work', dispatchId: 'new', request: 'independent work', scope, session: { id: sessionId },
+        }) : undefined;
+        await new Promise<void>(resolve => setImmediate(resolve));
         assert.deepEqual(starts, ['old work']);
-        assert.equal(events.includes('replacement:queued'), false);
-        assert.equal(replacementPrepared, false, 'replacement preparation cannot delay the stop');
+        assert.equal(events.includes('new:queued'), false);
         settling.resolve();
-        await verified;
-        if (outcome === 'replace') {
-          await waitFor(() => events.includes('replacement:completed'), 'replacement did not complete');
-          assert.ok(events.indexOf('old:interrupted') < events.indexOf('replacement:queued'));
-          assert.deepEqual(starts, ['old work', 'next work']);
+        await Promise.all([verified, writer]);
+        if (writer) {
+          await waitFor(() => events.includes('new:completed'), 'independent work did not complete');
+          assert.ok(events.indexOf('old:interrupted') >= 0 && events.indexOf('old:interrupted') < events.indexOf('new:running'));
+          assert.deepEqual(starts, ['old work', 'independent work']);
         } else {
           assert.deepEqual(starts, ['old work']);
-          assert.equal(events.includes('replacement:queued'), false);
-          if (outcome === 'review') assert.ok(events.includes('old:waiting'));
-          if (outcome === 'replacement-error') assert.ok(events.includes('old:interrupted'));
+          assert.ok(events.includes(outcome === 'review' ? 'old:waiting' : 'old:interrupted'));
         }
       } finally {
         settling.resolve();

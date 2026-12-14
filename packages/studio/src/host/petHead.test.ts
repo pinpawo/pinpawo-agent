@@ -798,6 +798,24 @@ test('a stale stop cannot retarget or suppress the independent submission and fa
   ]);
 });
 
+test('a standalone submission selecting the complete message forwards the original without excerpts', async () => {
+  const body = '执行测试命令。\n若遇审批，等我确认。';
+  for (const excerpts of [[body], ['执行测试命令。', '若遇审批，等我确认。']]) {
+    const dispatched: unknown[] = [];
+    const handle = createPetHead({
+      pet: pet('a'), chooseRoute: relevant, readExecution: () => ({ queued: [], recent: [] }),
+      chooseResponse: async () => tool({ excerpts }, submitName),
+      channel: {
+        subscribe: () => () => {}, readContext: async () => ({ messages: [] }),
+        dispatch: async (_, id, _signal, _session, _priority, text) => { dispatched.push({ id, text }); },
+        reply: async () => {},
+      },
+    });
+    await handle(message('3', { body }), new AbortController().signal);
+    assert.deepEqual(dispatched, [{ id: '3', text: undefined }]);
+  }
+});
+
 test('ambiguous work excerpts and malformed sibling calls are rejected before any control effect', async () => {
   const body = '停止 A。另外，优先检查 B。';
   const reply = { name: respondName, id: 'reply', args: { reply: 'OK' } };

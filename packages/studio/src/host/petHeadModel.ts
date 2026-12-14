@@ -48,7 +48,7 @@ const headResponseTools = {
     description: 'Submit work the human asks the Pet to carry out now, including work that needs more evidence or capabilities. Do not submit background, progress questions, or work that depends on an unconfirmed condition. Defaults to the original message. If called alongside stop, stop is attempted first and submission still proceeds if stop fails; submit independent work only.',
     schema: z.object({
       replacePending: z.boolean().optional().describe('Only when the human explicitly asks to do this first. Replace older unstarted requests on admission, without interrupting work or setting execution order.'),
-      excerpts: z.array(z.string().min(1)).min(1).optional().describe('For mixed human requests, copy the independent work and all constraints verbatim in source order. Exclude stop instructions. Required with a stop.'),
+      excerpts: z.array(z.string().min(1)).min(1).optional().describe('Omit for the whole original message. To submit only part of a mixed request, copy the independent work and all constraints verbatim in source order. Required with a stop; exclude the stop instruction.'),
     }).strict(),
   },
   stop: {
@@ -97,16 +97,20 @@ export function parseHeadCalls(input: HeadDispatchInput, output: AIMessage) {
   }
   const excerpts = submit?.excerpts;
   if (stop && submit && !excerpts) throw new HeadDecisionFailure('malformed');
-  if (excerpts) {
+  if (submit && excerpts) {
     const { author, body } = input.message;
-    if (author.kind !== 'human' || excerpts.join('').replace(/\s/g, '') === body.replace(/\s/g, '')) {
-      throw new HeadDecisionFailure('malformed');
-    }
+    if (author.kind !== 'human') throw new HeadDecisionFailure('malformed');
     let offset = 0;
     for (const text of excerpts) {
       const start = body.indexOf(text, offset);
       if (start < 0 || !text.trim()) throw new HeadDecisionFailure('malformed');
       offset = start + text.length;
+    }
+    if (excerpts.join('').replace(/\s/g, '') === body.replace(/\s/g, '')) {
+      if (stop) throw new HeadDecisionFailure('malformed');
+      // A verbatim selection covering the complete request is just the
+      // ordinary submit path: forward the original, never a reconstruction.
+      delete submit.excerpts;
     }
   }
   return { readSession: false, stop, submit, response } as const;

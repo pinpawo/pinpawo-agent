@@ -12,6 +12,8 @@ export type RunSupervisorInput = {
   readonly mode: RunSupervisorMode;
   /** Work guidance at Entry, or the source of the settled delegation at a boundary. */
   readonly work: SupervisorWork;
+  /** Intent passed by Entry, distinct from the source of a return receipt. */
+  readonly entryWork?: SupervisorWork;
   /** A final reply may still consume the last receipt when Root's execution budget is exhausted. */
   readonly delegationBudgetReached?: true;
   readonly inputId: string;

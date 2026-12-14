@@ -7,8 +7,8 @@ export type ReviewStopDecision = 'reject' | 'cancel';
 export function buildReviewStopMessage(decision: ReviewStopDecision, metadata: AgentMessageMetadata = {}) {
   const message = new AIMessage({
     content: decision === 'reject'
-      ? '你拒绝了本次操作，操作未执行，本轮已结束。计划已保留；发送新的明确指示后再继续。'
-      : '你取消了本次审批，操作未执行，本轮已结束。计划已保留；发送新的明确指示后再继续。',
+      ? '你拒绝了本次操作，操作未执行，本轮已结束。'
+      : '你取消了本次审批，操作未执行，本轮已结束。',
   });
   setAgentMessageMetadata(message, { ...metadata, runtimeGenerated: true, reviewDecision: decision });
   return message;

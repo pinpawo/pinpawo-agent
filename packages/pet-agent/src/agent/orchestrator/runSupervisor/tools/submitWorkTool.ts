@@ -1,12 +1,14 @@
+import { z } from 'zod';
 import { ToolMessage } from '@langchain/core/messages';
 import { tool, type StructuredToolInterface, type ToolRuntime } from '@langchain/core/tools';
 import { Command } from '@langchain/langgraph';
 import { SupervisorDecisionError, workItemId, type SupervisorControlContext } from '../controlContext';
-import { submitWorkSchema, type SubmitWorkArgs } from '../protocol';
+import { submitWorkSchema, workItemInputSchema, type SubmitWorkArgs } from '../protocol';
 import { currentSupervisorTask, type RunSupervisorState, type SupervisorAgentState } from '../state';
 
-export function createSubmitWorkTool(context: SupervisorControlContext): StructuredToolInterface {
-  return tool((args, runtime: ToolRuntime<SupervisorAgentState>) => {
+export function createSubmitWorkTool(context: SupervisorControlContext, independentOnly = false): StructuredToolInterface {
+  const schema = independentOnly ? workItemInputSchema.extend({ source: z.literal('independent') }) : submitWorkSchema;
+  return tool((args: SubmitWorkArgs, runtime: ToolRuntime<SupervisorAgentState>) => {
     const confirmation = (payload: unknown) => new ToolMessage({
       name: 'submit_work', tool_call_id: runtime.toolCallId, content: JSON.stringify(payload),
     });
@@ -21,8 +23,9 @@ export function createSubmitWorkTool(context: SupervisorControlContext): Structu
     const work = { id: workItemId(context.runId, runtime.toolCallId), capability, objective };
     return new Command({ update: { independentWork: work, messages: [confirmation(work)] } });
   }, {
-    name: 'submit_work', schema: submitWorkSchema, verboseParsingErrors: true,
-    description: 'Create a new ordered plan or a single independent work item.',
+    name: 'submit_work', schema, verboseParsingErrors: true,
+    description: independentOnly ? 'Select one Capability and submit the independent work requested this turn.'
+      : 'Create a new ordered plan or a single independent work item.',
   });
 }
 

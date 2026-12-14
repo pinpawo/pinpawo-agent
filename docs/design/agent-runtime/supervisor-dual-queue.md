@@ -37,7 +37,9 @@ flowchart TD
   O -.->|"用户后来明确继续 · Entry continue"| C["采用已保存的计划 · 沿用原项 ID"]
 ```
 
-第一阶段的生产 Entry 仍提供直接回复、`plan_request` 和 `continue`。Supervisor 经现有入口也能选择提交独立工作。Plan 中 A 完成后如果委派了独立的 C，C 独立交付并结束本轮。B 保持待处理，用户后来明确继续、Entry 调用 `continue` 后，才按原工单 ID 推进 B。以前轮次停放的计划同样保存完整快照。
+第一阶段的生产 Entry 仍提供直接回复、`plan_request` 和 `continue`。Supervisor 经现有入口也能[选择提交独立工作](../../../tests/agent-evals/src/supervisor-work-mode.test.ts)。Plan 中 A 完成后如果委派了独立的 C，C 独立交付并结束本轮。B 保持待处理，用户后来明确继续、Entry 调用 `continue` 后，才按原工单 ID 推进 B。
+
+跨轮插入任务时，原计划能否保留取决于 [Entry 的路由选择](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts)。`continue` 会采用未完成的计划，`plan_request` 会先清空已保存的计划。即使 Supervisor 随后选择 Independent，也无法通过这次交接取回原计划。两种行为都有 [Entry 回归测试](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.test.ts)。
 
 纯 Plan 路径以原顺序推进。Worker 报告当前项完成后，Supervisor 用 `review_current` 记录状态，再决定下一项或最终答复。计划需要补做时，Supervisor 可以再次委派原项，在新调用的 briefing 中交代剩余工作。
 
@@ -53,7 +55,7 @@ Plan 与 Once 之间的显式打断沿用[新输入、取消与结算边界](inc
 
 ### Tools → Command → 可写状态
 
-Entry、Boundary、Plan 和 Once 使用同一组五个 Supervisor 工具。模型从当时的工作事实和回执决定下一步。自然回复由原生 AIMessage 提交。
+通常使用下列五个 Supervisor 工具。Entry 显式发起 Once 时，首次只提供 `capability_details`、独立形式的 `submit_work` 和 `delegate_capability`；收到回执后只保留只读的 `capability_details`。自然回复由原生 AIMessage 提交。
 
 | 工具 | 模型输入 | 成功后的写入 |
 | --- | --- | --- |
@@ -94,7 +96,7 @@ Root 读取匹配当前 run 和原生调用 ID 的快照，再检查能力清单
 | 产生方 | 交给下一层的内容 |
 | --- | --- |
 | 现有 Entry | `plan_request({ goal })` 发起工作。`continue` 接续已有计划，用户调整目标时可传 `goal`。用户请求和约束沿正常本轮上下文提供。 |
-| 第二阶段 Entry 提案 | `delegate_once({ objective })` 把单项执行目标交给同一个 Supervisor。能力选择、工单确认和 briefing 留在 Supervisor。 |
+| 第二阶段 Entry | `delegate_once({ objective })` 把单项执行目标交给同一个 Supervisor。能力选择、工单确认和 briefing 留在 Supervisor。 |
 | Supervisor 模型 | 通过 `submit_work` 提交计划项或独立项，看到配对确认后，通过 `delegate_capability({ briefing? })` 显式发起执行。 |
 | Supervisor 工具 | 选取已确认的工单，取可信目标和实际来源，绑定运行身份和调用 ID，传给 Root。 |
 
@@ -125,13 +127,19 @@ Root 读取匹配当前 run 和原生调用 ID 的快照，再检查能力清单
 
 ### PR 2 · 接入 Entry 的 Once 入口
 
-以已合入第一阶段的 `main` 为基线。Entry 增加 `delegate_once({ objective })`，在现有路由边界把单项意图交给 `runSupervisor`。Supervisor 首次以 `mode: 'entry', work: 'once'` 进入，按相同工具契约通过 `submit_work({ source: 'independent', capability, objective })` 接纳工单，再调用 `delegate_capability({ briefing? })`。独立回执以 `mode: 'boundary', work: 'once'` 返回。完整用户请求、引用及约束继续沿本轮上下文传入。直接回复、`plan_request` 和 `continue` 维持现有职责。
+早期草稿 [#1124](https://github.com/pinpawo/pinpawo-agent/pull/1124) 从 Entry 直达 Root。后续草稿 [#1136](https://github.com/pinpawo/pinpawo-agent/pull/1136) 已实现经 Supervisor 的单项路由，关闭时未合并。本节描述 Entry 显式发起独立执行的路径。
 
-早期草稿 [#1124](https://github.com/pinpawo/pinpawo-agent/pull/1124) 从 Entry 直达 Root。第二阶段沿已合入的 Supervisor 路径从 `main` 开始。
+例如，撰写报告的计划还剩校对。用户临时要求「先查一下当前 Git 分支，报告稍后继续」。Entry 需要把查询交给 Supervisor，同时保留校对工单。返回分支名后结束本轮，直到用户明确说「继续校对」才恢复原工单。
+
+Entry 的三个工具共用同一个 Supervisor 交接，直接传本轮执行方式，不从历史消息推断。
+`delegate_once({ objective })` 只交接本次独立目标，保留原计划。Supervisor 首次以 `mode: 'entry', work: 'once'` 进入，通过 `submit_work({ source: 'independent', capability, objective })` 接纳工单，再调用 `delegate_capability({ briefing? })`。独立回执以 `mode: 'boundary', work: 'once'` 返回，Supervisor 收尾时不再暴露写入工单或再次委派的工具。完整用户请求、引用及约束继续沿本轮上下文传入。直接回复、`plan_request` 和 `continue` 维持现有职责。
+
+**另需验证 Entry 误调用工具的情况。** Entry 直接调用 Supervisor 的 `delegate_capability` 时，工具查找失败，调用没有到达 Worker。[已有评测样例](../../../tests/agent-evals/src/decision-eval-scenarios.ts) 在历史中包含这类失败。新增入口能否减少误调用仍需实测，不能由单项执行成功推断。
 
 验收应覆盖以下行为。
 
 - 区分能力询问、明确的单项执行、跨项新计划和继续旧计划。单项路径通过真实 Entry → Supervisor → Root，Worker 实际执行一次并走原回程。记录 Entry 到执行开始的模型轮次和耗时。
+- 在含历史委派回执的多轮对话中，分别记录 Entry 首次是否调用了未提供的工具、是否改用合法入口、最终是否实际执行。仅收到文字回复不能算作执行成功。
 - 保留已有未完成 Plan。独立结果交付后结束本轮，用户明确继续后仍用原工作项 ID 推进。覆盖独立执行拒绝及批准、取消后的原生审批边界。
 - 在 Plan → Once、Once → Plan 两个方向验证显式打断，确认旧 run 结算在新 run 进入前。另验证普通新消息按现行输入队列处理。
 - 覆盖跨轮附件归属。Plan A 已返回文件但尚未验收时，另起 Once B 只交付本轮文件；后来 `continue` 可验收 A 的原回执，不重跑也不自动重挂旧文件。

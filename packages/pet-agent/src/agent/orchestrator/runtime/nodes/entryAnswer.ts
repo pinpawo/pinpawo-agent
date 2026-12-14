@@ -27,6 +27,7 @@ import { getInvokeOptions, getInvokeRegistry } from '../config';
 import { getAgentRuntimeContext } from '../../../../runtime/context';
 import { buildInvocationHintContext } from '../../../../prompts/invocationHint';
 import { withReplyDeliverables } from '../../replyDeliverables';
+import type { SupervisorWork } from '../../runSupervisor/runner';
 
 export const PLAN_REQUEST_TOOL_NAME = 'plan_request';
 
@@ -93,7 +94,8 @@ function requireRunUserRequest(state: OrchestratorStateType) {
 function entryHandoff(
   runtime: ToolRuntime<OrchestratorStateType>,
   runUserRequest: string,
-  update: Partial<OrchestratorStateType> = {},
+  work: SupervisorWork,
+  update: Partial<Pick<OrchestratorStateType, 'runSupervisorState'>> = {},
 ) {
   const last = runtime.state.messages.at(-1);
   if (!AIMessage.isInstance(last) || last.tool_calls?.length !== 1 || last.tool_calls[0].id !== runtime.toolCallId) {
@@ -108,7 +110,7 @@ function entryHandoff(
   const messages = [setAgentMessageMetadata(last, routing), confirmation];
   return new Command({
     graph: Command.PARENT,
-    update: { ...update, runUserRequest, messages },
+    update: { ...update, runUserRequest, runEntryWork: work, messages },
     goto: 'runSupervisor',
   });
 }
@@ -122,19 +124,19 @@ export function createContinueTool() {
     // Choosing to continue adopts the saved plan into this run, so Supervisor
     // enters at a boundary over facts it now owns rather than re-entering.
     if (!goal) {
-      return entryHandoff(runtime, requireRunUserRequest(runtime.state), {
+      return entryHandoff(runtime, requireRunUserRequest(runtime.state), 'plan', {
         runSupervisorState: { ...saved, runId: runtime.state.runId },
       });
     }
     // The user widened or changed the goal while continuing: Entry owns the
     // goal, so it replaces it here, and the old calibration no longer applies.
     const { adjustedGoal: _calibration, ...plan } = saved;
-    return entryHandoff(runtime, resolveRunUserRequest(runtime.state, goal), {
+    return entryHandoff(runtime, resolveRunUserRequest(runtime.state, goal), 'plan', {
       runSupervisorState: { ...plan, runId: runtime.state.runId, goal },
     });
   }, {
     name: 'continue',
-    description: 'Continue the unfinished tasks in the current plan. Do not use it when the plan has no unfinished tasks; use plan_request for a new request.',
+    description: 'Continue the unfinished tasks in the current plan. Use it only when the user is resuming unfinished work in the saved plan.',
     schema: z.object({
       goal: z.string().trim().min(1).max(MAX_PLAN_REQUEST_GOAL_CHARS).optional()
         .describe('Fill in only when the user adjusted the goal or scope while continuing: combine the original goal with what the user said this time and write the complete updated goal, in the output language the user asked for if they named one. Omit it to keep the original goal.'),
@@ -150,7 +152,7 @@ export function createPlanRequestTool() {
       // A new request retires the saved plan: Supervisor plans it from an empty
       // snapshot instead of inheriting an earlier run's goal and items.
       const runUserRequest = resolveRunUserRequest(runtime.state, goal);
-      return entryHandoff(runtime, runUserRequest, {
+      return entryHandoff(runtime, runUserRequest, 'plan', {
         runSupervisorState: { runId: null, goal: null, plan: [] },
       });
     },
@@ -163,6 +165,23 @@ export function createPlanRequestTool() {
       }).strict(),
     },
   );
+}
+
+export function createDelegateOnceTool() {
+  return tool(async ({ objective }: { objective: string }, runtime: ToolRuntime<OrchestratorStateType>) =>
+    entryHandoff(runtime, resolveRunUserRequest(runtime.state, objective), 'once'), {
+    name: 'delegate_once',
+    description: 'Send one self-contained request that needs execution to the Supervisor without creating, replacing or continuing a plan. The Supervisor selects the Capability.',
+    schema: z.object({
+      objective: z.string().trim().min(1).max(MAX_PLAN_REQUEST_GOAL_CHARS)
+        .describe('The outcome to deliver now, with the user’s constraints and requested output language. Do not include work the user left for another turn.'),
+    }).strict(),
+  });
+}
+
+/** Shared by runtime and Entry evaluations. */
+export function createEntryRoutingTools() {
+  return [createPlanRequestTool(), createContinueTool(), createDelegateOnceTool()];
 }
 
 /**
@@ -228,8 +247,7 @@ function withoutRepeatedCalls(message: AIMessage, kept: ToolCall[]) {
 export function createEntryAnswerSubgraph(
   config: Pick<OrchestratorConfig, 'models' | 'entryAnswerToolOptions' | 'defaultCapabilityName'>,
 ) {
-  const planRequest = createPlanRequestTool();
-  const continuePlan = createContinueTool();
+  const tools = createEntryRoutingTools();
   const answerModel = config.models.answer ?? config.models.act;
   if (!answerModel.bindTools) {
     throw new Error('Entry Answer model must support tool binding.');
@@ -238,8 +256,8 @@ export function createEntryAnswerSubgraph(
   // calls fails the protocol check below; the hint is not paired with a repair turn.
   const routingOptions: Parameters<NonNullable<typeof answerModel.bindTools>>[1] =
     config.entryAnswerToolOptions ?? { parallel_tool_calls: false };
-  const model = answerModel.bindTools([planRequest, continuePlan], routingOptions);
-  const routingTools = new ToolNode<typeof OrchestratorState.State>([planRequest, continuePlan]);
+  const model = answerModel.bindTools(tools, routingOptions);
+  const routingTools = new ToolNode<typeof OrchestratorState.State>(tools);
 
   const invokeModel = async (
     state: OrchestratorStateType,

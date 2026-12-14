@@ -72,13 +72,16 @@ export function createRunSupervisorAgent(params: {
         content: renderWorkProgress(progress),
       }));
       let firstModelRequest = true;
+      const explicitOnce = input.entryWork === 'once';
       const agent = createAgent({
         name: 'runSupervisor',
         model: params.model,
         tools: [
           createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames }),
-          createSubmitWorkTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context),
-          createDelegateCapabilityTool(input, agentMessages.length),
+          ...(explicitOnce
+            ? input.mode === 'entry' ? [createSubmitWorkTool(context, true), createDelegateCapabilityTool(input, agentMessages.length)] : []
+            : [createSubmitWorkTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context),
+              createDelegateCapabilityTool(input, agentMessages.length)]),
         ],
         systemPrompt: buildRunSupervisorAgentSystemPrompt(input.mode === 'boundary' && Boolean(progress?.current?.delivery)),
         middleware: [
@@ -144,7 +147,9 @@ export function createRunSupervisorAgent(params: {
           disclosedCapabilityNames: [],
           messages: [...agentMessages, new AIMessage({
             id: `supervisor-step-limit:${input.runId}:${input.inputId}`,
-            content: RUN_SUPERVISOR_STEP_LIMIT_NOTICE,
+            content: input.work === 'once'
+              ? '本轮独立任务达到决策步数上限，已结束。'
+              : RUN_SUPERVISOR_STEP_LIMIT_NOTICE,
           })],
         };
       }

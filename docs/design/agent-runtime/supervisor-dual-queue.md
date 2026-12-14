@@ -131,7 +131,8 @@ Root 读取匹配当前 run 和原生调用 ID 的快照，再检查能力清单
 
 例如，撰写报告的计划还剩校对。用户临时要求「先查一下当前 Git 分支，报告稍后继续」。Entry 需要把查询交给 Supervisor，同时保留校对工单。返回分支名后结束本轮，直到用户明确说「继续校对」才恢复原工单。
 
-Entry 提供 `delegate_once({ objective })`，只传本次独立目标，保留原计划。Supervisor 首次以 `mode: 'entry', work: 'once'` 进入，通过 `submit_work({ source: 'independent', capability, objective })` 接纳工单，再调用 `delegate_capability({ briefing? })`。独立回执以 `mode: 'boundary', work: 'once'` 返回，Supervisor 收尾时不再暴露写入工单或再次委派的工具。完整用户请求、引用及约束继续沿本轮上下文传入。直接回复、`plan_request` 和 `continue` 维持现有职责。
+Entry 的三个工具共用同一个 Supervisor 交接，直接传本轮执行方式，不从历史消息推断。
+`delegate_once({ objective })` 只交接本次独立目标，保留原计划。Supervisor 首次以 `mode: 'entry', work: 'once'` 进入，通过 `submit_work({ source: 'independent', capability, objective })` 接纳工单，再调用 `delegate_capability({ briefing? })`。独立回执以 `mode: 'boundary', work: 'once'` 返回，Supervisor 收尾时不再暴露写入工单或再次委派的工具。完整用户请求、引用及约束继续沿本轮上下文传入。直接回复、`plan_request` 和 `continue` 维持现有职责。
 
 **另需验证 Entry 误调用工具的情况。** Entry 直接调用 Supervisor 的 `delegate_capability` 时，工具查找失败，调用没有到达 Worker。[已有评测样例](../../../tests/agent-evals/src/decision-eval-scenarios.ts) 在历史中包含这类失败。新增入口能否减少误调用仍需实测，不能由单项执行成功推断。
 

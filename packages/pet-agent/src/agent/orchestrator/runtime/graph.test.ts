@@ -231,6 +231,7 @@ test('Entry delegates one independent lookup and resumes the same parked plan it
     models: { act: model, answer: entry, subagent: new Scripted(workerOutputs.map(text => new AIMessage(text))) },
     checkpoint: new MemorySaver(),
     runSupervisorRunner: { invoke: (input, config) => {
+      assert.equal(input.entryWork, input.work, 'each fresh turn hands off its execution mode');
       if (input.work === 'plan') return plan.invoke(input, config);
       oncePhases.push(input.mode);
       assert.equal(input.userRequest, inspection);

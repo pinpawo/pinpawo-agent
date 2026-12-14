@@ -32,7 +32,7 @@ export function buildRunSupervisorInput(params: {
 
   return {
     mode,
-    work,
+    work, entryWork: root.runEntryWork,
     inputId: `${mode}:${root.runId}:${root.runIterationCount}`,
     runId: root.runId, userRequest: root.runUserRequest,
     ...(params.hint === undefined ? {} : { hint: params.hint }),

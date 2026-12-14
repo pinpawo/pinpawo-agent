@@ -23,7 +23,7 @@ export type StudioDispatchRequest = {
   scope?: PetInvocationScope;
   /** Trusted source identity for queue observation only; not Agent execution context. */
   origin?: PetInvocationScope;
-  /** In-process only. Priority requests the next eligible slot without interrupting work. */
+  /** In-process only. Accepted priority supersedes this Pet's pending Studio inputs without interrupting work. */
   delivery?: PetWorkDispatch['delivery'];
 };
 

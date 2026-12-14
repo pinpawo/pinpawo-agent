@@ -59,7 +59,7 @@ export type PetWorkDispatch = {
   session?: { id: string; create?: boolean };
   /** Explicit Host-admitted domain scope, independent of the Agent Session. */
   scope?: PetInvocationScope;
-  /** Priority orders pending work only. Interrupt and idle-only have separate admission rules. */
+  /** Accepted priority replaces this Pet's pending Studio inputs and leaves running work alone. */
   delivery?: 'priority' | 'interrupt' | 'idle-only';
 };
 

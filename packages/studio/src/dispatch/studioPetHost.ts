@@ -128,7 +128,7 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
     const onSuperseded = () => publishLifecycle({ dispatchId, request, state: 'superseded' });
     if (delivery === 'idle-only') {
       const admitted = await queue.submitIfIdle(observation, {
-        signal, run, onAdmitted, stop, confirmStop,
+        signal, run, onAdmitted, onSuperseded, stop, confirmStop,
         ready: async () => work.exists(target!.id) && await isTargetReady(),
       });
       if (!admitted) throw new PetDispatchRefusedError();
@@ -140,9 +140,8 @@ export async function createStudioPetHost({ resolveInvocationContext, ...options
       // Read failures propagate: the Coordinator keeps this work queued.
       return !work.exists(target.id) || await isTargetReady();
     } : undefined;
-    queue.submit(observation, { run, ready, stop, confirmStop, onSuperseded }, {
-      priority: delivery === 'priority', replacement: replacement?.pendingDispatchIds,
-    });
+    queue.submit(observation, { run, ready, stop, confirmStop, onSuperseded },
+      delivery === 'priority' ? 'all' : replacement?.pendingDispatchIds);
     onAdmitted();
     if (replacement?.stopDispatchId !== undefined) {
       const requested = queue.stop(replacement.stopDispatchId, { sessionId: target!.id, scope: scope! });

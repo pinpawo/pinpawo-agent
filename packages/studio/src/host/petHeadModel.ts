@@ -53,7 +53,7 @@ export function createHeadResponseTools<State>(handlers: {
     description: 'Handle the current message. Submit work for execution when the user needs a result that requires action or evidence beyond the supplied context, including searching older Channel history or continuing earlier work. Answer or report what is known without submitting work if that satisfies the request. If both are needed, do both.',
     schema: z.object({
       shouldDispatch: z.boolean().describe('Whether to submit the original message for execution. True requests submission; it does not confirm acceptance, start, or completion.'),
-      priority: z.boolean().optional().describe('When submitting, set true only if the human wants this work done before other pending work. Otherwise omit or use false. This never stops running work or discards other requests.'),
+      priority: z.boolean().optional().describe('Set true only when the human explicitly asks to do this work first. If accepted, it replaces all pending Studio inputs for this Pet, including earlier priorities. Running work continues. Otherwise omit or use false.'),
       reply: z.union([z.string(), z.null()]).describe('What to say to the user now, or null if no reply is needed. A reply can accompany submission.'),
     }).strict(),
   });

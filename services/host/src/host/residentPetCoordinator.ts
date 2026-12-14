@@ -36,14 +36,14 @@ export class ResidentPetCoordinator {
   private state: GateState;
   private active: Promise<void> | null = null;
   private activeOperation: GateSnapshot['activeOperation'] = null;
-  private activeEntry: QueuedOperation | undefined;
+  private activeEntry: (QueuedOperation & { started?: boolean }) | undefined;
   private refreshing: Promise<GateState> | null = null;
   private closing = false;
   private runningRequest?: RunningRequest;
   private stopping: { entry?: QueuedOperation; release: AbortController; waiters: number; confirmed?: boolean } | undefined;
   /** Admission/refresh changes observed while an asynchronous scan owns the slot. */
   private schedulingVersion = 0;
-  /** Only changes that can put another candidate ahead invalidate a pending readiness read. */
+  /** Reordering or replacing candidates invalidates the scan. Ordinary appends do not. */
   private orderVersion = 0;
 
   constructor(options: ResidentPetCoordinatorOptions) {
@@ -59,6 +59,11 @@ export class ResidentPetCoordinator {
 
   get selectedToken(): object | undefined {
     return this.activeEntry?.token;
+  }
+
+  /** Selection reserves the slot before the operation starts. Only that window is replaceable. */
+  get unstartedToken(): object | undefined {
+    return this.activeEntry?.started ? undefined : this.activeEntry?.token;
   }
 
   getQueueSnapshot(): GateSnapshot {
@@ -199,17 +204,11 @@ export class ResidentPetCoordinator {
   submitWork(
     operation: () => Promise<void>,
     ready?: () => Promise<boolean>,
-    { beforeToken, ...controls }: Omit<QueuedOperation, 'kind' | 'run' | 'ready'> & { beforeToken?: object } = {},
+    controls: Omit<QueuedOperation, 'kind' | 'run' | 'ready'> = {},
   ): void {
     this.assertWorkWritable();
     this.schedulingVersion++;
-    const entry: QueuedOperation = { kind: 'work', run: operation, ready, ...controls };
-    const index = beforeToken ? this.workQueue.findIndex(item => item.token === beforeToken) : -1;
-    if (index < 0) this.workQueue.push(entry);
-    else {
-      this.workQueue.splice(index, 0, entry);
-      this.orderVersion++;
-    }
+    this.workQueue.push({ kind: 'work', run: operation, ready, ...controls });
     this.publishQueueSnapshot();
     this.drain();
     // A pending review can be resolved through a reconnect or another
@@ -288,12 +287,20 @@ export class ResidentPetCoordinator {
   replacePending(entry: Omit<QueuedOperation, 'kind'>, tokens: readonly object[]): void {
     this.assertWorkWritable();
     const expected = new Set(tokens);
+    const selected = this.unstartedToken;
+    const revoke = selected && expected.has(selected) ? this.activeEntry : undefined;
     const removed = this.workQueue.filter(item => item.token && expected.has(item.token));
-    if (!expected.size || expected.size !== tokens.length || removed.length !== expected.size) {
+    if (!expected.size || expected.size !== tokens.length || removed.length + (revoke ? 1 : 0) !== expected.size) {
       throw new Error('Pending work changed before replacement.');
     }
     for (const item of removed) this.workQueue.splice(this.workQueue.indexOf(item), 1);
+    if (revoke) {
+      this.activeEntry = undefined;
+      this.activeOperation = null;
+      removed.unshift(revoke);
+    }
     this.workQueue.push({ ...entry, kind: 'work' });
+    this.orderVersion++;
     this.schedulingVersion++;
     for (const item of removed) item.onSuperseded?.();
     this.publishQueueSnapshot();
@@ -311,6 +318,7 @@ export class ResidentPetCoordinator {
       onAdmitted: () => void;
       stop?: QueuedOperation['stop'];
       confirmStop?: QueuedOperation['confirmStop'];
+      onSuperseded?: QueuedOperation['onSuperseded'];
     },
   ): Promise<boolean> {
     let wait;
@@ -326,6 +334,7 @@ export class ResidentPetCoordinator {
     this.schedulingVersion++;
     this.startWork({
       kind: 'work', run: operation, token: options.token, stop: options.stop, confirmStop: options.confirmStop,
+      onSuperseded: options.onSuperseded,
     });
     options.onAdmitted();
     return true;
@@ -494,12 +503,14 @@ export class ResidentPetCoordinator {
   }
 
   private async run(entry: QueuedOperation): Promise<void> {
-    // Selection reserves the slot before execution's first microtask. Stop
-    // must also cancel that selected-but-unstarted entry, not only the queue.
     if (this.closing) return;
     let operationError: unknown;
     try {
-      await entry.run();
+      // A replacement may have revoked the selection before this microtask.
+      if (this.activeEntry === entry) {
+        this.activeEntry.started = true;
+        await entry.run();
+      }
     } catch (error) {
       operationError = error;
     }

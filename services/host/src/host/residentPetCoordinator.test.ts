@@ -256,30 +256,35 @@ test('targeted waiting work does not strand work on an open active session', asy
   await coordinator.close();
 });
 
-test('a new insertion during readiness gets considered before the earlier candidate can claim the slot', async () => {
+test('atomic replacement during readiness invalidates the scan and preserves unrelated work', async () => {
   const coordinator = new ResidentPetCoordinator({ readSettledState: () => 'open' });
   const reading = deferred(), release = deferred();
-  const first = { id: 'first' }, next = { id: 'next' }, waiting = { id: 'waiting' };
-  const ran: string[] = [];
-  let ready = false;
+  const first = { id: 'first' }, second = { id: 'second' }, keep = { id: 'keep' }, next = { id: 'next' };
+  const events: string[] = [];
+  const replacement = { token: next, run: async () => { events.push(next.id); }, ready: async () => true };
   try {
-    coordinator.submitWork(async () => { ran.push(first.id); }, async () => {
+    coordinator.submitWork(async () => { events.push(first.id); }, async () => {
       reading.resolve();
       await release.promise;
       return true;
-    }, { token: first });
+    }, { token: first, onSuperseded: () => events.push('removed first') });
+    coordinator.submitWork(async () => { events.push(second.id); }, async () => {
+      events.push('read second');
+      return true;
+    }, { token: second, onSuperseded: () => events.push('removed second') });
+    coordinator.submitWork(async () => { events.push(keep.id); }, undefined, { token: keep });
     await reading.promise;
-    coordinator.submitWork(async () => { ran.push(next.id); }, async () => true, { token: next, beforeToken: first });
-    coordinator.submitWork(async () => { ran.push(waiting.id); }, async () => ready, { token: waiting, beforeToken: next });
-    assert.deepEqual(coordinator.getQueueSnapshot().entries, [waiting, next, first]);
+    const snapshots: object[][] = [];
+    const unsubscribe = coordinator.onQueueChange(snapshot => snapshots.push(snapshot.entries ?? []));
+    assert.throws(() => coordinator.replacePending(replacement, [first, {}]), /Pending work changed/);
+    assert.deepEqual(coordinator.getQueueSnapshot().entries, [first, second, keep]);
+    coordinator.replacePending(replacement, [first, second]);
+    unsubscribe();
+    assert.deepEqual(snapshots, [[keep, next]]);
+    assert.deepEqual(events, ['removed first', 'removed second']);
     release.resolve();
-    await waitFor(() => coordinator.getState() === 'waiting', 'unready work did not stay queued');
-    assert.deepEqual(ran, ['next', 'first']);
-    assert.deepEqual(coordinator.getQueueSnapshot().entries, [waiting]);
-    ready = true;
-    await coordinator.refreshState();
-    await waitFor(() => ran.length === 3, 'waiting work was lost');
-    assert.deepEqual(ran, ['next', 'first', 'waiting']);
+    await waitFor(() => events.includes(next.id), 'replacement did not run');
+    assert.deepEqual(events, ['removed first', 'removed second', 'keep', 'next']);
   } finally { release.resolve(); await coordinator.close(); }
 });
 

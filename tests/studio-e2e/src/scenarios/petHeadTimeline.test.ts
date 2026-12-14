@@ -75,7 +75,7 @@ test('Channel messages stop and replace through the real Studio Dispatch path', 
   assert.equal(stop?.status, 'passed', JSON.stringify(result));
 });
 
-test('newer Channel priorities run first after active work finishes and preserve earlier work', { timeout: 60_000 }, async t => {
+test('Channel priority supersedes ordinary and earlier priority work while the active lookup finishes', { timeout: 60_000 }, async t => {
   const model = await createDeterministicScenarioModel(['ordinary', 'priority', 'priority']);
   t.after(() => model.close());
   const result = await runPetHeadTimelineTrial({ trial: 1, model, verifyPriority: true });

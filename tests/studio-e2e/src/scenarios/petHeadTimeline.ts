@@ -277,33 +277,54 @@ export async function runPetHeadTimelineTrial(input: {
       currentCase = 'priority-work';
       const start = lifecycle.length;
       const calls = lookupArgs.length;
-      const post = async (body: string) => (await channel.service.postMessage(human, ownerId, { body })).message.messageId;
+      const post = async (body: string) => {
+        const { message } = await channel.service.postMessage(human, ownerId, { body });
+        await waitFor(() => headFailures > 0 || dispatchFailed || completedEntries.includes(message.messageId), timeoutMs, input.signal);
+        return message.messageId;
+      };
       holdLookup = true;
       const active = await post('查询钴记录，返回核验凭据。');
       await waitFor(() => !!releaseLookup, timeoutMs, input.signal);
+      const { dispatch } = resident.resident;
+      // Observe every published snapshot during admission, including any intermediate empty or mixed queue.
+      const queues: Array<Array<string | undefined>> = [];
+      const unsubscribe = dispatch.onQueueChange(({ activeDispatch, entries = [] }) => {
+        const ids = [activeDispatch?.origin?.id, ...entries.map(entry => entry.origin?.id)];
+        if (!isDeepStrictEqual(queues.at(-1), ids)) queues.push(ids);
+      });
       const ordinary = await post('之后再查一次，留作核对。');
       const priority = await post('先做这件，查一份新凭据。');
+      const ordinarySuperseded = lifecycle.slice(start).some(event => event.state === 'superseded' && event.messageId === ordinary);
       const latest = await post('请优先重新查询钴记录并报告件数。');
-      await waitFor(() => headFailures > 0 || completedEntries.includes(latest), timeoutMs, input.signal);
-      const states = () => lifecycle.slice(start).filter(event => event.state !== 'message')
-        .map(event => [event.state, event.messageId]);
-      const held = [['queued', active], ['running', active], ['queued', ordinary], ['queued', priority], ['queued', latest]];
-      const admittedWhileRunning = isDeepStrictEqual(states(), held);
+      unsubscribe();
+      const held = lifecycle.slice(start);
+      const superseded = held.filter(event => event.state === 'superseded').map(event => event.messageId);
+      const releasedAt = lifecycle.length;
       releaseLookup?.();
-      await waitFor(() => headFailures > 0 || dispatchFailed ||
-        lifecycle.slice(start).filter(event => event.state === 'completed').length >= 4, timeoutMs, input.signal);
+      await waitFor(() => {
+        if (headFailures > 0 || dispatchFailed) return true;
+        const queue = dispatch.getQueueSnapshot();
+        return !queue.activeDispatch && queue.queuedDispatches === 0 &&
+          lifecycle.slice(releasedAt).some(event => event.state === 'completed' && event.messageId === latest);
+      }, timeoutMs, input.signal);
       const events = lifecycle.slice(start);
+      const transcript = (await channel.service.readContext(human, ownerId, { limit: 100 })).messages;
       cases.push(caseResult(currentCase, {
-        admittedWhileRunning,
-        newestPriorityFirst: isDeepStrictEqual(states(), [
-          ...held, ['completed', active],
-          ...[latest, priority, ordinary].flatMap(id => [['running', id], ['completed', id]]),
+        atomicQueueChanges: isDeepStrictEqual(queues, [[active, ordinary], [active, priority], [active, latest]]),
+        admittedWhileRunning: isDeepStrictEqual(held.filter(event => event.state !== 'superseded' && event.state !== 'message')
+          .map(event => [event.state, event.messageId]), [
+          ['queued', active], ['running', active], ['queued', ordinary], ['queued', priority], ['queued', latest],
         ]),
-        allLookupsCompleted: lookupArgs.length - calls === 4,
-        noCancellation: !heldLookupCancelled && events.every(event => event.state !== 'interrupted' && event.state !== 'superseded'),
+        supersededWhileRunning: ordinarySuperseded && isDeepStrictEqual(superseded, [ordinary, priority]),
+        onlyActiveAndLatestCompleted: isDeepStrictEqual(lifecycle.slice(releasedAt).filter(event => event.state !== 'message')
+          .map(event => [event.state, event.messageId]), [['completed', active], ['running', latest], ['completed', latest]]),
+        twoLookupsCompleted: lookupArgs.length - calls === 2,
+        activeLookupNotCancelled: !heldLookupCancelled,
+        sourceMessagesRetained: isDeepStrictEqual(transcript.filter(message => message.author.kind === 'human')
+          .slice(-4).map(message => message.messageId), [active, ordinary, priority, latest]),
         sameBoundSession: !!firstBinding && events.every(event => event.sessionId === firstBinding.sessionId),
         headDecisionSucceeded: headFailures === 0,
-      }, { toolCalls: lookupArgs.length - calls, headFailures }));
+      }, { toolCalls: lookupArgs.length - calls, superseded: superseded.length, headFailures }));
     }
   } catch (error) {
     if (!cases.some(result => result.id === currentCase)) cases.push({

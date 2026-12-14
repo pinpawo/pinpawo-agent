@@ -1074,13 +1074,14 @@ test('exact Studio stop refuses stale targets, waits for settlement, and does no
         }
         assert.deepEqual(starts, ['old work']);
         if (outcome === 'pending' || outcome === 'pending-stop-only') {
-          await dispatch.dispatch({ kind: 'work', request: 'queued work', dispatchId: 'queued',
-            scope, session: { id: 'pet-exact:00000002', create: true } });
           await dispatch.dispatch({ kind: 'work', request: 'priority work', dispatchId: 'priority',
             scope, session: { id: sessionId }, delivery: 'priority' });
+          await dispatch.dispatch({ kind: 'work', request: 'queued work', dispatchId: 'queued',
+            scope, session: { id: 'pet-exact:00000002', create: true } });
           await assert.rejects(dispatch.dispatch({ kind: 'stop', target: { ...target, dispatchId: 'stale' } }),
             { name: 'PetDispatchRefusedError' });
           assert.deepEqual(dispatch.getQueueSnapshot().entries?.map(item => item.dispatchId), ['priority', 'queued']);
+          assert.ok(!events.some(event => event.endsWith(':superseded')));
           const shouldReplace = outcome === 'pending';
           const stopped = dispatch.dispatch({ kind: 'stop', target, ...(shouldReplace ? { replacement } : {}) });
           await cancelled.promise;

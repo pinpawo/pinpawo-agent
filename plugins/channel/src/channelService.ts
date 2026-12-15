@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { parseDeliverables } from '@pinpawo/agent-contracts';
+import { initialReplySummary, validReplySummary } from './channelReplyPreview';
 import { channelMentionSchema, channelParticipantId, parseChannelMentions, type ChannelParticipant } from './channelParticipants';
 import type {
   ChannelJoinRequestRow, ChannelMemberRow, ChannelMention, ChannelMessageRow, ChannelRow, ChannelSessionRow, ChannelStore, MemberRef,
@@ -34,6 +35,10 @@ export const channelMessageSchema = z.object({
   mentions: z.array(channelMentionSchema).max(100).default([]),
   deliverables: channelDeliverablesSchema.optional(),
 }).strict();
+// Leading indentation and trailing newlines can be significant Markdown.
+const completedMessageSchema = channelMessageSchema.extend({
+  body: z.string().max(100_000).refine(text => !!text.trim()),
+});
 export const channelPageSchema = z.object({
   after: z.number().int().nonnegative().safe().default(0),
   limit: z.number().int().min(1).max(200).default(50),
@@ -67,6 +72,7 @@ export type ChannelEvent =
   | { type: 'channel.updated'; payload: { channel: ChannelRow } }
   | { type: 'channel.dissolved'; payload: { channelId: string } }
   | { type: 'channel.member.joined' | 'channel.member.left'; payload: { channelId: string; member: MemberRef; actor: MemberRef } }
+  | { type: 'channel.message.summary'; payload: { channelId: string; messageId: string } }
   | { type: 'channel.message.created'; payload: ChannelMessage };
 
 /** The actor is not a current member of an existing Channel. */
@@ -269,7 +275,10 @@ export class ChannelService {
     const channel = await this.requireMember(channelId, actor);
     const range = after !== undefined ? { after, limit } : { ...(before !== undefined ? { before } : {}), limit };
     const { items, ...rest } = await this.store.readMessages(channel.channelId, range);
-    return { channel, members: await this.members(channel.channelId), messages: items.map(publicMessage), ...rest };
+    const messages = items.map(publicMessage);
+    // Keep display text out of channel_read_context and Head history.
+    if (actor.kind === 'pet') for (const message of messages) delete message.summary;
+    return { channel, members: await this.members(channel.channelId), messages, ...rest };
   }
 
   async listMembers(actor: MemberRef, channelId: string, access: ChannelManageAccess = {}): Promise<ChannelMember[]> {
@@ -470,8 +479,10 @@ export class ChannelService {
   } = {}): Promise<{
     message: ChannelMessage; created: boolean; mentionError?: string;
   }> {
-    const value = channelMessageSchema.parse(input);
     const trustedAuthor = memberRefSchema.parse(author);
+    const completed = trustedAuthor.kind === 'pet' && !!options.externalRef;
+    const value = (completed ? completedMessageSchema : channelMessageSchema).parse(input);
+    const summary = completed ? initialReplySummary(value.body) : undefined;
     // Head deduplication is not resident completion authority. A fresh Head
     // write must still be an active member and reference its actual trigger.
     if (options.headReplyTo !== undefined && (options.externalRef !== undefined || trustedAuthor.kind !== 'pet'
@@ -521,6 +532,7 @@ export class ChannelService {
         messageId, channelId: channel.channelId, author: trustedAuthor, occurredAt: new Date().toISOString(),
         ...(dedupeRef ? { externalRef: dedupeRef } : {}),
         ...(authority ? { authority } : {}),
+        ...(summary ? { summary } : {}),
         body: value.body, ...(value.replyTo ? { replyTo: value.replyTo } : {}), mentions,
         ...(value.deliverables !== undefined ? { deliverables: value.deliverables } : {}),
       });
@@ -528,6 +540,24 @@ export class ChannelService {
     });
     if (result.created) this.publish({ type: 'channel.message.created', payload: result.message });
     return { ...result, ...(result.created && mentionError ? { mentionError } : {}) };
+  }
+
+  async saveSummary(message: ChannelMessage, summary: string, signal: AbortSignal): Promise<void> {
+    if (signal.aborted || message.author.kind !== 'pet' || !message.externalRef || message.replyTo
+      || !message.summary || summary === message.summary || !validReplySummary(summary)) return;
+    const { channelId, messageId } = message;
+    const updated = await this.store.transaction(async store => {
+      const check = () => {
+        signal.throwIfAborted();
+        this.requirePet(message.author.id, channelId);
+        if (this.isDissolving(channelId)) throw new Error('Channel unavailable.');
+      };
+      check();
+      const changed = await store.updateSummary(message, summary);
+      check(); // Roll back if the Head detached while the write was pending.
+      return changed;
+    });
+    if (updated) this.publish({ type: 'channel.message.summary', payload: { channelId, messageId } });
   }
 
   async getMessage(channelId: string, messageId: string): Promise<ChannelMessage | undefined> {

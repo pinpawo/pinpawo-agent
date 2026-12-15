@@ -52,6 +52,40 @@ for (const [backend, config] of backends) {
     } finally { await storage.close(); }
   }
 
+  test(`${backend}: only the exact pending preview can be replaced, with no new sequence or replay`, () => withService(async (service, store) => {
+    const { channelId } = (await createChannelWithInstances(service, owner, { title: 'Reports' }, ['executor'])).channel;
+    const signal = new AbortController().signal;
+    const events: ChannelEvent[] = [];
+    service.subscribe(event => events.push(event));
+    const body = '## 输出\n\n- [确认](https://example.invalid)\n- **完成**\n';
+    const { message } = await service.postMessage(executor, channelId, { body }, { externalRef: 'result' });
+    assert.equal(message.body, body);
+    assert.equal(message.summary, '输出 确认 完成');
+    await assert.rejects(service.postMessage(owner, channelId, { body, summary: 'forged' }));
+    for (const stale of [{ body: 'changed' }, { externalRef: 'changed' }, { summary: 'changed' }, { sequence: 5 }, { messageId: 'missing' }]) {
+      await service.saveSummary({ ...message, ...stale }, 'stale', signal);
+    }
+    for (const invalid of [' ', '界'.repeat(501), '**bold**', 'artifact://private/file', '[link](https://example.invalid)']) {
+      await service.saveSummary(message, invalid, signal);
+    }
+    assert.deepEqual(await store.getMessage(channelId, message.messageId), message);
+    await service.saveSummary(message, 'First update', signal);
+    await service.saveSummary(message, 'Late update', signal);
+    const duplicate = await service.postMessage(executor, channelId, { body: 'changed' }, { externalRef: 'result' });
+    assert.equal(duplicate.created, false);
+    assert.deepEqual(duplicate.message, { ...message, summary: 'First update' });
+    assert.deepEqual(events.map(event => event.type), ['channel.message.created', 'channel.message.summary']);
+    assert.deepEqual((await service.readContext(owner, channelId)).messages, [duplicate.message]);
+
+    const old = await store.appendMessage({ channelId, author: executor, body, messageId: 'old', externalRef: 'prior',
+      mentions: [], occurredAt: message.occurredAt });
+    await service.saveSummary(old, 'never replay', signal);
+    assert.deepEqual(await service.getMessage(channelId, 'old'), old);
+    await service.dissolveChannel(owner, channelId, async () => {});
+    await service.saveSummary(message, 'gone', signal);
+    assert.deepEqual((await store.readMessages(channelId, { limit: 10 })).items, []);
+  }));
+
   test(`${backend}: creator dissolution retires Pets before purging only this Channel's records`, () => withService(async (service, store) => {
     const { channelId } = (await createChannelWithInstances(service, owner, { title: 'Remove me' }, ['executor'])).channel;
     const other = (await service.createChannel(owner, { title: 'Keep me' })).channel.channelId;

@@ -44,6 +44,8 @@ export type ChannelMessageRow = {
   /** The message's id in the system it came from (an Agent Session message id); unique per author. */
   externalRef?: string;
   body: string;
+  /** Inert Timeline preview. The original body remains authoritative. */
+  summary?: string;
   replyTo?: string;
   mentions: ChannelMention[];
   deliverables?: Deliverable[];
@@ -109,6 +111,8 @@ export interface ChannelStore {
   upsertJoinRequest(row: ChannelJoinRequestRow): Promise<void>;
   /** With an externalRef the author already recorded, returns that earlier row unchanged. */
   appendMessage(row: Omit<ChannelMessageRow, 'sequence'>): Promise<ChannelMessageRow>;
+  /** Compare-and-set the display field on the exact original row. */
+  updateSummary(expected: ChannelMessageRow, summary: string): Promise<boolean>;
   getMessage(channelId: string, messageId: string): Promise<ChannelMessageRow | undefined>;
   readMessages(channelId: string, range: MessageRange): Promise<MessagePage>;
   getSession(channelId: string, petId: string): Promise<ChannelSessionRow | undefined>;

@@ -237,12 +237,23 @@ and [addressing design](../../design/studio/channel-addressing-and-execution.md)
 
 A reusable definition describes how a Pet works. Each concrete instance has its
 own `petId`, runtime and sessions, and exactly one immutable owner `channelId`.
-Create an empty Channel first, then use the local Host token for these routes:
+Studio operators can request an editable preview before saving anything.
+`POST /creation-proposals` takes only `{ mode, goal }`. Use `newChannel` or
+`addPets` and a goal of 1–2000 UTF-16 units. Studio sends the goal, mode
+and current template IDs, names and override flags to its default model.
+The response contains `title` (null for additions) and 1–4 `pets` with
+`definitionId`, `name` and an instance `responsibility` for customizable
+templates. No directory, existing members or messages are read. A failed
+draft can be replaced manually. No request to this route creates a Channel,
+Pet, definition, session or work item.
+
+After confirmation, create an empty Channel or use an existing owner.
+The following routes require Studio scope.
 
 | Route | Input / result |
 |---|---|
-| `GET /pet-definitions` | `{ definitions: [{ definitionId, name }] }`. |
-| `POST /pets` | Required `petId`, `definitionId`, `name`, `channelId`; the definition and owner Channel must exist. `201 { pet }`. |
+| `GET /pet-definitions` | `{ definitions: [{ definitionId, name, supportsResponsibilityOverride? }] }`. |
+| `POST /pets` | Required `petId`, `definitionId`, `name`, `channelId`; the definition and owner Channel must exist. Optional trimmed `responsibility` (up to 500 UTF-16 units) requires an opted-in template and leaves permissions unchanged. `201 { pet }`. |
 | `GET /pets/records` | `{ pets: [...] }`, all retained instance records, including `closedAt` or `removedAt` when set. Local authority only. |
 | `POST /pets/close` | `{ petId, confirmStop? }`; temporarily closes after confirmed business stop, returning `{ pet }` with `closedAt`. |
 | `POST /pets/reopen` | `{ petId }`; restores a temporarily closed instance with the same id, owner, sessions and credentials. Removed instances cannot reopen. |

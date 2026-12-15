@@ -88,20 +88,22 @@ test('HTTP Plugin accepts JWTs from configured issuers as auto-registered client
   for (const path of ['/events', '/clients', '/dispatch/queues']) assert.equal((await call(path, alice)).status, 403, path);
   assert.equal((await call('/pets', alice)).status, 200, 'a JWT client reads the Pet directory');
 
+  assert.equal((await call('/creation-proposals', alice, { mode: 'newChannel', goal: 'Draft a team' })).status, 403);
+
   const partnerToken = await sign(partner.privateKey, 'ES256', { iss: 'https://partner.test', aud: 'studio-1', sub: 'svc-7' });
   assert.deepEqual(await (await call('/whoami', partnerToken)).json(), { clientId: 'partner.svc-7', scope: 'client' });
   assert.equal((await clients.get('partner.svc-7'))?.label, null, 'a subject without a name claim needs a display name');
 
   assert.deepEqual(await (await call('/me', alice)).json(), {
-    clientId: 'acme.alice', scope: 'client', displayName: 'Alice Liu',
+    clientId: 'acme.alice', scope: 'client', displayName: 'Alice Liu', avatarDataUrl: null,
   });
   assert.deepEqual(await (await call('/me', partnerToken)).json(), {
-    clientId: 'partner.svc-7', scope: 'client', displayName: null,
+    clientId: 'partner.svc-7', scope: 'client', displayName: null, avatarDataUrl: null,
   });
   assert.equal((await call('/me/profile', partnerToken, { displayName: '  ' })).status, 400);
   const profile = await call('/me/profile', partnerToken, { displayName: '  访客  ' });
   assert.equal(profile.status, 200);
-  const named = { clientId: 'partner.svc-7', scope: 'client', displayName: '访客' };
+  const named = { clientId: 'partner.svc-7', scope: 'client', displayName: '访客', avatarDataUrl: null };
   assert.deepEqual(await profile.json(), named);
   assert.deepEqual(await (await call('/me', partnerToken)).json(), named);
 

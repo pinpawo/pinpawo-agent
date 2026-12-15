@@ -103,3 +103,4 @@ export type {
 
 export { runStudioHostCli, parseStudioHostCliArgs } from './cli';
 export type { StudioHostCliHandlers, ParsedStudioHostCli } from './cli';
+export { petTimelineText } from './petTimelineText';

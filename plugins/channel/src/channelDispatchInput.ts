@@ -17,11 +17,16 @@ export function channelTaskInput(channelId: string, origin: ChannelRunOrigin, bo
   return fenced({ type: 'channel_task', version: 1, channelId, origin: { kind: origin.kind, id: origin.id }, body });
 }
 
+function canonical({ summary: _displayOnly, ...message }: ChannelMessage) {
+  return message;
+}
+
 /** The event's author and references are carried as server-assigned data, not model-generated instructions. */
 export function channelMessageInput(message: ChannelMessage, referencedMessage?: ChannelMessage, independentInput?: string): string {
+  const source = canonical(message);
   return fenced({
     type: 'channel_message', version: 1,
-    ...(independentInput ? { message: { ...message, body: independentInput }, excerpt: true } : { message }),
-    ...(referencedMessage ? { referencedMessage } : {}),
+    ...(independentInput ? { message: { ...source, body: independentInput }, excerpt: true } : { message: source }),
+    ...(referencedMessage ? { referencedMessage: canonical(referencedMessage) } : {}),
   });
 }

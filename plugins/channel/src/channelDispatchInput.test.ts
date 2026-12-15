@@ -28,6 +28,7 @@ test('message handoff preserves trusted source, reply and attachment metadata in
     ...message, sequence: 1, messageId: 'm1', author: { kind: 'pet', id: 'two' }, body: 'Earlier', replyTo: undefined,
   };
   const input = channelMessageInput(message, reference);
+  assert.equal(channelMessageInput({ ...message, summary: 'preview' }, { ...reference, summary: 'display only' }), input);
   const lines = input.split('\n');
   assert.equal(lines[0], '`````json');
   assert.deepEqual(JSON.parse(lines.slice(1, -1).join('\n')), {

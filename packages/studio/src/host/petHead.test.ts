@@ -846,3 +846,42 @@ test('ambiguous work excerpts and malformed sibling calls are rejected before an
     assert.deepEqual(effects, ['reply']);
   }
 });
+
+test('direct and interim Head replies fit 500 graphemes including any dispatch failure', async () => {
+  const cluster = '👩🏽‍💻';
+  for (const submit of [false, true]) {
+    const replies: string[] = [];
+    const handle = createPetHead({
+      pet: pet('a'), readExecution: emptyExecution, chooseRoute: relevant,
+      chooseResponse: async () => response(submit, '文'.repeat(498) + cluster + 'e\u0301文'),
+      channel: {
+        subscribe: () => () => {}, readContext: async () => ({ messages: [] }),
+        reply: async (_, __, text) => { replies.push(text); },
+        dispatch: async () => { throw new Error('synthetic failure'); },
+      },
+    });
+    const run = handle(message('1'), new AbortController().signal);
+    if (submit) await assert.rejects(run, /dispatch/);
+    else await run;
+    assert.equal(replies.length, 1);
+    assert.equal(Array.from(new Intl.Segmenter().segment(replies[0]!)).length, 500);
+    if (submit) assert.ok(replies[0]!.endsWith('未能确认新请求已提交。'));
+    else assert.equal(replies[0], '文'.repeat(498) + cluster + '…');
+  }
+});
+
+test('a summary request binds no tools and discards calls, refusal and incomplete output', async () => {
+  const transport = mockEndpoint([
+    response(false, 'ignored'),
+    new AIMessage({ content: 'partial', response_metadata: { finish_reason: 'length' } }),
+    new AIMessage({ content: 'blocked', response_metadata: { stop_reason: 'refusal' } }),
+    new AIMessage('结果'),
+  ]);
+  const model = createHeadModel(() => transport.endpoint);
+  const signal = new AbortController().signal;
+  for (const expected of [undefined, undefined, undefined, '结果']) {
+    assert.equal(await model.summarize('## 公开正文', signal), expected);
+  }
+  assert.ok(transport.calls.every(call => call.mode === 'unbound' && call.signal === signal));
+  assert.equal(transport.binding(), undefined);
+});

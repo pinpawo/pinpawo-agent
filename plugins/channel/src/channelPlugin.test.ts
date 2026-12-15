@@ -133,6 +133,7 @@ test('a Pet works in a Channel only while its run there is running, and context 
     hooks: {
       expose: () => () => undefined,
       contribute: ((_plugin: string, _hook: string, contribution: (hook: StudioHttpRoutesHook) => () => void) => contribution({
+        invalidate: () => assert.fail('Unexpected UI invalidation'),
         register: (route) => { routes.set(`${route.method} ${route.path}`, route); return () => undefined; },
       })) as StudioPluginContext['hooks']['contribute'],
     },

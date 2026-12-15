@@ -12,6 +12,7 @@ import {
 
 function pluginContext(routes: StudioHttpRoute[]): ProjectFilesPluginContext {
   const hook: StudioHttpRoutesHook = {
+    invalidate: () => assert.fail('Unexpected UI invalidation'),
     register: (route) => {
       routes.push(route);
       return () => {

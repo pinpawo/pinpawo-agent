@@ -324,6 +324,14 @@ local Host token, so a client follows its Channels by polling the Channel
 routes. The Console does this when it connects with a client key or JWT: it
 shows only the Channel page, without dispatch queues or Pet sessions.
 
+`GET /events` carries live `studio.event` frames from the Studio bus and
+separate `studio.presentation` frames for display refreshes. A presentation
+frame with `source: "channel"` and `type: "channel.message.summary"` includes
+`eventId`, `occurredAt` and a payload containing only `channelId` and
+`messageId`. Recheck the existing message through the authorized Channel
+context route. Its sequence, body and attachments stay unchanged. Presentation
+frames have no replay and never reach Plugin event subscribers.
+
 These routes take the local Host token:
 
 | Route | Input / result |

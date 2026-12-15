@@ -8,6 +8,7 @@ import type { PendingInterruptProjection } from '@pinpawo/agent-session';
 import type { PetDispatchExecution, PetDispatchPort } from '../dispatch/contracts';
 import type { PetSessionPort } from 'pinpawo/host-runtime';
 import type { Studio, StudioModelEndpoint } from '../studioContract';
+import { petTimelineText } from '../petTimelineText';
 import type { StudioPetRegistration } from '../types';
 import { createHeadModel, createHeadRouteTools, HeadDecisionFailure, parseHeadCalls, type HeadRelevanceDiagnostic, type HeadStopIntent } from './petHeadModel';
 
@@ -19,6 +20,7 @@ export type HeadMessage = {
   author: { kind: 'human' | 'pet'; id: string };
   occurredAt: string;
   body: string;
+  summary?: string;
   replyTo?: string;
   mentions: Array<{ participantId: string; label?: string }>;
   deliverables?: Deliverable[];
@@ -117,6 +119,7 @@ export type PetHeadChannel = {
 };
 
 export type PetHeadChannelOperations = {
+  saveSummary?(message: HeadMessage, summary: string, signal: AbortSignal): Promise<void>;
   readContext(channelId: string, petId: string, before: number, replyTo?: string): Promise<HeadContext>;
   reply(channelId: string, petId: string, messageId: string, body: string, signal: AbortSignal, options?: HeadReplyOptions): Promise<unknown>;
   dispatch(channelId: string, petId: string, messageId: string, signal: AbortSignal, boundSessionId?: string, priority?: boolean, independentInput?: string): Promise<unknown>;
@@ -151,6 +154,27 @@ export function bindPetHeadChannel(
   };
 }
 
+async function refineSummary(
+  message: HeadMessage,
+  summarize: ReturnType<typeof createHeadModel>['summarize'],
+  save: NonNullable<PetHeadChannelOperations['saveSummary']>,
+  lifetime: AbortSignal,
+) {
+  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(10_000)]);
+  let listener: Disposable | undefined;
+  try {
+    const summary = await Promise.race([
+      new Promise<undefined>(resolve => { listener = addAbortListener(signal, () => resolve(undefined)); }),
+      summarize(message.body, signal),
+    ]);
+    if (summary && !signal.aborted) await save(message, summary, signal);
+  } catch {
+    // The committed excerpt is final on any provider, lifecycle or storage failure.
+  } finally {
+    listener?.[Symbol.dispose]();
+  }
+}
+
 /** Attach the Head to one live Pet; PetInstance owns the signal and calls the disposer. */
 export function attachPetHead(input: {
   pet: StudioPetRegistration;
@@ -178,7 +202,19 @@ export function attachPetHead(input: {
     chooseResponse: model.chooseResponse,
     chooseReview: model.chooseReview,
   });
-  const unsubscribeMessages = channel.subscribe(message => handleMessage(message, signal));
+  // The bus serializes each subscriber. Never put the preview request on
+  // that FIFO. Keep one optional request per live Head and no backlog.
+  const detached = new AbortController();
+  const lifetime = AbortSignal.any([signal, detached.signal]);
+  let summarizing = false;
+  const unsubscribeMessages = channel.subscribe(async message => {
+    if (message.author.kind !== 'pet' || message.author.id !== pet.petId) return handleMessage(message, signal);
+    const save = input.channel.saveSummary;
+    if (!save || !message.summary || !message.externalRef || message.replyTo || message.body.length > 24_000
+      || lifetime.aborted || summarizing) return;
+    summarizing = true;
+    void refineSummary(message, model.summarize, save, lifetime).finally(() => { summarizing = false; });
+  });
   const notifyReview: Parameters<PetDispatchPort['onDispatchLifecycle']>[0] = event => {
     const review = event.pendingInterrupt;
     if (signal.aborted || event.state !== 'waiting' || review?.payload.kind !== 'human_review'
@@ -196,8 +232,9 @@ export function attachPetHead(input: {
   };
   try {
     const unsubscribeDispatch = input.onDispatchLifecycle(notifyReview);
-    return () => { unsubscribeDispatch(); unsubscribeMessages(); };
+    return () => { detached.abort(); unsubscribeDispatch(); unsubscribeMessages(); };
   } catch (error) {
+    detached.abort();
     unsubscribeMessages();
     throw error;
   }
@@ -354,7 +391,8 @@ export function createPetHead(options: {
     const { message, pet } = input;
     const { response, stop, submit } = calls;
     const peer = message.author.kind === 'pet';
-    const notes = [response?.reply?.trim()];
+    const acknowledgment = response?.reply?.trim();
+    const notes: string[] = [];
     if (stop) notes.push(await stopObserved(state, stop, signal));
     if (signal.aborted) return;
     let dispatchFailure: string | undefined;
@@ -370,7 +408,10 @@ export function createPetHead(options: {
       }
     }
     if (signal.aborted) return;
-    const reply = notes.filter(Boolean).join('\n\n');
+    // Reserve space for authoritative stop and admission outcomes.
+    const suffix = notes.join('\n\n');
+    const reply = [acknowledgment && petTimelineText(acknowledgment, 500 - (suffix ? suffix.length + 2 : 0)), suffix]
+      .filter(Boolean).join('\n\n');
     let replyFailed = false;
     if (reply) {
       try {

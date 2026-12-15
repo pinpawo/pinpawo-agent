@@ -8,6 +8,16 @@
 - Head 通过 [Channel](../../../plugins/channel/src/channelPlugin.ts) 答复、提交输入或请求停止。Channel 核验身份和绑定。[提交与停止](pet-head-commands.md) 各自使用原有接口。Host 负责准入、审批与执行顺序。
 - Head 另行订阅本 Pet 的 Dispatch 生命周期，仅在本 Channel 有可归属的人类审批等待时发出提醒。审批详情留在 Session。正式交付仍由 Channel 将执行产生的公开回复写入 Timeline。
 
+### Timeline 预览
+
+Head 直接答复和执行中的简短说明最多 500 个字素簇，给停止和提交结果留出空间。[Channel](../../../plugins/channel/src/channelService.ts) 按序保存 Agent 已完成的公开正文和附件。普通短回复没有额外模型调用。长回复和结构化 Markdown 在同一条记录中附带一个至多 500 个字素簇的[纯文本预览](../../../plugins/channel/src/channelReplyPreview.ts)（可选字段 `summary`）。旧客户端仍能读取原始 `body`。上下文、引用派发和其他 Pet 的判断都使用原文。
+
+提交并发布 `channel.message.created` 后，作者的在线 Head 可以用自己的模型改进预览。请求只带公开正文，禁用工具和重试，最多输出 768 token。每个 Head 同时最多处理一条，不排队。正文超过 24,000 个 UTF-16 单元、已有请求、10 秒超时、实例退出、输出无效或写入失败时，保留初始预览。模型调用在数据库事务和订阅者的顺序处理链之外进行。
+
+GFM 任务列表的初始预览按语法树保留 `[ ]` 和 `[x]`。模型可能返回省略勾选状态的文字，所以 Channel 对含任务列表的原文保留初始预览。
+
+[存储层](../../../plugins/channel/src/store/kysely/store.ts) 核对原记录的标识、顺序、作者、外部引用和原始内容，匹配时只更新 `summary`。提交后的独立显示订阅只把 `channelId` 与 `messageId` 交给 [HTTP Plugin](http-plugin.md#get-events) 发送 `studio.presentation` 帧（类型 `channel.message.summary`）。它不进入 Channel 事件或 Studio 总线，Head、Trigger 和 Notice 都收不到。见[合成时序测试](../../../tests/studio-e2e/src/petHeadReplySummary.e2e.test.ts)和[自动化规则测试](../../../tests/studio-e2e/src/automationPlugins.e2e.test.ts)。
+
 ## 2. 普通消息的两阶段
 
 每条消息使用一次无持久化的 Head Graph。收取消息时先取得当前绑定和对应的 [Dispatch 观察结果](../../../packages/studio/src/dispatch/dispatchExecution.ts)，固定本次可控制的目标。

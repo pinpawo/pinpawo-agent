@@ -63,6 +63,6 @@ export function headRelevanceMessages(input: HeadInput): Array<[string, string]>
 
 export function headDispatchMessages(input: HeadDispatchInput): Array<[string, string]> {
   return headMessages(input, [
-    'The current message is relevant. Use it, its references and known execution facts to decide whether the human is sharing context, asking a question or authorizing action. Distinguish what is requested now from what depends on an unconfirmed condition. If the intent or target is unclear, use available evidence or ask. Keep replies brief and in the language of the current message.',
+    'The current message is relevant. Use it, its references and known execution facts to decide whether the human is sharing context, asking a question or authorizing action. Distinguish what is requested now from what depends on an unconfirmed condition. If the intent or target is unclear, use available evidence or ask. Keep replies brief (at most 500 characters) and in the language of the current message.',
   ], input);
 }

@@ -63,6 +63,7 @@ export type ChannelPlugin = StudioPlugin & {
 };
 
 export type ChannelHeadPort = {
+  saveSummary: (message: ChannelMessage, summary: string, signal: AbortSignal) => Promise<void>;
   readContext: (channelId: string, petId: string, before: number, replyTo?: string) => Promise<Awaited<ReturnType<ChannelService['readContext']>> & { referencedMessage?: ChannelMessage }>;
   reply: (channelId: string, petId: string, replyTo: string, body: string, signal: AbortSignal, options?: HeadReplyOptions) => Promise<void>;
   bindReview: (channelId: string, petId: string, messageId: string, signal: AbortSignal) => Promise<BoundHeadReview | null | undefined>;
@@ -273,6 +274,7 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
   }
 
   const head: ChannelHeadPort = {
+    saveSummary: (message, summary, signal) => channelService().saveSummary(message, summary, signal),
     readContext: async (channelId, petId, before, replyTo) => {
       const service = channelService();
       const context = await service.readContext({ kind: 'pet', id: petId }, channelId, { before, limit: 10 });
@@ -512,6 +514,9 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
             return { kind: 'json', status: 201, body: result.message };
           }),
         ];
+        remove.push(service.subscribeSummary((channelId, messageId) => {
+          routes.invalidate('channel', 'channel.message.summary', { channelId, messageId });
+        }));
         return () => { for (const release of remove.reverse()) release(); };
       });
     },

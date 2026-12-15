@@ -26,12 +26,16 @@ function memberRow(record: Record<'channel_members'>): ChannelMemberRow {
 function joinRequestRow(row: Record<'channel_join_requests'>): ChannelJoinRequestRow {
   return { requestId: row.request_id, channelId: row.channel_id, clientId: row.client_id, status: row.status };
 }
+function messageData({ body, replyTo, mentions, deliverables, authority, summary }: Omit<ChannelMessageRow, 'sequence'>) {
+  return JSON.stringify({ body, replyTo, mentions, authority, deliverables, summary });
+}
 function messageRow(record: Record<'channel_messages'>): ChannelMessageRow {
-  const data = JSON.parse(record.data) as Pick<ChannelMessageRow, 'body' | 'replyTo' | 'mentions' | 'deliverables' | 'authority'>;
+  const data = JSON.parse(record.data) as Pick<ChannelMessageRow, 'body' | 'replyTo' | 'mentions' | 'deliverables' | 'authority' | 'summary'>;
   return {
     sequence: record.sequence, messageId: record.message_id, channelId: record.channel_id,
     author: { kind: record.author_kind, id: record.author_id }, occurredAt: record.occurred_at,
     ...(record.external_ref === null ? {} : { externalRef: record.external_ref }),
+    ...(data.summary ? { summary: data.summary } : {}),
     body: data.body, ...(data.replyTo ? { replyTo: data.replyTo } : {}), mentions: data.mentions,
     ...(data.deliverables !== undefined ? { deliverables: parseDeliverables(data.deliverables) } : {}),
     ...(data.authority ? { authority: data.authority } : {}),
@@ -148,14 +152,10 @@ export class KyselyChannelStore implements ChannelStore {
   }
 
   async appendMessage(row: Omit<ChannelMessageRow, 'sequence'>): Promise<ChannelMessageRow> {
-    const { body, replyTo, mentions, deliverables, authority } = row;
     const inserted = await this.db.insertInto('channel_messages').values({
       message_id: row.messageId, channel_id: row.channelId, author_kind: row.author.kind, author_id: row.author.id,
       occurred_at: row.occurredAt, external_ref: row.externalRef ?? null,
-      data: JSON.stringify({ body, ...(replyTo ? { replyTo } : {}), mentions,
-        ...(authority ? { authority } : {}),
-        ...(deliverables !== undefined ? { deliverables } : {}),
-      }),
+      data: messageData(row),
     }).onConflict(conflict => conflict.columns(['author_kind', 'author_id', 'external_ref']).doNothing())
       .returning('sequence').executeTakeFirst();
     if (inserted) return { ...row, sequence: inserted.sequence };
@@ -164,6 +164,17 @@ export class KyselyChannelStore implements ChannelStore {
       .where('author_kind', '=', row.author.kind).where('author_id', '=', row.author.id)
       .where('external_ref', '=', row.externalRef!).executeTakeFirstOrThrow();
     return messageRow(existing);
+  }
+
+  async updateSummary(expected: ChannelMessageRow, summary: string): Promise<boolean> {
+    const result = await this.db.updateTable('channel_messages')
+      .set({ data: messageData({ ...expected, summary }) })
+      .where('channel_id', '=', expected.channelId).where('message_id', '=', expected.messageId)
+      .where('sequence', '=', expected.sequence).where('occurred_at', '=', expected.occurredAt)
+      .where('author_kind', '=', expected.author.kind).where('author_id', '=', expected.author.id)
+      .where('external_ref', '=', expected.externalRef!).where('data', '=', messageData(expected))
+      .executeTakeFirst();
+    return result.numUpdatedRows === 1n;
   }
 
   async getMessage(channelId: string, messageId: string): Promise<ChannelMessageRow | undefined> {

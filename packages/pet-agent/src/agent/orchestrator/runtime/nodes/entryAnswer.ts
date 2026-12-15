@@ -326,11 +326,7 @@ export function createEntryAnswerSubgraph(
       // pair local to one correction and reserve its call ID on the retry.
       const feedback = new ToolMessage({
         name: call.name, tool_call_id: call.id!, status: 'error',
-        content: [
-          'This tool is unavailable at Entry. Only the Supervisor can delegate to a Capability.',
-          'Answer from existing evidence, ask for clarification, or choose one route.',
-          ...tools.map(({ name, description }) => `${name} — ${description}`),
-        ].join('\n'),
+        content: 'This tool is unavailable at Entry. Choose one of the available tools, or answer directly.',
       });
       runnableConfig?.signal?.throwIfAborted();
       committed = await decide([committed, feedback]);

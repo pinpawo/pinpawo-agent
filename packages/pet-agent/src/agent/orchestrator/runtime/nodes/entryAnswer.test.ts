@@ -549,7 +549,8 @@ test('Entry answers an unbound call locally and hands off only the corrected str
   assert.equal(feedback.tool_call_id, attempt.tool_calls?.[0].id);
   assert.equal(feedback.name, 'delegate_capability');
   assert.equal(feedback.status, 'error');
-  for (const tool of createEntryRoutingTools()) assert.ok(feedback.text.includes(tool.name), tool.name);
+  assert.ok(feedback.text.trim());
+  for (const tool of createEntryRoutingTools()) assert.ok(!feedback.text.includes(tool.description), tool.name);
   assert.deepEqual(requests, [objective]);
   assert.equal(output.runEntryWork, 'once');
   assert.deepEqual(output.messages.map(message => message._getType()), ['human', 'ai', 'tool', 'ai']);

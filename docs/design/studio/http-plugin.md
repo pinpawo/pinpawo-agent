@@ -112,10 +112,13 @@ Console 区分已接纳、执行中、已被替换和失败等事实，失败时
 
 ### `GET /events`
 
-该入口是 Studio core event bus 的普通 subscriber。HTTP Plugin 不拥有 event queue，也不
-建立 Plugin 间的第二条总线；它只把 `context.subscribe()` 收到的 `StudioEvent` 编码为
-`studio.event`，广播给当前 SSE client。Plugin 间的发布与订阅统一通过
-`StudioPluginContext.notify/subscribe`。
+HTTP Plugin 将 `context.subscribe()` 收到的 `StudioEvent` 编码为 `studio.event`，
+广播给当前具备 `studio` 权限的 SSE 客户端。Plugin 间的事件仍通过
+`StudioPluginContext.notify/subscribe` 传播。
+
+同一连接还可接收 `studio.presentation` 帧。贡献方通过 `routes.invalidate` 直接通知
+界面重读数据。该路径没有 Plugin 订阅者，也不会调用 `notify`。例如 [Channel 预览](pet-head-mechanism.md#timeline-预览)
+更新只传标识，客户端按原有权限重读历史。两个路径之间没有顺序保证。
 
 这是 live-only projection：不生成 durable event id，不实现 `Last-Event-ID` replay，断线
 期间的 event 会丢失。heartbeat 只是 HTTP transport 保活，不进入 Studio event bus。

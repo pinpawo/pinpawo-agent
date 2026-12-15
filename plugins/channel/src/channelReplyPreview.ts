@@ -15,6 +15,10 @@ function plain(document: ReturnType<typeof parse>) {
 
 function prose(node: Nodes): string {
   switch (node.type) {
+    case 'listItem': {
+      const marker = node.checked == null ? '' : node.checked ? '[x] ' : '[ ] ';
+      return marker + node.children.map(prose).filter(Boolean).join(' ');
+    }
     case 'heading':
     case 'paragraph':
     case 'tableCell':
@@ -35,7 +39,13 @@ export function initialReplySummary(body: string): string | undefined {
   return 'View full message.';
 }
 
-export function validReplySummary(text: string): boolean {
+function hasTasks(node: Nodes): boolean {
+  return (node.type === 'listItem' && node.checked != null)
+    || ('children' in node && node.children.some(hasTasks));
+}
+
+export function validReplySummary(text: string, body: string): boolean {
+  // Free-form prose cannot reliably preserve the state of each task.
   return !!text.trim() && text.length <= 8_000 && !/artifact:\/\//i.test(text)
-    && petTimelineText(text) === text && plain(parse(text));
+    && petTimelineText(text) === text && plain(parse(text)) && !hasTasks(parse(body));
 }

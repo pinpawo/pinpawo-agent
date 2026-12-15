@@ -80,8 +80,9 @@ async function fixture(t: TestContext, answer: () => Promise<string>) {
   });
   const history = async () => (await channel.service.readContext(human, channelId)).messages;
   const created = () => events.filter(e => e.type === 'channel.message.created').map(e => e.payload as ChannelMessage);
-  const updates = () => events.filter(e => e.type === 'channel.message.summary');
-  return { studio, channel, channelId, complete, history, created, updates, decisions, summaries, dispatches };
+  const updates: Array<{ channelId: string; messageId: string }> = [];
+  channel.service.subscribeSummary((channelId, messageId) => updates.push({ channelId, messageId }));
+  return { studio, channel, channelId, complete, history, created, updates, events, decisions, summaries, dispatches };
 }
 
 test('a blocked summary lets the original, its peer delivery and a later turn proceed in order', async t => {
@@ -113,15 +114,15 @@ test('a blocked summary lets the original, its peer delivery and a later turn pr
   assert.equal(f.decisions.find(input => input.message.messageId === original!.messageId)?.message.body, body);
   assert.equal(f.created()[3]!.body, '收到。');
   assert.equal(f.created()[3]!.replyTo, next.message.messageId);
-  assert.equal(f.updates().length, 0);
+  assert.equal(f.updates.length, 0);
   f.complete('later', '后续简短回复');
   await until(() => f.created().length === 5 && f.decisions.some(input => input.message.body === '后续简短回复'));
   const before = await f.history();
   const calls = f.decisions.length;
   finish(improved);
-  await until(() => f.updates().length === 1);
-  assert.deepEqual(f.updates()[0]!.payload, { channelId: f.channelId, messageId: original!.messageId });
-  assert.equal(f.updates()[0]!.topic, undefined);
+  await until(() => f.updates.length === 1);
+  assert.deepEqual(f.updates, [{ channelId: f.channelId, messageId: original!.messageId }]);
+  assert.ok(!f.events.some(e => e.type === 'channel.message.summary'));
   assert.deepEqual(await f.history(), before.map(row => row.messageId === original!.messageId ? { ...row, summary: improved } : row));
   assert.deepEqual(f.created(), before);
   assert.equal(f.summaries.length, 1);
@@ -165,7 +166,7 @@ for (const failure of ['provider', 'save', 'timeout', 'detach'] as const) {
     assert.equal(save.mock.callCount(), failure === 'save' ? 1 : 0);
     assert.ok(f.created()[0]!.summary);
     assert.deepEqual(await f.history(), f.created());
-    assert.deepEqual(f.updates(), []);
+    assert.deepEqual(f.updates, []);
     assert.deepEqual(f.dispatches, []);
   });
 }

@@ -514,6 +514,9 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
             return { kind: 'json', status: 201, body: result.message };
           }),
         ];
+        remove.push(service.subscribeSummary((channelId, messageId) => {
+          routes.invalidate('channel', 'channel.message.summary', { channelId, messageId });
+        }));
         return () => { for (const release of remove.reverse()) release(); };
       });
     },

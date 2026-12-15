@@ -14,7 +14,9 @@ Head 直接答复和执行中的简短说明最多 500 个字素簇，给停止�
 
 提交并发布 `channel.message.created` 后，作者的在线 Head 可以用自己的模型改进预览。请求只带公开正文，禁用工具和重试，最多输出 768 token。每个 Head 同时最多处理一条，不排队。正文超过 24,000 个 UTF-16 单元、已有请求、10 秒超时、实例退出、输出无效或写入失败时，保留初始预览。模型调用在数据库事务和订阅者的顺序处理链之外进行。
 
-[存储层](../../../plugins/channel/src/store/kysely/store.ts) 核对原记录的标识、顺序、作者、外部引用和原始内容，匹配时只更新 `summary`。提交后发出 `channel.message.summary`，只携带 `channelId` 与 `messageId`，不投递到 Head 订阅的消息主题。见[合成时序测试](../../../tests/studio-e2e/src/petHeadReplySummary.e2e.test.ts)。
+GFM 任务列表的初始预览按语法树保留 `[ ]` 和 `[x]`。模型可能返回省略勾选状态的文字，所以 Channel 对含任务列表的原文保留初始预览。
+
+[存储层](../../../plugins/channel/src/store/kysely/store.ts) 核对原记录的标识、顺序、作者、外部引用和原始内容，匹配时只更新 `summary`。提交后的独立显示订阅只把 `channelId` 与 `messageId` 交给 [HTTP Plugin](http-plugin.md#get-events) 发送 `studio.presentation` 帧（类型 `channel.message.summary`）。它不进入 Channel 事件或 Studio 总线，Head、Trigger 和 Notice 都收不到。见[合成时序测试](../../../tests/studio-e2e/src/petHeadReplySummary.e2e.test.ts)和[自动化规则测试](../../../tests/studio-e2e/src/automationPlugins.e2e.test.ts)。
 
 ## 2. 普通消息的两阶段
 

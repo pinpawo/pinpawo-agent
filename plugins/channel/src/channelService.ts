@@ -72,7 +72,6 @@ export type ChannelEvent =
   | { type: 'channel.updated'; payload: { channel: ChannelRow } }
   | { type: 'channel.dissolved'; payload: { channelId: string } }
   | { type: 'channel.member.joined' | 'channel.member.left'; payload: { channelId: string; member: MemberRef; actor: MemberRef } }
-  | { type: 'channel.message.summary'; payload: { channelId: string; messageId: string } }
   | { type: 'channel.message.created'; payload: ChannelMessage };
 
 /** The actor is not a current member of an existing Channel. */
@@ -108,6 +107,7 @@ export class ChannelService {
   private readonly humans: ChannelServiceOptions['humans'];
   private readonly dissolving = new Set<string>();
   private readonly listeners = new Set<{ listener: (event: ChannelEvent) => unknown; active: boolean }>();
+  private readonly summaryListeners = new Set<(channelId: string, messageId: string) => void>();
 
   constructor(options: ChannelServiceOptions) {
     this.store = options.store;
@@ -542,9 +542,15 @@ export class ChannelService {
     return { ...result, ...(result.created && mentionError ? { mentionError } : {}) };
   }
 
+  /** Presentation only. Never publish these invalidations as Channel or Studio events. */
+  subscribeSummary(listener: (channelId: string, messageId: string) => void): () => void {
+    this.summaryListeners.add(listener);
+    return () => this.summaryListeners.delete(listener);
+  }
+
   async saveSummary(message: ChannelMessage, summary: string, signal: AbortSignal): Promise<void> {
     if (signal.aborted || message.author.kind !== 'pet' || !message.externalRef || message.replyTo
-      || !message.summary || summary === message.summary || !validReplySummary(summary)) return;
+      || !message.summary || summary === message.summary || !validReplySummary(summary, message.body)) return;
     const { channelId, messageId } = message;
     const updated = await this.store.transaction(async store => {
       const check = () => {
@@ -557,7 +563,11 @@ export class ChannelService {
       check(); // Roll back if the Head detached while the write was pending.
       return changed;
     });
-    if (updated) this.publish({ type: 'channel.message.summary', payload: { channelId, messageId } });
+    if (!updated) return;
+    for (const listener of [...this.summaryListeners]) {
+      try { void Promise.resolve(listener(channelId, messageId)).catch(() => {}); }
+      catch { /* A failed display refresh cannot undo the committed preview. */ }
+    }
   }
 
   async getMessage(channelId: string, messageId: string): Promise<ChannelMessage | undefined> {

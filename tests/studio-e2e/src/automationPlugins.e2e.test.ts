@@ -16,13 +16,13 @@ const STUDIO_TOKEN = 'studio-token-with-at-least-16-characters';
 const TRIGGER_SECRET = 'trigger-secret-with-at-least-16-characters';
 
 /** Schedules and Trigger rules run their Pet in a Channel, so it exists before the Studio starts. */
-async function seedChannel(t: TestContext, petIds: string[]) {
+async function seedChannel(t: TestContext, petIds: string[], withRoutes = false) {
   const storage = createStudioStorage({ kind: 'sqlite', path: ':memory:' });
   t.after(() => storage.close());
   const store = new KyselyChannelStore(await storage.open<ChannelDatabase>('channel', channelMigrations(storage.dialect)));
   const service = new ChannelService({ store, pets: () => [], removePet: async () => {}, humans: async () => undefined });
   const { channel: { channelId } } = await service.createChannel({ kind: 'human', id: 'local' }, { title: 'Ops', pets: [] });
-  return { channelId, channel: createChannelPlugin({ store, httpRoute: false }) };
+  return { channelId, channel: createChannelPlugin({ store, httpRoute: withRoutes ? {} : false }) };
 }
 
 /** The task body inside the channel_task input a Channel run hands the Pet. */
@@ -37,6 +37,76 @@ async function waitFor(predicate: () => Promise<boolean>): Promise<void> {
   }
   throw new Error('timed out waiting for automation state');
 }
+
+test('Channel preview reaches only the authorized presentation stream, never broad automation rules', async t => {
+  const received: string[] = [];
+  const worker: LivePet = {
+    registration: { petId: 'worker', name: 'Worker' },
+    dispatch: {
+      readExecution: () => ({ queued: [], recent: [] }),
+      getQueueSnapshot: () => ({ state: 'open', activeOperation: null, queuedConversations: 0, queuedDispatches: 0 }),
+      onQueueChange: () => () => undefined, onDispatchLifecycle: () => () => undefined,
+      dispatch: async command => { assert.equal(command.kind, 'work'); received.push(taskBody(command.request)); },
+    },
+  };
+  const { channelId, channel } = await seedChannel(t, ['worker'], true);
+  const source = { kind: 'studio_event', eventSource: 'channel' } as const;
+  const prefix = { ...source, typePrefix: 'channel.message.' };
+  const trigger = createTriggerPlugin({ triggers: [source, prefix].map((rule, index) => ({
+    triggerId: `rule-${index}`, petId: 'worker', channelId, source: rule,
+    request: { template: '{{triggerId}} {{event.type}} {{payload.messageId}}' },
+  })) });
+  const notice = createNoticePlugin({ rules: [{ noticeId: 'messages', title: 'Message', source: prefix }] });
+  const http = createStudioHttpPlugin({ port: 0, authToken: STUDIO_TOKEN });
+  const studio = await createStudioWithPets({ studioId: 'preview', pets: [worker], plugins: [channel, trigger, notice, http] });
+  t.after(() => studio.shutdown());
+  await studio.pets.create({ petId: 'worker', definitionId: 'worker', name: 'Worker', channelId });
+  const address = http.address()!;
+  const base = `http://${address.host}:${address.port}`;
+  const headers = { Authorization: `Bearer ${STUDIO_TOKEN}` };
+  const guest = await fetch(base + '/clients', {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clientId: 'guest', label: 'Guest' }),
+  });
+  assert.equal(guest.status, 201);
+  const { key } = await guest.json() as { key: string };
+  assert.equal((await fetch(base + '/events', { headers: { Authorization: `Bearer ${key}` } })).status, 403);
+  const stream = await fetch(base + '/events', { headers, signal: AbortSignal.timeout(5_000) });
+  assert.equal(stream.status, 200);
+  const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
+  try {
+    const body = '## Result\n\nOriginal body';
+    const deliverables = [{ uri: 'artifact://workspace/report.pdf', title: 'Report' }];
+    const { message } = await channel.service.postMessage({ kind: 'pet', id: 'worker' }, channelId,
+      { body, deliverables }, { externalRef: 'result' });
+    await waitFor(async () => received.length === 2 && (await notice.service.snapshot()).notices.length === 1);
+    await channel.head.saveSummary(message, 'Improved', new AbortController().signal);
+    let wire = '';
+    while (!wire.includes('event: studio.presentation\n') || !wire.endsWith('\n\n')) {
+      const chunk = await reader.read();
+      assert.ok(!chunk.done);
+      wire += chunk.value;
+    }
+    const data = wire.split('event: studio.presentation\ndata: ')[1]!.split('\n')[0]!;
+    const { eventId, occurredAt, ...invalidation } = JSON.parse(data);
+    assert.ok(eventId && occurredAt);
+    assert.deepEqual(invalidation, { source: 'channel', type: 'channel.message.summary',
+      payload: { channelId, messageId: message.messageId } });
+    const context = await fetch(base + '/channels/context?channelId=' + channelId, { headers });
+    assert.deepEqual((await context.json() as { messages: unknown[] }).messages, [{ ...message, body, deliverables, summary: 'Improved' }]);
+    // A later ordinary creation fences the Trigger subscriber's FIFO.
+    const { message: fence } = await channel.sendMessage(channelId, { body: 'Fence' }, { kind: 'human', id: 'local' });
+    await waitFor(async () => received.some(request => request === `rule-1 channel.message.created ${fence.messageId}`)
+      && (await notice.service.snapshot()).notices.length >= 2);
+    assert.deepEqual(received, [message, fence].flatMap(row =>
+      [0, 1].map(index => `rule-${index} channel.message.created ${row.messageId}`)));
+    assert.equal((await trigger.service.snapshot()).deliveries.length, 4);
+    const notices = (await notice.service.snapshot()).notices;
+    assert.deepEqual(notices.map(n => n.eventType), ['channel.message.created', 'channel.message.created']);
+    assert.deepEqual(notices.map(n => (n.payload as { messageId: string }).messageId).sort(),
+      [message.messageId, fence.messageId].sort());
+  } finally { await reader.cancel(); }
+});
 
 test('Scheduler and Trigger contribute independent durable APIs through HTTP', async (t) => {
   const received: string[] = [];

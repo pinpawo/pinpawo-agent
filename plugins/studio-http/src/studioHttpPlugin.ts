@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   createServer,
   type IncomingHttpHeaders,
@@ -111,6 +111,8 @@ export type StudioHttpRoute = {
 
 export type StudioHttpRoutesHook = {
   register: (route: StudioHttpRoute) => () => void;
+  /** UI invalidations go directly to Studio-scope /events clients, outside the Plugin bus. */
+  invalidate: (source: string, type: string, payload: Record<string, string>) => void;
 };
 
 export type StudioHttpPluginAddress = {
@@ -438,6 +440,10 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
   const routes = new Map<string, StudioHttpRoute>();
 
   const routesHook: StudioHttpRoutesHook = {
+    invalidate: (source, type, payload) => {
+      const data = JSON.stringify({ eventId: randomUUID(), source, type, payload, occurredAt: new Date().toISOString() });
+      void broadcastChunk(`event: studio.presentation\ndata: ${data}\n\n`);
+    },
     register: (input) => {
       const route = normalizeRoute(input);
       const key = `${route.method} ${route.path}`;

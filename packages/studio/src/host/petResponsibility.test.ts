@@ -41,3 +41,18 @@ test('untagged and malformed documents cannot accidentally replace their constra
   assert.deepEqual(resolvePetResponsibility(undefined, 'Only migrate.'), definePetDocument({ content: 'Only migrate.' }));
   assert.equal(resolvePetResponsibility(undefined, undefined), undefined);
 });
+
+test('each shipped template has one replaceable focus and retains its fixed instructions', async () => {
+  const { readFile } = await import('node:fs/promises');
+  for (const role of ['executor', 'issuer', 'reviewer', 'tester', 'wiki']) {
+    const url = new URL(`../../templates/default/pets/${role}/PET.md`, import.meta.url);
+    const source = definePetDocument({ content: await readFile(url, 'utf8') });
+    assert.equal(supportsResponsibilityOverride(source), true, role);
+    const [prefix, block] = source.content.split('<!-- studio:responsibility -->');
+    const [focus, suffix] = block!.split('<!-- /studio:responsibility -->');
+    assert.ok(focus!.trim() && suffix!.trim());
+    assert.deepEqual(resolvePetResponsibility(source, 'Custom focus'),
+      definePetDocument({ content: prefix + 'Custom focus' + suffix }));
+    assert.equal(resolvePetResponsibility(source, undefined), source);
+  }
+});

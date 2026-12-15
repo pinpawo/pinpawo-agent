@@ -996,7 +996,7 @@ test('HTTP Plugin authenticates Studio clients: the Host token has the global AP
   for (const path of ['/studio-only', '/clients', '/dispatch/queues', '/events', '/pet-sessions/snapshot', '/pet-credentials?petId=local', '/pets/records']) {
     assert.equal((await call(path, key)).status, 403, path);
   }
-  for (const path of ['/pet-credentials', '/pet-credentials/remove', '/pets/close', '/pets/reopen', '/pets/remove']) {
+  for (const path of ['/creation-proposals', '/pets', '/pet-credentials', '/pet-credentials/remove', '/pets/close', '/pets/reopen', '/pets/remove']) {
     assert.equal((await call(path, key, { petId: 'local', envName: 'GH_TOKEN', value: 'fake' })).status, 403, path);
   }
   assert.equal((await call('/dispatch', key, {

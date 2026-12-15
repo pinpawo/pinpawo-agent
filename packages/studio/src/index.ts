@@ -6,6 +6,7 @@
 
 export { createStudio, prepareStudio } from './createStudio';
 export type { CreateStudioInput, PreparedStudio } from './createStudio';
+export { CreationProposalError, proposeCreation } from './creationProposal';
 export { StudioPetError } from './pets/studioPets';
 export type { StudioPets } from './pets/studioPets';
 export type { StudioPetCredential, StudioPetCredentials } from './pets/petCredentials';

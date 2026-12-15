@@ -12,6 +12,8 @@ import { cors } from 'hono/cors';
 import { streamSSE, type SSEStreamingApi } from 'hono/streaming';
 
 import {
+  CreationProposalError,
+  proposeCreation,
   parseStudioDispatchRequest,
   StudioClientError,
   StudioPetError,
@@ -53,6 +55,7 @@ const RESERVED_ROUTE_PATHS = new Set([
   '/pet-credentials',
   '/pet-credentials/remove',
   '/pet-definitions',
+  '/creation-proposals',
   '/me',
   '/me/profile',
   '/pet-sessions/snapshot',
@@ -148,7 +151,7 @@ export type CreateStudioHttpPluginOptions = {
 export type StudioHttpPluginContext = Pick<
   StudioPluginContext,
   'dispatch' | 'listPets' | 'subscribe' | 'hooks'
-> & Partial<Pick<StudioPluginContext, 'listDispatchQueues' | 'petSessions' | 'clients' | 'pets'>>;
+> & Partial<Pick<StudioPluginContext, 'listDispatchQueues' | 'petSessions' | 'clients' | 'pets' | 'models'>>;
 
 export type StudioHttpPlugin = StudioPlugin & {
   address: () => StudioHttpPluginAddress | null;
@@ -649,6 +652,17 @@ export function createStudioHttpPlugin(options: CreateStudioHttpPluginOptions): 
         throw new HttpRequestError({ invalid: 400, exists: 409, not_found: 404, locked: 503, busy: 409, confirmation_required: 409 }[error.code], error.message);
       }
     };
+    app.post('/creation-proposals', async (requestContext) => {
+      const input = await readJsonBody(requestContext);
+      try {
+        const draft = await proposeCreation(input, pets().definitions(), context?.models, requestContext.req.raw.signal);
+        return requestContext.json(draft);
+      } catch (error) {
+        if (error instanceof CreationProposalError) throw new HttpRequestError(error.status, error.message);
+        throw error;
+      }
+    });
+    app.all('/creation-proposals', requestContext => methodNotAllowed(requestContext, ['POST']));
     app.post('/pets', async (requestContext) => {
       const body = await readJsonBody(requestContext) as { petId?: unknown; definitionId?: unknown; name?: unknown; channelId?: unknown; responsibility?: unknown } | null;
       return requestContext.json({

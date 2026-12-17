@@ -3,7 +3,7 @@ import { readDelegationDeliveries, readCapabilityExecutions, readCapabilityExecu
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
-import { AIMessage, HumanMessage, RemoveMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { Command, MemorySaver, StateSchema } from '@langchain/langgraph';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
@@ -436,7 +436,11 @@ test('continuing a parked Plan after independent work restores private Worker hi
   const independentTool = tool(() => independentEvidence, {
     name: 'check_version', description: 'Check the workspace version.', schema: z.object({}),
   });
-  const inspection = privateInspection([{ tool: independentTool }]);
+  const verification = 'Patch verified.';
+  const verify = tool(() => verification, {
+    name: 'verify_patch', description: 'Verify the inspected patch.', schema: z.object({}),
+  });
+  const inspection = privateInspection([{ tool: independentTool }, { tool: verify }]);
   const firstWorker = new ScriptedModel([
     inspection.call, new AIMessage('Inspection is incomplete.'),
     call('check_version', {}, 'version-tool'), new AIMessage('Workspace version checked.'),
@@ -462,7 +466,9 @@ test('continuing a parked Plan after independent work restores private Worker hi
   assert.ok(firstWorker.inputs.at(-1)!.some(message => ToolMessage.isInstance(message)
     && message.tool_call_id === 'version-tool' && message.text === independentEvidence));
 
-  const resumedWorker = new ScriptedModel([new AIMessage('The inspection is verified.')]);
+  const resumedWorker = new ScriptedModel([
+    call('verify_patch', {}, 'verify-resumed'), new AIMessage('The inspection is verified.'),
+  ]);
   const resumedSupervisor = new ScriptedModel([
     call('delegate_capability', {}, 'continued-plan-attempt'),
     call('review_current', { completed: true, reason: 'The inspection is verified.' }, 'accept-continued-plan'),
@@ -480,15 +486,38 @@ test('continuing a parked Plan after independent work restores private Worker hi
   const retryInput = firstWorkerInput(resumedWorker, executions[2]);
   const inheritedExchange = assertInspectionHistory(retryInput, inspection, true);
   assert.deepEqual(inheritedExchange.map(message => message.id), originalExchange.map(message => message.id));
+  // Root evidence precedes the restored private exchange and its final report.
+  // Only the current briefing and new tool turns follow that report.
+  assert.equal(resumedWorker.modelTurns.length, 2);
+  const privateStart = retryInput.indexOf(inheritedExchange[0]);
+  assertPriorWorkerEvidence(retryInput.slice(0, privateStart), first.messages);
+  assert.deepEqual(retryInput.slice(privateStart, -2), inheritedExchange);
+  assert.equal(retryInput.at(-2)?.text, firstPlan.result.delivery?.text);
+  const briefing = retryInput.at(-1)!;
+  assert.ok(isDelegationBriefingMessage(briefing));
+  const afterTool = resumedWorker.modelTurns[1];
+  assert.deepEqual(afterTool.slice(0, -2).map(m => m.id), retryInput.map(m => m.id));
+  const [request, result] = afterTool.slice(-2);
+  assert.ok(AIMessage.isInstance(request) && ToolMessage.isInstance(result));
+  assert.equal(request.tool_calls?.[0].id, 'verify-resumed');
+  assert.equal(result.tool_call_id, 'verify-resumed');
+  assert.equal(result.text, verification);
+  const hidden = [executions[2].execution.delegationId, independent.objective,
+    ...readDelegationDeliveries(first.messages).flatMap(d => [d.scope.delegationId, d.id])];
+  for (const turn of resumedWorker.modelTurns) {
+    assert.deepEqual(turn.filter(isDelegationBriefingMessage).map(m => m.id), [briefing.id]);
+    const system = turn.filter(SystemMessage.isInstance).map(m => m.text).join('\n');
+    assert.ok(system);
+    assert.deepEqual(hidden.filter(value => system.includes(value)), []);
+  }
   for (const messages of [first.messages, continued.messages]) {
     assertInspectionHistory(messages, inspection, false);
   }
-  for (const messages of [retryInput, first.messages, continued.messages]) {
+  for (const messages of [...resumedWorker.modelTurns, first.messages, continued.messages]) {
     assert.ok(messages.every(message => !message.text.includes(independentEvidence)
       && !(ToolMessage.isInstance(message) && message.tool_call_id === 'version-tool')
       && !(AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'version-tool'))));
   }
-  assertPriorWorkerEvidence(retryInput, first.messages);
   assert.equal(inspection.count(), 1);
 });
 

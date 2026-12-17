@@ -125,12 +125,13 @@ share the same rendering of earlier runs' dispatches. The model sees each
 paired result and its status as `previous_execution` data. Current-run pairs
 and the Worker's own tools keep their native protocol. The
 [continuation middleware](../../../packages/pet-agent/src/subagent/continuation.ts)
-uses this view for the model and its history budget. Toolkit state, ID checks
-and checkpoint storage retain the native input. The current delegation
-briefing is appended to the child input. When the last execution in this run
-belongs to the same pending plan item, the next Worker also reads the previous
-attempt's private messages from its checkpoint. Earlier outputs provide evidence
-for the current briefing. Private messages stay in the child input. See the
+uses the same order for budget checks and the initial model input. After the
+rendered main history come any eligible private messages from the same work
+item's checkpoint, then the current briefing once. New tool exchanges follow
+the briefing. Private messages stay in the child. Toolkit state, ID checks
+and checkpoint storage retain the native input. The briefing metadata and
+execution scope carry the current delegation ID. Historical deliveries appear
+in the results without a separate directory in the system prompt. See the
 [Capability runner](../../../packages/pet-agent/src/agent/orchestrator/capabilityExecution/runner.ts)
 and [subagent construction](../../../packages/pet-agent/src/subagent/createSubagent.ts).
 

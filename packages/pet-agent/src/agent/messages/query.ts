@@ -41,9 +41,6 @@ export type AgentMessageQuery = {
   supervisor(runId: string): AgentMessageQuery;
   /** Include the private messages for one exact delegation scope. */
   delegation(scope: DelegationMessageScope): AgentMessageQuery;
-  /** Append invocation-only messages after the selected canonical history. */
-  append(...messages: readonly BaseMessage[]): AgentMessageQuery;
-  /** Materialize canonical history followed by invocation-only messages. */
   select(): AgentMessageSelection;
 };
 
@@ -52,7 +49,6 @@ type AgentMessageQueryState = {
   includeEntryRouting: boolean;
   delegationScopes: readonly DelegationMessageScope[];
   supervisorRunIds: readonly string[];
-  appendedMessages: readonly BaseMessage[];
 };
 
 function messageIdentity(message: BaseMessage, index: number) {
@@ -86,14 +82,6 @@ function createQuery(
       if (!runId.trim()) throw new Error('Supervisor message selection requires a run id.');
       return createQuery(canonicalMessages, state.supervisorRunIds.includes(runId)
         ? state : { ...state, supervisorRunIds: [...state.supervisorRunIds, runId] });
-    },
-    append(...messages: readonly BaseMessage[]) {
-      return messages.length === 0
-        ? createQuery(canonicalMessages, state)
-        : createQuery(canonicalMessages, {
-            ...state,
-            appendedMessages: [...state.appendedMessages, ...messages],
-          });
     },
     select() {
       const messages: BaseMessage[] = [];
@@ -149,7 +137,7 @@ function createQuery(
       });
 
       return {
-        messages: [...messages, ...state.appendedMessages],
+        messages,
         diagnostics: {
           canonicalMessageCount: canonicalMessages.length,
           selectedMessageIds,
@@ -160,11 +148,7 @@ function createQuery(
   });
 }
 
-/**
- * Start an immutable query over canonical Agent messages. The query selects
- * message ownership and orders invocation-only messages after canonical
- * history; provider rendering remains an internal model-runtime concern.
- */
+/** Select canonical history by ownership. Invocation inputs are assembled separately. */
 export function queryAgentMessages(
   canonicalMessages: readonly BaseMessage[],
 ): AgentMessageQuery {
@@ -174,7 +158,6 @@ export function queryAgentMessages(
     includeEntryRouting: false,
     delegationScopes: [],
     supervisorRunIds: [],
-    appendedMessages: [],
   });
 }
 

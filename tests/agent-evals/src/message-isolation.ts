@@ -31,7 +31,7 @@ export async function isolationFixture(scenario: IsolationCase) {
   const archive = scenario === 'evidence' || combined ? 'ARCH-' + token() : undefined;
   if (archive) {
     // Only the historical tool result carries this random value. The public
-    // assistant reply, current request and delivery index cannot give it away.
+    // assistant reply and current request cannot give it away.
     const last = readCapabilityExecutionPairs(prior).at(-1);
     if (last?.record.kind !== 'executed' || !last.record.result.delivery) throw new Error('Missing archive source');
     const { result } = last.record;

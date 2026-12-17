@@ -34,12 +34,8 @@ export function selectMessageView(
   const diagnostics: MessageViewDiagnostics = {
     canonicalMessageCount, selectedMessageIds: [], excluded: [...excluded], projected: [],
   };
-  // query.append() puts invocation-only messages after the canonical selection.
-  // Exclude that suffix from history rendering and diagnostic ID accounting.
-  const appended = selection.messages.slice(selectedMessageIds.length);
   const ids = new Map<BaseMessage, string>();
   const selected = selection.messages.filter((message, index) => {
-    if (index >= selectedMessageIds.length) return false;
     const messageId = selectedMessageIds[index];
     const reason = options.exclude?.(message);
     if (reason) {
@@ -69,5 +65,5 @@ export function selectMessageView(
     }
   }
   observeAgentMessageSelection(options.location, diagnostics, config);
-  return { messages: appended.length ? messages.concat(appended) : messages, diagnostics };
+  return { messages, diagnostics };
 }

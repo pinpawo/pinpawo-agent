@@ -51,9 +51,9 @@ test('Capability reports protocol order and pending calls without changing the T
   const view = selectCapabilityMessages({
     history, delegation: { runId: 'run', id: 'worker', userRequest: 'Check', task: 'Check', briefing: 'Verify' },
   });
-  assert.deepEqual(view.messages.slice(0, -1), history);
-  assert.deepEqual(view.canonicalMessages.slice(0, -1), history);
-  assert.equal(view.messages.at(-1)?.id, 'briefing:worker');
+  assert.deepEqual(view.messages, history);
+  assert.deepEqual(view.canonicalMessages, history);
+  assert.equal(view.briefing.id, 'briefing:worker');
   assert.deepEqual(view.diagnostics, {
     canonicalMessageCount: 5,
     selectedMessageIds: ['reads', 'first', 'second', 'attachment'],
@@ -83,12 +83,9 @@ test('Worker sees past deliveries and untagged errors as data, preserving curren
     delegation: { runId: 'current', id: 'worker', userRequest: 'Inspect', task: 'Inspect', briefing: 'Verify' } });
 
   assert.equal(JSON.stringify(history), before);
-  assert.deepEqual(view.canonicalMessages.slice(0, -1), history);
-  assert.equal(view.canonicalMessages.at(-1), view.messages.at(-1));
-  assert.deepEqual(view.priorDeliveries.map(d => d.deliveryId),
-    [...prior.map((_, i) => `delivery:past-${i}`), 'delivery:current']);
+  assert.deepEqual(view.canonicalMessages, history);
   assert.deepEqual(readCapabilityExecutionPairs(view.messages).map(p => p.call.id), ['call:delivery:current']);
-  assert.deepEqual(view.messages.slice(-3, -1), current);
+  assert.deepEqual(view.messages.slice(-2), current);
   for (const [index, [, receipt]] of previous.entries()) {
     const data = view.messages[index];
     assert.ok(AIMessage.isInstance(data) && ToolMessage.isInstance(receipt));

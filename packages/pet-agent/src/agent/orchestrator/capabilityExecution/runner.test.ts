@@ -419,7 +419,7 @@ test('passes the complete formatted briefing to the model', async () => {
   assert.equal(result.status, 'returned');
 });
 
-test('prior delivery directory derives from main history across runs without model-supplied references', async () => {
+test('Worker receives prior results in model history and a separate current briefing', async () => {
   const prior = createDeliveryResult({ id: 'prior-result', sourceLane: 'capability:general',
     delegationId: 'previous-delegation', runId: 'previous-run', deliveryId: 'previous-delivery',
     task: 'Verify the source data', result: 'Verified evidence remains in the tool result.', createdAt: '2026-09-15T00:00:00Z' });
@@ -428,18 +428,15 @@ test('prior delivery directory derives from main history across runs without mod
     task: 'Unpaired result', result: 'Not validated.', createdAt: '2026-09-15T00:00:00Z' });
   const request = input();
   const execute = createCapabilityExecutor({ models, runSubagent: async run => {
-    const context = run.promptSections?.map(section => section.content).join('\n') ?? '';
-    assert.ok(context.includes('previous-delegation'));
-    assert.ok(context.includes('previous-delivery'));
-    assert.ok(context.includes('Verify the source data'));
-    assert.equal(context.includes('orphan-delegation'), false);
-    assert.equal(context.includes('Verified evidence remains in the tool result.'), false);
+    assert.deepEqual(run.promptSections.map(section => section.id), ['capability:general']);
     assert.ok(run.messages.includes(prior) && run.messages.includes(orphan));
-    const view = run.continuation!.modelMessages;
+    const { modelHistory: view, briefing } = run.continuation!;
     const result = view.find(message => message.id === prior.id);
     assert.ok(AIMessage.isInstance(result) && result.text.includes(prior.text));
     assert.ok(!view.some(message => message.id === orphan.id || ToolMessage.isInstance(message)));
-    assert.equal(view.at(-1), run.messages.at(-1));
+    assert.ok(!view.some(isDelegationBriefingMessage));
+    assert.ok(isDelegationBriefingMessage(briefing));
+    assert.equal(briefing, run.messages.at(-1));
     return deliver(run);
   } });
   await execute({ ...request, history: [...request.history, ...withDeliveryCalls([prior]), orphan] }, hostContext());

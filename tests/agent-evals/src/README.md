@@ -614,9 +614,10 @@ could not be graded. See the [paired results](message-isolation.md).
 
 ## Does the Worker need a delivery directory?
 
-`eval:worker-deliveries` scores the Worker directly. A keeps the production
-delivery section. B keeps the same directory and current delegation ID with
-shorter guidance. C omits the entire section. Each triplet shares synthetic
+`eval:worker-deliveries` scores the Worker directly. C uses the production
+prompt without a delivery directory. The eval restores the former delivery
+section for A and keeps the same directory and current delegation ID with
+shorter guidance for B. Each triplet shares synthetic
 evidence, tool responses and a briefing. Each arm gets a new checkpoint.
 The runner discards a triplet if the initial non-system messages differ or
 if an arm cannot be scored. The optional `--no-lookup` run limits the comparison

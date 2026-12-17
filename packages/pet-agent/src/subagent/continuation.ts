@@ -35,9 +35,8 @@ export function createDelegationContinuation(
   const currentPublicIds = [...inputMessageIds];
   // Only the model and its context budget use the rendered Root view.
   // The checkpoint and collision checks still own every original call ID.
-  const { modelMessages } = continuation;
-  const briefing = modelMessages.at(-1);
-  const publicMessages = modelMessages.slice(0, -1);
+  const { modelHistory, briefing } = continuation;
+  const modelInputWith = (evidence: BaseMessage[]) => [...modelHistory, ...evidence, briefing];
   const inheritedCallIds: string[] = [];
   const publicCallIds = new Set(messages.flatMap(readMessageToolCallIds));
   // The Agent owns their real schemas and reducers. The hook needs only a read view
@@ -68,7 +67,7 @@ export function createDelegationContinuation(
           delegationId: continuation.delegationId,
           inputIds: allMessages.flatMap(message => message.id ? [message.id] : []),
           publicIds: [...publicIds],
-          includePriorWorkerMessages: !hasCallIdCollision && fitsModelInput([...modelMessages, ...priorEvidence]),
+          includePriorWorkerMessages: !hasCallIdCollision && fitsModelInput(modelInputWith(priorEvidence)),
           priorDeliverableUris: previous ? continuation.readDeliverableUris(request.state) : [],
         };
       }
@@ -80,16 +79,8 @@ export function createDelegationContinuation(
       inheritedCallIds.splice(0, inheritedCallIds.length, ...inherited.flatMap(readMessageToolCallIds));
       const priorEvidence = invocation.includePriorWorkerMessages ? inherited.filter(message => isPrivate(message)
         && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget') : [];
-      // Keep the current Root call/result pairs in canonical order at the model boundary.
-      const response = await handler({
-        ...request,
-        messages: [
-          ...publicMessages,
-          ...priorEvidence,
-          ...(briefing ? [briefing] : []),
-          ...request.messages.filter(message => isPrivate(message) && !inputMessageIds.has(message.id!)),
-        ],
-      });
+      const current = request.messages.filter(message => isPrivate(message) && !inputMessageIds.has(message.id!));
+      const response = await handler({ ...request, messages: modelInputWith(priorEvidence).concat(current) });
       // LangChain commits the model response and this update together, before
       // running any tool or pausing for its approval.
       return invocation === previous ? response : new Command({ update: { workerInvocation: invocation } });

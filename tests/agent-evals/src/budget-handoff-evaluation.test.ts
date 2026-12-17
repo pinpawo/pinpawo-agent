@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { markSubagentGuardStop } from '../../../packages/pet-agent/src/subagent/guardStop.ts';
 import { materializeDelegation } from '../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing.ts';
 import { createCapabilityExecutionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
@@ -9,6 +10,7 @@ import {
   evaluateBudgetHandoffInvariants,
   observeDelegationInput,
   readCheckpointGuardStops,
+  runBudgetHandoffCase,
   type BudgetHandoffObservation,
 } from './budget-handoff-evaluation.ts';
 import { budgetHandoffDataset } from './datasets/budget-handoff.ts';
@@ -19,6 +21,7 @@ const overflowExpected = budgetHandoffDataset.cases.find(({ name }) => name === 
 const verbatimCase = budgetHandoffDataset.cases.find(({ name }) => name === 'goal-results-verbatim')!;
 
 const inputExpectation = {
+  runId: 'run-1',
   delegationId: 'attempt-2',
   task: '验证当前目标中的 "ready" 状态 <&> ]]>，不改变目标',
   briefing: '复用已取得的成果。\n仅执行缺失的验证：status="ready"。\n保留原始边界 ]]> 和换行。',
@@ -29,8 +32,9 @@ const previousExpectation = {
 };
 
 function currentBriefing(overrides: Partial<typeof inputExpectation> = {}) {
-  const supplied = { ...inputExpectation, ...overrides };
-  return materializeDelegation({ userRequest: 'Read and verify one report.', task: supplied.task, briefing: supplied.briefing });
+  const { runId, delegationId, task, briefing } = { ...inputExpectation, ...overrides };
+  return setAgentMessageMetadata(materializeDelegation({ userRequest: 'Read and verify one report.', task, briefing }),
+    { runId, delegationId });
 }
 
 function priorExecution(status: 'returned' | 'missing_deliverable' = 'returned', delivery: string | null = previousExpectation.delivery): BaseMessage[] {
@@ -91,6 +95,48 @@ test('ordinary user text cannot substitute for the native model-visible briefing
   const observed = observeDelegationInput([new HumanMessage(currentBriefing().text)], inputExpectation);
   assert.equal(observed.taskMatches, false);
   assert.equal(observed.briefingMatches, false);
+});
+
+test('system text and a stale briefing cannot identify a different or unscoped attempt', () => {
+  const system = new SystemMessage(inputExpectation.delegationId);
+  for (const latest of [
+    currentBriefing({ runId: 'other-run' }), currentBriefing({ delegationId: 'other-attempt' }),
+    currentBriefing({ delegationId: undefined }), currentBriefing({ runId: undefined }),
+  ]) {
+    const observed = observeDelegationInput([system, currentBriefing(), latest], inputExpectation);
+    assert.equal(observed.taskMatches, false);
+    assert.equal(observed.briefingMatches, false);
+  }
+});
+
+test('the graph counts Worker requests for each attempt, including a tool-less continuation', async () => {
+  const task = 'Read and verify one report.';
+  const call = (id: string, name: string, args: Record<string, unknown> = {}) =>
+    new AIMessage({ content: '', tool_calls: [{ id, name, args }] });
+  const turns = [
+    call('plan', 'plan_request', { goal: task }),
+    call('submit', 'submit_work', { source: 'plan', tasks: [{ capability: 'general', objective: task }] }),
+    call('first', 'delegate_capability'), call('read', 'read_evidence'), new AIMessage('Report read. Verification pending.'),
+    call('incomplete', 'review_current', { completed: false, reason: 'Verification pending.' }),
+    call('retry', 'delegate_capability', { briefing: 'Verify the report.' }), new AIMessage('Verification complete.'),
+    call('done', 'review_current', { completed: true, reason: 'Verified.' }), new AIMessage('Done.'),
+  ];
+  class Script extends BaseChatModel {
+    _llmType() { return 'budget-handoff'; }
+    bindTools() { return this; }
+    async _generate() {
+      const message = turns.shift();
+      assert.ok(message);
+      return { generations: [{ message, text: message.text }] };
+    }
+  }
+  const input = budgetHandoffDataset.cases.find(c => c.name === 'context-window-handoff')!.input;
+  const { observation } = await runBudgetHandoffCase({ input, model: new Script({}) });
+  assert.equal(observation.invocationError, null);
+  assert.deepEqual(observation.childModelCalls.map(call => call.count), [2, 1]);
+  assert.deepEqual(observation.notices.map(notice => notice.delegationId), [observation.executions[0].delegationId]);
+  assert.ok(observation.continuationInputs.every(item => item.taskMatches && item.briefingMatches));
+  assert.equal(observation.continuationInputs[1].hasPriorDelivery, true);
 });
 
 test('the next model input contains the exact preceding delivery from its native execution record', () => {

@@ -80,9 +80,11 @@ test('reviewing the next unexecuted task returns feedback, retains accepted work
   const executions = readCapabilityExecutions(result.messages);
   assert.deepEqual(executions.map(e => e.execution.task), tasks.map(t => t.objective));
   assert.equal(executor.inputs.length, 2);
-  assert.ok(executor.inputs[1].some(m => ToolMessage.isInstance(m) && m.text.includes('Repository inspected.')),
-    'the next executor can read the previous delivery without copying it into its task');
-  assert.ok(executor.inputs[1].some(m => m._getType() === 'system' && m.text.includes(executions[0].execution.delegationId)));
+  const receipt = executor.inputs[1].find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'execute-A');
+  assert.ok(ToolMessage.isInstance(receipt));
+  const { delivery } = JSON.parse(receipt.text);
+  assert.equal(delivery.text, 'Repository inspected.');
+  assert.equal(delivery.scope.delegationId, executions[0].execution.delegationId);
   const historicalCalls = supervisor.inputs.at(-1)!.flatMap(m => AIMessage.isInstance(m)
     ? (m.tool_calls ?? []).filter(c => c.name === 'delegate_capability') : []);
   assert.deepEqual(historicalCalls, executions.map(({ call }) => call));

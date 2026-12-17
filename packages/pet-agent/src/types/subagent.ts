@@ -1,5 +1,5 @@
 import type { ProviderTokenUsage } from '../agent/tokenUsage';
-import type { BaseMessage } from '@langchain/core/messages';
+import type { BaseMessage, HumanMessage } from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { AnyStateSchema, LangGraphRunnableConfig } from '@langchain/langgraph';
 import type { StructuredTool } from '@langchain/core/tools';
@@ -82,8 +82,9 @@ export type SubagentRunInput = SubagentInputState & {
   /** A delegation in a native scope that retains the Subagent state. */
   continuation?: {
     delegationId: string;
-    /** Role-selected Root messages and briefing. Native input remains in checkpoint state. */
-    modelMessages: readonly BaseMessage[];
+    /** Rendered Root history. Native records remain in checkpoint state. */
+    modelHistory: readonly BaseMessage[];
+    briefing: HumanMessage;
     readDeliverableUris: (state: Readonly<Record<string, unknown>>) => string[];
   };
   /** Native state fields assembled from the selected Toolkits. */

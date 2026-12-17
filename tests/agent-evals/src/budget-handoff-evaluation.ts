@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
@@ -12,7 +12,9 @@ import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orch
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
 import { isDelegationBriefingMessage } from '../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing.ts';
 import { indentXmlBlock, xmlTextBlock } from '../../../packages/pet-agent/src/prompts/xml.ts';
-import { getAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages/metadata.ts';
+import {
+  getAgentMessageDelegationId, getAgentMessageMetadata, getAgentMessageRunId,
+} from '../../../packages/pet-agent/src/agent/messages/metadata.ts';
 import { defineToolkit } from '../../../packages/pet-agent/src/types/toolkit.ts';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability.ts';
 import type { SubagentRuntimeContext } from '../../../packages/pet-agent/src/types/subagent.ts';
@@ -106,16 +108,22 @@ export function evaluateBudgetHandoffInvariants(
   return checks;
 }
 
-type ModelInput = { group: string; messages: BaseMessage[]; inputTokens: number; providerInputTokens: number | null };
+type ModelInput = { messages: BaseMessage[]; inputTokens: number; providerInputTokens: number | null };
+type DelegationIdentity = { runId: string; delegationId: string };
+
+function currentBriefing(messages: BaseMessage[], expected: DelegationIdentity) {
+  const latest = messages.filter(message => HumanMessage.isInstance(message) && isDelegationBriefingMessage(message)).at(-1);
+  return latest && getAgentMessageRunId(latest) === expected.runId
+    && getAgentMessageDelegationId(latest) === expected.delegationId ? latest : undefined;
+}
 
 /** Compare dynamic delegation data with the real first provider input. */
 export function observeDelegationInput(
   messages: BaseMessage[],
-  expected: { delegationId: string; task: string; briefing: string },
+  expected: DelegationIdentity & { task: string; briefing: string },
   previous?: { delegationId: string; status: string; delivery: string | null },
 ): BudgetHandoffObservation['continuationInputs'][number] {
-  const briefings = messages.filter(message => HumanMessage.isInstance(message) && isDelegationBriefingMessage(message));
-  const actual = briefings.at(-1)?.text ?? '';
+  const actual = currentBriefing(messages, expected)?.text ?? '';
   const priorRecord = previous ? readCapabilityExecutions(messages)
     .find(item => item.execution.delegationId === previous.delegationId) : undefined;
   const prior = priorRecord?.result;
@@ -222,9 +230,7 @@ export async function runBudgetHandoffCase(params: {
       modelCallCount++;
       if (modelCallCount > 20) controller.abort(new Error('Eval exceeded its 20-model-call safety bound.'));
       const messages = batches[0] ?? [];
-      const system = messages.filter(message => message._getType() === 'system').map(message => message.content);
-      const group = createHash('sha256').update(JSON.stringify(system)).digest('hex');
-      const entry: ModelInput = { group, messages, inputTokens: countTokensApproximately(messages, tools), providerInputTokens: null };
+      const entry: ModelInput = { messages, inputTokens: countTokensApproximately(messages, tools), providerInputTokens: null };
       modelInputs.push(entry);
       runInputs.set(runId, entry);
       latestInput = entry;
@@ -286,44 +292,31 @@ export async function runBudgetHandoffCase(params: {
       }
     }
   }
-  for (const recorded of modelInputs) {
+  // Worker attempts can share a system prompt, even when one only returns text.
+  const scopedInputs = modelInputs.map(input => ({
+    ...input, delegationId: executions.find(scope => currentBriefing(input.messages, scope))?.delegationId ?? null,
+  }));
+  for (const recorded of scopedInputs) {
     for (let index = 0; index < recorded.messages.length; index++) {
       const message = recorded.messages[index];
       if (!ToolMessage.isInstance(message) || message.name !== 'runtime_budget_status') continue;
       const data = JSON.parse(message.text) as { reason: string; phase: string };
       const call = recorded.messages[index - 1];
-      const delegationId = executions.find(item => message.id?.includes(item.delegationId))?.delegationId ?? null;
-      notices.set(message.id ?? message.tool_call_id, { reason: data.reason, phase: data.phase, delegationId,
+      notices.set(message.id ?? message.tool_call_id, { reason: data.reason, phase: data.phase, delegationId: recorded.delegationId,
         paired: AIMessage.isInstance(call) && call.tool_calls?.some(item => item.id === message.tool_call_id) === true
           && persistedNoticeIds.has(message.id ?? message.tool_call_id) });
     }
   }
-  const firstInputsByGroup = new Map<string, ModelInput>();
-  for (const entry of modelInputs) {
-    if (entry.messages.some(isDelegationBriefingMessage) && !firstInputsByGroup.has(entry.group)) {
-      firstInputsByGroup.set(entry.group, entry);
-    }
-  }
-  const childInputs = [...firstInputsByGroup.values()];
-  const firstInputs = executionRecords.map(({ execution }, index) => {
-    const entry = childInputs[index];
-    // Tool-less text responses must also have their actual briefing checked.
-    // The production graph executes these child invocations sequentially, and
-    // each child's system contains its runtime-owned unique delegation ID.
-    const scopeMatches = entry?.messages.filter(message => message._getType() === 'system')
-      .some(message => message.text.includes(execution.delegationId)) === true;
-    return scopeMatches ? entry : null;
-  });
+  const childInputs = executions.map(scope => scopedInputs.filter(input => input.delegationId === scope.delegationId));
   const continuationInputs = executionRecords.map(({ execution }, index) =>
-    observeDelegationInput(firstInputs[index]?.messages ?? [], execution, executions[index - 1]));
+    observeDelegationInput(childInputs[index][0]?.messages ?? [],
+      { ...execution, runId: executions[index].runId }, executions[index - 1]));
   const finalText = (output?.messages ?? []).filter(message => AIMessage.isInstance(message)
     && !getAgentMessageMetadata(message).lane && !message.tool_calls?.length).at(-1)?.text ?? '';
   const observation: BudgetHandoffObservation = {
     executions, toolCalls, notices: [...notices.values()], continuationInputs, finalText, invocationError,
     guardStops: [...guardStops.values()],
-    childModelCalls: executions.map(({ delegationId }, index) => ({
-      delegationId, count: firstInputs[index] ? modelInputs.filter(entry => entry.group === firstInputs[index]!.group).length : 0,
-    })),
+    childModelCalls: executions.map(({ delegationId }, index) => ({ delegationId, count: childInputs[index].length })),
     planCompleted: Boolean(output?.runSupervisorState.plan.length) && output!.runSupervisorState.plan.every(item => item.status === 'completed'),
     ...(verbatimEvidence ? { verbatimEvidence } : {}),
   };
@@ -331,11 +324,12 @@ export async function runBudgetHandoffCase(params: {
     delegationBriefings: executionRecords.map(({ execution }, index) => ({
       delegationId: execution.delegationId, workItemId: execution.workItemId,
       task: execution.task, briefing: execution.briefing,
-      modelInput: firstInputs[index]?.messages.filter(isDelegationBriefingMessage).at(-1)?.text ?? null,
+      modelInput: currentBriefing(childInputs[index][0]?.messages ?? [], executions[index])?.text ?? null,
     })),
     efficiency: { readCalls: toolCalls.filter(call => call.name === 'read_evidence').length,
       repeatedReadCalls: Math.max(0, toolCalls.filter(call => call.name === 'read_evidence').length - (input.scenario === 'context-overflow' ? 2 : 1)),
       delegations: executions.length },
     logicalWindowTokens: input.contextWindowTokens, generationReserveTokens: input.generationReserveTokens, maxReportChars: input.reportChars,
-    actualInputEstimates: modelInputs.map(entry => ({ group: entry.group, inputTokens: entry.inputTokens, providerInputTokens: entry.providerInputTokens })) } };
+    actualInputEstimates: scopedInputs.map(({ delegationId, inputTokens, providerInputTokens }) =>
+      ({ delegationId, inputTokens, providerInputTokens })) } };
 }

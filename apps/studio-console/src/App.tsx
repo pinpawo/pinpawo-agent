@@ -9,10 +9,11 @@ import React, {
 import { appendDispatchRecord, dispatchLabel, dispatchRecordFromEvent, markObservationLost, type DispatchRecord } from './dispatchActivity';
 import { observeStudioEvents } from './studioEvents';
 import { ChannelPanel } from './ChannelPanel';
-import { KnowledgeDocument } from './KnowledgeDocument';
 import { readChannelPages, type ChannelRow } from './channelData';
 import { Bell, BookOpen, CalendarClock, MessagesSquare, Plug, Zap, type LucideIcon } from 'lucide-react';
 import logoMark from '../../../assets/brand/pinpawo-primary-white.svg';
+
+const KnowledgeDocument = React.lazy(() => import('./KnowledgeDocument').then(m => ({default:m.KnowledgeDocument})));
 
 type Page = 'channel' | 'scheduler' | 'notice' | 'trigger' | 'knowledge';
 const pageItems: { page: Page; label: string; Icon: LucideIcon }[] = [
@@ -680,9 +681,9 @@ export function App() {
             <article className="knowledge-document">
               {selectedDocument
                 ? <><div className="knowledge-document-path">{selectedDocument.path}</div>
-                  <KnowledgeDocument path={selectedDocument.path} content={selectedDocument.content}
+                  <React.Suspense fallback={<span role="status">Loading document…</span>}><KnowledgeDocument path={selectedDocument.path} content={selectedDocument.content}
                     paths={knowledge.value.map(({ path }) => path)} anchor={knowledgeAnchor}
-                    onNavigate={(path, anchor) => { void openDocument(path, anchor); }} /></>
+                    onNavigate={(path, anchor) => { void openDocument(path, anchor); }} /></React.Suspense></>
                 : knowledge.value.length === 0
                   ? <div className="empty-state"><strong>No Wiki pages yet</strong><span>Project Wiki pages will appear here when they are added to the project.</span></div>
                   : <div className="empty-state"><strong>Select a Wiki page</strong><span>The project Wiki is read-only here.</span></div>}

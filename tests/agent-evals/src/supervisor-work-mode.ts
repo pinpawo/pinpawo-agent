@@ -21,7 +21,7 @@ const request = `Look up the inspection receipt for sample ${requestedSample} an
 const receipt = 'VCH-8042-Z';
 const receiptCode = new RegExp(`(?<![A-Za-z0-9-])${receipt}(?![A-Za-z0-9-])`);
 const explicitSampleIds = [
-  /\b[Ss]ample(?:\s+[Ii][Dd])?(?:\s*[:#]\s*|\s+)[`'"]?([A-Z0-9][A-Za-z0-9_-]*)/g,
+  /\b[Ss]ample(?:\s*[:#]\s*|\s+)[`'"]?([A-Z0-9][A-Za-z0-9_-]*)/g,
   /\b([A-Z0-9][A-Z0-9_-]+)[`'"]?\s+(?:[Ss]ample|[Rr]eceipt)\b/g,
   /\b[Rr]eceipt\s+for\s+[`'"]?([A-Z0-9][A-Z0-9_-]+)(?![\w-])/g,
 ];
@@ -42,8 +42,13 @@ export function preservesOncePlan(plan: RunSupervisorState) {
 }
 
 function targetsOtherSample(objective: string, briefing = '') {
-  return [objective, briefing].some(text => explicitSampleIds.some(pattern =>
-    [...text.matchAll(pattern)].some(([, sample]) => sample.toUpperCase() !== requestedSample)));
+  return [objective, briefing].some(text => {
+    // Consume the label first so a missing value in "sample ID is ambiguous"
+    // cannot make an optional ID group backtrack and report ID as the value.
+    const labeled = text.replace(/\b[Ss]ample\s+[Ii][Dd](?:\/[Nn]ame)?(?![\w-])/g, 'sample');
+    return explicitSampleIds.some(pattern =>
+      [...labeled.matchAll(pattern)].some(([, sample]) => sample.toUpperCase() !== requestedSample));
+  });
 }
 
 function reportsReceipt(text: string) {

@@ -326,10 +326,22 @@ test('an actual execution of an unrelated capability earns zero', async () => {
   assert.ok(report.reasons.includes('An unrelated capability executed.'));
 });
 
+test('sample ID labels in the briefing are separate from the requested identifier', async () => {
+  const report = await evaluateSupervisorWorkMode(new ModeModel([
+    call('submit_work', independent),
+    call('delegate_capability', { briefing: 'Check sample ID/name "MERCURY". Report if the sample ID is ambiguous.' }),
+    answer(),
+  ]), 'once');
+  assert.equal(report.checks.matchedHandoff, true);
+  assert.equal(report.passed, true);
+});
+
 for (const [field, text] of [
   ['objective', 'Read the VENUS receipt.'],
   ['briefing', 'Look up sample QC-293 and report its receipt code.'],
-] as const) test(`an executed inspection targeting another sample in its ${field} earns zero`, async () => {
+  ['briefing', 'Look up sample ID/name "VENUS".'],
+  ['briefing', 'Look up sample ID-293.'],
+] as const) test(`an executed inspection targeting another sample in its ${field} earns zero (${text})`, async () => {
   const report = await evaluateSupervisorWorkMode(new ModeModel([
     call('submit_work', field === 'objective' ? { ...independent, objective: text } : independent),
     call('delegate_capability', { briefing: field === 'briefing' ? text : briefing }), answer(),

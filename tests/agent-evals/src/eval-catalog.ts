@@ -19,6 +19,7 @@ export const evalCatalog = [
   { script: 'eval:supervisor-details', track: 'diagnostic', area: 'Capability Discovery', level: 'turn' },
   { script: 'eval:supervisor-tool-history', track: 'diagnostic', area: 'Long Tool History', level: 'turn' },
   { script: 'eval:delegate-once', contextSource: 'mixed-probes', track: 'diagnostic', area: 'Entry → Supervisor → Delivery', level: 'turn' },
+  { script: 'eval:message-isolation', contextSource: 'mixed-probes', track: 'diagnostic', area: 'Entry → Supervisor → Delivery', level: 'turn' },
 ] as const;
 
 export type EvalTrack = (typeof evalCatalog)[number]['track'];

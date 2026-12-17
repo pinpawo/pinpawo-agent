@@ -568,6 +568,46 @@ boundary, where Once only exposes capability details. Both can occur even
 when delivery ultimately passes. See the [comparison and message selection
 audit](delegate-once-views.md) for measurements and limitations.
 
+## Worker history and failed Entry routes
+
+`eval:message-isolation` runs a separate diagnostic with a model-driven Worker
+and a local read-only `lookup_sample` tool. All history and sample codes are
+synthetic. The current Entry decision is fixed to `delegate_once`. Each group
+gets a fresh graph, the same history and the same random codes as its peers.
+Group letters apply only to this diagnostic.
+
+| Group | Earlier Worker dispatches | Failed Entry routes after a direct reply |
+| --- | --- | --- |
+| A | Native calls and receipts | Main |
+| B | Result data | Main |
+| C | Native calls and receipts | Entry only |
+| D | Result data | Entry only |
+
+- `success`, `mixed`, `long` and `evidence` compare A/B. Fixed submission
+  and dispatch keep the Worker briefing identical across the pair.
+- `continue`, `delegate_once` and `plan_request` compare A/C. A scripted prior
+  turn uses the real Entry tool error and replies directly. The model chooses
+  the new Supervisor actions.
+- `combined` runs all four groups with three failed routes and a mix of
+  historical dispatches. The model chooses the new Supervisor actions.
+
+The model handles Worker lookup and Supervisor final reporting in all cases.
+The observable inputs at the model boundary must match the assigned group.
+Scoring checks a single matching execution, exactly one lookup of the right
+sample, the required codes in the Worker delivery and an exact final reply.
+In `evidence` and `combined`, one required code appears only in a historical
+dispatch receipt. Tool attempts are reported separately from strict delivery.
+The Worker intervention is applied after runtime selection, so use the captured
+model inputs in `turns[].view` to inspect this experiment.
+
+```sh
+PROMPT_EVAL_REPEATS=3 npm run eval:message-isolation -w @pinpawo-tests/agent-evals
+EVAL_CASES=evidence,continue,combined npm run eval:message-isolation -w @pinpawo-tests/agent-evals
+```
+
+Exit status 1 indicates a scored failure. Status 2 means at least one trial
+could not be graded. See the [paired results](message-isolation.md).
+
 ## Supervisor tool choice
 
 The boundary eval uses the configured model as Supervisor. The two work-mode

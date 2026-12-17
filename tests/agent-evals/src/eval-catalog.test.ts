@@ -14,7 +14,7 @@ test('Studio/Channel and diagnostic runs stay out of the Pet Agent baseline', ()
     'eval:studio-channel-entry', 'eval:studio-pet-roles',
   ]);
   assert.deepEqual(suitesForTrack('diagnostic').map((suite) => suite.script), [
-    'eval:supervisor-plan-first', 'eval:supervisor-details', 'eval:supervisor-tool-history',
+    'eval:supervisor-plan-first', 'eval:supervisor-details', 'eval:supervisor-tool-history', 'eval:delegate-once',
   ]);
   assert.ok(suitesForTrack('pet-agent').some((suite) => suite.script === 'eval:lifecycle-composition'));
 });

@@ -493,6 +493,81 @@ PROMPT_EVAL_REPEATS=5 npm run eval:entry-answer
 PROMPT_EVAL_CASES=agent-entry-answer-routing.trace-pr-review-follow-up npm run eval:entry-answer
 ```
 
+## Entry and Supervisor single delegation
+
+`eval:delegate-once` follows one Chinese request through the production graph.
+The request asks for the batch code shared by two synthetic PDF references.
+The Worker returns a synthetic code. No PDFs are opened. The diagnostic measures
+routing, execution and reporting. It does not assess document comprehension or
+the quality of the rewritten objective.
+
+Run the two scripted failure paths without a model profile or network access.
+Both exercise the real graph and leave a valid next action available if the
+runtime challenges an early reply.
+
+```sh
+npm run eval:delegate-once -w @pinpawo-tests/agent-evals -- --replay
+```
+
+The first script calls an unavailable tool at Entry and then answers directly.
+The second makes a valid Once handoff, submits independent work, then claims to
+be waiting. A graph that accepts those replies scores 0/2 and exits with code 1.
+
+Omit `--replay` to use the default Host model profile for Entry and Supervisor.
+Override it with `PROMPT_EVAL_PROFILE_ID`. Each scenario runs once by default.
+
+```sh
+npm run eval:delegate-once -w @pinpawo-tests/agent-evals
+EVAL_CASES=mixed,recovery,supervisor PROMPT_EVAL_REPEATS=3 \
+  npm run eval:delegate-once -w @pinpawo-tests/agent-evals
+```
+
+| Case | Synthetic context | First Entry decision |
+| --- | --- | --- |
+| `clean` | Fresh conversation | Model |
+| `success` | Four successful prior handoffs and deliveries | Model |
+| `mixed` | Same successes plus three historical tool lookup errors | Model |
+| `long` | 23 deliveries and three lookup errors | Model |
+| `followup` | Long history plus a previous claim of submission without a delivery | Model |
+| `recovery` | Mixed history | Inject `delegate_capability`, then let the model recover |
+| `supervisor` | Mixed history | Inject a valid `delegate_once` |
+| `resubmit` | Follow-up history | Inject a valid `delegate_once` |
+| `plan-history` | Plan, continuation and independent delivery generated through the graph | Model |
+
+The JSON lines separate raw model attempts, including Entry's discarded first
+choice, from accepted routing and execution receipts for the current run.
+Only a confirmed Once route, a matching independent work item executed exactly
+once and a final reply containing only the returned code pass together.
+Inspect `routed`, `recovered`, `dispatchAttempts`, `submittedOnly`, `executed`
+and `reported` separately. A rejected dispatch after submission is distinct
+from stopping without trying. Injected choices are excluded from natural Entry
+misses. Exit codes are 0 for a pass, 1 for a scored failure and 2 for incomplete
+coverage when a run could not be graded.
+
+The default runs the production graph (D). Use `--matrix` for a paired
+comparison of the historical messages seen by each role.
+
+```sh
+PROMPT_EVAL_REPEATS=2 npm run eval:delegate-once -w @pinpawo-tests/agent-evals -- --matrix
+```
+
+| Group | Entry history | Supervisor history |
+| --- | --- | --- |
+| A | Unprojected main | Unprojected main and current run |
+| B | Own routing and prior results as data | Same as A |
+| C | Same as A | Recent complete controls at entry, only live controls at boundary |
+| D | Same as B | Same as C |
+
+Each batch shares a task, synthetic history and Worker code across four fresh
+graphs. Version 2 restores only the selected role's prior main history in A/B/C.
+D runs without a model wrapper for history. Current tool bindings, system
+prompts, receipts and retry feedback stay intact.
+`earlyDispatch` records a delegation attempt before the first successful
+submission. `boundaryControls` lists control attempts at the post-Worker
+boundary, where Once only exposes capability details. Both can occur even
+when delivery ultimately passes. See the [comparison and message selection
+audit](delegate-once-views.md) for measurements and limitations.
+
 ## Supervisor tool choice
 
 The boundary eval uses the configured model as Supervisor. The two work-mode

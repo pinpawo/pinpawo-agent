@@ -24,6 +24,7 @@
     "eval:entry-publication-continuity": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/entry-publication-continuity.eval.ts",
     "eval:delegate-once": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/delegate-once.eval.ts",
     "eval:message-isolation": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/message-isolation.eval.ts",
+    "eval:worker-deliveries": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/worker-deliveries.eval.ts",
     "eval:supervisor-plan-adjustment": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/supervisor-plan-adjustment.eval.ts",
     "eval:supervisor-plan-first": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/supervisor-plan-first.eval.ts",
     "eval:subagent": "node --env-file-if-exists=.env --import tsx/esm src/subagent.eval.ts",

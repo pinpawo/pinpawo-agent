@@ -612,6 +612,25 @@ EVAL_CASES=evidence,continue,combined npm run eval:message-isolation -w @pinpawo
 Exit status 1 indicates a scored failure. Status 2 means at least one trial
 could not be graded. See the [paired results](message-isolation.md).
 
+## Does the Worker need a delivery directory?
+
+`eval:worker-deliveries` scores the Worker directly. A keeps the production
+delivery section. B keeps the same directory and current delegation ID with
+shorter guidance. C omits the entire section. Each triplet shares synthetic
+evidence, tool responses and a briefing. Each arm gets a new checkpoint.
+The runner discards a triplet if the initial non-system messages differ or
+if an arm cannot be scored. The optional `--no-lookup` run limits the comparison
+to tasks answerable from history and removes the simulated lookup tool.
+
+```sh
+PROMPT_EVAL_REPEATS=5 npm run eval:worker-deliveries -w @pinpawo-tests/agent-evals
+PROMPT_EVAL_REPEATS=3 npm run eval:worker-deliveries -w @pinpawo-tests/agent-evals -- --no-lookup
+```
+
+Use `EVAL_CASES=reuse,long,revision` to select individual cases. Exit status 1
+means a strict score failed. Status 2 means an incomplete comparison.
+See [results, limitations and runtime review](worker-deliveries.md).
+
 ## Supervisor tool choice
 
 The boundary eval uses the configured model as Supervisor. The two work-mode

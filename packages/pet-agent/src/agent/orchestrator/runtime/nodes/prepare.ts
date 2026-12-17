@@ -3,10 +3,8 @@ import { Command } from '@langchain/langgraph';
 import { getAgentMessageLane, getAgentMessageRunId } from '../../../messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { evaluateGuard } from '../../../../guards';
-import { currentIndependentReceipt } from '../../executionMessages';
-import { previousSupervisorWork } from '../../runSupervisor/history';
+import { compactionWorkItemIds, staleSupervisorMessageIds } from '../../messageViews/retention';
 import { compactOrchestratorMessages } from '../../contextCompaction';
-import { replyDeliverableExecutions } from '../../replyDeliverables';
 import {
   contextCompactionWatermarkGuard,
   ORCHESTRATOR_GUARD_POSITION,
@@ -23,14 +21,9 @@ export function createPrepareNode() {
     const freshMessages = state.messages.filter((message) => HumanMessage.isInstance(message)
       && !getAgentMessageLane(message) && getAgentMessageRunId(message) === state.runId);
     if (!freshMessages.length) throw new Error('Fresh run requires a HumanMessage bound to its runId.');
-    // Old controls are read-only examples at Supervisor entry. Never restore
-    // their work queue, discovery records or failed attempts in a fresh run.
-    const { controls } = previousSupervisorWork(state.messages, state.runId);
-    const staleSupervisorWork = state.messages.filter((message) => message.id
-      && getAgentMessageLane(message) === 'supervisor' && getAgentMessageRunId(message) !== state.runId
-      && !controls.has(message));
+    const staleIds = staleSupervisorMessageIds(state.messages, state.runId);
     return new Command({
-      update: { messages: staleSupervisorWork.map(({ id }) => new RemoveMessage({ id: id! })) },
+      update: { messages: staleIds.map(id => new RemoveMessage({ id })) },
       goto: 'compactContext',
     });
   };
@@ -53,18 +46,12 @@ export function createCompactContextNode(params: {
     if (outcome.kind !== 'maintain') {
       return {};
     }
-    const preserveWorkItemIds = state.runSupervisorState.plan
-      .filter((task) => task.status !== 'completed' && task.status !== 'superseded').map((task) => task.id);
-    const independent = currentIndependentReceipt(state.messages, state.runId);
-    if (independent) preserveWorkItemIds.push(independent.workItemId);
-    const replyExecutions = replyDeliverableExecutions(state.messages, state.runSupervisorState, state.runId, { includeIndependent: true });
-    preserveWorkItemIds.push(...replyExecutions.map(({ execution }) => execution.workItemId));
     const compacted = await compactOrchestratorMessages({
       messages: state.messages,
       model: params.config.models.observe ?? params.config.models.act,
       options: {
         currentRunId: state.runId,
-        preserveWorkItemIds,
+        preserveWorkItemIds: compactionWorkItemIds(state),
       },
       runnableConfig,
     });

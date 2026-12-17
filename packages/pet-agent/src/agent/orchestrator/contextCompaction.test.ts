@@ -1,6 +1,7 @@
 import { createCapabilityExecutionMessage, createRejectedCapabilityExecutionMessage } from './executionMessages';
 import { createDeliveryResult, withDeliveryCalls } from '../../testing/capabilityDelivery';
 import { createCompactContextNode } from './runtime/nodes/prepare';
+import { previousSupervisorWork, staleSupervisorMessageIds } from './messageViews/retention';
 import { buildRunStateReset, type OrchestratorStateType } from './state';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -34,19 +35,19 @@ function longMessage(index: number) {
   return new HumanMessage(`message-${index} ${'x'.repeat(3200)}`);
 }
 
-function executionCall(id: string) {
+function executionCall(id: string, runId = 'run') {
   return setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
     id, name: 'delegate_capability', args: { briefing: 'Execute the confirmed task.' },
-  }] }), { runId: 'run', source: 'supervisor' });
+  }] }), { runId, source: 'supervisor' });
 }
-function executionResult(id: string, planItemId: string, text: string) {
+function executionResult(id: string, planItemId: string, text: string, runId = 'run') {
   const delegationId = `delegation:${planItemId}`;
   const task = `Work on ${planItemId}`;
   return createCapabilityExecutionMessage({ callId: id, goal: 'Execute the plan',
     execution: { workItemId: planItemId, delegationId, capability: 'general', task, briefing: 'Execute the confirmed task.' },
     result: { status: 'returned', delivery: { id: `delivery:${id}`, task, text,
-      scope: { lane: 'capability:general', runId: 'run', delegationId } } },
-    metadata: { runId: 'run' } });
+      scope: { lane: 'capability:general', runId, delegationId } } },
+    metadata: { runId } });
 }
 
 test('compaction retains unfinished execution, private work and Entry handoff records without exposing them to the summary', async () => {
@@ -96,6 +97,32 @@ test('declared references follow ordinary compaction of completed execution grou
   assert.ok(!compacted.messages.includes(call));
   assert.ok(!compacted.messages.includes(result));
   assert.ok(summarized.includes('artifact://thread/report'));
+});
+
+test('fresh runs retain four complete examples, then compaction retires controls with their executions', async () => {
+  const runs = Array.from({ length: 6 }, (_, index) => {
+    const runId = `prior-${index}`;
+    const work = { lane: 'supervisor', runId };
+    const submission = `submit-${index}`;
+    return [
+      setAgentMessageMetadata(new AIMessage({ id: submission, content: '', tool_calls: [
+        { name: 'submit_work', args: { source: 'plan' }, id: submission },
+      ] }), work),
+      setAgentMessageMetadata(new ToolMessage({ id: `receipt-${index}`, name: 'submit_work',
+        tool_call_id: submission, content: 'Submitted' }), work),
+      executionCall(runId, runId),
+      executionResult(runId, runId, 'Complete', runId),
+    ];
+  });
+  const messages = [...runs.slice(0, 5).flat(), ...runs[5].slice(0, 2)];
+  const stale = staleSupervisorMessageIds(messages, 'live');
+  assert.deepEqual(stale, ['submit-0', 'receipt-0', 'submit-5', 'receipt-5']);
+  const kept = messages.filter(message => !message.id || !stale.includes(message.id));
+  const compacted = await compactOrchestratorMessages({
+    messages: kept, model: fakeSummaryModel(), options: { currentRunId: 'live', keepMessages: 6 },
+  });
+  assert.deepEqual(compacted.messages.slice(2), runs.slice(2, 5).flat());
+  assert.deepEqual(previousSupervisorWork(compacted.messages, 'live').runIds, ['prior-2', 'prior-3', 'prior-4']);
 });
 
 test('compacting part of a prior run retires its private controls together and leaves live work intact', async () => {

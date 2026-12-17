@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
-import { xmlTextBlock } from '../../prompts/xml';
-import { setAgentMessageMetadata, toolProtocolSafeMessages } from '../messages';
+import { xmlTextBlock } from '../../../prompts/xml';
+import { setAgentMessageMetadata, toolProtocolSafeMessages } from '../../messages';
 import { renderExecutionHistory } from './executionHistory';
-import { DELEGATE_CAPABILITY_TOOL_NAME as name } from './executionMessages';
+import { DELEGATE_CAPABILITY_TOOL_NAME as name } from '../executionMessages';
 
 function dispatch(runId: string, status: 'error' | 'success', privateValue: string) {
   const call = { name, id: 'same-provider-id', args: { briefing: privateValue } };
@@ -31,7 +31,7 @@ test('only the original receipt data and status survive historical dispatch rend
   const current = new HumanMessage(randomUUID());
   const input = [...first, ...second, current];
   const before = JSON.stringify(input);
-  const visible = renderExecutionHistory(input);
+  const { messages: visible } = renderExecutionHistory(input);
   assert.equal(visible.length, 3);
   for (const [index, receipt] of [first[1], second[1]].entries()) {
     const data = visible[index];
@@ -51,7 +51,7 @@ test('only the original receipt data and status survive historical dispatch rend
 test('native runs retain even their private failed calls when provider IDs repeat across runs', () => {
   const prior = dispatch('past', 'success', randomUUID());
   const native = [...dispatch('kept', 'success', randomUUID()), ...dispatch('current', 'error', randomUUID())];
-  const visible = renderExecutionHistory([...prior, ...native], new Set(['kept', 'current']));
+  const { messages: visible } = renderExecutionHistory([...prior, ...native], new Set(['kept', 'current']));
   assert.equal(visible.length, 1 + native.length);
   assert.equal(visible[0].id, prior[1].id);
   native.forEach((message, index) => assert.equal(visible[index + 1], message));
@@ -66,9 +66,9 @@ test('missing or mismatched dispatch pairs cannot produce evidence or leak provi
   const rawOnly = new AIMessage({ content: '', additional_kwargs: {
     tool_calls: [{ type: 'function', id: 'raw', function: { name, arguments: '{' } }],
   } });
-  assert.deepEqual(renderExecutionHistory([call, unrelated, result]), [unrelated]);
-  assert.deepEqual(renderExecutionHistory([call, otherRun, contentOnly, rawOnly, call]), []);
+  assert.deepEqual(renderExecutionHistory([call, unrelated, result]).messages, [unrelated]);
+  assert.deepEqual(renderExecutionHistory([call, otherRun, contentOnly, rawOnly, call]).messages, []);
   const failed = new ToolMessage({ name, status: 'error', content: randomUUID(), tool_call_id: 'raw' });
-  const [visible] = renderExecutionHistory([rawOnly, failed]);
+  const { messages: [visible] } = renderExecutionHistory([rawOnly, failed]);
   assert.ok(AIMessage.isInstance(visible) && visible.text.includes(failed.text));
 });

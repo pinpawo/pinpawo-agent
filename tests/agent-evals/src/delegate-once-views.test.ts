@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
-import { getAgentMessageLane, getAgentMessageRunId, isEntryRoutingMessage, makeToolProtocolSafe } from '../../../packages/pet-agent/src/agent/messages';
-import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import {
+  AGENT_MESSAGE_SELECTION_EVENT, getAgentMessageLane, getAgentMessageRunId,
+  isEntryRoutingMessage, makeToolProtocolSafe, setAgentMessageDelegationScope,
+} from '../../../packages/pet-agent/src/agent/messages';
+import { isDelegationBriefingMessage } from '../../../packages/pet-agent/src/agent/orchestrator/delegation';
+import { readCapabilityExecutionPairs, readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import type { MessageViewDiagnostics } from '../../../packages/pet-agent/src/agent/orchestrator/messageViews';
 import { delegateOnceInput, onceObjective } from './delegate-once-fixture';
 import { buildDelegateOnceHistory } from './delegate-once-history';
 import { evaluateDelegateOnce } from './delegate-once';
@@ -90,6 +96,46 @@ test('production views keep routing and control history with the owning model', 
   const systems = (model: Script) => model.inputs.map(messages => messages.filter(SystemMessage.isInstance).map(m => m.content));
   assert.deepEqual(systems(script), systems(clean));
   assert.deepEqual(script.bindings, clean.bindings);
+});
+
+test('selection events match the history delivered to each model in a single delegation', async () => {
+  const planHistory = await buildDelegateOnceHistory();
+  const privateId = 'private-worker';
+  planHistory.messages.push(setAgentMessageDelegationScope(new AIMessage({ id: privateId, content: 'Private evidence.' }),
+    { lane: 'capability:general', runId: 'inventory-once', delegationId: 'prior' }));
+  const priorIds = new Set(planHistory.messages.map(m => m.id));
+  const projections = readCapabilityExecutionPairs(planHistory.messages).map(({ callMessage, resultMessage }) => ({
+    kind: 'previous_execution', callMessageId: callMessage.id, resultMessageId: resultMessage.id,
+  }));
+  const selections: Array<MessageViewDiagnostics & { location: string }> = [];
+  const inputs: BaseMessage[][] = [];
+  const callback = BaseCallbackHandler.fromMethods({
+    handleCustomEvent(name, data) {
+      if (name === AGENT_MESSAGE_SELECTION_EVENT) selections.push(data);
+    },
+    handleChatModelStart(_model, batches) { inputs.push(...batches); },
+  });
+  const result = await evaluateDelegateOnce(new Script(success()), 'plan-history', { code, planHistory, callbacks: [callback] });
+  assert.equal(result.passed, true, JSON.stringify(result));
+  assert.equal(result.workerRuns, 1);
+  assert.equal(inputs.length, 5);
+  assert.ok(inputs.flat().every(message => message.id !== privateId));
+  // The second Supervisor model call reads the live submit_work result within the same invocation.
+  const [entry, first, , worker, boundary] = inputs;
+  assert.deepEqual(tools(worker), Array(projections.length).fill('delegate_capability'));
+  assert.deepEqual(selections.map(event => event.location), [
+    'entry_answer.history', 'supervisor.entry', 'capability.input_messages', 'supervisor.boundary',
+  ]);
+  assert.deepEqual(selections.map(event => event.projected), [projections, [], [], projections]);
+  for (const [index, messages] of [entry, first, worker, boundary].entries()) {
+    const event = selections[index];
+    const history = messages.filter(m => priorIds.has(m.id) || (getAgentMessageRunId(m) && !isDelegationBriefingMessage(m)));
+    assert.deepEqual(event.selectedMessageIds, history.map(m => m.id), event.location);
+    const excluded = new Set(event.excluded.map(item => item.messageId));
+    assert.ok(excluded.has(privateId), event.location);
+    assert.equal(event.canonicalMessageCount, history.length + excluded.size, event.location);
+    for (const projection of event.projected) assert.ok(excluded.has(projection.callMessageId), event.location);
+  }
 });
 
 test('comparison restores only prior main messages for each selected role', async () => {

@@ -300,15 +300,18 @@ Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后�
 | Supervisor 内部控制、确认及查询消息 | Supervisor 工作上下文，不因迁入 Root 就变成主会话消息 |
 
 [查询器](../../../packages/pet-agent/src/agent/messages/query.ts)管理消息归属和时序。
-Entry 选择 `.main().entryRouting()`，将历史派发与结果呈现为[只读执行数据](../../../packages/pet-agent/src/agent/orchestrator/executionHistory.ts)，保留本轮原生纠错反馈。
+[角色视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)统一选择 Root 历史。[Entry](../../../packages/pet-agent/src/agent/orchestrator/messageViews/entryAnswer.ts) 选择 `.main().entryRouting()`，将历史派发与结果呈现为[只读执行数据](../../../packages/pet-agent/src/agent/orchestrator/messageViews/executionHistory.ts)，保留本轮原生纠错反馈。
 
-[Supervisor 历史](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/history.ts)按阶段选择。
+Supervisor 分为[入口](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEntry.ts)和[边界](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorBoundary.ts)两个视图。
 两阶段都选择 main 与本轮 `supervisor` lane，保留本轮提交、派发及回执。
 首次派发前按 runId 追加最近至多四轮有配套控制步骤的执行示例，包括成功的提交、调整和验收。
 旧的能力查询、失败尝试和私有文本不参加回放。回程及 `continue` 不选旧控制步骤，
 沿用计划所需的原生执行证据，其余旧派发只呈现结果数据。隐藏的工具调用仍占用其 ID。
 
-压缩主会话时，成对保留未完成计划项所需的记录、当前独立回执和本轮回复附件所需的执行记录。
+[Capability](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts) 选择 main，附上本次 briefing。子图继续管理私有历史和恢复。
+四个视图共用[选择诊断](../../../packages/pet-agent/src/agent/orchestrator/messageViews/selection.ts)，每次选择记录工具协议过滤后可见的 Root 历史 ID、排除原因和转为数据的调用与结果 ID。临时上下文、工具循环新增消息及 Worker 私有历史不计入这个范围。字段见[上下文注入图](../../reference/runtime/context-injection-map.md#history-selected-for-each-role)。
+
+[保留规则](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts)在压缩主会话时成对保留未完成计划项所需的记录、当前独立回执和本轮回复附件所需的执行记录。
 一轮旧派发有任一记录退出主线时，整轮历史控制示例随之退出。私有 lane 不进入摘要。
 
 每组调用与结果一起选入模型上下文。失败遗留的半组消息沿用

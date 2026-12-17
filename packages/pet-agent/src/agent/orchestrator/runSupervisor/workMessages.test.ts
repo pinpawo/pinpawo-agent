@@ -13,7 +13,7 @@ import { executionForFixture } from './testingExecution';
 
 import { identity, workItemId, type SupervisorControlContext } from './controlContext';
 import { supervisorWorkMessages } from './workMessages';
-import { previousSupervisorWork } from './history';
+import { previousSupervisorWork } from '../messageViews/retention';
 import { createCapabilityExecutionMessage, readCapabilityExecutions, type CapabilityExecutionRecord } from '../executionMessages';
 import { createRunSupervisorProbe, currentPlanWorkForFixture, parseSupervisorControl, planWorkForFixture, supervisorReply } from './testing';
 import { createCapabilityCatalog } from './capabilityCatalog';

@@ -20,7 +20,7 @@ import { mergeCapabilityDisclosure } from './capabilityDisclosure';
 import { createSupervisorCapabilityDetailsTool } from './tools/detailsTool';
 import { createCapabilityRoutingManifest } from './routingManifest';
 import { supervisorWorkMessages } from './workMessages';
-import { supervisorModelHistory } from './history';
+import { selectSupervisorMessages } from '../messageViews';
 import { supervisorControlContext } from './input';
 import { buildWorkProgress, hasPlanConfirmation, renderCurrentWorkItem, renderWorkProgress } from './workProgress';
 import { currentSupervisorTask, supervisorAgentStateSchema } from './state';
@@ -51,7 +51,7 @@ export function createRunSupervisorAgent(params: {
         defaultCapabilityName: params.defaultCapabilityName,
       });
       const disclosedDocuments = documents.readCapabilities(input.capabilityDisclosure.disclosedCapabilityNames, signal);
-      const selected = supervisorModelHistory(input);
+      const { messages: selected } = selectSupervisorMessages(input, runnableConfig);
       // Calls land in Root. Even IDs hidden by this phase's view remain in use.
       const reservedToolCallIds = input.messages.flatMap(readMessageToolCallIds);
       // Run-stable facts sit right before this run's messages: earlier history

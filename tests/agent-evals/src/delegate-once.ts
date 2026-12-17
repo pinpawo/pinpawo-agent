@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { BaseCallbackHandler } from '@langchain/core/callbacks/base';
 import type { BaseLanguageModelInput } from '@langchain/core/language_models/base';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
@@ -72,6 +73,7 @@ export async function evaluateDelegateOnce(
     code?: string;
     group?: ViewGroup;
     planHistory?: Awaited<ReturnType<typeof buildDelegateOnceHistory>>;
+    callbacks?: BaseCallbackHandler[];
   } = {},
 ) {
   const injected = scenario === 'recovery' ? 'delegate_capability'
@@ -108,7 +110,7 @@ export async function evaluateDelegateOnce(
   };
   try {
     const output = await graph.invoke(input, {
-      configurable: { thread_id: input.runId, registry }, callbacks: [observer.callback],
+      configurable: { thread_id: input.runId, registry }, callbacks: [observer.callback, ...(options.callbacks ?? [])],
       signal: AbortSignal.timeout(150_000), recursionLimit: 24,
     });
     // Old routing and execution pairs are deliberately present, including successful ones.

@@ -1,0 +1,14 @@
+import type { RunnableConfig } from '@langchain/core/runnables';
+import type { RunSupervisorInput } from '../runSupervisor/runner';
+import { selectSupervisorBoundaryMessages } from './supervisorBoundary';
+import { selectSupervisorEntryMessages } from './supervisorEntry';
+
+export { selectCapabilityMessages } from './capability';
+export { selectEntryAnswerMessages } from './entryAnswer';
+export type { MessageViewDiagnostics } from './selection';
+
+export function selectSupervisorMessages(input: RunSupervisorInput, config?: RunnableConfig) {
+  return input.mode === 'entry'
+    ? selectSupervisorEntryMessages(input, config)
+    : selectSupervisorBoundaryMessages(input, config);
+}

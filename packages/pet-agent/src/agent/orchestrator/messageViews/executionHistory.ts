@@ -1,8 +1,8 @@
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
-import { escapeXmlAttribute, xmlTextBlock } from '../../prompts/xml';
-import { isToolCallContentBlock, readMessageToolCalls } from '../../utils/messages';
-import { getAgentMessageRunId } from '../messages';
-import { DELEGATE_CAPABILITY_TOOL_NAME } from './executionMessages';
+import { escapeXmlAttribute, xmlTextBlock } from '../../../prompts/xml';
+import { isToolCallContentBlock, readMessageToolCalls } from '../../../utils/messages';
+import { getAgentMessageRunId } from '../../messages';
+import { DELEGATE_CAPABILITY_TOOL_NAME } from '../executionMessages';
 
 // A malformed response can retain a provider-side call even without a parsed
 // tool_calls entry. Discard the whole dispatch message, including its reasoning.
@@ -24,7 +24,9 @@ function containsDispatch(message: AIMessage) {
 export function renderExecutionHistory(
   messages: readonly BaseMessage[],
   nativeRunIds?: ReadonlySet<string>,
-): BaseMessage[] {
+) {
+  const projected: { call: AIMessage; receipt: ToolMessage; data: AIMessage }[] = [];
+  const unpaired: BaseMessage[] = [];
   const rendered: BaseMessage[] = [];
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
@@ -33,7 +35,10 @@ export function renderExecutionHistory(
       rendered.push(message);
       continue;
     }
-    if (ToolMessage.isInstance(message) && message.name === DELEGATE_CAPABILITY_TOOL_NAME) continue;
+    if (ToolMessage.isInstance(message) && message.name === DELEGATE_CAPABILITY_TOOL_NAME) {
+      unpaired.push(message);
+      continue;
+    }
     if (!AIMessage.isInstance(message) || !containsDispatch(message)) {
       rendered.push(message);
       continue;
@@ -44,14 +49,19 @@ export function renderExecutionHistory(
     const receipt = messages[index + 1];
     if (calls.length !== 1 || calls[0].name !== DELEGATE_CAPABILITY_TOOL_NAME
       || !ToolMessage.isInstance(receipt) || receipt.name !== calls[0].name
-      || receipt.tool_call_id !== calls[0].id || getAgentMessageRunId(receipt) !== runId) continue;
+      || receipt.tool_call_id !== calls[0].id || getAgentMessageRunId(receipt) !== runId) {
+      unpaired.push(message);
+      continue;
+    }
     index++;
     const status = receipt.status ? ` status="${escapeXmlAttribute(receipt.status)}"` : '';
-    rendered.push(new AIMessage({
+    const data = new AIMessage({
       id: receipt.id,
       content: xmlTextBlock('previous_execution', receipt.text, ` role="data"${status}`),
       additional_kwargs: { reasoning_content: '' },
-    }));
+    });
+    projected.push({ call: message, receipt, data });
+    rendered.push(data);
   }
-  return rendered;
+  return { messages: rendered, projected, unpaired };
 }

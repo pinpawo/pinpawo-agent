@@ -13,9 +13,30 @@ EVAL_CASES=plan-history PROMPT_EVAL_REPEATS=4 npm run eval:delegate-once -w @pin
 PROMPT_EVAL_REPEATS=2 npm run eval:delegate-once -w @pinpawo-tests/agent-evals -- --matrix
 ```
 
-- [Entry](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts) 选择 main 和自己的路由。失去原用户请求的旧路由留在审计记录。历史派发显示结果数据，保留错误状态。
-- [Supervisor](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/history.ts) 在 entry 最多选取四个有配套控制步骤的旧 run，保留原生派发和成功控制。其余旧执行转成数据。boundary 只读取当前 run 的控制记录和执行结果，继续计划时还保留已采用计划的相关执行证据。旧控制不再参与收尾。
+- [Entry](../../../packages/pet-agent/src/agent/orchestrator/messageViews/entryAnswer.ts) 选择 main 和自己的路由。失去原用户请求的旧路由留在审计记录。历史派发显示结果数据，保留错误状态。
+- Supervisor 在 [entry](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEntry.ts) 最多选取四个有配套控制步骤的旧 run，保留原生派发和成功控制。其余旧执行转成数据。[boundary](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorBoundary.ts) 只读取当前 run 的控制记录和执行结果，继续计划时还保留已采用计划的相关执行证据。旧控制不再参与收尾。
 - [图级测试](delegate-once-views.test.ts) 检查各角色收到的原生调用、结果数据、本轮重试和计划历史。评分仍区分流程中的误调与最终交付。
+
+### 统一角色视图与诊断后的复测
+
+[四个角色视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)沿用上次的选择范围。[图级回归](delegate-once-views.test.ts)对照实际模型输入与每个视图的 `agent_message_selection` 事件，核对 Root 历史 ID 顺序、排除记录和派发转为数据的对应关系。Worker 本次尚未配对的调用在协议过滤后不出现在模型历史中，工具包仍接收原有输入。
+
+另用本地脚本对比 `322e1f2c` 与此次重构。覆盖无历史、计划与单次委派混合历史、纠错重试、长历史和计划回程，共 27 次模型输入。归一化 UUID 与时间戳后，角色、消息内容及顺序、工具绑定、调用参数与序列化请求中的消息全部一致。
+
+沿用 `--matrix` 命令和模型配置，每组 18 轮。所有 72 轮都在成功提交后下一步派发，执行一次且工单匹配。48 次自然路由均正确，8 次注入误调后均恢复，其余 16 次固定首次路由。
+
+| 组 | 提交前尝试派发 | 提交后停住 | 收尾误调控制工具 | 严格交付（重构前 → 重构后） |
+| --- | ---: | ---: | ---: | ---: |
+| A | 10 | 0 | 1 | 17/18 → 18/18 |
+| B | 14 | 0 | 0 | 18/18 → 18/18 |
+| C | 1 | 0 | 0 | 17/18 → 18/18 |
+| D | 0 | 0 | 1 | 17/18 → 17/18 |
+
+- D 组 `supervisor` 第 2 轮的最终回复未精确匹配编号。D 组 `clean` 第 1 轮与 A 组 `plan-history` 第 2 轮在收尾尝试 `submit_work`，均恢复并正确交付。
+- C 组 `followup` 第 1 轮先在同一批尝试提交和派发，被拒后分开完成。这次计入提交前尝试派发。
+- 严格交付共 71/72，上次为 69/72。模型有采样波动，不能将差异归因于此次代码整理。两条刻意直答的 `--replay` 仍为 0/2。另跑计划、澄清和两个边界用例，均通过。
+
+最后把 Worker 的临时 briefing 接回 `queryAgentMessages.append()`，共用诊断只统计原始历史。重跑上述 27 次输入对照仍然一致。单独用默认 D 组对 9 个场景各跑 1 次，9/9 在成功提交后立即派发、执行一次并精确交付，未出现提交前派发或收尾误调控制工具。这次复核单独统计。
 
 ### 强化提交回执后的四组复测
 

@@ -7,12 +7,7 @@ import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
 import {
   ENTRY_ROUTING_LANE,
-  getAgentMessageRunId,
-  isEntryRoutingMessage,
-  isPublicConversationMessage,
   mainConversationMessages,
-  observeAgentMessageSelection,
-  queryAgentMessages,
   stampAgentMessageCreatedAt,
   setAgentMessageMetadata,
 } from '../../../messages';
@@ -20,7 +15,7 @@ import type { RunSupervisorState } from '../../runSupervisor/state';
 import { escapeXmlAttribute, indentXmlBlock, xmlTextBlock } from '../../../../prompts/xml';
 import { isToolCallContentBlock } from '../../../../utils/messages';
 import { invokeOrchestratorModel } from '../../modelInvocation';
-import { renderExecutionHistory } from '../../executionHistory';
+import { selectEntryAnswerMessages } from '../../messageViews';
 import { buildEntryAnswerSystemPrompt } from '../../prompts';
 import { OrchestratorState, type OrchestratorStateType } from '../../state';
 import type { OrchestratorConfig } from '../../types';
@@ -267,19 +262,6 @@ function entryDecision(response: BaseMessage) {
   return distinct.length === calls.length ? response : withoutRepeatedCalls(response, distinct);
 }
 
-function entryHistory(messages: readonly BaseMessage[], runId: string) {
-  // Compaction can retire a request while keeping its routing pair for audit.
-  // Never replay a route as an example without the request it answered.
-  const requests = new Set(messages.flatMap(message => {
-    if (!HumanMessage.isInstance(message) || !isPublicConversationMessage(message)) return [];
-    const id = getAgentMessageRunId(message);
-    return id ? [id] : [];
-  }));
-  const retained = messages.filter(message => !isEntryRoutingMessage(message)
-    || requests.has(getAgentMessageRunId(message) ?? ''));
-  return renderExecutionHistory(retained, new Set([runId]));
-}
-
 export function createEntryAnswerSubgraph(
   config: Pick<OrchestratorConfig, 'models' | 'entryAnswerToolOptions' | 'defaultCapabilityName'>,
 ) {
@@ -300,12 +282,7 @@ export function createEntryAnswerSubgraph(
     state: OrchestratorStateType,
     runnableConfig?: RunnableConfig,
   ) => {
-    const selection = queryAgentMessages(state.messages).main().entryRouting().select();
-    observeAgentMessageSelection(
-      'entry_answer.history',
-      selection.diagnostics,
-      runnableConfig,
-    );
+    const history = selectEntryAnswerMessages(state, runnableConfig);
     // Only caller-supplied sections select role-aware goal resolution. The
     // framework's workdir section is independent; empty/absent sections keep
     // the original Entry system prompt on every invocation. Tool descriptions
@@ -326,7 +303,7 @@ export function createEntryAnswerSubgraph(
     const messages = [
       entryPlanMessage(state.runSupervisorState, state.runId),
       ...(runtimeContext.hint ? [new HumanMessage(buildInvocationHintContext(runtimeContext.hint, 'entry'))] : []),
-      ...entryHistory(selection.messages, state.runId),
+      ...history.messages,
     ];
     const decide = async (feedback?: [AIMessage, ToolMessage]) => {
       const response = await invokeOrchestratorModel(model, {

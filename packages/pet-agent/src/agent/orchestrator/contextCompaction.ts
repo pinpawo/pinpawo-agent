@@ -2,39 +2,23 @@ import { AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage, typ
 import { REMOVE_ALL_MESSAGES } from '@langchain/langgraph';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { RunnableConfig } from '@langchain/core/runnables';
+import { mainConversationMessages, setAgentMessageMetadata } from '../messages';
 import {
-  getAgentMessageMetadata,
-  getAgentMessageRunId,
-  mainConversationMessages,
-  queryAgentMessages,
-  setAgentMessageMetadata,
-  toolProtocolSafeMessages,
-} from '../messages';
-import { readCapabilityExecutionPairs } from './executionMessages';
+  CONTEXT_COMPACTION_MESSAGE_NAME,
+  isContextCompactionMessage,
+  selectMessagesToKeep,
+  type ContextCompactionOptions,
+} from './messageViews/retention';
 import { readMessageText } from '../../utils/messages';
 import { xmlTextBlock } from '../../prompts/xml';
 
-const DEFAULT_KEEP_MESSAGES = 10;
-export const CONTEXT_COMPACTION_MESSAGE_NAME = 'context_compaction';
-
-export type ContextCompactionOptions = {
-  /** Preserve all live controls even if their main records are summarized. */
-  currentRunId?: string;
-  /** Call/result records needed for review, the current independent return, or final reply attachments. */
-  preserveWorkItemIds?: readonly string[];
-  keepMessages?: number;
-};
+export { CONTEXT_COMPACTION_MESSAGE_NAME, isContextCompactionMessage, type ContextCompactionOptions };
 
 export type ContextCompactionResult = {
   messages: BaseMessage[];
   compacted: boolean;
   mainMessageCount: number;
 };
-
-export function isContextCompactionMessage(message: BaseMessage): boolean {
-  return message.name === CONTEXT_COMPACTION_MESSAGE_NAME
-    || getAgentMessageMetadata(message).source === CONTEXT_COMPACTION_MESSAGE_NAME;
-}
 
 export function createContextCompactionMessage(
   summary: string,
@@ -56,37 +40,6 @@ export function createContextCompactionMessage(
   return message;
 }
 
-function selectMessagesToKeep(
-  messages: BaseMessage[],
-  keepMessages: number,
-  preserveWorkItemIds: readonly string[] = [],
-  currentRunId?: string,
-): BaseMessage[] {
-  const candidates = messages.filter((message) => !isContextCompactionMessage(message));
-  const recentMessages = new Set(mainConversationMessages(candidates).slice(-Math.max(1, keepMessages)));
-  const pairs = readCapabilityExecutionPairs(candidates);
-  const preservedMessages = new Set<BaseMessage>(pairs.flatMap(({ record, callMessage, resultMessage }) => {
-    const { workItemId } = record.kind === 'executed' ? record.execution : record;
-    return preserveWorkItemIds.includes(workItemId) ? [callMessage, resultMessage] : [];
-  }));
-  const selected = candidates.filter((message) => {
-    if (recentMessages.has(message) || preservedMessages.has(message)) return true;
-    return Boolean(getAgentMessageMetadata(message).lane);
-  });
-  const safeMain = new Set(toolProtocolSafeMessages(selected.filter((message) => !getAgentMessageMetadata(message).lane)));
-  // Retire all historical controls for a run when any of its executions
-  // leaves main. A partial example can misrepresent the order of operations.
-  const retired = new Set(pairs.filter(({ callMessage, resultMessage }) =>
-    !safeMain.has(callMessage) || !safeMain.has(resultMessage)).map(({ callMessage }) => getAgentMessageRunId(callMessage)));
-  return selected.filter(message => {
-    const lane = getAgentMessageMetadata(message).lane;
-    if (lane === 'supervisor' && currentRunId && getAgentMessageRunId(message) !== currentRunId) {
-      return !retired.has(getAgentMessageRunId(message));
-    }
-    return lane || safeMain.has(message) || preservedMessages.has(message);
-  });
-}
-
 function formatMainMessageForSummary(message: BaseMessage): string | null {
   const text = readMessageText(message);
   if (!text) return null;
@@ -105,7 +58,7 @@ function formatMainMessageForSummary(message: BaseMessage): string | null {
 }
 
 function buildSummaryItems(messages: BaseMessage[]): string[] {
-  const mainMessages = queryAgentMessages(messages).main().select().messages;
+  const mainMessages = mainConversationMessages(messages);
   return mainMessages.flatMap((message) => {
     const item = formatMainMessageForSummary(message);
     return item ? [item] : [];
@@ -158,14 +111,7 @@ export async function compactOrchestratorMessages(params: {
   const { messages, model } = params;
   const triggerMessages = mainConversationMessages(messages);
   const mainMessageCount = triggerMessages.length;
-  const keepMessages = params.options?.keepMessages ?? DEFAULT_KEEP_MESSAGES;
-
-  const keptMessages = selectMessagesToKeep(
-    messages,
-    keepMessages,
-    params.options?.preserveWorkItemIds,
-    params.options?.currentRunId,
-  );
+  const keptMessages = selectMessagesToKeep(messages, params.options);
   const keptMessageRefs = new Set(keptMessages);
   const keptIds = new Set(keptMessages.map((message) => message.id).filter((id): id is string => Boolean(id)));
   const messagesToSummarize = messages.filter((message) => {

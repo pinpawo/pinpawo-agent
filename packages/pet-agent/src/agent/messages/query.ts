@@ -18,12 +18,12 @@ export type AgentMessageSelectionExclusionReason =
   | 'scope_mismatch'
   | 'unsupported_lane';
 
-export type AgentMessageSelectionDiagnostics = {
+export type AgentMessageSelectionDiagnostics<ExtraReason extends string = never> = {
   canonicalMessageCount: number;
   selectedMessageIds: string[];
   excluded: Array<{
     messageId: string;
-    reason: AgentMessageSelectionExclusionReason;
+    reason: AgentMessageSelectionExclusionReason | ExtraReason;
   }>;
 };
 

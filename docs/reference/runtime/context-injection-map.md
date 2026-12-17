@@ -28,6 +28,30 @@ it does not replay a previous child's internal transcript. See
 [execution records](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts)
 and the [state and handoff design](../../design/agent-runtime/run-scoped-supervisor-session.md).
 
+### History selected for each role
+
+[Message views](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)
+use `queryAgentMessages` for ownership and apply the role's replay rules.
+Each view emits one `agent_message_selection` event per invocation, including
+invocations with more than one model turn.
+
+| Event location | Root history view |
+| --- | --- |
+| `entry_answer.history` | [Entry Answer](../../../packages/pet-agent/src/agent/orchestrator/messageViews/entryAnswer.ts) |
+| `supervisor.entry` | [Supervisor before dispatch](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEntry.ts) |
+| `supervisor.boundary` | [Supervisor at a boundary](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorBoundary.ts) |
+| `capability.input_messages` | [Capability](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts) |
+
+The [shared diagnostics](../../../packages/pet-agent/src/agent/orchestrator/messageViews/selection.ts)
+report the Root history after role filtering, execution rendering and tool
+protocol ordering. `selectedMessageIds` lists visible IDs in order. Each
+`excluded` entry gives an ID and a reason. For a dispatch rendered as data,
+`projected` links the excluded call to its visible result ID. The two ID
+counts, selected and excluded, add up to `canonicalMessageCount`.
+The event omits message bodies, temporary context, live tool-loop messages
+and the Worker's private checkpoint. The executor still receives the complete
+selected main history, including the pending dispatch used for ID reservations.
+
 ## 2. Graph shape
 
 ```text
@@ -56,7 +80,7 @@ and [workdir context](workdir.md).
 
 Entry selects main and its own routing lane. It replays prior routing pairs
 only while their user requests remain in main. Historical delegations appear
-as [result data](../../../packages/pet-agent/src/agent/orchestrator/executionHistory.ts)
+as [result data](../../../packages/pet-agent/src/agent/orchestrator/messageViews/executionHistory.ts)
 without native dispatch calls or briefings. Current correction feedback
 retains its native call and response. Entry also sees a projection of the saved
 Supervisor plan. It can reply directly, request a single delegation through
@@ -69,7 +93,7 @@ projections, not a second conversation store. See
 ## 5. Node: runSupervisor
 
 Supervisor selects main and the current run's work lane. It never selects Entry
-routing. The [history view](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/history.ts)
+routing. The [history view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)
 depends on the phase.
 
 - At entry, up to four recent runs can supply examples of paired, successful
@@ -121,7 +145,8 @@ and [Supervisor state](../../../packages/pet-agent/src/agent/orchestrator/runSup
 
 ## 9. Compaction
 
-Root evaluates the watermark on a fresh run before Entry. Compaction retains
+Root evaluates the watermark on a fresh run before Entry. The
+[retention rules](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts) keep
 recent main messages and call/result records for unfinished plan items.
 If a historical execution leaves main, the whole run's private Supervisor
 example is retired. Private lanes never enter the summary. Entry routing

@@ -10,9 +10,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
-import type { HostGraphService } from './agent/agentGraphService';
+import { buildReviewSpec } from '@pinpawo/pet-agent';
+import { HostGraphService, type InterruptResume } from './agent/agentGraphService';
 import { ActiveRunRegister } from './agent/activeRunRegister';
 import { createChatHostHandlers as createProductionChatHostHandlers } from './serverHandlers';
+import { dispatchAgentSessionMessage } from './wire/messageDispatcher';
 import type { HostServerMessage } from './wire/protocol';
 import type { ServerPeer } from './wire/peer';
 import { buildHostRuntimeConfig } from './config/runtimeConfig';
@@ -681,6 +683,18 @@ test('a run claims the register for the whole admitted turn', async () => {
     assert.equal(snapshot.snapshot.session.activeRun?.requestId, 'chat-running');
     assert.equal(snapshot.snapshot.session.activeRun?.state, 'running');
 
+    await handlers.peerHandlers.onChatRequest(peer, {
+      type: 'chat_request', requestId: 'another-chat', message: 'too soon',
+    });
+    assert.ok(sent.some(item => item.type === 'event' && item.event.requestId === 'another-chat'
+      && item.event.type === 'error' && item.event.code === 'run_in_flight'));
+    const direct: HostServerMessage[] = [];
+    await assert.rejects(handlers.resumeSessionInterrupt(createPeer(direct), snapshot.snapshot.session.sessionId, {
+      type: 'interrupt.resume', requestId: 'direct', interruptId: 'pause', value: { action: 'cancel' },
+    }, () => assert.fail('busy turn must not issue a receipt')), /already has an active run/);
+    assert.deepEqual(direct, []);
+    assert.equal(activeRuns.read()?.requestId, 'chat-running');
+
     releaseTurn.resolve();
     await running;
     assert.equal(activeRuns.read(), null);
@@ -689,6 +703,84 @@ test('a run claims the register for the whole admitted turn', async () => {
     handlers.close();
     rmSync(workdir, { recursive: true, force: true });
   }
+});
+
+test('an early review answer gets a refusal and only a fresh decision resumes the pause', async (t) => {
+  const workdir = mkdtempSync(join(tmpdir(), 'pinpawo-review-admission-'));
+  const sent: HostServerMessage[] = [];
+  const peer = createPeer(sent);
+  const review = buildReviewSpec({
+    id: 'review', view: { kind: 'plain', body: 'Continue?' },
+    options: [{ id: 'approve', label: 'Approve', decision: { type: 'approve' } }],
+  });
+  const pending = { interruptId: 'pause', payload: { kind: 'human_review' as const, reviews: [review] } };
+  const refreshing = deferred<void>();
+  const releaseRefresh = deferred<void>();
+  const executing = deferred<void>();
+  const releaseExecution = deferred<void>();
+  const resumes: (InterruptResume | undefined)[] = [];
+  const graph = new HostGraphService();
+  let reads = 0;
+  graph.readThreadState = async () => {
+    // First the turn finds the native pause, then the summary reads it again.
+    if (++reads === 2) {
+      refreshing.resolve();
+      await releaseRefresh.promise;
+    }
+    return { messages: [], pendingInterrupt: pending, acceptsResume: true, currentPlan: null };
+  };
+  graph.stream = async (_setup, resume) => {
+    resumes.push(resume);
+    executing.resolve();
+    await releaseExecution.promise;
+    throw new Error('Execution outcome uncertain');
+  };
+  const handlers = createChatHostHandlers({
+    petId: 'pet-a',
+    runtimeConfig: buildHostRuntimeConfig(workdir),
+    ...createTestModelServerDeps(),
+  }, { loadContext: loadTestContext, chatGraphService: graph });
+  t.after(() => {
+    releaseRefresh.resolve();
+    releaseExecution.resolve();
+    handlers.close();
+    rmSync(workdir, { recursive: true, force: true });
+  });
+  const answer = (requestId: string) => dispatchAgentSessionMessage(peer, JSON.stringify({
+    type: 'interrupt.resume', requestId, interruptId: 'pause',
+    value: { decisions: [{ interactionId: review.id, selectedOptionId: 'approve' }] },
+  }), handlers.peerHandlers);
+  const events = (id: string) => sent.flatMap(item => {
+    if (item.type !== 'event' || item.event.requestId !== id) return [];
+    const { event } = item;
+    return [(event.type === 'error' || event.type === 'system.notice') ? event.code ?? event.type : event.type];
+  });
+
+  const chat = handlers.peerHandlers.onChatRequest(peer, {
+    type: 'chat_request', requestId: 'chat', message: 'approve',
+  });
+  await refreshing.promise;
+  assert.deepEqual(events('chat'), ['run.started', 'review_pending_input_not_sent', 'interrupt.requested']);
+  await answer('early');
+  releaseRefresh.resolve();
+  await chat;
+  assert.deepEqual(events('early'), ['run_in_flight']);
+  assert.deepEqual(resumes, []);
+
+  const accepted = answer('explicit');
+  await executing.promise;
+  await answer('explicit');
+  await answer('concurrent');
+  assert.deepEqual(events('explicit'), ['run.started']);
+  assert.deepEqual(events('concurrent'), ['run_in_flight']);
+  releaseExecution.resolve();
+  await accepted;
+  await answer('late');
+  assert.deepEqual(events('explicit'), ['run.started', 'error']);
+  assert.deepEqual(events('late'), ['interrupt_closed']);
+  assert.deepEqual(resumes, [{ interruptId: 'pause', value: {
+    decisions: [{ reviewId: review.id, selectedOptionId: 'approve' }],
+  } }]);
 });
 
 test('completion snapshot does not reintroduce a settled active run', async () => {

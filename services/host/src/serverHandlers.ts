@@ -6,6 +6,7 @@ import { InflightRequestController } from './inflightRequestController';
 import type { PetSessionHistoryPage, PetSessionHistoryQuery, ReviewAdmissionOptions } from './host/contracts';
 import { buildHostSessionSnapshot, readHostTimelinePage } from './conversation/agentSessionSnapshot';
 import {
+  agentErrorEvent,
   agentNoticeMessage,
   agentNoticeToText,
   type AgentModelProfileSummary,
@@ -649,6 +650,17 @@ export function createChatHostHandlers(
     await sessionAdmission.runInSession(async () => {
       sessionCommands.assertOpen();
       if (!peer.isConnected()) {
+        return;
+      }
+      // A review can already be visible while its turn refreshes the summary.
+      // Wire requests need a reply. Exact-session callers receive the conflict
+      // from begin() directly.
+      const current = activeRuns.read();
+      if (current && sessionId === undefined) {
+        // A second terminal event for the same request would end the live run.
+        if (current.requestId !== requestId) {
+          sendAgentSessionPeerEvent(peer, agentErrorEvent(requestId, { code: 'run_in_flight' }));
+        }
         return;
       }
       // A turn without a target runs in the active session, which cannot

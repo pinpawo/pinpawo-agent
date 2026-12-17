@@ -10,7 +10,7 @@ import { channelInvocationHint } from './channelInvocationHint';
 import { channelParticipantId } from './channelParticipants';
 import { bindChannelReview, isReviewReminder, reviewAuthority } from './channelReview';
 import {
-  ChannelAccessError, ChannelNotFoundError, ChannelService, type ChannelManageAccess, channelMessageSchema, channelMessagePageSchema,
+  ChannelAccessError, ChannelNotFoundError, ChannelService, isChannelCreator, type ChannelManageAccess, channelMessageSchema, channelMessagePageSchema,
   memberRefSchema, type ChannelMessage, type ChannelSessionBinding,
 } from './channelService';
 import type { ChannelStore, MemberRef } from './store/channelStore';
@@ -481,7 +481,7 @@ export function createChannelPlugin(options: CreateChannelPluginOptions = {}): C
             const read = await service.readContext(actor, channelOf(url), page(url));
             const members = new Set(read.members.map(member => member.participantId));
             return { kind: 'json', body: {
-              ...read, viewerParticipantId: viewer(actor),
+              ...read, viewerParticipantId: viewer(actor), canDissolve: isChannelCreator(read.channel, actor),
               working: workingIn(read.channel.channelId).filter(item => members.has(item.participantId)),
             } };
           }),

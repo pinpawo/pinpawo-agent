@@ -3,7 +3,7 @@ import type { Deliverable } from '@pinpawo/agent-session';
 export type ChannelMemberKind = 'human' | 'pet';
 export type ChannelAuthor = { kind: string; id: string };
 export type ChannelRow = {
-  channelId: string; title: string; description?: string; prompt?: string;
+  channelId: string; title: string; description?: string; prompt?: string; workdir?: string;
   createdBy: ChannelAuthor; createdAt: string; updatedAt: string;
 };
 export type ChannelMessage = {
@@ -19,6 +19,8 @@ export type ChannelContext = {
   nextAfter: number; hasMore: boolean; nextBefore: number; hasEarlier: boolean; viewerParticipantId?: string;
   /** Pet members running a turn in this Channel now; presence, not stored. */
   working?: ChannelWorking[];
+  /** Omitted on Hosts without the dissolve contract. */
+  canDissolve?: boolean;
 };
 export type ChannelWorking = { participantId: string; since: string };
 /** Messages a Channel view reads at a time. */
@@ -228,4 +230,26 @@ export function channelWindowAfterEarlier(current: ChannelWindow | null, readFor
 export function mergeChannelMessages(current: ChannelMessage[], next: ChannelMessage[]): ChannelMessage[] {
   const bySequence = new Map([...current, ...next].map(message => [message.sequence, message]));
   return [...bySequence.values()].sort((a, b) => a.sequence - b.sequence);
+}
+
+/** Hash routes also work when Console is served as a single static file. */
+export function channelManagementHref(channelId: string): string {
+  return `#channels/${encodeURIComponent(channelId)}/manage`;
+}
+
+export function channelManagementId(hash: string): string {
+  const key = /^#channels\/([^/]+)\/manage$/.exec(hash)?.[1];
+  try { return key ? decodeURIComponent(key) : ''; } catch { return ''; }
+}
+
+/** Send changed fields only; read-only workdir and client-scoped instructions are never included. */
+export function channelSettingsPatch(channel: ChannelRow, draft: { title: string; description: string; prompt: string }, clientMode: boolean) {
+  const title = draft.title.trim();
+  const description = draft.description.trim();
+  const prompt = draft.prompt.trim();
+  return {
+    ...(title !== channel.title ? { title } : {}),
+    ...(description !== (channel.description ?? '') ? { description: description || null } : {}),
+    ...(!clientMode && prompt !== (channel.prompt ?? '') ? { prompt: prompt || null } : {}),
+  };
 }

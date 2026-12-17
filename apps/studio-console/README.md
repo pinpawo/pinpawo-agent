@@ -14,13 +14,20 @@ observation and keyboard behavior. Configuration and migration steps live in
 
 ## Channel members
 
-A new Channel takes a title, an optional description and an explicit choice of
-Studio Pets; no Pet joins implicitly. The **Members** panel lists the current
-members, adds a Pet that is not yet a member or a human by id, and removes members
-(the Console cannot remove its own member). Typing `@` in the message editor opens
-the list of current members at the caret; a picked member becomes an inline mention,
-sent as `[@label](participant:id)`. Enter sends and Shift+Enter starts a new line.
-Messages and mentions are recorded without automatically starting a Pet.
+A new Channel takes a title and an optional description; no Pet joins implicitly.
+The **Members** sidebar shows current members, work status, and session entrances.
+Use the settings gear next to the Channel title to open a separate
+page for Channel settings, member administration, and adding or managing owned Pets.
+The page has a shareable URL, but opening it still requires access on the connected Host.
+The Host directory is read-only after creation. The original Channel creator can dissolve
+the Channel on a supporting Host, after confirming the consequences; attachments, project
+files and private Pet history are retained. The Console checks the Channel list if it does
+not receive a clear result and never automatically retries dissolution.
+
+Typing `@` in the message editor opens the list of current members at the caret;
+a picked member becomes an inline mention, sent as `[@label](participant:id)`.
+Enter sends and Shift+Enter starts a new line. Messages and mentions are recorded
+without automatically starting a Pet.
 
 A Pet's work in a Channel is not part of the Channel. **View session** on a Pet in the
 member list, or on a Pet's message, opens that Pet's Channel session read-only, where

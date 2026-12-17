@@ -4,13 +4,13 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import {
-  getAgentMessageLane, getAgentMessageRunId, isEntryRoutingMessage, makeToolProtocolSafe, setAgentMessageMetadata,
+  getAgentMessageLane, getAgentMessageRunId, isEntryRoutingMessage, makeToolProtocolSafe,
 } from '../../../packages/pet-agent/src/agent/messages';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
-import { buildFailedRouteHistory, isolateFailedRoutes } from './message-isolation-history';
+import { buildFailedRouteHistory, exposeFailedRoutes } from './message-isolation-history';
 
 const routes = ['continue', 'delegate_once', 'plan_request'] as const;
 const objective = '单独查一下南仓上周的入库单，告诉我商品名。';
@@ -65,25 +65,22 @@ for (const name of routes) {
     assert.equal(messages.length, 4);
     assert.ok(HumanMessage.isInstance(human) && AIMessage.isInstance(attempt) && ToolMessage.isInstance(receipt));
     assert.ok(AIMessage.isInstance(reply) && reply.text && !reply.tool_calls?.length);
-    assert.ok(messages.every(m => m.id && getAgentMessageLane(m) === null));
+    assert.ok(messages.every(m => m.id));
+    assert.ok(isEntryRoutingMessage(attempt) && isEntryRoutingMessage(receipt));
     assert.equal(receipt.name, name);
     assert.equal(receipt.status, 'error');
     assert.equal(receipt.tool_call_id, attempt.tool_calls?.[0].id);
-    assert.equal(getAgentMessageRunId(receipt), null);
+    assert.equal(getAgentMessageRunId(receipt), getAgentMessageRunId(human));
     const before = JSON.stringify(messages);
-    const isolated = isolateFailedRoutes(messages);
-    assert.equal(isolated[0], human);
-    assert.equal(isolated[3], reply);
-    for (const index of [1, 2]) {
-      assert.notEqual(isolated[index], messages[index]);
-      assert.ok(isEntryRoutingMessage(isolated[index]));
-      assert.equal(getAgentMessageRunId(isolated[index]), getAgentMessageRunId(human));
-    }
-    assert.ok(ToolMessage.isInstance(isolated[2]) && isolated[2].status === 'error');
+    const exposed = exposeFailedRoutes(messages, [attempt.id!, receipt.id!]);
+    assert.equal(exposed[0], human);
+    assert.equal(exposed[3], reply);
+    assert.ok(exposed.every(m => getAgentMessageLane(m) === null));
+    assert.equal(getAgentMessageRunId(exposed[2]), null);
     const ids = new Set(messages.map(m => m.id));
-    const prior = (input: BaseMessage[]) => input.filter(m => ids.has(m.id));
-    const control = await replay(messages);
-    const experiment = await replay(isolated);
+    const prior = (batch: BaseMessage[]) => batch.filter(m => ids.has(m.id));
+    const control = await replay(exposed);
+    const experiment = await replay(messages);
     for (const { entry, root } of [control, experiment]) {
       assert.equal(entry.length, 1);
       assert.deepEqual(prior(root).map(m => m.id), messages.map(m => m.id));
@@ -124,32 +121,4 @@ test('unbound tool feedback stays local even when the retry answers directly', a
   assert.ok(ToolMessage.isInstance(feedback) && feedback.status === 'error' && feedback.tool_call_id === 'unknown');
   assert.equal(messages.length, 2);
   assert.ok(HumanMessage.isInstance(messages[0]) && AIMessage.isInstance(messages[1]) && !messages[1].tool_calls?.length);
-});
-
-test('isolation leaves incomplete, unrelated and mismatched records untouched', async () => {
-  const { messages } = await buildFailedRouteHistory('continue');
-  const [human, attempt, receipt] = messages;
-  assert.ok(AIMessage.isInstance(attempt) && ToolMessage.isInstance(receipt));
-  const other = 'delegate_capability';
-  const variants = [
-    [attempt, receipt], [human, attempt], [human, receipt], [human, attempt, new HumanMessage('新请求'), receipt],
-    [human, attempt, new ToolMessage({ ...receipt, status: 'success' })],
-    [human, attempt, new ToolMessage({ ...receipt, name: 'delegate_once' })],
-    [human, attempt, new ToolMessage({ ...receipt, tool_call_id: 'other' })],
-    [human, attempt, setAgentMessageMetadata(new ToolMessage({ ...receipt }), { runId: 'other' })],
-    [human, attempt, setAgentMessageMetadata(new ToolMessage({ ...receipt }), { lane: 'supervisor' })],
-    [human, setAgentMessageMetadata(new AIMessage({ ...attempt }), { source: 'supervisor' }), receipt],
-    [human, setAgentMessageMetadata(new AIMessage({ ...attempt }), { runId: 'other' }), receipt],
-    [human, setAgentMessageMetadata(new AIMessage({ ...attempt }), { lane: 'capability:general' }), receipt],
-    [human, new AIMessage({ ...attempt, name: 'runSupervisor' }), receipt],
-    [human, new AIMessage({ ...attempt, tool_calls: [...attempt.tool_calls!, ...attempt.tool_calls!] }), receipt],
-    [human, new AIMessage({ ...attempt, tool_calls: [{ ...attempt.tool_calls![0], name: other }] }),
-      new ToolMessage({ ...receipt, name: other })],
-    isolateFailedRoutes(messages),
-  ];
-  for (const variant of variants) {
-    const result = isolateFailedRoutes(variant);
-    assert.equal(result.length, variant.length);
-    result.forEach((message, index) => assert.equal(message, variant[index]));
-  }
 });

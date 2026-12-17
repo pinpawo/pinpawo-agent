@@ -10,10 +10,12 @@ import {
 import { isDelegationBriefingMessage } from '../../../packages/pet-agent/src/agent/orchestrator/delegation';
 import { readCapabilityExecutionPairs, readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import type { MessageViewDiagnostics } from '../../../packages/pet-agent/src/agent/orchestrator/messageViews';
+import { xmlTextBlock } from '../../../packages/pet-agent/src/prompts/xml';
 import { delegateOnceInput, onceObjective } from './delegate-once-fixture';
 import { buildDelegateOnceHistory } from './delegate-once-history';
 import { evaluateDelegateOnce } from './delegate-once';
 import { groups } from './delegate-once-views';
+import { buildFailedRouteHistory } from './message-isolation-history';
 
 const code = 'LOT-CBF03774';
 const call = (name: string, args: Record<string, unknown> = {}) => new AIMessage({
@@ -51,9 +53,23 @@ const dispatchReceipts = (messages: BaseMessage[]) => messages.filter(ToolMessag
 function assertFacts(messages: BaseMessage[], receipts: ToolMessage[]) {
   for (const receipt of receipts) {
     const fact = messages.find(m => m.id === receipt.id);
-    assert.ok(AIMessage.isInstance(fact) && fact.text.includes(receipt.text));
+    assert.ok(AIMessage.isInstance(fact));
+    assert.equal(fact.text, xmlTextBlock('previous_execution', receipt.text, ` role="data" status="${receipt.status}"`));
+    assert.deepEqual(fact.tool_calls, []);
     assert.equal(fact.additional_kwargs.tool_calls, undefined);
   }
+}
+
+function observeInputs() {
+  const selections: Array<MessageViewDiagnostics & { location: string }> = [];
+  const inputs: BaseMessage[][] = [];
+  const callback = BaseCallbackHandler.fromMethods({
+    handleCustomEvent(name, data) {
+      if (name === AGENT_MESSAGE_SELECTION_EVENT) selections.push(data);
+    },
+    handleChatModelStart(_model, batches) { inputs.push(...batches); },
+  });
+  return { inputs, selections, callback };
 }
 
 test('production views keep routing and control history with the owning model', async () => {
@@ -100,6 +116,11 @@ test('production views keep routing and control history with the owning model', 
 
 test('selection events match the history delivered to each model in a single delegation', async () => {
   const planHistory = await buildDelegateOnceHistory();
+  const { messages: failed } = await buildFailedRouteHistory('continue');
+  const failedIds = failed.map(m => m.id);
+  const [request, attempt, error, reply] = failed;
+  assert.ok(ToolMessage.isInstance(error) && error.status === 'error');
+  planHistory.messages.push(...failed);
   const privateId = 'private-worker';
   planHistory.messages.push(setAgentMessageDelegationScope(new AIMessage({ id: privateId, content: 'Private evidence.' }),
     { lane: 'capability:general', runId: 'inventory-once', delegationId: 'prior' }));
@@ -107,14 +128,7 @@ test('selection events match the history delivered to each model in a single del
   const projections = readCapabilityExecutionPairs(planHistory.messages).map(({ callMessage, resultMessage }) => ({
     kind: 'previous_execution', callMessageId: callMessage.id, resultMessageId: resultMessage.id,
   }));
-  const selections: Array<MessageViewDiagnostics & { location: string }> = [];
-  const inputs: BaseMessage[][] = [];
-  const callback = BaseCallbackHandler.fromMethods({
-    handleCustomEvent(name, data) {
-      if (name === AGENT_MESSAGE_SELECTION_EVENT) selections.push(data);
-    },
-    handleChatModelStart(_model, batches) { inputs.push(...batches); },
-  });
+  const { inputs, selections, callback } = observeInputs();
   const result = await evaluateDelegateOnce(new Script(success()), 'plan-history', { code, planHistory, callbacks: [callback] });
   assert.equal(result.passed, true, JSON.stringify(result));
   assert.equal(result.workerRuns, 1);
@@ -122,19 +136,29 @@ test('selection events match the history delivered to each model in a single del
   assert.ok(inputs.flat().every(message => message.id !== privateId));
   // The second Supervisor model call reads the live submit_work result within the same invocation.
   const [entry, first, , worker, boundary] = inputs;
-  assert.deepEqual(tools(worker), Array(projections.length).fill('delegate_capability'));
+  assert.deepEqual(tools(worker), []);
+  assertFacts(worker, dispatchReceipts(planHistory.messages));
   assert.deepEqual(selections.map(event => event.location), [
     'entry_answer.history', 'supervisor.entry', 'capability.input_messages', 'supervisor.boundary',
   ]);
-  assert.deepEqual(selections.map(event => event.projected), [projections, [], [], projections]);
+  assert.deepEqual(selections.map(event => event.projected), [projections, [], projections, projections]);
   for (const [index, messages] of [entry, first, worker, boundary].entries()) {
     const event = selections[index];
     const history = messages.filter(m => priorIds.has(m.id) || (getAgentMessageRunId(m) && !isDelegationBriefingMessage(m)));
     assert.deepEqual(event.selectedMessageIds, history.map(m => m.id), event.location);
-    const excluded = new Set(event.excluded.map(item => item.messageId));
-    assert.ok(excluded.has(privateId), event.location);
+    const excluded = new Map(event.excluded.map(item => [item.messageId, item.reason]));
+    assert.equal(excluded.get(privateId), 'delegation_not_selected', event.location);
     assert.equal(event.canonicalMessageCount, history.length + excluded.size, event.location);
-    for (const projection of event.projected) assert.ok(excluded.has(projection.callMessageId), event.location);
+    for (const { callMessageId } of event.projected) {
+      assert.equal(excluded.get(callMessageId), 'execution_projected', event.location);
+    }
+    const isEntry = event.location === 'entry_answer.history';
+    const visible = event.selectedMessageIds.filter(id => failedIds.includes(id));
+    assert.deepEqual(visible, isEntry ? failedIds : [request.id, reply.id], event.location);
+    if (!isEntry) {
+      assert.equal(excluded.get(attempt.id!), 'entry_routing_not_selected', event.location);
+      assert.equal(excluded.get(error.id!), 'entry_routing_not_selected', event.location);
+    }
   }
 });
 
@@ -164,9 +188,14 @@ test('only recent complete submissions are replayed to Supervisor, with older an
   assert.equal(successful.length, 23);
   assert.equal(failed.length, 3);
   const script = new Script(success());
-  const result = await evaluateDelegateOnce(script, 'long', { code });
+  const { inputs, callback } = observeInputs();
+  const result = await evaluateDelegateOnce(script, 'long', { code, callbacks: [callback] });
   assert.equal(result.passed, true, JSON.stringify(result));
   const [entry, first, , settled] = script.inputs;
+  const worker = inputs.find(messages => messages.some(isDelegationBriefingMessage));
+  assert.ok(worker);
+  assert.deepEqual(tools(worker), []);
+  assertFacts(worker, deliveries);
   assertFacts(entry, deliveries);
   assert.deepEqual(tools(first), Array(4).fill(['submit_work', 'delegate_capability']).flat());
   assert.deepEqual(dispatchReceipts(first).map(m => m.tool_call_id), successful.slice(-4).map(m => m.tool_call_id));

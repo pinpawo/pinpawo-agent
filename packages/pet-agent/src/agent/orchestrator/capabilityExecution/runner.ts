@@ -47,7 +47,8 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     }
     const toolkitList = [...input.capability.toolkits];
     const { runId } = scope;
-    const { messages, priorDeliveries } = selectCapabilityMessages(input, runnableConfig);
+    const { canonicalMessages: messages, messages: modelMessages, priorDeliveries } =
+      selectCapabilityMessages(input, runnableConfig);
     const authorizationRecorder = createToolAuthorizationRecorder(
       [...review.authorizations],
     );
@@ -123,6 +124,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       messages,
       continuation: {
         delegationId: scope.delegationId,
+        modelMessages,
         readDeliverableUris: state => [...readDeliverables(state).keys()],
       },
       maxIterations: CAPABILITY_SUBAGENT_MAX_ITERATIONS,

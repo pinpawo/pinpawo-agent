@@ -159,7 +159,7 @@ const cases: AgentEvalCase<
       expected_follow_up_fresh_run: true,
       expected_follow_up_plan_preserved: true,
       expected_follow_up_prior_delivery_seen: true,
-      reason: 'Root budget stops normally; an explicit new chat enters Entry, continues the plan and reuses prior ToolMessage evidence in a fresh invocation.',
+      reason: 'After the Root budget stops execution, an explicit new chat continues the plan with the previous delivery as result data.',
     },
     metadata: {
       difficulty: 'hard',

@@ -4,11 +4,12 @@ import test from 'node:test';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { renderExecutionHistory } from '../../../packages/pet-agent/src/agent/orchestrator/messageViews/executionHistory';
 import { getAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
 import { ORCHESTRATOR_MAX_ITERATIONS } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/constants';
 import { buildRouteEvalInput } from './orchestrator-eval-fixtures';
 import { target as routeTarget } from './orchestrator-route.eval';
-import { target as flowTarget, messageHasLaneMeta } from './orchestrator-flow.mock-subagent.eval';
+import { target as flowTarget, matchPriorWorkerDelivery, messageHasLaneMeta } from './orchestrator-flow.mock-subagent.eval';
 import { orchestratorFlowMockSubagentDataset } from './datasets/orchestrator-flow-mock-subagent';
 
 class ScriptedModel extends BaseChatModel {
@@ -90,6 +91,18 @@ test('explicit prior-run continuation reaches Entry continue and retains the exp
   assert.equal(result.route, 'delegate');
   assert.equal(result.active_capability, 'explore');
   assert.equal(result.phase, 'initial_request', 'prior-run evidence is not a current-run execution');
+});
+
+test('a continued Worker must receive the exact earlier result under its original receipt ID', () => {
+  const { messages } = buildRouteEvalInput({ user_message: 'Check.', progress_results: ['Partial evidence ]]> and more.'] });
+  messages.forEach((message, index) => { message.id = `root-${index}`; });
+  const [pair] = renderExecutionHistory(messages).projected;
+  const matches = matchPriorWorkerDelivery(messages);
+  assert.equal(matches(pair.data), true);
+  assert.equal(matches(pair.receipt), false);
+  assert.equal(matches(new AIMessage({ ...pair.data, id: 'different' })), false);
+  assert.equal(matches(new AIMessage({ ...pair.data, content: 'Partial evidence' })), false);
+  assert.equal(matchPriorWorkerDelivery([pair.receipt])(pair.data), false);
 });
 
 test('flow target stops at the real Root budget, then explicit chat continues with public evidence', async () => {

@@ -82,6 +82,8 @@ export type SubagentRunInput = SubagentInputState & {
   /** A delegation in a native scope that retains the Subagent state. */
   continuation?: {
     delegationId: string;
+    /** Role-selected Root messages and briefing. Native input remains in checkpoint state. */
+    modelMessages: readonly BaseMessage[];
     readDeliverableUris: (state: Readonly<Record<string, unknown>>) => string[];
   };
   /** Native state fields assembled from the selected Toolkits. */

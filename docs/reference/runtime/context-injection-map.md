@@ -79,7 +79,11 @@ and [workdir context](workdir.md).
 ## 4. Node: entryAnswer
 
 Entry selects main and its own routing lane. It replays prior routing pairs
-only while their user requests remain in main. Historical delegations appear
+only while their user requests remain in main. A failed bound route followed
+by a direct answer retains the call and error in `entry_routing`. Only the
+user request and answer enter main. A successful retry publishes only the
+successful routing pair. Unbound-tool feedback stays local to the retry.
+Historical delegations appear
 as [result data](../../../packages/pet-agent/src/agent/orchestrator/messageViews/executionHistory.ts)
 without native dispatch calls or briefings. Current correction feedback
 retains its native call and response. Entry also sees a projection of the saved
@@ -116,7 +120,13 @@ and [execution records](../../../packages/pet-agent/src/agent/orchestrator/execu
 For each delegated call, the executor assembles a task briefing, selected Toolkit
 instructions and Capability instructions. It exposes only the tools in the
 compiled Capability and forwards the parent runtime context and cancellation.
-The selected main history must have stable message IDs. The current delegation
+The selected main history must have stable message IDs. The Worker and Entry
+share the same rendering of earlier runs' dispatches. The model sees each
+paired result and its status as `previous_execution` data. Current-run pairs
+and the Worker's own tools keep their native protocol. The
+[continuation middleware](../../../packages/pet-agent/src/subagent/continuation.ts)
+uses this view for the model and its history budget. Toolkit state, ID checks
+and checkpoint storage retain the native input. The current delegation
 briefing is appended to the child input. When the last execution in this run
 belongs to the same pending plan item, the next Worker also reads the previous
 attempt's private messages from its checkpoint. Earlier outputs provide evidence

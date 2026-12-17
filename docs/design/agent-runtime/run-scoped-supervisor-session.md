@@ -107,7 +107,7 @@ Capability 以工单、能力、工作目录和 Toolkit 授权版本确定 LangG
 用 `checkpointer: true` 在该原生作用域保存完整状态。同一工单在同一范围内续做，换工单则进入
 独立作用域。两者仍属于原会话线程，由 Host 一起回收。
 
-Worker 模型输入由本轮主线和预算允许的私有历史组成。首次模型响应和本次结算基线一起保存，
+Worker 模型输入由主会话的角色视图、本次委派说明和预算允许的私有历史组成。首次模型响应和本次结算基线一起保存，
 Root 只收到本次的公开输出、用量与交付。审批恢复由 LangGraph 接回原委派，沿用相同的作用域
 和基线。Host 从当前会话状态继续运行。本地 Host 使用的 `FileSaver` 保留每个作用域的最新状态。
 
@@ -294,7 +294,7 @@ Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后�
 | 消息 | 可见范围 |
 | --- | --- |
 | 用户消息、主会话回复 | 原主会话 |
-| Entry 路由与确认 | `entry_routing` lane，Entry 可回看仍有用户请求的历史路由，Supervisor 和 Worker 不读取 |
+| Entry 路由调用、确认和错误回执 | `entry_routing` lane，Entry 可回看仍有用户请求的历史路由，Supervisor 和 Worker 不读取 |
 | delegation 调用与结果 | 替代原来交给主会话的 Announce，作为主会话执行记录；来源 Capability 用 metadata 表示 |
 | Worker 私有工具调用与回执 | 当前线程的 Worker 子图 |
 | Supervisor 内部控制、确认及查询消息 | Supervisor 工作上下文，不因迁入 Root 就变成主会话消息 |
@@ -302,13 +302,19 @@ Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后�
 [查询器](../../../packages/pet-agent/src/agent/messages/query.ts)管理消息归属和时序。
 [角色视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)统一选择 Root 历史。[Entry](../../../packages/pet-agent/src/agent/orchestrator/messageViews/entryAnswer.ts) 选择 `.main().entryRouting()`，将历史派发与结果呈现为[只读执行数据](../../../packages/pet-agent/src/agent/orchestrator/messageViews/executionHistory.ts)，保留本轮原生纠错反馈。
 
+[Entry 路由节点](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts)在写入调用和回执时就记录同一 lane 和 runId。
+已绑定的路由工具报错后，Entry 若直接回答，Root 保留失败对，主会话只展示用户请求和回复。
+重试后成功交接时，Root 只接收成功的路由对。未绑定工具的纠错反馈只用于当次重试。
+
 Supervisor 分为[入口](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEntry.ts)和[边界](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorBoundary.ts)两个视图。
 两阶段都选择 main 与本轮 `supervisor` lane，保留本轮提交、派发及回执。
 首次派发前按 runId 追加最近至多四轮有配套控制步骤的执行示例，包括成功的提交、调整和验收。
 旧的能力查询、失败尝试和私有文本不参加回放。回程及 `continue` 不选旧控制步骤，
 沿用计划所需的原生执行证据，其余旧派发只呈现结果数据。隐藏的工具调用仍占用其 ID。
 
-[Capability](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts) 选择 main，附上本次 briefing。子图继续管理私有历史和恢复。
+[Capability](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts) 选择 main，附上本次 briefing。
+Worker 与 Entry 共用历史派发的结果视图，旧 run 的完整调用对只显示带状态的 `previous_execution`，本轮已配对的派发及 Worker 自己的工具交互保留原生形式。
+[子图](../../../packages/pet-agent/src/subagent/continuation.ts)依据模型视图计算续跑预算。Toolkit、检查点、交付目录和调用 ID 去重仍使用选中的原始记录。
 四个视图共用[选择诊断](../../../packages/pet-agent/src/agent/orchestrator/messageViews/selection.ts)，每次选择记录工具协议过滤后可见的 Root 历史 ID、排除原因和转为数据的调用与结果 ID。临时上下文、工具循环新增消息及 Worker 私有历史不计入这个范围。字段见[上下文注入图](../../reference/runtime/context-injection-map.md#history-selected-for-each-role)。
 
 [保留规则](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts)在压缩主会话时成对保留未完成计划项所需的记录、当前独立回执和本轮回复附件所需的执行记录。
@@ -473,7 +479,7 @@ provider 复用缓存，但不保证实际命中。
 `completed: false` 时保留 pending，工具本身不触发执行；Supervisor 再生成新的 briefing，
 通过正常 `delegate_capability` 再次委派同一计划项：task 与计划项身份不变，
 新调用拥有新的 delegation ID 和调用预算。符合工单与隔离边界时，Worker 可获得上次完整配对的私有工具历史。
-私有历史不可用或超预算时，Worker 仍可通过已有交付目录和对应 ToolMessage 获取上次交接。若没有有效交接，仍返回
+私有历史不可用或超预算时，Worker 仍可通过已有交付目录和对应执行结果获取上次交接。本轮保留原生 ToolMessage，跨轮显示结果数据。若没有有效交接，仍返回
 `missing_deliverable`，也不能在本次执行失败后回退到旧交付验收。
 这复用已有验收与继续执行机制，不增加 Supervisor system 指令或自动重派分支；
 是否完成仍由模型根据交付判断。新委派仍携带主历史，Root 也会保留未完成计划项的历次

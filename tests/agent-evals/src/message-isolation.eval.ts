@@ -4,22 +4,26 @@ import { join } from 'node:path';
 import { evaluateIsolation, isolationCases, isolationFixture } from './message-isolation';
 import { createDecisionEvalModel } from './scripts/decision-eval-model';
 
+const [mode, ...rest] = process.argv.slice(2);
+if (rest.length || (mode !== undefined && mode !== '--matrix')) throw new Error('Expected --matrix or no arguments.');
+const matrix = mode === '--matrix';
 const repeats = Number(process.env.PROMPT_EVAL_REPEATS ?? 1);
 if (!Number.isInteger(repeats) || repeats < 1 || repeats > 10) throw new Error('Expected 1–10 repeats');
-const selected = new Set(process.env.EVAL_CASES?.split(',') ?? isolationCases);
+const selected = new Set(process.env.EVAL_CASES?.split(',').map(name => name.trim()) ?? isolationCases);
 const cases = isolationCases.filter(name => selected.has(name));
 if (!cases.length || selected.size !== cases.length) throw new Error(`Expected cases from ${isolationCases.join(', ')}`);
 const config = process.env.PROMPT_EVAL_CONFIG_PATH ?? join(homedir(), '.pinpawo', 'config.json');
 const profileId = process.env.PROMPT_EVAL_PROFILE_ID ?? JSON.parse(readFileSync(config, 'utf8')).models.defaultProfileId;
 const { model, metadata } = createDecisionEvalModel({ profileId, role: 'subject' });
-console.log(JSON.stringify({ suite: 'message-isolation', model: metadata.model, fingerprint: metadata.fingerprint,
+console.log(JSON.stringify({ suite: 'message-isolation', version: 2, mode: matrix ? 'matrix' : 'production',
+  model: metadata.model, fingerprint: metadata.fingerprint,
   temperature: metadata.temperature, cases, repeats }));
 
 type Row = Awaited<ReturnType<typeof evaluateIsolation>> & { repeat: number };
 const rows: Row[] = [];
 async function compare(scenario: typeof cases[number], repeat: number) {
   const fixture = await isolationFixture(scenario);
-  const batch = await Promise.all(fixture.groups.map(async group => ({
+  const batch = await Promise.all((matrix ? fixture.groups : ['D'] as const).map(async group => ({
     repeat, ...await evaluateIsolation(model, fixture, group),
   })));
   for (const row of batch) console.log(JSON.stringify(row));

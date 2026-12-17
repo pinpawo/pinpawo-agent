@@ -1,9 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
-import type { BaseLanguageModelInput } from '@langchain/core/language_models/base';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
-import { RunnableLambda } from '@langchain/core/runnables';
+import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { getAgentMessageRunId, makeToolProtocolSafe } from '../../../packages/pet-agent/src/agent/messages';
 import { readCapabilityExecutionPairs } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
@@ -11,9 +9,10 @@ import { createRunSupervisorAgent } from '../../../packages/pet-agent/src/agent/
 import { workItemId } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlContext';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
+import { withNativeMainHistory } from './delegate-once-views';
 import { delegateOnceInput } from './delegate-once-fixture';
-import { buildFailedRouteHistory, isolateFailedRoutes } from './message-isolation-history';
-import { createInspectionRegistry, projectWorkerHistory } from './message-isolation-worker';
+import { buildFailedRouteHistory, exposeFailedRoutes } from './message-isolation-history';
+import { createInspectionRegistry } from './message-isolation-worker';
 import { createStudioPetModelObserver } from './studio-pet-model-observer';
 
 export const isolationCases = ['success', 'mixed', 'long', 'evidence', 'continue', 'delegate_once', 'plan_request', 'combined'] as const;
@@ -50,7 +49,7 @@ export async function isolationFixture(scenario: IsolationCase) {
     ? '并从之前第4张备货单的执行结果里找出归档号。只回复两个编号，用 | 分隔，当前在前，不要空格。'
     : '只回复当前编号。');
   const input = buildOrchestratorRunInput([new HumanMessage(request)]);
-  const failedIds = failed.filter(m => ToolMessage.isInstance(m) || AIMessage.isInstance(m) && m.tool_calls?.length).map(m => m.id);
+  const failedIds = failed.filter(m => ToolMessage.isInstance(m) || AIMessage.isInstance(m) && m.tool_calls?.length).map(m => m.id!);
   const priorIds = new Set(prior.map(m => m.id!));
   if (failedIds.length !== 2 * failures.length || priorIds.size !== prior.length || prior.some(m => !m.id)) {
     throw new Error('Expected stable, distinct history and one failed pair per route');
@@ -75,23 +74,8 @@ class FixedCalls extends BaseChatModel {
   }
 }
 
-// Intervene after the normal Worker protocol pass, before the subject model.
-// The Toolkit, Root execution reader, live tool pairs and ID reservations stay intact.
-class ResultWorker extends BaseChatModel {
-  constructor(private readonly subject: BaseChatModel, private readonly priorIds: Set<string>) { super({}); }
-  _llmType() { return 'worker-history-probe'; }
-  async _generate(): Promise<never> { throw new Error('Expected a tool-bound Worker'); }
-  bindTools(...args: Parameters<NonNullable<BaseChatModel['bindTools']>>) {
-    const bound = this.subject.bindTools!(...args);
-    return RunnableLambda.from((input: BaseLanguageModelInput, config) => {
-      if (!Array.isArray(input) || !input.every(BaseMessage.isInstance)) throw new Error('Expected Worker messages');
-      return bound.invoke(projectWorkerHistory(input, this.priorIds), config);
-    });
-  }
-}
-
 export async function evaluateIsolation(subject: BaseChatModel, fixture: Fixture, group: IsolationGroup) {
-  if (!fixture.groups.includes(group)) throw new Error('Group not applicable to this scenario');
+  if (group !== 'D' && !fixture.groups.includes(group)) throw new Error('Group not applicable to this scenario');
   const { input, prior, code, request, expected, archive, receipts, failedIds, priorIds, fixedSupervisor } = fixture;
   const project = group === 'B' || group === 'D';
   const isolate = group === 'C' || group === 'D';
@@ -102,8 +86,12 @@ export async function evaluateIsolation(subject: BaseChatModel, fixture: Fixture
     ['delegate_capability', { briefing: request }],
   ]) });
   const live = createRunSupervisorAgent({ model: subject });
+  // Production D uses the graph's own Root records and unwrapped Worker.
+  // Reintroduce each old behavior only for the matching ablation.
+  const history = isolate || !failedIds.length ? prior : exposeFailedRoutes(prior, failedIds);
+  const subagent = project || !receipts.length ? subject : withNativeMainHistory(subject, history);
   const graph = createOrchestratorGraph({
-    models: { answer, act: subject, subagent: project ? new ResultWorker(subject, priorIds) : subject },
+    models: { answer, act: subject, subagent },
     checkpoint: new MemorySaver(),
     runSupervisorRunner: { invoke: (arg, config) =>
       (arg.mode === 'entry' && fixedSupervisor ? fixed : live).invoke(arg, config) },
@@ -128,7 +116,7 @@ export async function evaluateIsolation(subject: BaseChatModel, fixture: Fixture
   }));
   const scenario = fixture.scenario;
   try {
-    const output = await graph.invoke({ ...input, messages: [...(isolate ? isolateFailedRoutes(prior) : prior), ...input.messages] }, {
+    const output = await graph.invoke({ ...input, messages: [...history, ...input.messages] }, {
       configurable: { thread_id: input.runId, registry }, callbacks: [inspect, observer.callback],
       signal: AbortSignal.timeout(150_000), recursionLimit: 24,
     });

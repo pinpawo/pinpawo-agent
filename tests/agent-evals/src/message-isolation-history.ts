@@ -2,7 +2,7 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import {
-  ENTRY_ROUTING_LANE, getAgentMessageMetadata, getAgentMessageRunId, isPublicConversationMessage, setAgentMessageMetadata,
+  getAgentMessageMetadata, getAgentMessageRunId, isEntryRoutingMessage,
 } from '../../../packages/pet-agent/src/agent/messages';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
@@ -59,26 +59,17 @@ export async function buildFailedRouteHistory(name: Route) {
   return { messages, runSupervisorState };
 }
 
-/** Change only the ownership of a complete failed Entry pair in the comparison arm. */
-export function isolateFailedRoutes(messages: readonly BaseMessage[]): BaseMessage[] {
-  const isolated = [...messages];
-  let requestRunId: string | null = null;
-  for (const [index, message] of messages.entries()) {
-    if (!isPublicConversationMessage(message)) continue;
-    if (HumanMessage.isInstance(message)) requestRunId = getAgentMessageRunId(message);
-    if (!requestRunId || !AIMessage.isInstance(message) || message.name || message.tool_calls?.length !== 1
-      || getAgentMessageRunId(message) !== requestRunId || getAgentMessageMetadata(message).source) continue;
-    const [call] = message.tool_calls;
-    const receipt = messages[index + 1];
-    if (!call.id?.trim() || !Object.hasOwn(requests, call.name) || !ToolMessage.isInstance(receipt)
-      || !isPublicConversationMessage(receipt) || receipt.status !== 'error'
-      || receipt.name !== call.name || receipt.tool_call_id !== call.id) continue;
-    // ToolNode errors normally have no runId. Never override a conflicting identity.
-    const receiptRunId = getAgentMessageRunId(receipt);
-    if (receiptRunId && receiptRunId !== requestRunId) continue;
-    const routing = { lane: ENTRY_ROUTING_LANE, runId: requestRunId };
-    isolated[index] = setAgentMessageMetadata(new AIMessage({ ...message }), routing);
-    isolated[index + 1] = setAgentMessageMetadata(new ToolMessage({ ...receipt }), routing);
-  }
-  return isolated;
+/** Restore the old main-lane pair only for the scripted failed route controls. */
+export function exposeFailedRoutes(messages: BaseMessage[], failedIds: readonly string[]): BaseMessage[] {
+  return messages.map(message => {
+    if (!message.id || !failedIds.includes(message.id)) return message;
+    if (!isEntryRoutingMessage(message) || !getAgentMessageRunId(message)) throw new Error('Missing Entry ownership');
+    const { lane, runId, ...other } = getAgentMessageMetadata(message);
+    if (AIMessage.isInstance(message)) {
+      return new AIMessage({ ...message, additional_kwargs: { ...message.additional_kwargs, pinpawo: { ...other, runId } } });
+    }
+    if (!ToolMessage.isInstance(message) || message.status !== 'error') throw new Error('Expected a failed route');
+    const { pinpawo, ...additional_kwargs } = message.additional_kwargs;
+    return new ToolMessage({ ...message, additional_kwargs });
+  });
 }

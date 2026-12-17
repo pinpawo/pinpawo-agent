@@ -33,8 +33,11 @@ export function createDelegationContinuation(
   if (!continuation) return;
 
   const currentPublicIds = [...inputMessageIds];
-  const briefing = messages.at(-1);
-  const publicMessages = messages.slice(0, -1);
+  // Only the model and its context budget use the rendered Root view.
+  // The checkpoint and collision checks still own every original call ID.
+  const { modelMessages } = continuation;
+  const briefing = modelMessages.at(-1);
+  const publicMessages = modelMessages.slice(0, -1);
   const inheritedCallIds: string[] = [];
   const publicCallIds = new Set(messages.flatMap(readMessageToolCallIds));
   // The Agent owns their real schemas and reducers. The hook needs only a read view
@@ -65,7 +68,7 @@ export function createDelegationContinuation(
           delegationId: continuation.delegationId,
           inputIds: allMessages.flatMap(message => message.id ? [message.id] : []),
           publicIds: [...publicIds],
-          includePriorWorkerMessages: !hasCallIdCollision && fitsModelInput([...messages, ...priorEvidence]),
+          includePriorWorkerMessages: !hasCallIdCollision && fitsModelInput([...modelMessages, ...priorEvidence]),
           priorDeliverableUris: previous ? continuation.readDeliverableUris(request.state) : [],
         };
       }

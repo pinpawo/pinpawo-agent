@@ -29,10 +29,14 @@ class MainHistory extends BaseChatModel {
   }
 }
 
-export function comparisonModels(subject: BaseChatModel, group: ViewGroup, prior: BaseMessage[]) {
-  if (!prior.length || group === 'D') return { answer: subject, act: subject };
+export function withNativeMainHistory(subject: BaseChatModel, prior: BaseMessage[]) {
   const main = queryAgentMessages(prior).main().select().messages;
   if (!HumanMessage.isInstance(main[0]) || prior.some(m => !m.id)) throw new Error('Invalid synthetic prefix');
-  const baseline = new MainHistory(subject, main, new Set(prior.map(m => m.id)));
+  return new MainHistory(subject, main, new Set(prior.map(m => m.id)));
+}
+
+export function comparisonModels(subject: BaseChatModel, group: ViewGroup, prior: BaseMessage[]) {
+  if (!prior.length || group === 'D') return { answer: subject, act: subject };
+  const baseline = withNativeMainHistory(subject, prior);
   return { answer: group === 'B' ? subject : baseline, act: group === 'C' ? subject : baseline };
 }

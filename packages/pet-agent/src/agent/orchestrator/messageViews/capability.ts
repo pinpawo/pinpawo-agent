@@ -21,6 +21,11 @@ export function selectCapabilityMessages(
   if (main.some(message => !message.id?.trim())) {
     throw new Error('Capability history messages must have stable IDs before execution.');
   }
-  const view = selectMessageView(selection, { location: 'capability.input_messages' }, config);
-  return { ...view, priorDeliveries };
+  // Keep this run's native dispatches. Prior results are evidence for the
+  // Worker model, while Toolkit state and call ID reservations use the originals.
+  const view = selectMessageView(selection, {
+    location: 'capability.input_messages',
+    nativeRunIds: new Set([delegation.runId]),
+  }, config);
+  return { ...view, canonicalMessages: selection.messages, priorDeliveries };
 }

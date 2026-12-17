@@ -25,8 +25,8 @@ export function selectMessageView(
   options: {
     location: ViewLocation;
     exclude?: (message: BaseMessage) => RoleExclusion | undefined;
-    /** Omit to keep all native calls. Otherwise render older dispatches as data. */
-    nativeRunIds?: ReadonlySet<string>;
+    /** Each role explicitly selects which runs can replay native dispatches. */
+    nativeRunIds: ReadonlySet<string>;
   },
   config?: RunnableConfig,
 ) {
@@ -38,7 +38,7 @@ export function selectMessageView(
   // Exclude that suffix from history rendering and diagnostic ID accounting.
   const appended = selection.messages.slice(selectedMessageIds.length);
   const ids = new Map<BaseMessage, string>();
-  let messages = selection.messages.filter((message, index) => {
+  const selected = selection.messages.filter((message, index) => {
     if (index >= selectedMessageIds.length) return false;
     const messageId = selectedMessageIds[index];
     const reason = options.exclude?.(message);
@@ -49,19 +49,16 @@ export function selectMessageView(
     ids.set(message, messageId);
     return true;
   });
-  if (options.nativeRunIds) {
-    const history = renderExecutionHistory(messages, options.nativeRunIds);
-    for (const message of history.unpaired) {
-      diagnostics.excluded.push({ messageId: ids.get(message)!, reason: 'unpaired_execution' });
-    }
-    for (const { call, receipt, data } of history.projected) {
-      const callMessageId = ids.get(call)!;
-      const resultMessageId = ids.get(receipt)!;
-      ids.set(data, resultMessageId);
-      diagnostics.excluded.push({ messageId: callMessageId, reason: 'execution_projected' });
-      diagnostics.projected.push({ kind: 'previous_execution', callMessageId, resultMessageId });
-    }
-    messages = history.messages;
+  const { messages, unpaired, projected } = renderExecutionHistory(selected, options.nativeRunIds);
+  for (const message of unpaired) {
+    diagnostics.excluded.push({ messageId: ids.get(message)!, reason: 'unpaired_execution' });
+  }
+  for (const { call, receipt, data } of projected) {
+    const callMessageId = ids.get(call)!;
+    const resultMessageId = ids.get(receipt)!;
+    ids.set(data, resultMessageId);
+    diagnostics.excluded.push({ messageId: callMessageId, reason: 'execution_projected' });
+    diagnostics.projected.push({ kind: 'previous_execution', callMessageId, resultMessageId });
   }
   const visible = toolProtocolSafeMessages(messages);
   diagnostics.selectedMessageIds = visible.map(message => ids.get(message)!);

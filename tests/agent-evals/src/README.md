@@ -574,14 +574,16 @@ audit](delegate-once-views.md) for measurements and limitations.
 and a local read-only `lookup_sample` tool. All history and sample codes are
 synthetic. The current Entry decision is fixed to `delegate_once`. Each group
 gets a fresh graph, the same history and the same random codes as its peers.
-Group letters apply only to this diagnostic.
+The default run uses the production views (D) for every case. Use `--matrix`
+to restore the old inputs in the comparison groups. Group letters apply only
+to this diagnostic.
 
 | Group | Earlier Worker dispatches | Failed Entry routes after a direct reply |
 | --- | --- | --- |
 | A | Native calls and receipts | Main |
 | B | Result data | Main |
 | C | Native calls and receipts | Entry only |
-| D | Result data | Entry only |
+| D (production) | Result data | Entry only |
 
 - `success`, `mixed`, `long` and `evidence` compare A/B. Fixed submission
   and dispatch keep the Worker briefing identical across the pair.
@@ -597,11 +599,13 @@ Scoring checks a single matching execution, exactly one lookup of the right
 sample, the required codes in the Worker delivery and an exact final reply.
 In `evidence` and `combined`, one required code appears only in a historical
 dispatch receipt. Tool attempts are reported separately from strict delivery.
-The Worker intervention is applied after runtime selection, so use the captured
-model inputs in `turns[].view` to inspect this experiment.
+The controls restore native Worker dispatches at the model boundary and
+move only the scripted failed routes back to main. Inspect `turns[].view`
+for the inputs that reached each model. Production D needs neither override.
 
 ```sh
 PROMPT_EVAL_REPEATS=3 npm run eval:message-isolation -w @pinpawo-tests/agent-evals
+PROMPT_EVAL_REPEATS=3 npm run eval:message-isolation -w @pinpawo-tests/agent-evals -- --matrix
 EVAL_CASES=evidence,continue,combined npm run eval:message-isolation -w @pinpawo-tests/agent-evals
 ```
 

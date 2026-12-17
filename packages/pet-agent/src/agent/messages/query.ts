@@ -35,7 +35,7 @@ export type AgentMessageSelection = {
 export type AgentMessageQuery = {
   /** Include the untagged main conversation. */
   main(): AgentMessageQuery;
-  /** Include Entry's routing calls and confirmations in their original positions. */
+  /** Include Entry's routing calls, confirmations and errors in their original positions. */
   entryRouting(): AgentMessageQuery;
   /** Include only the Supervisor working messages owned by this business run. */
   supervisor(runId: string): AgentMessageQuery;

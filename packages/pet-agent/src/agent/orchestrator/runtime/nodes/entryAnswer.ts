@@ -2,7 +2,7 @@ import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage, 
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { isDeepStrictEqual } from 'node:util';
-import { Command, END, START, StateGraph } from '@langchain/langgraph';
+import { Command, END, START, StateGraph, isCommand, type LangGraphRunnableConfig } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
 import {
@@ -90,6 +90,20 @@ function requireRunUserRequest(state: OrchestratorStateType) {
   return request;
 }
 
+function entryRoutingMetadata(runId: string) {
+  return { lane: ENTRY_ROUTING_LANE, runId };
+}
+
+// ToolNode turns validation and execution errors into ordinary tool receipts.
+// They belong to Entry even when its next turn answers directly and returns to Root.
+class EntryRoutingToolNode extends ToolNode<OrchestratorStateType> {
+  protected override async runTool(call: ToolCall, config: LangGraphRunnableConfig, state: OrchestratorStateType) {
+    const result = await super.runTool(call, config, state);
+    if (!isCommand(result)) setAgentMessageMetadata(result, entryRoutingMetadata(state.runId));
+    return result;
+  }
+}
+
 function entryHandoff(
   runtime: ToolRuntime<OrchestratorStateType>,
   runUserRequest: string,
@@ -100,16 +114,13 @@ function entryHandoff(
   if (!AIMessage.isInstance(last) || last.tool_calls?.length !== 1 || last.tool_calls[0].id !== runtime.toolCallId) {
     throw new Error('Entry routing requires one exclusive tool call.');
   }
-  // Entry can replay its own routes without exposing them to other agents.
-  const routing = { lane: ENTRY_ROUTING_LANE, runId: runtime.state.runId };
   const confirmation = setAgentMessageMetadata(new ToolMessage({
     name: last.tool_calls[0].name, tool_call_id: runtime.toolCallId,
     content: 'Request handed to Supervisor.',
-  }), routing);
-  const messages = [setAgentMessageMetadata(last, routing), confirmation];
+  }), entryRoutingMetadata(runtime.state.runId));
   return new Command({
     graph: Command.PARENT,
-    update: { ...update, runUserRequest, runEntryWork: work, messages },
+    update: { ...update, runUserRequest, runEntryWork: work, messages: [last, confirmation] },
     goto: 'runSupervisor',
   });
 }
@@ -275,7 +286,7 @@ export function createEntryAnswerSubgraph(
   const routingOptions: Parameters<NonNullable<typeof answerModel.bindTools>>[1] =
     config.entryAnswerToolOptions ?? { parallel_tool_calls: false };
   const model = answerModel.bindTools(tools, routingOptions);
-  const routingTools = new ToolNode<typeof OrchestratorState.State>(tools);
+  const routingTools = new EntryRoutingToolNode(tools);
   const routeNames: string[] = tools.map(tool => tool.name);
 
   const invokeModel = async (
@@ -334,9 +345,8 @@ export function createEntryAnswerSubgraph(
       // read the reply itself rather than reinterpreting a future plan snapshot.
       committed = withReplyDeliverables(committed, state.messages, state.runSupervisorState, state.runId);
     }
-    return {
-      messages: [setAgentMessageMetadata(stampAgentMessageCreatedAt(committed), { runId: state.runId })],
-    };
+    const metadata = committed.tool_calls?.length ? entryRoutingMetadata(state.runId) : { runId: state.runId };
+    return { messages: [setAgentMessageMetadata(stampAgentMessageCreatedAt(committed), metadata)] };
   };
 
   return new StateGraph(OrchestratorState)

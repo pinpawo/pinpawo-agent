@@ -434,12 +434,35 @@ test('prior delivery directory derives from main history across runs without mod
     assert.ok(context.includes('Verify the source data'));
     assert.equal(context.includes('orphan-delegation'), false);
     assert.equal(context.includes('Verified evidence remains in the tool result.'), false);
-    assert.ok(run.messages.some(message => message.id === prior.id));
+    assert.ok(run.messages.includes(prior) && run.messages.includes(orphan));
+    const view = run.continuation!.modelMessages;
+    const result = view.find(message => message.id === prior.id);
+    assert.ok(AIMessage.isInstance(result) && result.text.includes(prior.text));
+    assert.ok(!view.some(message => message.id === orphan.id || ToolMessage.isInstance(message)));
+    assert.equal(view.at(-1), run.messages.at(-1));
     return deliver(run);
   } });
   await execute({ ...request, history: [...request.history, ...withDeliveryCalls([prior]), orphan] }, hostContext());
 });
 
+test('projected dispatch IDs remain reserved for Worker tools and native history survives finalization', async () => {
+  const prior = createDeliveryResult({ id: 'prior', sourceLane: 'capability:general', delegationId: 'previous',
+    runId: 'past', deliveryId: 'evidence', task: 'Read', result: 'First result', createdAt: '2026-09-15T00:00:00Z' });
+  const request = input('d1', [staticToolkit()], { finalize: (result, context) => {
+    assert.ok(context.messages.includes(prior));
+    const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.name === 'check');
+    assert.ok(ToolMessage.isInstance(receipt) && receipt.tool_call_id);
+    assert.notEqual(receipt.tool_call_id, prior.tool_call_id);
+    assert.ok(result.messages.some(message => ToolMessage.isInstance(message) && message.id === prior.id
+      && message.tool_call_id === prior.tool_call_id));
+    return { output: receipt.text };
+  } });
+  const execute = createCapabilityExecutor({ models: { act: new FakeToolCallingModel({ toolCalls: [
+    [{ id: prior.tool_call_id, name: 'check', args: {} }], [],
+  ] }) } });
+  const result = await executeInTestSession(execute, { ...request, history: [...withDeliveryCalls([prior]), ...request.history] });
+  assert.equal(result.delivery?.text, 'ok');
+});
 
 test('executor forwards invocation usage without reconstructing a transcript', async () => {
   const tokenUsage = { inputTokens: 30, outputTokens: 5, totalTokens: 35 };

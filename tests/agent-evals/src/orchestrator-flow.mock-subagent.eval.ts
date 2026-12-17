@@ -1,5 +1,6 @@
 // @ts-nocheck — eval script, types from langsmith barrel are incomplete
-import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { readCapabilityExecutionPairs, readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { xmlTextBlock } from '../../../packages/pet-agent/src/prompts/xml';
 import { readFixtureDelivery } from '../../../packages/pet-agent/src/testing/capabilityDelivery';
 import { readMessageText } from '../../../packages/pet-agent/src/utils/messages';
 import type { OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state';
@@ -17,7 +18,7 @@ import type { OrchestratorStateType } from '../../../packages/pet-agent/src/agen
 import { evaluate } from 'langsmith/evaluation';
 import { Client } from 'langsmith';
 import { createReasoningPassbackChatOpenAI } from '../../../services/host/src/agent/reasoningPassback.ts';
-import { AIMessage, HumanMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { MemorySaver } from '@langchain/langgraph';
 import { pathToFileURL } from 'node:url';
@@ -206,17 +207,28 @@ export function messageHasLaneMeta(message: unknown): boolean {
   return typeof lane === 'string' && lane.length > 0;
 }
 
+/** Only count exact, successfully delivered results from the preceding Root run. */
+export function matchPriorWorkerDelivery(history: readonly BaseMessage[]) {
+  const expected = new Map<string, string>();
+  for (const { record, resultMessage } of readCapabilityExecutionPairs(history)) {
+    if (record.kind !== 'executed' || record.result.status !== 'returned' || !record.result.delivery || !resultMessage.id) continue;
+    expected.set(resultMessage.id, xmlTextBlock('previous_execution', resultMessage.text, ' role="data" status="success"'));
+  }
+  return (message: BaseMessage) => AIMessage.isInstance(message) && !message.tool_calls?.length
+    && !!message.id && expected.get(message.id) === message.text;
+}
+
 /**
  * Deterministic subagent model that snapshots every input it receives, so the
  * eval can assert which canonical messages the query fed into each delegation.
  * Subclasses BaseChatModel directly (not FakeListChatModel) because the fake's
  * _streamResponseChunks would bypass _generate on streamed runs.
  *
- * Snapshot model inputs to distinguish prior ToolMessage evidence from replayed
- * child AI messages.
+ * Distinguish projected delivery evidence from replayed child AI messages.
  */
 class ProbeSubagentModel extends BaseChatModel {
   invocationStats = [];
+  isPriorDelivery: (message: BaseMessage) => boolean = () => false;
   respond;
 
   constructor(respond) {
@@ -236,11 +248,8 @@ class ProbeSubagentModel extends BaseChatModel {
     const nonSystem = messages.filter((message) => message?._getType?.() !== 'system');
     this.invocationStats.push({
       sawLaneMeta: nonSystem.some(messageHasLaneMeta),
-      deliveryIds: nonSystem.flatMap(message => {
-        const delivery = readFixtureDelivery(message);
-        return delivery ? [delivery.deliveryId] : [];
-      }),
-      nonSystemTexts: nonSystem.filter((message) => AIMessage.isInstance(message)).map((message) =>
+      priorDeliverySeen: nonSystem.some(this.isPriorDelivery),
+      nonSystemTexts: nonSystem.filter(message => AIMessage.isInstance(message) && !this.isPriorDelivery(message)).map((message) =>
         readMessageText(message)),
     });
     const message = this.respond(messages, this.invocationStats.length);
@@ -435,16 +444,14 @@ export async function target(
     if (!stopped.values.runSupervisorState.plan.some(item => item.status === 'pending')) {
       throw new Error('The continuation fixture requires an unfinished plan.');
     }
-    const previousDeliveryIds = readCapabilityExecutions(result.messages ?? [])
-      .flatMap(({ result }) => result.delivery ? [result.delivery.id] : []);
+    subagentModel.isPriorDelivery = matchPriorWorkerDelivery(result.messages);
     const priorInvocations = subagentModel.invocationStats.length;
     result = await compiled.invoke(buildOrchestratorRunInput([new HumanMessage(followUpMessage)]), invocationConfig);
     followUp = {
       previousIterations: stopped.values.runIterationCount,
       freshRun: result.runId !== previousRunId,
       planPreserved: previousPlanIds.every(id => result.runSupervisorState.plan.some(item => item.id === id)),
-      priorDeliverySeen: subagentModel.invocationStats.slice(priorInvocations)
-        .some(stat => stat.deliveryIds.some(id => previousDeliveryIds.includes(id))),
+      priorDeliverySeen: subagentModel.invocationStats.slice(priorInvocations).some(stat => stat.priorDeliverySeen),
     };
   }
   return extractResult(result, inputs, subagentModel, followUp);

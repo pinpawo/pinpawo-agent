@@ -98,6 +98,25 @@ test('declared references follow ordinary compaction of completed execution grou
   assert.ok(summarized.includes('artifact://thread/report'));
 });
 
+test('compacting part of a prior run retires its private controls together and leaves live work intact', async () => {
+  const work = { lane: 'supervisor', runId: 'run' };
+  const controls = [
+    setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [
+      { name: 'submit_work', args: { source: 'plan' }, id: 'submit' },
+    ] }), work),
+    setAgentMessageMetadata(new ToolMessage({ name: 'submit_work', tool_call_id: 'submit', content: 'PRIVATE_PLAN' }), work),
+  ];
+  const earlier = [executionCall('first'), executionResult('first', 'done', 'Older delivery')];
+  const recent = [executionCall('second'), executionResult('second', 'pending', 'Recent delivery')];
+  const current = setAgentMessageMetadata(new AIMessage('Current discovery'), { lane: 'supervisor', runId: 'live' });
+  const messages = [new HumanMessage('Old goal'), ...controls, ...earlier, ...recent, current];
+  const model = fakeSummaryModel('summary', request => assert.ok(!JSON.stringify(request).includes('PRIVATE_PLAN')));
+  const partial = await compactOrchestratorMessages({ messages, model, options: { currentRunId: 'live', keepMessages: 2 } });
+  assert.deepEqual(partial.messages.slice(2), [...recent, current]);
+  const complete = await compactOrchestratorMessages({ messages, model, options: { currentRunId: 'live', keepMessages: 4 } });
+  assert.deepEqual(complete.messages.slice(2), [...controls, ...earlier, ...recent, current]);
+});
+
 test('boundary compaction keeps pending Plan evidence across runs and releases old independent files', async () => {
   const independentPair = (callId: string, workItemId: string, runId: string, rejected = false): BaseMessage[] => {
     const metadata = { runId };

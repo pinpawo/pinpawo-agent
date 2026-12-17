@@ -149,7 +149,18 @@ test('Entry lane stays out of main and Supervisor work regardless of record posi
   const canonical = [call, user, receipt];
   const query = queryAgentMessages(canonical);
   assert.deepEqual(query.main().supervisor('run-1').select().messages, [user]);
-  assert.deepEqual(query.main().select().messages, [user]);
+  const main = query.main();
+  const entry = main.entryRouting().entryRouting().select();
+  assert.deepEqual(entry.messages, canonical);
+  assert.deepEqual(entry.diagnostics.selectedMessageIds, ['routing-call', 'user', 'routing-receipt']);
+  assert.deepEqual(query.entryRouting().select().messages, [call, receipt]);
+  assert.deepEqual(main.select().messages, [user]);
+  assert.deepEqual(main.select().diagnostics.excluded, [
+    { messageId: 'routing-call', reason: 'entry_routing_not_selected' },
+    { messageId: 'routing-receipt', reason: 'entry_routing_not_selected' },
+  ]);
+  assert.equal(isMainConversationMessage(call), false);
+  assert.equal(isPublicConversationMessage(receipt), false);
 });
 
 test('conversation predicates: lanes are private, compaction stays main but is not public', () => {

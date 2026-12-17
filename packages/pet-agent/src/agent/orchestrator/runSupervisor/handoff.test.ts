@@ -234,7 +234,7 @@ test('restart after dispatch restores pending call without repeating the plannin
   assert.equal(executor.inputs.length, 1);
 });
 
-test('fresh run preserves Root facts without inheriting Supervisor work or deduplicating reused Entry call IDs', async () => {
+test('fresh Supervisor entry sees complete prior controls, but boundary and Worker do not inherit them', async () => {
   const checkpointer = new MemorySaver();
   const first = setup(checkpointer);
   const options = { configurable: { thread_id: 'session-two-runs', registry } };
@@ -249,12 +249,20 @@ test('fresh run preserves Root facts without inheriting Supervisor work or dedup
   assert.equal(entryResults.length, 2);
   assert.equal(new Set(entryResults.map(message => message.tool_call_id)).size, 2);
   assert.ok(second.supervisor.inputs[0].some((message) => message.text === 'Inspection complete.'));
-  assert.equal(second.supervisor.inputs[0].some((message) => getAgentMessageMetadata(message).lane === 'supervisor'
-    && getAgentMessageMetadata(message).runId === firstOutput.runId), false);
-  assert.equal(secondOutput.messages.some((message) => getAgentMessageMetadata(message).lane === 'supervisor'
-    && getAgentMessageMetadata(message).runId === firstOutput.runId), false, 'earlier Supervisor work is not retained');
-  assert.equal(second.supervisor.inputs[0].some((message) => AIMessage.isInstance(message)
-    && message.tool_calls?.some((call) => call.name === 'delegate_capability')), true);
+  const previousWork = (messages: BaseMessage[]) =>
+    queryAgentMessages(messages).supervisor(firstOutput.runId).select().messages;
+  const prior = previousWork(firstOutput.messages);
+  assert.deepEqual(prior.filter(ToolMessage.isInstance).map(message => message.name), ['submit_work', 'review_current']);
+  assert.deepEqual(previousWork(secondOutput.messages).map(m => m.id), prior.map(m => m.id));
+  const [entry, boundary] = second.supervisor.inputs;
+  assert.deepEqual(entry.filter(ToolMessage.isInstance).map(m => m.name),
+    ['submit_work', 'delegate_capability', 'review_current']);
+  assert.deepEqual(previousWork(boundary), []);
+  assert.deepEqual(previousWork(second.executor.inputs[0]), []);
+  assert.deepEqual(readCapabilityExecutions(boundary).map(e => e.call.id), [executions[1].call.id]);
+  const reviews = secondOutput.messages.filter(ToolMessage.isInstance).filter(m => m.name === 'review_current');
+  assert.equal(new Set(reviews.map(m => m.tool_call_id)).size, 2, 'hidden control IDs remain reserved');
+  assert.notEqual(secondOutput.runSupervisorState.plan[0].id, firstOutput.runSupervisorState.plan[0].id);
 });
 
 test('unfinished task resumes in a new run from Root evidence, not the old Supervisor transcript', async () => {
@@ -278,6 +286,7 @@ test('unfinished task resumes in a new run from Root evidence, not the old Super
     { goal: first.runSupervisorState.goal, plan: first.runSupervisorState.plan });
   assert.equal(second.runSupervisorState.runId, second.runId);
   const messages = nextSupervisor.inputs[0];
+  assert.deepEqual(queryAgentMessages(messages).supervisor(first.runId).select().messages, []);
   const progress = assertBoundaryProgress(messages, second.runId, 0);
   assertFirstExecutionEvidence(messages, first.messages);
   assert.ok(messages.some((message) => HumanMessage.isInstance(message) && message.text === 'Check compatibility next.'));
@@ -1087,6 +1096,9 @@ test('a rejected delegation at the Once boundary stays private and cannot reopen
     configurable: { thread_id: 'once-boundary-unavailable', registry },
   });
   const [attempt, feedback] = supervisor.modelTurns[3].slice(-2);
+  const settled = supervisor.modelTurns[2];
+  assert.deepEqual(settled.filter(ToolMessage.isInstance).map(m => m.name), ['submit_work', 'delegate_capability']);
+  assert.deepEqual(readCapabilityExecutions(settled).map(e => e.call.id), ['execute']);
   assert.ok(AIMessage.isInstance(attempt) && ToolMessage.isInstance(feedback));
   assert.equal(feedback.name, 'delegate_capability');
   assert.equal(feedback.tool_call_id, attempt.tool_calls?.[0].id);

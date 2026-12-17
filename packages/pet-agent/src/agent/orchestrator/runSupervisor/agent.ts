@@ -12,7 +12,7 @@ import { createAgent, createMiddleware } from 'langchain';
 import { createSupervisorDocumentReader } from './capabilityDocuments';
 import { buildRunSupervisorAgentSystemPrompt, buildRunSupervisorContextInput } from '../prompts/runSupervisorAgent';
 import type { RunSupervisorInput, RunSupervisorResult, RunSupervisorRunner } from './runner';
-import { queryAgentMessages, getAgentMessageMetadata, getAgentMessageRunId, isEntryRoutingMessage, stampAgentMessageCreatedAt } from '../../messages';
+import { getAgentMessageMetadata, getAgentMessageRunId, stampAgentMessageCreatedAt } from '../../messages';
 import { readMessageToolCallIds } from '../../../utils/messages';
 import { createToolProtocolMiddleware } from '../modelInvocation';
 import { systemPromptMiddleware } from '../../../prompts/systemPrompt';
@@ -20,6 +20,7 @@ import { mergeCapabilityDisclosure } from './capabilityDisclosure';
 import { createSupervisorCapabilityDetailsTool } from './tools/detailsTool';
 import { createCapabilityRoutingManifest } from './routingManifest';
 import { supervisorWorkMessages } from './workMessages';
+import { supervisorModelHistory } from './history';
 import { supervisorControlContext } from './input';
 import { buildWorkProgress, hasPlanConfirmation, renderCurrentWorkItem, renderWorkProgress } from './workProgress';
 import { currentSupervisorTask, supervisorAgentStateSchema } from './state';
@@ -50,9 +51,9 @@ export function createRunSupervisorAgent(params: {
         defaultCapabilityName: params.defaultCapabilityName,
       });
       const disclosedDocuments = documents.readCapabilities(input.capabilityDisclosure.disclosedCapabilityNames, signal);
-      const selected = queryAgentMessages(input.messages).main().supervisor(input.runId).select().messages;
-      // Supervisor writes its calls back to Root, where Entry's IDs are still in use.
-      const reservedToolCallIds = input.messages.filter(isEntryRoutingMessage).flatMap(readMessageToolCallIds);
+      const selected = supervisorModelHistory(input);
+      // Calls land in Root. Even IDs hidden by this phase's view remain in use.
+      const reservedToolCallIds = input.messages.flatMap(readMessageToolCallIds);
       // Run-stable facts sit right before this run's messages: earlier history
       // and this context stay a cacheable prefix across the run's invocations.
       const runStart = selected.findIndex((message) => getAgentMessageRunId(message) === input.runId);

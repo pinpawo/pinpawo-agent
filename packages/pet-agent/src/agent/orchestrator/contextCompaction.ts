@@ -4,6 +4,7 @@ import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import type { RunnableConfig } from '@langchain/core/runnables';
 import {
   getAgentMessageMetadata,
+  getAgentMessageRunId,
   mainConversationMessages,
   queryAgentMessages,
   setAgentMessageMetadata,
@@ -17,6 +18,8 @@ const DEFAULT_KEEP_MESSAGES = 10;
 export const CONTEXT_COMPACTION_MESSAGE_NAME = 'context_compaction';
 
 export type ContextCompactionOptions = {
+  /** Preserve all live controls even if their main records are summarized. */
+  currentRunId?: string;
   /** Call/result records needed for review, the current independent return, or final reply attachments. */
   preserveWorkItemIds?: readonly string[];
   keepMessages?: number;
@@ -57,9 +60,10 @@ function selectMessagesToKeep(
   messages: BaseMessage[],
   keepMessages: number,
   preserveWorkItemIds: readonly string[] = [],
+  currentRunId?: string,
 ): BaseMessage[] {
   const candidates = messages.filter((message) => !isContextCompactionMessage(message));
-  const recentMessages = new Set(candidates.slice(-Math.max(1, keepMessages)));
+  const recentMessages = new Set(mainConversationMessages(candidates).slice(-Math.max(1, keepMessages)));
   const pairs = readCapabilityExecutionPairs(candidates);
   const preservedMessages = new Set<BaseMessage>(pairs.flatMap(({ record, callMessage, resultMessage }) => {
     const { workItemId } = record.kind === 'executed' ? record.execution : record;
@@ -67,12 +71,20 @@ function selectMessagesToKeep(
   }));
   const selected = candidates.filter((message) => {
     if (recentMessages.has(message) || preservedMessages.has(message)) return true;
-    // Root compacts main context, not private ownership or Supervisor work.
     return Boolean(getAgentMessageMetadata(message).lane);
   });
   const safeMain = new Set(toolProtocolSafeMessages(selected.filter((message) => !getAgentMessageMetadata(message).lane)));
-  return selected.filter(message =>
-    getAgentMessageMetadata(message).lane || safeMain.has(message) || preservedMessages.has(message));
+  // Retire all historical controls for a run when any of its executions
+  // leaves main. A partial example can misrepresent the order of operations.
+  const retired = new Set(pairs.filter(({ callMessage, resultMessage }) =>
+    !safeMain.has(callMessage) || !safeMain.has(resultMessage)).map(({ callMessage }) => getAgentMessageRunId(callMessage)));
+  return selected.filter(message => {
+    const lane = getAgentMessageMetadata(message).lane;
+    if (lane === 'supervisor' && currentRunId && getAgentMessageRunId(message) !== currentRunId) {
+      return !retired.has(getAgentMessageRunId(message));
+    }
+    return lane || safeMain.has(message) || preservedMessages.has(message);
+  });
 }
 
 function formatMainMessageForSummary(message: BaseMessage): string | null {
@@ -152,6 +164,7 @@ export async function compactOrchestratorMessages(params: {
     messages,
     keepMessages,
     params.options?.preserveWorkItemIds,
+    params.options?.currentRunId,
   );
   const keptMessageRefs = new Set(keptMessages);
   const keptIds = new Set(keptMessages.map((message) => message.id).filter((id): id is string => Boolean(id)));

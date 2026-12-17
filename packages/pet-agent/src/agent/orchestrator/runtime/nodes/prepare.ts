@@ -4,6 +4,7 @@ import { getAgentMessageLane, getAgentMessageRunId } from '../../../messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { evaluateGuard } from '../../../../guards';
 import { currentIndependentReceipt } from '../../executionMessages';
+import { previousSupervisorWork } from '../../runSupervisor/history';
 import { compactOrchestratorMessages } from '../../contextCompaction';
 import { replyDeliverableExecutions } from '../../replyDeliverables';
 import {
@@ -22,10 +23,12 @@ export function createPrepareNode() {
     const freshMessages = state.messages.filter((message) => HumanMessage.isInstance(message)
       && !getAgentMessageLane(message) && getAgentMessageRunId(message) === state.runId);
     if (!freshMessages.length) throw new Error('Fresh run requires a HumanMessage bound to its runId.');
-    // Supervisor work is selected only by its own run, and Entry continue adopts
-    // plan facts rather than transcript, so earlier runs' work is unreachable.
+    // Old controls are read-only examples at Supervisor entry. Never restore
+    // their work queue, discovery records or failed attempts in a fresh run.
+    const { controls } = previousSupervisorWork(state.messages, state.runId);
     const staleSupervisorWork = state.messages.filter((message) => message.id
-      && getAgentMessageLane(message) === 'supervisor' && getAgentMessageRunId(message) !== state.runId);
+      && getAgentMessageLane(message) === 'supervisor' && getAgentMessageRunId(message) !== state.runId
+      && !controls.has(message));
     return new Command({
       update: { messages: staleSupervisorWork.map(({ id }) => new RemoveMessage({ id: id! })) },
       goto: 'compactContext',
@@ -60,6 +63,7 @@ export function createCompactContextNode(params: {
       messages: state.messages,
       model: params.config.models.observe ?? params.config.models.act,
       options: {
+        currentRunId: state.runId,
         preserveWorkItemIds,
       },
       runnableConfig,

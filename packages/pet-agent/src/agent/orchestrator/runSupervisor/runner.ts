@@ -21,7 +21,7 @@ export type RunSupervisorInput = {
   readonly userRequest: string;
   readonly hint?: AgentInvocationHint;
   readonly state: RunSupervisorState;
-  /** Canonical records; the adapter selects main + this run's work lane. */
+  /** Canonical records. The adapter selects the history for this invocation's phase. */
   readonly messages: readonly BaseMessage[];
   readonly catalog: CapabilityCatalog;
   readonly capabilityDisclosure: CapabilityDisclosureState;

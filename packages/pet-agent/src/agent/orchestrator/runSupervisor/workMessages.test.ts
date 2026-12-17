@@ -13,6 +13,7 @@ import { executionForFixture } from './testingExecution';
 
 import { identity, workItemId, type SupervisorControlContext } from './controlContext';
 import { supervisorWorkMessages } from './workMessages';
+import { previousSupervisorWork } from './history';
 import { createCapabilityExecutionMessage, readCapabilityExecutions, type CapabilityExecutionRecord } from '../executionMessages';
 import { createRunSupervisorProbe, currentPlanWorkForFixture, parseSupervisorControl, planWorkForFixture, supervisorReply } from './testing';
 import { createCapabilityCatalog } from './capabilityCatalog';
@@ -58,6 +59,26 @@ function returned() {
   const dispatch = dispatchResult(input).messages[0] as AIMessage;
   return { ...input, mode: 'boundary' as const, messages: [dispatch, resultFor(input, dispatch)] };
 }
+
+test('only successful paired controls preceding settled work make a historical dispatch replayable', () => {
+  const run = returned();
+  const pair = (name: string, id: string, status: 'success' | 'error' = 'success') =>
+    supervisorWorkMessages(run, [
+      control(name, name === 'submit_work' ? { source: 'plan', tasks: [taskA, taskB] } : {}, id),
+      new ToolMessage({ name, tool_call_id: id, status, content: id }),
+    ]);
+  const submit = pair('submit_work', 'plan');
+  const review = pair('review_current', 'review');
+  const noise = [...pair('capability_details', 'discovery'), ...pair('delegate_capability', 'early', 'error'),
+    ...pair('submit_work', 'bad', 'error'), ...pair('unknown', 'other')];
+  const messages = [...noise, ...submit, ...run.messages, ...review];
+  const selected = previousSupervisorWork(messages, 'fresh');
+  assert.deepEqual(selected.runIds, [run.runId]);
+  assert.deepEqual([...selected.controls], [...submit, ...review]);
+  assert.equal(previousSupervisorWork(messages, run.runId).controls.size, 0);
+  assert.equal(previousSupervisorWork([...run.messages, ...submit], 'fresh').controls.size, 0);
+  assert.equal(previousSupervisorWork([...noise, submit[0], ...run.messages], 'fresh').controls.size, 0);
+});
 
 test('acceptance ignores results that are not this call\'s main record and rejects corrupted ones', () => {
   const first = returned();
@@ -376,12 +397,19 @@ test('Supervisor rejects supplied selection fields and blank briefing before han
 });
 
 test('a natural question commits the plan without dispatching it', async () => {
-  const { result } = await probe(context(), [
+  const { result, model } = await probe(context(), [
     control('submit_work', { source: 'plan', tasks: [taskA] }, 'plan'), new AIMessage('Which destination?'),
   ]);
   assert.equal(supervisorReply(result), 'Which destination?');
   assert.ok(result.work === 'plan');
   assert.equal(result.runSupervisorState.plan[0].status, 'pending');
+  const live = model.inputs[1].at(-1);
+  assert.ok(ToolMessage.isInstance(live) && live.tool_call_id === 'plan');
+  const { executionStatus, guidance, ...accepted } = JSON.parse(live.text);
+  assert.equal(executionStatus, 'not_started');
+  assert.ok(typeof guidance === 'string' && guidance.trim());
+  assert.deepEqual(accepted, { plan: result.runSupervisorState });
+  assert.equal(result.runPendingDelegation, null);
   const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.name === 'submit_work');
   assert.ok(receipt);
   assert.deepEqual(JSON.parse(receipt.text), { plan: result.runSupervisorState });

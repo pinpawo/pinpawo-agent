@@ -1,5 +1,6 @@
 import type { BaseMessage } from '@langchain/core/messages';
 import {
+  ENTRY_ROUTING_LANE,
   delegationMessageScopesEqual,
   getAgentMessageDelegationScope,
   getAgentMessageLane,
@@ -11,6 +12,7 @@ import {
 
 export type AgentMessageSelectionExclusionReason =
   | 'main_not_selected'
+  | 'entry_routing_not_selected'
   | 'delegation_not_selected'
   | 'supervisor_not_selected'
   | 'scope_mismatch'
@@ -33,6 +35,8 @@ export type AgentMessageSelection = {
 export type AgentMessageQuery = {
   /** Include the untagged main conversation. */
   main(): AgentMessageQuery;
+  /** Include Entry's routing calls and confirmations in their original positions. */
+  entryRouting(): AgentMessageQuery;
   /** Include only the Supervisor working messages owned by this business run. */
   supervisor(runId: string): AgentMessageQuery;
   /** Include the private messages for one exact delegation scope. */
@@ -45,6 +49,7 @@ export type AgentMessageQuery = {
 
 type AgentMessageQueryState = {
   includeMain: boolean;
+  includeEntryRouting: boolean;
   delegationScopes: readonly DelegationMessageScope[];
   supervisorRunIds: readonly string[];
   appendedMessages: readonly BaseMessage[];
@@ -63,6 +68,9 @@ function createQuery(
       return state.includeMain
         ? createQuery(canonicalMessages, state)
         : createQuery(canonicalMessages, { ...state, includeMain: true });
+    },
+    entryRouting() {
+      return createQuery(canonicalMessages, { ...state, includeEntryRouting: true });
     },
     delegation(scope: DelegationMessageScope) {
       if (state.delegationScopes.some((candidate) =>
@@ -95,12 +103,12 @@ function createQuery(
       canonicalMessages.forEach((message, index) => {
         const messageId = messageIdentity(message, index);
         const lane = getAgentMessageLane(message);
-        if (!lane) {
-          if (state.includeMain) {
+        if (!lane || lane === ENTRY_ROUTING_LANE) {
+          if (lane ? state.includeEntryRouting : state.includeMain) {
             messages.push(message);
             selectedMessageIds.push(messageId);
           } else {
-            excluded.push({ messageId, reason: 'main_not_selected' });
+            excluded.push({ messageId, reason: lane ? 'entry_routing_not_selected' : 'main_not_selected' });
           }
           return;
         }
@@ -163,6 +171,7 @@ export function queryAgentMessages(
   const snapshot = [...canonicalMessages];
   return createQuery(snapshot, {
     includeMain: false,
+    includeEntryRouting: false,
     delegationScopes: [],
     supervisorRunIds: [],
     appendedMessages: [],

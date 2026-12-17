@@ -119,9 +119,8 @@ Entry Answer 从保存的 `runSupervisorState` 了解计划进度，从 Root 的
 `run` 前缀表达状态属于一次 Supervisor 运行；checkpoint 可保留其历史值供参考，
 不代表新 run 自动恢复上一轮 Supervisor 的工作现场。
 
-新 run 重置的是 Supervisor 工作现场，不是删除作为后续参考的计划与执行事实。
-旧工作消息可以物理保留在原作用域，但不再作为本轮 Supervisor 工作历史自动载入；
-重置工作视图不要求清空 Root 全部消息。
+新 run 重新初始化 Supervisor 工作现场，保留计划与执行事实供后续参考。
+Supervisor 在派发前可以看到有限的历史控制示例。旧示例只读，不恢复旧工单或能力披露状态。
 
 ## 入口与恢复
 
@@ -173,12 +172,15 @@ Entry/Boundary 的校验以计划事实为准，不依赖旧 active delegation �
 
 ### 工具职责
 
-Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 为 Plan、Once 及回程注册同样的五个工具。模型根据目标、当前事实和工具回执选择下一步。
+Supervisor 在 `runSupervisor/tools/` 定义工具，由 [agent.ts](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts) 按入口和阶段注册。显式 `delegate_once` 在入口可查能力、提交独立工单和派发，回程只开放 `capability_details`。其他路径开放下表五个工具。
 
 `submit_work` 按来源接纳工作。
 
 - `submit_work({ source: 'plan', tasks })` 建立有序计划。委派计划工作时取首个待处理项。
-- `submit_work({ source: 'independent', capability, objective })` 准备一项独立工作。原生回执返回已接纳的工作项 `{ id, capability, objective }`。
+- `submit_work({ source: 'independent', capability, objective })` 准备一项独立工作，返回工作项 `{ id, capability, objective }`。
+
+两种来源的[成功回执](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/submitWorkTool.ts)都在原有字段上增加 `executionStatus: 'not_started'` 和 `guidance`，告知 Supervisor 工单已提交，调用 `delegate_capability` 才会启动执行。Supervisor 仍可先向用户澄清。
+[归档时](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages.ts)只保留提交时的工单或计划，避免回程和后续 run 再次收到“尚未执行”的提示。
 
 `source` 决定提交写入哪一条队列。同时提供两组合法工作字段时，只采用所选来源的字段。工作项 ID 由运行时生成。两种来源都在 `delegate_capability({ briefing? })` 时由 Supervisor 提供本次执行说明，可引用刚收到的交付或用户补充。没有补充时传 `{}`，执行 briefing 为空字符串。
 
@@ -292,14 +294,22 @@ Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后�
 | 消息 | 可见范围 |
 | --- | --- |
 | 用户消息、主会话回复 | 原主会话 |
+| Entry 路由与确认 | `entry_routing` lane，Entry 可回看仍有用户请求的历史路由，Supervisor 和 Worker 不读取 |
 | delegation 调用与结果 | 替代原来交给主会话的 Announce，作为主会话执行记录；来源 Capability 用 metadata 表示 |
 | Worker 私有工具调用与回执 | 当前线程的 Worker 子图 |
 | Supervisor 内部控制、确认及查询消息 | Supervisor 工作上下文，不因迁入 Root 就变成主会话消息 |
 
-Supervisor 工作消息已迁入 Root，使用 `supervisor` lane。
-[查询器](../../../packages/pet-agent/src/agent/messages/query.ts)按本轮 runId 精确选择工作历史，
-与主会话执行记录共同组成 Supervisor 模型上下文；不扩大 Capability 私有历史可见范围。
+[查询器](../../../packages/pet-agent/src/agent/messages/query.ts)管理消息归属和时序。
+Entry 选择 `.main().entryRouting()`，将历史派发与结果呈现为[只读执行数据](../../../packages/pet-agent/src/agent/orchestrator/executionHistory.ts)，保留本轮原生纠错反馈。
+
+[Supervisor 历史](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/history.ts)按阶段选择。
+两阶段都选择 main 与本轮 `supervisor` lane，保留本轮提交、派发及回执。
+首次派发前按 runId 追加最近至多四轮有配套控制步骤的执行示例，包括成功的提交、调整和验收。
+旧的能力查询、失败尝试和私有文本不参加回放。回程及 `continue` 不选旧控制步骤，
+沿用计划所需的原生执行证据，其余旧派发只呈现结果数据。隐藏的工具调用仍占用其 ID。
+
 压缩主会话时，成对保留未完成计划项所需的记录、当前独立回执和本轮回复附件所需的执行记录。
+一轮旧派发有任一记录退出主线时，整轮历史控制示例随之退出。私有 lane 不进入摘要。
 
 每组调用与结果一起选入模型上下文。失败遗留的半组消息沿用
 [工具协议安全过滤](../../../packages/pet-agent/src/agent/messages/protocol.ts)处理输入；

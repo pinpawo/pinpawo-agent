@@ -7,6 +7,9 @@ import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
 import {
   ENTRY_ROUTING_LANE,
+  getAgentMessageRunId,
+  isEntryRoutingMessage,
+  isPublicConversationMessage,
   mainConversationMessages,
   observeAgentMessageSelection,
   queryAgentMessages,
@@ -17,6 +20,7 @@ import type { RunSupervisorState } from '../../runSupervisor/state';
 import { escapeXmlAttribute, indentXmlBlock, xmlTextBlock } from '../../../../prompts/xml';
 import { isToolCallContentBlock } from '../../../../utils/messages';
 import { invokeOrchestratorModel } from '../../modelInvocation';
+import { renderExecutionHistory } from '../../executionHistory';
 import { buildEntryAnswerSystemPrompt } from '../../prompts';
 import { OrchestratorState, type OrchestratorStateType } from '../../state';
 import type { OrchestratorConfig } from '../../types';
@@ -101,7 +105,7 @@ function entryHandoff(
   if (!AIMessage.isInstance(last) || last.tool_calls?.length !== 1 || last.tool_calls[0].id !== runtime.toolCallId) {
     throw new Error('Entry routing requires one exclusive tool call.');
   }
-  // Keep the handoff in Root for audit; it is not part of model conversation.
+  // Entry can replay its own routes without exposing them to other agents.
   const routing = { lane: ENTRY_ROUTING_LANE, runId: runtime.state.runId };
   const confirmation = setAgentMessageMetadata(new ToolMessage({
     name: last.tool_calls[0].name, tool_call_id: runtime.toolCallId,
@@ -263,6 +267,19 @@ function entryDecision(response: BaseMessage) {
   return distinct.length === calls.length ? response : withoutRepeatedCalls(response, distinct);
 }
 
+function entryHistory(messages: readonly BaseMessage[], runId: string) {
+  // Compaction can retire a request while keeping its routing pair for audit.
+  // Never replay a route as an example without the request it answered.
+  const requests = new Set(messages.flatMap(message => {
+    if (!HumanMessage.isInstance(message) || !isPublicConversationMessage(message)) return [];
+    const id = getAgentMessageRunId(message);
+    return id ? [id] : [];
+  }));
+  const retained = messages.filter(message => !isEntryRoutingMessage(message)
+    || requests.has(getAgentMessageRunId(message) ?? ''));
+  return renderExecutionHistory(retained, new Set([runId]));
+}
+
 export function createEntryAnswerSubgraph(
   config: Pick<OrchestratorConfig, 'models' | 'entryAnswerToolOptions' | 'defaultCapabilityName'>,
 ) {
@@ -283,10 +300,10 @@ export function createEntryAnswerSubgraph(
     state: OrchestratorStateType,
     runnableConfig?: RunnableConfig,
   ) => {
-    const mainSelection = queryAgentMessages(state.messages).main().select();
+    const selection = queryAgentMessages(state.messages).main().entryRouting().select();
     observeAgentMessageSelection(
-      'entry_answer.main',
-      mainSelection.diagnostics,
+      'entry_answer.history',
+      selection.diagnostics,
       runnableConfig,
     );
     // Only caller-supplied sections select role-aware goal resolution. The
@@ -309,7 +326,7 @@ export function createEntryAnswerSubgraph(
     const messages = [
       entryPlanMessage(state.runSupervisorState, state.runId),
       ...(runtimeContext.hint ? [new HumanMessage(buildInvocationHintContext(runtimeContext.hint, 'entry'))] : []),
-      ...mainSelection.messages,
+      ...entryHistory(selection.messages, state.runId),
     ];
     const decide = async (feedback?: [AIMessage, ToolMessage]) => {
       const response = await invokeOrchestratorModel(model, {

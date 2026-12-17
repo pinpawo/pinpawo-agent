@@ -462,7 +462,15 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
     const receipt = beforeDispatch.find(message => ToolMessage.isInstance(message) && message.tool_call_id === callId);
     assert.ok(ToolMessage.isInstance(receipt));
     assert.notEqual(receipt.status, 'error');
-    assert.deepEqual(JSON.parse(receipt.text), { id: workItemId(paused.values.runId, callId), ...submitted });
+    const { executionStatus, guidance, ...item } = JSON.parse(receipt.text);
+    assert.equal(executionStatus, 'not_started');
+    assert.ok(typeof guidance === 'string' && guidance.trim());
+    assert.deepEqual(item, { id: workItemId(paused.values.runId, callId), ...submitted });
+    const saved = pausedHistory.supervisor(paused.values.runId).select().messages
+      .find(m => ToolMessage.isInstance(m) && m.tool_call_id === callId);
+    assert.ok(ToolMessage.isInstance(saved));
+    assert.deepEqual(JSON.parse(saved.text), item);
+    assert.equal(saved.artifact, undefined);
   }
   const invalidCalls = beforeDispatch.filter((message): message is ToolMessage => ToolMessage.isInstance(message) && message.status === 'error');
   assert.deepEqual(invalidCalls.map(message => message.tool_call_id),

@@ -1,10 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import React, { useCallback, useEffect, useRef, useState, lazy, Suspense, type FormEvent } from 'react';
 import type { DispatchRecord } from './dispatchActivity';
 import { ChannelTimeline } from './ChannelConversation';
 import { useChannelBreakpoint, useChannelDialogFocus } from './channelFocus';
 import { ChannelDispatchQueues } from './ChannelDispatchQueues';
-import { ChannelMessageInput, type ChannelMessageInputHandle } from './ChannelMessageInput';
-import { PetSessionView } from './PetSessionView';
+import type { ChannelMessageInputHandle } from './ChannelMessageInput';
 import type { PetSessionTarget } from './petSession';
 import {
   channelCanEditPrompt, channelInactivePets, channelMemberRemovalInput, channelPetCreateInput, channelMessageIdentity, channelMessageInput, channelMessageSummary, channelPetIdentity,
@@ -38,6 +37,9 @@ export function ChannelDispatchFailures({ channelId, dispatches, pets, petsReady
       {channelPetIdentity(item.petId, pets, petsReady).name} execution failed: {item.error ?? 'Unknown error'}
     </p>)}</>;
 }
+
+const ChannelMessageInput = lazy(() => import('./ChannelMessageInput').then(m => ({default:m.ChannelMessageInput})));
+const PetSessionView = lazy(() => import('./PetSessionView').then(m => ({default:m.PetSessionView})));
 
 export function ChannelPanel({ url, token, connected, refreshVersion, active = true, pets, petsReady = true, dispatches = [], failures = [], clientMode = false, onOpenKnowledge, onPetsChanged }: Props) {
   const [channels, setChannels] = useState<ChannelRow[]>([]);
@@ -423,9 +425,9 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
               <button type="button" aria-label="Cancel reply" disabled={pending} onClick={() => { setReply(undefined); composer.current?.focus(); }}>×</button>
             </div>}
             <div className="chat-input channel-chat-input">
-              <ChannelMessageInput ref={composer} members={mentionCandidates} disabled={pending} onChange={setBody}
+              <Suspense fallback={<span role="status">Loading editor…</span>}><ChannelMessageInput ref={composer} members={mentionCandidates} disabled={pending} onChange={setBody}
                 placeholder={reply ? 'Write a reply…' : `Message ${selectedChannel?.title ?? 'this Channel'} · type @ to mention a member`}
-                onSubmit={() => { if (body.trim() && connected && !pending) composerForm.current?.requestSubmit(); }} />
+                onSubmit={() => { if (body.trim() && connected && !pending) composerForm.current?.requestSubmit(); }} /></Suspense>
               <div className="channel-composer-controls">
                 <p className="channel-composer-hint"><kbd>@</kbd> mention · <kbd>Enter</kbd> send · <kbd>Shift+Enter</kbd> new line
                   · Each online Pet decides whether to respond or act.</p>
@@ -531,8 +533,8 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
           onClick={() => { updateHeld(null); refresh(); }}>↻ Refresh persisted history</button>
       </div>
     </aside>
-    {sessionView && <PetSessionView url={url} token={token} target={sessionView} pets={pets} petsReady={petsReady}
-      onClose={() => setSessionView(null)} />}
+    {sessionView && <Suspense fallback={<span role="status">Loading session…</span>}><PetSessionView url={url} token={token} target={sessionView} pets={pets} petsReady={petsReady}
+      onClose={() => setSessionView(null)} /></Suspense>}
     {creating && <div className="modal-layer" role="presentation" onMouseDown={event => {
       if (event.target === event.currentTarget && !submitting.current) setCreating(false);
     }}><form ref={createDialog} aria-label="Create Channel" aria-modal="true" role="dialog" className="connection-modal channel-create-dialog" onSubmit={create}>

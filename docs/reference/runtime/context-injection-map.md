@@ -128,7 +128,13 @@ and the Worker's own tools keep their native protocol. The
 uses the same order for budget checks and the initial model input. After the
 rendered main history come any eligible private messages from the same work
 item's checkpoint, then the current briefing once. New tool exchanges follow
-the briefing. Private messages stay in the child. Toolkit state, ID checks
+the briefing. Private messages stay in the child.
+The [Worker view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)
+uses `workerHistory(lane)` only inside the isolated work-item checkpoint and
+`delegation(scope)` for new messages. Replies, tool exchanges and attachments
+retain their original lane, run and delegation. The invocation's input ID
+snapshot separates inherited records from new writes across approval pauses.
+Toolkit state, ID checks
 and checkpoint storage retain the native input. The briefing metadata and
 execution scope carry the current delegation ID. Historical deliveries appear
 in the results without a separate directory in the system prompt. See the

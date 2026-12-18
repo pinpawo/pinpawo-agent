@@ -1,5 +1,8 @@
+import type { BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
-import { queryAgentMessages, setAgentMessageMetadata } from '../../messages';
+import {
+  getAgentMessageMetadata, queryAgentMessages, setAgentMessageMetadata, type DelegationMessageScope,
+} from '../../messages';
 import type { CapabilityExecutionInput } from '../capabilityExecution/types';
 import { materializeDelegation } from '../delegation';
 import { selectMessageView } from './selection';
@@ -21,4 +24,17 @@ export function selectCapabilityMessages(
     nativeRunIds: new Set([delegation.runId]),
   }, config);
   return { ...view, canonicalMessages: selection.messages, briefing };
+}
+
+/** Only the work item's own child checkpoint can supply these messages. */
+export function selectWorkerMessages(
+  inherited: readonly BaseMessage[], added: readonly BaseMessage[], scope: DelegationMessageScope,
+) {
+  // An earlier attempt may belong to another run. Budget notices apply only
+  // to the attempt that generated them, even when other evidence is reusable.
+  const history = queryAgentMessages(inherited).workerHistory(scope.lane).select().messages;
+  return {
+    priorEvidence: history.filter(message => getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget'),
+    current: queryAgentMessages(added).delegation(scope).select().messages,
+  };
 }

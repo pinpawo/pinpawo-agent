@@ -107,7 +107,14 @@ Capability 以工单、能力、工作目录和 Toolkit 授权版本确定 LangG
 用 `checkpointer: true` 在该原生作用域保存完整状态。同一工单在同一范围内续做，换工单则进入
 独立作用域。两者仍属于原会话线程，由 Host 一起回收。
 
-Worker 模型输入由主会话的角色视图、本次委派说明和预算允许的私有历史组成。首次模型响应和本次结算基线一起保存，
+Worker 在[子图写入消息时](../../../packages/pet-agent/src/subagent/continuation.ts)为自己的回复、工具调用、回执和附件记录
+`lane`、`runId` 和 `delegationId`。主会话输入和 briefing 不带 Worker lane。
+[消息视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)只在该工单的子图内用
+`queryAgentMessages(...).workerHistory(lane)` 读取历次委派的私有消息，保留原归属并排除过期预算通知。
+本次新增的消息用 `.delegation(scope)` 精确选取。工单隔离由子图保证，单靠能力名无法区分不同工单。
+
+模型依次收到主会话视图、预算允许且工具调用 ID 无冲突的私有历史、本次 briefing 和本次工具交互。
+首次模型响应和本次结算基线一起保存，
 Root 只收到本次的公开输出、用量与交付。审批恢复由 LangGraph 接回原委派，沿用相同的作用域
 和基线。Host 从当前会话状态继续运行。本地 Host 使用的 `FileSaver` 保留每个作用域的最新状态。
 

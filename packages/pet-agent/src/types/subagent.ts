@@ -1,4 +1,5 @@
 import type { ProviderTokenUsage } from '../agent/tokenUsage';
+import type { DelegationMessageScope } from '../agent/messages/metadata';
 import type { BaseMessage, HumanMessage } from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { AnyStateSchema, LangGraphRunnableConfig } from '@langchain/langgraph';
@@ -81,7 +82,7 @@ export type SubagentRunInput = SubagentInputState & {
   tools: StructuredTool[];
   /** A delegation in a native scope that retains the Subagent state. */
   continuation?: {
-    delegationId: string;
+    scope: DelegationMessageScope;
     /** Rendered Root history. Native records remain in checkpoint state. */
     modelHistory: readonly BaseMessage[];
     briefing: HumanMessage;

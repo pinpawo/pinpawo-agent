@@ -22,8 +22,10 @@ import { AuthorizationPolicies, ReviewPolicies } from '../../../autoReview/revie
 
 import {
   ENTRY_ROUTING_LANE,
+  getAgentMessageDelegationScope,
   getAgentMessageMetadata,
   getAgentMessageLane,
+  isCapabilityMessageLane,
   markToolResultAttachment,
   queryAgentMessages,
   setAgentMessageMetadata,
@@ -159,6 +161,16 @@ function assertInspectionHistory(messages: readonly BaseMessage[], inspection: R
   assert.ok(isDeepStrictEqual(attachment.content, inspection.attachment.content), 'Private inspection attachment differs from the fixture');
   assert.equal(getAgentMessageMetadata(attachment).toolResultAttachmentCallId, receipt.tool_call_id);
   return records;
+}
+
+async function workerCheckpoint(saver: MemorySaver, threadId: string, reply: string) {
+  for await (const tuple of saver.list({ configurable: { thread_id: threadId } })) {
+    if (!tuple.config.configurable?.checkpoint_ns?.startsWith('capability|worker-')) continue;
+    const messages = tuple.checkpoint.channel_values.messages as BaseMessage[] | undefined;
+    const last = messages?.at(-1);
+    if (messages && last && AIMessage.isInstance(last) && last.text === reply) return messages;
+  }
+  assert.fail('Missing Worker checkpoint for the scripted reply');
 }
 
 function firstWorkerInput(worker: ScriptedModel, settled: ReturnType<typeof readCapabilityExecutions>[number]) {
@@ -336,7 +348,8 @@ test('a Root checkpoint copied to another thread preserves the public delivery a
 async function verifyContinuedPlan(changed?: 'workdir' | 'authorization' | 'thread') {
   const { config } = setup();
   const inspection = privateInspection();
-  const firstWorker = new ScriptedModel([inspection.call, new AIMessage('Repository inspection evidence.')]);
+  const firstReply = 'Repository inspection evidence.';
+  const firstWorker = new ScriptedModel([inspection.call, new AIMessage(firstReply)]);
   const adjustedGoal = 'Check the repository against the compatibility requirements.';
   const supplement = 'The deployment target uses Node 24. Verify compatibility with that version.';
   const firstSupervisor = new ScriptedModel([
@@ -360,7 +373,8 @@ async function verifyContinuedPlan(changed?: 'workdir' | 'authorization' | 'thre
     [call('review_current', { completed: true, reason: 'Verification passed.' }, 'accept-next-run'),
       new AIMessage('Done.')],
   ]);
-  const executor = new ScriptedModel([new AIMessage('Fresh verification passed.')]);
+  const secondReply = 'Fresh verification passed.';
+  const executor = new ScriptedModel([new AIMessage(secondReply)]);
   const resumedRegistry = changed === 'authorization'
     ? privateInspection([], ReviewPolicies.required({ authorization: AuthorizationPolicies.exact() })).registry
     : inspection.registry;
@@ -415,6 +429,23 @@ async function verifyContinuedPlan(changed?: 'workdir' | 'authorization' | 'thre
   const resumedExchange = assertInspectionHistory(executor.inputs[0], inspection, changed === undefined);
   if (changed === undefined) {
     assert.deepEqual(resumedExchange.map(message => message.id), originalExchange.map(message => message.id));
+    const { thread_id } = options.configurable;
+    const original = await workerCheckpoint(config.checkpoint, thread_id, firstReply);
+    const continued = await workerCheckpoint(config.checkpoint, thread_id, secondReply);
+    const [initial, retry] = readCapabilityExecutions(second.messages);
+    assert.deepEqual(before, { lane: 'capability:general', runId: first.runId, delegationId: initial.execution.delegationId });
+    assert.deepEqual(after, { lane: 'capability:general', runId: second.runId, delegationId: retry.execution.delegationId });
+    const privateTranscript = (messages: BaseMessage[]) => {
+      assertInspectionHistory(messages, inspection, true);
+      assert.ok(messages.some(message => HumanMessage.isInstance(message) && message.text === task.objective));
+      assert.ok(messages.some(isDelegationBriefingMessage));
+      // Root inputs and briefings must stay outside the private transcript.
+      return messages.filter(message => isCapabilityMessageLane(getAgentMessageLane(message)))
+        .map(message => ({ id: message.id, scope: getAgentMessageDelegationScope(message) }));
+    };
+    const expected = [...originalExchange, original.at(-1)!].map(({ id }) => ({ id, scope: before }));
+    assert.deepEqual(privateTranscript(original), expected);
+    assert.deepEqual(privateTranscript(continued), [...expected, { id: continued.at(-1)!.id, scope: after }]);
   }
   for (const messages of [...entry.modelTurns, ...firstSupervisor.modelTurns, ...nextSupervisor.modelTurns, second.messages]) {
     assertInspectionHistory(messages, inspection, false);
@@ -742,6 +773,17 @@ async function verifyReviewedWorkerRetry(retainExchange: boolean) {
   assert.deepEqual(initial.result.deliverables, [deliverable]);
   assert.equal(retried.result.status, 'returned');
   assert.equal(retried.result.delivery?.text, secondOutput);
+  const saved = await workerCheckpoint(graphConfig.checkpoint, options.configurable.thread_id, secondOutput);
+  for (const execution of [initial, retried]) {
+    const { delivery } = execution.result;
+    assert.ok(delivery);
+    const reply = saved.find(message => AIMessage.isInstance(message) && message.text === delivery.text);
+    assert.ok(reply);
+    assert.deepEqual(getAgentMessageDelegationScope(reply), delivery.scope);
+  }
+  const receipts = saved.filter(ToolMessage.isInstance).filter(message => message.name === 'inspect_report');
+  assert.deepEqual(receipts.map(getAgentMessageDelegationScope), retainExchange
+    ? [initial.result.delivery?.scope, retried.result.delivery?.scope] : [retried.result.delivery?.scope]);
   assert.deepEqual(retried.result.deliverables ?? [], []);
   assert.equal(result.runSupervisorState.plan[0].status, 'completed');
   assert.deepEqual(readReplyDeliverables(result.messages.at(-1)), []);

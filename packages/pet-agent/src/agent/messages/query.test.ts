@@ -97,6 +97,40 @@ test('query rejects a capability lane message with an incomplete scope', () => {
   );
 });
 
+test('Worker history selects scoped messages from its own lane across delegations and runs', () => {
+  const first = setAgentMessageDelegationScope(new AIMessage({ id: 'first', content: 'work' }), scope);
+  const retry = setAgentMessageDelegationScope(new AIMessage({ id: 'retry', content: 'retry' }),
+    { ...scope, delegationId: 'delegation-2' });
+  const resumed = setAgentMessageDelegationScope(new HumanMessage({ id: 'resumed', content: 'attachment' }),
+    { ...scope, runId: 'run-2', delegationId: 'delegation-3' });
+  const otherScope = { ...scope, lane: 'capability:other' as const };
+  const other = setAgentMessageDelegationScope(new AIMessage({ id: 'other', content: 'other' }), otherScope);
+  const briefing = setAgentMessageMetadata(new HumanMessage({ id: 'briefing', content: 'task' }),
+    { runId: scope.runId, delegationId: scope.delegationId });
+  const query = queryAgentMessages([first, briefing, other, retry, resumed]);
+  const worker = query.workerHistory(scope.lane);
+  const selection = worker.workerHistory(scope.lane).select();
+  assert.deepEqual(selection.messages, [first, retry, resumed]);
+  assert.deepEqual(selection.diagnostics.excluded, [
+    { messageId: 'briefing', reason: 'main_not_selected' },
+    { messageId: 'other', reason: 'scope_mismatch' },
+  ]);
+  assert.deepEqual(worker.delegation(otherScope).select().messages, [first, other, retry, resumed]);
+  assert.deepEqual(query.delegation(scope).select().messages, [first]);
+  assert.deepEqual(query.main().select().messages, [briefing]);
+  assert.deepEqual(query.select().messages, []);
+});
+
+test('Worker history requires a named lane and complete ownership on that lane', () => {
+  assert.throws(() => queryAgentMessages([]).workerHistory('capability:'), /capability lane/);
+  for (const missing of ['runId', 'delegationId']) {
+    const invalid = setAgentMessageMetadata(new AIMessage('private'), { ...scope, [missing]: ' ' });
+    const query = queryAgentMessages([invalid]);
+    assert.throws(() => query.workerHistory(scope.lane).select(), /complete scope/);
+    assert.deepEqual(query.main().select().messages, []);
+  }
+});
+
 test('Supervisor working history is run-scoped without changing main or Capability ownership', () => {
   const main = new HumanMessage({ id: 'user', content: 'request' });
   const control = setAgentMessageMetadata(new AIMessage({ id: 'control', content: '',
@@ -112,6 +146,7 @@ test('Supervisor working history is run-scoped without changing main or Capabili
   const canonical = [main, control, confirmation, privateMessage, nextRun];
   const query = queryAgentMessages(canonical);
   assert.deepEqual(query.main().select().messages, [main]);
+  assert.deepEqual(query.workerHistory(scope.lane).select().messages, [privateMessage]);
   assert.deepEqual(query.main().delegation(scope).select().messages, [main, privateMessage]);
   assert.deepEqual(query.main().supervisor('run-1').select().messages, [main, control, confirmation]);
   assert.deepEqual(query.main().supervisor('run-2').select().messages, [main, nextRun]);
@@ -136,6 +171,7 @@ test('Entry lane stays out of main and Supervisor work regardless of record posi
   }), routing);
   const canonical = [call, user, receipt];
   const query = queryAgentMessages(canonical);
+  assert.deepEqual(query.workerHistory(scope.lane).select().messages, []);
   assert.deepEqual(query.main().supervisor('run-1').select().messages, [user]);
   const main = query.main();
   const entry = main.entryRouting().entryRouting().select();

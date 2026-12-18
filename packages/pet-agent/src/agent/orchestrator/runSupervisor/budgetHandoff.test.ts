@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { defineInstructionDocument } from '../../../types/capability';
 import { defineToolkit } from '../../../types/toolkit';
 import { SUBAGENT_BUDGET_HANDOFF_EVENT } from '../../../subagent/createSubagent';
+import { getAgentMessageDelegationScope } from '../../messages';
 import { readCapabilityExecutionRecord, readCapabilityExecutions } from '../executionMessages';
 import { compileAgentRegistry } from '../registry';
 import { createOrchestratorGraph } from '../runtime/graph';
@@ -280,6 +281,8 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   const noticeCall = executor.inputs[1][noticeIndex - 1] as AIMessage;
   assert.ok(AIMessage.isInstance(noticeCall));
   assert.equal(noticeCall.tool_calls?.[0].id, notice.tool_call_id);
+  assert.deepEqual(getAgentMessageDelegationScope(noticeCall), firstResult[0].result.delivery?.scope);
+  assert.deepEqual(getAgentMessageDelegationScope(notice), firstResult[0].result.delivery?.scope);
   const noticeData = JSON.parse(notice.text);
   assert.equal(noticeData.phase, 'finalize');
   assert.equal(noticeData.reason, 'context_window');

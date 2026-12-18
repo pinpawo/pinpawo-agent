@@ -12,7 +12,7 @@ import type { AgentModels } from '../../../types/agent';
 import { defineInstructionDocument, type CapabilityLifecycle } from '../../../types/capability';
 import { defineToolkit, type AgentToolkit } from '../../../types/toolkit';
 import type { SubagentRunInput, SubagentRuntimeContext } from '../../../types/subagent';
-import { setAgentMessageMetadata } from '../../messages';
+import { getAgentMessageDelegationScope, queryAgentMessages, setAgentMessageMetadata } from '../../messages';
 import { isDelegationBriefingMessage } from '../delegation/briefing';
 
 import { compileAgentRegistry } from '../registry';
@@ -469,6 +469,24 @@ test('executor forwards invocation usage without reconstructing a transcript', a
   const result = await execute(input(), hostContext());
   assert.deepEqual(result.tokenUsage, tokenUsage);
   assert.equal('messages' in result, false);
+});
+
+test('Worker owns framework tool errors without tagging Root or the briefing', async () => {
+  const request = input('retry', [staticToolkit()], { finalize: result => {
+    const scope = messageScope(request);
+    const selected = queryAgentMessages(result.messages).delegation(scope).select().messages;
+    assert.deepEqual(selected.map(message => message.type), ['ai', 'tool', 'ai']);
+    const [call, receipt] = selected;
+    assert.ok(AIMessage.isInstance(call) && ToolMessage.isInstance(receipt));
+    assert.equal(receipt.tool_call_id, call.tool_calls?.[0].id);
+    assert.equal(receipt.status, 'error');
+    const external = result.messages.filter(message => !getAgentMessageDelegationScope(message));
+    assert.deepEqual(external.map(message => message.id), ['user', 'briefing:retry']);
+  } });
+  const execute = createCapabilityExecutor({ models: { act: new FakeToolCallingModel({ toolCalls: [
+    [{ id: 'invalid', name: 'missing_check', args: {} }], [],
+  ] }) } });
+  await executeInTestSession(execute, request);
 });
 
 for (const modelInputModalities of [undefined, ['text', 'image', 'file'] as const]) {

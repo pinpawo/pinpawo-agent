@@ -118,7 +118,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       operations: collectToolkitOperations(usedResolvedToolkitExecution.toolkits),
       messages,
       continuation: {
-        delegationId: scope.delegationId,
+        scope,
         modelHistory,
         briefing,
         readDeliverableUris: state => [...readDeliverables(state).keys()],

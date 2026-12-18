@@ -158,7 +158,7 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     systemPrompt,
     contextSchema: subagentRuntimeContextSchema,
     ...(continuation && { checkpointer: true as const }),
-    ...(input.stateSchema ? { stateSchema: input.stateSchema } : {}),
+    stateSchema: continuation?.stateSchema ?? input.stateSchema,
     ...(middleware.length > 0 ? { middleware } : {}),
   });
 

@@ -214,11 +214,16 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
     call('submit_work', { source: 'independent', ...independentWork }, 'submit-once'),
     call('delegate_capability', { briefing: independentBriefing }, 'delegate-once'),
   ];
-  // Keep the first settled execution outside the compactor's recent suffix.
-  const discovery = Array.from({ length: 3 }, (_, i) => call('capability_details', { names: ['report'] }, `details-${i}`));
+  // Four checks and the second publication fill the ten-message main suffix.
+  // Private Supervisor calls do not count towards it.
+  const checks = Array.from({ length: 4 }, (_, i) => `check-${i}`);
+  const inspections = checks.flatMap(id => [
+    call('submit_work', { source: 'independent', capability: 'report', objective: 'Check the publication.' }, `submit-${id}`),
+    call('delegate_capability', {}, id),
+  ]);
   const sources = first === 'plan' ? ['plan', 'once'] : ['once', 'plan'];
   const supervisor = new ScriptedModel([
-    ...(first === 'plan' ? [...plan, ...discovery, ...once] : [...once, ...discovery, ...plan]),
+    ...(first === 'plan' ? plan : once), ...inspections, ...(first === 'plan' ? once : plan),
     new AIMessage({ content: 'Both files are ready.',
       additional_kwargs: { deliverables: [{ uri: 'artifact://invented/reference' }] } }),
   ]);
@@ -232,12 +237,15 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
         input_tokens: 1_200, output_tokens: 10, total_tokens: 1_210,
       } }),
       new AIMessage(fileContents[fileName]),
+      ...(index === 0 ? checks.map(() => new AIMessage('Publication checked.')) : []),
     ];
   }));
   const graphConfig = {
     models: {
       act: supervisor, subagent: capability,
-      answer: new ScriptedModel([call('plan_request', { goal: request }, 'entry-plan')]),
+      answer: new ScriptedModel([first === 'plan'
+        ? call('plan_request', { goal: request }, 'entry-plan')
+        : call('delegate_once', { objective: request }, 'entry-once')]),
       observe: new ScriptedModel([new AIMessage('Earlier publication context.')]),
     },
     checkpoint: new MemorySaver(),
@@ -255,6 +263,7 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
   const state = (await createOrchestratorGraph(graphConfig).getState({ configurable: {
     thread_id: threadId, registry,
   } })).values as OrchestratorStateType;
+  assert.equal(state.runEntryWork, first);
   assert.ok(state.messages.some(isContextCompactionMessage));
   const files = await readFiles();
   const expected = first === 'plan' ? files : [...files].reverse();
@@ -262,7 +271,9 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
   assert.ok(completion);
   assert.deepEqual(completion.deliverables, expected);
   assert.deepEqual(readReplyDeliverables(state.messages.at(-1)), expected);
-  assert.deepEqual(readCapabilityExecutions(state.messages).map(({ call, metadata, execution, result }) =>
+  const executions = readCapabilityExecutions(state.messages);
+  assert.deepEqual(executions.map(record => record.call.id), [`delegate-${sources[0]}`, ...checks, `delegate-${sources[1]}`]);
+  assert.deepEqual(executions.filter(record => record.result.deliverables?.length).map(({ call, metadata, execution, result }) =>
     [call.id, call.args, metadata.runId, execution.briefing, result.deliverables]), sources.map((source, index) =>
     [`delegate-${source}`, source === 'once' ? { briefing: independentBriefing } : {}, state.runId,
       source === 'once' ? independentBriefing : '', [expected[index]]]));

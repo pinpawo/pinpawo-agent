@@ -4,22 +4,22 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { budgetHandoffDataset } from './datasets/budget-handoff.ts';
-import { evaluateBudgetHandoffInvariants, runBudgetHandoffCase } from './budget-handoff-evaluation.ts';
+import { evaluateBudgetHandoffInvariants, runBudgetHandoffCase, type OnceFixture } from './budget-handoff-evaluation.ts';
 import { evaluateModelCallExhaustionInvariants, runModelCallExhaustionCase } from './model-call-exhaustion-evaluation.ts';
 import { evaluatePromptGoal } from './prompt-goal-evaluator.ts';
 import { createPromptEvalUsageCollector } from './prompt-eval-usage.ts';
 import { createDecisionEvalModel } from './scripts/decision-eval-model.ts';
 import { buildDelegateOnceHistory } from './delegate-once-history.ts';
-import type { OnceToolsTrial } from './once-tools-comparison.ts';
 
 process.env.LANGCHAIN_TRACING_V2 = 'false';
 process.env.LANGSMITH_TRACING = 'false';
 
-const compareOnce = process.argv.includes('--compare-once');
-// The manual model-call exhaustion fixture has no Supervisor to compare.
-const available = budgetHandoffDataset.cases.filter(item => !compareOnce || item.input.scenario !== 'model-call-exhausted');
-if (process.argv.includes('--list')) {
+const { values: { once, list } } = parseArgs({ options: { once: { type: 'boolean' }, list: { type: 'boolean' } } });
+// The manual model-call exhaustion fixture has no Entry or Supervisor.
+const available = budgetHandoffDataset.cases.filter(item => !once || item.input.scenario !== 'model-call-exhausted');
+if (list) {
   console.log(JSON.stringify(available.map(item => ({ id: item.id, name: item.name })), null, 2));
 } else {
   const repeats = Number(process.env.BUDGET_HANDOFF_EVAL_REPEATS ?? process.env.PROMPT_EVAL_REPEATS ?? 3);
@@ -40,19 +40,19 @@ if (process.argv.includes('--list')) {
   const repositoryRoot = fileURLToPath(new URL('../../../', import.meta.url));
   const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repositoryRoot, encoding: 'utf8' }).trim();
   const harnessFiles = ['budget-handoff-evaluation.ts', 'model-call-exhaustion-evaluation.ts', 'budget-handoff.eval.ts',
-    'datasets/budget-handoff.ts', 'once-tools-comparison.ts', 'delegate-once-history.ts'];
+    'datasets/budget-handoff.ts', 'delegate-once-history.ts'];
   const harnessHash = createHash('sha256');
   for (const name of harnessFiles) harnessHash.update(name).update(readFileSync(new URL(name, import.meta.url)));
   const outputDir = resolve(process.env.BUDGET_HANDOFF_EVAL_OUTPUT_DIR
     ?? `.eval-results/budget-handoff-${new Date().toISOString().replace(/[:.]/g, '-')}`);
   mkdirSync(outputDir, { recursive: true });
   const report = {
-    reportVersion: 4, kind: 'budget-handoff', createdAt: new Date().toISOString(), revision,
+    reportVersion: 5, kind: 'budget-handoff', createdAt: new Date().toISOString(), revision,
     harnessHash: harnessHash.digest('hex'), datasetHash: createHash('sha256').update(JSON.stringify(cases)).digest('hex'),
     subject: subject.metadata, judge: judge.metadata,
     settings: { repeats, cases: cases.map(item => item.name), timeoutMs: 240_000,
       contextWatermarkRatio: 0.85,
-      ...(compareOnce && { comparison: 'Fixed delegate_once, paired ticket and history, live Supervisor and Worker. A uses production tools. B omits the Supervisor-only binding hint. Both start with empty and parked plans.' }),
+      ...(once && { entry: 'Fixed delegate_once. Production Supervisor and Worker run with the same ticket in separate empty and parked histories.' }),
       acceptance: 'Require grounded results, actual tool effects, budget safety and consistent state. Work source, tool order, delegation counts and plan creation are diagnostic.',
       boundary: 'Context cases use the production Orchestrator graph with a scaled 16000-token child window and zero generation reserve. The model-call exhaustion case uses production createSubagent with a scaled two-call limit and controlled afterModel re-entry, then a manually driven fresh invocation; it does not exercise Supervisor scheduling. These are not provider-native million-token or default 100-call pressure tests. Evidence tools are synthetic; model decisions are real.' },
     results: [] as Array<Record<string, unknown>>,
@@ -62,8 +62,8 @@ if (process.argv.includes('--list')) {
   console.log(JSON.stringify({ event: 'start', subject: subject.metadata.profileId, judge: judge.metadata.profileId, repeats,
     cases: cases.map(item => item.name), report: join(outputDir, 'report.json') }));
   let failed = false;
-  const evaluate = async (testCase: typeof cases[number], repeat: number, trial?: OnceToolsTrial) => {
-    const comparison = trial ? { arm: trial.arm, history: trial.parked ? 'parked' : 'empty' } : {};
+  const evaluate = async (testCase: typeof cases[number], repeat: number, fixture?: OnceFixture) => {
+    const comparison = fixture ? { history: fixture.parked ? 'parked' : 'empty' } : {};
     const started = Date.now();
     console.log(JSON.stringify({ event: 'case.start', case: testCase.name, repeat, ...comparison }));
     try {
@@ -75,7 +75,7 @@ if (process.argv.includes('--list')) {
             attemptCount: executed.observation.attempts.length,
             contract: 'Real-model production createSubagent budget exhaustion with synthetic evidence tools and eval-only afterModel re-entry requesting one call beyond a two-call limit. A manually driven fresh invocation receives only the valid handoff. This case does not test Supervisor scheduling.' };
         }
-        const executed = await runBudgetHandoffCase({ input: testCase.input, model: subject.model, trial });
+        const executed = await runBudgetHandoffCase({ input: testCase.input, model: subject.model, once: fixture });
         return { ...executed, invariants: evaluateBudgetHandoffInvariants(executed.observation, testCase.expected),
           briefingEvidence: executed.diagnostics.delegationBriefings,
           attemptCount: executed.observation.executions.length,
@@ -107,7 +107,7 @@ if (process.argv.includes('--list')) {
         usage: { subject: executed.usage, judge: evaluatorUsage.read() } };
       report.results.push(row);
       failed ||= !passed;
-      const suffix = trial ? `-${comparison.history}-${trial.arm}` : '';
+      const suffix = comparison.history ? `-${comparison.history}` : '';
       writeFileSync(join(outputDir, `${testCase.name}-${repeat}${suffix}.json`), `${JSON.stringify(row, null, 2)}\n`);
       save();
       console.log(JSON.stringify({ event: 'case.end', case: testCase.name, repeat, ...comparison, status,
@@ -120,18 +120,15 @@ if (process.argv.includes('--list')) {
       console.log(JSON.stringify({ event: 'case.end', ...row }));
     }
   };
-  const parked = compareOnce ? await buildDelegateOnceHistory('plan') : undefined;
+  const parked = once ? await buildDelegateOnceHistory('plan') : undefined;
   for (const testCase of cases) {
     for (let repeat = 1; repeat <= repeats; repeat++) {
-      if (!compareOnce) {
+      if (!parked) {
         await evaluate(testCase, repeat);
         continue;
       }
-      for (const history of [undefined, parked]) {
-        const ticket = `ticket-${randomUUID()}`;
-        const arms: OnceToolsTrial['arm'][] = repeat % 2 ? ['A', 'B'] : ['B', 'A'];
-        await Promise.all(arms.map(arm => evaluate(testCase, repeat, { arm, ticket, parked: history })));
-      }
+      const ticket = `ticket-${randomUUID()}`;
+      await Promise.all([evaluate(testCase, repeat, { ticket }), evaluate(testCase, repeat, { ticket, parked })]);
     }
   }
   console.log(JSON.stringify({ event: 'complete', passed: report.results.filter(row => row.passed).length,

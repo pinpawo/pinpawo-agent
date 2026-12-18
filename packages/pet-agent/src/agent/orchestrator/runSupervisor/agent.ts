@@ -62,7 +62,9 @@ export function createRunSupervisorAgent(params: {
         id: `supervisor-context:${input.runId}`,
         content: buildRunSupervisorContextInput(input, disclosedDocuments, routing),
       });
-      const initialPlan = input.work === 'plan' ? input.state : null;
+      // Saved plans stay read-only until Entry adopts them for this run.
+      const initialPlan = input.work === 'plan' && (input.state.runId === null || input.state.runId === input.runId)
+        ? input.state : null;
       const progress = buildWorkProgress({
         plan: initialPlan, messages: selected, runId: input.runId,
       });
@@ -73,16 +75,15 @@ export function createRunSupervisorAgent(params: {
         content: renderWorkProgress(progress),
       }));
       let firstModelRequest = true;
-      const explicitOnce = input.entryWork === 'once';
       const agent = createAgent({
         name: 'runSupervisor',
         model: params.model,
         tools: [
           createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames }),
-          ...(explicitOnce
-            ? input.mode === 'entry' ? [createSubmitWorkTool(context, true), createDelegateCapabilityTool(input, agentMessages.length)] : []
-            : [createSubmitWorkTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context),
-              createDelegateCapabilityTool(input, agentMessages.length)]),
+          createSubmitWorkTool(context),
+          createReviewCurrentTool(context),
+          createAdjustPlanTool(context),
+          createDelegateCapabilityTool(input, agentMessages.length),
         ],
         systemPrompt: buildRunSupervisorAgentSystemPrompt(input.mode === 'boundary' && Boolean(progress?.current?.delivery)),
         middleware: [

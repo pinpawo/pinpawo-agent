@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { Command, MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
@@ -206,9 +206,14 @@ test('Entry delegates one independent lookup and resumes the same parked plan it
     } };
   } } as unknown as AgentModels['act'];
   let entryIndex = 0;
+  const tasks = [{ capability: 'general', objective: inspection }];
   const model = new Scripted([
+    call('replace-parked', 'submit_work', { source: 'plan', tasks }),
+    call('adjust-parked', 'adjust_plan', { tasks, currentTask: 'replace', reason: 'Inspect the branch.' }),
     call('once-submit', 'submit_work', { source: 'independent', capability: 'general', objective: inspection }),
     call('once-delegate', 'delegate_capability', {}),
+    call('review-parked', 'review_current', { completed: false, reason: 'Proofreading is still pending.' }),
+    call('dispatch-parked', 'delegate_capability', {}),
     new AIMessage(workerOutputs[1]),
   ], names => observedTools.push(names));
   const once = createRunSupervisorAgent({ model });
@@ -234,7 +239,6 @@ test('Entry delegates one independent lookup and resumes the same parked plan it
     models: { act: model, answer: entry, subagent: new Scripted(workerOutputs.map(text => new AIMessage(text))) },
     checkpoint: new MemorySaver(),
     runSupervisorRunner: { invoke: (input, config) => {
-      assert.equal(input.entryWork, input.work, 'each fresh turn hands off its execution mode');
       if (input.work === 'plan') return plan.invoke(input, config);
       oncePhases.push(input.mode);
       assert.equal(input.userRequest, inspection);
@@ -247,15 +251,18 @@ test('Entry delegates one independent lookup and resumes the same parked plan it
   assert.deepEqual(first.runSupervisorState.plan.map(item => item.status), ['completed', 'pending']);
   const parkedPlan = structuredClone(first.runSupervisorState);
   const second = await turn('First check the current branch. Continue the report later.');
+  assert.equal(second.runEntryWork, 'once');
   assert.deepEqual(oncePhases, ['entry', 'boundary']);
   assert.ok(observedTools.length >= 2);
-  for (const tools of observedTools.slice(0, -1)) {
-    assert.deepEqual(tools, ['capability_details', 'submit_work', 'delegate_capability']);
+  for (const tools of observedTools) {
+    assert.deepEqual(tools.sort(), ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_work']);
   }
-  assert.deepEqual(observedTools.at(-1), ['capability_details']);
+  assert.deepEqual(second.messages.filter(ToolMessage.isInstance).filter(message => message.status === 'error')
+    .map(message => message.tool_call_id), ['replace-parked', 'adjust-parked', 'review-parked', 'dispatch-parked']);
   assert.deepEqual(second.runSupervisorState, parkedPlan);
   assert.equal(second.messages.at(-1)?.text, workerOutputs[1]);
   const resumed = await turn('Continue proofreading the report.');
+  assert.equal(resumed.runEntryWork, 'plan');
   assert.deepEqual(resumed.runSupervisorState.plan.map(item => item.id), parkedPlan.plan.map(item => item.id));
   assert.deepEqual(resumed.runSupervisorState.plan.map(item => item.status), ['completed', 'completed']);
   const records = readCapabilityExecutions(resumed.messages);

@@ -1929,7 +1929,7 @@ test('an independent Supervisor step limit does not promise a saved plan', async
       toolCalls: [{ id: `details-${index}`, name: RUN_SUPERVISOR_CAPABILITY_DETAILS_TOOL_NAME, args: { names: ['general'] } }],
     })));
     const result = await createProductionSupervisor({ model }).invoke({
-      ...supervisorInput(catalog), mode, work: 'once', entryWork: 'once',
+      ...supervisorInput(catalog), mode, work: 'once',
     }, { recursionLimit: ORCHESTRATOR_RECURSION_LIMIT });
     assert.equal(result.work, 'once');
     assert.equal(supervisorReply(result), '本轮独立任务达到决策步数上限，已结束。');

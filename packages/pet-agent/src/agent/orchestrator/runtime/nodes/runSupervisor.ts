@@ -22,10 +22,13 @@ export function createRunSupervisorNode(
   });
   return async (root: OrchestratorStateType, runnableConfig?: RunnableConfig) => {
     const independentReceipt = currentIndependentReceipt(root.messages, root.runId);
+    // A plan created or adopted this run stays active across independent detours.
+    const ownsPlan = root.runSupervisorState.runId === root.runId;
+    const work = ownsPlan ? 'plan' : independentReceipt ? 'once' : root.runEntryWork;
     const budgetReached = runIterationBudgetReached(root, runnableConfig);
     if (!independentReceipt && budgetReached) return new Command({
       update: { messages: [setAgentMessageMetadata(stampAgentMessageCreatedAt(withReplyDeliverables(new AIMessage(
-        root.runEntryWork === 'once'
+        work === 'once'
           ? '本轮独立任务达到执行步数上限，已结束。'
           : '主流程循环已达到上限，任务尚未验收完成。你可以继续当前任务。',
       ), root.messages, root.runSupervisorState, root.runId, { includeIndependent: true })), { runId: root.runId })], runTerminalError: null },
@@ -35,8 +38,8 @@ export function createRunSupervisorNode(
       registry: getInvokeRegistry(runnableConfig),
       allowedCapabilityNames: getInvokeOptions(runnableConfig).allowedCapabilityNames,
     });
-    const input = buildRunSupervisorInput({ root, catalog, work: independentReceipt || root.runEntryWork === 'once' ? 'once' : 'plan',
-      ...(independentReceipt && { mode: 'boundary' }),
+    const input = buildRunSupervisorInput({ root, catalog, work,
+      mode: ownsPlan || independentReceipt ? 'boundary' : 'entry',
       capabilityDisclosure: resolveCapabilityDisclosureState({ current: root.runCapabilityDisclosure, catalog }),
       hint: getAgentRuntimeContext(runnableConfig).hint,
     });

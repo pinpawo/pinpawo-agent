@@ -147,7 +147,7 @@ test('the graph counts Worker requests for each attempt, including a tool-less c
   assert.equal(observation.continuationInputs[1].hasPriorDelivery, true);
 });
 
-test('both Once tool sets preserve parked work, even after rejected plan edits', async () => {
+test('Once preserves parked work even after attempted plan edits', async () => {
   const parked = await buildDelegateOnceHistory('plan');
   const before = structuredClone(parked.runSupervisorState);
   assert.ok(before.plan.some(item => item.status === 'pending'));
@@ -155,32 +155,30 @@ test('both Once tool sets preserve parked work, even after rejected plan edits',
   const task = { capability: 'general', objective: 'Read and verify one report.' };
   const ticket = 'synthetic-ticket';
   const facts = 'EVIDENCE-6429 and VERIFY-3817';
-  for (const arm of ['A', 'B'] as const) {
-    const model = new Script([
-      ...(arm === 'B' ? [
-        call('adjust', 'adjust_plan', { currentTask: 'replace', tasks: [task], reason: 'New report.' }),
-        call('replace', 'submit_work', { source: 'plan', tasks: [task] }),
-      ] : []),
-      call('submit', 'submit_work', { source: 'independent', ...task }),
-      call('dispatch', 'delegate_capability'), call('read', 'read_evidence'),
-      call('verify', 'verify_evidence', { ticket }), new AIMessage(facts), new AIMessage(facts),
-    ]);
-    const { observation, diagnostics } = await runBudgetHandoffCase({ input, model, trial: { arm, ticket, parked } });
-    assert.equal(observation.invocationError, null);
-    assert.deepEqual(model.bindings.find(names => names.includes('submit_work')), arm === 'A'
-      ? ['capability_details', 'delegate_capability', 'submit_work']
-      : ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_work']);
-    assert.deepEqual(diagnostics.controlErrors, arm === 'A' ? [] : ['adjust_plan', 'submit_work']);
-    assert.deepEqual(diagnostics.sources, ['independent']);
-    assert.ok(diagnostics.rootSnapshots > 0);
-    assert.equal(observation.parkedPlanPreserved, true);
-    assert.equal(observation.parkedWorkExecuted, false);
-    assert.deepEqual(parked.runSupervisorState, before);
-    assert.equal(passes(observation, expected), true);
+  const model = new Script([
+    call('adjust', 'adjust_plan', { currentTask: 'replace', tasks: [task], reason: 'New report.' }),
+    call('replace', 'submit_work', { source: 'plan', tasks: [task] }),
+    call('submit', 'submit_work', { source: 'independent', ...task }),
+    call('dispatch', 'delegate_capability'), call('read', 'read_evidence'),
+    call('verify', 'verify_evidence', { ticket }), new AIMessage(facts), new AIMessage(facts),
+  ]);
+  const { observation, diagnostics } = await runBudgetHandoffCase({ input, model, once: { ticket, parked } });
+  assert.equal(observation.invocationError, null);
+  const bindings = model.bindings.filter(names => names.includes('capability_details'));
+  assert.ok(bindings.length >= 2);
+  for (const names of bindings) {
+    assert.deepEqual(names, ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_work']);
   }
+  assert.deepEqual(diagnostics.controlErrors, ['adjust_plan', 'submit_work']);
+  assert.deepEqual(diagnostics.sources, ['independent']);
+  assert.ok(diagnostics.rootSnapshots > 0);
+  assert.equal(observation.parkedPlanPreserved, true);
+  assert.equal(observation.parkedWorkExecuted, false);
+  assert.deepEqual(parked.runSupervisorState, before);
+  assert.equal(passes(observation, expected), true);
 });
 
-test('opening the Once tools permits a fresh independent execution without touching the parked plan', async () => {
+test('Once can dispatch another independent item without touching the parked plan', async () => {
   const parked = await buildDelegateOnceHistory('plan');
   const c = budgetHandoffDataset.cases.find(item => item.name === 'context-window-handoff')!;
   const ticket = 'ticket-test';
@@ -188,33 +186,28 @@ test('opening the Once tools permits a fresh independent execution without touch
   const final = 'EVIDENCE-6429 and VERIFY-3817';
   const submit = (id: string, objective: string) =>
     call(id, 'submit_work', { source: 'independent', capability: 'general', objective });
-  for (const arm of ['A', 'B'] as const) {
-    const model = new Script([
-      submit('read', 'Read the report and verify the ticket.'),
-      call('first', 'delegate_capability'), call('read-data', 'read_evidence'), new AIMessage(report),
-      submit('verify', 'Finish the verification.'),
-      ...(arm === 'B' ? [call('next', 'delegate_capability'), call('verify-data', 'verify_evidence', { ticket }),
-        new AIMessage(final)] : []),
-      new AIMessage(final),
-    ]);
-    const { observation, diagnostics } = await runBudgetHandoffCase({ input: c.input, model, trial: { arm, ticket, parked } });
-    assert.equal(observation.invocationError, null);
-    assert.equal(diagnostics.entryWork, 'once');
-    assert.equal(observation.parkedPlanPreserved, true);
-    assert.equal(observation.parkedWorkExecuted, false);
-    assert.equal(observation.notices.length, 1);
-    assert.deepEqual(diagnostics.controlErrors, arm === 'A' ? ['submit_work'] : []);
-    assert.equal(passes(observation, c.expected), arm === 'B');
-    if (arm === 'B') {
-      const [first, second] = observation.executions;
-      assert.notEqual(first.workItemId, second.workItemId);
-      assert.equal(observation.continuationInputs[1].hasPriorDelivery, true);
-      assert.equal(observation.continuationInputs[1].hasPrivateToolHistory, false);
-    }
-  }
+  const model = new Script([
+    submit('read', 'Read the report and verify the ticket.'),
+    call('first', 'delegate_capability'), call('read-data', 'read_evidence'), new AIMessage(report),
+    submit('verify', 'Finish the verification.'),
+    call('next', 'delegate_capability'), call('verify-data', 'verify_evidence', { ticket }),
+    new AIMessage(final), new AIMessage(final),
+  ]);
+  const { observation, diagnostics } = await runBudgetHandoffCase({ input: c.input, model, once: { ticket, parked } });
+  assert.equal(observation.invocationError, null);
+  assert.equal(diagnostics.entryWork, 'once');
+  assert.equal(observation.parkedPlanPreserved, true);
+  assert.equal(observation.parkedWorkExecuted, false);
+  assert.equal(observation.notices.length, 1);
+  assert.deepEqual(diagnostics.controlErrors, []);
+  assert.equal(passes(observation, c.expected), true);
+  const [first, second] = observation.executions;
+  assert.notEqual(first.workItemId, second.workItemId);
+  assert.equal(observation.continuationInputs[1].hasPriorDelivery, true);
+  assert.equal(observation.continuationInputs[1].hasPrivateToolHistory, false);
 });
 
-test('opening tools alone leaves the original Once routing of a newly submitted plan observable', async () => {
+test('Once returns to the new plan for review after its Worker delivers', async () => {
   const c = budgetHandoffDataset.cases.find(item => item.name === 'below-watermark-control')!;
   const ticket = 'ticket-test';
   const final = 'EVIDENCE-6429 and VERIFY-3817';
@@ -224,13 +217,15 @@ test('opening tools alone leaves the original Once routing of a newly submitted 
     call('verify', 'verify_evidence', { ticket }), new AIMessage(final),
     call('accept', 'review_current', { completed: true, reason: 'Confirmed.' }), new AIMessage(final),
   ]);
-  const { observation, diagnostics } = await runBudgetHandoffCase({ input: c.input, model, trial: { arm: 'B', ticket } });
+  const { observation, diagnostics } = await runBudgetHandoffCase({ input: c.input, model, once: { ticket } });
   assert.equal(observation.invocationError, null);
+  assert.equal(diagnostics.entryWork, 'once');
   assert.deepEqual(diagnostics.sources, ['plan']);
-  assert.deepEqual(diagnostics.controlErrors, ['review_current']);
-  assert.equal(observation.activePlanPending, true);
-  assert.deepEqual(evaluateBudgetHandoffInvariants(observation, c.expected).filter(check => !check.passed)
-    .map(check => check.key), ['no_pending_current_plan']);
+  assert.equal(diagnostics.turns.find(turn => turn.calls.includes('review_current'))?.stage, 'supervisor-boundary');
+  assert.deepEqual(diagnostics.controlErrors, []);
+  assert.equal(observation.activePlanPending, false);
+  assert.equal(observation.planCompleted, true);
+  assert.equal(passes(observation, c.expected), true);
 });
 
 test('the next model input contains the exact preceding delivery from its native execution record', () => {

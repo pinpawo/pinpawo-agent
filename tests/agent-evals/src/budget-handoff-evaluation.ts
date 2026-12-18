@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
+import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { MemorySaver } from '@langchain/langgraph';
@@ -22,7 +23,7 @@ import type { AgentModels } from '../../../packages/pet-agent/src/types/agent.ts
 import { readSubagentGuardStopReason } from '../../../packages/pet-agent/src/subagent/guardStop.ts';
 import { createPromptEvalUsageCollector, readLlmResultTokenUsage } from './prompt-eval-usage.ts';
 import type { BudgetHandoffInput, BudgetHandoffExpected } from './datasets/budget-handoff.ts';
-import { OnceEntry, openOnceTools, type OnceToolsTrial } from './once-tools-comparison.ts';
+import type { buildDelegateOnceHistory } from './delegate-once-history.ts';
 import { createStudioPetModelObserver } from './studio-pet-model-observer.ts';
 
 export type BudgetHandoffObservation = {
@@ -161,19 +162,35 @@ export function readCheckpointGuardStops(messages: BaseMessage[], toolResultDele
   });
 }
 
-/** Live orchestration with synthetic evidence. The paired trial fixes only the Entry decision. */
+export type OnceFixture = {
+  ticket: string;
+  parked?: Awaited<ReturnType<typeof buildDelegateOnceHistory>>;
+};
+
+/** Seed only the Entry decision. Root validates it and invokes the production Supervisor. */
+class OnceEntry extends BaseChatModel {
+  constructor(private readonly objective: string) { super({}); }
+  _llmType() { return 'budget-once-entry'; }
+  bindTools() { return this; }
+  async _generate() {
+    const message = new AIMessage({ content: '', additional_kwargs: { reasoning_content: '' },
+      tool_calls: [{ id: 'eval-once', name: 'delegate_once', args: { objective: this.objective } }] });
+    return { generations: [{ message, text: '' }] };
+  }
+}
+
 export async function runBudgetHandoffCase(params: {
   input: BudgetHandoffInput;
   model: AgentModels['act'];
   timeoutMs?: number;
-  trial?: OnceToolsTrial;
+  once?: OnceFixture;
 }) {
-  const { input, model, trial } = params;
-  const parked = trial?.parked?.runSupervisorState;
+  const { input, model, once } = params;
+  const parked = once?.parked?.runSupervisorState;
   const turn = buildOrchestratorRunInput([new HumanMessage(input.userMessage)]);
   const signal = AbortSignal.timeout(params.timeoutMs ?? 240_000);
   const usage = createPromptEvalUsageCollector();
-  const ticket = trial?.ticket ?? `ticket-${randomUUID()}`;
+  const ticket = once?.ticket ?? `ticket-${randomUUID()}`;
   const toolCalls: BudgetHandoffObservation['toolCalls'] = [];
   const modelInputs: ModelInput[] = [];
   const runInputs = new Map<string, ModelInput>();
@@ -250,8 +267,7 @@ export async function runBudgetHandoffCase(params: {
   const checkpoint = new MemorySaver();
   const trace = createStudioPetModelObserver({ petRole: 'general' });
   const graph = createOrchestratorGraph({
-    models: { act: model, answer: trial ? new OnceEntry(input.userMessage) : model, subagent: model }, checkpoint,
-    ...(trial?.arm === 'B' ? { runSupervisorRunner: openOnceTools(model) } : {}),
+    models: { act: model, answer: once ? new OnceEntry(input.userMessage) : model, subagent: model }, checkpoint,
     subagentContextWindowTokens: input.contextWindowTokens,
     subagentGenerationReserveTokens: input.generationReserveTokens,
   });
@@ -263,9 +279,9 @@ export async function runBudgetHandoffCase(params: {
   let invocationError: string | null = null;
   const runtimeEvents: unknown[] = [];
   try {
-    const run = await graph.streamEvents(trial?.parked ? {
-      ...turn, messages: [...trial.parked.messages, ...turn.messages],
-      runSupervisorState: structuredClone(trial.parked.runSupervisorState),
+    const run = await graph.streamEvents(once?.parked ? {
+      ...turn, messages: [...once.parked.messages, ...turn.messages],
+      runSupervisorState: structuredClone(once.parked.runSupervisorState),
     } : turn, { ...config, version: 'v3' });
     for await (const event of run) if (event.method === 'custom') runtimeEvents.push(event.params.data);
     output = await run.output as OrchestratorStateType;

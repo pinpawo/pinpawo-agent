@@ -1161,15 +1161,17 @@ test('Entry retries a failed tool with the same provider call ID using full nati
   assert.equal(supervisor.inputs.length, 2);
 });
 
-test('a rejected delegation at the Once boundary stays private and cannot reopen execution', async () => {
+test('a Once boundary keeps a rejected retry private and can delegate fresh independent work', async () => {
   const entry = new ScriptedModel([call('delegate_once', { objective: task.objective }, 'route')]);
   const supervisor = new ScriptedModel([
     call('submit_work', { source: 'independent', ...task }, 'submit'),
     call('delegate_capability', {}, 'execute'),
-    call('delegate_capability', {}, 'unavailable'),
-    new AIMessage('The fixture could not be inspected.'),
+    call('delegate_capability', {}, 'stale'),
+    call('submit_work', { source: 'independent', ...task }, 'resubmit'),
+    call('delegate_capability', { briefing: 'Retry the unavailable fixture.' }, 'retry'),
+    new AIMessage('The fixture was inspected.'),
   ]);
-  const executor = new ScriptedModel([new AIMessage('The fixture was unavailable.')]);
+  const executor = new ScriptedModel([new AIMessage('The fixture was unavailable.'), new AIMessage('Inspection succeeded.')]);
   const graph = createOrchestratorGraph({
     models: { act: supervisor, answer: entry, subagent: executor }, checkpoint: new MemorySaver(),
   });
@@ -1184,13 +1186,14 @@ test('a rejected delegation at the Once boundary stays private and cannot reopen
   assert.equal(feedback.name, 'delegate_capability');
   assert.equal(feedback.tool_call_id, attempt.tool_calls?.[0].id);
   assert.equal(feedback.status, 'error');
-  assert.ok(feedback.text.includes('capability_details'));
-  assert.equal(executor.inputs.length, 1);
-  assert.deepEqual(readCapabilityExecutions(output.messages).map(record => record.call.id), ['execute']);
+  assert.equal(executor.inputs.length, 2);
+  const executions = readCapabilityExecutions(output.messages);
+  assert.deepEqual(executions.map(record => [record.call.id, record.source]), [['execute', 'independent'], ['retry', 'independent']]);
+  assert.notEqual(executions[0].execution.workItemId, executions[1].execution.workItemId);
   assert.equal(output.runPendingDelegation, null);
   const main = queryAgentMessages(output.messages).main().select().messages;
-  assert.deepEqual(main.filter(ToolMessage.isInstance).map(message => message.tool_call_id), ['execute']);
-  assert.equal(main.at(-1)?.text, 'The fixture could not be inspected.');
+  assert.deepEqual(main.filter(ToolMessage.isInstance).map(message => message.tool_call_id), ['execute', 'retry']);
+  assert.equal(main.at(-1)?.text, 'The fixture was inspected.');
 });
 
 test('accepting the first delivery delegates the original second Plan item once without adjustment', async () => {

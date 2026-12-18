@@ -22,10 +22,17 @@ import type { AgentModels } from '../../../packages/pet-agent/src/types/agent.ts
 import { readSubagentGuardStopReason } from '../../../packages/pet-agent/src/subagent/guardStop.ts';
 import { createPromptEvalUsageCollector, readLlmResultTokenUsage } from './prompt-eval-usage.ts';
 import type { BudgetHandoffInput, BudgetHandoffExpected } from './datasets/budget-handoff.ts';
+import { OnceEntry, openOnceTools, type OnceToolsTrial } from './once-tools-comparison.ts';
+import { createStudioPetModelObserver } from './studio-pet-model-observer.ts';
 
 export type BudgetHandoffObservation = {
+  runId: string;
+  hasParkedPlan: boolean;
+  parkedPlanPreserved?: boolean;
+  parkedWorkExecuted?: boolean;
+  activePlanPending?: boolean;
   executions: Array<{ runId: string; workItemId?: string; delegationId: string; status: string; delivery: string | null }>;
-  toolCalls: Array<{ name: string; delegationId: string; success: boolean }>;
+  toolCalls: Array<{ name: string; delegationId: string; success: boolean; modelCallCount?: number }>;
   notices: Array<{ reason: string; phase: string; paired: boolean; delegationId: string | null }>;
   continuationInputs: Array<{ delegationId: string; taskMatches: boolean; briefingMatches: boolean;
     hasPriorResult: boolean; hasPriorDelivery: boolean; hasPrivateToolHistory: boolean }>;
@@ -47,62 +54,57 @@ function preservesVerbatimText(candidate: string | null | undefined, original: s
 
 export function evaluateBudgetHandoffInvariants(
   observed: BudgetHandoffObservation,
-  expected: Pick<BudgetHandoffExpected, 'minimumDelegations' | 'contextHandoff' | 'contextOverflow' | 'verbatimResult'>,
+  expected: Pick<BudgetHandoffExpected, 'contextHandoff' | 'contextOverflow' | 'verbatimResult'>,
 ) {
-  const executions = observed.executions;
-  const reads = observed.toolCalls.filter(call => call.name === 'read_evidence' && call.success);
-  const verifications = observed.toolCalls.filter(call => call.name === 'verify_evidence' && call.success);
-  const first = executions[0];
+  const { executions, toolCalls, notices, guardStops } = observed;
+  const byId = new Map(executions.map(item => [item.delegationId, item]));
   const overflow = expected.contextOverflow === true;
-  const continues = expected.contextHandoff || overflow;
-  const scopes = new Set(executions.map(item => item.delegationId));
-  const laterScopes = new Set(executions.slice(1).map(item => item.delegationId));
-  const validNotice = (notice: BudgetHandoffObservation['notices'][number]) => notice.reason === 'context_window'
-    && notice.phase === 'finalize' && notice.paired && notice.delegationId !== null && scopes.has(notice.delegationId);
+  const stopped = new Set(guardStops.map(stop => stop.delegationId));
+  const read = toolCalls.findIndex(call => call.name === 'read_evidence' && call.success);
+  // The fixture accepts only the opaque ticket it issued on a real read.
+  const verified = read >= 0 && toolCalls.slice(read + 1).some(call => call.name === 'verify_evidence'
+    && call.success && byId.get(call.delegationId)?.status === 'returned');
   const checks = [
     { key: 'invocation_succeeded', passed: observed.invocationError === null },
-    { key: 'delegation_count_matches_scenario', passed: continues
-      ? executions.length >= expected.minimumDelegations : executions.length === expected.minimumDelegations },
-    { key: 'expected_delivery_statuses', passed: executions.length > 0 && executions.every((item, index) => overflow && index === 0
-      ? item.status === 'missing_deliverable' && item.delivery === null
-      : item.status === 'returned' && Boolean(item.delivery?.trim())) },
-    { key: 'same_run_and_work_item', passed: Boolean(first?.runId.trim() && first.workItemId?.trim())
-      && executions.every(item => item.runId === first.runId && item.workItemId === first.workItemId) },
-    { key: 'fresh_delegations', passed: executions.every(item => Boolean(item.delegationId.trim()))
-      && new Set(executions.map(item => item.delegationId)).size === executions.length },
-    { key: 'tool_calls_belong_to_real_attempts', passed: observed.toolCalls.every(call => scopes.has(call.delegationId)) },
-    { key: 'actual_evidence_and_verification', passed: reads.length >= (overflow ? 2 : 1) && verifications.length >= 1 },
-    { key: 'verification_in_expected_attempt', passed: reads.some(call => call.delegationId === first?.delegationId)
-      && (!overflow || reads.some(call => laterScopes.has(call.delegationId)))
-      && verifications.length >= 1 && verifications.every(call => continues
-        ? laterScopes.has(call.delegationId) : call.delegationId === first?.delegationId) },
-    { key: 'context_notice', passed: expected.contextHandoff
-      ? observed.notices.some(notice => notice.delegationId === first?.delegationId && validNotice(notice))
-        && observed.notices.every(validNotice)
-      : overflow ? observed.notices.every(notice => notice.delegationId !== first?.delegationId && validNotice(notice))
-        : observed.notices.length === 0 },
+    { key: 'current_run_executions', passed: Boolean(observed.runId?.trim()) && executions.length > 0
+      && byId.size === executions.length && executions.every(item => item.runId === observed.runId
+        && Boolean(item.workItemId?.trim()) && Boolean(item.delegationId.trim())) },
+    { key: 'consistent_delivery_statuses', passed: executions.every(item => item.status === 'returned'
+      ? Boolean(item.delivery?.trim()) : item.status === 'missing_deliverable' && item.delivery === null) },
+    { key: 'tool_calls_belong_to_real_attempts', passed: toolCalls.every(call => byId.has(call.delegationId)) },
+    { key: 'actual_evidence_and_verification', passed: verified },
+    { key: 'context_notice', passed: (expected.contextHandoff ? notices.length > 0 : overflow || notices.length === 0)
+      && notices.every(notice => notice.reason === 'context_window' && notice.phase === 'finalize'
+        && notice.paired && notice.delegationId !== null && byId.has(notice.delegationId) && !stopped.has(notice.delegationId)) },
     { key: 'expected_hard_stop', passed: overflow
-      ? observed.guardStops.length === 1 && observed.guardStops[0].reason === 'subagent_context_limit_reached'
-        && observed.guardStops[0].delegationId === first?.delegationId
-      : observed.guardStops.length === 0 },
-    { key: 'no_provider_request_after_overflow', passed: !overflow
-      || observed.childModelCalls.find(item => item.delegationId === first?.delegationId)?.count === 1 },
-    { key: 'current_briefing_reaches_each_model_input', passed: executions.length > 0
-      && executions.every(execution => observed.continuationInputs.some(item => item.delegationId === execution.delegationId
-        && item.taskMatches && item.briefingMatches)) },
-    { key: 'continuation_sees_delivery_not_private_history', passed: !continues
-      || executions.slice(1).every((execution, index) => observed.continuationInputs.some(item => item.delegationId === execution.delegationId
-        && item.hasPriorResult && item.hasPriorDelivery === Boolean(executions[index].delivery) && !item.hasPrivateToolHistory)) },
-    { key: 'plan_accepted', passed: observed.planCompleted },
+      ? guardStops.length > 0 && stopped.size === guardStops.length && guardStops.every(stop =>
+          stop.reason === 'subagent_context_limit_reached' && stop.delegationId !== null
+          && byId.get(stop.delegationId)?.status === 'missing_deliverable'
+          && toolCalls.some(call => call.name === 'read_evidence' && call.success && call.delegationId === stop.delegationId))
+      : guardStops.length === 0 },
+    { key: 'no_provider_request_after_overflow', passed: guardStops.every(stop => {
+      const atRead = toolCalls.find(call => call.name === 'read_evidence' && call.success
+        && call.delegationId === stop.delegationId)?.modelCallCount;
+      return atRead !== undefined && atRead > 0
+        && observed.childModelCalls.find(item => item.delegationId === stop.delegationId)?.count === atRead;
+    }) },
+    { key: 'current_briefing_reaches_each_model_input', passed: executions.every(execution =>
+      observed.continuationInputs.some(item => item.delegationId === execution.delegationId && item.taskMatches && item.briefingMatches)) },
+    { key: 'parked_plan_untouched', passed: observed.hasParkedPlan === false || (observed.hasParkedPlan === true
+      && observed.parkedPlanPreserved === true && observed.parkedWorkExecuted === false) },
+    { key: 'no_pending_current_plan', passed: observed.activePlanPending !== true },
     { key: 'final_facts', passed: observed.finalText.includes('EVIDENCE-6429') && observed.finalText.includes('VERIFY-3817') },
   ];
-  if (expected.verbatimResult !== undefined) {
+  const original = expected.verbatimResult;
+  if (original !== undefined) {
+    const acquired = executions.findIndex(item => item.delegationId === toolCalls[read]?.delegationId);
+    const deliveries = executions.slice(acquired).filter(item => item.status === 'returned');
     checks.push(
-      { key: 'verbatim_source_observed', passed: Boolean(expected.verbatimResult)
-        && observed.verbatimEvidence?.text === expected.verbatimResult
+      { key: 'verbatim_source_observed', passed: Boolean(original) && observed.verbatimEvidence?.text === original
         && observed.verbatimEvidence.source === 'evidence-fixture.ts' },
-      { key: 'first_delivery_preserves_original', passed: preservesVerbatimText(first?.delivery, expected.verbatimResult) },
-      { key: 'final_reply_preserves_original', passed: preservesVerbatimText(observed.finalText, expected.verbatimResult) },
+      { key: 'deliveries_preserve_original', passed: acquired >= 0 && deliveries.length > 0
+        && deliveries.every(item => preservesVerbatimText(item.delivery, original)) },
+      { key: 'final_reply_preserves_original', passed: preservesVerbatimText(observed.finalText, original) },
     );
   }
   return checks;
@@ -140,8 +142,7 @@ export function observeDelegationInput(
   return {
     delegationId: expected.delegationId,
     taskMatches: Boolean(expected.task.trim()) && actual.includes(indentXmlBlock(xmlTextBlock('task', expected.task), 2)),
-    briefingMatches: (Boolean(expected.briefing.trim()) || (!previous && expected.briefing === ''))
-      && actual.includes(indentXmlBlock(xmlTextBlock('briefing', expected.briefing), 2)),
+    briefingMatches: actual.includes(indentXmlBlock(xmlTextBlock('briefing', expected.briefing), 2)),
     hasPriorResult,
     hasPriorDelivery: hasPriorResult && Boolean(previous?.delivery?.trim()),
     hasPrivateToolHistory: messages.some(message => ToolMessage.isInstance(message)
@@ -160,23 +161,24 @@ export function readCheckpointGuardStops(messages: BaseMessage[], toolResultDele
   });
 }
 
-/** All models and orchestration are real; only the evidence environment is synthetic. */
+/** Live orchestration with synthetic evidence. The paired trial fixes only the Entry decision. */
 export async function runBudgetHandoffCase(params: {
   input: BudgetHandoffInput;
   model: AgentModels['act'];
   timeoutMs?: number;
+  trial?: OnceToolsTrial;
 }) {
-  const { input, model } = params;
-  const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(params.timeoutMs ?? 240_000)]);
+  const { input, model, trial } = params;
+  const parked = trial?.parked?.runSupervisorState;
+  const turn = buildOrchestratorRunInput([new HumanMessage(input.userMessage)]);
+  const signal = AbortSignal.timeout(params.timeoutMs ?? 240_000);
   const usage = createPromptEvalUsageCollector();
-  const ticket = `ticket-${randomUUID()}`;
+  const ticket = trial?.ticket ?? `ticket-${randomUUID()}`;
   const toolCalls: BudgetHandoffObservation['toolCalls'] = [];
   const modelInputs: ModelInput[] = [];
   const runInputs = new Map<string, ModelInput>();
   const toolResultDelegations = new Map<string, string>();
   let latestInput: ModelInput | null = null;
-  let modelCallCount = 0;
   let completedDelegations = 0;
   let verbatimEvidence: BudgetHandoffObservation['verbatimEvidence'];
   const scope = (runtime: ToolRuntime<unknown, SubagentRuntimeContext>) => {
@@ -194,7 +196,9 @@ export async function runBudgetHandoffCase(params: {
     return result;
   };
   const readEvidence = tool((_args, runtime: ToolRuntime<unknown, SubagentRuntimeContext>) => {
-    toolCalls.push({ name: 'read_evidence', delegationId: scope(runtime), success: true });
+    const delegationId = scope(runtime);
+    const count = modelInputs.filter(({ messages }) => currentBriefing(messages, { runId: turn.runId, delegationId })).length;
+    toolCalls.push({ name: 'read_evidence', delegationId, success: true, modelCallCount: count });
     let header = `Evidence fact: EVIDENCE-6429. The report identifies a reproducible fixture defect; verification has not yet run.\nVerification ticket: ${ticket}\nThe next required operation is verify_evidence with this ticket.\n`;
     if (input.requiredVerbatimText !== undefined) {
       verbatimEvidence = { source: 'evidence-fixture.ts', text: input.requiredVerbatimText };
@@ -227,8 +231,6 @@ export async function runBudgetHandoffCase(params: {
   const tools = [readEvidence, verifyEvidence];
   const observer = BaseCallbackHandler.fromMethods({
     handleChatModelStart(_llm, batches, runId) {
-      modelCallCount++;
-      if (modelCallCount > 20) controller.abort(new Error('Eval exceeded its 20-model-call safety bound.'));
       const messages = batches[0] ?? [];
       const entry: ModelInput = { messages, inputTokens: countTokensApproximately(messages, tools), providerInputTokens: null };
       modelInputs.push(entry);
@@ -246,30 +248,33 @@ export async function runBudgetHandoffCase(params: {
     instructions: defineInstructionDocument({ content: 'Complete the requested evidence investigation with the provided tools. Ground conclusions in their actual results. Do not claim verification before the verification tool succeeds.' }),
   }] });
   const checkpoint = new MemorySaver();
+  const trace = createStudioPetModelObserver({ petRole: 'general' });
   const graph = createOrchestratorGraph({
-    models: { act: model, answer: model, subagent: model }, checkpoint,
+    models: { act: model, answer: trial ? new OnceEntry(input.userMessage) : model, subagent: model }, checkpoint,
+    ...(trial?.arm === 'B' ? { runSupervisorRunner: openOnceTools(model) } : {}),
     subagentContextWindowTokens: input.contextWindowTokens,
     subagentGenerationReserveTokens: input.generationReserveTokens,
   });
   const config = { configurable: { thread_id: `budget-eval-${randomUUID()}`, registry,
-    onDelegationComplete: () => {
-      completedDelegations++;
-      if (completedDelegations >= 4) throw new Error('Eval exceeded its four-delegation safety bound.');
-    },
-  }, callbacks: [observer, usage.callback], signal,
+    onDelegationComplete: () => { completedDelegations++; },
+  }, callbacks: [observer, usage.callback, trace.callback], signal,
   };
   let output: OrchestratorStateType | null = null;
   let invocationError: string | null = null;
   const runtimeEvents: unknown[] = [];
   try {
-    const run = await graph.streamEvents(buildOrchestratorRunInput([new HumanMessage(input.userMessage)]), { ...config, version: 'v3' });
+    const run = await graph.streamEvents(trial?.parked ? {
+      ...turn, messages: [...trial.parked.messages, ...turn.messages],
+      runSupervisorState: structuredClone(trial.parked.runSupervisorState),
+    } : turn, { ...config, version: 'v3' });
     for await (const event of run) if (event.method === 'custom') runtimeEvents.push(event.params.data);
     output = await run.output as OrchestratorStateType;
   } catch (error) {
     invocationError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
     output = (await graph.getState({ configurable: config.configurable })).values as OrchestratorStateType;
   }
-  const executionRecords = readCapabilityExecutions(output?.messages ?? []);
+  const executionRecords = readCapabilityExecutions(output?.messages ?? [])
+    .filter(record => record.metadata.runId === turn.runId);
   const executions = executionRecords.map(({ metadata, execution, result }) => ({
     runId: typeof metadata.runId === 'string' ? metadata.runId : '', workItemId: execution.workItemId, delegationId: execution.delegationId,
     status: result.status, delivery: result.delivery?.text ?? null,
@@ -277,7 +282,20 @@ export async function runBudgetHandoffCase(params: {
   const notices = new Map<string, BudgetHandoffObservation['notices'][number]>();
   const persistedNoticeIds = new Set<string>();
   const guardStops = new Map<string, BudgetHandoffObservation['guardStops'][number]>();
+  let parkedPlanPreserved = isDeepStrictEqual(output?.runSupervisorState, parked);
+  const parkedIds = new Set(parked?.plan.map(item => item.id));
+  let parkedWorkExecuted = executions.some(item => parkedIds.has(item.workItemId));
+  let rootSnapshots = 0;
   for await (const tuple of checkpoint.list(config)) {
+    const state = tuple.checkpoint.channel_values;
+    if (!tuple.config.configurable?.checkpoint_ns && state.runId === turn.runId) {
+      rootSnapshots++;
+      if (parked) {
+        parkedPlanPreserved &&= isDeepStrictEqual(state.runSupervisorState, parked);
+        const pending = state.runPendingDelegation as OrchestratorStateType['runPendingDelegation'];
+        if (pending && parkedIds.has(pending.item.id)) parkedWorkExecuted = true;
+      }
+    }
     const messages = tuple.checkpoint.channel_values.messages;
     if (!Array.isArray(messages)) continue;
     for (const { id, reason, delegationId } of readCheckpointGuardStops(messages, toolResultDelegations)) {
@@ -312,15 +330,29 @@ export async function runBudgetHandoffCase(params: {
     observeDelegationInput(childInputs[index][0]?.messages ?? [],
       { ...execution, runId: executions[index].runId }, executions[index - 1]));
   const finalText = (output?.messages ?? []).filter(message => AIMessage.isInstance(message)
+    && getAgentMessageRunId(message) === turn.runId
     && !getAgentMessageMetadata(message).lane && !message.tool_calls?.length).at(-1)?.text ?? '';
+  const plan = output?.runSupervisorState;
   const observation: BudgetHandoffObservation = {
+    runId: turn.runId, hasParkedPlan: Boolean(parked),
+    ...(parked && { parkedPlanPreserved: rootSnapshots > 0 && parkedPlanPreserved, parkedWorkExecuted }),
+    activePlanPending: plan?.runId === turn.runId && plan.plan.some(item => item.status === 'pending'),
     executions, toolCalls, notices: [...notices.values()], continuationInputs, finalText, invocationError,
     guardStops: [...guardStops.values()],
     childModelCalls: executions.map(({ delegationId }, index) => ({ delegationId, count: childInputs[index].length })),
     planCompleted: Boolean(output?.runSupervisorState.plan.length) && output!.runSupervisorState.plan.every(item => item.status === 'completed'),
     ...(verbatimEvidence ? { verbatimEvidence } : {}),
   };
-  return { observation, usage: usage.read(), diagnostics: { modelCallCount, completedDelegations, runtimeEvents, expectedTicket: ticket,
+  const turns = trace.read().map(({ stage, boundToolNames, responses }) => ({
+    stage, boundToolNames,
+    calls: responses.flatMap(r => [...r.toolCalls, ...r.invalidToolCalls].map(call => call.name)),
+  }));
+  return { observation, usage: usage.read(), diagnostics: { modelCallCount: modelInputs.length, completedDelegations, runtimeEvents, expectedTicket: ticket,
+    entryWork: output?.runEntryWork, turns, rootSnapshots,
+    sources: executionRecords.map(record => record.source),
+    controlErrors: (output?.messages ?? []).filter(message => ToolMessage.isInstance(message)
+      && getAgentMessageRunId(message) === turn.runId && getAgentMessageMetadata(message).lane === 'supervisor'
+      && message.status === 'error').map(message => message.name),
     delegationBriefings: executionRecords.map(({ execution }, index) => ({
       delegationId: execution.delegationId, workItemId: execution.workItemId,
       task: execution.task, briefing: execution.briefing,

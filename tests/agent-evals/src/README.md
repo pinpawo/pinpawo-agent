@@ -536,8 +536,10 @@ EVAL_CASES=mixed,recovery,supervisor PROMPT_EVAL_REPEATS=3 \
 
 The JSON lines separate raw model attempts, including Entry's discarded first
 choice, from accepted routing and execution receipts for the current run.
-Only a confirmed Once route, a matching independent work item executed exactly
-once and a final reply containing only the returned code pass together.
+Version 3 scores a verified Worker delivery and a final reply containing only
+its fresh code. Execution records must agree with Root and the synthetic Worker.
+Any parked plan must be intact and unexecuted. A new plan must have no outstanding
+work. The choice of route and number of attempts are reported separately.
 Inspect `routed`, `recovered`, `dispatchAttempts`, `submittedOnly`, `executed`
 and `reported` separately. A rejected dispatch after submission is distinct
 from stopping without trying. Injected choices are excluded from natural Entry
@@ -559,7 +561,7 @@ PROMPT_EVAL_REPEATS=2 npm run eval:delegate-once -w @pinpawo-tests/agent-evals -
 | D | Same as B | Same as C |
 
 Each batch shares a task, synthetic history and Worker code across four fresh
-graphs. Version 2 restores only the selected role's prior main history in A/B/C.
+graphs. The history comparison restores only the selected role's prior main history in A/B/C.
 D runs without a model wrapper for history. Current tool bindings, system
 prompts, receipts and retry feedback stay intact.
 `earlyDispatch` records a delegation attempt before the first successful
@@ -632,15 +634,43 @@ Use `EVAL_CASES=reuse,long,revision` to select individual cases. Exit status 1
 means a strict score failed. Status 2 means an incomplete comparison.
 See [results, limitations and runtime review](worker-deliveries.md).
 
+## Once tool availability and budget handoff
+
+`eval:budget-handoff` uses synthetic evidence tools. The model must read a
+report and verify its actual ticket. A separate model grades the answer.
+The default run keeps natural Entry routing. The manual model-call exhaustion
+fixture tests the Worker limit independently and has no Supervisor.
+
+Use `--compare-once` for the four graph cases. Each pair seeds the same
+`delegate_once` objective and ticket in separate graphs. Supervisor and Worker
+make live decisions. Each repeat includes both a fresh conversation and a
+parked inventory plan with completed and pending items.
+
+| Arm | Supervisor at entry | Supervisor after an independent receipt |
+| --- | --- | --- |
+| A | Capability details, independent submission and delegation | Capability details |
+| B | All five tools, including both submission sources | All five tools |
+
+```sh
+BUDGET_HANDOFF_EVAL_REPEATS=1 BUDGET_HANDOFF_EVAL_JUDGE_PROFILE=kimi-k3 \
+  npm run eval:budget-handoff -w @pinpawo-tests/agent-evals -- --compare-once
+```
+
+Use distinct configured subject and judge profiles. Set
+`BUDGET_HANDOFF_EVAL_CASES` to select cases and `BUDGET_HANDOFF_EVAL_OUTPUT_DIR`
+to choose a local report directory. Each report retains the arm, history,
+tool bindings, attempts, errors and execution sources. The judge sees the
+execution evidence without the arm label. Read the [comparison](once-tools-comparison.md)
+for the scoring rules and observed state changes.
+
 ## Supervisor tool choice
 
 The boundary eval uses the configured model as Supervisor. The two work-mode
 cases offer the same five Supervisor tools and run the selected capability through
-Root with a synthetic inspection receipt. They check the source passed to
-`submit_work`, the optional `delegate_capability` briefing, the item and
-instructions that Root actually executed, and the decisions made after the receipt.
-The Once case starts with an unrelated unfinished plan. Both cases take the
-briefing from the delegation call and use an empty briefing when it is omitted.
+Root with a synthetic inspection receipt. They check the identity and scope
+of confirmed work, actual Worker delivery, the final receipt and settled state.
+Tool sequences, source selection and repeated inspections are diagnostics.
+The Once case starts with an unrelated unfinished plan that must stay parked.
 
 ```sh
 EVAL_CASES=plan-select-tools-and-review,once-with-unfinished-plan \

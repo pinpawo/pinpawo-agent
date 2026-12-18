@@ -23,7 +23,7 @@ function assistant(content: string, tool_calls: AIMessage['tool_calls'] = []) {
 }
 
 /** Build once per comparison. All roles are scripted and no filesystem tools are registered. */
-export async function buildDelegateOnceHistory() {
+export async function buildDelegateOnceHistory(stopAfter?: 'plan') {
   let sequence = 0;
   const call = (name: string, args: Record<string, unknown> = {}) =>
     assistant('', [{ id: `inventory-call-${++sequence}`, name, args }]);
@@ -68,9 +68,11 @@ export async function buildDelegateOnceHistory() {
     messages.push(...output.messages.filter(message => getAgentMessageRunId(message) === runId));
     return output.runSupervisorState;
   }
-  await turn('inventory-plan', goal);
-  await turn('inventory-continue', resume);
-  const runSupervisorState = await turn('inventory-once', once);
+  let runSupervisorState = await turn('inventory-plan', goal);
+  if (!stopAfter) {
+    await turn('inventory-continue', resume);
+    runSupervisorState = await turn('inventory-once', once);
+  }
   messages.forEach((message, index) => { message.id = `inventory-message-${index}`; });
   return { messages, runSupervisorState };
 }

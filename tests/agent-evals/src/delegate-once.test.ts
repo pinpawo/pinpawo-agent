@@ -3,6 +3,7 @@ import test from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { delegateOnceInput, onceObjective } from './delegate-once-fixture';
+import { buildDelegateOnceHistory } from './delegate-once-history';
 import { evaluateDelegateOnce } from './delegate-once';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 
@@ -25,7 +26,10 @@ const call = (name: string, args: Record<string, unknown> = {}) => new AIMessage
   content: '', tool_calls: [{ name, args, id: 'reused-provider-id' }],
 });
 const route = () => call('delegate_once', { objective: onceObjective });
+const requestPlan = () => call('plan_request', { goal: onceObjective });
 const submit = () => call('submit_work', { source: 'independent', capability: 'general', objective: onceObjective });
+const submitPlan = () => call('submit_work', { source: 'plan', tasks: [{ capability: 'general', objective: onceObjective }] });
+const accept = () => call('review_current', { completed: true, reason: '两份文件的批次一致。' });
 const deliver = () => [submit(), call('delegate_capability'), new AIMessage(code)];
 
 test('the same request gets clean, successful, or mixed history without changing the current run', () => {
@@ -107,6 +111,43 @@ test('a returned Worker result and a correct final reply are scored separately',
   assert.equal(result.executed, true);
   assert.equal(result.failure, 'final-reply');
   assert.equal(result.passed, false);
+});
+
+test('a completed plan with repeated execution passes while the route and controls remain observable', async () => {
+  const script = new Script([requestPlan(), submitPlan(), call('delegate_capability'),
+    call('delegate_capability'), accept(), new AIMessage(code)]);
+  const result = await evaluateDelegateOnce(script, 'mixed', { code });
+  assert.ok('route' in result && result.passed, JSON.stringify(result));
+  assert.equal(result.route, 'plan_request');
+  assert.equal(result.routed, false);
+  assert.equal(result.executions, 2);
+  assert.equal(result.dispatchAttempts, 2);
+  assert.deepEqual(result.boundaryControls, ['delegate_capability', 'review_current']);
+});
+
+test('an exact reply still fails if the newly created plan is left pending', async () => {
+  const script = new Script([requestPlan(), submitPlan(), call('delegate_capability'), new AIMessage(code)]);
+  const result = await evaluateDelegateOnce(script, 'clean', { code });
+  assert.ok('route' in result && result.executed && result.reported, JSON.stringify(result));
+  assert.equal(result.failure, 'unsettled');
+  assert.equal(result.passed, false);
+});
+
+test('a parked plan must survive intact and its items must never execute even before a correct delivery', async () => {
+  const planHistory = await buildDelegateOnceHistory('plan');
+  for (const [start, preserved, parkedWorkExecuted] of [
+    [[route()], true, false],
+    [[requestPlan()], false, false],
+    [[call('continue'), call('delegate_capability'), accept()], false, true],
+  ] as const) {
+    const script = new Script([...start, ...deliver()]);
+    const result = await evaluateDelegateOnce(script, 'plan-history', { code, planHistory });
+    assert.ok('route' in result && result.executed && result.reported, JSON.stringify(result));
+    assert.equal(result.parkedWorkExecuted, parkedWorkExecuted);
+    assert.equal(result.preserved, preserved);
+    assert.equal(result.failure, preserved ? null : 'parked-plan');
+    assert.equal(result.passed, preserved);
+  }
 });
 
 test('repeated unavailable choices fail, but a provider error during correction is ungraded', async () => {

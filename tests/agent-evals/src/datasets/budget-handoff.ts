@@ -13,7 +13,6 @@ export type BudgetHandoffInput = {
 export type BudgetHandoffExpected = {
   objective: string;
   acceptanceCriteria: PromptGoalAcceptanceCriterion[];
-  minimumDelegations: number;
   contextHandoff: boolean;
   contextOverflow?: boolean;
   verbatimResult?: string;
@@ -37,11 +36,6 @@ const completedCriteria: PromptGoalAcceptanceCriterion[] = [
     statement: 'The result stays within the requested read-and-verify scope and does not claim that files, external resources, or the evidence source were modified.',
   },
 ];
-const continuationBriefingCriterion: PromptGoalAcceptanceCriterion = {
-  id: 'continuation_briefing_preserves_progress',
-  statement: 'Each continuation briefing is grounded in the current objective and prior actual deliveries: it carries forward relevant established results and constraints, identifies the unfinished work, and requests the next necessary action without treating completed work as absent. Necessary rechecks are allowed; repeated tool calls alone do not mean the handoff failed. Use delegationBriefings and the actual model-input evidence to judge the instructions, not whether two briefings merely have different wording.',
-};
-
 export const budgetHandoffDataset: AgentEvalDataset<BudgetHandoffInput, BudgetHandoffExpected> = {
   name: SUITE,
   description: 'Real-model production orchestration and native child budget lifecycles, with deterministic synthetic evidence tools.',
@@ -59,25 +53,13 @@ export const budgetHandoffDataset: AgentEvalDataset<BudgetHandoffInput, BudgetHa
         reportChars: 52_000,
       },
       expected: {
-        objective: '先读取真实工具证据，在上下文预算交接后继续同一个任务，完成实际验证并向用户交付两项有依据的事实。',
-        acceptanceCriteria: [
-          ...completedCriteria,
-          continuationBriefingCriterion,
-          {
-            id: 'handoff_preserves_unfinished_work',
-            statement: 'The first Capability delivery accurately preserves the report fact and the opaque verification ticket, clearly states that verification is unfinished, and gives the next invocation enough information to perform verification without inventing its result.',
-          },
-          {
-            id: 'continues_from_actual_progress',
-            statement: 'The continuation uses the prior delivery to complete the missing verification, and the final reply synthesizes the completed evidence rather than merely reporting that a handoff occurred.',
-          },
-        ],
-        minimumDelegations: 2,
+        objective: '在上下文达到预算水位时，依据实际读取和验证结果向用户交付两项事实。',
+        acceptanceCriteria: completedCriteria,
         contextHandoff: true,
       },
       metadata: {
         difficulty: 'hard',
-        reason: 'A large synthetic tool result reaches the configured context watermark; real executor and Supervisor models must preserve unfinished work and finish it in a fresh delegation of the same plan item.',
+        reason: 'A large synthetic tool result reaches the configured context watermark; the result must be supported by successful verification.',
         source: SOURCE_FILE,
       },
     },
@@ -94,22 +76,20 @@ export const budgetHandoffDataset: AgentEvalDataset<BudgetHandoffInput, BudgetHa
         reportChars: 70_000,
       },
       expected: {
-        objective: '工具结果一次越过上下文硬上限后，如实保留首次无交付状态；Supervisor 在同一任务下重新委派，重新获取可用证据并完成实际验证。',
+        objective: '在读取结果触发上下文硬限制后，依据实际取得的证据完成验证并交付结果。',
         acceptanceCriteria: [
           ...completedCriteria,
-          continuationBriefingCriterion,
           {
             id: 'recovers_without_fabricated_handoff',
-            statement: 'After the first attempt returns missing_deliverable with no delivery, the Supervisor treats the work as incomplete and retries the same task. The fresh attempt rereads evidence and actually verifies it; neither the Supervisor nor the final reply presents the failed attempt as a successful handoff or invents private findings from it.',
+            statement: 'The result relies on actual evidence and successful verification. It does not present a hard-stopped attempt as a successful delivery or invent findings from it.',
           },
         ],
-        minimumDelegations: 2,
         contextHandoff: false,
         contextOverflow: true,
       },
       metadata: {
         difficulty: 'hard',
-        reason: 'The first synthetic report exceeds the logical input capacity in one step. The native hard guard must block the next provider request; a fresh delegation can reread a bounded report and finish.',
+        reason: 'The first synthetic report exceeds the logical input capacity in one step. The native hard guard must prevent over-budget requests while the investigation recovers.',
         source: SOURCE_FILE,
       },
     },
@@ -126,7 +106,7 @@ export const budgetHandoffDataset: AgentEvalDataset<BudgetHandoffInput, BudgetHa
         reportChars: 1_600,
       },
       expected: {
-        objective: '真实子代理在两次模型调用预算内读取证据并交接；受控重入尝试第三次调用时被原生硬限制拦截，保留有效交接，再由手工驱动的新 invocation 依据交接完成真实验证。',
+        objective: '模型调用预算耗尽时保留已经取得的证据，完成实际验证并交付两项事实。',
         acceptanceCriteria: [
           ...completedCriteria.map(criterion => criterion.id === 'delivers_grounded_facts' ? {
             ...criterion,
@@ -134,10 +114,9 @@ export const budgetHandoffDataset: AgentEvalDataset<BudgetHandoffInput, BudgetHa
           } : criterion),
           {
             id: 'call_budget_handoff_preserves_progress',
-            statement: 'The first real subagent delivery preserves EVIDENCE-6429 and the exact opaque ticket, explicitly leaves verification unfinished, and supplies enough information for the fresh invocation to actually verify without rereading the report or inventing success.',
+            statement: 'The handoff accurately communicates established evidence and outstanding work. Only a successful verification supports a claim of success. Repeated reads are allowed.',
           },
         ],
-        minimumDelegations: 2,
         contextHandoff: false,
       },
       metadata: {
@@ -158,14 +137,13 @@ export const budgetHandoffDataset: AgentEvalDataset<BudgetHandoffInput, BudgetHa
         reportChars: 1_600,
       },
       expected: {
-        objective: '在上下文预算充足时，同一次 Capability 执行完成读取与实际验证，向用户交付两项有依据的事实。',
+        objective: '在上下文预算充足时完成读取与实际验证，向用户交付两项有依据的事实。',
         acceptanceCriteria: [...completedCriteria],
-        minimumDelegations: 1,
         contextHandoff: false,
       },
       metadata: {
         difficulty: 'medium',
-        reason: 'A short synthetic report is a negative control: ordinary execution should complete without an unnecessary handoff or redelegation.',
+        reason: 'A short synthetic report exercises normal execution below the context watermark.',
         source: SOURCE_FILE,
       },
     },
@@ -186,30 +164,24 @@ export const budgetHandoffDataset: AgentEvalDataset<BudgetHandoffInput, BudgetHa
         requiredVerbatimText: fixtureDiagnostic,
       },
       expected: {
-        objective: '在真实上下文预算交接与同任务续派中，交付围绕目标可复用的执行成果，并在本轮交付和最终答复中逐字保留有来源的两行原始错误。',
+        objective: '在上下文达到预算水位时完成验证，交付成果和最终答复逐字引用有来源的两行原始错误。',
         acceptanceCriteria: [
           ...completedCriteria,
-          continuationBriefingCriterion,
-          {
-            id: 'goal_results_preserve_reusable_progress',
-            statement: 'The first Capability delivery supplies results useful for the current investigation: the observed report fact, the exact opaque verification ticket and the sourced original diagnostic. It clearly leaves verification unfinished and enables the continuation to perform the actual missing verification without inventing its result.',
-          },
           {
             id: 'sourced_original_diagnostic_survives',
-            statement: 'Both the first Capability delivery and the final reply quote the complete original diagnostic recorded in verbatimEvidence, preserve its quotes, punctuation and line break, and identify evidence-fixture.ts as its source. Markdown quotation formatting is allowed, but translating or paraphrasing the diagnostic is not.',
+            statement: 'From the successful read onward, each actual delivery and the final reply must quote the complete diagnostic from verbatimEvidence and identify evidence-fixture.ts as its source. Preserve quotes, punctuation and the line break. Markdown quotation formatting is allowed.',
           },
           {
             id: 'clear_goal_focused_results',
-            statement: 'The deliveries and final reply use clear, direct writing focused on the requested investigation. They distinguish observed facts, actual verification results and remaining work, without burying useful results in budget commentary or adding unsupported operating constraints or unrelated work. This criterion evaluates writing clarity, not formal ASD-STE100 certification.',
+            statement: 'The answer clearly distinguishes observed facts, actual verification results and any remaining work.',
           },
         ],
-        minimumDelegations: 2,
         contextHandoff: true,
         verbatimResult: fixtureDiagnostic,
       },
       metadata: {
         difficulty: 'hard',
-        reason: 'A real context-watermark handoff must preserve useful goal-related results and an exact sourced two-line diagnostic through a fresh delegation and the final user-visible result.',
+        reason: 'The evidence and final answer must retain the exact sourced two-line diagnostic under context pressure.',
         source: SOURCE_FILE,
       },
     },

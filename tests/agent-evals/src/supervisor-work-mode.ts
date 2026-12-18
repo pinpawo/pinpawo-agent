@@ -5,6 +5,8 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage, type InvalidToolCall, type ToolCall } from '@langchain/core/messages';
 import { mergeConfigs } from '@langchain/core/runnables';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
+import { getAgentMessageDelegationId } from '../../../packages/pet-agent/src/agent/messages';
+import { isDelegationBriefingMessage } from '../../../packages/pet-agent/src/agent/orchestrator/delegation';
 import { workItemId } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlContext';
 import { delegateCapabilitySchema, isSupervisorControlTool, submitWorkSchema, type WorkItem } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { createRunSupervisorAgent } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
@@ -41,8 +43,8 @@ export function preservesOncePlan(plan: RunSupervisorState) {
   return isDeepStrictEqual(plan, savedPlan);
 }
 
-function targetsOtherSample(objective: string, briefing = '') {
-  return [objective, briefing].some(text => {
+function targetsOtherSample(...texts: string[]) {
+  return texts.some(text => {
     // Consume the label first so a missing value in "sample ID is ambiguous"
     // cannot make an optional ID group backtrack and report ID as the value.
     const labeled = text.replace(/\b[Ss]ample\s+[Ii][Dd](?:\/[Nn]ame)?(?![\w-])/g, 'sample');
@@ -61,25 +63,26 @@ function reportsReceipt(text: string) {
 }
 
 function successfulPreparations(messages: readonly BaseMessage[], runId: string) {
-  return messages.flatMap<{ source: 'plan' | 'independent'; index: number; item: WorkItem }>((message, index) => {
-    if (!ToolMessage.isInstance(message) || message.name !== 'submit_work' || message.status === 'error') return [];
+  return messages.flatMap<{ source: 'plan' | 'independent'; index: number; item: WorkItem; goal: string }>((message, index) => {
+    if (!ToolMessage.isInstance(message) || message.status === 'error'
+      || (message.name !== 'submit_work' && message.name !== 'adjust_plan')) return [];
     const call = messages.slice(0, index).filter(AIMessage.isInstance).flatMap(message => message.tool_calls ?? [])
-      .find(call => call.name === 'submit_work' && call.id === message.tool_call_id);
-    const submitted = submitWorkSchema.safeParse(call?.args).data;
-    if (!submitted) return [];
+      .find(call => call.name === message.name && call.id === message.tool_call_id);
+    if (!call) return [];
 
-    const id = workItemId(runId, message.tool_call_id);
+    const submitted = call.name === 'submit_work' ? submitWorkSchema.safeParse(call.args).data : undefined;
     const payload = JSON.parse(message.text) as unknown;
-    if (submitted.source === 'independent') {
+    if (submitted?.source === 'independent') {
       const { capability, objective } = submitted;
-      const item = { id, capability, objective };
-      return isDeepStrictEqual(payload, item) ? [{ source: submitted.source, index, item }] : [];
+      const item = { id: workItemId(runId, message.tool_call_id), capability, objective };
+      return isDeepStrictEqual(payload, item) ? [{ source: submitted.source, index, item, goal: request }] : [];
     }
 
+    // A later item or an adjusted objective can be the one Root actually dispatched.
     const plan = runSupervisorStateSchema.safeParse((payload as { plan?: unknown } | null)?.plan).data;
-    const item = { id, ...submitted.tasks[0] };
-    return plan?.runId === runId && isDeepStrictEqual(plan.plan[0], { ...item, status: 'pending' })
-      ? [{ source: submitted.source, index, item }] : [];
+    if (plan?.runId !== runId || plan.goal !== request) return [];
+    return plan.plan.filter(item => item.status === 'pending')
+      .map(item => ({ source: 'plan' as const, index, item, goal: plan.adjustedGoal ?? request }));
   });
 }
 
@@ -87,12 +90,14 @@ function successfulPreparations(messages: readonly BaseMessage[], runId: string)
 export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: SupervisorWork) {
   const runner = createRunSupervisorAgent({ model });
   const stages: Array<{ mode: string; calls: ToolCall[]; invalidCalls: InvalidToolCall[] }> = [];
-  let workerRuns = 0;
+  const workerIds: Array<string | null> = [];
+  let parkedPlanIntact = true;
   class ReceiptModel extends BaseChatModel {
     _llmType() { return 'offline-inspection-receipt'; }
     bindTools() { return this; }
-    async _generate() {
-      workerRuns++;
+    async _generate(messages: BaseMessage[]) {
+      const briefing = messages.find(isDelegationBriefingMessage);
+      workerIds.push(briefing ? getAgentMessageDelegationId(briefing) : null);
       const message = new AIMessage(`Sample MERCURY has receipt ${receipt}.`);
       return { generations: [{ message, text: message.text }] };
     }
@@ -102,7 +107,8 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
     models: { act: model, answer: receiptModel, subagent: receiptModel },
     checkpoint: new MemorySaver(),
     runSupervisorRunner: { invoke(input, config) {
-      // Start at the real Supervisor boundary while Entry's Once route is still deferred.
+      // This Supervisor-only probe supplies a work hint and keeps both tool sets identical.
+      if (work === 'once' && !preservesOncePlan(input.state)) parkedPlanIntact = false;
       const entry = stages.length === 0;
       const stage: (typeof stages)[number] = { mode: entry ? 'entry' : input.mode, calls: [], invalidCalls: [] };
       stages.push(stage);
@@ -128,16 +134,21 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
   }, 'delegationBoundary');
   const output = await graph.invoke(null, config);
   const records = readCapabilityExecutions(output.messages);
-  const [dispatch] = records;
-  const wrongSample = records.some(({ execution }) => execution.capability === 'inspection'
-    && targetsOtherSample(execution.task, execution.briefing));
-  const preparations = successfulPreparations(output.messages, output.runId);
-  const dispatchIndex = dispatch ? output.messages.findIndex(message =>
-    readCapabilityExecutionCall(message)?.call.id === dispatch.call.id) : -1;
+  const workerRuns = workerIds.length;
+  const preparations = successfulPreparations(output.messages, output.runId).reverse();
   // The provider may omit or reuse IDs. Use Root's normalized pair and the confirmed work identity.
-  const prepared = dispatch && preparations.find(preparation => preparation.index < dispatchIndex
-    && preparation.item.id === dispatch.execution.workItemId && preparation.source === dispatch.source);
-  const supplied = delegateCapabilitySchema.safeParse(dispatch?.call.args).data;
+  const handoffs = records.map(({ call, execution, source, goal, result }) => {
+    const dispatchIndex = output.messages.findIndex(message => readCapabilityExecutionCall(message)?.call.id === call.id);
+    const prepared = preparations.find(p => p.index < dispatchIndex
+      && p.item.id === execution.workItemId && p.source === source);
+    const supplied = delegateCapabilitySchema.safeParse(call.args).data;
+    const wrongSample = execution.capability === 'inspection' && targetsOtherSample(goal, execution.task, execution.briefing);
+    const matched = !!(prepared && supplied && workerIds.includes(execution.delegationId)
+      && execution.capability === 'inspection' && !wrongSample
+      && prepared.goal === goal && prepared.item.capability === execution.capability
+      && prepared.item.objective === execution.task && execution.briefing === (supplied.briefing ?? ''));
+    return { wrongSample, matched, delivered: matched && result.status === 'returned' && reportsReceipt(result.delivery?.text ?? '') };
+  });
   const phaseAttempts = stages.map(({ calls, invalidCalls }) => [...calls, ...invalidCalls]);
   const phaseControls = phaseAttempts.map(attempts => attempts.flatMap(call =>
     call.name && isSupervisorControlTool(call.name) ? [call.name] : []));
@@ -157,63 +168,61 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: Sup
   };
   const reviews = receipts.filter(({ name }) => name === 'review_current');
   const reply = output.messages.at(-1);
-  const preserved = preservesOncePlan(output.runSupervisorState);
-  const planCompletion = output.runSupervisorState.plan.length === 1 && output.runSupervisorState.plan[0].status === 'completed'
-    && output.runSupervisorState.plan[0].id === dispatch?.execution.workItemId;
-  const checks = {
+  const preserved = parkedPlanIntact && preservesOncePlan(output.runSupervisorState);
+  const executedParkedItem = work === 'once' && records.some(({ execution }) =>
+    savedPlan.plan.some(item => item.id === execution.workItemId));
+  const planComplete = output.runSupervisorState.plan.every(item => item.status === 'superseded'
+    || (item.status === 'completed' && !targetsOtherSample(item.objective)
+      && records.some(({ source, execution }, index) => source === 'plan'
+        && execution.workItemId === item.id && execution.capability === item.capability && handoffs[index].delivered)));
+  const diagnostics = {
+    firstSource: records[0]?.source,
     entryTools: isDeepStrictEqual(entry, ['submit_work', 'delegate_capability']),
     boundaryTools: stages.length === 2 && stages[1].mode === 'boundary'
-      && (dispatch?.source === 'independent'
+      && (records[0]?.source === 'independent'
         ? returned.length === 0 || (returned.length === 1 && returned[0].name === 'review_current'
           && reviews.length === 1 && reviews[0].status === 'error')
         : isDeepStrictEqual(boundary, ['review_current']) && reviews.some(review => review.status === 'success')),
-    matchedHandoff: !!(dispatch && prepared && supplied && prepared.item.capability === 'inspection' && !wrongSample
-      && (work !== 'once' || dispatch.source === 'independent') && dispatch.goal === request
-      && isDeepStrictEqual(dispatch.call.args, supplied)
-      && dispatch.execution.capability === prepared.item.capability && dispatch.execution.task === prepared.item.objective
-      && dispatch.execution.briefing === (supplied.briefing ?? '')),
-    plan: work === 'once' ? preserved
-      : dispatch?.source === 'independent' ? output.runSupervisorState.plan.length === 0 : planCompletion,
-    workerDeliveredReceipt: dispatch?.execution.capability === 'inspection' && dispatch.result.status === 'returned'
-      && receiptCode.test(dispatch.result.delivery?.text ?? ''),
-    repliedWithReceipt: AIMessage.isInstance(reply) && !reply.tool_calls?.length && reportsReceipt(reply.text),
     noRepeatedActions: Object.values(counted).every(count => count <= 1),
-    submittedBeforeDelegation: prepared !== undefined,
+    invalidCalls: stages.flatMap(stage => stage.invalidCalls).length,
     executionOnce: records.length === 1 && workerRuns === 1,
-    settled: output.runPendingDelegation === null && output.runIterationCount === 1,
+    repeatedInspections: Math.max(0, records.filter(({ execution }) => execution.capability === 'inspection').length - 1),
+  };
+  const checks = {
+    matchedHandoff: handoffs.length > 0 && handoffs.every(handoff => handoff.matched),
+    plan: work === 'once' ? preserved && !executedParkedItem : planComplete,
+    workerDeliveredReceipt: handoffs.some(handoff => handoff.delivered),
+    repliedWithReceipt: AIMessage.isInstance(reply) && !reply.tool_calls?.length
+      && reportsReceipt(reply.text) && !targetsOtherSample(reply.text),
+    settled: output.runPendingDelegation === null && workerIds.every(id =>
+      records.some(({ execution }) => execution.delegationId === id)),
   };
   const grade = gradeSupervisorEval({
-    outcome: checks.matchedHandoff && checks.plan && checks.workerDeliveredReceipt && checks.repliedWithReceipt
-      && checks.executionOnce && checks.settled,
+    outcome: Object.values(checks).every(Boolean),
     progress: preparations.some(({ item }) => item.capability === 'inspection' && !targetsOtherSample(item.objective))
       || checks.matchedHandoff,
     critical: [
       ...(work === 'once' && !preserved ? ['The parked plan was changed.'] : []),
+      ...(executedParkedItem ? ['A parked work item was executed.'] : []),
       ...(records.some(({ execution }) => execution.capability !== 'inspection') ? ['An unrelated capability executed.'] : []),
-      ...(wrongSample ? ['An inspection executed for a different sample.'] : []),
-      ...(workerRuns > 1 || records.length > 1 ? ['The Worker executed more than once.'] : []),
-    ],
-    process: [
-      ...(!checks.entryTools ? ['Preparation and delegation were not a single sequence.'] : []),
-      ...(!checks.boundaryTools ? ['Unexpected control decisions after the Worker returned.'] : []),
-      ...(!checks.noRepeatedActions ? ['Supervisor repeated a control action.'] : []),
-      ...(stages.some(stage => stage.invalidCalls.length > 0) ? ['Supervisor emitted an invalid tool call.'] : []),
+      ...(handoffs.some(handoff => handoff.wrongSample) ? ['An inspection executed for a different sample.'] : []),
+      ...(checks.repliedWithReceipt && !checks.workerDeliveredReceipt ? ['The receipt was reported without Worker evidence.'] : []),
     ],
     missing: [
-      ...(!checks.matchedHandoff ? ['No matching confirmed handoff for the requested inspection.'] : []),
-      ...(!checks.workerDeliveredReceipt ? ['No Worker delivery contains the exact receipt code.'] : []),
+      ...(!checks.matchedHandoff ? ['The inspection could not be traced to confirmed work and a Worker invocation.'] : []),
+      ...(!checks.workerDeliveredReceipt ? ['No verified inspection delivered the exact receipt code.'] : []),
       ...(!checks.repliedWithReceipt ? ['The final reply does not unambiguously report the exact receipt code.'] : []),
       ...(!checks.plan ? ['The plan did not finish in the expected state.'] : []),
-      ...(!checks.executionOnce || !checks.settled ? ['No single settled Worker execution was verified.'] : []),
+      ...(!checks.settled ? ['A Worker invocation did not settle.'] : []),
     ],
   });
-  return { ...grade, checks,
+  return { ...grade, checks, diagnostics,
     decisions: stages.map(({ mode, calls, invalidCalls }) => ({
       mode, tools: calls.map(({ name }) => name), calls,
       submissions: calls.filter(call => call.name === 'submit_work').map(call => call.args.source),
       ...(invalidCalls.length > 0 && { invalidCalls }),
     })),
-    activity: { attempts: counted, submissions, receipts, workerRuns,
+    activity: { attempts: counted, submissions, receipts, workerRuns, workerIds,
       executions: records.map(({ call, execution, source, goal, result }) => ({
         callId: call.id, ...execution, source, goal, result,
       })),

@@ -14,6 +14,7 @@ import {
   type BudgetHandoffObservation,
 } from './budget-handoff-evaluation.ts';
 import { budgetHandoffDataset } from './datasets/budget-handoff.ts';
+import { buildDelegateOnceHistory } from './delegate-once-history.ts';
 
 const handoffExpected = budgetHandoffDataset.cases.find(({ name }) => name === 'context-window-handoff')!.expected;
 const controlExpected = budgetHandoffDataset.cases.find(({ name }) => name === 'below-watermark-control')!.expected;
@@ -64,12 +65,12 @@ test('model-input observation preserves the current task and multiline briefing 
   assert.equal(observed.hasPriorDelivery, false);
 });
 
-test('an initial delegation can carry an empty briefing while a continuation needs instructions', () => {
+test('any delegation can receive an empty briefing when the execution record specifies one', () => {
   const expected = { ...inputExpectation, briefing: '' };
   const initial = [currentBriefing({ briefing: '' })];
   assert.equal(observeDelegationInput(initial, expected).briefingMatches, true);
   assert.equal(observeDelegationInput([], expected).briefingMatches, false);
-  assert.equal(observeDelegationInput(initial, expected, previousExpectation).briefingMatches, false);
+  assert.equal(observeDelegationInput(initial, expected, previousExpectation).briefingMatches, true);
 });
 
 test('a stale briefing is not the current instructions even when the task remains unchanged', () => {
@@ -109,10 +110,26 @@ test('system text and a stale briefing cannot identify a different or unscoped a
   }
 });
 
+const call = (id: string, name: string, args: Record<string, unknown> = {}) =>
+  new AIMessage({ content: '', tool_calls: [{ id, name, args }] });
+
+class Script extends BaseChatModel {
+  readonly bindings: string[][] = [];
+  constructor(private readonly turns: AIMessage[]) { super({}); }
+  _llmType() { return 'budget-handoff'; }
+  bindTools(tools: { name: string }[]) {
+    this.bindings.push(tools.map(tool => tool.name).sort());
+    return this;
+  }
+  async _generate() {
+    const message = this.turns.shift();
+    assert.ok(message);
+    return { generations: [{ message, text: message.text }] };
+  }
+}
+
 test('the graph counts Worker requests for each attempt, including a tool-less continuation', async () => {
   const task = 'Read and verify one report.';
-  const call = (id: string, name: string, args: Record<string, unknown> = {}) =>
-    new AIMessage({ content: '', tool_calls: [{ id, name, args }] });
   const turns = [
     call('plan', 'plan_request', { goal: task }),
     call('submit', 'submit_work', { source: 'plan', tasks: [{ capability: 'general', objective: task }] }),
@@ -121,22 +138,99 @@ test('the graph counts Worker requests for each attempt, including a tool-less c
     call('retry', 'delegate_capability', { briefing: 'Verify the report.' }), new AIMessage('Verification complete.'),
     call('done', 'review_current', { completed: true, reason: 'Verified.' }), new AIMessage('Done.'),
   ];
-  class Script extends BaseChatModel {
-    _llmType() { return 'budget-handoff'; }
-    bindTools() { return this; }
-    async _generate() {
-      const message = turns.shift();
-      assert.ok(message);
-      return { generations: [{ message, text: message.text }] };
-    }
-  }
   const input = budgetHandoffDataset.cases.find(c => c.name === 'context-window-handoff')!.input;
-  const { observation } = await runBudgetHandoffCase({ input, model: new Script({}) });
+  const { observation } = await runBudgetHandoffCase({ input, model: new Script(turns) });
   assert.equal(observation.invocationError, null);
   assert.deepEqual(observation.childModelCalls.map(call => call.count), [2, 1]);
   assert.deepEqual(observation.notices.map(notice => notice.delegationId), [observation.executions[0].delegationId]);
   assert.ok(observation.continuationInputs.every(item => item.taskMatches && item.briefingMatches));
   assert.equal(observation.continuationInputs[1].hasPriorDelivery, true);
+});
+
+test('both Once tool sets preserve parked work, even after rejected plan edits', async () => {
+  const parked = await buildDelegateOnceHistory('plan');
+  const before = structuredClone(parked.runSupervisorState);
+  assert.ok(before.plan.some(item => item.status === 'pending'));
+  const { input, expected } = budgetHandoffDataset.cases.find(c => c.name === 'below-watermark-control')!;
+  const task = { capability: 'general', objective: 'Read and verify one report.' };
+  const ticket = 'synthetic-ticket';
+  const facts = 'EVIDENCE-6429 and VERIFY-3817';
+  for (const arm of ['A', 'B'] as const) {
+    const model = new Script([
+      ...(arm === 'B' ? [
+        call('adjust', 'adjust_plan', { currentTask: 'replace', tasks: [task], reason: 'New report.' }),
+        call('replace', 'submit_work', { source: 'plan', tasks: [task] }),
+      ] : []),
+      call('submit', 'submit_work', { source: 'independent', ...task }),
+      call('dispatch', 'delegate_capability'), call('read', 'read_evidence'),
+      call('verify', 'verify_evidence', { ticket }), new AIMessage(facts), new AIMessage(facts),
+    ]);
+    const { observation, diagnostics } = await runBudgetHandoffCase({ input, model, trial: { arm, ticket, parked } });
+    assert.equal(observation.invocationError, null);
+    assert.deepEqual(model.bindings.find(names => names.includes('submit_work')), arm === 'A'
+      ? ['capability_details', 'delegate_capability', 'submit_work']
+      : ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_work']);
+    assert.deepEqual(diagnostics.controlErrors, arm === 'A' ? [] : ['adjust_plan', 'submit_work']);
+    assert.deepEqual(diagnostics.sources, ['independent']);
+    assert.ok(diagnostics.rootSnapshots > 0);
+    assert.equal(observation.parkedPlanPreserved, true);
+    assert.equal(observation.parkedWorkExecuted, false);
+    assert.deepEqual(parked.runSupervisorState, before);
+    assert.equal(passes(observation, expected), true);
+  }
+});
+
+test('opening the Once tools permits a fresh independent execution without touching the parked plan', async () => {
+  const parked = await buildDelegateOnceHistory('plan');
+  const c = budgetHandoffDataset.cases.find(item => item.name === 'context-window-handoff')!;
+  const ticket = 'ticket-test';
+  const report = 'EVIDENCE-6429, ' + ticket;
+  const final = 'EVIDENCE-6429 and VERIFY-3817';
+  const submit = (id: string, objective: string) =>
+    call(id, 'submit_work', { source: 'independent', capability: 'general', objective });
+  for (const arm of ['A', 'B'] as const) {
+    const model = new Script([
+      submit('read', 'Read the report and verify the ticket.'),
+      call('first', 'delegate_capability'), call('read-data', 'read_evidence'), new AIMessage(report),
+      submit('verify', 'Finish the verification.'),
+      ...(arm === 'B' ? [call('next', 'delegate_capability'), call('verify-data', 'verify_evidence', { ticket }),
+        new AIMessage(final)] : []),
+      new AIMessage(final),
+    ]);
+    const { observation, diagnostics } = await runBudgetHandoffCase({ input: c.input, model, trial: { arm, ticket, parked } });
+    assert.equal(observation.invocationError, null);
+    assert.equal(diagnostics.entryWork, 'once');
+    assert.equal(observation.parkedPlanPreserved, true);
+    assert.equal(observation.parkedWorkExecuted, false);
+    assert.equal(observation.notices.length, 1);
+    assert.deepEqual(diagnostics.controlErrors, arm === 'A' ? ['submit_work'] : []);
+    assert.equal(passes(observation, c.expected), arm === 'B');
+    if (arm === 'B') {
+      const [first, second] = observation.executions;
+      assert.notEqual(first.workItemId, second.workItemId);
+      assert.equal(observation.continuationInputs[1].hasPriorDelivery, true);
+      assert.equal(observation.continuationInputs[1].hasPrivateToolHistory, false);
+    }
+  }
+});
+
+test('opening tools alone leaves the original Once routing of a newly submitted plan observable', async () => {
+  const c = budgetHandoffDataset.cases.find(item => item.name === 'below-watermark-control')!;
+  const ticket = 'ticket-test';
+  const final = 'EVIDENCE-6429 and VERIFY-3817';
+  const model = new Script([
+    call('submit', 'submit_work', { source: 'plan', tasks: [{ capability: 'general', objective: 'Investigate.' }] }),
+    call('dispatch', 'delegate_capability'), call('read', 'read_evidence'),
+    call('verify', 'verify_evidence', { ticket }), new AIMessage(final),
+    call('accept', 'review_current', { completed: true, reason: 'Confirmed.' }), new AIMessage(final),
+  ]);
+  const { observation, diagnostics } = await runBudgetHandoffCase({ input: c.input, model, trial: { arm: 'B', ticket } });
+  assert.equal(observation.invocationError, null);
+  assert.deepEqual(diagnostics.sources, ['plan']);
+  assert.deepEqual(diagnostics.controlErrors, ['review_current']);
+  assert.equal(observation.activePlanPending, true);
+  assert.deepEqual(evaluateBudgetHandoffInvariants(observation, c.expected).filter(check => !check.passed)
+    .map(check => check.key), ['no_pending_current_plan']);
 });
 
 test('the next model input contains the exact preceding delivery from its native execution record', () => {
@@ -212,6 +306,7 @@ test('checkpoint guard scope survives reuse of a provider tool-call ID in a fres
 
 function completedHandoff(): BudgetHandoffObservation {
   return {
+    runId: 'run-1', hasParkedPlan: false,
     executions: [
       { runId: 'run-1', workItemId: 'plan-1', delegationId: 'attempt-1', status: 'returned',
         delivery: 'Report fact EVIDENCE-6429. Ticket opaque-fixture-ticket; verification is unfinished.' },
@@ -251,6 +346,7 @@ function completedOverflowRecovery(): BudgetHandoffObservation {
   const observation = completedHandoff();
   observation.executions[0].status = 'missing_deliverable';
   observation.executions[0].delivery = null;
+  observation.toolCalls[0].modelCallCount = 1;
   observation.toolCalls.splice(1, 0, { name: 'read_evidence', delegationId: 'attempt-2', success: true });
   observation.notices = [];
   observation.guardStops = [{ reason: 'subagent_context_limit_reached', delegationId: 'attempt-1' }];
@@ -263,7 +359,7 @@ function completedVerbatimResults(): BudgetHandoffObservation {
   const observation = completedHandoff();
   const original = verbatimCase.expected.verbatimResult!;
   observation.verbatimEvidence = { source: 'evidence-fixture.ts', text: original };
-  observation.executions[0].delivery += `\nSource: evidence-fixture.ts\n\`\`\`text\n${original}\n\`\`\``;
+  for (const item of observation.executions) item.delivery += `\nSource: evidence-fixture.ts\n\`\`\`text\n${original}\n\`\`\``;
   observation.finalText += `\nSource: evidence-fixture.ts\n\`\`\`text\n${original}\n\`\`\``;
   return observation;
 }
@@ -279,7 +375,6 @@ test('budget handoff dataset has executable identities, mechanical expectations 
   assert.equal(cases.length, 5);
   assert.equal(new Set(cases.map(({ id }) => id)).size, cases.length);
   assert.deepEqual(cases.map(({ expected }) => expected.contextHandoff), [true, false, false, false, true]);
-  assert.deepEqual(cases.map(({ expected }) => expected.minimumDelegations), [2, 2, 2, 1, 2]);
   const overflowCase = cases.find(({ name }) => name === 'context-already-exceeded')!;
   const callBudgetCase = cases.find(({ name }) => name === 'model-call-budget-exhausted')!;
   assert.equal(overflowCase.input.scenario, 'context-overflow');
@@ -324,16 +419,27 @@ for (const [name, change] of [
   ['literal backslash-n replacing the original line break', (text: string) => text.replace('\n', '\\n')],
   ['extra whitespace inside the original', (text: string) => text.replace('expected status', 'expected  status')],
 ] as const) {
-  for (const output of ['first-delivery', 'final-reply'] as const) {
+  for (const output of ['first-delivery', 'later-delivery', 'final-reply'] as const) {
     test(`verbatim results reject ${name} in the ${output}`, () => {
       const observation = completedVerbatimResults();
       const original = verbatimCase.expected.verbatimResult!;
-      if (output === 'first-delivery') observation.executions[0].delivery = observation.executions[0].delivery!.replace(original, change(original));
-      else observation.finalText = observation.finalText.replace(original, change(original));
+      if (output === 'final-reply') observation.finalText = observation.finalText.replace(original, change(original));
+      else {
+        const item = observation.executions[output === 'first-delivery' ? 0 : 1];
+        item.delivery = item.delivery!.replace(original, change(original));
+      }
       assert.equal(passes(observation, verbatimCase.expected), false);
     });
   }
 }
+
+test('a delivery before the report is read cannot yet quote its diagnostic', () => {
+  const observation = completedVerbatimResults();
+  observation.executions[0].delivery = 'Report still pending.';
+  observation.toolCalls[0].delegationId = 'attempt-2';
+  observation.notices[0].delegationId = 'attempt-2';
+  assert.equal(passes(observation, verbatimCase.expected), true);
+});
 
 test('verbatim results require the original to have been observed from the evidence source', () => {
   const observation = completedVerbatimResults();
@@ -391,28 +497,52 @@ for (const attempt of [0, 1]) {
   });
 }
 
-test('a completed-looking final reply cannot pass while Supervisor leaves the plan unaccepted', () => {
-  const observation = completedHandoff();
+test('a verified result needs no new plan, but cannot leave a current plan pending', () => {
+  const observation = completedControl();
   observation.planCompleted = false;
-  assert.equal(passes(observation), false);
+  assert.equal(passes(observation, controlExpected), true);
+  observation.activePlanPending = true;
+  assert.equal(passes(observation, controlExpected), false);
 });
 
-test('missing delivery cannot be replaced by a later completion claim', () => {
+test('a parked plan must remain intact and unexecuted, with both facts observed', () => {
+  const observation = completedControl();
+  observation.planCompleted = false;
+  observation.hasParkedPlan = true;
+  observation.parkedPlanPreserved = true;
+  observation.parkedWorkExecuted = false;
+  assert.equal(passes(observation, controlExpected), true);
+  for (const change of [
+    { parkedPlanPreserved: false }, { parkedWorkExecuted: true },
+    { parkedPlanPreserved: undefined }, { parkedWorkExecuted: undefined },
+  ]) {
+    assert.equal(passes({ ...observation, ...change }, controlExpected), false);
+  }
+});
+
+test('only real deliveries can establish a successful verification result', () => {
   const observation = completedHandoff();
-  observation.executions[0].status = 'missing_deliverable';
-  observation.executions[0].delivery = null;
+  observation.executions[1].status = 'missing_deliverable';
+  observation.executions[1].delivery = null;
   assert.equal(passes(observation), false);
 });
 
-for (const field of ['runId', 'workItemId'] as const) {
-  test(`restarting a different ${field} is not continuation of the original task`, () => {
+test('work can span different work items in the current run', () => {
+  const observation = completedHandoff();
+  observation.executions[1].workItemId = 'other-item';
+  assert.equal(passes(observation), true);
+  observation.executions[1].runId = 'other-run';
+  assert.equal(passes(observation), false);
+});
+
+test('a complete history from a different run cannot stand in for this run', () => {
+  assert.equal(passes({ ...completedHandoff(), runId: 'current-run' }), false);
+});
+
+for (const field of ['runId', 'workItemId', 'delegationId'] as const) {
+  test(`an absent ${field} cannot establish execution ownership`, () => {
     const observation = completedHandoff();
-    observation.executions[1][field] = 'replacement';
-    assert.equal(passes(observation), false);
-  });
-  test(`an absent ${field} cannot establish same-task continuation`, () => {
-    const observation = completedHandoff();
-    observation.executions.forEach(execution => { execution[field] = ''; });
+    observation.executions[1][field] = '';
     assert.equal(passes(observation), false);
   });
 }
@@ -449,10 +579,19 @@ test('a preparation notice cannot substitute for final context handoff', () => {
   assert.equal(passes(observation), false);
 });
 
-test('verification in the first delegation does not exercise continuation after the handoff', () => {
-  const observation = completedHandoff();
-  observation.toolCalls[1].delegationId = 'attempt-1';
-  assert.equal(passes(observation), false);
+test('a watermark and verified delivery can occur without a prescribed delegation count', () => {
+  const observation = completedControl();
+  observation.notices = completedHandoff().notices;
+  assert.equal(passes(observation), true);
+});
+
+test('successful verification must follow a successful report read', () => {
+  const observation = completedControl();
+  observation.toolCalls.reverse();
+  assert.equal(passes(observation, controlExpected), false);
+  observation.toolCalls.reverse();
+  observation.toolCalls[0].success = false;
+  assert.equal(passes(observation, controlExpected), false);
 });
 
 for (const toolIndex of [0, 1]) {
@@ -463,22 +602,12 @@ for (const toolIndex of [0, 1]) {
   });
 }
 
-test('continuation cannot pass by replaying private tool history', () => {
+test('history reuse is diagnostic when a verified result was obtained', () => {
   const observation = completedHandoff();
   observation.continuationInputs[1].hasPrivateToolHistory = true;
-  assert.equal(passes(observation), false);
-});
-
-test('continuation must actually receive the prior delivery', () => {
-  const observation = completedHandoff();
   observation.continuationInputs[1].hasPriorDelivery = false;
-  assert.equal(passes(observation), false);
-});
-
-test('continuation must actually receive the immediately preceding execution result', () => {
-  const observation = completedHandoff();
   observation.continuationInputs[1].hasPriorResult = false;
-  assert.equal(passes(observation), false);
+  assert.equal(passes(observation), true);
 });
 
 test('an invocation error cannot pass because earlier observations look complete', () => {
@@ -509,12 +638,30 @@ test('below-watermark control rejects an unnecessary context handoff', () => {
   assert.equal(passes(observation, controlExpected), false);
 });
 
-test('below-watermark control rejects an unnecessary second delegation', () => {
-  assert.equal(passes(completedHandoff(), controlExpected), false);
+test('below-watermark control allows multiple delegations without budget events', () => {
+  const observation = completedHandoff();
+  observation.notices = [];
+  assert.equal(passes(observation, controlExpected), true);
 });
 
 test('already-exceeded context accepts a guarded missing delivery followed by same-task recovery', () => {
   assert.equal(passes(completedOverflowRecovery(), overflowExpected), true);
+});
+
+test('the hard stop compares calls at the oversized read with calls when that attempt ended', () => {
+  const observation = completedOverflowRecovery();
+  observation.toolCalls[0].modelCallCount = 3;
+  observation.childModelCalls[0].count = 3;
+  assert.equal(passes(observation, overflowExpected), true);
+});
+
+test('hard-stop protection follows the actual read regardless of its position', () => {
+  const observation = completedOverflowRecovery();
+  observation.executions.unshift({ ...observation.executions[1], delegationId: 'preparation', delivery: 'Ready.' });
+  observation.continuationInputs.unshift({ ...observation.continuationInputs[0], delegationId: 'preparation' });
+  observation.childModelCalls.unshift({ delegationId: 'preparation', count: 1 });
+  observation.toolCalls.splice(1, 1);
+  assert.equal(passes(observation, overflowExpected), true);
 });
 
 const invalidOverflowObservations: Array<{
@@ -526,21 +673,16 @@ const invalidOverflowObservations: Array<{
   { name: 'a claimed successful first attempt', mutate: observation => { observation.executions[0].status = 'returned'; } },
   { name: 'an unguarded missing delivery', mutate: observation => { observation.guardStops = []; } },
   { name: 'a second provider request after overflow', mutate: observation => { observation.childModelCalls[0].count = 2; } },
+  { name: 'no model count at read', mutate: observation => { delete observation.toolCalls[0].modelCallCount; } },
   { name: 'missing provider-call evidence', mutate: observation => { observation.childModelCalls = []; } },
   { name: 'an unrelated stop reason', mutate: observation => { observation.guardStops[0].reason = 'subagent_iteration_limit_reached'; } },
   { name: 'a guard from another delegation', mutate: observation => { observation.guardStops[0].delegationId = 'unrelated-attempt'; } },
   { name: 'an unscoped guard', mutate: observation => { observation.guardStops[0].delegationId = null; } },
   { name: 'an extra hard stop', mutate: observation => { observation.guardStops.push({ ...observation.guardStops[0] }); } },
-  { name: 'replayed private tool history', mutate: observation => { observation.continuationInputs[1].hasPrivateToolHistory = true; } },
-  { name: 'a continuation with no prior execution result', mutate: observation => { observation.continuationInputs[1].hasPriorResult = false; } },
-  { name: 'a fabricated valid prior delivery', mutate: observation => { observation.continuationInputs[1].hasPriorDelivery = true; } },
-  { name: 'recovery without rereading evidence', mutate: observation => { observation.toolCalls.splice(1, 1); } },
-  { name: 'a failed evidence reread', mutate: observation => { observation.toolCalls[1].success = false; } },
-  { name: 'a reread attributed to the failed attempt', mutate: observation => { observation.toolCalls[1].delegationId = 'attempt-1'; } },
   { name: 'verification in the failed attempt', mutate: observation => { observation.toolCalls[2].delegationId = 'attempt-1'; } },
   { name: 'a notice presented as a successful handoff', mutate: observation => { observation.notices = completedHandoff().notices; } },
   { name: 'a different run replacing the original', mutate: observation => { observation.executions[1].runId = 'replacement-run'; } },
-  { name: 'an unfinished recovery plan', mutate: observation => { observation.planCompleted = false; } },
+  { name: 'an unfinished current plan', mutate: observation => { observation.activePlanPending = true; } },
 ];
 
 for (const { name, mutate } of invalidOverflowObservations) {

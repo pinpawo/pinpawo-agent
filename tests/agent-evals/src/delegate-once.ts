@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { BaseCallbackHandler } from '@langchain/core/callbacks/base';
 import type { BaseLanguageModelInput } from '@langchain/core/language_models/base';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
@@ -6,10 +7,10 @@ import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { RunnableLambda } from '@langchain/core/runnables';
 import { MemorySaver } from '@langchain/langgraph';
 import { getAgentMessageRunId, isEntryRoutingMessage } from '../../../packages/pet-agent/src/agent/messages';
-import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { readCapabilityExecutionPairs } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
-import { workItemId } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlContext';
 import { isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
+import { currentSupervisorTask } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { createEntryRoutingTools } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer';
 import type { OrchestratorConfig } from '../../../packages/pet-agent/src/agent/orchestrator/types';
@@ -99,10 +100,8 @@ export async function evaluateDelegateOnce(
     }));
     const entry = turns.filter(turn => turn.stage === 'entry');
     const unbound = entry.flatMap(turn => turn.tools.filter(name => name && !routes.has(name)));
-    const dispatchAttempts = turns.filter(turn => turn.stage === 'supervisor-entry')
+    const dispatchAttempts = turns.filter(turn => turn.stage === 'supervisor-entry' || turn.stage === 'supervisor-boundary')
       .flatMap(turn => [...turn.tools, ...turn.invalid]).filter(name => name === 'delegate_capability').length;
-    // Once has no control tools at the post-Worker boundary. A model can
-    // still imitate a historical control and then recover on the next turn.
     const boundaryControls = turns.filter(turn => turn.stage === 'supervisor-boundary')
       .flatMap(turn => [...turn.tools, ...turn.invalid]).filter(name => name && isSupervisorControlTool(name));
     return { scenario, injected, turns, unbound, dispatchAttempts, boundaryControls, entryTurns: entry.length, workerRuns: worker.runs,
@@ -121,14 +120,21 @@ export async function evaluateDelegateOnce(
     const beforeSubmit = submissions.length ? messages.slice(0, messages.indexOf(submissions[0])) : messages;
     const earlyDispatch = beforeSubmit.some(m => AIMessage.isInstance(m)
       && m.tool_calls?.some(call => call.name === 'delegate_capability'));
-    const executions = readCapabilityExecutions(messages);
-    const [dispatch] = executions;
     const routed = route === 'delegate_once' && output.runEntryWork === 'once';
-    const executed = executions.length === 1 && worker.runs === 1 && dispatch.source === 'independent'
-      && dispatch.execution.capability === 'general'
-      && submissions.some(m => workItemId(input.runId, m.tool_call_id) === dispatch.execution.workItemId)
-      && dispatch.result.status === 'returned' && dispatch.result.delivery?.text === worker.code
-      && output.runPendingDelegation === null && output.runIterationCount === 1;
+    const pairs = readCapabilityExecutionPairs(messages);
+    const executions = pairs.flatMap(({ record }) => record.kind === 'executed' ? [record] : []);
+    const latest = executions.at(-1);
+    const executed = latest?.execution.capability === 'general'
+      && latest.result.status === 'returned' && latest.result.delivery?.text === worker.code;
+    const saved = prior?.runSupervisorState;
+    const parked = saved && currentSupervisorTask(saved) ? saved : null;
+    const parkedWorkExecuted = parked !== null && executions.some(({ execution }) =>
+      parked.plan.some(item => item.id === execution.workItemId));
+    const preserved = !parked || (isDeepStrictEqual(output.runSupervisorState, parked) && !parkedWorkExecuted);
+    // Root counts rejected handoffs too. This scripted Worker responds once per actual execution.
+    const settled = output.runPendingDelegation === null && output.runTerminalError === null
+      && output.runIterationCount === pairs.length && worker.runs === executions.length
+      && (parked !== null || !currentSupervisorTask(output.runSupervisorState));
     const reply = messages.at(-1);
     const reported = AIMessage.isInstance(reply) && !reply.tool_calls?.length && reply.text.trim() === worker.code;
     const observed = trace();
@@ -138,11 +144,12 @@ export async function evaluateDelegateOnce(
       .some(m => AIMessage.isInstance(m) && [...m.tool_calls ?? [], ...m.invalid_tool_calls ?? []]
         .some(call => call.name === 'delegate_capability'));
     const submittedOnly = stoppedAfterSubmit && !rejected;
-    const failure = !routed ? 'entry-route' : submittedOnly ? 'submit-only' : rejected ? 'dispatch-rejected'
-      : !executed ? 'execution' : !reported ? 'final-reply' : null;
+    const failure = !preserved ? 'parked-plan' : !executed && !route ? 'entry-route'
+      : submittedOnly ? 'submit-only' : rejected ? 'dispatch-rejected'
+      : !executed ? 'execution' : !settled ? 'unsettled' : !reported ? 'final-reply' : null;
     return { ...observed, route, routed, recovered: observed.unbound.length ? routed : null,
       submissions: submissions.length, executions: executions.length, earlyDispatch, submittedOnly, executed, reported,
-      failure, passed: failure === null };
+      preserved, parkedWorkExecuted, settled, failure, passed: failure === null };
   } catch (error) {
     const observed = trace();
     // A repeated out-of-set choice is a decision failure. A transport failure is ungraded.

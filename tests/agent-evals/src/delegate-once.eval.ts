@@ -24,7 +24,7 @@ async function runLive(matrix: boolean) {
   const { config } = readResolvedProfile(profileId, process.env);
   const options = config.protocol === 'anthropic-compatible'
     ? { entryAnswerToolOptions: { tool_choice: { type: 'auto', disable_parallel_tool_use: true } } } : {};
-  console.log(JSON.stringify({ suite: 'delegate-once', version: 2, mode: matrix ? 'matrix' : 'live', profileId, model: metadata.model,
+  console.log(JSON.stringify({ suite: 'delegate-once', version: 3, mode: matrix ? 'matrix' : 'live', profileId, model: metadata.model,
     fingerprint: metadata.fingerprint, temperature: metadata.temperature, scenarios, repeats }));
 
   const planHistory = scenarios.includes('plan-history') ? await buildDelegateOnceHistory() : undefined;
@@ -46,7 +46,7 @@ async function runLive(matrix: boolean) {
 }
 
 async function runReplay() {
-  console.log(JSON.stringify({ suite: 'delegate-once', version: 2, mode: 'replay', scenarios: replayCases }));
+  console.log(JSON.stringify({ suite: 'delegate-once', version: 3, mode: 'replay', scenarios: replayCases }));
   const rows = await Promise.all(replayCases.map(replayDelegateOnce));
   for (const row of rows) console.log(JSON.stringify(row));
   return rows;
@@ -56,14 +56,15 @@ function summarize(rows: Trial[]) {
   const scored = rows.filter(row => row.passed !== null);
   const natural = scored.filter(row => !row.injected);
   const recovery = scored.filter(row => row.scenario === 'recovery');
-  const reached = scored.filter(row => 'routed' in row && row.routed);
+  const reached = scored.filter(row => row.turns.some(turn => turn.stage === 'supervisor-entry' || turn.stage === 'supervisor-boundary'));
   return {
     total: rows.length, scored: scored.length, passed: scored.filter(row => row.passed).length,
     ungraded: rows.length - scored.length,
     natural: natural.length, naturalEntryMisses: natural.filter(row => row.unbound.length).length,
     naturalRouted: natural.filter(row => 'routed' in row && row.routed).length,
     recoveryTrials: recovery.length, recovered: recovery.filter(row => 'recovered' in row && row.recovered).length,
-    routed: reached.length, earlyDispatch: reached.filter(row => 'earlyDispatch' in row && row.earlyDispatch).length,
+    routed: scored.filter(row => 'routed' in row && row.routed).length,
+    supervised: reached.length, earlyDispatch: reached.filter(row => 'earlyDispatch' in row && row.earlyDispatch).length,
     submittedOnly: reached.filter(row => 'submittedOnly' in row && row.submittedOnly).length,
     boundaryControlTrials: reached.filter(row => row.boundaryControls.length).length,
   };

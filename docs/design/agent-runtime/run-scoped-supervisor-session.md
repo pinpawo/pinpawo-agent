@@ -179,7 +179,7 @@ Entry/Boundary 的校验以计划事实为准，不依赖旧 active delegation �
 
 ### 工具职责
 
-Supervisor 在 `runSupervisor/tools/` 定义工具，由 [agent.ts](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts) 按入口和阶段注册。显式 `delegate_once` 在入口可查能力、提交独立工单和派发，回程只开放 `capability_details`。其他路径开放下表五个工具。
+Supervisor 在 `runSupervisor/tools/` 定义工具，由 [agent.ts](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts) 在首次进入和回程时统一注册下表五个工具。所有入口都支持提交计划和独立工单。
 
 `submit_work` 按来源接纳工作。
 
@@ -229,6 +229,8 @@ schema 与业务约束校验。无交付验收、非法能力等可纠正的决�
 
 继续已接纳的计划时，从 Root 传入的计划推进第一项待处理的工作。Once 从尚未采用计划的工作现场开始，Root 保留旧计划及其进度。停放中的计划仍有待处理项时，创建新计划会返回错误。`adjust_plan` 可以操作本次工作视图中的计划，包括 Entry 提供的初始空计划，停放中的计划必须先经 `continue` 采用。
 
+[Root 回程](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/runSupervisor.ts)按计划归属选择工作视图。本轮建立或接管计划后，`runSupervisorState.runId` 与本轮 `runId` 相同，Supervisor 以 `boundary/plan` 继续处理该计划。中途委派的独立项返回时也保留计划视图，但独立回执不能用来验收计划项。没有本轮计划时，独立回执按 `boundary/once` 返回。初始路由 `runEntryWork` 始终保留。
+
 Supervisor 每次进入时，`independentWork` 为空。它只保存最近一次成功提交的工作项 `{ id, capability, objective }`。交给 Root 之前，新的独立提交会替换原项，包括它的工作项 ID。提交校验失败时，原项仍可委派。计划工具保留当前独立项。Supervisor 委派时引用最近确认的独立项，执行结果返回后，待执行位置重新为空。提交调用与回执保留在当前 run 的 Supervisor 私有消息中。
 内部工具读取最新 state 并通过 Command 更新它，在 ToolMessage 中返回计划事实供模型决策。
 这份 state 仅属于本次 invoke；不创建另一套持久会话、proposal 或 nextExecution 槽。
@@ -272,7 +274,7 @@ Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后�
 
 已被替换的项退出统计。其余工作项按项汇总总数、已验收、已执行、已交付待验收的数量，同时列出首个待处理项的 capability 和 objective。委派与回执按原生调用 ID 配对，再按工作项 ID 对应到计划项。同一项补做多次仍按一项计算，待验收以最近一次执行的交付为准。如果可见历史里缺少与当前计划一致的回执，首轮摘要按执行顺序补列其余待处理项的能力与目标，供续办或修订时使用。
 
-例如，继续「核对 12 笔付款」时，说明已有一份待验收的交付。Worker 刚返回时，说明这份交付来自本次委派。交付正文、附件以及执行前拒绝或执行后无交付的事实均以原回执为准。计划为空、旧计划尚未采用或独立工作返回时，模型沿用已有消息和原生回执。
+例如，继续「核对 12 笔付款」时，说明已有一份待验收的交付。Worker 刚返回时，说明这份交付来自本次委派。交付正文、附件以及执行前拒绝或执行后无交付的事实均以原回执为准。计划为空或旧计划尚未采用时，模型沿用已有消息和原生回执。
 
 实际委派的工单由运行时从状态读取。
 

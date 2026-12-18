@@ -641,27 +641,23 @@ report and verify its actual ticket. A separate model grades the answer.
 The default run keeps natural Entry routing. The manual model-call exhaustion
 fixture tests the Worker limit independently and has no Supervisor.
 
-Use `--compare-once` for the four graph cases. Each pair seeds the same
-`delegate_once` objective and ticket in separate graphs. Supervisor and Worker
-make live decisions. Each repeat includes both a fresh conversation and a
-parked inventory plan with completed and pending items.
-
-| Arm | Supervisor at entry | Supervisor after an independent receipt |
-| --- | --- | --- |
-| A | Capability details, independent submission and delegation | Capability details |
-| B | All five tools, including both submission sources | All five tools |
+Use `--once` for the four graph cases. Each pair seeds the same
+`delegate_once` objective and ticket in separate graphs. The production
+Supervisor and Worker make live decisions. Each repeat includes both a fresh
+conversation and a parked inventory plan with completed and pending items.
 
 ```sh
-BUDGET_HANDOFF_EVAL_REPEATS=1 BUDGET_HANDOFF_EVAL_JUDGE_PROFILE=kimi-k3 \
-  npm run eval:budget-handoff -w @pinpawo-tests/agent-evals -- --compare-once
+BUDGET_HANDOFF_EVAL_REPEATS=2 BUDGET_HANDOFF_EVAL_PROFILE=deepseek-v4-flash-wasu \
+  BUDGET_HANDOFF_EVAL_JUDGE_PROFILE=deepseek-v4-flash \
+  npm run eval:budget-handoff -w @pinpawo-tests/agent-evals -- --once
 ```
 
 Use distinct configured subject and judge profiles. Set
 `BUDGET_HANDOFF_EVAL_CASES` to select cases and `BUDGET_HANDOFF_EVAL_OUTPUT_DIR`
-to choose a local report directory. Each report retains the arm, history,
-tool bindings, attempts, errors and execution sources. The judge sees the
-execution evidence without the arm label. Read the [comparison](once-tools-comparison.md)
-for the scoring rules and observed state changes.
+to choose a local report directory. Each report retains the history, tool
+bindings, attempts, errors and execution sources. See the
+[comparison](once-tools-comparison.md) for scoring, the previous A/B experiment
+and results on the production runtime.
 
 ## Supervisor tool choice
 

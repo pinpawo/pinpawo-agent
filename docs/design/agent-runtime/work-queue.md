@@ -1,0 +1,61 @@
+# WorkQueue 独立原型
+
+**设计草案。** WorkQueue 管理当前工作的清单。它只在独立原型与对照评测中使用。生产运行图仍使用 [Supervisor 双队列](supervisor-dual-queue.md)。
+
+## 三个工具共用一份清单
+
+[WorkQueue](../../../packages/pet-agent/src/agent/workQueue/queue.ts) 按创建顺序保存工作项。通过 `createWorkQueue(idPrefix)` 创建清单，调用 `queue.apply(change)` 修改它。`idPrefix` 只用于生成和校验工作项 ID。队列不读取消息或执行证据，核心模块不依赖 LangChain。
+
+[工具适配器](../../../packages/pet-agent/src/agent/workQueue/tools.ts) 中的 `createWorkQueueTools(queue, delegate)` 按[工具对照实验](../../../tests/agent-evals/src/work-queue.md)的 B 组设计，返回三个 LangChain 工具。
+
+| 返回字段 | 模型可调用的工具 | 队列操作 |
+| --- | --- | --- |
+| `listWork` | `list_work({})` | 只读。调用 `queue.list()` 返回待办和已完成项的 ID、能力、目标和状态 |
+| `updatePlan` | `update_plan(change)` | 调用 `queue.apply(change)` 一次提交清单变更，返回更新后的清单。不会派工 |
+| `delegateCapability` | `delegate_capability({ item })` | 调用 `queue.dispatch` 按 ID 派工，可附带 `briefing`。返回委派结果，不会自动登记完成 |
+
+模型按需选择工具，调用顺序不限。例如，已知北仓 `q-1`、东仓 `q-2`、南仓 `q-3` 的 ID 时，模型可以直接先办南仓。以下为工具调用示意。
+
+```ts
+delegate_capability({ item: 'q-3', briefing: '只办理南仓' });
+
+// 南仓已办妥。用户又要求取消北仓、追加西仓。
+// 模型可以在同一次修订里登记南仓完成，东仓保持原样。
+update_plan({
+  complete: ['q-3'],
+  remove: ['q-1'],
+  add: [{ capability: 'issue', objective: '给西仓签发一张通行证' }],
+});
+```
+
+### `update_plan` 的增量操作
+
+| 输入 | 队列行为 |
+| --- | --- |
+| `add` | 追加新工作项。队列分配 ID，移除旧项后也不复用其编号 |
+| `update` | 按 ID 修改待办的能力或目标，保留原 ID。委派返回后，只要仍为待办就可以修改 |
+| `complete` | 将指定待办登记为 `completed`，可一次指定多项，无需逐项提供回执 |
+| `remove` | 将指定待办标为 `superseded`，从清单视图隐藏，快照保留该项 |
+
+一次 `apply` 只修改指定项，新项追加到末尾。按任意顺序派工或勾选完成，已有项的相对顺序都保持不变。相同 ID 的冲突修改、无效引用或修改正在交接的项都会使整个变更失败。一次原子更新仅覆盖这一份队列，不涉及撤销已经发生的外部操作。
+
+计划的整体目标由调用方管理。用户修改交付要求时，模型结合新目标和可见上下文判断哪些待办和已有交付仍然适用。需要保留同一项时可以直接修改，需要更换工作项身份时可以移除旧项并新增一项。两种操作都不改写已经发生的执行。
+
+### 委派、证据与恢复
+
+- `select` 按 ID 查找待办，`dispatch` 把选中项的只读快照交给调用方。任何顺序均可，显式重试沿用原 ID。没有指定目标时不会选择队首。委派返回不自动勾选完成。
+- 一次交付可能同时满足多项要求，用户也可能自行完成其中一项。清单记录调用方的完成判断，登记完成本身不证明工具执行过。执行方负责记录实际结果、工单归属和附件。
+- `dispatch` 的回调尚未结束时，同一实例保护目标项，避免其被改写、移除或提前勾选。回调结束后解除保护。
+- `snapshot()` 导出可序列化的 ID 前缀和有序清单。调用方用 `createWorkQueue(snapshot)` 恢复，负责选用最新快照并协调写入。快照不包含回执、在途委派和执行锁。
+
+## 验证与下一阶段
+
+在仓库根目录运行独立的[队列测试](../../../packages/pet-agent/src/agent/workQueue/queue.test.ts)和[工具测试](../../../packages/pet-agent/src/agent/workQueue/tools.test.ts)。
+
+```sh
+node --import tsx/esm --test packages/pet-agent/src/agent/workQueue/*.test.ts
+```
+
+按 [#1172 修订方案](https://github.com/pinpawo/pinpawo-agent/issues/1172)，同一会话通过主消息共享执行结果，清单只跟进当前工作。用户补充要求或修改目标时，Supervisor 可以复用已有结果、更新待办。切换到新工作时，保留、修改或移除旧项由调用方判断，无需维护多份可恢复计划。
+
+[#1173](https://github.com/pinpawo/pinpawo-agent/pull/1173) 使用真实 Root 图验证当前工作连续性、压缩和同批调用。生产的权限、能力目录、审批、持久化和附件归属继续由业务层负责。

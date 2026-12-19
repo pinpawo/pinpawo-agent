@@ -659,6 +659,31 @@ bindings, attempts, errors and execution sources. See the
 [comparison](once-tools-comparison.md) for scoring, the previous A/B experiment
 and results on the production runtime.
 
+## Standalone WorkQueue tool comparison
+
+`eval:work-queue` runs B directly against the independent WorkQueue tools.
+The eval wraps the same queue for A (combined reading, revision and
+completion) and C (one tool for each). All three dispatch explicit item IDs to the same simulated
+issuer. Only the model deciding how to use the tools runs online.
+
+```sh
+npm run eval:work-queue -w @pinpawo-tests/agent-evals -- --list
+EVAL_CASES=new,resume,replace,restart,variant,shrink,retryChange,defer,live,twice \
+  PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash-wasu PROMPT_EVAL_REPEATS=5 \
+  npm run eval:work-queue -w @pinpawo-tests/agent-evals
+EVAL_CASES=twiceClear PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash-wasu PROMPT_EVAL_REPEATS=5 \
+  npm run eval:work-queue -w @pinpawo-tests/agent-evals
+```
+
+Without a case filter the command includes the follow-up. Set
+`WORK_QUEUE_OUTPUT_DIR` to choose a local report directory. The runner
+writes `report.json` after each triple. `executionPassed` checks actual
+effects against each turn's goal. `finalPassed` also checks the last
+pending set. `passed` includes every intermediate pending set.
+Tool choices and replies are recorded for diagnosis only. Exit 1 indicates
+a failed check. Exit 2 indicates an incomplete triple, excluded from both
+scores. See the [comparison and limitations](work-queue.md).
+
 ## Supervisor tool choice
 
 The boundary eval uses the configured model as Supervisor. The two work-mode

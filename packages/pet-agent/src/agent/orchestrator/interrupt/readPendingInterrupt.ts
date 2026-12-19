@@ -6,7 +6,6 @@ import {
   type ReviewSpec,
 } from '../../../types/reviewSpec';
 import {
-  isHumanReviewCancelResume,
   ReviewResponseResolutionError,
   validateHumanReviewSubmission,
 } from '../review/reviewResponseResolver';
@@ -89,9 +88,6 @@ export function buildReviewResume(
   }
   const { groups, payload } = pending;
   if (!groups) return { [pending.interruptId]: resume.value };
-  if (isHumanReviewCancelResume(resume.value)) {
-    return Object.fromEntries(groups.map(group => [group.interruptId, resume.value]));
-  }
   const { decisions: submitted, stopIndex } = validateHumanReviewSubmission(payload.reviews, resume.value);
 
   // A rejection or new direction belongs only to its Worker. Cancel all

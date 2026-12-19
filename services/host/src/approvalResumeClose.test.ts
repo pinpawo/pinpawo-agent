@@ -50,7 +50,7 @@ for (const entry of ['peer', 'request', 'session'] as const) {
               reading.resolve();
               await release.promise;
             }
-            return { messages: [], pendingInterrupt: current, acceptsResume: !!current, currentPlan: null };
+            return { messages: [], pendingInterrupt: current, currentPlan: null };
           },
           settleAbortedRun: async () => { settlements++; return current; },
         } as never,
@@ -107,7 +107,7 @@ test('Host close fences a validated approval before graph execution', { timeout:
     modelProfiles: createTestModelProfiles(), capabilities: [], toolkitInventory: new HostToolkitInventoryStore(),
     checkpointer: new FileSaver(config.checkpointPath), sessionStatePath: config.tuiSessionPath,
     toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
-    graphService: { readThreadState: async () => ({ messages: [], pendingInterrupt: pending, acceptsResume: true, currentPlan: null }) } as never,
+    graphService: { readThreadState: async () => ({ messages: [], pendingInterrupt: pending, currentPlan: null }) } as never,
     runAgentTurn: async () => { turns++; return { status: 'completed', reply: 'consumed' }; },
   });
   const context = readResidentPetRuntimeContext(runtime);
@@ -147,7 +147,7 @@ test('Host queues fresh input behind an executing resume and interrupts it by it
     checkpointer: new FileSaver(config.checkpointPath), sessionStatePath: config.tuiSessionPath,
     toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
     graphService: {
-      readThreadState: async () => ({ messages: [], pendingInterrupt: current, acceptsResume: !!current, currentPlan: null }),
+      readThreadState: async () => ({ messages: [], pendingInterrupt: current, currentPlan: null }),
       endRun: async () => {
         settling.resolve();
         await finishSettlement.promise;

@@ -23,7 +23,7 @@ test('standalone resident exposes only Session operations and resumes through th
     capabilities: [], toolkitInventory: new HostToolkitInventoryStore(),
     toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
     graphService: { readThreadState: async () => ({ messages: [], currentPlan: null,
-      pendingInterrupt: waiting ? pending : null, acceptsResume: waiting }) } as never,
+      pendingInterrupt: waiting ? pending : null }) } as never,
     runAgentTurn: async ({ request, emitEvent }) => {
       turns.push(request.kind);
       waiting = request.kind === 'user_message';

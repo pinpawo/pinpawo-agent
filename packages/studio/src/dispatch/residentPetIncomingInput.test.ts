@@ -175,7 +175,7 @@ async function fixture(run: (turn: AgentSessionTurnOptions) => Promise<AgentSess
     graphService: {
       readThreadState: async ({ input }: AgentSessionTurnOptions['setup']) => {
         await hooks.beforeReadState?.(input.threadId!);
-        return { messages: [], pendingInterrupt: pending(input.threadId!), acceptsResume: reviews.has(input.threadId!), currentPlan: null };
+        return { messages: [], pendingInterrupt: pending(input.threadId!), currentPlan: null };
       },
       settleAbortedRun: async ({ input }: AgentSessionTurnOptions['setup']) => pending(input.threadId!),
       endRun: async ({ input }: AgentSessionTurnOptions['setup']) => {

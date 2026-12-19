@@ -259,7 +259,6 @@ test('ServerTuiSessionService reads one checkpoint point for messages and pendin
             return [new HumanMessage('checkpoint prompt')];
           },
           pendingInterrupt: { interruptId: 'interrupt-1', payload: { kind: 'human_review', reviews: [review] } },
-          acceptsResume: true,
         };
       },
     } as never,

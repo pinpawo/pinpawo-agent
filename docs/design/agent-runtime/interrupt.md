@@ -15,18 +15,20 @@ Only the Runtime needs this mapping.
 Approval resumes the reviewed tool action under its authorization rules.
 A valid respond choice supplies new guidance to the reviewed child. Invalid
 responses re-interrupt without executing tools or repeating auto-review.
-Fresh chat input cannot bypass a pending review.
+Fresh chat input cannot bypass a pending review. The Host shows the current
+form. A direct Root `invoke` or `stream` with a fresh turn fails before it
+can replace the waiting tasks or a completed sibling's delivery.
 
 The Host validates a submitted answer before admitting the resumed turn. TUI
 closes the form on the Host's normal `run.started`; Studio HTTP returns
 `202` at the same boundary. A refusal is a submission error. Once admitted,
 the outcome is a conversation/Dispatch outcome, not a form result. Losing the
 submitting connection does not stop an admitted review; an explicit Stop or
-Host shutdown still can. A reconnect reads the latest Session snapshot. In a
-running Host process the submitted interrupt is no longer actionable, even
-if execution fails before LangGraph consumes the checkpoint. This does not
-rewrite the checkpoint, automatically retry the answer, or promise recovery
-across a Host restart.
+Host shutdown still can. A reconnect reads the latest Session snapshot.
+If context loading or the initial state read fails, Host reports the failure
+and allows the unsubmitted form to appear again. Once graph execution starts,
+the Host keeps the accepted form closed even if execution fails. Neither case
+automatically retries the answer.
 
 ## One submission per form
 
@@ -52,7 +54,12 @@ Cancelling a pending form also stops the turn. Both use
 without resuming any delegation. One graph state update incorporates completed
 branch writes, clears the outstanding handoff and removes any unpaired
 Supervisor delegation at the end of the history. No approval, tool result or
-assistant answer is invented. Host reports `run.interrupted`.
+assistant answer is invented. The [Host handler](../../../services/host/src/agent/serverChatHandler.ts)
+owns this operation and reports `run.interrupted` once. If Stop arrives after a
+review is accepted but before execution begins, Host checks the form ID before
+closing it. Once a run hands off to a waiting form, Host drops its running
+request before refreshing the session summary. A late Stop for the old request
+can re-announce that form. Only a response addressed to the form can cancel it.
 
 A later message enters Entry as a new run. Supervisor can use the current
 checklist and actual deliveries, change the work, or delegate again. The same
@@ -60,6 +67,13 @@ work item can retain its [private Worker history](../../../packages/pet-agent/sr
 within the existing scope. An external write that has no recorded receipt
 can still be repeated. Disconnection or shutdown alone does not express a
 user decision and may leave a genuine review pending.
+
+If the process exits before cleanup, a fresh input can encounter unfinished
+delegations. With no pending review, Root uses the same state update to commit
+completed siblings before LangGraph replaces those tasks. A pending review
+still blocks fresh input. [FileSaver tests](../../../tests/agent-evals/src/review-runtime/continuity.md)
+also reproduce a crash after approval where an old review reappears on restart.
+The Host does not automatically repeat that decision.
 
 The Channel queue waits only for genuine pending human review. Review decline
 settles as completed and releases the queue. Channel stores historical review

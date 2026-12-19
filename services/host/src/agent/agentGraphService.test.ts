@@ -182,6 +182,8 @@ test('local stream resume refreshes invocation metadata while preserving the che
     (task) => task.interrupts ?? [],
   )[0]?.id ?? '';
   assert.ok(interruptId, 'the fixture must leave an interrupt to resume');
+  const disconnected = { ...input, input: { ...input.input, signal: AbortSignal.abort() } };
+  assert.equal((await service.settleAbortedRun(disconnected))?.interruptId, interruptId);
   const stream = await service.stream(resumed, {
     interruptId,
     value: true,
@@ -195,7 +197,7 @@ test('local stream resume refreshes invocation metadata while preserving the che
   ]);
 });
 
-test('a settlement with nothing to continue leaves the committed task alone', async () => {
+test('reading an aborted run leaves scheduled work untouched and reports no synthetic review', async () => {
   // An abort that left no pending delegation is not a pause: settling reports
   // no interrupt and must not advance the thread on its own.
   const seen: BaseMessage[][] = [];
@@ -217,13 +219,17 @@ test('a settlement with nothing to continue leaves the committed task alone', as
   await service.updateState(input, buildOrchestratorRunInput([
     new HumanMessage('checkpointed request'),
   ]), 'captureUserRequest');
-  assert.equal((await service.readThreadState(input)).acceptsResume, true);
+  const graph = createOrchestratorGraph(input.graphConfig);
+  const config = { configurable: buildAgentGraphConfigurable(input) };
+  const before = await graph.getState(config);
+  assert.ok(before.tasks.length);
 
+  input.input.signal = AbortSignal.abort();
   assert.equal(await service.settleAbortedRun(input), null);
 
   // The committed task is still there to continue, and no model ran.
   assert.deepEqual(seen, []);
-  assert.equal((await service.readThreadState(input)).acceptsResume, true);
+  assert.deepEqual((await graph.getState(config)).tasks, before.tasks);
 });
 
 test('graph execution uses replacement models and checkpoint adapters for the same thread', async () => {

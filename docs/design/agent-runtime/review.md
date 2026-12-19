@@ -124,7 +124,9 @@ R=1、Host 默认 T=2，最多六个（只有每个逻辑调用都用完 transpo
 ## Resume input validation
 
 Toolkit Review uses one strict Zod schema for the canonical ordered
-`{ decisions: [...] }` response and `{ action: 'cancel' | 'interrupt_run' }`.
+`{ decisions: [...] }` response and `{ action: 'cancel' }`.
+A form cancellation ends the turn at the Host. Within a batch, the Runtime
+uses `cancel` for the other Workers when one decision rejects or redirects work.
 Identifiers retain their existing whitespace normalization. The schema validates
 the transport shape; matching the current review and option, validating inputs
 and authorization effects, and requiring every approval before executing a batch
@@ -273,7 +275,7 @@ See [Native human review interrupts](interrupt.md) for the current behavior.
 Explicit Stop aborts the active stream. After it drains, the Host calls
 [`endRun`](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)
 and publishes the updated plan. Disconnect or shutdown can preserve a pending
-review through [settleAbortedRun](../../../packages/pet-agent/src/agent/orchestrator/interrupt/settleAbortedRun.ts).
+review through the read-only check in [HostGraphService](../../../services/host/src/agent/agentGraphService.ts).
 Tools should honor `AbortSignal` and provide a way to verify writes that might
 have committed before the result was returned.
 

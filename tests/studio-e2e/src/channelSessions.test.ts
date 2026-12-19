@@ -59,7 +59,7 @@ async function fixture(root: string, pets = ['one'], reply?: (input: string) => 
       async readThreadState(setup: AgentChannelSetup) {
         const snapshot = await graph.getState(config(setup));
         return { messages: snapshot.values.messages ?? [], pendingInterrupt: readPendingInterrupt(snapshot),
-          acceptsResume: snapshot.next.length > 0 || snapshot.tasks.length > 0, currentPlan: null };
+          currentPlan: null };
       },
       async stream(setup: AgentChannelSetup, resume?: InterruptResume) {
         return graph.stream(resume ? new Command({ resume: { [resume.interruptId]: resume.value } }) : { messages: setup.input.messages },

@@ -13,7 +13,7 @@ import { createRunSupervisorAgent } from '../runSupervisor/agent';
 import { buildAgentRunnableConfig } from '../../runAgent';
 import { isDelegationBriefingMessage, materializeDelegation } from '../delegation';
 import { readCapabilityExecutions } from '../executionMessages';
-import { readPendingInterrupt, settleAbortedRun } from '../interrupt';
+import { readPendingInterrupt } from '../interrupt';
 import { compileAgentRegistry } from '../registry';
 import type { RunSupervisorInput } from '../runSupervisor/runner';
 import { planWorkForFixture, withScriptedDelegation } from '../runSupervisor/testing';
@@ -91,7 +91,8 @@ test('a boundary abort preserves returned delivery for the next fresh Entry cont
       if (boundaryCalls === 2) controller.abort();
     } },
   }));
-  const interrupted = (await run.graph.getState(run.config)).values as OrchestratorStateType;
+  const snapshot = await run.graph.getState(run.config);
+  const interrupted = snapshot.values as OrchestratorStateType;
   assert.equal(controller.signal.aborted, true);
   assert.equal(boundaryCalls, 2);
   assert.equal(run.supervisorInputs.length, 2, 'no Supervisor call runs after the abort');
@@ -100,7 +101,7 @@ test('a boundary abort preserves returned delivery for the next fresh Entry cont
   const executions = readCapabilityExecutions(interrupted.messages);
   assert.deepEqual(executions.map(execution => execution.result?.delivery?.text), run.delivery);
   assert.ok(executions.every(execution => execution.result?.status === 'returned'));
-  assert.equal(await settleAbortedRun({ getState: () => run.graph.getState(run.config) }), null);
+  assert.equal(readPendingInterrupt(snapshot), null);
   await run.graph.endRun(run.config);
   assert.deepEqual((await run.graph.getState(run.config)).tasks, []);
 
@@ -261,6 +262,13 @@ test('endRun preserves completed siblings and private evidence without resuming 
   await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Inspect both.')]), config);
   const paused = await graph.getState(config);
   assert.ok(readPendingInterrupt(paused));
+  for (const entry of ['invoke', 'stream'] as const) {
+    const fresh = buildOrchestratorRunInput([new HumanMessage('Continue.')]);
+    await assert.rejects(graph[entry](fresh, config), /pending review/i);
+    const current = await graph.getState(config);
+    assert.deepEqual(readPendingInterrupt(current), readPendingInterrupt(paused));
+    assert.deepEqual(current.values.messages, paused.values.messages);
+  }
   await graph.endRun(config);
   const ended = await graph.getState(config);
   assert.deepEqual(ended.tasks, []);

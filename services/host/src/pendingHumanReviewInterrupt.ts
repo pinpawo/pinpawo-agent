@@ -36,22 +36,7 @@ export function validateHumanReviewResponses(
   return validateHumanReviewSubmission(reviews, { decisions: responses.map(toInternalReviewResponse) }).decisions;
 }
 
-/**
- * The review kind's own resume value. The interrupt id is not folded in here:
- * the Host passes it separately, and the id-keyed LangGraph shape is built at
- * the graph service's adapter boundary.
- */
-export function buildHumanReviewResumeValue(decisions: ReviewResponse[]) {
-  return { decisions };
-}
-
-export function buildHumanReviewCancelResumeValue() {
-  return { action: 'interrupt_run' } as const;
-}
-
-export type HumanReviewResumeValue =
-  | ReturnType<typeof buildHumanReviewResumeValue>
-  | ReturnType<typeof buildHumanReviewCancelResumeValue>;
+type HumanReviewResumeValue = { decisions: ReviewResponse[] } | { action: 'cancel' };
 
 /** What the person decided, for logging. Not a message type. */
 export type HumanReviewResolutionSource =
@@ -87,7 +72,7 @@ export function resolveHumanReviewAnswer(
     }
     const finalDecision = decisions.at(-1)!;
     return {
-      resume: buildHumanReviewResumeValue(decisions),
+      resume: { decisions },
       source: {
         type: 'review_decision',
         interactionId: finalDecision.reviewId,
@@ -100,7 +85,7 @@ export function resolveHumanReviewAnswer(
   const firstReview = reviews[0];
   if (!firstReview) return { code: 'interrupt_closed' };
   return {
-    resume: buildHumanReviewCancelResumeValue(),
+    resume: requested,
     source: {
       type: 'review_cancel',
       interactionId: firstReview.id,

@@ -71,8 +71,6 @@ export function createHostGraphFixture() {
             },
           }
         : null,
-      acceptsResume:
-        pendingInterrupt !== null,
     };
   }
   const service = {

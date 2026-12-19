@@ -9,16 +9,25 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { MemorySaver } from '@langchain/langgraph';
-import { buildReviewSpec, compileAgentRegistry, defineInstructionDocument, readCapabilityExecutions } from '@pinpawo/pet-agent';
+import { buildReviewSpec, compileAgentRegistry, createOrchestratorGraph, defineInstructionDocument, readCapabilityExecutions } from '@pinpawo/pet-agent';
 import { z } from 'zod';
 import { visibleItems } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { FileSaver } from '../fileSaver';
+import { InflightRequestController } from '../inflightRequestController';
+import { ServerChatHandler } from './serverChatHandler';
 import type { AgentChannelSetup } from './agentChannel';
-import { HostGraphService } from './agentGraphService';
+import { buildAgentGraphConfigurable, HostGraphService } from './agentGraphService';
 import { runAgentSessionTurn, type AgentSessionTurnRequest } from './chatSessionAdapter';
 
 const desks = ['north', 'east'];
 const goal = 'Issue one permit per desk.';
+
+async function assertNoScheduledWork(setup: AgentChannelSetup) {
+  const graph = createOrchestratorGraph(setup.graphConfig);
+  const state = await graph.getState({ configurable: buildAgentGraphConfigurable(setup) });
+  assert.deepEqual(state.next, []);
+  assert.deepEqual(state.tasks, []);
+}
 
 class Model extends BaseChatModel {
   constructor(private readonly reply: (messages: BaseMessage[], action?: string) => AIMessage) { super({}); }
@@ -71,7 +80,7 @@ function fixture(issue: (name: string, signal?: AbortSignal) => string | Promise
 }
 
 for (const storage of ['file', 'memory']) {
-  for (const outcome of ['approve', 'reject-last', 'reject-first', 'interrupt_run']) {
+  for (const outcome of ['approve', 'reject-last', 'reject-first', 'cancel']) {
     test(`parallel Worker reviews use one form through ${storage} (${outcome})`, async t => {
       const issued: string[] = [];
       const permits = new Map(desks.map(desk => [desk, randomUUID()]));
@@ -134,13 +143,14 @@ for (const storage of ['file', 'memory']) {
         decisions.length = rejected + 1;
       }
       const before = forms.length;
-      const result = await submit(outcome === 'interrupt_run' ? { action: 'interrupt_run' } : { decisions });
+      const result = await submit(outcome === 'cancel' ? { action: 'cancel' } : { decisions });
+      if (result.status === 'interrupted') await new HostGraphService().endRun(setup());
       assert.equal(forms.length, before, 'one valid submission must settle every pending Worker');
       const final = await read();
       assert.equal(final.pendingInterrupt, null);
-      assert.equal(final.acceptsResume, false);
+      await assertNoScheduledWork(setup());
       const receipts = readCapabilityExecutions(final.messages);
-      if (outcome === 'interrupt_run') {
+      if (outcome === 'cancel') {
         assert.equal(result.status, 'interrupted');
         assert.deepEqual(receipts, []);
         assert.deepEqual(issued, []);
@@ -160,6 +170,93 @@ for (const storage of ['file', 'memory']) {
       }
     });
   }
+}
+
+for (const boundary of ['approve', 'cancel', 'summary']) {
+  test(`Host Stop at the parallel review boundary: ${boundary}`, { timeout: 10_000 }, async t => {
+    const threadId = randomUUID();
+    const issued: string[] = [];
+    const { registry, models } = fixture(name => { issued.push(name); return name; });
+    const checkpoint = new MemorySaver();
+    const setup = (): AgentChannelSetup => ({
+      registry, graphConfig: { models, checkpoint },
+      input: { threadId, messages: [], globalReviewPolicy: { mode: 'require_authorization' } },
+      interfaceContext: { kind: 'tui', threadId, capabilities: { humanReview: true, sessionAuthorization: false } },
+    });
+    const service = new HostGraphService();
+    const end = t.mock.method(service, 'endRun');
+    const lookup = t.mock.method(service, 'settleAbortedRun');
+    const read = async () => {
+      const { pendingInterrupt } = await service.readThreadState(setup());
+      return pendingInterrupt && { ...pendingInterrupt, sessionId: 'session' };
+    };
+    const events: string[] = [];
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const released = new Promise<void>(resolve => { release = resolve; });
+    const pause = () => { enter(); return released; };
+    let resuming = false;
+    const peer = { isConnected: () => true, send: () => true };
+    const deps = { petId: 'pet' } as never;
+    const handler = new ServerChatHandler({
+      graphService: service,
+      tuiSessions: {
+        getActiveSession: () => ({ id: 'session', threadId }), peekActiveSessionId: () => 'session',
+        getActiveSessionId: () => 'session', getChatThreadId: () => threadId,
+        readActivePendingInterrupt: read, readSessionPendingInterrupt: read, buildChatSetup: setup,
+        createUserMessage: async (_: unknown, message: string) => new HumanMessage(message),
+        refreshActiveSessionSummary: async () => { if (boundary === 'summary') await pause(); },
+        refreshSessionSummary: async () => {},
+      } as never,
+      loadContext: async () => { if (resuming) await pause(); return {} as never; },
+      inflightRequests: new InflightRequestController({
+        emitOperation: () => {}, sendControl: (_, event) => events.push(event.type),
+      }),
+      publishRuntimeEvent: (_, event) => events.push(event.type),
+    });
+    const start = handler.handleChatRequest(peer, { type: 'chat_request', requestId: 'start', message: goal }, deps);
+    if (boundary !== 'summary') await start;
+    else await entered;
+    const pending = await read();
+    assert.equal(pending?.payload.reviews.length, 2);
+    const { interruptId, payload } = pending!;
+    const decisions = payload.reviews.map(r => ({ interactionId: r.id, selectedOptionId: 'approve' }));
+    resuming = boundary !== 'summary';
+    const run = resuming ? handler.handleInterruptResume(peer, {
+      type: 'interrupt.resume', requestId: 'answer', interruptId,
+      value: boundary === 'approve' ? { decisions } : { action: 'cancel' },
+    }, deps) : start;
+    await entered;
+    const hit = await handler.handleRunInterrupt(peer, {
+      type: 'run.interrupt', requestId: resuming ? 'answer' : 'start',
+    }, deps);
+    release();
+    await run;
+    assert.deepEqual(issued, []);
+    if (boundary === 'summary') {
+      // The form already owns the turn. A late run Stop cannot decide it.
+      assert.equal(hit, null);
+      assert.ok(!events.includes('interrupting'));
+      assert.equal((await read())?.interruptId, interruptId);
+      assert.equal(events.at(-1), 'interrupt.requested');
+      assert.equal(end.mock.callCount(), 0);
+      await handler.handleInterruptResume(peer, {
+        type: 'interrupt.resume', requestId: 'cancel', interruptId, value: { action: 'cancel' },
+      }, deps);
+      assert.equal(lookup.mock.callCount(), 0, 'form cancellation needs no additional state lookup');
+    } else {
+      assert.ok(hit);
+    }
+    assert.equal(end.mock.callCount(), 1);
+    assert.equal(events.filter(type => type === 'run.interrupted').length, 1);
+    assert.equal((await read())?.interruptId, undefined);
+    await assertNoScheduledWork(setup());
+    models.answer = new Model(() => new AIMessage('Fresh reply.'));
+    await handler.handleChatRequest(peer, { type: 'chat_request', requestId: 'next', message: '继续' }, deps);
+    assert.equal(events.at(-1), 'message.completed');
+    assert.deepEqual(issued, []);
+  });
 }
 
 test('a fresh Host turn after abort sees the completed parallel permit and issues only the missing one',
@@ -221,7 +318,7 @@ async function afterAbort(t: TestContext, action: 'continue' | 'cancel') {
   await service.endRun(running);
   const closed = await service.readThreadState(setup(first));
   assert.equal(closed.pendingInterrupt, null);
-  assert.equal(closed.acceptsResume, false);
+  await assertNoScheduledWork(setup(first));
   assert.deepEqual(readCapabilityExecutions(closed.messages).map(r => r.result.delivery?.text), [issued[0].code]);
   assert.deepEqual(issued.map(i => i.desk), ['north']);
   assert.equal(inFlight, false);

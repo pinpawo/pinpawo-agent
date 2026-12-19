@@ -178,7 +178,7 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
       assert.equal(paused.values.messages.some(isWorkerVerification), false);
       assert.equal(effects, 0);
       assert.deepEqual(timeline, ['Capability requests review']);
-      const reviewResume = scenario === 'cancel' ? { action: 'interrupt_run' } : { decisions: [{
+      const reviewResume = scenario === 'cancel' ? { action: 'cancel' } : { decisions: [{
         reviewId: 'tool-review:verify_finding:verify-action',
         selectedOptionId: approved ? 'approve-and-authorize-thread' : 'reject',
       }] };

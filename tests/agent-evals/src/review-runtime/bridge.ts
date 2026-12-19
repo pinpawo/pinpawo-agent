@@ -2,6 +2,7 @@
 // its actual graph stream, callbacks, event projection and session settlement.
 import { createOrchestratorGraph as create, type OrchestratorConfig } from '@pinpawo/pet-agent';
 import { Command, isCommand, RunControl } from '@langchain/langgraph';
+import { createOrchestratorGraph as withoutPreparation } from './unprepared';
 import { batchResume } from './batch';
 export * from '@pinpawo/pet-agent';
 export { readPendingInterrupt } from './batch';
@@ -17,7 +18,7 @@ export function startTurn() { control = new RunControl(); }
 export const commands: number[] = [];
 
 export function createOrchestratorGraph(config: OrchestratorConfig) {
-  const graph = create(config);
+  const graph = process.argv[2] === 'raw' ? withoutPreparation(config) : create(config);
   const stream: typeof graph.stream = async (input, options) => {
     if (isCommand(input)) {
       // Test-only path for resuming a stopped run without supplying any new decisions.

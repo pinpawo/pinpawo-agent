@@ -62,7 +62,6 @@ async function fixture(store?: ArtifactStore) {
         messages: transcript.get(input.threadId!) ?? [], currentPlan: null,
         pendingInterrupt: reviews.has(input.threadId!)
           ? { interruptId: 'image-review', payload: { kind: 'human_review', reviews: [] } } : null,
-        acceptsResume: reviews.has(input.threadId!),
       }),
       endRun: async () => null,
       stream: async ({ input }: AgentChannelSetup) => {

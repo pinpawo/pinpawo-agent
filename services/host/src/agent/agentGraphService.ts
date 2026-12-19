@@ -9,7 +9,6 @@ import {
   readPendingInterrupt,
   readLatestProviderInputTokens,
   mainConversationMessages,
-  settleAbortedRun,
   type OrchestratorGraph,
   type OrchestratorStateType,
   type PendingInterrupt,
@@ -73,22 +72,8 @@ export type HostGraphThreadState = {
    * Runtime. The Host forwards it without reading `payload.kind`.
    */
   pendingInterrupt: PendingInterrupt | null;
-  /** Diagnostic only. Only a current pendingInterrupt can receive a decision. */
-  acceptsResume: boolean;
   currentPlan: AgentPlan | null;
 };
-
-function acceptsResume(snapshot: unknown) {
-  const record = snapshot && typeof snapshot === 'object'
-    ? snapshot as { next?: unknown; tasks?: unknown }
-    : null;
-  const next = Array.isArray(record?.next) ? record.next : [];
-  if (next.length > 0) {
-    return true;
-  }
-  const tasks = Array.isArray(record?.tasks) ? record.tasks : [];
-  return tasks.length > 0;
-}
 
 export type HostGraphEventStream = AsyncIterable<RootGraphChunk>;
 
@@ -200,7 +185,6 @@ export class HostGraphService {
         scope: 'session' as const } } : {}),
       messages: readSnapshotMessages(snapshot),
       pendingInterrupt: readPendingInterrupt(snapshot),
-      acceptsResume: acceptsResume(snapshot),
       currentPlan: projectCurrentPlan(values),
     };
   }
@@ -228,19 +212,8 @@ export class HostGraphService {
     return projectCurrentPlan((await graph.getState(config)).values);
   }
 
-  /**
-   * Report any real interrupt already checkpointed when cancellation settled.
-   * Never rewrite the checkpoint or execute another graph step here.
-   */
-  settleAbortedRun(setup: AgentChannelSetup): Promise<PendingInterrupt | null> {
-    // Reading the settled checkpoint must not inherit the cancelled signal.
-    const { signal: _abortedSignal, ...settlementInput } = setup.input;
-    const settlementSetup: AgentChannelSetup = {
-      ...setup,
-      input: settlementInput,
-    };
-    return settleAbortedRun({
-      getState: () => this.getRawState(settlementSetup),
-    });
+  /** A disconnect or shutdown leaves any real review intact. */
+  async settleAbortedRun(setup: AgentChannelSetup): Promise<PendingInterrupt | null> {
+    return readPendingInterrupt(await this.getRawState(setup));
   }
 }

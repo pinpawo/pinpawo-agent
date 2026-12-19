@@ -75,7 +75,6 @@ async function createWaitingHost(resolveInvocationContext?: Parameters<typeof cr
           pendingInterrupt: thread?.reviewing
             ? { interruptId: 'interrupt-1', payload: { kind: 'human_review' as const, reviews: [review] } }
             : null,
-          acceptsResume: thread?.reviewing ?? false,
           currentPlan: null,
         };
       },
@@ -426,7 +425,7 @@ test('cancelling a Studio review from the TUI ends its turn and closes the appro
   assert.deepEqual(lifecycle.filter(event => event.requestId === requestId).map(event => event.state),
     ['running', 'interrupted']);
   assert.deepEqual(ended, [threadId]);
-  assert.deepEqual(settlements, [threadId]);
+  assert.deepEqual(settlements, [], 'an ended turn needs no second review lookup');
   assert.equal((await host.sessions.snapshot(sessionId)).session.pendingInterrupt, null);
   await assert.rejects(host.resident.dispatch.dispatch({ kind: 'review', sessionId, answer: approve('late') }),
     { code: 'review_closed' });

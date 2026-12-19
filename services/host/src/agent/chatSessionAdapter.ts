@@ -51,7 +51,10 @@ export type AgentSessionTurnResult =
   | { status: 'completed'; reply: string }
   /** The run is waiting on a pending interrupt of any kind. */
   | { status: 'waiting'; pendingInterrupt: PendingInterrupt }
-  | { status: 'interrupted' };
+  | { status: 'interrupted'; pendingInterrupt?: PendingInterrupt };
+
+/** The turn could not establish which review, if any, it owns. */
+export class InitialStateReadError extends Error {}
 
 export type AgentSessionTurnRequest =
   | {
@@ -66,7 +69,7 @@ export type AgentSessionTurnRequest =
 export type AgentSessionTurnOptions = {
   request: AgentSessionTurnRequest;
   setup: AgentChannelSetup;
-  graphService: Pick<HostGraphService, 'readThreadState' | 'stream' | 'endRun'>;
+  graphService: Pick<HostGraphService, 'readThreadState' | 'stream'>;
   isCurrent: () => boolean;
   emitEvent: (event: AgentRuntimeEvent) => void;
   projectToolEvent?: (payload: StreamToolsPayload) => AgentOperationEvent | void;
@@ -189,12 +192,17 @@ export async function runAgentSessionTurn(
     ? request.attachments ?? []
     : [];
 
-  const initialThreadState = await graphService.readThreadState(setup);
+  const initialThreadState = await graphService.readThreadState(setup).catch(cause => {
+    throw new InitialStateReadError('Could not read the current session.', { cause });
+  });
+  const pending = initialThreadState.pendingInterrupt;
   if (!isCurrent()) {
+    if (pending && (request.kind !== 'resume' || pending.interruptId !== request.resume.interruptId)) {
+      return { status: 'interrupted', pendingInterrupt: pending };
+    }
     return { status: 'interrupted' };
   }
 
-  const pending = initialThreadState.pendingInterrupt;
   if (pending && !isResumeRequest) {
     // A review holds a tool call open; ordinary input cannot bypass it.
     if (message.trim() || attachments.length > 0 || request.artifactReferences?.length) {
@@ -216,8 +224,7 @@ export async function runAgentSessionTurn(
       });
     }
     if (isHumanReviewCancelResume(request.resume.value)) {
-      const plan = await graphService.endRun(setup);
-      if (plan && isCurrent()) emitEvent({ type: 'plan.updated', requestId, plan });
+      // The Host closes the turn through the same path as a running Stop.
       return { status: 'interrupted' };
     }
   }

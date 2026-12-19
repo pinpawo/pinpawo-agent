@@ -1,5 +1,24 @@
 # Supervisor 并行委派生产对照
 
+## 统一收尾后的复测
+
+沿用下方六个场景、种子和评分，两次重新采样 `deepseek-v4.1-flash`，每个场景各跑 3 次。[上次提交的基线](https://github.com/pinpawo/pinpawo-agent/blob/4c990f41/tests/agent-evals/src/parallel.md)同样通过 18/18。
+
+| 指标 | 统一收尾后 | 补充待审批保护后（最终版本） |
+| --- | ---: | ---: |
+| 通过 | 18/18 | 18/18 |
+| 续轮首次 Supervisor 输入可见的既有凭证 | 15/15 | 14/14 |
+| 重派已交付项、重复签发 | 0、0 | 0、0 |
+| 并行批次、Worker 请求重叠、签发工具重叠 | 12、12、7 | 12、12、8 |
+| 两项同时等待审批 | 6 | 6 |
+| 被退回的工具调用批次 | 7 | 15 |
+| Supervisor 请求、Worker 请求 | 123、90 | 130、90 |
+| 记录到的 token | 422,208 | 448,177 |
+
+最终版本的 `interrupt` 第 2 次采样在停止前只签发了北仓凭证，另两次已签发北仓、南仓。三次均保留全部已有编号，下一轮只补齐尚未签发的项目，因此两轮采样的可见性分母相差 1。退回的批次均由模型自行调整。两次采样不足以把退回数量的变化归因于收尾改动。
+
+在线组使用真实 Supervisor 和 Worker 模型，Entry 路由和审批选择固定。它直接调用 Root，未模拟进程退出或 Host 接受停止请求的时序。另见 [Host 时序测试](../../../services/host/src/agent/parallelReview.test.ts)和 [FileSaver 重启对照](review-runtime/continuity.md)。
+
 ## 主动停止和批量审批接入后的回归
 
 **DeepSeek Flash 通过 18/18。** 在实际 Root 图中，Supervisor 和 Worker 均使用 `deepseek-v4.1-flash`，Entry 路由和审批选择固定。工具只生成合成凭证，每次调用都记录实际结果，评分检查副作用、交付归属和最终编号。每个场景跑三次。

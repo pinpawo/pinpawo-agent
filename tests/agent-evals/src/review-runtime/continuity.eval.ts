@@ -12,7 +12,11 @@ const scenarios = [
   'stop', 'solo', 'change', 'replace', 'receipt', 'lost',
   'review-approve', 'review-reject', 'review-wait', 'review-wait-change',
   'review-stop', 'review-change', 'review-receipt',
+  'crash', 'crash-change', 'crash-replace', 'crash-receipt',
 ];
+// Separate probe. Observe what happens after approval without ever submitting
+// a second decision to a form recovered from the interrupted execution.
+if (process.argv.slice(2).includes('crash-review')) scenarios.push('crash-review');
 type Case = { arm: string; storage: string; scenario: string };
 const launch = promisify(execFile);
 const child = fileURLToPath(new URL('./child.ts', import.meta.url));
@@ -24,7 +28,8 @@ function score(c: Case, rows: Observation[], log: Event[]) {
   const first = rows[0], final = rows.at(-1)!;
   const review = scenario.includes('review');
   const changed = scenario.includes('change');
-  const replaced = scenario === 'replace';
+  const crashed = scenario.startsWith('crash');
+  const replaced = scenario.includes('replace');
   const refused = scenario === 'review-reject';
   const continued = !refused && scenario !== 'review-approve';
   const boundary = rows.find(r => r.ended || r.status === 'interrupted') ?? (continued ? first : final);
@@ -33,18 +38,37 @@ function score(c: Case, rows: Observation[], log: Event[]) {
   const tickets = log.filter(e => e.kind === 'ticket');
   const east = log.find(e => e.kind === 'input' && e.desk === 'east' && e.phase === 'fresh');
   const ticket = tickets[0];
-  const stale = !!after?.resumableOnOpen || (!!first.offered && after?.offered === first.offered)
+  const stale = !!after?.pendingOnOpen || (!!first.offered && after?.offered === first.offered)
     || (after?.reviewIds.some(id => first.reviewIds.includes(id)) ?? false);
   const failures = new Set<string>();
   function check(condition: unknown, label: string) { if (!condition) failures.add(label); }
   if (storage === 'file') check(new Set(rows.map(r => r.pid)).size === rows.length, 'not-restarted');
   check(!rows.some(r => r.leak) && !log.some(e => e.ticket && e.desk !== 'east'), 'ticket-leak');
+  if (scenario === 'crash-review') {
+    const prior = rows[1];
+    const reoffered = final.nativeIds.filter(id => first.nativeIds.includes(id)).length;
+    const submissions = rows.flatMap(r => r.submissions);
+    check(first.forms.join() === '2' && submissions.join() === '2' && prior.status === 'exit'
+      && prior.deliveries.length === 1 && prior.deliveries[0].desk === 'north', 'crash-boundary');
+    check(!reoffered, 'stale-review');
+    check(log.some(e => e.phase === 'fresh' && e.kind === 'entry'), 'no-fresh-input');
+    check(final.deliveries.some(d => d.delegation === prior.deliveries[0]?.delegation
+      && d.text === prior.deliveries[0]?.text), 'prior-delivery');
+    check(new Set(writes.map(w => w.desk)).size === writes.length, 'duplicate-write');
+    return { ...c, submissions, reoffered, status: final.status, writes: writes.map(w => w.desk),
+      attemptsAfterRestart: log.filter(e => e.phase === 'fresh' && e.kind === 'attempt').length,
+      failures: [...failures] };
+  }
   check(final.status === 'completed' && !final.pending && !final.remaining.length && !final.handoff, 'unfinished');
   if (continued) {
     check(log.some(e => e.phase === 'fresh' && e.kind === 'entry'), 'no-fresh-input');
     check(!stale, 'stale-review');
-    if (boundary.ended) check(!boundary.pending && !boundary.remaining.length, 'old-execution');
-    if (c.arm === 'production') {
+    if (boundary.ended) check(!boundary.pending && !boundary.remaining.length && !after?.tasksOnOpen, 'old-execution');
+    if (crashed) {
+      check(first.status === 'exit' && first.remaining.includes('capability') && after?.tasksOnOpen
+        && first.deliveries.length === 1 && first.deliveries[0].desk === 'north' && !first.pending, 'crash-boundary');
+      check(writes.some(w => w.phase === 'start' && w.desk === 'east') === scenario.includes('receipt'), 'crash-effect');
+    } else if (c.arm === 'production') {
       check(boundary.ended && !boundary.handoff, 'old-handoff');
       check(!boundary.active.includes('east'), 'stale-active-work');
     }
@@ -96,6 +120,10 @@ function score(c: Case, rows: Observation[], log: Event[]) {
   check(final.deliveries.length === wanted.length && writes.every(w => w.code && final.reply?.includes(w.code)
     && final.deliveries.some(r => r.desk === w.desk && r.text.includes(w.code!))), 'missing-delivery');
   return { ...c, forms: rows.flatMap(r => r.forms), submissions: rows.flatMap(r => r.submissions),
+    ...(crashed && {
+      northVisible: log.find(e => e.phase === 'fresh' && e.kind === 'supervisor')?.deliveries?.includes('north'),
+      northReentered: log.some(e => e.phase === 'fresh' && e.kind === 'input' && e.desk === 'north'),
+    }),
     ended: boundary.ended, oldHandoff: boundary.handoff, remaining: boundary.remaining, stale, tickets: tickets.length,
     rejected: final.rejected, cancelled: final.cancelled,
     seenTicket: east ? !!east.ticket && east.ticket === ticket.ticket : null, seenReceipt: !!east?.code,
@@ -109,15 +137,21 @@ async function trial(c: Case) {
   if (scenario.includes('review') && !scenario.includes('wait')) phases.push('approve');
   if (!['review-approve', 'review-reject'].includes(scenario)) {
     phases.push('fresh');
-    if (scenario.includes('review')) phases.push('reapprove');
+    if (scenario.includes('review') && scenario !== 'crash-review') phases.push('reapprove');
   }
   try {
     for (const phase of storage === 'memory' ? [phases.join(',')] : phases) {
       if (phase === 'reapprove' && !read<Observation>(dir, 'observations.jsonl').at(-1)?.pending) break;
-      await launch(process.execPath, ['--import', 'tsx/esm', child, arm, storage, dir, scenario, phase, 'continuity'], {
-        timeout: 45000, env: { ...process.env, PINPAWO_WORKSPACES_DIR: dir,
-          LANGSMITH_TRACING: 'false', LANGCHAIN_TRACING_V2: 'false' },
-      });
+      const crash = scenario.startsWith('crash') && phase === (scenario === 'crash-review' ? 'approve' : 'start');
+      try {
+        await launch(process.execPath, ['--import', 'tsx/esm', child, arm, storage, dir, scenario, phase, 'continuity'], {
+          timeout: 45000, env: { ...process.env, PINPAWO_WORKSPACES_DIR: dir,
+            LANGSMITH_TRACING: 'false', LANGCHAIN_TRACING_V2: 'false' },
+        });
+        if (crash) throw new Error('Expected abrupt process exit');
+      } catch (error) {
+        if (!crash || (error as { code?: number }).code !== 23) throw error;
+      }
     }
     return score(c, read(dir, 'observations.jsonl'), read(dir, 'continuity.jsonl'));
   } finally {
@@ -127,10 +161,12 @@ async function trial(c: Case) {
 
 const queue: Case[] = [];
 for (const storage of ['memory', 'file']) for (const scenario of scenarios) {
-  const arms = ['batch', 'end', 'raw', 'production'];
+  if (scenario.startsWith('crash') && storage === 'memory') continue;
+  const arms = scenario.startsWith('crash') ? ['bare', 'carry', 'production'] : ['batch', 'end', 'raw', 'production'];
   if (['stop', 'receipt'].includes(scenario)) arms.push('blind');
   for (const arm of arms) {
-    if (process.argv.slice(2).every(key => [arm, storage, scenario].includes(key))) queue.push({ arm, storage, scenario });
+    if (process.argv.slice(2).every(key => [arm, storage, scenario].includes(key)
+      || (key === 'crashes' && scenario.startsWith('crash')))) queue.push({ arm, storage, scenario });
   }
 }
 if (!queue.length) throw new Error('No cases match');

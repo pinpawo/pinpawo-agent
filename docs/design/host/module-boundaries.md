@@ -225,7 +225,8 @@ Host 以 `{ interruptId, value }` 接收当前表单的回复。会话和表单�
 
 - 用户停止正在执行的请求时，等待对应执行及其流退出，再由 HostGraphService
   调用 Root 的 `endRun`。取消待审批的表单同样结束本轮。Host 发布收尾后的清单
-  和 `run.interrupted`。新消息经 Entry 开启新一轮。
+  和 `run.interrupted`。审批刚被接受但尚未执行时，先核对表单 ID 再结束。
+  表单进入等待时，Host 先释放运行请求再刷新会话摘要。迟到的停止请求只能重新展示当前表单。
 - 断线或关机等异常中止未表达用户的审批决定。此时 `settleAbortedRun` 只读当前
   中断。仍待审批时返回 `PendingInterrupt`，沿 `interrupt.requested` 通知。
   没有待审批项时返回 `null`。
@@ -233,7 +234,7 @@ Host 以 `{ interruptId, value }` 接收当前表单的回复。会话和表单�
 
 详见[中断设计](../agent-runtime/interrupt.md)。
 
-来源：[settleAbortedRun.ts](../../../packages/pet-agent/src/agent/orchestrator/interrupt/settleAbortedRun.ts)、
+来源：[serverChatHandler.ts](../../../services/host/src/agent/serverChatHandler.ts)、
 [AgentInterrupt](../../../packages/pet-agent/src/agent/orchestrator/interrupt/agentInterrupt.ts)、
 [chatSessionAdapter.ts](../../../services/host/src/agent/chatSessionAdapter.ts)。
 
@@ -246,13 +247,10 @@ Host 以 `{ interruptId, value }` 接收当前表单的回复。会话和表单�
 |---|---|
 | interrupt 解码 | readThreadState 已调用 pet-agent 的 readPendingInterrupt；继续由 Runtime 拥有 |
 | 执行取消 | 主动停止使用 endRun，异常中止用 settleAbortedRun 读取真实审批 |
-| acceptsResume | Host 读取 next/tasks 用于诊断。只有当前待审表单能接收审批决定 |
+| 审批身份 | 只有与当前待审表单 ID 一致的请求能提交决定。Host 不从 next 或 tasks 推断可恢复性 |
 | messages/currentPlan 与界面事件 | Host 仍需快照/事件投影，不因 interrupt 解码迁移而全部删除 |
 | checkpoint 读写协议 | LangGraph BaseCheckpointSaver |
 | 文件存储、写锁、GC | host FileSaver |
-
-剩余 acceptsResume 等框架适配先收在 agent 内部，不泄漏到 wire；若要变成 Runtime 公共语义接口，需按 interrupt 设计
-单独确认契约，不能靠搬目录或引用 #772 宣称已经解决。
 
 ---
 

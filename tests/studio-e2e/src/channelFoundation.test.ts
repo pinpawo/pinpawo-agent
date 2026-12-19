@@ -190,7 +190,7 @@ test('real resident queue binds tools to current Channel and Pet, rejects spoofi
     runtimeConfig, toolAuthorizationMode: 'full_access', autoAuthorizationSafetyLevel: 'strict',
     capabilities: [], toolkitInventory: new HostToolkitInventoryStore(),
     checkpointer: new FileSaver(runtimeConfig.checkpointPath), sessionStatePath: runtimeConfig.tuiSessionPath,
-    graphService: { readThreadState: async () => ({ messages: [], pendingInterrupt: null, acceptsResume: false, currentPlan: null }) } as never,
+    graphService: { readThreadState: async () => ({ messages: [], pendingInterrupt: null, currentPlan: null }) } as never,
     runAgentTurn: async ({ request, setup }) => {
       if (request.kind !== 'user_message') throw new Error('unexpected input');
       if (request.message === 'first') { started = true; await blocked; }

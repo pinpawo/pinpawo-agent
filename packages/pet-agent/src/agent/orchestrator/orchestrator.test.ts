@@ -12,7 +12,7 @@ import { Command, MemorySaver, messagesStateReducer } from '@langchain/langgraph
 import { createMiddleware, FakeToolCallingModel } from 'langchain';
 import { z } from 'zod';
 import { ORCHESTRATOR_MAX_ITERATIONS } from './runtime/constants';
-import { settleAbortedRun } from './interrupt';
+import { readPendingInterrupt } from './interrupt';
 import {
   defineInstructionDocument,
   type AgentCapability,
@@ -3483,7 +3483,7 @@ test('toolkit review run interruption retains the delegation without another mod
 
   const resumedOutput = await graph.invoke(new Command({
     resume: {
-      [interruptId]: { action: 'interrupt_run' },
+      [interruptId]: { action: 'cancel' },
     },
   }), config) as { __interrupt__?: unknown };
   // Read the completed checkpoint as the Host does.
@@ -4130,9 +4130,7 @@ for (const continuePlan of [false, true]) {
     const cancelled = await graph.getState(config);
     assert.equal(toolRuns, 1);
     assert.equal(cancelled.values.runSupervisorState.plan[0].status, 'pending');
-    assert.equal(await settleAbortedRun({
-      getState: () => graph.getState(config),
-    }), null);
+    assert.equal(readPendingInterrupt(cancelled), null);
     const next = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('What remains?')]), config);
     assert.equal(entryCalls, 2);
     assert.equal(supervisorCalls, continuePlan ? 2 : 1);

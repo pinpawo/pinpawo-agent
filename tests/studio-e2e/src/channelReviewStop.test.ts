@@ -57,7 +57,7 @@ for (const outcome of ['interrupted', 'failed'] as const) {
       toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
       checkpointer: new FileSaver(runtimeConfig.checkpointPath), sessionStatePath: runtimeConfig.tuiSessionPath,
       graphService: {
-        readThreadState: async () => ({ messages: [], pendingInterrupt: waiting ? pending : null, acceptsResume: waiting, currentPlan: null }),
+        readThreadState: async () => ({ messages: [], pendingInterrupt: waiting ? pending : null, currentPlan: null }),
         endRun: async () => {
           confirmAbort();
           await settlement;
@@ -196,7 +196,7 @@ for (const decision of ['approve', 'approve twice', 'reject', 'cancel', 'disconn
       async readThreadState(setup: AgentChannelSetup) {
         const snapshot = await graph.getState(config(setup));
         return { messages: snapshot.values.messages ?? [], pendingInterrupt: readPendingInterrupt(snapshot),
-          acceptsResume: snapshot.next.length > 0, currentPlan: null };
+          currentPlan: null };
       },
       async endRun(setup: AgentChannelSetup) {
         await graph.endRun(config(setup));

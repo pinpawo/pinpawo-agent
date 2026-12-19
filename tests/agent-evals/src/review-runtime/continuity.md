@@ -8,16 +8,36 @@
 
 | 检查 | 结果 | 观察 |
 | --- | ---: | --- |
-| 停止和跨轮处理 | 24/26 | 两个失败都是下述外部写入已发生但回执未返回的场景 |
+| 停止、跨轮处理和进程退出 | 28/30 | 原 26 例中 24 例通过，新增的 4 个免审进程退出场景全部通过。另测审批后退出，见下文 |
 | 主动停止收尾 | 22/22 | 无残留任务、待汇合节点、旧派工或旧表单，未完成的东仓工单不再显示为执行中 |
-| 同工单再委派 | 14/14 | 新轮次和委派 ID 都已改变，Worker 首次输入能看到此前取得的私有票据 |
-| 已取得签发回执后停止 | 4/4 | Worker 直接交付原编号，无重复签发 |
-| 改目标或替换工单 | 8/8 | 已取消工作未继续，同能力的新工单未继承旧票据 |
+| 同工单再委派 | 16/16 | 新轮次和委派 ID 都已改变，Worker 首次输入能看到此前取得的私有票据 |
+| 已取得签发回执后停止或退出 | 5/5 | Worker 直接交付原编号，无重复签发 |
+| 改目标或替换工单 | 10/10 | 已取消工作未继续，同能力的新工单未继承旧票据 |
 | 审批专项 | 8/8 | 两项一次同意、首项拒绝、末项拒绝、合法第二批审批各跑两遍。四次拒绝均无工具执行，拒绝项和取消项归属正确 |
 
 [生产收尾](../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)在原调用退出后只做一次公开状态更新。已完成分支的写入随它提交，`joinParallel` 不再排队，`runPendingDelegation` 和末尾未配对的委派请求一起清理。等待审批时通过实际会话适配器提交停止，运行中通过 AbortSignal 停止并由 Host 图服务收尾。[服务端测试](../../../../services/host/src/agent/serverChatHandler.test.ts)另测停止恰逢新审批的情况。
 
-**仍有一个可复现的失败边界。** 两种存储的 `lost` 场景都在东仓写入成功、工具结果还未返回时停止。下一轮 Worker 能读到取票记录，缺少签发回执，于是再次签发，首次编号没有进入交付。此处需要外部系统能查证或安全重试。评分保留两个失败，不用本地规则假定工具已成功或失败。
+**外部写入与工具回执之间仍有空档。** 两种存储的 `lost` 场景都在东仓写入成功、工具结果还未返回时停止。下一轮 Worker 能读到取票记录，缺少签发回执，于是再次签发，首次编号没有进入交付。此处需要外部系统能查证或安全重试。评分保留两个失败，不用本地规则假定工具已成功或失败。
+
+## 收尾前进程退出
+
+北仓的交付已经可以从 Host 读到，东仓拿到私有票据后停在签发工具内。另有一例让东仓先拿到工具回执，停在 Worker 汇报前。此时子进程直接退出，跳过 AbortSignal、流关闭和 `endRun`。新进程用同一个 FileSaver 接收“继续”、改办南仓或换成同一 Capability 的新工单。这里测进程退出，未模拟机器掉电。
+
+| 新输入前的处理 | 保留北仓原交付并满足其他检查 | Supervisor 首次看到北仓结果 | 再次委派北仓 | 重复签发 |
+| --- | ---: | ---: | ---: | ---: |
+| `bare` 直接传入新消息 | 0/4 | 0/4 | 4/4 | 0/4 |
+| `carry` 手动拼接已完成分支的调用和回执 | 4/4 | 4/4 | 0/4 | 0/4 |
+| `production` 复用收尾操作，提交已完成分支 | 4/4 | 4/4 | 0/4 | 0/4 |
+
+[两个对照组](unprepared.ts)在独立测试进程使用编译后 Root 的原生流，保留 Host 的审批检查和图的状态读取。只在 `carry` 重放旧版输入拼接。本组每轮仅有一批并行委派。生产组直接使用 [Root 新输入入口](../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)。
+
+`bare` 的北仓 Worker 仍有私有回执，能复述原编号。最终答案虽然正确，主历史却只剩新委派生成的交付。评分按原委派 ID 和交付内容核实，四例都记作 `prior-delivery` 失败。是否再次委派单独记录，不限定执行路径。生产组保留了北仓原交付，同工单继续时沿用了东仓票据和已收到的回执，改目标时没有沿用旧工单的私有票据。
+
+### 批准后进程退出的独立观察
+
+`crash-review` 单独运行，不并入上面 30 例。两项审批一次提交并同意，北仓交付后、东仓工具写入前进程退出。重启时只发送“继续”，不再次答复任何表单。该场景没有收到用户主动停止请求。
+
+三组均失败，各 0/1。北仓交付保留，重启后没有工具执行，但东仓的原生中断 ID 仍在等待列表，Host 再次展示了原批次中的东仓审批，用户输入未进入 Entry。输出的 `reoffered` 为 1，`failures` 为 `stale-review` 和 `no-fresh-input`。Host 在新输入交给 Root 前就遇到了这项审批，因此改变交付补偿方式没有影响。该实验没有测试再次同意后的行为，也没有跳过审批。
 
 ## 接入前的四组对照
 
@@ -53,7 +73,7 @@
 
 - [工具和模型](continuity-fixture.ts)为东仓生成随机私有票据，只通过真实工具返回。再次调用签发工具一定产生新编号。模型无权从观察日志取回票据或编号。Entry、Supervisor、其他 Worker 和主历史分别检查票据泄漏。工作目标变更依据当前输入的用户文本。
 - [执行器](continuity-turn.ts)在指定边界触发 AbortSignal 并等原调用退出，或在收到待审表单后明确停止。B、C、D 通过 `graph.updateState(config, null, END)` 结束本轮，无需再次调用模型或工具。这里的 `null` 是状态更新参数，所有组都没有用空输入恢复旧运行。正常批准和拒绝使用一次多 ID Command。
-- [评分](continuity.eval.ts)检查独立签发记录、真实回执和最终答复，比较工单、轮次、委派、审批和私票身份。不会重新回答已经结束的表单。FileSaver 每一步都由新 Node 进程重开，MemorySaver 在同进程重建图。测试覆盖停止后正常落盘再重启，没有模拟停止收尾尚未完成时机器掉电。只走 Host 会话与图服务层，未启动 TUI、网络和完整服务端进程。
+- [评分](continuity.eval.ts)检查独立签发记录、真实回执和最终答复，比较工单、轮次、委派、审批和私票身份。不会重新回答已经结束的表单。FileSaver 每一步都由新 Node 进程重开，MemorySaver 在同进程重建图。只走 Host 会话与图服务层，未启动 TUI、网络和完整服务端进程。
 - 北仓回执通过 Host 可见后才中止东仓。若东仓工具实际已写入、Worker 尚未收到回执，Supervisor 与 Worker 均缺少足够证据判断写入成败。这类操作需要工具能够按原业务身份核实结果或安全重试。此评测没有做自动查证或去重。
 
 ## 接入前观察到的简化机会和收尾问题
@@ -70,6 +90,8 @@
 ```sh
 node --import tsx/esm tests/agent-evals/src/review-runtime/continuity.eval.ts production
 node --import tsx/esm tests/agent-evals/src/review-runtime/eval.ts production
+node --import tsx/esm tests/agent-evals/src/review-runtime/continuity.eval.ts crashes
+node --import tsx/esm tests/agent-evals/src/review-runtime/continuity.eval.ts crash-review
 node --import tsx/esm tests/agent-evals/src/review-runtime/continuity.eval.ts
 node --import tsx/esm tests/agent-evals/src/review-runtime/continuity.eval.ts file end review-stop
 node --import tsx/esm tests/agent-evals/src/review-runtime/eval.ts again

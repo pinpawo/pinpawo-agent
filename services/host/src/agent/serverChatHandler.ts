@@ -8,6 +8,7 @@ import {
 } from '../wire/protocol';
 import { projectPendingInterrupt } from '../conversation/pendingInterruptProjection';
 import {
+  InitialStateReadError,
   runAgentSessionTurn,
   type AgentSessionTurnRequest,
 } from './chatSessionAdapter';
@@ -312,7 +313,7 @@ export class ServerChatHandler {
     } else {
       console.log(
         `[chat-host] review cancel requestId=${requestId} `
-        + `interactionId=${source.interactionId} action=interrupt_run`,
+        + `interactionId=${source.interactionId} action=cancel`,
       );
     }
     const threadId = target?.threadId ?? this.tuiSessions.getChatThreadId(deps.petId);
@@ -331,64 +332,27 @@ export class ServerChatHandler {
     });
     const isCurrent = invocation.isCurrent;
     let runStarted = false;
-    let turnAttempted = false;
-    let interruptedFinalized = false;
     let turnSetup: ReturnType<ServerTuiSessionService['buildChatSetup']> | undefined;
-    // An explicit stop ends the turn. Shutdown or a lost connection may
-    // leave a genuine review waiting for the person to return.
-    const settleInterrupted = async (): Promise<HostTurnOutcome> => {
-      // A settlement that fails leaves the thread in an unknown state, so it
-      // takes the failure path rather than being reported as a clean
-      // interruption. The caller decides how that failure is surfaced.
-      const setup = turnSetup ?? this.tuiSessions.buildChatSetup(deps, await this.loadContext(deps.petId), threadId);
-      let settled: PendingInterrupt | null;
-      try {
-        if (inflight.stopRequested && turnAttempted) {
-          const plan = await this.graphService.endRun(setup);
-          if (plan && !invocation.isSuperseded()) this.publishRuntimeEvent(peer, { type: 'plan.updated', requestId, plan });
-          settled = null;
-        } else {
-          settled = await this.graphService.settleAbortedRun(setup);
-        }
-      } catch (error) {
-        console.error('[chat-host] failed to confirm a cancelled run:', error);
-        const failure = await reportFailure(error, runStarted && !invocation.isSuperseded());
-        return { ...failure, settlementFailed: true };
-      }
-      const usage = this.graphService.readSessionTokenUsage?.(setup);
-      if (usage && !invocation.isSuperseded()) {
-        this.publishRuntimeEvent(peer, { type: 'usage.updated', requestId, usage });
-      }
-      if (settled && !wasSubmitted(settled.interruptId)) {
-        const pendingInterrupt = projectPendingInterrupt(settled);
-        this.inflightRequests.finish(peer, inflight, 'interrupted');
-        this.publishRuntimeEvent(peer, {
-          type: 'interrupt.requested',
-          requestId,
-          pendingInterrupt,
-        });
-        this.inflightRequests.clear(peer, inflight);
-        await refreshSummary();
-        return { outcome: 'waiting', pendingInterrupt };
-      }
-      finalizeInterrupted();
-      return { outcome: 'interrupted', pendingInterrupt: settled ? projectPendingInterrupt(settled) : null };
-    };
-    // The one interrupted finalization for this request. An abort, a
-    // superseding request ends here: open operations close first, then the
-    // run reports interrupted.
-    const finalizeInterrupted = () => {
-      if (interruptedFinalized) return;
-      interruptedFinalized = true;
+
+    const finishInterrupted = (pending?: PendingInterrupt | null): HostTurnOutcome => {
       this.inflightRequests.finish(peer, inflight, 'interrupted');
-      if (runStarted) {
-        this.publishRuntimeEvent(peer, {
-          type: 'run.interrupted',
-          requestId,
-          message: 'Run interrupted.',
-        });
-      }
       this.inflightRequests.clear(peer, inflight);
+      if (runStarted) {
+        this.publishRuntimeEvent(peer, { type: 'run.interrupted', requestId, message: 'Run interrupted.' });
+      }
+      return { outcome: 'interrupted', ...(pending !== undefined && {
+        pendingInterrupt: pending ? projectPendingInterrupt(pending) : null,
+      }) };
+    };
+
+    const finishWaiting = async (pending: PendingInterrupt, announce = false): Promise<HostTurnOutcome> => {
+      const pendingInterrupt = projectPendingInterrupt(pending);
+      // The form owns the next decision before any asynchronous summary work.
+      this.inflightRequests.finish(peer, inflight, 'interrupted');
+      this.inflightRequests.clear(peer, inflight);
+      if (announce) this.publishRuntimeEvent(peer, { type: 'interrupt.requested', requestId, pendingInterrupt });
+      await refreshSummary();
+      return { outcome: 'waiting', pendingInterrupt };
     };
 
     /**
@@ -436,29 +400,42 @@ export class ServerChatHandler {
       return { outcome: failure.kind === 'fatal' ? 'fatal_failed' : 'failed', error: err, pendingInterrupt };
     };
 
-    const settleCancellation = async () => {
+    // Only an explicit Stop or a validated form cancellation closes the graph.
+    // A disconnect or shutdown can leave a real review for the next client.
+    const settleCancellation = async (expectedForm?: string): Promise<HostTurnOutcome> => {
+      if (!turnSetup) return finishInterrupted();
       try {
-        return await settleInterrupted();
+        let pending: PendingInterrupt | null = null;
+        if (inflight.stopRequested || source.type === 'review_cancel') {
+          // Stop during context loading precedes the adapter's identity check.
+          if (expectedForm) {
+            const current = await this.graphService.settleAbortedRun(turnSetup);
+            if (!current) return finishInterrupted();
+            if (current.interruptId !== expectedForm) return await finishWaiting(current, true);
+          }
+          const plan = await this.graphService.endRun(turnSetup);
+          if (plan && !invocation.isSuperseded()) this.publishRuntimeEvent(peer, { type: 'plan.updated', requestId, plan });
+        } else {
+          pending = await this.graphService.settleAbortedRun(turnSetup);
+        }
+        const usage = this.graphService.readSessionTokenUsage?.(turnSetup);
+        if (usage && !invocation.isSuperseded()) {
+          this.publishRuntimeEvent(peer, { type: 'usage.updated', requestId, usage });
+        }
+        return pending && !wasSubmitted(pending.interruptId)
+          ? await finishWaiting(pending, true) : finishInterrupted(pending);
       } catch (error) {
-        console.error('[chat-host] failed to settle an aborted run:', error);
-        // A started run still owes its observers a terminal event unless
-        // a replacement run owns the thread now.
-        return reportFailure(error, runStarted && !invocation.isSuperseded());
+        const failure = await reportFailure(error, runStarted && !invocation.isSuperseded());
+        return { ...failure, settlementFailed: true };
       }
     };
 
     try {
       await invocation.waitForTurn();
-      if (!isCurrent()) {
-        finalizeInterrupted();
-        return { outcome: 'interrupted' };
-      }
+      if (!isCurrent()) return finishInterrupted();
       if (request.kind === 'resume') {
         // A disconnect before acceptance leaves the review for the next client.
-        if (!peer.isConnected()) {
-          finalizeInterrupted();
-          return { outcome: 'interrupted' };
-        }
+        if (!peer.isConnected()) return finishInterrupted();
         this.inflightRequests.keepOnDisconnect(inflight);
         this.acceptedReviews.set(sessionId, request.resume.interruptId);
         onReceipt?.();
@@ -475,18 +452,16 @@ export class ServerChatHandler {
       });
       runStarted = true;
       const ctx = await this.loadContext(deps.petId);
-      if (!isCurrent()) {
-        finalizeInterrupted();
-        return { outcome: 'interrupted' };
-      }
-
       const setup = turnSetup = this.tuiSessions.buildChatSetup(deps, ctx, threadId);
+      if (!isCurrent()) {
+        if (request.kind !== 'resume' || !inflight.stopRequested) return finishInterrupted();
+        return await settleCancellation(request.resume.interruptId);
+      }
       configureInflightOperationRegistry(
         inflight,
         createOperationRegistryForAgentSetup(setup),
       );
       setup.input.signal = controller.signal;
-      turnAttempted = true;
       const result = await runAgentTurn({
         request,
         setup,
@@ -513,6 +488,9 @@ export class ServerChatHandler {
             }
           : {}),
       });
+      if (result.status === 'interrupted' && result.pendingInterrupt) {
+        return await finishWaiting(result.pendingInterrupt, true);
+      }
       if (result.status === 'interrupted' || inflight.stopRequested) {
         return await settleCancellation();
       }
@@ -524,14 +502,7 @@ export class ServerChatHandler {
             projectPendingInterrupt(result.pendingInterrupt),
           );
         }
-        // Every kind settles here. The run's own operations close, and the
-        // interrupt.requested event already told the interface what it is
-        // waiting on and under which id.
-        this.inflightRequests.finish(peer, inflight, 'interrupted');
-        await refreshSummary();
-        console.log(`[chat-host] interrupt.requested requestId=${requestId}`);
-        this.inflightRequests.clear(peer, inflight);
-        return { outcome: 'waiting', pendingInterrupt: projectPendingInterrupt(result.pendingInterrupt) };
+        return await finishWaiting(result.pendingInterrupt);
       }
       this.inflightRequests.finish(peer, inflight, 'completed');
       this.inflightRequests.clear(peer, inflight);
@@ -540,6 +511,11 @@ export class ServerChatHandler {
       console.log(`[chat-host] message.completed sent requestId=${requestId} reply="${result.reply.slice(0, 100)}"`);
       return { outcome: 'completed', reply: result.reply, pendingInterrupt: null };
     } catch (err) {
+      if (runStarted && (!turnSetup || err instanceof InitialStateReadError)) {
+        // No graph input was submitted. Leave the original form actionable.
+        if (request.kind === 'resume' && wasSubmitted(request.resume.interruptId)) this.acceptedReviews.delete(sessionId);
+        return await reportFailure(err instanceof InitialStateReadError ? err.cause : err, !invocation.isSuperseded());
+      }
       const aborted = controller.signal.aborted
         || (err instanceof Error && err.name === 'AbortError');
       if (aborted) {
@@ -547,7 +523,7 @@ export class ServerChatHandler {
         return await settleCancellation();
       }
       let pendingInterrupt: PendingInterruptProjection | null | undefined;
-      if (request.kind === 'resume' && turnSetup && turnAttempted) {
+      if (request.kind === 'resume' && turnSetup) {
         // A failure and a pending review can coexist. An unreadable state is
         // unknown, not an empty checkpoint; preserve the original failure.
         try {

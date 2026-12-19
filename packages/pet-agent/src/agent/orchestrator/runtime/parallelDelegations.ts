@@ -80,12 +80,14 @@ function receiptId(runId: string, taskId: string) {
 /** A completed Send can still have an interrupt while a sibling waits. Only
  * a paired receipt for that exact task proves it has settled. getState()
  * already includes the task outputs, even before the whole step commits. */
-export function settledBranches({ values, tasks }: StateSnapshot) {
+export function settledTaskIds({ values, tasks }: StateSnapshot) {
   const active = new Map(tasks.filter(task => task.name === 'capability')
     .map(task => [receiptId(values.runId, task.id), task.id]));
-  if (!active.size) return [];
-  return readCapabilityExecutionPairs(values.messages).flatMap(({ metadata, callMessage, resultMessage }) => {
+  const settled = new Set<string>();
+  if (!active.size) return settled;
+  for (const { metadata, resultMessage } of readCapabilityExecutionPairs(values.messages)) {
     const taskId = resultMessage.id && active.get(resultMessage.id);
-    return taskId && metadata.runId === values.runId ? [{ taskId, messages: [callMessage, resultMessage] }] : [];
-  });
+    if (taskId && metadata.runId === values.runId) settled.add(taskId);
+  }
+  return settled;
 }

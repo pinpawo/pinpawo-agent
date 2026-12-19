@@ -16,7 +16,8 @@ export type Observation = {
   offered?: string; reviewIds: string[]; pending?: string; remaining: string[]; handoff: boolean; ended: number; active: string[];
   items: { id: string; desk: string }[]; reply?: string; leak: boolean;
   deliveries: { desk: string; item: string; run: string; delegation: string; text: string }[];
-  rejected: number; cancelled: number; resumableOnOpen: boolean;
+  rejected: number; cancelled: number; pendingOnOpen: boolean; tasksOnOpen: boolean;
+  nativeIds: string[];
 };
 
 const memory = new MemorySaver();
@@ -42,7 +43,7 @@ async function closeTurn(setup: AgentChannelSetup) {
 }
 
 async function turn(arm: string, dir: string, storage: string, scenario: string, phase: string) {
-  const bridge = arm === 'production' ? null : await import('./bridge');
+  const bridge = ['bare', 'carry', 'production'].includes(arm) ? null : await import('./bridge');
   bridge?.startTurn();
   const file = join(dir, 'observations.jsonl');
   const prior: Observation[] = existsSync(file)
@@ -64,8 +65,11 @@ async function turn(arm: string, dir: string, storage: string, scenario: string,
   };
   const service = new HostGraphService();
   const read = () => service.readThreadState(setup);
-  const initial = await read();
-  const pending = initial.pendingInterrupt;
+  const inspect = () => createOrchestratorGraph(setup.graphConfig).getState({
+    configurable: buildAgentGraphConfigurable(setup),
+  });
+  const { pendingInterrupt: pending } = await read();
+  const opening = phase === 'fresh' ? await inspect() : null;
   const id = randomUUID();
   const forms: number[] = [];
   const submissions: number[] = [];
@@ -100,7 +104,13 @@ async function turn(arm: string, dir: string, storage: string, scenario: string,
     try {
       while (!finished) {
         if (blocked && (scenario.includes('solo') || readCapabilityExecutions((await read()).messages)
-          .some(r => r.execution.capability === 'north' && r.result.delivery))) break;
+          .some(r => r.execution.capability === 'north' && r.result.delivery))) {
+          if (scenario.startsWith('crash')) {
+            await record('exit', 0);
+            process.exit(23); // Abrupt exit before abort, stream close or endRun.
+          }
+          break;
+        }
         assert.ok(performance.now() < deadline, 'did not reach requested stop boundary');
         await delay(10);
       }
@@ -118,36 +128,43 @@ async function turn(arm: string, dir: string, storage: string, scenario: string,
       if (result.status === 'waiting') {
         // Exercise the client cancellation path, without approving any item.
         const closed = await runTurn({ kind: 'resume', requestId: randomUUID(),
-          resume: { interruptId: result.pendingInterrupt.interruptId, value: { action: 'interrupt_run' } } });
+          resume: { interruptId: result.pendingInterrupt.interruptId, value: { action: 'cancel' } } });
         assert.equal(closed.status, 'interrupted');
-      } else await service.endRun(setup);
+      }
+      await service.endRun(setup);
       ended = 1;
     } else if (arm !== 'batch') ended = await closeTurn(setup);
   }
-  const state = await read();
-  const snapshot = await createOrchestratorGraph(setup.graphConfig).getState({ configurable: buildAgentGraphConfigurable(setup) });
-  const receipts = readCapabilityExecutions(state.messages);
-  const root = JSON.stringify(state.messages);
-  const row: Observation = {
-    phase, pid: process.pid, status: result.status, forms, submissions,
-    resumableOnOpen: !!pending || (arm === 'production' && initial.acceptsResume),
-    offered: result.status === 'waiting' ? result.pendingInterrupt.interruptId : undefined,
-    reviewIds: result.status === 'waiting' ? result.pendingInterrupt.payload.reviews.map(r => r.id) : [],
-    pending: state.pendingInterrupt?.interruptId, ended,
-    remaining: [...new Set([...snapshot.next, ...snapshot.tasks.map(t => t.name)])],
-    items: state.currentPlan?.items.map(i => ({ id: i.id, desk: i.capability })) ?? [],
-    handoff: !!snapshot.values.runPendingDelegation,
-    active: state.currentPlan?.items.filter(i => i.status === 'active').map(i => i.capability) ?? [],
-    reply: result.status === 'completed' ? result.reply : undefined,
-    leak: events(dir).some(e => e.kind === 'ticket' && e.ticket && root.includes(e.ticket)),
-    deliveries: receipts.flatMap(({ execution, result, metadata }) => result.delivery ? [{
-      desk: execution.capability, item: execution.workItemId, run: String(metadata.runId),
-      delegation: execution.delegationId, text: result.delivery.text,
-    }] : []),
-    rejected: receipts.filter(r => r.result.reviewDecision === 'reject').length,
-    cancelled: receipts.filter(r => r.result.reviewDecision === 'cancel').length,
-  };
-  appendFileSync(file, JSON.stringify(row) + '\n');
+  await record(result.status, ended, result.status === 'completed' ? result.reply : undefined,
+    result.status === 'waiting' ? result.pendingInterrupt : undefined);
+
+  async function record(status: string, ended: number, reply?: string, waiting?: typeof pending) {
+    const state = await read();
+    const snapshot = await inspect();
+    const receipts = readCapabilityExecutions(state.messages);
+    const root = JSON.stringify(state.messages);
+    const row: Observation = {
+      phase, pid: process.pid, status, forms, submissions,
+      pendingOnOpen: !!pending, tasksOnOpen: !!(opening?.next.length || opening?.tasks.length),
+      offered: waiting?.interruptId,
+      reviewIds: waiting?.payload.reviews.map(r => r.id) ?? [],
+      nativeIds: waiting?.groups?.map(g => g.interruptId) ?? (waiting ? [waiting.interruptId] : []),
+      pending: state.pendingInterrupt?.interruptId, ended,
+      remaining: [...new Set([...snapshot.next, ...snapshot.tasks.map(t => t.name)])],
+      items: state.currentPlan?.items.map(i => ({ id: i.id, desk: i.capability })) ?? [],
+      handoff: !!snapshot.values.runPendingDelegation,
+      active: state.currentPlan?.items.filter(i => i.status === 'active').map(i => i.capability) ?? [],
+      reply,
+      leak: events(dir).some(e => e.kind === 'ticket' && e.ticket && root.includes(e.ticket)),
+      deliveries: receipts.flatMap(({ execution, result, metadata }) => result.delivery ? [{
+        desk: execution.capability, item: execution.workItemId, run: String(metadata.runId),
+        delegation: execution.delegationId, text: result.delivery.text,
+      }] : []),
+      rejected: receipts.filter(r => r.result.reviewDecision === 'reject').length,
+      cancelled: receipts.filter(r => r.result.reviewDecision === 'cancel').length,
+    };
+    appendFileSync(file, JSON.stringify(row) + '\n');
+  }
 }
 
 export async function run() {

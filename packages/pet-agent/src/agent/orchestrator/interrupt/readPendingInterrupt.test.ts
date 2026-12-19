@@ -164,16 +164,14 @@ test('early rejection or later refusal cancels every other pending Worker and gr
   }
 });
 
-test('a direction reaches only the selected Worker, and cancellation reaches both', async () => {
+test('a direction reaches only the selected Worker and form cancellation is not a batch resume', async () => {
   const { a, b, decisions, submit } = parallel();
   const direction = { ...decisions[2], selectedOptionId: 'note', input: { message: 'Use the alternate desk.' } };
   const resume = submit({ decisions: [...decisions.slice(0, 2), direction] });
   assert.equal((await a.resume(resume.a)).type, 'cancel');
   assert.equal((await b.resume(resume.b)).next, 'model');
   assert.deepEqual(resume.b, { decisions: [{ ...direction, reviewId: 'shared' }] });
-  for (const action of ['cancel', 'interrupt_run']) {
-    assert.deepEqual(submit({ action }), { a: { action }, b: { action } });
-  }
+  assert.throws(() => submit({ action: 'cancel' }), ReviewResponseResolutionError);
 });
 
 test('stale actions and malformed forms fail before any branch can consume an approval', () => {

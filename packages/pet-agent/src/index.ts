@@ -121,7 +121,6 @@ export {
   buildReviewResume,
   readPendingInterrupt,
   withInvalidReviewResponseNotice,
-  settleAbortedRun,
   UnknownInterruptPayloadError,
   streamOrchestratorGraph,
   compileAgentRegistry,
@@ -130,7 +129,6 @@ export {
   validateUniqueToolkitNames,
 } from './agent/createAgentRuntime';
 export type {
-  AbortSettlementGraph,
   PendingInterrupt,
   PendingInterruptPayload,
   RunSupervisorInput,

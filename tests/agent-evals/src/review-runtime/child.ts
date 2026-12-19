@@ -10,13 +10,12 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     resolve(name, context, next) {
       const parent = context.parentURL ?? '';
       if (name === '@pinpawo/pet-agent') {
-        if (experimental && parent.endsWith('/agentGraphService.ts')) return local('./bridge.ts');
+        if (experimental && parent.endsWith('/agentGraphService.ts')) {
+          return local(['bare', 'carry'].includes(arm) ? './unprepared.ts' : './bridge.ts');
+        }
         return local('../../../../packages/pet-agent/src/index.ts');
       }
       if (!experimental) return next(name, context);
-      if (parent.endsWith('/interrupt/settleAbortedRun.ts') && name === './readPendingInterrupt') {
-        return local('./batch.ts');
-      }
       if (arm === 'native') {
         if (parent.endsWith('/subagentDispatch.ts') && name === './toolkitReviewMiddleware') return local('./native.ts');
         if (parent.endsWith('/runtime/graph.ts') && name === '../interrupt/readPendingInterrupt') return local('./batch.ts');

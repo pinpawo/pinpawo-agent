@@ -808,7 +808,7 @@ test('buildPendingInterruptSnapshot projects the active checkpoint interrupt', (
   });
 });
 
-test('a review cancel resume resumes pending review with run interruption control', async () => {
+test('a review cancellation forwards the matching form once', async () => {
   const handleChatCalls: unknown[] = [];
   const sentEvents: unknown[] = [];
   const fakePeer = createFakePeer(sentEvents);
@@ -866,7 +866,7 @@ test('a review cancel resume resumes pending review with run interruption contro
     resume: {
       interruptId: 'interrupt-1',
       value: {
-        action: 'interrupt_run',
+        action: 'cancel',
       },
     },
   });
@@ -948,7 +948,7 @@ test('a review cancel resume uses the current review from the active Session', a
     resume: {
       interruptId: 'interrupt-1',
       value: {
-        action: 'interrupt_run',
+        action: 'cancel',
       },
     },
   });
@@ -1008,7 +1008,7 @@ test('a review cancel resume interrupts an approve-only pending review', async (
     resume: {
       interruptId: 'interrupt-1',
       value: {
-        action: 'interrupt_run',
+        action: 'cancel',
       },
     },
   });
@@ -1331,6 +1331,53 @@ test('explicit Stop closes a racing review after the original run drains and pub
   assert.deepEqual(events[1].plan, plan);
   assert.equal(inflightRequests.get(peer), null);
 });
+
+for (const phase of ['user-read', 'resume-read', 'context-error', 'read-error']) {
+  test(`Stop before execution cannot discard a different form or mask a failure: ${phase}`, async t => {
+    t.mock.method(console, 'error', () => {});
+    const review = buildReviewSpec({ id: 'review', view: { kind: 'plain', body: 'Approve?' },
+      options: [{ id: 'approve', label: 'Approve', decision: { type: 'approve' } }] });
+    const pending = { sessionId: 'session', interruptId: 'interrupt-1',
+      payload: { kind: 'human_review' as const, reviews: [review] } };
+    const peer = createFakePeer();
+    const deps = { petId: 'pet' } as never;
+    const events: string[] = [];
+    const inflight = new InflightRequestController<ServerPeer>({ emitOperation: () => {}, sendControl: () => {} });
+    let closed = 0;
+    const handler = new ServerChatHandler({
+      inflightRequests: inflight,
+      publishRuntimeEvent: (_, event) => events.push(event.type),
+      graphService: {
+        readThreadState: async () => {
+          inflight.interrupt(peer);
+          if (phase === 'read-error') throw new Error('read failed');
+          return { messages: [], pendingInterrupt: { ...pending, interruptId: 'other' } };
+        },
+        endRun: async () => { closed++; return null; },
+      } as never,
+      tuiSessions: {
+        getActiveSession: () => ({ id: 'session', threadId: 'thread' }),
+        getChatThreadId: () => 'thread', getActiveSessionId: () => 'session', peekActiveSessionId: () => 'session',
+        readSessionPendingInterrupt: async () => pending,
+        buildChatSetup: () => ({ graphConfig: {}, input: { messages: [] } }),
+        refreshSessionSummary: async () => {}, refreshActiveSessionSummary: async () => {},
+      } as never,
+      loadContext: async () => {
+        if (phase === 'context-error') {
+          inflight.interrupt(peer);
+          throw new Error('context failed');
+        }
+        return {} as never;
+      },
+    });
+    if (phase === 'user-read') {
+      await handler.handleChatRequest(peer, { type: 'chat_request', requestId: 'req-1', message: '继续' }, deps);
+    } else await handler.handleInterruptResume(peer, humanReviewResponse('review'), deps);
+    assert.equal(closed, 0);
+    assert.deepEqual(events, ['run.started', phase.endsWith('error') ? 'error' : 'interrupt.requested']);
+    if (phase.endsWith('error')) assert.ok(handler.buildPendingInterruptSnapshot(deps, pending));
+  });
+}
 
 test('an aborted run preserves a native review that was already pending', async () => {
   const controls: unknown[] = [];

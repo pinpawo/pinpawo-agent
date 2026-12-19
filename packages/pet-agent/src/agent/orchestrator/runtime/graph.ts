@@ -30,7 +30,7 @@ import { createDelegationBoundary } from './nodes/delegationBoundary';
 import { createRunTerminationHandlers } from './runTermination';
 import { validateCheckpointInterrupts } from '../../../runtime/validateCheckpointInterrupts';
 import { readPendingInterrupt } from '../interrupt/readPendingInterrupt';
-import { dispatchParallel, joinParallel, settledBranches, type CapabilityTask } from './parallelDelegations';
+import { dispatchParallel, joinParallel, settledTaskIds, type CapabilityTask } from './parallelDelegations';
 
 // --- Graph builder ---
 
@@ -99,10 +99,16 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
   type Input = Parameters<typeof root.invoke>[0];
   type Options = NonNullable<Parameters<typeof root.invoke>[1]>;
 
-  /** Call only after an explicitly stopped run has settled. */
-  async function endRun({ configurable }: Pick<Options, 'configurable'>) {
-    const { tasks, values } = await root.getState({ configurable });
+  async function closeTurn({ configurable }: Pick<Options, 'configurable'>, reason: 'stop' | 'fresh') {
+    const snapshot = await getState({ configurable });
+    const { tasks, values } = snapshot;
     if (!tasks.length && !values.runPendingDelegation) return;
+    // A crash can leave a completed Send beside an unfinished Worker. Commit
+    // those writes before new input replaces the tasks. Never close a live form.
+    if (reason === 'fresh') {
+      if (readPendingInterrupt(snapshot)) throw new Error('Resolve the pending review before starting a new turn.');
+      if (!tasks.some(task => task.name === 'capability' || task.name === 'parallel')) return;
+    }
     // A solo handoff or a batch stopped before fan-out has no receipt.
     // Completed branches already end in a tool result and must stay paired.
     const last = values.messages?.at(-1);
@@ -118,18 +124,15 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
     }, 'capability');
   }
 
-  // LangGraph replays completed tasks on resume. A fresh turn replaces open
-  // tasks, so carry just their completed message pairs before the new input.
+  const endRun = (options: Pick<Options, 'configurable'>) => closeTurn(options, 'stop');
   async function prepareInput(input: Input, options?: Options) {
-    if (!input || !('runId' in input) || !Array.isArray(input.messages)) return input;
-    const previous = await root.getState({ configurable: options?.configurable });
-    const pairs = settledBranches(previous).flatMap(branch => branch.messages);
-    return pairs.length ? { ...input, messages: [...pairs, ...input.messages] } : input;
+    if (input && 'runId' in input && Array.isArray(input.messages)) await closeTurn(options ?? {}, 'fresh');
+    return input;
   }
 
   const getState: typeof root.getState = async (...args) => {
     const snapshot = await root.getState(...args);
-    const settled = new Set(settledBranches(snapshot).map(branch => branch.taskId));
+    const settled = settledTaskIds(snapshot);
     if (!settled.size) return snapshot;
     return { ...snapshot, tasks: snapshot.tasks.map(task => settled.has(task.id)
       ? { ...task, interrupts: [] } : task) };

@@ -686,9 +686,11 @@ scores. See the [comparison and limitations](work-queue.md).
 
 ## WorkQueue on the Root graph
 
-`eval:queue-root` runs the production Supervisor on a real Root graph. Entry
-decisions are scripted. DeepSeek Flash controls the Supervisor and summarizes
-the conversation when triggered. Each synthetic issuance creates a new receipt.
+`eval:queue-root` runs the production Supervisor on a real Root graph. The
+default scenarios script Entry decisions. The optional `switchContinue`
+scenario lets DeepSeek Flash choose Entry routes after a change of goal.
+DeepSeek Flash controls the Supervisor and summarizes the conversation when
+triggered. Each synthetic issuance creates a new receipt.
 Scores use actual effects, ownership and requested identifiers. The model
 chooses how and when to update the current checklist.
 
@@ -698,6 +700,7 @@ QUEUE_EVAL_SEED=queue-1096a00b PROMPT_EVAL_REPEATS=3 \
   npm run eval:queue-root -w @pinpawo-tests/agent-evals
 EVAL_CASES=linked,onceExpand,compressed npm run eval:queue-root -w @pinpawo-tests/agent-evals
 EVAL_CASES=parallel,mixed npm run eval:queue-root -w @pinpawo-tests/agent-evals
+EVAL_CASES=switchContinue npm run eval:queue-root -w @pinpawo-tests/agent-evals
 ```
 
 Use the same `QUEUE_EVAL_SEED`, scene names and repeat count for matched

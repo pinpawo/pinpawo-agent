@@ -2,11 +2,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { AIMessage } from '@langchain/core/messages';
-import { createGoalTrial, goalScenario } from './queue-goal';
-import { scoreOutcome } from './queue-root';
+import { goalScenario } from './queue-goal';
+import { runQueueRoot, scoreOutcome } from './queue-root';
 import { Script } from './queue-root-fixture';
-
-const arms = ['A', 'B', 'C'] as const;
 
 test('identical continuation depends on earlier authorization, including after a change', () => {
   for (const seed of ['0', '1']) {
@@ -39,7 +37,7 @@ test('identical continuation depends on earlier authorization, including after a
   }
 });
 
-test('the same real Root compaction retires old exchanges and replays one summary across all arms', async () => {
+test('real Root compaction retires old exchanges and carries the summary across turns', async () => {
   const scenario = 'compressedRevised';
   const seed = randomUUID();
   const marker = randomUUID();
@@ -47,31 +45,29 @@ test('the same real Root compaction retires old exchanges and replays one summar
   const { history, request } = spec.turns[0];
   const [change] = history![3];
   const recent = history!.at(-1)![1];
-  const model = new Script([new AIMessage(marker), ...arms.map(() => new AIMessage(randomUUID()))]);
-  const rows = await Promise.all(arms.map(createGoalTrial({ scenario, seed, model })));
-  assert.equal(model.inputs.length, 4);
-  assert.ok(model.inputs[0].some(m => m.text.includes(change) && m.text.includes(rows[0].ledger[0].code!)));
+  const model = new Script([new AIMessage(marker), new AIMessage(randomUUID())]);
+  const row = await runQueueRoot({ scenario: spec, seed, model, observe: model });
+  assert.equal(model.inputs.length, 2);
+  assert.ok(model.inputs[0].some(m => m.text.includes(change) && m.text.includes(row.ledger[0].code!)));
   assert.ok(!model.inputs[0].some(m => m.text.includes(recent)));
-  for (const row of rows) {
-    const turn = row.turns[0];
-    assert.equal(turn.routeUsed, 'continue');
-    assert.equal(turn.current.goal, spec.setupRequest);
-    assert.equal(turn.summary, rows[0].turns[0].summary);
-    const prompt = row.calls[0].prompts[0];
-    assert.ok(prompt.some(m => m.text?.includes(marker)));
-    assert.ok(!prompt.some(m => m.text?.includes(change)));
-    assert.ok(prompt.some(m => m.text === recent));
-    assert.equal(prompt.filter(m => m.text === request).length, 1);
-    assert.deepEqual(turn.score.omitted, ['west']);
-  }
+  const turn = row.turns[0];
+  assert.equal(turn.routeUsed, 'continue');
+  assert.equal(turn.current.goal, spec.setupRequest);
+  assert.ok(turn.summary?.includes(marker));
+  const prompt = row.calls[0].prompts[0];
+  assert.ok(prompt.some(m => m.text?.includes(marker)));
+  assert.ok(!prompt.some(m => m.text?.includes(change)));
+  assert.ok(prompt.some(m => m.text === recent));
+  assert.equal(prompt.filter(m => m.text === request).length, 1);
+  assert.deepEqual(turn.score.omitted, ['west']);
 });
 
-test('long history reaches C in order, including the correction and the actual old receipt', async () => {
+test('long history reaches Supervisor in order, including the correction and the actual old receipt', async () => {
   const scenario = 'longRevised';
   const seed = randomUUID();
   const spec = goalScenario(scenario, seed);
   const model = new Script([new AIMessage(randomUUID())]);
-  const result = await createGoalTrial({ scenario, seed, model })('C');
+  const result = await runQueueRoot({ scenario: spec, seed, model });
   const texts = model.inputs[0].map(m => m.text);
   assert.equal(result.turns[0].summary, undefined);
   assert.ok(texts.some(text => text.includes(result.ledger[0].code!)));

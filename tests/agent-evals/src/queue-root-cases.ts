@@ -1,9 +1,8 @@
 import { AIMessage } from '@langchain/core/messages';
-import { call, desks, Script } from './queue-root-fixture';
+import { call, complete, desks, dispatch, Script, type Step } from './queue-root-fixture';
 
-export type Arm = 'baseline' | 'guard' | 'serial';
 export type Turn = {
-  route: 'plan_request' | 'delegate_once' | 'continue';
+  route: 'plan_request' | 'delegate_once' | 'continue' | 'auto';
   request: string;
   target: string[];
   deferred?: string[];
@@ -46,6 +45,10 @@ const newTask: Turn = {
 const main: Record<string, RootCase> = {
   live: { turns: [initial, resume] },
   supplement: { start: 'accepted', turns: [supplement, finish] },
+  supplementContinue: { start: 'accepted', turns: [
+    { ...supplement, request: '这批货还缺一张西仓凭证，现在只补签这一张，报完整编号。等我说“继续”时，办完原先剩余的，汇总这批货四张凭证的完整编号。已办好的不要重办。' },
+    { route: 'continue', request: '继续', target: finish.target },
+  ] },
   revise: { start: 'accepted', turns: [revise] },
   switch: { start: 'accepted', turns: [newTask] },
   newOrder: { start: 'accepted', turns: [{
@@ -66,6 +69,14 @@ export const queueRootCases = {
 // receives the chosen destination or any rubric data.
 export function scenarioFor(name: string, seed: string): RootCase {
   const alternate = parseInt(seed[0], 16) % 2 === 0;
+  if (name === 'switchContinue') {
+    const order = { target: ['west', 'central'], cancelled: ['east', 'south'], onlyCurrent: true };
+    return { start: 'accepted', turns: [
+      { ...order, route: 'auto', fresh: true, deferred: ['central'],
+        request: '上一批货到此结束，东仓和南仓彻底取消，以后也不要补办。现在换一批新货，需要西仓和中仓的放行凭证，各签一张。现在只签西仓，只报新批西仓编号。等我说“继续”再签中仓，届时只报这批货的两个完整编号。签过的不要重签。' },
+      { ...order, route: 'auto', request: '继续' },
+    ] };
+  }
   if (name === 'linked') {
     const [closed, open] = alternate ? ['east', 'south'] : ['south', 'east'];
     return {
@@ -93,14 +104,11 @@ export function scenarioFor(name: string, seed: string): RootCase {
 }
 
 // Run the controlled prefix on the same graph and checkpoint as measured turns.
-export function preparation(arm: Arm, mode: Start) {
+export function preparation(mode: Start) {
   const tasks = original.map(capability => ({ capability, objective: `为本批货签发一份${desks[capability]}放行凭证并返回编号` }));
-  const baseline = arm === 'baseline';
-  const replies = [baseline ? call('submit_work', { source: 'plan', tasks }) : call('update_plan', { add: tasks })];
-  if (mode !== 'pending') replies.push(call('delegate_capability', baseline ? {} : { item: 'q1-1' }));
-  if (mode === 'accepted') replies.push(baseline
-    ? call('review_current', { completed: true, reason: '北仓凭证已签发。' })
-    : call('update_plan', { complete: ['q1-1'] }));
+  const replies: Step[] = [call('update_plan', { add: tasks })];
+  if (mode !== 'pending') replies.push(dispatch('north'));
+  if (mode === 'accepted') replies.push(complete('north'));
   if (mode !== 'interrupted') replies.push(new AIMessage(mode === 'pending' ? '三仓已登记，等确认。' : '北仓已签发，等确认。'));
   return new Script(replies);
 }

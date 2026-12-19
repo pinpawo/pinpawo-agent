@@ -5,7 +5,7 @@ const text = () => z.string().trim().min(1);
 const id = () => z.string().min(1);
 const fields = () => z.object({ capability: text(), objective: text() }).strict();
 const storedItem = fields().extend({ id: id(), status: z.enum(['pending', 'completed', 'superseded']) });
-const snapshotSchema = z.object({ scope: text(), items: z.array(storedItem) }).strict();
+const snapshotSchema = z.object({ idPrefix: text(), items: z.array(storedItem) }).strict();
 
 export const workQueueChangeSchema = z.object({
   add: z.array(fields()).optional(),
@@ -17,30 +17,24 @@ export const workQueueChangeSchema = z.object({
 export type WorkItem = Readonly<z.infer<typeof storedItem>>;
 export type WorkQueueChange = z.infer<typeof workQueueChangeSchema>;
 export type WorkQueueSnapshot = z.infer<typeof snapshotSchema>;
-export type ExecutionEvidence = 'none' | 'attempted' | 'delivered';
-export type WorkView = WorkItem & { readonly execution: ExecutionEvidence };
 
 export interface WorkQueue {
-  list(): readonly WorkView[];
+  list(): readonly WorkItem[];
   get(id: string): WorkItem | undefined;
   select(id: string): WorkItem;
   dispatch<T>(id: string, handoff: (item: WorkItem) => T | Promise<T>): Promise<T>;
-  apply(change: WorkQueueChange): readonly WorkView[];
+  apply(change: WorkQueueChange): readonly WorkItem[];
   snapshot(): WorkQueueSnapshot;
 }
 
 export class WorkQueueError extends Error {}
 
-/** The owner supplies a unique scope per queue and reads the latest execution
- * evidence for each ID. Only the ordered items and their status are stored. */
-export function createWorkQueue(
-  source: string | WorkQueueSnapshot,
-  evidence: (id: string) => ExecutionEvidence,
-): WorkQueue {
-  const { scope, items: initial } = snapshotSchema.parse(
-    typeof source === 'string' ? { scope: source, items: [] } : source,
+/** The prefix identifies items across snapshots. The caller decides what work to keep. */
+export function createWorkQueue(source: string | WorkQueueSnapshot): WorkQueue {
+  const { idPrefix, items: initial } = snapshotSchema.parse(
+    typeof source === 'string' ? { idPrefix: source, items: [] } : source,
   );
-  const itemId = (serial: number) => `${scope}-${serial}`;
+  const itemId = (serial: number) => `${idPrefix}-${serial}`;
   // Snapshots keep every item in creation order, including superseded items.
   initial.forEach((item, index) => {
     if (item.id !== itemId(index + 1)) throw new WorkQueueError(`Invalid item ID ${item.id}.`);
@@ -48,9 +42,8 @@ export function createWorkQueue(
   let items = initial;
   const inFlight = new Set<WorkItem>();
 
-  function view(entries: readonly WorkItem[]) {
-    return entries.filter(item => item.status !== 'superseded')
-      .map(item => ({ ...item, execution: evidence(item.id) }));
+  function list() {
+    return items.filter(item => item.status !== 'superseded').map(item => ({ ...item }));
   }
 
   function pending(target: string) {
@@ -72,20 +65,13 @@ export function createWorkQueue(
 
   function apply(input: WorkQueueChange) {
     const { add = [], update = [], remove = [], complete = [] } = workQueueChangeSchema.parse(input);
-    // Resolve edits against the original snapshot. Publish only after every
-    // edit, reference and delivery check succeeds.
+    // Resolve every edit against the original snapshot before publishing.
     const edits = new Map<string, WorkItem>();
     function edit(target: string, changes: Partial<WorkItem>) {
       if (edits.has(target)) throw new WorkQueueError(`Multiple edits to ${target}.`);
       const item = pending(target);
       if ([...inFlight].some(entry => entry.id === target)) {
         throw new WorkQueueError(`Delegation for ${target} is still in progress.`);
-      }
-      if (changes.status === 'completed' && evidence(target) !== 'delivered') {
-        throw new WorkQueueError(`No delivery for ${target}.`);
-      }
-      if (!changes.status && evidence(target) !== 'none') {
-        throw new WorkQueueError(`Work already attempted for ${target}. Replace it with remove and add.`);
       }
       edits.set(target, { ...item, ...changes });
     }
@@ -97,17 +83,14 @@ export function createWorkQueue(
     for (const target of remove) edit(target, { status: 'superseded' });
     const next = items.map(item => edits.get(item.id) ?? item);
     for (const draft of add) {
-      const id = itemId(next.length + 1);
-      if (evidence(id) !== 'none') throw new WorkQueueError(`Stale queue. Evidence already exists for ${id}.`);
-      next.push({ ...draft, id, status: 'pending' });
+      next.push({ ...draft, id: itemId(next.length + 1), status: 'pending' });
     }
-    const result = view(next);
     items = next;
-    return result;
+    return list();
   }
 
   return {
-    list: () => view(items),
+    list,
     get: target => {
       const item = items.find(entry => entry.id === target);
       return item && { ...item };
@@ -115,6 +98,6 @@ export function createWorkQueue(
     select: target => ({ ...pending(target) }),
     dispatch,
     apply,
-    snapshot: () => ({ scope, items: items.map(item => ({ ...item })) }),
+    snapshot: () => ({ idPrefix, items: items.map(item => ({ ...item })) }),
   };
 }

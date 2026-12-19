@@ -1,16 +1,16 @@
 # WorkQueue 独立原型
 
-**设计草案，第一阶段。** 本阶段独立验证队列和三个工具。现有 [Supervisor 双队列](supervisor-dual-queue.md)、Entry、Root、Worker 及对外导出均保持原样。
+**设计草案。** WorkQueue 管理当前工作的清单。它只在独立原型与对照评测中使用。生产运行图仍使用 [Supervisor 双队列](supervisor-dual-queue.md)。
 
 ## 三个工具共用一份清单
 
-[WorkQueue](../../../packages/pet-agent/src/agent/workQueue/queue.ts) 按创建顺序保存工作项。调用方为每份队列分配独立的 `scope`，并提供按工作项 ID 查询执行证据的函数。可以直接调用 `queue.apply(change)` 修改清单，核心模块不依赖 LangChain。
+[WorkQueue](../../../packages/pet-agent/src/agent/workQueue/queue.ts) 按创建顺序保存工作项。通过 `createWorkQueue(idPrefix)` 创建清单，调用 `queue.apply(change)` 修改它。`idPrefix` 只用于生成和校验工作项 ID。队列不读取消息或执行证据，核心模块不依赖 LangChain。
 
 [工具适配器](../../../packages/pet-agent/src/agent/workQueue/tools.ts) 中的 `createWorkQueueTools(queue, delegate)` 按[工具对照实验](../../../tests/agent-evals/src/work-queue.md)的 B 组设计，返回三个 LangChain 工具。
 
 | 返回字段 | 模型可调用的工具 | 队列操作 |
 | --- | --- | --- |
-| `listWork` | `list_work({})` | 只读。调用 `queue.list()` 返回各项的稳定 ID、状态和最新执行证据 |
+| `listWork` | `list_work({})` | 只读。调用 `queue.list()` 返回待办和已完成项的 ID、能力、目标和状态 |
 | `updatePlan` | `update_plan(change)` | 调用 `queue.apply(change)` 一次提交清单变更，返回更新后的清单。不会派工 |
 | `delegateCapability` | `delegate_capability({ item })` | 调用 `queue.dispatch` 按 ID 派工，可附带 `briefing`。返回委派结果，不会自动登记完成 |
 
@@ -19,7 +19,7 @@
 ```ts
 delegate_capability({ item: 'q-3', briefing: '只办理南仓' });
 
-// 南仓已有交付证据。用户又要求取消北仓、追加西仓。
+// 南仓已办妥。用户又要求取消北仓、追加西仓。
 // 模型可以在同一次修订里登记南仓完成，东仓保持原样。
 update_plan({
   complete: ['q-3'],
@@ -33,19 +33,20 @@ update_plan({
 | 输入 | 队列行为 |
 | --- | --- |
 | `add` | 追加新工作项。队列分配 ID，移除旧项后也不复用其编号 |
-| `update` | 按 ID 修改尚未执行的工作项。已有执行记录时，通过移除和新增保留旧记录的归属 |
-| `complete` | 将有交付证据的待办标记为完成。可一次指定多项 |
+| `update` | 按 ID 修改待办的能力或目标，保留原 ID。委派返回后，只要仍为待办就可以修改 |
+| `complete` | 将指定待办登记为 `completed`，可一次指定多项，无需逐项提供回执 |
 | `remove` | 将指定待办标为 `superseded`，从清单视图隐藏，快照保留该项 |
 
-一次 `apply` 只修改指定项，新项追加到末尾。按任意顺序派工或勾选完成，已有项的相对顺序都保持不变。相同 ID 的冲突修改、无效引用或缺少证据都会使整个变更失败。一次原子更新仅覆盖这一份队列，不涉及撤销已经发生的外部操作。
+一次 `apply` 只修改指定项，新项追加到末尾。按任意顺序派工或勾选完成，已有项的相对顺序都保持不变。相同 ID 的冲突修改、无效引用或修改正在交接的项都会使整个变更失败。一次原子更新仅覆盖这一份队列，不涉及撤销已经发生的外部操作。
 
-队列只记录每项工作的 `objective`。计划的整体目标由调用方管理。用户修改交付要求时，调用方需要依据新目标重新判断哪些待办和已有交付仍然适用。旧回执记录当时实际执行的内容，无法单凭它判断新要求已经满足。
+计划的整体目标由调用方管理。用户修改交付要求时，模型结合新目标和可见上下文判断哪些待办和已有交付仍然适用。需要保留同一项时可以直接修改，需要更换工作项身份时可以移除旧项并新增一项。两种操作都不改写已经发生的执行。
 
 ### 委派、证据与恢复
 
 - `select` 按 ID 查找待办，`dispatch` 把选中项的只读快照交给调用方。任何顺序均可，显式重试沿用原 ID。没有指定目标时不会选择队首。委派返回不自动勾选完成。
-- 调用方从最新执行事实区分 `none`、`attempted` 和 `delivered`，分别表示未执行、已尝试但没有有效交付、有有效交付。工作项内容、执行事实和完成状态各有归属。队列不会保存第二份回执。交接期间，同一实例会保护目标项，避免其被改写、移除或提前勾选。
-- `snapshot()` 导出可序列化的有序清单和作用域。调用方负责以同一份历史的快照和回执恢复队列，维持每份队列只有一个写入者。若旧快照将分配的 ID 已有执行证据，新增会被拒绝。快照不包含在途委派和执行锁。
+- 一次交付可能同时满足多项要求，用户也可能自行完成其中一项。清单记录调用方的完成判断，登记完成本身不证明工具执行过。执行方负责记录实际结果、工单归属和附件。
+- `dispatch` 的回调尚未结束时，同一实例保护目标项，避免其被改写、移除或提前勾选。回调结束后解除保护。
+- `snapshot()` 导出可序列化的 ID 前缀和有序清单。调用方用 `createWorkQueue(snapshot)` 恢复，负责选用最新快照并协调写入。快照不包含回执、在途委派和执行锁。
 
 ## 验证与下一阶段
 
@@ -55,4 +56,6 @@ update_plan({
 node --import tsx/esm --test packages/pet-agent/src/agent/workQueue/*.test.ts
 ```
 
-第二阶段需要评审如何将队列作用域映射到独立工单和可恢复计划，如何从 Root 的执行回执读取证据，以及如何处理模型在同一条消息里发出的多次调用。生产的权限、能力目录、审批和持久化仍由现有业务层负责。
+按 [#1172 修订方案](https://github.com/pinpawo/pinpawo-agent/issues/1172)，同一会话通过主消息共享执行结果，清单只跟进当前工作。用户补充要求或修改目标时，Supervisor 可以复用已有结果、更新待办。切换到新工作时，保留、修改或移除旧项由调用方判断，无需维护多份可恢复计划。
+
+[#1173](https://github.com/pinpawo/pinpawo-agent/pull/1173) 使用真实 Root 图验证当前工作连续性、压缩和同批调用。生产的权限、能力目录、审批、持久化和附件归属继续由业务层负责。

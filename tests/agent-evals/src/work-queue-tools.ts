@@ -31,21 +31,18 @@ export function experimentTools(
   if (arm === 'A') {
     const manage = tool(apply('manage_work'), {
       name: 'manage_work',
-      description: 'Read the queue with {} or submit incremental changes together. Add work, edit unattempted items, complete delivered items, or remove pending items. Changes do not dispatch work.',
+      description: 'Read the queue with {} or submit changes. ' + tools.updatePlan.description,
       schema: workQueueChangeSchema,
     });
-    // Only this trial's baseline tool refers to the combined reader.
-    const schema = delegateCapability.schema;
-    delegateCapability.schema = schema.extend({ item: schema.shape.item.describe('Exact item ID from manage_work.') });
     return [manage, delegateCapability];
   }
   const update = tool(apply('update_plan'), {
     name: 'update_plan',
-    description: 'Submit incremental changes together. Add work, edit unattempted items, or remove pending items. Changes do not dispatch work.',
+    description: 'Add work, edit pending items, or remove them. Changes do not dispatch work.',
     schema: workQueueChangeSchema.omit({ complete: true }),
   });
   const complete = tool(apply('complete_work'), {
-    name: 'complete_work', description: 'Mark delivered items complete. Changes do not dispatch work.',
+    name: 'complete_work', description: 'Mark pending items complete. Changes do not dispatch work.',
     schema: workQueueChangeSchema.pick({ complete: true }).required(),
   });
   return [listWork, update, complete, delegateCapability];

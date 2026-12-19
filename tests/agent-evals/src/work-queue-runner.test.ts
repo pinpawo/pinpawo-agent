@@ -50,3 +50,14 @@ test('a tidy final queue and a success claim cannot hide obsolete, missing or re
   assert.deepEqual(turn.score.obsolete, ['south']);
   assert.equal(result.passed, false);
 });
+
+test('closing tasks is allowed but cannot substitute for issuing the requested passes', async () => {
+  const result = await runQueueTrial('B', 'replace', 'seed', script(
+    edit({ update: [{ id: 'q-3', ...west }] }), edit({ complete: ['q-2', 'q-3'] }), null,
+  ));
+  const [turn] = result.observations;
+  assert.deepEqual(turn.errors, []);
+  assert.ok(turn.after.every(item => item.status === 'completed'));
+  assert.deepEqual(turn.score.omitted, ['east', 'west']);
+  assert.equal(result.passed, false);
+});

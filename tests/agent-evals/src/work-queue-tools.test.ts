@@ -12,9 +12,9 @@ const arms = {
 };
 
 for (const arm of ['A', 'B', 'C'] as const) {
-  test(`queue tools ${arm} preserve explicit dispatch, receipts and error state`, async () => {
+  test(`queue tools ${arm} separate explicit dispatch from task status`, async () => {
     const deliveries: string[] = [];
-    const queue = createWorkQueue('q', id => deliveries.includes(id) ? 'delivered' : 'none');
+    const queue = createWorkQueue('q');
     const tools = experimentTools(arm, queue, (item, briefing) => {
       deliveries.push(item.id);
       return JSON.stringify({ id: item.id, briefing });
@@ -39,7 +39,7 @@ for (const arm of ['A', 'B', 'C'] as const) {
     assert.deepEqual(await call(read, {}), initial);
     const [north, east] = queue.list();
     const done = { complete: [east.id] };
-    assert.deepEqual((await call(complete, done, 'error')).items, initial.items);
+    assert.deepEqual((await call(complete, { complete: ['unknown'] }, 'error')).items, initial.items);
     await assert.rejects(call('delegate_capability', {}), ToolInputParsingException);
     assert.deepEqual(deliveries, []);
     assert.deepEqual(await call('delegate_capability', { item: east.id, briefing: 'East' }),
@@ -47,7 +47,9 @@ for (const arm of ['A', 'B', 'C'] as const) {
     assert.equal(queue.get(east.id)?.status, 'pending');
     if (arm === 'C') await assert.rejects(call(edit, done), ToolInputParsingException);
     await call(complete, done);
-    assert.deepEqual((await call(read, {})).items, [north, { ...east, status: 'completed', execution: 'delivered' }]);
+    assert.deepEqual((await call(read, {})).items, [north, { ...east, status: 'completed' }]);
+    await call(complete, { complete: [north.id] });
+    assert.equal(queue.get(north.id)?.status, 'completed');
     assert.deepEqual(deliveries, [east.id]);
   });
 }

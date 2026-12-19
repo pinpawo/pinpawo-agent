@@ -22,7 +22,7 @@ import { createCapabilityRoutingManifest } from './routingManifest';
 import { supervisorWorkMessages } from './workMessages';
 import { selectSupervisorMessages } from '../messageViews';
 import { supervisorControlContext } from './input';
-import { buildWorkProgress, hasPlanConfirmation, renderCurrentWorkItem, renderWorkProgress } from './workProgress';
+import { buildWorkProgress, hasPlanConfirmation, renderCurrentWorkItem, renderWorkProgress, supervisorPlanReceipt } from './workProgress';
 import { currentSupervisorTask, supervisorAgentStateSchema } from './state';
 
 /**
@@ -90,24 +90,23 @@ export function createRunSupervisorAgent(params: {
           createSupervisorControlValidationMiddleware(),
           systemPromptMiddleware,
           createToolProtocolMiddleware({ uniqueInHistory: true, reservedToolCallIds }),
-          ...(progress ? [createMiddleware({
+          createMiddleware({
             name: 'SupervisorWorkProgress',
             stateSchema: supervisorAgentStateSchema,
             wrapModelCall: (request, handler) => {
-              if (firstModelRequest) {
-                firstModelRequest = false;
-                return handler(request);
+              let messages = request.messages;
+              if (progress && !firstModelRequest) {
+                // Later requests use fresh plan receipts or a compact current-item reminder.
+                const { runSupervisorState: plan, independentWork } = request.state;
+                messages = messages.filter(message => message.id !== progressId);
+                const current = !independentWork && plan?.runId === input.runId && !hasPlanConfirmation(messages, plan)
+                  ? currentSupervisorTask(plan) : null;
+                if (current) messages.push(new HumanMessage({ id: progressId, content: renderCurrentWorkItem(current) }));
               }
-              // Later requests use fresh plan receipts or a compact current-item reminder.
-              // Leave the graph input in place for native handoff and output slicing.
-              const { runSupervisorState: plan, independentWork } = request.state;
-              const messages = request.messages.filter(message => message.id !== progressId);
-              const current = !independentWork && plan?.runId === input.runId && !hasPlanConfirmation(messages, plan)
-                ? currentSupervisorTask(plan) : null;
-              if (current) messages.push(new HumanMessage({ id: progressId, content: renderCurrentWorkItem(current) }));
-              return handler({ ...request, messages });
+              firstModelRequest = false;
+              return handler({ ...request, messages: messages.map(supervisorPlanReceipt) });
             },
-          })] : []),
+          }),
         ],
       });
       // A stricter caller limit stays the caller's hard breaker; only this

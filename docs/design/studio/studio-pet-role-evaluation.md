@@ -72,7 +72,7 @@ Capability information has different representations at each stage:
 | Stage | System prompt | Other model input |
 | --- | --- | --- |
 | [Entry](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts) | In this fixture's injected form: internal Entry instructions, Capability routing summaries, then PET, Host, Channel, and workdir sections. | Current conversation and plan state. Capability bodies are not included at this stage. |
-| [Supervisor Entry or Boundary](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts) | Internal instructions for the selected stage, then the same PET, Host, Channel, and workdir sections. | A temporary HumanMessage frame contains the request, routing catalog, and disclosed Capability bodies. A separate frame contains the current decision context. |
+| [Supervisor Entry or Boundary](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts) | Internal instructions for the selected stage, then the same PET, Host, Channel, and workdir sections. | Main messages carry the user request. A temporary HumanMessage contains the optional hint, routing catalog and disclosed Capability bodies. A separate frame reports active plan progress when available. |
 | [Capability subtask](../../../packages/pet-agent/src/subagent/createSubagent.ts) | Framework instructions, inherited PET, Host, Channel, and workdir sections, followed by delivery context, Toolkit instructions, the selected Capability body, and execution context. | The delegated task and relevant execution messages. |
 
 The Supervisor's temporary frames are built by

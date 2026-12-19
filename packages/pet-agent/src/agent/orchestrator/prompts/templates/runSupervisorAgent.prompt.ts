@@ -7,15 +7,11 @@ export const RUN_SUPERVISOR_SYSTEM_PROMPT = definePromptTemplate<{}>(`You are th
  * with earlier Supervisor invocations of the run stays cacheable.
  */
 export const RUN_SUPERVISOR_CONTEXT_PROMPT = definePromptTemplate<{
-  userRequest: string;
   routingContext: string;
   capabilityContext: string;
-}>(`{userRequest}
-
-{routingContext}
+}>(`{routingContext}
 
 {capabilityContext}`, [
-  'userRequest',
   'routingContext',
   'capabilityContext',
 ]);

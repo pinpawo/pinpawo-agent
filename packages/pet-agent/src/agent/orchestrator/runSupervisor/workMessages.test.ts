@@ -211,7 +211,7 @@ test('replacing an item preserves its identity as superseded even without execut
   assert.deepEqual(kept.plan, [revised.plan[0], { ...taskA, id: revised.plan[1].id, status: 'pending' }]);
 });
 
-test('Supervisor sees the original plan adjustment call and its paired receipt', async () => {
+test('Supervisor replays the original adjustment call with a checklist-only receipt', async () => {
   const input = returned();
   const args = { tasks: [taskB], reason: 'Use A evidence', currentTask: 'keep' as const, adjustedGoal: 'Inspect B only.' };
   const { result } = await probe(input, [control('adjust_plan', args, 'revise'), new AIMessage('Ready.')]);
@@ -219,11 +219,16 @@ test('Supervisor sees the original plan adjustment call and its paired receipt',
   assert.ok(AIMessage.isInstance(request) && ToolMessage.isInstance(receipt));
   assert.deepEqual(parseSupervisorControl(request.tool_calls![0]), { name: 'adjust_plan', args });
   assert.equal(receipt.tool_call_id, request.tool_calls![0].id);
-  assert.deepEqual(JSON.parse(receipt.text), { plan: result.runSupervisorState });
+  assert.equal(result.runSupervisorState.goal, input.state.goal);
+  assert.equal(result.runSupervisorState.adjustedGoal, args.adjustedGoal);
   const { model } = await probe({ ...input, state: result.runSupervisorState, messages: [...input.messages, ...result.messages] },
     [new AIMessage('Continue.')]);
-  const pair = model.inputs[0].filter(message => message.id === request.id || message.id === receipt.id);
-  assert.deepEqual(pair.map(message => message.toDict()), [request.toDict(), receipt.toDict()]);
+  const [replayed, visible] = model.inputs[0].filter(message => message.id === request.id || message.id === receipt.id);
+  assert.deepEqual(replayed.toDict(), request.toDict());
+  assert.ok(ToolMessage.isInstance(visible));
+  assert.equal(visible.tool_call_id, receipt.tool_call_id);
+  assert.deepEqual(JSON.parse(visible.text), { plan: { runId: input.runId, plan: result.runSupervisorState.plan } });
+  assert.deepEqual(JSON.parse(receipt.text), { plan: result.runSupervisorState });
 });
 
 test('review fails the run when a planned task has lost its goal', () => {
@@ -381,12 +386,16 @@ test('review then plan revision shares current plan state before native handoff'
   assert.ok(result.work === 'plan');
   const reviewed = [{ ...first, status: 'completed' }, superseded, second];
   assert.deepEqual(result.runSupervisorState.plan, [...reviewed.slice(0, 2), { ...second, ...remaining }]);
+  assert.equal(result.runSupervisorState.goal, input.state.goal);
   for (const [name, id] of [['review_current', 'review'], ['adjust_plan', 'revise']]) {
+    const plan = name === 'review_current' ? reviewed : result.runSupervisorState.plan;
     const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === id);
     assert.ok(ToolMessage.isInstance(receipt));
     assert.equal(receipt.name, name);
-    assert.deepEqual(JSON.parse(receipt.text), { plan: name === 'review_current'
-      ? { ...result.runSupervisorState, plan: reviewed } : result.runSupervisorState });
+    assert.deepEqual(JSON.parse(receipt.text), { plan: { ...result.runSupervisorState, plan } });
+    const visible = model.inputs.at(-1)!.find(message => ToolMessage.isInstance(message) && message.tool_call_id === id);
+    assert.ok(ToolMessage.isInstance(visible));
+    assert.deepEqual(JSON.parse(visible.text), { plan: { runId: input.runId, plan } });
   }
   const dispatch = result.messages.at(-1);
   assert.ok(AIMessage.isInstance(dispatch));
@@ -429,19 +438,39 @@ test('Supervisor rejects supplied selection fields and blank briefing before han
   assert.equal(result.runPendingDelegation?.briefing, '');
 });
 
+test('recovery feedback shows the active checklist and keeps both goals in Root', async () => {
+  const input = returned();
+  input.state.adjustedGoal = 'Only inspect the active branch.';
+  const { result, model } = await probe(input, [
+    control('submit_work', { source: 'plan', tasks: [taskB] }, 'conflicting-plan'), new AIMessage('Ready.'),
+  ]);
+  const findFeedback = (messages: readonly BaseMessage[]) => messages.find(m =>
+    ToolMessage.isInstance(m) && m.tool_call_id === 'conflicting-plan');
+  const raw = findFeedback(result.messages);
+  const visible = findFeedback(model.inputs[1]);
+  assert.ok(ToolMessage.isInstance(raw) && ToolMessage.isInstance(visible));
+  assert.equal(visible.status, 'error');
+  const feedback = JSON.parse(raw.text);
+  assert.deepEqual(feedback.plan, input.state);
+  assert.deepEqual(JSON.parse(visible.text), { ...feedback, plan: { runId: input.runId, plan: input.state.plan } });
+});
+
 test('a natural question commits the plan without dispatching it', async () => {
-  const { result, model } = await probe(context(), [
+  const input = context();
+  const { result, model } = await probe(input, [
     control('submit_work', { source: 'plan', tasks: [taskA] }, 'plan'), new AIMessage('Which destination?'),
   ]);
   assert.equal(supervisorReply(result), 'Which destination?');
   assert.ok(result.work === 'plan');
   assert.equal(result.runSupervisorState.plan[0].status, 'pending');
+  assert.equal(result.runSupervisorState.goal, input.userRequest);
   const live = model.inputs[1].at(-1);
   assert.ok(ToolMessage.isInstance(live) && live.tool_call_id === 'plan');
+  assert.equal(live.artifact, undefined);
   const { executionStatus, guidance, ...accepted } = JSON.parse(live.text);
   assert.equal(executionStatus, 'not_started');
   assert.ok(typeof guidance === 'string' && guidance.trim());
-  assert.deepEqual(accepted, { plan: result.runSupervisorState });
+  assert.deepEqual(accepted, { plan: { runId: input.runId, plan: result.runSupervisorState.plan } });
   assert.equal(result.runPendingDelegation, null);
   const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.name === 'submit_work');
   assert.ok(receipt);

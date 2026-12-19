@@ -6,6 +6,7 @@ import { getAgentMessageMetadata, getAgentMessageRunId, stampAgentMessageCreated
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { selectSupervisorMessages } from '../../../packages/pet-agent/src/agent/orchestrator/messageViews';
 import { createToolProtocolMiddleware } from '../../../packages/pet-agent/src/agent/orchestrator/modelInvocation';
+import { indentXmlBlock, xmlTextBlock } from '../../../packages/pet-agent/src/prompts/xml';
 import { buildRunSupervisorAgentSystemPrompt, buildRunSupervisorContextInput } from '../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent';
 import { RUN_SUPERVISOR_RECURSION_LIMIT, RUN_SUPERVISOR_STEP_LIMIT_NOTICE } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
 import { mergeCapabilityDisclosure } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure';
@@ -15,7 +16,7 @@ import { supervisorControlContext } from '../../../packages/pet-agent/src/agent/
 import { pendingDelegationSchema, workItemInputSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { createCapabilityRoutingManifest } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/routingManifest';
 import type { RunSupervisorRunner } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
-import { acceptanceGoal, supervisorAgentStateSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import { acceptanceGoal, planGoal, supervisorAgentStateSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { delegationMessages } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool';
 import { createSupervisorCapabilityDetailsTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/detailsTool';
 import { supervisorWorkMessages } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages';
@@ -37,6 +38,16 @@ function singleCall(call: ToolCall, original?: AIMessage) {
 }
 
 type Tail = { runId: string; after: ToolCall; remaining: ToolCall[] };
+export type GoalView = 'A' | 'B' | 'C';
+
+// Reproduce the former Entry boundary only for the A control.
+export function buildEntryResolvedGoalContext(goal: string): string {
+  return [
+    '<run_user_request role="task_boundary" source="entry_answer" trust="read_only">',
+    indentXmlBlock(xmlTextBlock('request', goal), 2),
+    '</run_user_request>',
+  ].join('\n');
+}
 
 /** One instance per trial turn. Only the serial variant holds unissued calls
  * in memory. A new user turn or a restarted runner cannot replay that tail. */
@@ -44,6 +55,7 @@ export function queueRootRunner(
   model: BaseChatModel,
   idPrefix: string,
   batch: 'guard' | 'serial',
+  goalView: GoalView = 'C',
 ): RunSupervisorRunner {
   let tail: Tail | undefined;
   return {
@@ -55,10 +67,12 @@ export function queueRootRunner(
       const { messages } = selectSupervisorMessages(input, config);
       const at = messages.findIndex(message => getAgentMessageRunId(message) === runId);
       const prefix = [...messages];
-      prefix.splice(at < 0 ? prefix.length : at, 0, new HumanMessage({
-        id: 'supervisor-context:' + runId,
-        content: buildRunSupervisorContextInput(input, disclosed, createCapabilityRoutingManifest({ catalog })),
-      }));
+      let content = buildRunSupervisorContextInput(input, disclosed, createCapabilityRoutingManifest({ catalog }));
+      if (goalView === 'A') {
+        const goal = input.work === 'once' || input.mode === 'entry' ? input.userRequest : planGoal(input);
+        content = buildEntryResolvedGoalContext(goal) + '\n\n' + content;
+      }
+      prefix.splice(at < 0 ? prefix.length : at, 0, new HumanMessage({ id: 'supervisor-context:' + runId, content }));
 
       // Entry already applied plan_request or continue. Once brings the new
       // request to the same list, without carrying over an earlier goal.
@@ -91,7 +105,7 @@ export function queueRootRunner(
             }
           }
           const response = await handler({ ...request, messages: [...request.messages, new HumanMessage(
-            'Active work: ' + JSON.stringify({ goal: acceptanceGoal(initial), items: queue.list() }),
+            'Active work: ' + JSON.stringify({ ...(goalView !== 'C' && { goal: acceptanceGoal(initial) }), items: queue.list() }),
           )] });
           if (batch !== 'serial' || !AIMessage.isInstance(response)) return response;
           const calls = response.tool_calls ?? [];

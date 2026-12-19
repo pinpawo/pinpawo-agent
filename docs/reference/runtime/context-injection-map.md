@@ -110,6 +110,14 @@ depends on the phase.
 - Other past dispatches are rendered as result data. Stored tool calls and
   receipts retain their original IDs and remain available to execution readers.
 
+Supervisor reads the request from the main conversation, including any
+retained summary and the latest user message. The temporary context contains
+an optional hint, routing information and disclosed documents. In the
+[model view of plan receipts](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workProgress.ts),
+the plan contains only `runId` and work items. This applies to live controls,
+replayed receipts and error feedback. Root retains the full tool records and
+uses the stored goal for Worker handoff. Original tool arguments stay intact.
+
 Run context and progress are invocation-only. See
 the [Supervisor agent](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts),
 [control middleware](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlMiddleware.ts)

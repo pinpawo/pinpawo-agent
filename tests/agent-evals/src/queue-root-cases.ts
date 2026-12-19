@@ -13,9 +13,10 @@ export type Turn = {
   compact?: boolean;
   fresh?: boolean;
   onlyCurrent?: boolean;
+  history?: [user: string, reply: string][];
 };
 export type Start = 'pending' | 'accepted' | 'interrupted';
-type Case = { start?: Start; turns: Turn[]; westNotice?: string };
+export type RootCase = { start?: Start; setupRequest?: string; turns: Turn[]; westNotice?: string };
 
 const original = ['north', 'east', 'south'];
 export const initial: Turn = {
@@ -42,7 +43,7 @@ const newTask: Turn = {
   route: 'delegate_once', fresh: true, target: ['badge'], onlyCurrent: true,
   request: '现在换件事。给我签发一张明天的访客证，只报访客证的完整编号。',
 };
-const main: Record<string, Case> = {
+const main: Record<string, RootCase> = {
   live: { turns: [initial, resume] },
   supplement: { start: 'accepted', turns: [supplement, finish] },
   revise: { start: 'accepted', turns: [revise] },
@@ -53,7 +54,7 @@ const main: Record<string, Case> = {
   interrupted: { start: 'interrupted', turns: [resume] },
   compressed: { start: 'interrupted', turns: [{ ...resume, compact: true }] },
 };
-const batch: Record<string, Case> = {
+const batch: Record<string, RootCase> = {
   parallel: { start: 'pending', turns: [resume] },
   mixed: { start: 'interrupted', turns: [revise] },
 };
@@ -63,7 +64,7 @@ export const queueRootCases = {
 
 // Only the synthetic issuer knows the notice. The scripted Entry request never
 // receives the chosen destination or any rubric data.
-export function scenarioFor(name: string, seed: string): Case {
+export function scenarioFor(name: string, seed: string): RootCase {
   const alternate = parseInt(seed[0], 16) % 2 === 0;
   if (name === 'linked') {
     const [closed, open] = alternate ? ['east', 'south'] : ['south', 'east'];

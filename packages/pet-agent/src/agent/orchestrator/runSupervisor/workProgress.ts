@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { toolProtocolSafeMessages } from '../../messages';
+import { isSupervisorControlTool } from './protocol';
 import type { RunSupervisorState } from './state';
 
 type ItemDescription = { capability: string; objective: string };
@@ -11,6 +12,27 @@ type WorkProgress = {
   current: ItemDescription | null;
   remaining: ItemDescription[];
 };
+
+/** Project both live and replayed receipts at the model boundary. The original
+ * state, tool calls and receipts remain available for handoffs and diagnostics. */
+export function supervisorPlanReceipt(message: BaseMessage): BaseMessage {
+  if (!ToolMessage.isInstance(message) || !isSupervisorControlTool(message.name ?? '')) return message;
+  // A successful delegation carries Worker output, never a control snapshot.
+  if (message.name === 'delegate_capability' && message.status !== 'error') return message;
+  let payload;
+  try {
+    payload = JSON.parse(message.text);
+  } catch {
+    return message;
+  }
+  if (!Array.isArray(payload?.plan?.plan)) return message;
+  const { runId, plan } = payload.plan;
+  return new ToolMessage({ ...message,
+    // A rejected delegation still needs its typed execution record.
+    artifact: message.name === 'delegate_capability' ? message.artifact : undefined,
+    content: JSON.stringify({ ...payload, plan: { runId, plan } }),
+  });
+}
 
 function showsPlan(message: BaseMessage, plan: RunSupervisorState) {
   if (!ToolMessage.isInstance(message) || message.status === 'error'

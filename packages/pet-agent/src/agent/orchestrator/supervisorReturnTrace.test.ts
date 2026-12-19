@@ -92,6 +92,11 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
           const receipt = messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === delegationId);
           assert.ok(receipt && ToolMessage.isInstance(receipt));
           assert.equal(readCapabilityExecutionRecord(receipt)?.kind, unavailable ? 'rejected' : 'executed');
+          if (unavailable) {
+            const feedback = JSON.parse(receipt.text);
+            assert.deepEqual(Object.keys(feedback.plan).sort(), ['plan', 'runId']);
+            assert.equal(feedback.plan.plan[0].objective, tasks[0].objective);
+          }
           assert.equal(messages.some(isContextCompactionMessage), approved);
           return unavailable ? new AIMessage('Verification capability is unavailable.')
             : call('review_current', 'review-first', { completed: !noDelivery,

@@ -391,6 +391,10 @@ test('accepting and revising a plan keeps the separately submitted work with the
   assert.ok(ToolMessage.isInstance(confirmation));
   assert.equal(confirmation.name, 'adjust_plan');
   assert.deepEqual(JSON.parse(confirmation.text), { plan: output.runSupervisorState });
+  const visible = supervisor.seen.flat().find(message => ToolMessage.isInstance(message)
+    && message.tool_call_id === confirmation.tool_call_id);
+  assert.ok(ToolMessage.isInstance(visible));
+  assert.deepEqual(JSON.parse(visible.text), { plan: { runId: output.runId, plan: output.runSupervisorState.plan } });
   const executions = readCapabilityExecutions(output.messages);
   assert.equal(executions.length, 2);
   const [planned, independent] = executions;

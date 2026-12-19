@@ -41,7 +41,9 @@ export type ScriptedSupervisorRunner = {
   invoke(input: RunSupervisorInput, config?: RunnableConfig): Promise<ScriptedSupervisorDecision>;
 };
 
-export function currentPlanWorkForFixture(plan: RunSupervisorState, briefing?: string): DelegateCapabilityArgs {
+export const supervisorPlanViewSchema = runSupervisorStateSchema.pick({ runId: true, plan: true });
+
+export function currentPlanWorkForFixture(plan: Pick<RunSupervisorState, 'plan'>, briefing?: string): DelegateCapabilityArgs {
   if (!currentSupervisorTask(plan)) throw new Error('Scripted delegation requires a pending plan item.');
   return briefing === undefined ? {} : { briefing };
 }
@@ -58,7 +60,7 @@ export function planWorkForFixture(messages: readonly BaseMessage[], task: WorkI
       } catch {
         continue;
       }
-      const parsed = runSupervisorStateSchema.safeParse(payload?.plan);
+      const parsed = supervisorPlanViewSchema.safeParse(payload?.plan);
       if (!parsed.success) continue;
       const item = currentSupervisorTask(parsed.data);
       matchesCurrent = item?.capability === task.capability && item.objective === task.objective;
@@ -76,11 +78,11 @@ export function planWorkForFixture(messages: readonly BaseMessage[], task: WorkI
 }
 
 /** The shorthand models a second, explicit tool call after reading the plan tool's result. */
-function delegateCurrent(plan: RunSupervisorState): ScriptedSupervisorControl {
+function delegateCurrent(plan: Pick<RunSupervisorState, 'plan'>): ScriptedSupervisorControl {
   return { name: 'delegate_capability', args: currentPlanWorkForFixture(plan, 'Execute the current objective.') };
 }
 
-type ScriptedStep = ScriptedSupervisorControl | { reply: string } | typeof delegateCurrent;
+type ScriptedStep = ScriptedSupervisorControl | { reply: string } | ((state: RunSupervisorState) => ScriptedSupervisorControl);
 
 /** Compact scenario shorthand; explicit sequence fixtures can choose every model step. */
 function scriptedSupervisorDecisions(decision: ScriptedSupervisorDecision) {

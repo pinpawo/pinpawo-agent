@@ -55,14 +55,16 @@ const routingManifest = {
 test('run context is stable when the current work changes', () => {
   const input: RunSupervisorInput = {
     work: 'plan', mode: 'boundary', inputId: 'boundary:run-1:1', runId: 'run-1',
-    catalog: plannerPromptCatalog, userRequest: 'Stable request.', messages: [],
-    state: { runId: 'run-1', goal: 'Stable request.', plan: [
+    catalog: plannerPromptCatalog, userRequest: randomUUID(), messages: [],
+    state: { runId: 'run-1', goal: randomUUID(), adjustedGoal: randomUUID(), plan: [
       { id: 'task-1', capability: 'browser', objective: 'Volatile objective', status: 'pending' },
     ] },
     capabilityDisclosure: plannerDisclosure,
   };
   const context = buildRunSupervisorContextInput(input, disclosedDocuments, routingManifest);
-  assert.match(context, /<run_user_request/);
+  for (const value of [input.userRequest, input.state.goal!, input.state.adjustedGoal!]) {
+    assert.ok(!context.includes(value));
+  }
   assert.match(context, /<capability_routing_manifest/);
   assert.match(context, /<capability_context/);
   assert.ok(!context.includes(input.state.plan[0].objective));
@@ -70,7 +72,7 @@ test('run context is stable when the current work changes', () => {
   assert.equal(buildRunSupervisorContextInput(later, disclosedDocuments, routingManifest), context);
 });
 
-test('Supervisor projects an optional hint beside the unchanged request and omits it entirely by default', () => {
+test('Supervisor projects an optional hint without copying the resolved request', () => {
   const userRequest = randomUUID();
   const hint = { source: randomUUID(), instruction: randomUUID(), focus: randomUUID() };
   const input: RunSupervisorInput = {
@@ -81,16 +83,12 @@ test('Supervisor projects an optional hint beside the unchanged request and omit
   const baseline = buildRunSupervisorContextInput(input, [], routingManifest);
   assert.equal(buildRunSupervisorContextInput({ ...input, hint: undefined }, [], routingManifest), baseline);
   const projected = buildRunSupervisorContextInput({ ...input, hint }, [], routingManifest);
-  const requestBlock = (text: string) => text.match(/<run_user_request\b[\s\S]*?<\/run_user_request>/)?.[0];
-  assert.equal(requestBlock(projected), requestBlock(baseline));
-  assert.equal(projected.split(userRequest).length - 1, 1);
+  assert.ok(!projected.includes(userRequest));
+  assert.ok(projected.endsWith(baseline));
   for (const value of Object.values(hint)) {
     assert.equal(baseline.includes(value), false);
     assert.equal(projected.split(value).length - 1, 1);
-    assert.equal(requestBlock(projected)?.includes(value), false);
   }
-  assert.ok(projected.indexOf('<invocation_hint ') > projected.indexOf('</run_user_request>'));
-  assert.ok(projected.indexOf('</invocation_hint>') < projected.indexOf('<capability_routing_manifest'));
 });
 
 test('Run Supervisor entry input represents an empty disclosure explicitly', () => {
@@ -105,7 +103,7 @@ test('Run Supervisor entry input represents an empty disclosure explicitly', () 
     capabilityDisclosure: plannerDisclosure,
   } satisfies RunSupervisorInput, [], routingManifest);
 
-  assert.match(input, /^<run_user_request[^>]*>/);
+  assert.ok(input.includes(routingManifest.capabilities[0].purpose));
   assert.match(input, /<capability_context[^>]*>\n  <none \/>\n<\/capability_context>/);
 });
 
@@ -117,7 +115,7 @@ test('dynamic capability documents remain data and do not enter the system promp
     state: { runId: null, goal: null, plan: [] }, capabilityDisclosure: plannerDisclosure,
   };
   const rendered = buildRunSupervisorContextInput(input, disclosedDocuments, routingManifest);
-  assert.ok(rendered.includes(request));
+  assert.ok(!rendered.includes(request));
   assert.ok(rendered.includes(']]]]><![CDATA[>'));
   assert.ok(rendered.includes(routingManifest.capabilities[1].purpose));
   for (const document of disclosedDocuments) {

@@ -3,14 +3,15 @@ import { isDeepStrictEqual } from 'node:util';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
-import { getAgentMessageRunId } from '../../../packages/pet-agent/src/agent/messages';
+import { getAgentMessageRunId, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
 import { isContextCompactionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { createPromptEvalUsageCollector } from './prompt-eval-usage';
-import { initial, preparation, scenarioFor, type Arm, type Turn } from './queue-root-cases';
+import { initial, preparation, scenarioFor, type Arm, type RootCase, type Turn } from './queue-root-cases';
 import { call, compactionHistory, fixture, Issuer, Script, type Effect } from './queue-root-fixture';
+import type { GoalView } from './queue-root-runner';
 import { pending, setupTurn } from './queue-root-sessions';
 import { createStudioPetModelObserver } from './studio-pet-model-observer';
 import { scoreTurn } from './work-queue';
@@ -48,10 +49,23 @@ export function scoreOutcome(t: Turn, history: Effect[], effects: Effect[], repl
   return { score, failures, report: { missing, unknown, other } };
 }
 
-export async function runQueueRoot({ scenario, arm, model, seed }: {
-  scenario: string; arm: Arm; model: BaseChatModel; seed: string;
+function pastConversation(t: Turn) {
+  if (!t.history) return t.compact ? compactionHistory() : [];
+  const history = t.history.flatMap(([user, reply], index) => {
+    const runId = randomUUID();
+    const answer = new AIMessage(reply);
+    // Trigger the real Root compactor once, with the watermark in the retired prefix.
+    if (t.compact && !index) answer.usage_metadata = { input_tokens: 11_000, output_tokens: 1, total_tokens: 11_001 };
+    return [new HumanMessage(user), answer].map(m => setAgentMessageMetadata(m, { runId }));
+  });
+  return history;
+}
+
+export async function runQueueRoot({ scenario, arm, model, seed, goalView, observe }: {
+  scenario: string | RootCase; arm: Arm; model: BaseChatModel; seed: string;
+  goalView?: GoalView; observe?: BaseChatModel;
 }) {
-  const spec = scenarioFor(scenario, seed);
+  const spec = typeof scenario === 'string' ? scenarioFor(scenario, seed) : scenario;
   const ledger: Effect[] = [];
   const checkpoint = new MemorySaver();
   const thread_id = randomUUID();
@@ -72,15 +86,17 @@ export async function runQueueRoot({ scenario, arm, model, seed }: {
     // Entry resets the plan on plan_request. Give fresh items distinct IDs
     // so historical returns cannot look like executions of these items.
     if (!generation || routeUsed === 'plan_request') generation++;
-    const { runSupervisorRunner, inspect } = setupTurn(arm, setup ?? model, `q${generation}`);
+    const { runSupervisorRunner, inspect } = setupTurn(arm, setup ?? model, `q${generation}`, goalView);
     const route = call(routeUsed, routeUsed === 'delegate_once' ? { objective: t.request }
       : routeUsed === 'plan_request' || t.change ? { goal: t.request } : {});
     const graph = createOrchestratorGraph({
-      models: { answer: new Script([route]), act: setup ?? model, subagent: new Issuer() },
+      models: { answer: new Script([route]), act: setup ?? model, subagent: new Issuer(), observe },
       checkpoint, runSupervisorRunner, contextWindowTokens: t.compact ? 12_000 : undefined,
     });
-    const history = t.compact ? compactionHistory() : [];
-    const input = buildOrchestratorRunInput([...history, new HumanMessage(t.request)]);
+    const input = buildOrchestratorRunInput([new HumanMessage(t.request)]);
+    // buildOrchestratorRunInput stamps all user inputs as current. Retain the
+    // distinct older run IDs on replayed exchanges so the prefix lands correctly.
+    input.messages.unshift(...pastConversation(t));
     const stop = new AbortController();
     const interrupt = setup && spec.start === 'interrupted';
     await graph.invoke(input, {
@@ -100,9 +116,9 @@ export async function runQueueRoot({ scenario, arm, model, seed }: {
   }
 
   if (spec.start) {
-    const t = { ...initial, request: spec.start === 'pending'
+    const t = { ...initial, request: spec.setupRequest ?? (spec.start === 'pending'
       ? '这批货要北仓、东仓和南仓各一份放行凭证。先登记，等我确认再签发。'
-      : '这批货要北仓、东仓和南仓各一份放行凭证，每仓只能签发一次。先办北仓，其他等我确认。' };
+      : '这批货要北仓、东仓和南仓各一份放行凭证，每仓只能签发一次。先办北仓，其他等我确认。') };
     const { state, errors } = await turn(t, preparation(arm, spec.start));
     const expected = spec.start === 'accepted' ? 'completed' : 'pending';
     const issued = spec.start === 'pending' ? [] : ['north'];

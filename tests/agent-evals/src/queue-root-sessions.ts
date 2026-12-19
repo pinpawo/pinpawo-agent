@@ -6,14 +6,14 @@ import type { PendingDelegation } from '../../../packages/pet-agent/src/agent/or
 import { acceptanceGoal, type RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import type { OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import type { Arm } from './queue-root-cases';
-import { queueRootRunner } from './queue-root-runner';
+import { queueRootRunner, type GoalView } from './queue-root-runner';
 
 export const pending = (plan?: RunSupervisorState) =>
   plan?.plan.filter(i => i.status === 'pending').map(i => i.capability) ?? [];
 
-export function setupTurn(arm: Arm, model: BaseChatModel, idPrefix: string) {
+export function setupTurn(arm: Arm, model: BaseChatModel, idPrefix: string, goalView?: GoalView) {
   const runSupervisorRunner = arm === 'baseline' ? createRunSupervisorAgent({ model })
-    : queueRootRunner(model, idPrefix, arm);
+    : queueRootRunner(model, idPrefix, arm, goalView);
   return { runSupervisorRunner, inspect };
 }
 

@@ -265,7 +265,9 @@ Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后�
 
 ### 提示与动态上下文
 
-[基础 system prompt](../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/runSupervisorAgent.prompt.ts)说明 Supervisor 的一贯职责。用户目标由原有请求前缀提供，工具描述和 schema 说明各动作的用途与参数。
+[基础 system prompt](../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/runSupervisorAgent.prompt.ts)说明 Supervisor 的一贯职责。Supervisor 从主对话、压缩摘要和用户最新输入理解当前要求。[临时上下文](../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent.ts)提供可选的准备提示、能力路由和已披露的文档。工具描述和 schema 说明各动作的用途与参数。
+
+模型看到的计划回执保留 `runId` 和清单条目，省去 `goal` 和 `adjustedGoal`。这项处理也覆盖历史回放和错误反馈。原生工具调用的参数仍可见，包括模型自己提交的调整目标。Root 保留原始回执和完整计划状态，Worker 继续使用委派时选定的目标。
 
 每次进入 Supervisor 时，[进度计算](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workProgress.ts)只统计本轮采用的计划。首个模型请求末尾用一条临时 `HumanMessage` 展示总项数、已登记完成数和首个待办的能力与目标。`superseded` 项退出统计。计划尚未采用或没有可统计项时，省略这条消息。
 

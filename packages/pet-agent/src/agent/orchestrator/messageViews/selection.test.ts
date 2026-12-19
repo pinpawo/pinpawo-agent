@@ -1,11 +1,66 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { xmlTextBlock } from '../../../prompts/xml';
 import { createDeliveryResult, withDeliveryCalls } from '../../../testing/capabilityDelivery';
 import { ENTRY_ROUTING_LANE, markToolResultAttachment, setAgentMessageMetadata } from '../../messages';
 import { readCapabilityExecutionPairs } from '../executionMessages';
-import { selectCapabilityMessages, selectEntryAnswerMessages } from './index';
+import { CapabilityUnavailableError, recoverCapabilityError } from '../runtime/capabilityError';
+import { buildRunStateReset } from '../state';
+import { selectCapabilityMessages, selectEntryAnswerMessages, selectSupervisorMessages } from './index';
+
+for (const mode of ['entry', 'boundary'] as const) {
+  test(`Supervisor ${mode} projects a prior rejected delegation without replaying plan goals`, () => {
+    const old = buildRunStateReset();
+    const task = { id: randomUUID(), capability: 'general', objective: randomUUID(), status: 'pending' as const };
+    const plan = { runId: old.runId, goal: randomUUID(), adjustedGoal: randomUUID(), plan: [task] };
+    const call = setAgentMessageMetadata(new AIMessage({ id: randomUUID(), content: '',
+      tool_calls: [{ id: randomUUID(), name: 'delegate_capability', args: {} }],
+    }), { runId: old.runId, source: 'supervisor' });
+    const error = new CapabilityUnavailableError(task.id, { source: 'plan' }, plan.adjustedGoal);
+    const recovery = recoverCapabilityError({
+      ...old, messages: [call], runSupervisorState: plan, sessionToolAuthorizations: { generation: '', records: [] },
+    }, { node: 'capability', error });
+    assert.ok(recovery?.update && 'messages' in recovery.update);
+    const [receipt] = recovery.update.messages;
+    receipt.id = randomUUID();
+    // A real delivery can also contain arbitrary goal-shaped user data.
+    const delivery = createDeliveryResult({
+      id: randomUUID(), sourceLane: 'capability:general', delegationId: randomUUID(), runId: old.runId,
+      deliveryId: randomUUID(), task: randomUUID(), result: JSON.stringify({ plan: { goal: randomUUID() } }),
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+    const [success] = withDeliveryCalls([delivery]);
+    const history = [success, delivery, call, receipt];
+    const canonical = JSON.stringify(history);
+    const runId = randomUUID();
+    const view = selectSupervisorMessages({
+      mode, runId, inputId: randomUUID(), work: 'plan', messages: history, userRequest: randomUUID(),
+      state: { ...plan, runId }, catalog: { registryDigest: 'test', capabilityNames: [], entries: [] },
+      capabilityDisclosure: { registryDigest: 'test', disclosedCapabilityNames: [] },
+    });
+    const worker = selectCapabilityMessages({ history,
+      delegation: { runId, id: randomUUID(), userRequest: randomUUID(), task: randomUUID(), briefing: '' },
+    });
+    assert.equal(JSON.stringify(history), canonical);
+    assert.deepEqual(JSON.parse(receipt.text).plan, plan);
+    assert.deepEqual(worker.canonicalMessages, history);
+    const data = (text: string, status: 'success' | 'error') =>
+      xmlTextBlock('previous_execution', text, ` role="data" status="${status}"`);
+    const originalDelivery = data(delivery.text, 'success');
+    assert.deepEqual(worker.messages.map(m => m.text), [originalDelivery, data(receipt.text, 'error')]);
+    assert.deepEqual(view.diagnostics.projected, [
+      { kind: 'previous_execution', callMessageId: success.id, resultMessageId: delivery.id },
+      { kind: 'previous_execution', callMessageId: call.id, resultMessageId: receipt.id },
+    ]);
+    assert.ok(view.messages.every(AIMessage.isInstance));
+    assert.deepEqual(view.messages.map(m => m.text), [
+      originalDelivery,
+      data(JSON.stringify({ error: error.message, currentTask: task, plan: { runId: old.runId, plan: [task] } }), 'error'),
+    ]);
+  });
+}
 
 test('Entry reports missing requests, incomplete dispatches and projected pairs using original IDs', () => {
   const secret = 'private briefing';

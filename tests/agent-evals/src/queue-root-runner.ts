@@ -62,7 +62,7 @@ export function queueRootRunner(
       }));
 
       const initial = { ...input.state, runId, goal: input.state.goal ?? input.userRequest };
-      const queue = createWorkQueue({ scope, items: initial.plan });
+      const queue = createWorkQueue({ idPrefix: scope, items: initial.plan });
       const snapshot = () => ({ ...initial, plan: queue.snapshot().items });
       // The standalone tool selects and validates the target. Its callback
       // prepares a handoff payload consumed below, never an execution receipt.

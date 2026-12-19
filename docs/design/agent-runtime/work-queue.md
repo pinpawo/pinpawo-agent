@@ -1,10 +1,10 @@
 # WorkQueue 独立原型
 
-**设计草案。** WorkQueue 是独立的工作清单。第二阶段 A 只在[对照评测](../../../tests/agent-evals/src/queue-root.md)中将它接到真实 Root 图。生产运行图仍使用 [Supervisor 双队列](supervisor-dual-queue.md)。
+**设计草案。** WorkQueue 管理当前工作的清单。它只在独立原型与对照评测中使用。生产运行图仍使用 [Supervisor 双队列](supervisor-dual-queue.md)。
 
 ## 三个工具共用一份清单
 
-[WorkQueue](../../../packages/pet-agent/src/agent/workQueue/queue.ts) 按创建顺序保存工作项。调用方为每份清单分配独立的 `scope`，通过 `createWorkQueue(scope)` 创建清单，调用 `queue.apply(change)` 修改它。队列不读取消息或执行证据，核心模块不依赖 LangChain。
+[WorkQueue](../../../packages/pet-agent/src/agent/workQueue/queue.ts) 按创建顺序保存工作项。通过 `createWorkQueue(idPrefix)` 创建清单，调用 `queue.apply(change)` 修改它。`idPrefix` 只用于生成和校验工作项 ID。队列不读取消息或执行证据，核心模块不依赖 LangChain。
 
 [工具适配器](../../../packages/pet-agent/src/agent/workQueue/tools.ts) 中的 `createWorkQueueTools(queue, delegate)` 按[工具对照实验](../../../tests/agent-evals/src/work-queue.md)的 B 组设计，返回三个 LangChain 工具。
 
@@ -46,7 +46,7 @@ update_plan({
 - `select` 按 ID 查找待办，`dispatch` 把选中项的只读快照交给调用方。任何顺序均可，显式重试沿用原 ID。没有指定目标时不会选择队首。委派返回不自动勾选完成。
 - 一次交付可能同时满足多项要求，用户也可能自行完成其中一项。清单记录调用方的完成判断，登记完成本身不证明工具执行过。执行方负责记录实际结果、工单归属和附件。
 - `dispatch` 的回调尚未结束时，同一实例保护目标项，避免其被改写、移除或提前勾选。回调结束后解除保护。
-- `snapshot()` 导出可序列化的作用域和有序清单。调用方用 `createWorkQueue(snapshot)` 恢复，负责选用最新快照并协调写入。快照不包含回执、在途委派和执行锁。
+- `snapshot()` 导出可序列化的 ID 前缀和有序清单。调用方用 `createWorkQueue(snapshot)` 恢复，负责选用最新快照并协调写入。快照不包含回执、在途委派和执行锁。
 
 ## 验证与下一阶段
 
@@ -56,4 +56,6 @@ update_plan({
 node --import tsx/esm --test packages/pet-agent/src/agent/workQueue/*.test.ts
 ```
 
-[第二阶段 A](https://github.com/pinpawo/pinpawo-agent/issues/1172) 评测独立目标的隔离、插单和跨轮恢复，另行对照同批调用的处理方式。评测通过合成工具的实际执行记录和回执核对交付，评分规则不参与队列写入。多目标选择与同批执行仍待评审。生产的权限、能力目录、审批和持久化仍由现有业务层负责。
+按 [#1172 修订方案](https://github.com/pinpawo/pinpawo-agent/issues/1172)，同一会话通过主消息共享执行结果，清单只跟进当前工作。用户补充要求或修改目标时，Supervisor 可以复用已有结果、更新待办。切换到新工作时，保留、修改或移除旧项由调用方判断，无需维护多份可恢复计划。
+
+[#1173](https://github.com/pinpawo/pinpawo-agent/pull/1173) 使用真实 Root 图验证当前工作连续性、压缩和同批调用。生产的权限、能力目录、审批、持久化和附件归属继续由业务层负责。

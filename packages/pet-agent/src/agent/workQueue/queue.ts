@@ -5,7 +5,7 @@ const text = () => z.string().trim().min(1);
 const id = () => z.string().min(1);
 const fields = () => z.object({ capability: text(), objective: text() }).strict();
 const storedItem = fields().extend({ id: id(), status: z.enum(['pending', 'completed', 'superseded']) });
-const snapshotSchema = z.object({ scope: text(), items: z.array(storedItem) }).strict();
+const snapshotSchema = z.object({ idPrefix: text(), items: z.array(storedItem) }).strict();
 
 export const workQueueChangeSchema = z.object({
   add: z.array(fields()).optional(),
@@ -29,12 +29,12 @@ export interface WorkQueue {
 
 export class WorkQueueError extends Error {}
 
-/** The owner supplies a unique scope per task list and decides when work is complete. */
+/** The prefix identifies items across snapshots. The caller decides what work to keep. */
 export function createWorkQueue(source: string | WorkQueueSnapshot): WorkQueue {
-  const { scope, items: initial } = snapshotSchema.parse(
-    typeof source === 'string' ? { scope: source, items: [] } : source,
+  const { idPrefix, items: initial } = snapshotSchema.parse(
+    typeof source === 'string' ? { idPrefix: source, items: [] } : source,
   );
-  const itemId = (serial: number) => `${scope}-${serial}`;
+  const itemId = (serial: number) => `${idPrefix}-${serial}`;
   // Snapshots keep every item in creation order, including superseded items.
   initial.forEach((item, index) => {
     if (item.id !== itemId(index + 1)) throw new WorkQueueError(`Invalid item ID ${item.id}.`);
@@ -98,6 +98,6 @@ export function createWorkQueue(source: string | WorkQueueSnapshot): WorkQueue {
     select: target => ({ ...pending(target) }),
     dispatch,
     apply,
-    snapshot: () => ({ scope, items: items.map(item => ({ ...item })) }),
+    snapshot: () => ({ idPrefix, items: items.map(item => ({ ...item })) }),
   };
 }

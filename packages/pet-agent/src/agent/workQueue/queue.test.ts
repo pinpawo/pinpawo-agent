@@ -66,16 +66,16 @@ test('a refused batch leaves all work and the saved queue unchanged', () => {
   assert.deepEqual(queue.select(next.id), { ...east, id: next.id, status: 'pending' });
 });
 
-test('another scope cannot select, change or complete parked plan items', () => {
+test('an ID with a foreign prefix cannot address a local item', () => {
   const { queue, a, b } = setup();
-  const once = createWorkQueue('once');
-  const [side] = once.apply({ add: [east] });
-  assert.ok(a.id.includes('plan') && side.id.includes('once'));
-  once.apply({ complete: [side.id] });
+  const other = createWorkQueue('other');
+  const [side] = other.apply({ add: [east] });
+  assert.ok(a.id.includes('plan') && side.id.includes('other'));
+  other.apply({ complete: [side.id] });
   assert.equal(queue.get(side.id), undefined);
   assert.throws(() => queue.select(side.id));
-  assert.throws(() => once.apply({ remove: [b.id] }));
-  assert.throws(() => once.apply({ complete: [a.id] }));
+  assert.throws(() => other.apply({ remove: [b.id] }));
+  assert.throws(() => other.apply({ complete: [a.id] }));
   assert.deepEqual(queue.list(), [a, b]);
 });
 
@@ -102,8 +102,8 @@ test('external inputs and returned views cannot assign identity or rewrite the q
   const { queue, a } = setup();
   const forged = { ...report, id: a.id };
   assert.throws(() => createWorkQueue('   '));
-  assert.throws(() => createWorkQueue({ ...queue.snapshot(), scope: 'once' }));
-  assert.throws(() => createWorkQueue({ scope: 'plan', items: [a, a] }));
+  assert.throws(() => createWorkQueue({ ...queue.snapshot(), idPrefix: 'once' }));
+  assert.throws(() => createWorkQueue({ idPrefix: 'plan', items: [a, a] }));
   assert.throws(() => queue.apply({ add: [forged] }));
   assert.throws(() => queue.apply({ add: [{ ...east, capability: '' }] }));
   assert.throws(() => queue.apply({ update: [{ id: a.id, objective: '  ' }] }));

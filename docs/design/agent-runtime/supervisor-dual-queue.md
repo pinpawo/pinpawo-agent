@@ -4,7 +4,7 @@ Supervisor 双队列和 Entry 单项路由分别经 [#1131](https://github.com/p
 
 ## 已合入的 Supervisor 结构
 
-Supervisor 接纳工作、选择当前项并交接。Root 接收已确定的工单，通过同一个原生 `delegate_capability` 执行，按原调用 ID 返回结果。
+Supervisor 接纳工作、选择当前项并交接。Root 接收已确定的工单，通过同一个原生 `delegate_capability` 执行，按原调用 ID 返回结果。生产图保留以下双队列结构。[WorkQueue](work-queue.md) 与真实 Root 图的接入仅用于对照评测。
 
 ```mermaid
 flowchart TD
@@ -32,24 +32,24 @@ flowchart TD
   E["Entry · plan_request、continue 或 delegate_once"] --> S["Supervisor · 选择提交或推进工作"]
   S --> W["delegate_capability → Root 执行 → 配对回执"]
   W --> R{"本轮已建立或接管计划？"}
-  R -->|"有"| P["保留本轮计划进度 · 仅用对应计划项的交付验收"]
+  R -->|"有"| P["保留本轮计划进度 · 结合上下文判断完成情况"]
   R -->|"无"| O["读取独立回执 · 保持旧计划搁置"]
   P --> S
   O --> S
   S --> U["回复用户"]
 ```
 
-[Root](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/runSupervisor.ts) 保留入口选择 `runEntryWork`。回程时，若 `runSupervisorState.runId === runId`，Supervisor 按本轮计划继续，即使最近一份交付来自独立工单。例如，计划中 A 已完成，B 待处理，中途委派的独立工单 C 返回后，Supervisor 可以推进 B、修订计划或回复。C 的交付不能替代 B 的交付。
+[Root](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/runSupervisor.ts) 保留入口选择 `runEntryWork`。回程时，若 `runSupervisorState.runId === runId`，Supervisor 按本轮计划继续，即使最近一份交付来自独立工单。例如，计划中 A 已完成，B 待处理，中途委派的独立工单 C 返回后，Supervisor 结合上下文判断 B 是否还需执行。C 的回执始终归 C，登记 B 完成不会新增一次执行。
 
 跨轮插入任务时，原计划能否保留取决于 [Entry 的路由选择](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts)。`continue` 会采用未完成的计划，`plan_request` 会先清空已保存的计划。即使 Supervisor 随后选择 Independent，也无法通过这次交接取回原计划。两种行为都有 [Entry 回归测试](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.test.ts)。
 
-纯 Plan 路径以原顺序推进。Worker 报告当前项完成后，Supervisor 用 `review_current` 记录状态，再决定下一项或最终答复。计划需要补做时，Supervisor 可以再次委派原项，在新调用的 briefing 中交代剩余工作。
+纯 Plan 路径以原顺序推进。Supervisor 通过 `review_current` 记录当前项的完成判断。一份交付已经满足多个计划项时，Supervisor 可以依次登记这些项，无需逐项再委派。计划需要补做时，Supervisor 可以再次委派原项，在新调用的 briefing 中交代剩余工作。
 
 ### 执行期间收到新输入
 
 Plan 与 Once 之间的显式打断沿用[新输入、取消与结算边界](incoming-input-boundary.md)。在旧 run 仍执行时，显式取消使它停止并结算，随后新 run 才进入 Entry。普通新消息按现有队列规则处理。已有原生审批仍关联原调用，审批恢复沿用原 checkpoint。
 
-计划进度和已返回的结果保留。已经发生的工具动作仍然有效。如果计划项已返回、尚待验收，用户以后明确继续时，可用该项原回执验收，无需重跑工具。独立项只有本轮的待执行位置，新的请求重新经 Entry 路由。
+计划进度随 checkpoint 保存。已经发生的工具动作仍然有效。如果计划项已交付但尚未登记，后续继续时，Supervisor 可根据可见回执、历史摘要或用户确认登记完成。原始回执退出上下文不会触发重跑。独立项只有本轮的待执行位置，新的请求重新经 Entry 路由。
 
 <a id="supervisor-structure-proposal"></a>
 
@@ -63,8 +63,8 @@ Supervisor 首次进入和收到回执后均提供下列五个工具。`submit_w
 | --- | --- | --- |
 | `capability_details` | `{ names: string[] }` | 本地 Command 更新配对 `messages` 和 `disclosedCapabilityNames`。 |
 | `submit_work` | `{ source: 'plan', tasks }` 或 `{ source: 'independent', capability, objective }` | Plan 更新 `runSupervisorState`，独立工作更新 `independentWork`。配对回执给出已接纳的计划或工作项。提交和执行是两次显式工具调用。 |
-| `review_current` | `{ completed: boolean, reason: string }` | 本地 Command 返回配对回执和计划状态。有实际返回交付的当前项可标为完成；未完成时保留待办。 |
-| `adjust_plan` | `{ tasks, currentTask: 'keep' \| 'replace', reason, adjustedGoal? }` | 本地 Command 更新剩余计划，保留已完成项。`keep` 沿用当前项 ID、Capability 和既有证据，`replace` 为新项生成 ID。 |
+| `review_current` | `{ completed: boolean, reason: string }` | 将本轮计划的当前项登记为完成或保留为待办。工具校验计划归属和当前项，不要求关联单独的委派回执。 |
+| `adjust_plan` | `{ tasks, currentTask: 'keep' \| 'replace', reason, adjustedGoal? }` | 更新剩余计划，保留已完成和已替换项。`keep` 沿用当前项 ID 和 Capability。`replace` 将已有当前项标为 `superseded`，为新项生成 ID。 |
 | `delegate_capability` | `{ briefing?: string }` | `Command.PARENT` 指向现有 Root `capability` 节点，提交原生调用、完整交接快照及能力披露。有已发生的计划变化时随交接提交计划状态。 |
 
 计划提交和修订的 `tasks` 都是 `{ capability, objective }` 的有序数组。独立提交只准备一个工作项。已有未完成计划时，计划提交会返回错误；修订适用于本轮已采用的计划视图。两种委派都在调用 `delegate_capability` 时生成本次 briefing，省略时执行 briefing 为空字符串。
@@ -109,10 +109,12 @@ Root 读取匹配当前 run 和原生调用 ID 的快照，再检查能力清单
 | --- | --- |
 | Capability 结算 | Root 写原调用 ID 对应的 ToolMessage，并更新委派计数和会话授权，清空 `runPendingDelegation`。回执的 artifact 保存实际工作项、briefing、目标、来源、执行结果和适用的附件。用量记录在消息元数据中。 |
 | Root 回程 | 正常结果经 [`delegationBoundary`](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/delegationBoundary.ts) 通知、检查中断及按需压缩，再回 Supervisor。审批拒绝和取消由 [`afterCapability`](../../../packages/pet-agent/src/agent/orchestrator/runtime/routes/afterCapability.ts) 结束本轮；执行前拒绝和终止异常沿现有错误出口处理。 |
-| Supervisor 推进 | [`review_current`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/reviewCurrentTool.ts) 根据委派交付记录当前 Plan 项的完成状态。Root 的执行结算本身不会验收计划。独立回程保留已停放计划的完整快照。 |
+| Supervisor 推进 | [`review_current`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/reviewCurrentTool.ts) 记录模型对当前 Plan 项的判断。Root 结算执行时不自动修改进度。独立回程保留已停放计划的完整快照。 |
 | 附件 | [`replyDeliverables.ts`](../../../packages/pet-agent/src/agent/orchestrator/replyDeliverables.ts) 从本轮匹配的结构化回执选取已验收 Plan 项和独立交付的附件。混合工作可在同一回复携带两类有效附件。 |
 
-[上下文压缩](../../../packages/pet-agent/src/agent/orchestrator/contextCompaction.ts) 以工作项 ID 保留当前回程、待验收项及最终回复所需的调用与回执，调用和回执继续按 `toolCallId` 配对。Host 用 `capability-v7` 隔离旧 checkpoint，原目录保持可查。升级边界见 [#1135](https://github.com/pinpawo/pinpawo-agent/issues/1135)。同一工单跨委派续用工具消息的规则见 [Worker 的工单上下文](run-scoped-supervisor-session.md#worker-work-item-context)（[#1134](https://github.com/pinpawo/pinpawo-agent/issues/1134)）。
+[上下文压缩](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts) 保留最近的主会话消息、本轮最新委派回程及本轮回复可能需要的附件记录。调用和回执按 `toolCallId` 配对。历史回执随普通上下文进入摘要，`pending` 状态不会延长原始回执的保留时间。
+
+Host 用 `capability-v7` 隔离旧 checkpoint，原目录保持可查。升级边界见 [#1135](https://github.com/pinpawo/pinpawo-agent/issues/1135)。同一工单跨委派续用工具消息的规则见 [Worker 的工单上下文](run-scoped-supervisor-session.md#worker-work-item-context)（[#1134](https://github.com/pinpawo/pinpawo-agent/issues/1134)）。
 
 ## 推进计划
 
@@ -143,6 +145,6 @@ Entry 的三个工具共用同一个 Supervisor 交接，直接传本轮执行�
 - 在含历史委派回执的多轮对话中，分别记录 Entry 首次是否调用了未提供的工具、是否改用合法入口、最终是否实际执行。仅收到文字回复不能算作执行成功。
 - 保留已有未完成 Plan。独立结果交付后结束本轮，用户明确继续后仍用原工作项 ID 推进。覆盖独立执行拒绝及批准、取消后的原生审批边界。
 - 在 Plan → Once、Once → Plan 两个方向验证显式打断，确认旧 run 结算在新 run 进入前。另验证普通新消息按现行输入队列处理。
-- 覆盖跨轮附件归属。Plan A 已返回文件但尚未验收时，另起 Once B 只交付本轮文件；后来 `continue` 可验收 A 的原回执，不重跑也不自动重挂旧文件。
+- 覆盖跨轮附件归属。Plan A 已返回文件但尚未登记时，另起 Once B 只交付本轮文件。后来 `continue` 可根据可见上下文登记 A 完成，不重跑也不自动重挂旧文件。
 
 在测试 Host 验证完整入口链路。上线前核对不同 checkpoint 版本的审批边界。脚本模型和真实模型的结果分别报告。

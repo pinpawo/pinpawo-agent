@@ -1,6 +1,7 @@
 import { isDelegationBriefingMessage, materializeDelegation } from '../delegation';
 import { readDelegationDeliveries, readCapabilityExecutions, readCapabilityExecutionPairs } from '../executionMessages';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import { AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
@@ -67,12 +68,6 @@ function entryRoutingRecords(messages: readonly BaseMessage[]) {
   const isRoutingTool = (name?: string) => name === 'plan_request' || name === 'continue';
   return messages.filter((message) => ToolMessage.isInstance(message) ? isRoutingTool(message.name)
     : AIMessage.isInstance(message) && message.tool_calls?.some((call) => isRoutingTool(call.name)));
-}
-function entryResolvedGoal(messages: readonly BaseMessage[], runId: string) {
-  const context = messages.find(message => message.id === `supervisor-context:${runId}`);
-  const goal = context?.text.match(/<run_user_request\b[^>]*\bsource="entry_answer"[^>]*>\s*<request>\s*<!\[CDATA\[([\s\S]*?)\]\]>/)?.[1];
-  assert.ok(goal, 'Supervisor receives an Entry Answer goal frame');
-  return goal.trim();
 }
 function progressMessages(messages: readonly BaseMessage[]) {
   return messages.filter(message => message.id?.startsWith('supervisor-progress:'));
@@ -283,6 +278,13 @@ test('fresh Supervisor entry sees complete prior controls, but boundary and Work
   const [entry, boundary] = second.supervisor.inputs;
   assert.deepEqual(entry.filter(ToolMessage.isInstance).map(m => m.name),
     ['submit_work', 'delegate_capability', 'review_current']);
+  for (const saved of prior.filter(ToolMessage.isInstance)) {
+    const visible = entry.find(m => ToolMessage.isInstance(m) && m.tool_call_id === saved.tool_call_id);
+    assert.ok(ToolMessage.isInstance(visible));
+    const { goal, ...plan } = JSON.parse(saved.text).plan;
+    assert.equal(goal, firstOutput.runSupervisorState.goal);
+    assert.deepEqual(JSON.parse(visible.text).plan, plan);
+  }
   assert.deepEqual(previousWork(boundary), []);
   assert.deepEqual(previousWork(second.executor.inputs[0]), []);
   assertPriorWorkerEvidence(second.executor.inputs[0], firstOutput.messages);
@@ -294,14 +296,17 @@ test('fresh Supervisor entry sees complete prior controls, but boundary and Work
 
 test('unfinished task resumes in a new run from Root evidence, not the old Supervisor transcript', async () => {
   const { config } = setup();
+  const goal = randomUUID();
+  const answer = new ScriptedModel([call('plan_request', { goal }, 'entry-call')]);
   const firstSupervisor = new ScriptedModel([
     [call('submit_work', { source: 'plan', tasks: [task] }, 'plan-question'),
       call('delegate_capability', {}, 'plan-question:execute')],
     new AIMessage({ content: 'Which detail should be checked next?' }),
   ]);
   const options = { configurable: { thread_id: 'unfinished-new-run', registry } };
-  const first = await createOrchestratorGraph({ ...config, models: { ...config.models, act: firstSupervisor } })
+  const first = await createOrchestratorGraph({ ...config, models: { ...config.models, act: firstSupervisor, answer } })
     .invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
+  assert.equal(first.runSupervisorState.goal, goal);
   assert.equal(first.runSupervisorState.plan[0].status, 'pending');
   const nextSupervisor = new ScriptedModel([new AIMessage({ content: 'I have the earlier evidence and your new guidance.' })]);
   const second = await createOrchestratorGraph({ ...config, models: { ...config.models, act: nextSupervisor, answer: new ScriptedModel([call('continue', {}, 'continue-entry')]) } })
@@ -317,8 +322,8 @@ test('unfinished task resumes in a new run from Root evidence, not the old Super
   const progress = assertBoundaryProgress(messages, second.runId, 0);
   assertFirstExecutionEvidence(messages, first.messages);
   assert.ok(messages.some((message) => HumanMessage.isInstance(message) && message.text === 'Check compatibility next.'));
-  assert.equal(entryResolvedGoal(messages, second.runId), first.runSupervisorState.goal,
-    'continue adopts the earlier goal rather than relabeling the latest human utterance');
+  assert.ok(messages.some(message => HumanMessage.isInstance(message) && message.text === task.objective));
+  assert.ok(!messages.some(message => message.text.includes(goal)));
   assert.deepEqual(entryRoutingRecords(messages), [], 'Supervisor sees neither previous plan_request nor current continue');
   assert.equal(second.messages.some(message => message.id === progress.id || message.text === progress.text), false);
   assert.equal(second.messages.at(-1)?.text, 'I have the earlier evidence and your new guidance.');
@@ -400,6 +405,8 @@ async function verifyContinuedPlan(changed?: 'workdir' | 'authorization' | 'thre
   const itemId = first.runSupervisorState.plan[0].id;
   for (const request of [resumed, afterDetails]) {
     assert.equal(request.some(message => HumanMessage.isInstance(message) && message.text.includes(itemId)), false);
+    assert.ok(request.some(message => HumanMessage.isInstance(message) && message.text === supplement));
+    assert.ok(!request.some(message => message.text.includes(adjustedGoal)));
   }
   const index = afterDetails.findIndex(message => AIMessage.isInstance(message)
     && message.tool_calls?.some(call => call.id === 'continue-details'));
@@ -453,9 +460,8 @@ async function verifyContinuedPlan(changed?: 'workdir' | 'authorization' | 'thre
   // The delegation inherits the adopted Plan's calibrated goal.
   const briefing = executor.inputs[0].find(isDelegationBriefingMessage);
   assert.ok(briefing);
-  const goalContext = briefing.text.slice(briefing.text.indexOf('<run_user_request'), briefing.text.indexOf('</run_user_request>'));
-  assert.ok(goalContext.includes(adjustedGoal));
-  assert.equal(goalContext.includes(supplement), false);
+  assert.ok(briefing.text.includes(adjustedGoal));
+  assert.equal(briefing.text.includes(supplement), false);
   assert.ok(executor.inputs[0].some(message => HumanMessage.isInstance(message) && message.text === supplement));
   assertPriorWorkerEvidence(executor.inputs[0], first.messages);
 }
@@ -1001,8 +1007,10 @@ test('a terminal Capability failure clears the private handoff without a result'
   assert.deepEqual(readCapabilityExecutions(failed.values.messages), []);
 });
 
-test('Supervisor restarts from the resolved goal and selects only history without an Entry routing label', async () => {
+test('restart preserves the resolved goal for Worker and original user history for Supervisor', async () => {
   const { config, executor } = setup();
+  const goal = randomUUID();
+  const answer = new ScriptedModel([call('plan_request', { goal }, 'entry-call')]);
   const supervisor = new ScriptedModel([
     // This provider reuses the current Entry ID. Hiding it from the model
     // must not free it for use by a new Supervisor call in canonical history.
@@ -1011,7 +1019,7 @@ test('Supervisor restarts from the resolved goal and selects only history withou
     [call('review_current', { completed: true, reason: 'Inspected.' }, 'review-call'),
       new AIMessage('Inspection complete.')],
   ]);
-  const graphConfig = { ...config, models: { ...config.models, act: supervisor } };
+  const graphConfig = { ...config, models: { ...config.models, act: supervisor, answer } };
   const graph = createOrchestratorGraph(graphConfig);
   const options = { configurable: { thread_id: 'entry-canonical-state', registry } };
   const priorPlanCall = new AIMessage({ id: 'untagged-call', content: '',
@@ -1045,13 +1053,15 @@ test('Supervisor restarts from the resolved goal and selects only history withou
   for (const message of [routingCall, confirmation]) {
     assert.equal(getAgentMessageLane(message), ENTRY_ROUTING_LANE);
   }
-  assert.equal(saved.values.runUserRequest, task.objective);
+  assert.equal(saved.values.runUserRequest, goal);
   assert.deepEqual(saved.values.runSupervisorState, { runId: null, goal: null, plan: [] });
   assert.equal(supervisor.inputs.length, 0);
   const output = await createOrchestratorGraph(graphConfig).invoke(null, options);
   assert.equal(output.runSupervisorState.goal, saved.values.runUserRequest);
   assert.equal(output.runId, saved.values.runId);
   assert.equal(executor.inputs.length, 1);
+  assert.equal(readCapabilityExecutions(output.messages)[0].goal, goal);
+  assert.ok(executor.inputs[0].find(isDelegationBriefingMessage)?.text.includes(goal));
   const savedRouting = entryRoutingRecords(saved.values.messages);
   assert.equal(savedRouting.length, 4);
   assert.deepEqual(entryRoutingRecords(output.messages).map(message => message.toDict()), savedRouting.map(message => message.toDict()));
@@ -1066,9 +1076,9 @@ test('Supervisor restarts from the resolved goal and selects only history withou
     assert.ok(turn.some(message => ToolMessage.isInstance(message) && message.name === 'lookup_reference'
       && message.tool_call_id === 'reused-id' && message.text === priorLookupReceipt.text));
     assert.ok(turn.some(message => AIMessage.isInstance(message) && message.text === priorReply.text));
+    assert.ok(turn.some(message => HumanMessage.isInstance(message) && message.text === rawRequest));
+    assert.ok(!turn.some(message => message.text.includes(goal)));
   }
-  assert.equal(entryResolvedGoal(supervisor.inputs[0], output.runId), task.objective);
-  assert.ok(supervisor.inputs[0].some(message => HumanMessage.isInstance(message) && message.text === rawRequest));
   assert.deepEqual(progressMessages(supervisor.inputs[0]), []);
   const planCall = supervisor.modelTurns[1].flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
     .find(call => call.name === 'submit_work');
@@ -1137,6 +1147,18 @@ test('Entry continue can revise the adopted plan and accept its earlier evidence
   assert.notEqual(revised.status, 'error');
   assert.deepEqual(JSON.parse(revised.text), { plan: {
     ...output.runSupervisorState, plan: [{ ...revisedTask, id, status: 'pending' }],
+  } });
+  // The native control call stays intact. Only its model-facing result omits
+  // the internal goals retained in the checkpoint.
+  const request = supervisor.modelTurns[1];
+  const receiptIndex = request.findIndex(m => ToolMessage.isInstance(m) && m.tool_call_id === revised.tool_call_id);
+  const revision = request[receiptIndex - 1];
+  const decision = request[receiptIndex];
+  assert.ok(AIMessage.isInstance(revision) && ToolMessage.isInstance(decision));
+  assert.equal(revision.tool_calls?.[0]?.args.adjustedGoal, adjustedGoal);
+  assert.equal(decision.tool_call_id, revised.tool_call_id);
+  assert.deepEqual(JSON.parse(decision.text), { plan: {
+    runId: output.runId, plan: [{ ...revisedTask, id, status: 'pending' }],
   } });
 });
 
@@ -1239,7 +1261,7 @@ test('accepting the first delivery delegates the original second Plan item once 
     assert.equal(receipts.length, 1);
     assert.equal(receipts[0].name, expected.name);
     assert.deepEqual(JSON.parse(receipts[0].text), { plan: {
-      ...output.runSupervisorState, plan: [{ ...first, status: firstStatus }, { ...second, status: 'pending' }],
+      runId: output.runId, plan: [{ ...first, status: firstStatus }, { ...second, status: 'pending' }],
     } });
   }
   assert.deepEqual(executions.map(({ execution }) => execution.workItemId), [first.id, second.id]);

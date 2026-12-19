@@ -28,7 +28,7 @@ export const runSupervisorStateSchema = z.object({
 export type SupervisorPlanItem = z.infer<typeof supervisorPlanItemSchema>;
 export type RunSupervisorState = z.infer<typeof runSupervisorStateSchema>;
 
-export function currentSupervisorTask(state: RunSupervisorState): SupervisorPlanItem | null {
+export function currentSupervisorTask(state: Pick<RunSupervisorState, 'plan'>): SupervisorPlanItem | null {
   return state.plan.find((task) => task.status !== 'completed' && task.status !== 'superseded') ?? null;
 }
 

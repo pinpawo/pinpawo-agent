@@ -311,7 +311,7 @@ test('Once can revise its new plan and resume it after an independent check with
     call('adjust_plan', { tasks: [revision], currentTask: 'replace', reason: 'The finding changed.' }, 'revise'),
     call('submit_work', { source: 'independent', ...revision }, 'independent'),
     call('delegate_capability', {}, 'check'),
-    call('review_current', { completed: true, reason: 'The independent check returned.' }, 'premature'),
+    call('review_current', { completed: false, reason: 'The revised item still needs verification.' }, 'keep-pending'),
     call('delegate_capability', {}, 'recheck'),
     call('review_current', { completed: true, reason: 'The revised item returned.' }, 'accept'),
     new AIMessage('Verified.'),
@@ -334,8 +334,10 @@ test('Once can revise its new plan and resume it after an independent check with
   });
   assert.equal(output.runEntryWork, 'once');
   assert.deepEqual(turns, ['entry/once', 'boundary/plan', 'boundary/plan', 'boundary/plan']);
-  assert.deepEqual(output.messages.filter(ToolMessage.isInstance).filter(message => message.status === 'error')
-    .map(message => message.tool_call_id), ['premature']);
+  assert.deepEqual(output.messages.filter(ToolMessage.isInstance).filter(message => message.status === 'error'), []);
+  const kept = output.messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'keep-pending');
+  assert.ok(ToolMessage.isInstance(kept));
+  assert.equal(JSON.parse(kept.text).plan.plan.at(-1).status, 'pending');
   const initial = workItemId(output.runId, 'plan');
   const revised = workItemId(output.runId, 'revise');
   assert.deepEqual(readCapabilityExecutions(output.messages).map(({ source, execution }) => [source, execution.workItemId]), [
@@ -389,6 +391,10 @@ test('accepting and revising a plan keeps the separately submitted work with the
   assert.ok(ToolMessage.isInstance(confirmation));
   assert.equal(confirmation.name, 'adjust_plan');
   assert.deepEqual(JSON.parse(confirmation.text), { plan: output.runSupervisorState });
+  const visible = supervisor.seen.flat().find(message => ToolMessage.isInstance(message)
+    && message.tool_call_id === confirmation.tool_call_id);
+  assert.ok(ToolMessage.isInstance(visible));
+  assert.deepEqual(JSON.parse(visible.text), { plan: { runId: output.runId, plan: output.runSupervisorState.plan } });
   const executions = readCapabilityExecutions(output.messages);
   assert.equal(executions.length, 2);
   const [planned, independent] = executions;

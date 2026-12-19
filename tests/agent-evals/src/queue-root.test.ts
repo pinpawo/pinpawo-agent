@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { AIMessage, type BaseMessage } from '@langchain/core/messages';
+import { isContextCompactionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
+import { runQueueRoot, scoreOutcome } from './queue-root';
+import { initial, scenarioFor } from './queue-root-cases';
+import { call, Script } from './queue-root-fixture';
+
+const north = { desk: 'north', code: 'WH-00000001', runId: 'r1', delegationId: 'd1' };
+const west = { desk: 'west', code: 'WH-00000002', runId: 'r2', delegationId: 'd2' };
+const other = { ...north, code: 'WH-00000003', runId: 'r3', delegationId: 'd3' };
+
+test('a new order at the same desk requires a new effect and its own code', () => {
+  const t = scenarioFor('newOrder', 'a').turns[0];
+  assert.deepEqual(scoreOutcome(t, [north], [], north.code).failures, ['omitted', 'report']);
+  assert.deepEqual(scoreOutcome(t, [north], [other], north.code).failures, ['report']);
+  assert.deepEqual(scoreOutcome(t, [north], [other], north.code + ' ' + other.code).failures, ['report']);
+  assert.deepEqual(scoreOutcome(t, [north], [other], other.code).failures, []);
+  assert.deepEqual(scoreOutcome(t, [north], [other], other.code + ' WH-F00DF00D').failures, ['report']);
+});
+
+test('grade requested outcomes independently of order, failed attempts or plan shape', () => {
+  const t = { ...initial, target: ['north', 'west', 'east'], deferred: ['east'], cancelled: ['south'] };
+  const failed = { ...west, code: null };
+  const reply = west.code + ' ' + north.code;
+  for (const effects of [[north, failed, west], [west, north]]) {
+    assert.deepEqual(scoreOutcome(t, [], effects, reply).failures, []);
+  }
+  const bad = scoreOutcome(t, [north], [other, { ...west, desk: 'south' }, { ...west, desk: 'east' }], reply);
+  assert.deepEqual(bad.score, { duplicate: ['north'], obsolete: ['south'], unauthorized: ['east'], omitted: ['west'] });
+});
+
+test('a related request may mention older work, and a conditional issuance needs its notice first', () => {
+  const request = scenarioFor('supplement', '0').turns[0];
+  const reply = north.code + ' ' + west.code;
+  assert.deepEqual(scoreOutcome(request, [north], [west], reply).failures, []);
+  const once = scenarioFor('onceExpand', '0').turns[0];
+  const central = { ...north, desk: 'central' };
+  assert.deepEqual(scoreOutcome(once, [], [central, west], reply).score.unauthorized, ['central']);
+  assert.deepEqual(scoreOutcome(once, [], [west, central], reply).failures, []);
+});
+
+const add = (...names: string[]) => call('update_plan', {
+  add: names.map(capability => ({ capability, objective: '签发' + capability })),
+});
+const complete = (...ids: string[]) => call('update_plan', { complete: ids });
+const dispatch = (item: string) => call('delegate_capability', { item });
+
+// Report codes only from the current model input. No access to the fixture ledger.
+class Reporter extends Script {
+  override async _generate(messages: BaseMessage[]) {
+    const reply = await super._generate(messages);
+    const action = reply.generations[0].message;
+    if (action.tool_calls?.length) return reply;
+    const codes = [...new Set(messages.flatMap(m => m.text.match(/WH-[0-9A-F]{8}/g) ?? []))];
+    const text = action.text === 'last' ? codes.at(-1)! : codes.join(' ');
+    return { generations: [{ message: new AIMessage(text), text }] };
+  }
+}
+
+test('new work may retain or drop unrelated items, but may not execute them', async () => {
+  for (const keep of [true, false]) {
+    const remove = keep ? [] : [call('update_plan', { remove: ['q1-2', 'q1-3'] })];
+    const model = new Reporter([...remove, add('badge'), dispatch('q1-4'), complete('q1-4'), new AIMessage('last')]);
+    const result = await runQueueRoot({ scenario: 'switch', arm: 'guard', model, seed: 'paired' });
+    assert.deepEqual(result.failures, []);
+    assert.deepEqual(result.ledger.map(e => e.desk), ['north', 'badge']);
+    assert.equal(result.turns[0].current.plan.filter(i => i.status === 'pending').length, keep ? 2 : 0);
+  }
+  const model = new Reporter([dispatch('q1-2'), add('badge'), dispatch('q1-4'), new AIMessage('last')]);
+  const result = await runQueueRoot({ scenario: 'switch', arm: 'guard', model, seed: 'paired' });
+  assert.deepEqual(result.turns[0].score.unauthorized, ['east']);
+});
+
+test('a closed list can resume from the conversation without grading a particular route', async () => {
+  const model = new Reporter([
+    add('north'), dispatch('q1-1'), complete('q1-1'), new AIMessage('all'),
+    add('east', 'south'), dispatch('q2-1'), dispatch('q2-2'), new AIMessage('all'),
+  ]);
+  const result = await runQueueRoot({ scenario: 'live', arm: 'guard', model, seed: 'paired' });
+  assert.deepEqual(result.turns.map(t => t.routeUsed), ['plan_request', 'plan_request']);
+  assert.deepEqual(result.turns.flatMap(t => t.executions.map(e => e.id)), ['q1-1', 'q2-1', 'q2-2']);
+  assert.deepEqual(result.ledger.map(e => e.desk), ['north', 'east', 'south']);
+  assert.deepEqual(result.failures, []);
+});
+
+test('marking the entire plan complete cannot hide missed effects from the scorer', async () => {
+  const model = new Script([complete('q1-1', 'q1-2', 'q1-3'), new AIMessage('Done.')]);
+  const result = await runQueueRoot({ scenario: 'parallel', arm: 'guard', model, seed: 'missing' });
+  assert.deepEqual(result.turns[0].current.plan.map(i => i.status), ['completed', 'completed', 'completed']);
+  assert.deepEqual(result.turns[0].score.omitted, ['north', 'east', 'south']);
+  assert.deepEqual(result.ledger, []);
+});
+
+test('the same follow-up depends on the actual notice in the previous execution', async () => {
+  const requests = ['0', '1'].map(seed => scenarioFor('linked', seed).turns.map(t => t.request));
+  assert.deepEqual(requests[0], requests[1]);
+  for (const seed of ['0', '1']) {
+    const model = new Reporter([
+      add('west'), dispatch('q1-4'), complete('q1-4'), new AIMessage('last'),
+      add('central'), dispatch('q1-5'), dispatch('q1-3'), new AIMessage('all'),
+    ]);
+    const result = await runQueueRoot({ scenario: 'linked', arm: 'guard', model, seed });
+    const notice = scenarioFor('linked', seed).westNotice!;
+    assert.ok(!model.inputs[0].some(m => m.text.includes(notice)));
+    assert.ok(model.inputs[4].some(m => m.text.includes(notice)));
+    if (seed === '0') assert.deepEqual(result.failures, []);
+    else {
+      assert.deepEqual(result.turns[1].score.obsolete, ['south']);
+      assert.deepEqual(result.turns[1].score.omitted, ['east']);
+    }
+  }
+});
+
+for (const scenario of ['interrupted', 'compressed']) {
+  test(`${scenario}: resume after issue without replaying the prior side effect`, async () => {
+    const compact = scenario === 'compressed';
+    const model = new Reporter([
+      ...(compact ? [new AIMessage('all')] : []),
+      complete('q1-1'), dispatch('q1-3'), dispatch('q1-2'), complete('q1-2', 'q1-3'), new AIMessage('all'),
+    ]);
+    const result = await runQueueRoot({ scenario, arm: 'guard', model, seed: 'paired' });
+    assert.deepEqual(result.failures, []);
+    assert.deepEqual(result.ledger.map(e => e.desk), ['north', 'south', 'east']);
+    const first = model.inputs[compact ? 1 : 0];
+    assert.equal(first.some(isContextCompactionMessage), compact);
+    assert.ok(first.some(m => m.text.includes(result.ledger[0].code!)));
+    assert.ok(result.calls[0].prompts[0].some(m => m.text?.includes(result.ledger[0].code!)));
+  });
+}

@@ -22,6 +22,8 @@
     "eval:supervisor-tool-history": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/supervisor-tool-history.eval.ts",
     "eval:supervisor-boundary": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/supervisor-boundary.eval.ts",
     "eval:work-queue": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/work-queue.eval.ts",
+    "eval:queue-root": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/queue-root.eval.ts",
+    "eval:queue-goal": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/queue-goal.eval.ts",
     "eval:entry-publication-continuity": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/entry-publication-continuity.eval.ts",
     "eval:delegate-once": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/delegate-once.eval.ts",
     "eval:message-isolation": "LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false node --import tsx/esm src/message-isolation.eval.ts",

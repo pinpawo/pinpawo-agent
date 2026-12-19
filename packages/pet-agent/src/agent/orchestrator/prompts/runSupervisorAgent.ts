@@ -3,11 +3,8 @@ import type { RunSupervisorInput } from '../runSupervisor/runner';
 import type { CapabilityRoutingManifest } from '../runSupervisor/routingManifest';
 import {
   RUN_SUPERVISOR_CONTEXT_PROMPT,
-  RUN_SUPERVISOR_REVIEW_GUIDANCE,
   RUN_SUPERVISOR_SYSTEM_PROMPT,
 } from './templates/runSupervisorAgent.prompt';
-import { buildEntryResolvedGoalContext } from './context';
-import { planGoal } from '../runSupervisor/state';
 import { buildCapabilityRoutingManifest } from './capabilityRoutingManifest';
 import { escapeXmlAttribute, indentXmlBlock, xmlTextBlock } from '../../../prompts/xml';
 import { buildInvocationHintContext } from '../../../prompts/invocationHint';
@@ -28,23 +25,19 @@ function buildCapabilityContext(
   ].join('\n');
 }
 
-export function buildRunSupervisorAgentSystemPrompt(reviewPlanDelivery = false) {
-  const base = RUN_SUPERVISOR_SYSTEM_PROMPT.render({});
-  return reviewPlanDelivery ? `${base}\n\n${RUN_SUPERVISOR_REVIEW_GUIDANCE}` : base;
+export function buildRunSupervisorAgentSystemPrompt() {
+  return RUN_SUPERVISOR_SYSTEM_PROMPT.render({});
 }
 
-/** Facts stable for the run: the request, the routing manifest and disclosed documents. */
+/** The main conversation carries the request. Add routing facts and an optional external hint. */
 export function buildRunSupervisorContextInput(
   input: RunSupervisorInput,
   disclosedCapabilities: readonly RunSupervisorCapabilityDocument[],
   routingManifest: CapabilityRoutingManifest,
 ) {
-  const resolvedGoal = input.work === 'once' || input.mode === 'entry' ? input.userRequest : planGoal(input);
-  return RUN_SUPERVISOR_CONTEXT_PROMPT.render({
-    userRequest: [buildEntryResolvedGoalContext(resolvedGoal),
-      ...(input.hint ? [buildInvocationHintContext(input.hint, 'supervisor')] : []),
-    ].join('\n\n'),
+  const capabilities = RUN_SUPERVISOR_CONTEXT_PROMPT.render({
     routingContext: buildCapabilityRoutingManifest(routingManifest),
     capabilityContext: buildCapabilityContext(disclosedCapabilities),
   });
+  return input.hint ? [buildInvocationHintContext(input.hint, 'supervisor'), capabilities].join('\n\n') : capabilities;
 }

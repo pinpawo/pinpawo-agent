@@ -4,6 +4,7 @@ import {
   observeAgentMessageSelection, toolProtocolSafeMessages,
   type AgentMessageSelection, type AgentMessageSelectionDiagnostics,
 } from '../../messages';
+import { supervisorPlanReceipt } from '../runSupervisor/workProgress';
 import { renderExecutionHistory } from './executionHistory';
 
 type ViewLocation = 'entry_answer.history' | 'supervisor.entry' | 'supervisor.boundary' | 'capability.input_messages';
@@ -45,7 +46,12 @@ export function selectMessageView(
     ids.set(message, messageId);
     return true;
   });
-  const { messages, unpaired, projected } = renderExecutionHistory(selected, options.nativeRunIds);
+  // A rejected dispatch can carry a plan. Apply the same Supervisor view
+  // before its ToolMessage becomes historical data and loses its tool identity.
+  const supervisor = options.location === 'supervisor.entry' || options.location === 'supervisor.boundary';
+  const { messages, unpaired, projected } = renderExecutionHistory(
+    selected, options.nativeRunIds, supervisor ? supervisorPlanReceipt : undefined,
+  );
   for (const message of unpaired) {
     diagnostics.excluded.push({ messageId: ids.get(message)!, reason: 'unpaired_execution' });
   }

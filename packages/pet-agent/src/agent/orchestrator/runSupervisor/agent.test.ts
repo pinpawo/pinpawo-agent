@@ -455,10 +455,11 @@ test('completed graph checkpoints retain the decision without replaying the Supe
     }
   });
   assert.equal(model.invocations.length, 2);
-  assert.match(
-    model.invocations[1]?.map(readMessageText).join('\n') ?? '',
-    /PRIVATE_TRACE_A_GOAL/,
-  );
+  for (const messages of model.invocations) {
+    const visible = messages.filter(message => message.text.includes(entryA.userRequest));
+    assert.deepEqual(visible.map(readMessageText), [entryA.userRequest]);
+    assert.ok(HumanMessage.isInstance(visible[0]));
+  }
   assert.match(
     model.invocations[1]?.map(readMessageText).join('\n') ?? '',
     /Trace A execution is complete/,
@@ -502,10 +503,12 @@ test('completed graph checkpoints retain the decision without replaying the Supe
   });
   assert.equal(model.invocations.length, 3, 'a new invocation revalidates registry documents');
 
+  const requestB = new HumanMessage(randomUUID());
   const entryB = supervisorInput(catalog, {
     inputId: 'trace_started:trace-b',
     runId: 'run-b1',
-    userRequest: 'PRIVATE_TRACE_B_GOAL',
+    userRequest: randomUUID(),
+    messages: [requestB],
   });
   const traceBState = await graph.invoke({ input: entryB }, config);
   assert.deepEqual(commandOnly(traceBState.command), {
@@ -513,8 +516,9 @@ test('completed graph checkpoints retain the decision without replaying the Supe
   });
   assert.equal(model.invocations.length, 4);
   const traceBMessages = model.invocations[3]?.map(readMessageText).join('\n') ?? '';
-  assert.match(traceBMessages, /PRIVATE_TRACE_B_GOAL/);
-  assert.doesNotMatch(traceBMessages, /PRIVATE_TRACE_A_GOAL/);
+  assert.ok(traceBMessages.includes(requestB.text));
+  assert.ok(!traceBMessages.includes(entryB.userRequest));
+  assert.ok(!traceBMessages.includes(entryA.userRequest));
   assert.equal('messageUpdates' in (traceBState.command as object), false);
 
 });
@@ -547,8 +551,9 @@ test('Supervisor Agent explores Capability documents and returns a compact order
       },
     },
   ]);
-  const result = await createRunSupervisorAgent({ model })
-    .invoke(supervisorInput(catalog));
+  const request = new HumanMessage(randomUUID());
+  const input = supervisorInput(catalog, { messages: [request], userRequest: randomUUID() });
+  const result = await createRunSupervisorAgent({ model }).invoke(input);
 
   assertSupervisorTools(model.boundToolNameHistory);
   assert.equal(model.structuredOutputToolNames.size, 2);
@@ -561,14 +566,11 @@ test('Supervisor Agent explores Capability documents and returns a compact order
   assert.equal(model.boundToolOptions[0]?.tool_choice, undefined);
   assert.equal(model.boundToolOptions[1]?.tool_choice, undefined);
   assert.equal(model.invocations.length, 2);
-  assert.ok(model.invocations[0]?.some((message) =>
-    message instanceof HumanMessage
-    && String(message.content).includes('Research the repository and then prepare a review.')));
-  const firstInvocationTexts = model.invocations[0]?.map((message) => String(message.content)) ?? [];
-  const supervisorInputIndex = firstInvocationTexts.findIndex(
-    (text) => text.includes('Research the repository and then prepare a review.'),
-  );
-  assert.ok(supervisorInputIndex >= 0);
+  for (const messages of model.invocations) {
+    assert.ok(messages.some(message => HumanMessage.isInstance(message) && message.text === request.text));
+    assert.ok(!messages.some(message => message.text.includes(input.userRequest)));
+  }
+  assert.equal(result.runPendingDelegation?.goal, input.userRequest);
   const detailsResult = model.invocations[1]?.find((message) =>
     ToolMessage.isInstance(message)
     && message.name === RUN_SUPERVISOR_CAPABILITY_DETAILS_TOOL_NAME);
@@ -830,6 +832,7 @@ test('boundary projects the current lane announce into the standard model-visibl
     id: 'main-current-context',
     content: 'The current repository constraint remains user-visible context.',
   });
+  const resolvedGoal = randomUUID();
   const model = new ScriptedSupervisorModel([{
     toolCalls: [{
       id: 'continue-current',
@@ -842,7 +845,7 @@ test('boundary projects the current lane announce into the standard model-visibl
   await createRunSupervisorAgent({ model }).invoke(
     supervisorInput(catalog, {
       mode: 'boundary',
-      runId: 'run-current', inputId: 'returned-inspection',
+      runId: 'run-current', inputId: 'returned-inspection', userRequest: resolvedGoal,
       currentTask: {
         delegationId: 'delegation-current',
         runId: 'run-current',
@@ -885,8 +888,10 @@ test('boundary projects the current lane announce into the standard model-visibl
   assert.equal(model.invocations[0]?.includes(currentMainContext), true);
   const runContext = model.invocations[0]?.find((message) => message.id?.startsWith('supervisor-context:'));
   assert.ok(runContext instanceof HumanMessage);
-  assert.match(readMessageText(runContext), /<run_user_request[^>]*>/);
-  assert.match(readMessageText(runContext), /<capability_context[^>]*>/);
+  assert.ok(!invocationText.includes(resolvedGoal));
+  const disclosed = catalog.entries.find(entry => entry.capabilityName === 'explore')!;
+  assert.ok(runContext.text.includes(disclosed.description));
+  assert.ok(runContext.text.includes(disclosed.content.trim()));
   const progress = model.invocations[0].at(-1);
   assert.ok(HumanMessage.isInstance(progress));
   assert.equal(progress.id, 'supervisor-progress:run-current:returned-inspection');
@@ -1843,7 +1848,7 @@ test('one Supervisor runner reads each invocation context in entry and boundary 
   }
 });
 
-test('Supervisor model sees external hints once beside the request without persisting or reusing them', async () => {
+test('Supervisor sees the original message and invocation hints without persisting or reusing the hints', async () => {
   const catalog = createTestCatalog({ explore: 'Execute repository exploration.' });
   const model = new ScriptedSupervisorModel([
     { content: 'No execution requested.' },
@@ -1851,15 +1856,18 @@ test('Supervisor model sees external hints once beside the request without persi
   ]);
   const runner = createRunSupervisorAgent({ model });
   const hint = { source: randomUUID(), instruction: randomUUID(), focus: randomUUID() };
-  const userRequest = randomUUID();
+  const request = new HumanMessage(randomUUID());
+  const input = supervisorInput(catalog, { messages: [request], userRequest: randomUUID() });
   const config = { context: { hint }, tags: [] };
-  const first = await runner.invoke({ ...supervisorInput(catalog), userRequest, hint }, config);
-  await runner.invoke({ ...supervisorInput(catalog), userRequest });
+  const first = await runner.invoke({ ...input, hint }, config);
+  await runner.invoke(input);
   for (const [index, messages] of model.invocations.entries()) {
     const context = messages.find(message => message.id?.startsWith('supervisor-context:'));
     assert.ok(context);
-    assert.ok(context.text.includes(userRequest));
+    assert.ok(messages.some(message => HumanMessage.isInstance(message) && message.text === request.text));
+    assert.ok(!messages.some(message => message.text.includes(input.userRequest)));
     for (const value of Object.values(hint)) {
+      assert.equal(context.text.includes(value), index === 0);
       assert.equal(messages.map(message => message.text).join('\n').split(value).length - 1, index === 0 ? 1 : 0);
       assert.equal(messages[0].text.includes(value), false);
       assert.equal(first.messages.some(message => message.text.includes(value)), false);
@@ -2047,6 +2055,7 @@ test('adjust_plan accepts a fresh plan, an adopted plan and one created in the s
     assert.notEqual(receipt.status, 'error');
     assert.equal(result.runSupervisorState.goal, goal);
     assert.equal(result.runSupervisorState.adjustedGoal, revision.adjustedGoal);
+    assert.deepEqual(JSON.parse(receipt.text), { plan: result.runSupervisorState });
     const call = readCapabilityExecutionCall(result.messages.at(-1)!);
     assert.deepEqual(call?.call.args, { briefing: 'Execute the current objective.' });
     assert.deepEqual(result.runPendingDelegation?.item, { id: result.runSupervisorState.plan.at(-1)!.id, ...revised });

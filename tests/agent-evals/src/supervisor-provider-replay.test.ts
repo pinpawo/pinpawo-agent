@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { HumanMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { buildModel } from '../../../services/host/src/agent/agentModels';
-import { runSupervisorStateSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import { supervisorPlanViewSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
@@ -80,11 +80,14 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     name: capability, description: objective, uses: [], instructions: defineInstructionDocument({ content: objective }),
   })) });
   const graph = createOrchestratorGraph({ models: { act: model, answer: model, subagent: model }, checkpoint: new MemorySaver() });
-  const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Find the receipt and publish it.')]), {
+  const requestText = 'Find the receipt and publish it.';
+  const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(requestText)]), {
     configurable: { thread_id: 'supervisor-provider-replay', registry }, signal: AbortSignal.timeout(15_000),
   });
   const supervisorRequests = requests.filter(request => request.tools?.some(tool => tool.function.name === 'delegate_capability'));
   for (const request of supervisorRequests) {
+    assert.equal(request.messages.filter(m => m.role === 'user' && m.content === requestText).length, 1);
+    assert.ok(!JSON.stringify(request.messages).includes(goal));
     const submit = request.tools!.find(tool => tool.function.name === 'submit_work')!.function.parameters;
     assert.deepEqual(Object.keys(submit.properties).sort(), ['capability', 'objective', 'source', 'tasks']);
     const adjustment = request.tools!.find(tool => tool.function.name === 'adjust_plan')!.function.parameters;
@@ -112,14 +115,14 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   const indexOf = (id: string) => beforeB.findIndex(message => message.tool_calls?.some(call => call.id === id));
   const submitIndex = indexOf('submit');
   assert.ok(submitIndex >= 0);
-  const initialPlan = runSupervisorStateSchema.parse(JSON.parse(String(beforeB[submitIndex + 1].content)).plan);
+  const initialPlan = supervisorPlanViewSchema.parse(JSON.parse(String(beforeB[submitIndex + 1].content)).plan);
   const aIndex = indexOf('delegate-a');
   const reviewIndex = indexOf('review-a');
   assert.ok(aIndex >= 0 && reviewIndex > aIndex);
   assert.equal(beforeB[aIndex + 1].tool_call_id, 'delegate-a');
   assert.ok(JSON.stringify(beforeB[aIndex + 1].content).includes(receiptA));
   assert.equal(beforeB[reviewIndex + 1].tool_call_id, 'review-a');
-  const afterReviewA = runSupervisorStateSchema.parse(JSON.parse(String(beforeB[reviewIndex + 1].content)).plan);
+  const afterReviewA = supervisorPlanViewSchema.parse(JSON.parse(String(beforeB[reviewIndex + 1].content)).plan);
   assert.deepEqual(afterReviewA.plan, [{ ...initialPlan.plan[0], status: 'completed' }, initialPlan.plan[1]]);
 
   const afterB = supervisorRequests[4].messages;

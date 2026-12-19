@@ -684,6 +684,56 @@ Tool choices and replies are recorded for diagnosis only. Exit 1 indicates
 a failed check. Exit 2 indicates an incomplete triple, excluded from both
 scores. See the [comparison and limitations](work-queue.md).
 
+## WorkQueue on the Root graph
+
+`eval:queue-root` compares the production Supervisor with one current
+checklist on a real Root graph. The separate batch experiment compares
+whole-batch rejection with serial dispatch. Entry decisions are scripted.
+DeepSeek Flash controls the Supervisor and summarizes history when triggered.
+Synthetic tools issue fresh receipts. Outcomes use actual effects and the
+requested identifiers. Keeping or dropping unrelated old items carries no score.
+
+```sh
+npm run eval:queue-root -w @pinpawo-tests/agent-evals -- --list
+PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash-wasu PROMPT_EVAL_REPEATS=3 \
+  npm run eval:queue-root -w @pinpawo-tests/agent-evals
+EVAL_CASES=linked,onceExpand,compressed npm run eval:queue-root -w @pinpawo-tests/agent-evals
+EVAL_CASES=parallel,mixed npm run eval:queue-root -w @pinpawo-tests/agent-evals
+```
+
+Set `QUEUE_ROOT_OUTPUT_DIR` to choose a local report directory. Each pair
+updates `report.json`, including synthetic model inputs for diagnosis.
+Exit 1 indicates a failed outcome check. Exit 2 indicates an incomplete
+pair, excluded from both arms' scores. See the [cases, results and
+checkpoint limitations](queue-root.md).
+
+## Supervisor goal visibility
+
+`eval:queue-goal` compares three views on the single-checklist Root adapter.
+A repeats the resolved goal in the task boundary and the current checklist.
+B keeps it only on the checklist. C is the adapter default and keeps the work
+items and conversation without either injected goal. Root shares one model
+summary per matching triple. Use `--production` for an independent run with
+the production Supervisor and its own tools. Worker handoffs are unchanged.
+
+```sh
+npm run eval:queue-goal -w @pinpawo-tests/agent-evals -- --list
+PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash-wasu PROMPT_EVAL_REPEATS=3 \
+  npm run eval:queue-goal -w @pinpawo-tests/agent-evals
+npm run eval:queue-goal -w @pinpawo-tests/agent-evals -- --production
+EVAL_CASES=longRevised,compressedRevised PROMPT_EVAL_REPEATS=6 \
+  npm run eval:queue-goal -w @pinpawo-tests/agent-evals -- --production
+EVAL_CASES=afterNotice PROMPT_EVAL_REPEATS=6 \
+  npm run eval:queue-goal -w @pinpawo-tests/agent-evals -- --production
+```
+
+The default suite covers ten scenarios. The optional `afterNotice` case
+continues the compressed revision when the user authorizes the remaining work.
+`QUEUE_GOAL_OUTPUT_DIR` sets the local report directory. Each complete
+group contributes to both the overall and per-scenario counts. Exit 1
+indicates a failed outcome, exit 2 an incomplete group. See the
+[goal comparison and limitations](queue-goal.md).
+
 ## Supervisor tool choice
 
 The boundary eval uses the configured model as Supervisor. The two work-mode

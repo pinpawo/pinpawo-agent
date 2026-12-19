@@ -3,7 +3,7 @@ import test from 'node:test';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { runSupervisorStateSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
-import { currentPlanWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { currentPlanWorkForFixture, supervisorPlanViewSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { evaluateSupervisorWorkMode, preservesOncePlan } from './supervisor-work-mode';
 
 const item = { capability: 'inspection', objective: 'Read the MERCURY receipt.' };
@@ -21,7 +21,7 @@ function delegateConfirmed(messages: BaseMessage[]) {
   assert.ok(ToolMessage.isInstance(confirmation) && confirmation.name === 'submit_work' && confirmation.status !== 'error');
   const data = JSON.parse(confirmation.text);
   if (data.plan) {
-    const plan = runSupervisorStateSchema.parse(data.plan);
+    const plan = supervisorPlanViewSchema.parse(data.plan);
     return call('delegate_capability', currentPlanWorkForFixture(plan, briefing));
   }
   return call('delegate_capability', { briefing });

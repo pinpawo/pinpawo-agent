@@ -1,7 +1,6 @@
 import { ToolMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command } from '@langchain/langgraph';
-import { executionsForPlanItem } from '../../executionMessages';
 import { SupervisorDecisionError, workItemId, type SupervisorControlContext } from '../controlContext';
 import { adjustPlanSchema, type AdjustPlanArgs } from '../protocol';
 import { currentSupervisorTask, planGoal, type RunSupervisorState, type SupervisorAgentState } from '../state';
@@ -39,9 +38,9 @@ export function adjustPlan(
   if (reuse && current && current.capability !== args.tasks[0].capability) {
     throw new SupervisorDecisionError('Continuing a task must keep its capability.');
   }
-  const retained = activePlan.plan.filter(task => task.status === 'completed' || task.status === 'superseded'
-    || (executionsForPlanItem(context, task.id).length > 0 && !(reuse && task.id === current?.id)))
-    .map(task => task.status === 'completed' ? task : { ...task, status: 'superseded' as const });
+  const retained = activePlan.plan
+    .filter(task => task.status !== 'pending' || (!reuse && task === current))
+    .map(task => task.status === 'pending' ? { ...task, status: 'superseded' as const } : task);
   const adjustedGoal = args.adjustedGoal ?? activePlan.adjustedGoal;
   return { runId: context.runId, goal: planGoal({ state: activePlan, userRequest: context.userRequest }),
     ...(adjustedGoal ? { adjustedGoal } : {}), plan: [...retained, ...args.tasks.map((task, index) => ({

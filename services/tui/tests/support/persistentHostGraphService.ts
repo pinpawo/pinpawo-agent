@@ -146,7 +146,6 @@ export function createPersistentHostGraphService() {
           ? values.messages as BaseMessage[]
           : [],
         pendingInterrupt: readPendingInterrupt(snapshot),
-        acceptsResume: acceptsResume(snapshot),
         currentPlan: null,
       };
     },
@@ -264,14 +263,6 @@ function readReviewDecisions(value: unknown): ReviewResponse[] {
     }
   }
   return [];
-}
-
-function acceptsResume(snapshot: unknown) {
-  const record = readRecord(snapshot);
-  const next = record?.next;
-  if (Array.isArray(next) && next.length > 0) return true;
-  const tasks = record?.tasks;
-  return Array.isArray(tasks) && tasks.length > 0;
 }
 
 function readRecord(value: unknown): Record<string, unknown> | null {

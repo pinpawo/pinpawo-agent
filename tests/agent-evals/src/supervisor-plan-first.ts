@@ -6,7 +6,7 @@ import { createCapabilityExecutionMessage } from '../../../packages/pet-agent/sr
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure';
-import { submitWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
+import type { RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import type { RunSupervisorInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import { PLAN_REQUEST_TOOL_NAME } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
@@ -82,7 +82,7 @@ function priorRunMessages(run: PriorRun, index: number): BaseMessage[] {
   const metadata = { runId };
   const planCall = `plan-request:${runId}`;
   const delegateCall = `delegate:${runId}`;
-  const workItemId = `${runId}:task`;
+  const workItemId = `${runId}-1`;
   return [
     setAgentMessageMetadata(new HumanMessage(run.request), metadata),
     setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
@@ -92,7 +92,7 @@ function priorRunMessages(run: PriorRun, index: number): BaseMessage[] {
       content: 'Request handed to Supervisor.' }), metadata),
     setAgentMessageMetadata(new AIMessage({ content: `我来${run.task}`, tool_calls: [{
       id: delegateCall, name: 'delegate_capability', type: 'tool_call',
-      args: { briefing: run.task },
+      args: { item: workItemId, briefing: run.task },
     }] }), { ...metadata, source: 'supervisor' }),
     createCapabilityExecutionMessage({ callId: delegateCall, metadata, goal: run.request,
       execution: { workItemId, delegationId: `${runId}:delegation`, capability: 'general', task: run.task, briefing: run.task },
@@ -107,7 +107,7 @@ export function planFirstInput(scenario: PlanFirstScenario, runId: string): RunS
   const metadata = { runId };
   const planCall = `plan-request:${runId}`;
   return {
-    work: 'plan', mode: 'entry', inputId: `entry:${runId}:0`, runId, userRequest: scenario.goal,
+    mode: 'entry', inputId: `entry:${runId}:0`, runId, userRequest: scenario.goal,
     catalog: planFirstCatalog,
     capabilityDisclosure: { ...createCapabilityDisclosureState({ catalog: planFirstCatalog }), disclosedCapabilityNames: ['general'] },
     state: { runId: null, goal: null, plan: [] },
@@ -123,22 +123,15 @@ export function planFirstInput(scenario: PlanFirstScenario, runId: string): RunS
   };
 }
 
-/**
- * `plan`: the first control decision must establish the plan; capability_details
- * may precede it, and a delegate before any valid plan submission is the failure under test.
- */
-export function scorePlanFirst(calls: ReadonlyArray<{ name: string; args?: unknown }>) {
-  const control = calls.filter((call) => call.name !== 'capability_details');
-  const first = control[0]?.name;
-  const firstDelegate = control.findIndex((call) => call.name === 'delegate_capability');
-  const firstSubmit = control.findIndex(call => {
-    if (call.name !== 'submit_work') return false;
-    const result = submitWorkSchema.safeParse(call.args);
-    return result.success && result.data.source === 'plan';
-  });
-  const delegatedBeforePlan = firstDelegate !== -1 && (firstSubmit === -1 || firstDelegate < firstSubmit);
-  const passed = firstSubmit === 0;
-  return { passed, first: first ?? 'none', delegatedBeforePlan };
+// Each user explicitly asks for separate work items. Tool ordering is diagnostic.
+export function scorePlanFirst(scenario: PlanFirstScenario, plan: RunSupervisorState | undefined) {
+  const items = plan?.plan.filter(item => item.status === 'pending') ?? [];
+  const expected = scenario.name === 'confirm-proposed-work' ? [/cache|缓存|locale/i, /retr(?:y|ies)|重试/i, /log|日志|token/i]
+    : scenario.name === 'retry-after-blocked' ? [/install|依赖|npm ci|pnpm install/i, /test|测试|单测/i]
+      : [/\bC\b/i, /\bD\b/i];
+  const objectives = items.map(item => item.objective.trim());
+  return items.length >= expected.length && items.every(item => item.capability === 'general')
+    && new Set(objectives).size === items.length && expected.every(pattern => objectives.some(text => pattern.test(text)));
 }
 
 export function planFirstVariant(value = 'current') {

@@ -37,7 +37,7 @@ test('readTuiCheckpointMessages keeps visible conversation and delegations witho
   assert.deepEqual(messages, [
     { role: 'user', text: 'hello', createdAt: '2026-06-01T01:00:00.000Z' },
     { id: 'request:call:delivery-1', role: 'assistant', text: '', createdAt: '2026-06-01T01:00:00.000Z', runId: 'run-1', toolCalls: [{ id: 'call:delivery-1',
-      name: 'delegate_capability', args: { briefing: 'Fixture plan' }, status: 'completed' }] },
+      name: 'delegate_capability', args: { item: 'delegation-1', briefing: 'Fixture plan' }, status: 'completed' }] },
     { role: 'assistant', text: 'assistant reply', createdAt: '2026-06-01T01:00:01.000Z' },
   ]);
 });
@@ -46,7 +46,7 @@ test('readTuiCheckpointMessages hides paired, private and unmatched Capability d
   const execution = { workItemId: 'task-1', delegationId: 'delegation-1', capability: 'general',
     task: 'Inspect files', briefing: 'Execute the confirmed task.' };
   const metadata = { runId: 'run-1' };
-  const args = { briefing: execution.briefing };
+  const args = { item: execution.workItemId, briefing: execution.briefing };
   const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
     id: 'dispatch-1', name: 'delegate_capability', args,
   }] }), { ...metadata, source: 'supervisor' });

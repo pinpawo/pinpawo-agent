@@ -2,8 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ReviewSpec } from '@pinpawo/pet-agent';
 import {
-  buildHumanReviewCancelResumeValue,
-  buildHumanReviewResumeValue,
   resolveHumanReviewAnswer,
   validateHumanReviewResponses,
 } from './pendingHumanReviewInterrupt';
@@ -36,29 +34,29 @@ test('human review interrupt rejects partial approval resumes', () => {
   }), { code: 'interrupt_response_invalid' });
 });
 
-test('human review interrupt resumes complete approvals as one payload', () => {
+test('a rejection can close a form early but cannot be followed by an approval', () => {
   const reviews = ['review-1', 'review-2'].map(reviewSpec);
-  const decisions = validateHumanReviewResponses(reviews, [
-      { interactionId: 'review-1', selectedOptionId: 'approve' },
-      { interactionId: 'review-2', selectedOptionId: 'approve' },
-    ]);
-
-  // The value carries the decisions only; the interrupt id travels on the
-  // request and is reattached at the graph service's adapter boundary.
-  assert.deepEqual(buildHumanReviewResumeValue(decisions), { decisions });
+  const reject = { interactionId: 'review-1', selectedOptionId: 'reject' };
+  assert.deepEqual(validateHumanReviewResponses(reviews, [reject]), [
+    { reviewId: 'review-1', selectedOptionId: 'reject' },
+  ]);
+  assert.deepEqual(resolveHumanReviewAnswer(reviews, {
+    decisions: [reject, { interactionId: 'review-2', selectedOptionId: 'approve' }],
+  }), { code: 'interrupt_response_invalid' });
 });
 
-test('human review interrupt resolves a single interaction as batch shape', () => {
-  const reviews = ['review-1'].map(reviewSpec);
-  const decisions = validateHumanReviewResponses(reviews, [{ interactionId: 'review-1', selectedOptionId: 'approve' }]);
-
-  assert.deepEqual(buildHumanReviewResumeValue(decisions), {
-    decisions: [{
-      reviewId: 'review-1',
-      selectedOptionId: 'approve',
-    }],
+for (const count of [1, 2]) {
+  test(`a complete form with ${count} decisions keeps its batch shape`, () => {
+    const ids = ['review-1', 'review-2'].slice(0, count);
+    const result = resolveHumanReviewAnswer(ids.map(reviewSpec), {
+      decisions: ids.map(interactionId => ({ interactionId, selectedOptionId: 'approve' })),
+    });
+    assert.ok('resume' in result);
+    assert.deepEqual(result.resume, {
+      decisions: ids.map(reviewId => ({ reviewId, selectedOptionId: 'approve' })),
+    });
   });
-});
+}
 
 test('human review interrupt rejects decisions for mismatched interaction order', () => {
   const reviews = ['review-1', 'review-2'].map(reviewSpec);
@@ -76,9 +74,8 @@ test('a stale decision cannot produce a resume', () => {
 });
 
 test('human review cancellation does not fabricate a decision', () => {
-  assert.deepEqual(buildHumanReviewCancelResumeValue(), { action: 'interrupt_run' });
   assert.deepEqual(resolveHumanReviewAnswer([reviewSpec('review-1')], { action: 'cancel' }), {
-    resume: { action: 'interrupt_run' },
+    resume: { action: 'cancel' },
     source: { type: 'review_cancel', interactionId: 'review-1', decisionCount: 0 },
   });
 });

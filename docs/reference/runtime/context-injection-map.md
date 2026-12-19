@@ -58,12 +58,16 @@ selected main history, including the pending dispatch used for ID reservations.
 prepare -> compactContext -> captureUserRequest -> entryAnswer
   entryAnswer -> direct reply / end, or runSupervisor
   runSupervisor -> end, or capability -> delegationBoundary -> runSupervisor
+  runSupervisor -> parallel -> capability (one Send per call) -> joinParallel -> delegationBoundary -> runSupervisor
 ```
 
 A rejected or cancelled review can terminate after Capability execution. Native
 review resume follows its checkpoint rather than starting a fresh Entry run.
 See the [graph](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)
-and [Capability route](../../../packages/pet-agent/src/agent/orchestrator/runtime/routes/afterCapability.ts).
+and [parallel dispatch and settlement](../../../packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts).
+All Workers in a batch inherit the same pre-dispatch history. Each returns
+its own request and receipt with the original call ID. Completed checkpoint
+writes remain visible on the next turn even if another Worker was interrupted.
 
 ## 3. Shared building blocks
 
@@ -87,7 +91,7 @@ Historical delegations appear
 as [result data](../../../packages/pet-agent/src/agent/orchestrator/messageViews/executionHistory.ts)
 without native dispatch calls or briefings. Current correction feedback
 retains its native call and response. Entry also sees a projection of the saved
-Supervisor plan. It can reply directly, request a single delegation through
+Supervisor plan. It can reply directly, hand off a bounded request through
 `delegate_once`, route a new goal through `plan_request`, or choose
 `continue` for an unfinished plan. When validated external system sections are
 present, it also receives a Capability routing manifest. These are invocation
@@ -101,8 +105,7 @@ routing. The [history view](../../../packages/pet-agent/src/agent/orchestrator/m
 depends on the phase.
 
 - At entry, up to four recent runs can supply examples of paired, successful
-  controls alongside the native dispatches they explain. The new run starts
-  with its own queue and Capability disclosure. Earlier discovery, errors
+  controls alongside the native dispatches they explain. A new goal starts with an empty checklist. A bounded request can amend the current one. Earlier discovery, errors
   and private model text are excluded.
 - At a boundary, only current-run controls are visible. Current submissions
   and returns stay together. When continuing a plan, native evidence from
@@ -112,11 +115,11 @@ depends on the phase.
 
 Supervisor reads the request from the main conversation, including any
 retained summary and the latest user message. The temporary context contains
-an optional hint, routing information and disclosed documents. In the
-[model view of plan receipts](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workProgress.ts),
-the plan contains only `runId` and work items. This applies to live controls,
-replayed receipts and error feedback. Root retains the full tool records and
-uses the stored goal for Worker handoff. Original tool arguments stay intact.
+an optional hint, routing information and disclosed documents.
+Each request includes the latest [visible items](../../../packages/pet-agent/src/agent/workQueue/queue.ts)
+with stable IDs. Queue tools return the items without an extra goal. Supervisor
+can select any pending ID. The original tool arguments stay intact and Root
+keeps the resolved goal for the Worker handoff.
 
 Run context and progress are invocation-only. See
 the [Supervisor agent](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts),
@@ -160,11 +163,11 @@ This retained heading supports earlier links; it does not prescribe a future nod
 ## 8. Run request and plan goal
 
 `captureRunUserRequest` seeds the current user request before Entry. Entry can
-resolve a new goal through `plan_request` or adopt an unfinished plan through
-`continue`. The current `runUserRequest` can be a continuation utterance, while
-`runSupervisorState.goal` carries the plan goal across runs; an explicit goal
-change can update it through the continuation path. The model's routing choice
-is distinct from the state projection. See
+resolve it through `plan_request`, `delegate_once` or a revised goal on `continue`.
+The Worker receives that run's `runUserRequest` with the selected item and briefing.
+For `continue({})` the request is the latest user message, even a bare “continue”.
+The last explicit goal stays in `runSupervisorState.goal` for Entry's routing view.
+This keeps a previous turn's temporary scope out of the new assignment. See
 [Entry implementation](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts)
 and [Supervisor state](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state.ts).
 
@@ -172,7 +175,9 @@ and [Supervisor state](../../../packages/pet-agent/src/agent/orchestrator/runSup
 
 Root evaluates the watermark on a fresh run before Entry. The
 [retention rules](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts) keep
-recent main messages and call/result records for unfinished plan items.
+recent main messages, the latest dispatch pair for the current run, and
+pairs that may supply files for this run's reply. Results from previous runs
+can enter the summary even while an item remains pending.
 If a historical execution leaves main, the whole run's private Supervisor
 example is retired. Private lanes never enter the summary. Entry routing
 can remain available for audit after its request has been summarized.

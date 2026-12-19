@@ -282,10 +282,9 @@ function recordModel(
 function collectDelegations(state: OrchestratorStateType) {
   return readCapabilityExecutionPairs(state.messages)
     .filter(({ metadata }) => metadata.runId === state.runId)
-    .map(({ call, metadata, record, source }) => ({
+    .map(({ call, metadata, record }) => ({
       toolCallId: call.id,
       runId: metadata.runId,
-      source,
       ...(record.kind === 'executed' ? {
         workItemId: record.execution.workItemId,
         delegationId: record.execution.delegationId,
@@ -460,7 +459,7 @@ export function selectLifecycleCompositionCases(groupInput?: string, requestedCa
   if (!selectedCases.length || requestedCases.some(name => !selectedCases.some(testCase => testCase.id === name || testCase.name === name))) {
     throw new Error('No matching lifecycle composition case for one or more selected cases in this group.');
   }
-  return { selectedCases, group };
+  return { selectedCases, group } as const;
 }
 
 async function main() {

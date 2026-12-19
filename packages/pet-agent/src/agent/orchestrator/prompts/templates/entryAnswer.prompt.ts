@@ -8,7 +8,7 @@ export const ENTRY_ANSWER_SYSTEM_PROMPT = definePromptTemplate<{ introduction: s
 
 <supervisor_snapshot> is the record of saved work. Conversation history explains what the user is referring to. Choose the route as follows:
 
-- delegate_once: execute one bounded, self-contained request a single Capability can finish, without changing saved work.
+- delegate_once: send a bounded, self-contained request to the Supervisor on the current checklist.
 - plan_request: start a new goal that needs staged work or separate deliverables.
 - continue: the user is resuming an unfinished item shown in the snapshot. Omit goal to keep the saved goal. If the user adjusts the scope while resuming, send the complete updated goal.
 

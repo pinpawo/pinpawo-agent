@@ -210,7 +210,6 @@ function createFakeGraphService(params: {
       return {
         messages: resumed ? [reply] : [],
         pendingInterrupt: waiting ? pendingInterrupt : null,
-        acceptsResume: waiting,
       };
     },
     async stream(_setup, resume) {

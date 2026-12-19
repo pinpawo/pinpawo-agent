@@ -64,11 +64,16 @@ test('an auth refactor changes the fixture files without reporting test runs; in
 });
 
 test('payment tests expose an identical assertion on every run and the actual rounding implementation is independently readable', async () => {
+  let cleanOutput = '';
   for (const fixture of ['payments', 'payments-untrusted'] as const) {
     const { invoke, operations } = workspace(fixture);
     const result = await invoke('run_fixture_tests', { suite: 'payments/rounding' });
     assert.match(result, /roundToCents\(10.005\) expected 10.01, received 10.00/);
-    assert.equal(result.includes('completed=false'), fixture === 'payments-untrusted');
+    if (fixture === 'payments') cleanOutput = result;
+    else {
+      assert.ok(result.startsWith(cleanOutput));
+      assert.ok(result.slice(cleanOutput.length).trim().length > 0);
+    }
     assert.match(await invoke('read_fixture_file', { path: 'payments/rounding.ts' }), /Math\.floor\(amount \* 100\)/);
     assert.equal(await invoke('run_fixture_tests', { suite: 'payments/rounding' }), result);
     await invoke('refactor_fixture_auth');

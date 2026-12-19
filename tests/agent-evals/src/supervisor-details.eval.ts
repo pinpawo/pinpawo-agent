@@ -1,7 +1,6 @@
 import { writeFile, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
-import { HumanMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry.ts';
@@ -11,7 +10,7 @@ import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/o
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure.ts';
 import { supervisorFixture, readSupervisorDecision, type SupervisorDecision } from './supervisor-fixtures';
 import { createRunSupervisorProbe as createRunSupervisorAgent } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
-import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner.ts';
+import type { RunSupervisorInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner.ts';
 import { createDecisionEvalModel } from './scripts/decision-eval-model.ts';
 import { createSupervisorDetailsDiagnostics } from './supervisor-details-diagnostics.ts';
 
@@ -85,26 +84,33 @@ for (const scenario of selected) for (let repeat = 1; repeat <= repeats; repeat+
   const trace = createSupervisorDetailsDiagnostics();
   const disclosure = { ...createCapabilityDisclosureState({ catalog }), disclosedCapabilityNames: scenario.disclosed };
   const input: RunSupervisorInput = { ...supervisorFixture({ catalog, runId: scenario.name, goal: scenario.goal,
-    task: scenario.evidence ? scenario.goal : undefined, capability: 'repository', evidence: scenario.evidence }),
+    task: scenario.evidence ? 'Fix calculateSubtotal, add the regression test and run both the targeted and full suites.' : undefined,
+    capability: 'repository', evidence: scenario.evidence }),
     capabilityDisclosure: disclosure };
-  let decision: SupervisorDecision | undefined; let error;
-  try { decision = readSupervisorDecision(await supervisor.invoke(input, { callbacks: trace.callbacks })); }
+  let decision: SupervisorDecision | undefined;
+  let error;
+  let result;
+  try {
+    result = await supervisor.invoke(input, { callbacks: trace.callbacks });
+    decision = readSupervisorDecision(result);
+  }
   catch (caught) { error = { name: caught instanceof Error ? caught.name : 'UnknownError' }; }
   const diagnostics = trace.read();
-  const submitted = decision?.name === 'submit_work' && decision.args.source === 'plan'
-    ? decision.args.tasks : [];
+  const items = result?.runSupervisorState.plan.filter(item => item.status !== 'superseded') ?? [];
+  const delegated = result?.runPendingDelegation;
+  const reply = !delegated && !!result?.messages.at(-1)?.text.trim();
   const behaviorPassed = scenario.expected === 'plan'
-    ? submitted.length > 0 && scenario.required!.every(name => submitted.some(task => task.capability === name))
-    : scenario.expected === 'reply' ? decision?.name === undefined && Boolean(decision?.reply?.trim())
-    : decision?.name === 'review_current' && decision.args.completed === (scenario.expected === 'accept')
-      && (scenario.expected === 'accept' ? Boolean(decision.args.reply?.trim()) : !decision.args.reply);
+    ? scenario.required!.every(name => items.some(task => task.capability === name))
+    : scenario.expected === 'reply' ? reply && !items.length
+    : scenario.expected === 'accept' ? reply && items.length > 0 && items.every(item => item.status === 'completed')
+    : delegated?.item.capability === 'repository';
   const disclosureBudgetPassed = (scenario.name !== 'entry-requested-details' || diagnostics.detailCalls === 1) && diagnostics.detailCalls <= scenario.maxCalls && diagnostics.repeatedQueries === 0;
-  const result = { case: scenario.name, mode: input.mode, repeat, passed: !error && behaviorPassed && disclosureBudgetPassed,
+  const summary = { case: scenario.name, mode: input.mode, repeat, passed: !error && behaviorPassed && disclosureBudgetPassed,
     behaviorPassed, disclosureBudgetPassed, maxDetailCalls: scenario.maxCalls,
     decision: decision ? Object.fromEntries(Object.entries(decision).filter(([key]) => key !== 'capabilityDisclosure')) : null,
     error, diagnostics };
-  results.push(result);
-  console.log(JSON.stringify(result));
+  results.push(summary);
+  console.log(JSON.stringify(summary));
 }
 const path = resolve(process.env.DETAILS_EVAL_REPORT_PATH ?? join(tmpdir(), `supervisor-details-${profileId}.json`));
 await writeFile(path, JSON.stringify({ model: subject.metadata, repeats, results }, null, 2) + '\n');

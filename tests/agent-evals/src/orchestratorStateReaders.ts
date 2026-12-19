@@ -1,6 +1,6 @@
 import type { OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state';
-import { currentSupervisorTask, runSupervisorStateSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
-import { executionsForPlanItem } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { runSupervisorStateSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { readCapabilityCall } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testingExecution';
 
 export type EvalOrchestratorStateSnapshot = Partial<OrchestratorStateType> & Record<string, unknown>;
@@ -25,12 +25,14 @@ export function activeCapabilityFromResult(result: EvalOrchestratorStateSnapshot
 export function readRunDelegationSummaries(result: EvalOrchestratorStateSnapshot) {
   const parsed = runSupervisorStateSchema.safeParse(result.runSupervisorState);
   if (!parsed.success) return [];
-  return parsed.data.plan.flatMap((task) => {
-    const latest = executionsForPlanItem({ messages: result.messages ?? [] }, task.id)
-      .filter(({ metadata }) => metadata.runId === result.runId).at(-1);
-    if (!latest) return [];
+  const tasks = new Map(parsed.data.plan.map(task => [task.id, task]));
+  const executions = readCapabilityExecutions(result.messages ?? []).filter(row => row.metadata.runId === result.runId);
+  const last = new Map(executions.map(row => [row.execution.workItemId, row]));
+  return executions.flatMap(latest => {
+    const task = tasks.get(latest.execution.workItemId);
+    if (!task || last.get(task.id) !== latest) return [];
     const delivery = latest.result?.delivery;
-    return [{ id: latest.execution.delegationId, lane: `capability:${task.capability}` as const, task: task.objective,
+    return [{ id: latest.execution.delegationId, lane: `capability:${latest.execution.capability}` as const, task: latest.execution.task,
       status: task.status === 'completed' ? 'completed' as const : task.status === 'superseded' ? 'superseded' as const
         : latest.result?.status === 'returned' ? 'progress' as const : 'pending' as const,
       resultPreview: delivery?.text ?? null }];
@@ -38,14 +40,15 @@ export function readRunDelegationSummaries(result: EvalOrchestratorStateSnapshot
 }
 export function readTaskActiveDelegation(result: EvalOrchestratorStateSnapshot) {
   const parsed = runSupervisorStateSchema.safeParse(result.runSupervisorState);
-  const task = parsed.success ? currentSupervisorTask(parsed.data) : null;
-  if (!task) return null;
-  const latest = executionsForPlanItem({ messages: result.messages ?? [] }, task.id).at(-1);
+  if (!parsed.success) return null;
+  const pending = new Set(parsed.data.plan.filter(task => task.status === 'pending').map(task => task.id));
+  const latest = readCapabilityExecutions(result.messages ?? [])
+    .filter(row => row.metadata.runId === result.runId && pending.has(row.execution.workItemId)).at(-1);
   if (!latest) return null;
-  return { id: latest.execution.delegationId, lane: `capability:${task.capability}` as const,
-    task: task.objective, contextSummary: latest.execution.briefing, runId: String(latest.metadata.runId),
+  return { id: latest.execution.delegationId, lane: `capability:${latest.execution.capability}` as const,
+    task: latest.execution.task, contextSummary: latest.execution.briefing, runId: String(latest.metadata.runId),
     status: latest.result?.status === 'returned' ? 'awaiting_decision' : 'pending',
-    resultPreview: null, userRequest: parsed.success ? parsed.data.goal ?? '' : '' };
+    resultPreview: null, userRequest: latest.goal };
 }
 export function hasObservedDelegation(result: EvalOrchestratorStateSnapshot): boolean {
   return readRunDelegationSummaries(result).some((task) => task.status === 'progress' || task.status === 'completed');

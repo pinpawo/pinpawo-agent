@@ -13,7 +13,6 @@ import {
 } from '../../autoReview/reviewAuthorizations';
 import type { RunSupervisorState } from './runSupervisor/state';
 import type { CapabilityDisclosureState } from './runSupervisor/capabilityDisclosure';
-import type { SupervisorWork } from './runSupervisor/runner';
 import type { PendingDelegation } from './runSupervisor/protocol';
 
 export type SessionToolAuthorizationState = {
@@ -43,6 +42,11 @@ const orchestratorStateChannels = {
     reducer: (_prev, next) => next,
     default: () => null,
   }),
+  runReviewAnswers: Annotation<string[]>({
+    // An empty update starts a new run. Replaying a prefix keeps its order.
+    reducer: (previous, next) => next.length ? [...new Set([...previous, ...next])] : [],
+    default: () => [],
+  }),
   messages: Annotation<BaseMessage[]>({
     reducer: messagesStateReducer,
     default: () => [],
@@ -50,10 +54,6 @@ const orchestratorStateChannels = {
   runUserRequest: Annotation<UserRequest | null>({
     reducer: (_prev, next) => next,
     default: () => null,
-  }),
-  runEntryWork: Annotation<SupervisorWork>({
-    reducer: (_prev, next) => next,
-    default: () => 'plan',
   }),
   runIterationCount: Annotation<number>({
     reducer: (_prev, next) => next,
@@ -67,12 +67,12 @@ const orchestratorStateChannels = {
     reducer: (_prev, next) => next,
     default: () => '',
   }),
-  sessionToolAuthorizations: Annotation<SessionToolAuthorizationState>({
-    // Replace the complete generation-scoped snapshot atomically so grants
-    // cannot outlive or become detached from the registry generation that owns them.
-    reducer: (_prev, next) => ({
+  sessionToolAuthorizations: Annotation<SessionToolAuthorizationState, SessionToolAuthorizationState & { merge?: boolean }>({
+    // Siblings share a pre-dispatch snapshot. Combine their grants only within
+    // that generation. Explicit replacements must still be able to clear grants.
+    reducer: (prev, next) => ({
       generation: next.generation,
-      records: mergeToolAuthorizations([], next.records),
+      records: mergeToolAuthorizations(next.merge && prev.generation === next.generation ? prev.records : [], next.records),
     }),
     default: () => ({ generation: '', records: [] }),
   }),
@@ -88,8 +88,8 @@ export type OrchestratorRunState = Pick<
   OrchestratorStateType,
   | 'runCapabilityDisclosure'
   | 'runPendingDelegation'
+  | 'runReviewAnswers'
   | 'runUserRequest'
-  | 'runEntryWork'
   | 'runIterationCount'
   | 'runTerminalError'
   | 'runId'
@@ -99,8 +99,8 @@ export function buildRunStateReset(): OrchestratorRunState {
   return {
     runCapabilityDisclosure: null,
     runPendingDelegation: null,
+    runReviewAnswers: [],
     runUserRequest: null,
-    runEntryWork: 'plan',
     runIterationCount: 0,
     runTerminalError: null,
     // This alone owns run identity, including when providers reuse tool call IDs.

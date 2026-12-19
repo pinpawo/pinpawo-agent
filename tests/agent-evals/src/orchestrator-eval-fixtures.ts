@@ -29,7 +29,7 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
     const metadata = { runId: evidenceRunId };
     const briefing = 'Execute the fixture plan item.';
     const request = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
-      id: callId, name: 'delegate_capability', args: { briefing },
+      id: callId, name: 'delegate_capability', args: { item: item.id, briefing },
     }] }), { ...metadata, source: 'supervisor' });
     input.messages.push(request, createCapabilityExecutionMessage({
       callId, goal,
@@ -45,7 +45,7 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
   const completedTasks = Array.isArray(inputs.completed_tasks) ? inputs.completed_tasks : [];
   completed.forEach((text, index) => {
     if (typeof text !== 'string' || !text.trim()) return;
-    const item: SupervisorPlanItem = { id: `fixture-completed:${index}`, capability: 'general',
+    const item: SupervisorPlanItem = { id: `fixture-${plan.length + 1}`, capability: 'general',
       objective: typeof completedTasks[index] === 'string' && completedTasks[index].trim()
         ? completedTasks[index] : userMessage, status: 'completed' };
     plan.push(item);
@@ -55,19 +55,19 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
   const progress = (Array.isArray(inputs.progress_results) ? inputs.progress_results : [])
     .filter((text): text is string => typeof text === 'string' && !!text.trim());
   if (previousRun) {
-    const item: SupervisorPlanItem = { id: 'fixture-retained', capability: lane.slice('capability:'.length),
+    const item: SupervisorPlanItem = { id: `fixture-${plan.length + 1}`, capability: lane.slice('capability:'.length),
       objective: String(inputs.resume_progress_task ?? goal), status: 'pending' };
     plan.push(item);
     const text = inputs.resume_progress_result;
     if (typeof text === 'string' && text.trim()) addEvidence(item, text);
   }
   if (progress.length) {
-    const item: SupervisorPlanItem = { id: 'fixture-progress', capability: 'general',
+    const item: SupervisorPlanItem = { id: `fixture-${plan.length + 1}`, capability: 'general',
       objective: userMessage, status: 'pending' };
     plan.push(item);
     for (const text of progress) addEvidence(item, text);
   }
   return { ...input, runSupervisorState: runSupervisorStateSchema.parse({
-    runId: plan.length ? evidenceRunId : null, goal: plan.length ? goal : null, plan,
+    runId: plan.length ? evidenceRunId : null, goal: plan.length ? goal : null, idPrefix: 'fixture', plan,
   }) };
 }

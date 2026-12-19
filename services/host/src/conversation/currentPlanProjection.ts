@@ -8,10 +8,9 @@ export function projectCurrentPlan(state: unknown): AgentPlan | null {
   if (!Array.isArray(supervisor?.plan)) return null;
   const messages = Array.isArray(root?.messages) ? root.messages : [];
   const executions = readCapabilityExecutions(messages);
-  const pending = readDelegationHandoff({
+  const pendingItem = readDelegationHandoff({
     messages, runId: root?.runId, runPendingDelegation: root?.runPendingDelegation,
-  });
-  const pendingItem = pending?.origin.source === 'plan' ? pending.item : undefined;
+  })?.item;
 
   const items = supervisor.plan.flatMap((value) => {
     const item = asRecord(value);
@@ -22,8 +21,9 @@ export function projectCurrentPlan(state: unknown): AgentPlan | null {
     if (!id || !capability || !task || !['pending', 'completed'].includes(String(status))) return [];
     return [{ id, capability, task,
       status: status === 'completed' ? 'completed' as const
-        : (pendingItem?.id === id && pendingItem.capability === capability)
-          || executions.some(({ execution }) => !execution.independent && execution.workItemId === id && execution.capability === capability)
+        : (pendingItem?.id === id && pendingItem.capability === capability && pendingItem.objective === task)
+          || executions.some(({ execution }) => execution.workItemId === id
+            && execution.capability === capability && execution.task === task)
           ? 'active' as const : 'pending' as const }];
   });
   return items.length ? { items } : null;

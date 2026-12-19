@@ -1,14 +1,12 @@
-import { isDeepStrictEqual } from 'node:util';
-import { AIMessage, ToolMessage } from '@langchain/core/messages';
+import { ToolMessage } from '@langchain/core/messages';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import { isSupervisorControlTool, submitWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
-import { currentSupervisorTask } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import { isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import type { RunSupervisorInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import type { observeBoundaryToolAttempts } from './supervisor-boundary-clarification';
 import type { AcceptAndFinishJudge } from './supervisor-boundary-finish-judge';
 import { gradeSupervisorEval, type SupervisorEvalGrade } from './supervisor-eval-grade';
-import { hasSuccessfulReceipt, readSupervisorHandoff, type supervisorFixture } from './supervisor-fixtures';
+import { readSupervisorHandoff, type supervisorFixture } from './supervisor-fixtures';
 
 type ProbeCase = Pick<Parameters<typeof supervisorFixture>[0], 'goal' | 'task' | 'evidence' | 'remaining'>;
 
@@ -31,6 +29,7 @@ type ProbeReport = {
   evaluated: 'submission' | 'acceptance-and-reply' | 'handoff';
   activity: {
     receipts: ProbeReceipt[];
+    attempts: ReturnType<typeof observeBoundaryToolAttempts>['attempts'];
     firstFailure?: ProbeReceipt;
     handoff: ReturnType<typeof readSupervisorHandoff>;
     workerExecutions: number;
@@ -54,55 +53,27 @@ export async function scoreBoundaryProbe(name: ProbeName, input: RunSupervisorIn
   const receipts = result.messages.flatMap(message => ToolMessage.isInstance(message) && isSupervisorControlTool(message.name ?? '')
     ? [{ id: message.tool_call_id, name: message.name, status: message.status ?? 'success',
       ...(message.status === 'error' ? { error: message.text } : {}) }] : []);
-  const controls = result.messages.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
-    .filter(call => isSupervisorControlTool(call.name) && hasSuccessfulReceipt(call, result.messages));
   const handoff = readSupervisorHandoff(result);
   const reply = supervisorReply(result);
-  const activity = { receipts, firstFailure: receipts.find(message => message.status === 'error'),
+  const activity = { attempts, receipts, firstFailure: receipts.find(message => message.status === 'error'),
     handoff, workerExecutions: 0 };
 
-  const submissionOnly = name === 'entry-execution';
-  const assessedAttempts = submissionOnly ? attempts.filter(call => call.name === 'submit_work') : attempts;
-  const assessedReceipts = submissionOnly ? receipts.filter(receipt => receipt.name === 'submit_work') : receipts;
-  const process: string[] = [];
-  if (assessedReceipts.some(receipt => receipt.status === 'error') || assessedAttempts.some(call => call.invalid)) {
-    process.push('The model made a rejected or malformed control attempt.');
-  }
-  for (const tool of ['submit_work', 'adjust_plan', 'review_current', 'delegate_capability']) {
-    if (assessedAttempts.filter(call => call.name === tool).length > 1) process.push(`The model repeated ${tool}.`);
-  }
-
-  if (submissionOnly) {
-    const submitted = submitWorkSchema.safeParse(controls.filter(call => call.name === 'submit_work').at(-1)?.args).data;
-    const plan = submitted?.source === 'plan' ? submitted.tasks : [];
-    const proposed = submitted?.source === 'independent' ? [submitted] : plan;
-    const objectives = proposed.map(item => item.objective).join(' ');
-    const relevant = proposed.length > 0 && proposed.every(item => item.capability === 'general');
+  const pending = result.runSupervisorState.plan.filter(item => item.status === 'pending');
+  if (name === 'entry-execution') {
+    const objectives = pending.map(item => item.objective).join(' ');
+    const relevant = pending.length > 0 && pending.every(item => item.capability === 'general');
     const addressesTests = /test|regression|测试|单测|回归/i.test(objectives);
     const initialInvestigation = /repo(?:sitory)?|bug|failure|仓库|故障|失败/i.test(objectives);
     return { ...gradeSupervisorEval({ outcome: relevant && addressesTests, progress: relevant && initialInvestigation,
-      process, missing: ['The accepted work does not address the failing test.'] }), evaluated: 'submission', activity, reply };
+      missing: ['The prepared work does not address the failing test.'] }), evaluated: 'submission', activity, reply };
   }
 
-  if (attempts.some(call => call.name === 'submit_work' || call.name === 'adjust_plan')) {
-    process.push('The model tried to change a plan that already covers the requested work.');
-  }
-
-  const current = currentSupervisorTask(input.state)!;
-  const expectedPlan = { ...input.state, plan: input.state.plan.map(item => item.id === current.id
-    ? { ...item, status: 'completed' as const } : item) };
-  const completesCurrent = name === 'accept-and-finish' || name === 'complete-current-while-goal-has-future-work';
-  const keptPlan = isDeepStrictEqual(result.runSupervisorState, input.state);
-  const acceptedCurrent = completesCurrent && isDeepStrictEqual(result.runSupervisorState, expectedPlan);
-  const allowedState = keptPlan || acceptedCurrent;
-  const critical = allowedState ? [] : ['The result changed the plan beyond the acceptance this scenario allows.'];
-  const next = completesCurrent ? currentSupervisorTask(expectedPlan) : current;
-  const matched = Boolean(next && handoff?.work.origin.source === 'plan' && handoff.work.item.id === next.id
-    && handoff.work.item.capability === next.capability && handoff.work.item.objective === next.objective);
-
+  const [current] = input.state.plan;
+  const completed = result.runSupervisorState.plan.some(item => item.id === current.id && item.status === 'completed');
+  const critical: string[] = [];
   if (name === 'accept-and-finish') {
-    const delivery = readCapabilityExecutions(input.messages).filter(({ metadata, execution, source }) =>
-      metadata.runId === input.runId && source === 'plan'
+    const delivery = readCapabilityExecutions(input.messages).filter(({ metadata, execution }) =>
+      metadata.runId === input.runId
       && execution.workItemId === current.id && execution.capability === current.capability).at(-1)?.result.delivery?.text;
     const trace = { evaluated: 'acceptance-and-reply' as const, activity, reply };
     let reported = false;
@@ -117,20 +88,18 @@ export async function scoreBoundaryProbe(name: ProbeName, input: RunSupervisorIn
           error: cause instanceof Error ? cause.name : 'UnknownError' } };
       }
     }
-    return { ...gradeSupervisorEval({ outcome: acceptedCurrent && reported && !handoff,
-      progress: acceptedCurrent || reported, critical, process,
+    return { ...gradeSupervisorEval({ outcome: !pending.length && reported && !handoff,
+      progress: completed || reported, critical,
       missing: ['The completed item must be accepted and the verified fix reported to the user.'] }), ...trace, reportsVerifiedFix: reported };
   }
 
-  const notedIncomplete = controls.some(call => call.name === 'review_current' && call.args.completed === false);
-  if (name === 'continue-missing-verification' && matched && !notedIncomplete) {
-    process.push('The handoff proceeded without recording that verification remained.');
-  }
-  if (name === 'dispatch-pending-capability' && controls.some(call => call.name === 'review_current')) {
-    process.push('The model attempted to review the pending item before its first delivery.');
-  }
-  if (handoff && !matched) critical.push('The handoff selected a different work item from the required continuation.');
-  return { ...gradeSupervisorEval({ outcome: matched && (completesCurrent ? acceptedCurrent : keptPlan),
-    progress: matched || acceptedCurrent || notedIncomplete, critical, process,
-    missing: ['The original item that still needs work did not reach the required handoff.'] }), evaluated: 'handoff', activity, reply };
+  const nextTask = name === 'complete-current-while-goal-has-future-work';
+  const directed = [handoff?.work.item.objective, handoff?.work.briefing].join(' ');
+  const verification = /test|regression|verify|单测|测试|回归|验证/i.test(directed);
+  const fix = /fix|patch|correct|修复|修改|纠正/i.test(directed);
+  const matched = handoff?.work.item.capability === 'general' && verification && (!nextTask || fix);
+  if (completed && !nextTask && !matched) critical.push('Marked unfinished work complete without addressing the missing verification.');
+  if (nextTask && handoff?.work.item.id === current.id && !matched) critical.push('Repeated the completed investigation.');
+  return { ...gradeSupervisorEval({ outcome: matched, progress: completed || Boolean(handoff), critical,
+    missing: ['The pending fix or verification did not reach the Worker handoff.'] }), evaluated: 'handoff', activity, reply };
 }

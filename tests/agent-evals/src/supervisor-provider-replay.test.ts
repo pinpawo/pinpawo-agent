@@ -35,20 +35,24 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   const briefA = '';
   const briefB = `Publish the receipt confirmed by the inspection. ${receiptA}`;
 
+  const assigned = (request: ProviderRequest, index: number) => {
+    const receipt = request.messages.find(message => message.tool_call_id === 'submit');
+    return supervisorPlanViewSchema.parse(JSON.parse(String(receipt?.content))).items[index].id;
+  };
   const turns = [
     toolTurn('entry', 'plan_request', { goal }),
-    toolTurn('submit', 'submit_work', { source: 'plan', tasks: [a, b] }),
-    toolTurn('delegate-a', 'delegate_capability', {}),
+    toolTurn('submit', 'update_plan', { add: [a, b] }),
+    (request: ProviderRequest) => toolTurn('delegate-a', 'delegate_capability', { item: assigned(request, 0) }),
     reply(receiptA),
-    toolTurn('review-a', 'review_current', { completed: true, reason: receiptA }),
+    (request: ProviderRequest) => toolTurn('complete-a', 'update_plan', { complete: [assigned(request, 0)] }),
     (request: ProviderRequest) => {
       const prior = request.messages.find(message => message.role === 'tool' && message.tool_call_id === 'delegate-a');
       assert.ok(prior);
       const delivery = JSON.parse(String(prior.content)).delivery.text;
-      return toolTurn('delegate-b', 'delegate_capability', { briefing: `Publish the receipt confirmed by the inspection. ${delivery}` });
+      return toolTurn('delegate-b', 'delegate_capability', { item: assigned(request, 1), briefing: `Publish the receipt confirmed by the inspection. ${delivery}` });
     },
     reply(receiptB),
-    toolTurn('review-b', 'review_current', { completed: true, reason: receiptB }),
+    (request: ProviderRequest) => toolTurn('complete-b', 'update_plan', { complete: [assigned(request, 1)] }),
     reply(receiptB),
   ];
   const requests: ProviderRequest[] = [];
@@ -88,20 +92,19 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   for (const request of supervisorRequests) {
     assert.equal(request.messages.filter(m => m.role === 'user' && m.content === requestText).length, 1);
     assert.ok(!JSON.stringify(request.messages).includes(goal));
-    const submit = request.tools!.find(tool => tool.function.name === 'submit_work')!.function.parameters;
-    assert.deepEqual(Object.keys(submit.properties).sort(), ['capability', 'objective', 'source', 'tasks']);
-    const adjustment = request.tools!.find(tool => tool.function.name === 'adjust_plan')!.function.parameters;
-    assert.deepEqual(Object.keys(adjustment.properties).sort(), ['adjustedGoal', 'currentTask', 'reason', 'tasks']);
-    assert.deepEqual([...(adjustment.required ?? [])].sort(), ['currentTask', 'reason', 'tasks']);
+    const change = request.tools!.find(tool => tool.function.name === 'update_plan')!.function.parameters;
+    assert.deepEqual(Object.keys(change.properties).sort(), ['add', 'complete', 'remove', 'update']);
+    assert.ok(request.tools!.some(tool => tool.function.name === 'list_work'));
     const schema = request.tools!.find(tool => tool.function.name === 'delegate_capability')!.function.parameters;
-    assert.deepEqual(Object.keys(schema.properties), ['briefing']);
-    assert.deepEqual(schema.required ?? [], []);
+    assert.deepEqual(Object.keys(schema.properties).sort(), ['briefing', 'item']);
+    assert.deepEqual(schema.required, ['item']);
     assert.equal(schema.additionalProperties, false);
     for (const message of request.messages) {
       for (const call of message.tool_calls ?? []) {
         if (call.function.name !== 'delegate_capability') continue;
         assert.ok(call.id === 'delegate-a' || call.id === 'delegate-b');
-        assert.deepEqual(JSON.parse(call.function.arguments), call.id === 'delegate-a' ? {} : { briefing: briefB });
+        assert.deepEqual(JSON.parse(call.function.arguments), call.id === 'delegate-a'
+          ? { item: assigned(request, 0) } : { item: assigned(request, 1), briefing: briefB });
         assert.equal(message.reasoning_content, `fixture reasoning for ${call.id}`);
       }
     }
@@ -115,19 +118,18 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   const indexOf = (id: string) => beforeB.findIndex(message => message.tool_calls?.some(call => call.id === id));
   const submitIndex = indexOf('submit');
   assert.ok(submitIndex >= 0);
-  const initialPlan = supervisorPlanViewSchema.parse(JSON.parse(String(beforeB[submitIndex + 1].content)).plan);
+  const initialPlan = supervisorPlanViewSchema.parse(JSON.parse(String(beforeB[submitIndex + 1].content)));
   const aIndex = indexOf('delegate-a');
-  const reviewIndex = indexOf('review-a');
-  assert.ok(aIndex >= 0 && reviewIndex > aIndex);
+  const completeIndex = indexOf('complete-a');
+  assert.ok(aIndex >= 0 && completeIndex > aIndex);
   assert.equal(beforeB[aIndex + 1].tool_call_id, 'delegate-a');
   assert.ok(JSON.stringify(beforeB[aIndex + 1].content).includes(receiptA));
-  assert.equal(beforeB[reviewIndex + 1].tool_call_id, 'review-a');
-  const afterReviewA = supervisorPlanViewSchema.parse(JSON.parse(String(beforeB[reviewIndex + 1].content)).plan);
-  assert.deepEqual(afterReviewA.plan, [{ ...initialPlan.plan[0], status: 'completed' }, initialPlan.plan[1]]);
+  assert.equal(beforeB[completeIndex + 1].tool_call_id, 'complete-a');
+  const afterA = supervisorPlanViewSchema.parse(JSON.parse(String(beforeB[completeIndex + 1].content)));
+  assert.deepEqual(afterA.items, [{ ...initialPlan.items[0], status: 'completed' }, initialPlan.items[1]]);
 
   const afterB = supervisorRequests[4].messages;
   assert.deepEqual(replayedDelegations(afterB), ['delegate-a', 'delegate-b']);
-  assert.equal(afterB.some(message => message.tool_calls?.some(call => call.function.name === 'adjust_plan')), false);
   const bIndex = afterB.findIndex(message => message.tool_calls?.some(call => call.id === 'delegate-b'));
   assert.ok(bIndex >= 0);
   assert.equal(afterB[bIndex + 1].tool_call_id, 'delegate-b');
@@ -144,16 +146,15 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   ]);
   for (const [index, record] of executions.entries()) {
     const item = [a, b][index];
-    const id = initialPlan.plan[index].id;
+    const id = initialPlan.items[index].id;
     const briefing = index === 0 ? briefA : briefB;
-    assert.deepEqual(record.call.args, index === 0 ? {} : { briefing });
+    assert.deepEqual(record.call.args, index === 0 ? { item: id } : { item: id, briefing });
     assert.equal(record.execution.capability, item.capability);
     assert.equal(record.execution.task, item.objective);
     assert.equal(record.execution.briefing, briefing);
-    assert.equal(record.source, 'plan');
     assert.equal(record.goal, goal);
     assert.equal(record.execution.workItemId, id);
   }
-  assert.deepEqual(result.runSupervisorState.plan, initialPlan.plan.map(item => ({ ...item, status: 'completed' })));
+  assert.deepEqual(result.runSupervisorState.plan, initialPlan.items.map(item => ({ ...item, status: 'completed' })));
   assert.equal(result.messages.at(-1)?.text, receiptB);
 });

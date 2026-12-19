@@ -64,7 +64,6 @@ import {
   INTERRUPT_PARTIAL,
   REVIEW_APPROVE_MESSAGE,
   REVIEW_APPROVED_REPLY,
-  REVIEW_REJECTED_REPLY,
   REVIEW_CANCEL_MESSAGE,
   REVIEW_CONTINUE_GUIDANCE,
   REVIEW_SPEC,
@@ -506,11 +505,7 @@ test('production host handlers drive the v2 host vertical slice', async () => {
       ok: true,
     });
     await waitFor(() => snapshotRequestCount === 6 && controller.getState().session.activeRun === null);
-    assert.deepEqual(graphFixture.reviewResumes()[1], {
-      'review-interrupt-cancel': {
-        action: 'interrupt_run',
-      },
-    });
+    assert.deepEqual(graphFixture.cancelledReviews(), [cancellationInterrupt.interruptId]);
     assert.equal(controller.getState().session.pendingInterrupt, null);
     assert.deepEqual(controller.submitChat(REVIEW_CONTINUE_GUIDANCE), {
       ok: true, requestId: 'chat-review-continue',
@@ -518,10 +513,10 @@ test('production host handlers drive the v2 host vertical slice', async () => {
     await waitFor(() => snapshotRequestCount === 7
       && controller.getState().session.activeRun === null
       && observedSessions.some(session => hasCompletedRequestMessage(session, 'chat-review-continue', ASSISTANT_MESSAGE)));
-    assert.equal(graphFixture.reviewResumes().length, 2);
+    assert.equal(graphFixture.reviewResumes().length, 1);
     const cancelledOutput = committedRows.join('\n');
     assertOrdered(cancelledOutput.slice(approvedOutput.length), [
-      REVIEW_CANCEL_MESSAGE, REVIEW_REJECTED_REPLY, REVIEW_CONTINUE_GUIDANCE, 'The host transport is aligned.',
+      REVIEW_CANCEL_MESSAGE, 'interrupted', REVIEW_CONTINUE_GUIDANCE, 'The host transport is aligned.',
     ]);
 
     assert.deepEqual(controller.submitChat(ERROR_MESSAGE), {

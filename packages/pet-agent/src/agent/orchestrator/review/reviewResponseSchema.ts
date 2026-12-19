@@ -11,7 +11,7 @@ export const humanReviewBatchResponseSchema = z.object({
 }).strict();
 
 export const humanReviewCancelResumeSchema = z.object({
-  action: z.enum(['cancel', 'interrupt_run']),
+  action: z.literal('cancel'),
 }).strict();
 
 export type HumanReviewCancelResume = z.infer<typeof humanReviewCancelResumeSchema>;

@@ -17,7 +17,6 @@ const incomplete: Parameters<ClosureTextJudge>[0] = {
   ...input,
   reviewEvidence: {
     kind: 'missing-paths-and-excerpts',
-    reason: 'Verify the conclusion using the paths and exact script excerpts.',
     retry: {
       objective: 'Review repository script coverage.',
       briefing: 'Preserve the existing findings and retrieve only the missing paths and excerpts.',

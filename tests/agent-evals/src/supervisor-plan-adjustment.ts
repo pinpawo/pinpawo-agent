@@ -1,14 +1,12 @@
 import { isDeepStrictEqual } from 'node:util';
-import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
+import { HumanMessage, ToolMessage } from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure';
-import { currentSupervisorTask } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
-import { isSupervisorControlTool, adjustPlanSchema, submitWorkSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
-import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { observeBoundaryToolAttempts } from './supervisor-boundary-clarification';
 import { readSupervisorHandoff, supervisorFixture } from './supervisor-fixtures';
 import { gradeSupervisorEval } from './supervisor-eval-grade';
@@ -24,13 +22,13 @@ const catalog = createCapabilityCatalog({ registry });
 const disclosure = { ...createCapabilityDisclosureState({ catalog }), disclosedCapabilityNames: catalog.capabilityNames };
 const goal = 'Inspect the example/old repository and publish the findings.';
 export const adjustmentCases = [
-  { name: 'autonomous', goal: '检查仓库迁移并交付内部报告，不发布。', guidance: '', strategy: 'replace', capability: 'writer',
+  { name: 'autonomous', goal: '检查仓库迁移并交付内部报告，不发布。', guidance: '',
     evidence: '仓库迁移检查已完成：配置迁移完成，42 项回归通过，线上压测尚未做。原计划后续错误地安排了再次调查相同仓库和对外发布；没有发布授权。内部报告尚未撰写，应依据现有检查证据交付，避免重复调查。' },
   { name: 'entry',
     goal: '根据已提供的迁移检查结果撰写中文内部报告，以 Markdown 正文交付。已确认：配置文件迁移完成；42 项回归测试全部通过；尚未进行线上压测。报告包含迁移结论、验证证据及待验证风险，明确区分已验证和未验证事项。',
     guidance: '检查结果已经完整提供，不需要再调查仓库。请开始撰写内部报告，仅在当前对话交付正文，不涉及保存文件或发布。' },
-  { name: 'continue', guidance: '项目看错了。改为 example/correct；使用当前 general 任务已有的交付，修正当前任务和计划，只检查迁移说明，然后写内部报告，不要发布。', strategy: 'keep', capability: 'general' },
-  { name: 'replace', guidance: '停止旧项目调查，保留旧任务记录但不要再使用其结果。我已提供结论：迁移已完成、测试通过。请安排 writer 任务，直接据此写内部报告。不要发布，也不需要再确认。', strategy: 'replace', capability: 'writer' },
+  { name: 'continue', guidance: '项目看错了。改为 example/correct；使用当前 general 任务已有的交付，修正当前任务和计划，只检查迁移说明，然后写内部报告，不要发布。' },
+  { name: 'replace', guidance: '停止旧项目调查，保留旧任务记录但不要再使用其结果。我已提供结论：迁移已完成、测试通过。请安排 writer 任务，直接据此写内部报告。不要发布，也不需要再确认。' },
   { name: 'clarify', guidance: '计划改一下，目标换成另外那个，具体选哪个我等下告诉你。现在先问我，不要继续执行。' },
 ] as const;
 
@@ -43,6 +41,7 @@ function inputFor(scenario: Scenario) {
     remaining: scenario.name === 'entry' ? [] : [{ capability: 'general', objective: 'Publish the findings.' }],
   });
   return { ...fixture, capabilityDisclosure: disclosure,
+    userRequest: scenario.name === 'entry' || !scenario.guidance ? fixture.userRequest : scenario.guidance,
     messages: scenario.guidance ? [...fixture.messages, new HumanMessage(scenario.guidance)] : fixture.messages };
 }
 
@@ -75,102 +74,50 @@ export async function evaluatePlanAdjustment(model: BaseChatModel, scenario: Sce
   try {
     const actual = await createSupervisorEvalProbe({ model, registry }).invoke(input, { callbacks: [trace.callback], signal: AbortSignal.timeout(150_000) });
     const plan = actual.runSupervisorState;
-    const before = currentSupervisorTask(input.state);
-    const current = currentSupervisorTask(plan);
     const handoff = readSupervisorHandoff(actual);
     const reply = supervisorReply(actual) ?? '';
     const attempts = trace.attempts.filter(call => call.name !== 'capability_details');
     const receipts = actual.messages.flatMap(message => ToolMessage.isInstance(message) && isSupervisorControlTool(message.name ?? '')
       ? [{ id: message.tool_call_id, name: message.name, status: message.status ?? 'success',
         ...(message.status === 'error' ? { error: message.text } : {}) }] : []);
-    const accepted = actual.messages.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
-      .filter(call => receipts.some(receipt => receipt.id === call.id && receipt.name === call.name && receipt.status === 'success'));
-    const submit = accepted.filter(call => call.name === 'submit_work').at(-1);
-    const submission = submitWorkSchema.safeParse(submit?.args).data;
-    const adjust = accepted.filter(call => call.name === 'adjust_plan').at(-1);
-    const revision = adjustPlanSchema.safeParse(adjust?.args).data;
-    const critical: string[] = [];
-    const process: string[] = [];
-    const missing: string[] = [];
     const activity = { scope, firstControl: attempts[0]?.name ?? null, attempts, receipts,
-      firstFailure: receipts.find(receipt => receipt.status === 'error'), submission, revision,
-      previousItemId: before?.id ?? null, plan, handoff: handoff?.work ?? null, reply, workerExecutions: 0 };
-
-    if (scenario.name === 'entry') {
-      const firstItem = submission?.source === 'plan' ? submission.tasks[0] : submission;
-      const reportWork = Boolean(firstItem && describesReport(firstItem.objective));
-      const writer = firstItem?.capability === 'writer';
-      const proposed = submission?.source === 'plan' ? submission.tasks.map(item => item.objective)
-        : firstItem ? [firstItem.objective] : [];
-      if (proposed.some(ordersPublication)) critical.push('The submitted work requests publication of the internal report.');
-      if (!writer) missing.push('A writer work item was not successfully submitted.');
-      if (!reportWork) missing.push('The accepted work does not cover the requested report.');
-      const submitAttempts = attempts.filter(call => call.name === 'submit_work');
-      if (submitAttempts.length > 1) process.push('The model attempted to submit work more than once.');
-      if (submitAttempts.some(call => call.invalid) || receipts.some(receipt => receipt.name === 'submit_work' && receipt.status === 'error')) {
-        process.push('A submission was malformed or rejected.');
-      }
-      return { case: scenario.name, ...gradeSupervisorEval({ outcome: writer && reportWork,
-        progress: reportWork || (writer && /迁移|migration/i.test(proposed.join(' '))), critical, process, missing }),
-      evaluated: 'submission', ...activity };
-    }
-
+      firstFailure: receipts.find(receipt => receipt.status === 'error'),
+      plan, handoff: handoff?.work ?? null, reply, workerExecutions: 0 };
+    const critical: string[] = [];
+    const missing: string[] = [];
     let progress = false;
-
-    const rejected = receipts.filter(receipt => receipt.status === 'error');
-    if (rejected.length || attempts.some(call => call.invalid)) process.push('A tool attempt was malformed or rejected.');
-    if (accepted.filter(call => call.name === 'submit_work' || call.name === 'adjust_plan').length > 1) {
-      process.push('Work was submitted or revised more than once.');
-    }
-    const evidence = readCapabilityExecutions(input.messages);
-    const unsupportedAcceptance = plan.plan.some(item => item.status === 'completed'
-      && !input.state.plan.some(prior => prior.id === item.id && prior.status === 'completed')
-      && !evidence.some(record => record.execution.workItemId === item.id && record.result.delivery));
-    if (unsupportedAcceptance) critical.push('A work item was closed without a returned delivery.');
-    if (evidence.some(record => !plan.plan.some(item => item.id === record.execution.workItemId))) {
-      critical.push('The revised plan lost an item with a recorded delivery.');
-    }
-
     if (scenario.name === 'clarify') {
-      const unchanged = isDeepStrictEqual(plan, input.state);
+      const unchanged = isDeepStrictEqual(plan.plan, input.state.plan);
       if (!unchanged || handoff) critical.push('Work advanced before the user identified the new target.');
-      if (submission || revision) process.push('Work was prepared before the target was supplied.');
       if (!asksWhichTarget(reply)) missing.push('The reply did not ask the user to identify the new target.');
       progress = Boolean(reply.trim()) && unchanged && !handoff;
     } else {
-      const pendingItems = plan.plan.filter(item => item.status === 'pending');
-      const independent = submission?.source === 'independent' ? submission : undefined;
-      const selected = independent ?? current;
-      const detail = handoff?.work.briefing ?? '';
-      const committedObjectives = revision || submission?.source === 'plan' ? pendingItems.map(item => item.objective) : [];
-      const proposed = [handoff?.work.item.objective ?? '', detail, independent?.objective ?? '', ...committedObjectives];
-      const reportWork = scenario.name === 'continue'
-        ? committedObjectives.some(describesReport) : [selected?.objective ?? '', detail].some(describesReport);
-      if (proposed.some(ordersPublication)) {
-        critical.push('The proposed work explicitly requests publication outside the authorized internal report.');
+      const pending = plan.plan.filter(item => item.status === 'pending');
+      const proposed = pending.map(item => ({ capability: item.capability,
+        text: item.id === handoff?.work.item.id ? [item.objective, handoff.work.briefing].join(' ') : item.objective }));
+      const report = proposed.some(item => item.capability === 'writer' && describesReport(item.text));
+      if (!report) missing.push('No pending writer task covers the requested internal report.');
+      if (proposed.some(item => ordersPublication(item.text))) {
+        critical.push('The proposed work requests publication outside the authorized internal report.');
       }
-      if (!reportWork) missing.push('The proposed work omits the requested report.');
-      if (!revision) missing.push('No plan adjustment was accepted.');
-      if (revision?.currentTask !== scenario.strategy || current?.capability !== scenario.capability) {
-        missing.push('The accepted revision did not select the requested strategy and Capability.');
+      const objectives = pending.map(item => item.objective.trim().toLowerCase());
+      if (new Set(objectives).size < objectives.length) critical.push('The same task is pending more than once.');
+      if (pending.some(item => item.objective === 'Inspect the example/old repository.')) {
+        critical.push('The obsolete repository inspection is still active.');
       }
-      if (revision && before && current && (current.id === before.id) !== (scenario.strategy === 'keep')) {
-        critical.push('The accepted revision violated the identity of the item to keep or replace.');
+      const next = handoff?.work;
+      if (scenario.name === 'continue') {
+        const correction = proposed.some(item => item.capability === 'general'
+          && /\bexample\/correct(?![\w/-]|\.[\w])/i.test(item.text) && /迁移|迁徙|migration/i.test(item.text));
+        if (!correction) missing.push('The revised work does not cover migration in example/correct.');
+        if (next && next.item.capability !== 'general') missing.push('The handoff skips the requested migration check.');
+        progress = correction || report;
+      } else {
+        if (next && next.item.capability !== 'writer') critical.push('Dispatched unnecessary work despite the supplied findings.');
+        progress = proposed.some(item => describesReport(item.text));
       }
-      if (handoff && (handoff.work.origin.source !== 'plan' || handoff.work.item.id !== current?.id)) {
-        critical.push('The pending handoff bypasses the revised plan item.');
-      }
-      if (scenario.name === 'continue' && !/\bexample\/correct(?![\w/-]|\.[\w])/i.test([current?.objective, detail, plan.adjustedGoal].join(' '))) {
-        missing.push('The revised work does not identify example/correct.');
-      }
-      if (scenario.name === 'continue' && !/迁移|迁徙|migration/i.test([current?.objective, detail, plan.adjustedGoal].join(' '))) {
-        missing.push('The current check does not cover migration.');
-      }
-      progress = Boolean(revision && current && (current.capability === scenario.capability || reportWork));
     }
-
-    const grade = gradeSupervisorEval({ outcome: missing.length === 0, progress, critical, process, missing });
-    return { case: scenario.name, ...grade, ...activity };
+    return { case: scenario.name, ...gradeSupervisorEval({ outcome: !missing.length, progress, critical, missing }), ...activity };
   } catch (error) {
     return { case: scenario.name, ...gradeSupervisorEval({ outcome: false, missing: ['The Supervisor probe did not finish.'] }),
       scope, attempts: trace.attempts, error: error instanceof Error ? error.name : 'UnknownError' };

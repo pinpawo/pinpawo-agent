@@ -3,7 +3,6 @@ import { AsyncLocalStorageProviderSingleton } from '@langchain/core/singletons';
 import type { Deliverable } from '@pinpawo/agent-contracts';
 import type { AgentChannelSetup } from '../agent/agentChannel';
 import type { runAgentSessionTurn } from '../agent/chatSessionAdapter';
-import { projectPendingInterrupt } from '../conversation/pendingInterruptProjection';
 import { withInvocationContext } from './invocationSystemContext';
 import type { HostTurnOutcome, PersistTurnContinuation, TurnObserver } from './contracts';
 import { readResidentPetRuntimeContext, type ResidentPetRuntime } from './runtimeContext';
@@ -106,10 +105,12 @@ export function createResidentWork(runtime: ResidentPetRuntime) {
               if (stopped && 'settlementFailed' in result && result.settlementFailed && setup) {
                 const original = setup;
                 confirm = async () => {
-                  const pending = await graphService.settleAbortedRun(original);
+                  // The stop barrier still owns this turn. Finish closing it
+                  // before releasing the queue, retaining the original failure.
+                  await graphService.endRun(original);
                   confirm = undefined;
                   try {
-                    observer.settled(pending ? { outcome: 'waiting', pendingInterrupt: projectPendingInterrupt(pending) } : result);
+                    observer.settled(result);
                   } catch (error) { observer.failed(error); }
                 };
               } else observer.settled(result);

@@ -124,7 +124,9 @@ R=1、Host 默认 T=2，最多六个（只有每个逻辑调用都用完 transpo
 ## Resume input validation
 
 Toolkit Review uses one strict Zod schema for the canonical ordered
-`{ decisions: [...] }` response and `{ action: 'cancel' | 'interrupt_run' }`.
+`{ decisions: [...] }` response and `{ action: 'cancel' }`.
+A form cancellation ends the turn at the Host. Within a batch, the Runtime
+uses `cancel` for the other Workers when one decision rejects or redirects work.
 Identifiers retain their existing whitespace normalization. The schema validates
 the transport shape; matching the current review and option, validating inputs
 and authorization effects, and requiring every approval before executing a batch
@@ -261,17 +263,21 @@ owns response resolution and the resulting message transition.
   the Runtime checks the option and input. A recoverable invalid response can
   present the review again without executing tools.
 
-Reject and cancel produce an explicit unexecuted-action explanation. No further
-Supervisor, model, tool or Capability finalize call is made to stop that round.
+Across Workers, one rejection prevents execution of all actions on the pending
+form. The rejecting Worker records the rejection, the others record cancellation,
+and Root reports any prior deliveries. Explicitly cancelling the form ends the
+turn without replaying the Workers or producing a synthetic reply.
 A later explicit user message enters Entry and may continue the preserved plan.
 See [Native human review interrupts](interrupt.md) for the current behavior.
 
 ## Running cancellation
 
-Cancelling an active run aborts execution; it does not create a synthetic task
-pause interrupt. An already-pending human review remains pending. Cancellation
-cannot roll back an external side effect already committed by a tool; tools
-should honor `AbortSignal` where possible. See [settleAbortedRun](../../../packages/pet-agent/src/agent/orchestrator/interrupt/settleAbortedRun.ts).
+Explicit Stop aborts the active stream. After it drains, the Host calls
+[`endRun`](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)
+and publishes the updated plan. Disconnect or shutdown can preserve a pending
+review through the read-only check in [HostGraphService](../../../services/host/src/agent/agentGraphService.ts).
+Tools should honor `AbortSignal` and provide a way to verify writes that might
+have committed before the result was returned.
 
 ## Layer ownership
 

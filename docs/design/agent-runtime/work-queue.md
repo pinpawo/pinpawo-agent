@@ -1,12 +1,12 @@
-# WorkQueue 独立原型
+# Supervisor 的当前工作清单
 
-**设计草案。** WorkQueue 管理当前工作的清单。它只在独立原型与对照评测中使用。生产运行图仍使用 [Supervisor 双队列](supervisor-dual-queue.md)。
+**设计草案，已接入运行图，待评审。** 同一会话以主消息承载上下文，Supervisor 用一份 WorkQueue 跟进当前工作。Entry 的路由描述用户这次需要做什么。委派次数、执行顺序、何时登记完成均由模型结合上下文判断。详见 [Root 交接与恢复](run-scoped-supervisor-session.md)。
 
 ## 三个工具共用一份清单
 
 [WorkQueue](../../../packages/pet-agent/src/agent/workQueue/queue.ts) 按创建顺序保存工作项。通过 `createWorkQueue(idPrefix)` 创建清单，调用 `queue.apply(change)` 修改它。`idPrefix` 只用于生成和校验工作项 ID。队列不读取消息或执行证据，核心模块不依赖 LangChain。
 
-[工具适配器](../../../packages/pet-agent/src/agent/workQueue/tools.ts) 中的 `createWorkQueueTools(queue, delegate)` 按[工具对照实验](../../../tests/agent-evals/src/work-queue.md)的 B 组设计，返回三个 LangChain 工具。
+[工具适配器](../../../packages/pet-agent/src/agent/workQueue/tools.ts) 中的 `createWorkQueueTools(queue, delegate, capabilityNames)` 按[工具对照实验](../../../tests/agent-evals/src/work-queue.md)的 B 组设计，返回三个 LangChain 工具。
 
 | 返回字段 | 模型可调用的工具 | 队列操作 |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ update_plan({
 - `dispatch` 的回调尚未结束时，同一实例保护目标项，避免其被改写、移除或提前勾选。回调结束后解除保护。
 - `snapshot()` 导出可序列化的 ID 前缀和有序清单。调用方用 `createWorkQueue(snapshot)` 恢复，负责选用最新快照并协调写入。快照不包含回执、在途委派和执行锁。
 
-## 验证与下一阶段
+## 生产接入与验证
 
 在仓库根目录运行独立的[队列测试](../../../packages/pet-agent/src/agent/workQueue/queue.test.ts)和[工具测试](../../../packages/pet-agent/src/agent/workQueue/tools.test.ts)。
 
@@ -56,6 +56,8 @@ update_plan({
 node --import tsx/esm --test packages/pet-agent/src/agent/workQueue/*.test.ts
 ```
 
-按 [#1172 修订方案](https://github.com/pinpawo/pinpawo-agent/issues/1172)，同一会话通过主消息共享执行结果，清单只跟进当前工作。用户补充要求或修改目标时，Supervisor 可以复用已有结果、更新待办。切换到新工作时，保留、修改或移除旧项由调用方判断，无需维护多份可恢复计划。
+[最初的接入方案](https://github.com/pinpawo/pinpawo-agent/issues/1172)曾考虑为不同目标保存多份计划。后续讨论确定，同一会话通过主消息共享执行结果，清单只跟进当前工作。用户补充要求或修改目标时，Supervisor 可以复用已有结果、更新待办。切换到新工作时，保留、修改或移除旧项由调用方判断，无需维护多份可恢复计划。
 
-[#1173](https://github.com/pinpawo/pinpawo-agent/pull/1173) 使用真实 Root 图验证当前工作连续性、压缩和同批调用。生产的权限、能力目录、审批、持久化和附件归属继续由业务层负责。
+[Supervisor](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts) 从 Root 快照恢复队列，通过同一套工具读写当前工作。模型请求末尾展示最新清单，包含稳定的 ID 和状态。已知 ID 时可以直接派工。工具回执和临时视图都不追加旧的整体目标。
+
+[Root 对照评测](../../../tests/agent-evals/src/queue-root.md)基于实际执行和回复核对跨轮继续、压缩与目标变更。生产中的能力目录、审批、持久化和附件归属由运行图处理。

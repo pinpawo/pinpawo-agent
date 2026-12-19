@@ -29,10 +29,10 @@ function reviewSpec(id: string): ReviewSpec {
   };
 }
 
-test('human review cancellation accepts the canonical action and migration alias', () => {
+test('human review cancellation accepts only the canonical action', () => {
   assert.equal(isHumanReviewCancelResume({ action: 'cancel' }), true);
-  assert.equal(isHumanReviewCancelResume({ action: 'interrupt_run' }), true);
-  assert.equal(isHumanReviewCancelResume({ action: 'interrupt_run', decisions: [] }), false);
+  assert.equal(isHumanReviewCancelResume({ action: 'interrupt_run' }), false);
+  assert.equal(isHumanReviewCancelResume({ action: 'cancel', decisions: [] }), false);
   assert.equal(isHumanReviewCancelResume({ action: 'reject' }), false);
   assert.equal(isHumanReviewCancelResume(null), false);
 });

@@ -71,7 +71,7 @@ async function verifyNamespace(t: TestContext, host: 'Chat' | 'TUI') {
   const currentSaver = new FileSaver(host === 'Chat' ? runtimeConfig.checkpointPath : runtimeConfig.tuiCheckpointPath);
   assert.equal(await currentSaver.getTuple({ configurable: { thread_id: priorSession.threadId } }), undefined);
   const item = { id: 'current-item', capability: 'general', objective: 'Prepare a report.' };
-  const args = { briefing: 'Prepare the current report.' };
+  const args = { item: item.id, briefing: 'Prepare the current report.' };
   await writeMessages(currentSaver, current.threadId, [
     new HumanMessage('Current request.'),
     setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{ id: 'v7-call', name: 'delegate_capability', args }] }), { ...metadata, source: 'supervisor' }),

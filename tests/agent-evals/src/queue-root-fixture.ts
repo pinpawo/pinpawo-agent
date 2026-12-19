@@ -3,6 +3,7 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { z } from 'zod';
+import { visibleItems } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
 import { buildReviewSpec } from '../../../packages/pet-agent/src/types/reviewSpec';
@@ -60,14 +61,24 @@ export function compactionHistory() {
   return history;
 }
 
+// Scripted decisions use the real IDs visible to the model. These fixtures
+// have at most one pending item per issuer. The online model is never rewritten.
+type Pending = Record<string, string>;
+export type Step = AIMessage | ((ids: Pending) => AIMessage);
+export const dispatch = (desk: string) => (ids: Pending) => call('delegate_capability', { item: ids[desk] });
+export const complete = (...desks: string[]) => (ids: Pending) => call('update_plan', { complete: desks.map(d => ids[d]) });
+
 export class Script extends BaseChatModel {
   readonly inputs: BaseMessage[][] = [];
-  constructor(private readonly replies: AIMessage[]) { super({}); }
+  constructor(private readonly replies: Step[]) { super({}); }
   _llmType() { return 'queue-root-script'; }
   bindTools() { return this; }
   async _generate(messages: BaseMessage[]) {
     this.inputs.push(messages);
-    const message = this.replies.shift();
+    const step = this.replies.shift();
+    const message = typeof step === 'function'
+      ? step(Object.fromEntries(visibleItems(messages).filter(i => i.status === 'pending').map(i => [i.capability, i.id])))
+      : step;
     if (!message) throw new Error('Unexpected scripted model invocation');
     return { generations: [{ message, text: message.text }] };
   }

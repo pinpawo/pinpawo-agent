@@ -1,10 +1,10 @@
 import { tool, type ToolRuntime } from '@langchain/core/tools';
-import { Command, getConfig, isGraphBubbleUp, task } from '@langchain/langgraph';
+import { Command, END, getConfig, isGraphBubbleUp, task } from '@langchain/langgraph';
 import { createHash } from 'node:crypto';
-import { buildReviewStopMessage } from '../interrupt/reviewStop';
+import { buildDelegationStop } from '../interrupt/reviewStop';
 import { delegateCapabilitySchema, type CapabilityExecutionInput } from '../runSupervisor/protocol';
 import { identity } from '../runSupervisor/controlContext';
-import type { OrchestratorStateType } from '../state';
+import { parallelReturn, type CapabilityTask } from './parallelDelegations';
 import { createCapabilityExecutor, type CapabilityExecutionOptions } from '../capabilityExecution';
 import { getInvokeOptions, getInvokeRegistry } from './config';
 import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME } from '../executionMessages';
@@ -21,7 +21,7 @@ const selectWorkerTask = task('selectWorkerTask', async (scope: string) =>
 /** Root executes the work already selected by Supervisor. */
 export function createExecuteSelectedWorkTool(options: CapabilityExecutionOptions) {
   const executeCapability = createCapabilityExecutor(options);
-  return tool(async (_args, runtime: ToolRuntime<OrchestratorStateType, Record<string, unknown>>) => {
+  return tool(async (_args, runtime: ToolRuntime<CapabilityTask, Record<string, unknown>>) => {
     const state = runtime.state;
     const work = runtime.toolCallId ? readDelegationHandoff(state, runtime.toolCallId) : null;
     if (!work) {
@@ -33,7 +33,6 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     const catalog = createCapabilityCatalog({ registry, allowedCapabilityNames: invokeOptions.allowedCapabilityNames });
     const input: CapabilityExecutionInput = {
       workItemId: work.item.id,
-      ...(work.origin.source === 'independent' ? { independent: true } : {}),
       delegationId: identity('delegation', state.runId, runtime.toolCallId),
       capability: work.item.capability,
       task: work.item.objective,
@@ -41,7 +40,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     };
     const compiledCapability = registry.capabilities.find(({ capability }) => capability.name === input.capability);
     if (!compiledCapability || !catalog.capabilityNames.includes(input.capability)) {
-      throw new CapabilityUnavailableError(work.item.id, work.origin, work.goal);
+      throw new CapabilityUnavailableError(work.item.id, work.goal);
     }
     const { workdir } = getAgentRuntimeContext(runtime.config);
     const name = await selectWorkerTask(JSON.stringify([
@@ -89,13 +88,14 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
         ...(execution.initialInputTokens !== undefined
           ? { capabilityInitialInputTokens: execution.initialInputTokens } : {}) },
     });
-    return new Command({ update: {
+    const sessionToolAuthorizations = { generation: registry.authorizationGeneration, records: execution.toolAuthorizations };
+    if (state.parallel) return parallelReturn(state, result, runtime.config, sessionToolAuthorizations);
+    const stop = execution.reviewDecision ? buildDelegationStop(state, [...state.messages, result]) : null;
+    return new Command({ goto: stop ? END : 'delegationBoundary', update: {
       runPendingDelegation: null,
-      messages: [result, ...(execution.reviewDecision ? [buildReviewStopMessage(execution.reviewDecision, {
-        runId: state.runId,
-      })] : [])],
+      messages: [result, ...(stop ? [stop] : [])],
       runIterationCount: state.runIterationCount + 1,
-      sessionToolAuthorizations: { generation: registry.authorizationGeneration, records: execution.toolAuthorizations },
+      sessionToolAuthorizations,
     } });
   }, {
     name: DELEGATE_CAPABILITY_TOOL_NAME,

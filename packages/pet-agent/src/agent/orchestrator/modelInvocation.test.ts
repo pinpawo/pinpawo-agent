@@ -69,7 +69,7 @@ test('direct invocation keeps system ownership separate and projects Agent messa
   assert.equal(invoked[0], systemMessage);
   const request = invoked.find(message => AIMessage.isInstance(message) && message.tool_calls?.[0]?.id === accepted.tool_call_id);
   assert.ok(AIMessage.isInstance(request));
-  assert.deepEqual(request.tool_calls?.[0].args, { briefing: 'Fixture plan' });
+  assert.deepEqual(request.tool_calls?.[0].args, { item: 'inspect-history', briefing: 'Fixture plan' });
   const projected = invoked.find((message) => message.id === accepted.id);
   assert.ok(projected);
   assert.equal(projected, accepted);
@@ -112,7 +112,7 @@ test('direct invocation repairs invalid tool protocol before the model call', as
 test('Agent invocation applies after earlier middleware without mutating state', async () => {
   const call = new AIMessage({ id: 'call', content: '',
     tool_calls: [{ name: 'delegate_capability', id: 'execution', args: {
-      briefing: 'Inspect the change and return evidence.',
+      item: 'queue-1', briefing: 'Inspect the change and return evidence.',
     } }] });
   const delivery = new ToolMessage({ id: 'delivery', name: 'delegate_capability',
     tool_call_id: 'execution', content: 'Execution evidence' });

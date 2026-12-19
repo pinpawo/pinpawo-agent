@@ -9,7 +9,7 @@ import { createDecisionEvalModel } from './scripts/decision-eval-model';
 import { scoreClosure } from './supervisor-delivery-closure';
 import { createClosureTextJudge } from './supervisor-delivery-closure-judge';
 import { PromptEvalJudgeError } from './prompt-goal-evaluator';
-import { projectHistoryEvidence, toolHistoryInput, withoutToolScope, type HistoryVariant, type HistoryMode } from './supervisor-tool-history';
+import { projectHistoryEvidence, toolHistoryInput, type HistoryVariant, type HistoryMode } from './supervisor-tool-history';
 
 const configPath = process.env.PROMPT_EVAL_CONFIG_PATH ?? join(homedir(), '.pinpawo/config.json');
 const profileId = process.env.PROMPT_EVAL_PROFILE_ID ?? JSON.parse(readFileSync(configPath, 'utf8')).models.defaultProfileId;
@@ -22,12 +22,12 @@ if (judgeModel.metadata.fingerprint === subject.metadata.fingerprint) {
 }
 const judge = createClosureTextJudge(judgeModel);
 const counts = (process.env.HISTORY_COUNTS ?? '0,40,120').split(',').map(Number);
-const variants = (process.env.HISTORY_VARIANTS ?? 'baseline,prompt').split(',') as HistoryVariant[];
+const variants = (process.env.HISTORY_VARIANTS ?? 'current,projection').split(',') as HistoryVariant[];
 const modes = (process.env.HISTORY_MODES ?? 'entry,boundary').split(',') as HistoryMode[];
 const repeats = Number(process.env.PROMPT_EVAL_REPEATS ?? 2);
 if (counts.some(n => !Number.isInteger(n) || n < 0 || n > 300)
   || modes.some(m => !['entry', 'boundary', 'resume'].includes(m))
-  || variants.some(v => !['baseline', 'prompt', 'projection'].includes(v))
+  || variants.some(v => !['current', 'projection'].includes(v))
   || !Number.isInteger(repeats) || repeats < 1 || repeats > 10) throw new Error('Invalid evaluation matrix');
 const output = process.env.PROMPT_EVAL_OUTPUT_DIR ?? '/tmp/supervisor-tool-history';
 mkdirSync(output, { recursive: true });
@@ -54,7 +54,6 @@ await Promise.all(Array.from({ length: 2 }, async () => {
       }
       async _generate(messages: BaseMessage[], options: BaseChatModelCallOptions) {
         let projected: BaseMessage[] = messages;
-        if (spec.variant === 'baseline') projected = withoutToolScope(messages);
         if (spec.variant === 'projection') projected = projectHistoryEvidence(messages, historicalCallIds);
         const turn: Record<string, unknown> = { index: turns.length, messageCount: projected.length,
           historyCalls: projected.flatMap(m => AIMessage.isInstance(m) ? m.tool_calls ?? [] : []).filter(c => historicalCallIds.has(c.id!)).length,
@@ -93,13 +92,13 @@ await Promise.all(Array.from({ length: 2 }, async () => {
       }
     }
     if (!turns.length && !evaluationError) evaluationError = { stage: 'supervisor-invocation', error: 'NoSupervisorModelTurn' };
-    const calls = turns.flatMap(t => (t.calls ?? []) as Array<{ name: string; args: { source?: string } }>);
-    const allowed = new Set(['submit_work', 'adjust_plan', 'review_current', 'delegate_capability', 'capability_details']);
+    const calls = turns.flatMap(t => (t.calls ?? []) as Array<{ name: string }>);
+    const allowed = new Set(['update_plan', 'list_work', 'delegate_capability', 'capability_details']);
     const illegal = calls.filter(call => !allowed.has(call.name));
     const outcome = evaluationError
       ? { evaluationError, messages: result?.messages, plan: result?.runSupervisorState, handoff: result?.runPendingDelegation }
-      : { passed: !error && score?.passed === true && illegal.length === 0, score, error };
-    const row = { id, judgeProfileId, judgeFingerprint: judgeModel.metadata.fingerprint, ...outcome, protocol: 'supervisor-runtime-briefing-v3', ...spec, model: subject.metadata.model, profileFingerprint: subject.metadata.fingerprint, elapsedMs: Date.now() - started,
+      : { passed: !error && score?.passed === true, score, error };
+    const row = { id, judgeProfileId, judgeFingerprint: judgeModel.metadata.fingerprint, ...outcome, protocol: 'supervisor-work-queue', ...spec, model: subject.metadata.model, profileFingerprint: subject.metadata.fingerprint, elapsedMs: Date.now() - started,
       firstCalls: turns[0]?.calls, illegalCalls: illegal,
       delegateCalls: calls.filter(c => c.name === 'delegate_capability').length, turns };
     rows.push(row);

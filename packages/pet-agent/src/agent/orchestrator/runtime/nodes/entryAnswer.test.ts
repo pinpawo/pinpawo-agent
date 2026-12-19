@@ -283,9 +283,9 @@ test('plan_request retires the saved plan so Supervisor plans the new request fr
     models: { act: scripted.model, answer: scripted.model },
     runSupervisorRunner: { async invoke(input) { supervisorInputs.push(input); return { reply: '已收到。' }; } },
   });
-  const saved = { runId: 'earlier-run', goal: 'Plan the trip.', plan: [
-    { id: 'done', capability: 'general', objective: 'Book the flight.', status: 'completed' as const },
-    { id: 'open', capability: 'general', objective: 'Book the hotel.', status: 'pending' as const },
+  const saved = { runId: 'earlier-run', idPrefix: 'trip', goal: 'Plan the trip.', plan: [
+    { id: 'trip-1', capability: 'general', objective: 'Book the flight.', status: 'completed' as const },
+    { id: 'trip-2', capability: 'general', objective: 'Book the hotel.', status: 'pending' as const },
   ] };
   await graph.invoke({ ...buildOrchestratorRunInput([new HumanMessage('读取仓库文件并检查当前实现。')]), runSupervisorState: saved }, invokeConfig());
   assert.equal(supervisorInputs[0]?.mode, 'entry');
@@ -302,8 +302,8 @@ for (const { scenario, hasExternalContext } of (['keep', 'widen'] as const)
     }] }) }) } as unknown as BaseChatModel;
     const graph = createOrchestratorGraph({ models: { act: model, answer: model },
       runSupervisorRunner: { async invoke(input) { supervisorInputs.push(input); return { reply: '继续。' }; } } });
-    const saved = { runId: 'earlier-run', goal: 'Plan the trip.', adjustedGoal: 'Plan the Kyoto leg.', plan: [
-      { id: 'open', capability: 'general', objective: 'Book the hotel.', status: 'pending' as const },
+    const saved = { runId: 'earlier-run', idPrefix: 'trip', goal: 'Plan the trip.', plan: [
+      { id: 'trip-1', capability: 'general', objective: 'Book the hotel.', status: 'pending' as const },
     ] };
     const output = await graph.invoke({ ...buildOrchestratorRunInput([new HumanMessage('接着做，顺便订餐厅。')]),
       runSupervisorState: saved }, {
@@ -316,10 +316,8 @@ for (const { scenario, hasExternalContext } of (['keep', 'widen'] as const)
     assert.deepEqual(state.plan, saved.plan);
     if (scenario === 'keep') {
       assert.equal(state.goal, saved.goal);
-      assert.equal(state.adjustedGoal, saved.adjustedGoal);
     } else {
       assert.equal(state.goal, widened);
-      assert.equal('adjustedGoal' in state, false, 'a new goal drops the old calibration');
       assert.equal(supervisorInputs[0]?.userRequest, widened);
     }
   });
@@ -518,7 +516,7 @@ test('Entry routing forwards host-selected tool binding options in both context 
 });
 
 test('Entry hands off once when a streamed turn also carries its call as a content block', async () => {
-  // Streamed turns (streamEvents v3) keep the provider's call as a `tool_call`
+  // A streamed turn can keep the provider's call as a `tool_call`
   // content block; rewriting only tool_calls used to leave both IDs on the
   // message, so the handoff saw two calls and Entry looped on its own error.
   const call = { id: 'call-A', name: PLAN_REQUEST_TOOL_NAME, args: { goal: '截图所有页面' } };
@@ -621,7 +619,7 @@ test('Entry answers an unbound call locally and hands off only the corrected str
   assert.ok(feedback.text.trim());
   for (const tool of createEntryRoutingTools()) assert.ok(!feedback.text.includes(tool.description), tool.name);
   assert.deepEqual(requests, [objective]);
-  assert.equal(output.runEntryWork, 'once');
+  assert.equal(output.runSupervisorState.goal, objective);
   assert.deepEqual(output.messages.map(message => message._getType()), ['human', 'ai', 'tool', 'ai']);
   const [route, receipt] = output.messages.filter(isEntryRoutingMessage);
   assert.ok(AIMessage.isInstance(route) && ToolMessage.isInstance(receipt));
@@ -675,9 +673,9 @@ test('Entry keeps a historical lookup error as data and the live correction as a
 });
 
 test('Entry stops after one correction for unbound calls even when the name changes', async () => {
-  const { graph, seen, requests } = routingScript(['delegate_capability', 'submit_work'].map(name =>
+  const { graph, seen, requests } = routingScript(['delegate_capability', 'update_plan'].map(name =>
     new AIMessage({ content: '', tool_calls: [{ name, args: {}, id: 'same' }] })));
-  await assert.rejects(graph.invoke(buildOrchestratorRunInput([new HumanMessage('Check.')]), invokeConfig()), /submit_work/);
+  await assert.rejects(graph.invoke(buildOrchestratorRunInput([new HumanMessage('Check.')]), invokeConfig()), /update_plan/);
   assert.equal(seen.length, 2);
   assert.deepEqual(requests, []);
   const saved = await graph.getState(invokeConfig());
@@ -993,7 +991,7 @@ for (const { status, hasExternalContext } of (['empty', 'completed', 'superseded
           origin: status === 'empty' ? 'none' : 'previous_run',
           goal: plan.goal,
           // Plan item ids are not projected; the model never cites them.
-          plan: plan.plan.map(({ capability, status: itemStatus, objective }) =>
+          plan: plan.plan.filter(item => item.status !== 'superseded').map(({ capability, status: itemStatus, objective }) =>
             ({ capability, status: itemStatus, objective })),
         });
         if (++turns === 1) return new AIMessage({ content: '', tool_calls: [{ name: 'continue', id: 'invalid-continue', args: {} }] });

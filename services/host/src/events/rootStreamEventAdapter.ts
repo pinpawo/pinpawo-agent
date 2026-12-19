@@ -186,7 +186,7 @@ export async function consumeRootStream(
     }
 
     if (Array.isArray(payload.__interrupt__)) {
-      if (!namespace.length && payload.__interrupt__.length) result.interrupts = payload.__interrupt__;
+      if (!namespace.length && payload.__interrupt__.length) (result.interrupts ??= []).push(...payload.__interrupt__);
       continue;
     }
     if (readRecord(payload.__metadata__)?.cached === true) continue;

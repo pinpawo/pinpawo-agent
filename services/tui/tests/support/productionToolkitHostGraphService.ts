@@ -204,19 +204,17 @@ function buildFixture(setup: AgentChannelSetup): ProductionToolkitFixture {
     async invoke(input) {
       if (input.mode === 'boundary') {
         return {
-          name: 'review_current',
-          args: {
-            completed: true, reason: 'Current task delivery is evidenced.',
-            reply: input.userRequest.includes(ATTACHMENT_TOOL_INPUT) ? ATTACHMENT_TOOL_REPLY : GUARDED_HOST_REPLY,
-          },
+          name: 'update_plan',
+          args: { complete: [input.state.plan[0].id] },
+          reply: input.userRequest.includes(ATTACHMENT_TOOL_INPUT) ? ATTACHMENT_TOOL_REPLY : GUARDED_HOST_REPLY,
         };
       }
       const readsAttachment = input.userRequest.includes(ATTACHMENT_TOOL_INPUT);
       return {
-        name: 'submit_work',
+        name: 'update_plan',
+        delegate: 0,
         args: {
-          source: 'plan',
-          tasks: [{
+          add: [{
             capability: 'general',
             objective: readsAttachment
               ? 'read the selected attachment'

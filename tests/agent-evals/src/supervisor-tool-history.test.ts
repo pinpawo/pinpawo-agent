@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, ToolMessage, HumanMessage } from '@langchain/core/messages';
 import { getAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
-import { executionsForPlanItem } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { projectHistoryEvidence, toolHistoryInput } from './supervisor-tool-history';
 
 for (const mode of ['entry', 'boundary'] as const) {
@@ -12,7 +12,7 @@ for (const mode of ['entry', 'boundary'] as const) {
     assert.equal(calls.length, 120 + (mode === 'boundary' ? 1 : 0));
     assert.equal(new Set(calls.map(c => c.id)).size, calls.length);
     assert.equal(input.state.plan.length, mode === 'boundary' ? 2 : 0);
-    assert.equal(executionsForPlanItem(input, 'current').length, mode === 'boundary' ? 1 : 0);
+    assert.equal(readCapabilityExecutions(input.messages).filter(row => row.execution.workItemId === 'fixture-1').length, mode === 'boundary' ? 1 : 0);
   });
 }
 
@@ -47,9 +47,9 @@ test('projection leaves live invalid calls and error feedback intact for normal 
 
 test('resume fixture ends with fresh continue input and keeps the saved pending plan', () => {
   const { input } = toolHistoryInput('resume', 120, 'fixture');
-  assert.equal(input.mode, 'entry');
+  assert.equal(input.mode, 'boundary');
   assert.equal(input.messages.at(-1)?.text, '继续');
   assert.equal(input.state.plan.length, 2);
   assert.equal(input.state.plan.every(t => t.status === 'pending'), true);
-  assert.equal(executionsForPlanItem(input, 'current').length, 0);
+  assert.equal(readCapabilityExecutions(input.messages).filter(row => row.execution.workItemId === 'fixture-1').length, 0);
 });

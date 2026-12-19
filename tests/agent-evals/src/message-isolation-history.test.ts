@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { addGeneral, dispatchAt, QueueScript as Script } from './queue-scripted-model';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import {
@@ -19,19 +19,6 @@ const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
   instructions: defineInstructionDocument({ content: '核对库存文件。' }),
 }] });
 
-class Script extends BaseChatModel {
-  readonly inputs: BaseMessage[][] = [];
-  constructor(private readonly turns: AIMessage[]) { super({}); }
-  _llmType() { return 'message-isolation-test'; }
-  bindTools() { return this; }
-  async _generate(messages: BaseMessage[]) {
-    this.inputs.push(messages);
-    const message = this.turns.shift();
-    assert.ok(message, 'Unexpected model turn.');
-    return { generations: [{ message, text: message.text }] };
-  }
-}
-
 function call(id: string, name: string, args: Record<string, unknown> = {}) {
   return new AIMessage({ content: '', tool_calls: [{ id, name, args }] });
 }
@@ -42,8 +29,7 @@ async function replay(history: BaseMessage[], failedAttempt?: string) {
     call('once', 'delegate_once', { objective }),
   ]);
   const act = new Script([
-    call('submit', 'submit_work', { source: 'independent', capability: 'general', objective }),
-    call('dispatch', 'delegate_capability', { briefing: objective }),
+    addGeneral(objective), dispatchAt(-1, objective),
     new AIMessage('水杯'),
   ]);
   const subagent = new Script([new AIMessage('水杯')]);

@@ -104,6 +104,7 @@ test('Capability progress uses committed child messages and native tool events',
     yield [workerTools, 'tools', { event: 'on_tool_error', ...operation, error: pause }];
     yield [child, 'updates', { __interrupt__: pause.interrupts }];
     yield [[], 'updates', { __interrupt__: pause.interrupts }];
+    yield [[], 'updates', { __interrupt__: [{ id: 'other-worker' }] }];
   }
   const { events, tools, result } = await observe(chunks());
   assert.deepEqual(tools.map(e => [e.event, e.name]), [
@@ -112,7 +113,7 @@ test('Capability progress uses committed child messages and native tool events',
   ]);
   assert.deepEqual(events.map(e => e.type === 'subagent.message.completed' ? [e.namespace, e.messageId, e.text] : e),
     [[child, 'first-child', 'Observed.'], [worker, 'second-child', 'Observed.']]);
-  assert.deepEqual(result.interrupts, pause.interrupts);
+  assert.deepEqual(result.interrupts, [...pause.interrupts, { id: 'other-worker' }]);
 });
 
 test('tool progress uses the Session event sink and superseded turns drain without publishing', async () => {

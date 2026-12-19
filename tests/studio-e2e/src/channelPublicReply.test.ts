@@ -139,14 +139,14 @@ test('capability handoff reaches Channel only through the selected final root re
         const run = Math.floor(index / 4), turn = index % 4;
         observeContext(messages, petId, turn < 2 ? 'supervisor-entry' : 'supervisor-boundary');
         const item = { capability: 'studio_execution', objective: 'Produce a plan.' };
-        if (turn === 0) return call('submit_work', { source: 'plan', tasks: [item] }, `plan-${run}`);
+        if (turn === 0) return call('update_plan', { add: [item] }, `plan-${run}`);
         if (turn === 1) return call('delegate_capability', planWorkForFixture(messages, item, 'Produce a plan with the chosen handoff.'), `delegate-${run}`);
         const result = [...messages].reverse().find(message => ToolMessage.isInstance(message) && message.name === 'delegate_capability');
         assert.ok(result, 'the final responder receives the real Capability delivery');
         assert.equal(JSON.parse(result.text).delivery.text, privateDelivery);
         if (turn === 2) {
           boundaryDeliveries.push(JSON.parse(result.text).delivery.text);
-          return call('review_current', { completed: true, reason: 'Plan produced.' }, `review-${run}`);
+          return call('update_plan', { complete: [planWorkForFixture(messages, item).item] }, `review-${run}`);
         }
         if (run === 0) { arrivedAtFinal = true; await holdFinal; }
         assert.ok(replies[run], 'unexpected extra Supervisor run');

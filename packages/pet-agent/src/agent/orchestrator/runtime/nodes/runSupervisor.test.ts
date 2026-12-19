@@ -53,7 +53,7 @@ function apply(input: OrchestratorStateType, command: Command): OrchestratorStat
 }
 async function delivered() {
   const initial = state();
-  const planned = apply(initial, await node({ name: 'submit_work', args: { source: 'plan', tasks } })(initial, options));
+  const planned = apply(initial, await node({ name: 'update_plan', args: { add: tasks }, delegate: 0 })(initial, options));
   const call = readCapabilityCall(planned);
   const delivery = { id: 'delivery', task: call.task, text: 'Draft saved; publication has not run.', scope: {
     lane: 'capability:general' as const, runId: planned.runId, delegationId: call.delegationId,
@@ -63,7 +63,7 @@ async function delivered() {
 
 test('control handoff goes straight to Capability with separate main and work records', async () => {
   const input = state();
-  const command = await node({ name: 'submit_work', args: { source: 'plan', tasks } })(input, options);
+  const command = await node({ name: 'update_plan', args: { add: tasks }, delegate: 0 })(input, options);
   const next = apply(input, command);
   assert.deepEqual(command.goto, ['capability']);
   assert.equal(next.runSupervisorState.plan[0].status, 'pending');
@@ -74,9 +74,9 @@ test('control handoff goes straight to Capability with separate main and work re
   }
 });
 
-test('review accepts only current task and dispatches the next without another Supervisor call', async () => {
+test('Supervisor can record one completion and select another item explicitly', async () => {
   const input = await delivered();
-  const command = await node({ name: 'review_current', args: { completed: true, reason: 'Draft verified.' } })(input, options);
+  const command = await node({ name: 'update_plan', args: { complete: [input.runSupervisorState.plan[0].id] }, delegate: 1 })(input, options);
   const next = apply(input, command);
   assert.deepEqual(command.goto, ['capability']);
   assert.deepEqual(next.runSupervisorState.plan.map((task) => task.status), ['completed', 'pending']);
@@ -86,21 +86,20 @@ test('review accepts only current task and dispatches the next without another S
 
 test('another delegation creates a new execution without rewriting the model briefing', async () => {
   const input = await delivered();
-  const command = await node({ name: 'review_current', args: { completed: false, reason: 'Verify the document.' } })(input, options);
+  const command = await node({ name: 'delegate_capability', args: { item: input.runSupervisorState.plan[0].id, briefing: 'Verify the document.' } })(input, options);
   const call = readCapabilityCall(apply(input, command));
-  const previous = input.messages.filter((m) => AIMessage.isInstance(m) && m.tool_calls?.[0]?.name === 'delegate_capability').at(-1) as AIMessage;
   assert.notEqual(call.delegationId, (input.messages.at(-1) as ToolMessage).artifact.execution.delegationId);
-  assert.equal(call.briefing, 'Execute the current objective.');
+  assert.equal(call.briefing, 'Verify the document.');
 });
 
 test('accepted A and pending B survive an answer and new run without a continuation object', async () => {
   const input = await delivered();
-  const accepted = apply(input, await node({ name: 'review_current', args: { completed: true,
-    reason: 'Draft verified.', reply: 'Choose a destination.' } })(input, options));
+  const accepted = apply(input, await node({ name: 'update_plan',
+    args: { complete: [input.runSupervisorState.plan[0].id] }, reply: 'Choose a destination.' })(input, options));
   const resumed = { ...accepted, ...buildRunStateReset(), runId: 'r2',
     runSupervisorState: { ...accepted.runSupervisorState, runId: 'r2' } };
   assert.deepEqual(resumed.runSupervisorState.plan.map((task) => task.status), ['completed', 'pending']);
-  const next = apply(resumed, await node({ name: 'review_current', args: { reason: 'Proceed with publication.' } })(
+  const next = apply(resumed, await node({ name: 'delegate_capability', args: { item: resumed.runSupervisorState.plan[1].id } })(
     { ...resumed, runUserRequest: 'Publish now.' }, options));
   assert.equal(readCapabilityCall(next).task, tasks[1].objective);
 });
@@ -115,10 +114,10 @@ test('natural question does not accept the returned task or erase its results', 
 test('Supervisor can mark a summarized delivery complete after raw execution messages leave context', async () => {
   const input = state();
   input.runSupervisorState = { runId: input.runId, goal: input.runUserRequest,
-    plan: tasks.map((task, index) => ({ ...task, id: String(index), status: 'pending' })) };
+    idPrefix: 'q', plan: tasks.map((task, index) => ({ ...task, id: 'q-' + (index + 1), status: 'pending' })) };
   input.messages = [createContextCompactionMessage('Draft saved. Publication pending.', 12)];
-  const next = apply(input, await node({ name: 'review_current',
-    args: { completed: true, reason: 'Draft already saved.', reply: 'Choose a destination.' } })(input, options));
+  const next = apply(input, await node({ name: 'update_plan',
+    args: { complete: ['q-1'] }, reply: 'Choose a destination.' })(input, options));
   assert.deepEqual(next.runSupervisorState.plan.map(task => task.status), ['completed', 'pending']);
   assert.deepEqual(readCapabilityExecutions(next.messages), []);
   assert.equal(next.runPendingDelegation, null);

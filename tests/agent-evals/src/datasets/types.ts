@@ -9,6 +9,7 @@ export type AgentEvalArea =
   | 'entry_answer'
   | 'supervisor_boundary'
   | 'capability_planning'
+  | 'long_e2e'
   | 'multi_task_flow';
 
 export type AgentEvalDifficulty = 'easy' | 'medium' | 'hard';
@@ -49,5 +50,6 @@ export const AGENT_EVAL_AREAS: Record<AgentEvalArea, string> = {
   entry_answer: 'Answer from existing context or hand execution requests to the Supervisor.',
   supervisor_boundary: 'Let the Supervisor accept execution evidence and choose the next typed action.',
   capability_planning: 'Plan capability execution boundaries and materialize the next task.',
+  long_e2e: 'Exercise long-running work across multiple turns.',
   multi_task_flow: 'Complete goals across isolated task executions and handoffs.',
 };

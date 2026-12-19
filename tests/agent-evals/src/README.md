@@ -684,6 +684,27 @@ Tool choices and replies are recorded for diagnosis only. Exit 1 indicates
 a failed check. Exit 2 indicates an incomplete triple, excluded from both
 scores. See the [comparison and limitations](work-queue.md).
 
+## WorkQueue on the Root graph
+
+`eval:queue-root` compares the production Supervisor with an eval-only
+WorkQueue adapter. The batch experiment compares whole-batch rejection
+and sequential dispatch. A follow-up varies the resolved Entry objective.
+All three comparisons use a live Supervisor and synthetic user requests,
+Entry decisions and issuing desks.
+
+```sh
+npm run eval:queue-root -w @pinpawo-tests/agent-evals -- --list
+PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash-wasu PROMPT_EVAL_REPEATS=3 \
+  npm run eval:queue-root -w @pinpawo-tests/agent-evals
+EVAL_CASES=parallel,mixed,batchParked npm run eval:queue-root -w @pinpawo-tests/agent-evals
+```
+
+The default profile is `deepseek-v4-flash-wasu`. Set `QUEUE_ROOT_OUTPUT_DIR`
+to choose a local report directory. Each pair updates `report.json`.
+Exit 1 indicates a failed outcome check. Exit 2 indicates an incomplete
+pair, excluded from both arms' scores. See the [cases, results and
+checkpoint limitations](queue-root.md).
+
 ## Supervisor tool choice
 
 The boundary eval uses the configured model as Supervisor. The two work-mode

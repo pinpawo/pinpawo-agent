@@ -12,7 +12,6 @@ export const workQueueChangeSchema = z.object({
   update: z.array(fields().partial().extend({ id: id() })).optional(),
   complete: z.array(id()).optional(),
   remove: z.array(id()).optional(),
-  move: z.object({ id: id(), before: id().optional() }).strict().optional(),
 }).strict();
 
 export type WorkItem = Readonly<z.infer<typeof storedItem>>;
@@ -42,12 +41,10 @@ export function createWorkQueue(
     typeof source === 'string' ? { scope: source, items: [] } : source,
   );
   const itemId = (serial: number) => `${scope}-${serial}`;
-  // Removed items stay in the snapshot. Reordering and restoration therefore
-  // preserve the identity of every item and cannot recycle an old receipt.
-  const expected = new Set(initial.map((_, index) => itemId(index + 1)));
-  for (const item of initial) {
-    if (!expected.delete(item.id)) throw new WorkQueueError(`Invalid or duplicate item ID ${item.id}.`);
-  }
+  // Snapshots keep every item in creation order, including superseded items.
+  initial.forEach((item, index) => {
+    if (item.id !== itemId(index + 1)) throw new WorkQueueError(`Invalid item ID ${item.id}.`);
+  });
   let items = initial;
   const inFlight = new Set<WorkItem>();
 
@@ -74,7 +71,7 @@ export function createWorkQueue(
   }
 
   function apply(input: WorkQueueChange) {
-    const { add = [], update = [], remove = [], complete = [], move } = workQueueChangeSchema.parse(input);
+    const { add = [], update = [], remove = [], complete = [] } = workQueueChangeSchema.parse(input);
     // Resolve edits against the original snapshot. Publish only after every
     // edit, reference and delivery check succeeds.
     const edits = new Map<string, WorkItem>();
@@ -99,15 +96,6 @@ export function createWorkQueue(
     for (const target of complete) edit(target, { status: 'completed' });
     for (const target of remove) edit(target, { status: 'superseded' });
     const next = items.map(item => edits.get(item.id) ?? item);
-    if (move) {
-      const moving = next.find(item => item.id === move.id);
-      if (moving?.status !== 'pending') throw new WorkQueueError(`Cannot move ${move.id}.`);
-      next.splice(next.indexOf(moving), 1);
-      const index = move.before === undefined ? next.length
-        : next.findIndex(item => item.id === move.before && item.status !== 'superseded');
-      if (index < 0) throw new WorkQueueError(`Invalid move destination ${move.before}.`);
-      next.splice(index, 0, moving);
-    }
     for (const draft of add) {
       const id = itemId(next.length + 1);
       if (evidence(id) !== 'none') throw new WorkQueueError(`Stale queue. Evidence already exists for ${id}.`);

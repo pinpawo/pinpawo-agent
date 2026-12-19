@@ -4,19 +4,18 @@
 
 ## 一份清单，两种操作
 
-[WorkQueue](../../../packages/pet-agent/src/agent/workQueue/queue.ts) 保存工作项及其顺序。调用方为每份队列分配独立的 `scope`，并提供按工作项 ID 查询执行证据的函数。队列没有游标，也不会自行派工。
+[WorkQueue](../../../packages/pet-agent/src/agent/workQueue/queue.ts) 按创建顺序保存工作项。调用方为每份队列分配独立的 `scope`，并提供按工作项 ID 查询执行证据的函数。可以直接调用 `queue.apply(change)` 修改清单，核心模块不依赖 LangChain。
 
-[工具适配器](../../../packages/pet-agent/src/agent/workQueue/tools.ts) 绑定调用方传入的一份队列和一个委派函数。模型使用 `manage_work` 查看或修改清单，使用 `delegate_capability` 按 ID 派工。下面的示例假设原队列依次有北仓 `q-1`、东仓 `q-2`、南仓 `q-3`。
+[工具适配器](../../../packages/pet-agent/src/agent/workQueue/tools.ts) 中的 `createWorkQueueTools(queue, delegate)` 创建两个 LangChain 工具。`manage_work` 调用 `queue.apply` 查看或修改清单，`delegate_capability` 调用 `queue.dispatch` 按 ID 派工。工具只在显式创建后可用。下面的工具调用示例假设原队列依次有北仓 `q-1`、东仓 `q-2`、南仓 `q-3`。
 
 ```ts
-// 取消北仓，把南仓移到东仓前，追加西仓。没有重新提交东仓和南仓。
+// 取消北仓，追加西仓。东仓和南仓保留原 ID。
 manage_work({
   remove: ['q-1'],
-  move: { id: 'q-3', before: 'q-2' },
   add: [{ capability: 'issue', objective: '给西仓签发一张通行证' }],
 });
 
-// 当前顺序为 q-3、q-2、q-4。仍按原 ID 指定南仓。
+// 清单依次为 q-2、q-3、q-4。要先办南仓，直接指定 q-3。
 delegate_capability({ item: 'q-3', briefing: '只办理南仓' });
 
 // 确认已交付后，单独登记完成。其余项目不变。
@@ -32,9 +31,10 @@ manage_work({ complete: ['q-3'] });
 | `update` | 按 ID 修改尚未执行的工作项。已有执行记录时，通过移除和新增保留旧记录的归属 |
 | `complete` | 将有交付证据的待办标记为完成。可一次指定多项 |
 | `remove` | 将指定待办标为 `superseded`，从清单视图隐藏，快照保留该项 |
-| `move` | 将一项待办移到指定项之前，省略 `before` 时移到现有清单末尾 |
 
-一次 `apply` 先处理已有项的修改、完成和移除，再移动，最后追加。相同 ID 的冲突修改、无效引用或缺少证据都会使整个变更失败。一次原子更新仅覆盖这一份队列，不涉及撤销已经发生的外部操作。
+一次 `apply` 只修改指定项，新项追加到末尾。按任意顺序派工或勾选完成，已有项的相对顺序都保持不变。相同 ID 的冲突修改、无效引用或缺少证据都会使整个变更失败。一次原子更新仅覆盖这一份队列，不涉及撤销已经发生的外部操作。
+
+队列只记录每项工作的 `objective`。计划的整体目标由调用方管理。用户修改交付要求时，调用方需要依据新目标重新判断哪些待办和已有交付仍然适用。旧回执记录当时实际执行的内容，无法单凭它判断新要求已经满足。
 
 ### 委派、证据与恢复
 

@@ -24,7 +24,7 @@ export function createWorkQueueTools(
     }
   }, {
     name: 'manage_work',
-    description: 'Read the queue with {} or submit incremental changes together. Add work, edit unattempted items, complete delivered items, remove pending items, or move an item before another ID (omit before for the end). Changes do not dispatch work.',
+    description: 'Read the queue with {} or submit incremental changes together. Add work, edit unattempted items, complete delivered items, or remove pending items. Changes do not dispatch work.',
     schema: workQueueChangeSchema,
   });
 

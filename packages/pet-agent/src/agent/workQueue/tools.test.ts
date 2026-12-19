@@ -13,10 +13,13 @@ const south = { capability: 'issue', objective: 'South' };
 test('both tools expose inline schemas and delegation always requires an explicit target', () => {
   const queue = createWorkQueue('q', () => 'none');
   const { manageWork, delegateCapability } = createWorkQueueTools(queue, () => '');
+  const management = toJsonSchema(manageWork.schema);
+  assert.ok('properties' in management && management.properties);
+  assert.deepEqual(Object.keys(management.properties).sort(), ['add', 'complete', 'remove', 'update']);
   const delegation = toJsonSchema(delegateCapability.schema);
   assert.ok('required' in delegation);
   assert.deepEqual(delegation.required, ['item']);
-  for (const schema of [toJsonSchema(manageWork.schema), delegation]) {
+  for (const schema of [management, delegation]) {
     assert.ok('type' in schema && schema.type === 'object');
     assert.ok(!JSON.stringify(schema).includes('"$ref"'));
   }
@@ -38,9 +41,9 @@ test('manage_work edits only the specified items and never dispatches them', asy
   assert.deepEqual(JSON.parse(added).items, queue.list());
   const [a, b, c] = queue.list();
   const revised = await invoke(manageWork, {
-    update: [{ id: b.id, objective: 'East annex' }], remove: [a.id], move: { id: c.id, before: b.id },
+    update: [{ id: b.id, objective: 'East annex' }], remove: [a.id],
   });
-  assert.deepEqual(JSON.parse(revised).items, [c, { ...b, objective: 'East annex' }]);
+  assert.deepEqual(JSON.parse(revised).items, [{ ...b, objective: 'East annex' }, c]);
   const denied = await invoke(manageWork, { add: [north], complete: [b.id] }, 'error');
   assert.deepEqual(JSON.parse(denied).items, JSON.parse(revised).items);
   assert.equal(await invoke(manageWork, {}), revised);
@@ -48,7 +51,7 @@ test('manage_work edits only the specified items and never dispatches them', asy
   assert.equal(await invoke(manageWork, {}), revised);
 });
 
-test('explicit delegation survives a reorder, a missing target and a failed first attempt', async () => {
+test('delegating the last item first and retrying another preserves queue order', async () => {
   const evidence = new Map<string, ExecutionEvidence>();
   const queue = createWorkQueue('p', id => evidence.get(id) ?? 'none');
   const effects: [string, string | undefined][] = [];
@@ -60,7 +63,7 @@ test('explicit delegation survives a reorder, a missing target and a failed firs
   });
   const [a, b, c] = queue.apply({ add: [north, east, south] });
   await invoke(delegateCapability, { item: c.id });
-  await invoke(manageWork, { move: { id: c.id, before: a.id } });
+  assert.deepEqual(queue.list().map(item => item.id), [a.id, b.id, c.id]);
   await assert.rejects(invoke(delegateCapability, { briefing: 'East' }));
   await invoke(delegateCapability, { item: 'other-1' }, 'error');
   assert.deepEqual(effects, [[c.id, undefined]]);
@@ -72,5 +75,6 @@ test('explicit delegation survives a reorder, a missing target and a failed firs
   await invoke(manageWork, { complete: [b.id, c.id] });
   await invoke(delegateCapability, { item: c.id }, 'error');
   assert.deepEqual(effects, [[c.id, undefined], [b.id, undefined], [b.id, 'Retry East']]);
+  assert.deepEqual(queue.list().map(item => item.id), [a.id, b.id, c.id]);
   assert.deepEqual(queue.list().filter(item => item.status === 'pending'), [a]);
 });

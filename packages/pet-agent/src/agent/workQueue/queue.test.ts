@@ -63,7 +63,7 @@ test('a refused batch leaves all work and the saved queue unchanged', () => {
     complete: [a.id], remove: [b.id], update: [{ id: c.id, objective: 'Compile East.' }], add: [east],
   };
   assert.throws(() => queue.apply({ ...changes, remove: [a.id] }));
-  assert.throws(() => queue.apply({ ...changes, move: { id: c.id, before: 'unknown' } }));
+  assert.throws(() => queue.apply({ ...changes, remove: [b.id, 'unknown'] }));
   assert.deepEqual(queue.snapshot(), before);
   const [done, revised, next] = queue.apply(changes);
   assert.deepEqual(done, { ...a, status: 'completed', execution: 'delivered' });
@@ -72,7 +72,7 @@ test('a refused batch leaves all work and the saved queue unchanged', () => {
   assert.deepEqual(queue.select(next.id), { ...east, id: next.id, status: 'pending' });
 });
 
-test('independent receipts cannot select, reorder or complete parked plan items', () => {
+test('independent receipts cannot select, change or complete parked plan items', () => {
   const { queue, evidence, receipts, a, b } = setup();
   const once = createWorkQueue('once', evidence);
   const [side] = once.apply({ add: [east] });
@@ -81,27 +81,26 @@ test('independent receipts cannot select, reorder or complete parked plan items'
   once.apply({ complete: [side.id] });
   assert.equal(queue.get(side.id), undefined);
   assert.throws(() => queue.select(side.id));
-  assert.throws(() => queue.apply({ move: { id: b.id, before: side.id } }));
+  assert.throws(() => once.apply({ remove: [b.id] }));
   assert.throws(() => queue.apply({ complete: [a.id] }));
   assert.deepEqual(queue.list(), [a, b].map(item => ({ ...item, execution: 'none' })));
 });
 
-test('JSON round trips preserve history, identity and evidence when work moves', () => {
+test('JSON round trips preserve creation order, history and evidence after partial completion', () => {
   const { queue, receipts, evidence, a, b } = setup();
   const [first, c] = queue.apply({ remove: [a.id], add: [report] });
-  assert.deepEqual(queue.apply({ move: { id: c.id, before: b.id } }), [c, first]);
+  receipts.set(c.id, 'delivered');
   const saved = queue.snapshot();
   const data = JSON.parse(JSON.stringify(saved));
   const resumed = createWorkQueue(data, evidence);
   data.items.length = 0;
-  assert.deepEqual(resumed.list(), [c, first]);
-  assert.deepEqual(resumed.apply({ move: { id: c.id } }), [first, c]);
-  receipts.set(c.id, 'delivered');
+  assert.deepEqual(resumed.list(), [first, { ...c, execution: 'delivered' }]);
   resumed.apply({ complete: [c.id], add: [east] });
+  assert.deepEqual(resumed.list().slice(0, 2).map(item => item.id), [b.id, c.id]);
   assert.equal(resumed.get(a.id)?.status, 'superseded');
   assert.equal(resumed.get(c.id)?.status, 'completed');
   assert.equal(new Set([a.id, ...resumed.list().map(item => item.id)]).size, 4);
-  assert.deepEqual(queue.list(), [{ ...c, execution: 'delivered' }, first]);
+  assert.deepEqual(queue.list(), [first, { ...c, execution: 'delivered' }]);
   saved.items[0].status = 'pending';
   assert.equal(queue.get(a.id)?.status, 'superseded');
 });

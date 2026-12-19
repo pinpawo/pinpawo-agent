@@ -1,5 +1,5 @@
 import { AIMessage } from '@langchain/core/messages';
-import { Command, type NodeError } from '@langchain/langgraph';
+import { Command, type LangGraphRunnableConfig, type NodeError } from '@langchain/langgraph';
 import { parallelReturn, type CapabilityTask } from './parallelDelegations';
 import { createRejectedCapabilityExecutionMessage } from '../executionMessages';
 
@@ -11,7 +11,7 @@ export class CapabilityUnavailableError extends Error {
 }
 
 /** Recover only correctable tool errors; other failures use Root termination. */
-export function recoverCapabilityError(state: CapabilityTask, { error }: NodeError) {
+export function recoverCapabilityError(state: CapabilityTask, { error }: NodeError, config: LangGraphRunnableConfig = {}) {
   // Invalid Root tool arguments are an invariant failure: model inputs were
   // validated by Supervisor before the normalized handoff.
   if (!(error instanceof CapabilityUnavailableError)) return;
@@ -26,7 +26,7 @@ export function recoverCapabilityError(state: CapabilityTask, { error }: NodeErr
     content: JSON.stringify({ error: error.message, item: error.workItemId }),
     metadata: { runId: state.runId },
   });
-  if (state.parallel) return parallelReturn(state, receipt);
+  if (state.parallel) return parallelReturn(state, receipt, config);
   return new Command({ goto: 'runSupervisor', update: {
     runPendingDelegation: null,
     messages: [receipt],

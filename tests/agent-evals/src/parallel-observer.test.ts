@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { AIMessage, HumanMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
@@ -37,6 +37,16 @@ test('model intervals and visible execution IDs match actual Root and Worker cal
   }
   assert.ok(calls.every(c => c.runId === input.runId && c.status === 'completed' && c.start < c.end));
   assert.equal(new Set(calls.map(c => c.modelRunId)).size, calls.length);
+});
+
+test('visible codes include a separate line in an encoded receipt and exclude longer identifiers', async () => {
+  const { callback, calls } = parallelObserver();
+  const message = new ToolMessage({ name: 'delegate_capability', tool_call_id: 'return',
+    content: JSON.stringify({ delivery: { text: 'Issued\nWH-AB012345\nWH-AB0123456 WH-AB012345-X xWH-AB012346 WH-AB012347z' } }) });
+  await new Script([new AIMessage('ok')]).invoke([message], {
+    metadata: { frameworkComponent: 'run_supervisor' }, callbacks: [callback],
+  });
+  assert.deepEqual(calls[0].visibleCodes, ['WH-AB012345']);
 });
 
 test('a concurrent model error closes only that request', async () => {

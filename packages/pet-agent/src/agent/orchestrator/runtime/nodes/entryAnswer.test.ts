@@ -516,7 +516,7 @@ test('Entry routing forwards host-selected tool binding options in both context 
 });
 
 test('Entry hands off once when a streamed turn also carries its call as a content block', async () => {
-  // Streamed turns (streamEvents v3) keep the provider's call as a `tool_call`
+  // A streamed turn can keep the provider's call as a `tool_call`
   // content block; rewriting only tool_calls used to leave both IDs on the
   // message, so the handoff saw two calls and Entry looped on its own error.
   const call = { id: 'call-A', name: PLAN_REQUEST_TOOL_NAME, args: { goal: '截图所有页面' } };

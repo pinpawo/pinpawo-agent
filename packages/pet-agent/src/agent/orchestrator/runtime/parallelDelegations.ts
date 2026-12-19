@@ -1,6 +1,5 @@
-import { AIMessage, RemoveMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
-import { Command, END, messagesStateReducer, Send } from '@langchain/langgraph';
-import type { CheckpointTuple } from '@langchain/langgraph-checkpoint';
+import { AIMessage, RemoveMessage, ToolMessage } from '@langchain/core/messages';
+import { Command, END, Send, type LangGraphRunnableConfig, type StateSnapshot } from '@langchain/langgraph';
 import { getAgentMessageMetadata, setAgentMessageMetadata } from '../../messages';
 import { DELEGATE_CAPABILITY_TOOL_NAME, readCapabilityExecutionPairs } from '../executionMessages';
 import { buildDelegationStop } from '../interrupt/reviewStop';
@@ -54,10 +53,13 @@ export function dispatchParallel(state: OrchestratorStateType) {
 // Only a Send input carries this flag. It is not a persistent Root channel.
 export type CapabilityTask = OrchestratorStateType & { parallel?: true };
 
-export function parallelReturn(state: CapabilityTask, receipt: ToolMessage, grants?: SessionToolAuthorizationState) {
+export function parallelReturn(state: CapabilityTask, receipt: ToolMessage, config: LangGraphRunnableConfig,
+  grants?: SessionToolAuthorizationState) {
+  const taskId = config.executionInfo?.taskId;
+  if (!taskId) throw new Error('Parallel delegation requires a LangGraph task ID.');
   const request = state.messages.at(-1)!;
   if (!readCapabilityExecutionPairs([request, receipt]).length) throw new Error('Unpaired parallel delegation result.');
-  const result = new ToolMessage({ ...receipt, id: identity('parallel-receipt', state.runId, receipt.tool_call_id) });
+  const result = new ToolMessage({ ...receipt, id: receiptId(state.runId, taskId) });
   return new Command({ goto: 'joinParallel', update: {
     messages: [request, result],
     ...(grants && { sessionToolAuthorizations: { ...grants, merge: true } }),
@@ -71,32 +73,19 @@ export function joinParallel(state: OrchestratorStateType) {
     : new Command({ goto: 'delegationBoundary' });
 }
 
-/** LangGraph stores successful Send writes before the superstep commits.
- * A new input discards unfinished tasks, whereas a native resume applies the
- * pending writes. Use the same stable IDs for both paths, never infer success
- * from a queued item, an unfinished task or just a model request. */
-export function completedDelegationWrites(tuple: CheckpointTuple) {
-  const completed = new Map<string, BaseMessage[]>();
-  if (tuple.config.configurable?.checkpoint_ns) return completed;
-  const runId = tuple.checkpoint.channel_values.runId;
-  if (typeof runId !== 'string' || !runId) return completed;
-  for (const [taskId, channel, value] of tuple.pendingWrites ?? []) {
-    if (channel !== 'messages' || !Array.isArray(value) || value.length !== 2) continue;
-    const [request, result] = value;
-    if (!AIMessage.isInstance(request) || !ToolMessage.isInstance(result)
-      || result.name !== DELEGATE_CAPABILITY_TOOL_NAME
-      || result.id !== identity('parallel-receipt', runId, result.tool_call_id)
-      || request.id !== identity('parallel-request', runId, result.tool_call_id)) continue;
-    const [pair] = readCapabilityExecutionPairs(value);
-    if (pair?.metadata.runId === runId) completed.set(taskId, value);
-  }
-  return completed;
+function receiptId(runId: string, taskId: string) {
+  return identity('parallel-receipt', runId, taskId);
 }
 
-export function withCompletedDelegations(tuple: CheckpointTuple, completed: Map<string, BaseMessage[]>): CheckpointTuple {
-  if (!completed.size) return tuple;
-  const { checkpoint } = tuple;
-  const values = checkpoint.channel_values;
-  const messages = messagesStateReducer(values.messages as BaseMessage[], [...completed.values()].flat());
-  return { ...tuple, checkpoint: { ...checkpoint, channel_values: { ...values, messages } } };
+/** A completed Send can still have an interrupt while a sibling waits. Only
+ * a paired receipt for that exact task proves it has settled. getState()
+ * already includes the task outputs, even before the whole step commits. */
+export function settledBranches({ values, tasks }: StateSnapshot) {
+  const active = new Map(tasks.filter(task => task.name === 'capability')
+    .map(task => [receiptId(values.runId, task.id), task.id]));
+  if (!active.size) return [];
+  return readCapabilityExecutionPairs(values.messages).flatMap(({ metadata, callMessage, resultMessage }) => {
+    const taskId = resultMessage.id && active.get(resultMessage.id);
+    return taskId && metadata.runId === values.runId ? [{ taskId, messages: [callMessage, resultMessage] }] : [];
+  });
 }

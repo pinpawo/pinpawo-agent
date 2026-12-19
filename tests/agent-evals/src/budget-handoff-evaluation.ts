@@ -271,20 +271,18 @@ export async function runBudgetHandoffCase(params: {
     onDelegationComplete: () => { completedDelegations++; },
   }, callbacks: [observer, usage.callback, trace.callback], signal,
   };
-  let output: OrchestratorStateType | null = null;
   let invocationError: string | null = null;
   const runtimeEvents: unknown[] = [];
   try {
-    const run = await graph.streamEvents(once?.prior ? {
+    const run = await graph.stream(once?.prior ? {
       ...turn, messages: [...once.prior.messages, ...turn.messages],
       runSupervisorState: structuredClone(once.prior.runSupervisorState),
-    } : turn, { ...config, version: 'v3' });
-    for await (const event of run) if (event.method === 'custom') runtimeEvents.push(event.params.data);
-    output = await run.output as OrchestratorStateType;
+    } : turn, { ...config, streamMode: 'custom', subgraphs: true });
+    for await (const [, event] of run) runtimeEvents.push(event);
   } catch (error) {
     invocationError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-    output = (await graph.getState({ configurable: config.configurable })).values as OrchestratorStateType;
   }
+  const output = (await graph.getState({ configurable: config.configurable })).values as OrchestratorStateType;
   const executionRecords = readCapabilityExecutions(output?.messages ?? [])
     .filter(record => record.metadata.runId === turn.runId);
   const executions = executionRecords.map(({ metadata, execution, result }) => ({

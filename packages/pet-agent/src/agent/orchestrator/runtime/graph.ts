@@ -25,8 +25,9 @@ import {
 } from './nodes/prepare';
 import { createDelegationBoundary } from './nodes/delegationBoundary';
 import { createRunTerminationHandlers } from './runTermination';
-import { validateCheckpointInterrupts } from '../interrupt/validateCheckpointInterrupts';
-import { dispatchParallel, joinParallel, type CapabilityTask } from './parallelDelegations';
+import { validateCheckpointInterrupts } from '../../../runtime/validateCheckpointInterrupts';
+import { readPendingInterrupt } from '../interrupt/readPendingInterrupt';
+import { dispatchParallel, joinParallel, settledBranches, type CapabilityTask } from './parallelDelegations';
 
 // --- Graph builder ---
 
@@ -75,7 +76,8 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
         // handler would persist a compensation task and skip that Send.
         if (isGraphBubbleUp(cause) || config.signal?.aborted) throw cause;
         const error = { node: 'capability', error: cause instanceof Error ? cause : new Error(String(cause)) };
-        return recoverCapabilityError(state, error) ?? runTermination.onNodeError(state, error);
+        return recoverCapabilityError(state, error, config)
+          ?? runTermination.onNodeError(state, error);
       }
     }, { ends: [END, 'runSupervisor', 'delegationBoundary', 'joinParallel', 'throwRunFailure'] })
     .addNode('delegationBoundary', createDelegationBoundary(compactContext), {
@@ -90,9 +92,33 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
     .addEdge('entryAnswer', END)
     .addEdge('delegationBoundary', 'runSupervisor');
 
-  return graph.compile({
-    checkpointer: validateCheckpointInterrupts(config.checkpoint),
-  });
+  const root = graph.compile({ checkpointer: validateCheckpointInterrupts(config.checkpoint, readPendingInterrupt) });
+  type Input = Parameters<typeof root.invoke>[0];
+  type Options = NonNullable<Parameters<typeof root.invoke>[1]>;
+
+  // LangGraph replays completed tasks on resume. A fresh turn replaces open
+  // tasks, so carry just their completed message pairs before the new input.
+  async function prepareInput(input: Input, options?: Options) {
+    if (!input || !('runId' in input) || !Array.isArray(input.messages)) return input;
+    const previous = await root.getState({ configurable: options?.configurable });
+    const pairs = settledBranches(previous).flatMap(branch => branch.messages);
+    return pairs.length ? { ...input, messages: [...pairs, ...input.messages] } : input;
+  }
+
+  const getState: typeof root.getState = async (...args) => {
+    const snapshot = await root.getState(...args);
+    const settled = new Set(settledBranches(snapshot).map(branch => branch.taskId));
+    if (!settled.size) return snapshot;
+    return { ...snapshot, tasks: snapshot.tasks.map(task => settled.has(task.id)
+      ? { ...task, interrupts: [] } : task) };
+  };
+  const invoke: typeof root.invoke = async (input, options) => root.invoke(await prepareInput(input, options), options);
+  const stream: typeof root.stream = async (input, options) => root.stream(await prepareInput(input, options), options);
+  return {
+    nodes: root.nodes, invoke, stream, getState,
+    getStateHistory: root.getStateHistory.bind(root),
+    updateState: root.updateState.bind(root),
+  };
 }
 
 export type OrchestratorGraph = ReturnType<typeof createOrchestratorGraph>;

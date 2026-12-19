@@ -70,7 +70,9 @@ export function parallelObserver() {
         ...(delegationId && { delegationId, desk: desks.get(delegationId) }),
         start, end: start, status: 'started', tokens: 0, usageKnown: false, tools: [],
         publicIds: [...publicIds], privateIds: [...privateIds],
-        visibleCodes: [...new Set(messages.flatMap(m => m.text.match(/\bWH-[0-9A-F]{8}\b/g) ?? []))],
+        // Escaped whitespace in JSON receipts can touch either end of a code.
+        visibleCodes: [...new Set(messages.flatMap(m => m.text.replace(/\\[nrt]/g, ' ')
+          .match(/(?<![A-Za-z0-9-])WH-[0-9A-F]{8}(?![A-Za-z0-9-])/g) ?? []))],
       };
       calls.push(call);
       active.set(modelRunId, call);

@@ -194,7 +194,7 @@ function createOrchestratorGraph(
   const withCurrentPlannerCheckpoint = (input: unknown) => input;
   return new Proxy(graph, {
     get(target, property, receiver) {
-      if (property === 'invoke' || property === 'streamEvents') {
+      if (property === 'invoke' || property === 'stream') {
         return (input: unknown, options: {
           configurable?: Record<string, unknown>;
         } = {}) => target[property](
@@ -3029,25 +3029,19 @@ test('toolkit review policy records authorization through orchestrator runtime t
   assert.equal(reviewCount, 1);
 
   subagentModel.index = 0;
-  // Authorization runtime events ride the stream writer (#322): resume via
-  // the root protocol stream and collect `custom` events.
+  // Authorization runtime events ride the stream writer (#322).
   const reviewResume = {
     decisions: [{
       reviewId: 'tool-review:run_shell:call-1',
       selectedOptionId: 'approve-and-authorize-thread',
     }],
   };
-  const resumedRun = await graph.streamEvents(new Command({
+  const resumedRun = await graph.stream(new Command({
     resume: interruptId ? { [interruptId]: reviewResume } : reviewResume,
-  }), { version: 'v3', ...config });
-  for await (const event of resumedRun) {
-    if (event.method === 'custom') {
-      runtimeEvents.push(event.params.data);
-    }
-  }
-  const output = await resumedRun.output;
-  assert.equal(readCapabilityExecutions(output.messages).at(-1)?.result?.status, 'missing_deliverable');
+  }), { ...config, streamMode: 'custom' });
+  for await (const event of resumedRun) runtimeEvents.push(event);
   const finalState = (await graph.getState(config)).values as {
+    messages: BaseMessage[];
     __interrupt__?: unknown;
     sessionToolAuthorizations: {
       generation: string;
@@ -3055,6 +3049,7 @@ test('toolkit review policy records authorization through orchestrator runtime t
     };
   };
 
+  assert.equal(readCapabilityExecutions(finalState.messages).at(-1)?.result?.status, 'missing_deliverable');
   assert.equal(finalState.__interrupt__, undefined);
   assert.deepEqual(
     finalState.sessionToolAuthorizations.records
@@ -3186,13 +3181,9 @@ test('toolkit review policy resumes plain approve through interrupt checkpoint',
       selectedOptionId: 'approve',
     }],
   };
-  const resumedRun = await graph.streamEvents(new Command({
+  const finalState = await graph.invoke(new Command({
     resume: interruptId ? { [interruptId]: reviewResume } : reviewResume,
-  }), { version: 'v3', ...config });
-  for await (const _event of resumedRun) {
-    // Drain the root stream so the final output is materialized.
-  }
-  const finalState = await resumedRun.output as {
+  }), config) as {
     __interrupt__?: unknown;
     messages: Array<AIMessage | HumanMessage | ToolMessage>;
     runId: string;
@@ -3357,14 +3348,10 @@ test('toolkit review rejection records terminal tool results and retains the del
       selectedOptionId: 'reject',
     }],
   };
-  const resumedRun = await graph.streamEvents(new Command({
+  const resumedOutput = await graph.invoke(new Command({
     resume: { [retryInterruptId]: reviewResume },
-  }), { version: 'v3', ...config });
-  for await (const _event of resumedRun) {
-    // Drain the root stream so the final output is materialized.
-  }
+  }), config) as { __interrupt__?: unknown };
   // Read the completed checkpoint as the Host does.
-  const resumedOutput = await resumedRun.output as { __interrupt__?: unknown };
   const finalState = {
     ...(await graph.getState(config)).values,
     __interrupt__: resumedOutput.__interrupt__,
@@ -3494,16 +3481,12 @@ test('toolkit review run interruption retains the delegation without another mod
   const interruptId = interrupted.__interrupt__?.[0]?.id;
   assert.ok(interruptId);
 
-  const resumedRun = await graph.streamEvents(new Command({
+  const resumedOutput = await graph.invoke(new Command({
     resume: {
       [interruptId]: { action: 'interrupt_run' },
     },
-  }), { version: 'v3', ...config });
-  for await (const _event of resumedRun) {
-    // Drain the root stream so the retained delegation checkpoint is materialized.
-  }
+  }), config) as { __interrupt__?: unknown };
   // Read the completed checkpoint as the Host does.
-  const resumedOutput = await resumedRun.output as { __interrupt__?: unknown };
   const finalState = {
     ...(await graph.getState(config)).values,
     __interrupt__: resumedOutput.__interrupt__,
@@ -3653,13 +3636,9 @@ test('toolkit review resumes multiple reviewed tool calls in one model response'
       },
     ],
   };
-  const resumedRun = await graph.streamEvents(new Command({
+  const output = await graph.invoke(new Command({
     resume: interruptId ? { [interruptId]: batchResume } : batchResume,
-  }), { version: 'v3', ...config });
-  for await (const _event of resumedRun) {
-    // Drain the root stream so the final output is materialized.
-  }
-  const output = await resumedRun.output;
+  }), config);
   assert.equal(readCapabilityExecutions(output.messages).at(-1)?.result?.status, 'missing_deliverable');
   const finalState = (await graph.getState(config)).values as {
     __interrupt__?: unknown;

@@ -32,8 +32,9 @@ message explains that the action was not executed. The child returns an ordinary
 terminal result with its review decision. That child skips Capability finalize.
 Other branches retain their own approval decisions and results. Each pending
 interrupt can be addressed independently. The Host presents one at a time.
-The checkpoint view ignores a stale interrupt only when that same task has
-already saved its paired delegation receipt. On return, Root reports the
+The Root graph matches tasks in the public LangGraph state snapshot to
+paired receipts by run and task ID. It omits a stale interrupt from the
+current view only when that task has a receipt. On return, Root reports the
 declined operation and any other deliveries, then ends without another
 Supervisor call. Goal, plan and prior completed evidence
 remain factual. A later explicit ordinary input enters Entry, which may choose
@@ -58,7 +59,7 @@ parsers likewise reject unsupported projections. Stored data is not deleted or
 rewritten.
 
 See [review stops](../../../packages/pet-agent/src/agent/orchestrator/interrupt/reviewStop.ts),
-[checkpoint reads](../../../packages/pet-agent/src/agent/orchestrator/interrupt/validateCheckpointInterrupts.ts)
+[storage validation](../../../packages/pet-agent/src/runtime/validateCheckpointInterrupts.ts)
 and [parallel returns](../../../packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts).
 The former pause design remains
 historical in [delegation-pause-interaction.md](../tui/delegation-pause-interaction.md).

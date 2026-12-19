@@ -89,7 +89,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
           ? { capabilityInitialInputTokens: execution.initialInputTokens } : {}) },
     });
     const sessionToolAuthorizations = { generation: registry.authorizationGeneration, records: execution.toolAuthorizations };
-    if (state.parallel) return parallelReturn(state, result, sessionToolAuthorizations);
+    if (state.parallel) return parallelReturn(state, result, runtime.config, sessionToolAuthorizations);
     const stop = execution.reviewDecision ? buildDelegationStop(state, [...state.messages, result]) : null;
     return new Command({ goto: stop ? END : 'delegationBoundary', update: {
       runPendingDelegation: null,

@@ -40,9 +40,13 @@ Supervisor 自行判断哪些工作独立、哪些需要等待上游结果或避
 
 ### 中断时的分支交付
 
-[并行派发](../../../packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts)保留原始调用 ID，把每个分支的单独请求和真实回执作为一对消息写入。请求和回执的消息 ID 由轮次与调用 ID 确定。每一对都可以独立进入上下文，不必为未结束的分支补写结果。执行预算按派发项数计算，所有分支汇合后只触发一次 Supervisor 回程。
+[并行派发](../../../packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts)为每个分支写入一对请求和真实回执。两条消息保留原始工具调用 ID 以便配对。请求消息 ID 由轮次和调用 ID 确定，回执消息 ID 由轮次和 LangGraph 的 `executionInfo.taskId` 确定。每一对都可以独立进入上下文，不必为未结束的分支补写结果。执行预算按派发项数计算，所有分支汇合后只触发一次 Supervisor 回程。
 
-[LangGraph 检查点](https://docs.langchain.com/oss/javascript/langgraph/persistence)会在同一步所有任务汇合前保存已完成任务的写入。同轮恢复直接复用这些写入。新输入可能丢弃未完成的任务，因此[读取检查点](../../../packages/pet-agent/src/agent/orchestrator/interrupt/validateCheckpointInterrupts.ts)时，按任务 ID 识别 Root 中已保存且归属匹配的调用对，借助消息 reducer 按稳定 ID 合入读取视图。重复读取或恢复不会重复追加。若该任务还留有旧审批，只在读取视图中忽略它，其他任务的审批继续有效。原始存储不被改写。
+[Root 图入口](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)使用 [LangGraph 的公开状态快照](https://docs.langchain.com/oss/javascript/langgraph/checkpointers)。分支尚未全部汇合时，`getState().values.messages` 已可包含完成分支的交付。按快照中的轮次和 `tasks[].id` 匹配完整调用对，区分三种情况。
+
+- 同轮恢复传入 `null`，审批通过 `Command({ resume })` 按中断 ID 回送，由 LangGraph 复用完成分支。
+- 用户另起一轮时，只将待汇合分支中已经配对的消息放在新输入之前，交给原生消息 reducer 合并。未执行完的分支由新请求决定是否继续。
+- 逐项审批时，只有已匹配回执的任务才会从当前待审批视图中排除。其他分支仍需各自的审批。未知中断仍由[存储边界校验](../../../packages/pet-agent/src/runtime/validateCheckpointInterrupts.ts)拦截，该校验不参与分支恢复。
 
 外部工具已经产生副作用而 Worker 回执尚未保存时，检查点无法证明交付。重要写操作仍需工具侧提供幂等或查证能力。已交付也不等于自动勾选完成。
 

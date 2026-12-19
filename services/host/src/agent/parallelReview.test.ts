@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
@@ -72,11 +72,13 @@ function fixture(issue: (name: string, signal?: AbortSignal) => string | Promise
 
 for (const [storage, first, second] of [
   ['file', 'approve', 'approve'], ['file', 'approve', 'reject'], ['file', 'cancel', 'approve'],
+  ['file', 'approve', 'cancel'], ['file', 'reject', 'approve'],
   ['memory', 'reject', 'approve'], ['memory', 'approve', 'cancel'],
 ] as const) {
   test(`parallel Worker review resumes one address at a time through ${storage} (${first}, ${second})`, async t => {
     const issued: string[] = [];
-    const { registry, models, proposed } = fixture(name => { issued.push(name); return name; });
+    const permits = new Map(desks.map(desk => [desk, randomUUID()]));
+    const { registry, models, proposed } = fixture(name => { issued.push(name); return permits.get(name)!; });
     const threadId = 'parallel-review';
     const memory = new MemorySaver();
     const dir = mkdtempSync(join(tmpdir(), 'pinpawo-parallel-review-'));
@@ -107,6 +109,13 @@ for (const [storage, first, second] of [
       assert.ok(desk && !expected.has(desk));
       if (previous) {
         assert.notEqual(previous.interruptId, pending.interruptId);
+        // A late answer to the closed interrupt must leave its sibling waiting.
+        const late = await turn({ kind: 'resume', requestId: 'late', resume: {
+          interruptId: previous.interruptId,
+          value: { decisions: [{ reviewId: previous.reviewId, selectedOptionId: 'approve' }] },
+        } });
+        assert.equal(late.status, 'waiting');
+        assert.equal(late.pendingInterrupt.interruptId, pending.interruptId);
         // Routing to the new interrupt cannot authorize it with the old review.
         const stale = await turn({ kind: 'resume', requestId: 'stale', resume: {
           interruptId: pending.interruptId,
@@ -126,6 +135,7 @@ for (const [storage, first, second] of [
       } });
     }
     assert.equal(result.status, 'completed');
+    if (approved.length === 1) assert.ok(result.reply.includes(permits.get(approved[0])!));
     const final = await read();
     assert.equal(final.pendingInterrupt, null);
     assert.deepEqual(issued, approved);
@@ -136,7 +146,12 @@ for (const [storage, first, second] of [
   });
 }
 
-test('a fresh Host turn after abort sees the completed parallel permit and issues only the missing one', async t => {
+test('a fresh Host turn after abort sees the completed parallel permit and issues only the missing one',
+  t => afterAbort(t, 'continue'));
+test('a changed goal after abort keeps the completed permit without restarting the cancelled Worker',
+  t => afterAbort(t, 'cancel'));
+
+async function afterAbort(t: TestContext, action: 'continue' | 'cancel') {
   const dir = mkdtempSync(join(tmpdir(), 'pinpawo-parallel-abort-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'state.json');
@@ -193,24 +208,33 @@ test('a fresh Host turn after abort sees the completed parallel permit and issue
   // Rebuild the graph, models, registry and FileSaver. Only the checkpoint can
   // carry the previously generated permit into the next Supervisor request.
   const next = fixture(issue);
+  const request = action === 'continue' ? '继续' : '取消东仓，只报已签发的北仓编号。';
   next.models.answer = new Model(() => new AIMessage({ content: '', tool_calls: [
-    { id: 'next', name: 'continue', args: {} },
+    { id: 'next', name: 'continue', args: action === 'continue' ? {} : { goal: request } },
   ] }));
   const requests: BaseMessage[][] = [];
   next.models.act = new Model(messages => {
     requests.push(messages);
-    if (requests.length > 1) return new AIMessage('Done.');
+    if (requests.length > 1) return new AIMessage(
+      readCapabilityExecutions(messages).map(r => r.result.delivery?.text).join('\n'));
     const east = visibleItems(messages).find(item => item.capability === 'east');
     assert.ok(east);
+    if (action === 'cancel') return new AIMessage({ content: '', tool_calls: [
+      { id: 'cancel', name: 'update_plan', args: { remove: [east.id] } },
+    ] });
     return new AIMessage({ content: '', tool_calls: [
       { id: 'remaining', name: 'delegate_capability', args: { item: east.id } },
     ] });
   });
-  assert.equal((await turn(setup(next), '继续')).status, 'completed');
-  assert.ok(requests[0].some(message => message.text.includes(issued[0].code)));
-  assert.deepEqual(issued.map(i => i.desk), ['north', 'east']);
+  const result = await turn(setup(next), request);
+  assert.equal(result.status, 'completed');
+  assert.ok(result.reply.includes(issued[0].code));
+  assert.equal(requests[0].filter(message => message.text.includes(issued[0].code)).length, 1);
+  const expected = action === 'continue' ? ['north', 'east'] : ['north'];
+  assert.deepEqual(issued.map(i => i.desk), expected);
   const final = await new HostGraphService().readThreadState(setup(next));
   const receipts = readCapabilityExecutions(final.messages);
-  assert.deepEqual(receipts.map(r => r.execution.capability), ['north', 'east']);
-  assert.notEqual(receipts[0].metadata.runId, receipts[1].metadata.runId);
-});
+  assert.deepEqual(receipts.map(r => r.execution.capability), expected);
+  if (action === 'continue') assert.notEqual(receipts[0].metadata.runId, receipts[1].metadata.runId);
+  else assert.deepEqual(final.currentPlan?.items.map(item => item.capability), ['north']);
+}

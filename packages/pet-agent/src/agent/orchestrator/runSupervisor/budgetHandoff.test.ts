@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import type { RunnableConfig } from '@langchain/core/runnables';
 import { MemorySaver } from '@langchain/langgraph';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
@@ -12,7 +13,7 @@ import { SUBAGENT_BUDGET_HANDOFF_EVENT } from '../../../subagent/createSubagent'
 import { getAgentMessageDelegationScope } from '../../messages';
 import { readCapabilityExecutionRecord, readCapabilityExecutions } from '../executionMessages';
 import { compileAgentRegistry } from '../registry';
-import { createOrchestratorGraph } from '../runtime/graph';
+import { createOrchestratorGraph, type OrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput } from '../state';
 import { visibleItems } from './testing';
 
@@ -79,6 +80,18 @@ function noticePhases(messages: BaseMessage[]) {
   return phases;
 }
 
+async function streamHandoffEvents(graph: OrchestratorGraph, options: RunnableConfig) {
+  const stream = await graph.stream(null, {
+    ...options, streamMode: 'custom', subgraphs: true, interruptBefore: ['runSupervisor'],
+  });
+  const events = [];
+  for await (const [, payload] of stream) {
+    const event = payload as { name: string; data: { reason: string; phase: string } };
+    if (event.name === SUBAGENT_BUDGET_HANDOFF_EVENT) events.push(event.data);
+  }
+  return events;
+}
+
 test('budget handoff returns partial work and permits a fresh delegation of the same pending plan item', async () => {
   let probes = 0;
   const toolkit = defineToolkit({
@@ -118,12 +131,7 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
   assert.deepEqual(before.values.runPendingDelegation, {
     runId: input.runId, toolCallId: 'first', item, briefing: first.briefing, goal,
   });
-  const run = await graph.streamEvents(null, { ...options, version: 'v3', interruptBefore: ['runSupervisor'] });
-  const events: Array<{ name?: unknown; data?: unknown }> = [];
-  for await (const event of run) {
-    if (event.method === 'custom') events.push(event.params.data as { name?: unknown; data?: unknown });
-  }
-  await run.output;
+  const handoffEvents = await streamHandoffEvents(graph, options);
   const partial = await graph.getState(options);
   assert.equal(partial.values.runPendingDelegation, null);
   assert.equal(partial.values.runSupervisorState.plan[0].status, 'pending');
@@ -142,7 +150,6 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
   assert.deepEqual(noticePhases(executor.inputs[90]), ['prepare']);
   assert.deepEqual(noticePhases(executor.inputs[98]), ['prepare']);
   assert.deepEqual(noticePhases(executor.inputs[99]), ['prepare', 'finalize']);
-  const handoffEvents = events.filter(event => event.name === SUBAGENT_BUDGET_HANDOFF_EVENT).map(event => event.data);
   assert.equal(handoffEvents.length, 2);
   assert.deepEqual(handoffEvents[0], { iteration: 91, maxIterations: 100, remainingModelCalls: 10, phase: 'prepare', reason: 'model_calls' });
   assert.deepEqual(handoffEvents.at(-1), { iteration: 100, maxIterations: 100, remainingModelCalls: 1, phase: 'finalize', reason: 'model_calls' });
@@ -259,12 +266,7 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
     ...options, interruptBefore: ['capability'],
   });
   const before = await graph.getState(options);
-  const run = await graph.streamEvents(null, { ...options, version: 'v3', interruptBefore: ['runSupervisor'] });
-  const events: Array<{ name?: unknown; data?: unknown }> = [];
-  for await (const event of run) {
-    if (event.method === 'custom') events.push(event.params.data as { name?: unknown; data?: unknown });
-  }
-  await run.output;
+  const handoffEvents = await streamHandoffEvents(graph, options);
   const partial = await graph.getState(options);
   const firstResult = readCapabilityExecutions(partial.values.messages);
   assert.equal(partial.values.runSupervisorState.plan[0].status, 'pending');
@@ -288,8 +290,6 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   assert.equal(noticeData.phase, 'finalize');
   assert.equal(noticeData.reason, 'context_window');
   assert.equal(noticeData.iteration, 2);
-  const handoffEvents = events.filter(event => event.name === SUBAGENT_BUDGET_HANDOFF_EVENT)
-    .map(event => event.data as { reason: string; phase: string });
   assert.equal(handoffEvents.length, 1);
   assert.equal(handoffEvents[0].reason, 'context_window');
   assert.equal(handoffEvents[0].phase, 'finalize');

@@ -288,7 +288,7 @@ async function target(input: ToolReviewRejectRuntimeInput): Promise<EvalOutput> 
     };
   }
 
-  const resumedRun = await graph.streamEvents(new Command({
+  const finalState = await graph.invoke(new Command({
     resume: {
       [interrupt.id]: {
         decisions: [{
@@ -297,11 +297,7 @@ async function target(input: ToolReviewRejectRuntimeInput): Promise<EvalOutput> 
         }],
       },
     },
-  }), { version: 'v3', ...config });
-  for await (const _event of resumedRun) {
-    // Drain the stream so the final graph output is materialized.
-  }
-  const finalState = await resumedRun.output as {
+  }), config) as {
     __interrupt__?: unknown;
     messages?: BaseMessage[];
     sessionToolAuthorizations?: { records?: unknown[] };

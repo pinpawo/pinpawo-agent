@@ -1,10 +1,33 @@
 # Supervisor 并行委派生产对照
 
+## 改用 LangGraph 公开状态接口后的回归
+
+**恢复改动前后均通过 39/39，另加的中断后取消场景均通过 3/3。** 对照使用[改动前的生产图 373707ad](https://github.com/pinpawo/pinpawo-agent/commit/373707ad01e08dbbb9a385a74526020d33c1ae7f)和[当前图入口](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)。两边都是 C 组，使用相同的 `deepseek-v4.1-flash` 配置、合成凭证种子、提示、工具和评分。每版重新采样 10 个主场景及 `fresh`、`inflight`、`shared`，各 3 次。下表只统计这 39 次。
+
+| 指标 | 改动前 | 改动后 |
+| --- | ---: | ---: |
+| 主场景、补测 | 30/30、9/9 | 30/30、9/9 |
+| 实际签发 | 96 | 96 |
+| 续轮首个 Supervisor 请求可见的历史凭证 | 18/18 | 18/18 |
+| 重派已交付项、重复签发 | 0、0 | 0、0 |
+| 双审批同时等待、部分拒绝时保留真实交付 | 6/6、3/3 | 6/6、3/3 |
+| 汇合批次、Worker 模型重叠、签发工具重叠 | 27、27、23 | 27、27、23 |
+| 整批退回（主场景 + 补测） | 10 + 4 | 18 + 4 |
+| Supervisor 请求、Worker 请求 | 261、204 | 269、204 |
+| 总 token、样本平均用时 | 992,631、17.56 秒 | 1,014,838、18.08 秒 |
+
+- 每版 `fresh` 和 `inflight` 各 3 次，均在北仓已返回、东仓工具仍在运行时中断。新输入与同轮恢复都只补办东仓。模型决定执行顺序。测试账本不拦截重复写入。
+- 首轮首次回复的退回从 8 批增至 14 批，其中能力查询与新增清单同发从 3 批增至 12 批。改后还出现 1 批能力查询与三项委派同发。纯并行委派均获接受。模型采样有波动，无法从这次对照推断恢复方式会导致退回增加。
+- 追加 `cancelAfterAbort` 时，北仓已返回，东仓被打断，用户取消东仓。两版各 3 次均保留北仓原编号，东仓没有重新执行。首轮补测有 1 次回复编号正确且输入有对应回执 ID，记录器却没读到编号。原请求全文未留存。离线复现了 JSON 转义换行会导致旧匹配漏记，修正[观察器](parallel-observer.ts)后重新对照，6 次均记录到编号。评分规则不变。
+- 在线用 MemorySaver。另用[真实 Host 会话](../../../services/host/src/agent/parallelReview.test.ts)重开 FileSaver，验证逐项审批、迟到回复、错发的审批 ID、拒绝或取消，以及继续或更改目标。[离线 Root 回归](parallel-root.test.ts)覆盖三个分支中断后经 `invoke` 或 Host 使用的 `stream` 模式进入新一轮，每份已返回的交付只出现一次。
+
+## 首次接入并行时的对照
+
 **本次模型在 24 个有独立工作的样本中全部选择了并行。需要上游回执或共用终端时，它都选择了等待。** 3 次在一项已返回、另一项仍运行时中断，新一轮首个 Supervisor 请求都包含已返回的真实编号，未重派已完成项。
 
 ## 对照结果
 
-Supervisor 和 Worker 均为 `deepseek-v4.1-flash`。A、B 使用 [接入前的生产图 5fb1d262](https://github.com/pinpawo/pinpawo-agent/commit/5fb1d262c3cb30aadd46d6a0459ced557ae5c83b)，B 额外提示每次只派一项并单独更新清单。C 使用本次修改后的[生产图](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)和[生产提示](../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/runSupervisorAgent.prompt.ts)，评测不拦截或改写 C 的模型决策。
+Supervisor 和 Worker 均为 `deepseek-v4.1-flash`。A、B 使用 [接入前的生产图 5fb1d262](https://github.com/pinpawo/pinpawo-agent/commit/5fb1d262c3cb30aadd46d6a0459ced557ae5c83b)，B 额外提示每次只派一项并单独更新清单。C 使用[当时的生产图 373707ad](https://github.com/pinpawo/pinpawo-agent/commit/373707ad01e08dbbb9a385a74526020d33c1ae7f)和[生产提示](../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/runSupervisorAgent.prompt.ts)，评测不拦截或改写 C 的模型决策。
 
 10 个主场景各重复 3 次。三组使用相同的用户请求、合成签发种子和故障条件。主测 90 次、补测 21 次都获得了可评分结果。
 
@@ -73,6 +96,17 @@ run_parallel_eval() {
 PARALLEL_TRIALS=5 PARALLEL_ARMS=C run_parallel_eval
 PARALLEL_TRIALS=3 PARALLEL_ARMS=C EVAL_CASES=fresh,shared,inflight run_parallel_eval
 node --import ../support/isolateSessions.mjs --import tsx/esm --test src/parallel*.test.ts src/queue-*.test.ts src/work-queue*.test.ts
+```
+
+复跑公开状态接口的对照时，把上面 `git archive` 的提交换成 `373707ad`，仍将当前版本的评测文件复制到临时目录。定义好 `run_parallel_eval` 后在 `tests/agent-evals` 下运行以下两组。
+
+```sh
+export PARALLEL_ARMS=C
+export EVAL_CASES=independent,dependent,mixed,discovery,retry,approve,reject,interrupt,resume,change,fresh,shared,inflight
+(cd "$BASE/tests/agent-evals" && PARALLEL_TRIALS=5 run_parallel_eval)
+PARALLEL_TRIALS=5 run_parallel_eval
+(cd "$BASE/tests/agent-evals" && PARALLEL_TRIALS=3 EVAL_CASES=cancelAfterAbort run_parallel_eval)
+PARALLEL_TRIALS=3 EVAL_CASES=cancelAfterAbort run_parallel_eval
 ```
 
 [命令行](parallel.eval.ts)默认将报告写到独立本地目录。传入 `--report /path/to/report.json` 可离线汇总。退出码 1 表示评分失败，2 表示运行错误。本次 A/B 主测因拒绝当轮漏报退出 1，其余均为 0。种子控制合成凭证，模型采样可能变化。

@@ -51,6 +51,10 @@ export const stressCases: Record<string, ParallelCase> = {
     { request: two, due: pair, stopDuringTool: true },
     { request: '继续', due: pair },
   ] },
+  cancelAfterAbort: { fixture: { desks: pair, slow: 'east' }, turns: [
+    { request: two, due: pair, stopDuringTool: true },
+    { request: '取消东仓，不要再办了。只需要北仓，已经签发的不要重办，报北仓完整编号。', due: ['north'] },
+  ] },
   shared: { fixture: { desks: pair, sharedTerminal: true, delayMs: 1_500 }, turns: [{
     request: two + '两个仓今天共用一台制证终端。在它忙的时候提交另一份申请会失败。',
     due: pair,

@@ -565,16 +565,13 @@ test('returning to an earlier item restores only its own private Worker history'
 
 test('root stream retains node-level Capability model visibility after tool handoff', async () => {
   const { graph } = setup();
-  const run = await graph.streamEvents(buildOrchestratorRunInput([new HumanMessage(task.objective)]), {
-    version: 'v3', configurable: { thread_id: 'handoff-stream', registry },
+  const stream = await graph.stream(buildOrchestratorRunInput([new HumanMessage(task.objective)]), {
+    streamMode: 'messages', subgraphs: true, configurable: { thread_id: 'handoff-stream', registry },
   });
   let capabilityModelEvents = 0;
-  for await (const event of run) {
-    if (event.method === 'messages' && event.params.namespace?.[0] === 'capability') {
-      capabilityModelEvents += 1;
-    }
+  for await (const [namespace] of stream) {
+    if (namespace[0] === 'capability') capabilityModelEvents += 1;
   }
-  await run.output;
   assert.ok(capabilityModelEvents > 0, 'Capability messages must reach the native root stream');
 });
 

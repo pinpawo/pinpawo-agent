@@ -10,7 +10,6 @@ import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent
 import { call, complete, dispatch, Issuer, Script, type Step } from './queue-root-fixture';
 import { parallelFixture, type Effect, type FixtureOptions } from './parallel-fixture';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
-import { hasSavedReceipt } from './parallel-trial';
 
 const goal = 'Issue north and east once each.';
 const input = () => buildOrchestratorRunInput([new HumanMessage(goal)]);
@@ -23,7 +22,7 @@ function setup(options: Partial<FixtureOptions> = {}, after: Step[] = [complete(
     ...(fixture.review && { reviewCapabilities: { humanReview: true, sessionAuthorization: false },
       globalReviewPolicy: { mode: 'require_authorization' } }),
   } };
-  const add = ['north', 'east'].map(capability => ({ capability, objective: 'Issue ' + capability }));
+  const add = fixture.desks.map(capability => ({ capability, objective: 'Issue ' + capability }));
   const act = new Script([call('update_plan', { add }), ids => new AIMessage({
     content: '', tool_calls: add.flatMap(task => dispatch(task.capability)(ids).tool_calls!),
   }), ...after]);
@@ -31,7 +30,7 @@ function setup(options: Partial<FixtureOptions> = {}, after: Step[] = [complete(
   const open = () => createOrchestratorGraph({
     checkpoint, models: { answer, act, subagent: new Issuer() },
   });
-  return { open, config, checkpoint, ledger, act, fixture };
+  return { open, config, ledger, act, fixture };
 }
 
 function checkDeliveries(receipts: ReturnType<typeof readCapabilityExecutions>, ledger: Effect[]) {
@@ -126,25 +125,36 @@ test('a finished sibling survives a rejection of the first proposal after a grap
   assert.equal(act.inputs.length, 2);
 });
 
-test('abort with one tool in flight resumes only that branch from the same checkpoint', async () => {
-  const { open, config, ledger, checkpoint, fixture } = setup({ slow: 'east' });
+async function abortDuringEast({ open, config, ledger, fixture }: ReturnType<typeof setup>) {
   const abort = new AbortController();
-  const start = input();
+  const start = buildOrchestratorRunInput([new HumanMessage('Issue once each: ' + fixture.desks.join(', '))]);
   const run = assert.rejects(open().invoke(start, { ...config, signal: abort.signal }));
-  // Wait for the north result to have a durable pending write, before joining.
+  // A new graph must see every finished sibling while east is still running.
+  const observer = open();
   const deadline = performance.now() + 4_000;
-  while (performance.now() < deadline) {
-    const saved = await checkpoint.getTuple(config);
-    if (ledger.length === 2 && hasSavedReceipt(saved?.pendingWrites)) break;
-    await delay(10);
+  try {
+    while (true) {
+      const { values } = await observer.getState(config);
+      if (ledger.length === fixture.desks.length
+        && readCapabilityExecutions(values.messages).length === fixture.desks.length - 1) break;
+      assert.ok(performance.now() < deadline, 'missing sibling receipts');
+      await delay(10);
+    }
+    assert.equal(ledger.find(e => e.desk === 'east')?.end, 0);
+  } finally {
+    abort.abort();
+    await run;
   }
-  const inflight = ledger.find(e => e.desk === 'east')?.end === 0;
-  abort.abort();
-  await run;
-  assert.ok(inflight);
   assert.equal(ledger.find(e => e.desk === 'north')?.status, 'issued');
   assert.equal(ledger.find(e => e.desk === 'east')?.status, 'aborted');
   delete fixture.slow;
+  return start;
+}
+
+test('abort with one tool in flight resumes only that branch from the same checkpoint', async () => {
+  const scenario = setup({ slow: 'east' });
+  const { open, config, ledger } = scenario;
+  const start = await abortDuringEast(scenario);
   const out = await open().invoke(null, config);
   assert.equal(out.runId, start.runId);
   assert.equal(out.runIterationCount, 2);
@@ -157,3 +167,28 @@ test('abort with one tool in flight resumes only that branch from the same check
   checkDeliveries(receipts, ledger);
   assert.deepEqual(receipts.map(r => r.execution.capability).sort(), ['east', 'north']);
 });
+
+for (const mode of ['invoke', 'stream'] as const) {
+  test(`fresh ${mode} after abort carries both completed branches once and honors cancellation`, async () => {
+    const scenario = setup({ desks: ['north', 'east', 'south'], slow: 'east' }, [new AIMessage('Done')]);
+    const { open, config, ledger, act } = scenario;
+    const start = await abortDuringEast(scenario);
+    const turn = buildOrchestratorRunInput([new HumanMessage('Cancel east. Report the other receipts.')]);
+    if (mode === 'invoke') await open().invoke(turn, config);
+    else {
+      const run = await open().stream(turn, {
+        ...config, streamMode: ['updates', 'values', 'tools', 'custom', 'messages'], subgraphs: true,
+      });
+      for await (const _ of run) { /* drain */ }
+    }
+    const final = (await open().getState(config)).values;
+    assert.equal(final.runId, turn.runId);
+    for (const messages of [act.inputs[2], final.messages]) {
+      const receipts = readCapabilityExecutions(messages);
+      assert.deepEqual(receipts.map(r => r.execution.capability).sort(), ['north', 'south']);
+      assert.ok(receipts.every(r => r.metadata.runId === start.runId));
+      checkDeliveries(receipts, ledger);
+    }
+    assert.equal(ledger.length, 3);
+  });
+}

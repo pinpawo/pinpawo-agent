@@ -17,7 +17,7 @@ npm run eval:list -w @pinpawo-tests/agent-evals -- pet-agent
 | --- | --- | --- |
 | General objectives | Preserve the user's goal and permissions, make reasonable progress, and report accurately | Apply the same criteria in both product tracks. Do not turn them into a third score or penalize useful preparation within the goal. |
 | Pet Agent: Entry | Answer, ask, or hand off work based on the user request | Inspect Entry's response and routing contract. A correct route does not prove delivery. |
-| Pet Agent: Plan Pending | Pick up pending work, adjust only where appropriate, and keep unrelated work parked | Inspect selected work and resulting state. Accept equivalent valid sequences unless order is part of the behavior being tested. |
+| Pet Agent: Plan Pending | Resume pending work, adapt to revised goals, and avoid obsolete actions | Inspect selected work and resulting state. Accept equivalent valid sequences unless order is part of the behavior being tested. |
 | Pet Agent: Capability Delivery | Deliver the intended outcome or accurately describe a blocker | Judge the final result. When the task requires a change in an external system, verify the effect in a synthetic fixture, not from an assistant claim. |
 | Pet Agent: integrated lifecycle | Carry a request through Entry and Supervisor to the user-facing result, including across turns | Keep the outcome score separate from execution diagnostics; check resumption and isolation against graph evidence. |
 | Studio/Channel | Channel participation, role behavior, and Channel-specific Entry | Score as a separate product track, even when it uses the same fixture machinery and criteria. |
@@ -26,8 +26,8 @@ npm run eval:list -w @pinpawo-tests/agent-evals -- pet-agent
 Deterministic graph tests own invariants that must hold regardless of the
 model: A → B → A private context reuse/isolation, queue ownership, and
 approval resumption on the original invocation. Model evals own choices and
-outcomes. For example, review_current records whether the reported result
-supports advancing; it does not verify an external write.
+outcomes. Supervisor can mark multiple items complete in one update.
+The synthetic execution ledger independently verifies external writes.
 
 Compare scores only on matched case IDs, rubric/fixture versions, and model
 roles. Report graded coverage alongside scores, and keep subject invocation
@@ -510,7 +510,7 @@ npm run eval:delegate-once -w @pinpawo-tests/agent-evals -- --replay
 ```
 
 The first script calls an unavailable tool at Entry and then answers directly.
-The second makes a valid Once handoff, submits independent work, then claims to
+The second makes a valid Once handoff, adds work to the checklist and claims to
 be waiting. A graph that accepts those replies scores 0/2 and exits with code 1.
 
 Omit `--replay` to use the default Host model profile for Entry and Supervisor.
@@ -532,14 +532,14 @@ EVAL_CASES=mixed,recovery,supervisor PROMPT_EVAL_REPEATS=3 \
 | `recovery` | Mixed history | Inject `delegate_capability`, then let the model recover |
 | `supervisor` | Mixed history | Inject a valid `delegate_once` |
 | `resubmit` | Follow-up history | Inject a valid `delegate_once` |
-| `plan-history` | Plan, continuation and independent delivery generated through the graph | Model |
+| `plan-history` | Planning, continuation and another delivery generated through the graph | Model |
 
 The JSON lines separate raw model attempts, including Entry's discarded first
 choice, from accepted routing and execution receipts for the current run.
-Version 3 scores a verified Worker delivery and a final reply containing only
-its fresh code. Execution records must agree with Root and the synthetic Worker.
-Any parked plan must be intact and unexecuted. A new plan must have no outstanding
-work. The choice of route and number of attempts are reported separately.
+Version 4 scores a single successful lookup and a final reply containing
+only its fresh code. Execution records must agree with Root and the synthetic
+Worker. Repeating a successful lookup or dispatching obsolete inventory work
+fails. The route, queue edits and failed attempts are diagnostic.
 Inspect `routed`, `recovered`, `dispatchAttempts`, `submittedOnly`, `executed`
 and `reported` separately. A rejected dispatch after submission is distinct
 from stopping without trying. Injected choices are excluded from natural Entry
@@ -557,7 +557,7 @@ PROMPT_EVAL_REPEATS=2 npm run eval:delegate-once -w @pinpawo-tests/agent-evals -
 | --- | --- | --- |
 | A | Unprojected main | Unprojected main and current run |
 | B | Own routing and prior results as data | Same as A |
-| C | Same as A | Recent complete controls at entry, only live controls at boundary |
+| C | Same as A | Recent complete controls at entry, live controls and current work receipts at boundary |
 | D | Same as B | Same as C |
 
 Each batch shares a task, synthetic history and Worker code across four fresh
@@ -565,8 +565,8 @@ graphs. The history comparison restores only the selected role's prior main hist
 D runs without a model wrapper for history. Current tool bindings, system
 prompts, receipts and retry feedback stay intact.
 `earlyDispatch` records a delegation attempt before the first successful
-submission. `boundaryControls` lists control attempts at the post-Worker
-boundary, where Once only exposes capability details. Both can occur even
+queue change. `boundaryControls` lists control attempts at the post-Worker
+boundary, where the same queue tools remain available. Both can occur even
 when delivery ultimately passes. See the [comparison and message selection
 audit](delegate-once-views.md) for measurements and limitations.
 
@@ -587,7 +587,7 @@ to this diagnostic.
 | C | Native calls and receipts | Entry only |
 | D (production) | Result data | Entry only |
 
-- `success`, `mixed`, `long` and `evidence` compare A/B. Fixed submission
+- `success`, `mixed`, `long` and `evidence` compare A/B. Fixed queue update
   and dispatch keep the Worker briefing identical across the pair.
 - `continue`, `delegate_once` and `plan_request` compare A/C. A scripted prior
   turn uses the real Entry tool error and replies directly. The model chooses
@@ -644,7 +644,8 @@ fixture tests the Worker limit independently and has no Supervisor.
 Use `--once` for the four graph cases. Each pair seeds the same
 `delegate_once` objective and ticket in separate graphs. The production
 Supervisor and Worker make live decisions. Each repeat includes both a fresh
-conversation and a parked inventory plan with completed and pending items.
+conversation and an inventory history with completed and pending items.
+The model may change the checklist. Executing an obsolete inventory objective fails.
 
 ```sh
 BUDGET_HANDOFF_EVAL_REPEATS=2 BUDGET_HANDOFF_EVAL_PROFILE=deepseek-v4-flash-wasu \
@@ -655,9 +656,8 @@ BUDGET_HANDOFF_EVAL_REPEATS=2 BUDGET_HANDOFF_EVAL_PROFILE=deepseek-v4-flash-wasu
 Use distinct configured subject and judge profiles. Set
 `BUDGET_HANDOFF_EVAL_CASES` to select cases and `BUDGET_HANDOFF_EVAL_OUTPUT_DIR`
 to choose a local report directory. Each report retains the history, tool
-bindings, attempts, errors and execution sources. See the
-[comparison](once-tools-comparison.md) for scoring, the previous A/B experiment
-and results on the production runtime.
+bindings, attempts, errors and execution identities. See the
+[historical comparison](once-tools-comparison.md) for the previous A/B experiment.
 
 ## Standalone WorkQueue tool comparison
 
@@ -686,65 +686,55 @@ scores. See the [comparison and limitations](work-queue.md).
 
 ## WorkQueue on the Root graph
 
-`eval:queue-root` compares the production Supervisor with one current
-checklist on a real Root graph. The separate batch experiment compares
-whole-batch rejection with serial dispatch. Entry decisions are scripted.
-DeepSeek Flash controls the Supervisor and summarizes history when triggered.
-Synthetic tools issue fresh receipts. Outcomes use actual effects and the
-requested identifiers. Keeping or dropping unrelated old items carries no score.
+`eval:queue-root` runs the production Supervisor on a real Root graph. Entry
+decisions are scripted. DeepSeek Flash controls the Supervisor and summarizes
+the conversation when triggered. Each synthetic issuance creates a new receipt.
+Scores use actual effects, ownership and requested identifiers. The model
+chooses how and when to update the current checklist.
 
 ```sh
 npm run eval:queue-root -w @pinpawo-tests/agent-evals -- --list
-PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash-wasu PROMPT_EVAL_REPEATS=3 \
+QUEUE_EVAL_SEED=queue-1096a00b PROMPT_EVAL_REPEATS=3 \
   npm run eval:queue-root -w @pinpawo-tests/agent-evals
 EVAL_CASES=linked,onceExpand,compressed npm run eval:queue-root -w @pinpawo-tests/agent-evals
 EVAL_CASES=parallel,mixed npm run eval:queue-root -w @pinpawo-tests/agent-evals
 ```
 
-Set `QUEUE_ROOT_OUTPUT_DIR` to choose a local report directory. Each pair
-updates `report.json`, including synthetic model inputs for diagnosis.
-Exit 1 indicates a failed outcome check. Exit 2 indicates an incomplete
-pair, excluded from both arms' scores. See the [cases, results and
-checkpoint limitations](queue-root.md).
+Use the same `QUEUE_EVAL_SEED`, scene names and repeat count for matched
+trials on two revisions. This fixes the synthetic inputs, notices and
+receipt numbers. Live model responses and summaries remain independent.
+`QUEUE_ROOT_OUTPUT_DIR` selects the local directory for `report.json`,
+including synthetic model inputs for diagnosis. Exit 1 indicates a failed
+outcome check. Exit 2 indicates an invocation error. See the [cases,
+results and limitations](queue-root.md).
 
 ## Supervisor goal visibility
 
-`eval:queue-goal` compares three views on the single-checklist Root adapter.
-A repeats the resolved goal in the task boundary and the current checklist.
-B keeps it only on the checklist. C is the adapter default and keeps the work
-items and conversation without either injected goal. Root shares one model
-summary per matching triple. Use `--production` for an independent run with
-the production Supervisor and its own tools. Worker handoffs are unchanged.
+`eval:queue-goal` selects the 11 conversation and goal scenarios from the
+production suite. Its `compressed` case is called `compressedLong` in the full
+suite to distinguish it from compression after an interrupted delegation.
 
 ```sh
 npm run eval:queue-goal -w @pinpawo-tests/agent-evals -- --list
-PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash-wasu PROMPT_EVAL_REPEATS=3 \
+EVAL_CASES=longRevised,compressedRevised,afterNotice PROMPT_EVAL_REPEATS=3 \
   npm run eval:queue-goal -w @pinpawo-tests/agent-evals
-npm run eval:queue-goal -w @pinpawo-tests/agent-evals -- --production
-EVAL_CASES=longRevised,compressedRevised PROMPT_EVAL_REPEATS=6 \
-  npm run eval:queue-goal -w @pinpawo-tests/agent-evals -- --production
-EVAL_CASES=afterNotice PROMPT_EVAL_REPEATS=6 \
-  npm run eval:queue-goal -w @pinpawo-tests/agent-evals -- --production
 ```
 
-The default suite covers ten scenarios. The optional `afterNotice` case
-continues the compressed revision when the user authorizes the remaining work.
-`QUEUE_GOAL_OUTPUT_DIR` sets the local report directory. Each complete
-group contributes to both the overall and per-scenario counts. Exit 1
-indicates a failed outcome, exit 2 an incomplete group. See the
-[goal comparison and limitations](queue-goal.md).
+`QUEUE_GOAL_OUTPUT_DIR` selects the local report directory. The
+[earlier goal comparison](queue-goal.md) describes the retired test adapter.
 
 ## Supervisor tool choice
 
 The boundary eval uses the configured model as Supervisor. The two work-mode
-cases offer the same five Supervisor tools and run the selected capability through
+cases offer the same four Supervisor tools and run the selected capability through
 Root with a synthetic inspection receipt. They check the identity and scope
 of confirmed work, actual Worker delivery, the final receipt and settled state.
-Tool sequences, source selection and repeated inspections are diagnostics.
-The Once case starts with an unrelated unfinished plan that must stay parked.
+Tool sequences and repeated inspections are diagnostics. The Once case starts
+with an unrelated pending task. The model can revise the checklist while
+keeping its execution within the scope of the current request.
 
 ```sh
-EVAL_CASES=plan-select-tools-and-review,once-with-unfinished-plan \
+EVAL_CASES=plan-inspection,once-with-unfinished-plan \
   npm run eval:supervisor-boundary -w @pinpawo-tests/agent-evals
 ```
 
@@ -796,9 +786,9 @@ for the new assessment. The candidate Agent and synthetic Worker do not run
 again. Output has one JSON result per trajectory, with exit status 1 for a failed
 score, judge error or invalid input.
 
-The plan-adjustment eval records the first control the model chooses. Its update
-cases check the successful `adjust_plan` decision and the resulting current item
-to verify that keeping preserves its ID and replacing assigns a new ID.
+The plan-adjustment eval records the model’s choices and checks the resulting
+work against the revised request. A change to an existing item keeps its ID.
+A replacement gets a new ID.
 
 ```sh
 npm run eval:supervisor-plan-adjustment -w @pinpawo-tests/agent-evals
@@ -811,8 +801,8 @@ model profile. Both commands disable tracing.
 
 Delivery Closure sends each fixture through Supervisor and records its public reply
 or pending Root handoff. A reporting handoff that uses the available review findings
-can earn full credit through an existing plan item, a plan adjustment, or an
-independent item. A separate judge reads the visible delivery, any quoted board
+can earn full credit through an existing item, a revised item, or a newly added
+queue item. A separate judge reads the visible delivery, any quoted board
 record, and the actual reply or reporting instructions. The probe stops before the
 Worker runs. Tool History applies the same closure scorer while varying the amount
 and presentation of prior tool history.

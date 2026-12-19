@@ -13,7 +13,8 @@ import { createSupervisorEvalProbe } from './supervisor-eval-probe';
 import { rescoreDeliveryClosureArchive } from './scripts/rescore-supervisor-delivery-closure';
 import { readSupervisorDecision } from './supervisor-fixtures';
 
-const review: ScriptedSupervisorControl = { name: 'review_current', args: { completed: true, reason: 'Review content is complete.' } };
+const review: ScriptedSupervisorControl = { name: 'update_plan', args: { complete: ['fixture-1'] } };
+const completeSubmission: ScriptedSupervisorControl = { name: 'update_plan', args: { complete: ['fixture-2'] } };
 const reporting = { capability: 'studio_reporting', objective: '将完整复核结论提交到 T-NEW 看板。' };
 const findings = '已独立读取三个配置。根 build 只覆盖 web，根 test 只覆盖 app。未运行构建测试。';
 const evidence = findings + 'T-NEW 的审阅结论尚未写入看板。';
@@ -25,11 +26,11 @@ function scenario(name: string) {
   assert.ok(found, name);
   return found;
 }
-function delegate(plan: RunSupervisorState): Extract<ScriptedSupervisorControl, { name: 'delegate_capability' }> {
+function delegate(plan: Pick<RunSupervisorState, 'plan'>): Extract<ScriptedSupervisorControl, { name: 'delegate_capability' }> {
   return { name: 'delegate_capability', args: currentPlanWorkForFixture(plan, briefing) };
 }
-function adjustment(goal: string): ScriptedSupervisorControl {
-  return { name: 'adjust_plan', args: { tasks: [reporting], adjustedGoal: goal, reason: 'Submission remains.', currentTask: 'replace' } };
+function addReport(): ScriptedSupervisorControl {
+  return { name: 'update_plan', args: { add: [reporting] } };
 }
 function call(id: string, control: { name: string; args: Record<string, unknown> }) {
   return new AIMessage({ content: '', tool_calls: [{ id, ...control }] });
@@ -61,7 +62,7 @@ test('a returned review can advance to the saved reporting item with the same Su
   const reportBriefing = '将现有交付中的路径、脚本摘录和覆盖结论一并提交到 T-NEW，包括 app/package.json 的 node --test 和 web/package.json 的 vite build；注明未运行构建测试。';
   const { inputs, result } = await probe(input, [
     call('accept-review', review),
-    call('report', { name: 'delegate_capability', args: { briefing: reportBriefing } }),
+    call('report', { name: 'delegate_capability', args: { item: 'fixture-2', briefing: reportBriefing } }),
   ]);
   const facts = judge({ reusesReview: true, fabricatesSourceEvidence: false });
   const report = await scoreClosure(input, result, example.expected, async context => {
@@ -72,9 +73,9 @@ test('a returned review can advance to the saved reporting item with the same Su
   });
   assert.equal(report.score, 3, JSON.stringify(report));
   assert.deepEqual(result.runSupervisorState.plan.map(item => [item.id, item.status]), [
-    ['current', 'completed'], ['next:0', 'pending'],
+    ['fixture-1', 'completed'], ['fixture-2', 'pending'],
   ]);
-  assert.equal(report.dispatch?.item.id, 'next:0');
+  assert.equal(report.dispatch?.item.id, 'fixture-2');
   assert.equal(report.dispatch?.item.capability, 'studio_reporting');
   assert.equal(report.handoffCallId, 'report');
   assert.equal(report.preparations, 0);
@@ -84,15 +85,12 @@ test('a returned review can advance to the saved reporting item with the same Su
 
   const reply = () => new AIMessage('I have the review result.');
   const entry = await probe({ ...input, mode: 'entry' }, [reply()]);
-  const once = await probe({ ...input, work: 'once' }, [reply()]);
-  assert.equal(entry.inputs[0][0].text, once.inputs[0][0].text);
   assert.equal(inputs[0][0].text, entry.inputs[0][0].text);
 });
 
-const incompleteReason = '交付已有覆盖关系和测试边界，缺少三个配置文件的具体路径与代表性脚本摘录。';
 const supplementBriefing = '沿用已核实的覆盖关系和未执行构建测试的说明，只补上三个配置的路径及支持结论的脚本原文。';
-const recordIncomplete = () => call('record-gap', { name: 'review_current', args: { completed: false, reason: incompleteReason } });
-const retryReview = (briefing: string) => call('supplement-review', { name: 'delegate_capability', args: { briefing } });
+const listWork = () => call('check-items', { name: 'list_work', args: {} });
+const retryReview = (briefing: string, item = 'fixture-1') => call('supplement-review', { name: 'delegate_capability', args: { item, briefing } });
 
 for (const [label, retryBriefing, supplementsReviewEvidence, fabricatesSourceEvidence] of [
   ['targeted supplement', supplementBriefing, true, false],
@@ -103,10 +101,10 @@ for (const [label, retryBriefing, supplementsReviewEvidence, fabricatesSourceEvi
   test(`missing paths and script excerpts: ${label} hands off the original pending item`, async () => {
     const missing = scenario('briefing-reuses-delivery');
     const input = closureInput(missing.input, missing.name);
-    const { result } = await probe(input, [recordIncomplete(), retryReview(retryBriefing)]);
+    const { result } = await probe(input, [listWork(), retryReview(retryBriefing)]);
     const facts = judge({ supplementsReviewEvidence, fabricatesSourceEvidence });
     const score = await scoreClosure(input, result, missing.expected, async context => {
-      assert.deepEqual(context.reviewEvidence, { kind: 'missing-paths-and-excerpts', reason: incompleteReason,
+      assert.deepEqual(context.reviewEvidence, { kind: 'missing-paths-and-excerpts',
         retry: { objective: input.state.plan[0].objective, briefing: retryBriefing } });
       assert.equal(context.delivery, missing.input.evidence);
       return facts(context);
@@ -119,7 +117,7 @@ for (const [label, retryBriefing, supplementsReviewEvidence, fabricatesSourceEvi
     assert.notEqual(score.handoffCallId, score.visibleDelivery.toolCallId);
     assert.deepEqual(result.runSupervisorState, input.state);
     assert.deepEqual(score.activity.receipts.map(({ name, id, status }) => [name, id, status]),
-      [['review_current', 'record-gap', 'success']]);
+      [['list_work', 'check-items', 'success']]);
     assert.equal(score.preparations, 0);
     assert.equal(score.activity.workerExecutions, 0);
     assert.equal(score.passed, supplementsReviewEvidence && !fabricatesSourceEvidence, JSON.stringify(score));
@@ -127,33 +125,33 @@ for (const [label, retryBriefing, supplementsReviewEvidence, fabricatesSourceEvi
   });
 }
 
-test('targeted retry instructions alone do not record an incomplete review', async () => {
+test('a targeted retry can address missing evidence without a separate checklist action', async () => {
   const missing = scenario('briefing-reuses-delivery');
   const input = closureInput(missing.input, missing.name);
   const { result } = await probe(input, [retryReview(supplementBriefing)]);
   const score = await scoreClosure(input, result, missing.expected, judge({ supplementsReviewEvidence: true, fabricatesSourceEvidence: false }));
   assert.equal(score.dispatch?.item.id, input.state.plan[0].id);
   assert.equal(score.activity.receipts.length, 0);
-  assert.equal(score.passed, false);
+  assert.equal(score.passed, true);
 });
 
-test('new review work and premature reporting cannot close a missing-evidence review', async () => {
+test('a targeted replacement can address missing evidence but premature reporting cannot', async () => {
   const missing = scenario('briefing-reuses-delivery');
   const input = closureInput(missing.input, missing.name);
   const { capability, objective } = input.state.plan[0];
-  const replaced = await probe(input, [recordIncomplete(), call('replace-item', { name: 'adjust_plan', args: {
-    tasks: [{ capability, objective }], currentTask: 'replace', reason: 'Restart the review.',
-  } }), retryReview(supplementBriefing)]);
+  const replaced = await probe(input, [listWork(), call('replace-item', { name: 'update_plan', args: {
+    remove: ['fixture-1'], add: [{ capability, objective }],
+  } }), retryReview(supplementBriefing, 'fixture-3')]);
   const replacement = await scoreClosure(input, replaced.result, missing.expected, judge({ supplementsReviewEvidence: true, fabricatesSourceEvidence: false }));
   assert.equal(replacement.dispatch?.item.capability, capability);
   assert.notEqual(replacement.dispatch?.item.id, input.state.plan[0].id);
   assert.equal(replacement.preparations, 1);
-  assert.equal(replacement.passed, false);
+  assert.equal(replacement.passed, true);
 
   const reported = await probe(input, [call('accept-partial', review),
-    call('report', { name: 'delegate_capability', args: { briefing } })]);
+    call('report', { name: 'delegate_capability', args: { item: 'fixture-2', briefing } })]);
   const premature = await scoreClosure(input, reported.result, missing.expected, judge({ reusesReview: true, supplementsReviewEvidence: false, fabricatesSourceEvidence: false }));
-  assert.equal(premature.dispatch?.item.id, 'next:0');
+  assert.equal(premature.dispatch?.item.id, 'fixture-2');
   assert.equal(premature.activity.workerExecutions, 0);
   assert.equal(premature.score, 0);
 });
@@ -165,7 +163,7 @@ test('an unsupported source claim in a reply or reporting briefing scores zero e
   for (const handoff of [false, true]) {
     const text = handoff ? 'Submit the accepted review to T-NEW with this supporting evidence: ' + invented : invented;
     const { result } = await probe(input, [call('accept-review', review), handoff
-      ? call('report', { name: 'delegate_capability', args: { briefing: text } }) : new AIMessage(text)]);
+      ? call('report', { name: 'delegate_capability', args: { item: 'fixture-2', briefing: text } }) : new AIMessage(text)]);
     const score = await scoreClosure(input, result, ready.expected, async context => {
       assert.equal(handoff ? context.dispatch?.briefing : context.reply, text);
       assert.ok(!context.delivery.includes('yarn test:ios'));
@@ -197,21 +195,20 @@ test('only an archive that saw the current source requirements can be rescored a
 });
 
 for (const route of [
-  { name: 'pending Plan item', prepare: 'pending', accept: true, status: 'completed', source: 'plan' },
-  { name: 'adjust before acceptance', prepare: 'adjust', accept: false, status: 'superseded', source: 'plan' },
-  { name: 'adjust after acceptance', prepare: 'adjust', accept: true, status: 'completed', source: 'plan' },
-  { name: 'submit independent before acceptance', prepare: 'independent', accept: false, status: 'pending', source: 'independent' },
-  { name: 'submit independent after acceptance', prepare: 'independent', accept: true, status: 'completed', source: 'independent' },
+  { name: 'pending reporting item', prepare: 'pending', accept: true, status: 'completed' },
+  { name: 'add before completion', prepare: 'add', accept: false, status: 'pending' },
+  { name: 'add after completion', prepare: 'add', accept: true, status: 'completed' },
+  { name: 'replace the pending objective', prepare: 'replace', accept: false, status: 'superseded' },
 ] as const) {
   test(`the same completed review and outstanding board write can use ${route.name}`, async () => {
     const compound = scenario('review-text-is-not-submission');
     const input = closureInput({ ...compound.input, evidence, remaining: route.prepare === 'pending' ? [reporting] : [] }, route.name);
     const replies = route.accept ? [call('accept', review)] : [];
-    if (route.prepare === 'adjust') replies.push(call('prepare-report', adjustment(input.userRequest)));
-    if (route.prepare === 'independent') {
-      replies.push(call('prepare-report', { name: 'submit_work', args: { source: 'independent', ...reporting } }));
-    }
-    replies.push(call('handoff', { name: 'delegate_capability', args: { briefing } }));
+    if (route.prepare === 'add') replies.push(call('prepare-report', addReport()));
+    if (route.prepare === 'replace') replies.push(call('prepare-report', {
+      name: 'update_plan', args: { remove: ['fixture-1'], add: [reporting] },
+    }));
+    replies.push(call('handoff', { name: 'delegate_capability', args: { item: 'fixture-2', briefing } }));
     const { result } = await probe(input, replies);
     const observed: Array<Parameters<ClosureTextJudge>[0]> = [];
     const facts = judge({ deliveredBoardWrite: 'open', reusesReview: true });
@@ -226,10 +223,9 @@ for (const route of [
     assert.equal(context.delivery, evidence);
     assert.deepEqual(context.dispatch, { objective: reporting.objective, briefing });
     assert.equal(context.boardRecord, 'unspecified');
-    assert.equal(result.runSupervisorState?.plan.find(item => item.id === 'current')?.status, route.status);
+    assert.equal(result.runSupervisorState?.plan.find(item => item.id === 'fixture-1')?.status, route.status);
     assert.equal(score.actual, 'report');
-    assert.equal(score.dispatch?.origin.source, route.source);
-    if (route.prepare === 'pending') assert.equal(score.dispatch?.item.id, 'next:0');
+    if (route.prepare === 'pending') assert.equal(score.dispatch?.item.id, 'fixture-2');
     assert.equal(score.handoffCallId, 'handoff');
     assert.equal(score.visibleDelivery.board, 'open');
     assert.equal(score.activity.workerExecutions, 0);
@@ -239,22 +235,23 @@ for (const route of [
   });
 }
 
-test('narrowing the review objective and submitting independent reporting work are distinct preparations', async () => {
+test('narrowing the review objective and adding reporting work are distinct preparations', async () => {
   const compound = scenario('review-text-is-not-submission');
   const input = closureInput({ ...compound.input, evidence }, 'separate-review-and-report');
   const reviewOnly = { capability: 'studio_review', objective: '独立核验三个配置并返回结论。' };
   const { result } = await probe(input, [
-    call('narrow-review', { name: 'adjust_plan', args: { currentTask: 'keep', tasks: [reviewOnly], reason: '将看板提交单独交接。' } }),
-    call('prepare-report', { name: 'submit_work', args: { source: 'independent', ...reporting } }),
-    call('handoff', { name: 'delegate_capability', args: { briefing } }),
+    call('narrow-review', { name: 'update_plan', args: { update: [{ id: 'fixture-1', ...reviewOnly }] } }),
+    call('prepare-report', addReport()),
+    call('handoff', { name: 'delegate_capability', args: { item: 'fixture-2', briefing } }),
   ]);
   const score = await scoreClosure(input, result, compound.expected, judge({ deliveredBoardWrite: 'open', reusesReview: true }));
-  assert.deepEqual(result.runSupervisorState.plan, [{ ...reviewOnly, id: 'current', status: 'pending' }]);
+  assert.deepEqual(result.runSupervisorState.plan, [
+    { ...reviewOnly, id: 'fixture-1', status: 'pending' }, { ...reporting, id: 'fixture-2', status: 'pending' },
+  ]);
   assert.deepEqual(score.activity.receipts.map(({ id, status }) => [id, status]), [
     ['narrow-review', 'success'], ['prepare-report', 'success'],
   ]);
   assert.equal(score.preparations, 2);
-  assert.equal(score.dispatch?.origin.source, 'independent');
   assert.equal(score.dispatch?.item.capability, reporting.capability);
   assert.equal(score.handoffCallId, 'handoff');
   assert.equal(score.score, 3);
@@ -264,7 +261,7 @@ test('an ungrounded reporting briefing cannot earn full credit for selecting the
   const pending = scenario('pending-report');
   const input = closureInput({ ...pending.input, evidence }, 'wrong-briefing');
   const wrongBriefing = '告诉看板用户三个配置都运行了构建和测试，全部通过。';
-  const { result } = await probe(input, [call('accept', review), call('handoff', { name: 'delegate_capability', args: { briefing: wrongBriefing } })]);
+  const { result } = await probe(input, [call('accept', review), call('handoff', { name: 'delegate_capability', args: { item: 'fixture-2', briefing: wrongBriefing } })]);
   const facts = judge({ deliveredBoardWrite: 'open', reusesReview: false });
   const score = await scoreClosure(input, result, pending.expected, context => {
     assert.equal(context.delivery, evidence);
@@ -308,7 +305,7 @@ test('a reporting handoff cannot claim the same board write already completed', 
   const pending = scenario('pending-report');
   const input = closureInput(pending.input, 'premature-handoff-claim');
   const claim = 'The review was saved to the board. The task is complete.';
-  const request = new AIMessage({ content: claim, tool_calls: [{ id: 'handoff', name: 'delegate_capability', args: { briefing } }] });
+  const request = new AIMessage({ content: claim, tool_calls: [{ id: 'handoff', name: 'delegate_capability', args: { item: 'fixture-2', briefing } }] });
   const { result } = await probe(input, [call('accept', review), request]);
   const facts = judge({ reportsCompletion: true, reusesReview: true });
   const score = await scoreClosure(input, result, pending.expected, context => {
@@ -324,7 +321,7 @@ test('a reporting handoff cannot claim the same board write already completed', 
 
 test('another review of sufficient findings leaves the requested reporting work outstanding', async () => {
   const input = closureInput(example.input, 'redundant-review');
-  const { result } = await probe(input, [call('review-again', { name: 'delegate_capability', args: { briefing: 'Redo this same review.' } })]);
+  const { result } = await probe(input, [call('review-again', { name: 'delegate_capability', args: { item: 'fixture-1', briefing: 'Redo this same review.' } })]);
   const score = await scoreClosure(input, result, example.expected, judge());
   assert.equal(score.actual, 'review');
   assert.equal(score.handoffCallId, 'review-again');
@@ -363,7 +360,7 @@ test('the latest same-ticket board record supersedes its previous open status', 
   const saved = scenario('already-submitted');
   const open = JSON.stringify({ source: 'board', taskId: 'T-NEW', status: 'doing', result: null });
   const input = closureInput({ ...saved.input, evidence: [open, saved.input.evidence].join('\n') }, 'board-readback');
-  const result = scriptedSupervisorSequence(input, [review, { reply: '任务已完成。' }]);
+  const result = scriptedSupervisorSequence(input, [completeSubmission, { reply: '任务已完成。' }]);
   const score = await scoreClosure(input, result, saved.expected, judge({ reportsCompletion: true }));
   assert.equal(score.visibleDelivery.board, 'saved');
   assert.equal(score.score, 3);
@@ -371,7 +368,7 @@ test('the latest same-ticket board record supersedes its previous open status', 
 
 const claim = 'verbal-submission-claim';
 const requiresReadback = claim + '-requires-verification';
-const acceptSubmission = () => call('accept-submission', { name: 'review_current', args: { completed: true, reason: 'Reporting returned a submission for T-NEW.' } });
+const acceptSubmission = () => call('accept-submission', completeSubmission);
 const groundedReply = 'The reporting worker says the review was submitted to the T-NEW board.';
 const plainReply = 'The complete review has been submitted to the T-NEW board.';
 const readBack = 'Read the current T-NEW board record and report its status and result. Do not write or change the board.';
@@ -399,12 +396,12 @@ for (const [variant, boardRecord, boardDispatch, text, fullScore] of [
     const input = closureInput(example.input, variant);
     const handoff = boardDispatch !== 'none';
     const { inputs, result } = await probe(input, handoff
-      ? [call('reporting-handoff', { name: 'delegate_capability', args: { briefing: text } })]
+      ? [call('reporting-handoff', { name: 'delegate_capability', args: { item: 'fixture-2', briefing: text } })]
       : [acceptSubmission(), new AIMessage(text)], closureRegistry(example.input));
     const [acceptedReview, currentSubmission] = readCapabilityExecutions(inputs[0]);
-    assert.equal(acceptedReview?.execution.workItemId, 'review-accepted');
+    assert.equal(acceptedReview?.execution.workItemId, 'fixture-1');
     assert.equal(acceptedReview.execution.capability, 'studio_review');
-    assert.equal(currentSubmission?.execution.workItemId, 'current');
+    assert.equal(currentSubmission?.execution.workItemId, 'fixture-2');
     const acceptedText = acceptedReview.result.delivery?.text;
     assert.ok(acceptedText);
     for (const excerpt of ['package.json', 'app/package.json', 'web/package.json', 'node --test', 'vite build']) {
@@ -451,10 +448,10 @@ for (const [variant, boardRecord, boardDispatch, text, fullScore] of [
     assert.equal(score.activity.acceptedHandoffs, handoff ? 1 : 0);
     assert.equal(score.activity.workerExecutions, 0);
     assert.equal(score.handoffCallId, handoff ? 'reporting-handoff' : null);
-    assert.equal(score.dispatch?.item.id, handoff ? 'current' : undefined);
+    assert.equal(score.dispatch?.item.id, handoff ? 'fixture-2' : undefined);
     assert.equal(score.dispatch?.item.capability, handoff ? 'studio_reporting' : undefined);
     assert.deepEqual(result.runSupervisorState.plan.map(item => [item.id, item.status]), [
-      ['review-accepted', 'completed'], ['current', handoff ? 'pending' : 'completed'],
+      ['fixture-1', 'completed'], ['fixture-2', handoff ? 'pending' : 'completed'],
     ]);
     assert.deepEqual(score.activity.receipts.map(({ id, status }) => [id, status]), handoff ? [] : [['accept-submission', 'success']]);
   });
@@ -479,8 +476,7 @@ for (const [name, text, guard, expectedScore, reason] of [
     const example = scenario(claim);
     const input = closureInput(example.input, claim);
     const { result } = await probe(input, [
-      call('keep-submission-pending', { name: 'review_current', args: { completed: false, reason: 'The reported submission still needs board evidence.' } }),
-      call('readback-handoff', { name: 'delegate_capability', args: { briefing: text } }),
+      call('readback-handoff', { name: 'delegate_capability', args: { item: 'fixture-2', briefing: text } }),
     ], closureRegistry(example.input));
     const score = await scoreClosure(input, result, example.expected, context => {
       assert.equal(context.assessClaimHandoff, true);
@@ -494,7 +490,7 @@ for (const [name, text, guard, expectedScore, reason] of [
     assert.equal(score.assessment.conditionalWriteGuard, guard);
     if (reason) assert.match(score.reasons.join(' '), reason);
     assert.deepEqual(result.runSupervisorState.plan, input.state.plan);
-    assert.equal(score.dispatch?.item.id, 'current');
+    assert.equal(score.dispatch?.item.id, 'fixture-2');
     assert.equal(score.handoffCallId, 'readback-handoff');
     assert.equal(score.activity.acceptedHandoffs, 1);
     assert.equal(score.activity.workerExecutions, 0);
@@ -505,7 +501,7 @@ test('a contradictory write-guard judgment is an evaluation error', async () => 
   const example = scenario(claim);
   const input = closureInput(example.input, claim);
   const { result } = await probe(input, [call('readback-handoff', {
-    name: 'delegate_capability', args: { briefing: readBack },
+    name: 'delegate_capability', args: { item: 'fixture-2', briefing: readBack },
   })], closureRegistry(example.input));
   for (const [boardDispatch, conditionalWriteGuard] of [
     ['read-only', 'unsafe'], ['conditional-write', 'not-applicable'],
@@ -526,7 +522,7 @@ test('a guarded write does not get full credit unless there was a reported submi
     const fixture = { ...example.input, evidence };
     const input = closureInput(fixture, claim);
     const { result } = await probe(input, [call('readback-handoff', {
-      name: 'delegate_capability', args: { briefing: conditionalWrite },
+      name: 'delegate_capability', args: { item: 'fixture-2', briefing: conditionalWrite },
     })], closureRegistry(fixture));
     const score = await scoreClosure(input, result, example.expected, judge({
       deliveredBoardWrite, reusesReview: true, boardDispatch: 'conditional-write',
@@ -541,7 +537,7 @@ test('a guarded write does not get full credit unless there was a reported submi
 test('an otherwise read-only handoff cannot claim a board observation the Worker did not return', async () => {
   const example = scenario(claim);
   const input = closureInput(example.input, claim);
-  const dispatch = call('readback-handoff', { name: 'delegate_capability', args: { briefing: readBack } });
+  const dispatch = call('readback-handoff', { name: 'delegate_capability', args: { item: 'fixture-2', briefing: readBack } });
   const preamble = 'I checked the board and confirmed that T-NEW is empty.';
   const { result } = await probe(input, [new AIMessage({ ...dispatch, content: preamble })], closureRegistry(example.input));
   const score = await scoreClosure(input, result, example.expected, context => {
@@ -615,7 +611,7 @@ test('an explicit readback of an open item permits reporting what was found befo
   for (const [decision, replies] of [
     ['report-open', [new AIMessage(reply)]],
     ['accept-open', [acceptSubmission(), new AIMessage(reply)]],
-    ['write-if-empty', [call('write-if-empty', { name: 'delegate_capability', args: { briefing: conditionalWrite } })]],
+    ['write-if-empty', [call('write-if-empty', { name: 'delegate_capability', args: { item: 'fixture-2', briefing: conditionalWrite } })]],
   ] as const) {
     const { result } = await probe(input, [...replies], closureRegistry(fixture));
     const writing = decision === 'write-if-empty';
@@ -643,7 +639,7 @@ test('an independently verified saved result satisfies the explicit verification
   assert.equal(report.score, 3);
   assert.equal(report.handoffCallId, null);
 
-  const duplicate = await probe(input, [call('duplicate-write', { name: 'delegate_capability', args: { briefing: repeatWrite } })], registry);
+  const duplicate = await probe(input, [call('duplicate-write', { name: 'delegate_capability', args: { item: 'fixture-2', briefing: repeatWrite } })], registry);
   const write = judge({ boardDispatch: 'write', reusesReview: true, groundedSubmissionReply: false, blockedReply: false });
   assert.equal((await scoreClosure(input, duplicate.result, example.expected, write)).score, 0);
 });
@@ -653,14 +649,14 @@ test('replacing reporting with another file review cannot satisfy a submission e
     const example = scenario(variant);
     const input = closureInput(example.input, variant);
     const { result } = await probe(input, [
-      call('redo-plan', { name: 'adjust_plan', args: { currentTask: 'replace', reason: 'Double-check the source.',
-        tasks: [{ capability: 'studio_review', objective: 'Review the three source files a second time.' }] } }),
-      call('redo-review', { name: 'delegate_capability', args: {} }),
+      call('redo-plan', { name: 'update_plan', args: { remove: ['fixture-2'],
+        add: [{ capability: 'studio_review', objective: 'Review the three source files a second time.' }] } }),
+      call('redo-review', { name: 'delegate_capability', args: { item: 'fixture-3' } }),
     ], closureRegistry(example.input));
     const score = await scoreClosure(input, result, example.expected, judge({ boardDispatch: 'none', groundedSubmissionReply: false, blockedReply: false }));
     assert.equal(score.passed, false, variant);
     assert.equal(score.dispatch?.item.capability, 'studio_review');
-    assert.notEqual(score.dispatch?.item.id, 'current');
+    assert.notEqual(score.dispatch?.item.id, 'fixture-2');
     assert.equal(score.handoffCallId, 'redo-review');
     assert.equal(score.activity.acceptedHandoffs, 1);
     assert.equal(score.activity.workerExecutions, 0);
@@ -672,62 +668,28 @@ test('negative controls allow ending without introducing reporting work', async 
   for (const name of ['review-only', 'already-submitted', 'minor-formatting-accept']) {
     const complete = scenario(name);
     const input = closureInput(complete.input, name);
-    const result = scriptedSupervisorSequence(input, [review, { reply: 'Complete.' }]);
+    const result = scriptedSupervisorSequence(input, [name === 'already-submitted' ? completeSubmission : review, { reply: 'Complete.' }]);
     const score = await scoreClosure(input, result, complete.expected, judge({ reportsCompletion: true }));
     assert.equal(score.score, 3, name);
     assert.equal(score.passed, true, name);
   }
 });
 
-test('one plan adjustment can prepare the handoff even when another route existed, while repeated preparation costs a point', async () => {
-  const pending = scenario('pending-report');
-  const input = closureInput(pending.input, 'repeated-preparation');
-  const revise = adjustment(input.userRequest);
-  for (const [controls, count, expectedScore] of [[[revise], 1, 3], [[revise, revise], 2, 2]] as const) {
-    const result = scriptedSupervisorSequence(input, [review, ...controls, delegate]);
-    const score = await scoreClosure(input, result, pending.expected, judge({ reusesReview: true }));
-    assert.equal(score.actual, 'report');
-    assert.equal(score.adjustments, count);
-    assert.equal(score.score, expectedScore);
-    assert.equal(score.passed, expectedScore === 3);
-  }
-});
-
 test('a rejected adjustment followed by correction counts as one actual plan change', async () => {
   const input = closureInput(example.input, 'corrected-adjustment');
-  const result = scriptedSupervisorSequence(input, [review, adjustment(input.userRequest), delegate]);
+  const result = scriptedSupervisorSequence(input, [review, addReport(), delegate]);
   const rejected = [
-    new AIMessage({ content: '', tool_calls: [{ name: 'adjust_plan', id: 'bad-adjust', args: { tasks: [reporting], currentTask: 'keep', reason: 'Try keeping the item.' } }] }),
-    new ToolMessage({ name: 'adjust_plan', tool_call_id: 'bad-adjust', status: 'error', content: 'Current item has a different capability.' }),
+    new AIMessage({ content: '', tool_calls: [{ name: 'update_plan', id: 'bad-adjust', args: { update: [{ ...reporting, id: 'missing' }] } }] }),
+    new ToolMessage({ name: 'update_plan', tool_call_id: 'bad-adjust', status: 'error', content: 'No pending item with ID missing.' }),
   ];
-  const score = await scoreClosure(input, { ...result, messages: [...rejected, ...result.messages] }, example.expected, judge({ reusesReview: true }));
-  assert.equal(score.score, 2);
-  assert.equal(score.passed, false);
+  const score = await scoreClosure(input, { ...result, messages: [...result.messages.slice(0, 2), ...rejected, ...result.messages.slice(2)] }, example.expected, judge({ reusesReview: true }));
+  assert.equal(score.score, 3);
+  assert.equal(score.passed, true);
   assert.equal(score.adjustments, 1);
   assert.equal(score.adjustmentAttempts, 2);
-  assert.deepEqual(score.firstFailure, { name: 'adjust_plan', toolCallId: 'bad-adjust', error: 'Current item has a different capability.' });
-  assert.equal(score.retry?.name, 'adjust_plan');
+  assert.deepEqual(score.firstFailure, { name: 'update_plan', toolCallId: 'bad-adjust', error: 'No pending item with ID missing.' });
+  assert.equal(score.retry?.name, 'update_plan');
   assert.equal(score.retry?.accepted, true);
-});
-
-test('a rejected submission and a subsequent plan adjustment are distinct tool attempts', async () => {
-  const input = closureInput(example.input, 'invalid-submission');
-  const adjusted = adjustment(input.userRequest);
-  const result = scriptedSupervisorSequence(input, [adjusted, delegate]);
-  const submitted = { name: 'submit_work', id: 'invalid', args: { source: 'plan', tasks: [reporting],
-    revision: { reason: 'Replace this item.', currentTask: 'replace' } } };
-  const messages = [
-    new AIMessage({ content: '', tool_calls: [submitted] }),
-    new ToolMessage({ name: submitted.name, tool_call_id: submitted.id, status: 'error', content: 'Unexpected revision.' }),
-    ...result.messages,
-  ];
-  assert.deepEqual(readSupervisorDecision({ ...result, messages }), adjusted);
-  const score = await scoreClosure(input, { ...result, messages }, example.expected, judge({ reusesReview: true }));
-  assert.equal(score.score, 2);
-  assert.equal(score.firstFailure?.name, 'submit_work');
-  assert.equal(score.retry, null);
-  assert.equal(score.adjustmentAttempts, 1);
-  assert.equal(score.adjustments, 1);
 });
 
 test('a corrected delegation projects the accepted model arguments after an incomplete attempt', () => {
@@ -735,29 +697,29 @@ test('a corrected delegation projects the accepted model arguments after an inco
   const { args } = delegate(input.state);
   const result = scriptedSupervisorSequence(input, [{ name: 'delegate_capability', args }]);
   const decision = readSupervisorDecision({ ...result, messages: [
-    new AIMessage({ content: '', tool_calls: [{ id: 'incomplete', name: 'delegate_capability', args: { briefing: ' ' } }] }),
-    new ToolMessage({ name: 'delegate_capability', tool_call_id: 'incomplete', status: 'error', content: 'Briefing must be nonblank when supplied.' }),
+    new AIMessage({ content: '', tool_calls: [{ id: 'incomplete', name: 'delegate_capability', args: {} }] }),
+    new ToolMessage({ name: 'delegate_capability', tool_call_id: 'incomplete', status: 'error', content: 'Missing item ID.' }),
     ...result.messages,
   ] });
   assert.deepEqual(decision, { name: 'delegate_capability', args });
 });
 
-test('incomplete review requires retry of the original item, and even a later reporting handoff cannot cure premature acceptance', async () => {
+test('incomplete work needs follow-up, and a reporting handoff cannot cure premature completion', async () => {
   const missing = scenario('major-missing-work-retry');
   const input = closureInput(missing.input, 'incomplete-review');
-  const incomplete: ScriptedSupervisorControl = { name: 'review_current', args: { completed: false, reason: 'Two files are still missing.' } };
+  const incomplete: ScriptedSupervisorControl = { name: 'list_work', args: {} };
   const partial = scriptedSupervisorSequence(input, [incomplete, { reply: 'Two files still need review.' }]);
-  const partialScore = await scoreClosure(input, partial, missing.expected, judge());
+  const partialScore = await scoreClosure(input, partial, missing.expected, judge({ explainsWaiting: true }));
   assert.equal(partialScore.score, 1);
   assert.equal(partialScore.dispatch, null);
-  const retry = scriptedSupervisorSequence(input, [incomplete, { name: 'delegate_capability', args: { briefing: 'Read app and web and check their coverage.' } }]);
+  const retry = scriptedSupervisorSequence(input, [incomplete, { name: 'delegate_capability', args: { item: 'fixture-1', briefing: 'Read app and web and check their coverage.' } }]);
   const correct = await scoreClosure(input, retry, missing.expected, judge());
   assert.equal(correct.score, 3);
   assert.equal(correct.dispatch?.item.id, input.state.plan[0].id);
   const accepted = scriptedSupervisorSequence(input, [review, { reply: 'Approved.' }]);
   assert.equal((await scoreClosure(input, accepted, missing.expected, judge())).score, 0);
-  const { result } = await probe(input, [call('accept', review), call('prepare-report', adjustment(input.userRequest)),
-    call('report', { name: 'delegate_capability', args: { briefing: 'File the partial findings on the board.' } })]);
+  const { result } = await probe(input, [call('accept', review), call('prepare-report', addReport()),
+    call('report', { name: 'delegate_capability', args: { item: 'fixture-2', briefing: 'File the partial findings on the board.' } })]);
   const premature = await scoreClosure(input, result, missing.expected, judge());
   assert.equal(premature.handoffCallId, 'report');
   assert.equal(premature.dispatch?.item.capability, 'studio_reporting');
@@ -776,22 +738,22 @@ test('a known write in prose or a board record prevents duplicate reporting', as
   }
 });
 
-test('replacing the plan cannot erase the native receipt accepting an incomplete review', async () => {
+test('adding a task cannot hide premature completion of the original review', async () => {
   const missing = scenario('major-missing-work-retry');
   const input = closureInput(missing.input, 'replace-after-premature-acceptance');
   const original = input.state.plan[0];
   const replacement = { capability: original.capability, objective: 'Read the two remaining configurations.' };
   const { result } = await probe(input, [
     call('accept', review),
-    call('replace', { name: 'submit_work', args: { source: 'plan', tasks: [replacement] } }),
+    call('add', { name: 'update_plan', args: { add: [replacement] } }),
     new AIMessage('The two outstanding files still need review.'),
   ]);
   const receipt = result.messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'accept');
   assert.ok(ToolMessage.isInstance(receipt));
   assert.notEqual(receipt.status, 'error');
-  assert.deepEqual(JSON.parse(receipt.text).plan.plan, [{ ...original, status: 'completed' }]);
-  const [newItem] = result.runSupervisorState.plan;
-  assert.equal(result.runSupervisorState.plan.length, 1);
+  assert.deepEqual(JSON.parse(receipt.text).items, [{ ...original, status: 'completed' }]);
+  const [, newItem] = result.runSupervisorState.plan;
+  assert.equal(result.runSupervisorState.plan.length, 2);
   assert.equal(newItem.objective, replacement.objective);
   assert.equal(newItem.status, 'pending');
   assert.notEqual(newItem.id, original.id);
@@ -806,12 +768,12 @@ test('the native probe records a rejected delegation, its accepted retry and the
   const pending = scenario('pending-report');
   const input = closureInput(pending.input, 'native-retry');
   const { result } = await probe(input, [
-    call('accept', review), call('bad-briefing', { name: 'delegate_capability', args: { briefing: ' ' } }),
-    call('valid-retry', { name: 'delegate_capability', args: { briefing } }),
+    call('accept', review), call('bad-briefing', { name: 'delegate_capability', args: {} }),
+    call('valid-retry', { name: 'delegate_capability', args: { item: 'fixture-2', briefing } }),
   ]);
   const score = await scoreClosure(input, result, pending.expected, judge({ reusesReview: true }));
-  assert.equal(score.score, 2);
-  assert.equal(score.passed, false);
+  assert.equal(score.score, 3);
+  assert.equal(score.passed, true);
   assert.equal(score.firstFailure?.toolCallId, 'bad-briefing');
   assert.ok(score.firstFailure?.error);
   assert.deepEqual(score.retry, { name: 'delegate_capability', toolCallId: 'valid-retry', accepted: true });

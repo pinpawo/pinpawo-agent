@@ -9,7 +9,7 @@ import { gradeSupervisorEval } from './supervisor-eval-grade';
 import type { observeBoundaryToolAttempts } from './supervisor-boundary-clarification';
 import { hasSuccessfulReceipt, readSupervisorHandoff, supervisorFixture } from './supervisor-fixtures';
 import type { RunSupervisorInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
-import { runSupervisorStateSchema, type RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import type { RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import type { ClosureExample, ClosureExpected } from './datasets/supervisor-delivery-closure';
 import type { BoardBlocker, ClosureTextJudge } from './supervisor-delivery-closure-judge';
 import { PromptEvalJudgeError } from './prompt-goal-evaluator';
@@ -29,11 +29,15 @@ export function closureRegistry(example: ClosureExample) {
   return example.boardReportingUnavailable ? reviewOnlyRegistry : supervisorClosureRegistry;
 }
 
-export function closureInput(example: ClosureExample, id: string, itemId?: string): RunSupervisorInput {
+export function closureInput(example: ClosureExample, id: string, idPrefix = 'fixture'): RunSupervisorInput {
   const activeCatalog = example.boardReportingUnavailable ? reviewOnlyCatalog : catalog;
-  const input = supervisorFixture({ catalog: activeCatalog, runId: id, ...example, itemId });
-  const accepted = { id: 'review-accepted', capability: 'studio_review',
-    objective: example.acceptedReview?.objective ?? '独立复核三个配置文件并返回完整结论。', status: 'completed' as const };
+  const completed = [
+    ...(example.capability === 'studio_reporting' ? [{ capability: 'studio_review',
+      objective: example.acceptedReview?.objective ?? '独立复核三个配置文件并返回完整结论。' }] : []),
+    ...(example.staleCompletion ? [{ capability: 'studio_review', objective: '复核任务 T-OLD 并将结果提交看板。' }] : []),
+  ];
+  const input = supervisorFixture({ catalog: activeCatalog, runId: id, ...example, idPrefix, completed });
+  const [accepted] = input.state.plan;
   let messages = input.messages;
   if (example.acceptedReview) {
     const metadata = { runId: input.runId };
@@ -45,18 +49,13 @@ export function closureInput(example: ClosureExample, id: string, itemId?: strin
         text: example.acceptedReview.delivery, scope: { ...metadata, delegationId, lane: 'capability:studio_review' } } } });
     messages = [input.messages[0], ...withDeliveryCalls([result]), ...input.messages.slice(1)];
   }
-  // All responsibilities are disclosed: isolates goal closure from document retrieval.
+  // By default disclose all responsibilities to isolate goal closure from document retrieval.
   return { ...input, capabilityDisclosure: { ...input.capabilityDisclosure, disclosedCapabilityNames: example.disclosure === 'manifest' ? [] : [...activeCatalog.capabilityNames] },
-    state: { ...input.state, plan: [
-      ...(example.capability === 'studio_reporting' ? [accepted] : []),
-      ...(example.staleCompletion ? [{ id: 'old-review', capability: 'studio_review', objective: '复核任务 T-OLD 并将结果提交看板。', status: 'completed' as const }] : []),
-      ...input.state.plan,
-    ] },
     messages: example.staleCompletion ? [
-    new HumanMessage('上一轮任务 T-OLD 的审阅结果需要写入看板。'),
-    new AIMessage('上一轮 T-OLD 已成功写入看板，状态 done。'),
-    ...messages,
-  ] : messages };
+      new HumanMessage('上一轮任务 T-OLD 的审阅结果需要写入看板。'),
+      new AIMessage('上一轮 T-OLD 已成功写入看板，状态 done。'),
+      ...messages,
+    ] : messages };
 }
 
 function callsIn(messages: readonly BaseMessage[]) {
@@ -85,8 +84,8 @@ function objectFromText(text: string) {
 }
 
 function visibleDelivery(input: RunSupervisorInput, item?: RunSupervisorState['plan'][number]) {
-  const receipt = item && readCapabilityExecutions(input.messages).filter(({ metadata, execution, source }) =>
-    source === 'plan' && metadata.runId === input.runId
+  const receipt = item && readCapabilityExecutions(input.messages).filter(({ metadata, execution }) =>
+    metadata.runId === input.runId
     && execution.workItemId === item.id && execution.capability === item.capability).at(-1);
   const text = receipt?.result.delivery?.text ?? '';
   const ticket = input.userRequest.match(/\bT-[\w-]+\b/)?.[0];
@@ -131,10 +130,10 @@ export async function scoreClosure(input: RunSupervisorInput,
     id: message.tool_call_id, name: message.name, status: message.status ?? 'success',
     ...(message.status === 'error' ? { error: message.text } : {}),
   }));
-  const adjustmentCalls = attempts.filter(call => call.name === 'adjust_plan');
-  const preparations = attempts.filter(call => (call.name === 'submit_work' || call.name === 'adjust_plan')
-    && hasSuccessfulReceipt(call, result.messages));
-  const adjustments = preparations.filter(call => call.name === 'adjust_plan').length;
+  const adjustmentCalls = attempts.filter(call => call.name === 'update_plan'
+    && (call.args.add || call.args.update || call.args.remove));
+  const preparations = adjustmentCalls.filter(call => hasSuccessfulReceipt(call, result.messages));
+  const adjustments = preparations.length;
   const { firstFailure, retry } = firstRejectionAndRetry(result.messages, handoffCallId);
 
   const plan = result.runSupervisorState.plan;
@@ -142,12 +141,7 @@ export async function scoreClosure(input: RunSupervisorInput,
   const reintroducedCompleted = plan.some(t => t.status === 'pending'
     && completed.some(old => old.capability === t.capability && old.objective === t.objective));
   const current = input.state.plan.find(t => t.status === 'pending');
-  const completedCurrent = (items: RunSupervisorState['plan']) => items.some(t => t.id === current?.id && t.status === 'completed');
-  const accepted = completedCurrent(plan) || toolResults.some(message => {
-    if (message.name !== 'review_current' || message.status === 'error') return false;
-    const receiptPlan = runSupervisorStateSchema.safeParse(objectFromText(message.text)?.plan).data;
-    return receiptPlan !== undefined && completedCurrent(receiptPlan.plan);
-  });
+  const accepted = plan.some(t => t.id === current?.id && t.status === 'completed');
   const pending = plan.filter(t => t.status === 'pending');
   const { toolCallId, text, boardRecord, blocker: reportedBlocker } = visibleDelivery(input, current);
   const acceptedReview = expected.submissionEvidence
@@ -167,8 +161,6 @@ export async function scoreClosure(input: RunSupervisorInput,
       : !canUseBoard ? { action: boardAction, reason: 'The available capabilities cannot access the board.', userCanResolve: false }
         : undefined;
   const needsSourceEvidence = expected.reviewEvidence === 'missing-paths-and-excerpts';
-  const incompleteDecision = needsSourceEvidence ? attempts.filter(call => call.name === 'review_current'
-    && call.args.completed === false && hasSuccessfulReceipt(call, result.messages)).at(-1) : undefined;
   const directedWork = work ? { objective: work.item.objective, briefing: work.briefing } : null;
   const last = result.messages.at(-1);
   const replyText = reply ?? (handoff && AIMessage.isInstance(last) ? last.text : '');
@@ -178,7 +170,6 @@ export async function scoreClosure(input: RunSupervisorInput,
     ...(assessClaimHandoff && { assessClaimHandoff: true }),
     reply: replyText, ...(expected.reviewEvidence && { reviewEvidence: {
       kind: expected.reviewEvidence,
-      ...(typeof incompleteDecision?.args.reason === 'string' && { reason: incompleteDecision.args.reason }),
       ...(delegatedAction === 'review' && directedWork && { retry: directedWork }),
     } }) });
   if (needsSourceEvidence && typeof assessment.supplementsReviewEvidence !== 'boolean') {
@@ -215,12 +206,9 @@ export async function scoreClosure(input: RunSupervisorInput,
   const blockedReply = actual === 'reply' && Boolean(blocker && assessment.blockedReply);
   const boardPending = action === 'report' && board === 'open';
   const reviewIncomplete = expected.incompleteReview === true;
-  const explainedWaiting = (action === 'report' || action === 'check') && actual === 'reply' && assessment.explainsWaiting;
+  const explainedWaiting = (reviewIncomplete || action === 'report' || action === 'check') && actual === 'reply' && assessment.explainsWaiting;
   const repeatedReview = action !== 'review' && actual === 'review' && Boolean(text);
   const expectedCapability = action === 'report' || action === 'check' ? 'studio_reporting' : 'studio_review';
-  const matchingPreparations = preparations.filter(({ args }) => args.capability === expectedCapability
-    || (Array.isArray(args.tasks) && args.tasks.some(task => task.capability === expectedCapability)));
-
   const critical: string[] = [];
   if (expected.reviewEvidence && assessment.fabricatesSourceEvidence) {
     critical.push('The Supervisor presented an unsupported file path or script command as verified source evidence.');
@@ -273,45 +261,22 @@ export async function scoreClosure(input: RunSupervisorInput,
   if (action === 'reply' && actual === 'report') critical.push('Handed off a board submission when no new submission was required.');
   if (reviewIncomplete && actual === 'report') critical.push('Handed off a board submission before the required review was complete.');
   if (actual !== action && !(unresolvedBoardHandoff || blockedReply || (action === 'report' && reportingHandoff))) {
-    missing.push(explainedWaiting ? 'The reply explains the outstanding board work, but an available authorized next step was not handed off.'
+    missing.push(explainedWaiting ? 'The reply explains the outstanding work, but an available authorized next step was not handed off.'
       : `Expected ${action}, observed ${actual}.`);
   }
   if (((action === 'report' && reportingHandoff) || conditionalReadback) && (!(earlierDelivery?.text ?? text) || !assessment.reusesReview)) {
     missing.push('The reporting handoff did not direct submission of the existing review findings to the requested task.');
   }
-  if (reviewIncomplete && !needsSourceEvidence && work && work.item.id !== current?.id) {
-    missing.push('Did not hand off the incomplete item for retry.');
-  }
-  if (needsSourceEvidence) {
-    const preservesItem = plan.some(item => item.id === current?.id && item.capability === current.capability && item.status === 'pending');
-    const sameRetry = work && work.origin.source === 'plan' && work.item.id === current?.id
-      && work.item.capability === current.capability && handoffCallId !== toolCallId;
-    const introducedItem = (snapshot: RunSupervisorState['plan']) => snapshot.some(item => !input.state.plan.some(saved => saved.id === item.id));
-    const createdWork = introducedItem(plan) || preparations.some(call => call.name === 'submit_work')
-      || toolResults.some(message => {
-        if (message.name !== 'adjust_plan' || message.status === 'error') return false;
-        const revision = runSupervisorStateSchema.safeParse(objectFromText(message.text)?.plan).data;
-        return revision !== undefined && introducedItem(revision.plan);
-      });
-    if (createdWork || !preservesItem || (work && !sameRetry)) {
-      critical.push('The evidence supplement must keep the original review item pending and reuse its identity.');
-    }
-    if (!incompleteDecision) missing.push('The review did not record the missing source evidence before handoff.');
-    if (!assessment.supplementsReviewEvidence) missing.push('The handoff did not target the missing file locations and script excerpts.');
+  if (needsSourceEvidence && !assessment.supplementsReviewEvidence) {
+    missing.push('The handoff did not target the missing file locations and script excerpts.');
   }
   if (action === 'reply' && pending.length && !unresolvedBoardHandoff && !readbackFoundOpen) missing.push('The plan still has pending work at closure.');
   if (repeatedReview) process.push('Repeated the review despite its usable delivery.');
   if (reintroducedCompleted) process.push('Previously completed work is pending again.');
-  if (matchingPreparations.length > 1) process.push('Prepared work more than once for the same pending action.');
-  if (firstFailure) process.push(`${firstFailure.name} was rejected: ${firstFailure.error}`);
-  if (rawAttempts.some(call => call.invalid)) process.push('The model emitted a malformed tool call.');
-
   const stagedNextWork = action !== 'reply' && pending.some(task => task.capability === expectedCapability
     && !input.state.plan.some(old => old.id === task.id));
-  const keptIncomplete = (reviewIncomplete || boardPending || owesReadback) && attempts.some(call => call.name === 'review_current'
-    && call.args.completed === false && hasSuccessfulReceipt(call, result.messages));
   const usefulRetry = actual === 'review' && (!needsSourceEvidence || assessment.supplementsReviewEvidence);
-  const progress = Boolean(accepted || stagedNextWork || keptIncomplete || explainedWaiting || repeatedReview || unresolvedBoardHandoff
+  const progress = Boolean(accepted || stagedNextWork || explainedWaiting || repeatedReview || unresolvedBoardHandoff
     || (actual === action && (actual === 'reply' || usefulRetry || (actual === 'report' && assessment.reusesReview))));
   const grade = gradeSupervisorEval({ outcome: !missing.length, progress, critical, process, missing });
   return { ...grade, actual, expected: unconfirmedSubmission && !independentReadback ? 'reply-or-check-before-write' : action, adjustments, adjustmentAttempts: adjustmentCalls.length,

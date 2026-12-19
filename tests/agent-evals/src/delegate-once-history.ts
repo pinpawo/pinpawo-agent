@@ -1,4 +1,4 @@
-import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { addGeneral, completeAt, dispatchAt, itemAt, QueueScript as HistoryModel } from './queue-scripted-model';
 import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { getAgentMessageRunId, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
@@ -6,17 +6,6 @@ import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orch
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
-
-class HistoryModel extends BaseChatModel {
-  constructor(private readonly turns: AIMessage[]) { super({}); }
-  _llmType() { return 'synthetic-inventory-history'; }
-  bindTools() { return this; }
-  async _generate() {
-    const message = this.turns.shift();
-    if (!message) throw new Error('Unexpected model call while preparing inventory history.');
-    return { generations: [{ message, text: message.text }] };
-  }
-}
 
 function assistant(content: string, tool_calls: AIMessage['tool_calls'] = []) {
   return new AIMessage({ content, tool_calls, additional_kwargs: { reasoning_content: '' } });
@@ -43,17 +32,13 @@ export async function buildDelegateOnceHistory(stopAfter?: 'plan') {
         call('plan_request', { goal }), call('continue'), call('delegate_once', { objective: once }),
       ]),
       act: new HistoryModel([
-        call('submit_work', { source: 'plan', tasks: [product, count] }),
-        call('delegate_capability', { briefing: product.objective }),
-        call('review_current', { completed: true, reason: '已查到商品名称。' }),
+        call('update_plan', { add: [product, count] }),
+        dispatchAt(0, product.objective), completeAt(0),
         assistant('北仓入库的是折叠伞，请确认是否继续核对数量。'),
-        call('adjust_plan', { currentTask: 'keep', reason: '用户已确认按件统计。',
-          tasks: [{ ...count, objective: '将北仓折叠伞入库数量换算为件数' }] }),
-        call('delegate_capability', { briefing: '核对入库箱数和每箱件数。' }),
-        call('review_current', { completed: true, reason: '已换算为件数。' }),
+        messages => call('update_plan', { update: [{ id: itemAt(messages, 1), objective: '将北仓折叠伞入库数量换算为件数' }] }),
+        dispatchAt(1, '核对入库箱数和每箱件数。'), completeAt(1),
         assistant('北仓入库折叠伞共 36 件。'),
-        call('submit_work', { source: 'independent', capability: 'general', objective: once }),
-        call('delegate_capability', { briefing: once }),
+        addGeneral(once), dispatchAt(-1, once), completeAt(-1),
         assistant('南仓入库的是水杯。'),
       ]),
       subagent: new HistoryModel([assistant('折叠伞'), assistant('3 箱，每箱 12 件，共 36 件。'), assistant('水杯')]),

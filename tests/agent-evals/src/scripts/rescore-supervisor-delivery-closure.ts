@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { AIMessage, ToolMessage, type ContentBlock } from '@langchain/core/messages';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { readCapabilityExecutionCall, readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { pendingDelegationSchema, selectedWorkSchema, type PendingDelegation } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { runSupervisorStateSchema } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';

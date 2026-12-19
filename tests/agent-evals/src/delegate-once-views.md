@@ -40,7 +40,7 @@ PROMPT_EVAL_REPEATS=2 npm run eval:delegate-once -w @pinpawo-tests/agent-evals -
 
 ### 强化提交回执后的四组复测
 
-[成功回执](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/submitWorkTool.ts)说明只完成提交，仍需调用 `delegate_capability` 才能执行。[历史和回程](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages.ts)保留提交事实，省去这条临时提示。复测沿用上面的 `--matrix` 命令和[原评分规则](delegate-once.ts)，每组 18 轮。模型负责决策，合成 Worker 返回随机编号。
+[成功回执](https://github.com/pinpawo/pinpawo-agent/blob/1096a00b38826ee7b57371ea92422d5bdbf021c9/packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/submitWorkTool.ts)说明只完成提交，仍需调用 `delegate_capability` 才能执行。[历史和回程](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages.ts)保留提交事实，省去这条临时提示。复测沿用上面的 `--matrix` 命令和[原评分规则](delegate-once.ts)，每组 18 轮。模型负责决策，合成 Worker 返回随机编号。
 
 | 组 | 提交前尝试派发 | 成功提交后下一步派发 / 成功提交 | 提交后停住 | Worker 执行一次且工单匹配 | 严格交付（改前 → 改后） |
 | --- | ---: | ---: | ---: | ---: | ---: |

@@ -1,16 +1,11 @@
-import { supervisorReply } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
-
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { createRunSupervisorProbe as createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
 import { createCapabilityDisclosureState } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure.ts';
-import {
-  type RunSupervisorInput,
-  type RunSupervisorResult,
-} from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner.ts';
+import type { RunSupervisorInput } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner.ts';
 import { createCapabilityCatalog } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog.ts';
 import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/orchestrator/registry.ts';
-import { supervisorFixture, readSupervisorDecision, type SupervisorDecision } from '../supervisor-fixtures';
+import { supervisorFixture } from '../supervisor-fixtures';
 import {
   defineCapability,
   defineInstructionDocument,
@@ -20,7 +15,7 @@ import { defineToolkit } from '../../../../packages/pet-agent/src/types/toolkit.
 import {
   evaluateCapabilityPlanningOutput,
   buildCapabilityPlanningHistoryMessages,
-  type CapabilityPlanningEvalOutput,
+  projectCapabilityPlanningOutput,
 } from '../capability-planning-evaluation.ts';
 import {
   capabilityPlanningBasicsDataset,
@@ -30,10 +25,7 @@ import { createDecisionEvalModel } from './decision-eval-model.ts';
 import { resolveLangfuseConfig } from './langfuse-api.ts';
 import { writeLangfuseEvalResult } from './langfuse-eval-writer.ts';
 import { createLangfuseV4Runtime } from './langfuse-v4-runtime.ts';
-import {
-  createCapabilityDetailsDiagnosticsCollector,
-  type CapabilityDetailsDiagnostics,
-} from '../capability-planning-diagnostics.ts';
+import { createCapabilityDetailsDiagnosticsCollector } from '../capability-planning-diagnostics.ts';
 
 const evalExecutionToolkit = defineToolkit({
   name: 'eval_execution',
@@ -65,29 +57,6 @@ function capabilityFromRegistryEntry(entry: string): AgentCapability {
       ].join('\n'),
     }),
   });
-}
-
-function supervisorOutput(
-  actual: RunSupervisorResult,
-): CapabilityPlanningEvalOutput {
-  const result = readSupervisorDecision(actual);
-  if (result.name !== 'submit_work' || result.args.source !== 'plan') {
-    return {
-      result: result.name ?? 'reply',
-      nextTask: null, capabilityName: null,
-      ...(result.name === 'review_current'
-        ? { completed: result.args.completed, reason: result.args.reason } : {}),
-      remainingPlan: [],
-    };
-  }
-  const [nextTask, ...remainingPlan] = result.args.tasks;
-  // Keep the existing dataset's outcome label; the current submission has source 'plan'.
-  return { result: 'execute_plan', nextTask: nextTask.objective, capabilityName: nextTask.capability,
-    remainingPlan: remainingPlan.map((task) => ({ ...task })) };
-}
-
-function supervisorDiagnostics(result: RunSupervisorResult, searchDiagnostics: CapabilityDetailsDiagnostics) {
-  return { ...searchDiagnostics, supervisorStatus: supervisorReply(result) !== undefined ? 'reply' : 'proposed' };
 }
 
 function splitList(value: string | undefined): string[] {
@@ -197,8 +166,8 @@ async function main() {
             callbacks: [searchDiagnostics.callback],
           },
         );
-        const output = supervisorOutput(result);
-        const diagnostics = supervisorDiagnostics(result, searchDiagnostics.read());
+        const output = projectCapabilityPlanningOutput(result);
+        const diagnostics = { ...searchDiagnostics.read(), supervisorStatus: output.result };
         const evaluation = await evaluateCapabilityPlanningOutput({
           input: testCase.input,
           expected: testCase.expected,

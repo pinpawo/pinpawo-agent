@@ -1,7 +1,6 @@
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { ENTRY_ROUTING_LANE, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
 import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import { workItemId } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlContext';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { formatLocalChatModelText } from '../../../services/host/src/agent/chatMessageInput';
 
@@ -17,8 +16,8 @@ function successfulTurn(index: number, product: string) {
   const routing = { runId, lane: ENTRY_ROUTING_LANE };
   const task = `查一下上周第${index}张备货单上的商品名称。`;
   const routeId = `route-${index}`, callId = `dispatch-${index}`, delegationId = `job-${index}`;
-  const submitId = `submit-${index}`;
-  const item = { id: workItemId(runId, submitId), capability: 'general', objective: task };
+  const updateId = `update-${index}`;
+  const item = { id: runId + '-1', status: 'pending', capability: 'general', objective: task };
   const control = { runId, lane: 'supervisor' };
   return [
     setAgentMessageMetadata(new HumanMessage(task), { runId }),
@@ -26,17 +25,17 @@ function successfulTurn(index: number, product: string) {
     setAgentMessageMetadata(new ToolMessage({
       name: 'delegate_once', tool_call_id: routeId, content: 'Request handed to Supervisor.',
     }), routing),
-    setAgentMessageMetadata(assistant('', [{ id: submitId, name: 'submit_work',
-      args: { source: 'independent', capability: item.capability, objective: task } }], 'runSupervisor'), control),
+    setAgentMessageMetadata(assistant('', [{ id: updateId, name: 'update_plan',
+      args: { add: [{ capability: item.capability, objective: task }] } }], 'runSupervisor'), control),
     setAgentMessageMetadata(new ToolMessage({
-      name: 'submit_work', tool_call_id: submitId, content: JSON.stringify(item),
+      name: 'update_plan', tool_call_id: updateId, content: JSON.stringify({ items: [item] }),
     }), control),
     setAgentMessageMetadata(assistant('', [{
-      id: callId, name: DELEGATE_CAPABILITY_TOOL_NAME, args: { briefing: task },
+      id: callId, name: DELEGATE_CAPABILITY_TOOL_NAME, args: { item: item.id, briefing: task },
     }], 'runSupervisor'), { runId, source: 'supervisor' }),
     createCapabilityExecutionMessage({
       callId, goal: task, metadata: { runId, delegationId, sourceCapability: 'general', runtimeGenerated: true },
-      execution: { workItemId: item.id, independent: true, delegationId, capability: 'general', task, briefing: task },
+      execution: { workItemId: item.id, delegationId, capability: 'general', task, briefing: task },
       result: { status: 'returned', delivery: {
         id: `delivery-${index}`, task, text: product, scope: { runId, delegationId, lane: 'capability:general' },
       } },

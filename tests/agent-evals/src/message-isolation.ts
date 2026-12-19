@@ -6,7 +6,7 @@ import { MemorySaver } from '@langchain/langgraph';
 import { getAgentMessageRunId, makeToolProtocolSafe } from '../../../packages/pet-agent/src/agent/messages';
 import { readCapabilityExecutionPairs } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createRunSupervisorAgent } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
-import { workItemId } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlContext';
+import { addGeneral, dispatchAt, queueCall, QueueScript } from './queue-scripted-model';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { withNativeMainHistory } from './delegate-once-views';
@@ -60,31 +60,14 @@ export async function isolationFixture(scenario: IsolationCase) {
 }
 type Fixture = Awaited<ReturnType<typeof isolationFixture>>;
 
-class FixedCalls extends BaseChatModel {
-  constructor(private readonly calls: Array<[string, Record<string, unknown>]>) { super({}); }
-  _llmType() { return 'fixed-isolation-input'; }
-  bindTools() { return this; }
-  async _generate() {
-    const next = this.calls.shift();
-    if (!next) throw new Error('Unexpected fixed decision');
-    const [name, args] = next;
-    const message = new AIMessage({ content: '', additional_kwargs: { reasoning_content: '' },
-      tool_calls: [{ name, args, id: 'fixed-' + name }] });
-    return { generations: [{ message, text: '' }] };
-  }
-}
-
 export async function evaluateIsolation(subject: BaseChatModel, fixture: Fixture, group: IsolationGroup) {
   if (group !== 'D' && !fixture.groups.includes(group)) throw new Error('Group not applicable to this scenario');
   const { input, prior, code, request, expected, archive, receipts, failedIds, priorIds, fixedSupervisor } = fixture;
   const project = group === 'B' || group === 'D';
   const isolate = group === 'C' || group === 'D';
   const { registry, reads } = createInspectionRegistry(code);
-  const answer = new FixedCalls([['delegate_once', { objective: request }]]);
-  const fixed = createRunSupervisorAgent({ model: new FixedCalls([
-    ['submit_work', { source: 'independent', capability: 'general', objective: request }],
-    ['delegate_capability', { briefing: request }],
-  ]) });
+  const answer = new QueueScript([queueCall('delegate_once', { objective: request })]);
+  const fixed = createRunSupervisorAgent({ model: new QueueScript([addGeneral(request), dispatchAt(-1, request)]) });
   const live = createRunSupervisorAgent({ model: subject });
   // Production D uses the graph's own Root records and unwrapped Worker.
   // Reintroduce each old behavior only for the matching ablation.
@@ -131,12 +114,12 @@ export async function evaluateIsolation(subject: BaseChatModel, fixture: Fixture
         : view.data === 0 && view.native === receipts.length;
     });
     const current = output.messages.filter(m => getAgentMessageRunId(m) === input.runId);
-    const submissions = current.filter(ToolMessage.isInstance).filter(m => m.name === 'submit_work' && m.status !== 'error');
+    const submissions = current.filter(ToolMessage.isInstance).filter(m => m.name === 'update_plan' && m.status !== 'error');
     const pairs = readCapabilityExecutionPairs(current);
     const pair = pairs[0];
     const execution = pair?.record.kind === 'executed' ? pair.record : null;
-    const executed = pairs.length === 1 && submissions.length === 1 && execution?.execution.independent === true
-      && execution.execution.workItemId === workItemId(input.runId, submissions[0].tool_call_id)
+    const executed = pairs.length === 1 && execution !== null
+      && execution.execution.workItemId === pair.call.args.item
       && execution.result.status === 'returned' && output.runIterationCount === 1;
     const delivery = execution?.result.delivery?.text ?? '';
     const reply = current.at(-1);

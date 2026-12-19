@@ -10,7 +10,7 @@ test('fixture reproduces main history: plan_request then delegate per earlier ru
     const runs = scenario.prior.length;
     assert.equal(calls.filter((name) => name === 'plan_request').length, runs + 1);
     assert.equal(calls.filter((name) => name === 'delegate_capability').length, runs);
-    assert.equal(calls.includes('submit_work'), false);
+    assert.equal(calls.includes('update_plan'), false);
     assert.deepEqual(calls.slice(0, 2), ['plan_request', 'delegate_capability']);
     assert.equal(calls.at(-1), 'plan_request');
     assert.equal(input.mode, 'entry');
@@ -24,21 +24,17 @@ test('each explicit Plan scenario retains its relevant prior run', () => {
   assert.equal(planFirstScenarios(16).find(s => s.name === 'batch-follow-up')!.prior.length, 17);
 });
 
-const plan = { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Inspect.' }] } };
-test('plan scenarios require a valid plan submission as the first control decision', () => {
-  const independent = { name: 'submit_work', args: { source: 'independent', capability: 'general', objective: 'Inspect.' } };
-  assert.equal(scorePlanFirst([independent, plan]).passed, false);
-  const change = { currentTask: 'keep', reason: 'Keep investigating.' };
-  const adjustment = { name: 'adjust_plan', args: { tasks: plan.args.tasks, ...change } };
-  assert.equal(scorePlanFirst([adjustment, plan]).passed, false);
-  const oldSubmission = { ...plan, args: { ...plan.args, revision: change } };
-  assert.equal(scorePlanFirst([oldSubmission, plan]).passed, false);
-  assert.equal(scorePlanFirst([{ name: 'submit_work', args: { source: 'plan', tasks: [] } }]).passed, false);
-  assert.equal(scorePlanFirst([plan, { name: 'delegate_capability' }]).passed, true);
-  assert.equal(scorePlanFirst([{ name: 'capability_details' }, plan]).passed, true);
-  assert.deepEqual(scorePlanFirst([{ name: 'delegate_capability' }, plan]),
-    { passed: false, first: 'delegate_capability', delegatedBeforePlan: true });
-  assert.deepEqual(scorePlanFirst([]), { passed: false, first: 'none', delegatedBeforePlan: false });
+test('the requested checklist must contain distinct tasks without prescribing tool order', () => {
+  const [scenario, three] = planFirstScenarios(0);
+  const plan = { goal: scenario.goal, runId: 'trial', idPrefix: 'q', plan: ['Inspect C', 'Inspect D'].map((objective, i) =>
+    ({ id: `q-${i + 1}`, capability: 'general', objective, status: 'pending' as const })) };
+  assert.equal(scorePlanFirst(scenario, plan), true);
+  assert.equal(scorePlanFirst(three, plan), false);
+  assert.equal(scorePlanFirst(scenario, undefined), false);
+  assert.equal(scorePlanFirst(scenario, { ...plan, plan: plan.plan.map(item => ({
+    ...item, objective: item.objective.replace('D', 'B'),
+  })) }), false, 'Revisiting B cannot substitute for requested module D.');
+  assert.equal(scorePlanFirst(scenario, { ...plan, plan: [plan.plan[0], plan.plan[0]] }), false);
 });
 
 test('the diagnostic defaults to current guidance and rejects retired variants', () => {

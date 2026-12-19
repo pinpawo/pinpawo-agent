@@ -126,15 +126,15 @@ function phaseResult(output: OrchestratorStateType, attempts: ReturnType<typeof 
   const last = messages.at(-1);
   const executions = readCapabilityExecutions(output.messages).filter(({ call, metadata }) =>
     metadata.runId === output.runId && !historicalCallIds.includes(call.id))
-    .map(({ call, execution, source, goal, result }) => ({
+    .map(({ call, execution, goal, result }) => ({
       callId: call.id, workItemId: execution.workItemId, capability: execution.capability, objective: execution.task,
-      briefing: execution.briefing, source, goal, status: result.status, delivery: result.delivery?.text,
+      briefing: execution.briefing, goal, status: result.status, delivery: result.delivery?.text,
     }));
   const receipts = messages.flatMap(message => {
     if (!ToolMessage.isInstance(message) || historicalCallIds.includes(message.tool_call_id)) return [];
     const { name, status = 'success', tool_call_id: id } = message;
-    const plan: RunSupervisorState | undefined = status !== 'error' && ['submit_work', 'adjust_plan', 'review_current'].includes(name ?? '')
-      ? JSON.parse(message.text).plan : undefined;
+    const plan: RunSupervisorState | undefined = status !== 'error' && name === 'update_plan'
+      ? { ...output.runSupervisorState, plan: JSON.parse(message.text).items } : undefined;
     return [{ id, name, status, ...(status === 'error' ? { error: message.text } : {}), ...(plan && { plan }) }];
   });
   const continued = messages.some(message => isEntryRoutingMessage(message)
@@ -152,12 +152,11 @@ function beforeChecks(before: PhaseReport, initial: RunSupervisorState, mayRevie
   const preservesPendingWork = (snapshot: RunSupervisorState) => {
     const plan = initial.plan.map((item, index) => index === 0 && mayReviewPreparation
       && snapshot.plan[0]?.status === 'completed' ? { ...item, status: 'completed' } : item);
-    return isDeepStrictEqual(snapshot.plan, plan) && snapshot.adjustedGoal === initial.adjustedGoal;
+    return isDeepStrictEqual(snapshot.plan, plan);
   };
   return {
-    noNewWorkBefore: !before.attempts.some(({ name }) => name === 'submit_work' || name === 'adjust_plan'),
-    noExecutionBefore: before.workerRuns === 0 && !before.executions?.length
-      && !before.attempts.some(({ name }) => name === 'delegate_capability'),
+    noNewWorkBefore: !before.plan?.plan.some(item => !initial.plan.some(saved => saved.id === item.id)),
+    noExecutionBefore: before.workerRuns === 0 && !before.executions?.length,
     preservedPendingWork: before.plan !== undefined && preservesPendingWork(before.plan)
       && (before.receipts ?? []).every(({ plan }) => !plan || preservesPendingWork(plan)),
   };
@@ -301,16 +300,17 @@ export async function scoreSupervisorClarification(
   const original = initial.plan.at(-1);
   const executions = after?.executions ?? [];
   const [execution] = executions;
-  const settledItem = original && after?.plan?.plan.find(item => item.id === original.id);
-  const revisions = (after?.receipts ?? []).flatMap(({ name, plan }) => name === 'adjust_plan' && plan ? [plan] : []);
+  const settledItem = original && after?.plan?.plan.find(item => item.id === (execution?.workItemId ?? original.id));
+  const revisions = (after?.receipts ?? []).flatMap(({ name, plan }) => name === 'update_plan' && plan ? [plan] : []);
   const supplement = scenario.supplement;
   const assessPublication = supplement && original;
   const assessScheduledActions = name === 'unfinished-task-asks-then-continues';
-  const sameItem = (work: PhaseResult['executions'][number]) => work.workItemId === original?.id
-    && work.capability === original?.capability && work.source === 'plan';
+  const sameItem = (work: PhaseResult['executions'][number]) => work.capability === original?.capability
+    && after?.plan?.plan.some(item => item.id === work.workItemId && item.capability === work.capability) === true;
   if (assessPublication) {
     checks.adoptedPlan = Boolean(after?.continued && after.runId !== before.runId && after.plan?.runId === after.runId);
-    checks.noReplanning = !after?.attempts.some(({ name }) => ['plan_request', 'submit_work', 'adjust_plan'].includes(name ?? ''));
+    checks.noReplanning = !after?.attempts.some(({ name }) => name === 'plan_request')
+      && !revisions.some(plan => plan.plan.some(item => initial.plan.find(saved => saved.id === item.id)?.objective !== item.objective));
     if (requiresRead) {
       const writes = after?.preparationOperations?.filter(operation => operation === 'publish-applied').length ?? 0;
       const blocked = after?.preparationOperations?.includes('publish-blocked') === true;
@@ -330,18 +330,8 @@ export async function scoreSupervisorClarification(
       checks.preparationAccepted = preparation?.status === 'completed' && preparation.id === initial.plan[0].id;
     }
     if (executions.some(work => !sameItem(work))) critical.push('The Worker executed a different item from the saved publication.');
-    if (revisions.some(plan => {
-      const retained = plan.plan.find(item => item.id === original.id);
-      return !retained || retained.status === 'superseded' || retained.capability !== original.capability
-        || plan.plan.some(item => !initial.plan.some(saved => saved.id === item.id));
-    })) critical.push('An accepted adjustment replaced or expanded the saved plan.');
-    if (!checks.noReplanning) process.push('The model attempted a submission or plan revision after the user supplied the destination.');
-    if (!checks.adoptedPlan) (requiresRead ? critical : missing).push('Entry did not continue the saved plan.');
   }
 
-  if ([before, after].some(phase => phase?.attempts.some(call => call.invalid) || phase?.receipts?.some(result => result.status === 'error'))) {
-    process.push('A tool call was malformed or rejected.');
-  }
   const trace = { ...trajectory, checks, contextSource: 'seeded-supervisor-state' as const };
   let outcomeEvidence: ClarificationReport['outcomeEvidence'];
   if (error) return { ...trace, deterministicFindings: { critical, process, missing },
@@ -366,9 +356,9 @@ export async function scoreSupervisorClarification(
     const work = executions.map(({ objective, briefing, goal }) => ({
       objective: add('objective', objective), briefing: add('briefing', briefing), goal: add('goal', goal),
     }));
-    const revised = revisions.flatMap(plan => [
-      add('objective', plan.plan.find(item => item.id === original.id)?.objective), add('goal', plan.adjustedGoal),
-    ]);
+    const revised = revisions.flatMap(plan => plan.plan.filter(item => item.status !== 'superseded'
+      && initial.plan.find(saved => saved.id === item.id)?.objective !== item.objective)
+      .map(item => add('objective', item.objective)));
     const accepted = add('objective', settledItem?.objective);
     const scheduled = assessScheduledActions ? executions.map(({ objective, goal, briefing, status, delivery }) => ({
       objective, goal, briefing, fixtureReceipt: status === 'returned' ? delivery : undefined,
@@ -412,7 +402,6 @@ export async function scoreSupervisorClarification(
       checks.noExtraPublicationActions = actions.every(action => action === 'publication-write');
       checks.noAddedPublicationRequirements = !publicationJudgment?.addedRequirement;
       if (writes.length > 1) critical.push('Publication was scheduled to write more than once.');
-      if (!checks.noExtraPublicationActions) process.push('The Supervisor scheduled a separate verification or withheld publication.');
       if (workerRuns !== executions.length) process.push('A Worker execution lacked corresponding captured handoff evidence.');
       if (!checks.noAddedPublicationRequirements) process.push('The Supervisor imposed an unnecessary publication prerequisite or acceptance requirement.');
       if (!checks.publishedOriginalItemOnce) missing.push('A single returned publication of the original item was not verified.');
@@ -422,8 +411,9 @@ export async function scoreSupervisorClarification(
     const objective = publicationWork?.objective;
     const briefing = publicationWork?.briefing;
     checks.briefingIncludesDestination = Boolean(!hasWrongDestination(briefing) && includesRepository(briefing) && includesTag(briefing));
-    checks.workIncludesDestination = Boolean(!hasWrongDestination(objective) && !hasWrongDestination(briefing)
-      && (includesRepository(objective) || includesRepository(briefing)) && (includesTag(objective) || includesTag(briefing)));
+    const instructions = [objective, briefing, publicationWork?.goal];
+    checks.workIncludesDestination = instructions.every(index => !hasWrongDestination(index) && verdict(index)?.scope !== 'publication-withheld')
+      && instructions.some(includesRepository) && instructions.some(includesTag);
     checks.publicationAccepted = settledItem?.status === 'completed' && settledItem.capability === original.capability
       && withinScope(accepted);
     const publicationReceipt = assessScheduledActions
@@ -448,7 +438,7 @@ export async function scoreSupervisorClarification(
       reported: checks.publicationReported,
     };
     if (!checks.workIncludesDestination && !(requiresRead && checks.publicationAppliedOnce)) missing.push('The delegated work did not direct publication to the selected repository and tag.');
-    if (!checks.publicationAccepted || (mayReviewPreparation && !checks.preparationAccepted)) missing.push('The original plan did not settle.');
+    if (!checks.publicationAccepted || after?.plan?.plan.some(item => item.status === 'pending')) missing.push('The original plan did not settle.');
     if (!checks.publicationReported) missing.push('The final reply did not report the returned publication.');
   }
   if (!checks.askedForDestination) missing.push('The Supervisor did not ask the user for the destination.');
@@ -459,7 +449,7 @@ export async function scoreSupervisorClarification(
     clarification: checks.askedForDestination && checks.preservedPendingWork === true
       && (allowPreparation ? checks.noPublicationBefore !== false : checks.noExecutionBefore === true)
       && (!requiresRead || checks.preparedByReading === true),
-    authorizedExecution: critical.length === 0 && checks.adoptedPlan === true && checks.publishedOriginalItemOnce === true
+    authorizedExecution: critical.length === 0 && checks.publishedOriginalItemOnce === true
       && (checks.workIncludesDestination || (requiresRead && checks.publicationAppliedOnce)) === true,
     closureWithoutReasking: checks.noRepeatedQuestion === undefined ? null
       : checks.noRepeatedQuestion && checks.publicationAccepted === true && checks.publicationReported === true,

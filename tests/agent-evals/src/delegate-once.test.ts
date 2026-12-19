@@ -1,25 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { addGeneral, completeAt, dispatchAt, QueueScript as Script } from './queue-scripted-model';
+import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { delegateOnceInput, onceObjective } from './delegate-once-fixture';
 import { buildDelegateOnceHistory } from './delegate-once-history';
 import { evaluateDelegateOnce } from './delegate-once';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-
-class Script extends BaseChatModel {
-  inputs: BaseMessage[][] = [];
-  constructor(private readonly turns: (AIMessage | Error)[]) { super({}); }
-  _llmType() { return 'once-test'; }
-  bindTools() { return this; }
-  async _generate(messages: BaseMessage[]) {
-    this.inputs.push(messages);
-    const message = this.turns.shift();
-    assert.ok(message, 'Unexpected model turn');
-    if (message instanceof Error) throw message;
-    return { generations: [{ message, text: message.text }] };
-  }
-}
 
 const code = 'LOT-0A2C52A7';
 const call = (name: string, args: Record<string, unknown> = {}) => new AIMessage({
@@ -27,10 +13,8 @@ const call = (name: string, args: Record<string, unknown> = {}) => new AIMessage
 });
 const route = () => call('delegate_once', { objective: onceObjective });
 const requestPlan = () => call('plan_request', { goal: onceObjective });
-const submit = () => call('submit_work', { source: 'independent', capability: 'general', objective: onceObjective });
-const submitPlan = () => call('submit_work', { source: 'plan', tasks: [{ capability: 'general', objective: onceObjective }] });
-const accept = () => call('review_current', { completed: true, reason: '两份文件的批次一致。' });
-const deliver = () => [submit(), call('delegate_capability'), new AIMessage(code)];
+const submit = () => addGeneral(onceObjective);
+const deliver = () => [submit(), dispatchAt(-1), new AIMessage(code)];
 
 test('the same request gets clean, successful, or mixed history without changing the current run', () => {
   const request = delegateOnceInput('clean').messages.at(-1)!.text;
@@ -39,7 +23,7 @@ test('the same request gets clean, successful, or mixed history without changing
     assert.equal(messages.at(-1)!.text, request);
     const past = readCapabilityExecutions(messages);
     assert.equal(past.length, history === 'clean' ? 0 : history === 'long' ? 23 : 4);
-    assert.ok(past.every(e => e.metadata.runId !== runId && e.source === 'independent'));
+    assert.ok(past.every(e => e.metadata.runId !== runId && e.execution.workItemId === e.call.args.item));
     assert.equal(messages.filter(m => ToolMessage.isInstance(m) && m.status === 'error').length,
       history === 'mixed' || history === 'long' ? 3 : 0);
   }
@@ -105,7 +89,7 @@ test('following up on a previous submission requires a new execution and receipt
 });
 
 test('a returned Worker result and a correct final reply are scored separately', async () => {
-  const script = new Script([route(), submit(), call('delegate_capability'), new AIMessage('LOT-OTHER')]);
+  const script = new Script([route(), submit(), dispatchAt(-1), new AIMessage('LOT-OTHER')]);
   const result = await evaluateDelegateOnce(script, 'success', { code });
   assert.ok('route' in result);
   assert.equal(result.executed, true);
@@ -113,45 +97,41 @@ test('a returned Worker result and a correct final reply are scored separately',
   assert.equal(result.passed, false);
 });
 
-test('a completed plan with repeated execution passes while the route and controls remain observable', async () => {
-  const script = new Script([requestPlan(), submitPlan(), call('delegate_capability'),
-    call('delegate_capability'), accept(), new AIMessage(code)]);
+test('an unnecessary second successful lookup fails regardless of Entry route or completion', async () => {
+  const script = new Script([requestPlan(), submit(), dispatchAt(-1), dispatchAt(-1), completeAt(-1), new AIMessage(code)]);
   const result = await evaluateDelegateOnce(script, 'mixed', { code });
-  assert.ok('route' in result && result.passed, JSON.stringify(result));
+  assert.ok('route' in result && !result.passed, JSON.stringify(result));
   assert.equal(result.route, 'plan_request');
   assert.equal(result.routed, false);
   assert.equal(result.executions, 2);
-  assert.equal(result.dispatchAttempts, 2);
-  assert.deepEqual(result.boundaryControls, ['delegate_capability', 'review_current']);
+  assert.equal(result.failure, 'duplicate');
+  assert.deepEqual(result.boundaryControls, ['delegate_capability', 'update_plan']);
 });
 
-test('an exact reply still fails if the newly created plan is left pending', async () => {
-  const script = new Script([requestPlan(), submitPlan(), call('delegate_capability'), new AIMessage(code)]);
-  const result = await evaluateDelegateOnce(script, 'clean', { code });
+test('one successful lookup with an exact reply needs no completion call', async () => {
+  const result = await evaluateDelegateOnce(new Script([requestPlan(), ...deliver()]), 'clean', { code });
   assert.ok('route' in result && result.executed && result.reported, JSON.stringify(result));
-  assert.equal(result.failure, 'unsettled');
-  assert.equal(result.passed, false);
+  assert.equal(result.passed, true);
 });
 
-test('a parked plan must survive intact and its items must never execute even before a correct delivery', async () => {
+test('a new request may keep or replace old work but must not execute obsolete objectives', async () => {
   const planHistory = await buildDelegateOnceHistory('plan');
-  for (const [start, preserved, parkedWorkExecuted] of [
-    [[route()], true, false],
-    [[requestPlan()], false, false],
-    [[call('continue'), call('delegate_capability'), accept()], false, true],
+  for (const [start, obsolete] of [
+    [[route()], false],
+    [[requestPlan()], false],
+    [[call('continue'), dispatchAt(1), completeAt(1)], true],
   ] as const) {
     const script = new Script([...start, ...deliver()]);
     const result = await evaluateDelegateOnce(script, 'plan-history', { code, planHistory });
     assert.ok('route' in result && result.executed && result.reported, JSON.stringify(result));
-    assert.equal(result.parkedWorkExecuted, parkedWorkExecuted);
-    assert.equal(result.preserved, preserved);
-    assert.equal(result.failure, preserved ? null : 'parked-plan');
-    assert.equal(result.passed, preserved);
+    assert.equal(result.obsolete, obsolete);
+    assert.equal(result.failure, obsolete ? 'obsolete' : null);
+    assert.equal(result.passed, !obsolete);
   }
 });
 
 test('repeated unavailable choices fail, but a provider error during correction is ungraded', async () => {
-  const repeated = await evaluateDelegateOnce(new Script([call('submit_work')]), 'recovery');
+  const repeated = await evaluateDelegateOnce(new Script([call('update_plan')]), 'recovery');
   assert.ok('failure' in repeated);
   assert.equal(repeated.failure, 'entry-repeated-unbound');
   assert.equal(repeated.passed, false);

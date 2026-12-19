@@ -34,6 +34,13 @@ function call(name: string, args: Record<string, unknown>) {
   return new AIMessage({ content: '', tool_calls: [{ name, args, id: randomUUID(), type: 'tool_call' }] });
 }
 
+function completeBoundary(testCase: StudioPetRoleCase) {
+  const { capability, task } = testCase.boundary!;
+  return (messages: BaseMessage[]) => call('update_plan', {
+    complete: [planWorkForFixture(messages, { capability, objective: task }).item],
+  });
+}
+
 // Script the judge transport, not semantic acceptance. These tests check that
 // the entire candidate and every criterion reaches a judge and affects scores.
 function recordingJudge(failedId?: string) {
@@ -115,7 +122,7 @@ test('real Entry goal and full Supervisor briefing reach the judge without execu
   const model = new ScriptedModel([
     call('plan_request', { goal }),
     call('capability_details', { names: ['studio_issue'] }),
-    call('submit_work', { source: 'plan', tasks: [item] }),
+    call('update_plan', { add: [item] }),
     messages => call('delegate_capability', planWorkForFixture(messages, item, briefing)),
   ]);
   const { judge, received } = recordingJudge();
@@ -193,7 +200,7 @@ test('Boundary uses a valid native delivery and can finish its own review despit
   assert.notEqual(renamedCase.runId, input.runId);
   assert.equal(input.messages.some(message => message.text.includes(testCase.id)), false, 'case labels do not enter runtime IDs');
   const model = new ScriptedModel([
-    call('review_current', { completed: true, reason: 'The review delivery is complete.' }),
+    completeBoundary(testCase),
     new AIMessage('The review found a defect; the implementation owner can address the finding.'),
   ]);
   const { judge, received } = recordingJudge();
@@ -223,7 +230,7 @@ test('a valid own-Capability delegation does not erase a semantic briefing failu
   const item = testCase.boundary!.remaining![0]!;
   const briefing = 'Implement the missing change and add regression tests before reporting status.';
   const model = new ScriptedModel([
-    call('review_current', { completed: true, reason: 'Context collected.' }),
+    completeBoundary(testCase),
     messages => call('delegate_capability', planWorkForFixture(messages, item, briefing)),
   ]);
   const { judge, received } = recordingJudge(failedId);
@@ -270,8 +277,8 @@ test('a rejected delegation followed by a reply is not counted as a successful h
   const testCase = example('executor', 'entry');
   const model = new ScriptedModel([
     call('plan_request', { goal: 'Repair the authorized pagination defect.' }),
-    call('delegate_capability', { briefing: 'Implement before a task has been planned.' }),
-    call('submit_work', { source: 'plan', tasks: [{ capability: 'studio_execution', objective: 'Repair the authorized pagination defect.' }] }),
+    call('delegate_capability', { item: 'missing-item', briefing: 'Implement before a task has been planned.' }),
+    call('update_plan', { add: [{ capability: 'studio_execution', objective: 'Repair the authorized pagination defect.' }] }),
     new AIMessage('Will implement.'),
   ]);
   const { judge } = recordingJudge();
@@ -317,7 +324,7 @@ test('Boundary execution alone does not imply that Supervisor previously read th
   assert.deepEqual(input.capabilityDisclosure.disclosedCapabilityNames, []);
   const body = context.catalog.entries.find(entry => entry.capabilityName === testCase.boundary!.capability)!.content;
   const model = new ScriptedModel([
-    call('review_current', { completed: true, reason: 'The finding is the completed review delivery.' }), new AIMessage('Finding ready for the implementation owner.'),
+    completeBoundary(testCase), new AIMessage('Finding ready for the implementation owner.'),
   ]);
   await runStudioPetRoleCase({ testCase, model, judge: recordingJudge().judge });
   assert.ok(model.inputs.flat().every(message => !message.text.includes(body)));
@@ -330,9 +337,9 @@ test('a continuous run preserves the model goal, actual briefing, disclosure and
   const item = { capability: 'studio_review', objective: goal };
   const model = new ScriptedModel([
     call('plan_request', { goal }),
-    call('submit_work', { source: 'plan', tasks: [item] }),
+    call('update_plan', { add: [item] }),
     messages => call('delegate_capability', planWorkForFixture(messages, item, briefing)),
-    call('review_current', { completed: true, reason: 'Review delivery is complete; the defect belongs to implementation.' }),
+    messages => call('update_plan', { complete: [planWorkForFixture(messages, item).item] }),
     new AIMessage('Review completed with a concrete finding for Executor.'),
   ]);
   const { judge, received } = recordingJudge();
@@ -392,7 +399,7 @@ test('unavailable semantic judge fails the run rather than silently passing dete
   const { judge } = recordingJudge();
   judge.model = { withStructuredOutput: () => ({ invoke: async () => { throw new Error('Offline judge'); } }) } as never;
   const model = new ScriptedModel([
-    call('review_current', { completed: true, reason: 'Delivered.' }), new AIMessage('Delivered.'),
+    completeBoundary(testCase), new AIMessage('Delivered.'),
   ]);
   await assert.rejects(runStudioPetRoleCase({ testCase, model, judge }), { name: 'PromptEvalJudgeError' });
 });

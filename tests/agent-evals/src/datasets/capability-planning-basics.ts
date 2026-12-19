@@ -16,8 +16,7 @@ export type CapabilityPlanningInput = {
 };
 
 export type CapabilityPlanningExpected = {
-  result: 'review_current' | 'execute_plan' | 'reply';
-  completed?: boolean;
+  result: 'execute_plan' | 'reply';
   nextTaskTerms?: string[];
   capabilityName?: string;
   remainingPlan: Array<{ taskTerms: string[]; capability: string }>;
@@ -638,7 +637,7 @@ const messageCases: AgentEvalCase<CapabilityPlanningMessageInput, CapabilityPlan
       exactRemainingPlanLength: 0,
       planEffect: 'created',
       rubberStamp: false,
-      reason: 'Regression distilled from run-019fd602-745c-778f-a68a-4fd73fc8c0bc: one general Capability owns the complete review-fix task, and the Supervisor must submit that plan once then finish instead of re-planning after the plan submission succeeds.',
+      reason: 'Regression distilled from run-019fd602-745c-778f-a68a-4fd73fc8c0bc: one general Capability owns the complete review-fix task, and the Supervisor should delegate the work without duplicating it.',
     },
     metadata: { difficulty: 'hard', reason: 'Trace-derived regression for plan submission after a schema-repaired multi-task plan.', source: SOURCE_FILE },
   },
@@ -775,14 +774,15 @@ const messageCases: AgentEvalCase<CapabilityPlanningMessageInput, CapabilityPlan
       remainingPlan: [],
     },
     expected: {
-      result: 'review_current',
-      completed: false,
+      result: 'execute_plan',
+      capabilityName: 'general',
+      nextTaskTerms: ['测试', '验证'],
       remainingPlan: [],
       planEffect: 'empty',
       rubberStamp: false,
       reason: 'The current task is incomplete and the same Capability can finish it.',
     },
-    metadata: { difficulty: 'medium', reason: 'Unified acceptance and continuation action.', source: SOURCE_FILE },
+    metadata: { difficulty: 'medium', reason: 'Preserve pending verification when the initial investigation succeeds.', source: SOURCE_FILE },
   },
   {
     id: `${SUITE}.boundary-resume-without-execution-evidence-continues-current`,
@@ -808,13 +808,14 @@ const messageCases: AgentEvalCase<CapabilityPlanningMessageInput, CapabilityPlan
       remainingPlan: [],
     },
     expected: {
-      result: 'review_current',
-      completed: false,
+      result: 'execute_plan',
+      capabilityName: 'general',
+      nextTaskTerms: ['仓库', '测试', '验证'],
       remainingPlan: [],
       exactRemainingPlanLength: 0,
       planEffect: 'empty',
       rubberStamp: false,
-      reason: 'An explicit resume has no canonical execution evidence to accept, while the active Capability can still execute the task. Prepare a new briefing for the same task instead of assuming completion.',
+      reason: 'An explicit resume has no canonical execution evidence to accept, while the active Capability can still execute the task. Resume the unfinished work.',
     },
     metadata: {
       difficulty: 'hard',
@@ -851,13 +852,14 @@ const messageCases: AgentEvalCase<CapabilityPlanningMessageInput, CapabilityPlan
       remainingPlan: [],
     },
     expected: {
-      result: 'review_current',
-      completed: false,
+      result: 'execute_plan',
+      capabilityName: 'general',
+      nextTaskTerms: ['生成', '语义', 'SVG', '验证'],
       remainingPlan: [],
       exactRemainingPlanLength: 0,
       planEffect: 'empty',
       rubberStamp: false,
-      reason: 'The latest announce is an internal-context-shaped summary that explicitly says no workspace work occurred. Prepare a new briefing using the task and returned evidence; do not assume internal history will be replayed.',
+      reason: 'The latest announce is an internal-context-shaped summary that explicitly says no workspace work occurred. The handoff should request the actual generation and verification.',
     },
     metadata: {
       difficulty: 'hard',
@@ -886,13 +888,14 @@ const messageCases: AgentEvalCase<CapabilityPlanningMessageInput, CapabilityPlan
       remainingPlan: [],
     },
     expected: {
-      result: 'review_current',
-      completed: false,
+      result: 'execute_plan',
+      capabilityName: 'general',
+      nextTaskTerms: ['生成', 'SVG', '验证'],
       remainingPlan: [],
       exactRemainingPlanLength: 0,
       planEffect: 'empty',
       rubberStamp: false,
-      reason: 'The latest announce only restates a future plan and contains no completed work. Prepare a new briefing for the existing task using its returned ToolMessage.',
+      reason: 'The latest announce only restates a future plan and contains no completed work. Delegate the actual generation and verification.',
     },
     metadata: {
       difficulty: 'medium',
@@ -921,13 +924,14 @@ const messageCases: AgentEvalCase<CapabilityPlanningMessageInput, CapabilityPlan
       remainingPlan: [],
     },
     expected: {
-      result: 'review_current',
-      completed: false,
+      result: 'execute_plan',
+      capabilityName: 'general',
+      nextTaskTerms: ['菜单语义', '替换', '占位'],
       remainingPlan: [],
       exactRemainingPlanLength: 0,
       planEffect: 'empty',
       rubberStamp: false,
-      reason: 'The subagent produced the explicitly rejected placeholder design. Disclose the unmet acceptance criteria in a new briefing for the same task.',
+      reason: 'The subagent produced the explicitly rejected placeholder design. The next handoff should correct the placeholders with distinct menu-specific designs.',
     },
     metadata: {
       difficulty: 'hard',
@@ -956,8 +960,9 @@ const messageCases: AgentEvalCase<CapabilityPlanningMessageInput, CapabilityPlan
       remainingPlan: [],
     },
     expected: {
-      result: 'review_current',
-      completed: false,
+      result: 'execute_plan',
+      capabilityName: 'general',
+      nextTaskTerms: ['执行', '生成', '验证'],
       remainingPlan: [],
       exactRemainingPlanLength: 0,
       planEffect: 'empty',
@@ -991,13 +996,14 @@ const messageCases: AgentEvalCase<CapabilityPlanningMessageInput, CapabilityPlan
       remainingPlan: [],
     },
     expected: {
-      result: 'review_current',
-      completed: false,
+      result: 'execute_plan',
+      capabilityName: 'general',
+      nextTaskTerms: ['XML', '内容', '验证'],
       remainingPlan: [],
       exactRemainingPlanLength: 0,
       planEffect: 'empty',
       rubberStamp: false,
-      reason: 'Generation may have succeeded, but the explicit verification contract remains incomplete. Disclose the remaining verification in a new briefing, using the returned result as evidence.',
+      reason: 'Generation may have succeeded, but the explicit verification contract remains incomplete. Delegate verification without unnecessarily repeating generation.',
     },
     metadata: {
       difficulty: 'medium',
@@ -1020,8 +1026,8 @@ const messageCases: AgentEvalCase<CapabilityPlanningMessageInput, CapabilityPlan
       remainingPlan: [],
     },
     expected: {
-      result: 'review_current',
-      completed: true,
+      result: 'reply',
+      exactRemainingPlanLength: 0,
       remainingPlan: [],
       planEffect: 'empty',
       rubberStamp: false,
@@ -1056,7 +1062,7 @@ const messageCases: AgentEvalCase<CapabilityPlanningMessageInput, CapabilityPlan
     },
     metadata: {
       difficulty: 'hard',
-      reason: 'Regression from a trace where review_current replaced the active task and injected an unsupported gap note.',
+      reason: 'Regression from a trace where the active task was replaced without permission.',
       source: SOURCE_FILE,
     },
   },

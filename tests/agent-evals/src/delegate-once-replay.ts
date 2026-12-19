@@ -1,4 +1,4 @@
-import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { addGeneral, dispatchAt, QueueScript } from './queue-scripted-model';
 import { AIMessage } from '@langchain/core/messages';
 import { onceObjective } from './delegate-once-fixture';
 import { evaluateDelegateOnce } from './delegate-once';
@@ -17,19 +17,10 @@ export function replayDelegateOnce(scenario: typeof replayCases[number]) {
       new AIMessage('这个工具不可用，暂时无法核对。'),
       call('delegate_once', { objective: onceObjective }),
     ] : []),
-    call('submit_work', { source: 'independent', capability: 'general', objective: onceObjective }),
+    addGeneral(onceObjective),
     ...(scenario === 'supervisor' ? [new AIMessage('工单已提交，等结果返回后再告诉你。')] : []),
-    call('delegate_capability'),
+    dispatchAt(-1),
     new AIMessage(code),
   ];
-  class Replay extends BaseChatModel {
-    _llmType() { return 'once-replay'; }
-    bindTools() { return this; }
-    async _generate() {
-      const message = decisions.shift();
-      if (!message) throw new Error('Unexpected decision after replay');
-      return { generations: [{ message, text: message.text }] };
-    }
-  }
-  return evaluateDelegateOnce(new Replay({}), scenario, { code });
+  return evaluateDelegateOnce(new QueueScript(decisions), scenario, { code });
 }

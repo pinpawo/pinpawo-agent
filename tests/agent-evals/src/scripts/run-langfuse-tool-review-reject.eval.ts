@@ -245,20 +245,14 @@ async function target(input: ToolReviewRejectRuntimeInput): Promise<EvalOutput> 
       async invoke(supervisorInput) {
         return supervisorInput.mode === 'boundary'
           ? {
-            name: 'review_current', args: {
-              completed: true,
-              reason: 'Current task delivery is evidenced.',
-              reply: input.subagentFinalResponse
-            }
+            name: 'update_plan',
+            args: { complete: [supervisorInput.state.plan[0].id] },
+            reply: input.subagentFinalResponse,
           }
           : {
-            name: 'submit_work', args: {
-              source: 'plan',
-              tasks: [{
-                capability: 'general',
-                objective: input.delegatedTask,
-              }]
-            }
+            name: 'update_plan',
+            args: { add: [{ capability: 'general', objective: input.delegatedTask }] },
+            delegate: 0,
           };
       },
     }),

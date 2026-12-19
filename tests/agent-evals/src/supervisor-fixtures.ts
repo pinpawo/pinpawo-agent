@@ -1,10 +1,9 @@
 import { delegateCapabilitySchema, isSupervisorControlTool, type PendingDelegation } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { createCapabilityExecutionMessage, readCapabilityExecutionCall } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
 import { readDelegationHandoff } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/delegationHandoff';
-import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { parseSupervisorControl, supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
-import { parseSupervisorControl } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure';
 import { setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
 
@@ -31,16 +30,14 @@ export function readSupervisorDecision(result: Parameters<typeof readSupervisorH
       && hasSuccessfulReceipt(call, result.messages)).at(-1);
   if (!call) {
     if (supervisorReply(result) !== undefined) return { reply: supervisorReply(result), name: undefined };
-    // A resumed pending task can be executed without another plan/review decision.
+    // A resumed pending task can be executed without another checklist change.
     const dispatch = readSupervisorHandoff(result);
     if (dispatch) {
       return { name: 'delegate_capability' as const, args: delegateCapabilitySchema.parse(dispatch.call.args) };
     }
     throw new Error('Evaluation result has no internal control decision.');
   }
-  const control = parseSupervisorControl({ name: call.name, args: call.args });
-  // Evaluation projection only: the reply comes from the final AIMessage, never review args.
-  return control.name === 'review_current' ? { ...control, args: { ...control.args, reply: supervisorReply(result) } } : control;
+  return parseSupervisorControl(call);
 }
 export type SupervisorDecision = ReturnType<typeof readSupervisorDecision>;
 
@@ -52,21 +49,25 @@ export function supervisorFixture(params: {
   task?: string;
   capability?: string;
   evidence?: string;
-  itemId?: string;
+  idPrefix?: string;
+  completed?: Array<{ capability: string; objective: string }>;
   remaining?: Array<{ capability: string; objective: string }>;
 }): RunSupervisorInput {
-  const itemId = params.itemId ?? 'current';
+  const idPrefix = params.idPrefix ?? 'fixture';
+  const completed = params.completed ?? [];
+  const itemId = `${idPrefix}-${completed.length + 1}`;
+  const priorCount = completed.length + (params.task ? 1 : 0);
   const capability = params.capability ?? 'general';
   const messages = [new HumanMessage(params.goal)];
   const input: RunSupervisorInput = {
-    work: 'plan',
     mode: params.task ? 'boundary' : 'entry',
     inputId: `${params.task ? 'boundary' : 'entry'}:${params.runId}`,
     runId: params.runId, userRequest: params.goal, messages,
     catalog: params.catalog, capabilityDisclosure: createCapabilityDisclosureState({ catalog: params.catalog }),
-    state: { runId: params.task ? params.runId : null, goal: params.goal, plan: [
+    state: { runId: params.task ? params.runId : null, goal: params.goal, idPrefix, plan: [
+      ...completed.map((task, i) => ({ ...task, id: `${idPrefix}-${i + 1}`, status: 'completed' as const })),
       ...(params.task ? [{ id: itemId, objective: params.task, capability, status: 'pending' as const }] : []),
-      ...(params.remaining ?? []).map((task, i) => ({ ...task, id: `next:${i}`, status: 'pending' as const })),
+      ...(params.remaining ?? []).map((task, i) => ({ ...task, id: `${idPrefix}-${priorCount + 1 + i}`, status: 'pending' as const })),
     ] },
   };
   if (!params.task || !params.evidence) return input;
@@ -76,7 +77,7 @@ export function supervisorFixture(params: {
   return { ...input, messages: [...messages,
     setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
       id, name: 'delegate_capability', type: 'tool_call',
-      args: { briefing },
+      args: { item: itemId, briefing },
     }] }), { ...metadata, source: 'supervisor' }),
     createCapabilityExecutionMessage({ callId: id, metadata, goal: params.goal,
       execution: { workItemId: itemId, delegationId: 'delegation-fixture', capability, task: params.task, briefing },

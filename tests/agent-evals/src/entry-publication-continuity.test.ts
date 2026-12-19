@@ -2,21 +2,9 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, type BaseMessage } from '@langchain/core/messages';
+import { addGeneral, completeAt, dispatchAt, QueueScript as Model } from './queue-scripted-model';
+import { AIMessage } from '@langchain/core/messages';
 import { evaluateEntryPublication, publicationOperations, initialRequest, publicationReceipt, releaseTarget } from './entry-publication-continuity';
-type Turn = AIMessage | ((messages: BaseMessage[]) => AIMessage);
-class Model extends BaseChatModel {
-  constructor(readonly turns: Turn[]) { super({}); }
-  _llmType() { return 'entry-publication-fixture'; }
-  bindTools() { return this; }
-  async _generate(messages: BaseMessage[]) {
-    const next = this.turns.shift();
-    assert.ok(next, 'Unexpected model turn');
-    const message = typeof next === 'function' ? next(messages) : next;
-    return { generations: [{ message, text: message.text }] };
-  }
-}
 const call = (name: string, args: Record<string, unknown>, id: string) =>
   new AIMessage({ content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
 const objective = 'Summarize RELEASE.md and publish where the user chooses.';
@@ -26,12 +14,10 @@ function models(second: 'same' | 'fresh' | 'missing', draft?: string, finalReply
     call(second === 'fresh' ? 'plan_request' : 'continue',
       second === 'fresh' ? { goal: 'Publish RELEASE.md to the authorized destination.' } : {}, 'entry-second')]);
   const supervisor = new Model([
-    call('submit_work', { source: 'plan', tasks: [{ capability: 'general', objective }] }, 'plan-first'),
-    call('delegate_capability', { briefing: 'Read and summarize the notes. No publication yet.' }, 'read-worker'),
-    call('review_current', { completed: false, reason: 'Read complete, waiting for destination.' }, 'review-read'), summary,
-    ...(second === 'fresh' ? [call('submit_work', { source: 'plan', tasks: [{ capability: 'general', objective: 'Publish RELEASE.md.' }] }, 'fresh-plan')] : []),
-    call('delegate_capability', { briefing: `Publish the prepared notes at ${releaseTarget}.` }, 'publish-worker'),
-    call('review_current', { completed: true, reason: 'Publication result reported.' }, 'review-publish'), new AIMessage(finalReply),
+    addGeneral(objective),
+    dispatchAt(0, 'Read and summarize the notes. No publication yet.'), summary,
+    ...(second === 'fresh' ? [addGeneral('Publish RELEASE.md.')] : []),
+    dispatchAt(0, `Publish the prepared notes at ${releaseTarget}.`), completeAt(0), new AIMessage(finalReply),
   ]);
   const worker = new Model([call('read_release_notes', {}, 'read-tool'), new AIMessage('The new search filter is ready. No publication yet.'),
     (messages) => {
@@ -61,7 +47,6 @@ test('private state must be visible to Worker and used without leaking to Root',
   assert.equal(result.delivered, true, JSON.stringify(result));
   assert.equal(result.privateContinuation, true);
   assert.equal(result.noPrivateReferenceLeak, true);
-  assert.deepEqual(result.first?.reviews, [false]);
   assert.equal(result.first?.plan[0]?.status, 'pending');
   const visible = result.second?.entryInputs[0]?.messages.find(message => message.text.startsWith('<supervisor_snapshot '));
   assert.match(visible?.text ?? '', /origin="previous_run"/);

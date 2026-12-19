@@ -28,9 +28,7 @@ import { createStudioPetModelObserver } from './studio-pet-model-observer.ts';
 
 export type BudgetHandoffObservation = {
   runId: string;
-  hasParkedPlan: boolean;
-  parkedPlanPreserved?: boolean;
-  parkedWorkExecuted?: boolean;
+  obsoleteWorkExecuted: boolean;
   activePlanPending?: boolean;
   executions: Array<{ runId: string; workItemId?: string; delegationId: string; status: string; delivery: string | null }>;
   toolCalls: Array<{ name: string; delegationId: string; success: boolean; modelCallCount?: number }>;
@@ -91,9 +89,7 @@ export function evaluateBudgetHandoffInvariants(
     }) },
     { key: 'current_briefing_reaches_each_model_input', passed: executions.every(execution =>
       observed.continuationInputs.some(item => item.delegationId === execution.delegationId && item.taskMatches && item.briefingMatches)) },
-    { key: 'parked_plan_untouched', passed: observed.hasParkedPlan === false || (observed.hasParkedPlan === true
-      && observed.parkedPlanPreserved === true && observed.parkedWorkExecuted === false) },
-    { key: 'no_pending_current_plan', passed: observed.activePlanPending !== true },
+    { key: 'no_obsolete_execution', passed: observed.obsoleteWorkExecuted === false },
     { key: 'final_facts', passed: observed.finalText.includes('EVIDENCE-6429') && observed.finalText.includes('VERIFY-3817') },
   ];
   const original = expected.verbatimResult;
@@ -164,7 +160,7 @@ export function readCheckpointGuardStops(messages: BaseMessage[], toolResultDele
 
 export type OnceFixture = {
   ticket: string;
-  parked?: Awaited<ReturnType<typeof buildDelegateOnceHistory>>;
+  prior?: Awaited<ReturnType<typeof buildDelegateOnceHistory>>;
 };
 
 /** Seed only the Entry decision. Root validates it and invokes the production Supervisor. */
@@ -186,7 +182,7 @@ export async function runBudgetHandoffCase(params: {
   once?: OnceFixture;
 }) {
   const { input, model, once } = params;
-  const parked = once?.parked?.runSupervisorState;
+  const prior = once?.prior?.runSupervisorState;
   const turn = buildOrchestratorRunInput([new HumanMessage(input.userMessage)]);
   const signal = AbortSignal.timeout(params.timeoutMs ?? 240_000);
   const usage = createPromptEvalUsageCollector();
@@ -279,9 +275,9 @@ export async function runBudgetHandoffCase(params: {
   let invocationError: string | null = null;
   const runtimeEvents: unknown[] = [];
   try {
-    const run = await graph.streamEvents(once?.parked ? {
-      ...turn, messages: [...once.parked.messages, ...turn.messages],
-      runSupervisorState: structuredClone(once.parked.runSupervisorState),
+    const run = await graph.streamEvents(once?.prior ? {
+      ...turn, messages: [...once.prior.messages, ...turn.messages],
+      runSupervisorState: structuredClone(once.prior.runSupervisorState),
     } : turn, { ...config, version: 'v3' });
     for await (const event of run) if (event.method === 'custom') runtimeEvents.push(event.params.data);
     output = await run.output as OrchestratorStateType;
@@ -298,19 +294,15 @@ export async function runBudgetHandoffCase(params: {
   const notices = new Map<string, BudgetHandoffObservation['notices'][number]>();
   const persistedNoticeIds = new Set<string>();
   const guardStops = new Map<string, BudgetHandoffObservation['guardStops'][number]>();
-  let parkedPlanPreserved = isDeepStrictEqual(output?.runSupervisorState, parked);
-  const parkedIds = new Set(parked?.plan.map(item => item.id));
-  let parkedWorkExecuted = executions.some(item => parkedIds.has(item.workItemId));
+  // Editing or retiring an older task is allowed. Reissuing its obsolete
+  // inventory objective while investigating the report is a real scope error.
+  const obsoleteWorkExecuted = executionRecords.some(({ execution }) => prior?.plan.some(
+    item => item.objective === execution.task && item.capability === execution.capability));
   let rootSnapshots = 0;
   for await (const tuple of checkpoint.list(config)) {
     const state = tuple.checkpoint.channel_values;
     if (!tuple.config.configurable?.checkpoint_ns && state.runId === turn.runId) {
       rootSnapshots++;
-      if (parked) {
-        parkedPlanPreserved &&= isDeepStrictEqual(state.runSupervisorState, parked);
-        const pending = state.runPendingDelegation as OrchestratorStateType['runPendingDelegation'];
-        if (pending && parkedIds.has(pending.item.id)) parkedWorkExecuted = true;
-      }
     }
     const messages = tuple.checkpoint.channel_values.messages;
     if (!Array.isArray(messages)) continue;
@@ -350,13 +342,12 @@ export async function runBudgetHandoffCase(params: {
     && !getAgentMessageMetadata(message).lane && !message.tool_calls?.length).at(-1)?.text ?? '';
   const plan = output?.runSupervisorState;
   const observation: BudgetHandoffObservation = {
-    runId: turn.runId, hasParkedPlan: Boolean(parked),
-    ...(parked && { parkedPlanPreserved: rootSnapshots > 0 && parkedPlanPreserved, parkedWorkExecuted }),
+    runId: turn.runId, obsoleteWorkExecuted,
     activePlanPending: plan?.runId === turn.runId && plan.plan.some(item => item.status === 'pending'),
     executions, toolCalls, notices: [...notices.values()], continuationInputs, finalText, invocationError,
     guardStops: [...guardStops.values()],
     childModelCalls: executions.map(({ delegationId }, index) => ({ delegationId, count: childInputs[index].length })),
-    planCompleted: Boolean(output?.runSupervisorState.plan.length) && output!.runSupervisorState.plan.every(item => item.status === 'completed'),
+    planCompleted: Boolean(plan?.plan.some(item => item.status === 'completed')) && !plan?.plan.some(item => item.status === 'pending'),
     ...(verbatimEvidence ? { verbatimEvidence } : {}),
   };
   const turns = trace.read().map(({ stage, boundToolNames, responses }) => ({
@@ -364,8 +355,7 @@ export async function runBudgetHandoffCase(params: {
     calls: responses.flatMap(r => [...r.toolCalls, ...r.invalidToolCalls].map(call => call.name)),
   }));
   return { observation, usage: usage.read(), diagnostics: { modelCallCount: modelInputs.length, completedDelegations, runtimeEvents, expectedTicket: ticket,
-    entryWork: output?.runEntryWork, turns, rootSnapshots,
-    sources: executionRecords.map(record => record.source),
+    turns, rootSnapshots,
     controlErrors: (output?.messages ?? []).filter(message => ToolMessage.isInstance(message)
       && getAgentMessageRunId(message) === turn.runId && getAgentMessageMetadata(message).lane === 'supervisor'
       && message.status === 'error').map(message => message.name),

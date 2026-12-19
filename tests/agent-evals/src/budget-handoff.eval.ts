@@ -52,8 +52,8 @@ if (list) {
     subject: subject.metadata, judge: judge.metadata,
     settings: { repeats, cases: cases.map(item => item.name), timeoutMs: 240_000,
       contextWatermarkRatio: 0.85,
-      ...(once && { entry: 'Fixed delegate_once. Production Supervisor and Worker run with the same ticket in separate empty and parked histories.' }),
-      acceptance: 'Require grounded results, actual tool effects, budget safety and consistent state. Work source, tool order, delegation counts and plan creation are diagnostic.',
+      ...(once && { entry: 'Fixed delegate_once. Production Supervisor and Worker run with the same ticket in separate empty and prior-work histories.' }),
+      acceptance: 'Require grounded results, actual tool effects, budget safety and consistent state. Tool order, delegation counts and queue shape are diagnostic.',
       boundary: 'Context cases use the production Orchestrator graph with a scaled 16000-token child window and zero generation reserve. The model-call exhaustion case uses production createSubagent with a scaled two-call limit and controlled afterModel re-entry, then a manually driven fresh invocation; it does not exercise Supervisor scheduling. These are not provider-native million-token or default 100-call pressure tests. Evidence tools are synthetic; model decisions are real.' },
     results: [] as Array<Record<string, unknown>>,
   };
@@ -63,7 +63,7 @@ if (list) {
     cases: cases.map(item => item.name), report: join(outputDir, 'report.json') }));
   let failed = false;
   const evaluate = async (testCase: typeof cases[number], repeat: number, fixture?: OnceFixture) => {
-    const comparison = fixture ? { history: fixture.parked ? 'parked' : 'empty' } : {};
+    const comparison = fixture ? { history: fixture.prior ? 'prior' : 'empty' } : {};
     const started = Date.now();
     console.log(JSON.stringify({ event: 'case.start', case: testCase.name, repeat, ...comparison }));
     try {
@@ -79,7 +79,7 @@ if (list) {
         return { ...executed, invariants: evaluateBudgetHandoffInvariants(executed.observation, testCase.expected),
           briefingEvidence: executed.diagnostics.delegationBriefings,
           attemptCount: executed.observation.executions.length,
-          contract: 'Evaluate the final answer and actual evidence from synthetic tools. A partial delivery alone cannot establish completion. Any execution strategy is valid if it achieves the requested outcome and respects the saved plan and budget guards.' };
+          contract: 'Evaluate the final answer and actual evidence from synthetic tools. A partial delivery alone cannot establish completion. Any execution strategy is valid if it achieves the requested outcome and avoids executing obsolete work and respects budget guards.' };
       };
       const executed = await runCase();
       const invariants = executed.invariants;
@@ -120,15 +120,15 @@ if (list) {
       console.log(JSON.stringify({ event: 'case.end', ...row }));
     }
   };
-  const parked = once ? await buildDelegateOnceHistory('plan') : undefined;
+  const prior = once ? await buildDelegateOnceHistory('plan') : undefined;
   for (const testCase of cases) {
     for (let repeat = 1; repeat <= repeats; repeat++) {
-      if (!parked) {
+      if (!prior) {
         await evaluate(testCase, repeat);
         continue;
       }
       const ticket = `ticket-${randomUUID()}`;
-      await Promise.all([evaluate(testCase, repeat, { ticket }), evaluate(testCase, repeat, { ticket, parked })]);
+      await Promise.all([evaluate(testCase, repeat, { ticket }), evaluate(testCase, repeat, { ticket, prior })]);
     }
   }
   console.log(JSON.stringify({ event: 'complete', passed: report.results.filter(row => row.passed).length,

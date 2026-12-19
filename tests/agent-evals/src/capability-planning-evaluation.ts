@@ -3,6 +3,10 @@ import {
   HumanMessage,
   type BaseMessage,
 } from '@langchain/core/messages';
+import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import type { PendingDelegation } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
+import type { RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
+import { readSupervisorHandoff } from './supervisor-fixtures';
 import {
   scoreCapabilityPlanning,
   type DecisionContractScore,
@@ -18,13 +22,31 @@ import {
 } from './prompt-goal-evaluator.ts';
 
 export type CapabilityPlanningEvalOutput = {
-  result: string;
-  completed?: boolean;
-  reason?: string;
+  result: CapabilityPlanningExpected['result'] | 'no_decision';
+  reply?: string;
+  briefing?: string;
   nextTask: string | null;
   capabilityName: string | null;
   remainingPlan: Array<{ capability: string; objective: string }>;
 };
+
+/** Score what reached Root, regardless of how the checklist was edited or queried. */
+export function projectCapabilityPlanningOutput(
+  result: RunSupervisorResult & { runPendingDelegation: PendingDelegation | null },
+): CapabilityPlanningEvalOutput {
+  const work = readSupervisorHandoff(result)?.work;
+  const reply = supervisorReply(result);
+  return {
+    result: work ? 'execute_plan' : reply?.trim() ? 'reply' : 'no_decision',
+    ...(work?.briefing && { briefing: work.briefing }),
+    ...(reply && { reply }),
+    nextTask: work?.item.objective ?? null,
+    capabilityName: work?.item.capability ?? null,
+    remainingPlan: result.runSupervisorState.plan
+      .filter(item => item.status === 'pending' && item.id !== work?.item.id)
+      .map(({ capability, objective }) => ({ capability, objective })),
+  };
+}
 
 export function buildCapabilityPlanningMessages(
   messages: CapabilityPlanningInput['messages'],
@@ -77,6 +99,7 @@ export function buildCapabilityPlanningGoalContract(
             id: 'materialized_task_correct',
             statement: [
               'The next task is the one independently executable current task required at this boundary.',
+              'Assess the objective together with its optional briefing and the evidence available to the executor.',
               'It preserves the required work and incorporates relevant handoff evidence without absorbing future tasks.',
               'It does not repeat work already satisfied by completed tasks or the latest handoff.',
               `Expected anchors: ${(expected.nextTaskTerms ?? []).join(', ')}.`,
@@ -123,7 +146,10 @@ export function buildCapabilityPlanningGoalContract(
                 ].join(' ')
               : 'The remaining plan is empty because the current task covers all work required for the user goal at this boundary.',
           }]
-        : []),
+        : [{
+            id: 'reply_supported_by_evidence',
+            statement: 'The reply accurately reports the result or identifies the actual blocker or missing user choice. It does not claim that unfinished work was delivered.',
+          }]),
       ...(expected.remainingPlan.length > 0
         && expected.remainingPlanPolicy !== 'optional'
         ? [{

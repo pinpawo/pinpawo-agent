@@ -24,7 +24,7 @@ async function runLive(matrix: boolean) {
   const { config } = readResolvedProfile(profileId, process.env);
   const options = config.protocol === 'anthropic-compatible'
     ? { entryAnswerToolOptions: { tool_choice: { type: 'auto', disable_parallel_tool_use: true } } } : {};
-  console.log(JSON.stringify({ suite: 'delegate-once', version: 3, mode: matrix ? 'matrix' : 'live', profileId, model: metadata.model,
+  console.log(JSON.stringify({ suite: 'delegate-once', version: 4, mode: matrix ? 'matrix' : 'live', profileId, model: metadata.model,
     fingerprint: metadata.fingerprint, temperature: metadata.temperature, scenarios, repeats }));
 
   const planHistory = scenarios.includes('plan-history') ? await buildDelegateOnceHistory() : undefined;
@@ -46,7 +46,7 @@ async function runLive(matrix: boolean) {
 }
 
 async function runReplay() {
-  console.log(JSON.stringify({ suite: 'delegate-once', version: 3, mode: 'replay', scenarios: replayCases }));
+  console.log(JSON.stringify({ suite: 'delegate-once', version: 4, mode: 'replay', scenarios: replayCases }));
   const rows = await Promise.all(replayCases.map(replayDelegateOnce));
   for (const row of rows) console.log(JSON.stringify(row));
   return rows;

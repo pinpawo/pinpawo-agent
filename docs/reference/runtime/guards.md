@@ -317,21 +317,18 @@ The final call is part of the same budget, not an extra call. The system message
 and tool definitions stay stable; where the provider protocol supports it, the
 final request uses `toolChoice: none`, with a local interception as a backstop
 against a returned tool call. A nonempty handoff follows the ordinary delivery
-path. A planned item still requires Supervisor acceptance. An empty final response
+path. Supervisor decides what the handoff resolves. An empty final response
 cannot become a delivery. Stable prefixes allow provider prompt caching where
 supported without establishing that a cache hit occurred. If the context estimate
 already reaches the usable input capacity, the child stops without sending an
 oversized request or fabricating a handoff. The model-call limit guard remains
 the fallback.
 
-For planned work, Supervisor uses the existing acceptance mechanism for either
-handoff reason.
-`returned` means a delivery exists, not that the plan item is complete.
-`review_current` with `completed: false` keeps the current item pending and does
-not execute it. Supervisor can then prepare a new briefing and call
-`delegate_capability` for that same item, with a fresh delegation identity and
-budget. Completion remains a model judgment over the latest valid delivery;
-the runtime neither automatically accepts a handoff nor blindly redelegates it.
+Supervisor can use `update_plan` to record progress across several items.
+A returned delivery leaves the item pending until Supervisor updates it.
+A new `delegate_capability` call can select the same pending ID with a fresh
+briefing, delegation identity and budget. At the Root execution limit the
+Supervisor may still use the last result to update the checklist and reply.
 
 Checkpoints created before this counter was introduced contain no durable count
 for earlier rounds. This change does not infer that count from a transcript or

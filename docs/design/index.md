@@ -14,7 +14,7 @@ See [Reference](../reference/index.md) for the current public reading path.
 
 ## Agent runtime
 
-- [Supervisor 双队列与单项委派](agent-runtime/supervisor-dual-queue.md) — 已合入的 Supervisor 契约与 Entry 单项路由提案
+- [Supervisor 的当前工作清单](agent-runtime/work-queue.md) — 清单变更、显式派工与自主推进
 - [Root、Supervisor 与 Capability 的状态与交接](agent-runtime/run-scoped-supervisor-session.md) —
   当前状态边界、工具消息交接与恢复设计
 - [Capability routing manifest](agent-runtime/capability-routing-manifest.md) —

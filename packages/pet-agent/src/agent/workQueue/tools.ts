@@ -16,15 +16,21 @@ export function createWorkQueueTools(
     });
   }
 
-  const manageWork = tool((change, runtime: ToolRuntime) => {
+  const listWork = tool(() => JSON.stringify({ items: queue.list() }), {
+    name: 'list_work',
+    description: 'Read the queue.',
+    schema: z.object({}).strict(),
+  });
+
+  const updatePlan = tool((change, runtime: ToolRuntime) => {
     try {
       return JSON.stringify({ items: queue.apply(change) });
     } catch (error) {
-      return failure('manage_work', runtime, error);
+      return failure('update_plan', runtime, error);
     }
   }, {
-    name: 'manage_work',
-    description: 'Read the queue with {} or submit incremental changes together. Add work, edit unattempted items, complete delivered items, or remove pending items. Changes do not dispatch work.',
+    name: 'update_plan',
+    description: 'Submit incremental changes together. Add work, edit unattempted items, complete delivered items, or remove pending items. Changes do not dispatch work.',
     schema: workQueueChangeSchema,
   });
 
@@ -38,10 +44,10 @@ export function createWorkQueueTools(
     name: 'delegate_capability',
     description: 'Delegate a pending item by its stable queue ID. The result does not mark the item complete.',
     schema: z.object({
-      item: z.string().min(1).describe('Exact item ID from manage_work.'),
+      item: z.string().min(1).describe('Exact item ID from list_work.'),
       briefing: z.string().optional(),
     }).strict(),
   });
 
-  return { manageWork, delegateCapability };
+  return { listWork, updatePlan, delegateCapability };
 }

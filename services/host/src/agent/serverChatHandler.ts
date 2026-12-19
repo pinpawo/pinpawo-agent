@@ -97,9 +97,9 @@ export class ServerChatHandler {
   ) => void;
   private readonly interruptHostRun?: (requestId: string) => boolean;
   private readonly threadInvocations = new ThreadInvocationCoordinator();
-  // A submitted interrupt is no longer an actionable card, even if a failed
-  // continuation leaves its native checkpoint intact.
-  private readonly acceptedReviews = new Map<string, string>();
+  // The Host admits one turn at a time. Hide its form from reconnecting
+  // clients only until the graph asks again or this turn settles.
+  private submittingReview?: Pick<ActivePendingInterrupt, 'sessionId' | 'interruptId'>;
   private closed = false;
 
   constructor(options: {
@@ -136,7 +136,8 @@ export class ServerChatHandler {
     _deps: ServerDeps,
     pending: ActivePendingInterrupt | null,
   ): PendingInterruptSnapshot | null {
-    if (!pending || this.acceptedReviews.get(pending.sessionId) === pending.interruptId) {
+    if (!pending || (this.submittingReview?.sessionId === pending.sessionId
+      && this.submittingReview.interruptId === pending.interruptId)) {
       return null;
     }
     return {
@@ -195,8 +196,7 @@ export class ServerChatHandler {
       });
       return;
     }
-    if (!pending || pending.interruptId !== msg.interruptId
-      || this.acceptedReviews.get(session.id) === msg.interruptId) {
+    if (!pending || pending.interruptId !== msg.interruptId) {
       if (onReceipt) onReceipt('This review is no longer current.');
       else this.sendClosedReviewError(peer, msg.requestId);
       return;
@@ -317,8 +317,10 @@ export class ServerChatHandler {
       );
     }
     const threadId = target?.threadId ?? this.tuiSessions.getChatThreadId(deps.petId);
-    const sessionId = target?.id ?? this.tuiSessions.getActiveSessionId(deps.petId);
-    const wasSubmitted = (interruptId: string) => this.acceptedReviews.get(sessionId) === interruptId;
+    let submission: typeof this.submittingReview;
+    const releaseSubmission = () => {
+      if (this.submittingReview === submission) this.submittingReview = undefined;
+    };
     const refreshSummary = () => target
       ? this.tuiSessions.refreshSessionSummary(deps, target)
       : this.tuiSessions.refreshActiveSessionSummary(deps);
@@ -334,18 +336,17 @@ export class ServerChatHandler {
     let runStarted = false;
     let turnSetup: ReturnType<ServerTuiSessionService['buildChatSetup']> | undefined;
 
-    const finishInterrupted = (pending?: PendingInterrupt | null): HostTurnOutcome => {
+    const finishInterrupted = (pendingInterrupt?: null): HostTurnOutcome => {
       this.inflightRequests.finish(peer, inflight, 'interrupted');
       this.inflightRequests.clear(peer, inflight);
       if (runStarted) {
         this.publishRuntimeEvent(peer, { type: 'run.interrupted', requestId, message: 'Run interrupted.' });
       }
-      return { outcome: 'interrupted', ...(pending !== undefined && {
-        pendingInterrupt: pending ? projectPendingInterrupt(pending) : null,
-      }) };
+      return { outcome: 'interrupted', ...(pendingInterrupt === null && { pendingInterrupt }) };
     };
 
     const finishWaiting = async (pending: PendingInterrupt, announce = false): Promise<HostTurnOutcome> => {
+      releaseSubmission();
       const pendingInterrupt = projectPendingInterrupt(pending);
       // The form owns the next decision before any asynchronous summary work.
       this.inflightRequests.finish(peer, inflight, 'interrupted');
@@ -422,8 +423,7 @@ export class ServerChatHandler {
         if (usage && !invocation.isSuperseded()) {
           this.publishRuntimeEvent(peer, { type: 'usage.updated', requestId, usage });
         }
-        return pending && !wasSubmitted(pending.interruptId)
-          ? await finishWaiting(pending, true) : finishInterrupted(pending);
+        return pending ? await finishWaiting(pending, true) : finishInterrupted(null);
       } catch (error) {
         const failure = await reportFailure(error, runStarted && !invocation.isSuperseded());
         return { ...failure, settlementFailed: true };
@@ -437,7 +437,11 @@ export class ServerChatHandler {
         // A disconnect before acceptance leaves the review for the next client.
         if (!peer.isConnected()) return finishInterrupted();
         this.inflightRequests.keepOnDisconnect(inflight);
-        this.acceptedReviews.set(sessionId, request.resume.interruptId);
+        submission = {
+          sessionId: target?.id ?? this.tuiSessions.getActiveSessionId(deps.petId),
+          interruptId: request.resume.interruptId,
+        };
+        this.submittingReview = submission;
         onReceipt?.();
       }
       // The same run.started event is the client's acknowledgement of a
@@ -469,7 +473,7 @@ export class ServerChatHandler {
         isCurrent,
         emitEvent: (event) => {
           if (!isCurrent()) return;
-          if (event.type === 'interrupt.requested' && wasSubmitted(event.pendingInterrupt.interruptId)) return;
+          if (event.type === 'interrupt.requested') releaseSubmission();
           this.publishRuntimeEvent(peer, event);
         },
         projectToolEvent: (payload) => projectToolOperationEvent({ run: inflight, payload }),
@@ -495,13 +499,6 @@ export class ServerChatHandler {
         return await settleCancellation();
       }
       if (result.status === 'waiting') {
-        if (wasSubmitted(result.pendingInterrupt.interruptId)) {
-          return await reportFailure(
-            new Error('The submitted review could not continue. Start a new session to continue working.'),
-            isCurrent(),
-            projectPendingInterrupt(result.pendingInterrupt),
-          );
-        }
         return await finishWaiting(result.pendingInterrupt);
       }
       this.inflightRequests.finish(peer, inflight, 'completed');
@@ -512,8 +509,6 @@ export class ServerChatHandler {
       return { outcome: 'completed', reply: result.reply, pendingInterrupt: null };
     } catch (err) {
       if (runStarted && (!turnSetup || err instanceof InitialStateReadError)) {
-        // No graph input was submitted. Leave the original form actionable.
-        if (request.kind === 'resume' && wasSubmitted(request.resume.interruptId)) this.acceptedReviews.delete(sessionId);
         return await reportFailure(err instanceof InitialStateReadError ? err.cause : err, !invocation.isSuperseded());
       }
       const aborted = controller.signal.aborted
@@ -538,6 +533,7 @@ export class ServerChatHandler {
       }
       return await reportFailure(err, isCurrent());
     } finally {
+      releaseSubmission();
       invocation.settle();
     }
   }

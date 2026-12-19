@@ -1,5 +1,7 @@
 # 并行审批、中断与重启对照
 
+[审批过滤对照与生产复测](answer-filters.md)核对同 ID 重问、重连快照和异常退出后的真实交付。运行 `answers.eval.ts` 复测。另见[接入前的 Root 写入方式对照](answers.md)。
+
 [生产复测与停止后的工作连续性](continuity.md)记录了最终接入结果。运行 `eval.ts production` 验证正式审批路径。以下报告保留接入前的技术选型实验。表中的 `stock` 对应当时版本。在新版本运行它会观测到合并后的表单。
 
 同一个等待点的审批合成一次提交。任一项拒绝时全部待审分支都不执行。这个决定仅作用于本次待审操作，不撤销已产生的外部结果。
@@ -10,6 +12,7 @@
 
 ```sh
 node --import tsx/esm --test tests/agent-evals/src/review-runtime/hitl.test.ts
+node --import tsx/esm tests/agent-evals/src/review-runtime/answers.eval.ts
 node --import tsx/esm tests/agent-evals/src/review-runtime/eval.ts
 node_modules/.bin/tsc -p tests/agent-evals/src/review-runtime
 node --import tsx/esm tests/agent-evals/src/review-runtime/eval.ts file approved-stop
@@ -25,7 +28,7 @@ node --import tsx/esm tests/agent-evals/src/review-runtime/eval.ts native
 - MemorySaver 同进程重建图与 Host 服务。[FileSaver](../../../../services/host/src/fileSaver.ts) 每一步重启 Node 进程并校验 PID，重新构建模型、工具、图和 Host，使用前一进程收到的表单作答。进程退出实验在北仓交付已从 Host 可见、东仓仍被阻塞时直接退出，不触发 Abort 或正常收尾。这里测的是进程丢失，不模拟断电。
 - [子进程](child.ts)仅在测试进程内切换模块解析，全部使用工作区源码。没有修改生产文件或直接读写 checkpoint。[批量适配](batch.ts)只覆盖固定的授权模式、批准和拒绝。对同一暂停点构造一个表单，核对身份后按中断 ID 一次性回送。首项拒绝允许提前提交，只有部分同意不能放行。不会重复回答旧表单。
 - [恢复探针](bridge.ts)让 Host 原有流在指定实验中接收 `null`。如果重开时仍看到已答审批，会先给真实 Host 会话发送“继续”记录它是否再次出示旧表单，再独立测试原图能否在没有新答案时继续。这不代表生产 Host 已支持自动续跑。立即停止用 AbortSignal，协作暂停用全新的 RunControl，并在请求暂停后放行已开始的工具。
-- `stock` 只记录当前 Host 首张表单，不拆成多次提交。`batch` 保留当前审批中间件。`native` 改用[原生 HITL](native.ts)和相应的输入输出格式。`raw` 仅关闭[已完成分支匹配](raw.ts)的两处用途。`sync` 在 batch 基础上把图的 durability 改成 sync。
+- `stock` 只记录当前 Host 首张表单，不拆成多次提交。`batch` 保留当前审批中间件。`native` 改用[原生 HITL](native.ts)和相应的输入输出格式。`raw` 跳过新输入准备。`sync` 在 batch 基础上把图的 durability 改成 sync。历史组没有生产组的 Root 已答记录。原先的回执过滤已从生产和实验中移除，重跑历史组可能观察到不同的待答表单。
 
 ## 接入前的观测
 
@@ -70,5 +73,5 @@ node --import tsx/esm tests/agent-evals/src/review-runtime/eval.ts native
 
 - 批量恢复可以直接用 LangGraph 的多 ID Command。基线[读取首项](https://github.com/pinpawo/pinpawo-agent/blob/5e77a40a/packages/pet-agent/src/agent/orchestrator/interrupt/readPendingInterrupt.ts#L45)与[构造单 ID 命令](https://github.com/pinpawo/pinpawo-agent/blob/5e77a40a/services/host/src/agent/agentGraphService.ts#L116)两处连同解码入口共约 33 行要调整，仍需处理表单聚合、身份校验与退回规则。不能视为净删 33 行。
 - 原生 HITL 承担了基本收集和挂起，但 [ReviewInterrupt](../../../../packages/pet-agent/src/agent/orchestrator/interrupt/reviewInterrupt.ts#L224) 约 151 行中还包括拒绝收尾、用户反馈、取消、授权和非法回答处理。[工具审批中间件](../../../../packages/pet-agent/src/agent/orchestrator/toolkitReviewMiddleware.ts#L688)的自动审批和会话授权没有等价验证。
-- [图的恢复适配](../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts#L96)和[分支匹配](../../../../packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts#L80)约 38 行。关闭后分别复现了旧审批和重复签发。RunControl 也无法替代主动立即停止。
+- [当时的图恢复适配](https://github.com/pinpawo/pinpawo-agent/blob/5e77a40a/packages/pet-agent/src/agent/orchestrator/runtime/graph.ts#L96)和[分支匹配](https://github.com/pinpawo/pinpawo-agent/blob/5e77a40a/packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts#L80)约 38 行。关闭后分别复现了旧审批和重复签发。RunControl 也无法替代主动立即停止。
 - 行数按本次基线的物理行估计，包含注释。试验没有证明可以等价删除任意一个完整模块。可独立考虑内联[当时的中断状态读取](https://github.com/pinpawo/pinpawo-agent/blob/5e77a40a/packages/pet-agent/src/agent/orchestrator/interrupt/settleAbortedRun.ts)，以及复用两个审批文件中约 37 行相同的消息构造逻辑。

@@ -30,7 +30,7 @@ import { createDelegationBoundary } from './nodes/delegationBoundary';
 import { createRunTerminationHandlers } from './runTermination';
 import { validateCheckpointInterrupts } from '../../../runtime/validateCheckpointInterrupts';
 import { readPendingInterrupt } from '../interrupt/readPendingInterrupt';
-import { dispatchParallel, joinParallel, settledTaskIds, type CapabilityTask } from './parallelDelegations';
+import { dispatchParallel, joinParallel, type CapabilityTask } from './parallelDelegations';
 
 // --- Graph builder ---
 
@@ -100,7 +100,7 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
   type Options = NonNullable<Parameters<typeof root.invoke>[1]>;
 
   async function closeTurn({ configurable }: Pick<Options, 'configurable'>, reason: 'stop' | 'fresh') {
-    const snapshot = await getState({ configurable });
+    const snapshot = await root.getState({ configurable });
     const { tasks, values } = snapshot;
     if (!tasks.length && !values.runPendingDelegation) return;
     // A crash can leave a completed Send beside an unfinished Worker. Commit
@@ -130,17 +130,10 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
     return input;
   }
 
-  const getState: typeof root.getState = async (...args) => {
-    const snapshot = await root.getState(...args);
-    const settled = settledTaskIds(snapshot);
-    if (!settled.size) return snapshot;
-    return { ...snapshot, tasks: snapshot.tasks.map(task => settled.has(task.id)
-      ? { ...task, interrupts: [] } : task) };
-  };
   const invoke: typeof root.invoke = async (input, options) => root.invoke(await prepareInput(input, options), options);
   const stream: typeof root.stream = async (input, options) => root.stream(await prepareInput(input, options), options);
   return {
-    nodes: root.nodes, invoke, stream, getState, endRun,
+    nodes: root.nodes, invoke, stream, getState: root.getState.bind(root), endRun,
     getStateHistory: root.getStateHistory.bind(root),
     updateState: root.updateState.bind(root),
   };

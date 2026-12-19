@@ -5,7 +5,7 @@ import { exactAuthorization } from '../../../autoReview/authorizationMatchers';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { ReviewResponseResolutionError } from '../review/reviewResponseResolver';
 import {
-  buildReviewResume,
+  buildReviewCommand,
   readPendingInterrupt,
   UnknownInterruptPayloadError,
 } from './readPendingInterrupt';
@@ -124,15 +124,44 @@ function parallel() {
   const tasks = [a, b].map((entry, i) => ({ interrupts: [{ id: i ? 'b' : 'a', value: entry.interaction() }] }));
   const pending = readPendingInterrupt({ tasks })!;
   const decisions = pending.payload.reviews.map(r => ({ reviewId: r.id, selectedOptionId: 'once' }));
-  const submit = (value: unknown) => buildReviewResume(pending, { interruptId: pending.interruptId, value });
+  const submit = (value: unknown) => buildReviewCommand(pending, { interruptId: pending.interruptId, value }).resume!;
   return { a, b, tasks, pending, decisions, submit };
 }
 
 test('a single interrupt preserves its native address and answer', () => {
   const pending = readPendingInterrupt(snapshotWith({ kind: 'review', review }))!;
   const value = { decisions: [{ reviewId: review.id, selectedOptionId: 'approve' }] };
-  const resume = buildReviewResume(pending, { interruptId: pending.interruptId, value });
+  const resume = buildReviewCommand(pending, { interruptId: pending.interruptId, value }).resume!;
   assert.equal(resume['interrupt-1'], value);
+});
+
+test('Root recognizes the answered question even while its task still has an interrupt', () => {
+  const interrupt = { id: 'native', value: { kind: 'review', review } };
+  const task = { id: 'worker', interrupts: [interrupt] };
+  const snapshot = { values: { runId: 'run', runReviewAnswers: [] as string[] }, tasks: [task] };
+  const pending = readPendingInterrupt(snapshot)!;
+  const submit = (selectedOptionId: string) => buildReviewCommand(pending, {
+    interruptId: pending.interruptId, value: { decisions: [{ reviewId: review.id, selectedOptionId }] },
+  });
+  assert.throws(() => submit('unknown'), ReviewResponseResolutionError);
+  assert.deepEqual(readPendingInterrupt(snapshot), pending);
+  const command = submit('approve');
+  assert.ok(Array.isArray(command.update));
+  assert.equal(command.update.length, 1);
+  const [[channel, writes]] = command.update;
+  assert.equal(channel, 'runReviewAnswers');
+  const values = { ...snapshot.values, runReviewAnswers: writes };
+  assert.equal(readPendingInterrupt({ ...snapshot, values }), null);
+  assert.ok(readPendingInterrupt({ ...snapshot, values: { ...values, runId: 'next' } }));
+  assert.ok(readPendingInterrupt({ values, tasks: [{ ...task, id: 'sibling' }] }));
+  const reissued = { ...interrupt, value: { ...interrupt.value, error: 'invalid_decision' } };
+  const next = readPendingInterrupt({ values, tasks: [{ ...task, interrupts: [reissued] }] })!;
+  assert.equal(next.interruptId, pending.interruptId);
+  const retry = buildReviewCommand(next, { interruptId: next.interruptId, value: command.resume!['native'] });
+  assert.ok(Array.isArray(retry.update));
+  assert.equal(retry.update.length, 2);
+  assert.deepEqual(retry.update[0], command.update[0]);
+  assert.notDeepEqual(retry.update[0], retry.update[1]);
 });
 
 test('one stable form keeps duplicate Worker IDs distinct and scopes authorization to its original action', async () => {
@@ -179,7 +208,7 @@ test('stale actions and malformed forms fail before any branch can consume an ap
   const changed = structuredClone(tasks);
   changed[1].interrupts[0].value.reviews[0].pendingAction!.args.desk = 'Elsewhere';
   for (const current of [null, readPendingInterrupt({ tasks: changed }), readPendingInterrupt({ tasks: tasks.slice(1) })]) {
-    assert.throws(() => buildReviewResume(current, { interruptId: pending.interruptId, value: { decisions } }),
+    assert.throws(() => buildReviewCommand(current, { interruptId: pending.interruptId, value: { decisions } }),
       { code: 'stale_review' });
   }
   for (const value of [

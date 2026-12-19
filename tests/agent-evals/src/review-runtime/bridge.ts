@@ -9,8 +9,8 @@ export { readPendingInterrupt } from './batch';
 
 // Preserve the single-address input to the experimental bridge. The production
 // arm uses the real Host and runtime mapping, never this facade.
-export function buildReviewResume(_pending: unknown, resume: { interruptId: string; value: unknown }) {
-  return { [resume.interruptId]: resume.value };
+export function buildReviewCommand(_pending: unknown, resume: { interruptId: string; value: unknown }) {
+  return new Command({ resume: { [resume.interruptId]: resume.value } });
 }
 
 export let control: RunControl;

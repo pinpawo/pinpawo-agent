@@ -1,5 +1,5 @@
 import { AIMessage, RemoveMessage, ToolMessage } from '@langchain/core/messages';
-import { Command, END, Send, type LangGraphRunnableConfig, type StateSnapshot } from '@langchain/langgraph';
+import { Command, END, Send, type LangGraphRunnableConfig } from '@langchain/langgraph';
 import { getAgentMessageMetadata, setAgentMessageMetadata } from '../../messages';
 import { DELEGATE_CAPABILITY_TOOL_NAME, readCapabilityExecutionPairs } from '../executionMessages';
 import { buildDelegationStop } from '../interrupt/reviewStop';
@@ -59,7 +59,7 @@ export function parallelReturn(state: CapabilityTask, receipt: ToolMessage, conf
   if (!taskId) throw new Error('Parallel delegation requires a LangGraph task ID.');
   const request = state.messages.at(-1)!;
   if (!readCapabilityExecutionPairs([request, receipt]).length) throw new Error('Unpaired parallel delegation result.');
-  const result = new ToolMessage({ ...receipt, id: receiptId(state.runId, taskId) });
+  const result = new ToolMessage({ ...receipt, id: identity('parallel-receipt', state.runId, taskId) });
   return new Command({ goto: 'joinParallel', update: {
     messages: [request, result],
     ...(grants && { sessionToolAuthorizations: { ...grants, merge: true } }),
@@ -71,23 +71,4 @@ export function joinParallel(state: OrchestratorStateType) {
   const stop = buildDelegationStop(state, state.messages);
   return stop ? new Command({ goto: END, update: { messages: [stop] } })
     : new Command({ goto: 'delegationBoundary' });
-}
-
-function receiptId(runId: string, taskId: string) {
-  return identity('parallel-receipt', runId, taskId);
-}
-
-/** A completed Send can still have an interrupt while a sibling waits. Only
- * a paired receipt for that exact task proves it has settled. getState()
- * already includes the task outputs, even before the whole step commits. */
-export function settledTaskIds({ values, tasks }: StateSnapshot) {
-  const active = new Map(tasks.filter(task => task.name === 'capability')
-    .map(task => [receiptId(values.runId, task.id), task.id]));
-  const settled = new Set<string>();
-  if (!active.size) return settled;
-  for (const { metadata, resultMessage } of readCapabilityExecutionPairs(values.messages)) {
-    const taskId = resultMessage.id && active.get(resultMessage.id);
-    if (taskId && metadata.runId === values.runId) settled.add(taskId);
-  }
-  return settled;
 }

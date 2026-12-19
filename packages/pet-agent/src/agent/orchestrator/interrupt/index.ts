@@ -1,7 +1,7 @@
 export type { AgentInterrupt } from './agentInterrupt';
 export {
   HUMAN_REVIEW_INTERRUPT_KIND,
-  buildReviewResume,
+  buildReviewCommand,
   readPendingInterrupt,
   UnknownInterruptPayloadError,
 } from './readPendingInterrupt';

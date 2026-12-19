@@ -3,18 +3,16 @@ import { readTuiCheckpointTokenUsage } from '../conversation/transcriptProjectio
 import type { TokenUsageSnapshot } from '@pinpawo/pet-agent';
 import {
   buildOrchestratorRunInput,
-  buildReviewResume,
+  buildReviewCommand,
   createOrchestratorGraph,
   buildAgentRunnableConfig,
   readPendingInterrupt,
   readLatestProviderInputTokens,
   mainConversationMessages,
-  type OrchestratorGraph,
   type OrchestratorStateType,
   type PendingInterrupt,
 } from '@pinpawo/pet-agent';
 import type { BaseMessage } from '@langchain/core/messages';
-import { Command } from '@langchain/langgraph';
 import { rootStreamModes, type RootGraphChunk } from '../events/rootStreamEventAdapter';
 import type { AgentPlan } from '@pinpawo/agent-session';
 import type { AgentChannelSetup } from './agentChannel';
@@ -56,8 +54,7 @@ export function buildAgentGraphConfigurable(setup: AgentChannelSetup) {
 /**
  * A person's reply to a pending interrupt, in the Host's own terms. The
  * interrupt's kind owns what `value` means; the Host neither reads nor
- * builds it, and the LangGraph `Command` is built at the adapter boundary
- * inside this service.
+ * builds it. The Runtime builds the LangGraph command for the current form.
  */
 export type InterruptResume = {
   interruptId: string;
@@ -129,9 +126,9 @@ export class HostGraphService {
   ): Promise<HostGraphEventStream> {
     const graph = createOrchestratorGraph(setup.graphConfig);
     const input = resume
-      ? new Command({ resume: buildReviewResume(
+      ? buildReviewCommand(
         pending === undefined ? (await this.readThreadState(setup)).pendingInterrupt : pending, resume,
-      ) })
+      )
       : buildOrchestratorRunInput(setup.input.messages);
     const callbacks = createLangfuseCallbacks({
       ...(setup.input.threadId ? { sessionId: setup.input.threadId } : {}),
@@ -147,7 +144,7 @@ export class HostGraphService {
           baseline: store.readSessionUsage(threadId) ? undefined : await this.readLegacyUsageBaseline(setup),
         }) : null;
     return await graph.stream(
-      input as Parameters<OrchestratorGraph['stream']>[0],
+      input,
       {
         streamMode: [...rootStreamModes],
         subgraphs: true,

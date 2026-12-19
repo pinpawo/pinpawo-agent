@@ -205,8 +205,8 @@ Host 的完整组装类型留在组合入口，业务模块不反向依赖它。
 | updateState() | 保留压缩等显式更新入口 |
 | getRawState() | 保持内部方法，供读取和异常收尾使用 |
 
-执行入口接收 `{ interruptId, value }`，由 Runtime 将整批决定映射到原生中断，
-再在 graph service 内部构造一次 Command。停止无需额外的 invoke 入口。
+执行入口接收 `{ interruptId, value }`。HostGraphService 将当前表单和答复交给
+Runtime 构造一次 Command。停止无需额外的 invoke 入口。
 
 ---
 
@@ -218,8 +218,13 @@ Host 的完整组装类型留在组合入口，业务模块不反向依赖它。
 取消执行与回复 interrupt 是不同阶段的动作，不合并成一个操作，也不新增统一控制器。
 
 Host 以 `{ interruptId, value }` 接收当前表单的回复。会话和表单身份由 Host
-核对，Runtime 校验整批决定并映射回各原生中断 ID，HostGraphService 构建一次
-`Command`。审批同意后继续原委派，一项拒绝就退回整批待审操作。
+核对。Runtime 校验整批决定并映射回各原生中断 ID，通过同一个
+`Command({ resume, update })` 在 Root 记录本轮已答的问题。审批同意后继续原委派，
+一项拒绝就退回整批待审操作。
+
+提交期间，Host 仅在重连快照中暂时隐藏对应会话的这张表单。新提问到达或本次处理
+结束就清除标记。Root 根据任务和问题内容识别已答记录，同 ID 的新问题仍可提交。
+如果进程在 Host 确认接收后、图记录答复前退出，重启后仍需提交原表单。
 
 ### 主动停止与异常收尾
 

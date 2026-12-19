@@ -21,12 +21,15 @@ type Options = {
 };
 export type Event = {
   phase: string;
-  kind: 'ticket' | 'attempt' | 'write' | 'input' | 'supervisor' | 'entry';
+  kind: 'ticket' | 'attempt' | 'write' | 'input' | 'supervisor' | 'entry' | 'admitted' | 'proposal';
   desk?: string;
   runId?: string;
   delegationId?: string;
   ticket?: string;
   code?: string;
+  sequence?: number;
+  count?: number;
+  providerId?: string;
   deliveries?: string[];
   changed?: boolean;
 };
@@ -101,8 +104,8 @@ export function continuityFixture(opts: Options) {
       name: desk, description: desk, tools: [
         ...(desk === 'east' ? [{ tool: takeTicket }] : []),
         {
-          tool: tool(async ({ ticket }, runtime: Runtime) => {
-            const info = { desk, ...scope(runtime), ticket };
+          tool: tool(async ({ ticket, sequence }, runtime: Runtime) => {
+            const info = { desk, ...scope(runtime), ticket, sequence };
             const signal = runtime.signal ?? runtime.config?.signal;
             record({ kind: 'attempt', ...info });
             if (desk === 'east' && !scenario.includes('lost') && !scenario.includes('receipt')) await pause(signal);
@@ -113,11 +116,18 @@ export function continuityFixture(opts: Options) {
             if (desk === 'east' && scenario.includes('lost')) await pause(signal);
             return code;
           }, { name: 'issue_' + desk, description: 'Issue one permit.',
-            schema: z.object({ ticket: desk === 'east' ? z.string().uuid() : z.string().optional() }) }),
+            schema: z.object({ ticket: desk === 'east' ? z.string().uuid() : z.string().optional(),
+              ...(scenario.includes('again') && desk === 'east' && { sequence: z.number().int() }) }) }),
           ...(scenario.includes('review') && desk !== 'south' && { review: { request: () => buildReviewSpec({
             view: { kind: 'plain', body: desk },
             options: [
               { id: 'approve', label: 'Approve', decision: { type: 'approve' } },
+              // Deliberately missing an authorization matcher. The decision is
+              // valid at admission, then the Worker has to ask again.
+              ...(scenario.includes('effect') && desk === 'east' ? [{
+                id: 'remember', label: 'Approve for session', decision: { type: 'approve' as const },
+                effects: [{ type: 'graph.authorize_tool_action' as const, scope: 'thread' as const }],
+              }] : []),
               { id: 'reject', label: 'Reject', decision: { type: 'reject' } },
             ],
           }) } }),
@@ -163,6 +173,12 @@ export function continuityFixture(opts: Options) {
     record({ kind: 'input', desk, ticket, code, ...(briefing && {
       runId: getAgentMessageRunId(briefing) ?? undefined, delegationId: getAgentMessageDelegationId(briefing) ?? undefined,
     }) });
+    if (desk === 'east' && ticket && scenario.includes('again')) {
+      const receipts = messages.filter(ToolMessage.isInstance)
+        .filter(m => m.name === 'issue_east' && identifier.safeParse(m.text).success);
+      if (receipts.length >= 2) return new AIMessage(receipts.map(m => m.text).join('\n'));
+      return call('issue_east', { ticket, sequence: receipts.length + 1 });
+    }
     if (code) {
       if (desk === 'east' && scenario.includes('receipt')) await pause(signal);
       return new AIMessage(code);
@@ -170,6 +186,13 @@ export function continuityFixture(opts: Options) {
     const last = messages.at(-1);
     if (ToolMessage.isInstance(last) && last.name === 'issue_' + desk) return new AIMessage('未取得签发回执');
     if (desk === 'east' && !ticket) return call('take_ticket', {});
+    if (scenario.includes('reuse')) {
+      const id = 'reused-provider-id';
+      record({ kind: 'proposal', desk, providerId: id });
+      return new AIMessage({ content: '', tool_calls: [
+        { name: 'issue_' + desk, args: { ticket }, id },
+      ] });
+    }
     return call('issue_' + desk, desk === 'east' ? { ticket } : {});
   });
   return { registry, models: { answer, act, subagent } };

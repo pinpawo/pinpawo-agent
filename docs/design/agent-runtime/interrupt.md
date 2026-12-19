@@ -25,16 +25,18 @@ closes the form on the Host's normal `run.started`; Studio HTTP returns
 the outcome is a conversation/Dispatch outcome, not a form result. Losing the
 submitting connection does not stop an admitted review; an explicit Stop or
 Host shutdown still can. A reconnect reads the latest Session snapshot.
-If context loading or the initial state read fails, Host reports the failure
-and allows the unsubmitted form to appear again. Once graph execution starts,
-the Host keeps the accepted form closed even if execution fails. Neither case
-automatically retries the answer.
+During submission the Host hides the matching form from reconnect snapshots.
+It clears the temporary marker as soon as another question arrives or the
+turn settles. A Worker can ask again under the same native ID, for example
+when applying a requested authorization fails. The marker has no role in
+admission, event delivery or deciding the outcome.
 
 ## One submission per form
 
 The [Runtime](../../../packages/pet-agent/src/agent/orchestrator/interrupt/readPendingInterrupt.ts)
-validates the entire ordered form. All approvals resume the waiting Workers
-in one LangGraph `Command` keyed by native interrupt ID. A rejection can end
+validates the entire ordered form. `buildReviewCommand` sends the decisions
+keyed by native interrupt ID and the Root state update in one LangGraph
+`Command({ resume, update })`. A rejection can end
 the submission early. The rejecting Worker records the refusal, and the
 other pending Workers receive cancellation. None of the pending actions run
 or receive authorization, including earlier approvals on the form. A response
@@ -43,8 +45,26 @@ Previously completed work remains available.
 
 On rejection, Root reports the skipped operations and any deliveries that
 already exist, then ends the round. A later legitimate request can raise a new
-form. Root matches completed tasks to paired receipts by run and task ID so a
-settled sibling does not reappear on that form.
+form.
+
+## Which questions still need an answer
+
+Root keeps an ordered list of question digests in `runReviewAnswers`. Each
+digest covers the run, Root task, native interrupt ID and complete question
+payload. The Runtime omits matching questions before combining the remaining
+ones into a form. A Worker that asks again after a failed authorization adds
+an error to the question, so the new form stays visible even with the same
+ID. An identical payload from the same task, run and ID would still match
+the prior answer. A valid answer covers the whole submitted form, including
+cancelled siblings.
+Invalid or partial approvals leave the original questions pending. A fresh
+run clears the list. Workers retain ownership of authorization and execution.
+
+Multiple submissions can reach the same parallel step. FileSaver preserves
+earlier writes at the same positions, so each command keeps the existing
+prefix and appends one update per new question. The state reducer deduplicates
+replayed entries. Delivery receipts remain evidence of completed work and
+play no role in deciding which questions are pending.
 
 ## Stopping a turn
 
@@ -71,9 +91,11 @@ user decision and may leave a genuine review pending.
 If the process exits before cleanup, a fresh input can encounter unfinished
 delegations. With no pending review, Root uses the same state update to commit
 completed siblings before LangGraph replaces those tasks. A pending review
-still blocks fresh input. [FileSaver tests](../../../tests/agent-evals/src/review-runtime/continuity.md)
-also reproduce a crash after approval where an old review reappears on restart.
-The Host does not automatically repeat that decision.
+still blocks fresh input. If the process exits after Host admission but before
+the graph records the answer, the original form can reappear. Once recorded,
+the answer survives restart even if a completed sibling still has a native
+interrupt. The Host never replays a decision automatically. See the
+[FileSaver restart evaluations](../../../tests/agent-evals/src/review-runtime/answer-filters.md).
 
 The Channel queue waits only for genuine pending human review. Review decline
 settles as completed and releases the queue. Channel stores historical review

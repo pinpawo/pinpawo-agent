@@ -4,7 +4,7 @@ import test from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
-import { Command, MemorySaver } from '@langchain/langgraph';
+import { MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import type { AgentModels } from '../../../types/agent';
 import { defineInstructionDocument } from '../../../types/capability';
@@ -13,7 +13,7 @@ import { createRunSupervisorAgent } from '../runSupervisor/agent';
 import { buildAgentRunnableConfig } from '../../runAgent';
 import { isDelegationBriefingMessage, materializeDelegation } from '../delegation';
 import { readCapabilityExecutions } from '../executionMessages';
-import { readPendingInterrupt } from '../interrupt';
+import { buildReviewCommand, readPendingInterrupt } from '../interrupt';
 import { compileAgentRegistry } from '../registry';
 import type { RunSupervisorInput } from '../runSupervisor/runner';
 import { planWorkForFixture, withScriptedDelegation } from '../runSupervisor/testing';
@@ -404,9 +404,10 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) {
     assert.equal(executions, 0);
     const response = decision === 'cancel' ? { action: 'cancel' }
       : { decisions: [{ reviewId: 'tool-review:check_fixture:verify', selectedOptionId: decision }] };
-    const out = await createOrchestratorGraph(wiring).invoke(new Command({
-      resume: { [pending.interruptId]: response },
-    }), config);
+    // Direct Worker cancellation exercises the native path. Host cancellation ends the turn.
+    const command = buildReviewCommand(pending, { interruptId: pending.interruptId, value: response });
+    const out = await createOrchestratorGraph(wiring).invoke(command, config);
+    assert.equal(out.runReviewAnswers.length, 1);
     const approved = decision === 'approve';
     assert.equal(executions, approved ? 1 : 0);
     assert.deepEqual(phases, approved ? ['entry', 'boundary'] : ['entry']);

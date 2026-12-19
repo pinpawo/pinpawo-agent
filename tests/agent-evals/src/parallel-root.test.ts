@@ -3,9 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
-import { Command, MemorySaver } from '@langchain/langgraph';
+import { MemorySaver } from '@langchain/langgraph';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import { buildReviewResume, readPendingInterrupt } from '../../../packages/pet-agent/src/agent/orchestrator/interrupt';
+import { buildReviewCommand, readPendingInterrupt } from '../../../packages/pet-agent/src/agent/orchestrator/interrupt';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { call, complete, dispatch, Issuer, Script, type Step } from './queue-root-fixture';
 import { parallelFixture, type Effect, type FixtureOptions } from './parallel-fixture';
@@ -69,8 +69,9 @@ for (const decision of ['approve', 'reject']) {
     const decisions = pending.payload.reviews.map(({ id }, index) => ({
       reviewId: id, selectedOptionId: index === 0 ? 'approve' : decision,
     }));
-    const resume = buildReviewResume(pending, { interruptId: pending.interruptId, value: { decisions } });
-    const out = await open().invoke(new Command({ resume }), config);
+    const command = buildReviewCommand(pending, { interruptId: pending.interruptId, value: { decisions } });
+    const out = await open().invoke(command, config);
+    assert.equal(new Set(out.runReviewAnswers).size, 2);
     assert.equal(readPendingInterrupt(await open().getState(config)), null);
     assert.equal(out.runPendingDelegation, null);
     const receipts = readCapabilityExecutions(out.messages);
@@ -111,7 +112,8 @@ test('a finished sibling survives a rejection of the first proposal after a grap
   assert.ok(pending);
   assert.deepEqual(ledger.map(e => e.desk), ['east']);
   const response = { decisions: [{ reviewId: pending.payload.reviews[0].id, selectedOptionId: 'reject' }] };
-  const out = await open().invoke(new Command({ resume: { [pending.interruptId]: response } }), config);
+  const command = buildReviewCommand(pending, { interruptId: pending.interruptId, value: response });
+  const out = await open().invoke(command, config);
   const receipts = readCapabilityExecutions(out.messages);
   checkDeliveries(receipts, ledger);
   assert.deepEqual(receipts.map(r => r.execution.capability).sort(), ['east', 'north']);

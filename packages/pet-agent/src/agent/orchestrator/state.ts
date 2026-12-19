@@ -42,6 +42,11 @@ const orchestratorStateChannels = {
     reducer: (_prev, next) => next,
     default: () => null,
   }),
+  runReviewAnswers: Annotation<string[]>({
+    // An empty update starts a new run. Replaying a prefix keeps its order.
+    reducer: (previous, next) => next.length ? [...new Set([...previous, ...next])] : [],
+    default: () => [],
+  }),
   messages: Annotation<BaseMessage[]>({
     reducer: messagesStateReducer,
     default: () => [],
@@ -83,6 +88,7 @@ export type OrchestratorRunState = Pick<
   OrchestratorStateType,
   | 'runCapabilityDisclosure'
   | 'runPendingDelegation'
+  | 'runReviewAnswers'
   | 'runUserRequest'
   | 'runIterationCount'
   | 'runTerminalError'
@@ -93,6 +99,7 @@ export function buildRunStateReset(): OrchestratorRunState {
   return {
     runCapabilityDisclosure: null,
     runPendingDelegation: null,
+    runReviewAnswers: [],
     runUserRequest: null,
     runIterationCount: 0,
     runTerminalError: null,

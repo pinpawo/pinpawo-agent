@@ -4,6 +4,7 @@ import { format } from 'node:util';
 import { buildReviewSpec, projectHumanReviewRequest } from '@pinpawo/pet-agent';
 import type { HumanReviewResponse, InterruptResumeMessage } from '@pinpawo/agent-session';
 import { isToolProtocolHistoryError, ServerChatHandler } from './serverChatHandler';
+import { projectPendingInterrupt } from '../conversation/pendingInterruptProjection';
 import { InflightRequestController } from '../inflightRequestController';
 import type { ServerPeer } from '../wire/peer';
 import { dispatchAgentSessionMessage } from '../wire/messageDispatcher';
@@ -807,6 +808,61 @@ test('buildPendingInterruptSnapshot projects the active checkpoint interrupt', (
     },
   });
 });
+
+for (const reissue of ['worker', 'abort settlement']) {
+  test(`a same-ID question from ${reissue} is visible and answerable immediately`, async () => {
+    const review = buildReviewSpec({ id: 'review', view: { kind: 'plain', body: 'Approve?' },
+      options: [{ id: 'approve', label: 'Approve', decision: { type: 'approve' } }] });
+    const pending = { sessionId: 'session', interruptId: 'interrupt-1',
+      payload: { kind: 'human_review' as const, reviews: [review] } };
+    const deps = { petId: 'pet' } as never;
+    const peer = createFakePeer();
+    const events: string[] = [];
+    const outcomes: string[] = [];
+    const snapshots: Record<string, boolean> = {};
+    let runs = 0;
+    const handler = new ServerChatHandler({
+      inflightRequests: new InflightRequestController({ emitOperation() {}, sendControl() {} }),
+      graphService: { settleAbortedRun: async () => pending } as never,
+      tuiSessions: {
+        getActiveSession: () => ({ id: 'session', threadId: 'thread' }),
+        peekActiveSessionId: () => 'session',
+        readSessionPendingInterrupt: async () => pending,
+        buildChatSetup: () => ({ graphConfig: {}, input: { messages: [] } }),
+        refreshSessionSummary: async () => {},
+      } as never,
+      loadContext: async () => ({} as never),
+      publishRuntimeEvent: (_, event) => {
+        events.push(event.type);
+        if (event.type === 'interrupt.requested') snapshots.onReissue = visible(pending);
+      },
+      runReviewTurn: async (_, __, run) => {
+        const result = await run();
+        outcomes.push(result.outcome);
+        return result;
+      },
+      runAgentTurn: async ({ request, emitEvent }) => {
+        if (++runs === 2) return { status: 'completed', reply: 'done' };
+        if (reissue === 'abort settlement') return { status: 'interrupted' };
+        emitEvent({ type: 'interrupt.requested', requestId: request.requestId,
+          pendingInterrupt: projectPendingInterrupt(pending) });
+        return { status: 'waiting', pendingInterrupt: pending };
+      },
+    });
+    const visible = (card: typeof pending): boolean => !!handler.buildPendingInterruptSnapshot(deps, card);
+    const answer = humanReviewResponse('review');
+    await handler.handleInterruptResume(peer, answer, deps, undefined, () => {
+      snapshots.submitting = visible(pending);
+      snapshots.otherSession = visible({ ...pending, sessionId: 'other' });
+      snapshots.otherQuestion = visible({ ...pending, interruptId: 'other' });
+    });
+    assert.deepEqual(events, ['run.started', 'interrupt.requested']);
+    assert.deepEqual(snapshots, { submitting: false, otherSession: true, otherQuestion: true, onReissue: true });
+    await handler.handleInterruptResume(peer, { ...answer, requestId: 'req-2' }, deps);
+    assert.deepEqual(outcomes, ['waiting', 'completed']);
+    assert.ok(visible(pending), 'a settled turn cannot mask another question with the same ID');
+  });
+}
 
 test('a review cancellation forwards the matching form once', async () => {
   const handleChatCalls: unknown[] = [];

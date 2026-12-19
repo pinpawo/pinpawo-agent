@@ -50,8 +50,10 @@ function score(c: Case, rows: Observation[], log: Event[]) {
     const submissions = rows.flatMap(r => r.submissions);
     check(first.forms.join() === '2' && submissions.join() === '2' && prior.status === 'exit'
       && prior.deliveries.length === 1 && prior.deliveries[0].desk === 'north', 'crash-boundary');
-    check(!reoffered, 'stale-review');
+    check(!reoffered && !final.pendingOnOpen, 'stale-review');
     check(log.some(e => e.phase === 'fresh' && e.kind === 'entry'), 'no-fresh-input');
+    check(final.status === 'waiting' && final.forms.join() === '1' && final.nativeIds.length === 1
+      && !log.some(e => e.phase === 'fresh' && e.kind === 'attempt'), 'missing-new-review');
     check(final.deliveries.some(d => d.delegation === prior.deliveries[0]?.delegation
       && d.text === prior.deliveries[0]?.text), 'prior-delivery');
     check(new Set(writes.map(w => w.desk)).size === writes.length, 'duplicate-write');

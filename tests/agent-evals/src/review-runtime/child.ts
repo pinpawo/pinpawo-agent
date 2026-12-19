@@ -23,12 +23,10 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       if (arm === 'blind' && parent.endsWith('/subagent/continuation.ts') && name === '../agent/orchestrator/messageViews') {
         return local('./blind.ts');
       }
-      if (arm === 'raw' && parent.endsWith('/runtime/graph.ts') && name === './parallelDelegations') {
-        return local('./raw.ts');
-      }
       return next(name, context);
     },
   });
-  const { run } = process.argv[7] === 'continuity' ? await import('./continuity-turn') : await import('./turn');
+  const { run } = process.argv[7] === 'live' ? await import('./answer-live')
+    : ['answers', 'continuity'].includes(process.argv[7]) ? await import('./continuity-turn') : await import('./turn');
   await run();
 }

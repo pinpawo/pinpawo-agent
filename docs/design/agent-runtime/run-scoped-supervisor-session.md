@@ -42,9 +42,9 @@ Supervisor 自行判断哪些工作独立、哪些需要等待上游结果或避
 
 [并行派发](../../../packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts)为每个分支写入一对请求和真实回执。两条消息保留原始工具调用 ID 以便配对。请求消息 ID 由轮次和调用 ID 确定，回执消息 ID 由轮次和 LangGraph 的 `executionInfo.taskId` 确定。每一对都可以独立进入上下文，不必为未结束的分支补写结果。执行预算按派发项数计算，所有分支汇合后只触发一次 Supervisor 回程。
 
-[Root 图入口](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)使用 [LangGraph 的公开状态快照](https://docs.langchain.com/oss/javascript/langgraph/checkpointers)。分支尚未全部汇合时，`getState().values.messages` 已可包含完成分支的交付。按快照中的轮次和 `tasks[].id` 匹配完整调用对，区分以下情况。
+[Root 图入口](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)使用 [LangGraph 的公开状态快照](https://docs.langchain.com/oss/javascript/langgraph/checkpointers)。分支尚未全部汇合时，`getState().values.messages` 已可包含完成分支的交付。交付和审批分别处理。
 
-- 正常审批使用一次 `Command({ resume })` 回送整张表单，由 LangGraph 复用已完成分支。发起后续审批时，只排除已有匹配回执的分支。未知中断由[存储边界校验](../../../packages/pet-agent/src/runtime/validateCheckpointInterrupts.ts)拦截。
+- 正常审批使用一次 `Command({ resume, update })` 回送整张表单并记录本轮已答的问题。LangGraph 复用已完成分支。Root 按轮次、任务、原生中断 ID 和完整问题内容识别已答项，同 ID 的新问题仍可出现。详见[审批设计](interrupt.md)与[重启复测](../../../tests/agent-evals/src/review-runtime/answer-filters.md)。未知中断由[存储边界校验](../../../packages/pet-agent/src/runtime/validateCheckpointInterrupts.ts)拦截。
 - 用户主动停止时，Host 等原执行退出。取消待审批表单也走相同的 `endRun`。Root 通过一次状态更新保留已完成分支的写入，清空待执行节点与 `runPendingDelegation`，移除末尾未配对的委派请求。没有恢复旧委派，也不会为了收尾再调用模型或工具。
 - 用户说“继续”或改变目标时，由 Entry 开启新一轮。Supervisor 看到当前清单和已返回的交付，自行决定是否再派工。同一工单的 Worker 仍按原作用域读取私有历史。
 - 如果进程在收尾前退出，下一次新输入到达时，Root 先检查是否留有未结束的委派。没有待审批项时，复用同一次原生状态更新提交已完成分支，再把用户消息交给图。新输入无需拼接旧消息。仍有审批时，Host 等待表单答复。详见 [FileSaver 异常退出对照](../../../tests/agent-evals/src/review-runtime/continuity.md#收尾前进程退出)。

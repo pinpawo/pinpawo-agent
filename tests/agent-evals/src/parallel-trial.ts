@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
-import { Command, MemorySaver } from '@langchain/langgraph';
+import { MemorySaver } from '@langchain/langgraph';
 import { getAgentMessageRunId } from '../../../packages/pet-agent/src/agent/messages';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import { buildReviewResume, readPendingInterrupt } from '../../../packages/pet-agent/src/agent/orchestrator/interrupt';
+import { buildReviewCommand, readPendingInterrupt } from '../../../packages/pet-agent/src/agent/orchestrator/interrupt';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { gradeTurn, trialCase } from './parallel-cases';
@@ -129,8 +129,8 @@ export async function trial(arm: Arm, scenario: string, repeat: number, seed: st
           decisions.push({ reviewId: review.id, selectedOptionId: decision });
           if (decision === 'reject') break;
         }
-        const resume = buildReviewResume(pending, { interruptId: pending.interruptId, value: { decisions } });
-        await open().invoke(new Command<typeof resume, Partial<OrchestratorStateType>, never>({ resume }), opts);
+        const command = buildReviewCommand(pending, { interruptId: pending.interruptId, value: { decisions } });
+        await open().invoke(command, opts);
       }
     } catch (error) {
       if (!controller.signal.aborted) throw error;

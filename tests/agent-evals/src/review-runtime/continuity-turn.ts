@@ -18,6 +18,7 @@ export type Observation = {
   deliveries: { desk: string; item: string; run: string; delegation: string; text: string }[];
   rejected: number; cancelled: number; pendingOnOpen: boolean; tasksOnOpen: boolean;
   nativeIds: string[];
+  openIds?: string[]; openAnswers?: number; openInvalid?: boolean; recorded?: number;
 };
 
 const memory = new MemorySaver();
@@ -43,6 +44,7 @@ async function closeTurn(setup: AgentChannelSetup) {
 }
 
 async function turn(arm: string, dir: string, storage: string, scenario: string, phase: string) {
+  const answers = process.argv[7] === 'answers';
   const bridge = ['bare', 'carry', 'production'].includes(arm) ? null : await import('./bridge');
   bridge?.startTurn();
   const file = join(dir, 'observations.jsonl');
@@ -50,13 +52,18 @@ async function turn(arm: string, dir: string, storage: string, scenario: string,
     ? readFileSync(file, 'utf8').trim().split('\n').map(s => JSON.parse(s)) : [];
   const review = scenario.includes('review');
   const waitingStop = scenario.includes('wait') && phase === 'start';
-  const stop = (phase === (review ? 'approve' : 'start')) && !['review-approve', 'review-reject'].includes(scenario);
+  const stop = answers
+    ? scenario.startsWith('crash') && phase === (scenario.includes('again') ? 'second' : 'approve')
+    : (phase === (review ? 'approve' : 'start')) && !['review-approve', 'review-reject'].includes(scenario);
   const abort = new AbortController();
   let blocked = false;
   let release!: () => void;
   const wait = new Promise<void>(resolve => { release = resolve; });
   const { registry, models } = continuityFixture({
-    dir, phase, scenario, ...(stop && { wait, onStart: () => { blocked = true; } }),
+    dir, phase, scenario, ...(stop && { wait, onStart: () => {
+      if (scenario.includes('early')) process.exit(23); // first tool instruction, before any polling/readback
+      blocked = true;
+    } }),
   });
   const setup: AgentChannelSetup = {
     registry, graphConfig: { models, checkpoint: storage === 'file' ? new FileSaver(join(dir, 'state.json')) : memory },
@@ -74,14 +81,15 @@ async function turn(arm: string, dir: string, storage: string, scenario: string,
   const forms: number[] = [];
   const submissions: number[] = [];
   let request: AgentSessionTurnRequest;
-  if (phase === 'approve' || phase === 'reapprove') {
+  if (['approve', 'reapprove', 'second', 'invalid', 'partial', 'effect'].includes(phase)) {
     // A new invocation may request a new decision. Never re-submit an old
     // approval, even on the baseline that leaves the previous form pending.
-    if (phase === 'reapprove' && (!pending || pending.payload.reviews.some(r => prior[0].reviewIds.includes(r.id))
+    if (phase === 'reapprove' && !answers && (!pending || pending.payload.reviews.some(r => prior[0].reviewIds.includes(r.id))
       || !prior.some(r => r.phase === 'fresh' && r.offered === pending.interruptId))) return;
     assert.ok(pending && pending.interruptId === prior.at(-1)?.offered, 'approval changed across restart');
-    const decisions = pending.payload.reviews.map((r, i) => ({
-      reviewId: r.id, selectedOptionId: scenario === 'review-reject' && i === 1 ? 'reject' : 'approve',
+    const decisions = pending.payload.reviews.slice(0, phase === 'partial' ? 1 : undefined).map((r, i) => ({
+      reviewId: r.id, selectedOptionId: phase === 'invalid' ? 'unknown' : phase === 'effect' ? 'remember'
+        : scenario === 'review-reject' && i === 1 ? 'reject' : 'approve',
     }));
     submissions.push(decisions.length);
     request = { kind: 'resume', requestId: id, resume: { interruptId: pending.interruptId, value: { decisions } } };
@@ -90,10 +98,19 @@ async function turn(arm: string, dir: string, storage: string, scenario: string,
       : scenario.includes('solo') ? '办理东仓凭证。' : '北仓和东仓各办理一份凭证。' };
   }
 
-  const runTurn = (request: AgentSessionTurnRequest) => runAgentSessionTurn({
-    setup, request, graphService: service, isCurrent: () => !abort.signal.aborted,
-    emitEvent: e => { if (e.type === 'interrupt.requested') forms.push(e.pendingInterrupt.payload.interactions.length); },
-  });
+  // Bypass the server preflight for invalid choices and partial batches only.
+  // These submissions must leave the graph's questions unanswered.
+  const server = answers && !scenario.includes('invalid') && !scenario.includes('partial')
+    ? await import('./answer-host') : null;
+  const runTurn = (request: AgentSessionTurnRequest) => server
+    ? server.serverTurn(dir, setup, service, request, forms, count => {
+      appendFileSync(join(dir, 'continuity.jsonl'), JSON.stringify({ phase, kind: 'admitted', count }) + '\n');
+      if (scenario.includes('admission')) process.exit(23);
+    })
+    : runAgentSessionTurn({
+      setup, request, graphService: service, isCurrent: () => !abort.signal.aborted,
+      emitEvent: e => { if (e.type === 'interrupt.requested') forms.push(e.pendingInterrupt.payload.interactions.length); },
+    });
   let finished = false;
   const running = runTurn(request).catch((e: unknown) => {
     if (abort.signal.aborted && e instanceof Error && e.name === 'AbortError') return { status: 'interrupted' } as const;
@@ -145,6 +162,13 @@ async function turn(arm: string, dir: string, storage: string, scenario: string,
     const root = JSON.stringify(state.messages);
     const row: Observation = {
       phase, pid: process.pid, status, forms, submissions,
+      ...(answers && { recorded: snapshot.values.runReviewAnswers?.length ?? 0 }),
+      ...(answers && opening && {
+        openIds: opening.tasks.flatMap(t => t.interrupts.map(i => i.id!)),
+        openAnswers: opening.values.runReviewAnswers?.length ?? 0,
+        openInvalid: opening.tasks.some(t => t.interrupts.some(i =>
+          (i.value as { error?: string })?.error === 'invalid_decision')),
+      }),
       pendingOnOpen: !!pending, tasksOnOpen: !!(opening?.next.length || opening?.tasks.length),
       offered: waiting?.interruptId,
       reviewIds: waiting?.payload.reviews.map(r => r.id) ?? [],

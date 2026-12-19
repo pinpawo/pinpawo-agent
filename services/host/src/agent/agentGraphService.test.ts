@@ -184,11 +184,15 @@ test('local stream resume refreshes invocation metadata while preserving the che
   assert.ok(interruptId, 'the fixture must leave an interrupt to resume');
   const disconnected = { ...input, input: { ...input.input, signal: AbortSignal.abort() } };
   assert.equal((await service.settleAbortedRun(disconnected))?.interruptId, interruptId);
+  await assert.rejects(service.stream(resumed, { interruptId, value: true }), { code: 'invalid_response' });
+  assert.equal((await service.readThreadState(resumed)).pendingInterrupt?.interruptId, interruptId);
   const stream = await service.stream(resumed, {
     interruptId,
-    value: true,
+    value: { decisions: [{ reviewId: 'invocation-review', selectedOptionId: 'approve' }] },
   });
   for await (const _event of stream) { /* Resume through the production streaming path. */ }
+  const settled = await graph.getState({ configurable: buildAgentGraphConfigurable(resumed) });
+  assert.equal(settled.values.runReviewAnswers.length, 1);
   const runId = snapshot.values.runId;
   assert.ok(runId);
   assert.deepEqual(seen, [

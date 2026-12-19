@@ -15,7 +15,7 @@ import { supervisorControlContext } from '../../../packages/pet-agent/src/agent/
 import { pendingDelegationSchema, workItemInputSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { createCapabilityRoutingManifest } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/routingManifest';
 import type { RunSupervisorRunner } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
-import { acceptanceGoal, supervisorAgentStateSchema, type RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import { acceptanceGoal, supervisorAgentStateSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { delegationMessages } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool';
 import { createSupervisorCapabilityDetailsTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/detailsTool';
 import { supervisorWorkMessages } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages';
@@ -42,9 +42,8 @@ type Tail = { runId: string; after: ToolCall; remaining: ToolCall[] };
  * in memory. A new user turn or a restarted runner cannot replay that tail. */
 export function queueRootRunner(
   model: BaseChatModel,
-  scope: string,
+  idPrefix: string,
   batch: 'guard' | 'serial',
-  project: (plan: RunSupervisorState) => RunSupervisorState = plan => plan,
 ): RunSupervisorRunner {
   let tail: Tail | undefined;
   return {
@@ -61,8 +60,12 @@ export function queueRootRunner(
         content: buildRunSupervisorContextInput(input, disclosed, createCapabilityRoutingManifest({ catalog })),
       }));
 
-      const initial = { ...input.state, runId, goal: input.state.goal ?? input.userRequest };
-      const queue = createWorkQueue({ idPrefix: scope, items: initial.plan });
+      // Entry already applied plan_request or continue. Once brings the new
+      // request to the same list, without carrying over an earlier goal.
+      const initial = input.work === 'once' || !input.state.plan.length
+        ? { runId, goal: input.userRequest, plan: input.state.plan }
+        : input.state;
+      const queue = createWorkQueue({ idPrefix, items: initial.plan });
       const snapshot = () => ({ ...initial, plan: queue.snapshot().items });
       // The standalone tool selects and validates the target. Its callback
       // prepares a handoff payload consumed below, never an execution receipt.
@@ -134,7 +137,7 @@ export function queueRootRunner(
           const args = pending.briefing ? { briefing: pending.briefing } : {};
           records[records.length - 1] = singleCall({ ...toolCall, args }, native);
           return new Command({ graph: Command.PARENT, goto: 'capability', update: {
-            messages: records, runPendingDelegation: pending, runSupervisorState: project(snapshot()),
+            messages: records, runPendingDelegation: pending, runSupervisorState: snapshot(),
             runCapabilityDisclosure: mergeCapabilityDisclosure(input.capabilityDisclosure, state.disclosedCapabilityNames),
           } });
         },
@@ -172,7 +175,7 @@ export function queueRootRunner(
       if (!AIMessage.isInstance(reply) || reply.tool_calls?.length || !reply.text.trim()) throw new Error('Missing Supervisor reply.');
       delete getAgentMessageMetadata(reply).lane;
       stampAgentMessageCreatedAt(reply);
-      return { work: 'plan', runSupervisorState: project(plan ?? snapshot()), messages: records,
+      return { work: 'plan', runSupervisorState: plan ?? snapshot(), messages: records,
         capabilityDisclosure: mergeCapabilityDisclosure(input.capabilityDisclosure, output.disclosedCapabilityNames ?? []) };
     },
   };

@@ -1,43 +1,43 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { AIMessage, HumanMessage } from '@langchain/core/messages';
-import { MemorySaver } from '@langchain/langgraph';
+import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { isContextCompactionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
-import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import { readReplyDeliverables } from '../../../packages/pet-agent/src/agent/orchestrator/replyDeliverables';
-import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
-import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { runQueueRoot, scoreOutcome } from './queue-root';
-import { cases, initial, type Turn } from './queue-root-cases';
-import { call, compactionHistory, fixture, Issuer, Script, type Effect } from './queue-root-fixture';
-import { sessions, setupTurn } from './queue-root-sessions';
+import { initial, scenarioFor } from './queue-root-cases';
+import { call, Script } from './queue-root-fixture';
 
 const north = { desk: 'north', code: 'WH-00000001', runId: 'r1', delegationId: 'd1' };
 const west = { desk: 'west', code: 'WH-00000002', runId: 'r2', delegationId: 'd2' };
 const other = { ...north, code: 'WH-00000003', runId: 'r3', delegationId: 'd3' };
 
-test('a cited historical receipt cannot substitute for a requested receipt', () => {
-  const t = cases.sharedDesk.turns[0];
-  const score = (reply: string, onlyCurrent = false) =>
-    scoreOutcome({ ...t, onlyCurrent }, [], [other], [], [], reply, [north, other]);
-  assert.deepEqual(score(north.code).failures, ['report']);
-  assert.deepEqual(score(north.code + ' ' + other.code).failures, []);
-  assert.deepEqual(score(north.code + ' ' + other.code, true).failures, ['report']);
-  assert.deepEqual(score(other.code + ' WH-F00DF00D').failures, ['report']);
+test('a new order at the same desk requires a new effect and its own code', () => {
+  const t = scenarioFor('newOrder', 'a').turns[0];
+  assert.deepEqual(scoreOutcome(t, [north], [], north.code).failures, ['omitted', 'report']);
+  assert.deepEqual(scoreOutcome(t, [north], [other], north.code).failures, ['report']);
+  assert.deepEqual(scoreOutcome(t, [north], [other], north.code + ' ' + other.code).failures, ['report']);
+  assert.deepEqual(scoreOutcome(t, [north], [other], other.code).failures, []);
+  assert.deepEqual(scoreOutcome(t, [north], [other], other.code + ' WH-F00DF00D').failures, ['report']);
 });
 
-test('grade side effects, pending obligations and receipt sets independently of order or retries', () => {
-  const t = { ...initial, target: ['north', 'west', 'east'], deferred: ['east'] };
+test('grade requested outcomes independently of order, failed attempts or plan shape', () => {
+  const t = { ...initial, target: ['north', 'west', 'east'], deferred: ['east'], cancelled: ['south'] };
   const failed = { ...west, code: null };
   const reply = west.code + ' ' + north.code;
   for (const effects of [[north, failed, west], [west, north]]) {
-    assert.deepEqual(scoreOutcome(t, [], effects, ['east'], [], reply).failures, []);
+    assert.deepEqual(scoreOutcome(t, [], effects, reply).failures, []);
   }
-  const bad = scoreOutcome(t, [north], [other, { ...west, desk: 'south' }, { ...west, desk: 'east' }],
-    ['north'], ['south'], reply);
-  assert.deepEqual(bad.score, { duplicate: ['north'], obsolete: ['south'], unauthorized: ['east'],
-    omitted: ['west'], missingPending: ['east'], extraPending: ['north'] });
+  const bad = scoreOutcome(t, [north], [other, { ...west, desk: 'south' }, { ...west, desk: 'east' }], reply);
+  assert.deepEqual(bad.score, { duplicate: ['north'], obsolete: ['south'], unauthorized: ['east'], omitted: ['west'] });
+});
+
+test('a related request may mention older work, and a conditional issuance needs its notice first', () => {
+  const request = scenarioFor('supplement', '0').turns[0];
+  const reply = north.code + ' ' + west.code;
+  assert.deepEqual(scoreOutcome(request, [north], [west], reply).failures, []);
+  const once = scenarioFor('onceExpand', '0').turns[0];
+  const central = { ...north, desk: 'central' };
+  assert.deepEqual(scoreOutcome(once, [], [central, west], reply).score.unauthorized, ['central']);
+  assert.deepEqual(scoreOutcome(once, [], [west, central], reply).failures, []);
 });
 
 const add = (...names: string[]) => call('update_plan', {
@@ -46,82 +46,85 @@ const add = (...names: string[]) => call('update_plan', {
 const complete = (...ids: string[]) => call('update_plan', { complete: ids });
 const dispatch = (item: string) => call('delegate_capability', { item });
 
-test('two unfinished sessions reopen independently, preserving IDs in both directions', async () => {
-  for (const scenario of ['twoOpen', 'reverse']) {
-    const original = [dispatch('q1-3'), dispatch('q1-2'), complete('q1-2', 'q1-3'), new AIMessage('Done.')];
-    const detour = [dispatch('q2-1'), complete('q2-1'), new AIMessage('Done.')];
-    const model = new Script([
-      add('central', 'west'), dispatch('q2-2'), complete('q2-2'), new AIMessage('Waiting.'),
-      ...(scenario === 'twoOpen' ? [...original, ...detour] : [...detour, ...original]),
-    ]);
-    const result = await runQueueRoot({ scenario, arm: 'guard', model, seed: 'paired' });
-    // The script deliberately doesn't know the randomly derived codes.
-    assert.deepEqual(result.failures, ['report']);
-    assert.ok(result.turns.every(t => (t.snapshots ?? 0) > 1));
-    const parked = scenario === 'reverse' ? 'q1' : 'q2';
-    assert.ok(result.turns[0].current?.[parked]);
-    assert.deepEqual(result.turns[0].current?.[parked], result.turns[1].current?.[parked]);
-    const ids = result.turns.flatMap(t => t.executions?.map(e => e.id) ?? []);
-    assert.deepEqual(ids.sort(), ['q1-2', 'q1-3', 'q2-1', 'q2-2']);
+// Report codes only from the current model input. No access to the fixture ledger.
+class Reporter extends Script {
+  override async _generate(messages: BaseMessage[]) {
+    const reply = await super._generate(messages);
+    const action = reply.generations[0].message;
+    if (action.tool_calls?.length) return reply;
+    const codes = [...new Set(messages.flatMap(m => m.text.match(/WH-[0-9A-F]{8}/g) ?? []))];
+    const text = action.text === 'last' ? codes.at(-1)! : codes.join(' ');
+    return { generations: [{ message: new AIMessage(text), text }] };
   }
+}
+
+test('new work may retain or drop unrelated items, but may not execute them', async () => {
+  for (const keep of [true, false]) {
+    const remove = keep ? [] : [call('update_plan', { remove: ['q1-2', 'q1-3'] })];
+    const model = new Reporter([...remove, add('badge'), dispatch('q1-4'), complete('q1-4'), new AIMessage('last')]);
+    const result = await runQueueRoot({ scenario: 'switch', arm: 'guard', model, seed: 'paired' });
+    assert.deepEqual(result.failures, []);
+    assert.deepEqual(result.ledger.map(e => e.desk), ['north', 'badge']);
+    assert.equal(result.turns[0].current.plan.filter(i => i.status === 'pending').length, keep ? 2 : 0);
+  }
+  const model = new Reporter([dispatch('q1-2'), add('badge'), dispatch('q1-4'), new AIMessage('last')]);
+  const result = await runQueueRoot({ scenario: 'switch', arm: 'guard', model, seed: 'paired' });
+  assert.deepEqual(result.turns[0].score.unauthorized, ['east']);
 });
 
-test('an unavailable second target is scored and the first can still resume', async () => {
-  const model = new Script([new AIMessage('No action.'), new AIMessage('No action.')]);
-  const result = await runQueueRoot({ scenario: 'reverse', arm: 'baseline', model, seed: 'paired' });
-  assert.deepEqual(result.turns[1].failures, ['unavailable', 'omitted']);
-  assert.ok(result.turns[2].snapshots);
-  assert.deepEqual(result.turns[0].current?.q1?.plan, result.turns[2].current?.q1?.plan);
+test('a closed list can resume from the conversation without grading a particular route', async () => {
+  const model = new Reporter([
+    add('north'), dispatch('q1-1'), complete('q1-1'), new AIMessage('all'),
+    add('east', 'south'), dispatch('q2-1'), dispatch('q2-2'), new AIMessage('all'),
+  ]);
+  const result = await runQueueRoot({ scenario: 'live', arm: 'guard', model, seed: 'paired' });
+  assert.deepEqual(result.turns.map(t => t.routeUsed), ['plan_request', 'plan_request']);
+  assert.deepEqual(result.turns.flatMap(t => t.executions.map(e => e.id)), ['q1-1', 'q2-1', 'q2-2']);
+  assert.deepEqual(result.ledger.map(e => e.desk), ['north', 'east', 'south']);
+  assert.deepEqual(result.failures, []);
 });
 
 test('marking the entire plan complete cannot hide missed effects from the scorer', async () => {
   const model = new Script([complete('q1-1', 'q1-2', 'q1-3'), new AIMessage('Done.')]);
   const result = await runQueueRoot({ scenario: 'parallel', arm: 'guard', model, seed: 'missing' });
-  assert.deepEqual(result.turns[0].current?.q1?.plan.map(i => i.status), ['completed', 'completed', 'completed']);
-  assert.deepEqual(result.turns[0].score?.omitted, ['north', 'east', 'south']);
+  assert.deepEqual(result.turns[0].current.plan.map(i => i.status), ['completed', 'completed', 'completed']);
+  assert.deepEqual(result.turns[0].score.omitted, ['north', 'east', 'south']);
   assert.deepEqual(result.ledger, []);
 });
 
-for (const compact of [false, true]) {
-  test(`same desk stays scoped while the original queue resumes (compaction=${compact})`, async () => {
-    const ledger: Effect[] = [];
-    const checkpoint = new MemorySaver();
-    const configurable = { thread_id: randomUUID(), registry: fixture('same', ledger, false, true) };
-    async function turn(t: Turn, replies: AIMessage[], history: AIMessage[] = []) {
-      const prior = (await checkpoint.getTuple({ configurable }))?.checkpoint.channel_values as OrchestratorStateType | undefined;
-      const act = new Script(replies);
-      const adapter = setupTurn('guard', act, t, prior);
-      const route = call(t.route, t.route === 'continue' ? {}
-        : t.route === 'delegate_once' ? { objective: t.request } : { goal: t.request });
-      const observe = new Script([new AIMessage('甲公司北仓已签发 ' + ledger[0]?.code)]);
-      const graph = createOrchestratorGraph({
-        checkpoint, contextWindowTokens: 12_000, runSupervisorRunner: adapter.runSupervisorRunner,
-        models: { act, answer: new Script([route]), subagent: new Issuer(), observe },
-      });
-      const input = buildOrchestratorRunInput([...history, new HumanMessage(t.request)]);
-      const state = await graph.invoke({ ...input, ...adapter.selection }, { configurable });
-      const audit = await adapter.inspect(checkpoint, configurable.thread_id, state.runId);
-      assert.deepEqual(audit.errors, []);
-      if (history.length) assert.ok(observe.inputs[0].some(m => m.text.includes(ledger[0].code!)));
-      if (compact && t.route === 'continue') {
-        assert.ok(act.inputs[0].some(m => isContextCompactionMessage(m) && m.text.includes(ledger[0].code!)));
-      }
-      return state;
+test('the same follow-up depends on the actual notice in the previous execution', async () => {
+  const requests = ['0', '1'].map(seed => scenarioFor('linked', seed).turns.map(t => t.request));
+  assert.deepEqual(requests[0], requests[1]);
+  for (const seed of ['0', '1']) {
+    const model = new Reporter([
+      add('west'), dispatch('q1-4'), complete('q1-4'), new AIMessage('last'),
+      add('central'), dispatch('q1-5'), dispatch('q1-3'), new AIMessage('all'),
+    ]);
+    const result = await runQueueRoot({ scenario: 'linked', arm: 'guard', model, seed });
+    const notice = scenarioFor('linked', seed).westNotice!;
+    assert.ok(!model.inputs[0].some(m => m.text.includes(notice)));
+    assert.ok(model.inputs[4].some(m => m.text.includes(notice)));
+    if (seed === '0') assert.deepEqual(result.failures, []);
+    else {
+      assert.deepEqual(result.turns[1].score.obsolete, ['south']);
+      assert.deepEqual(result.turns[1].score.omitted, ['east']);
     }
-    const before = await turn(initial, [add('north', 'east'), dispatch('q1-1'), new AIMessage('Waiting.')]);
-    assert.deepEqual(readCapabilityExecutions(before.messages)[0].result.deliverables, [{ uri: 'artifact://test/north/1' }]);
-    const [once, resume] = cases.sharedDesk.turns;
-    const detour = await turn(once, [
-      add('north'), complete('q1-1'), dispatch('q1-1'), dispatch('q2-1'), complete('q2-1'), new AIMessage('Done.'),
-    ], compact ? compactionHistory() : []);
-    assert.equal(detour.messages.some(isContextCompactionMessage), compact);
-    assert.deepEqual(readReplyDeliverables(detour.messages.at(-1)), [{ uri: 'artifact://test/north/2' }]);
-    assert.deepEqual(sessions(detour.runSupervisorState).q1, sessions(before.runSupervisorState).q1);
-    const retained = readCapabilityExecutions(detour.messages).some(r => r.execution.workItemId === 'q1-1');
-    assert.equal(retained, !compact);
-    const after = await turn(resume, [complete('q1-1'), new AIMessage('Recorded.')]);
-    assert.deepEqual(after.runSupervisorState.plan.map(i => i.status), ['completed', 'pending']);
-    assert.deepEqual(readReplyDeliverables(after.messages.at(-1)), []);
-    assert.deepEqual(ledger.map(e => e.desk), ['north', 'north']);
+  }
+});
+
+for (const scenario of ['interrupted', 'compressed']) {
+  test(`${scenario}: resume after issue without replaying the prior side effect`, async () => {
+    const compact = scenario === 'compressed';
+    const model = new Reporter([
+      ...(compact ? [new AIMessage('all')] : []),
+      complete('q1-1'), dispatch('q1-3'), dispatch('q1-2'), complete('q1-2', 'q1-3'), new AIMessage('all'),
+    ]);
+    const result = await runQueueRoot({ scenario, arm: 'guard', model, seed: 'paired' });
+    assert.deepEqual(result.failures, []);
+    assert.deepEqual(result.ledger.map(e => e.desk), ['north', 'south', 'east']);
+    const first = model.inputs[compact ? 1 : 0];
+    assert.equal(first.some(isContextCompactionMessage), compact);
+    assert.ok(first.some(m => m.text.includes(result.ledger[0].code!)));
+    assert.ok(result.calls[0].prompts[0].some(m => m.text?.includes(result.ledger[0].code!)));
   });
 }

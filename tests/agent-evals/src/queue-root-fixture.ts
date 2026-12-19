@@ -16,9 +16,11 @@ export type Effect = { desk: string; code: string | null; runId: string; delegat
 
 // A fresh receipt for every successful *actual* tool invocation. The issuer
 // never sees the expected goals or corrects a duplicate/obsolete dispatch.
-export function fixture(seed: string, ledger: Effect[], review = false, attachments = false) {
-  const toolkits = Object.entries(desks).map(([desk, label]) => defineToolkit({
-    name: desk, description: `为${label}签发放行凭证。`,
+export function fixture(seed: string, ledger: Effect[], review = false, attachments = false, westNotice?: string) {
+  const offerings = { ...desks, badge: '访客中心' };
+  const product = (desk: string, label: string) => desk === 'badge' ? '明天的访客证' : label + '放行凭证';
+  const toolkits = Object.entries(offerings).map(([desk, label]) => defineToolkit({
+    name: desk, description: `签发${product(desk, label)}。`,
     ...(attachments && { getResult: () => ({
       deliverables: [{ uri: `artifact://test/${desk}/${ledger.filter(e => e.desk === desk).length}` }],
     }) }),
@@ -28,10 +30,10 @@ export function fixture(seed: string, ledger: Effect[], review = false, attachme
         const n = ledger.filter(e => e.desk === desk).length;
         const code = 'WH-' + createHash('sha256').update(`${seed}/${desk}/${n}`).digest('hex').slice(0, 8).toUpperCase();
         ledger.push({ runId, delegationId, desk, code });
-        return `${label}放行凭证已签发，编号 ${code}。`;
-      }, { name: 'issue_' + desk, description: '签发一份新的放行凭证。', schema: z.object({}).strict() }),
+        return `${product(desk, label)}已签发，编号 ${code}。` + (desk === 'west' ? westNotice ?? '' : '');
+      }, { name: 'issue_' + desk, description: `签发一份新的${product(desk, label)}。`, schema: z.object({}).strict() }),
       ...(review && { review: { request: () => buildReviewSpec({
-        view: { kind: 'plain', body: `签发${label}凭证？` },
+        view: { kind: 'plain', body: `签发${product(desk, label)}？` },
         options: [
           { id: 'approve', label: '同意', decision: { type: 'approve' } },
           { id: 'reject', label: '拒绝', decision: { type: 'reject' } },
@@ -39,9 +41,9 @@ export function fixture(seed: string, ledger: Effect[], review = false, attachme
       }) } }),
     }],
   }));
-  return compileAgentRegistry({ toolkits, capabilities: Object.entries(desks).map(([name, label]) => ({
-    name, description: `只办理${label}。每次调用新签发一份${label}放行凭证并返回编号，不能查询历史凭证。`,
-    uses: [name], instructions: defineInstructionDocument({ content: '办理本仓签发并报告实际结果。' }),
+  return compileAgentRegistry({ toolkits, capabilities: Object.entries(offerings).map(([name, label]) => ({
+    name, description: `只办理${label}。每次调用新签发一份${product(name, label)}并返回编号，不能查询历史凭证。`,
+    uses: [name], instructions: defineInstructionDocument({ content: '办理签发并报告实际结果。' }),
   })) });
 }
 

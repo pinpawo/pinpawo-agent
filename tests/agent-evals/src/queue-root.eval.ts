@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { queueRootCases, runQueueRoot } from './queue-root';
 import { createDecisionEvalModel } from './scripts/decision-eval-model';
 
-const arms = { main: ['baseline', 'guard'], batch: ['guard', 'serial'], scope: ['guard', 'narrow'] } as const;
+const arms = { main: ['baseline', 'guard'], batch: ['guard', 'serial'] } as const;
 type Group = keyof typeof arms;
 type Arm = typeof arms[Group][number];
 const groups = Object.keys(arms) as Group[];
@@ -70,8 +70,7 @@ function save() {
     return { group, arm, total: rows.length, errors: rows.filter(row => row.passed === null).length,
       paired: paired.length, passed: paired.filter(row => row.passed).length, counts, batches,
       executionPassed: paired.filter(row => row.failures.every(k =>
-        ['extraPending', 'missingPending', 'report'].includes(k))).length,
-      statePassed: paired.filter(row => row.failures.every(k => k === 'report')).length,
+        k === 'report')).length,
       withBatch: paired.filter(row => Object.values(row.batches).some(n => n > 0)).length,
       modelCalls: paired.reduce((n, row) => n + row.modelCalls, 0) };
   })).filter(row => row.total);
@@ -85,7 +84,8 @@ const jobs = Array.from({ length: repeats }, (_, i) =>
 async function runPairs() {
   for (let job; (job = jobs.shift());) {
     const { group, scenario, repeat, reverse } = job;
-    const seed = randomUUID();
+    // Cover both synthetic notices when running two or more pairs.
+    const seed = String(repeat % 2) + randomUUID().slice(1);
     const order = [...arms[group]];
     if (reverse) order.reverse();
     const rows = await Promise.all(order.map(arm => trial(group, scenario, repeat, arm, seed)));

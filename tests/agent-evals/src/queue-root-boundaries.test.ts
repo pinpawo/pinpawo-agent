@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { Command, MemorySaver } from '@langchain/langgraph';
 import { isContextCompactionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
@@ -37,8 +37,58 @@ function thread(mode: 'guard' | 'serial', replies: AIMessage[], review = false) 
     checkpoint, runSupervisorRunner, contextWindowTokens: 12_000,
     models: { act, answer, subagent: new Issuer(), observe: new Script([new AIMessage('Old conversation.')]) },
   });
-  return { open, config, ledger };
+  return { open, config, checkpoint, ledger };
 }
+
+test('one checklist survives a related request and a change of goal without reissuing receipts', async () => {
+  const { open, config, checkpoint, ledger } = thread('guard', [delegate(ids[0]), new AIMessage('East on hold.')]);
+  const initial = await open().invoke(input(), config);
+  const [north, east] = initial.runSupervisorState.plan;
+  assert.deepEqual([north.id, east.id], ids);
+  // Each new turn starts with fresh models and runner. Only Root restores the list.
+  const turn = (request: string, route: AIMessage, act: Script) => createOrchestratorGraph({
+    checkpoint, runSupervisorRunner: queueRootRunner(act, 'q1', 'guard'),
+    models: { act, answer: new Script([route]), subagent: new Issuer() },
+  }).invoke(buildOrchestratorRunInput([new HumanMessage(request)]), config);
+
+  const west = { capability: 'west', objective: 'Issue west' };
+  const detour = 'Issue west for the same shipment first. Leave east on hold.';
+  const added = await turn(detour, call('delegate_once', { objective: detour }), new Script([
+    call('update_plan', { add: [west] }), delegate('q1-3'),
+    call('update_plan', { complete: ['q1-3'] }), new AIMessage('West issued.'),
+  ]));
+  const issued = { ...west, id: 'q1-3', status: 'completed' };
+  assert.deepEqual(added.runSupervisorState.plan, [north, east, issued]);
+  assert.deepEqual(readReplyDeliverables(added.messages.at(-1)), [{ uri: 'artifact://test/west/1' }]);
+
+  // The reply can quote only codes present in the actual Supervisor input.
+  class Reporter extends Script {
+    override async _generate(messages: BaseMessage[]) {
+      const result = await super._generate(messages);
+      if (result.generations[0].message.tool_calls?.length) return result;
+      const text = [...new Set(messages.flatMap(m => m.text.match(/WH-[0-9A-F]{8}/g) ?? []))].join(' ');
+      return { generations: [{ message: new AIMessage(text), text }] };
+    }
+  }
+  const revised = 'Cancel east. Issue south instead and report all three codes for north, west and south.';
+  const south = { capability: 'south', objective: 'Issue south' };
+  const done = await turn(revised, call('continue', { goal: revised }), new Reporter([
+    call('update_plan', { complete: [north.id], remove: [east.id], add: [south] }),
+    delegate('q1-4'), call('update_plan', { complete: ['q1-4'] }), new AIMessage(''),
+  ]));
+  assert.deepEqual(done.runSupervisorState, { runId: done.runId, goal: revised, plan: [
+    { ...north, status: 'completed' }, { ...east, status: 'superseded' }, issued,
+    { ...south, id: 'q1-4', status: 'completed' },
+  ] });
+  assert.deepEqual(ledger.map(e => [e.runId, e.desk]), [
+    [initial.runId, 'north'], [added.runId, 'west'], [done.runId, 'south'],
+  ]);
+  assert.deepEqual(readCapabilityExecutions(done.messages).map(r => [r.execution.workItemId, r.goal]), [
+    [north.id, goal], [issued.id, detour], ['q1-4', revised],
+  ]);
+  assert.deepEqual(new Set(done.messages.at(-1)!.text.split(' ')), new Set(ledger.map(e => e.code)));
+  assert.deepEqual(readReplyDeliverables(done.messages.at(-1)), [{ uri: 'artifact://test/south/1' }]);
+});
 
 // Identical native model responses isolate the batch policy from model variance.
 for (const mode of ['guard', 'serial'] as const) {

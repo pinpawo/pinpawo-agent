@@ -1,32 +1,37 @@
 # WorkQueue 独立原型
 
-**设计草案，第一阶段。** 本阶段验证队列和两个工具能否独立工作。现有 [Supervisor 双队列](supervisor-dual-queue.md)、Entry、Root、Worker 及对外导出均保持原样。
+**设计草案，第一阶段。** 本阶段独立验证队列和三个工具。现有 [Supervisor 双队列](supervisor-dual-queue.md)、Entry、Root、Worker 及对外导出均保持原样。
 
-## 一份清单，两种操作
+## 三个工具共用一份清单
 
 [WorkQueue](../../../packages/pet-agent/src/agent/workQueue/queue.ts) 按创建顺序保存工作项。调用方为每份队列分配独立的 `scope`，并提供按工作项 ID 查询执行证据的函数。可以直接调用 `queue.apply(change)` 修改清单，核心模块不依赖 LangChain。
 
-[工具适配器](../../../packages/pet-agent/src/agent/workQueue/tools.ts) 中的 `createWorkQueueTools(queue, delegate)` 创建两个 LangChain 工具。`manage_work` 调用 `queue.apply` 查看或修改清单，`delegate_capability` 调用 `queue.dispatch` 按 ID 派工。工具只在显式创建后可用。下面的工具调用示例假设原队列依次有北仓 `q-1`、东仓 `q-2`、南仓 `q-3`。
+[工具适配器](../../../packages/pet-agent/src/agent/workQueue/tools.ts) 中的 `createWorkQueueTools(queue, delegate)` 按[工具对照实验](../../../tests/agent-evals/src/work-queue.md)的 B 组设计，返回三个 LangChain 工具。
+
+| 返回字段 | 模型可调用的工具 | 队列操作 |
+| --- | --- | --- |
+| `listWork` | `list_work({})` | 只读。调用 `queue.list()` 返回各项的稳定 ID、状态和最新执行证据 |
+| `updatePlan` | `update_plan(change)` | 调用 `queue.apply(change)` 一次提交清单变更，返回更新后的清单。不会派工 |
+| `delegateCapability` | `delegate_capability({ item })` | 调用 `queue.dispatch` 按 ID 派工，可附带 `briefing`。返回委派结果，不会自动登记完成 |
+
+模型按需选择工具，调用顺序不限。例如，已知北仓 `q-1`、东仓 `q-2`、南仓 `q-3` 的 ID 时，模型可以直接先办南仓。以下为工具调用示意。
 
 ```ts
-// 取消北仓，追加西仓。东仓和南仓保留原 ID。
-manage_work({
+delegate_capability({ item: 'q-3', briefing: '只办理南仓' });
+
+// 南仓已有交付证据。用户又要求取消北仓、追加西仓。
+// 模型可以在同一次修订里登记南仓完成，东仓保持原样。
+update_plan({
+  complete: ['q-3'],
   remove: ['q-1'],
   add: [{ capability: 'issue', objective: '给西仓签发一张通行证' }],
 });
-
-// 清单依次为 q-2、q-3、q-4。要先办南仓，直接指定 q-3。
-delegate_capability({ item: 'q-3', briefing: '只办理南仓' });
-
-// 确认已交付后，单独登记完成。其余项目不变。
-manage_work({ complete: ['q-3'] });
 ```
 
-### 增量操作
+### `update_plan` 的增量操作
 
 | 输入 | 队列行为 |
 | --- | --- |
-| `{}` | 返回当前清单，包含稳定 ID、状态和本次查询得到的执行证据 |
 | `add` | 追加新工作项。队列分配 ID，移除旧项后也不复用其编号 |
 | `update` | 按 ID 修改尚未执行的工作项。已有执行记录时，通过移除和新增保留旧记录的归属 |
 | `complete` | 将有交付证据的待办标记为完成。可一次指定多项 |

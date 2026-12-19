@@ -67,7 +67,7 @@ export function createRunSupervisorAgent(params: {
         ],
         systemPrompt: buildRunSupervisorAgentSystemPrompt(),
         middleware: [
-          createSupervisorControlValidationMiddleware(),
+          createSupervisorControlValidationMiddleware(input, queue, agentMessages.length),
           systemPromptMiddleware,
           createToolProtocolMiddleware({ uniqueInHistory: true, reservedToolCallIds }),
           createMiddleware({

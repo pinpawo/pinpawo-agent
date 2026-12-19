@@ -1,4 +1,4 @@
-import { StateGraph, START, END } from '@langchain/langgraph';
+import { StateGraph, START, END, isGraphBubbleUp } from '@langchain/langgraph';
 import type { InteropZodObject } from '@langchain/core/utils/types';
 import { agentRuntimeContextSchema } from '../../../runtime/context';
 import {
@@ -23,10 +23,10 @@ import {
   createCompactContextNode,
   createPrepareNode,
 } from './nodes/prepare';
-import { afterCapability } from './routes/afterCapability';
 import { createDelegationBoundary } from './nodes/delegationBoundary';
 import { createRunTerminationHandlers } from './runTermination';
 import { validateCheckpointInterrupts } from '../interrupt/validateCheckpointInterrupts';
+import { dispatchParallel, joinParallel, type CapabilityTask } from './parallelDelegations';
 
 // --- Graph builder ---
 
@@ -42,6 +42,7 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
   });
   const runSupervisor = createRunSupervisorNode(config);
   const runTermination = createRunTerminationHandlers();
+  const executor = new ToolNode<typeof OrchestratorState.State>([executeSelectedWork], { handleToolErrors: false });
 
   const entryAnswer = createEntryAnswerSubgraph(config);
 
@@ -57,13 +58,26 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
       errorHandler: runTermination.onNodeError,
     })
     .addNode('runSupervisor', runSupervisor, {
-      ends: [END, 'capability', 'throwRunFailure'],
+      ends: [END, 'capability', 'parallel', 'throwRunFailure'],
       errorHandler: runTermination.onNodeError,
     })
-    .addNode('capability', new ToolNode<typeof OrchestratorState.State>([executeSelectedWork], { handleToolErrors: false }), {
-      ends: ['runSupervisor', 'throwRunFailure'],
-      errorHandler: (state: typeof OrchestratorState.State, error) => recoverCapabilityError(state, error) ?? runTermination.onNodeError(state, error),
+    .addNode('parallel', dispatchParallel, { ends: ['capability', 'throwRunFailure'], errorHandler: runTermination.onNodeError })
+    .addNode('joinParallel', joinParallel, {
+      ends: [END, 'delegationBoundary', 'throwRunFailure'], errorHandler: runTermination.onNodeError,
     })
+    // A per-thread subgraph includes its parent node name in the checkpoint
+    // namespace. Reuse this node when an item switches between batch and solo.
+    .addNode('capability', async (state: CapabilityTask, config) => {
+      try {
+        return await executor.invoke(state, config);
+      } catch (cause) {
+        // An abort must leave an unfinished Send resumable. A node-level error
+        // handler would persist a compensation task and skip that Send.
+        if (isGraphBubbleUp(cause) || config.signal?.aborted) throw cause;
+        const error = { node: 'capability', error: cause instanceof Error ? cause : new Error(String(cause)) };
+        return recoverCapabilityError(state, error) ?? runTermination.onNodeError(state, error);
+      }
+    }, { ends: [END, 'runSupervisor', 'delegationBoundary', 'joinParallel', 'throwRunFailure'] })
     .addNode('delegationBoundary', createDelegationBoundary(compactContext), {
       ends: ['throwRunFailure'],
       errorHandler: runTermination.onNodeError,
@@ -74,10 +88,6 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
     .addEdge('compactContext', 'captureUserRequest')
     .addEdge('captureUserRequest', 'entryAnswer')
     .addEdge('entryAnswer', END)
-    .addConditionalEdges('capability', afterCapability, {
-      [END]: END,
-      delegationBoundary: 'delegationBoundary',
-    })
     .addEdge('delegationBoundary', 'runSupervisor');
 
   return graph.compile({

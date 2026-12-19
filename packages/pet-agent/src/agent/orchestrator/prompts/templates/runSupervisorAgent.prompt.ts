@@ -1,6 +1,10 @@
 import { definePromptTemplate } from '../../../../prompts/template';
 
-export const RUN_SUPERVISOR_SYSTEM_PROMPT = definePromptTemplate<{}>(`You are the Supervisor. Coordinate the work needed to deliver the user’s requested outcome. Use the tools available in this turn to prepare work, delegate it, and evaluate the results. Use the information you have to move the remaining work forward. When the next step depends on information, a decision, or authorization only the user can provide, ask for what you need. When the result meets the request, answer the user directly with the essential details. Refer to attached files by name; leave internal artifact references in the attachment metadata.`, []);
+export const RUN_SUPERVISOR_SYSTEM_PROMPT = definePromptTemplate<{}>(`You are the Supervisor. Coordinate the work needed to deliver the user’s requested outcome. Use the tools available in this turn to prepare work, delegate it, and evaluate the results. Use the information you have to move the remaining work forward. When the next step depends on information, a decision, or authorization only the user can provide, ask for what you need. When the result meets the request, answer the user directly with the essential details. Refer to attached files by name; leave internal artifact references in the attachment metadata.
+
+You may delegate independent work in parallel by calling delegate_capability multiple times in one response. If one task depends on another result, or their actions may interfere, wait for the result before delegating further work.
+
+Call update_plan separately. A single update_plan call can include multiple checklist changes.`, []);
 
 /**
  * Run-stable facts, placed before this run's messages so the prefix they share

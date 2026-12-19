@@ -2,13 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { tool } from '@langchain/core/tools';
 import { MemorySaver } from '@langchain/langgraph';
+import { z } from 'zod';
+import { isDelegationBriefingMessage } from '../delegation';
 import { createOrchestratorGraph } from '../runtime/graph';
 import { createAgentTestSession } from '../../../testing/agentTestSession';
 import { buildOrchestratorRunInput } from '../state';
 import { compileAgentRegistry } from '../registry';
 import { defineInstructionDocument } from '../../../types/capability';
-import { planWorkForFixture, visibleItems } from './testing';
+import { createRunSupervisorProbe, planWorkForFixture, visibleItems } from './testing';
+import { createCapabilityCatalog } from './capabilityCatalog';
+import { createCapabilityDisclosureState } from './capabilityDisclosure';
+import { getAgentMessageMetadata, queryAgentMessages } from '../../messages';
 import { readCapabilityExecutions } from '../executionMessages';
 
 class RecoveryModel extends BaseChatModel {
@@ -36,6 +42,127 @@ const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
   instructions: defineInstructionDocument({ content: 'Inspect and report evidence.' }),
 }] });
 
+const createPair = () => call('update_plan', { add: [task, { ...task, objective: 'Inspect tests.' }] }, 'create');
+function pair(messages: BaseMessage[]) {
+  const tool_calls = visibleItems(messages).map(({ id }, index) => ({
+    name: 'delegate_capability', args: { item: id, briefing: `Check ${index}` }, id: `call-${index}`, type: 'tool_call' as const,
+  }));
+  return new AIMessage({ content: '', tool_calls, additional_kwargs: { reasoning_content: 'Inspect separately.' } });
+}
+function probe(model: RecoveryModel, remainingDelegations = 2) {
+  const catalog = createCapabilityCatalog({ registry });
+  return createRunSupervisorProbe({ model }).invoke({ catalog, remainingDelegations,
+    mode: 'entry', userRequest: task.objective, inputId: 'test', runId: 'run',
+    messages: [], state: { runId: null, goal: null, plan: [] },
+    capabilityDisclosure: createCapabilityDisclosureState({ catalog }) });
+}
+
+test('parallel handoff publishes one native request and its unchanged queue snapshot', async () => {
+  const model = new RecoveryModel([
+    new AIMessage({ content: '', tool_calls: [
+      { name: 'capability_details', args: { names: ['general'] }, id: 'details' },
+      { name: 'list_work', args: {}, id: 'list' },
+    ] }),
+    createPair(),
+    pair,
+  ]);
+  const result = await probe(model);
+  assert.equal(result.runPendingDelegation, null);
+  assert.deepEqual(result.runSupervisorState.plan, visibleItems(model.inputs[2]));
+  assert.deepEqual(result.capabilityDisclosure.disclosedCapabilityNames, ['general']);
+  const main = queryAgentMessages(result.messages).main().select().messages;
+  assert.equal(main.length, 1);
+  const [request] = main;
+  assert.ok(AIMessage.isInstance(request));
+  assert.equal(getAgentMessageMetadata(request).source, 'supervisor');
+  assert.deepEqual(request.tool_calls, pair(model.inputs[2]).tool_calls);
+  assert.equal(request.additional_kwargs.reasoning_content, 'Inspect separately.');
+});
+
+test('a serial continuation of parallel work recovers only the selected item’s private evidence', async () => {
+  const inspect = tool(({ target }) => `private-${target}`, {
+    name: 'inspect', description: 'Look up evidence.', schema: z.object({ target: z.string() }),
+  });
+  const registry = compileAgentRegistry({
+    toolkits: [{ name: 'checks', description: 'Checks.', tools: [{ tool: inspect }] }],
+    capabilities: [{ name: 'general', description: 'Inspect.', uses: ['checks'],
+      instructions: defineInstructionDocument({ content: 'Inspect and report.' }) }],
+  });
+  const checkpoint = new MemorySaver();
+  const options = { configurable: { thread_id: 'parallel-continuation', registry } };
+  const firstTurn = (messages: BaseMessage[]) => {
+    const briefing = messages.find(isDelegationBriefingMessage)!;
+    const target = briefing.text.includes('Check 0') ? 'A' : 'B';
+    return ToolMessage.isInstance(messages.at(-1)) ? new AIMessage(`public-${target}`)
+      : call('inspect', { target }, `inspect-${target}`);
+  };
+  const first = await createOrchestratorGraph({ checkpoint, models: {
+    answer: new RecoveryModel([call('plan_request', { goal: task.objective }, 'entry')]),
+    act: new RecoveryModel([createPair(), pair, new AIMessage('Checked both.')]),
+    subagent: new RecoveryModel(Array(4).fill(firstTurn)),
+  } }).invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
+  assert.deepEqual(readCapabilityExecutions(first.messages).map(e => e.result.delivery?.text), ['public-A', 'public-B']);
+  const worker = new RecoveryModel([new AIMessage('Rechecked A.')]);
+  const resumed = await createOrchestratorGraph({ checkpoint, models: {
+    answer: new RecoveryModel([call('continue', {}, 'continue')]),
+    act: new RecoveryModel([delegate('retry'), new AIMessage('Done.')]),
+    subagent: worker,
+  } }).invoke(buildOrchestratorRunInput([new HumanMessage('Recheck the first task.')]), options);
+  assert.equal(readCapabilityExecutions(resumed.messages).at(-1)?.execution.workItemId, first.runSupervisorState.plan[0].id);
+  const [input] = worker.inputs;
+  assert.ok(input.some(message => message.text.includes('public-B')));
+  assert.deepEqual(input.filter(ToolMessage.isInstance).map(message => [message.tool_call_id, message.text]),
+    [['inspect-A', 'private-A']]);
+  assert.ok(!input.some(message => message.text.includes('private-B')));
+  assert.ok(!resumed.messages.some(message => message.text.includes('private-A') || message.text.includes('private-B')));
+});
+
+for (const problem of ['duplicate', 'unknown', 'invalid arguments', 'mixed read', 'over budget'] as const) {
+  test(`parallel handoff rejects the entire batch for ${problem} and allows correction`, async () => {
+    const model = new RecoveryModel([createPair(), messages => {
+      const [first, second] = pair(messages).tool_calls!;
+      if (problem === 'duplicate') second.args.item = first.args.item;
+      if (problem === 'unknown') second.args.item = 'missing';
+      if (problem === 'invalid arguments') second.args.briefing = 3;
+      const other = problem === 'mixed read' ? { name: 'list_work', id: second.id, args: {} } : second;
+      return new AIMessage({ content: '', tool_calls: [first, other] });
+    }, problem === 'over budget' ? delegate('retry') : pair]);
+    const result = await probe(model, problem === 'over budget' ? 1 : 2);
+    const failures = model.inputs[2].filter(ToolMessage.isInstance).filter(message => message.status === 'error');
+    assert.deepEqual(failures.map(message => message.tool_call_id).sort(), ['call-0', 'call-1']);
+    assert.deepEqual(result.runSupervisorState.plan, visibleItems(model.inputs[1]));
+    const main = queryAgentMessages(result.messages).main().select().messages;
+    assert.equal(main.length, 1);
+    const [request] = main;
+    assert.ok(AIMessage.isInstance(request));
+    // A provider may reuse the rejected IDs. The successful handoff must use
+    // the IDs settled by the protocol middleware, keeping all receipts distinct.
+    const ids = request.tool_calls!.map(call => call.id);
+    assert.equal(new Set(ids).size, problem === 'over budget' ? 1 : 2);
+    assert.ok(ids.every(id => id && !['call-0', 'call-1'].includes(id)));
+  });
+}
+
+for (const change of ['complete', 'remove']) {
+  test(`parallel handoff checks IDs against the queue after ${change}`, async () => {
+    let original: AIMessage;
+    const model = new RecoveryModel([
+      createPair(),
+      messages => {
+        original = pair(messages);
+        return call('update_plan', { [change]: [visibleItems(messages)[1].id] }, 'edit');
+      },
+      () => original,
+      delegate('retry'),
+    ]);
+    const result = await probe(model);
+    const failures = model.inputs[3].filter(ToolMessage.isInstance).filter(message => message.status === 'error');
+    assert.deepEqual(failures.map(message => message.tool_call_id).sort(), ['call-0', 'call-1']);
+    assert.equal(result.runPendingDelegation?.toolCallId, 'retry');
+    assert.equal(result.runSupervisorState.plan[1].status, change === 'complete' ? 'completed' : 'superseded');
+  });
+}
+
 test('malformed JSON is not recast as an executable tool call', async () => {
   const invalid = new AIMessage({ content: '',
     invalid_tool_calls: [{ name: 'update_plan', id: 'bad-plan', args: '{"unfinished":', error: 'Invalid JSON', type: 'invalid_tool_call' }] });
@@ -51,6 +178,17 @@ test('malformed JSON is not recast as an executable tool call', async () => {
   assert.equal(supervisor.inputs.length, 1);
   assert.equal(invalid.tool_calls?.length, 0);
   assert.equal(invalid.invalid_tool_calls?.[0]?.args, '{"unfinished":');
+});
+
+test('a malformed sibling prevents a valid single delegation from slipping through', async () => {
+  const model = new RecoveryModel([createPair(), messages => new AIMessage({
+    content: '', tool_calls: pair(messages).tool_calls!.slice(0, 1),
+    invalid_tool_calls: [{ name: 'delegate_capability', id: 'bad', args: '{"item":', error: 'Invalid JSON', type: 'invalid_tool_call' }],
+  }), delegate('retry')]);
+  const result = await probe(model);
+  assert.equal(result.runPendingDelegation?.toolCallId, 'retry');
+  const feedback = model.inputs[2].find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'call-0');
+  assert.ok(ToolMessage.isInstance(feedback) && feedback.status === 'error');
 });
 
 async function run(responses: ConstructorParameters<typeof RecoveryModel>[0], executor = new RecoveryModel([])) {

@@ -31,12 +31,20 @@
 
 ## 提交、执行与恢复
 
-一次派工只对应一份 `runPendingDelegation`。为保证并发调用不会相互覆盖或留下部分副作用，[控制中间件](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlMiddleware.ts)沿用同批调用保护。只读调用可并行，含清单变更或派工的多调用批次整批返回可纠正错误。这不影响一次 `update_plan` 提交多项修改。
+Supervisor 自行判断哪些工作独立、哪些需要等待上游结果或避免资源冲突。可以逐项委派，也可以在一条模型回复中多次调用 `delegate_capability`。[控制中间件](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlMiddleware.ts)在执行前校验整批的参数、待办 ID、能力与剩余预算。重复选择同一待办、混合查询和派工、将更新与其他操作同发时，整批均未执行，模型收到纠错反馈。只读查询仍可同批，一次 `update_plan` 仍可提交多项修改。
 
-1. [交接工具](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool.ts)将原生调用、当前清单、披露状态和选中项快照一起交给 Root。快照含 `runId`、`toolCallId`、`item`、`goal` 和 `briefing`。Supervisor 正常答复时也提交清单。
-2. [Root](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts)核对请求来源、轮次、调用 ID、工作项 ID 和 briefing，按执行时的能力目录与授权执行。审批恢复接回原调用，无需模型重新选择。拒绝或取消审批沿用现行终止语义。
+1. [交接工具](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool.ts)通过一次 `Command.PARENT` 将原生调用、当前清单和披露状态交给 Root。单次派工直接携带 `runPendingDelegation`。多次派工从同一清单快照按 ID 选择工作项，每个 LangGraph `Send` 分支各自携带 `runId`、`toolCallId`、`item`、`goal` 和 `briefing`。Supervisor 正常答复时也提交清单。
+2. 各分支共享派发前的历史，使用同一个 [capability 节点](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts)。Root 核对请求来源、轮次、调用 ID、工作项 ID 和 briefing，按执行时的能力目录与授权执行。审批按原生中断 ID 恢复。同一授权版本的新增授权在返回时合并。拒绝或取消只阻止对应操作，其他分支仍各自完成或等待审批。汇合后如有拒绝或取消，Root 分项说明实际交付和未执行操作，结束本轮。
 3. 结果按同一个调用 ID 配对，交接字段在结算时清空。回执记录实际工作项、执行身份、目标与交付。能力已不可用时，Root 给出配对错误和工作项 ID。模型根据可用信息决定如何继续。重试可沿用工作项 ID，每次真实委派使用新的执行身份。
 4. 运行预算耗尽时，Supervisor 仍可阅读最后的回执、更新进度并答复用户，新的派工会被拒绝。Supervisor 自己的工具循环达到上限时，保留已成功的清单修改。下一轮可以继续当前工作。
+
+### 中断时的分支交付
+
+[并行派发](../../../packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts)保留原始调用 ID，把每个分支的单独请求和真实回执作为一对消息写入。请求和回执的消息 ID 由轮次与调用 ID 确定。每一对都可以独立进入上下文，不必为未结束的分支补写结果。执行预算按派发项数计算，所有分支汇合后只触发一次 Supervisor 回程。
+
+[LangGraph 检查点](https://docs.langchain.com/oss/javascript/langgraph/persistence)会在同一步所有任务汇合前保存已完成任务的写入。同轮恢复直接复用这些写入。新输入可能丢弃未完成的任务，因此[读取检查点](../../../packages/pet-agent/src/agent/orchestrator/interrupt/validateCheckpointInterrupts.ts)时，按任务 ID 识别 Root 中已保存且归属匹配的调用对，借助消息 reducer 按稳定 ID 合入读取视图。重复读取或恢复不会重复追加。若该任务还留有旧审批，只在读取视图中忽略它，其他任务的审批继续有效。原始存储不被改写。
+
+外部工具已经产生副作用而 Worker 回执尚未保存时，检查点无法证明交付。重要写操作仍需工具侧提供幂等或查证能力。已交付也不等于自动勾选完成。
 
 [Host](../../../services/host/src/conversation/currentPlanProjection.ts)从清单展示待办和已完成项。与在途或已执行工单的 ID、能力、目标相符的待办可显示为活动项。附件来自本轮每个工作项最后一次实际执行的交付，且清单仍有 ID、能力和目标都匹配的项目。原地改派不会带上旧任务的文件，跨轮确认完成也不会重发旧附件。
 
@@ -118,3 +126,4 @@ Worker 的系统提示省去当前委派 ID、历史交付目录及查找说明�
 - [Root 交接与恢复测试](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/handoff.test.ts)覆盖审批、重启、重试与不同工单的 Worker 隔离。
 - [清单和预算测试](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workQueues.test.ts)覆盖非首项派工、预算耗尽、审批拒绝、取消和能力不可用。
 - [真实 Root 图的模型对照](../../../tests/agent-evals/src/queue-root.md)记录相同输入下的副作用、回复和跨轮恢复，包括失败样本与实验边界。
+- [并行委派对照](../../../tests/agent-evals/src/parallel.md)覆盖真实 Worker 并行、依赖、审批与中断。[Host 恢复测试](../../../services/host/src/agent/parallelReview.test.ts)另用文件检查点验证逐项审批及中断重开。

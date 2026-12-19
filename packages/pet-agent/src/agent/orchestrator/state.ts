@@ -62,12 +62,12 @@ const orchestratorStateChannels = {
     reducer: (_prev, next) => next,
     default: () => '',
   }),
-  sessionToolAuthorizations: Annotation<SessionToolAuthorizationState>({
-    // Replace the complete generation-scoped snapshot atomically so grants
-    // cannot outlive or become detached from the registry generation that owns them.
-    reducer: (_prev, next) => ({
+  sessionToolAuthorizations: Annotation<SessionToolAuthorizationState, SessionToolAuthorizationState & { merge?: boolean }>({
+    // Siblings share a pre-dispatch snapshot. Combine their grants only within
+    // that generation. Explicit replacements must still be able to clear grants.
+    reducer: (prev, next) => ({
       generation: next.generation,
-      records: mergeToolAuthorizations([], next.records),
+      records: mergeToolAuthorizations(next.merge && prev.generation === next.generation ? prev.records : [], next.records),
     }),
     default: () => ({ generation: '', records: [] }),
   }),

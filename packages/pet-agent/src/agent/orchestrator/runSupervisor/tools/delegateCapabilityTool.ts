@@ -20,7 +20,7 @@ export function delegationMessages(runId: string, messages: BaseMessage[], callI
 
 export function selectDelegation(
   { id, capability, objective }: WorkItem, briefing: string | undefined,
-  { runId, userRequest }: RunSupervisorInput, toolCallId: string,
+  { runId, userRequest }: Pick<RunSupervisorInput, 'runId' | 'userRequest'>, toolCallId: string,
 ): PendingDelegation {
   // A previous turn's saved goal can contain a temporary instruction to wait.
   // Entry resolved this turn's request. History and the selected item supply context.
@@ -32,18 +32,26 @@ export function selectDelegation(
 
 type DelegationRuntime = ToolRuntime<{ messages: BaseMessage[]; disclosedCapabilityNames: string[] }>;
 
-/** Hand the selected item and the same queue snapshot to Root in one checkpoint. */
+/** The native request and queue share one checkpoint. Parallel workers each
+ * get their own selection when Root fans out the batch. */
+export function delegationHandoff(input: RunSupervisorInput, queue: WorkQueue, messages: BaseMessage[],
+  disclosed: readonly string[], pending: PendingDelegation | null) {
+  return new Command({ graph: Command.PARENT, goto: pending ? 'capability' : 'parallel', update: {
+    runPendingDelegation: pending,
+    runSupervisorState: supervisorSnapshot(input, queue),
+    runCapabilityDisclosure: mergeCapabilityDisclosure(input.capabilityDisclosure, disclosed),
+    messages: pending ? delegationMessages(input.runId, messages, pending.toolCallId)
+      : supervisorWorkMessages(input.runId, messages, true),
+  } });
+}
+
 export function createSupervisorWorkTools(input: RunSupervisorInput, queue: WorkQueue, messageCount: number) {
   return createWorkQueueTools(queue, (item, briefing, runtime: DelegationRuntime) => {
-    if (input.delegationBudgetReached) {
+    if (input.delegationBudgetReached || input.remainingDelegations === 0) {
       throw new WorkQueueError('The run has reached its execution limit. Answer using the available results.');
     }
     const { state, toolCallId } = runtime;
-    return new Command({ graph: Command.PARENT, goto: 'capability', update: {
-      runPendingDelegation: selectDelegation(item, briefing, input, toolCallId),
-      runSupervisorState: supervisorSnapshot(input, queue),
-      runCapabilityDisclosure: mergeCapabilityDisclosure(input.capabilityDisclosure, state.disclosedCapabilityNames),
-      messages: delegationMessages(input.runId, state.messages.slice(messageCount), toolCallId),
-    } });
+    return delegationHandoff(input, queue, state.messages.slice(messageCount), state.disclosedCapabilityNames,
+      selectDelegation(item, briefing, input, toolCallId));
   }, input.catalog.capabilityNames);
 }

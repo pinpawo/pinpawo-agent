@@ -58,12 +58,16 @@ selected main history, including the pending dispatch used for ID reservations.
 prepare -> compactContext -> captureUserRequest -> entryAnswer
   entryAnswer -> direct reply / end, or runSupervisor
   runSupervisor -> end, or capability -> delegationBoundary -> runSupervisor
+  runSupervisor -> parallel -> capability (one Send per call) -> joinParallel -> delegationBoundary -> runSupervisor
 ```
 
 A rejected or cancelled review can terminate after Capability execution. Native
 review resume follows its checkpoint rather than starting a fresh Entry run.
 See the [graph](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)
-and [Capability route](../../../packages/pet-agent/src/agent/orchestrator/runtime/routes/afterCapability.ts).
+and [parallel dispatch and settlement](../../../packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts).
+All Workers in a batch inherit the same pre-dispatch history. Each returns
+its own request and receipt with the original call ID. Completed checkpoint
+writes remain visible on the next turn even if another Worker was interrupted.
 
 ## 3. Shared building blocks
 

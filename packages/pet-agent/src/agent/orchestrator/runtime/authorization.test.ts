@@ -5,6 +5,24 @@ import {
   type ToolAuthorizationRecord,
 } from '../../../autoReview/reviewAuthorizations';
 import { createToolAuthorizationRecorder } from './authorization';
+import { OrchestratorState } from '../state';
+
+test('parallel grants merge within one generation and explicit revocation still clears them', () => {
+  const channel = OrchestratorState.spec.sessionToolAuthorizations.fromCheckpoint();
+  const first = authorization('auto_review', '2026-07-29T00:00:00.000Z');
+  const second = { ...first, toolName: 'other' };
+  const upgraded = { ...first, source: 'human' as const };
+  channel.update([{ generation: 'v1', records: [first] }]);
+  channel.update([
+    { generation: 'v1', merge: true, records: [first, second] },
+    { generation: 'v1', merge: true, records: [upgraded] },
+  ]);
+  assert.deepEqual(channel.get(), { generation: 'v1', records: [upgraded, second] });
+  channel.update([{ generation: 'v2', merge: true, records: [second] }]);
+  assert.deepEqual(channel.get(), { generation: 'v2', records: [second] });
+  channel.update([{ generation: 'v2', records: [] }]);
+  assert.deepEqual(channel.get(), { generation: 'v2', records: [] });
+});
 
 function authorization(
   source: ToolAuthorizationRecord['source'],

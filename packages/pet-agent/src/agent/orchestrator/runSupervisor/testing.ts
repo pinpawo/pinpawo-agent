@@ -161,7 +161,9 @@ export function createRunSupervisorProbe(params: Parameters<typeof createRunSupe
           messages: [...input.messages, ..._state.messages] }, runtime);
         return new Command({ update: { messages: result.messages, runSupervisorState: result.runSupervisorState,
           runCapabilityDisclosure: result.capabilityDisclosure }, goto: END });
-      }, { ends: ['capability', END] })
+      }, { ends: ['capability', 'parallel', END] })
+      .addNode('parallel', () => ({}))
+      .addEdge('parallel', END)
       .addNode('capability', new ToolNode<typeof OrchestratorState.State>([capture], { handleToolErrors: false }), {
         ends: ['runSupervisor'],
         errorHandler: (state: typeof OrchestratorState.State, error) => {

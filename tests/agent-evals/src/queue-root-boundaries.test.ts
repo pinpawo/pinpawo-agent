@@ -88,7 +88,8 @@ test('one checklist survives a related request and a change of goal without reis
 });
 
 for (const update of [false, true]) {
-  test(`simultaneous ${update ? 'update and delegation' : 'delegations'} leave no partial effect`, async () => {
+  test(update ? 'an edit mixed with delegation leaves no partial effect'
+    : 'a pure delegation batch returns both original calls and attachments without checking off either item', async () => {
     const calls: string[] = [];
     const { open, config, ledger } = thread([
       ids => {
@@ -102,11 +103,19 @@ for (const update of [false, true]) {
       new AIMessage('Stop here.'),
     ]);
     const out = await open().invoke(input(), config);
-    assert.deepEqual(ledger, []);
-    assert.deepEqual(readCapabilityExecutions(out.messages), []);
+    const records = readCapabilityExecutions(out.messages);
+    assert.deepEqual(ledger.map(e => e.desk).sort(), update ? [] : ['east', 'north']);
+    assert.deepEqual(records.map(e => e.call.id).sort(), update ? [] : calls.sort());
+    for (const { execution, result } of records) {
+      const effect = ledger.find(e => e.delegationId === execution.delegationId);
+      assert.ok(effect?.code && result.delivery?.text.includes(effect.code));
+      assert.equal(execution.capability, effect.desk);
+    }
+    assert.deepEqual(readReplyDeliverables(out.messages.at(-1)).map(d => d.uri).sort(),
+      update ? [] : ['artifact://test/east/1', 'artifact://test/north/1']);
     assert.deepEqual(out.runSupervisorState.plan.map(i => i.status), ['pending', 'pending']);
     const errors = out.messages.filter(ToolMessage.isInstance).filter(m => m.status === 'error');
-    assert.deepEqual(errors.map(m => m.tool_call_id).sort(), calls.sort());
+    assert.deepEqual(errors.map(m => m.tool_call_id).sort(), update ? calls.sort() : []);
     assert.equal(out.runPendingDelegation, null);
   });
 }

@@ -1,6 +1,6 @@
 # Native human review interrupts
 
-Current implementation draft, updated 2026-10-04.
+Current implementation draft.
 
 Only human review is a resumable Runtime interrupt. The graph checkpoints a
 `review` or `review_batch` payload; the Runtime decodes it as `human_review`,
@@ -25,13 +25,17 @@ if execution fails before LangGraph consumes the checkpoint. This does not
 rewrite the checkpoint, automatically retry the answer, or promise recovery
 across a Host restart.
 
-Rejection or cancellation stops the current round. The reviewed action is not
-executed; rejection retains its paired cancellation tool results, while
+Rejection or cancellation stops the reviewed action and ends the round after
+any independent branches settle. Rejection retains its paired cancellation tool results, while
 cancellation removes the unexecuted proposed action. A runtime-written final AI
 message explains that the action was not executed. The child returns an ordinary
-terminal result with its review decision; Capability finalize and further
-Supervisor/model/tool calls are skipped. Root commits its actual tool result and
-public explanation, then reaches END. Goal, plan and prior completed evidence
+terminal result with its review decision. That child skips Capability finalize.
+Other branches retain their own approval decisions and results. Each pending
+interrupt can be addressed independently. The Host presents one at a time.
+The checkpoint view ignores a stale interrupt only when that same task has
+already saved its paired delegation receipt. On return, Root reports the
+declined operation and any other deliveries, then ends without another
+Supervisor call. Goal, plan and prior completed evidence
 remain factual. A later explicit ordinary input enters Entry, which may choose
 continue and let Supervisor reassess the plan in a fresh run.
 
@@ -53,7 +57,8 @@ payloads fail explicitly rather than being treated as idle. Session/protocol
 parsers likewise reject unsupported projections. Stored data is not deleted or
 rewritten.
 
-Implementation: `reviewInterrupt.ts`, `reviewStop.ts`, `readPendingInterrupt.ts`,
-`createSubagent.ts`, `capabilityExecution/runner.ts`, `afterCapability.ts` and the
-shared `agent-session` projection/parser. The former pause design remains
+See [review stops](../../../packages/pet-agent/src/agent/orchestrator/interrupt/reviewStop.ts),
+[checkpoint reads](../../../packages/pet-agent/src/agent/orchestrator/interrupt/validateCheckpointInterrupts.ts)
+and [parallel returns](../../../packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts).
+The former pause design remains
 historical in [delegation-pause-interaction.md](../tui/delegation-pause-interaction.md).

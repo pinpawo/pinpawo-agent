@@ -46,8 +46,7 @@ const tasks = [
   { capability: 'verification', objective: 'Document the follow-up.' },
 ];
 const delegationId = 'delegate-first';
-const capabilityErrorNode = '__error_handler__capability';
-const rootReturnNodes = ['capability', capabilityErrorNode, 'delegationBoundary', 'runSupervisor'];
+const rootReturnNodes = ['capability', 'delegationBoundary', 'runSupervisor'];
 
 for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 'reject', 'cancel'] as const) {
   test(`Plan return trace: ${scenario}`, async (t) => {
@@ -249,13 +248,12 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
       : noDelivery ? ['Capability returns', 'Root settles', 'Supervisor receives result', 'Supervisor kept item pending']
         : unavailable ? ['Supervisor receives result'] : ['Capability requests review'];
     assert.deepEqual(timeline, expectedTimeline);
-    const returnNode = unavailable ? capabilityErrorNode : 'capability';
-    const capabilityUpdate = updates.find(({ node }) => node === returnNode);
+    const capabilityUpdate = updates.find(({ node }) => node === 'capability');
     assert.ok(capabilityUpdate);
     assert.deepEqual(capabilityUpdate.fields, unavailable ? ['messages', 'runIterationCount', 'runPendingDelegation']
       : ['messages', 'runIterationCount', 'runPendingDelegation', 'sessionToolAuthorizations']);
     const returnWrites = updates.slice(updates.indexOf(capabilityUpdate));
-    assert.deepEqual(returnWrites.map(({ node }) => node), stopped ? ['capability'] : unavailable ? [capabilityErrorNode, 'runSupervisor']
+    assert.deepEqual(returnWrites.map(({ node }) => node), stopped ? ['capability'] : unavailable ? ['capability', 'runSupervisor']
       : ['capability', 'delegationBoundary', 'runSupervisor']);
     const boundaryWrites = returnWrites.find(({ node }) => node === 'delegationBoundary')?.fields;
     assert.deepEqual(boundaryWrites, approved ? ['messages'] : noDelivery ? [] : undefined);

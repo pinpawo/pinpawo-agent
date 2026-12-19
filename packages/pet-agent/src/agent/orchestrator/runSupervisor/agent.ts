@@ -12,7 +12,7 @@ import { createAgent, createMiddleware } from 'langchain';
 import { createSupervisorDocumentReader } from './capabilityDocuments';
 import { buildRunSupervisorAgentSystemPrompt, buildRunSupervisorContextInput } from '../prompts/runSupervisorAgent';
 import type { RunSupervisorInput, RunSupervisorResult, RunSupervisorRunner } from './runner';
-import { queryAgentMessages, getAgentMessageMetadata, getAgentMessageRunId, isEntryRoutingMessage, stampAgentMessageCreatedAt } from '../../messages';
+import { getAgentMessageMetadata, getAgentMessageRunId, stampAgentMessageCreatedAt } from '../../messages';
 import { readMessageToolCallIds } from '../../../utils/messages';
 import { createToolProtocolMiddleware } from '../modelInvocation';
 import { systemPromptMiddleware } from '../../../prompts/systemPrompt';
@@ -20,6 +20,7 @@ import { mergeCapabilityDisclosure } from './capabilityDisclosure';
 import { createSupervisorCapabilityDetailsTool } from './tools/detailsTool';
 import { createCapabilityRoutingManifest } from './routingManifest';
 import { supervisorWorkMessages } from './workMessages';
+import { selectSupervisorMessages } from '../messageViews';
 import { supervisorControlContext } from './input';
 import { buildWorkProgress, hasPlanConfirmation, renderCurrentWorkItem, renderWorkProgress } from './workProgress';
 import { currentSupervisorTask, supervisorAgentStateSchema } from './state';
@@ -50,9 +51,9 @@ export function createRunSupervisorAgent(params: {
         defaultCapabilityName: params.defaultCapabilityName,
       });
       const disclosedDocuments = documents.readCapabilities(input.capabilityDisclosure.disclosedCapabilityNames, signal);
-      const selected = queryAgentMessages(input.messages).main().supervisor(input.runId).select().messages;
-      // Supervisor writes its calls back to Root, where Entry's IDs are still in use.
-      const reservedToolCallIds = input.messages.filter(isEntryRoutingMessage).flatMap(readMessageToolCallIds);
+      const { messages: selected } = selectSupervisorMessages(input, runnableConfig);
+      // Calls land in Root. Even IDs hidden by this phase's view remain in use.
+      const reservedToolCallIds = input.messages.flatMap(readMessageToolCallIds);
       // Run-stable facts sit right before this run's messages: earlier history
       // and this context stay a cacheable prefix across the run's invocations.
       const runStart = selected.findIndex((message) => getAgentMessageRunId(message) === input.runId);
@@ -61,7 +62,9 @@ export function createRunSupervisorAgent(params: {
         id: `supervisor-context:${input.runId}`,
         content: buildRunSupervisorContextInput(input, disclosedDocuments, routing),
       });
-      const initialPlan = input.work === 'plan' ? input.state : null;
+      // Saved plans stay read-only until Entry adopts them for this run.
+      const initialPlan = input.work === 'plan' && (input.state.runId === null || input.state.runId === input.runId)
+        ? input.state : null;
       const progress = buildWorkProgress({
         plan: initialPlan, messages: selected, runId: input.runId,
       });
@@ -72,16 +75,15 @@ export function createRunSupervisorAgent(params: {
         content: renderWorkProgress(progress),
       }));
       let firstModelRequest = true;
-      const explicitOnce = input.entryWork === 'once';
       const agent = createAgent({
         name: 'runSupervisor',
         model: params.model,
         tools: [
           createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames }),
-          ...(explicitOnce
-            ? input.mode === 'entry' ? [createSubmitWorkTool(context, true), createDelegateCapabilityTool(input, agentMessages.length)] : []
-            : [createSubmitWorkTool(context), createReviewCurrentTool(context), createAdjustPlanTool(context),
-              createDelegateCapabilityTool(input, agentMessages.length)]),
+          createSubmitWorkTool(context),
+          createReviewCurrentTool(context),
+          createAdjustPlanTool(context),
+          createDelegateCapabilityTool(input, agentMessages.length),
         ],
         systemPrompt: buildRunSupervisorAgentSystemPrompt(input.mode === 'boundary' && Boolean(progress?.current?.delivery)),
         middleware: [

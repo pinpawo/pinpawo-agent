@@ -4,11 +4,12 @@ import test from 'node:test';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import { getAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
+import { renderExecutionHistory } from '../../../packages/pet-agent/src/agent/orchestrator/messageViews/executionHistory';
+import { getAgentMessageMetadata, setAgentMessageDelegationScope } from '../../../packages/pet-agent/src/agent/messages';
 import { ORCHESTRATOR_MAX_ITERATIONS } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/constants';
 import { buildRouteEvalInput } from './orchestrator-eval-fixtures';
 import { target as routeTarget } from './orchestrator-route.eval';
-import { target as flowTarget, messageHasLaneMeta } from './orchestrator-flow.mock-subagent.eval';
+import { target as flowTarget, isPriorWorkerReply, matchPriorWorkerDelivery, messageHasLaneMeta } from './orchestrator-flow.mock-subagent.eval';
 import { orchestratorFlowMockSubagentDataset } from './datasets/orchestrator-flow-mock-subagent';
 
 class ScriptedModel extends BaseChatModel {
@@ -92,7 +93,32 @@ test('explicit prior-run continuation reaches Entry continue and retains the exp
   assert.equal(result.phase, 'initial_request', 'prior-run evidence is not a current-run execution');
 });
 
-test('flow target stops at the real Root budget, then explicit chat continues with public evidence', async () => {
+test('a continued Worker must receive the exact earlier result under its original receipt ID', () => {
+  const { messages } = buildRouteEvalInput({ user_message: 'Check.', progress_results: ['Partial evidence ]]> and more.'] });
+  messages.forEach((message, index) => { message.id = `root-${index}`; });
+  const [pair] = renderExecutionHistory(messages).projected;
+  const matches = matchPriorWorkerDelivery(messages);
+  assert.equal(matches(pair.data), true);
+  assert.equal(matches(pair.receipt), false);
+  assert.equal(matches(new AIMessage({ ...pair.data, id: 'different' })), false);
+  assert.equal(matches(new AIMessage({ ...pair.data, content: 'Partial evidence' })), false);
+  assert.equal(matchPriorWorkerDelivery([pair.receipt])(pair.data), false);
+});
+
+test('private reply probe distinguishes identical replies from different work items on the same lane', () => {
+  const { messages } = buildRouteEvalInput({ user_message: 'Check.', completed_results: ['Same.'],
+    progress_results: ['Same.', 'Same.'] });
+  const executions = readCapabilityExecutions(messages);
+  const current = executions[2].execution.delegationId;
+  const reply = (index: number) => setAgentMessageDelegationScope(
+    new AIMessage('Same.'), executions[index].result.delivery!.scope);
+  assert.equal(isPriorWorkerReply(reply(0), current, executions), false);
+  assert.equal(isPriorWorkerReply(reply(1), current, executions), true);
+  assert.equal(isPriorWorkerReply(reply(2), current, executions), false);
+  assert.equal(isPriorWorkerReply(new AIMessage('Same.'), current, executions), false);
+});
+
+test('flow target stops at the real Root budget, then continues with public results and same-item replies', async () => {
   const fixture = orchestratorFlowMockSubagentDataset.cases
     .find(item => item.name === 'capability-budget-stop-explicit-input-continues-plan')!;
   const entry = new ScriptedModel([call('plan_request', { goal: fixture.input.user_message }), call('continue', {})]);
@@ -111,7 +137,8 @@ test('flow target stops at the real Root budget, then explicit chat continues wi
   assert.equal(result.follow_up_fresh_run, true);
   assert.equal(result.follow_up_plan_preserved, true);
   assert.equal(result.follow_up_prior_delivery_seen, true);
-  assert.equal(result.carryover_seen, false);
+  assert.equal(result.carryover_seen, true);
+  assert.equal(result.private_message_leak, false);
   assert.equal(result.delegation_count, ORCHESTRATOR_MAX_ITERATIONS + 1);
   assert.equal(result.latest_announce_lane, 'capability:explore');
   assert.equal(result.latest_announce_kind, 'completed');

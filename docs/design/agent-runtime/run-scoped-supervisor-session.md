@@ -107,7 +107,14 @@ Capability 以工单、能力、工作目录和 Toolkit 授权版本确定 LangG
 用 `checkpointer: true` 在该原生作用域保存完整状态。同一工单在同一范围内续做，换工单则进入
 独立作用域。两者仍属于原会话线程，由 Host 一起回收。
 
-Worker 模型输入由本轮主线和预算允许的私有历史组成。首次模型响应和本次结算基线一起保存，
+Worker 在[子图写入消息时](../../../packages/pet-agent/src/subagent/continuation.ts)为自己的回复、工具调用、回执和附件记录
+`lane`、`runId` 和 `delegationId`。主会话输入和 briefing 不带 Worker lane。
+[消息视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)只在该工单的子图内用
+`queryAgentMessages(...).workerHistory(lane)` 读取历次委派的私有消息，保留原归属并排除过期预算通知。
+本次新增的消息用 `.delegation(scope)` 精确选取。工单隔离由子图保证，单靠能力名无法区分不同工单。
+
+模型依次收到主会话视图、预算允许且工具调用 ID 无冲突的私有历史、本次 briefing 和本次工具交互。
+首次模型响应和本次结算基线一起保存，
 Root 只收到本次的公开输出、用量与交付。审批恢复由 LangGraph 接回原委派，沿用相同的作用域
 和基线。Host 从当前会话状态继续运行。本地 Host 使用的 `FileSaver` 保留每个作用域的最新状态。
 
@@ -119,9 +126,8 @@ Entry Answer 从保存的 `runSupervisorState` 了解计划进度，从 Root 的
 `run` 前缀表达状态属于一次 Supervisor 运行；checkpoint 可保留其历史值供参考，
 不代表新 run 自动恢复上一轮 Supervisor 的工作现场。
 
-新 run 重置的是 Supervisor 工作现场，不是删除作为后续参考的计划与执行事实。
-旧工作消息可以物理保留在原作用域，但不再作为本轮 Supervisor 工作历史自动载入；
-重置工作视图不要求清空 Root 全部消息。
+新 run 重新初始化 Supervisor 工作现场，保留计划与执行事实供后续参考。
+Supervisor 在派发前可以看到有限的历史控制示例。旧示例只读，不恢复旧工单或能力披露状态。
 
 ## 入口与恢复
 
@@ -173,12 +179,15 @@ Entry/Boundary 的校验以计划事实为准，不依赖旧 active delegation �
 
 ### 工具职责
 
-Supervisor 在 `runSupervisor/tools/` 定义工具，在 `agent.ts` 为 Plan、Once 及回程注册同样的五个工具。模型根据目标、当前事实和工具回执选择下一步。
+Supervisor 在 `runSupervisor/tools/` 定义工具，由 [agent.ts](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts) 在首次进入和回程时统一注册下表五个工具。所有入口都支持提交计划和独立工单。
 
 `submit_work` 按来源接纳工作。
 
 - `submit_work({ source: 'plan', tasks })` 建立有序计划。委派计划工作时取首个待处理项。
-- `submit_work({ source: 'independent', capability, objective })` 准备一项独立工作。原生回执返回已接纳的工作项 `{ id, capability, objective }`。
+- `submit_work({ source: 'independent', capability, objective })` 准备一项独立工作，返回工作项 `{ id, capability, objective }`。
+
+两种来源的[成功回执](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/submitWorkTool.ts)都在原有字段上增加 `executionStatus: 'not_started'` 和 `guidance`，告知 Supervisor 工单已提交，调用 `delegate_capability` 才会启动执行。Supervisor 仍可先向用户澄清。
+[归档时](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages.ts)只保留提交时的工单或计划，避免回程和后续 run 再次收到“尚未执行”的提示。
 
 `source` 决定提交写入哪一条队列。同时提供两组合法工作字段时，只采用所选来源的字段。工作项 ID 由运行时生成。两种来源都在 `delegate_capability({ briefing? })` 时由 Supervisor 提供本次执行说明，可引用刚收到的交付或用户补充。没有补充时传 `{}`，执行 briefing 为空字符串。
 
@@ -219,6 +228,8 @@ schema 与业务约束校验。无交付验收、非法能力等可纠正的决�
 ### 工具状态与 Root 提交
 
 继续已接纳的计划时，从 Root 传入的计划推进第一项待处理的工作。Once 从尚未采用计划的工作现场开始，Root 保留旧计划及其进度。停放中的计划仍有待处理项时，创建新计划会返回错误。`adjust_plan` 可以操作本次工作视图中的计划，包括 Entry 提供的初始空计划，停放中的计划必须先经 `continue` 采用。
+
+[Root 回程](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/runSupervisor.ts)按计划归属选择工作视图。本轮建立或接管计划后，`runSupervisorState.runId` 与本轮 `runId` 相同，Supervisor 以 `boundary/plan` 继续处理该计划。中途委派的独立项返回时也保留计划视图，但独立回执不能用来验收计划项。没有本轮计划时，独立回执按 `boundary/once` 返回。初始路由 `runEntryWork` 始终保留。
 
 Supervisor 每次进入时，`independentWork` 为空。它只保存最近一次成功提交的工作项 `{ id, capability, objective }`。交给 Root 之前，新的独立提交会替换原项，包括它的工作项 ID。提交校验失败时，原项仍可委派。计划工具保留当前独立项。Supervisor 委派时引用最近确认的独立项，执行结果返回后，待执行位置重新为空。提交调用与回执保留在当前 run 的 Supervisor 私有消息中。
 内部工具读取最新 state 并通过 Command 更新它，在 ToolMessage 中返回计划事实供模型决策。
@@ -263,7 +274,7 @@ Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后�
 
 已被替换的项退出统计。其余工作项按项汇总总数、已验收、已执行、已交付待验收的数量，同时列出首个待处理项的 capability 和 objective。委派与回执按原生调用 ID 配对，再按工作项 ID 对应到计划项。同一项补做多次仍按一项计算，待验收以最近一次执行的交付为准。如果可见历史里缺少与当前计划一致的回执，首轮摘要按执行顺序补列其余待处理项的能力与目标，供续办或修订时使用。
 
-例如，继续「核对 12 笔付款」时，说明已有一份待验收的交付。Worker 刚返回时，说明这份交付来自本次委派。交付正文、附件以及执行前拒绝或执行后无交付的事实均以原回执为准。计划为空、旧计划尚未采用或独立工作返回时，模型沿用已有消息和原生回执。
+例如，继续「核对 12 笔付款」时，说明已有一份待验收的交付。Worker 刚返回时，说明这份交付来自本次委派。交付正文、附件以及执行前拒绝或执行后无交付的事实均以原回执为准。计划为空或旧计划尚未采用时，模型沿用已有消息和原生回执。
 
 实际委派的工单由运行时从状态读取。
 
@@ -292,14 +303,32 @@ Host 在 `capability-v7` 中读取带 `workItemId` 的执行回执。升级后�
 | 消息 | 可见范围 |
 | --- | --- |
 | 用户消息、主会话回复 | 原主会话 |
+| Entry 路由调用、确认和错误回执 | `entry_routing` lane，Entry 可回看仍有用户请求的历史路由，Supervisor 和 Worker 不读取 |
 | delegation 调用与结果 | 替代原来交给主会话的 Announce，作为主会话执行记录；来源 Capability 用 metadata 表示 |
 | Worker 私有工具调用与回执 | 当前线程的 Worker 子图 |
 | Supervisor 内部控制、确认及查询消息 | Supervisor 工作上下文，不因迁入 Root 就变成主会话消息 |
 
-Supervisor 工作消息已迁入 Root，使用 `supervisor` lane。
-[查询器](../../../packages/pet-agent/src/agent/messages/query.ts)按本轮 runId 精确选择工作历史，
-与主会话执行记录共同组成 Supervisor 模型上下文；不扩大 Capability 私有历史可见范围。
-压缩主会话时，成对保留未完成计划项所需的记录、当前独立回执和本轮回复附件所需的执行记录。
+[查询器](../../../packages/pet-agent/src/agent/messages/query.ts)管理消息归属和时序。
+[角色视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)统一选择 Root 历史。[Entry](../../../packages/pet-agent/src/agent/orchestrator/messageViews/entryAnswer.ts) 选择 `.main().entryRouting()`，将历史派发与结果呈现为[只读执行数据](../../../packages/pet-agent/src/agent/orchestrator/messageViews/executionHistory.ts)，保留本轮原生纠错反馈。
+
+[Entry 路由节点](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts)在写入调用和回执时就记录同一 lane 和 runId。
+已绑定的路由工具报错后，Entry 若直接回答，Root 保留失败对，主会话只展示用户请求和回复。
+重试后成功交接时，Root 只接收成功的路由对。未绑定工具的纠错反馈只用于当次重试。
+
+Supervisor 分为[入口](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEntry.ts)和[边界](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorBoundary.ts)两个视图。
+两阶段都选择 main 与本轮 `supervisor` lane，保留本轮提交、派发及回执。
+首次派发前按 runId 追加最近至多四轮有配套控制步骤的执行示例，包括成功的提交、调整和验收。
+旧的能力查询、失败尝试和私有文本不参加回放。回程及 `continue` 不选旧控制步骤，
+沿用计划所需的原生执行证据，其余旧派发只呈现结果数据。隐藏的工具调用仍占用其 ID。
+
+[Capability](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts) 选择 main，单独传递本次 briefing。
+Worker 与 Entry 共用历史派发的结果视图，旧 run 的完整调用对只显示带状态的 `previous_execution`，本轮已配对的派发及 Worker 自己的工具交互保留原生形式。
+[子图](../../../packages/pet-agent/src/subagent/continuation.ts)依次拼接主历史视图、可复用的私有证据和本次 briefing，按相同顺序计算续跑预算。后续工具交互接在 briefing 之后。Toolkit、检查点和调用 ID 去重仍使用选中的原始记录。
+Worker 的系统提示省去当前委派 ID、历史交付目录及查找说明。当前身份保留在 briefing 元数据和执行上下文中，历史交付随回执展示。
+四个视图共用[选择诊断](../../../packages/pet-agent/src/agent/orchestrator/messageViews/selection.ts)，每次选择记录工具协议过滤后可见的 Root 历史 ID、排除原因和转为数据的调用与结果 ID。临时上下文、工具循环新增消息及 Worker 私有历史不计入这个范围。字段见[上下文注入图](../../reference/runtime/context-injection-map.md#history-selected-for-each-role)。
+
+[保留规则](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts)在压缩主会话时成对保留未完成计划项所需的记录、当前独立回执和本轮回复附件所需的执行记录。
+一轮旧派发有任一记录退出主线时，整轮历史控制示例随之退出。私有 lane 不进入摘要。
 
 每组调用与结果一起选入模型上下文。失败遗留的半组消息沿用
 [工具协议安全过滤](../../../packages/pet-agent/src/agent/messages/protocol.ts)处理输入；
@@ -420,16 +449,15 @@ schema 以 120 字符为硬上限，超长时作为工具错误返回模型重�
 一个 Capability 能完整完成的工作放在同一个任务中，调查、执行、验证等内部步骤由执行方安排；
 只有需要不同能力协作，或用户明确要求分开交付时才拆分。此原则由 Supervisor 提示词表达，不增加运行时合并或拦截逻辑。
 Supervisor 在调用 delegate_capability 时，结合 Root 消息与已返回交付为当前项生成
-briefing；运行时从 Root 实际调用与结果中提取已有交付目录，不要求模型填写 ID。
+briefing，运行时负责关联委派身份。
 新增执行说明或复用结论无需重排计划。运行时只注入任务身份与 Capability；下一步要求与反馈由模型写入 briefing。
 
 工具仍只有一份定义，Supervisor 的原始调用原样交给 Root ToolNode 执行；不增加参数
 改写、中间提交状态或额外模型调用。执行快照的 task 保存当前 objective，briefing 保存
 本次实际执行说明，验收依据保持为实际返回结果。
 
-本次 Capability 的 system 上下文包含当前 ID 与已有有效交付目录（delegationId、deliveryId、objective）。目录按需从主会话消息提取，不另存 state；不包含尚未返回或未配对的结果，不预先判断与当前任务的相关性。模型根据目标与 briefing 在主会话的
-ToolMessage 中按 delivery.scope.delegationId 查找 delivery.text，复用已确认事实，
-只补查当前任务所缺或已变化的信息。已有交付是证据，不是新的用户指令，不复制全文。
+早期实现曾在系统提示中列出当前 ID 和已有交付目录。2026-12-18 的[对照评测](../../../tests/agent-evals/src/worker-deliveries.md)后移除了该段。
+Worker 可从选中的执行结果读取交付来源、目标与正文。
 
 单次 Capability 的模型调用预算进入最后 10% 时（向上取整，最多 10 次，包含最后一次），
 middleware 追加一次 `prepare` 通知；最终可用模型调用前再追加一次 `finalize` 通知，
@@ -460,7 +488,7 @@ provider 复用缓存，但不保证实际命中。
 `completed: false` 时保留 pending，工具本身不触发执行；Supervisor 再生成新的 briefing，
 通过正常 `delegate_capability` 再次委派同一计划项：task 与计划项身份不变，
 新调用拥有新的 delegation ID 和调用预算。符合工单与隔离边界时，Worker 可获得上次完整配对的私有工具历史。
-私有历史不可用或超预算时，Worker 仍可通过已有交付目录和对应 ToolMessage 获取上次交接。若没有有效交接，仍返回
+私有历史不可用或超预算时，Worker 仍可从主历史的执行结果获取上次交接。本轮保留原生 ToolMessage，跨轮显示结果数据。若没有有效交接，仍返回
 `missing_deliverable`，也不能在本次执行失败后回退到旧交付验收。
 这复用已有验收与继续执行机制，不增加 Supervisor system 指令或自动重派分支；
 是否完成仍由模型根据交付判断。新委派仍携带主历史，Root 也会保留未完成计划项的历次
@@ -470,7 +498,7 @@ provider 复用缓存，但不保证实际命中。
 正在运行的 Studio 保持旧构建完成本轮，避免热切换破坏旧计划。超时未返回的执行
 不构成交付；恢复材料可由用户通过证据文件提供。本次改动不增加自动 timeout 重试。
 
-验证覆盖目标与完整说明分离、原生工具参数交接、前置结果可见性、目录来源过滤、
+验证覆盖目标与完整说明分离、原生工具参数交接、前置结果可见性、未配对结果过滤、
 跨任务与跨 run 的交付引用，以及现有继续/验收/暂停行为。
 
 ## 移除控制消息重放（2026-09-15）
@@ -522,5 +550,5 @@ AI tool call / ToolMessage 配对与结果 artifact；Host 展示和压缩直接
 新增 `briefing-reuses-delivery` 场景：配置复核已经交付，下一项只有写回看板目标。
 最终仅 briefing 参数的版本在 Qwen 3.8 Max 单次真实评估中通过（10.1 秒）：
 review_current → delegate_capability，零 adjust_plan，调用参数仅有 briefing。
-目录的跨 run 提取、无效/未配对结果排除、正文仍保留在 ToolMessage 中由运行时回归测试验证。
+当时的运行时回归测试验证了目录的跨 run 提取、无效或未配对结果的排除，以及 ToolMessage 中的交付正文。
 这是受控场景证据，不能替代 Studio 长任务端到端完成或证明 timeout 已解决。

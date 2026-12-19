@@ -12,7 +12,7 @@ import type { AgentModels } from '../../../types/agent';
 import { defineInstructionDocument, type CapabilityLifecycle } from '../../../types/capability';
 import { defineToolkit, type AgentToolkit } from '../../../types/toolkit';
 import type { SubagentRunInput, SubagentRuntimeContext } from '../../../types/subagent';
-import { setAgentMessageMetadata } from '../../messages';
+import { getAgentMessageDelegationScope, queryAgentMessages, setAgentMessageMetadata } from '../../messages';
 import { isDelegationBriefingMessage } from '../delegation/briefing';
 
 import { compileAgentRegistry } from '../registry';
@@ -419,7 +419,7 @@ test('passes the complete formatted briefing to the model', async () => {
   assert.equal(result.status, 'returned');
 });
 
-test('prior delivery directory derives from main history across runs without model-supplied references', async () => {
+test('Worker receives prior results in model history and a separate current briefing', async () => {
   const prior = createDeliveryResult({ id: 'prior-result', sourceLane: 'capability:general',
     delegationId: 'previous-delegation', runId: 'previous-run', deliveryId: 'previous-delivery',
     task: 'Verify the source data', result: 'Verified evidence remains in the tool result.', createdAt: '2026-09-15T00:00:00Z' });
@@ -428,18 +428,38 @@ test('prior delivery directory derives from main history across runs without mod
     task: 'Unpaired result', result: 'Not validated.', createdAt: '2026-09-15T00:00:00Z' });
   const request = input();
   const execute = createCapabilityExecutor({ models, runSubagent: async run => {
-    const context = run.promptSections?.map(section => section.content).join('\n') ?? '';
-    assert.ok(context.includes('previous-delegation'));
-    assert.ok(context.includes('previous-delivery'));
-    assert.ok(context.includes('Verify the source data'));
-    assert.equal(context.includes('orphan-delegation'), false);
-    assert.equal(context.includes('Verified evidence remains in the tool result.'), false);
-    assert.ok(run.messages.some(message => message.id === prior.id));
+    assert.deepEqual(run.promptSections.map(section => section.id), ['capability:general']);
+    assert.ok(run.messages.includes(prior) && run.messages.includes(orphan));
+    const { modelHistory: view, briefing } = run.continuation!;
+    const result = view.find(message => message.id === prior.id);
+    assert.ok(AIMessage.isInstance(result) && result.text.includes(prior.text));
+    assert.ok(!view.some(message => message.id === orphan.id || ToolMessage.isInstance(message)));
+    assert.ok(!view.some(isDelegationBriefingMessage));
+    assert.ok(isDelegationBriefingMessage(briefing));
+    assert.equal(briefing, run.messages.at(-1));
     return deliver(run);
   } });
   await execute({ ...request, history: [...request.history, ...withDeliveryCalls([prior]), orphan] }, hostContext());
 });
 
+test('projected dispatch IDs remain reserved for Worker tools and native history survives finalization', async () => {
+  const prior = createDeliveryResult({ id: 'prior', sourceLane: 'capability:general', delegationId: 'previous',
+    runId: 'past', deliveryId: 'evidence', task: 'Read', result: 'First result', createdAt: '2026-09-15T00:00:00Z' });
+  const request = input('d1', [staticToolkit()], { finalize: (result, context) => {
+    assert.ok(context.messages.includes(prior));
+    const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.name === 'check');
+    assert.ok(ToolMessage.isInstance(receipt) && receipt.tool_call_id);
+    assert.notEqual(receipt.tool_call_id, prior.tool_call_id);
+    assert.ok(result.messages.some(message => ToolMessage.isInstance(message) && message.id === prior.id
+      && message.tool_call_id === prior.tool_call_id));
+    return { output: receipt.text };
+  } });
+  const execute = createCapabilityExecutor({ models: { act: new FakeToolCallingModel({ toolCalls: [
+    [{ id: prior.tool_call_id, name: 'check', args: {} }], [],
+  ] }) } });
+  const result = await executeInTestSession(execute, { ...request, history: [...withDeliveryCalls([prior]), ...request.history] });
+  assert.equal(result.delivery?.text, 'ok');
+});
 
 test('executor forwards invocation usage without reconstructing a transcript', async () => {
   const tokenUsage = { inputTokens: 30, outputTokens: 5, totalTokens: 35 };
@@ -449,6 +469,24 @@ test('executor forwards invocation usage without reconstructing a transcript', a
   const result = await execute(input(), hostContext());
   assert.deepEqual(result.tokenUsage, tokenUsage);
   assert.equal('messages' in result, false);
+});
+
+test('Worker owns framework tool errors without tagging Root or the briefing', async () => {
+  const request = input('retry', [staticToolkit()], { finalize: result => {
+    const scope = messageScope(request);
+    const selected = queryAgentMessages(result.messages).delegation(scope).select().messages;
+    assert.deepEqual(selected.map(message => message.type), ['ai', 'tool', 'ai']);
+    const [call, receipt] = selected;
+    assert.ok(AIMessage.isInstance(call) && ToolMessage.isInstance(receipt));
+    assert.equal(receipt.tool_call_id, call.tool_calls?.[0].id);
+    assert.equal(receipt.status, 'error');
+    const external = result.messages.filter(message => !getAgentMessageDelegationScope(message));
+    assert.deepEqual(external.map(message => message.id), ['user', 'briefing:retry']);
+  } });
+  const execute = createCapabilityExecutor({ models: { act: new FakeToolCallingModel({ toolCalls: [
+    [{ id: 'invalid', name: 'missing_check', args: {} }], [],
+  ] }) } });
+  await executeInTestSession(execute, request);
 });
 
 for (const modelInputModalities of [undefined, ['text', 'image', 'file'] as const]) {

@@ -10,10 +10,8 @@ export type SupervisorWork = 'plan' | 'once';
 
 export type RunSupervisorInput = {
   readonly mode: RunSupervisorMode;
-  /** Work guidance at Entry, or the source of the settled delegation at a boundary. */
+  /** Entry guidance until this run owns a plan or receives independent work. */
   readonly work: SupervisorWork;
-  /** Intent passed by Entry, distinct from the source of a return receipt. */
-  readonly entryWork?: SupervisorWork;
   /** A final reply may still consume the last receipt when Root's execution budget is exhausted. */
   readonly delegationBudgetReached?: true;
   readonly inputId: string;
@@ -21,7 +19,7 @@ export type RunSupervisorInput = {
   readonly userRequest: string;
   readonly hint?: AgentInvocationHint;
   readonly state: RunSupervisorState;
-  /** Canonical records; the adapter selects main + this run's work lane. */
+  /** Canonical records. The adapter selects the history for this invocation's phase. */
   readonly messages: readonly BaseMessage[];
   readonly catalog: CapabilityCatalog;
   readonly capabilityDisclosure: CapabilityDisclosureState;

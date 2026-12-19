@@ -35,6 +35,8 @@ function createOrchestratorGraph(config: Omit<OrchestratorConfig, 'runSupervisor
 import { captureRunUserRequest, createEntryRoutingTools, entryPlanMessage, PLAN_REQUEST_TOOL_NAME } from './entryAnswer';
 import { createContextCompactionMessage } from '../../contextCompaction';
 import {
+  ENTRY_ROUTING_LANE,
+  getAgentMessageRunId,
   isEntryRoutingMessage,
   mainConversationMessages,
   setAgentMessageMetadata,
@@ -419,7 +421,7 @@ test('Entry Answer receives normalized main conversation and excludes delegation
   assert.equal(entryMessages.includes(laneMessage), false);
 });
 
-test('Entry Answer receives an accepted delegation result as execution data, not ordinary assistant prose', async () => {
+test('Entry sees its earlier route and the corresponding execution data in chronological order', async () => {
   let entryMessages: BaseMessage[] = [];
   const scripted = entryAnswerModel('direct', (messages) => {
     entryMessages = messages;
@@ -443,18 +445,35 @@ test('Entry Answer receives an accepted delegation result as execution data, not
     createdAt: '2026-08-23T00:00:00.000Z',
   });
 
-  await graph.invoke(buildOrchestratorRunInput([
-    new HumanMessage('帮我检查仓库状态。'),
-    ...withDeliveryCalls([announce]),
-    new HumanMessage('把刚才的执行结果再说明一下。'),
-  ]), invokeConfig());
+  const request = setAgentMessageMetadata(new HumanMessage('帮我检查仓库状态。'), { runId: 'run-1' });
+  const route = (runId: string) => {
+    const meta = { runId, lane: ENTRY_ROUTING_LANE };
+    const call = { id: `route-${runId}`, name: 'delegate_once', args: { objective: request.text } };
+    return [
+      setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [call] }), meta),
+      setAgentMessageMetadata(new ToolMessage({ name: call.name, tool_call_id: call.id, content: 'OK' }), meta),
+    ];
+  };
+  const fresh = buildOrchestratorRunInput([new HumanMessage('把刚才的执行结果再说明一下。')]);
+  const summary = createContextCompactionMessage('Earlier request.', 3);
+  const output = await graph.invoke({
+    ...fresh,
+    messages: [summary, ...route('compacted'), request, ...route('run-1'),
+      ...withDeliveryCalls([announce]), ...fresh.messages],
+  }, invokeConfig());
 
-  const projected = entryMessages.find((message) => message.id === announce.id);
-  assert.ok(projected);
-  assert.equal(projected._getType(), 'tool');
-  assert.equal(projected.content, announce.content);
-  assert.equal(JSON.parse(projected.text).delivery.text, 'EXECUTED_RESULT_MARKER');
-
+  const visible = entryMessages.slice(2);
+  assert.deepEqual(visible.map(m => m._getType()), ['ai', 'human', 'ai', 'tool', 'ai', 'human']);
+  assert.equal(visible[0].text, summary.text);
+  assert.equal(visible[1].text, request.text);
+  assert.ok(AIMessage.isInstance(visible[2]) && ToolMessage.isInstance(visible[3]));
+  assert.equal(visible[2].tool_calls?.[0].name, 'delegate_once');
+  assert.equal(visible[3].tool_call_id, 'route-run-1');
+  assert.equal(visible[4].id, announce.id);
+  assert.ok(visible[4].text.includes(announce.text));
+  assert.equal(visible[5].text, fresh.messages[0].text);
+  assert.equal(output.messages.filter(isEntryRoutingMessage).length, 4);
+  assert.ok(output.messages.some(m => m.id === announce.id && ToolMessage.isInstance(m) && m.artifact));
 });
 
 function routingScript(turns: AIMessage[], entryAnswerToolOptions?: Record<string, unknown>) {
@@ -527,6 +546,56 @@ test('Entry routing accepts a tool call whose provider omitted the id', async ()
   assert.deepEqual(requests, ['截图所有页面']);
 });
 
+for (const name of ['continue', 'plan_request', 'delegate_once']) {
+  test(`Entry retains a failed ${name} pair for retry and replay outside main`, async () => {
+    // No unfinished plan for continue. The other two routes require an argument.
+    const { graph, seen, requests } = routingScript([
+      new AIMessage({ content: '', tool_calls: [{ name, id: 'attempt', args: {} }] }),
+      new AIMessage('Which document?'), new AIMessage('Understood.'),
+    ]);
+    const input = buildOrchestratorRunInput([new HumanMessage('Please check.')]);
+    const output = await graph.invoke(input, invokeConfig());
+    const [human, call, receipt, reply] = output.messages;
+    assert.deepEqual(mainConversationMessages(output.messages), [human, reply]);
+    assert.deepEqual(output.messages.filter(isEntryRoutingMessage), [call, receipt]);
+    assert.ok(AIMessage.isInstance(call) && ToolMessage.isInstance(receipt));
+    assert.equal(call.tool_calls?.[0].name, name);
+    assert.equal(receipt.tool_call_id, call.tool_calls?.[0].id);
+    assert.equal(receipt.name, name);
+    assert.equal(receipt.status, 'error');
+    assert.ok(receipt.text && receipt.id && call.id);
+    assert.equal(getAgentMessageRunId(call), input.runId);
+    assert.equal(getAgentMessageRunId(receipt), input.runId);
+    await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Never mind.')]), invokeConfig());
+    assert.equal(seen.length, 3);
+    for (const batch of seen.slice(1)) {
+      assert.deepEqual(batch.filter(isEntryRoutingMessage).map(m => m.id), [call.id, receipt.id]);
+    }
+    assert.deepEqual(requests, []);
+  });
+}
+
+test('Entry can retry several bound routes and publish only the successful handoff', async () => {
+  const objective = 'Check the fixture.';
+  const { graph, seen, requests } = routingScript([
+    new AIMessage({ content: '', tool_calls: [{ name: 'continue', id: 'same', args: {} }] }),
+    new AIMessage({ content: '', tool_calls: [{ name: 'delegate_once', id: 'same', args: {} }] }),
+    new AIMessage({ content: '', tool_calls: [{ name: 'delegate_once', id: 'same', args: { objective } }] }),
+  ]);
+  const output = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(objective)]), invokeConfig());
+  assert.deepEqual(requests, [objective]);
+  const errors = seen[2].filter(ToolMessage.isInstance);
+  assert.deepEqual(errors.map(m => m.name), ['continue', 'delegate_once']);
+  assert.ok(errors.every(m => isEntryRoutingMessage(m) && m.status === 'error'));
+  assert.equal(output.messages.length, 4);
+  const [call, receipt] = output.messages.filter(isEntryRoutingMessage);
+  assert.ok(AIMessage.isInstance(call) && ToolMessage.isInstance(receipt));
+  assert.equal(receipt.name, 'delegate_once');
+  assert.notEqual(receipt.status, 'error');
+  assert.equal(receipt.tool_call_id, call.tool_calls?.[0].id);
+  assert.equal(new Set([...errors, receipt].map(m => m.tool_call_id)).size, 3);
+});
+
 test('Entry answers an unbound call locally and hands off only the corrected streamed route', async () => {
   const objective = 'Inspect the fixture.';
   const streamed = (name: string, args: Record<string, string>) => {
@@ -581,6 +650,28 @@ test('Entry keeps an unknown call and its error out of direct replies and subseq
   await turn('Never mind.');
   assert.deepEqual(seen[2].slice(-3).map(message => message.text), ['Please check.', 'Which fixture?', 'Never mind.']);
   assert.deepEqual(requests, []);
+});
+
+test('Entry keeps a historical lookup error as data and the live correction as a distinct native pair', async () => {
+  const call = { id: 'repeated-id', name: 'delegate_capability', args: {} };
+  const attempt = () => new AIMessage({ content: '', tool_calls: [call] });
+  const oldError = new ToolMessage({
+    id: randomUUID(), name: call.name, tool_call_id: call.id, status: 'error', content: randomUUID(),
+  });
+  const { graph, seen } = routingScript([attempt(), new AIMessage('Which file?')]);
+  const output = await graph.invoke(buildOrchestratorRunInput([
+    attempt(), oldError, new HumanMessage('Please check the file.'),
+  ]), invokeConfig());
+  const previous = seen[0].find(message => message.id === oldError.id);
+  assert.ok(AIMessage.isInstance(previous) && previous.text.includes(oldError.text));
+  assert.deepEqual(previous.tool_calls, []);
+  assert.deepEqual(seen[1].slice(0, -2), seen[0]);
+  const [retry, feedback] = seen[1].slice(-2);
+  assert.ok(AIMessage.isInstance(retry) && ToolMessage.isInstance(feedback));
+  assert.equal(retry.tool_calls?.[0].name, call.name);
+  assert.equal(retry.tool_calls?.[0].id, feedback.tool_call_id);
+  assert.notEqual(feedback.tool_call_id, call.id);
+  assert.deepEqual(output.messages.filter(ToolMessage.isInstance).map(m => m.id), [oldError.id]);
 });
 
 test('Entry stops after one correction for unbound calls even when the name changes', async () => {

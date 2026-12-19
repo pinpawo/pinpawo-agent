@@ -493,15 +493,180 @@ PROMPT_EVAL_REPEATS=5 npm run eval:entry-answer
 PROMPT_EVAL_CASES=agent-entry-answer-routing.trace-pr-review-follow-up npm run eval:entry-answer
 ```
 
+## Entry and Supervisor single delegation
+
+`eval:delegate-once` follows one Chinese request through the production graph.
+The request asks for the batch code shared by two synthetic PDF references.
+The Worker returns a synthetic code. No PDFs are opened. The diagnostic measures
+routing, execution and reporting. It does not assess document comprehension or
+the quality of the rewritten objective.
+
+Run the two scripted failure paths without a model profile or network access.
+Both exercise the real graph and leave a valid next action available if the
+runtime challenges an early reply.
+
+```sh
+npm run eval:delegate-once -w @pinpawo-tests/agent-evals -- --replay
+```
+
+The first script calls an unavailable tool at Entry and then answers directly.
+The second makes a valid Once handoff, submits independent work, then claims to
+be waiting. A graph that accepts those replies scores 0/2 and exits with code 1.
+
+Omit `--replay` to use the default Host model profile for Entry and Supervisor.
+Override it with `PROMPT_EVAL_PROFILE_ID`. Each scenario runs once by default.
+
+```sh
+npm run eval:delegate-once -w @pinpawo-tests/agent-evals
+EVAL_CASES=mixed,recovery,supervisor PROMPT_EVAL_REPEATS=3 \
+  npm run eval:delegate-once -w @pinpawo-tests/agent-evals
+```
+
+| Case | Synthetic context | First Entry decision |
+| --- | --- | --- |
+| `clean` | Fresh conversation | Model |
+| `success` | Four successful prior handoffs and deliveries | Model |
+| `mixed` | Same successes plus three historical tool lookup errors | Model |
+| `long` | 23 deliveries and three lookup errors | Model |
+| `followup` | Long history plus a previous claim of submission without a delivery | Model |
+| `recovery` | Mixed history | Inject `delegate_capability`, then let the model recover |
+| `supervisor` | Mixed history | Inject a valid `delegate_once` |
+| `resubmit` | Follow-up history | Inject a valid `delegate_once` |
+| `plan-history` | Plan, continuation and independent delivery generated through the graph | Model |
+
+The JSON lines separate raw model attempts, including Entry's discarded first
+choice, from accepted routing and execution receipts for the current run.
+Version 3 scores a verified Worker delivery and a final reply containing only
+its fresh code. Execution records must agree with Root and the synthetic Worker.
+Any parked plan must be intact and unexecuted. A new plan must have no outstanding
+work. The choice of route and number of attempts are reported separately.
+Inspect `routed`, `recovered`, `dispatchAttempts`, `submittedOnly`, `executed`
+and `reported` separately. A rejected dispatch after submission is distinct
+from stopping without trying. Injected choices are excluded from natural Entry
+misses. Exit codes are 0 for a pass, 1 for a scored failure and 2 for incomplete
+coverage when a run could not be graded.
+
+The default runs the production graph (D). Use `--matrix` for a paired
+comparison of the historical messages seen by each role.
+
+```sh
+PROMPT_EVAL_REPEATS=2 npm run eval:delegate-once -w @pinpawo-tests/agent-evals -- --matrix
+```
+
+| Group | Entry history | Supervisor history |
+| --- | --- | --- |
+| A | Unprojected main | Unprojected main and current run |
+| B | Own routing and prior results as data | Same as A |
+| C | Same as A | Recent complete controls at entry, only live controls at boundary |
+| D | Same as B | Same as C |
+
+Each batch shares a task, synthetic history and Worker code across four fresh
+graphs. The history comparison restores only the selected role's prior main history in A/B/C.
+D runs without a model wrapper for history. Current tool bindings, system
+prompts, receipts and retry feedback stay intact.
+`earlyDispatch` records a delegation attempt before the first successful
+submission. `boundaryControls` lists control attempts at the post-Worker
+boundary, where Once only exposes capability details. Both can occur even
+when delivery ultimately passes. See the [comparison and message selection
+audit](delegate-once-views.md) for measurements and limitations.
+
+## Worker history and failed Entry routes
+
+`eval:message-isolation` runs a separate diagnostic with a model-driven Worker
+and a local read-only `lookup_sample` tool. All history and sample codes are
+synthetic. The current Entry decision is fixed to `delegate_once`. Each group
+gets a fresh graph, the same history and the same random codes as its peers.
+The default run uses the production views (D) for every case. Use `--matrix`
+to restore the old inputs in the comparison groups. Group letters apply only
+to this diagnostic.
+
+| Group | Earlier Worker dispatches | Failed Entry routes after a direct reply |
+| --- | --- | --- |
+| A | Native calls and receipts | Main |
+| B | Result data | Main |
+| C | Native calls and receipts | Entry only |
+| D (production) | Result data | Entry only |
+
+- `success`, `mixed`, `long` and `evidence` compare A/B. Fixed submission
+  and dispatch keep the Worker briefing identical across the pair.
+- `continue`, `delegate_once` and `plan_request` compare A/C. A scripted prior
+  turn uses the real Entry tool error and replies directly. The model chooses
+  the new Supervisor actions.
+- `combined` runs all four groups with three failed routes and a mix of
+  historical dispatches. The model chooses the new Supervisor actions.
+
+The model handles Worker lookup and Supervisor final reporting in all cases.
+The observable inputs at the model boundary must match the assigned group.
+Scoring checks a single matching execution, exactly one lookup of the right
+sample, the required codes in the Worker delivery and an exact final reply.
+In `evidence` and `combined`, one required code appears only in a historical
+dispatch receipt. Tool attempts are reported separately from strict delivery.
+The controls restore native Worker dispatches at the model boundary and
+move only the scripted failed routes back to main. Inspect `turns[].view`
+for the inputs that reached each model. Production D needs neither override.
+
+```sh
+PROMPT_EVAL_REPEATS=3 npm run eval:message-isolation -w @pinpawo-tests/agent-evals
+PROMPT_EVAL_REPEATS=3 npm run eval:message-isolation -w @pinpawo-tests/agent-evals -- --matrix
+EVAL_CASES=evidence,continue,combined npm run eval:message-isolation -w @pinpawo-tests/agent-evals
+```
+
+Exit status 1 indicates a scored failure. Status 2 means at least one trial
+could not be graded. See the [paired results](message-isolation.md).
+
+## Does the Worker need a delivery directory?
+
+`eval:worker-deliveries` scores the Worker directly. C uses the production
+prompt without a delivery directory. The eval restores the former delivery
+section for A and keeps the same directory and current delegation ID with
+shorter guidance for B. Each triplet shares synthetic
+evidence, tool responses and a briefing. Each arm gets a new checkpoint.
+The runner discards a triplet if the initial non-system messages differ or
+if an arm cannot be scored. The optional `--no-lookup` run limits the comparison
+to tasks answerable from history and removes the simulated lookup tool.
+
+```sh
+PROMPT_EVAL_REPEATS=5 npm run eval:worker-deliveries -w @pinpawo-tests/agent-evals
+PROMPT_EVAL_REPEATS=3 npm run eval:worker-deliveries -w @pinpawo-tests/agent-evals -- --no-lookup
+```
+
+Use `EVAL_CASES=reuse,long,revision` to select individual cases. Exit status 1
+means a strict score failed. Status 2 means an incomplete comparison.
+See [results, limitations and runtime review](worker-deliveries.md).
+
+## Once tool availability and budget handoff
+
+`eval:budget-handoff` uses synthetic evidence tools. The model must read a
+report and verify its actual ticket. A separate model grades the answer.
+The default run keeps natural Entry routing. The manual model-call exhaustion
+fixture tests the Worker limit independently and has no Supervisor.
+
+Use `--once` for the four graph cases. Each pair seeds the same
+`delegate_once` objective and ticket in separate graphs. The production
+Supervisor and Worker make live decisions. Each repeat includes both a fresh
+conversation and a parked inventory plan with completed and pending items.
+
+```sh
+BUDGET_HANDOFF_EVAL_REPEATS=2 BUDGET_HANDOFF_EVAL_PROFILE=deepseek-v4-flash-wasu \
+  BUDGET_HANDOFF_EVAL_JUDGE_PROFILE=deepseek-v4-flash \
+  npm run eval:budget-handoff -w @pinpawo-tests/agent-evals -- --once
+```
+
+Use distinct configured subject and judge profiles. Set
+`BUDGET_HANDOFF_EVAL_CASES` to select cases and `BUDGET_HANDOFF_EVAL_OUTPUT_DIR`
+to choose a local report directory. Each report retains the history, tool
+bindings, attempts, errors and execution sources. See the
+[comparison](once-tools-comparison.md) for scoring, the previous A/B experiment
+and results on the production runtime.
+
 ## Supervisor tool choice
 
 The boundary eval uses the configured model as Supervisor. The two work-mode
 cases offer the same five Supervisor tools and run the selected capability through
-Root with a synthetic inspection receipt. They check the source passed to
-`submit_work`, the optional `delegate_capability` briefing, the item and
-instructions that Root actually executed, and the decisions made after the receipt.
-The Once case starts with an unrelated unfinished plan. Both cases take the
-briefing from the delegation call and use an empty briefing when it is omitted.
+Root with a synthetic inspection receipt. They check the identity and scope
+of confirmed work, actual Worker delivery, the final receipt and settled state.
+Tool sequences, source selection and repeated inspections are diagnostics.
+The Once case starts with an unrelated unfinished plan that must stay parked.
 
 ```sh
 EVAL_CASES=plan-select-tools-and-review,once-with-unfinished-plan \

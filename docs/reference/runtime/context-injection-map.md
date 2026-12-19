@@ -20,12 +20,37 @@ relevant call site, so source and tests establish the current details.
 
 ### Canonical message ownership
 
-Root state holds the main messages and Supervisor work messages. Capability
+Root state holds main messages, Entry routing and Supervisor work in separate
+[message lanes](../../../packages/pet-agent/src/agent/messages/query.ts). Capability
 internal messages stay in the child graph; with a configured checkpointer, they
 use its child namespace. Root receives the paired `delegate_capability` tool result. A new delegation is a new execution;
 it does not replay a previous child's internal transcript. See
 [execution records](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts)
 and the [state and handoff design](../../design/agent-runtime/run-scoped-supervisor-session.md).
+
+### History selected for each role
+
+[Message views](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)
+use `queryAgentMessages` for ownership and apply the role's replay rules.
+Each view emits one `agent_message_selection` event per invocation, including
+invocations with more than one model turn.
+
+| Event location | Root history view |
+| --- | --- |
+| `entry_answer.history` | [Entry Answer](../../../packages/pet-agent/src/agent/orchestrator/messageViews/entryAnswer.ts) |
+| `supervisor.entry` | [Supervisor before dispatch](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEntry.ts) |
+| `supervisor.boundary` | [Supervisor at a boundary](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorBoundary.ts) |
+| `capability.input_messages` | [Capability](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts) |
+
+The [shared diagnostics](../../../packages/pet-agent/src/agent/orchestrator/messageViews/selection.ts)
+report the Root history after role filtering, execution rendering and tool
+protocol ordering. `selectedMessageIds` lists visible IDs in order. Each
+`excluded` entry gives an ID and a reason. For a dispatch rendered as data,
+`projected` links the excluded call to its visible result ID. The two ID
+counts, selected and excluded, add up to `canonicalMessageCount`.
+The event omits message bodies, temporary context, live tool-loop messages
+and the Worker's private checkpoint. The executor still receives the complete
+selected main history, including the pending dispatch used for ID reservations.
 
 ## 2. Graph shape
 
@@ -53,8 +78,17 @@ and [workdir context](workdir.md).
 
 ## 4. Node: entryAnswer
 
-Entry sees the main conversation and a projection of the saved Supervisor plan.
-It can reply directly, route a new goal through `plan_request`, or choose
+Entry selects main and its own routing lane. It replays prior routing pairs
+only while their user requests remain in main. A failed bound route followed
+by a direct answer retains the call and error in `entry_routing`. Only the
+user request and answer enter main. A successful retry publishes only the
+successful routing pair. Unbound-tool feedback stays local to the retry.
+Historical delegations appear
+as [result data](../../../packages/pet-agent/src/agent/orchestrator/messageViews/executionHistory.ts)
+without native dispatch calls or briefings. Current correction feedback
+retains its native call and response. Entry also sees a projection of the saved
+Supervisor plan. It can reply directly, request a single delegation through
+`delegate_once`, route a new goal through `plan_request`, or choose
 `continue` for an unfinished plan. When validated external system sections are
 present, it also receives a Capability routing manifest. These are invocation
 projections, not a second conversation store. See
@@ -62,14 +96,21 @@ projections, not a second conversation store. See
 
 ## 5. Node: runSupervisor
 
-Supervisor receives selected Root history, run context and the current turn. It
-can inspect Capability details, plan or adjust work, review a result, delegate
-and respond; control validation enforces the applicable state constraints.
-Capability deliveries return as paired tool results, not Announce messages.
-The actual call/result and execution record are evidence; accepting a plan item
-is a separate decision. Run context and turn messages are invocation-only
-projections around the selected history. Supervisor work is retained for its
-current run; fresh-run preparation removes earlier Supervisor work lanes. See
+Supervisor selects main and the current run's work lane. It never selects Entry
+routing. The [history view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)
+depends on the phase.
+
+- At entry, up to four recent runs can supply examples of paired, successful
+  controls alongside the native dispatches they explain. The new run starts
+  with its own queue and Capability disclosure. Earlier discovery, errors
+  and private model text are excluded.
+- At a boundary, only current-run controls are visible. Current submissions
+  and returns stay together. When continuing a plan, native evidence from
+  runs that executed adopted items stays available for progress and review.
+- Other past dispatches are rendered as result data. Stored tool calls and
+  receipts retain their original IDs and remain available to execution readers.
+
+Run context and progress are invocation-only. See
 the [Supervisor agent](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts),
 [control middleware](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlMiddleware.ts)
 and [execution records](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts).
@@ -79,11 +120,24 @@ and [execution records](../../../packages/pet-agent/src/agent/orchestrator/execu
 For each delegated call, the executor assembles a task briefing, selected Toolkit
 instructions and Capability instructions. It exposes only the tools in the
 compiled Capability and forwards the parent runtime context and cancellation.
-The selected main history must have stable message IDs. The current delegation
-briefing is appended to the child input. When the last execution in this run
-belongs to the same pending plan item, the next Worker also reads the previous
-attempt's private messages from its checkpoint. Earlier outputs provide evidence
-for the current briefing. Private messages stay in the child input. See the
+The selected main history must have stable message IDs. The Worker and Entry
+share the same rendering of earlier runs' dispatches. The model sees each
+paired result and its status as `previous_execution` data. Current-run pairs
+and the Worker's own tools keep their native protocol. The
+[continuation middleware](../../../packages/pet-agent/src/subagent/continuation.ts)
+uses the same order for budget checks and the initial model input. After the
+rendered main history come any eligible private messages from the same work
+item's checkpoint, then the current briefing once. New tool exchanges follow
+the briefing. Private messages stay in the child.
+The [Worker view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)
+uses `workerHistory(lane)` only inside the isolated work-item checkpoint and
+`delegation(scope)` for new messages. Replies, tool exchanges and attachments
+retain their original lane, run and delegation. The invocation's input ID
+snapshot separates inherited records from new writes across approval pauses.
+Toolkit state, ID checks
+and checkpoint storage retain the native input. The briefing metadata and
+execution scope carry the current delegation ID. Historical deliveries appear
+in the results without a separate directory in the system prompt. See the
 [Capability runner](../../../packages/pet-agent/src/agent/orchestrator/capabilityExecution/runner.ts)
 and [subagent construction](../../../packages/pet-agent/src/subagent/createSubagent.ts).
 
@@ -108,10 +162,13 @@ and [Supervisor state](../../../packages/pet-agent/src/agent/orchestrator/runSup
 
 ## 9. Compaction
 
-Root evaluates the watermark on a fresh run before Entry. The compaction effect
-retains recent messages and call/result records for unfinished plan items, and
-summarizes eligible older messages. This is based on current execution records,
-not Announce identifiers. Capability execution keeps its private transcript
+Root evaluates the watermark on a fresh run before Entry. The
+[retention rules](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts) keep
+recent main messages and call/result records for unfinished plan items.
+If a historical execution leaves main, the whole run's private Supervisor
+example is retired. Private lanes never enter the summary. Entry routing
+can remain available for audit after its request has been summarized.
+Capability execution keeps its private transcript
 and requests a final handoff when its context or model-call budget is reached;
 the transcript remains in its checkpoint. Every new delegation has its own
 execution context and call budget. See [subagent budget middleware](../../../packages/pet-agent/src/subagent/budgetMiddleware.ts),

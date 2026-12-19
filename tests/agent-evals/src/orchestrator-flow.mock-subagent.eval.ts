@@ -1,5 +1,8 @@
 // @ts-nocheck — eval script, types from langsmith barrel are incomplete
-import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { readCapabilityExecutionPairs, readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { delegationMessageScopesEqual, getAgentMessageDelegationId, getAgentMessageDelegationScope } from '../../../packages/pet-agent/src/agent/messages';
+import { isDelegationBriefingMessage } from '../../../packages/pet-agent/src/agent/orchestrator/delegation';
+import { xmlTextBlock } from '../../../packages/pet-agent/src/prompts/xml';
 import { readFixtureDelivery } from '../../../packages/pet-agent/src/testing/capabilityDelivery';
 import { readMessageText } from '../../../packages/pet-agent/src/utils/messages';
 import type { OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state';
@@ -17,7 +20,7 @@ import type { OrchestratorStateType } from '../../../packages/pet-agent/src/agen
 import { evaluate } from 'langsmith/evaluation';
 import { Client } from 'langsmith';
 import { createReasoningPassbackChatOpenAI } from '../../../services/host/src/agent/reasoningPassback.ts';
-import { AIMessage, HumanMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { MemorySaver } from '@langchain/langgraph';
 import { pathToFileURL } from 'node:url';
@@ -141,6 +144,7 @@ const examples = [
     outputs: {
       expected_route: 'answer', expected_mode: 'answer', expected_phase: 'after_subagent',
       expected_latest_announce_kind: 'completed', expected_delegation_count: 2,
+      expected_private_message_leak: false,
       expected_carryover_seen: false,
       reason: 'Supervisor prepares the remaining work in a new briefing after reading the first ToolMessage.',
     },
@@ -206,17 +210,40 @@ export function messageHasLaneMeta(message: unknown): boolean {
   return typeof lane === 'string' && lane.length > 0;
 }
 
+/** This mock emits one text reply per delegation. Only an earlier attempt
+ * on the same work item can contribute that private reply to a later input. */
+export function isPriorWorkerReply(message: BaseMessage, delegationId: string, executions: ReturnType<typeof readCapabilityExecutions>) {
+  const scope = getAgentMessageDelegationScope(message);
+  const index = executions.findIndex(({ execution }) => execution.delegationId === delegationId);
+  if (!scope || !AIMessage.isInstance(message) || index < 1) return false;
+  const current = executions[index].execution;
+  return executions.slice(0, index).some(({ execution, result }) =>
+    execution.workItemId === current.workItemId && execution.capability === current.capability
+    && result.delivery?.text === message.text && delegationMessageScopesEqual(result.delivery.scope, scope));
+}
+
+/** Only count exact, successfully delivered results from the preceding Root run. */
+export function matchPriorWorkerDelivery(history: readonly BaseMessage[]) {
+  const expected = new Map<string, string>();
+  for (const { record, resultMessage } of readCapabilityExecutionPairs(history)) {
+    if (record.kind !== 'executed' || record.result.status !== 'returned' || !record.result.delivery || !resultMessage.id) continue;
+    expected.set(resultMessage.id, xmlTextBlock('previous_execution', resultMessage.text, ' role="data" status="success"'));
+  }
+  return (message: BaseMessage) => AIMessage.isInstance(message) && !message.tool_calls?.length
+    && !!message.id && expected.get(message.id) === message.text;
+}
+
 /**
  * Deterministic subagent model that snapshots every input it receives, so the
  * eval can assert which canonical messages the query fed into each delegation.
  * Subclasses BaseChatModel directly (not FakeListChatModel) because the fake's
  * _streamResponseChunks would bypass _generate on streamed runs.
  *
- * Snapshot model inputs to distinguish prior ToolMessage evidence from replayed
- * child AI messages.
+ * Distinguish projected delivery evidence from replayed child AI messages.
  */
 class ProbeSubagentModel extends BaseChatModel {
   invocationStats = [];
+  isPriorDelivery: (message: BaseMessage) => boolean = () => false;
   respond;
 
   constructor(respond) {
@@ -234,13 +261,13 @@ class ProbeSubagentModel extends BaseChatModel {
 
   async _generate(messages) {
     const nonSystem = messages.filter((message) => message?._getType?.() !== 'system');
+    const briefing = nonSystem.find(isDelegationBriefingMessage);
     this.invocationStats.push({
-      sawLaneMeta: nonSystem.some(messageHasLaneMeta),
-      deliveryIds: nonSystem.flatMap(message => {
-        const delivery = readFixtureDelivery(message);
-        return delivery ? [delivery.deliveryId] : [];
-      }),
-      nonSystemTexts: nonSystem.filter((message) => AIMessage.isInstance(message)).map((message) =>
+      delegationId: briefing && getAgentMessageDelegationId(briefing),
+      privateMessages: nonSystem.filter(messageHasLaneMeta),
+      priorDeliverySeen: nonSystem.some(this.isPriorDelivery),
+      untaggedReplies: nonSystem.filter(message => AIMessage.isInstance(message)
+        && !messageHasLaneMeta(message) && !this.isPriorDelivery(message)).map((message) =>
         readMessageText(message)),
     });
     const message = this.respond(messages, this.invocationStats.length);
@@ -435,16 +462,14 @@ export async function target(
     if (!stopped.values.runSupervisorState.plan.some(item => item.status === 'pending')) {
       throw new Error('The continuation fixture requires an unfinished plan.');
     }
-    const previousDeliveryIds = readCapabilityExecutions(result.messages ?? [])
-      .flatMap(({ result }) => result.delivery ? [result.delivery.id] : []);
+    subagentModel.isPriorDelivery = matchPriorWorkerDelivery(result.messages);
     const priorInvocations = subagentModel.invocationStats.length;
     result = await compiled.invoke(buildOrchestratorRunInput([new HumanMessage(followUpMessage)]), invocationConfig);
     followUp = {
       previousIterations: stopped.values.runIterationCount,
       freshRun: result.runId !== previousRunId,
       planPreserved: previousPlanIds.every(id => result.runSupervisorState.plan.some(item => item.id === id)),
-      priorDeliverySeen: subagentModel.invocationStats.slice(priorInvocations)
-        .some(stat => stat.deliveryIds.some(id => previousDeliveryIds.includes(id))),
+      priorDeliverySeen: subagentModel.invocationStats.slice(priorInvocations).some(stat => stat.priorDeliverySeen),
     };
   }
   return extractResult(result, inputs, subagentModel, followUp);
@@ -477,19 +502,17 @@ function extractResult(
   );
   const latestObservedDelegation = observedRunDelegations.at(-1);
 
-  // Lane-scoping probes over invocation-time snapshots (see ProbeSubagentModel):
-  // - private_message_leak: a previous task's reply text showed up in a later
-  //   delegation's input (delegationId scoping broken).
-  // - carryover_seen: some invocation received lane-tagged messages, i.e. a
-  //   replay of an earlier child transcript occurred.
+  // Count replay independently of whether it belongs to this work item.
+  // Keep the text probe for private replies that unexpectedly lost their scope.
+  const executions = readCapabilityExecutions(messages);
   const invocationStats = subagentModel.invocationStats;
   const firstTaskMarker = Array.isArray(inputs.subagent_responses) && typeof inputs.subagent_responses[0] === 'string'
     ? inputs.subagent_responses[0]
     : null;
-  const privateMessageLeak = firstTaskMarker
-    ? invocationStats.some((stat) => stat.nonSystemTexts.some((text) => text.includes(firstTaskMarker)))
-    : null;
-  const carryoverSeen = invocationStats.some((stat) => stat.sawLaneMeta);
+  const privateMessageLeak = invocationStats.some(stat =>
+    stat.privateMessages.some(message => !isPriorWorkerReply(message, stat.delegationId, executions))
+    || (firstTaskMarker && stat.untaggedReplies.some(text => text.includes(firstTaskMarker))));
+  const carryoverSeen = invocationStats.some(stat => stat.privateMessages.length > 0);
 
   return {
     route: finalRoute,
@@ -498,7 +521,7 @@ function extractResult(
       ? 'after_subagent'
       : 'initial_request',
     reply: lastMsg ? readMessageText(lastMsg) : '',
-    delegation_count: readCapabilityExecutions(result.messages ?? []).length,
+    delegation_count: executions.length,
     delegation_statuses: runDelegationSummaries.map((item) => item.status),
     latest_announce_kind: latestObservedDelegation?.status
       ?? (activeDelegation?.status === 'awaiting_decision' ? 'progress' : null),

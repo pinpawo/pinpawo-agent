@@ -4,9 +4,9 @@ import type { AgentMessageSelectionDiagnostics } from './query';
 
 export const AGENT_MESSAGE_SELECTION_EVENT = 'agent_message_selection';
 
-export function observeAgentMessageSelection(
+export function observeAgentMessageSelection<Reason extends string>(
   location: string,
-  diagnostics: AgentMessageSelectionDiagnostics,
+  diagnostics: AgentMessageSelectionDiagnostics<Reason>,
   runnableConfig?: RunnableConfig,
 ) {
   if (!runnableConfig) return;

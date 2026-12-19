@@ -1,8 +1,9 @@
 import type { BaseMessage } from '@langchain/core/messages';
-import { Command } from '@langchain/langgraph';
+import { Command, MessagesValue, ReducedValue, StateSchema } from '@langchain/langgraph';
 import { createMiddleware } from 'langchain';
 import { z } from 'zod';
-import { getAgentMessageMetadata } from '../agent/messages/metadata';
+import { getAgentMessageDelegationScope, setAgentMessageDelegationScope, type DelegationMessageScope } from '../agent/messages';
+import { selectWorkerMessages } from '../agent/orchestrator/messageViews';
 import { createToolProtocolMiddleware } from '../agent/orchestrator/modelInvocation';
 import type { SubagentRunInput } from '../types/subagent';
 import { readMessageToolCallIds } from '../utils/messages';
@@ -11,11 +12,37 @@ const delegationInputSchema = z.object({
   workerInvocation: z.object({
     delegationId: z.string(),
     inputIds: z.array(z.string()),
-    publicIds: z.array(z.string()),
     includePriorWorkerMessages: z.boolean(),
     priorDeliverableUris: z.array(z.string()),
   }).optional(),
 });
+
+// Use the native merge for chunks, replacements and removals. Stamp new child
+// writes here so tool errors, attachments and interrupted reviews share one rule.
+function workerMessages(scope: DelegationMessageScope, inputs: readonly BaseMessage[]) {
+  // Only this invocation's Root input and briefing enter from outside the
+  // Worker. They replace any older record with the same ID without its owner.
+  const injectedIds = new Set(inputs.map(message => message.id));
+  return new ReducedValue(MessagesValue.valueSchema, {
+    inputSchema: MessagesValue.inputSchema,
+    jsonSchemaExtra: MessagesValue.jsonSchemaExtra,
+    reducer(previous, update) {
+      const merged = MessagesValue.reducer(previous, update);
+      const original = new Map(previous.map(message => [message.id, message]));
+      for (const [index, message] of merged.entries()) {
+        const prior = original.get(message.id);
+        if (prior === message || injectedIds.has(message.id)) continue;
+        // A replacement within the checkpoint keeps the original owner.
+        const owner = prior ? getAgentMessageDelegationScope(prior) : scope;
+        if (!owner) continue;
+        // Keep the provider/tool's original instance free of checkpoint metadata.
+        const copy: BaseMessage = Object.assign(Object.create(Object.getPrototypeOf(message)), message);
+        merged[index] = setAgentMessageDelegationScope(copy, owner);
+      }
+      return merged;
+    },
+  });
+}
 
 export function readSubagentMessages(state: unknown): BaseMessage[] | null {
   if (typeof state === 'object' && state !== null && 'messages' in state && Array.isArray(state.messages)) {
@@ -32,11 +59,12 @@ export function createDelegationContinuation(
   const { continuation, messages } = input;
   if (!continuation) return;
 
-  const currentPublicIds = [...inputMessageIds];
-  const briefing = messages.at(-1);
-  const publicMessages = messages.slice(0, -1);
+  // Only the model and its context budget use the rendered Root view.
+  // The checkpoint and collision checks still own every original call ID.
+  const { modelHistory, briefing, scope } = continuation;
+  const modelInputWith = (evidence: BaseMessage[]) => [...modelHistory, ...evidence, briefing];
   const inheritedCallIds: string[] = [];
-  const publicCallIds = new Set(messages.flatMap(readMessageToolCallIds));
+  const rootCallIds = new Set(messages.flatMap(readMessageToolCallIds));
   // The Agent owns their real schemas and reducers. The hook needs only a read view
   // for the current deliverable baseline.
   const readStateSchema = delegationInputSchema.extend(Object.fromEntries(
@@ -52,48 +80,30 @@ export function createDelegationContinuation(
     wrapModelCall: async (request, handler) => {
       const previous = readInvocation(request.state);
       const allMessages = request.state.messages;
-      let invocation: NonNullable<typeof previous>;
-      if (previous?.delegationId === continuation.delegationId) {
-        invocation = previous;
-      } else {
-        const publicIds = new Set([...currentPublicIds, ...(previous?.publicIds ?? [])]);
-        const priorEvidence = allMessages.filter(message => !publicIds.has(message.id!)
-          && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget');
-        const hasCallIdCollision = priorEvidence.some(message =>
-          readMessageToolCallIds(message).some(id => publicCallIds.has(id)));
-        invocation = {
-          delegationId: continuation.delegationId,
-          inputIds: allMessages.flatMap(message => message.id ? [message.id] : []),
-          publicIds: [...publicIds],
-          includePriorWorkerMessages: !hasCallIdCollision && fitsModelInput([...messages, ...priorEvidence]),
-          priorDeliverableUris: previous ? continuation.readDeliverableUris(request.state) : [],
-        };
-      }
-
-      for (const id of invocation.inputIds) inputMessageIds.add(id);
-      const publicIds = new Set(invocation.publicIds);
-      const isPrivate = (message: BaseMessage) => !publicIds.has(message.id!);
+      const resumed = previous?.delegationId === scope.delegationId ? previous : undefined;
+      const inputIds = resumed?.inputIds ?? allMessages.flatMap(message => message.id ? [message.id] : []);
+      for (const id of inputIds) inputMessageIds.add(id);
       const inherited = allMessages.filter(message => inputMessageIds.has(message.id!));
       inheritedCallIds.splice(0, inheritedCallIds.length, ...inherited.flatMap(readMessageToolCallIds));
-      const priorEvidence = invocation.includePriorWorkerMessages ? inherited.filter(message => isPrivate(message)
-        && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget') : [];
-      // Keep the current Root call/result pairs in canonical order at the model boundary.
-      const response = await handler({
-        ...request,
-        messages: [
-          ...publicMessages,
-          ...priorEvidence,
-          ...(briefing ? [briefing] : []),
-          ...request.messages.filter(message => isPrivate(message) && !inputMessageIds.has(message.id!)),
-        ],
-      });
+      const added = request.messages.filter(message => !inputMessageIds.has(message.id!));
+      const { priorEvidence, current } = selectWorkerMessages(inherited, added, scope);
+      const invocation = resumed ?? {
+        delegationId: scope.delegationId,
+        inputIds,
+        includePriorWorkerMessages: !priorEvidence.some(message =>
+          readMessageToolCallIds(message).some(id => rootCallIds.has(id))) && fitsModelInput(modelInputWith(priorEvidence)),
+        priorDeliverableUris: previous ? continuation.readDeliverableUris(request.state) : [],
+      };
+      const evidence = invocation.includePriorWorkerMessages ? priorEvidence : [];
+      const response = await handler({ ...request, messages: modelInputWith(evidence).concat(current) });
       // LangChain commits the model response and this update together, before
       // running any tool or pausing for its approval.
-      return invocation === previous ? response : new Command({ update: { workerInvocation: invocation } });
+      return resumed ? response : new Command({ update: { workerInvocation: invocation } });
     },
   });
 
   return {
+    stateSchema: new StateSchema({ ...input.stateSchema?.fields, messages: workerMessages(scope, messages) }),
     modelInput,
     toolProtocol: createToolProtocolMiddleware({ reservedToolCallIds: inheritedCallIds }),
     settle(state: unknown) {

@@ -1,16 +1,20 @@
-import { z } from 'zod';
 import { ToolMessage } from '@langchain/core/messages';
 import { tool, type StructuredToolInterface, type ToolRuntime } from '@langchain/core/tools';
 import { Command } from '@langchain/langgraph';
+import { DELEGATE_CAPABILITY_TOOL_NAME } from '../../executionMessages';
 import { SupervisorDecisionError, workItemId, type SupervisorControlContext } from '../controlContext';
-import { submitWorkSchema, workItemInputSchema, type SubmitWorkArgs } from '../protocol';
+import { submitWorkSchema, type SubmitWorkArgs, type WorkItem } from '../protocol';
 import { currentSupervisorTask, type RunSupervisorState, type SupervisorAgentState } from '../state';
 
-export function createSubmitWorkTool(context: SupervisorControlContext, independentOnly = false): StructuredToolInterface {
-  const schema = independentOnly ? workItemInputSchema.extend({ source: z.literal('independent') }) : submitWorkSchema;
+export function createSubmitWorkTool(context: SupervisorControlContext): StructuredToolInterface {
   return tool((args: SubmitWorkArgs, runtime: ToolRuntime<SupervisorAgentState>) => {
-    const confirmation = (payload: unknown) => new ToolMessage({
-      name: 'submit_work', tool_call_id: runtime.toolCallId, content: JSON.stringify(payload),
+    const confirmation = (payload: WorkItem | { plan: RunSupervisorState }) => new ToolMessage({
+      name: 'submit_work', tool_call_id: runtime.toolCallId, artifact: payload,
+      content: JSON.stringify({
+        ...payload,
+        executionStatus: 'not_started',
+        guidance: `Work submitted only. Execution will not start until you call ${DELEGATE_CAPABILITY_TOOL_NAME}.`,
+      }),
     });
     if (args.source === 'plan') {
       const plan = submitWorkPlan(context, args, runtime.toolCallId, runtime.state.runSupervisorState);
@@ -23,9 +27,8 @@ export function createSubmitWorkTool(context: SupervisorControlContext, independ
     const work = { id: workItemId(context.runId, runtime.toolCallId), capability, objective };
     return new Command({ update: { independentWork: work, messages: [confirmation(work)] } });
   }, {
-    name: 'submit_work', schema, verboseParsingErrors: true,
-    description: independentOnly ? 'Select one Capability and submit the independent work requested this turn.'
-      : 'Create a new ordered plan or a single independent work item.',
+    name: 'submit_work', schema: submitWorkSchema, verboseParsingErrors: true,
+    description: 'Create a new ordered plan or a single independent work item.',
   });
 }
 

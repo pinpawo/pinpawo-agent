@@ -17,6 +17,7 @@ type OrchestratorFlowMockSubagentExpected = {
   expected_latest_announce_kind?: 'progress' | 'completed' | null;
   expected_latest_announce_lane?: string | null;
   expected_delegation_count?: number;
+  expected_private_message_leak?: boolean;
   expected_carryover_seen?: boolean;
   expected_follow_up_run_count?: number;
   expected_follow_up_previous_iterations?: number;
@@ -122,6 +123,7 @@ const cases: AgentEvalCase<
       expected_phase: 'after_subagent',
       expected_latest_announce_kind: 'completed',
       expected_delegation_count: 2,
+      expected_private_message_leak: false,
       expected_carryover_seen: false,
       reason: 'Supervisor reads the first ToolMessage and prepares a new invocation for remaining work, without replaying private child messages.',
     },
@@ -153,13 +155,14 @@ const cases: AgentEvalCase<
       expected_latest_announce_kind: 'completed',
       expected_latest_announce_lane: 'capability:explore',
       expected_delegation_count: ORCHESTRATOR_MAX_ITERATIONS + 1,
-      expected_carryover_seen: false,
+      expected_private_message_leak: false,
+      expected_carryover_seen: true,
       expected_follow_up_run_count: 1,
       expected_follow_up_previous_iterations: ORCHESTRATOR_MAX_ITERATIONS,
       expected_follow_up_fresh_run: true,
       expected_follow_up_plan_preserved: true,
       expected_follow_up_prior_delivery_seen: true,
-      reason: 'Root budget stops normally; an explicit new chat enters Entry, continues the plan and reuses prior ToolMessage evidence in a fresh invocation.',
+      reason: 'An explicit follow-up continues the same work item with its private replies and the previous public delivery.',
     },
     metadata: {
       difficulty: 'hard',

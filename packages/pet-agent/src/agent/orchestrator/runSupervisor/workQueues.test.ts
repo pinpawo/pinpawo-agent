@@ -18,7 +18,6 @@ import { createOrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput } from '../state';
 import { createRunSupervisorAgent } from './agent';
 import { workItemId } from './controlContext';
-import type { RunSupervisorRunner } from './runner';
 import type { RunSupervisorState } from './state';
 import { readCapabilityCall } from './testingExecution';
 
@@ -80,12 +79,6 @@ function expectedDelegation(id: string, briefing: string) {
   return { item: { id, ...work }, briefing };
 }
 
-function enterOnce(supervisor: Model): RunSupervisorRunner {
-  const runner = createRunSupervisorAgent({ model: supervisor });
-  return { invoke: (input, config) => runner.invoke(input.work === 'once' ? input
-    : { ...input, work: 'once', mode: 'entry' }, config) };
-}
-
 for (const hint of ['plan', 'once'] as const) test(`The ${hint} hint allows a reply after preparing independent work without adopting the saved plan`, async () => {
   const registry = compileAgentRegistry({
     toolkits: [],
@@ -99,11 +92,10 @@ for (const hint of ['plan', 'once'] as const) test(`The ${hint} hint allows a re
   const graph = createOrchestratorGraph({
     models: { act: supervisor, answer: new Model([]), subagent: executor },
     checkpoint: new MemorySaver(),
-    runSupervisorRunner: hint === 'once' ? enterOnce(supervisor) : undefined,
   });
   const options = { configurable: { thread_id: `once-prepare-only-${hint}`, registry } };
   await graph.updateState(options, { ...buildOrchestratorRunInput([new HumanMessage(request)]),
-    runUserRequest: request, runSupervisorState: structuredClone(oldPlan) }, 'delegationBoundary');
+    runUserRequest: request, runEntryWork: hint, runSupervisorState: structuredClone(oldPlan) }, 'delegationBoundary');
   const output = await graph.invoke(null, options);
 
   const history = queryAgentMessages(output.messages);
@@ -311,6 +303,49 @@ for (const { outcome, reply } of [
   assert.equal(output.messages.at(-1)?.text, reply);
 });
 
+test('Once can revise its new plan and resume it after an independent check without mixing evidence', async () => {
+  const revision = { ...work, objective: 'Verify the corrected finding.' };
+  const supervisor = new Model([
+    call('submit_work', { source: 'plan', tasks: [work] }, 'plan'),
+    call('delegate_capability', {}, 'initial'),
+    call('adjust_plan', { tasks: [revision], currentTask: 'replace', reason: 'The finding changed.' }, 'revise'),
+    call('submit_work', { source: 'independent', ...revision }, 'independent'),
+    call('delegate_capability', {}, 'check'),
+    call('review_current', { completed: true, reason: 'The independent check returned.' }, 'premature'),
+    call('delegate_capability', {}, 'recheck'),
+    call('review_current', { completed: true, reason: 'The revised item returned.' }, 'accept'),
+    new AIMessage('Verified.'),
+  ]);
+  const runner = createRunSupervisorAgent({ model: supervisor });
+  const turns: string[] = [];
+  const graph = createOrchestratorGraph({
+    models: {
+      act: supervisor, answer: new Model([call('delegate_once', { objective: request }, 'route')]),
+      subagent: new Model([new AIMessage('Correction needed.'), new AIMessage('Independent check.'), new AIMessage('Verified.')]),
+    },
+    checkpoint: new MemorySaver(),
+    runSupervisorRunner: { invoke(input, config) {
+      turns.push(`${input.mode}/${input.work}`);
+      return runner.invoke(input, config);
+    } },
+  });
+  const output = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(request)]), {
+    configurable: { thread_id: 'once-plan-resume', registry: verificationRegistry },
+  });
+  assert.equal(output.runEntryWork, 'once');
+  assert.deepEqual(turns, ['entry/once', 'boundary/plan', 'boundary/plan', 'boundary/plan']);
+  assert.deepEqual(output.messages.filter(ToolMessage.isInstance).filter(message => message.status === 'error')
+    .map(message => message.tool_call_id), ['premature']);
+  const initial = workItemId(output.runId, 'plan');
+  const revised = workItemId(output.runId, 'revise');
+  assert.deepEqual(readCapabilityExecutions(output.messages).map(({ source, execution }) => [source, execution.workItemId]), [
+    ['plan', initial], ['independent', workItemId(output.runId, 'independent')], ['plan', revised],
+  ]);
+  assert.deepEqual(output.runSupervisorState, { runId: output.runId, goal: request, plan: [
+    { ...work, id: initial, status: 'superseded' }, { ...revision, id: revised, status: 'completed' },
+  ] });
+});
+
 test('accepting and revising a plan keeps the separately submitted work with the same capability and objective', async () => {
   const first = { capability: work.capability, objective: 'Validate the source records.' };
   const remaining = { capability: work.capability, objective: work.objective };
@@ -425,16 +460,13 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   const config = {
     models: { act: supervisor, answer: entry, subagent: executor },
     checkpoint: new MemorySaver(),
-    runSupervisorRunner: enterOnce(supervisor),
   };
   const graph = createOrchestratorGraph(config);
   const opts = { configurable: { thread_id: `once-${decision}`, registry, onDelegationComplete: () => { boundaries++; },
     reviewCapabilities: { humanReview: true, sessionAuthorization: false },
     globalReviewPolicy: { mode: 'require_authorization' } } };
-  // Exercise the real Root graph and production Supervisor node without
-  // registering an Entry Once tool, which belongs to the next PR.
   const seed = await graph.updateState(opts, { ...input,
-    runIterationCount: ORCHESTRATOR_MAX_ITERATIONS - 1,
+    runEntryWork: 'once', runIterationCount: ORCHESTRATOR_MAX_ITERATIONS - 1,
     runUserRequest: request, runSupervisorState: structuredClone(oldPlan) }, 'delegationBoundary');
   await graph.invoke(null, { ...opts, configurable: { ...opts.configurable, ...seed.configurable } });
   const paused = await graph.getState(opts);
@@ -462,7 +494,15 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
     const receipt = beforeDispatch.find(message => ToolMessage.isInstance(message) && message.tool_call_id === callId);
     assert.ok(ToolMessage.isInstance(receipt));
     assert.notEqual(receipt.status, 'error');
-    assert.deepEqual(JSON.parse(receipt.text), { id: workItemId(paused.values.runId, callId), ...submitted });
+    const { executionStatus, guidance, ...item } = JSON.parse(receipt.text);
+    assert.equal(executionStatus, 'not_started');
+    assert.ok(typeof guidance === 'string' && guidance.trim());
+    assert.deepEqual(item, { id: workItemId(paused.values.runId, callId), ...submitted });
+    const saved = pausedHistory.supervisor(paused.values.runId).select().messages
+      .find(m => ToolMessage.isInstance(m) && m.tool_call_id === callId);
+    assert.ok(ToolMessage.isInstance(saved));
+    assert.deepEqual(JSON.parse(saved.text), item);
+    assert.equal(saved.artifact, undefined);
   }
   const invalidCalls = beforeDispatch.filter((message): message is ToolMessage => ToolMessage.isInstance(message) && message.status === 'error');
   assert.deepEqual(invalidCalls.map(message => message.tool_call_id),
@@ -577,12 +617,11 @@ for (const resume of ['missing-delivery', 'capability-unavailable'] as const) te
   const graph = createOrchestratorGraph({
     models: { act: supervisor, answer: new Model([]), subagent: executor },
     checkpoint: new MemorySaver(),
-    runSupervisorRunner: enterOnce(supervisor),
   });
   let boundaries = 0;
   const options = { configurable: { thread_id: resume, registry, onDelegationComplete: () => { boundaries++; } } };
   await graph.updateState(options, { ...input,
-    runUserRequest: request, runSupervisorState: structuredClone(oldPlan) }, 'delegationBoundary');
+    runUserRequest: request, runEntryWork: 'once', runSupervisorState: structuredClone(oldPlan) }, 'delegationBoundary');
   await graph.invoke(null, { ...options, interruptBefore: ['capability'] });
   const dispatched = await graph.getState(options);
   assert.deepEqual(dispatched.values.runSupervisorState, oldPlan);

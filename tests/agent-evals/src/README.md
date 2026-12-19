@@ -686,21 +686,23 @@ scores. See the [comparison and limitations](work-queue.md).
 
 ## WorkQueue on the Root graph
 
-`eval:queue-root` compares the production Supervisor with an eval-only
-WorkQueue adapter. The batch experiment compares whole-batch rejection
-and sequential dispatch. A follow-up varies the resolved Entry objective.
-All three comparisons use a live Supervisor and synthetic user requests,
-Entry decisions and issuing desks.
+`eval:queue-root` compares the production Supervisor with one current
+checklist on a real Root graph. The separate batch experiment compares
+whole-batch rejection with serial dispatch. Entry decisions are scripted.
+DeepSeek Flash controls the Supervisor and summarizes history when triggered.
+Synthetic tools issue fresh receipts. Outcomes use actual effects and the
+requested identifiers. Keeping or dropping unrelated old items carries no score.
 
 ```sh
 npm run eval:queue-root -w @pinpawo-tests/agent-evals -- --list
 PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash-wasu PROMPT_EVAL_REPEATS=3 \
   npm run eval:queue-root -w @pinpawo-tests/agent-evals
-EVAL_CASES=parallel,mixed,batchParked npm run eval:queue-root -w @pinpawo-tests/agent-evals
+EVAL_CASES=linked,onceExpand,compressed npm run eval:queue-root -w @pinpawo-tests/agent-evals
+EVAL_CASES=parallel,mixed npm run eval:queue-root -w @pinpawo-tests/agent-evals
 ```
 
-The default profile is `deepseek-v4-flash-wasu`. Set `QUEUE_ROOT_OUTPUT_DIR`
-to choose a local report directory. Each pair updates `report.json`.
+Set `QUEUE_ROOT_OUTPUT_DIR` to choose a local report directory. Each pair
+updates `report.json`, including synthetic model inputs for diagnosis.
 Exit 1 indicates a failed outcome check. Exit 2 indicates an incomplete
 pair, excluded from both arms' scores. See the [cases, results and
 checkpoint limitations](queue-root.md).

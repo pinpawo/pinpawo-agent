@@ -7,7 +7,10 @@ Only human review is a resumable Runtime interrupt. The graph checkpoints a
 and the Host projects `{ interruptId, payload: { kind: 'human_review', interactions } }`.
 The public projection contains presentation and response choices, never internal
 review decisions or authorization effects. `interrupt.resume` names the pending
-interrupt and passes its explicit response to the original checkpoint.
+form. Its ID identifies one native interrupt or the full set waiting together.
+When several Workers wait, the Runtime orders their native addresses and
+namespaces their review IDs so identical provider call IDs stay distinct.
+Only the Runtime needs this mapping.
 
 Approval resumes the reviewed tool action under its authorization rules.
 A valid respond choice supplies new guidance to the reviewed child. Invalid
@@ -25,25 +28,38 @@ if execution fails before LangGraph consumes the checkpoint. This does not
 rewrite the checkpoint, automatically retry the answer, or promise recovery
 across a Host restart.
 
-Rejection or cancellation stops the reviewed action and ends the round after
-any independent branches settle. Rejection retains its paired cancellation tool results, while
-cancellation removes the unexecuted proposed action. A runtime-written final AI
-message explains that the action was not executed. The child returns an ordinary
-terminal result with its review decision. That child skips Capability finalize.
-Other branches retain their own approval decisions and results. Each pending
-interrupt can be addressed independently. The Host presents one at a time.
-The Root graph matches tasks in the public LangGraph state snapshot to
-paired receipts by run and task ID. It omits a stale interrupt from the
-current view only when that task has a receipt. On return, Root reports the
-declined operation and any other deliveries, then ends without another
-Supervisor call. Goal, plan and prior completed evidence
-remain factual. A later explicit ordinary input enters Entry, which may choose
-continue and let Supervisor reassess the plan in a fresh run.
+## One submission per form
 
-No task pause signal, paused result, pauseGate, interrupt input policy map, TUI
-pause mode, empty-input resume, or held Capability execution remains. Ordinary
-questions and iteration limits end normally. Aborting execution creates no
-synthetic interrupt; an already-pending human review remains pending.
+The [Runtime](../../../packages/pet-agent/src/agent/orchestrator/interrupt/readPendingInterrupt.ts)
+validates the entire ordered form. All approvals resume the waiting Workers
+in one LangGraph `Command` keyed by native interrupt ID. A rejection can end
+the submission early. The rejecting Worker records the refusal, and the
+other pending Workers receive cancellation. None of the pending actions run
+or receive authorization, including earlier approvals on the form. A response
+with new guidance is routed to its Worker and skips the other pending actions.
+Previously completed work remains available.
+
+On rejection, Root reports the skipped operations and any deliveries that
+already exist, then ends the round. A later legitimate request can raise a new
+form. Root matches completed tasks to paired receipts by run and task ID so a
+settled sibling does not reappear on that form.
+
+## Stopping a turn
+
+When the user stops the active run, Host waits for its stream to exit.
+Cancelling a pending form also stops the turn. Both use
+[`endRun`](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)
+without resuming any delegation. One graph state update incorporates completed
+branch writes, clears the outstanding handoff and removes any unpaired
+Supervisor delegation at the end of the history. No approval, tool result or
+assistant answer is invented. Host reports `run.interrupted`.
+
+A later message enters Entry as a new run. Supervisor can use the current
+checklist and actual deliveries, change the work, or delegate again. The same
+work item can retain its [private Worker history](../../../packages/pet-agent/src/subagent/continuation.ts)
+within the existing scope. An external write that has no recorded receipt
+can still be repeated. Disconnection or shutdown alone does not express a
+user decision and may leave a genuine review pending.
 
 The Channel queue waits only for genuine pending human review. Review decline
 settles as completed and releases the queue. Channel stores historical review

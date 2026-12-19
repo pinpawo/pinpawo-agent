@@ -334,10 +334,8 @@ export class ServerChatHandler {
     let turnAttempted = false;
     let interruptedFinalized = false;
     let turnSetup: ReturnType<ServerTuiSessionService['buildChatSetup']> | undefined;
-    /**
-     * Cancellation creates no interrupt. Preserve only a native review
-     * that was already pending when the interruption arrived.
-     */
+    // An explicit stop ends the turn. Shutdown or a lost connection may
+    // leave a genuine review waiting for the person to return.
     const settleInterrupted = async (): Promise<HostTurnOutcome> => {
       // A settlement that fails leaves the thread in an unknown state, so it
       // takes the failure path rather than being reported as a clean
@@ -345,7 +343,13 @@ export class ServerChatHandler {
       const setup = turnSetup ?? this.tuiSessions.buildChatSetup(deps, await this.loadContext(deps.petId), threadId);
       let settled: PendingInterrupt | null;
       try {
-        settled = await this.graphService.settleAbortedRun(setup);
+        if (inflight.stopRequested && turnAttempted) {
+          const plan = await this.graphService.endRun(setup);
+          if (plan && !invocation.isSuperseded()) this.publishRuntimeEvent(peer, { type: 'plan.updated', requestId, plan });
+          settled = null;
+        } else {
+          settled = await this.graphService.settleAbortedRun(setup);
+        }
       } catch (error) {
         console.error('[chat-host] failed to confirm a cancelled run:', error);
         const failure = await reportFailure(error, runStarted && !invocation.isSuperseded());
@@ -509,6 +513,9 @@ export class ServerChatHandler {
             }
           : {}),
       });
+      if (result.status === 'interrupted' || inflight.stopRequested) {
+        return await settleCancellation();
+      }
       if (result.status === 'waiting') {
         if (wasSubmitted(result.pendingInterrupt.interruptId)) {
           return await reportFailure(
@@ -525,9 +532,6 @@ export class ServerChatHandler {
         console.log(`[chat-host] interrupt.requested requestId=${requestId}`);
         this.inflightRequests.clear(peer, inflight);
         return { outcome: 'waiting', pendingInterrupt: projectPendingInterrupt(result.pendingInterrupt) };
-      }
-      if (result.status === 'interrupted') {
-        return await settleCancellation();
       }
       this.inflightRequests.finish(peer, inflight, 'completed');
       this.inflightRequests.clear(peer, inflight);

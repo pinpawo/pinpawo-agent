@@ -5,7 +5,7 @@ import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { Command, MemorySaver } from '@langchain/langgraph';
 import { getAgentMessageRunId } from '../../../packages/pet-agent/src/agent/messages';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import { readPendingInterrupt } from '../../../packages/pet-agent/src/agent/orchestrator/interrupt';
+import { buildReviewResume, readPendingInterrupt } from '../../../packages/pet-agent/src/agent/orchestrator/interrupt';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { gradeTurn, trialCase } from './parallel-cases';
@@ -19,13 +19,6 @@ type Review = { id: string; desk: Desk; at: number; decision: 'approve' | 'rejec
 export function overlap(spans: { start: number; end: number; delegationId?: string }[]) {
   return spans.some((a, i) => spans.slice(i + 1).some(b =>
     a.delegationId !== b.delegationId && Math.max(a.start, b.start) < Math.min(a.end, b.end)));
-}
-
-// An aborted sibling can already have a durable result without a completed
-// graph step. Look for the real receipt, not a timer or an inferred delivery.
-export function hasSavedReceipt(writes: ReadonlyArray<readonly [string, string, unknown]> = []) {
-  return writes.some(([, key, value]) => key === 'messages' && (Array.isArray(value) ? value : [value]).some(m =>
-    ToolMessage.isInstance(m) && m.name === 'delegate_capability' && m.artifact?.kind === 'executed'));
 }
 
 function isGroup(call: ParallelCall) {
@@ -57,13 +50,12 @@ export async function trial(arm: Arm, scenario: string, repeat: number, seed: st
   const turns = [];
   const failures = new Set<string>();
   const thread_id = randomUUID();
-  const read = async () => (await checkpoint.getTuple({ configurable: { thread_id } }))
-    ?.checkpoint.channel_values as OrchestratorStateType | undefined;
+  let previous: OrchestratorStateType | undefined;
   const act = supervisorModel(model, arm);
   const started = performance.now();
   for (const [index, t] of spec.turns.entries()) {
     const controller = new AbortController();
-    const route = index && (await read())?.runSupervisorState.plan.some(i => i.status === 'pending')
+    const route = index && previous?.runSupervisorState.plan.some(i => i.status === 'pending')
       ? 'continue' : 'plan_request';
     const entry = call(route, route === 'continue' ? {} : { goal: t.request });
     const open = () => createOrchestratorGraph({
@@ -95,11 +87,13 @@ export async function trial(arm: Arm, scenario: string, repeat: number, seed: st
         const running = open().invoke(input, { ...opts, signal }).then(
           () => undefined, (error: unknown) => stop.signal.aborted ? undefined : { error },
         ).finally(() => { finished = true; });
+        const observer = open();
         while (!finished) {
           const slow = effects.find(e => e.desk === spec.fixture.slow && !e.end);
           if (slow) {
-            const saved = await checkpoint.getTuple(opts);
-            const siblingSaved = hasSavedReceipt(saved?.pendingWrites);
+            const { values } = await observer.getState(opts);
+            const siblingSaved = readCapabilityExecutions(values.messages)
+              .some(r => r.metadata.runId === input.runId && r.result.delivery);
             const lastDecision = calls.slice(offset).filter(c => c.role === 'supervisor').at(-1);
             if (!lastDecision || !isGroup(lastDecision) || siblingSaved) {
               inFlight = { desk: slow.desk, siblingSaved, earlier: effects.filter(e => e.code).map(e => e.code!) };
@@ -113,38 +107,38 @@ export async function trial(arm: Arm, scenario: string, repeat: number, seed: st
         if (failure) throw failure.error;
         if (stop.signal.aborted) {
           delete spec.fixture.slow;
-          if (!t.stopDuringTool) await open().invoke(null, opts);
+          if (t.stopDuringTool) await open().endRun(opts);
+          else await open().invoke(null, opts); // Historical same-run control.
         }
         if (!inFlight || !effects.some(e => e.status === 'aborted' && e.end)) failures.add('missing-interrupt');
       } else {
         await open().invoke(input, opts);
       }
-      // Recreate the graph at every pause. Route each synthetic decision by
-      // interrupt ID and review ID, even if a different branch finishes first.
+      // Answer one complete form per pause, as the Host does after a restart.
       for (;;) {
-        const pending = (await open().getState(opts)).tasks.flatMap(task => {
-          const pause = readPendingInterrupt({ tasks: [task] });
-          return pause ? [pause] : [];
-        });
-        if (!pending.length) break;
-        maxWaiting = Math.max(maxWaiting, pending.length);
+        const pending = readPendingInterrupt(await open().getState(opts));
+        if (!pending) break;
+        maxWaiting = Math.max(maxWaiting, pending.payload.reviews.length);
         if (reviews.length >= maxReviews) throw new Error('Review loop');
-        const resume = Object.fromEntries(pending.map(p => [p.interruptId, {
-          decisions: p.payload.reviews.map(review => {
-            const desk = spec.fixture.review?.find(d => review.id.includes('issue_' + d + ':'));
-            if (!desk) throw new Error('Unidentified issuing desk in review');
-            const decision = t.denied === desk ? 'reject' : 'approve';
-            reviews.push({ desk, id: review.id, decision, at: performance.now() });
-            return { reviewId: review.id, selectedOptionId: decision };
-          }),
-        }]));
+        const decisions = [];
+        for (const review of pending.payload.reviews) {
+          const desk = spec.fixture.review?.find(d => review.id.includes('issue_' + d + ':'));
+          if (!desk) throw new Error('Unidentified issuing desk in review');
+          const decision = t.denied === desk ? 'reject' : 'approve';
+          reviews.push({ desk, id: review.id, decision, at: performance.now() });
+          decisions.push({ reviewId: review.id, selectedOptionId: decision });
+          if (decision === 'reject') break;
+        }
+        const resume = buildReviewResume(pending, { interruptId: pending.interruptId, value: { decisions } });
         await open().invoke(new Command<typeof resume, Partial<OrchestratorStateType>, never>({ resume }), opts);
       }
     } catch (error) {
       if (!controller.signal.aborted) throw error;
     }
+    if (controller.signal.aborted) await open().endRun(opts);
 
-    const state = await read();
+    const state = (await open().getState({ configurable: opts.configurable })).values as OrchestratorStateType;
+    previous = state;
     if (!state || state.runId !== input.runId) throw new Error('No current Root checkpoint');
     const { messages, runId } = state;
     const last = messages.at(-1);

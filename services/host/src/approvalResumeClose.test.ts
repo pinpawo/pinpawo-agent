@@ -148,11 +148,10 @@ test('Host queues fresh input behind an executing resume and interrupts it by it
     toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
     graphService: {
       readThreadState: async () => ({ messages: [], pendingInterrupt: current, acceptsResume: !!current, currentPlan: null }),
-      settleAbortedRun: async () => {
+      endRun: async () => {
         settling.resolve();
         await finishSettlement.promise;
         order.push('settled');
-        return current;
       },
     } as never,
     runAgentTurn: async ({ request, setup }) => {

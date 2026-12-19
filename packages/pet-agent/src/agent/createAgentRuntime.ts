@@ -30,6 +30,7 @@ export {
 } from './orchestrator/runtime/graph';
 export {
   HUMAN_REVIEW_INTERRUPT_KIND,
+  buildReviewResume,
   readPendingInterrupt,
   withInvalidReviewResponseNotice,
   settleAbortedRun,

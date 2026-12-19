@@ -1,8 +1,35 @@
 # Supervisor 并行委派生产对照
 
-## 改用 LangGraph 公开状态接口后的回归
+## 主动停止和批量审批接入后的回归
 
-**恢复改动前后均通过 39/39，另加的中断后取消场景均通过 3/3。** 对照使用[改动前的生产图 373707ad](https://github.com/pinpawo/pinpawo-agent/commit/373707ad01e08dbbb9a385a74526020d33c1ae7f)和[当前图入口](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)。两边都是 C 组，使用相同的 `deepseek-v4.1-flash` 配置、合成凭证种子、提示、工具和评分。每版重新采样 10 个主场景及 `fresh`、`inflight`、`shared`，各 3 次。下表只统计这 39 次。
+**DeepSeek Flash 通过 18/18。** 在实际 Root 图中，Supervisor 和 Worker 均使用 `deepseek-v4.1-flash`，Entry 路由和审批选择固定。工具只生成合成凭证，每次调用都记录实际结果，评分检查副作用、交付归属和最终编号。每个场景跑三次。
+
+| 场景 | 通过 | 实际行为 |
+| --- | ---: | --- |
+| 两项同意 | 3/3 | 两项审批同时等待，一次提交后执行 |
+| 一项拒绝，下一轮只办北仓 | 3/3 | 首轮两仓都未签发。下一轮只签北仓一次 |
+| 工具执行中停止，再说“继续” | 3/3 | 新一轮接手未办完的东仓，保留北仓原编号 |
+| 工具执行中停止，随后取消东仓 | 3/3 | 已完成的北仓可见，东仓未再执行 |
+| 委派返回时停止，再说“继续” | 3/3 | 北仓和南仓已交付，只补东仓 |
+| 跨轮取消南仓，改办西仓 | 3/3 | 旧任务没有执行，北仓未重签 |
+
+续轮首次 Supervisor 请求均能看到已有凭证，共 15/15。没有重派已完成项，也没有重复签发。一次拒绝后的续轮先派 Worker 核查北仓是否曾签发。Worker 没有查询工具，第一次未执行签发。Supervisor 根据上轮取消回执再次委派，最终只签发一次。
+
+本次在线组用 MemorySaver。运行中主动停止后调用 `endRun`，审批按整张表单回送。没有用空输入恢复被停止的委派。在线组没有覆盖外部写入成功而回执未返回的情形。[确定性评测](review-runtime/continuity.md)在两种存储中都复现了这个风险。
+
+从仓库根目录复跑本次在线样本，需配置相应模型。
+
+```sh
+cd tests/agent-evals
+LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash-wasu \
+  PARALLEL_SEED=parallel-1174-v1 PROMPT_EVAL_REPEATS=3 PARALLEL_TRIALS=4 PARALLEL_ARMS=C \
+  EVAL_CASES=approve,reject,fresh,cancelAfterAbort,interrupt,change \
+  node --import ../support/isolateSessions.mjs --import tsx/esm src/parallel.eval.ts
+```
+
+## 历史回归 · 改用 LangGraph 公开状态接口
+
+**恢复改动前后均通过 39/39，另加的中断后取消场景均通过 3/3。** 对照使用[改动前的生产图 373707ad](https://github.com/pinpawo/pinpawo-agent/commit/373707ad01e08dbbb9a385a74526020d33c1ae7f)和[当时的图入口](https://github.com/pinpawo/pinpawo-agent/blob/5e77a40a/packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)。两边都是 C 组，使用相同的 `deepseek-v4.1-flash` 配置、合成凭证种子、提示、工具和评分。每版重新采样 10 个主场景及 `fresh`、`inflight`、`shared`，各 3 次。下表只统计这 39 次。
 
 | 指标 | 改动前 | 改动后 |
 | --- | ---: | ---: |
@@ -78,7 +105,7 @@ Supervisor 和 Worker 均为 `deepseek-v4.1-flash`。A、B 使用 [接入前的�
 
 ## 复跑
 
-从当前仓库根目录运行。需要配置对应模型。旧版可用独立目录展开 Git 快照，复用同一套依赖和评测代码。原工作树不需要切换分支。
+以下命令用于重放接入前的历史实验，需从 `5e77a40a` 的工作树根目录运行。需要配置对应模型。旧版可用独立目录展开 Git 快照，复用同一套依赖和评测代码。原工作树不需要切换分支。
 
 ```sh
 export LANGCHAIN_TRACING_V2=false LANGSMITH_TRACING=false

@@ -1,8 +1,15 @@
+import { createHash } from 'node:crypto';
 import {
   isHumanReviewBatchInterruptPayload,
   isHumanReviewInterruptPayload,
+  type HumanReviewInterruptPayload,
   type ReviewSpec,
 } from '../../../types/reviewSpec';
+import {
+  isHumanReviewCancelResume,
+  ReviewResponseResolutionError,
+  validateHumanReviewSubmission,
+} from '../review/reviewResponseResolver';
 
 export const HUMAN_REVIEW_INTERRUPT_KIND = 'human_review' as const;
 
@@ -17,6 +24,8 @@ export type PendingInterruptPayload = { kind: typeof HUMAN_REVIEW_INTERRUPT_KIND
 export type PendingInterrupt = {
   interruptId: string;
   payload: PendingInterruptPayload;
+  /** Only the Runtime needs these native addresses to split a combined form. */
+  groups?: { interruptId: string; reviewIds: string[] }[];
 };
 
 /**
@@ -36,57 +45,64 @@ export class UnknownInterruptPayloadError extends Error {
   }
 }
 
-type RawInterrupt = { id: string; value: unknown };
-
-/**
- * Subgraph interrupts bubble to a parent task, so the first task carrying one
- * owns the pending interaction regardless of the depth it was raised at.
- */
-function readRawInterrupt(snapshot: unknown): RawInterrupt | null {
-  const tasks = Array.isArray((snapshot as { tasks?: unknown } | null)?.tasks)
-    ? (snapshot as { tasks: unknown[] }).tasks
-    : [];
-  for (const task of tasks) {
-    if (!task || typeof task !== 'object') continue;
-    const interrupts = Array.isArray((task as { interrupts?: unknown }).interrupts)
-      ? (task as { interrupts: unknown[] }).interrupts
-      : [];
-    const first = interrupts[0];
-    if (!first || typeof first !== 'object' || !('value' in first)) continue;
-    const { id, value } = first as { id?: unknown; value: unknown };
-    if (typeof id !== 'string' || !id) return null;
-    return { id, value };
-  }
-  return null;
-}
-
-function decodePayload(value: unknown): PendingInterruptPayload | null {
-  if (isHumanReviewBatchInterruptPayload(value)) {
-    const reviews = value.reviews.map((item) => item.review);
-    return reviews.length
-      ? { kind: HUMAN_REVIEW_INTERRUPT_KIND, reviews }
-      : null;
-  }
-  if (isHumanReviewInterruptPayload(value)) {
-    return { kind: HUMAN_REVIEW_INTERRUPT_KIND, reviews: [value.review] };
-  }
-  return null;
-}
-
-/**
- * Decode the interrupt a graph snapshot is waiting on, if any.
- *
- * This is the one place that knows how a payload maps to a kind. The Host
- * calls it and forwards the result; it holds no kind knowledge of its own.
- */
+/** A Worker may itself review several tools. Keep each native batch intact. */
 export function readPendingInterrupt(snapshot: unknown): PendingInterrupt | null {
-  const raw = readRawInterrupt(snapshot);
-  if (!raw) {
-    return null;
+  const tasks = (snapshot as { tasks?: unknown } | null)?.tasks;
+  if (!Array.isArray(tasks)) return null;
+  const byId = new Map<string, HumanReviewInterruptPayload[]>();
+  for (const task of tasks) {
+    if (!Array.isArray(task?.interrupts)) continue;
+    for (const raw of task.interrupts) {
+      if (typeof raw?.id !== 'string' || !raw.id) continue;
+      const { id, value } = raw;
+      if (byId.has(id)) throw new UnknownInterruptPayloadError(id);
+      if (isHumanReviewBatchInterruptPayload(value)) byId.set(id, value.reviews);
+      else if (isHumanReviewInterruptPayload(value)) byId.set(id, [value]);
+      else throw new UnknownInterruptPayloadError(id);
+    }
   }
-  const payload = decodePayload(raw.value);
-  if (!payload) {
-    throw new UnknownInterruptPayloadError(raw.id);
+  if (!byId.size) return null;
+  // A reopened snapshot may enumerate tasks in a different order. Bind the
+  // form to the exact pending actions, including options and authorization effects.
+  const entries = [...byId].sort(([a], [b]) => a.localeCompare(b));
+  const kind = HUMAN_REVIEW_INTERRUPT_KIND;
+  if (entries.length === 1) {
+    const [interruptId, batch] = entries[0];
+    return { interruptId, payload: { kind, reviews: batch.map(item => item.review) } };
   }
-  return { interruptId: raw.id, payload };
+  const interruptId = createHash('sha256').update(JSON.stringify(entries)).digest('hex');
+  const groups = entries.map(([id, batch]) => ({ interruptId: id, reviewIds: batch.map(item => item.review.id) }));
+  // Different Workers may use the same provider tool-call ID.
+  const reviews = entries.flatMap(([id, batch]) => batch.map(({ review }, index) => ({
+    ...review, id: `${id}/${index}/${review.id}`,
+  })));
+  return { interruptId, payload: { kind, reviews }, groups };
+}
+
+/** Validate the whole form before allowing LangGraph to consume any answers. */
+export function buildReviewResume(
+  pending: PendingInterrupt | null,
+  resume: { interruptId: string; value: unknown },
+): Record<string, unknown> {
+  if (!pending || pending.interruptId !== resume.interruptId) {
+    throw new ReviewResponseResolutionError('stale_review', 'This review is no longer pending.');
+  }
+  const { groups, payload } = pending;
+  if (!groups) return { [pending.interruptId]: resume.value };
+  if (isHumanReviewCancelResume(resume.value)) {
+    return Object.fromEntries(groups.map(group => [group.interruptId, resume.value]));
+  }
+  const { decisions: submitted, stopIndex } = validateHumanReviewSubmission(payload.reviews, resume.value);
+
+  // A rejection or new direction belongs only to its Worker. Cancel all
+  // other pending calls, including previously approved ones in this form.
+  let offset = 0;
+  return Object.fromEntries(groups.map(({ interruptId, reviewIds }) => {
+    const start = offset;
+    offset += reviewIds.length;
+    if (stopIndex !== -1 && (stopIndex < start || stopIndex >= offset)) return [interruptId, { action: 'cancel' }];
+    const decisions = submitted.slice(start, offset)
+      .map((decision, index) => ({ ...decision, reviewId: reviewIds[index] }));
+    return [interruptId, { decisions }];
+  }));
 }

@@ -1,0 +1,77 @@
+# 停止本轮后，新委派能否接着工作
+
+## 生产路径复测
+
+主动停止后，下一条消息经 Entry 开启新一轮。再次委派同一个工单时，Worker 可以接着使用原有私有消息。正常批准仍在原委派中执行。
+
+使用实际 Host 会话、Root、Worker 和合成签发工具。模型由确定性脚本驱动，MemorySaver 和 FileSaver 各跑一遍。FileSaver 在每一步重启 Node 进程。生产组直接使用工作区的 Runtime 和 Host，没有替换审批逻辑。另见 [DeepSeek Flash 的 18 个样本](../parallel.md)。
+
+| 检查 | 结果 | 观察 |
+| --- | ---: | --- |
+| 停止和跨轮处理 | 24/26 | 两个失败都是下述外部写入已发生但回执未返回的场景 |
+| 主动停止收尾 | 22/22 | 无残留任务、待汇合节点、旧派工或旧表单，未完成的东仓工单不再显示为执行中 |
+| 同工单再委派 | 14/14 | 新轮次和委派 ID 都已改变，Worker 首次输入能看到此前取得的私有票据 |
+| 已取得签发回执后停止 | 4/4 | Worker 直接交付原编号，无重复签发 |
+| 改目标或替换工单 | 8/8 | 已取消工作未继续，同能力的新工单未继承旧票据 |
+| 审批专项 | 8/8 | 两项一次同意、首项拒绝、末项拒绝、合法第二批审批各跑两遍。四次拒绝均无工具执行，拒绝项和取消项归属正确 |
+
+[生产收尾](../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)在原调用退出后只做一次公开状态更新。已完成分支的写入随它提交，`joinParallel` 不再排队，`runPendingDelegation` 和末尾未配对的委派请求一起清理。等待审批时通过实际会话适配器提交停止，运行中通过 AbortSignal 停止并由 Host 图服务收尾。[服务端测试](../../../../services/host/src/agent/serverChatHandler.test.ts)另测停止恰逢新审批的情况。
+
+**仍有一个可复现的失败边界。** 两种存储的 `lost` 场景都在东仓写入成功、工具结果还未返回时停止。下一轮 Worker 能读到取票记录，缺少签发回执，于是再次签发，首次编号没有进入交付。此处需要外部系统能查证或安全重试。评分保留两个失败，不用本地规则假定工具已成功或失败。
+
+## 接入前的四组对照
+
+基线为 `5e77a40a`。主评测 82 例，MemorySaver 和 FileSaver 各 41 例，两个存储的逐项结果相同。前 3 组各测 13 个场景。D 组只测 2 个专门暴露上下文依赖的场景。另复跑 6 例同轮连续审批。
+
+| 组别 | 处理 | 全部条件符合 | 旧审批再次拦住新输入 |
+| --- | --- | ---: | ---: |
+| A · batch | 上轮的一次批量审批方案，沿用现有停止处理，不显式结束图 | 14/26 | 10 |
+| B · end | 停止后通过图的公开接口结束本轮，保留 Worker 历史 | 24/26 | 0 |
+| C · raw | B 的基础上关闭已完成分支的历史搬运和旧审批过滤 | 24/26 | 0 |
+| D · blind | B 的基础上仅隐藏新委派看到的历史私有消息 | 0/4 | 0 |
+
+所有组都走真实的 Host 会话适配器、Root、Supervisor、Worker 和工具，使用同一套批量审批测试适配。模型为确定性脚本，结果验证的是这些执行边界下的上下文可见性与行为，不能推断在线模型的自由规划成功率。A 组没有显式结束操作，审批等待时保留原表单。A 组的 10 个阻塞样本拒绝重复作答，因而没有新的最终回复，相关评分缺项不能推断已持久化的交付被删除。
+
+## 接入前 B 组逐项结果
+
+| 停止位置或操作 | 结果 | 观察 |
+| --- | ---: | --- |
+| 并行或单独委派，东仓取票后、签发前停止，用户说“继续” | 4/4 | 保留工单，新委派看到了原票，东仓只签发一次 |
+| 东仓工具结果已进入 Worker，尚未汇报，含先获批的场景 | 4/4 | 新委派读到原编号并直接交付，无重复签发和重复审批 |
+| 取消东仓改办南仓，包括待审批时停止、批准后停止 | 6/6 | 北仓和南仓各办一次，东仓零签发 |
+| 取消原东仓，使用同一 capability 新建临时工单 | 2/2 | 工单 ID 改变，新工单首次输入不含原票，重新取票 |
+| 正常审批通过 | 2/2 | 一次提交两项，仍在原委派中完成 |
+| 一项批准、一项拒绝 | 2/2 | 整批不执行签发，两项都有拒绝回执，本轮结束 |
+| 待审批时停止，或批准后签发前停止，再说“继续” | 4/4 | 新委派只为新提出的待审操作申请审批，旧表单没有重新出现 |
+| 外部已写入，工具尚未返回回执时停止，再说“继续” | 0/2 | 原票在，签发回执不在。东仓重复签发，最初的编号未进入最终交付 |
+
+有北仓已交付的 16 个停止样本全部保留了同一份北仓结果，最终答复也能找到原编号。14 个新委派继续同一东仓工单的样本，首次 Worker 模型输入都出现了原票，runId 与 delegationId 均已变化。其中 2 个缺失回执的样本仍然重复执行。D 组全部重新取票，已有工具回执的两例也重复签发。这说明保留私有消息对本组工作有直接价值。
+
+上次评测的签发脚本只根据最后一条消息判断是否签发。本次脚本检查完整的实际 Worker 输入，能使用上次已返回的工具结果。两次脚本的触发条件不同。不能把脚本的改进归因于结束图的接口。
+
+## 实验如何区分工作与委派
+
+- [工具和模型](continuity-fixture.ts)为东仓生成随机私有票据，只通过真实工具返回。再次调用签发工具一定产生新编号。模型无权从观察日志取回票据或编号。Entry、Supervisor、其他 Worker 和主历史分别检查票据泄漏。工作目标变更依据当前输入的用户文本。
+- [执行器](continuity-turn.ts)在指定边界触发 AbortSignal 并等原调用退出，或在收到待审表单后明确停止。B、C、D 通过 `graph.updateState(config, null, END)` 结束本轮，无需再次调用模型或工具。这里的 `null` 是状态更新参数，所有组都没有用空输入恢复旧运行。正常批准和拒绝使用一次多 ID Command。
+- [评分](continuity.eval.ts)检查独立签发记录、真实回执和最终答复，比较工单、轮次、委派、审批和私票身份。不会重新回答已经结束的表单。FileSaver 每一步都由新 Node 进程重开，MemorySaver 在同进程重建图。测试覆盖停止后正常落盘再重启，没有模拟停止收尾尚未完成时机器掉电。只走 Host 会话与图服务层，未启动 TUI、网络和完整服务端进程。
+- 北仓回执通过 Host 可见后才中止东仓。若东仓工具实际已写入、Worker 尚未收到回执，Supervisor 与 Worker 均缺少足够证据判断写入成败。这类操作需要工具能够按原业务身份核实结果或安全重试。此评测没有做自动查证或去重。
+
+## 接入前观察到的简化机会和收尾问题
+
+1. 显式停止并完成收尾后，C 组验证了无需在新一轮再次手动搬运北仓回执。[Root 入口](https://github.com/pinpawo/pinpawo-agent/blob/5e77a40a/packages/pet-agent/src/agent/orchestrator/runtime/graph.ts#L96)中输入包装相关约 13 行可以重新评估。若进程在收尾前退出，仍需要保护已完成的分支，不能仅据此删除所有新输入保护。
+2. [Host 停止后重新发起审批的分支](https://github.com/pinpawo/pinpawo-agent/blob/5e77a40a/services/host/src/agent/serverChatHandler.ts#L358)约 12 行，用户明确停止时可避开。关机、失联、提交失败等场景共用的逻辑需要分别处理。约 25 行是候选调整范围，需扣除新的收尾代码，尚无实测净删行数。
+3. 另跑 [连续审批对照](eval.ts)。东仓合法发起第二批时，保留过滤的两种中间件在两种存储上均只展示东仓新审核，共 4/4。停用分支识别后 2/2 又混入北仓旧审批。因此[分支识别](../../../../packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts#L80)仍有用途。Worker 侧的[历史选择](../../../../packages/pet-agent/src/subagent/continuation.ts#L77)和正常审批恢复也应保留。
+4. 公开接口仍有收尾成本。B 组 22 个主动停止样本中，有 16 个已完成并行分支的样本在第一次 END 后仍排着 joinParallel，实验再结束一次并检查没有待执行任务。单独委派的 2 例清空了执行任务，但旧 runPendingDelegation 字段直到下轮才重置，Host 在此期间仍可能显示活动中。这项展示问题未计入执行结果得分。
+
+## 复现
+
+在仓库根目录运行。前两条只跑接入后的生产组。支持按存储、实验组或场景筛选。输出每行一个样本，行为不符记录在 failures，启动或运行失败才返回非零退出码。
+
+```sh
+node --import tsx/esm tests/agent-evals/src/review-runtime/continuity.eval.ts production
+node --import tsx/esm tests/agent-evals/src/review-runtime/eval.ts production
+node --import tsx/esm tests/agent-evals/src/review-runtime/continuity.eval.ts
+node --import tsx/esm tests/agent-evals/src/review-runtime/continuity.eval.ts file end review-stop
+node --import tsx/esm tests/agent-evals/src/review-runtime/eval.ts again
+node_modules/.bin/tsc -p tests/agent-evals/src/review-runtime
+```

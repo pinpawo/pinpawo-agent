@@ -101,6 +101,8 @@ test('a boundary abort preserves returned delivery for the next fresh Entry cont
   assert.deepEqual(executions.map(execution => execution.result?.delivery?.text), run.delivery);
   assert.ok(executions.every(execution => execution.result?.status === 'returned'));
   assert.equal(await settleAbortedRun({ getState: () => run.graph.getState(run.config) }), null);
+  await run.graph.endRun(run.config);
+  assert.deepEqual((await run.graph.getState(run.config)).tasks, []);
 
   const incoming = new HumanMessage({ id: randomUUID(), content: randomUUID() });
   const next = await run.graph.invoke(buildOrchestratorRunInput([incoming]), run.config);
@@ -189,6 +191,97 @@ class Scripted extends BaseChatModel {
     return { generations: [{ message, text: message.text }] };
   }
 }
+
+function dispatchGraph(items: { capability: string; objective: string }[], subagent: Scripted, checkpoint = new MemorySaver()) {
+  return createOrchestratorGraph({ checkpoint, models: {
+    answer: new Scripted([call('entry', 'plan_request', { goal: 'Inspect.' })]),
+    act: new Scripted([
+      call('plan', 'update_plan', { add: items }),
+      messages => new AIMessage({ content: '', tool_calls: items.map((item, i) => ({
+        id: 'dispatch-' + i, name: 'delegate_capability', args: planWorkForFixture(messages, item),
+      })) }),
+    ]),
+    subagent,
+  } });
+}
+
+for (const node of ['capability', 'parallel'] as const) {
+  test(`endRun drops only the unanswered delegation before ${node}`, async () => {
+    const items = Array.from({ length: node === 'parallel' ? 2 : 1 }, () => ({
+      capability: 'general', objective: randomUUID(),
+    }));
+    const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
+      name: 'general', description: 'Inspect.', uses: [],
+      instructions: defineInstructionDocument({ content: 'Inspect.' }),
+    }] });
+    const graph = dispatchGraph(items, new Scripted([]));
+    const config = { configurable: { registry, thread_id: randomUUID() } };
+    await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Inspect.')]), { ...config, interruptBefore: [node] });
+    const paused = await graph.getState(config);
+    assert.deepEqual(paused.next, [node]);
+    assert.equal(paused.values.messages.at(-1).tool_calls.length, items.length);
+    await graph.endRun(config);
+    const ended = await graph.getState(config);
+    assert.deepEqual(ended.next, []);
+    assert.deepEqual(ended.tasks, []);
+    assert.equal(ended.values.runPendingDelegation, null);
+    assert.deepEqual(ended.values.messages, paused.values.messages.slice(0, -1));
+    assert.deepEqual(ended.values.runSupervisorState, paused.values.runSupervisorState);
+  });
+}
+
+test('endRun preserves completed siblings and private evidence without resuming a stopped Worker', async () => {
+  const items = ['north', 'east'].map(objective => ({ capability: 'general', objective }));
+  const evidence = randomUUID();
+  let reads = 0;
+  const registry = compileAgentRegistry({
+    capabilities: [{ name: 'general', description: 'Inspect.', uses: ['checks'],
+      instructions: defineInstructionDocument({ content: 'Inspect.' }) }],
+    toolkits: [{ name: 'checks', description: 'Checks.', tools: [
+      { tool: tool(() => { reads++; return evidence; }, {
+        name: 'inspect', description: 'Inspect.', schema: z.object({}),
+      }) },
+      { tool: tool(() => assert.fail('stopped action executed'), {
+        name: 'publish', description: 'Publish.', schema: z.object({}),
+      }), review: { request: () => buildReviewSpec({ view: { kind: 'plain', body: 'Publish?' }, options: [
+        { id: 'approve', label: 'Approve', decision: { type: 'approve' } },
+      ] }) } },
+    ] }],
+  });
+  const config = { configurable: { thread_id: randomUUID(), registry,
+    reviewCapabilities: { humanReview: true, sessionAuthorization: false },
+    globalReviewPolicy: { mode: 'require_authorization' as const } } };
+  const checkpoint = new MemorySaver();
+  const worker = (messages: BaseMessage[]) => {
+    if (ToolMessage.isInstance(messages.at(-1))) return call('proposal', 'publish', {});
+    return messages.find(isDelegationBriefingMessage)!.text.includes(items[1].objective)
+      ? call('lookup', 'inspect', {}) : new AIMessage('North delivery');
+  };
+  const graph = dispatchGraph(items, new Scripted([worker, worker, worker]), checkpoint);
+  await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Inspect both.')]), config);
+  const paused = await graph.getState(config);
+  assert.ok(readPendingInterrupt(paused));
+  await graph.endRun(config);
+  const ended = await graph.getState(config);
+  assert.deepEqual(ended.tasks, []);
+  assert.deepEqual(ended.next, []);
+  assert.equal(ended.values.runPendingDelegation, null);
+  assert.deepEqual(readCapabilityExecutions(ended.values.messages).map(r => r.result.delivery?.text), ['North delivery']);
+  const next = await createOrchestratorGraph({ checkpoint, models: {
+    answer: new Scripted([call('continue', 'continue', {})]),
+    act: new Scripted([
+      messages => call('new', 'delegate_capability', planWorkForFixture(messages, items[1])),
+      new AIMessage('Done.'),
+    ]),
+    subagent: new Scripted([messages => {
+      assert.deepEqual(messages.filter(ToolMessage.isInstance).map(m => m.text), [evidence]);
+      return new AIMessage('East delivery');
+    }]),
+  } }).invoke(buildOrchestratorRunInput([new HumanMessage('Report on east.')]), config);
+  assert.notEqual(next.runId, paused.values.runId);
+  assert.deepEqual(readCapabilityExecutions(next.messages).map(r => r.result.delivery?.text), ['North delivery', 'East delivery']);
+  assert.equal(reads, 1);
+});
 
 for (const explicit of [true, false]) test(`delegate_once revises one checklist and continues with an ${explicit ? 'explicit' : 'implicit'} goal`, async () => {
   const draft = { capability: 'general', objective: 'Draft the report.' };

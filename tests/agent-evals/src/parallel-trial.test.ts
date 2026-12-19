@@ -97,12 +97,13 @@ test('a rejected dispatch batch never counts as a joined parallel group', async 
   assert.equal(result.turns[0].errors.length, 2);
 });
 
-test('a returned sibling remains visible when the other approval is declined', async () => {
-  const act = new Reporter([add, both, new AIMessage('Done')]);
+test('one rejection skips both pending actions and a fresh turn can authorize the remaining work', async () => {
+  const act = new Reporter([add, both, dispatch('north'), new AIMessage('Done')]);
   const result = await trial('C', 'reject', 1, 'review', act, new Issuer());
   assert.deepEqual(result.failures, []);
   assert.equal(result.turns[0].maxWaiting, 2);
   assert.equal(result.turns[0].groups.length, 1);
-  assert.ok(result.turns[0].reply.includes(result.effects[0].code!));
+  assert.equal(result.effects[0].runId, result.turns[1].runId);
+  assert.ok(result.turns[1].reply.includes(result.effects[0].code!));
   assert.deepEqual(result.effects.map(e => e.desk), ['north']);
 });

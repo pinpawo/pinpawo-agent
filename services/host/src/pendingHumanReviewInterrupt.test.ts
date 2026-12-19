@@ -36,6 +36,17 @@ test('human review interrupt rejects partial approval resumes', () => {
   }), { code: 'interrupt_response_invalid' });
 });
 
+test('a rejection can close a form early but cannot be followed by an approval', () => {
+  const reviews = ['review-1', 'review-2'].map(reviewSpec);
+  const reject = { interactionId: 'review-1', selectedOptionId: 'reject' };
+  assert.deepEqual(validateHumanReviewResponses(reviews, [reject]), [
+    { reviewId: 'review-1', selectedOptionId: 'reject' },
+  ]);
+  assert.deepEqual(resolveHumanReviewAnswer(reviews, {
+    decisions: [reject, { interactionId: 'review-2', selectedOptionId: 'approve' }],
+  }), { code: 'interrupt_response_invalid' });
+});
+
 test('human review interrupt resumes complete approvals as one payload', () => {
   const reviews = ['review-1', 'review-2'].map(reviewSpec);
   const decisions = validateHumanReviewResponses(reviews, [

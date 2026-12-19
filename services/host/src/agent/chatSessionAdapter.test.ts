@@ -155,6 +155,7 @@ test('runAgentSessionTurn does not publish a final plan if cancelled while readi
     request: { kind: 'user_message', requestId: 'req-1', message: 'hello' },
     setup: { graphConfig: {}, input: { messages: [] } } as unknown as AgentChannelSetup,
     graphService: {
+      endRun: async () => assert.fail('no active review'),
       async readThreadState() {
         const initial = ++reads === 1;
         if (!initial) controller.abort();
@@ -691,58 +692,19 @@ test('runAgentSessionTurn projects review interrupts to public interaction contr
   assert.deepEqual(reviewInteractions(event), [projectHumanReviewRequest(review)]);
 });
 
-test('runAgentSessionTurn resumes explicit response after state update clears interrupt payload', async () => {
-  const emittedEvents: AgentRuntimeEvent[] = [];
-  const streamInputs: unknown[] = [];
-  const resume = {
-    interruptId: 'interrupt-1',
-    value: { reviewId: 'review-1', selectedOptionId: 'approve' },
-  };
-  const finalMessages = [new AIMessage('approved')];
-  const setup = {
-    graphConfig: {},
-    input: {
-      messages: [],
+test('pending tasks without an active review cannot consume an old approval', async () => {
+  await assert.rejects(runAgentSessionTurn({
+    request: { kind: 'resume', requestId: 'req-1', resume: {
+      interruptId: 'old', value: { decisions: [{ reviewId: 'old', selectedOptionId: 'approve' }] },
+    } },
+    setup: { graphConfig: {}, input: { messages: [] } } as unknown as AgentChannelSetup,
+    graphService: {
+      readThreadState: async () => ({ messages: [], pendingInterrupt: null, acceptsResume: true, currentPlan: null }),
+      stream: async () => assert.fail('stale approval reached the graph'),
+      endRun: async () => assert.fail('stale approval closed another turn'),
     },
-  } as unknown as AgentChannelSetup;
-
-  let readThreadStateCalls = 0;
-  const graphService = {
-    async readThreadState() {
-      readThreadStateCalls += 1;
-      return readThreadStateCalls === 1
-        ? { messages: [], pendingInterrupt: null, acceptsResume: true }
-        : { messages: finalMessages, pendingInterrupt: null, acceptsResume: false };
-    },
-    stream(_setup: AgentChannelSetup, resume?: unknown) {
-      return (async function* () {
-        streamInputs.push(resume);
-        yield graphChunk('values', { messages: finalMessages });
-      })();
-    },
-  };
-
-  const result = await runAgentSessionTurn({
-    request: {
-      kind: 'resume',
-      requestId: 'req-1',
-      resume,
-    },
-    setup,
-    graphService: graphService as unknown as HostGraphService,
-    isCurrent: () => true,
-    emitEvent: (event) => {
-      emittedEvents.push(event);
-    },
-  });
-
-  assert.deepEqual(result, { status: 'completed', reply: 'approved' });
-  assert.deepEqual(streamInputs, [resume]);
-  assert.deepEqual(setup.input.messages, []);
-  assert.equal(
-    emittedEvents.some((event) => event.type === 'interrupt.requested'),
-    false,
-  );
+    isCurrent: () => true, emitEvent: () => {},
+  }), (error: unknown) => error instanceof AgentNoticeError && error.notice.code === 'interrupt_closed');
 });
 
 test('runAgentSessionTurn reports waiting_human when a resume raises a new review', async () => {
@@ -791,7 +753,7 @@ test('runAgentSessionTurn reports waiting_human when a resume raises a new revie
   };
 
   const result = await runAgentSessionTurn({
-    request: { kind: 'resume', requestId: 'req-1', resume: { interruptId: 'interrupt-1', value: { approved: true } } },
+    request: { kind: 'resume', requestId: 'req-1', resume: { interruptId: 'interrupt-original', value: { decisions: [{ reviewId: 'review-original', selectedOptionId: 'approve' }] } } },
     setup,
     graphService: graphService as unknown as HostGraphService,
     isCurrent: () => true,
@@ -836,7 +798,7 @@ test('runAgentSessionTurn rejects when graph execution fails during a resume', a
 
   await assert.rejects(
     runAgentSessionTurn({
-      request: { kind: 'resume', requestId: 'req-1', resume: { interruptId: 'interrupt-1', value: { approved: true } } },
+      request: { kind: 'resume', requestId: 'req-1', resume: { interruptId: 'interrupt-original', value: { decisions: [{ reviewId: 'review-original', selectedOptionId: 'approve' }] } } },
       setup,
       graphService: graphService as unknown as HostGraphService,
       isCurrent: () => true,
@@ -1305,7 +1267,7 @@ test('runAgentSessionTurn refuses an unknown interrupt emitted by a graph', asyn
     })(),
   };
   await assert.rejects(runAgentSessionTurn({
-    request: { kind: 'resume', requestId: 'r', resume: { interruptId: 'review', value: { action: 'cancel' } } },
+    request: { kind: 'user_message', requestId: 'r', message: 'hello' },
     setup, graphService: graphService as unknown as HostGraphService,
     isCurrent: () => true, emitEvent: event => events.push(event),
   }), UnknownInterruptPayloadError);

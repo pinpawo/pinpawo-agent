@@ -118,6 +118,7 @@ export {
   isOrchestratorInternalAiStreamNode,
   ORCHESTRATOR_RECURSION_LIMIT,
   HUMAN_REVIEW_INTERRUPT_KIND,
+  buildReviewResume,
   readPendingInterrupt,
   withInvalidReviewResponseNotice,
   settleAbortedRun,
@@ -221,10 +222,12 @@ export type {
   OrchestratorStateType,
 } from './agent/createAgentRuntime';
 export {
+  isHumanReviewCancelResume,
   resolveHumanReviewBatchResponse,
   resolveHumanReviewBatchResume,
   resolveHumanReviewResponse,
   ReviewResponseResolutionError,
+  validateHumanReviewSubmission,
 } from './agent/orchestrator/review/reviewResponseResolver';
 export { isValidHumanReviewResume } from './agent/orchestrator/review/reviewResponseSchema';
 export type {

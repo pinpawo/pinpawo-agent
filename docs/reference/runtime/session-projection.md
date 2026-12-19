@@ -60,7 +60,7 @@ active invocation as exactly one of two projection facts:
 
 `pendingInterrupt` is a separate nullable field because a checkpoint wait is
 not itself a running invocation. It may coexist with a new `activeRun` after a
-response or cancel resumes the checkpoint. The initiating client may
+response or cancellation is submitted. The initiating client may
 optimistically create the initial `running` / `thinking` view after its outbound
 run command is accepted by the transport. The server also emits `run.started`;
 this is idempotent for the initiator and opens the same run for other clients
@@ -122,15 +122,17 @@ session's `currentPlan` is a read-only projection of those facts, not another
 scheduling authority. Retained pending plan items alone do not create an active
 run or interrupt.
 
-Rejection or cancellation resolves the human-review interrupt and completes the
-round with an unexecuted-action explanation, preserving the goal and plan.
-Ordinary questions and budget stops likewise end normally. A later explicit
-ordinary chat enters a fresh run through Entry: `continue` adopts the unfinished
-plan into that run before Supervisor reassesses it; `plan_request` hands a new
-goal to Supervisor. No client-side paused mode or empty-input resume exists.
-Native `interrupt.resume` is reserved for a concrete pending human review; fresh
-chat cannot bypass it. Cancelling an active invocation creates no synthetic
-task-pause interrupt, and an already-pending review remains authoritative.
+A single form covers all actions awaiting review together. Approval resumes
+the authorized work. One rejection skips all pending actions on the form and
+ends the round with an explanation and any prior deliveries. Cancelling the
+form or explicitly stopping an active invocation ends the turn with
+`run.interrupted`. Host can publish `plan.updated` first to clear the in-flight
+handoff. Completed deliveries and the current checklist survive.
+
+A later ordinary message enters Entry as a fresh run. A pending human review
+requires an explicit response or cancellation. Losing the connection alone
+can leave the review waiting. No client-side paused mode or empty-input resume
+is required.
 
 Live TUI actions carry `AgentSessionMessageInput` directly. The TUI no
 longer defines a separate `MessageCell` model. Message `createdAt` / `updatedAt`
@@ -226,15 +228,14 @@ interrupt does not add a separate client-side pending domain state.
 The Chat server reloads the implicit active thread checkpoint for every human
 review response or cancel. A thread-local invocation coordinator serializes
 competing calls, and the latest checkpoint decides whether the command still
-matches. There is no server-local review claim, consumed tombstone, or durable
-resolution lifecycle. Invocation coordination is transport control state and
+matches. The Host remembers an admitted form while running and suppresses
+duplicate submissions. Invocation coordination is transport control state and
 is never projected into `AgentSession` or a snapshot.
 
 ## Invocation ownership and interruption
 
-One graph invocation is the lifetime of one `graph.streamEvents()` call,
-including settlement of its `GraphRunStream.output`. The server coordinates
-invocations by graph thread:
+The server coordinates invocations by graph thread through the end of the
+root stream and any required settlement.
 
 - registering a replacement immediately aborts the preceding invocation;
 - the replacement does not load context, project its user message, or call the

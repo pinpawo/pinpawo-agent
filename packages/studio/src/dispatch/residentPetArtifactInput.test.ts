@@ -64,7 +64,7 @@ async function fixture(store?: ArtifactStore) {
           ? { interruptId: 'image-review', payload: { kind: 'human_review', reviews: [] } } : null,
         acceptsResume: reviews.has(input.threadId!),
       }),
-      settleAbortedRun: async () => null,
+      endRun: async () => null,
       stream: async ({ input }: AgentChannelSetup) => {
         const message = input.messages!.at(-1)!;
         modelInputs.push({ threadId: input.threadId!, message });

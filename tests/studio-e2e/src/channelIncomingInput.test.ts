@@ -122,6 +122,7 @@ for (const delivery of ['boundary', 'interrupt'] as const) {
         sessionStatePath: config.tuiSessionPath,
         graphService: {
           readThreadState: (setup: AgentChannelSetup) => graph.readThreadState(modelSetup(setup)),
+          endRun: (setup: AgentChannelSetup) => graph.endRun(modelSetup(setup)),
           settleAbortedRun: (setup: AgentChannelSetup) => graph.settleAbortedRun(modelSetup(setup)),
           stream: (setup: AgentChannelSetup) => graph.stream(modelSetup(setup)),
         } as never,

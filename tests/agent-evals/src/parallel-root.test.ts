@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { Command, MemorySaver } from '@langchain/langgraph';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import { readPendingInterrupt } from '../../../packages/pet-agent/src/agent/orchestrator/interrupt';
+import { buildReviewResume, readPendingInterrupt } from '../../../packages/pet-agent/src/agent/orchestrator/interrupt';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { call, complete, dispatch, Issuer, Script, type Step } from './queue-root-fixture';
 import { parallelFixture, type Effect, type FixtureOptions } from './parallel-fixture';
@@ -58,31 +58,27 @@ test('parallel Root returns both native Worker receipts to a single Supervisor b
   assert.equal(new Set(receipts.map(r => r.call.id)).size, 2);
 });
 
-for (const second of ['approve', 'reject', 'cancel']) {
-  test(`both reviews pause together and resume after rebuild with east ${second}`, async () => {
+for (const decision of ['approve', 'reject']) {
+  test(`one ${decision} submission settles the entire pending batch after rebuild`, async () => {
     const { open, ledger, config, act } = setup({ review: ['north', 'east'] });
     await open().invoke(input(), config);
-    const snapshot = await open().getState(config);
-    const reviews = snapshot.tasks.map(t => readPendingInterrupt({ tasks: [t] })).filter(t => t !== null);
-    assert.equal(reviews.length, 2);
+    const pending = readPendingInterrupt(await open().getState(config));
+    assert.ok(pending);
+    assert.equal(pending.payload.reviews.length, 2);
     assert.equal(ledger.length, 0);
-    const resume = Object.fromEntries(reviews.map(pending => {
-      const decision = pending.payload.reviews[0].id.includes('issue_east:') ? second : 'approve';
-      return [pending.interruptId, decision === 'cancel' ? { action: 'cancel' } : {
-        decisions: [{ reviewId: pending.payload.reviews[0].id, selectedOptionId: decision }],
-      }];
+    const decisions = pending.payload.reviews.map(({ id }, index) => ({
+      reviewId: id, selectedOptionId: index === 0 ? 'approve' : decision,
     }));
+    const resume = buildReviewResume(pending, { interruptId: pending.interruptId, value: { decisions } });
     const out = await open().invoke(new Command({ resume }), config);
     assert.equal(readPendingInterrupt(await open().getState(config)), null);
     assert.equal(out.runPendingDelegation, null);
     const receipts = readCapabilityExecutions(out.messages);
     checkDeliveries(receipts, ledger);
     assert.deepEqual(receipts.map(r => r.execution.capability).sort(), ['east', 'north']);
-    const east = receipts.find(r => r.execution.capability === 'east')!;
-    assert.equal(east.result.reviewDecision, second === 'approve' ? undefined : second);
-    assert.deepEqual(ledger.map(l => l.desk).sort(), second === 'approve' ? ['east', 'north'] : ['north']);
-    assert.equal(act.inputs.length, second === 'approve' ? 4 : 2);
-    if (second !== 'approve') assert.ok(out.messages.at(-1)?.text.includes(ledger[0].code!));
+    assert.deepEqual(ledger.map(l => l.desk).sort(), decision === 'approve' ? ['east', 'north'] : []);
+    assert.equal(act.inputs.length, decision === 'approve' ? 4 : 2);
+    if (decision === 'reject') assert.deepEqual(receipts.map(r => r.result.reviewDecision).sort(), ['cancel', 'reject']);
   });
 }
 
@@ -151,7 +147,7 @@ async function abortDuringEast({ open, config, ledger, fixture }: ReturnType<typ
   return start;
 }
 
-test('abort with one tool in flight resumes only that branch from the same checkpoint', async () => {
+test('control without explicit Stop can still resume the underlying graph with one branch in flight', async () => {
   const scenario = setup({ slow: 'east' });
   const { open, config, ledger } = scenario;
   const start = await abortDuringEast(scenario);
@@ -173,6 +169,7 @@ for (const mode of ['invoke', 'stream'] as const) {
     const scenario = setup({ desks: ['north', 'east', 'south'], slow: 'east' }, [new AIMessage('Done')]);
     const { open, config, ledger, act } = scenario;
     const start = await abortDuringEast(scenario);
+    if (mode === 'stream') await open().endRun(config);
     const turn = buildOrchestratorRunInput([new HumanMessage('Cancel east. Report the other receipts.')]);
     if (mode === 'invoke') await open().invoke(turn, config);
     else {

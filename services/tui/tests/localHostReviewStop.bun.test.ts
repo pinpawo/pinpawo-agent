@@ -13,14 +13,14 @@ import { createTestModelServerDeps } from '../../host/src/testing/modelProfiles'
 import { createTestHostToolkitInventory } from '../../host/src/testing/toolkitInventory';
 import { LocalHostConnection } from '../src/client/localHostConnection';
 import { TuiSessionController } from '../src/session/sessionController';
-import { ASSISTANT_MESSAGE, createHostGraphFixture, REVIEW_CANCEL_MESSAGE, REVIEW_REJECTED_REPLY } from './support/hostGraphFixture';
+import { ASSISTANT_MESSAGE, createHostGraphFixture, REVIEW_CANCEL_MESSAGE } from './support/hostGraphFixture';
 
 async function waitFor(done: () => boolean) {
   for (let i = 0; i < 500; i++) { if (done()) return; await Bun.sleep(5); }
   throw new Error('Timed out waiting for Host review completion.');
 }
 
-test('real Host transport completes cancelled review and accepts the next ordinary TUI input', { timeout: 10_000 }, async () => {
+test('real Host transport ends a cancelled review without a reply and accepts new TUI input', { timeout: 10_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'tui-review-stop-'));
   const runtimeConfig = buildHostRuntimeConfig(root);
   const fixture = createHostGraphFixture();
@@ -36,8 +36,17 @@ test('real Host transport completes cancelled review and accepts the next ordina
   const authToken = 'offline-review-stop';
   const ws = attachHostWebSocketTransport(server, handlers.peerHandlers, { authToken, port: address.port });
   let requestCount = 0;
+  const terminalEvents: string[] = [];
   const controller = new TuiSessionController({
-    connectionFactory: connectionHandlers => new LocalHostConnection(connectionHandlers, {
+    connectionFactory: handlers => new LocalHostConnection({
+      ...handlers,
+      onMessage(message) {
+        if (message.type === 'event' && ['run.interrupted', 'message.completed'].includes(message.event.type)) {
+          terminalEvents.push(message.event.type);
+        }
+        handlers.onMessage(message);
+      },
+    }, {
       port: address.port, tokenProvider: () => authToken,
     }), requestIdFactory: () => `request-${++requestCount}`, snapshotTimeoutMs: 1_000,
   });
@@ -48,14 +57,16 @@ test('real Host transport completes cancelled review and accepts the next ordina
     await waitFor(() => controller.getState().session.pendingInterrupt !== null);
     assert.equal(controller.cancelReview({ interruptId: controller.getState().session.pendingInterrupt!.interruptId }).ok, true);
     await waitFor(() => controller.getState().session.activeRun === null && controller.getState().session.pendingInterrupt === null);
-    assert.ok(controller.getState().session.timeline.some(entry => entry.type === 'message'
-      && entry.role === 'assistant' && entry.status === 'completed' && entry.text === REVIEW_REJECTED_REPLY));
+    assert.deepEqual(terminalEvents, ['run.interrupted']);
+    assert.deepEqual(fixture.cancelledReviews(), ['review-interrupt-cancel']);
+    assert.equal(controller.getState().session.timeline.some(entry => entry.type === 'message' && entry.role === 'assistant'), false);
     assert.deepEqual(controller.submitChat(''), { ok: false, reason: 'empty' });
     assert.equal(controller.submitChat('Continue with explicit new constraints.').ok, true);
     await waitFor(() => controller.getState().session.activeRun === null
       && controller.getState().session.timeline.some(entry => entry.type === 'message'
         && entry.role === 'assistant' && entry.status === 'completed' && entry.text === ASSISTANT_MESSAGE));
-    assert.equal(fixture.reviewResumes().length, 1);
+    assert.deepEqual(terminalEvents, ['run.interrupted', 'message.completed']);
+    assert.deepEqual(fixture.reviewResumes(), []);
   } finally {
     controller.stop();
     for (const client of ws.clients) client.terminate();

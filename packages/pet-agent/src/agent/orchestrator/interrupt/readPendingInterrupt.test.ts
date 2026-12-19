@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { AIMessage } from '@langchain/core/messages';
+import { exactAuthorization } from '../../../autoReview/authorizationMatchers';
+import { buildReviewSpec } from '../../../types/reviewSpec';
+import { ReviewResponseResolutionError } from '../review/reviewResponseResolver';
 import {
+  buildReviewResume,
   readPendingInterrupt,
   UnknownInterruptPayloadError,
 } from './readPendingInterrupt';
+import { ReviewInterrupt } from './reviewInterrupt';
 
 const review = {
   id: 'review-1',
@@ -82,4 +88,112 @@ test('readPendingInterrupt refuses an interrupt with no usable id', () => {
     readPendingInterrupt({ tasks: [{ interrupts: [{ value: { kind: 'review', review } }] }] }),
     null,
   );
+});
+
+// Both Workers deliberately use the same first tool-call and review IDs.
+function worker(desk: string, ids: string[]) {
+  const tool_calls = ids.map(id => ({ name: 'issue', id, args: { desk, id } }));
+  const aiMessage = new AIMessage({ id: desk, content: '', tool_calls });
+  return new ReviewInterrupt({
+    messages: [aiMessage], aiMessage, aiMessageIndex: 0,
+    reviews: tool_calls.map(toolCall => ({
+      toolCall, toolName: toolCall.name, toolkitName: desk, input: toolCall.args,
+      authorizationMatcher: exactAuthorization(toolCall.args),
+      reviewPayload: {
+        kind: 'review',
+        pendingAction: { actionId: toolCall.id, toolName: toolCall.name, args: toolCall.args },
+        review: buildReviewSpec({
+          id: toolCall.id, view: { kind: 'plain', body: desk },
+          options: [
+            { id: 'once', label: 'Once', decision: { type: 'approve' } },
+            { id: 'remember', label: 'Remember', decision: { type: 'approve' },
+              effects: [{ type: 'graph.authorize_tool_action', scope: 'thread' }] },
+            { id: 'no', label: 'No', decision: { type: 'reject' } },
+            { id: 'note', label: 'New direction', decision: { type: 'respond', messageInputKey: 'message' },
+              input: { kind: 'text', key: 'message' } },
+          ],
+        }),
+      },
+    })),
+  });
+}
+
+function parallel() {
+  const a = worker('North', ['shared', 'second']);
+  const b = worker('East', ['shared']);
+  const tasks = [a, b].map((entry, i) => ({ interrupts: [{ id: i ? 'b' : 'a', value: entry.interaction() }] }));
+  const pending = readPendingInterrupt({ tasks })!;
+  const decisions = pending.payload.reviews.map(r => ({ reviewId: r.id, selectedOptionId: 'once' }));
+  const submit = (value: unknown) => buildReviewResume(pending, { interruptId: pending.interruptId, value });
+  return { a, b, tasks, pending, decisions, submit };
+}
+
+test('a single interrupt preserves its native address and answer', () => {
+  const pending = readPendingInterrupt(snapshotWith({ kind: 'review', review }))!;
+  const value = { decisions: [{ reviewId: review.id, selectedOptionId: 'approve' }] };
+  const resume = buildReviewResume(pending, { interruptId: pending.interruptId, value });
+  assert.equal(resume['interrupt-1'], value);
+});
+
+test('one stable form keeps duplicate Worker IDs distinct and scopes authorization to its original action', async () => {
+  const { tasks, pending, decisions, submit, a, b } = parallel();
+  assert.equal(new Set(decisions.map(d => d.reviewId)).size, 3);
+  assert.deepEqual(readPendingInterrupt({ tasks: [...tasks].reverse() }), pending);
+  assert.deepEqual(readPendingInterrupt({ tasks: [{ interrupts: tasks.flatMap(t => t.interrupts) }] }), pending);
+  decisions[2].selectedOptionId = 'remember';
+  const resume = submit({ decisions });
+  const north = await a.resume(resume.a);
+  const east = await b.resume(resume.b);
+  assert.equal(north.type, 'approve');
+  assert.equal(east.type, 'approve');
+  assert.deepEqual(north.approvedReviewIds, ['shared', 'second']);
+  assert.deepEqual(east.approvedReviewIds, ['shared']);
+  assert.deepEqual(north.authorizations, []);
+  assert.deepEqual(east.authorizations.map(auth => auth.matcher), [exactAuthorization({ desk: 'East', id: 'shared' })]);
+});
+
+test('early rejection or later refusal cancels every other pending Worker and grants nothing', async () => {
+  for (const index of [0, 1, 2]) {
+    const { a, b, decisions, submit } = parallel();
+    decisions[0].selectedOptionId = 'remember';
+    decisions[index].selectedOptionId = 'no';
+    const resume = submit({ decisions: decisions.slice(0, index + 1) });
+    const transitions = [a.materialize(await a.resume(resume.a)), b.materialize(await b.resume(resume.b))];
+    assert.deepEqual(transitions.map(t => t.type), index === 2 ? ['cancel', 'reject'] : ['reject', 'cancel']);
+    assert.deepEqual(transitions.flatMap(t => t.authorizations), []);
+  }
+});
+
+test('a direction reaches only the selected Worker, and cancellation reaches both', async () => {
+  const { a, b, decisions, submit } = parallel();
+  const direction = { ...decisions[2], selectedOptionId: 'note', input: { message: 'Use the alternate desk.' } };
+  const resume = submit({ decisions: [...decisions.slice(0, 2), direction] });
+  assert.equal((await a.resume(resume.a)).type, 'cancel');
+  assert.equal((await b.resume(resume.b)).next, 'model');
+  assert.deepEqual(resume.b, { decisions: [{ ...direction, reviewId: 'shared' }] });
+  for (const action of ['cancel', 'interrupt_run']) {
+    assert.deepEqual(submit({ action }), { a: { action }, b: { action } });
+  }
+});
+
+test('stale actions and malformed forms fail before any branch can consume an approval', () => {
+  const { tasks, pending, decisions, submit } = parallel();
+  const changed = structuredClone(tasks);
+  changed[1].interrupts[0].value.reviews[0].pendingAction!.args.desk = 'Elsewhere';
+  for (const current of [null, readPendingInterrupt({ tasks: changed }), readPendingInterrupt({ tasks: tasks.slice(1) })]) {
+    assert.throws(() => buildReviewResume(current, { interruptId: pending.interruptId, value: { decisions } }),
+      { code: 'stale_review' });
+  }
+  for (const value of [
+    { decisions: decisions.slice(0, 2) }, { decisions: [...decisions].reverse() },
+    { decisions: [decisions[0], decisions[0], decisions[2]] },
+    { decisions: [{ ...decisions[0], selectedOptionId: 'unknown' }] },
+    { decisions: [{ ...decisions[0], selectedOptionId: 'note' }] },
+    { decisions: [{ ...decisions[0], selectedOptionId: 'no' }, decisions[1]] },
+    { decisions: [{ ...decisions[0], selectedOptionId: 'note', input: { message: 'Different direction' } }, decisions[1]] },
+    { decisions: [{ ...decisions[0], selectedOptionId: 'no', effects: [] }] },
+    { action: 'cancel', decisions },
+  ]) assert.throws(() => submit(value), ReviewResponseResolutionError);
+  const unknown = { interrupts: [{ id: 'other', value: { kind: 'unknown' } }] };
+  assert.throws(() => readPendingInterrupt({ tasks: [...tasks, unknown] }), UnknownInterruptPayloadError);
 });

@@ -1,8 +1,8 @@
 import type { HumanReviewResponse } from '@pinpawo/agent-contracts';
 import {
-  resolveHumanReviewResponse as resolveHumanReviewDecision,
   ReviewResponseResolutionError,
   toInternalReviewResponse,
+  validateHumanReviewSubmission,
   type ReviewResponse,
   type ReviewSpec,
 } from '@pinpawo/pet-agent';
@@ -29,71 +29,11 @@ export function readReviewResumeValue(value: unknown): ReviewResumeValue | null 
   return { decisions: record.decisions as HumanReviewResponse[] };
 }
 
-export function readHumanReviewResponses(
-  responses: HumanReviewResponse[],
-): ReviewResponse[] {
-  return responses.map(toInternalReviewResponse);
-}
-
 export function validateHumanReviewResponses(
   reviews: readonly ReviewSpec[],
   responses: HumanReviewResponse[],
 ): ReviewResponse[] {
-  const decisions = readHumanReviewResponses(responses);
-  if (!decisions.length) {
-    throw new ReviewResponseResolutionError(
-      'invalid_response',
-      'Human review response must include at least one interaction response.',
-    );
-  }
-  if (decisions.length > reviews.length) {
-    throw new ReviewResponseResolutionError(
-      'invalid_response',
-      `Human review response includes ${decisions.length} decisions for ${reviews.length} pending reviews.`,
-    );
-  }
-
-  for (let index = 0; index < decisions.length; index += 1) {
-    const review = reviews[index];
-    const decision = decisions[index];
-    if (!review) {
-      throw new ReviewResponseResolutionError(
-        'invalid_response',
-        `Human review decision "${decisions[index]?.reviewId ?? ''}" has no matching pending review.`,
-      );
-    }
-    if (!decision) {
-      throw new ReviewResponseResolutionError(
-        'invalid_response',
-        `Human review decision is missing at index ${index}.`,
-      );
-    }
-    if (decision.reviewId !== review.id) {
-      throw new ReviewResponseResolutionError(
-        'stale_review',
-        `Human review decision "${decision.reviewId}" does not match pending review "${review.id}".`,
-      );
-    }
-    const resolution = resolveHumanReviewDecision({ reviewSpec: review }, decision);
-    const isFinalDecision = index === decisions.length - 1;
-    if (resolution.decision.type !== 'approve' && !isFinalDecision) {
-      throw new ReviewResponseResolutionError(
-        'invalid_response',
-        `Human review decision "${resolution.reviewId}" stops the interrupt and must be final.`,
-      );
-    }
-    if (
-      resolution.decision.type === 'approve'
-      && isFinalDecision
-      && decisions.length < reviews.length
-    ) {
-      throw new ReviewResponseResolutionError(
-        'invalid_response',
-        `Human review interrupt is missing decisions after "${resolution.reviewId}".`,
-      );
-    }
-  }
-  return decisions;
+  return validateHumanReviewSubmission(reviews, { decisions: responses.map(toInternalReviewResponse) }).decisions;
 }
 
 /**

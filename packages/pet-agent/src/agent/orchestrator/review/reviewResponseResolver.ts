@@ -5,6 +5,7 @@ import type {
   ReviewResponse,
   ReviewResponseResolution,
   ReviewResolutionContext,
+  ReviewSpec,
 } from '../../../types/reviewSpec';
 import {
   humanReviewBatchResponseSchema,
@@ -193,14 +194,9 @@ export function resolveHumanReviewBatchResponse(
 
 // Only the batch shape `{ decisions: [...] }` is accepted; any other resume
 // fails here and drives the middleware's invalid-decision re-interrupt loop.
-export function resolveHumanReviewBatchResume(
-  pendingReviews: ReviewResolutionContext[],
-  resume: unknown,
-): ReviewResponseResolution[] {
+function parseHumanReviewBatchResume(resume: unknown): ReviewBatchResponse {
   const response = humanReviewBatchResponseSchema.safeParse(resume);
-  if (response.success) {
-    return resolveHumanReviewBatchResponse(pendingReviews, response.data);
-  }
+  if (response.success) return response.data;
 
   throw new ReviewResponseResolutionError(
     'invalid_response',
@@ -208,4 +204,25 @@ export function resolveHumanReviewBatchResume(
       ? 'Review batch resume is an invalid canonical response.'
       : 'Review batch resume is not a canonical response.',
   );
+}
+
+export function resolveHumanReviewBatchResume(
+  pendingReviews: ReviewResolutionContext[],
+  resume: unknown,
+): ReviewResponseResolution[] {
+  return resolveHumanReviewBatchResponse(pendingReviews, parseHumanReviewBatchResume(resume));
+}
+
+/** A submitted form ends at the first rejection or new direction. Approvals require every item. */
+export function validateHumanReviewSubmission(reviews: readonly ReviewSpec[], value: unknown) {
+  const response = parseHumanReviewBatchResume(value);
+  const answers = resolveHumanReviewBatchResponse(reviews.map(reviewSpec => ({ reviewSpec })), response);
+  const stopIndex = answers.findIndex(answer => answer.decision.type !== 'approve');
+  if (stopIndex >= 0 && stopIndex !== answers.length - 1) {
+    throw new ReviewResponseResolutionError('invalid_response', 'A rejection or new direction must be final.');
+  }
+  if (stopIndex === -1 && answers.length !== reviews.length) {
+    throw new ReviewResponseResolutionError('invalid_response', 'Approving a review requires all decisions.');
+  }
+  return { decisions: response.decisions, stopIndex };
 }

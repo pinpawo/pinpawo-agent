@@ -195,9 +195,7 @@ test('dispatch and conversation publish the same Agent Session event stream', as
       pendingInterrupt: null,
       currentPlan: null,
     }),
-    // The cancelled dispatch leaves nothing to continue, so it reports a
-    // plain interruption.
-    settleAbortedRun: async () => null,
+    endRun: async () => null,
   };
   const host = await createStudioPetHost({
     petId: 'pet-events',
@@ -636,7 +634,7 @@ test('a stopped dispatch whose settlement fails still reports a runtime failure'
     readThreadState: async () => ({
       messages: [], pendingInterrupt: null, acceptsResume: false, currentPlan: null,
     }),
-    settleAbortedRun: async () => {
+    endRun: async () => {
       throw new Error('settlement unavailable');
     },
   };
@@ -1036,9 +1034,10 @@ test('exact Studio stop clears prior inputs only on acceptance and Host fences i
         runtimeConfig, sessionStatePath: join(runtimeConfig.stateRoot, 'pet-exact-sessions.json'),
         graphService: {
           readThreadState: async () => ({ messages: [], pendingInterrupt, acceptsResume: !!pendingInterrupt, currentPlan: null }),
-          settleAbortedRun: async () => {
+          endRun: async () => {
             await settling.promise;
-            return (pendingInterrupt = outcome === 'review' ? review : null);
+            pendingInterrupt = null;
+            return null;
           },
         } as never,
         runAgentTurn: async ({ request, setup }) => {
@@ -1051,6 +1050,7 @@ test('exact Studio stop clears prior inputs only on acceptance and Host fences i
             if (signal.aborted) resolve();
             else signal.addEventListener('abort', () => resolve(), { once: true });
           });
+          if (outcome === 'review') pendingInterrupt = review;
           cancelled.resolve();
           return { status: 'interrupted' };
         },
@@ -1080,8 +1080,8 @@ test('exact Studio stop clears prior inputs only on acceptance and Host fences i
           assert.ok(!events.some(event => event.endsWith(':superseded')));
         }
         const result = dispatch.dispatch({ kind: 'stop', target });
-        const verified = outcome === 'review' ? assert.rejects(result, /did not settle as interrupted/) : result;
         await cancelled.promise;
+        if (outcome === 'review') assert.equal(pendingInterrupt, review);
         assert.equal(dispatch.getQueueSnapshot().queuedDispatches, 0);
         if (outcome === 'pending') {
           assert.ok(events.includes('queued:superseded'));
@@ -1094,14 +1094,16 @@ test('exact Studio stop clears prior inputs only on acceptance and Host fences i
         assert.deepEqual(starts, ['old work']);
         assert.equal(events.includes('new:queued'), false);
         settling.resolve();
-        await Promise.all([verified, writer]);
+        await Promise.all([result, writer]);
+        assert.equal(pendingInterrupt, null);
         if (writer) {
           await waitFor(() => events.includes('new:completed'), 'independent work did not complete');
           assert.ok(events.indexOf('old:interrupted') >= 0 && events.indexOf('old:interrupted') < events.indexOf('new:running'));
           assert.deepEqual(starts, ['old work', 'independent work']);
         } else {
           assert.deepEqual(starts, ['old work']);
-          assert.ok(events.includes(outcome === 'review' ? 'old:waiting' : 'old:interrupted'));
+          assert.ok(events.includes('old:interrupted'));
+          assert.ok(!events.includes('old:waiting'));
         }
       } finally {
         settling.resolve();

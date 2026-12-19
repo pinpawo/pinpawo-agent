@@ -3,6 +3,7 @@ import { readTuiCheckpointTokenUsage } from '../conversation/transcriptProjectio
 import type { TokenUsageSnapshot } from '@pinpawo/pet-agent';
 import {
   buildOrchestratorRunInput,
+  buildReviewResume,
   createOrchestratorGraph,
   buildAgentRunnableConfig,
   readPendingInterrupt,
@@ -72,12 +73,7 @@ export type HostGraphThreadState = {
    * Runtime. The Host forwards it without reading `payload.kind`.
    */
   pendingInterrupt: PendingInterrupt | null;
-  /**
-   * Whether the graph has work a resume command can be delivered to. This is
-   * not an interruption signal and must never be used to infer one: a resume
-   * that arrives after the graph already consumed its interrupt still has a
-   * pending task to resume into.
-   */
+  /** Diagnostic only. Only a current pendingInterrupt can receive a decision. */
   acceptsResume: boolean;
   currentPlan: AgentPlan | null;
 };
@@ -107,16 +103,6 @@ function readSnapshotValues(snapshot: unknown): Record<string, unknown> | null {
   return values && typeof values === 'object' && !Array.isArray(values)
     ? values as Record<string, unknown>
     : null;
-}
-
-/**
- * The LangGraph adaptation of a person's reply. Keeping it here means no
- * caller above this service constructs an id-keyed resume map or a `Command`.
- */
-function buildResumeCommand(resume: InterruptResume) {
-  return new Command({
-    resume: { [resume.interruptId]: resume.value },
-  });
 }
 
 /**
@@ -154,8 +140,14 @@ export class HostGraphService {
     setup: AgentChannelSetup,
     resume?: InterruptResume,
     onUsage?: (usage: TokenUsageSnapshot) => void,
+    pending?: PendingInterrupt | null,
   ): Promise<HostGraphEventStream> {
     const graph = createOrchestratorGraph(setup.graphConfig);
+    const input = resume
+      ? new Command({ resume: buildReviewResume(
+        pending === undefined ? (await this.readThreadState(setup)).pendingInterrupt : pending, resume,
+      ) })
+      : buildOrchestratorRunInput(setup.input.messages);
     const callbacks = createLangfuseCallbacks({
       ...(setup.input.threadId ? { sessionId: setup.input.threadId } : {}),
       ...(setup.traceUserId ? { userId: setup.traceUserId } : {}),
@@ -170,9 +162,7 @@ export class HostGraphService {
           baseline: store.readSessionUsage(threadId) ? undefined : await this.readLegacyUsageBaseline(setup),
         }) : null;
     return await graph.stream(
-      (resume === undefined
-        ? buildOrchestratorRunInput(setup.input.messages)
-        : buildResumeCommand(resume)) as Parameters<OrchestratorGraph['stream']>[0],
+      input as Parameters<OrchestratorGraph['stream']>[0],
       {
         streamMode: [...rootStreamModes],
         subgraphs: true,
@@ -186,16 +176,6 @@ export class HostGraphService {
     const messages = readSnapshotMessages(await this.getRawState(setup));
     const usage = readTuiCheckpointTokenUsage(messages);
     return messages.length ? { ...(usage ?? { inputTokens: 0, outputTokens: 0, totalTokens: 0 }), incomplete: true } : undefined;
-  }
-
-  private async invokeState(setup: AgentChannelSetup, inputOverride?: unknown): Promise<OrchestratorStateType> {
-    const graph = createOrchestratorGraph(setup.graphConfig);
-    return await graph.invoke(
-      inputOverride === undefined
-        ? buildOrchestratorRunInput(setup.input.messages)
-        : inputOverride,
-      buildAgentGraphRunConfig(setup),
-    ) as OrchestratorStateType;
   }
 
   private async getRawState(setup: AgentChannelSetup) {
@@ -238,6 +218,14 @@ export class HostGraphService {
       values,
       asNode,
     );
+  }
+
+  /** Close a stopped turn after the original stream has unwound. */
+  async endRun(setup: AgentChannelSetup): Promise<AgentPlan | null> {
+    const graph = createOrchestratorGraph(setup.graphConfig);
+    const config = { configurable: buildAgentGraphConfigurable(setup) };
+    await graph.endRun(config);
+    return projectCurrentPlan((await graph.getState(config)).values);
   }
 
   /**

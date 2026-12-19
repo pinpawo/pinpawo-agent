@@ -261,17 +261,21 @@ owns response resolution and the resulting message transition.
   the Runtime checks the option and input. A recoverable invalid response can
   present the review again without executing tools.
 
-Reject and cancel produce an explicit unexecuted-action explanation. No further
-Supervisor, model, tool or Capability finalize call is made to stop that round.
+Across Workers, one rejection prevents execution of all actions on the pending
+form. The rejecting Worker records the rejection, the others record cancellation,
+and Root reports any prior deliveries. Explicitly cancelling the form ends the
+turn without replaying the Workers or producing a synthetic reply.
 A later explicit user message enters Entry and may continue the preserved plan.
 See [Native human review interrupts](interrupt.md) for the current behavior.
 
 ## Running cancellation
 
-Cancelling an active run aborts execution; it does not create a synthetic task
-pause interrupt. An already-pending human review remains pending. Cancellation
-cannot roll back an external side effect already committed by a tool; tools
-should honor `AbortSignal` where possible. See [settleAbortedRun](../../../packages/pet-agent/src/agent/orchestrator/interrupt/settleAbortedRun.ts).
+Explicit Stop aborts the active stream. After it drains, the Host calls
+[`endRun`](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)
+and publishes the updated plan. Disconnect or shutdown can preserve a pending
+review through [settleAbortedRun](../../../packages/pet-agent/src/agent/orchestrator/interrupt/settleAbortedRun.ts).
+Tools should honor `AbortSignal` and provide a way to verify writes that might
+have committed before the result was returned.
 
 ## Layer ownership
 

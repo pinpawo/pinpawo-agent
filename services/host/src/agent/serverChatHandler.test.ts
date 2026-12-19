@@ -1298,6 +1298,40 @@ test('a review decision resume does not validate authorization effect context in
   assert.equal(sentEvents.length, 0);
 });
 
+test('explicit Stop closes a racing review after the original run drains and publishes the settled plan', async () => {
+  const sent: unknown[] = [];
+  const peer = createFakePeer(sent);
+  const deps = { petId: 'pet' } as never;
+  const order: string[] = [];
+  const plan = { items: [{ id: 'item', task: 'Issue a permit', capability: 'east', status: 'pending' }] };
+  const inflightRequests = new InflightRequestController<ServerPeer>({
+    emitOperation: () => {}, sendControl: () => {},
+  });
+  const handler = new ServerChatHandler({
+    graphService: { endRun: async () => { order.push('end'); return plan; } } as never,
+    tuiSessions: {
+      getActiveSessionId: () => 'session', getChatThreadId: () => 'thread',
+      buildChatSetup: () => ({ graphConfig: {}, input: { messages: [] } }),
+    } as never,
+    inflightRequests,
+    loadContext: async () => ({} as never),
+    runAgentTurn: async ({ request, setup }) => {
+      inflightRequests.interrupt(peer, { requestId: request.requestId });
+      assert.ok(setup.input.signal?.aborted);
+      order.push('drained');
+      return { status: 'waiting', pendingInterrupt: {
+        interruptId: 'racing', payload: { kind: 'human_review', reviews: [] },
+      } };
+    },
+  });
+  await handler.handleChatRequest(peer, { type: 'chat_request', requestId: 'stop', message: 'start' }, deps);
+  assert.deepEqual(order, ['drained', 'end']);
+  const events = sent.flatMap(item => (item as { event?: { type: string; plan?: unknown } }).event ?? []);
+  assert.deepEqual(events.map(event => event.type), ['run.started', 'plan.updated', 'run.interrupted']);
+  assert.deepEqual(events[1].plan, plan);
+  assert.equal(inflightRequests.get(peer), null);
+});
+
 test('an aborted run preserves a native review that was already pending', async () => {
   const controls: unknown[] = [];
   const sent: unknown[] = [];

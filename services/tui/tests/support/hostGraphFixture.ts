@@ -53,6 +53,7 @@ export function createHostGraphFixture() {
     review: ReviewSpec;
   }>();
   const reviewResumes: unknown[] = [];
+  const cancelledReviews: string[] = [];
   let inputMessages: BaseMessage[] = [];
   let observedInterrupt = false;
   let streams = 0;
@@ -76,9 +77,19 @@ export function createHostGraphFixture() {
   }
   const service = {
     readThreadState,
-    async settleAbortedRun(setup: AgentChannelSetup) {
-      assert.ok(setup.input.signal?.aborted, 'settle only after cancellation was requested');
+    async endRun(setup: AgentChannelSetup) {
+      const threadKey = readThreadKey(setup);
+      const pending = pendingInterrupts.get(threadKey);
+      if (pending) {
+        cancelledReviews.push(pending.interruptId);
+        pendingInterrupts.delete(threadKey);
+        return null;
+      }
+      assert.ok(setup.input.signal?.aborted, 'stop only after cancellation was requested');
       assert.ok(observedInterrupt, 'the native stream must drain before settlement');
+      return null;
+    },
+    async settleAbortedRun(setup: AgentChannelSetup) {
       return (await readThreadState(setup)).pendingInterrupt;
     },
     stream(setup: AgentChannelSetup, resume?: InterruptResume) {
@@ -94,7 +105,7 @@ export function createHostGraphFixture() {
         );
         reviewResumes.push({ [resume.interruptId]: resume.value });
         pendingInterrupts.delete(threadKey);
-        const selectedOptionId = isInterruptRunResume(resume.value) ? 'cancel' : readSelectedOptionId(resume.value);
+        const selectedOptionId = readSelectedOptionId(resume.value);
         const reply = selectedOptionId === 'approve' ? REVIEW_APPROVED_REPLY : REVIEW_REJECTED_REPLY;
         const finalReply = new AIMessage({
           content: reply,
@@ -195,6 +206,7 @@ export function createHostGraphFixture() {
     inputMessages: () => inputMessages,
     interruptObserved: () => observedInterrupt,
     reviewResumes: () => reviewResumes,
+    cancelledReviews: () => cancelledReviews,
     streamCount: () => streams,
   };
 }
@@ -232,15 +244,6 @@ function readSelectedOptionId(resolution: unknown) {
     'expected a canonical review decision',
   );
   return selectedOptionId;
-}
-
-function isInterruptRunResume(resolution: unknown) {
-  return Boolean(
-    resolution
-    && typeof resolution === 'object'
-    && !Array.isArray(resolution)
-    && (resolution as { action?: unknown }).action === 'interrupt_run',
-  );
 }
 
 function readThreadKey(setup: AgentChannelSetup) {

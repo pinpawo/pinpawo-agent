@@ -94,15 +94,17 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
           assert.equal(readCapabilityExecutionRecord(receipt)?.kind, unavailable ? 'rejected' : 'executed');
           assert.equal(messages.some(isContextCompactionMessage), approved);
           return unavailable ? new AIMessage('Verification capability is unavailable.')
-            : call('review_current', 'review-first', { completed: true, reason: 'Check returned evidence.' });
+            : call('review_current', 'review-first', { completed: !noDelivery,
+              reason: noDelivery ? 'Verification is still pending.' : 'The finding was confirmed.' });
         },
       ] : []),
       ...(!stopped && !unavailable ? [
         (messages: BaseMessage[]) => {
           const review = messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'review-first');
           assert.ok(review && ToolMessage.isInstance(review));
-          assert.equal(review.status === 'error', noDelivery);
-          timeline.push(noDelivery ? 'Supervisor review refused' : 'Supervisor review accepted');
+          assert.notEqual(review.status, 'error');
+          assert.equal(JSON.parse(review.text).plan.plan[0].status, noDelivery ? 'pending' : 'completed');
+          timeline.push(noDelivery ? 'Supervisor kept item pending' : 'Supervisor review accepted');
           return new AIMessage(noDelivery ? 'No verified delivery.' : 'First finding verified.');
         },
       ] : []),
@@ -239,7 +241,7 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
 
     const expectedTimeline = approved ? ['Capability requests review', 'tool effect', 'Capability returns',
       'Root settles', 'Root compacts', 'Supervisor receives result', 'Supervisor review accepted']
-      : noDelivery ? ['Capability returns', 'Root settles', 'Supervisor receives result', 'Supervisor review refused']
+      : noDelivery ? ['Capability returns', 'Root settles', 'Supervisor receives result', 'Supervisor kept item pending']
         : unavailable ? ['Supervisor receives result'] : ['Capability requests review'];
     assert.deepEqual(timeline, expectedTimeline);
     const returnNode = unavailable ? capabilityErrorNode : 'capability';

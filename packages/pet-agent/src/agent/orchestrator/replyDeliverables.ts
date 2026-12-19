@@ -1,24 +1,17 @@
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { parseDeliverables, type Deliverable } from '@pinpawo/agent-contracts';
-import { readCapabilityExecutions } from './executionMessages';
+import { readCapabilityExecutionPairs } from './executionMessages';
 import type { RunSupervisorState } from './runSupervisor/state';
 
-/** Select current-run attachments, optionally including independent deliveries. */
-export function replyDeliverableExecutions(
-  messages: readonly BaseMessage[],
-  plan: RunSupervisorState,
-  runId: string,
-  { includeIndependent = false }: { includeIndependent?: boolean } = {},
-) {
-  if (!includeIndependent && plan.runId !== runId) return [];
-  const completed = new Set(plan.runId === runId
-    ? plan.plan.filter(item => item.status === 'completed').map(item => item.id) : []);
-  const executions = readCapabilityExecutions(messages).filter(({ metadata, execution }) =>
-    metadata.runId === runId
-    && (execution.independent ? includeIndependent : completed.has(execution.workItemId)));
-  const latest = new Map(executions.map(record => [record.execution.workItemId, record]));
-  return executions.filter(record => latest.get(record.execution.workItemId) === record
-    && record.result.status === 'returned' && record.result.deliverables?.length);
+// Keep the last actual attempt per item, in publication order. Compaction
+// can preserve the file sources before the final reply selects its attachments.
+export function latestDeliverablePairs(pairs: ReturnType<typeof readCapabilityExecutionPairs>, runId: string) {
+  const executions = pairs.flatMap(({ metadata, record, callMessage, resultMessage }) =>
+    metadata.runId === runId && record.kind === 'executed'
+      ? [{ callMessage, resultMessage, execution: record.execution, result: record.result }] : []);
+  const latest = new Map(executions.map(pair => [pair.execution.workItemId, pair]));
+  return executions.filter(pair => latest.get(pair.execution.workItemId) === pair
+    && pair.result.status === 'returned' && pair.result.deliverables?.length);
 }
 
 export function selectReplyDeliverables(
@@ -27,7 +20,11 @@ export function selectReplyDeliverables(
   runId: string,
   { includeIndependent = false }: { includeIndependent?: boolean } = {},
 ): Deliverable[] {
-  return replyDeliverableExecutions(messages, plan, runId, { includeIndependent })
+  if (!includeIndependent && plan.runId !== runId) return [];
+  const completed = new Set(plan.runId === runId
+    ? plan.plan.filter(item => item.status === 'completed').map(item => item.id) : []);
+  return latestDeliverablePairs(readCapabilityExecutionPairs(messages), runId)
+    .filter(({ execution }) => execution.independent ? includeIndependent : completed.has(execution.workItemId))
     .flatMap(({ result }) => result.deliverables ?? [])
     .filter((reference, index, references) => references.findIndex(other => other.uri === reference.uri) === index);
 }

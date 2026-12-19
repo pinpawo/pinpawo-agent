@@ -54,13 +54,37 @@ test('malformed JSON is not recast as an executable tool call', async () => {
   assert.equal(invalid.invalid_tool_calls?.[0]?.args, '{"unfinished":');
 });
 
-test('reviewing the next unexecuted task returns feedback, retains accepted work and executes only the next task', async () => {
+test('Supervisor can complete two plan items from one delivery without recording a second execution', async () => {
+  const tasks = [task, { ...task, objective: 'Prepare the review.' }];
+  const goal = 'Inspect the repository and prepare the review.';
+  const supervisor = new RecoveryModel([
+    call('submit_work', { source: 'plan', tasks }, 'plan'),
+    delegate('execute-A', task, goal),
+    call('review_current', { completed: true, reason: 'Inspection complete.' }, 'review-A'),
+    call('review_current', { completed: true, reason: 'The same delivery includes the review.' }, 'review-B'),
+    new AIMessage('Both tasks complete.'),
+  ]);
+  const executor = new RecoveryModel([new AIMessage('Repository inspected. Review: all checks passed.')]);
+  const entry = new RecoveryModel([call('plan_request', { goal }, 'entry')]);
+  const graph = createOrchestratorGraph({ models: { act: supervisor, answer: entry, subagent: executor }, checkpoint: new MemorySaver() });
+  const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(goal)]), {
+    configurable: { thread_id: 'shared-delivery', registry },
+  });
+  assert.deepEqual(result.runSupervisorState.plan.map(item => item.status), ['completed', 'completed']);
+  assert.deepEqual(readCapabilityExecutions(result.messages).map(item => item.execution.workItemId),
+    [result.runSupervisorState.plan[0].id]);
+  assert.equal(executor.inputs.length, 1);
+  assert.equal(result.runIterationCount, 1);
+  assert.equal(result.runPendingDelegation, null);
+});
+
+test('keeping the next item pending retains accepted work and executes only the next task', async () => {
   const tasks = [task, { ...task, objective: 'Prepare the review.' }];
   const supervisor = new RecoveryModel([
     call('submit_work', { source: 'plan', tasks }, 'plan'),
     delegate('execute-A'),
     call('review_current', { completed: true, reason: 'A returned the requested result.' }, 'review-A'),
-    call('review_current', { completed: true, reason: 'Reuse A for B.' }, 'review-B-too-early'),
+    call('review_current', { completed: false, reason: 'The review is still missing.' }, 'keep-B'),
     delegate('execute-B', tasks[1], 'Prepare the review using the returned inspection.'),
     call('review_current', { completed: true, reason: 'B returned the requested result.' }, 'review-B'),
     new AIMessage('Both tasks complete.'),
@@ -71,11 +95,11 @@ test('reviewing the next unexecuted task returns feedback, retains accepted work
   const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), {
     configurable: { thread_id: 'cross-task-review-recovery', registry },
   });
-  const feedback = supervisor.inputs.flat().find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'review-B-too-early');
+  const feedback = supervisor.inputs.flat().find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'keep-B');
   assert.ok(ToolMessage.isInstance(feedback));
-  assert.equal(feedback.status, 'error');
+  assert.notEqual(feedback.status, 'error');
   const facts = JSON.parse(feedback.text);
-  assert.equal(facts.currentTask.objective, tasks[1].objective);
+  assert.equal(facts.plan.plan[1].objective, tasks[1].objective);
   assert.deepEqual(facts.plan.plan.map((t: { status: string }) => t.status), ['completed', 'pending']);
   const executions = readCapabilityExecutions(result.messages);
   assert.deepEqual(executions.map(e => e.execution.task), tasks.map(t => t.objective));

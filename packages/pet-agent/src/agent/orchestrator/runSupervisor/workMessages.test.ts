@@ -23,6 +23,7 @@ import { defineInstructionDocument } from '../../../types/capability';
 
 const taskA = { capability: 'general', objective: 'Inspect A.' };
 const taskB = { capability: 'general', objective: 'Inspect B.' };
+type Fixture = SupervisorControlContext & { messages: BaseMessage[] };
 function buildFixtureExecution(input: SupervisorControlContext, briefing: string, id: string) {
   const task = currentSupervisorTask(input.state);
   assert.ok(task);
@@ -30,7 +31,7 @@ function buildFixtureExecution(input: SupervisorControlContext, briefing: string
   return executionForFixture({ item: { id: workItemId, capability, objective }, briefing,
     goal: acceptanceGoal(input.state), origin: { source: 'plan' } }, input.runId, id);
 }
-function context(overrides: Partial<SupervisorControlContext> = {}): SupervisorControlContext {
+function context(overrides: Partial<Fixture> = {}): Fixture {
   return { state: { runId: null, goal: null, plan: [] }, runId: 'r1', userRequest: 'Inspect the project.',
     mode: 'entry', allowedCapabilityNames: ['general'], messages: [], ...overrides };
 }
@@ -80,20 +81,20 @@ test('only successful paired controls preceding settled work make a historical d
   assert.equal(previousSupervisorWork([...noise, submit[0], ...run.messages], 'fresh').controls.size, 0);
 });
 
-test('acceptance ignores results that are not this call\'s main record and rejects corrupted ones', () => {
+test('execution history excludes unmatched results and rejects corrupted records', () => {
   const first = returned();
   const original = first.messages.at(-1) as ToolMessage;
   const withResult = (mutate: (m: ToolMessage) => void) => {
     const message = new ToolMessage({ ...original });
     mutate(message);
-    return { ...first, messages: [...first.messages.slice(0, -1), message] };
+    return [...first.messages.slice(0, -1), message];
   };
   for (const mutate of [
     (m: ToolMessage) => { setAgentMessageMetadata(m, { lane: 'capability:general' }); },
     (m: ToolMessage) => { setAgentMessageMetadata(m, { runId: 'other-run' }); },
     (m: ToolMessage) => { m.tool_call_id = 'other-call'; },
   ]) {
-    assert.throws(() => reviewCurrent(withResult(mutate), { completed: true, reason: 'Accept' }), /returned delivery/);
+    assert.deepEqual(readCapabilityExecutions(withResult(mutate)), []);
   }
   const record = original.artifact as CapabilityExecutionRecord & { kind: 'executed' };
   for (const mutate of [
@@ -101,20 +102,28 @@ test('acceptance ignores results that are not this call\'s main record and rejec
     (m: ToolMessage) => { m.artifact = { ...record, execution: { ...record.execution, delegationId: 'other' } }; },
     (m: ToolMessage) => { m.artifact = record.execution; },
   ]) {
-    assert.throws(() => reviewCurrent(withResult(mutate), { completed: true, reason: 'Accept' }), /Corrupted delegate_capability record/);
+    assert.throws(() => readCapabilityExecutions(withResult(mutate)), /Corrupted delegate_capability record/);
   }
   // Content is only the model-facing rendering; readers never depend on it.
-  assert.ok(reviewCurrent(withResult((m) => { m.content = '{invalid'; }), { completed: true, reason: 'Accept' }));
+  assert.deepEqual(readCapabilityExecutions(withResult(m => { m.content = '{invalid'; })),
+    readCapabilityExecutions(first.messages));
+});
+
+test('a failed retry remains in execution history independently of plan review', () => {
+  const first = returned();
   const retry = dispatchResult(first, 'retry');
   const dispatch = retry.messages.at(-1) as AIMessage;
-  for (const status of ['missing_deliverable'] as const) {
-    const failure = createCapabilityExecutionMessage({ callId: dispatch.tool_calls![0].id!, goal: acceptanceGoal(first.state),
-      execution: buildFixtureExecution(first, 'Execute the current objective.', dispatch.tool_calls![0].id!),
-      result: { status, delivery: null }, metadata: getAgentMessageMetadata(dispatch) });
-    const input = { ...first, messages: [...first.messages, ...retry.messages, failure] };
-    assert.throws(() => reviewCurrent(input, { completed: true, reason: 'Old evidence' }), /returned delivery/);
-    assert.ok(buildFixtureExecution(input, 'Execute the current objective.', 'next-call'));
-  }
+  const failure = createCapabilityExecutionMessage({ callId: dispatch.tool_calls![0].id!, goal: acceptanceGoal(first.state),
+    execution: buildFixtureExecution(first, 'Execute the current objective.', dispatch.tool_calls![0].id!),
+    result: { status: 'missing_deliverable', delivery: null }, metadata: getAgentMessageMetadata(dispatch) });
+  const input = { ...first, messages: [...first.messages, ...retry.messages, failure] };
+  const facts = readCapabilityExecutions(input.messages);
+  assert.deepEqual(facts.map(item => item.result.status), ['returned', 'missing_deliverable']);
+  assert.deepEqual(reviewCurrent(input, { completed: false, reason: 'Retry.' }), first.state);
+  assert.ok(buildFixtureExecution(input, 'Execute the current objective.', 'next-call'));
+  const accepted = reviewCurrent(input, { completed: true, reason: 'The earlier verification suffices.' });
+  assert.equal(accepted.plan[0].status, 'completed');
+  assert.deepEqual(readCapabilityExecutions(input.messages), facts);
 });
 
 test('each tool call has its own execution identity and preserves the model briefing verbatim', () => {
@@ -167,15 +176,39 @@ test('a plan takes the cleared run request, keeps an established goal and never 
   assert.throws(() => submitWorkPlan(context({ state: unfinished, mode: 'boundary' }), args, 'replace', unfinished), /adjust_plan/);
 });
 
-test('a revision requires an active plan adopted by the current run', () => {
+test('review and revision require an active plan adopted by the current run', () => {
   const input = returned();
   const args = { tasks: [taskB], reason: 'New requirement', currentTask: 'replace' as const };
   const emptyCurrent = { ...input.state, plan: [] };
   const parked = { ...input.state, runId: 'earlier-run' };
+  assert.throws(() => reviewCurrent({ ...input, state: parked }, { completed: true, reason: 'Verified.' }), /no task to review/);
   assert.equal(adjustPlan(input, args, 'revision', emptyCurrent).plan[0].id, workItemId(input.runId, 'revision'));
   for (const plan of [null, parked]) {
     assert.throws(() => adjustPlan(context({ state: plan ?? parked }), args, 'revision', plan), /no active plan/);
   }
+});
+
+test('Supervisor can record user-confirmed completion with no execution messages', () => {
+  const initial = context();
+  const state = submitWorkPlan(initial, { source: 'plan', tasks: [taskA, taskB] }, 'original', null);
+  const input = context({ state, mode: 'boundary', userRequest: 'I inspected A myself. Continue with B.' });
+  const reviewed = reviewCurrent(input, { completed: true, reason: 'The user inspected A.' });
+  assert.deepEqual(reviewed.plan, [{ ...state.plan[0], status: 'completed' }, state.plan[1]]);
+  assert.equal(reviewed.goal, state.goal);
+  assert.deepEqual(input.messages, []);
+});
+
+test('replacing an item preserves its identity as superseded even without execution history', () => {
+  const initial = context();
+  const plan = submitWorkPlan(initial, { source: 'plan', tasks: [taskA, taskB] }, 'original', null);
+  const replacement = { ...taskB, objective: 'Inspect the new repository.' };
+  const revised = adjustPlan(initial, { tasks: [replacement], reason: 'Scope changed.', currentTask: 'replace' }, 'revise', plan);
+  assert.deepEqual(revised.plan, [
+    { ...plan.plan[0], status: 'superseded' },
+    { ...replacement, id: workItemId(initial.runId, 'revise'), status: 'pending' },
+  ]);
+  const kept = adjustPlan(initial, { tasks: [taskA], reason: 'Clarify.', currentTask: 'keep' }, 'clarify', revised);
+  assert.deepEqual(kept.plan, [revised.plan[0], { ...taskA, id: revised.plan[1].id, status: 'pending' }]);
 });
 
 test('Supervisor sees the original plan adjustment call and its paired receipt', async () => {
@@ -274,7 +307,7 @@ class Model extends BaseChatModel {
 const catalog = createCapabilityCatalog({ registry: compileAgentRegistry({ toolkits: [], capabilities: [{
   name: 'general', description: 'Inspect', uses: [], instructions: defineInstructionDocument({ content: 'Inspect and report.' }),
 }] }) });
-async function probe(input: SupervisorControlContext, responses: AIMessage[]) {
+async function probe(input: Fixture, responses: AIMessage[]) {
   const model = new Model(responses);
   const result = await createRunSupervisorProbe({ model }).invoke({
     ...input, work: 'plan', inputId: `${input.mode}:input`, catalog,

@@ -6,7 +6,7 @@ export function supervisorControlContext(input: RunSupervisorInput): SupervisorC
   return {
     state: input.state, runId: input.runId,
     userRequest: input.userRequest, mode: input.mode,
-    allowedCapabilityNames: input.catalog.capabilityNames, messages: input.messages,
+    allowedCapabilityNames: input.catalog.capabilityNames,
   };
 }
 

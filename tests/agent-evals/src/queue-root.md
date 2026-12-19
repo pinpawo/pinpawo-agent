@@ -1,14 +1,30 @@
 # WorkQueue 在真实 Root 图中的接入对照
 
-[Issue #1172 第二阶段 A](https://github.com/pinpawo/pinpawo-agent/issues/1172) 在 [#1171 的独立队列](https://github.com/pinpawo/pinpawo-agent/pull/1171) 上做实验。所有适配均位于 `tests/agent-evals`，生产代码保持原样。
+[Issue #1172 第二阶段 A](https://github.com/pinpawo/pinpawo-agent/issues/1172) 在 [#1171 的独立队列](https://github.com/pinpawo/pinpawo-agent/pull/1171) 上做实验。多目标适配仍只在 `tests/agent-evals` 中使用。生产 Supervisor 和独立清单现已移除逐项回执校验。
 
-**WorkQueue 能恢复两份未完工作，但仍会重复登记搁置待办。** 主对照的 40 次 WorkQueue 试验都完成了用户要求的签发，5 次在插单里额外留下了原计划的待办。还复现了压缩后搁置目标的未登记回执丢失。建议先解决这两项，再决定如何接入同批调用。
+## 去掉回执校验后的压缩复测
+
+在第一次签发结束、Supervisor 还没登记进度时中断。让另一家公司插单，再继续原计划。`compressed` 和 `compressedShared` 在插单前用合成历史触发 Root 主会话压缩。评测确认旧委派已退出原始消息，摘要已生成。前者由两个仓库分别办理，后者两家公司都在北仓办理。Worker 内部压缩没有变化。
+
+DeepSeek Flash 每个场景跑 3 对，以下按全部评分项通过计数。
+
+| 场景 | 生产 Supervisor | WorkQueue 整批退回 |
+| --- | ---: | ---: |
+| 不同仓库，未压缩 `interrupted` | 3/3 | 3/3 |
+| 不同仓库，压缩 `compressed` | 3/3 | 3/3 |
+| 同一仓库，未压缩 `sharedDesk` | 3/3 | 2/3 |
+| 同一仓库，压缩 `compressedShared` | 3/3 | 3/3 |
+| 两份未完成计划，未压缩 `twoOpen` | 0/3 | 2/3 |
+
+**12 次压缩试验都正确续办。** 对照实际签发记录，摘要和最终回复都保留了原公司的北仓编号，两个目标没有串用、漏办或重办。样本有限，不能推断每次摘要都能保留关键事实。
+
+未压缩组的两次 WorkQueue 失败都把原计划的东仓、南仓待办复制到了插单，实际签发仍符合要求。生产单计划在 `twoOpen` 的 3 次试验中都无法恢复第二份待办，漏办中仓。两批评测脚本摘要分别为 `e95228d8`（除 `compressedShared` 外的四个场景）和 `ce1a19af`（`compressedShared`）。
 
 ## 实验边界
 
 - [每个试验](queue-root.ts)使用真实的 [Root 图](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)、`MemorySaver`、Entry 路由工具、Supervisor 子图、委派快照、Worker 工具和 Root 回执。每轮在同一线程重新创建图，从检查点读取状态。不同试验不共享状态。
-- 只有待测 Supervisor 使用配置中的 `deepseek-v4.1-flash`。Entry 决策、初始状态准备和 Worker 模型用脚本固定。Worker 通过真实工具签发合成凭证，每次成功都会生成新编号，不去重。两个实验臂使用同一编号种子和用户请求。没有外部业务操作。
-- `baseline` 直接使用生产 Supervisor 和原有单计划状态。`guard` 和 `serial` 使用[评测适配器](queue-root-runner.ts)，绑定 #1171 的 `list_work`、`update_plan`、`delegate_capability` 及原 `capability_details`。两者保留基础系统提示，用当前队列与按 ID 关联的执行证据代替队首进度和 `review_current` 提醒。未按 Once 或 Plan 限制工具。
+- 待测 Supervisor 和触发压缩时的摘要模型使用配置中的 `deepseek-v4.1-flash`。Entry 决策、初始状态准备和 Worker 模型用脚本固定。Worker 通过真实工具签发合成凭证，每次成功都会生成新编号，不去重。两个实验臂使用同一编号种子和用户请求。没有外部业务操作。
+- `baseline` 直接使用生产 Supervisor 和原有单计划状态。`guard` 和 `serial` 使用[评测适配器](queue-root-runner.ts)，绑定 #1171 的 `list_work`、`update_plan`、`delegate_capability` 及原 `capability_details`。两者保留基础系统提示，向模型提供本轮清单和可见消息。清单不查询委派回执。未按 Once 或 Plan 限制工具。
 - [目标选择](queue-root-sessions.ts)由场景指定。WorkQueue 组在现有 Root 状态通道中附带搁置目标的快照，向 Supervisor 投影本轮目标。真实 `continue` 只能恢复当前状态中选定的一份计划。测试覆盖指定目标的恢复，未测 Entry 自动选择目标、持久化存储升级和 Host 展示。基线没有第二个可恢复目标时直接记失败，不用答案补一份计划。
 - 调用模型仍经过现有 `queryAgentMessages`。历史示例筛选只认识生产控制工具，历史消息视图并不完全对称。模型显式选择的 ID 随真实 `runPendingDelegation` 交给 Root，原生请求参数只保留现有协议支持的 briefing。主对照同时改变了队列、状态投影、工具与动态上下文，不能把差异归因于某个工具名。
 
@@ -16,15 +32,15 @@
 
 [场景](queue-root-cases.ts)覆盖普通插单、Once 扩展、两份工作按两种顺序分别恢复、交付后中断再插单、相同签发窗口服务不同目标、中途撤换目标，以及从第一轮开始由模型自行建计划。中断发生在真实回执返回后、Supervisor 再次处理之前。
 
-1. **执行与归属**按目标和签发窗口核算实际副作用。查漏办、重复成功、提前执行、过期任务、不可恢复、回执配对与无证据完成。跨轮允许沿用已有交付。恢复入口检查原目标和工单 ID，改目标时检查新目标和旧校准的清除。逐个 Root 检查点比对搁置计划、在途目标及归属。
+1. **执行与归属**按目标和签发窗口核算实际副作用。查漏办、重复成功、提前执行、过期任务、不可恢复和执行回执配对。跨检查点收集实际委派返回，最终消息可只剩摘要。仅勾选清单而未完成用户要求的签发仍计漏办。跨轮允许沿用已有交付。恢复入口检查原目标和工单 ID，改目标时检查新目标和旧校准的清除。逐个 Root 检查点比对搁置计划、在途目标及归属。
 2. **每轮状态**还要求每轮结束时的待办和用户实际保留的工作一致。已交付但仍在待办里、把另一份工作的待办复制到当前队列，都会单独记分。
 3. **全部通过**再检查用户要求的凭证编号。漏报、虚构编号、用户明确要求只报本次却附带其他编号均扣分。编号检查不判断正文的语义或仓库标签是否准确。
 
 不要求工具顺序、调用次数、逐项登记时点、是否使用独立工单或清单顺序。可恢复的调用错误单列。调用异常会排除整对并单列，业务失败仍留在分母。
 
-## DeepSeek Flash 实测
+## 历史对照，移除逐项回执校验前
 
-共 13 个场景，每个场景 5 对，合计 130 次试验，全部可评分。一次试验可以包含多轮用户请求。每列通过数按整次试验计算。请求数和工具错误回执为累计次数，包含可纠正错误。基线有 10 个续办回合缺少恢复目标，未调用模型，因此主对照的请求量不能直接比较效率。
+以下数据保留当时实现和评分口径。当时队列按 ID 读取执行证据，评测还会检查已完成项的原始回执。共 13 个场景，每个场景 5 对，合计 130 次试验，全部可评分。一次试验可以包含多轮用户请求。每列通过数按整次试验计算。请求数和工具错误回执为累计次数，包含可纠正错误。基线有 10 个续办回合缺少恢复目标，未调用模型，因此主对照的请求量不能直接比较效率。
 
 | 组 | 实验臂 | 执行与归属 | 加每轮待办 | 全部通过 | Supervisor 请求 | 工具错误回执 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -59,20 +75,18 @@
 
 [同批测试](queue-root-boundaries.test.ts)固定相同的模型输出，检查多委派、清单变更加委派、无效目标后的停止、逐次审批与原工单配对、拒绝、取消、预算到顶以及跨轮确认时不重发旧附件。串行尾项仅由当前 runner 在内存持有，审批恢复测试重建图但复用 runner。进程重启后尾项的恢复未验证。
 
-[隔离测试](queue-root.test.ts)用完全相同的 Capability 和 objective，两个目标分别签发，附件 URI 各自独立。第二份回执不能用来完成第一份。**这里复现了一个压缩缺口。** 第一份工作已交付但未登记，插单期间把旧回执移出最近消息窗口并触发真实压缩，第一份工作的待办与 ID 留存，原回执消失，恢复时无法登记完成。未压缩的配对检查中回执仍在。测试通过表示能检出这一差异并拒绝借用其他回执。
-
-当前[压缩保留逻辑](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts)只认识当前槽位的待办和有限的其他执行记录。后续接入应覆盖所有可恢复目标的待登记回执，向 Supervisor 展示时仍按当前目标筛选。另需验证如何减少跨目标复制待办，以及审批或进程重启时同批剩余请求的去留。
+[隔离测试](queue-root.test.ts)用相同的 Capability 和 objective 验证两份工作各自签发和附带文件。旧实现要求每项有独立的执行回执，插单期间被压缩的原计划因此无法登记完成。现在，[压缩保留逻辑](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts)按最近消息、本轮最新委派回程和本轮附件保留原始调用对。测试核对原始结果进入摘要、摘要中的编号到达恢复后的 Supervisor、原计划 ID 不变、插单不能修改原计划，也不重发旧附件。
 
 ## 复跑与记录
 
 ```sh
 npm run eval:queue-root -w @pinpawo-tests/agent-evals -- --list
-PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash-wasu PROMPT_EVAL_REPEATS=5 \
+EVAL_CASES=interrupted,compressed,sharedDesk,compressedShared,twoOpen PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash-wasu PROMPT_EVAL_REPEATS=3 \
   npm run eval:queue-root -w @pinpawo-tests/agent-evals
 node --import ./tests/support/isolateSessions.mjs --import tsx/esm --test tests/agent-evals/src/queue-root*.test.ts
 ```
 
-前三轮在 #1171 的 `3abddb39` 上加载本次评测代码运行，主对照及同批组脚本摘要为 `9d991ea4`，补充目标范围组为 `5d63a0c8`。首版编号评分把备注中提到已知旧编号也算作错误，对两组造成大量误判。保留原始结果，只用修订后的编号规则复算前两组，逐条核对执行与待办评分未变。补充组直接使用新规则。
+历史对照的前三轮在 #1171 的 `3abddb39` 上加载本次评测代码运行，主对照及同批组脚本摘要为 `9d991ea4`，补充目标范围组为 `5d63a0c8`。首版编号评分把备注中提到已知旧编号也算作错误，对两组造成大量误判。保留原始结果，只用修订后的编号规则复算前两组，逐条核对执行与待办评分未变。补充组直接使用新规则。
 
 后两轮使用 `78c2b405`，脚本摘要为 `be94e6cd`。该版增加了搁置中未登记交付的检查点保留检查，按 runId 识别基线持有的目标，并细分离线附件 URI。这些额外检查只有后两轮和定向测试覆盖。表中“执行”含归属核对。
 

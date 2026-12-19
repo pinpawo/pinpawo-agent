@@ -7,6 +7,8 @@ import type { AgentModels } from '../../../../types/agent';
 import { defineInstructionDocument } from '../../../../types/capability';
 import { setAgentMessageMetadata, queryAgentMessages } from '../../../messages';
 import { compileAgentRegistry } from '../../registry';
+import { createContextCompactionMessage } from '../../contextCompaction';
+import { readCapabilityExecutions } from '../../executionMessages';
 import { OrchestratorState, buildRunStateReset, type OrchestratorStateType } from '../../state';
 import { createRunSupervisorNode } from './runSupervisor';
 import { buildRunSupervisorInput } from '../../runSupervisor/input';
@@ -110,10 +112,15 @@ test('natural question does not accept the returned task or erase its results', 
   assert.equal(next.messages.at(-1)?.text, 'Which destination?');
 });
 
-test('accepting a pending task without returned evidence is rejected', async () => {
+test('Supervisor can mark a summarized delivery complete after raw execution messages leave context', async () => {
   const input = state();
-  const pending = apply(input, await node({ name: 'submit_work', args: { source: 'plan', tasks } })(input, options));
-  const next = apply(pending, await node({ name: 'review_current', args: { completed: true, reason: 'No evidence.', reply: 'Cannot accept yet.' } })(pending, options));
-  assert.deepEqual(next.runSupervisorState, pending.runSupervisorState);
-  assert.ok(next.messages.some(m => ToolMessage.isInstance(m) && m.name === 'review_current' && m.status === 'error'));
+  input.runSupervisorState = { runId: input.runId, goal: input.runUserRequest,
+    plan: tasks.map((task, index) => ({ ...task, id: String(index), status: 'pending' })) };
+  input.messages = [createContextCompactionMessage('Draft saved. Publication pending.', 12)];
+  const next = apply(input, await node({ name: 'review_current',
+    args: { completed: true, reason: 'Draft already saved.', reply: 'Choose a destination.' } })(input, options));
+  assert.deepEqual(next.runSupervisorState.plan.map(task => task.status), ['completed', 'pending']);
+  assert.deepEqual(readCapabilityExecutions(next.messages), []);
+  assert.equal(next.runPendingDelegation, null);
+  assert.equal(next.runIterationCount, 0);
 });

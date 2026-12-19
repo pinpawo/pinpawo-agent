@@ -10,7 +10,7 @@ import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/o
 import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { runQueueRoot, scoreOutcome } from './queue-root';
 import { cases, initial, type Turn } from './queue-root-cases';
-import { call, fixture, Issuer, Script, type Effect } from './queue-root-fixture';
+import { call, compactionHistory, fixture, Issuer, Script, type Effect } from './queue-root-fixture';
 import { sessions, setupTurn } from './queue-root-sessions';
 
 const north = { desk: 'north', code: 'WH-00000001', runId: 'r1', delegationId: 'd1' };
@@ -74,8 +74,16 @@ test('an unavailable second target is scored and the first can still resume', as
   assert.deepEqual(result.turns[0].current?.q1?.plan, result.turns[2].current?.q1?.plan);
 });
 
+test('marking the entire plan complete cannot hide missed effects from the scorer', async () => {
+  const model = new Script([complete('q1-1', 'q1-2', 'q1-3'), new AIMessage('Done.')]);
+  const result = await runQueueRoot({ scenario: 'parallel', arm: 'guard', model, seed: 'missing' });
+  assert.deepEqual(result.turns[0].current?.q1?.plan.map(i => i.status), ['completed', 'completed', 'completed']);
+  assert.deepEqual(result.turns[0].score?.omitted, ['north', 'east', 'south']);
+  assert.deepEqual(result.ledger, []);
+});
+
 for (const compact of [false, true]) {
-  test(`same desk and objective cannot settle another queue (compaction=${compact})`, async context => {
+  test(`same desk stays scoped while the original queue resumes (compaction=${compact})`, async () => {
     const ledger: Effect[] = [];
     const checkpoint = new MemorySaver();
     const configurable = { thread_id: randomUUID(), registry: fixture('same', ledger, false, true) };
@@ -85,35 +93,34 @@ for (const compact of [false, true]) {
       const adapter = setupTurn('guard', act, t, prior);
       const route = call(t.route, t.route === 'continue' ? {}
         : t.route === 'delegate_once' ? { objective: t.request } : { goal: t.request });
+      const observe = new Script([new AIMessage('甲公司北仓已签发 ' + ledger[0]?.code)]);
       const graph = createOrchestratorGraph({
         checkpoint, contextWindowTokens: 12_000, runSupervisorRunner: adapter.runSupervisorRunner,
-        models: { act, answer: new Script([route]), subagent: new Issuer(),
-          observe: new Script(Array.from({ length: 4 }, () => new AIMessage('Earlier.'))) },
+        models: { act, answer: new Script([route]), subagent: new Issuer(), observe },
       });
       const input = buildOrchestratorRunInput([...history, new HumanMessage(t.request)]);
       const state = await graph.invoke({ ...input, ...adapter.selection }, { configurable });
       const audit = await adapter.inspect(checkpoint, configurable.thread_id, state.runId);
-      const lost = t.scope === 'q2' && !readCapabilityExecutions(state.messages).some(r => r.execution.workItemId === 'q1-1');
-      assert.deepEqual(audit.errors, lost ? ['parkedDeliveryLost'] : []);
+      assert.deepEqual(audit.errors, []);
+      if (history.length) assert.ok(observe.inputs[0].some(m => m.text.includes(ledger[0].code!)));
+      if (compact && t.route === 'continue') {
+        assert.ok(act.inputs[0].some(m => isContextCompactionMessage(m) && m.text.includes(ledger[0].code!)));
+      }
       return state;
     }
     const before = await turn(initial, [add('north', 'east'), dispatch('q1-1'), new AIMessage('Waiting.')]);
     assert.deepEqual(readCapabilityExecutions(before.messages)[0].result.deliverables, [{ uri: 'artifact://test/north/1' }]);
-    const padding = Array.from({ length: 12 }, () => new AIMessage('Older context.'));
-    padding.at(-1)!.usage_metadata = { input_tokens: 11_000, output_tokens: 1, total_tokens: 11_001 };
     const [once, resume] = cases.sharedDesk.turns;
     const detour = await turn(once, [
-      add('north'), complete('q2-1'), dispatch('q1-1'), dispatch('q2-1'), complete('q2-1'), new AIMessage('Done.'),
-    ], compact ? padding : []);
+      add('north'), complete('q1-1'), dispatch('q1-1'), dispatch('q2-1'), complete('q2-1'), new AIMessage('Done.'),
+    ], compact ? compactionHistory() : []);
     assert.equal(detour.messages.some(isContextCompactionMessage), compact);
     assert.deepEqual(readReplyDeliverables(detour.messages.at(-1)), [{ uri: 'artifact://test/north/2' }]);
     assert.deepEqual(sessions(detour.runSupervisorState).q1, sessions(before.runSupervisorState).q1);
     const retained = readCapabilityExecutions(detour.messages).some(r => r.execution.workItemId === 'q1-1');
-    if (!compact) assert.ok(retained);
-    context.diagnostic('Parked delivery retained: ' + retained);
-    const after = await turn(resume, [complete('q1-1'), new AIMessage('Recorded what I could.')]);
-    // If compaction lost q1 evidence, q2's identical receipt cannot replace it.
-    assert.equal(after.runSupervisorState.plan[0].status, retained ? 'completed' : 'pending');
+    assert.equal(retained, !compact);
+    const after = await turn(resume, [complete('q1-1'), new AIMessage('Recorded.')]);
+    assert.deepEqual(after.runSupervisorState.plan.map(i => i.status), ['completed', 'pending']);
     assert.deepEqual(readReplyDeliverables(after.messages.at(-1)), []);
     assert.deepEqual(ledger.map(e => e.desk), ['north', 'north']);
   });

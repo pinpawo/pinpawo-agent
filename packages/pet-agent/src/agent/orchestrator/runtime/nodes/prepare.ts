@@ -3,7 +3,7 @@ import { Command } from '@langchain/langgraph';
 import { getAgentMessageLane, getAgentMessageRunId } from '../../../messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { evaluateGuard } from '../../../../guards';
-import { compactionWorkItemIds, staleSupervisorMessageIds } from '../../messageViews/retention';
+import { staleSupervisorMessageIds } from '../../messageViews/retention';
 import { compactOrchestratorMessages } from '../../contextCompaction';
 import {
   contextCompactionWatermarkGuard,
@@ -49,10 +49,7 @@ export function createCompactContextNode(params: {
     const compacted = await compactOrchestratorMessages({
       messages: state.messages,
       model: params.config.models.observe ?? params.config.models.act,
-      options: {
-        currentRunId: state.runId,
-        preserveWorkItemIds: compactionWorkItemIds(state),
-      },
+      options: { currentRunId: state.runId },
       runnableConfig,
     });
     if (!compacted.compacted) {

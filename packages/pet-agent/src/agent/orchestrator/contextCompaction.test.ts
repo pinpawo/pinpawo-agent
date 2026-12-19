@@ -1,4 +1,5 @@
-import { createCapabilityExecutionMessage, createRejectedCapabilityExecutionMessage } from './executionMessages';
+import { createCapabilityExecutionMessage, createRejectedCapabilityExecutionMessage, currentIndependentReceipt } from './executionMessages';
+import { selectReplyDeliverables } from './replyDeliverables';
 import { createDeliveryResult, withDeliveryCalls } from '../../testing/capabilityDelivery';
 import { createCompactContextNode } from './runtime/nodes/prepare';
 import { previousSupervisorWork, staleSupervisorMessageIds } from './messageViews/retention';
@@ -50,7 +51,7 @@ function executionResult(id: string, planItemId: string, text: string, runId = '
     metadata: { runId } });
 }
 
-test('compaction retains unfinished execution, private work and Entry handoff records without exposing them to the summary', async () => {
+test('old execution enters the summary while private work and Entry routing stay out of it', async () => {
   const call = executionCall('execution-1');
   const result = executionResult('execution-1', 'task-1', 'unaccepted evidence');
   const workMessage = setAgentMessageMetadata(new AIMessage('private supervisor context'), {
@@ -70,13 +71,14 @@ test('compaction retains unfinished execution, private work and Entry handoff re
     messages: [new HumanMessage('old request'), routeCall, routeReceipt, call, result,
       workMessage, latest],
     model: fakeSummaryModel('summary', (messages) => { summarized = JSON.stringify(messages); }),
-    options: { keepMessages: 1, preserveWorkItemIds: ['task-1'] },
+    options: { keepMessages: 1 },
   });
   assert.equal(compacted.compacted, true);
-  for (const message of [routeCall, routeReceipt, call, result, workMessage, latest]) {
+  for (const message of [routeCall, routeReceipt, workMessage, latest]) {
     assert.ok(compacted.messages.includes(message));
   }
-  assert.ok(!summarized.includes('unaccepted evidence'));
+  assert.ok(!compacted.messages.includes(call) && !compacted.messages.includes(result));
+  assert.ok(summarized.includes('unaccepted evidence'));
   assert.ok(!summarized.includes('private supervisor context'));
   assert.ok(summarized.includes('old request'));
   assert.doesNotMatch(summarized, /entry routing|plan_request/);
@@ -144,7 +146,7 @@ test('compacting part of a prior run retires its private controls together and l
   assert.deepEqual(complete.messages.slice(2), [...controls, ...earlier, ...recent, current]);
 });
 
-test('boundary compaction keeps pending Plan evidence across runs and releases old independent files', async () => {
+test('boundary compaction summarizes parked plan results and keeps the live Once return', async () => {
   const independentPair = (callId: string, workItemId: string, runId: string, rejected = false): BaseMessage[] => {
     const metadata = { runId };
     const briefing = 'Use local evidence';
@@ -175,12 +177,41 @@ test('boundary compaction keeps pending Plan evidence across runs and releases o
     runSupervisorState: { runId: 'run', goal: 'Review the report', plan: [
       { id: 'pending', capability: 'general', objective: 'Work on pending', status: 'pending' },
     ] }, sessionToolAuthorizations: { generation: '', records: [] } };
-  const compact = createCompactContextNode({ config: { models: { act: fakeSummaryModel() },
+  let summarized = '';
+  const compact = createCompactContextNode({ config: { models: { act: fakeSummaryModel('Prior Plan evidence.',
+    messages => { summarized = JSON.stringify(messages); }) },
     contextWindowTokens: 1_000, generationReserveTokens: 100 } });
   const { messages } = await compact(state, undefined, 1_200);
   assert.ok(messages);
   assert.ok(messages.some(isContextCompactionMessage));
-  assert.deepEqual(messages.filter(message => pairs.includes(message)), [...pending, ...current]);
+  assert.ok(summarized.includes('Prior Plan evidence.'));
+  assert.deepEqual(messages.filter(message => pairs.includes(message)), current.slice(-2));
+  assert.equal(currentIndependentReceipt(messages, state.runId)?.workItemId, 'current-report');
+});
+
+test('same-run attachment selection survives compaction before completion, including a later retry', async () => {
+  const uploaded = (id: string, item: string) => {
+    const result = executionResult(id, item, 'File ready');
+    result.artifact.result.deliverables = [{ uri: 'artifact://thread/' + id }];
+    result.content = JSON.stringify(result.artifact.result);
+    return [executionCall(id), result];
+  };
+  const currentFile = uploaded('current', 'report');
+  const latest = [executionCall('last'), executionResult('last', 'next', 'Next result')];
+  let summarized = '';
+  const { messages } = await compactOrchestratorMessages({
+    messages: [...uploaded('prior', 'report'), ...currentFile, ...uploaded('obsolete', 'retry'),
+      executionCall('retry'), executionResult('retry', 'retry', 'No files'), ...latest, new HumanMessage('Next')],
+    // The recent suffix starts at the retry result, after its call.
+    options: { keepMessages: 4, currentRunId: 'run' },
+    model: fakeSummaryModel('Updated report.', input => { summarized = JSON.stringify(input); }),
+  });
+  assert.ok(summarized.includes('No files'));
+  assert.deepEqual(messages.slice(2, -1), [...currentFile, ...latest]);
+  const plan = { goal: 'Reports', runId: 'run', plan: ['report', 'retry'].map(id =>
+    ({ id, capability: 'general', objective: 'Write report', status: 'completed' as const })) };
+  assert.deepEqual(selectReplyDeliverables(messages, plan, 'run'), [{ uri: 'artifact://thread/current' }]);
+  assert.deepEqual(selectReplyDeliverables(messages, plan, 'other-run'), []);
 });
 
 test('compaction includes completed main tool results in the summary input', async () => {
@@ -517,7 +548,7 @@ test('orchestrator context compaction uses handoff copies and excludes every lan
   assert.doesNotMatch(summaryRequest, /内部路由决策/);
 });
 
-test('aggressive compaction keeps all main attempts of unfinished work and summarizes other scopes', async () => {
+test('aggressive compaction keeps the current return and summarizes previous attempts of the same item', async () => {
   const attempt = (id: string, planItemId: string) => [
     executionCall(id),
     executionResult(id, planItemId, `Evidence ${id}`),
@@ -530,24 +561,24 @@ test('aggressive compaction keeps all main attempts of unfinished work and summa
   const result = await compactOrchestratorMessages({
     messages: [...first, ...other, ...Array.from({ length: 12 }, (_, i) => longMessage(i)), ...second, recent],
     model: fakeSummaryModel('Summary of other work.', (messages) => { summaryInput = String((messages.at(-1) as BaseMessage | undefined)?.content); }),
-    options: { keepMessages: 1, preserveWorkItemIds: ['active'] },
+    options: { keepMessages: 1, currentRunId: 'run' },
   });
-  assert.deepEqual(result.messages.slice(2), [...first, ...second, recent]);
-  assert.equal(summaryInput.includes('Evidence first'), false);
+  assert.deepEqual(result.messages.slice(2), [...second, recent]);
+  assert.equal(summaryInput.includes('Evidence first'), true);
   assert.equal(summaryInput.includes('Evidence second'), false);
   assert.equal(summaryInput.includes('Evidence other'), true);
 });
 
-test('compaction passes mixed run history in order and retains active evidence across compactions', async () => {
+test('mixed run history including pending results enters the cumulative summary in order', async () => {
   const tagged = (message: BaseMessage, runId: string) => setAgentMessageMetadata(message, { runId });
   const prior = tagged(createContextCompactionMessage('PRIOR_FACT', 30), 'run');
   const call = executionCall('active-evidence');
-  const evidence = executionResult('active-evidence', 'active', 'KEEP_VERBATIM');
+  const evidence = executionResult('active-evidence', 'active', 'PRIOR_DELIVERY');
   const requests: string[] = [];
   const model = fakeSummaryModel('CUMULATIVE_FACTS', (messages) => {
     requests.push(String((messages.at(-1) as BaseMessage).content));
   });
-  const options = { keepMessages: 1, preserveWorkItemIds: ['active'] };
+  const options = { keepMessages: 1, currentRunId: 'third-run' };
   let messages: BaseMessage[] = [
     prior,
     tagged(new HumanMessage('PLAN_FACT'), 'run'),
@@ -561,11 +592,11 @@ test('compaction passes mixed run history in order and retains active evidence a
     const summaries = messages.filter(isContextCompactionMessage);
     assert.equal(summaries.length, 1);
     assert.equal(getAgentMessageMetadata(summaries[0]).runId, undefined);
-    assert.deepEqual(messages.filter(message => message === call || message === evidence), [call, evidence]);
+    assert.deepEqual(messages.filter(message => message === call || message === evidence), []);
     messages.push(tagged(new HumanMessage('New instruction.'), 'third-run'));
   }
   assert.equal(requests.length, 2);
-  assert.match(requests[0], /PRIOR_FACT[\s\S]*PLAN_FACT[\s\S]*INDEPENDENT_FACT/);
+  assert.match(requests[0], /PRIOR_FACT[\s\S]*PLAN_FACT[\s\S]*PRIOR_DELIVERY[\s\S]*INDEPENDENT_FACT/);
   assert.match(requests[1], /CUMULATIVE_FACTS[\s\S]*Continue the plan/);
-  assert.ok(requests.every(request => !request.includes('KEEP_VERBATIM')));
+  assert.ok(!requests[1].includes('PRIOR_DELIVERY'));
 });

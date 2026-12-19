@@ -50,11 +50,21 @@ export function call(name: string, args: Record<string, unknown> = {}) {
     tool_calls: [{ name, args, id: 'fixture-' + randomUUID() }] });
 }
 
+// Move earlier returns outside the recent suffix and trigger the real Root
+// watermark once. The measured message itself is part of the compacted prefix.
+export function compactionHistory() {
+  const history = Array.from({ length: 12 }, () => new AIMessage('Earlier context.'));
+  history[0].usage_metadata = { input_tokens: 11_000, output_tokens: 1, total_tokens: 11_001 };
+  return history;
+}
+
 export class Script extends BaseChatModel {
+  readonly inputs: BaseMessage[][] = [];
   constructor(private readonly replies: AIMessage[]) { super({}); }
   _llmType() { return 'queue-root-script'; }
   bindTools() { return this; }
-  async _generate() {
+  async _generate(messages: BaseMessage[]) {
+    this.inputs.push(messages);
     const message = this.replies.shift();
     if (!message) throw new Error('Unexpected scripted model invocation');
     return { generations: [{ message, text: message.text }] };

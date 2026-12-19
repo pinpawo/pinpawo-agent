@@ -62,12 +62,7 @@ export function queueRootRunner(
       }));
 
       const initial = { ...input.state, runId, goal: input.state.goal ?? input.userRequest };
-      const receipts = readCapabilityExecutions(input.messages).filter(row => row.source === 'plan');
-      const latest = new Map(receipts.map(row => [row.execution.workItemId, row.result]));
-      const queue = createWorkQueue({ scope, items: initial.plan }, id => {
-        const result = latest.get(id);
-        return !result ? 'none' : result.status === 'returned' && result.delivery ? 'delivered' : 'attempted';
-      });
+      const queue = createWorkQueue({ scope, items: initial.plan });
       const snapshot = () => ({ ...initial, plan: queue.snapshot().items });
       // The standalone tool selects and validates the target. Its callback
       // prepares a handoff payload consumed below, never an execution receipt.
@@ -82,7 +77,8 @@ export function queueRootRunner(
             tail = undefined;
             const last = request.state.messages.at(-1);
             const success = after.name === 'delegate_capability'
-              ? receipts.some(row => row.metadata.runId === runId && row.call.id === after.id
+              ? readCapabilityExecutions(input.messages).some(row => row.source === 'plan'
+                && row.metadata.runId === runId && row.call.id === after.id
                 && row.execution.workItemId === after.args.item && row.result.status === 'returned' && row.result.delivery)
               : ToolMessage.isInstance(last) && last.tool_call_id === after.id && last.status !== 'error';
             if (owner === runId && success && !input.delegationBudgetReached) {

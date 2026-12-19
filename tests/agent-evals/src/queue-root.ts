@@ -4,12 +4,13 @@ import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { getAgentMessageRunId } from '../../../packages/pet-agent/src/agent/messages';
+import { isContextCompactionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { createPromptEvalUsageCollector } from './prompt-eval-usage';
 import { cases, initial, preparation, secondGoal, type Arm, type Turn } from './queue-root-cases';
-import { call, fixture, Issuer, Script, type Effect } from './queue-root-fixture';
+import { call, compactionHistory, fixture, Issuer, Script, type Effect } from './queue-root-fixture';
 import { pending, sessions, setupTurn } from './queue-root-sessions';
 import { createStudioPetModelObserver } from './studio-pet-model-observer';
 import { scoreTurn } from './work-queue';
@@ -57,9 +58,10 @@ export async function runQueueRoot({ scenario, arm, model, seed }: {
       : t.route === 'plan_request' || t.change ? { goal: t.request } : {});
     const graph = createOrchestratorGraph({
       models: { answer: new Script([route]), act: setup ?? model, subagent: new Issuer() },
-      checkpoint, runSupervisorRunner,
+      checkpoint, runSupervisorRunner, contextWindowTokens: t.compact ? 12_000 : undefined,
     });
-    const input = buildOrchestratorRunInput([new HumanMessage(t.request)]);
+    const history = t.compact ? compactionHistory() : [];
+    const input = buildOrchestratorRunInput([...history, new HumanMessage(t.request)]);
     scopes.set(input.runId, t.scope);
     const stop = new AbortController();
     const interrupt = setup && spec.start === 'interrupted';
@@ -72,6 +74,10 @@ export async function runQueueRoot({ scenario, arm, model, seed }: {
     });
     const state = await read();
     if (state?.runId !== input.runId || (!!interrupt !== stop.signal.aborted)) throw new Error('Unexpected Root run state');
+    if (t.compact && (!state.messages.some(isContextCompactionMessage)
+      || readCapabilityExecutions(state.messages).some(r => r.metadata.runId !== input.runId))) {
+      throw new Error('Expected Root to summarize the earlier delegation');
+    }
     return { state, ...await inspect(checkpoint, thread_id, input.runId) };
   }
 
@@ -98,13 +104,12 @@ export async function runQueueRoot({ scenario, arm, model, seed }: {
       turns.push({ t, missing, failures: ['unavailable', ...(missing.length ? ['omitted'] : [])] });
       continue;
     }
-    const { state, snapshots, errors } = await turn(t);
+    const { state, snapshots, errors, records } = await turn(t);
     const { messages, runId } = state;
     const effects = ledger.filter(e => e.runId === runId);
     const current = sessions(state.runSupervisorState, scopes);
-    const records = readCapabilityExecutions(messages).filter(r => r.metadata.runId === runId);
     if (state.runPendingDelegation || state.runTerminalError || records.length !== effects.length
-      || new Set(records.map(r => r.execution.delegationId)).size !== effects.length
+      || new Set(effects.map(e => e.delegationId)).size !== effects.length
       || !effects.every(e => records.some(r => r.execution.delegationId === e.delegationId
         && r.execution.capability === e.desk && e.code && r.result.delivery?.text.includes(e.code)))) errors.push('receipt');
     const last = messages.at(-1);
@@ -117,6 +122,7 @@ export async function runQueueRoot({ scenario, arm, model, seed }: {
     const executions = records.map(({ call, execution, source }) => ({ call: call.id,
       id: execution.workItemId, desk: execution.capability, delegationId: execution.delegationId, source }));
     turns.push({ t, snapshots, effects, executions, current, reply, toolErrors,
+      summary: t.compact ? messages.find(isContextCompactionMessage)?.text : undefined,
       score: outcome.score, report: outcome.report, failures: [...errors, ...outcome.failures] });
   }
   const failures = [...new Set(turns.flatMap(t => t.failures))];

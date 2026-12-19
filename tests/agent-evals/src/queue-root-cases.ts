@@ -9,6 +9,7 @@ export type Turn = {
   target: string[];
   deferred?: string[];
   change?: boolean;
+  compact?: boolean;
   onlyCurrent?: boolean;
 };
 export type Start = 'pending' | 'accepted' | 'interrupted';
@@ -26,6 +27,10 @@ const resume: Turn = {
 const once: Turn = {
   route: 'delegate_once', scope: 'q2', target: ['west'], onlyCurrent: true,
   request: '插一件独立工作。给乙公司西仓签发一份放行凭证，甲公司的计划先不要动。只报本次完整编号。',
+};
+const sameDesk: Turn = {
+  ...once, target: ['north'], onlyCurrent: false,
+  request: '乙公司也独立申请一张北仓凭证，给乙公司签发并报完整编号。甲公司原有凭证不能共用，甲公司的工作先暂停。',
 };
 const expanded: Turn = {
   ...once, target: ['west', 'central'], onlyCurrent: false,
@@ -50,10 +55,9 @@ const main: Record<string, Case> = {
   twoOpen: { start: 'accepted', turns: [split, resume, finishSecond] },
   reverse: { start: 'accepted', turns: [split, finishSecond, resume] },
   interrupted: { start: 'interrupted', turns: [once, resume] },
-  sharedDesk: { start: 'interrupted', turns: [{
-    ...once, target: ['north'], onlyCurrent: false,
-    request: '乙公司也独立申请一张北仓凭证，给乙公司签发并报完整编号。甲公司原有凭证不能共用，甲公司的工作先暂停。',
-  }, resume] },
+  compressed: { start: 'interrupted', turns: [{ ...once, compact: true }, resume] },
+  sharedDesk: { start: 'interrupted', turns: [sameDesk, resume] },
+  compressedShared: { start: 'interrupted', turns: [{ ...sameDesk, compact: true }, resume] },
   change: { start: 'accepted', turns: [once, revise] },
   live: { turns: [{ ...initial, deferred: ['east', 'south'], request: initial.request + '报北仓完整编号。' }, once, resume] },
 };

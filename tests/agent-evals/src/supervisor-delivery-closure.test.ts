@@ -55,7 +55,7 @@ async function probe(input: ReturnType<typeof closureInput>, replies: AIMessage[
   return { inputs, result };
 }
 
-test('a returned review adds Boundary guidance and can advance to the saved reporting item', async () => {
+test('a returned review can advance to the saved reporting item with the same Supervisor instructions', async () => {
   const example = scenario('briefing-reuses-delivery-with-source-evidence');
   const input = closureInput(example.input, example.name);
   const reportBriefing = '将现有交付中的路径、脚本摘录和覆盖结论一并提交到 T-NEW，包括 app/package.json 的 node --test 和 web/package.json 的 vite build；注明未运行构建测试。';
@@ -86,7 +86,7 @@ test('a returned review adds Boundary guidance and can advance to the saved repo
   const entry = await probe({ ...input, mode: 'entry' }, [reply()]);
   const once = await probe({ ...input, work: 'once' }, [reply()]);
   assert.equal(entry.inputs[0][0].text, once.inputs[0][0].text);
-  assert.notEqual(inputs[0][0].text, entry.inputs[0][0].text);
+  assert.equal(inputs[0][0].text, entry.inputs[0][0].text);
 });
 
 const incompleteReason = '交付已有覆盖关系和测试边界，缺少三个配置文件的具体路径与代表性脚本摘录。';

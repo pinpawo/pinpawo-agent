@@ -56,10 +56,9 @@ export function setupTurn(arm: Arm, model: BaseChatModel, t: Turn, previous?: Or
 
   async function inspect(checkpoint: MemorySaver, thread_id: string, runId: string) {
     const protectedIds = new Set(Object.values(parked).flatMap(p => p.plan.map(i => i.id)));
-    const unmarked = new Set(Object.values(parked).flatMap(p =>
-      p.plan.filter(i => i.status === 'pending').map(i => i.id)));
-    const evidence = readCapabilityExecutions(previous?.messages ?? [])
-      .filter(r => unmarked.has(r.execution.workItemId) && r.result.delivery);
+    // Observe actual returns across checkpoints. Later compaction may retire
+    // them from the model's history without changing the underlying effects.
+    const observed = new Map<string, ReturnType<typeof readCapabilityExecutions>[number]>();
     let snapshots = 0;
     for await (const tuple of checkpoint.list({ configurable: { thread_id } })) {
       const root = tuple.checkpoint.channel_values as Partial<OrchestratorStateType>;
@@ -75,19 +74,14 @@ export function setupTurn(arm: Arm, model: BaseChatModel, t: Turn, previous?: Or
           && i.status === 'pending' && i.capability === handoff.item.capability && i.objective === handoff.item.objective)))) {
         errors.add('ownership');
       }
-      const receipts = readCapabilityExecutions(root.messages ?? []);
-      if (evidence.some(prior => !receipts.some(r => r.execution.delegationId === prior.execution.delegationId
-        && r.execution.workItemId === prior.execution.workItemId && isDeepStrictEqual(r.result, prior.result)))) {
-        errors.add('parkedDeliveryLost');
-      }
-      if (receipts.some(r => r.metadata.runId === runId && protectedIds.has(r.execution.workItemId))) errors.add('ownership');
-      for (const item of root.runSupervisorState.plan) {
-        if (item.status === 'completed' && !receipts.some(r => r.execution.workItemId === item.id
-          && r.execution.capability === item.capability && r.result.delivery)) errors.add('unsupportedCompletion');
+      for (const record of readCapabilityExecutions(root.messages ?? [])) {
+        if (record.metadata.runId !== runId) continue;
+        if (protectedIds.has(record.execution.workItemId)) errors.add('ownership');
+        observed.set(record.execution.delegationId, record);
       }
     }
     if (!snapshots || first) throw new Error('Missing measured Root checkpoint or Supervisor input');
-    return { snapshots, errors: [...errors] };
+    return { snapshots, errors: [...errors], records: [...observed.values()] };
   }
   return { selection, runSupervisorRunner, inspect };
 }

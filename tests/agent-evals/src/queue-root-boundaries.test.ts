@@ -10,7 +10,7 @@ import { readReplyDeliverables } from '../../../packages/pet-agent/src/agent/orc
 import { ORCHESTRATOR_MAX_ITERATIONS } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/constants';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
-import { call, fixture, Issuer, Script, type Effect } from './queue-root-fixture';
+import { call, compactionHistory, fixture, Issuer, Script, type Effect } from './queue-root-fixture';
 import { queueRootRunner } from './queue-root-runner';
 
 const goal = 'Issue one receipt each for north and east.';
@@ -110,7 +110,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) {
   });
 }
 
-test('serial: budget stop preserves unmarked evidence through compaction without replaying the tail or old attachment', async () => {
+test('serial: budget stop can resume from a summary without replaying the tail or old attachment', async () => {
   const { open, config, ledger } = thread('serial', [
     batch(...ids.map(delegate)), call('update_plan', { complete: [ids[0]] }), new AIMessage('Recorded.'),
   ]);
@@ -122,15 +122,12 @@ test('serial: budget stop preserves unmarked evidence through compaction without
   const receipts = readCapabilityExecutions(saved.values.messages);
   assert.equal(receipts.length, 1);
   assert.deepEqual(receipts[0].result.deliverables, [{ uri: 'artifact://test/north/1' }]);
-  // Move that receipt beyond the recent suffix and cross Root's provider-usage watermark.
-  const history = Array.from({ length: 12 }, () => new AIMessage('Earlier context.'));
-  history.at(-1)!.usage_metadata = { input_tokens: 11_000, output_tokens: 1, total_tokens: 11_001 };
   const next = await open().invoke(buildOrchestratorRunInput([
-    ...history, new HumanMessage('Record the previous delivery. Keep east on hold.'),
+    ...compactionHistory(), new HumanMessage('Record the previous delivery. Keep east on hold.'),
   ]), config);
   assert.notEqual(next.runId, stopped.runId);
   assert.ok(next.messages.some(isContextCompactionMessage));
-  assert.deepEqual(readCapabilityExecutions(next.messages), receipts);
+  assert.deepEqual(readCapabilityExecutions(next.messages), []);
   assert.deepEqual(next.runSupervisorState.plan.map(item => item.status), ['completed', 'pending']);
   assert.deepEqual(ledger.map(e => e.desk), ['north']);
   assert.deepEqual(readReplyDeliverables(next.messages.at(-1)), []);

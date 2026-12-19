@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import type { BaseMessage } from '@langchain/core/messages';
 import { currentSupervisorTask, type RunSupervisorState } from './state';
 
 export type SupervisorControlContext = {
@@ -8,8 +7,6 @@ export type SupervisorControlContext = {
   userRequest: string;
   mode: 'entry' | 'boundary';
   allowedCapabilityNames: readonly string[];
-  /** Root-owned records, never the model's proposed transcript. */
-  messages: readonly BaseMessage[];
 };
 
 /** A valid tool call whose requested transition is not available in the current plan. */

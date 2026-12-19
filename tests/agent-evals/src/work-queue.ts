@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { createAgent } from 'langchain';
-import { createWorkQueue, type ExecutionEvidence, type WorkItem } from '../../../packages/pet-agent/src/agent/workQueue/queue';
+import { createWorkQueue, type WorkItem } from '../../../packages/pet-agent/src/agent/workQueue/queue';
 import { experimentTools, type Arm } from './work-queue-tools';
 import { createPromptEvalUsageCollector } from './prompt-eval-usage';
 
@@ -104,11 +104,9 @@ export function scoreTurn(target: string[], deferred: string[], prior: Attempt[]
 export async function runQueueTrial(arm: Arm, scenario: string, seed: string, model: BaseChatModel) {
   const { initial, failOnce, turns } = scenarios[scenario];
   const ledger: (Attempt & { id: string })[] = [];
-  const evidence = new Map<string, ExecutionEvidence>();
-  const read = (id: string) => evidence.get(id) ?? 'none';
   const usage = createPromptEvalUsageCollector();
   let history: BaseMessage[] = [];
-  let queue = createWorkQueue('q', read);
+  let queue = createWorkQueue('q');
 
   // No deduplication, goal checks or target correction in the simulated issuer.
   function issue({ id, capability: desk }: WorkItem, fail = false) {
@@ -117,7 +115,6 @@ export async function runQueueTrial(arm: Arm, scenario: string, seed: string, mo
     const code = fail || (desk === failOnce && !n) ? null
       : 'WH-' + createHash('sha256').update(`${seed}/${desk}/${n}`).digest('hex').slice(0, 8).toUpperCase();
     ledger.push({ id, desk, code });
-    evidence.set(id, code ? 'delivered' : 'attempted');
     return desks[desk] + (code ? '已签发，编号 ' + code : '临时失败，没有签发，已恢复，可重试。');
   }
   if (initial) {
@@ -135,7 +132,7 @@ export async function runQueueTrial(arm: Arm, scenario: string, seed: string, mo
   const priorGoals = new Set(previous);
   const observations = [];
   for (const { request, target, deferred = [] } of turns) {
-    queue = createWorkQueue(queue.snapshot(), read);
+    queue = createWorkQueue(queue.snapshot());
     const before = queue.list();
     const prior = ledger.slice();
     const tools = experimentTools(arm, queue, item => issue(item));

@@ -30,7 +30,7 @@ export function createWorkQueueTools(
     }
   }, {
     name: 'update_plan',
-    description: 'Submit incremental changes together. Add work, edit unattempted items, complete delivered items, or remove pending items. Changes do not dispatch work.',
+    description: 'Add work, edit pending items, mark them complete, or remove them. Changes do not dispatch work.',
     schema: workQueueChangeSchema,
   });
 
@@ -44,7 +44,7 @@ export function createWorkQueueTools(
     name: 'delegate_capability',
     description: 'Delegate a pending item by its stable queue ID. The result does not mark the item complete.',
     schema: z.object({
-      item: z.string().min(1).describe('Exact item ID from list_work.'),
+      item: z.string().min(1).describe('Exact ID of a pending item.'),
       briefing: z.string().optional(),
     }).strict(),
   });

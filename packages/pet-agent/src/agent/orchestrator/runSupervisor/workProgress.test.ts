@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { setAgentMessageMetadata } from '../../messages';
-import { createCapabilityExecutionMessage, createRejectedCapabilityExecutionMessage } from '../executionMessages';
+import { createCapabilityExecutionMessage } from '../executionMessages';
+import { createContextCompactionMessage } from '../contextCompaction';
 import type { RunSupervisorState, SupervisorPlanItem } from './state';
 import { buildWorkProgress } from './workProgress';
 
@@ -21,17 +22,13 @@ function progress(snapshot: RunSupervisorState | null, messages: readonly BaseMe
 }
 
 function executionPair(item: SupervisorPlanItem, callId: string,
-  status: 'returned' | 'missing_deliverable' | 'rejected', metadata = scope) {
+  status: 'returned' | 'missing_deliverable', metadata = scope) {
   const { id, capability, objective } = item;
   const briefing = 'Use the checked evidence.';
   const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
     id: callId, name: 'delegate_capability', type: 'tool_call',
     args: { briefing },
   }] }), { ...metadata, source: 'supervisor' });
-  if (status === 'rejected') return [call, createRejectedCapabilityExecutionMessage({
-    callId, goal: 'Verify the change.', workItemId: id, content: 'Capability is unavailable.', metadata,
-  })] as const;
-
   const delegationId = `delegation-${callId}`;
   const delivery = status === 'returned' ? {
     id: `delivery-${callId}`, task: objective, text: 'Verified the evidence.',
@@ -62,11 +59,11 @@ test('progress is absent before there is an established plan for this run', () =
   }
 });
 
-test('progress identifies the unexecuted current item and preserves remaining plan order', () => {
+test('progress identifies the first pending item and preserves remaining plan order', () => {
   const snapshot = plan(first, third, second);
   assert.deepEqual(progress(snapshot), {
-    total: 3, accepted: 0, executed: 0, awaitingAcceptance: 0,
-    current: { capability: first.capability, objective: first.objective, delivery: null },
+    total: 3, completed: 0,
+    current: { capability: first.capability, objective: first.objective },
     remaining: [
       { capability: third.capability, objective: third.objective },
       { capability: second.capability, objective: second.objective },
@@ -83,45 +80,21 @@ test('only a visible confirmation of the current plan makes repeating remaining 
   assert.deepEqual(progress(snapshot, planConfirmation(plan(first, third, second)))?.remaining, remaining);
 });
 
-test('pre-execution rejection, unpaired calls and orphaned receipts provide no execution evidence', () => {
-  const [request] = executionPair(first, 'unpaired-call', 'returned');
-  const [, result] = executionPair(first, 'unpaired-receipt', 'returned');
-  assert.deepEqual(progress(plan(first), [
-    ...executionPair(first, 'rejected', 'rejected'), request, result,
-  ]), {
-    total: 1, accepted: 0, executed: 0, awaitingAcceptance: 0,
-    current: { capability: first.capability, objective: first.objective, delivery: null }, remaining: [],
-  });
+test('progress is unchanged by attempts, missing results or replacing history with a summary', () => {
+  const snapshot = plan({ ...first, status: 'completed' }, { ...second, status: 'superseded' }, third);
+  const expected = {
+    total: 2, completed: 1,
+    current: { capability: third.capability, objective: third.objective }, remaining: [],
+  };
+  const earlier = executionPair(third, 'previous', 'returned', earlierScope);
+  const retry = executionPair(third, 'retry', 'missing_deliverable');
+  for (const messages of [[], earlier, [...earlier, ...retry], [createContextCompactionMessage('Earlier work.', 4)]]) {
+    assert.deepEqual(progress(snapshot, messages), expected);
+  }
 });
 
-test('the latest actual outcome determines whether the current item awaits acceptance', () => {
-  const snapshot = plan(first);
-  const success = executionPair(first, 'succeeded', 'returned');
-  const failedRetry = executionPair(first, 'no-delivery', 'missing_deliverable');
-  assert.deepEqual(progress(snapshot, [...success, ...failedRetry]), {
-    total: 1, accepted: 0, executed: 1, awaitingAcceptance: 0,
-    current: { capability: first.capability, objective: first.objective, delivery: null }, remaining: [],
-  });
-  assert.deepEqual(progress(snapshot, [...success, ...failedRetry, ...executionPair(first, 'returned-again', 'returned')]), {
-    total: 1, accepted: 0, executed: 1, awaitingAcceptance: 1,
-    current: { capability: first.capability, objective: first.objective, delivery: 'current' }, remaining: [],
-  });
-});
-
-test('continued work can use earlier delivery for the same item and counts each still relevant item once', () => {
-  const completed = { ...first, status: 'completed' as const };
-  const superseded = { ...second, status: 'superseded' as const };
-  const unrelated = { ...third, id: 'similar-other-item' };
-  const snapshot = plan(completed, superseded, third);
-  assert.deepEqual(progress(snapshot, [
-    ...executionPair(completed, 'accepted', 'returned', earlierScope),
-    ...executionPair(superseded, 'replaced', 'returned', earlierScope),
-    ...executionPair(third, 'first-attempt', 'missing_deliverable', earlierScope),
-    ...executionPair(third, 'older-delivery', 'returned', earlierScope),
-    ...executionPair(unrelated, 'unrelated', 'returned'),
-    ...executionPair(third, 'refused-retry', 'rejected'),
-  ]), {
-    total: 2, accepted: 1, executed: 2, awaitingAcceptance: 1,
-    current: { capability: third.capability, objective: third.objective, delivery: 'earlier' }, remaining: [],
+test('the plan can be complete without a per-item execution history', () => {
+  assert.deepEqual(progress(plan({ ...first, status: 'completed' })), {
+    total: 1, completed: 1, current: null, remaining: [],
   });
 });

@@ -13,7 +13,6 @@ import {
 } from '../../autoReview/reviewAuthorizations';
 import type { RunSupervisorState } from './runSupervisor/state';
 import type { CapabilityDisclosureState } from './runSupervisor/capabilityDisclosure';
-import type { SupervisorWork } from './runSupervisor/runner';
 import type { PendingDelegation } from './runSupervisor/protocol';
 
 export type SessionToolAuthorizationState = {
@@ -51,10 +50,6 @@ const orchestratorStateChannels = {
     reducer: (_prev, next) => next,
     default: () => null,
   }),
-  runEntryWork: Annotation<SupervisorWork>({
-    reducer: (_prev, next) => next,
-    default: () => 'plan',
-  }),
   runIterationCount: Annotation<number>({
     reducer: (_prev, next) => next,
     default: () => 0,
@@ -89,7 +84,6 @@ export type OrchestratorRunState = Pick<
   | 'runCapabilityDisclosure'
   | 'runPendingDelegation'
   | 'runUserRequest'
-  | 'runEntryWork'
   | 'runIterationCount'
   | 'runTerminalError'
   | 'runId'
@@ -100,7 +94,6 @@ export function buildRunStateReset(): OrchestratorRunState {
     runCapabilityDisclosure: null,
     runPendingDelegation: null,
     runUserRequest: null,
-    runEntryWork: 'plan',
     runIterationCount: 0,
     runTerminalError: null,
     // This alone owns run identity, including when providers reuse tool call IDs.

@@ -49,18 +49,25 @@ test('a separate Channel hint reaches planning and Channel context is read befor
     return call('plan_request', { goal }, 'request');
   });
   const supervisor = new Model((messages, index) => {
-    assert.ok(messages.some(m => m.text.includes(goal) && m.text.includes(observedHint!.instruction)),
-      'goal and provider hint arrive together in the Supervisor frame');
+    assert.ok(messages.some(m => m.text.includes(original)), 'Supervisor receives the Channel message');
+    assert.ok(messages.some(m => m.text.includes(observedHint!.instruction)), 'Supervisor receives the provider hint');
+    assert.ok(messages.every(m => !m.text.includes(goal)), 'no additional Entry goal in the Supervisor context');
     const readItem = { capability: 'channel_context', objective: 'Read current conversation background.' };
     const reviewItem = { capability: 'review', objective: 'Review the requested evidence.' };
-    if (index === 0) return call('submit_work', { source: 'plan', tasks: [readItem, reviewItem] }, 'plan');
+    if (index === 0) return call('update_plan', { add: [readItem, reviewItem] }, 'plan');
     if (index === 1) return call('delegate_capability', planWorkForFixture(messages, readItem, 'Read the latest relevant Channel background.'), 'read');
-    if (index === 2) { assert.equal(read, true); return call('review_current', { completed: true, reason: 'Background returned.' }, 'accept-context'); }
+    if (index === 2) {
+      assert.equal(read, true);
+      return call('update_plan', { complete: [planWorkForFixture(messages, readItem).item] }, 'accept-context');
+    }
     if (index === 3) {
       assert.ok(messages.some(m => ToolMessage.isInstance(m) && m.name === 'delegate_capability' && m.text.includes(evidence)));
       return call('delegate_capability', planWorkForFixture(messages, reviewItem, 'Use the returned background to review the evidence.'), 'review');
     }
-    if (index === 4) { assert.equal(business, true); return call('review_current', { completed: true, reason: 'Review returned.' }, 'accept-review'); }
+    if (index === 4) {
+      assert.equal(business, true);
+      return call('update_plan', { complete: [planWorkForFixture(messages, reviewItem).item] }, 'accept-review');
+    }
     assert.equal(index, 5);
     return new AIMessage(`[@Local](participant:human:local) ${final}`);
   });

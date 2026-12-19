@@ -1,13 +1,11 @@
 import { AIMessage } from '@langchain/core/messages';
 import { Command, type NodeError } from '@langchain/langgraph';
 import type { OrchestratorStateType } from '../state';
-import { planDecisionFeedback } from '../runSupervisor/controlContext';
-import type { SelectedWork } from '../runSupervisor/protocol';
 import { createRejectedCapabilityExecutionMessage } from '../executionMessages';
 
-/** Root rechecks availability using the already validated execution origin. */
+/** Root rechecks availability using the selected item. */
 export class CapabilityUnavailableError extends Error {
-  constructor(readonly workItemId: string, readonly origin: SelectedWork['origin'], readonly goal: string) {
+  constructor(readonly workItemId: string, readonly goal: string) {
     super('Capability is no longer available.');
   }
 }
@@ -20,8 +18,6 @@ export function recoverCapabilityError(state: OrchestratorStateType, { error }: 
   const message = state.messages.at(-1);
   if (!AIMessage.isInstance(message) || message.tool_calls?.length !== 1) return;
   const call = message.tool_calls[0];
-  const plan = state.runSupervisorState;
-  const independent = error.origin.source === 'independent';
 
   return new Command({ goto: 'runSupervisor', update: {
     runPendingDelegation: null,
@@ -29,14 +25,9 @@ export function recoverCapabilityError(state: OrchestratorStateType, { error }: 
       callId: call.id!,
       workItemId: error.workItemId,
       goal: error.goal,
-      content: independent ? error.message : planDecisionFeedback(plan, error.message),
-      ...(independent ? { independent: true as const } : {}),
+      content: JSON.stringify({ error: error.message, item: error.workItemId }),
       metadata: { runId: state.runId },
     })],
     runIterationCount: state.runIterationCount + 1,
-    // This path returns to Supervisor without passing through its node, so it
-    // carries the same "this run has entered" stamp. A rejected decision still
-    // spent the turn; re-entering at Entry would just repeat it.
-    ...(independent ? {} : { runSupervisorState: { ...plan, runId: state.runId } }),
   } });
 }

@@ -32,7 +32,6 @@ import { ORCHESTRATOR_RECURSION_LIMIT } from '../controlPrimitives';
 import type { RunSupervisorInput } from './runner';
 import { createCapabilityDisclosureState } from './capabilityDisclosure';
 import { parseSupervisorControl } from './testing';
-import { workItemId } from './controlContext';
 import { MAX_OBJECTIVE_CHARS } from './protocol';
 type SupervisorDelegationInput = { delegationId: string; runId: string; capability: string; task: string };
 type CapabilityPlanTask = { capability: string; objective: string };
@@ -44,12 +43,10 @@ import {
 function commandOnly(value: unknown) {
   const result = value as { reply?: string; messages: BaseMessage[] };
   const request = result.messages.filter((message) => AIMessage.isInstance(message)
-    && message.tool_calls?.some((call) => ['submit_work', 'adjust_plan', 'review_current'].includes(call.name))).at(-1) as AIMessage;
+    && message.tool_calls?.some((call) => ['update_plan', 'list_work'].includes(call.name))).at(-1) as AIMessage;
   const call = request?.tool_calls?.[0];
   if (!call) return { reply: supervisorReply(result) };
-  const parsed = parseSupervisorControl({ name: call.name, args: call.args });
-  return parsed.name === 'review_current' && supervisorReply(result) !== undefined
-    ? { ...parsed, args: { ...parsed.args, reply: supervisorReply(result) } } : parsed;
+  return parseSupervisorControl({ name: call.name, args: call.args });
 }
 
 // Actual call derivation, exclusivity and duplicate settlement are tested in
@@ -61,7 +58,7 @@ type ScriptedToolCall = {
 };
 
 type ScriptedStructuredOutput = {
-  kind: 'plan' | 'advance' | 'unavailable';
+  kind: 'plan';
   args: Record<string, unknown>;
 };
 
@@ -81,7 +78,7 @@ function collectJsonSchemaReferences(value: unknown): string[] {
 }
 
 function assertSupervisorTools(bindings: readonly string[][]) {
-  const tools = ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_work'];
+  const tools = ['capability_details', 'delegate_capability', 'list_work', 'update_plan'];
   assert.ok(bindings.length > 0);
   for (const names of bindings) assert.deepEqual([...names].sort(), tools);
 }
@@ -155,10 +152,7 @@ class ScriptedSupervisorModel extends BaseChatModel {
     );
     for (const entry of toolEntries) {
       const name = entry.name ?? entry.function?.name;
-      const kind = name === 'submit_work'
-        ? 'plan'
-        : name === 'review_current' ? 'advance'
-        : name === 'report_unavailable' ? 'unavailable' : null;
+      const kind = name === 'update_plan' ? 'plan' : null;
       if (name && kind) {
         const parameters = entry.function?.parameters ?? (entry.schema && toJsonSchema(entry.schema));
         this.structuredOutputToolNames.set(kind, name);
@@ -167,9 +161,9 @@ class ScriptedSupervisorModel extends BaseChatModel {
         );
         const tasks = (parameters as {
           properties?: {
-            tasks?: { maxItems?: number; items?: { properties?: { capability?: { enum?: unknown[] } } } };
+            add?: { maxItems?: number; items?: { properties?: { capability?: { enum?: unknown[] } } } };
           };
-        } | undefined)?.properties?.tasks;
+        } | undefined)?.properties?.add;
         if (kind === 'plan' && typeof tasks?.maxItems === 'number') {
           this.structuredOutputPlanLimits.push(tasks.maxItems);
         }
@@ -199,22 +193,19 @@ class ScriptedSupervisorModel extends BaseChatModel {
           name: this.structuredOutputToolNames.get(
             response.structuredOutput.kind,
           ) ?? `missing-${response.structuredOutput.kind}-output-tool`,
-          args: response.structuredOutput.kind === 'unavailable'
-            ? {}
-            : response.structuredOutput.kind === 'advance'
-              ? { completed: true, reason: 'Current task delivery is evidenced.' } : response.structuredOutput.args,
+          args: response.structuredOutput.args,
         }]
       : undefined;
     // Expand legacy scenario notation into explicit model decisions, not runtime behavior.
     const calls = (response.toolCalls ?? structuredToolCall)?.map((call) => ({ ...call, args: { ...call.args } }));
     const control = calls?.length === 1 ? calls[0] : undefined;
-    if (control && ['submit_work', 'adjust_plan', 'review_current'].includes(control.name)) {
+    if (control && ['update_plan', 'list_work'].includes(control.name)) {
       const reply = control.args.reply;
       delete control.args.reply;
       if (reply) {
         this.#followUp = () => new AIMessage(String(reply));
       } else if (response.nextTask !== null) {
-        const item = response.nextTask ?? (Array.isArray(control.args.tasks) ? control.args.tasks[0] : undefined);
+        const item = response.nextTask ?? (Array.isArray(control.args.add) ? control.args.add[0] : undefined);
         if (item) this.#followUp = messages => new AIMessage({ content: '', tool_calls: [{
           id: `${control.id}:execute`, name: 'delegate_capability', type: 'tool_call',
           args: planWorkForFixture(messages, item, 'Execute the current objective.'),
@@ -306,15 +297,15 @@ function supervisorInput(
   } = {},
 ): RunSupervisorInput {
   const input: RunSupervisorInput = {
-    work: 'plan', mode: 'entry', inputId: 'trace_started:trace-test', runId: 'run-test',
+    mode: 'entry', inputId: 'trace_started:trace-test', runId: 'run-test',
     userRequest: 'Research the repository and then prepare a review.', messages: [],
     state: { runId: null, goal: null, plan: [] }, catalog,
     capabilityDisclosure: createCapabilityDisclosureState({ catalog }), ...overrides,
   };
   const current = overrides.currentTask;
-  const plan = [...(current ? [{ id: current.delegationId, capability: current.capability,
+  const plan = [...(current ? [{ id: 'fixture-1', capability: current.capability,
     objective: current.task, status: 'pending' as const }] : []),
-    ...(overrides.remainingPlan ?? []).map((task, i) => ({ ...task, id: `future:${i}`, status: 'pending' as const }))];
+    ...(overrides.remainingPlan ?? []).map((task, i) => ({ ...task, id: `fixture-${i + (current ? 2 : 1)}`, status: 'pending' as const }))];
   // Historical scenario fixtures supply reports; represent their evidence as
   // the new actual call/result pair before invoking the production adapter.
   const reports = input.messages.flatMap((message) => {
@@ -327,10 +318,10 @@ function supervisorInput(
     const metadata = { runId: report.runId };
     messages.push(setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
       id: callId, name: 'delegate_capability', type: 'tool_call',
-      args: { briefing: 'Execute the confirmed task.' },
+      args: { item: 'fixture-1', briefing: 'Execute the confirmed task.' },
     }] }), { ...metadata, source: 'supervisor' }));
     messages.push(createCapabilityExecutionMessage({ callId, metadata, goal: input.userRequest,
-      execution: { workItemId: current!.delegationId, delegationId: current!.delegationId,
+      execution: { workItemId: 'fixture-1', delegationId: current!.delegationId,
         capability: current!.capability, task: current!.task, briefing: 'Execute the confirmed task.' },
       result: { status: 'returned', delivery: { id: `delivery:${callId}`, task: current!.task, text: report.result, scope: {
         runId: report.runId, delegationId: report.delegationId, lane: report.sourceLane,
@@ -340,7 +331,7 @@ function supervisorInput(
   const boundaryNames = plan.map((task) => task.capability).filter((name) => catalog.capabilityNames.includes(name));
   return { ...input, messages,
     state: overrides.state ?? { runId: input.mode === 'boundary' && plan.length ? input.runId : null,
-      goal: input.userRequest, plan },
+      goal: input.userRequest, idPrefix: 'fixture', plan },
     capabilityDisclosure: overrides.capabilityDisclosure ?? { ...input.capabilityDisclosure,
       disclosedCapabilityNames: [...new Set([...input.capabilityDisclosure.disclosedCapabilityNames, ...boundaryNames])] },
   };
@@ -350,8 +341,7 @@ function submitArgs(
   capabilityName: string,
 ) {
   return {
-    source: 'plan',
-    tasks: [{
+    add: [{
       capability: capabilityName,
       objective: 'Research the repository.',
     }, {
@@ -380,15 +370,13 @@ test('completed graph checkpoints retain the decision without replaying the Supe
     structuredOutput: {
       kind: 'plan',
       args: {
-        source: 'plan',
-        tasks: [{ capability: 'general', objective: 'Complete trace A.' }],
+        add: [{ capability: 'general', objective: 'Complete trace A.' }],
       },
     },
   }, {
     toolCalls: [{
       id: 'done-a',
-      name: 'review_current',
-      args: { completed: true, reason: 'Current task delivery is evidenced.', reply: '已完成。' },
+      name: 'update_plan', args: { complete: ['fixture-1'], reply: '已完成。' },
     }],
   }, { content: '当前没有可用的 Capability。' }, { content: '当前没有可用的 Capability。' }]);
   const supervisor = createRunSupervisorAgent({ model });
@@ -440,7 +428,7 @@ test('completed graph checkpoints retain the decision without replaying the Supe
   });
 
   const entryState = await graph.invoke({ input: entryA }, config);
-  assert.deepEqual(commandOnly(entryState.command), { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Complete trace A.' }] } });
+  assert.deepEqual(commandOnly(entryState.command), { name: 'update_plan', args: { add: [{ capability: 'general', objective: 'Complete trace A.' }] } });
   assert.match(model.invocations[0]?.map(readMessageText).join('\n') ?? '', /PRIOR_MAIN_CONVERSATION/);
   const boundaryInput = {
     ...boundaryA,
@@ -448,11 +436,7 @@ test('completed graph checkpoints retain the decision without replaying the Supe
   };
   const boundaryState = await graph.invoke({ input: boundaryInput }, config);
   assert.deepEqual(commandOnly(boundaryState.command), {
-    name: 'review_current', args: {
-      completed: true,
-      reason: 'Current task delivery is evidenced.',
-      reply: '已完成。'
-    }
+    name: 'update_plan', args: { complete: ['fixture-1'] }
   });
   assert.equal(model.invocations.length, 2);
   for (const messages of model.invocations) {
@@ -468,11 +452,7 @@ test('completed graph checkpoints retain the decision without replaying the Supe
 
   const duplicateState = await graph.invoke(null, config);
   assert.deepEqual(commandOnly(duplicateState.command), {
-    name: 'review_current', args: {
-      completed: true,
-      reason: 'Current task delivery is evidenced.',
-      reply: '已完成。'
-    }
+    name: 'update_plan', args: { complete: ['fixture-1'] }
   });
   assert.equal(model.invocations.length, 2, 'a completed checkpoint has no pending Supervisor node');
 
@@ -487,11 +467,7 @@ test('completed graph checkpoints retain the decision without replaying the Supe
     .compile({ checkpointer });
   const restartedState = await restartedGraph.invoke(null, config);
   assert.deepEqual(commandOnly(restartedState.command), {
-    name: 'review_current', args: {
-      completed: true,
-      reason: 'Current task delivery is evidenced.',
-      reply: '已完成。'
-    }
+    name: 'update_plan', args: { complete: ['fixture-1'] }
   });
   assert.equal(restartedModel.invocations.length, 0, 'a rebuilt Supervisor must replay the persisted command');
 
@@ -556,12 +532,11 @@ test('Supervisor Agent explores Capability documents and returns a compact order
   const result = await createRunSupervisorAgent({ model }).invoke(input);
 
   assertSupervisorTools(model.boundToolNameHistory);
-  assert.equal(model.structuredOutputToolNames.size, 2);
+  assert.equal(model.structuredOutputToolNames.size, 1);
   assert.ok(model.structuredOutputToolNames.has('plan'));
-  assert.equal(model.structuredOutputToolNames.has('advance'), true);
   assert.equal(model.boundToolNames.includes('report_unavailable'), false);
   assert.deepEqual(model.structuredOutputSchemaReferences, []);
-  assert.deepEqual(model.structuredOutputPlanLimits, [24]);
+  assert.deepEqual(model.structuredOutputPlanLimits, []);
   assert.deepEqual(model.structuredOutputCapabilityEnums, []);
   assert.equal(model.boundToolOptions[0]?.tool_choice, undefined);
   assert.equal(model.boundToolOptions[1]?.tool_choice, undefined);
@@ -585,9 +560,8 @@ test('Supervisor Agent explores Capability documents and returns a compact order
     ['explore'],
   );
   assert.deepEqual(commandOnly(result), {
-    name: 'submit_work', args: {
-      source: 'plan',
-      tasks: [{
+    name: 'update_plan', args: {
+      add: [{
         capability: 'explore',
         objective: 'Research the repository.',
       }, {
@@ -621,8 +595,7 @@ test('entry mode forms one executable task after Capability exploration', async 
       structuredOutput: {
         kind: 'plan',
         args: {
-          source: 'plan',
-          tasks: [{
+          add: [{
             capability: 'explore',
             objective: 'Inspect issue #473 and report the Supervisor Agent constraints.',
           }],
@@ -635,17 +608,16 @@ test('entry mode forms one executable task after Capability exploration', async 
     .invoke(supervisorInput(catalog));
 
   assert.equal(model.invocations.length, 2);
-  assert.equal(model.structuredOutputToolNames.size, 2);
+  assert.equal(model.structuredOutputToolNames.size, 1);
   assert.ok(model.structuredOutputToolNames.has('plan'));
-  assert.equal(model.structuredOutputToolNames.has('advance'), true);
   assert.equal(model.boundToolNames.includes('report_unavailable'), false);
   const decision = commandOnly(result);
-  assert.ok('name' in decision && decision.name === 'submit_work' && decision.args.source === 'plan');
+  assert.ok('name' in decision && decision.name === 'update_plan' && decision.args.add);
   assert.equal(
-    decision.args.tasks[0]?.objective,
+    decision.args.add[0]?.objective,
     'Inspect issue #473 and report the Supervisor Agent constraints.',
   );
-  assert.equal(decision.args.tasks.length, 1);
+  assert.equal(decision.args.add.length, 1);
 });
 
 test('an oversized objective returns feedback and a concise plan can be committed', async (t) => {
@@ -661,8 +633,7 @@ test('an oversized objective returns feedback and a concise plan can be committe
       structuredOutput: {
         kind: 'plan',
         args: {
-          source: 'plan',
-          tasks: [{
+          add: [{
             capability: 'general',
             objective: 'x'.repeat(MAX_OBJECTIVE_CHARS + 1),
           }],
@@ -674,8 +645,7 @@ test('an oversized objective returns feedback and a concise plan can be committe
       structuredOutput: {
         kind: 'plan',
         args: {
-          source: 'plan',
-          tasks: [{
+          add: [{
             capability: 'general',
             objective: 'Review the repository.',
           }],
@@ -687,7 +657,6 @@ test('an oversized objective returns feedback and a concise plan can be committe
   const result = await createRunSupervisorAgent({ model })
     .invoke(supervisorInput(catalog));
   assert.ok(result.messages.some(m => ToolMessage.isInstance(m) && m.status === 'error'));
-  assert.equal(result.work, 'plan');
   assert.equal(result.runSupervisorState.plan[0].objective, 'Review the repository.');
   assert.equal(model.invocations.length, 2);
 });
@@ -705,8 +674,7 @@ test('Supervisor accepts consecutive tasks from one Capability when the model ke
       structuredOutput: {
         kind: 'plan',
         args: {
-          source: 'plan',
-          tasks: [{
+          add: [{
             capability: 'general',
             objective: 'Inspect the failing release and identify the exact package boundary.',
           }, {
@@ -722,8 +690,8 @@ test('Supervisor accepts consecutive tasks from one Capability when the model ke
     .invoke(supervisorInput(catalog));
 
   const decision = commandOnly(result);
-  assert.ok('name' in decision && decision.name === 'submit_work' && decision.args.source === 'plan');
-  assert.deepEqual(decision.args.tasks, [{
+  assert.ok('name' in decision && decision.name === 'update_plan' && decision.args.add);
+  assert.deepEqual(decision.args.add, [{
     capability: 'general',
     objective: 'Inspect the failing release and identify the exact package boundary.',
   }, {
@@ -744,8 +712,7 @@ test('Supervisor receives General routing metadata without preloading its docume
     structuredOutput: {
       kind: 'plan',
       args: {
-        source: 'plan',
-        tasks: [{
+        add: [{
           capability: 'general',
           objective: 'Inspect and organize the requested Downloads directory.',
         }],
@@ -760,9 +727,8 @@ test('Supervisor receives General routing metadata without preloading its docume
   );
 
   assert.deepEqual(commandOnly(result), {
-    name: 'submit_work', args: {
-      source: 'plan',
-      tasks: [{
+    name: 'update_plan', args: {
+      add: [{
         capability: 'general',
         objective: 'Inspect and organize the requested Downloads directory.',
       }]
@@ -836,8 +802,7 @@ test('boundary projects the current lane announce into the standard model-visibl
   const model = new ScriptedSupervisorModel([{
     toolCalls: [{
       id: 'continue-current',
-      name: 'review_current',
-      args: { completed: false, reason: 'Complete the missing current-task work.', },
+      name: 'list_work', args: {},
     }],
     nextTask: { capability: 'explore', objective: 'Inspect repository dependencies.' },
   }]);
@@ -894,7 +859,7 @@ test('boundary projects the current lane announce into the standard model-visibl
   assert.ok(runContext.text.includes(disclosed.content.trim()));
   const progress = model.invocations[0].at(-1);
   assert.ok(HumanMessage.isInstance(progress));
-  assert.equal(progress.id, 'supervisor-progress:run-current:returned-inspection');
+  assert.equal(progress.id, 'supervisor-progress:returned-inspection');
   assert.ok(progress.text.includes('explore'));
   assert.ok(progress.text.includes('Inspect repository dependencies.'));
   assert.ok(progress.text.includes('Implement the verified dependency changes.'));
@@ -918,8 +883,7 @@ test('Supervisor identifies the configured default without preloading its docume
     structuredOutput: {
       kind: 'plan',
       args: {
-        source: 'plan',
-        tasks: [{
+        add: [{
           capability: 'specialist_planning',
           objective: 'Create a concrete proposal.',
         }],
@@ -938,9 +902,8 @@ test('Supervisor identifies the configured default without preloading its docume
   }));
 
   assert.deepEqual(commandOnly(result), {
-    name: 'submit_work', args: {
-      source: 'plan',
-      tasks: [{
+    name: 'update_plan', args: {
+      add: [{
         capability: 'specialist_planning',
         objective: 'Create a concrete proposal.',
       }]
@@ -984,8 +947,7 @@ test('an explicit second details discloses a specific Capability after a miss', 
       structuredOutput: {
         kind: 'plan',
         args: {
-          source: 'plan',
-          tasks: [{
+          add: [{
             capability: 'explore',
             objective: 'Inspect the auth module structure and risks.',
           }],
@@ -999,9 +961,8 @@ test('an explicit second details discloses a specific Capability after a miss', 
   );
 
   assert.deepEqual(commandOnly(result), {
-    name: 'submit_work', args: {
-      source: 'plan',
-      tasks: [{
+    name: 'update_plan', args: {
+      add: [{
         capability: 'explore',
         objective: 'Inspect the auth module structure and risks.',
       }]
@@ -1043,8 +1004,7 @@ test('General is disclosed through the same details path as other Capabilities',
     structuredOutput: {
       kind: 'plan',
       args: {
-        source: 'plan',
-        tasks: [{
+        add: [{
           capability: 'general',
           objective: 'Complete the ordinary workspace task.',
         }],
@@ -1197,8 +1157,7 @@ test('a Boundary details does not redisclose its seeded active General', async (
   }, {
     toolCalls: [{
       id: 'continue-active-default',
-      name: 'review_current',
-      args: { completed: false, reason: 'Complete the missing current-task work.', },
+      name: 'list_work', args: {},
     }],
     nextTask: { capability: 'general', objective: 'Complete the ordinary workspace task.' },
   }]);
@@ -1217,10 +1176,7 @@ test('a Boundary details does not redisclose its seeded active General', async (
   );
 
   assert.deepEqual(commandOnly(result), {
-    name: 'review_current', args: {
-      completed: false,
-      reason: 'Complete the missing current-task work.'
-    }
+    name: 'list_work', args: {}
   });
   const detailsResult = model.invocations[1]?.find((message) =>
     ToolMessage.isInstance(message)
@@ -1275,7 +1231,7 @@ test('a submitted plan submits once without a final ordinary-text reply', async 
   const model = new ScriptedSupervisorModel([{
     structuredOutput: {
       kind: 'plan',
-      args: { source: 'plan', tasks: submittedTasks },
+      args: { add: submittedTasks },
     },
   }, {
     content: 'The plan has been submitted.',
@@ -1285,7 +1241,7 @@ test('a submitted plan submits once without a final ordinary-text reply', async 
     supervisorInput(catalog),
   );
 
-  assert.deepEqual(commandOnly(result), { name: 'submit_work', args: { source: 'plan', tasks: submittedTasks } });
+  assert.deepEqual(commandOnly(result), { name: 'update_plan', args: { add: submittedTasks } });
   assert.equal(model.invocations.length, 1);
 });
 
@@ -1358,8 +1314,7 @@ test('an unknown Capability returns feedback and a corrected plan can be committ
       structuredOutput: {
         kind: 'plan',
         args: {
-          source: 'plan',
-          tasks: [{
+          add: [{
             capability: 'general',
             objective: 'Research the repository and prepare the review.',
           }],
@@ -1372,7 +1327,6 @@ test('an unknown Capability returns feedback and a corrected plan can be committ
     supervisorInput(catalog),
   );
   assert.ok(result.messages.some(m => ToolMessage.isInstance(m) && m.status === 'error'));
-  assert.equal(result.work, 'plan');
   assert.equal(result.runSupervisorState.plan[0].capability, 'general');
   assert.equal(model.invocations.length, 2);
 });
@@ -1395,8 +1349,7 @@ test('invalid discovery arguments return a tool error for the calling model', as
     structuredOutput: {
       kind: 'plan',
       args: {
-        source: 'plan',
-        tasks: [{
+        add: [{
           capability: 'general',
           objective: 'Complete the ordinary task.',
         }],
@@ -1420,16 +1373,15 @@ test('an empty catalog can return truthful facts to Answer', async (t) => {
     supervisorInput(catalog),
   );
 
-  assert.equal(model.structuredOutputToolNames.size, 2);
+  assert.equal(model.structuredOutputToolNames.size, 1);
   assert.equal(model.structuredOutputToolNames.has('plan'), true);
-  assert.equal(model.structuredOutputToolNames.has('advance'), true);
   assert.equal(model.boundToolNames.includes('report_unavailable'), false);
   assert.deepEqual(commandOnly(result), {
     reply: '当前没有可用的 Capability。',
   });
 });
 
-test('review rejects a plan mutation before discovery or dispatch', async (t) => {
+test('a malformed edit fails without changing any item or dispatching work', async (t) => {
   const catalog = createTestCatalog({
     explore: capabilityDocument({
       name: 'explore',
@@ -1444,7 +1396,7 @@ test('review rejects a plan mutation before discovery or dispatch', async (t) =>
   });
   const model = new ScriptedSupervisorModel([{
     toolCalls: [{
-      id: 'invalid-review', name: 'review_current', args: {
+      id: 'invalid-review', name: 'update_plan', args: {
         completed: true, reason: 'Current task verified.', reply: 'Done.', remainingPlan: [],
       }
     }],
@@ -1472,25 +1424,24 @@ test('review rejects a plan mutation before discovery or dispatch', async (t) =>
   );
   const error = result.messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'invalid-review') as ToolMessage;
   assert.equal(error.status, 'error');
-  assert.equal(result.work, 'plan');
   assert.ok(result.runSupervisorState.plan.every(task => task.status === 'pending'));
   assert.equal(result.messages.some(m => AIMessage.isInstance(m) && m.tool_calls?.some(call => call.name === 'delegate_capability')), false);
 });
 
 test('a plan completed in this run can be revised to add work', async () => {
   const catalog = createTestCatalog({ general: 'Handle ordinary tasks.' });
-  const previous = { id: 'issue-status', capability: 'general', objective: 'Read issue #587.', status: 'completed' as const };
+  const previous = { id: 'issue-1', capability: 'general', objective: 'Read issue #587.', status: 'completed' as const };
   const followUp = { capability: 'general', objective: 'Update the README for issue #587.' };
-  const args = { tasks: [followUp], reason: 'The README needs updating.', currentTask: 'replace' };
-  const model = new ScriptedSupervisorModel([{ toolCalls: [{ id: 'revise', name: 'adjust_plan', args }] }]);
+  const args = { add: [followUp] };
+  const model = new ScriptedSupervisorModel([{ toolCalls: [{ id: 'revise', name: 'update_plan', args }] }]);
   const result = await createRunSupervisorAgent({ model }).invoke(supervisorInput(catalog, {
-    mode: 'boundary', state: { runId: 'run-test', goal: 'Resolve issue #587.', plan: [previous] },
+    mode: 'boundary', state: { runId: 'run-test', goal: 'Resolve issue #587.', idPrefix: 'issue', plan: [previous] },
   }));
   const [completed, pending] = result.runSupervisorState.plan;
   assert.deepEqual(completed, previous);
-  assert.deepEqual(pending, { ...followUp, id: workItemId('run-test', 'revise'), status: 'pending' });
+  assert.deepEqual(pending, { ...followUp, id: 'issue-2', status: 'pending' });
   const call = readCapabilityExecutionCall(result.messages.at(-1)!);
-  assert.deepEqual(call?.call.args, { briefing: 'Execute the current objective.' });
+  assert.deepEqual(call?.call.args, { item: pending.id, briefing: 'Execute the current objective.' });
   assert.equal(result.runPendingDelegation?.item.id, pending.id);
 });
 
@@ -1510,8 +1461,7 @@ test('boundary Supervisor continues without replacing the active task', async (t
   const model = new ScriptedSupervisorModel([{
     toolCalls: [{
       id: 'continue-current',
-      name: 'review_current',
-      args: { completed: false, reason: 'Complete the missing current-task work.', },
+      name: 'list_work', args: {},
     }],
     nextTask: { capability: 'explore', objective: 'Inspect the repository.' },
   }]);
@@ -1533,10 +1483,7 @@ test('boundary Supervisor continues without replacing the active task', async (t
   );
 
   assert.deepEqual(commandOnly(result), {
-    name: 'review_current', args: {
-      completed: false,
-      reason: 'Complete the missing current-task work.'
-    }
+    name: 'list_work', args: {}
   });
   assert.equal(model.invocations.length, 1);
 });
@@ -1597,7 +1544,7 @@ test('boundary Supervisor can stop for user confirmation with a structured quest
   assert.equal(model.invocations.length, 1);
 });
 
-test('boundary Supervisor exposes plan, review, adjustment and execution tools', async (t) => {
+test('boundary Supervisor can complete an item and select the next by ID', async (t) => {
   const catalog = createTestCatalog({
     explore: capabilityDocument({
       name: 'explore',
@@ -1616,8 +1563,8 @@ test('boundary Supervisor exposes plan, review, adjustment and execution tools',
   }];
   const model = new ScriptedSupervisorModel([{
     structuredOutput: {
-      kind: 'advance',
-      args: { tasks },
+      kind: 'plan',
+      args: { complete: ['fixture-1'] },
     },
     nextTask: tasks[0],
   }]);
@@ -1641,10 +1588,7 @@ test('boundary Supervisor exposes plan, review, adjustment and execution tools',
   );
 
   assert.deepEqual(commandOnly(result), {
-    name: 'review_current', args: {
-      completed: true,
-      reason: 'Current task delivery is evidenced.'
-    }
+    name: 'update_plan', args: { complete: ['fixture-1'] }
   });
   assert.equal(model.invocations.length, 1);
   assertSupervisorTools(model.boundToolNameHistory);
@@ -1701,8 +1645,7 @@ test('oversized persisted disclosure stops without dropping documents or retryin
     structuredOutput: {
       kind: 'plan',
       args: {
-        source: 'plan',
-        tasks: [{
+        add: [{
           capability: 'general',
           objective: 'Complete the requested work.',
         }],
@@ -1819,7 +1762,7 @@ test('one Supervisor runner reads each invocation context in entry and boundary 
   const catalog = createTestCatalog({ explore: 'Execute repository exploration.' });
   const model = new ScriptedSupervisorModel([
     { content: 'No execution available.' },
-    { toolCalls: [{ id: 'continue', name: 'review_current', args: { completed: false, reason: 'Complete the missing current-task work.' } }],
+    { toolCalls: [{ id: 'continue', name: 'list_work', args: {} }],
       nextTask: { capability: 'explore', objective: 'Continue.' } },
   ]);
   const runner = createRunSupervisorAgent({ model });
@@ -1879,9 +1822,8 @@ test('conflicting controls return tool errors without changing state and allow c
     name: 'general', description: 'Execute work.', instructions: 'Execute work.',
   }) });
   const proposal = {
-    id: 'plan', name: 'submit_work', args: {
-      source: 'plan',
-      tasks: [{ capability: 'general', objective: 'Execute work.' }],
+    id: 'plan', name: 'update_plan', args: {
+      add: [{ capability: 'general', objective: 'Execute work.' }],
     }
   };
   for (const toolCalls of [
@@ -1895,7 +1837,6 @@ test('conflicting controls return tool errors without changing state and allow c
     const errors = model.invocations[1].filter(m => ToolMessage.isInstance(m) && toolCalls.some(call => call.id === m.tool_call_id));
     assert.equal(errors.length, toolCalls.length);
     assert.ok(errors.every(m => ToolMessage.isInstance(m) && m.status === 'error'));
-    assert.equal(result.work, 'plan');
     assert.equal(result.runSupervisorState.plan.length, 1);
     assert.equal(result.runSupervisorState.plan[0].objective, 'Execute work.');
     assert.deepEqual(result.capabilityDisclosure.disclosedCapabilityNames, []);
@@ -1922,26 +1863,9 @@ test('a runaway Supervisor tool loop stops with a notice and keeps the invocatio
   assert.equal(supervisorReply(result), RUN_SUPERVISOR_STEP_LIMIT_NOTICE);
   assert.ok(model.invocations.length >= 10, `expected a usable turn budget, got ${model.invocations.length}`);
   assert.ok(model.invocations.length < RUN_SUPERVISOR_RECURSION_LIMIT);
-  assert.equal(result.work, 'plan');
-  assert.deepEqual(result.runSupervisorState, input.state);
+  assert.deepEqual(result.runSupervisorState.plan, input.state.plan);
   assert.deepEqual(result.capabilityDisclosure, input.capabilityDisclosure);
   assert.equal(result.messages.length, 1);
-});
-
-test('an independent Supervisor step limit does not promise a saved plan', async () => {
-  const catalog = createTestCatalog({ general: capabilityDocument({
-    name: 'general', description: 'Inspect a fixture.', instructions: 'Inspect a fixture.',
-  }) });
-  for (const mode of ['entry', 'boundary'] as const) {
-    const model = new ScriptedSupervisorModel(Array.from({ length: RUN_SUPERVISOR_RECURSION_LIMIT }, (_, index) => ({
-      toolCalls: [{ id: `details-${index}`, name: RUN_SUPERVISOR_CAPABILITY_DETAILS_TOOL_NAME, args: { names: ['general'] } }],
-    })));
-    const result = await createProductionSupervisor({ model }).invoke({
-      ...supervisorInput(catalog), mode, work: 'once',
-    }, { recursionLimit: ORCHESTRATOR_RECURSION_LIMIT });
-    assert.equal(result.work, 'once');
-    assert.equal(supervisorReply(result), '本轮独立任务达到决策步数上限，已结束。');
-  }
 });
 
 test('details uses exact manifest names and distinguishes new, known, and unknown names', async (t) => {
@@ -2030,39 +1954,6 @@ test('repeated empty detail reads do not close disclosure and parallel names mer
   assert.deepEqual(payload.alreadyDisclosed, ['general', 'explore']);
 });
 
-test('adjust_plan accepts a fresh plan, an adopted plan and one created in the same Supervisor turn', async () => {
-  const catalog = createTestCatalog({ general: 'Repository execution.', writer: 'Write reports.' });
-  const initial = { capability: 'general', objective: 'Publish the old report.' };
-  const revised = { capability: 'writer', objective: 'Prepare a private report.' };
-  const goal = 'Prepare the report.';
-  const revision = { adjustedGoal: 'Prepare a private report for the corrected repository.',
-    reason: 'The user corrected the repository and cancelled publication.', currentTask: 'replace' };
-  const args = { tasks: [revised], ...revision };
-
-  for (const scenario of ['empty-entry', 'created-at-entry', 'adopted-at-boundary'] as const) {
-    const input = supervisorInput(catalog, scenario === 'adopted-at-boundary'
-      ? { mode: 'boundary', state: { runId: 'run-test', goal, plan: [{ ...initial, id: 'initial', status: 'pending' }] } }
-      : { userRequest: goal });
-    const model = new ScriptedSupervisorModel([
-      ...(scenario === 'created-at-entry' ? [{ toolCalls: [{ id: 'create', name: 'submit_work',
-        args: { source: 'plan', tasks: [initial] } }], nextTask: null }] : []),
-      { toolCalls: [{ id: 'revise', name: 'adjust_plan', args }], nextTask: revised },
-    ]);
-    const result = await createRunSupervisorAgent({ model }).invoke(input);
-    assertSupervisorTools(model.boundToolNameHistory);
-    const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'revise');
-    assert.ok(ToolMessage.isInstance(receipt));
-    assert.notEqual(receipt.status, 'error');
-    assert.equal(result.runSupervisorState.goal, goal);
-    assert.equal(result.runSupervisorState.adjustedGoal, revision.adjustedGoal);
-    assert.deepEqual(JSON.parse(receipt.text), { plan: result.runSupervisorState });
-    const call = readCapabilityExecutionCall(result.messages.at(-1)!);
-    assert.deepEqual(call?.call.args, { briefing: 'Execute the current objective.' });
-    assert.deepEqual(result.runPendingDelegation?.item, { id: result.runSupervisorState.plan.at(-1)!.id, ...revised });
-    assert.equal(result.runPendingDelegation?.goal, revision.adjustedGoal);
-  }
-});
-
 test('empty Entry and active Plan share the same system, tools and run context', async () => {
   const catalog = createTestCatalog({ general: capabilityDocument({
     name: 'general', description: 'Execute work.', instructions: 'Execute work.',
@@ -2073,8 +1964,8 @@ test('empty Entry and active Plan share the same system, tools and run context',
   const runner = createRunSupervisorAgent({ model });
   const entry = supervisorInput(catalog, { messages: [prior, current] });
   const boundary = { ...entry, inputId: 'boundary:run-test:1', mode: 'boundary' as const,
-    state: { runId: entry.runId, goal: entry.userRequest, plan: [
-      { id: 'identity-only-in-state', capability: 'general', objective: 'Inspect the latest evidence.', status: 'pending' as const },
+    state: { runId: entry.runId, goal: entry.userRequest, idPrefix: 'fixture', plan: [
+      { id: 'fixture-1', capability: 'general', objective: 'Inspect the latest evidence.', status: 'pending' as const },
     ] } };
   await runner.invoke(entry);
   await runner.invoke(boundary);
@@ -2087,13 +1978,13 @@ test('empty Entry and active Plan share the same system, tools and run context',
     assert.deepEqual(messages.slice(0, 3).map((message) => message.id?.split(':')[0] ?? message.id),
       ['prior', 'supervisor-context', 'current']);
   }
-  assert.deepEqual(first.map(message => message.id), [prior.id, `supervisor-context:${entry.runId}`, current.id]);
+  assert.deepEqual(first.slice(0, -1).map(message => message.id), [prior.id, `supervisor-context:${entry.runId}`, current.id]);
   assert.equal(readMessageText(first[1]), readMessageText(second[1]));
-  assert.deepEqual(second.map(message => message.id), [...first.map(message => message.id),
-    `supervisor-progress:${boundary.runId}:${boundary.inputId}`]);
+  assert.deepEqual(second.map(message => message.id), [...first.slice(0, -1).map(message => message.id),
+    `supervisor-progress:${boundary.inputId}`]);
   const [item] = boundary.state.plan;
   assert.ok(second.at(-1)!.text.includes(item.objective));
-  assert.ok(!second.at(-1)!.text.includes(item.id));
+  assert.ok(second.at(-1)!.text.includes(item.id));
 });
 
 test('persisted details work keeps disclosed names, not a second copy of the documents', async (t) => {

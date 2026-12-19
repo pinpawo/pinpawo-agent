@@ -181,7 +181,7 @@ for (const decision of ['approve', 'approve twice', 'reject', 'cancel', 'disconn
       }) }, checkpoint: checkpointer,
       runSupervisorRunner: withScriptedDelegation({ invoke: async (input) => {
         supervisorCalls++;
-        if (supervisorCalls === 1) return { name: 'submit_work', args: { source: 'plan', tasks: [
+        if (supervisorCalls === 1) return { name: 'update_plan', delegate: 0, args: { add: [
           { capability: 'general', objective: 'Inspect.' }, { capability: 'general', objective: 'Report.' },
         ] } };
         assert.deepEqual(input.state.plan.map(item => item.objective), ['Inspect.', 'Report.']);

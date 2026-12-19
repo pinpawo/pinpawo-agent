@@ -6,12 +6,9 @@ import type { RunSupervisorState } from './state';
 import type { AgentInvocationHint } from '../../../types/invocationHint';
 
 export type RunSupervisorMode = 'entry' | 'boundary';
-export type SupervisorWork = 'plan' | 'once';
 
 export type RunSupervisorInput = {
   readonly mode: RunSupervisorMode;
-  /** Entry guidance until this run owns a plan or receives independent work. */
-  readonly work: SupervisorWork;
   /** A final reply may still consume the last receipt when Root's execution budget is exhausted. */
   readonly delegationBudgetReached?: true;
   readonly inputId: string;
@@ -29,10 +26,8 @@ export type RunSupervisorResult = {
   /** New work records and the final reply. Delegation uses Command.PARENT. */
   readonly messages: readonly BaseMessage[];
   readonly capabilityDisclosure: CapabilityDisclosureState;
-} & (
-  | { readonly work: 'plan'; readonly runSupervisorState: RunSupervisorState }
-  | { readonly work: 'once' }
-);
+  readonly runSupervisorState: RunSupervisorState;
+};
 
 export interface RunSupervisorRunner {
   invoke(input: RunSupervisorInput, runnableConfig?: RunnableConfig): Promise<RunSupervisorResult>;

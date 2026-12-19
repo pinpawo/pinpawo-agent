@@ -18,8 +18,8 @@ function graphOf(snapshot: unknown) {
 const pendingDelegation = {
   values: {
     runSupervisorState: {
-      goal: 'Work',
-      plan: [{ id: 'task', capability: 'general', objective: 'Work', status: 'pending' }],
+      runId: 'run', idPrefix: 'task', goal: 'Work',
+      plan: [{ id: 'task-1', capability: 'general', objective: 'Work', status: 'pending' }],
     },
   },
 };

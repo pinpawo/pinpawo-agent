@@ -26,7 +26,6 @@ import { getInvokeOptions, getInvokeRegistry } from '../config';
 import { getAgentRuntimeContext } from '../../../../runtime/context';
 import { buildInvocationHintContext } from '../../../../prompts/invocationHint';
 import { withReplyDeliverables } from '../../replyDeliverables';
-import type { SupervisorWork } from '../../runSupervisor/runner';
 
 export const PLAN_REQUEST_TOOL_NAME = 'plan_request';
 
@@ -107,7 +106,6 @@ class EntryRoutingToolNode extends ToolNode<OrchestratorStateType> {
 function entryHandoff(
   runtime: ToolRuntime<OrchestratorStateType>,
   runUserRequest: string,
-  work: SupervisorWork,
   update: Partial<Pick<OrchestratorStateType, 'runSupervisorState'>> = {},
 ) {
   const last = runtime.state.messages.at(-1);
@@ -120,7 +118,7 @@ function entryHandoff(
   }), entryRoutingMetadata(runtime.state.runId));
   return new Command({
     graph: Command.PARENT,
-    update: { ...update, runUserRequest, runEntryWork: work, messages: [last, confirmation] },
+    update: { ...update, runUserRequest, messages: [last, confirmation] },
     goto: 'runSupervisor',
   });
 }
@@ -128,21 +126,18 @@ function entryHandoff(
 export function createContinueTool() {
   return tool(async ({ goal }: { goal?: string }, runtime: ToolRuntime<OrchestratorStateType>) => {
     const saved = runtime.state.runSupervisorState;
-    if (!saved.plan.some((task) => !['completed', 'superseded'].includes(task.status))) {
+    if (!saved.plan.some((task) => task.status === 'pending')) {
       throw new Error('No unfinished plan is available to continue.');
     }
     // Choosing to continue adopts the saved plan into this run, so Supervisor
     // enters at a boundary over facts it now owns rather than re-entering.
     if (!goal) {
-      return entryHandoff(runtime, requireRunUserRequest(runtime.state), 'plan', {
+      return entryHandoff(runtime, requireRunUserRequest(runtime.state), {
         runSupervisorState: { ...saved, runId: runtime.state.runId },
       });
     }
-    // The user widened or changed the goal while continuing: Entry owns the
-    // goal, so it replaces it here, and the old calibration no longer applies.
-    const { adjustedGoal: _calibration, ...plan } = saved;
-    return entryHandoff(runtime, resolveRunUserRequest(runtime.state, goal), 'plan', {
-      runSupervisorState: { ...plan, runId: runtime.state.runId, goal },
+    return entryHandoff(runtime, resolveRunUserRequest(runtime.state, goal), {
+      runSupervisorState: { ...saved, runId: runtime.state.runId, goal },
     });
   }, {
     name: 'continue',
@@ -162,7 +157,7 @@ export function createPlanRequestTool() {
       // A new request retires the saved plan: Supervisor plans it from an empty
       // snapshot instead of inheriting an earlier run's goal and items.
       const runUserRequest = resolveRunUserRequest(runtime.state, goal);
-      return entryHandoff(runtime, runUserRequest, 'plan', {
+      return entryHandoff(runtime, runUserRequest, {
         runSupervisorState: { runId: null, goal: null, plan: [] },
       });
     },
@@ -178,10 +173,15 @@ export function createPlanRequestTool() {
 }
 
 export function createDelegateOnceTool() {
-  return tool(async ({ objective }: { objective: string }, runtime: ToolRuntime<OrchestratorStateType>) =>
-    entryHandoff(runtime, resolveRunUserRequest(runtime.state, objective), 'once'), {
+  return tool(async ({ objective }: { objective: string }, runtime: ToolRuntime<OrchestratorStateType>) => {
+    const goal = resolveRunUserRequest(runtime.state, objective);
+    // A bounded request can amend or extend current work. There is no parked queue.
+    return entryHandoff(runtime, goal, {
+      runSupervisorState: { ...runtime.state.runSupervisorState, goal },
+    });
+  }, {
     name: 'delegate_once',
-    description: 'Send one self-contained request that needs execution to the Supervisor without creating, replacing or continuing a plan. The Supervisor selects the Capability.',
+    description: 'Send a bounded request for execution. The Supervisor manages it on the current checklist.',
     schema: z.object({
       objective: z.string().trim().min(1).max(MAX_PLAN_REQUEST_GOAL_CHARS)
         .describe('The outcome to deliver now, with the user’s constraints and requested output language. Do not include work the user left for another turn.'),
@@ -194,31 +194,19 @@ export function createEntryRoutingTools() {
   return [createPlanRequestTool(), createContinueTool(), createDelegateOnceTool()];
 }
 
-/**
- * Project the Supervisor snapshot for the routing decision.
- *
- * `origin` states where these facts came from. Supervisor state outlives a run,
- * so without it the model cannot tell a plan built moments ago from one a past
- * request abandoned — and that distinction is what choosing between `continue`
- * and `plan_request` turns on. "No plan yet" is its own answer rather than a
- * degenerate previous run, so the three cases stay distinct.
- *
- * Plan item ids are deliberately omitted: they are content hashes the model
- * never cites, and `continue` takes no arguments. The runtime renders the
- * facts; the choice stays the model's.
- */
+// Entry routes by the work visible to the user. Only Supervisor needs item IDs.
 export function entryPlanMessage(state: RunSupervisorState, runId?: string) {
   const origin = !state.runId && state.plan.length === 0 ? 'none'
     : state.runId && state.runId === runId ? 'current_run'
     : 'previous_run';
-  const body = state.plan.length > 0 || state.goal
+  const items = state.plan.filter(item => item.status !== 'superseded');
+  const body = items.length > 0 || state.goal
     ? [
         ...(state.goal ? [indentXmlBlock(xmlTextBlock('goal', state.goal), 2)] : []),
-        ...(state.adjustedGoal ? [indentXmlBlock(xmlTextBlock('adjusted_goal', state.adjustedGoal), 2)] : []),
-        ...(state.plan.length > 0
+        ...(items.length > 0
           ? [
               '  <plan>',
-              ...state.plan.map((item) => [
+              ...items.map((item) => [
                 `    <item capability="${escapeXmlAttribute(item.capability)}" status="${item.status}">`,
                 indentXmlBlock(xmlTextBlock('objective', item.objective), 6),
                 '    </item>',

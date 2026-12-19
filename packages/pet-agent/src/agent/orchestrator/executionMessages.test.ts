@@ -5,8 +5,6 @@ import { setAgentMessageMetadata } from '../messages';
 import {
   createCapabilityExecutionMessage,
   createRejectedCapabilityExecutionMessage,
-  currentIndependentReceipt,
-  executionsForPlanItem,
   readCapabilityExecutionPairs,
   readCapabilityExecutionRecord,
   readCapabilityExecutions,
@@ -23,7 +21,7 @@ const legacyWorkArgs = {
   briefing: execution.briefing,
 };
 
-function invocation(args: Record<string, unknown> = { briefing: execution.briefing },
+function invocation(args: Record<string, unknown> = { item: execution.workItemId, briefing: execution.briefing },
   requestMetadata: typeof metadata & { source?: string } = { ...metadata, source: 'supervisor' },
 ) {
   return setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
@@ -40,62 +38,43 @@ test('delegation records round-trip the trusted goal, current result and native 
   assert.deepEqual(record.execution, execution);
   assert.deepEqual(record.result, result);
   assert.equal(record.goal, goal);
-  const request = invocation({ briefing: execution.briefing });
+  const request = invocation({ item: execution.workItemId, briefing: execution.briefing });
   const otherCall = createCapabilityExecutionMessage({ callId: 'other-call', execution, result, metadata, goal });
   assert.deepEqual(readCapabilityExecutions([request, otherCall]), []);
   const [settled] = readCapabilityExecutions([request, message]);
   assert.equal(settled.call.id, 'call');
-  assert.deepEqual(settled.call.args, { briefing: execution.briefing });
+  assert.deepEqual(settled.call.args, { item: execution.workItemId, briefing: execution.briefing });
   assert.ok(AIMessage.isInstance(request));
-  assert.deepEqual(request.tool_calls?.[0]?.args, { briefing: execution.briefing });
+  assert.deepEqual(request.tool_calls?.[0]?.args, { item: execution.workItemId, briefing: execution.briefing });
   assert.deepEqual(settled.execution, execution);
-  assert.equal(settled.source, 'plan');
   assert.equal(settled.goal, goal);
   assert.equal(settled.result.delivery?.text, 'Report prepared.');
 });
 
-test('a settled receipt with retired storage metadata still supplies its public result', () => {
-  const artifact = { kind: 'executed', execution, result, goal };
+test('a delivery with unknown scope identifiers is not a valid execution record', () => {
   const message = createCapabilityExecutionMessage({ callId: 'call', execution, result, metadata, goal });
-  assert.deepEqual(message.artifact, artifact);
-  message.artifact = { ...artifact, checkpointNamespace: 'retired-child-reference',
-    result: { ...result, delivery: { ...result.delivery, scope: { ...result.delivery.scope, taskId: 'retired-task' } } },
+  message.artifact = { ...message.artifact,
+    result: { ...result, delivery: { ...result.delivery, scope: { ...result.delivery.scope, other: 'unexpected' } } },
   };
-  setAgentMessageMetadata(message, { taskId: 'retired-task' });
-
-  const [pair] = readCapabilityExecutionPairs([invocation(), message]);
-  assert.deepEqual(pair.record, artifact);
-  assert.equal(pair.record.kind === 'executed' && pair.record.result.delivery?.text, result.delivery.text);
+  assert.throws(() => readCapabilityExecutionPairs([invocation(), message]), /artifact is not an execution record/);
 });
 
 test('the same provider call ID in two runs never crosses execution receipts', () => {
   const first = createCapabilityExecutionMessage({ callId: 'call', execution, result, metadata, goal });
   const nextMetadata = { ...metadata, runId: 'next-run', delegationId: 'next-delegation' };
   const next = createCapabilityExecutionMessage({ callId: 'call', goal,
-    execution: { ...execution, delegationId: nextMetadata.delegationId, independent: true },
+    execution: { ...execution, delegationId: nextMetadata.delegationId },
     result: { ...result, delivery: { ...result.delivery, text: 'New result',
       scope: { lane: 'capability:general', ...nextMetadata } } }, metadata: nextMetadata });
-  const messages = [invocation(), first, invocation({}, { ...nextMetadata, source: 'supervisor' }), next];
+  const messages = [invocation(), first, invocation(undefined, { ...nextMetadata, source: 'supervisor' }), next];
   assert.deepEqual(readCapabilityExecutions(messages).map(({ result }) => result.delivery?.text),
     ['Report prepared.', 'New result']);
-  assert.equal(currentIndependentReceipt(messages, 'run'), undefined);
-  assert.equal(currentIndependentReceipt(messages, 'next-run')?.workItemId, execution.workItemId);
-});
-
-test('independent results are evidence for their paired work and cannot satisfy Plan review', () => {
-  const message = createCapabilityExecutionMessage({ callId: 'call', execution: { ...execution, independent: true }, result, metadata, goal });
-  const messages = [invocation(), message];
-  const [settled] = readCapabilityExecutions(messages);
-  assert.equal(settled.source, 'independent');
-  assert.deepEqual(settled.execution, { ...execution, independent: true });
-  assert.equal(currentIndependentReceipt(messages, 'run')?.workItemId, execution.workItemId);
-  assert.deepEqual(executionsForPlanItem({ messages }, execution.workItemId), []);
 });
 
 test('executed work can have an empty internal briefing even when the native call omits briefing', () => {
   const message = createCapabilityExecutionMessage({ callId: 'call', execution: { ...execution, briefing: '' }, result, metadata, goal });
-  const [settled] = readCapabilityExecutions([invocation({}), message]);
-  assert.deepEqual(settled.call.args, {});
+  const [settled] = readCapabilityExecutions([invocation({ item: execution.workItemId }), message]);
+  assert.deepEqual(settled.call.args, { item: execution.workItemId });
   assert.equal(settled.execution.briefing, '');
 });
 
@@ -114,30 +93,28 @@ test('Plan evidence requires the current request and receipt shapes', () => {
   const legacyExecution = { ...facts, planItemId: workItemId };
   const oldReceipt = setAgentMessageMetadata(new ToolMessage({ name: 'delegate_capability', tool_call_id: 'call',
     content: JSON.stringify(result), status: 'success', artifact: { kind: 'executed', execution: legacyExecution, result, goal } }), metadata);
-  assert.throws(() => readCapabilityExecutions([invocation({ briefing: execution.briefing }), oldReceipt]), /artifact is not an execution record/);
+  assert.throws(() => readCapabilityExecutions([invocation({ item: execution.workItemId, briefing: execution.briefing }), oldReceipt]), /artifact is not an execution record/);
   const oldRejection = setAgentMessageMetadata(new ToolMessage({ name: 'delegate_capability', tool_call_id: 'call',
     content: 'Capability unavailable.', status: 'error', artifact: { kind: 'rejected', goal } }), metadata);
   assert.throws(() => readCapabilityExecutions([invocation(), oldRejection]), /artifact is not an execution record/);
   const receipt = createCapabilityExecutionMessage({ callId: 'call', execution, result, metadata, goal });
-  assert.throws(() => readCapabilityExecutions([invocation({ briefing: execution.briefing }, metadata), receipt]), /request was not sent by Supervisor/);
-  for (const args of [{ briefing: ' ' }, legacyWorkArgs]) {
+  assert.throws(() => readCapabilityExecutions([invocation({ item: execution.workItemId, briefing: execution.briefing }, metadata), receipt]), /request was not sent by Supervisor/);
+  for (const args of [{ item: execution.workItemId, briefing: ' ' }, { briefing: execution.briefing },
+    { item: 'wrong-item', briefing: execution.briefing }, legacyWorkArgs]) {
     assert.throws(() => readCapabilityExecutions([invocation(args), receipt]), /Corrupted delegate_capability record/);
   }
 });
 
-test('rejected independent work settles its item without becoming execution evidence', () => {
+test('rejected work settles its item without becoming execution evidence', () => {
   const message = createRejectedCapabilityExecutionMessage({ callId: 'call', workItemId: execution.workItemId,
-    content: 'Capability unavailable.', metadata, independent: true, goal });
+    content: 'Capability unavailable.', metadata, goal });
   const messages = [invocation(), message];
-  assert.deepEqual(currentIndependentReceipt(messages, 'run'), {
-    workItemId: execution.workItemId, record: { kind: 'rejected', workItemId: execution.workItemId, independent: true, goal },
-  });
   const [pair] = readCapabilityExecutionPairs(messages);
-  assert.equal(pair?.source, 'independent');
-  assert.equal(pair?.goal, goal);
+  assert.deepEqual(pair.record, { kind: 'rejected', workItemId: execution.workItemId, goal });
+  assert.equal(pair.goal, goal);
   assert.deepEqual(readCapabilityExecutions(messages), []);
-  assert.equal(currentIndependentReceipt(messages, 'another-run'), undefined);
-  assert.throws(() => currentIndependentReceipt([message], 'run'), /no matching current request/);
+  assert.throws(() => readCapabilityExecutionPairs([invocation({ item: 'wrong-item' }), message]),
+    /Corrupted delegate_capability record/);
 });
 
 test('execution records reject malformed fields and unknown result properties', () => {

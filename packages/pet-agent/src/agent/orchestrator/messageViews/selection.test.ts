@@ -13,12 +13,12 @@ import { selectCapabilityMessages, selectEntryAnswerMessages, selectSupervisorMe
 for (const mode of ['entry', 'boundary'] as const) {
   test(`Supervisor ${mode} projects a prior rejected delegation without replaying plan goals`, () => {
     const old = buildRunStateReset();
-    const task = { id: randomUUID(), capability: 'general', objective: randomUUID(), status: 'pending' as const };
-    const plan = { runId: old.runId, goal: randomUUID(), adjustedGoal: randomUUID(), plan: [task] };
+    const task = { id: 'queue-1', capability: 'general', objective: randomUUID(), status: 'pending' as const };
+    const plan = { runId: old.runId, goal: randomUUID(), idPrefix: 'queue', plan: [task] };
     const call = setAgentMessageMetadata(new AIMessage({ id: randomUUID(), content: '',
-      tool_calls: [{ id: randomUUID(), name: 'delegate_capability', args: {} }],
+      tool_calls: [{ id: randomUUID(), name: 'delegate_capability', args: { item: task.id } }],
     }), { runId: old.runId, source: 'supervisor' });
-    const error = new CapabilityUnavailableError(task.id, { source: 'plan' }, plan.adjustedGoal);
+    const error = new CapabilityUnavailableError(task.id, plan.goal);
     const recovery = recoverCapabilityError({
       ...old, messages: [call], runSupervisorState: plan, sessionToolAuthorizations: { generation: '', records: [] },
     }, { node: 'capability', error });
@@ -36,7 +36,7 @@ for (const mode of ['entry', 'boundary'] as const) {
     const canonical = JSON.stringify(history);
     const runId = randomUUID();
     const view = selectSupervisorMessages({
-      mode, runId, inputId: randomUUID(), work: 'plan', messages: history, userRequest: randomUUID(),
+      mode, runId, inputId: randomUUID(), messages: history, userRequest: randomUUID(),
       state: { ...plan, runId }, catalog: { registryDigest: 'test', capabilityNames: [], entries: [] },
       capabilityDisclosure: { registryDigest: 'test', disclosedCapabilityNames: [] },
     });
@@ -44,7 +44,7 @@ for (const mode of ['entry', 'boundary'] as const) {
       delegation: { runId, id: randomUUID(), userRequest: randomUUID(), task: randomUUID(), briefing: '' },
     });
     assert.equal(JSON.stringify(history), canonical);
-    assert.deepEqual(JSON.parse(receipt.text).plan, plan);
+    assert.deepEqual(JSON.parse(receipt.text), { error: error.message, item: task.id });
     assert.deepEqual(worker.canonicalMessages, history);
     const data = (text: string, status: 'success' | 'error') =>
       xmlTextBlock('previous_execution', text, ` role="data" status="${status}"`);
@@ -57,7 +57,7 @@ for (const mode of ['entry', 'boundary'] as const) {
     assert.ok(view.messages.every(AIMessage.isInstance));
     assert.deepEqual(view.messages.map(m => m.text), [
       originalDelivery,
-      data(JSON.stringify({ error: error.message, currentTask: task, plan: { runId: old.runId, plan: [task] } }), 'error'),
+      data(receipt.text, 'error'),
     ]);
   });
 }
@@ -72,7 +72,7 @@ test('Entry reports missing requests, incomplete dispatches and projected pairs 
     setAgentMessageMetadata(new AIMessage({ id: 'route', content: '',
       tool_calls: [{ id: 'once', name: 'delegate_once', args: {} }] }), route),
     setAgentMessageMetadata(new ToolMessage({ id: 'routed', tool_call_id: 'once', content: secret }), route),
-    new AIMessage({ content: '', tool_calls: [{ id: 'run', name, args: { briefing: secret } }] }),
+    new AIMessage({ content: '', tool_calls: [{ id: 'run', name, args: { item: 'queue-1', briefing: secret } }] }),
     new ToolMessage({ name, tool_call_id: 'run', content: 'delivery' }),
     new ToolMessage({ id: 'orphan', name, tool_call_id: 'missing', content: secret }),
     new HumanMessage({ id: 'current', content: 'new request' }),
@@ -101,7 +101,7 @@ test('Capability reports protocol order and pending calls without changing the T
     markToolResultAttachment(new HumanMessage({ id: 'attachment', content: 'linked data' }), 'a'),
     new ToolMessage({ id: 'second', tool_call_id: 'b', content: 'two' }),
     setAgentMessageMetadata(new AIMessage({ id: 'pending', content: '',
-      tool_calls: [{ id: 'live', name: 'delegate_capability', args: {} }] }), { runId: 'run', source: 'supervisor' }),
+      tool_calls: [{ id: 'live', name: 'delegate_capability', args: { item: 'queue-1' } }] }), { runId: 'run', source: 'supervisor' }),
   ];
   const view = selectCapabilityMessages({
     history, delegation: { runId: 'run', id: 'worker', userRequest: 'Check', task: 'Check', briefing: 'Verify' },

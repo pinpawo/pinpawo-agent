@@ -91,14 +91,14 @@ for (const delivery of ['boundary', 'interrupt'] as const) {
       });
       const supervisor = new ScriptedModel((messages, index) => {
         const item = { capability: 'inspect', objective: 'Perform controlled work.' };
-        if (index === 0) return call('submit_work', { source: 'plan', tasks: [item] }, 'plan');
+        if (index === 0) return call('update_plan', { add: [item] }, 'plan');
         if (index === 1) return call('delegate_capability', planWorkForFixture(messages, item, 'Perform controlled work.'), 'delegate');
         assert.equal(messages.some(message => message._getType() === 'human' && message.text.includes(update)), delivery === 'interrupt',
           'normal queued input must not replace the active Supervisor subject');
         const result = [...messages].reverse().find(message => ToolMessage.isInstance(message) && message.name === 'delegate_capability');
         if (delivery === 'boundary') {
           assert.ok(result, 'the completed delivery survives checkpoint and continuation');
-          if (index === 2) return call('review_current', { completed: true, reason: 'The completed result and new review are available.' }, 'accept');
+          if (index === 2) return call('update_plan', { complete: [planWorkForFixture(messages, item).item] }, 'accept');
           assert.equal(index, 3);
         } else {
           assert.ok(!result, 'cancelled work is not represented as a returned delivery');

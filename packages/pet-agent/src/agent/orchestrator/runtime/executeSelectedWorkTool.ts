@@ -33,7 +33,6 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     const catalog = createCapabilityCatalog({ registry, allowedCapabilityNames: invokeOptions.allowedCapabilityNames });
     const input: CapabilityExecutionInput = {
       workItemId: work.item.id,
-      ...(work.origin.source === 'independent' ? { independent: true } : {}),
       delegationId: identity('delegation', state.runId, runtime.toolCallId),
       capability: work.item.capability,
       task: work.item.objective,
@@ -41,7 +40,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     };
     const compiledCapability = registry.capabilities.find(({ capability }) => capability.name === input.capability);
     if (!compiledCapability || !catalog.capabilityNames.includes(input.capability)) {
-      throw new CapabilityUnavailableError(work.item.id, work.origin, work.goal);
+      throw new CapabilityUnavailableError(work.item.id, work.goal);
     }
     const { workdir } = getAgentRuntimeContext(runtime.config);
     const name = await selectWorkerTask(JSON.stringify([

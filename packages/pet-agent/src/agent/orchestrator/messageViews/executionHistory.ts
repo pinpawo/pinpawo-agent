@@ -24,7 +24,6 @@ function containsDispatch(message: AIMessage) {
 export function renderExecutionHistory(
   messages: readonly BaseMessage[],
   nativeRunIds?: ReadonlySet<string>,
-  projectReceipt: (receipt: ToolMessage) => BaseMessage = receipt => receipt,
 ) {
   const projected: { call: AIMessage; receipt: ToolMessage; data: AIMessage }[] = [];
   const unpaired: BaseMessage[] = [];
@@ -58,7 +57,7 @@ export function renderExecutionHistory(
     const status = receipt.status ? ` status="${escapeXmlAttribute(receipt.status)}"` : '';
     const data = new AIMessage({
       id: receipt.id,
-      content: xmlTextBlock('previous_execution', projectReceipt(receipt).text, ` role="data"${status}`),
+      content: xmlTextBlock('previous_execution', receipt.text, ` role="data"${status}`),
       additional_kwargs: { reasoning_content: '' },
     });
     projected.push({ call: message, receipt, data });

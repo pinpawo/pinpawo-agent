@@ -86,19 +86,22 @@ import {
 import {
   type RunSupervisorInput,
 } from './runSupervisor/runner';
-import { currentPlanWorkForFixture, withScriptedDelegation, type ScriptedSupervisorDecision as RunSupervisorResult,
+import { withScriptedDelegation, type ScriptedSupervisorDecision as RunSupervisorResult,
   type ScriptedSupervisorRunner as RunSupervisorRunner } from './runSupervisor/testing';
-import { currentSupervisorTask } from './runSupervisor/state';
-import { executionsForPlanItem, readCapabilityExecutions, readDelegationDeliveries } from './executionMessages';
+import { readCapabilityExecutions, readDelegationDeliveries } from './executionMessages';
 import type { DelegationDelivery } from './delegation/delivery';
 
 function currentExecution(input: RunSupervisorInput | undefined) {
   if (!input) return null;
-  const task = currentSupervisorTask(input.state);
-  if (!task) return null;
-  const latest = executionsForPlanItem(input, task.id).at(-1);
+  const latest = readCapabilityExecutions(input.messages).filter(record => record.metadata.runId === input.runId).at(-1);
   return latest ? { ...latest.execution, runId: String(latest.metadata.runId) } : null;
 }
+function recordCompletion(input: RunSupervisorInput, next: { reply: string } | { delegate: string }): RunSupervisorResult {
+  const latest = currentExecution(input);
+  if (!latest) throw new Error('Scripted completion requires a returned delegation.');
+  return { name: 'update_plan', args: { complete: [latest.workItemId] }, ...next };
+}
+
 function executionDeliveries(input: RunSupervisorInput | undefined): DelegationDelivery[] {
   return (input?.messages ?? []).flatMap((message) => {
     if (!ToolMessage.isInstance(message) || message.name !== 'delegate_capability') return [];
@@ -233,13 +236,7 @@ function createQueuedPlannerRunner(
       }
       if (input.mode === 'boundary' && typeof planning.outcome === 'string') {
         if (planning.outcome === 'goal_done') {
-          return {
-            name: 'review_current', args: {
-              completed: true,
-              reason: 'Current task delivery is evidenced.',
-              reply: '已完成。'
-            }
-          };
+          return recordCompletion(input, { reply: '已完成。' });
         }
         if (planning.outcome === 'user_input_required') {
           return {
@@ -252,9 +249,9 @@ function createQueuedPlannerRunner(
           const active = currentExecution(input);
           if (!active) throw new Error('scripted continue requires active delegation');
           return {
-            name: 'review_current', args: {
-              completed: false,
-              reason: typeof planning.gap_note === 'string' && planning.gap_note.trim()
+            name: 'delegate_capability', args: {
+              item: active.workItemId,
+              briefing: typeof planning.gap_note === 'string' && planning.gap_note.trim()
                 ? planning.gap_note : 'Complete the missing current-task work.'
             }
           };
@@ -279,18 +276,12 @@ function createQueuedPlannerRunner(
         (await nextStructuredValue()).capabilityName ?? '',
       );
       if (input.mode === 'boundary') {
-        return {
-          name: 'review_current', args: {
-            completed: true,
-            reason: 'Current task delivery is evidenced.',
-            ...(input.state.plan.filter((task) => task.status === 'pending').length === 1 ? { reply: '已完成。' } : {})
-          }
-        };
+        const next = input.state.plan.find(item => item.objective === nextTask.objective && item.status === 'pending');
+        return recordCompletion(input, next && next.id !== currentExecution(input)?.workItemId
+          ? { delegate: next.id } : { reply: '已完成。' });
       }
       return {
-        name: 'submit_work', args: {
-          source: 'plan',
-          tasks: [
+        name: 'update_plan', delegate: 0, args: { add: [
             {
               capability: capabilityName,
               objective: String(nextTask.objective ?? ''),
@@ -437,9 +428,7 @@ test('execution boundary routes through runSupervisor before the next task', asy
       if (supervisorInputs.length === 1) {
         return {
           capabilityDisclosure: { ...input.capabilityDisclosure, disclosedCapabilityNames: ['explore'] },
-          name: 'submit_work', args: {
-            source: 'plan',
-            tasks: [{
+          name: 'update_plan', delegate: 0, args: { add: [{
               capability: 'explore',
               objective: '读取 issue #269 并提炼需求点。',
             }, { capability: 'explore', objective: '检索本地实现与 git log，判断需求点是否已覆盖。' }]
@@ -447,20 +436,9 @@ test('execution boundary routes through runSupervisor before the next task', asy
         };
       }
       if (supervisorInputs.length === 3) {
-        return {
-          name: 'review_current', args: {
-            completed: true,
-            reason: 'Current task delivery is evidenced.',
-            reply: '已完成。'
-          }
-        };
+        return recordCompletion(input, { reply: '已完成。' });
       }
-      return {
-        name: 'review_current', args: {
-          completed: true,
-          reason: 'Current task delivery is evidenced.'
-        }
-      };
+      return recordCompletion(input, { delegate: input.state.plan[1].id });
     },
   };
   const { checkpoint, threadId } = createAgentTestSession('stage-b-task-done-loop');
@@ -528,7 +506,7 @@ test('execution boundary routes through runSupervisor before the next task', asy
   assert.deepEqual(state.runSupervisorState.plan.map((item) => item.status), ['completed', 'completed']);
   assert.equal('runSupervisorSession' in state, false);
   assert.equal('runNextDelegation' in state, false);
-  assert.equal(currentSupervisorTask(state.runSupervisorState), null);
+  assert.ok(state.runSupervisorState.plan.every(item => item.status !== 'pending'));
   assert.equal('taskRunContinuation' in state, false);
   assert.equal(state.messages.some((message) =>
     readMessageText(message).includes('<supervision_boundary_event')), false);
@@ -546,14 +524,8 @@ test('a completed single-task goal is accepted by the boundary Supervisor', asyn
     async invoke(input) {
       supervisorInputs.push(input);
       return input.mode === 'entry'
-        ? { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'explore', objective: '读取 issue #587 状态。' }] } }
-        : {
-          name: 'review_current', args: {
-            completed: true,
-            reason: 'Current task delivery is evidenced.',
-            reply: '已完成。'
-          }
-        };
+        ? { name: 'update_plan', delegate: 0, args: { add: [{ capability: 'explore', objective: '读取 issue #587 状态。' }] } }
+        : recordCompletion(input, { reply: '已完成。' });
     },
   };
   const { checkpoint, threadId } = createAgentTestSession('boundary-exhausted-plan');
@@ -601,9 +573,7 @@ test('Supervisor boundary returns to runSupervisor until the remaining goal is c
       supervisorInputs.push(input);
       if (input.mode === 'entry') {
         return {
-          name: 'submit_work', args: {
-            source: 'plan',
-            tasks: [{
+          name: 'update_plan', delegate: 0, args: { add: [{
               capability: 'explore',
               objective: '读取 issue #269 并提炼需求点。',
             }, {
@@ -614,20 +584,9 @@ test('Supervisor boundary returns to runSupervisor until the remaining goal is c
         };
       }
       if (supervisorInputs.length === 3) {
-        return {
-          name: 'review_current', args: {
-            completed: true,
-            reason: 'Current task delivery is evidenced.',
-            reply: '已完成。'
-          }
-        };
+        return recordCompletion(input, { reply: '已完成。' });
       }
-      return {
-        name: 'review_current', args: {
-          completed: true,
-          reason: 'Current task delivery is evidenced.'
-        }
-      };
+      return recordCompletion(input, { delegate: input.state.plan[1].id });
     },
   };
   const { checkpoint, threadId } = createAgentTestSession('stage-b-task-done-no-plan');
@@ -678,7 +637,7 @@ test('Supervisor boundary returns to runSupervisor until the remaining goal is c
   assert.deepEqual(state.runSupervisorState.plan.map((item) => item.status), ['completed', 'completed']);
   assert.equal('runSupervisorSession' in state, false);
   assert.equal('runNextDelegation' in state, false);
-  assert.equal(currentSupervisorTask(state.runSupervisorState), null);
+  assert.ok(state.runSupervisorState.plan.every(item => item.status !== 'pending'));
 });
 
 test('Supervisor return routes bounded facts through the answer node', async () => {
@@ -704,13 +663,7 @@ test('Supervisor return routes bounded facts through the answer node', async () 
     runSupervisorRunner: {
       async invoke(input) {
         if (input.mode === 'boundary') {
-          return {
-            name: 'review_current', args: {
-              completed: true,
-              reason: 'Current task delivery is evidenced.',
-              reply: '已完成。'
-            }
-          };
+          return recordCompletion(input, { reply: '已完成。' });
         }
         return {
           reply: '当前没有可用的 Capability。',
@@ -733,7 +686,7 @@ test('Supervisor return routes bounded facts through the answer node', async () 
   assert.doesNotMatch(answerInvocationText, /The compiled Capability registry is empty/);
   assert.equal(answerInvocationText, '');
   assert.equal('runNextDelegation' in state, false);
-  assert.equal(currentSupervisorTask(state.runSupervisorState), null);
+  assert.ok(state.runSupervisorState.plan.every(item => item.status !== 'pending'));
 });
 
 test('Entry Supervisor routes its structured user question through Answer without an active delegation', async () => {
@@ -780,7 +733,7 @@ test('Entry Supervisor routes its structured user question through Answer withou
   assert.equal(answerInvocationText, '');
   assert.equal(state.messages.at(-1)?.text, question);
   assert.doesNotMatch(answerInputText, /<awaiting_user_input_context>/);
-  assert.equal(currentSupervisorTask(state.runSupervisorState), null);
+  assert.ok(state.runSupervisorState.plan.every(item => item.status !== 'pending'));
   assert.equal('runNextDelegation' in state, false);
   assert.equal('runSupervisorReply' in state, false);
 });
@@ -829,7 +782,7 @@ test('Supervisor non-commit routes to Answer without inventing a General delegat
   assert.equal(mainConversationMessages(state.messages).at(-1)?.text, '需要补充信息。');
   assert.equal(answerInvocationText, '');
   assert.equal('runNextDelegation' in state, false);
-  assert.equal(currentSupervisorTask(state.runSupervisorState), null);
+  assert.ok(state.runSupervisorState.plan.every(item => item.status !== 'pending'));
   assert.equal(state.runSupervisorState.plan.length, 0);
 });
 
@@ -959,7 +912,7 @@ test('Run Supervisor materializer rejects selections outside the catalog', async
     bindTools() { return this; }
     async _generate(messages: BaseMessage[]) {
       const response = supervisorCalls++ === 0 ? new AIMessage({ content: '', tool_calls: [{
-        id: 'outside', name: 'submit_work', args: { source: 'plan', tasks: [{
+        id: 'outside', name: 'update_plan', args: { add: [{
           capability: 'not_registered', objective: '读取 src/index.ts。',
         }] },
       }] }) : new AIMessage('Requested capability is unavailable.');
@@ -1004,18 +957,10 @@ test('Run Supervisor owns the executable task boundary at entry', async () => {
     runSupervisorRunner: {
       async invoke(input) {
         if (input.mode === 'boundary') {
-          return {
-            name: 'review_current', args: {
-              completed: true,
-              reason: 'Current task delivery is evidenced.',
-              reply: '已完成。'
-            }
-          };
+          return recordCompletion(input, { reply: '已完成。' });
         }
         return {
-          name: 'submit_work', args: {
-            source: 'plan',
-            tasks: [{
+          name: 'update_plan', delegate: 0, args: { add: [{
               capability: 'general',
               objective: '检查 src/index.ts 并整理其公开接口。',
             }]
@@ -3440,12 +3385,12 @@ test('toolkit review rejection records terminal tool results and retains the del
   const handoffCopy = mainConversationMessages(finalState.messages)
     .find((message) => Boolean(readFixtureDelivery(message)));
   assert.equal(handoffCopy, undefined);
-  assert.equal(currentSupervisorTask(finalState.runSupervisorState)?.status, 'pending');
+  assert.equal(finalState.runSupervisorState.plan[0]?.status, 'pending');
   assert.equal(readCapabilityExecutions(finalState.messages).at(-1)?.result?.reviewDecision, 'reject');
 
-  const task = currentSupervisorTask(finalState.runSupervisorState);
+  const task = finalState.runSupervisorState.plan[0];
   assert.ok(task);
-  const previous = executionsForPlanItem(finalState, task.id).at(-1);
+  const previous = readCapabilityExecutions(finalState.messages).filter(row => row.execution.workItemId === task.id).at(-1);
   assert.ok(previous);
   const activeDelegation = { id: previous.execution.delegationId, lane: `capability:${task.capability}` as const, runId: String(previous.metadata.runId) };
   assert.ok(activeDelegation);
@@ -3576,7 +3521,7 @@ test('toolkit review run interruption retains the delegation without another mod
   assert.equal(routeCallCount, 2);
   assert.equal(recorder.subagentInputs.length, 1);
   assert.equal(finalizeCallCount, 0);
-  assert.equal(currentSupervisorTask(finalState.runSupervisorState)?.status, 'pending');
+  assert.equal(finalState.runSupervisorState.plan[0]?.status, 'pending');
   assert.equal('runNextDelegation' in finalState, false);
   assert.equal('runSupervisorSession' in finalState, false);
   assert.equal(
@@ -3585,9 +3530,9 @@ test('toolkit review run interruption retains the delegation without another mod
     false,
   );
 
-  const task = currentSupervisorTask(finalState.runSupervisorState);
+  const task = finalState.runSupervisorState.plan[0];
   assert.ok(task);
-  const previous = executionsForPlanItem(finalState, task.id).at(-1);
+  const previous = readCapabilityExecutions(finalState.messages).filter(row => row.execution.workItemId === task.id).at(-1);
   assert.ok(previous);
   const activeDelegation = { id: previous.execution.delegationId, lane: `capability:${task.capability}` as const, runId: String(previous.metadata.runId) };
   assert.ok(activeDelegation);
@@ -3739,14 +3684,14 @@ test('execution without a deliverable returns an error result to Supervisor with
         assert.equal(readCapabilityExecutions(input.messages).at(-1)?.result?.status, 'missing_deliverable');
         return { reply: 'No new deliverable was produced.' };
       }
-      return { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Inspect files.' }] } };
+      return { name: 'update_plan', delegate: 0, args: { add: [{ capability: 'general', objective: 'Inspect files.' }] } };
     } },
   });
   const config = { configurable: { thread_id: 'no-deliverable', capabilities: [capability('general', 'Inspect files.')] } };
   await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Inspect files.')]), config);
   const saved = (await graph.getState(config)).values as OrchestratorStateType;
   assert.equal(boundaries, 1);
-  assert.equal(currentSupervisorTask(saved.runSupervisorState)?.status, 'pending');
+  assert.equal(saved.runSupervisorState.plan[0]?.status, 'pending');
   assert.equal('taskRunContinuation' in saved, false);
   assert.equal('runSupervisorSession' in saved, false);
   assert.equal(saved.messages.some((message) => readFixtureDelivery(message)), false);
@@ -4011,14 +3956,8 @@ test('Capability node inherits root system context into its executor without sec
     runSupervisorRunner: {
       async invoke(input) {
         return input.mode === 'entry'
-          ? { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'explore', objective: 'Inspect the request.' }] } }
-          : {
-            name: 'review_current', args: {
-              completed: true,
-              reason: 'Current task delivery is evidenced.',
-              reply: 'Done.'
-            }
-          };
+          ? { name: 'update_plan', delegate: 0, args: { add: [{ capability: 'explore', objective: 'Inspect the request.' }] } }
+          : recordCompletion(input, { reply: 'Done.' });
       },
     },
   });
@@ -4062,8 +4001,8 @@ test('instructions-only toolkits reach only capabilities that use them', async (
       runSupervisorRunner: {
         async invoke(input) {
           return input.mode === 'entry'
-            ? { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'explore', objective: 'Inspect the request.' }] } }
-            : { name: 'review_current', args: { completed: true, reason: 'Delivered.', reply: 'Done.' } };
+            ? { name: 'update_plan', delegate: 0, args: { add: [{ capability: 'explore', objective: 'Inspect the request.' }] } }
+            : recordCompletion(input, { reply: 'Done.' });
         },
       },
     });
@@ -4121,14 +4060,8 @@ test('one compiled graph preserves execution scopes without actor metadata', asy
     models: { act: answer, subagent: new Executor({}) },
     runSupervisorRunner: { async invoke(input) {
       return input.mode === 'entry'
-        ? { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'inspect', objective: 'Inspect context.' }] } }
-        : {
-          name: 'review_current', args: {
-            completed: true,
-            reason: 'Current task delivery is evidenced.',
-            reply: 'Done.'
-          }
-        };
+        ? { name: 'update_plan', delegate: 0, args: { add: [{ capability: 'inspect', objective: 'Inspect context.' }] } }
+        : recordCompletion(input, { reply: 'Done.' });
     } },
   });
   const cases = Array.from({ length: 3 }, () => ({
@@ -4202,9 +4135,7 @@ for (const continuePlan of [false, true]) {
       runSupervisorRunner: withScriptedDelegation({ invoke: async (input) => {
         supervisorCalls++;
         if(supervisorCalls === 1) return {
-          name: 'submit_work', args: {
-            source: 'plan',
-            tasks: [
+          name: 'update_plan', delegate: 0, args: { add: [
               { capability: 'general', objective: 'Inspect.' }, { capability: 'general', objective: 'Report.' },
             ]
           }
@@ -4274,11 +4205,11 @@ for (const decision of ['reject', 'cancel'] as const) {
       checkpoint: new MemorySaver(),
       runSupervisorRunner: withScriptedDelegation({ invoke: async (input) => {
         supervisorCalls++;
-        if (supervisorCalls === 1) return { name: 'submit_work', args: { source: 'plan', tasks: [
+        if (supervisorCalls === 1) return { name: 'update_plan', delegate: 0, args: { add: [
           { capability: 'general', objective: 'Inspect.' }, { capability: 'general', objective: 'Report.' },
         ] } };
         assert.deepEqual(input.state.plan.map(item => item.objective), ['Inspect.', 'Report.']);
-        if (supervisorCalls === 2) return { name: 'delegate_capability', args: currentPlanWorkForFixture(input.state, 'Use the new constraints.') };
+        if (supervisorCalls === 2) return { name: 'delegate_capability', args: { item: input.state.plan[0].id, briefing: 'Use the new constraints.' } };
         return { reply: 'Continued under the new instructions.' };
       } }),
     });
@@ -4301,7 +4232,7 @@ for (const decision of ['reject', 'cancel'] as const) {
     assert.equal(readCapabilityExecutions(stopped.messages).at(-1)?.result?.reviewDecision, decision);
     assert.equal(getAgentMessageMetadata(stopped.messages.at(-1)!).reviewDecision, decision);
     assert.ok(AIMessage.isInstance(stopped.messages.at(-1)));
-    assert.equal(currentSupervisorTask(stopped.runSupervisorState)?.status, 'pending');
+    assert.equal(stopped.runSupervisorState.plan[0]?.status, 'pending');
     const continued = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Continue with the new constraints.')]), config);
     assert.notEqual(continued.runId, stopped.runId);
     assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes], [2, 3, 0, 1]);
@@ -4354,7 +4285,7 @@ for (const { decision, resumeAtHead } of [false, true].flatMap((resumeAtHead) =>
       checkpoint,
       runSupervisorRunner: withScriptedDelegation({ invoke: async () => {
         supervisorCalls++;
-        if (supervisorCalls === 1) return { name: 'submit_work', args: { source: 'plan', tasks: [
+        if (supervisorCalls === 1) return { name: 'update_plan', delegate: 0, args: { add: [
           { capability: 'general', objective: 'Inspect.' },
         ] } };
         return { reply: 'Execution finished.' };
@@ -4400,7 +4331,7 @@ for (const { decision, resumeAtHead } of [false, true].flatMap((resumeAtHead) =>
     if (decision === 'reject' || decision === 'cancel') {
       assert.equal(readCapabilityExecutions(result.messages).at(-1)?.result?.reviewDecision, decision);
       assert.equal(supervisorCalls, 1, 'declining must retain the delegation without another planning call');
-      assert.equal(currentSupervisorTask(result.runSupervisorState)?.status, 'pending');
+      assert.equal(result.runSupervisorState.plan[0]?.status, 'pending');
     }
   });
 }

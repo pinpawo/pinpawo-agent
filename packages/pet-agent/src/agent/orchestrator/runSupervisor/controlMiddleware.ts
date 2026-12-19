@@ -2,7 +2,6 @@ import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { ToolInputParsingException } from '@langchain/core/tools';
 import { createMiddleware, ToolInvocationError } from 'langchain';
 import { supervisorAgentStateSchema } from './state';
-import { planDecisionFeedback, SupervisorDecisionError } from './controlContext';
 import { isSupervisorControlTool } from './protocol';
 
 export function createSupervisorControlValidationMiddleware() {
@@ -23,11 +22,10 @@ export function createSupervisorControlValidationMiddleware() {
         // ToolNode validates arguments before invoking the tool body. Keep its
         // feedback, but mark failures explicitly so they cannot commit controls.
         const cause = error instanceof ToolInvocationError ? error.toolError : error;
-        if (!(cause instanceof ToolInputParsingException) && !(cause instanceof SupervisorDecisionError)) throw error;
-        const plan = request.state.runSupervisorState;
+        if (!(cause instanceof ToolInputParsingException)) throw error;
         return new ToolMessage({
           name: request.toolCall.name, tool_call_id: request.toolCall.id!, status: 'error',
-          content: cause instanceof SupervisorDecisionError && plan && plan.plan.length > 0 ? planDecisionFeedback(plan, cause.message) : cause.message,
+          content: cause.message,
         });
       }
     },

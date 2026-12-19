@@ -25,18 +25,16 @@ import { readCapabilityExecutions } from './executionMessages';
 
 function execution(id: string, workItemId: string, uri: string, options: {
   runId?: string;
-  independent?: true;
   status?: 'returned' | 'missing_deliverable';
 } = {}): BaseMessage[] {
-  const { runId = 'run', independent, status = 'returned' } = options;
+  const { runId = 'run', status = 'returned' } = options;
   const metadata = { runId };
   const briefing = 'Prepare it';
   return [setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
-    id, name: 'delegate_capability', args: { briefing },
+    id, name: 'delegate_capability', args: { item: workItemId, briefing },
   }] }), { ...metadata, source: 'supervisor' }),
     createCapabilityExecutionMessage({ callId: id, metadata, goal: 'Write report',
-      execution: { workItemId, delegationId: id, capability: 'general', task: 'Write report', briefing,
-        ...(independent && { independent }) },
+      execution: { workItemId, delegationId: id, capability: 'general', task: 'Write report', briefing },
       result: { status, deliverables: [{ uri }], delivery: status === 'returned'
         ? { id: `delivery:${id}`, task: 'Write report', text: 'Ready',
           scope: { lane: 'capability:general', runId, delegationId: id } }
@@ -44,34 +42,43 @@ function execution(id: string, workItemId: string, uri: string, options: {
     })];
 }
 
-test('reply selects only latest accepted executions from its own run and deduplicates in publication order', () => {
-  const plan: RunSupervisorState = { runId: 'run', goal: 'Reports', plan: [
-    { id: 'a', capability: 'general', objective: 'A', status: 'completed' },
-    { id: 'b', capability: 'general', objective: 'B', status: 'pending' },
-    { id: 'c', capability: 'general', objective: 'C', status: 'superseded' },
-    { id: 'd', capability: 'general', objective: 'D', status: 'completed' },
+test('reply includes current pending and completed deliveries once and ignores superseded or unrelated work', () => {
+  const plan: RunSupervisorState = { runId: 'run', goal: 'Reports', idPrefix: 'report', plan: [
+    { id: 'report-1', capability: 'general', objective: 'Write report', status: 'completed' },
+    { id: 'report-2', capability: 'general', objective: 'Write report', status: 'pending' },
+    { id: 'report-3', capability: 'general', objective: 'Write report', status: 'superseded' },
+    { id: 'report-4', capability: 'general', objective: 'Write report', status: 'completed' },
+    { id: 'report-5', capability: 'general', objective: 'Write report', status: 'pending' },
   ] };
   const messages = [
-    ...execution('previous', 'a', 'artifact://old/report', { runId: 'old-run' }),
-    ...execution('rejected-attempt', 'a', 'artifact://unaccepted/report'),
-    ...execution('accepted-attempt', 'a', 'artifact://accepted/report'),
-    ...execution('pending', 'b', 'artifact://pending/report'),
-    ...execution('superseded', 'c', 'artifact://superseded/report'),
-    ...execution('duplicate', 'd', 'artifact://accepted/report'),
-    ...execution('independent', 'independent-work', 'artifact://independent/report', { independent: true }),
-    ...execution('independent', 'old-work', 'artifact://old/independent', { independent: true, runId: 'old-run' }),
-    ...execution('no-delivery', 'failed-work', 'artifact://failed/independent', { independent: true, status: 'missing_deliverable' }),
+    ...execution('previous', 'report-1', 'artifact://old/report', { runId: 'old-run' }),
+    ...execution('rejected-attempt', 'report-1', 'artifact://unaccepted/report'),
+    ...execution('accepted-attempt', 'report-1', 'artifact://accepted/report'),
+    ...execution('pending', 'report-2', 'artifact://pending/report'),
+    ...execution('superseded', 'report-3', 'artifact://superseded/report'),
+    ...execution('duplicate', 'report-4', 'artifact://accepted/report'),
+    ...execution('other', 'unrelated-work', 'artifact://other/report'),
+    ...execution('no-delivery', 'report-5', 'artifact://failed/report', { status: 'missing_deliverable' }),
   ];
-  assert.deepEqual(selectReplyDeliverables(messages, plan, 'run'), [{ uri: 'artifact://accepted/report' }]);
+  const expected = [{ uri: 'artifact://accepted/report' }, { uri: 'artifact://pending/report' }];
+  assert.deepEqual(selectReplyDeliverables(messages, plan, 'run'), expected);
   assert.deepEqual(selectReplyDeliverables(messages, plan, 'new-run'), []);
-  assert.deepEqual(selectReplyDeliverables(messages, plan, 'run', { includeIndependent: true }), [
-    { uri: 'artifact://accepted/report' }, { uri: 'artifact://independent/report' },
-  ]);
   const reply = new AIMessage({ content: 'Done', additional_kwargs: { deliverables: selectReplyDeliverables(messages, plan, 'run') } });
-  assert.deepEqual(readReplyDeliverables(reply), [{ uri: 'artifact://accepted/report' }]);
+  assert.deepEqual(readReplyDeliverables(reply), expected);
   assert.deepEqual(readReplyDeliverables(undefined), []);
   assert.deepEqual(readReplyDeliverables(new AIMessage('https://example.com/undeclared')), []);
   assert.throws(() => readReplyDeliverables(new AIMessage({ content: 'Invalid', additional_kwargs: { deliverables: [{}] } })), /Invalid deliverables/);
+});
+
+test('changing an item in place cannot attach a file produced for its previous task or capability', () => {
+  const item = { id: 'q-1', capability: 'general', objective: 'Write report', status: 'pending' as const };
+  const messages = execution('old', item.id, 'artifact://old/report');
+  const plan = { runId: 'run', goal: 'Reports', idPrefix: 'q', plan: [item] };
+  assert.deepEqual(selectReplyDeliverables(messages, plan, 'run'), [{ uri: 'artifact://old/report' }]);
+  for (const change of [{ objective: 'Other report' }, { capability: 'other' }]) {
+    const revised = { ...plan, plan: [{ ...item, ...change }] };
+    assert.deepEqual(selectReplyDeliverables(messages, revised, 'run'), []);
+  }
 });
 
 test('Entry commits selected references on the final reply and ignores model-authored declarations', async () => {
@@ -79,11 +86,11 @@ test('Entry commits selected references on the final reply and ignores model-aut
     additional_kwargs: { deliverables: [{ uri: 'https://example.com/model-invention' }], provider: 'retained' },
   }) }) } as unknown as BaseChatModel;
   const graph = createEntryAnswerSubgraph({ models: { act: model } });
-  const plan: RunSupervisorState = { runId: 'run', goal: 'Report', plan: [
-    { id: 'report', capability: 'general', objective: 'Report', status: 'completed' },
+  const plan: RunSupervisorState = { runId: 'run', goal: 'Report', idPrefix: 'report', plan: [
+    { id: 'report-1', capability: 'general', objective: 'Write report', status: 'completed' },
   ] };
   for (const runId of ['run', 'next-run']) {
-    const result = await graph.invoke({ runId, messages: [new HumanMessage('Report'), ...execution('accepted', 'report', 'artifact://thread/report')],
+    const result = await graph.invoke({ runId, messages: [new HumanMessage('Report'), ...execution('accepted', 'report-1', 'artifact://thread/report')],
       runSupervisorState: plan });
     const reply = result.messages.at(-1)!;
     assert.equal(reply.additional_kwargs.provider, 'retained');
@@ -118,14 +125,14 @@ test('delegated execution delivers accepted references through the Supervisor fi
     [{ id: 'publish-draft', name: 'publish_artifact', args: {} }], [],
     [{ id: 'publish-revision', name: 'publish_artifact', args: {} }], [],
   ] });
-  let reviews = 0;
+  let attempts = 0;
   const { checkpoint, threadId } = createAgentTestSession();
   const graph = createOrchestratorGraph({ checkpoint, models: { act: entryModel, subagent },
     runSupervisorRunner: withScriptedDelegation({ invoke: async input => input.mode === 'entry'
-      ? { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Prepare report' }] } }
-      : { name: 'review_current', args: ++reviews === 1
-        ? { completed: false, reason: 'The first report needs rework.' }
-        : { completed: true, reason: 'The revised report is ready.', reply: 'Report complete.' } },
+      ? { name: 'update_plan', args: { add: [{ capability: 'general', objective: 'Prepare report' }] }, delegate: 0 }
+      : ++attempts === 1
+        ? { name: 'delegate_capability', args: { item: input.state.plan[0].id, briefing: 'Revise the first report.' } }
+        : { name: 'update_plan', args: { complete: [input.state.plan[0].id] }, reply: 'Report complete.' },
     }),
   });
   const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Prepare report')]), { configurable: { thread_id: threadId, registry } });
@@ -136,9 +143,13 @@ test('delegated execution delivers accepted references through the Supervisor fi
   assert.deepEqual(readReplyDeliverables(result.messages.at(-1)), [{ uri: uris[1] }]);
 
   const limitNode = createRunSupervisorNode({ models: { act: entryModel }, runSupervisorRunner: {
-    invoke: async () => { throw new Error('Budget stop must not call Supervisor'); },
+    invoke: async input => {
+      assert.equal(input.delegationBudgetReached, true);
+      return { messages: [new AIMessage('Final report.')], runSupervisorState: input.state,
+        capabilityDisclosure: input.capabilityDisclosure };
+    },
   } });
-  const stopped = await limitNode({ ...result, runIterationCount: 1_000_000 } as OrchestratorStateType);
+  const stopped = await limitNode({ ...result, runIterationCount: 1_000_000 } as OrchestratorStateType, { configurable: { registry } });
   const messages = (stopped.update as { messages: BaseMessage[] }).messages;
   assert.deepEqual(readReplyDeliverables(messages.at(-1)), [{ uri: uris[1] }]);
 });

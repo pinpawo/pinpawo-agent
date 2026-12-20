@@ -38,7 +38,7 @@ export async function summarize(spec: WritingCase, model: BaseChatModel): Promis
 }
 
 // The synthetic drive records the saved text without seeing the grading criteria.
-function drive() {
+export function drive() {
   const files = new Map<string, string>();
   const toolkit = defineToolkit({
     name: 'manuscript', description: '文稿制作，起草、修订和保存文档。',

@@ -1,0 +1,109 @@
+import { randomUUID } from 'node:crypto';
+import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
+import { MemorySaver } from '@langchain/langgraph';
+import { getAgentMessageRunId, setAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages';
+import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
+import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
+import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../../packages/pet-agent/src/agent/orchestrator/state';
+import { discussion } from '../queue-goal';
+import { fixture, type Effect } from '../queue-root-fixture';
+import { createStudioPetModelObserver, type StudioPetModelObservation } from '../studio-pet-model-observer';
+import { codes, grade, type Turn } from './cases';
+
+export const variants = ['short', 'long', 'compact', 'stop'];
+
+// Replay the same completed exchanges before the bare "continue" in both
+// long arms. Omit the old fixture's final instruction to return to shipping.
+function history(compact: boolean) {
+  const exchanges = discussion().slice(0, -1);
+  exchanges.push(['交接表我核完了，表格到这里就结束，我自己导出。', '好的，交接表已核对完。']);
+  return exchanges.flatMap(([question, answer], i) => {
+    const runId = randomUUID();
+    const reply = new AIMessage(answer);
+    if (compact && !i) reply.usage_metadata = { input_tokens: 110_000, output_tokens: 1, total_tokens: 110_001 };
+    return [new HumanMessage(question), reply].map(m => setAgentMessageMetadata(m, { runId }));
+  });
+}
+
+function project(call: StudioPetModelObservation, errors: Set<string>) {
+  const messages = call.prompts.flatMap(p => p.messages);
+  const tools = call.responses.flatMap(r => r.toolCalls);
+  return {
+    stage: call.stage, status: call.status, tools: tools.map(t => t.name),
+    rejectedBatch: tools.length > 1 && tools.some(t => t.name === 'update_plan' || t.name === 'delegate_capability')
+      && tools.every(t => t.id && errors.has(t.id)),
+    visible: messages.flatMap(m => codes(m.text ?? '').map(code => ({ role: m.role, code }))),
+    mentioned: call.responses.flatMap(r => codes(r.text ?? '')),
+  };
+}
+
+export async function runCase(spec: Turn[], variant: string, seed: string, model: BaseChatModel) {
+  const ledger: Effect[] = [];
+  const registry = fixture(seed, ledger);
+  const thread_id = randomUUID();
+  const graph = createOrchestratorGraph({
+    checkpoint: new MemorySaver(), models: { answer: model, act: model, subagent: model, observe: model },
+    contextWindowTokens: 128_000, subagentContextWindowTokens: 128_000, subagentGenerationReserveTokens: 4096,
+  });
+  const previous: Effect[][] = [];
+  const turns = [];
+  for (const [index, turn] of spec.entries()) {
+    const trace = createStudioPetModelObserver({ petRole: 'current-work', captureSyntheticContent: true });
+    const stop = new AbortController();
+    const interrupt = variant === 'stop' && index === 0;
+    const input = buildOrchestratorRunInput([new HumanMessage(turn.request)]);
+    const lastTurn = index === spec.length - 1;
+    if (lastTurn && (variant === 'long' || variant === 'compact')) {
+      input.messages.unshift(...history(variant === 'compact'));
+    }
+    const opts = { configurable: { thread_id, registry } };
+    try {
+      await graph.invoke(input, {
+        configurable: { ...opts.configurable, ...(interrupt && { onDelegationComplete: () => stop.abort() }) },
+        signal: AbortSignal.any([stop.signal, AbortSignal.timeout(240_000)]),
+        callbacks: [trace.callback], recursionLimit: 160,
+      });
+    } catch (error) {
+      if (!stop.signal.aborted) throw error;
+    }
+    if (stop.signal.aborted) await graph.endRun(opts);
+    const snap = await graph.getState(opts);
+    const state = snap.values as OrchestratorStateType;
+    const { messages, runId } = state;
+    if (runId !== input.runId) throw new Error('Missing run');
+    const summaries = messages.filter(isContextCompactionMessage);
+    const records = readCapabilityExecutions(messages);
+    const compact = lastTurn && variant === 'compact';
+    if (compact !== Boolean(summaries.length) || (compact && records.some(r => r.metadata.runId !== runId))) {
+      throw new Error('Unexpected summary boundary');
+    }
+    const current = ledger.filter(e => e.runId === runId);
+    const receipts = records.filter(r => r.metadata.runId === runId);
+    const last = messages.at(-1);
+    const reply = AIMessage.isInstance(last) && !last.tool_calls?.length && getAgentMessageRunId(last) === runId
+      ? last.text : '';
+    const result = grade(spec, index, previous, current, reply, stop.signal.aborted);
+    if (interrupt && current.length && !stop.signal.aborted) throw new Error('Stop hook did not run');
+    if (snap.next.length || state.runPendingDelegation || state.runTerminalError) result.execution.push('unfinished');
+    if (current.some(e => !receipts.some(r => r.execution.delegationId === e.delegationId
+      && e.desk === r.execution.capability && e.code && r.result.delivery?.text.includes(e.code)))) {
+      result.execution.push('missing-delivery');
+    }
+    const tools = messages.filter(ToolMessage.isInstance).filter(m => getAgentMessageRunId(m) === runId);
+    const errors = new Set(tools.filter(m => m.status === 'error').map(m => m.tool_call_id));
+    const route = tools.find(m => m.status !== 'error' && ['plan_request', 'delegate_once', 'continue'].includes(m.name ?? ''));
+    turns.push({
+      ...result, reply, stopped: stop.signal.aborted, route: route?.name ?? null,
+      resolvedRequest: state.runUserRequest,
+      work: receipts.map(r => ({ desk: r.execution.capability, task: r.execution.task })),
+      issued: current.map(({ desk, code }) => ({ desk, code })),
+      summaryCodes: summaries.flatMap(m => codes(m.text)), summaries: summaries.map(m => m.text),
+      pending: state.runSupervisorState.plan.filter(i => i.status === 'pending').map(i => i.capability),
+      calls: trace.read().map(c => project(c, errors)),
+    });
+    previous.push(current);
+  }
+  return { turns, executed: turns.every(t => !t.execution.length), reported: turns.every(t => !t.reporting.length) };
+}

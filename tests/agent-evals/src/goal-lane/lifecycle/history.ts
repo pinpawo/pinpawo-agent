@@ -41,6 +41,8 @@ export async function prepare(spec: Scenario, schedule: Schedule, source: BaseCh
   for (const at of schedules[schedule]) {
     messages.push(...turns.slice(from, at).flat());
     const observer = createStudioPetModelObserver({ petRole: 'lifecycle-summary', captureSyntheticContent: true });
+    // Parallel cached replays may complete before a background observer runs.
+    observer.callback.awaitHandlers = true;
     const compressed = await compactOrchestratorMessages({
       messages, model, runnableConfig: { callbacks: [observer.callback], signal: AbortSignal.timeout(180_000) },
     });

@@ -18,11 +18,15 @@ const instructions = [
   'notes 为字符串数组。每个未通过项简要注明类别、序号和正文中的依据或缺失点，全部通过时填空数组。',
 ].join('\n');
 
-export async function judge(model: BaseChatModel, spec: WritingCase, body: string) {
+export async function judge(model: BaseChatModel, spec: WritingCase, body: string,
+  referenceDocument?: { filename: string; body: string }) {
   const history = spec.history.map(({ user, reply }) => ({ user, reply }));
   const { background, current, retired, quality } = spec.criteria;
-  const input = { history, request: spec.request, body, criteria: { background, current, retired, quality } };
-  const response = await model.invoke([new SystemMessage(instructions), new HumanMessage(JSON.stringify(input))],
+  const input = { history, request: spec.request, body, criteria: { background, current, retired, quality }, referenceDocument };
+  const guidance = referenceDocument
+    ? instructions + '\nreferenceDocument 是已核对的历史文件，可用于核实仅在文件中记录的事实。用户后续更正仍然有效。'
+    : instructions;
+  const response = await model.invoke([new SystemMessage(guidance), new HumanMessage(JSON.stringify(input))],
     { signal: AbortSignal.timeout(120_000) });
   const text = response.text.trim();
   const json = text.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? text;

@@ -5,6 +5,7 @@ import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { getAgentMessageLane, getAgentMessageRunId } from '../../../../../packages/pet-agent/src/agent/messages';
+import { isContextCompactionMessage } from '../../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { isDelegationBriefingMessage } from '../../../../../packages/pet-agent/src/agent/orchestrator/delegation';
 import { readCapabilityExecutions } from '../../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createOrchestratorGraph } from '../../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
@@ -30,7 +31,7 @@ export function variants(spec: Scenario, history: BaseMessage[], selected: reado
 
 function monitor(runId: string) {
   const views: { goals: string[]; chars: number; goalChars: number; commonHash: string; hash: string;
-    briefings: number; tokens?: number }[] = [];
+    briefings: number; tokens?: number; withoutSummaryHash: string }[] = [];
   const calls = new Map<string, number>();
   const callback = BaseCallbackHandler.fromMethods({
     handleChatModelStart(_llm, batches, id, _parent, extra) {
@@ -45,6 +46,7 @@ function monitor(runId: string) {
         calls.set(id, views.length);
         views.push({ goals: ids, chars: messages.reduce((sum, m) => sum + m.text.length, 0),
           goalChars: goals.reduce((sum, m) => sum + m.text.length, 0), briefings: briefings.length,
+          withoutSummaryHash: digest([content(messages.filter(m => !isContextCompactionMessage(m))), tools]),
           commonHash: digest([content(common), tools]), hash: digest([content(messages), tools]) });
       }
     },
@@ -56,13 +58,15 @@ function monitor(runId: string) {
       }
     },
   });
+  callback.awaitHandlers = true;
   return { callback, views };
 }
 
 // The last turn uses the real graph and capability. Fix the upstream decision
 // and checklist across arms to measure Worker behavior independently.
-export async function trial(spec: Scenario, history: BaseMessage[], worker: BaseChatModel) {
-  const { files, registry } = drive();
+export async function trial(spec: Scenario, history: BaseMessage[], worker: BaseChatModel,
+  source?: Parameters<typeof drive>[0]) {
+  const { files, registry, reads } = drive(source);
   const input = buildOrchestratorRunInput([new HumanMessage(spec.request)]);
   const continuing = spec.request === '继续';
   const item = { capability: 'manuscript', objective: spec.task };
@@ -96,6 +100,6 @@ export async function trial(spec: Scenario, history: BaseMessage[], worker: Base
     assert.equal(view.briefings, 1);
     assert.deepEqual(view.goals, expected);
   }
-  return { views, status: result.status, delivery: result.delivery?.text ?? '',
+  return { views, reads, status: result.status, delivery: result.delivery?.text ?? '',
     files: [...files].map(([filename, body]) => ({ filename, body })) };
 }

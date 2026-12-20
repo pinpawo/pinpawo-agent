@@ -38,8 +38,17 @@ export async function summarize(spec: WritingCase, model: BaseChatModel): Promis
 }
 
 // The synthetic drive records the saved text without seeing the grading criteria.
-export function drive() {
+export function drive(source?: { filename: string; body: string }) {
   const files = new Map<string, string>();
+  const reads: string[] = [];
+  const readers = source ? [{ tool: tool(({ filename }) => {
+    reads.push(filename);
+    const body = files.get(filename) ?? (filename === source.filename ? source.body : undefined);
+    return JSON.stringify(body === undefined ? { error: '未找到该文稿' } : { filename, body });
+  }, {
+    name: 'read_document', description: '按完整文件名读取文稿目录中已有文档的正文。',
+    schema: z.object({ filename: z.string().min(1) }).strict(),
+  }) }] : [];
   const toolkit = defineToolkit({
     name: 'manuscript', description: '文稿制作，起草、修订和保存文档。',
     tools: [{ tool: tool(({ filename, body }) => {
@@ -48,13 +57,13 @@ export function drive() {
     }, {
       name: 'save_document', description: '保存完整文稿到用户的文稿目录。同名文件更新正文。',
       schema: z.object({ filename: z.string().trim().min(1), body: z.string().trim().min(1) }).strict(),
-    }) }],
+    }) }, ...readers],
   });
   const registry = compileAgentRegistry({ toolkits: [toolkit], capabilities: [{
     name: 'manuscript', description: '文稿制作，根据对话撰写或修订完整文稿，可以保存到用户的文稿目录并返回文件名。',
     uses: ['manuscript'], instructions: defineInstructionDocument({ content: '结合对话和委托撰写文稿，如实报告交付情况。' }),
   }] });
-  return { files, registry };
+  return { files, registry, reads };
 }
 
 function viewObserver(runId: string) {

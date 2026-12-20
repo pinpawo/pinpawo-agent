@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
-import { tool } from '@langchain/core/tools';
+import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import type { AgentModels } from '../../../types/agent';
@@ -232,14 +232,25 @@ for (const node of ['capability', 'parallel'] as const) {
   });
 }
 
-test('endRun preserves completed siblings and private evidence without resuming a stopped Worker', async () => {
+function verificationProbe() {
+  const calls: { run: number; thread: number }[] = [];
+  const verify = tool((_, { state }: ToolRuntime<{ runModelCallCount: number; threadModelCallCount: number }>) => {
+    calls.push({ run: state.runModelCallCount, thread: state.threadModelCallCount });
+    return 'Verified.';
+  }, { name: 'verify', description: 'Verify the evidence.', schema: z.object({}) });
+  return { verify, calls };
+}
+
+test('ending a pending review gives the next delegation a fresh budget and preserves sibling delivery and private evidence', async () => {
   const items = ['north', 'east'].map(objective => ({ capability: 'general', objective }));
   const evidence = randomUUID();
+  const { verify, calls } = verificationProbe();
   let reads = 0;
   const registry = compileAgentRegistry({
     capabilities: [{ name: 'general', description: 'Inspect.', uses: ['checks'],
       instructions: defineInstructionDocument({ content: 'Inspect.' }) }],
     toolkits: [{ name: 'checks', description: 'Checks.', tools: [
+      { tool: verify },
       { tool: tool(() => { reads++; return evidence; }, {
         name: 'inspect', description: 'Inspect.', schema: z.object({}),
       }) },
@@ -284,12 +295,13 @@ test('endRun preserves completed siblings and private evidence without resuming 
     ]),
     subagent: new Scripted([messages => {
       assert.deepEqual(messages.filter(ToolMessage.isInstance).map(m => m.text), [evidence]);
-      return new AIMessage('East delivery');
-    }]),
+      return call('recheck', 'verify', {});
+    }, new AIMessage('East delivery')]),
   } }).invoke(buildOrchestratorRunInput([new HumanMessage('Report on east.')]), config);
   assert.notEqual(next.runId, paused.values.runId);
   assert.deepEqual(readCapabilityExecutions(next.messages).map(r => r.result.delivery?.text), ['North delivery', 'East delivery']);
   assert.equal(reads, 1);
+  assert.deepEqual(calls, [{ run: 1, thread: 3 }]);
 });
 
 for (const explicit of [true, false]) test(`delegate_once revises one checklist and continues with an ${explicit ? 'explicit' : 'implicit'} goal`, async () => {
@@ -360,10 +372,11 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
 for (const decision of ['approve', 'reject', 'cancel'] as const) {
   test(`Entry Once approval: ${decision} preserves truthful status and never repeats work`, async () => {
     let executions = 0;
+    const { verify, calls } = verificationProbe();
     const registry = compileAgentRegistry({
       capabilities: [{ name: 'general', description: 'Check the fixture.', uses: ['fixture'],
         instructions: defineInstructionDocument({ content: 'Check the fixture.' }) }],
-      toolkits: [{ name: 'fixture', description: 'Reviewable test fixture.', tools: [{
+      toolkits: [{ name: 'fixture', description: 'Reviewable test fixture.', tools: [{ tool: verify }, {
         tool: tool(() => { executions++; return 'Checked.'; },
           { name: 'check_fixture', description: 'Check the fixture.', schema: z.object({}) }),
         review: { request: () => buildReviewSpec({ view: { kind: 'plain', body: 'Check the fixture?' }, options: [
@@ -383,7 +396,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) {
     const supervisor = createRunSupervisorAgent({ model: act });
     const wiring = {
       models: { act, answer: new Scripted([call('once', 'delegate_once', { objective })]),
-        subagent: new Scripted([call('verify', 'check_fixture', {}), new AIMessage('Checked.')]) },
+        subagent: new Scripted([call('verify', 'check_fixture', {}), call('follow-up', 'verify', {}), new AIMessage('Checked.')]) },
       checkpoint: new MemorySaver(),
       runSupervisorRunner: { invoke(input: RunSupervisorInput, config?: Parameters<typeof supervisor.invoke>[1]) {
         phases.push(input.mode);
@@ -410,6 +423,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) {
     assert.equal(out.runReviewAnswers.length, 1);
     const approved = decision === 'approve';
     assert.equal(executions, approved ? 1 : 0);
+    assert.deepEqual(calls, approved ? [{ run: 2, thread: 2 }] : []);
     assert.deepEqual(phases, approved ? ['entry', 'boundary'] : ['entry']);
     assert.deepEqual(out.runSupervisorState.plan, [{ ...selected, status: approved ? 'completed' : 'pending' }]);
     assert.equal(out.runPendingDelegation, null);

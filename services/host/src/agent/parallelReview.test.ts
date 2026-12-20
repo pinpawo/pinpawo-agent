@@ -44,11 +44,15 @@ class Model extends BaseChatModel {
 
 function fixture(issue: (name: string, signal?: AbortSignal) => string | Promise<string>) {
   const proposed = new Set<string>();
+  const iterations: number[] = [];
   const registry = compileAgentRegistry({
     capabilities: desks.map(name => ({ name, description: name, uses: [name],
       instructions: defineInstructionDocument({ content: 'Issue a permit.' }) })),
     toolkits: desks.map(name => ({ name, description: name, tools: [{
-      tool: tool((_, runtime: ToolRuntime) => issue(name, runtime.signal ?? runtime.config?.signal), {
+      tool: tool((_, runtime: ToolRuntime<{ runModelCallCount: number }>) => {
+        iterations.push(runtime.state.runModelCallCount);
+        return issue(name, runtime.signal ?? runtime.config?.signal);
+      }, {
         name: 'issue_' + name, description: 'Issue a permit.', schema: z.object({}),
       }),
       review: { request: () => {
@@ -76,7 +80,7 @@ function fixture(issue: (name: string, signal?: AbortSignal) => string | Promise
   const subagent = new Model((messages, action) => ToolMessage.isInstance(messages.at(-1))
     ? new AIMessage(messages.at(-1)!.text)
     : new AIMessage({ content: '', tool_calls: [{ id: 'same-call-id', name: action!, args: {} }] }));
-  return { registry, models: { answer, act, subagent }, proposed };
+  return { registry, models: { answer, act, subagent }, proposed, iterations };
 }
 
 for (const storage of ['file', 'memory']) {
@@ -350,6 +354,7 @@ async function afterAbort(t: TestContext, action: 'continue' | 'cancel') {
   assert.equal(requests[0].filter(message => message.text.includes(issued[0].code)).length, 1);
   const expected = action === 'continue' ? ['north', 'east'] : ['north'];
   assert.deepEqual(issued.map(i => i.desk), expected);
+  assert.deepEqual(next.iterations, action === 'continue' ? [1] : [], 'a new delegation starts with a fresh model budget');
   const final = await new HostGraphService().readThreadState(setup(next));
   const receipts = readCapabilityExecutions(final.messages);
   assert.deepEqual(receipts.map(r => r.execution.capability), expected);

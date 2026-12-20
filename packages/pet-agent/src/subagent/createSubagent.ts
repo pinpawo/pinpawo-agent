@@ -182,7 +182,11 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   };
   const agentInput = { messages: inputState.messages };
   // The ReactAgent convenience invocation merges saved Toolkit fields into new graph input.
-  const result = continuation ? await agent.graph.invoke(agentInput, config) : await agent.invoke(agentInput, config);
+  // A stopped Worker can skip afterAgent. LangGraph applies fresh input only on
+  // a new delegation, so an approval resume keeps its existing call count.
+  const result = continuation
+    ? await agent.graph.invoke({ ...agentInput, runModelCallCount: 0 }, config)
+    : await agent.invoke(agentInput, config);
   const settlement = continuation?.settle(result);
   const latestMessages = readSubagentMessages(result) ?? inputState.messages;
   ensureSubagentMessageIds(latestMessages);

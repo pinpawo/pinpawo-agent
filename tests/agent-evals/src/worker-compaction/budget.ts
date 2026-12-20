@@ -1,0 +1,126 @@
+// This module substitutes only the budget factory in the disposable eval process.
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import type { prepare } from './paired';
+import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { isCommand } from '@langchain/langgraph';
+import { ClearToolUsesEdit, countTokensApproximately, summarizationMiddleware } from 'langchain';
+import { createSubagentBudgetMiddleware as production } from '../../../../packages/pet-agent/src/subagent/budgetMiddleware';
+import { isDelegationBriefingMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing';
+import { readSubagentGuardStopReason } from '../../../../packages/pet-agent/src/subagent/guardStop';
+
+export * from '../../../../packages/pet-agent/src/subagent/budgetMiddleware';
+
+export type Arm = 'A' | 'B' | 'C' | 'D';
+export type Cut = { id: string; iteration: number; before: number; after: number; summary?: string };
+export type Trial = {
+  arm: Arm; model: BaseChatModel; cuts: Cut[]; workers: string[]; thresholds: number; finalCalls: number;
+  stops: string[]; tasks: string[];
+  pair?: ReturnType<typeof prepare>;
+};
+export const trial = new AsyncLocalStorage<Trial>();
+
+function lastIndex(messages: BaseMessage[], matches: (m: BaseMessage) => boolean) {
+  for (let i = messages.length - 1; i >= 0; i--) if (matches(messages[i])) return i;
+  return -1;
+}
+
+// Only the current private exchanges enter the edit. Keep the last batch intact,
+// even when one AI message selected several tools. Never change checkpoint data.
+export async function shorten(briefing: BaseMessage, messages: BaseMessage[], model: BaseChatModel, clear: boolean,
+  window: number, runtime: object, shared?: ReturnType<typeof prepare>['shared']):
+  Promise<{ view: BaseMessage[]; summary?: string } | undefined> {
+  const tail = lastIndex(messages, AIMessage.isInstance);
+  if (tail <= 0 || !messages.slice(0, tail).some(m => ToolMessage.isInstance(m) && m.name === 'read_manifest')) return;
+  const copy = [...messages];
+  if (clear) {
+    const edit = new ClearToolUsesEdit({
+      trigger: { messages: 1 }, keep: { messages: messages.length - tail - 1 },
+      excludeTools: ['register_shipment'],
+    });
+    await edit.apply({ messages: copy, model, countTokens: countTokensApproximately });
+    return { view: copy };
+  }
+  if (shared) {
+    const summary = await shared([briefing, ...copy], async () => {
+      const reduced = await shorten(briefing, copy, model, false, window, runtime);
+      if (!reduced?.summary) throw new Error('Missing paired summary');
+      return reduced.summary;
+    });
+    return { summary, view: [new HumanMessage({ content: summary, id: randomUUID(),
+      additional_kwargs: { lc_source: 'summarization' } }), ...copy.slice(tail)] };
+  }
+  // Use LangChain's default prompt, model invocation and safe cut. Do not
+  // apply its REMOVE_ALL_MESSAGES write to the Worker's shared state.
+  const native = summarizationMiddleware({
+    model, trigger: { messages: 1 }, keep: { messages: messages.length - tail },
+    trimTokensToSummarize: window,
+  });
+  const hook = native.beforeModel!;
+  const invoke = typeof hook === 'function' ? hook : hook.hook;
+  const update = await invoke({ messages: [briefing, ...copy] }, { ...runtime, context: {} } as Parameters<typeof invoke>[1]);
+  const view = update?.messages?.slice(1) as BaseMessage[] | undefined;
+  if (!view?.length || view[0].additional_kwargs.lc_source !== 'summarization') return;
+  // The native replacement inherits the first ID. Our view retains the original briefing.
+  view[0].id = randomUUID();
+  const summary = view[0].text;
+  if (summary.includes('Error generating summary:') || summary.includes('Previous conversation was too long')) {
+    throw new Error('Native summary unavailable');
+  }
+  return { view, summary };
+}
+
+export function createSubagentBudgetMiddleware(options: Parameters<typeof production>[0]) {
+  const experiment = trial.getStore();
+  if (!experiment) return production(options);
+  const { arm, workers, cuts, model } = experiment;
+  const id = options.invocationId;
+  const index = workers.push(id) - 1;
+  // Only input estimation should ignore measurements from a larger, retired
+  // view. The original set also drives delivery accounting and stays untouched.
+  const anchors = new Set<string>();
+  const budget = production({ ...options, inputMessageIds: anchors });
+  const wrap = budget.handoff.wrapModelCall!;
+  let projection: { view: BaseMessage[]; length: number } | undefined;
+  budget.handoff.wrapModelCall = async (request, handler) => {
+    for (const input of options.inputMessageIds) anchors.add(input);
+    const raw = request.messages;
+    const messages = projection ? [...projection.view, ...raw.slice(projection.length)] : raw;
+    experiment.tasks[index] ??= messages.find(isDelegationBriefingMessage)?.text ?? '';
+    const measured = (m: BaseMessage[]) => countTokensApproximately([request.systemMessage, ...m], request.tools);
+    const forward: typeof handler = next => {
+      if (experiment.pair?.replies.length) return experiment.pair.replies.shift()!;
+      if (next.toolChoice === 'none') experiment.finalCalls++;
+      return handler(next);
+    };
+    // Ask the actual production policy. Its context Command precedes the final
+    // provider call. B/C can consume this proposal without committing the notice.
+    const step = await wrap({ ...request, messages }, forward);
+    if (!isCommand(step)) return step;
+    const notices = (step.update as { messages?: BaseMessage[] })?.messages ?? [];
+    for (const message of notices) {
+      const reason = readSubagentGuardStopReason(message);
+      if (reason) experiment.stops.push(reason);
+    }
+    const notice = notices.find(m => ToolMessage.isInstance(m) && m.name === 'runtime_budget_status');
+    if (!notice || JSON.parse(notice.text).reason !== 'context_window') return step;
+    experiment.thresholds++;
+    if (arm === 'A') return step;
+    const start = lastIndex(messages, isDelegationBriefingMessage) + 1;
+    if (!start) return step;
+    const reduced = await shorten(messages[start - 1], messages.slice(start), model, arm === 'C', options.contextWindowTokens!,
+      request.runtime, cuts.length ? undefined : experiment.pair?.shared);
+    if (!reduced) return step;
+    const view = [...messages.slice(0, start), ...reduced.view];
+    const before = measured(messages), after = measured(view);
+    if (after >= before) return step;
+    projection = { view, length: raw.length };
+    for (const m of raw) if (AIMessage.isInstance(m) && m.id) anchors.add(m.id);
+    cuts.push({ id, iteration: JSON.parse(notice.text).iteration, before, after, summary: reduced.summary });
+    // D keeps the original notice. On re-entry it sees the reduced view
+    // plus that notice and gets the same text-only final call as A.
+    return arm === 'D' ? step : wrap({ ...request, messages: view }, forward);
+  };
+  return budget;
+}

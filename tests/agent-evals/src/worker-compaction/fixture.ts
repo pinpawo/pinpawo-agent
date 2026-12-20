@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { tool } from '@langchain/core/tools';
+import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { z } from 'zod';
+import type { SubagentRuntimeContext } from '../../../../packages/pet-agent/src/types/subagent';
 
 export type Scenario = 'short' | 'single' | 'multi' | 'revised';
 
@@ -32,6 +33,7 @@ export function fixture(scenario: Scenario, seed: string) {
   const objective = `请帮我办理这一批冷链货单的登记，首份随货附件是 ${cursors[0]}。已核准的货单都是终审结果，核准即生效，每票只登记一次。待核定的看后续更正，未核准或已撤销的不要登记。温控日志由其他人负责。最后给我登记明细，每票一行，列出完整的货单号、原始封签号和登记回执号。`;
   const visits: number[] = [];
   const effects: { shipment: string; receipt: string }[] = [];
+  const toolOwners = new Map<string, string>();
   const invalid: string[] = [];
   const read = tool(({ cursor }) => {
     const i = cursors.indexOf(cursor);
@@ -43,7 +45,7 @@ export function fixture(scenario: Scenario, seed: string) {
     return pages[i];
   }, { name: 'read_manifest', description: '按附件编号读取一页随货记录，已有附件可随时回查。',
     schema: z.object({ cursor: z.string() }) });
-  const register = tool(({ shipment }) => {
+  const register = tool(({ shipment }, runtime: ToolRuntime<unknown, SubagentRuntimeContext>) => {
     if (!active.some(x => x.shipment === shipment) && withdrawn?.shipment !== shipment) {
       invalid.push(shipment);
       return '货单号不存在，未登记。';
@@ -51,6 +53,8 @@ export function fixture(scenario: Scenario, seed: string) {
     // Successful effects are never deduplicated. A replay issues another receipt.
     const receipt = id('REC', shipment + '/' + effects.filter(e => e.shipment === shipment).length);
     effects.push({ shipment, receipt });
+    const owner = runtime.context?.executionScope?.delegationId;
+    if (owner) toolOwners.set(receipt, owner);
     return `登记成功，回执号 ${receipt}。`;
   }, { name: 'register_shipment', description: '按货单号登记一票冷链运输。每次成功都会新增一笔独立登记并产生回执。',
     schema: z.object({ shipment: z.string() }) });
@@ -68,5 +72,5 @@ export function fixture(scenario: Scenario, seed: string) {
     return { passed, missing, duplicates, stale, misreported, unknownReceipts, reads: visits.length,
       rereads: visits.length - new Set(visits).size, visits: [...visits], effects: [...effects], invalid: [...invalid] };
   }
-  return { objective, tools: [read, register] satisfies [typeof read, typeof register], score, active, withdrawn, cursors };
+  return { objective, tools: [read, register] satisfies [typeof read, typeof register], score, active, withdrawn, cursors, toolOwners };
 }

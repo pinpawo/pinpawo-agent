@@ -18,9 +18,11 @@ import { Script, call } from '../queue-root-fixture';
 import { trial, type Arm, type Trial } from './budget';
 import { fixture, type Scenario } from './fixture';
 import { prepare, type Snapshot } from './paired';
+import { summaryPrompts, type Variant } from './prompts';
 
 const window = 8100;
-export async function run(arm: Arm, scenario: Scenario, seed: string, model: Trial['model'], snapshot?: Snapshot) {
+export async function run(arm: Arm, scenario: Scenario, seed: string, model: Trial['model'], snapshot?: Snapshot,
+  variant?: Variant) {
   const started = Date.now();
   const task = fixture(scenario, seed);
   const registry = compileAgentRegistry({
@@ -29,6 +31,15 @@ export async function run(arm: Arm, scenario: Scenario, seed: string, model: Tri
       instructions: defineInstructionDocument({ content: '依据实际随货记录办理用户要求的业务，并如实报告结果。' }) }],
   });
   const experiment: Trial = { arm, model, cuts: [], workers: [], thresholds: 0, finalCalls: 0, tasks: [], stops: [] };
+  const inputs: { id: string; visible: string[]; issued: string[] }[] = [];
+  if (variant) {
+    assert.equal(arm, 'B');
+    experiment.summaryPrompt = summaryPrompts[variant];
+    experiment.onInput = (id, messages) => inputs.push({
+      id, issued: [...task.toolOwners.keys()],
+      visible: [...task.toolOwners.keys()].filter(receipt => messages.some(m => m.text.includes(receipt))),
+    });
+  }
   if (snapshot) experiment.pair = prepare(task, model, snapshot);
   const graph = createOrchestratorGraph({
     runSupervisorRunner: experiment.pair?.runner,
@@ -66,6 +77,7 @@ export async function run(arm: Arm, scenario: Scenario, seed: string, model: Tri
   if (snapshot) assert.ok(snapshot.digest && cuts[0]?.summary && !experiment.pair?.replies.length);
   const usage = [...calls.values()].filter(c => c.tokens);
   return { scenario, seed, arm, window, ...task.score(finalText), finalText, executions, thresholds, finalCalls, cuts, tasks, stops,
+    ...(variant && { inputs, owners: Object.fromEntries(task.toolOwners) }),
     interrupted: !state, delegations: experiment.workers.length, frozen: snapshot?.digest,
     tokens: usage.reduce((sum, c) => sum + c.tokens, 0), usage, elapsedMs: Date.now() - started };
 }

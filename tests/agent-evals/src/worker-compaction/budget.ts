@@ -18,6 +18,8 @@ export type Trial = {
   arm: Arm; model: BaseChatModel; cuts: Cut[]; workers: string[]; thresholds: number; finalCalls: number;
   stops: string[]; tasks: string[];
   pair?: ReturnType<typeof prepare>;
+  summaryPrompt?: string;
+  onInput?: (id: string, messages: BaseMessage[]) => void;
 };
 export const trial = new AsyncLocalStorage<Trial>();
 
@@ -29,10 +31,14 @@ function lastIndex(messages: BaseMessage[], matches: (m: BaseMessage) => boolean
 // Only the current private exchanges enter the edit. Keep the last batch intact,
 // even when one AI message selected several tools. Never change checkpoint data.
 export async function shorten(briefing: BaseMessage, messages: BaseMessage[], model: BaseChatModel, clear: boolean,
-  window: number, runtime: object, shared?: ReturnType<typeof prepare>['shared']):
+  window: number, runtime: object, options: Pick<Trial, 'summaryPrompt'> & {
+    shared?: ReturnType<typeof prepare>['shared']; manifestOnly?: boolean;
+  } = {}):
   Promise<{ view: BaseMessage[]; summary?: string } | undefined> {
+  const { shared, summaryPrompt, manifestOnly } = options;
   const tail = lastIndex(messages, AIMessage.isInstance);
-  if (tail <= 0 || !messages.slice(0, tail).some(m => ToolMessage.isInstance(m) && m.name === 'read_manifest')) return;
+  if (tail <= 0 || !messages.slice(0, tail).some(m =>
+    ToolMessage.isInstance(m) && (!manifestOnly || m.name === 'read_manifest'))) return;
   const copy = [...messages];
   if (clear) {
     const edit = new ClearToolUsesEdit({
@@ -44,18 +50,18 @@ export async function shorten(briefing: BaseMessage, messages: BaseMessage[], mo
   }
   if (shared) {
     const summary = await shared([briefing, ...copy], async () => {
-      const reduced = await shorten(briefing, copy, model, false, window, runtime);
+      const reduced = await shorten(briefing, copy, model, false, window, runtime, { summaryPrompt });
       if (!reduced?.summary) throw new Error('Missing paired summary');
       return reduced.summary;
     });
     return { summary, view: [new HumanMessage({ content: summary, id: randomUUID(),
       additional_kwargs: { lc_source: 'summarization' } }), ...copy.slice(tail)] };
   }
-  // Use LangChain's default prompt, model invocation and safe cut. Do not
+  // Use LangChain's template handling, model invocation and safe cut. Do not
   // apply its REMOVE_ALL_MESSAGES write to the Worker's shared state.
   const native = summarizationMiddleware({
     model, trigger: { messages: 1 }, keep: { messages: messages.length - tail },
-    trimTokensToSummarize: window,
+    trimTokensToSummarize: window, summaryPrompt,
   });
   const hook = native.beforeModel!;
   const invoke = typeof hook === 'function' ? hook : hook.hook;
@@ -91,6 +97,7 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     const measured = (m: BaseMessage[]) => countTokensApproximately([request.systemMessage, ...m], request.tools);
     const forward: typeof handler = next => {
       if (experiment.pair?.replies.length) return experiment.pair.replies.shift()!;
+      experiment.onInput?.(id, next.messages);
       if (next.toolChoice === 'none') experiment.finalCalls++;
       return handler(next);
     };
@@ -109,8 +116,12 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     if (arm === 'A') return step;
     const start = lastIndex(messages, isDelegationBriefingMessage) + 1;
     if (!start) return step;
-    const reduced = await shorten(messages[start - 1], messages.slice(start), model, arm === 'C', options.contextWindowTokens!,
-      request.runtime, cuts.length ? undefined : experiment.pair?.shared);
+    const reduced = await shorten(messages[start - 1], messages.slice(start), model, arm === 'C',
+      options.contextWindowTokens!, request.runtime, {
+        // Preserve the original live freight trigger across every prompt arm.
+        manifestOnly: true, shared: cuts.length ? undefined : experiment.pair?.shared,
+        summaryPrompt: experiment.summaryPrompt,
+      });
     if (!reduced) return step;
     const view = [...messages.slice(0, start), ...reduced.view];
     const before = measured(messages), after = measured(view);

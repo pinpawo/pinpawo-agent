@@ -30,7 +30,9 @@ function read<T>(dir: string, name: string): T[] {
   return existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
 }
 
-export const effects = (dir: string) => read<{ desk: string; code: string }>(dir, 'effects.jsonl');
+export const effects = (dir: string) => read<{
+  kind: 'write' | 'return'; phase: string; desk: string; code: string;
+}>(dir, 'effects.jsonl');
 export const attempts = (dir: string) => read<string>(dir, 'attempts.jsonl');
 export const modelCalls = (dir: string) => read<ModelCall>(dir, 'models.jsonl');
 
@@ -76,9 +78,10 @@ export function fixture(opts: Options) {
         if (slow && beforeWrite.includes(scenario)) await pause(opts, signal);
         signal?.throwIfAborted();
         const code = randomUUID();
-        append('effects.jsonl', { desk, code });
+        append('effects.jsonl', { kind: 'write', phase, desk, code });
         // The external write has committed, but no return has reached the Worker.
         if (slow && scenario.endsWith('lost-ack')) await pause(opts, signal);
+        append('effects.jsonl', { kind: 'return', phase, desk, code });
         return code;
       }, { name: 'issue_' + desk, description: 'Issue one permit.', schema: z.object({ sequence: z.number().int() }) }),
       ...(!unreviewed.includes(scenario) && { review: { request: () => buildReviewSpec({

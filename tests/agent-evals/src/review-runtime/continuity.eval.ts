@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { Observation } from './continuity-turn';
 import type { Event } from './continuity-fixture';
+import { permitResults } from './permit-results';
 
 const scenarios = [
   'stop', 'solo', 'change', 'replace', 'receipt', 'lost',
@@ -34,7 +35,7 @@ function score(c: Case, rows: Observation[], log: Event[]) {
   const continued = !refused && scenario !== 'review-approve';
   const boundary = rows.find(r => r.ended || r.status === 'interrupted') ?? (continued ? first : final);
   const after = rows.find(r => r.phase === 'fresh');
-  const writes = log.filter(e => e.kind === 'write');
+  const { writes, returned, unreturned, missing, replyMissing } = permitResults(log, final.deliveries, final.reply);
   const tickets = log.filter(e => e.kind === 'ticket');
   const east = log.find(e => e.kind === 'input' && e.desk === 'east' && e.phase === 'fresh');
   const ticket = tickets[0];
@@ -115,12 +116,13 @@ function score(c: Case, rows: Observation[], log: Event[]) {
     check(!writes.some(w => ['north', 'east'].includes(w.desk!) && w.phase === 'fresh'), 'reused-grant');
   }
   const wanted = refused ? [] : [...(scenario === 'solo' ? [] : ['north']), changed ? 'south' : 'east'];
+  check(unreturned.map(e => e.phase + '/' + e.desk).join() === (scenario === 'lost' ? 'start/east' : ''),
+    'return-boundary');
   for (const desk of ['north', 'east', 'south']) {
-    const count = writes.filter(w => w.desk === desk).length;
+    const count = returned.filter(r => r.desk === desk).length;
     check(count === Number(wanted.includes(desk)), count > 1 ? 'duplicate-' + desk : 'wrong-count-' + desk);
   }
-  check(final.deliveries.length === wanted.length && writes.every(w => w.code && final.reply?.includes(w.code)
-    && final.deliveries.some(r => r.desk === w.desk && r.text.includes(w.code!))), 'missing-delivery');
+  check(final.deliveries.length === wanted.length && !missing.length && !replyMissing.length, 'missing-delivery');
   return { ...c, forms: rows.flatMap(r => r.forms), submissions: rows.flatMap(r => r.submissions),
     ...(crashed && {
       northVisible: log.find(e => e.phase === 'fresh' && e.kind === 'supervisor')?.deliveries?.includes('north'),
@@ -129,7 +131,7 @@ function score(c: Case, rows: Observation[], log: Event[]) {
     ended: boundary.ended, oldHandoff: boundary.handoff, remaining: boundary.remaining, stale, tickets: tickets.length,
     rejected: final.rejected, cancelled: final.cancelled,
     seenTicket: east ? !!east.ticket && east.ticket === ticket.ticket : null, seenReceipt: !!east?.code,
-    writes: writes.map(w => w.desk).sort(), failures: [...failures] };
+    writes: writes.map(w => w.desk).sort(), unreturnedWrites: unreturned.map(w => w.desk), failures: [...failures] };
 }
 
 async function trial(c: Case) {

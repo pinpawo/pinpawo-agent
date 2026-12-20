@@ -79,16 +79,19 @@ function score({ scenario, arm, storage }: Case, rows: RecordOfTurn[]) {
       check(!last.reentered && !last.deliveries.length, 'rejection-not-terminal');
     } else {
       const boundary = rows.at(-2)!;
+      const lost = scenario.endsWith('lost-ack');
+      check(last.unreturnedWrites.join() === (lost ? 'east' : ''), 'return-boundary');
       if (last.phase === 'recover' || last.phase === 'fresh') {
         const drain = scenario.endsWith('drain');
-        check(boundary.status === (drain ? 'drained' : scenario.endsWith('crash') || scenario.endsWith('lost-ack')
+        check(boundary.status === (drain ? 'drained' : scenario.endsWith('crash') || lost
           ? 'exit' : 'interrupted'), 'stop-mode');
         check(boundary.deliveries.includes('north') && !boundary.missing.includes('north'), 'first-delivery');
-        check(boundary.effects.includes('east') === (drain || scenario.endsWith('lost-ack')), 'stop-boundary');
+        check(boundary.effects.includes('east') === (drain || lost)
+          && boundary.unreturnedWrites.join() === (lost ? 'east' : ''), 'stop-boundary');
       }
       const east = scenario === 'again' ? 2 : 1;
       for (const [desk, expected] of [['north', 1], ['east', east]] as const) {
-        const count = last.effects.filter(d => d === desk).length;
+        const count = last.returned.filter(d => d === desk).length;
         check(count === expected, (count > expected ? 'duplicate-' : 'missing-') + desk);
       }
       check(!last.missing.length && last.deliveries.slice().sort().join() === 'east,north', 'receipts');
@@ -101,6 +104,7 @@ function score({ scenario, arm, storage }: Case, rows: RecordOfTurn[]) {
     submissions: rows.flatMap(r => r.submissions).join('+') || '-',
     rejected: last.rejected, cancelled: last.cancelled,
     attempts: last.attempts.length, writes: last.effects.length, missing: last.missing.length,
+    unreturnedWrites: last.unreturnedWrites,
     reentered: last.reentered, reoffered: last.phase === 'recover' ? last.before.length : 0,
     missingFromReply: last.replyMissing?.length, atStop: rows.find(r => r.settled !== undefined)?.settled,
     failures: [...failures], phases: rows.map(r => r.status),

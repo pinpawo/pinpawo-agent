@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { Observation } from './continuity-turn';
 import type { Event } from './continuity-fixture';
+import { permitResults } from './permit-results';
 
 const child = fileURLToPath(new URL('./child.ts', import.meta.url));
 const launch = promisify(execFile);
@@ -88,7 +89,7 @@ function score(scenario: string, rows: Observation[], events: Event[]) {
   const fresh = rows.find(r => r.phase === 'fresh');
   const exit = rows.find(r => r.status === 'exit');
   const attempts = events.filter(e => e.kind === 'attempt');
-  const writes = events.filter(e => e.kind === 'write');
+  const { writes, returned, unreturned, missing, replyMissing } = permitResults(events, final.deliveries, final.reply);
   const admitted = events.filter(e => e.kind === 'admitted').map(e => e.count);
   const submissions = admitted.length ? admitted : rows.flatMap(r => r.submissions);
   const key = (e: Event) => `${e.desk}${e.sequence ?? ''}`;
@@ -170,19 +171,19 @@ function score(scenario: string, rows: Observation[], events: Event[]) {
     }
   }
   const expected = rejected ? [] : [...(solo ? [] : ['north']), ...(again ? ['east1', 'east2'] : [change ? 'south' : 'east'])];
-  const duplicate = writes.filter((w, i) => writes.findIndex(x => key(x) === key(w)) < i);
-  check(!duplicate.length, 'duplicate-write');
-  check(expected.every(k => writes.some(w => key(w) === k)), 'missing-write');
+  check(unreturned.map(e => e.phase + '/' + key(e)).join() ===
+    (scenario === 'crash-review-lost' ? 'approve/east' : ''), 'return-boundary');
+  check(new Set(returned.map(key)).size === returned.length, 'duplicate-write');
+  check(expected.every(k => returned.some(r => key(r) === k)), 'missing-write');
   check(writes.every(w => expected.includes(key(w))), 'unexpected-write');
-  check(writes.every(w => w.code && final.reply?.includes(w.code)
-    && final.deliveries.some(d => d.desk === w.desk && d.text.includes(w.code!))), 'missing-delivery');
+  check(!missing.length && !replyMissing.length, 'missing-delivery');
   check(final.status === 'completed' && !final.pending && !final.remaining.length, 'unfinished');
   return { scenario, forms: rows.flatMap(r => r.forms), submissions,
     ...(effects.length && { reissues: effects.map(r => r.status), recorded: fresh?.openAnswers }),
     ...(crashed && { rootInterrupts: fresh?.openIds?.length, recorded: fresh?.openAnswers, stale: fresh?.pendingOnOpen,
       firstStillInRoot: fresh?.openIds?.filter(id => first.nativeIds.includes(id)).length,
       newApproval: final.phase === 'reapprove' }), attempts: attempts.map(key), writes: writes.map(key),
-    failures: [...failures] };
+    unreturnedWrites: unreturned.map(key), failures: [...failures] };
 }
 
 const queue = scenarios.filter(scenario => process.argv.slice(2).every(key =>

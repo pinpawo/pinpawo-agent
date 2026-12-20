@@ -4,7 +4,7 @@
 
 ## 三组差异
 
-A 沿用[生产提示](../../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction.ts#L87)，强调当前任务、计划、执行结果与下一步。B 使用下面三句。
+A 沿用[实验时的生产提示](https://github.com/pinpawo/pinpawo-agent/blob/d0be40e4a68c9d32c09731c64bd5c04276e37f37/packages/pet-agent/src/agent/orchestrator/contextCompaction.ts#L87)，强调当前任务、计划、执行结果与下一步。B 使用下面三句。
 
 ```text
 Summarize the conversation concisely in its language so it can continue naturally.
@@ -69,6 +69,8 @@ For existing files or attachments, keep the exact reference and briefly say what
 这里使用合成 Markdown 初稿和按名读取的内存工具。真实 Host 的[本地文件路径](../../../../../services/host/src/agent/chatMessageInput.ts#L100)和[交付结果正文](../../../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts#L40)能进入压缩输入。仅在元数据里的引用不会自动出现在摘要请求中。[已发布文件](../../../../../toolkits/artifacts/src/index.ts#L73)还有列举和下载工具。隐去名称的结果不能外推为真实 Host 无法重新发现文件。
 
 ## 复跑
+
+复现本表的分组请使用 `d0be40e4`。A 直接使用检出版本的生产提示，从 `add63582` 起对应[选择性引用实验](../references/README.md)的 E。切换提示后请使用新的系列名，旧缓存中的摘要请求哈希包含旧的系统提示。
 
 共 36 条连续压缩链，132 次摘要，另有 12 次冻结输入摘要。72 份正文包括主试验 36 份、手册重复采样 12 份、隐去文件名 12 份、日期对照 12 份。每份都实际保存一份并报对名称。真实 Root 图中固定 Entry 和 Supervisor 末轮决策，合成历史没有运行 120 轮真实派工。主会话按指定轮次强制压缩，未测试 Worker 私有历史压缩或生产用量触发频率。
 

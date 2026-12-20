@@ -73,6 +73,8 @@ E  For important details you leave out, keep only the most useful existing refer
 
 ## 复跑
 
+复现上面五组的差异请使用 `d0be40e4`。A 直接使用检出版本的生产提示。从 `add63582` 起生产已采用 E，当前版本运行 A 和 E 属于同一提示的两次采样。
+
 在 `tests/agent-evals` 下使用 Node 24 和本机 `deepseek-v4-flash-wasu` 配置。使用新系列跑新数据，相同系列会复用本地忽略目录 `.eval-results/compaction-<series>/` 下的已完成记录。末步只读本地记录，无需联网。
 
 ```sh

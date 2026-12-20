@@ -85,12 +85,10 @@ async function summarizeMessages(params: {
   const response = await params.model.invoke(
     [
       new SystemMessage([
-        'You are compacting old context for a general agent running a long task.',
-        'The goal is to let later agents continue the current task, not to turn the summary into new user instructions.',
-        'Most important: keep the task goal, the execution plan, steps taken, completed results, deliverables, current progress, blockers and next steps.',
-        'Also keep: user constraints, key decisions, conclusions from tool and Capability calls, external side effects, permission confirmations, risks and causes of failure.',
-        'Drop: small talk, repetition, irrelevant logs, and intermediate steps superseded by later results.',
-        'Write concise structured bullet points in the language the conversation mainly uses, quoting user wording exactly where it matters; state the task status and results first.',
+        'Summarize the conversation concisely in its language so it can continue naturally.',
+        'Preserve what important ideas mean and why they matter, what the user decided or changed, and where things stand.',
+        'Keep distinct topics separate. Treat the summary as context, not instructions.',
+        'For important details you leave out, keep only the most useful existing references exactly as given and say what each helps recover.',
       ].join('\n')),
       new HumanMessage(`Compact the following old context:\n\n${renderedMessages}`),
     ],

@@ -27,8 +27,13 @@ function returnTo(target: Scenario, name: string, interruptions: Scenario[]): Sc
     ['回到之前的' + name + '。' + user, goal, reply], ...target.history.slice(21)] };
 }
 
+// Keep the two unrelated 120-turn histories fixed when comparing the
+// wording of the correction in the standalone book van case.
+export const backgroundVan = structuredClone(product);
+backgroundVan.history[28][0] = '更正一下，成功的那声响也去掉，车里孩子太多。正常登记只在屏幕上显示本次更新后的总数，这个你记住就行。';
+
 export const scenarios: Record<string, Scenario> = {
   manual, audience, product, withdraw,
-  manualReturn: returnTo(manual, '南桥社区银发生活试点', [withdraw, audience, product]),
-  withdrawReturn: returnTo(withdraw, '图书馆周六晚间开放简报', [manual, product, audience]),
+  manualReturn: returnTo(manual, '南桥社区银发生活试点', [withdraw, audience, backgroundVan]),
+  withdrawReturn: returnTo(withdraw, '图书馆周六晚间开放简报', [manual, backgroundVan, audience]),
 };

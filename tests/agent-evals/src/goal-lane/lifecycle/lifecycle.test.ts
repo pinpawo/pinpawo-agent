@@ -3,7 +3,7 @@ import test from 'node:test';
 import { AIMessage } from '@langchain/core/messages';
 import { getAgentMessageMetadata, mainConversationMessages } from '../../../../../packages/pet-agent/src/agent/messages';
 import { call, Script } from '../../queue-root-fixture';
-import { scenarios } from './cases';
+import { backgroundVan, scenarios } from './cases';
 import { assertGrade, gradeHashes } from './grading';
 import { goalMessages, prepare, retain } from './history';
 import { trial, variants } from './trial';
@@ -48,6 +48,25 @@ test('four compactions keep the last five exchanges and all goals, including the
     const latest = retain(messages, 'latest', true);
     assert.deepEqual(retain(latest, 'three', true), latest);
   }
+});
+
+test('the book van correction changes only one retained user message after three compactions', async () => {
+  const spec = scenarios.product;
+  const prior = await prepare(backgroundVan, 'repeated', new Script([1, 2, 3].map(n => new AIMessage('summary-' + n))));
+  const current = await prepare(spec, 'repeated', prior.summaries);
+  const before = new Script([new AIMessage('done')]);
+  const after = new Script([new AIMessage('done')]);
+  await trial(backgroundVan, prior.messages, before);
+  await trial(spec, current.messages, after);
+  const oldInput = before.inputs[0].map(m => [m._getType(), m.text]);
+  const newInput = after.inputs[0].map(m => [m._getType(), m.text]);
+  const changed = newInput.findIndex(([, text]) => text === spec.history[28][0]);
+  assert.ok(changed >= 0);
+  assert.notEqual(backgroundVan.history[28][0], spec.history[28][0]);
+  assert.deepEqual(oldInput[changed], ['human', backgroundVan.history[28][0]]);
+  oldInput[changed] = ['human', spec.history[28][0]];
+  assert.deepEqual(newInput, oldInput);
+  assert.deepEqual(spec.criteria, backgroundVan.criteria);
 });
 
 for (const name of ['withdraw', 'product']) {

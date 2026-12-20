@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
+import type { AgentModels } from '../../../../packages/pet-agent/src/types/agent';
 import { getAgentMessageRunId, setAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages';
 import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
@@ -39,14 +40,18 @@ function project(call: StudioPetModelObservation, errors: Set<string>) {
   };
 }
 
-export async function runCase(spec: Turn[], variant: string, seed: string, model: BaseChatModel) {
+export async function runCase(spec: Turn[], variant: string, seed: string,
+  model: BaseChatModel | { setup: AgentModels; final: AgentModels },
+  observe?: (state: OrchestratorStateType, calls: StudioPetModelObservation[]) => void) {
   const ledger: Effect[] = [];
   const registry = fixture(seed, ledger);
   const thread_id = randomUUID();
-  const graph = createOrchestratorGraph({
-    checkpoint: new MemorySaver(), models: { answer: model, act: model, subagent: model, observe: model },
+  const checkpoint = new MemorySaver();
+  const open = (models: AgentModels) => createOrchestratorGraph({
+    checkpoint, models,
     contextWindowTokens: 128_000, subagentContextWindowTokens: 128_000, subagentGenerationReserveTokens: 4096,
   });
+  const initial = open('setup' in model ? model.setup : { answer: model, act: model, subagent: model, observe: model });
   const previous: Effect[][] = [];
   const turns = [];
   for (const [index, turn] of spec.entries()) {
@@ -55,6 +60,7 @@ export async function runCase(spec: Turn[], variant: string, seed: string, model
     const interrupt = variant === 'stop' && index === 0;
     const input = buildOrchestratorRunInput([new HumanMessage(turn.request)]);
     const lastTurn = index === spec.length - 1;
+    const graph = lastTurn && 'setup' in model ? open(model.final) : initial;
     if (lastTurn && (variant === 'long' || variant === 'compact')) {
       input.messages.unshift(...history(variant === 'compact'));
     }
@@ -94,6 +100,8 @@ export async function runCase(spec: Turn[], variant: string, seed: string, model
     const tools = messages.filter(ToolMessage.isInstance).filter(m => getAgentMessageRunId(m) === runId);
     const errors = new Set(tools.filter(m => m.status === 'error').map(m => m.tool_call_id));
     const route = tools.find(m => m.status !== 'error' && ['plan_request', 'delegate_once', 'continue'].includes(m.name ?? ''));
+    const calls = trace.read();
+    observe?.(state, calls);
     turns.push({
       ...result, reply, stopped: stop.signal.aborted, route: route?.name ?? null,
       resolvedRequest: state.runUserRequest,
@@ -101,7 +109,7 @@ export async function runCase(spec: Turn[], variant: string, seed: string, model
       issued: current.map(({ desk, code }) => ({ desk, code })),
       summaryCodes: summaries.flatMap(m => codes(m.text)), summaries: summaries.map(m => m.text),
       pending: state.runSupervisorState.plan.filter(i => i.status === 'pending').map(i => i.capability),
-      calls: trace.read().map(c => project(c, errors)),
+      calls: calls.map(c => project(c, errors)),
     });
     previous.push(current);
   }

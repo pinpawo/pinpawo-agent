@@ -21,13 +21,13 @@ export type Arm = keyof typeof prompts;
 // The hashes below bind the messages actually forwarded to the subject.
 export class Summarizer extends BaseChatModel {
   readonly requests: { system: string; human: string; inputTokens?: number; outputTokens?: number }[] = [];
-  constructor(readonly arm: Arm, private readonly subject: BaseChatModel) { super({}); }
+  constructor(private readonly prompt: string | null, private readonly subject: BaseChatModel) { super({}); }
   _llmType() { return 'compaction-comparison'; }
   async _generate(messages: BaseMessage[]) {
     assert.equal(messages.length, 2);
     const [system, human] = messages;
     assert.ok(SystemMessage.isInstance(system) && HumanMessage.isInstance(human));
-    const instruction = prompts[this.arm] === null ? system : new SystemMessage(prompts[this.arm]!);
+    const instruction = this.prompt === null ? system : new SystemMessage(this.prompt);
     const message = await this.subject.invoke([instruction, human], { signal: AbortSignal.timeout(180_000) });
     this.requests.push({ system: digest(instruction.text), human: digest(human.text),
       inputTokens: message.usage_metadata?.input_tokens, outputTokens: message.usage_metadata?.output_tokens });

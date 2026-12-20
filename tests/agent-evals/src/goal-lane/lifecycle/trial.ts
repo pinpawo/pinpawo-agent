@@ -66,7 +66,11 @@ function monitor(runId: string) {
 // and checklist across arms to measure Worker behavior independently.
 export async function trial(spec: Scenario, history: BaseMessage[], worker: BaseChatModel,
   source?: Parameters<typeof drive>[0]) {
-  const { files, registry, reads } = drive(source);
+  return trialWithDrive(spec, history, worker, drive(source));
+}
+
+export async function trialWithDrive(spec: Scenario, history: BaseMessage[], worker: BaseChatModel,
+  { files, registry, reads }: ReturnType<typeof drive>) {
   const input = buildOrchestratorRunInput([new HumanMessage(spec.request)]);
   const continuing = spec.request === '继续';
   const item = { capability: 'manuscript', objective: spec.task };

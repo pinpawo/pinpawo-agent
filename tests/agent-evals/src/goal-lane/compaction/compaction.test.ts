@@ -8,13 +8,13 @@ import { digest, goalMessages, prepare, schedules } from '../lifecycle/history';
 import { trial } from '../lifecycle/trial';
 import { arms, manuscripts, matrix } from './matrix';
 import { criteria } from './criteria';
-import { Summarizer } from './prompts';
+import { prompts, Summarizer } from './prompts';
 
 test('the prompt comparison changes only the system message given the same previous summary', async () => {
   const spec = scenarios.manualReturn;
   const messagesByArm = await Promise.all(arms.map(async arm => {
     const script = new Script([1, 2, 3, 4].map(i => new AIMessage('shared-' + i)));
-    const model = new Summarizer(arm, script);
+    const model = new Summarizer(prompts[arm], script);
     const { messages, summaries } = await prepare(spec, 'return', model);
     assert.deepEqual(summaries.map(s => s.at), [30, 60, 90, 120]);
     assert.equal(goalMessages(messages).length, 94);

@@ -38,7 +38,7 @@ for (const row of matrix()) {
       continue;
     }
     jobs.push(async () => {
-      const model = new Summarizer(arm, subject.model);
+      const model = new Summarizer(prompts[arm], subject.model);
       const summary = (await model.invoke(input)).text;
       assert.ok(summary.trim());
       const request = model.requests[0];

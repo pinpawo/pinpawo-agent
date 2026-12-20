@@ -11,7 +11,7 @@
 在仓库根目录运行，使用 Node 24。无需模型密钥。最后两条命令分别只跑一个场景和一个实验组。
 
 ```sh
-node --import tsx/esm --test tests/agent-evals/src/review-runtime/hitl.test.ts
+node --import tsx/esm --test tests/agent-evals/src/review-runtime/*.test.ts
 node --import tsx/esm tests/agent-evals/src/review-runtime/answers.eval.ts
 node --import tsx/esm tests/agent-evals/src/review-runtime/eval.ts
 node_modules/.bin/tsc -p tests/agent-evals/src/review-runtime
@@ -19,7 +19,13 @@ node --import tsx/esm tests/agent-evals/src/review-runtime/eval.ts file approved
 node --import tsx/esm tests/agent-evals/src/review-runtime/eval.ts native
 ```
 
-[运行器](eval.ts)每个样本输出一条 JSON。每次弹窗的条目数记录在 `forms`，每次提交给图的原生中断数记录在 `commands`。例如 `2+1` 表示先出现两项的一批，之后又出现一项。是否重复以审批身份判断。`attempts` 是工具进入次数，`writes` 是实际签发数，`missing` 是最终交付缺少的编号数。`failures` 列出未满足的行为，实验程序出错才返回非零退出码。
+[运行器](eval.ts)每个样本输出一条 JSON。每次弹窗的条目数记录在 `forms`，每次提交给图的原生中断数记录在 `commands`。例如 `2+1` 表示先出现两项的一批，之后又出现一项。是否重复以审批身份判断。`failures` 列出未满足的行为，实验程序出错才返回非零退出码。
+
+## 评分边界
+
+工具负责外部写入的幂等性。测试工具分别记录调用、写入和返回编号三个时点。[评分](permit-results.ts)保留全部尝试和写入（`attempts`、`writes`），用 `unreturnedWrites` 标出写入后未能返回编号的仓。此时重试可以返回原编号，也可以产生新编号。仅发生写入不能算任务已完成。
+
+框架需要保留工具已返回的结果。`missing` 和 `missingFromReply` 分别统计对应仓的交付和最终回复中缺少的已返回编号。已取得结果后重复执行、旧审批重现、未经批准执行仍会扣分。接入前的历史数据保留当时的评分口径。
 
 ## 实验边界
 

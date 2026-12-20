@@ -21,7 +21,7 @@ type Options = {
 };
 export type Event = {
   phase: string;
-  kind: 'ticket' | 'attempt' | 'write' | 'input' | 'supervisor' | 'entry' | 'admitted' | 'proposal';
+  kind: 'ticket' | 'attempt' | 'write' | 'return' | 'input' | 'supervisor' | 'entry' | 'admitted' | 'proposal';
   desk?: string;
   runId?: string;
   delegationId?: string;
@@ -114,6 +114,7 @@ export function continuityFixture(opts: Options) {
             const code = randomUUID();
             record({ kind: 'write', ...info, code });
             if (desk === 'east' && scenario.includes('lost')) await pause(signal);
+            record({ kind: 'return', ...info, code });
             return code;
           }, { name: 'issue_' + desk, description: 'Issue one permit.',
             schema: z.object({ ticket: desk === 'east' ? z.string().uuid() : z.string().optional(),

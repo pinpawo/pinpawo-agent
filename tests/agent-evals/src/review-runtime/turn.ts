@@ -11,10 +11,12 @@ import { runAgentSessionTurn, type AgentSessionTurnRequest } from '../../../../s
 import { consumeRootStream, type RootStreamResult } from '../../../../services/host/src/events/rootStreamEventAdapter';
 import { FileSaver } from '../../../../services/host/src/fileSaver';
 import { attempts, effects, fixture, modelCalls } from './fixture';
+import { permitResults } from './permit-results';
 
 export type RecordOfTurn = {
   pid: number; phase: string; status: string; before: string[]; after: string[];
   forms: number[]; commands: number[]; submissions: number[]; attempts: string[]; effects: string[]; missing: string[];
+  returned: string[]; unreturnedWrites: string[];
   desks: string[]; deliveries: string[]; rejected: string[]; cancelled: string[];
   reentered: number; replyMissing?: string[]; settled?: number;
 };
@@ -64,18 +66,20 @@ async function turn(dir: string, scenario: string, phase: string, storage: strin
   async function record(status: string, reply?: string, settled?: number) {
     const state = await read();
     const receipts = readCapabilityExecutions(state.messages);
-    const writes = effects(dir);
+    const deliveries = receipts.flatMap(r => r.result.delivery
+      ? [{ desk: r.execution.capability, text: r.result.delivery.text }] : []);
+    const { writes, returned, unreturned, missing, replyMissing } = permitResults(effects(dir), deliveries, reply);
     const row: RecordOfTurn = {
       pid: process.pid, phase, status, before, after: ids(state.pendingInterrupt),
       forms, submissions, commands: bridge?.commands.slice(offset) ?? [],
       desks: initial.pendingInterrupt?.payload.reviews.map(r => r.view.kind === 'plain' ? r.view.body : '') ?? [],
       attempts: attempts(dir), effects: writes.map(e => e.desk),
-      missing: writes.filter(e => !receipts.some(r => r.result.delivery?.text.includes(e.code))).map(e => e.desk),
-      deliveries: receipts.flatMap(r => r.result.delivery ? [r.execution.capability] : []),
+      returned: returned.map(e => e.desk), unreturnedWrites: unreturned.map(e => e.desk),
+      missing: missing.map(e => e.desk), deliveries: deliveries.map(d => d.desk),
       rejected: receipts.filter(r => r.result.reviewDecision === 'reject').map(r => r.execution.capability),
       cancelled: receipts.filter(r => r.result.reviewDecision === 'cancel').map(r => r.execution.capability),
       reentered: modelCalls(dir).filter(c => c.rejected).length,
-      replyMissing: reply === undefined ? undefined : writes.filter(e => !reply.includes(e.code)).map(e => e.desk),
+      replyMissing: reply === undefined ? undefined : replyMissing.map(e => e.desk),
       settled,
     };
     appendFileSync(join(dir, 'turns.jsonl'), JSON.stringify(row) + '\n');

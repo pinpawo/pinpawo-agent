@@ -1,4 +1,4 @@
-import { createCapabilityExecutionMessage, createRejectedCapabilityExecutionMessage, currentIndependentReceipt } from './executionMessages';
+import { createCapabilityExecutionMessage, createRejectedCapabilityExecutionMessage, readCapabilityExecutionPairs } from './executionMessages';
 import { selectReplyDeliverables } from './replyDeliverables';
 import { createDeliveryResult, withDeliveryCalls } from '../../testing/capabilityDelivery';
 import { createCompactContextNode } from './runtime/nodes/prepare';
@@ -36,9 +36,9 @@ function longMessage(index: number) {
   return new HumanMessage(`message-${index} ${'x'.repeat(3200)}`);
 }
 
-function executionCall(id: string, runId = 'run') {
+function executionCall(id: string, item: string, runId = 'run') {
   return setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
-    id, name: 'delegate_capability', args: { briefing: 'Execute the confirmed task.' },
+    id, name: 'delegate_capability', args: { item, briefing: 'Execute the confirmed task.' },
   }] }), { runId, source: 'supervisor' });
 }
 function executionResult(id: string, planItemId: string, text: string, runId = 'run') {
@@ -52,7 +52,7 @@ function executionResult(id: string, planItemId: string, text: string, runId = '
 }
 
 test('old execution enters the summary while private work and Entry routing stay out of it', async () => {
-  const call = executionCall('execution-1');
+  const call = executionCall('execution-1', 'task-1');
   const result = executionResult('execution-1', 'task-1', 'unaccepted evidence');
   const workMessage = setAgentMessageMetadata(new AIMessage('private supervisor context'), {
     lane: 'supervisor', runId: 'old-run',
@@ -85,7 +85,7 @@ test('old execution enters the summary while private work and Entry routing stay
 });
 
 test('declared references follow ordinary compaction of completed execution groups', async () => {
-  const call = executionCall('published');
+  const call = executionCall('published', 'completed');
   const result = executionResult('published', 'completed', 'Published report');
   result.artifact.result.deliverables = [{ uri: 'artifact://thread/report' }];
   result.content = JSON.stringify(result.artifact.result);
@@ -108,11 +108,11 @@ test('fresh runs retain four complete examples, then compaction retires controls
     const submission = `submit-${index}`;
     return [
       setAgentMessageMetadata(new AIMessage({ id: submission, content: '', tool_calls: [
-        { name: 'submit_work', args: { source: 'plan' }, id: submission },
+        { name: 'update_plan', args: { add: [{ capability: 'general', objective: 'Write report' }] }, id: submission },
       ] }), work),
-      setAgentMessageMetadata(new ToolMessage({ id: `receipt-${index}`, name: 'submit_work',
-        tool_call_id: submission, content: 'Submitted' }), work),
-      executionCall(runId, runId),
+      setAgentMessageMetadata(new ToolMessage({ id: `receipt-${index}`, name: 'update_plan',
+        tool_call_id: submission, content: JSON.stringify({ items: [{ id: runId, status: 'pending', capability: 'general', objective: 'Write report' }] }) }), work),
+      executionCall(runId, runId, runId),
       executionResult(runId, runId, 'Complete', runId),
     ];
   });
@@ -131,12 +131,12 @@ test('compacting part of a prior run retires its private controls together and l
   const work = { lane: 'supervisor', runId: 'run' };
   const controls = [
     setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [
-      { name: 'submit_work', args: { source: 'plan' }, id: 'submit' },
+      { name: 'update_plan', args: { add: [{ capability: 'general', objective: 'Write report' }] }, id: 'submit' },
     ] }), work),
-    setAgentMessageMetadata(new ToolMessage({ name: 'submit_work', tool_call_id: 'submit', content: 'PRIVATE_PLAN' }), work),
+    setAgentMessageMetadata(new ToolMessage({ name: 'update_plan', tool_call_id: 'submit', content: JSON.stringify({ items: ['done', 'pending'].map(id => ({ id, capability: 'general', objective: 'PRIVATE_PLAN', status: 'pending' })) }) }), work),
   ];
-  const earlier = [executionCall('first'), executionResult('first', 'done', 'Older delivery')];
-  const recent = [executionCall('second'), executionResult('second', 'pending', 'Recent delivery')];
+  const earlier = [executionCall('first', 'done'), executionResult('first', 'done', 'Older delivery')];
+  const recent = [executionCall('second', 'pending'), executionResult('second', 'pending', 'Recent delivery')];
   const current = setAgentMessageMetadata(new AIMessage('Current discovery'), { lane: 'supervisor', runId: 'live' });
   const messages = [new HumanMessage('Old goal'), ...controls, ...earlier, ...recent, current];
   const model = fakeSummaryModel('summary', request => assert.ok(!JSON.stringify(request).includes('PRIVATE_PLAN')));
@@ -146,17 +146,17 @@ test('compacting part of a prior run retires its private controls together and l
   assert.deepEqual(complete.messages.slice(2), [...controls, ...earlier, ...recent, current]);
 });
 
-test('boundary compaction summarizes parked plan results and keeps the live Once return', async () => {
-  const independentPair = (callId: string, workItemId: string, runId: string, rejected = false): BaseMessage[] => {
+test('boundary compaction summarizes earlier results and keeps the latest return for the current item', async () => {
+  const reportPair = (callId: string, workItemId: string, runId: string, rejected = false): BaseMessage[] => {
     const metadata = { runId };
     const briefing = 'Use local evidence';
     const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
-      id: callId, name: 'delegate_capability', args: { briefing },
+      id: callId, name: 'delegate_capability', args: { item: workItemId, briefing },
     }] }), { ...metadata, source: 'supervisor' });
     const result = rejected ? createRejectedCapabilityExecutionMessage({
-      callId, workItemId, metadata, goal: 'Write report', content: 'Capability unavailable.', independent: true,
+      callId, workItemId, metadata, goal: 'Write report', content: 'Capability unavailable.',
     }) : createCapabilityExecutionMessage({ callId, metadata, goal: 'Write report',
-      execution: { workItemId, independent: true, delegationId: callId, capability: 'general',
+      execution: { workItemId, delegationId: callId, capability: 'general',
         task: 'Write report', briefing },
       result: { status: 'returned',
         delivery: { id: callId, task: 'Write report', text: 'Report ready',
@@ -167,15 +167,16 @@ test('boundary compaction summarizes parked plan results and keeps the live Once
     });
     return [call, result];
   };
-  const previous = independentPair('previous-attempt', 'previous-report', 'old-run');
-  const current = [...independentPair('rejected-attempt', 'current-report', 'this-run', true),
-    ...independentPair('returned-attempt', 'current-report', 'this-run')];
-  const pending = [executionCall('prior-plan-call'), executionResult('prior-plan-call', 'pending', 'Prior Plan evidence.')];
+  const previous = reportPair('previous-attempt', 'previous-report', 'old-run');
+  const current = [...reportPair('rejected-attempt', 'queue-2', 'this-run', true),
+    ...reportPair('returned-attempt', 'queue-2', 'this-run')];
+  const pending = [executionCall('prior-plan-call', 'queue-1'), executionResult('prior-plan-call', 'queue-1', 'Prior Plan evidence.')];
   const pairs = [...pending, ...previous, ...current];
   const state: OrchestratorStateType = { ...buildRunStateReset(), runId: 'this-run',
     messages: [...pairs, ...Array.from({ length: 11 }, (_, i) => new HumanMessage(`Recent note ${i}`))],
-    runSupervisorState: { runId: 'run', goal: 'Review the report', plan: [
-      { id: 'pending', capability: 'general', objective: 'Work on pending', status: 'pending' },
+    runSupervisorState: { idPrefix: 'queue', runId: 'this-run', goal: 'Review the report', plan: [
+      { id: 'queue-1', capability: 'general', objective: 'Work on queue-1', status: 'pending' },
+      { id: 'queue-2', capability: 'general', objective: 'Write report', status: 'pending' },
     ] }, sessionToolAuthorizations: { generation: '', records: [] } };
   let summarized = '';
   const compact = createCompactContextNode({ config: { models: { act: fakeSummaryModel('Prior Plan evidence.',
@@ -186,7 +187,11 @@ test('boundary compaction summarizes parked plan results and keeps the live Once
   assert.ok(messages.some(isContextCompactionMessage));
   assert.ok(summarized.includes('Prior Plan evidence.'));
   assert.deepEqual(messages.filter(message => pairs.includes(message)), current.slice(-2));
-  assert.equal(currentIndependentReceipt(messages, state.runId)?.workItemId, 'current-report');
+  const [pair] = readCapabilityExecutionPairs(messages);
+  assert.equal(pair.call.args.item, 'queue-2');
+  assert.deepEqual(selectReplyDeliverables(messages, state.runSupervisorState, state.runId), [
+    { uri: 'artifact://thread/returned-attempt' },
+  ]);
 });
 
 test('same-run attachment selection survives compaction before completion, including a later retry', async () => {
@@ -194,14 +199,14 @@ test('same-run attachment selection survives compaction before completion, inclu
     const result = executionResult(id, item, 'File ready');
     result.artifact.result.deliverables = [{ uri: 'artifact://thread/' + id }];
     result.content = JSON.stringify(result.artifact.result);
-    return [executionCall(id), result];
+    return [executionCall(id, item), result];
   };
   const currentFile = uploaded('current', 'report');
-  const latest = [executionCall('last'), executionResult('last', 'next', 'Next result')];
+  const latest = [executionCall('last', 'next'), executionResult('last', 'next', 'Next result')];
   let summarized = '';
   const { messages } = await compactOrchestratorMessages({
     messages: [...uploaded('prior', 'report'), ...currentFile, ...uploaded('obsolete', 'retry'),
-      executionCall('retry'), executionResult('retry', 'retry', 'No files'), ...latest, new HumanMessage('Next')],
+      executionCall('retry', 'retry'), executionResult('retry', 'retry', 'No files'), ...latest, new HumanMessage('Next')],
     // The recent suffix starts at the retry result, after its call.
     options: { keepMessages: 4, currentRunId: 'run' },
     model: fakeSummaryModel('Updated report.', input => { summarized = JSON.stringify(input); }),
@@ -209,14 +214,14 @@ test('same-run attachment selection survives compaction before completion, inclu
   assert.ok(summarized.includes('No files'));
   assert.deepEqual(messages.slice(2, -1), [...currentFile, ...latest]);
   const plan = { goal: 'Reports', runId: 'run', plan: ['report', 'retry'].map(id =>
-    ({ id, capability: 'general', objective: 'Write report', status: 'completed' as const })) };
+    ({ id, capability: 'general', objective: `Work on ${id}`, status: 'completed' as const })) };
   assert.deepEqual(selectReplyDeliverables(messages, plan, 'run'), [{ uri: 'artifact://thread/current' }]);
   assert.deepEqual(selectReplyDeliverables(messages, plan, 'other-run'), []);
 });
 
 test('compaction includes completed main tool results in the summary input', async () => {
   let summarized = '';
-  const call = executionCall('done');
+  const call = executionCall('done', 'completed');
   const result = executionResult('done', 'completed', 'deployed revision abc123');
   const compacted = await compactOrchestratorMessages({
     messages: [call, result, new HumanMessage('next request')],
@@ -550,7 +555,7 @@ test('orchestrator context compaction uses handoff copies and excludes every lan
 
 test('aggressive compaction keeps the current return and summarizes previous attempts of the same item', async () => {
   const attempt = (id: string, planItemId: string) => [
-    executionCall(id),
+    executionCall(id, planItemId),
     executionResult(id, planItemId, `Evidence ${id}`),
   ];
   const first = attempt('first', 'active');
@@ -572,7 +577,7 @@ test('aggressive compaction keeps the current return and summarizes previous att
 test('mixed run history including pending results enters the cumulative summary in order', async () => {
   const tagged = (message: BaseMessage, runId: string) => setAgentMessageMetadata(message, { runId });
   const prior = tagged(createContextCompactionMessage('PRIOR_FACT', 30), 'run');
-  const call = executionCall('active-evidence');
+  const call = executionCall('active-evidence', 'active');
   const evidence = executionResult('active-evidence', 'active', 'PRIOR_DELIVERY');
   const requests: string[] = [];
   const model = fakeSummaryModel('CUMULATIVE_FACTS', (messages) => {
@@ -583,7 +588,7 @@ test('mixed run history including pending results enters the cumulative summary 
     prior,
     tagged(new HumanMessage('PLAN_FACT'), 'run'),
     call, evidence,
-    tagged(new HumanMessage('INDEPENDENT_FACT'), 'second-run'),
+    tagged(new HumanMessage('SECOND_RUN_FACT'), 'second-run'),
     tagged(new HumanMessage('Continue the plan.'), 'third-run'),
   ];
   for (let round = 0; round < 2; round += 1) {
@@ -596,7 +601,7 @@ test('mixed run history including pending results enters the cumulative summary 
     messages.push(tagged(new HumanMessage('New instruction.'), 'third-run'));
   }
   assert.equal(requests.length, 2);
-  assert.match(requests[0], /PRIOR_FACT[\s\S]*PLAN_FACT[\s\S]*PRIOR_DELIVERY[\s\S]*INDEPENDENT_FACT/);
+  assert.match(requests[0], /PRIOR_FACT[\s\S]*PLAN_FACT[\s\S]*PRIOR_DELIVERY[\s\S]*SECOND_RUN_FACT/);
   assert.match(requests[1], /CUMULATIVE_FACTS[\s\S]*Continue the plan/);
   assert.ok(!requests[1].includes('PRIOR_DELIVERY'));
 });

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { runSupervisorStateSchema } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { scoreSupervisorClarification } from '../supervisor-boundary-clarification';
 import { createDestinationQuestionJudge } from '../supervisor-boundary-destination-judge';
@@ -38,7 +38,6 @@ const capturedPhase = z.object({
     capability: id,
     objective: id,
     briefing: z.string(),
-    source: z.enum(['plan', 'independent']),
     goal: id,
     status: z.enum(['returned', 'missing_deliverable']),
     delivery: z.string().optional(),

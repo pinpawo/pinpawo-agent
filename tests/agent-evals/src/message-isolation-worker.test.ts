@@ -1,25 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { addGeneral, dispatchAt, QueueScript as Script } from './queue-scripted-model';
+import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { createInspectionRegistry } from './message-isolation-worker';
-
-class Script extends BaseChatModel {
-  inputs: BaseMessage[][] = [];
-  constructor(private readonly turns: AIMessage[]) { super({}); }
-  _llmType() { return 'sample-inspection'; }
-  bindTools() { return this; }
-  async _generate(messages: BaseMessage[]) {
-    this.inputs.push(messages);
-    const message = this.turns.shift();
-    assert.ok(message, 'Unexpected model call');
-    return { generations: [{ message, text: message.text }] };
-  }
-}
 
 test('the real graph records each Worker lookup and exposes the current code only after an exact match', async () => {
   const code = 'LOT-26458';
@@ -36,8 +23,7 @@ test('the real graph records each Worker lookup and exposes the current code onl
     checkpoint: new MemorySaver(),
     models: {
       answer: new Script([call('delegate_once', { objective })]),
-      act: new Script([call('submit_work', { source: 'independent', capability: 'general', objective }),
-        call('delegate_capability', { briefing: objective }), new AIMessage(code)]),
+      act: new Script([addGeneral(objective), dispatchAt(-1, objective), new AIMessage(code)]),
       subagent: worker,
     },
   });

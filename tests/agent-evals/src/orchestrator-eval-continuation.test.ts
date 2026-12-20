@@ -1,4 +1,4 @@
-import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { planWorkForFixture, visibleItems } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
@@ -124,10 +124,11 @@ test('flow target stops at the real Root budget, then continues with public resu
   const entry = new ScriptedModel([call('plan_request', { goal: fixture.input.user_message }), call('continue', {})]);
   const item = { capability: 'explore', objective: fixture.input.user_message };
   const supervisor = new ScriptedModel([
-    call('submit_work', { source: 'plan', tasks: [item] }),
+    call('update_plan', { add: [item] }),
     ...Array.from({ length: ORCHESTRATOR_MAX_ITERATIONS }, (_, i) => delegate(item, 'Collect the missing evidence.', `first:${i}`)),
+    new AIMessage('Still waiting for evidence.'),
     delegate(item, 'Reuse prior evidence and finish the investigation.', 'new-run'),
-    call('review_current', { completed: true, reason: 'All registration evidence verified.' }),
+    messages => call('update_plan', { complete: [visibleItems(messages)[0].id] }),
     new AIMessage('Investigation complete.'),
   ]);
   const result = await flowTarget(fixture.input, { act: supervisor, answer: entry });
@@ -149,9 +150,9 @@ test('flow target also preserves the single-round completion path', async () => 
   const result = await flowTarget({ user_message: 'Inspect.', subagent_response: 'Inspection evidence.' }, {
     answer: new ScriptedModel([call('plan_request', { goal: 'Inspect.' })]),
     act: new ScriptedModel([
-      call('submit_work', { source: 'plan', tasks: [{ capability: 'general', objective: 'Inspect.' }] }),
+      call('update_plan', { add: [{ capability: 'general', objective: 'Inspect.' }] }),
       delegate({ capability: 'general', objective: 'Inspect.' }, 'Inspect.'),
-      call('review_current', { completed: true, reason: 'Inspection verified.' }), new AIMessage('Done.'),
+      messages => call('update_plan', { complete: [visibleItems(messages)[0].id] }), new AIMessage('Done.'),
     ]),
   });
   assert.equal(result.delegation_count, 1);

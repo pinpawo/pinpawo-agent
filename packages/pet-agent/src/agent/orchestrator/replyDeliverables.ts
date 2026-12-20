@@ -18,13 +18,16 @@ export function selectReplyDeliverables(
   messages: readonly BaseMessage[],
   plan: RunSupervisorState,
   runId: string,
-  { includeIndependent = false }: { includeIndependent?: boolean } = {},
 ): Deliverable[] {
-  if (!includeIndependent && plan.runId !== runId) return [];
-  const completed = new Set(plan.runId === runId
-    ? plan.plan.filter(item => item.status === 'completed').map(item => item.id) : []);
+  if (plan.runId !== runId) return [];
+  // A real delivery is usable even before the Supervisor checks the item off.
+  const active = new Map(plan.plan.filter(item => item.status !== 'superseded').map(item => [item.id, item]));
   return latestDeliverablePairs(readCapabilityExecutionPairs(messages), runId)
-    .filter(({ execution }) => execution.independent ? includeIndependent : completed.has(execution.workItemId))
+    .filter(({ execution }) => {
+      // An in-place edit keeps the ID but can assign an entirely different task.
+      const item = active.get(execution.workItemId);
+      return item?.capability === execution.capability && item.objective === execution.task;
+    })
     .flatMap(({ result }) => result.deliverables ?? [])
     .filter((reference, index, references) => references.findIndex(other => other.uri === reference.uri) === index);
 }
@@ -41,9 +44,8 @@ export function withReplyDeliverables(
   messages: readonly BaseMessage[],
   plan: RunSupervisorState,
   runId: string,
-  { includeIndependent = false }: { includeIndependent?: boolean } = {},
 ): AIMessage {
-  const deliverables = selectReplyDeliverables(messages, plan, runId, { includeIndependent });
+  const deliverables = selectReplyDeliverables(messages, plan, runId);
   const { deliverables: _modelDeclarations, ...additionalKwargs } = reply.additional_kwargs;
   return new AIMessage({ ...reply,
     additional_kwargs: { ...additionalKwargs, ...(deliverables.length ? { deliverables } : {}) },

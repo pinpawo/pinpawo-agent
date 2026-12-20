@@ -11,11 +11,12 @@ export function readDelegationHandoff(state: {
   const last = state.messages.at(-1);
   const native = last && readCapabilityExecutionCall(last);
   if (!native || native.metadata.source !== 'supervisor' || native.metadata.runId !== state.runId
-    || (toolCallId !== undefined && native.call.id !== toolCallId)
-    || !delegateCapabilitySchema.safeParse(native.call.args).success) return null;
+    || (toolCallId !== undefined && native.call.id !== toolCallId)) return null;
+  const args = delegateCapabilitySchema.safeParse(native.call.args).data;
 
   const pending = pendingDelegationSchema.safeParse(state.runPendingDelegation).data;
   if (!pending || pending.runId !== state.runId || pending.toolCallId !== native.call.id) return null;
-  const { item, briefing, goal, origin } = pending;
-  return { item, briefing, goal, origin };
+  const { item, briefing, goal } = pending;
+  if (!args || args.item !== item.id || (args.briefing ?? '') !== briefing) return null;
+  return { item, briefing, goal };
 }

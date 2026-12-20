@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
+import { scriptedSupervisorSequence } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { supervisorFixture } from './supervisor-fixtures';
 import {
   buildCapabilityPlanningHistoryMessages,
   buildCapabilityPlanningMessages,
   buildCapabilityPlanningGoalContract,
   evaluateCapabilityPlanningOutput,
+  projectCapabilityPlanningOutput,
 } from './capability-planning-evaluation.ts';
 import { capabilityPlanningBasicsDataset } from './datasets/capability-planning-basics.ts';
 
@@ -83,7 +86,42 @@ test('resume planning represents absent execution evidence without a synthetic a
   assert.ok(testCase);
   assert.equal(testCase.input.mode, 'boundary');
   assert.equal(testCase.input.latestAnnounce, undefined);
-  assert.equal(testCase.expected.result, 'review_current');
+  assert.equal(testCase.expected.result, 'execute_plan');
+});
+
+test('planning eval reports only an actual handoff and keeps other pending items by ID', () => {
+  const task = { capability: 'general', objective: 'Inspect the source' };
+  const verification = { ...task, objective: 'Check the tests' };
+  const input = supervisorFixture({
+    catalog: { registryDigest: 'planning', capabilityNames: ['general'], entries: [] },
+    runId: 'planning', goal: 'Check the tests and source',
+  });
+  const add = { name: 'update_plan' as const, args: { add: [task, verification] } };
+  const plan = projectCapabilityPlanningOutput(scriptedSupervisorSequence(input, [add]));
+  assert.equal(plan.result, 'no_decision');
+  assert.deepEqual(plan.remainingPlan, [task, verification]);
+  const handoff = projectCapabilityPlanningOutput(scriptedSupervisorSequence(input, [
+    add, { name: 'list_work', args: {} },
+    { name: 'delegate_capability', args: { item: 'fixture-2', briefing: 'Run only the new cases.' } },
+  ]));
+  assert.equal(handoff.result, 'execute_plan');
+  assert.equal(handoff.nextTask, verification.objective);
+  assert.equal(handoff.briefing, 'Run only the new cases.');
+  assert.deepEqual(handoff.remainingPlan, [task]);
+});
+
+test('planning eval reads the reply and the resulting checklist after completion', () => {
+  const input = supervisorFixture({
+    catalog: { registryDigest: 'planning', capabilityNames: ['general'], entries: [] },
+    runId: 'planning', goal: 'Run the tests', task: 'Run the tests', evidence: 'All passed.',
+  });
+  const output = projectCapabilityPlanningOutput(scriptedSupervisorSequence(input, [
+    { name: 'update_plan', args: { complete: [input.state.plan[0].id] } },
+    { reply: 'All passed.' },
+  ]));
+  assert.equal(output.result, 'reply');
+  assert.equal(output.reply, 'All passed.');
+  assert.deepEqual(output.remainingPlan, []);
 });
 
 test('entry planning distinguishes verifiable facts from user-owned choices', () => {

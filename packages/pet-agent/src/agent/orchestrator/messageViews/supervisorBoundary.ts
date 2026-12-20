@@ -9,12 +9,10 @@ export function selectSupervisorBoundaryMessages(input: RunSupervisorInput, conf
   // history for adopted work, leaving older summaries intact.
   const selection = queryAgentMessages(input.messages).main().supervisor(input.runId).select();
   const nativeRunIds = new Set([input.runId]);
-  if (input.work === 'plan') {
-    const items = new Set(input.state.plan.map(item => item.id));
-    for (const { callMessage, record } of readCapabilityExecutionPairs(selection.messages)) {
-      if (record.kind === 'executed' && !record.execution.independent && items.has(record.execution.workItemId)) {
-        nativeRunIds.add(getAgentMessageRunId(callMessage)!);
-      }
+  const items = new Set(input.state.plan.filter(item => item.status !== 'superseded').map(item => item.id));
+  for (const { callMessage, record } of readCapabilityExecutionPairs(selection.messages)) {
+    if (record.kind === 'executed' && items.has(record.execution.workItemId)) {
+      nativeRunIds.add(getAgentMessageRunId(callMessage)!);
     }
   }
   return selectMessageView(selection, { location: 'supervisor.boundary', nativeRunIds }, config);

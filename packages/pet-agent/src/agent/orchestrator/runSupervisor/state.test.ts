@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { currentSupervisorTask, runSupervisorStateSchema, updateSupervisorTask } from './state';
+import { createSupervisorQueue, runSupervisorStateSchema } from './state';
 
-test('current work is derived from plan progress without a second active task record', () => {
-  const state = runSupervisorStateSchema.parse({ runId: 'run-1', goal: 'Deliver', plan: [
-    { id: 'a', capability: 'general', objective: 'First', status: 'completed' },
-    { id: 'b', capability: 'general', objective: 'Second', status: 'pending' },
+test('one persisted checklist retains item identity across turns and retires obsolete items', () => {
+  const original = createSupervisorQueue({ runId: null, goal: null, plan: [] }, 'first');
+  const [a, b] = original.apply({ add: [
+    { capability: 'general', objective: 'First' }, { capability: 'general', objective: 'Second' },
   ] });
-  assert.equal(currentSupervisorTask(state)?.id, 'b');
-  const completed = updateSupervisorTask(state, 'b', 'completed');
-  assert.equal(currentSupervisorTask(completed), null);
-  assert.equal(state.plan[1].status, 'pending');
-  assert.throws(() => updateSupervisorTask(state, 'missing', 'completed'));
+  original.apply({ remove: [a.id] });
+  const { idPrefix, items } = original.snapshot();
+  const restored = createSupervisorQueue({ runId: 'second', goal: 'Continue', idPrefix, plan: items }, 'second');
+  assert.deepEqual(restored.list(), [b]);
+  const [, added] = restored.apply({ complete: [b.id], add: [{ capability: 'general', objective: 'Third' }] });
+  assert.ok(![a.id, b.id].includes(added.id));
+  assert.deepEqual(original.list(), [b]);
 });
 
 test('business state rejects duplicated calls, messages and run metadata', () => {

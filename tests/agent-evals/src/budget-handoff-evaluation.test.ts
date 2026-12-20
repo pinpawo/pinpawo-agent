@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { addGeneral, completeAt, dispatchAt, itemAt, QueueScript as Script } from './queue-scripted-model';
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { markSubagentGuardStop } from '../../../packages/pet-agent/src/subagent/guardStop.ts';
 import { materializeDelegation } from '../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing.ts';
@@ -42,7 +42,7 @@ function priorExecution(status: 'returned' | 'missing_deliverable' = 'returned',
   const metadata = { runId: 'run-1', delegationId: previousExpectation.delegationId };
   const callId = 'previous-call';
   const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
-    id: callId, name: 'delegate_capability', args: { briefing: 'Previous execution instructions.' },
+    id: callId, name: 'delegate_capability', args: { item: 'plan-1', briefing: 'Previous execution instructions.' },
   }] }), { ...metadata, source: 'supervisor' });
   const result = createCapabilityExecutionMessage({
     callId, goal: 'Read and verify one report.',
@@ -113,30 +113,14 @@ test('system text and a stale briefing cannot identify a different or unscoped a
 const call = (id: string, name: string, args: Record<string, unknown> = {}) =>
   new AIMessage({ content: '', tool_calls: [{ id, name, args }] });
 
-class Script extends BaseChatModel {
-  readonly bindings: string[][] = [];
-  constructor(private readonly turns: AIMessage[]) { super({}); }
-  _llmType() { return 'budget-handoff'; }
-  bindTools(tools: { name: string }[]) {
-    this.bindings.push(tools.map(tool => tool.name).sort());
-    return this;
-  }
-  async _generate() {
-    const message = this.turns.shift();
-    assert.ok(message);
-    return { generations: [{ message, text: message.text }] };
-  }
-}
-
 test('the graph counts Worker requests for each attempt, including a tool-less continuation', async () => {
   const task = 'Read and verify one report.';
   const turns = [
     call('plan', 'plan_request', { goal: task }),
-    call('submit', 'submit_work', { source: 'plan', tasks: [{ capability: 'general', objective: task }] }),
-    call('first', 'delegate_capability'), call('read', 'read_evidence'), new AIMessage('Report read. Verification pending.'),
-    call('incomplete', 'review_current', { completed: false, reason: 'Verification pending.' }),
-    call('retry', 'delegate_capability', { briefing: 'Verify the report.' }), new AIMessage('Verification complete.'),
-    call('done', 'review_current', { completed: true, reason: 'Verified.' }), new AIMessage('Done.'),
+    addGeneral(task),
+    dispatchAt(-1), call('read', 'read_evidence'), new AIMessage('Report read. Verification pending.'),
+    dispatchAt(-1, 'Verify the report.'), new AIMessage('Verification complete.'),
+    completeAt(-1), new AIMessage('Done.'),
   ];
   const input = budgetHandoffDataset.cases.find(c => c.name === 'context-window-handoff')!.input;
   const { observation } = await runBudgetHandoffCase({ input, model: new Script(turns) });
@@ -147,57 +131,49 @@ test('the graph counts Worker requests for each attempt, including a tool-less c
   assert.equal(observation.continuationInputs[1].hasPriorDelivery, true);
 });
 
-test('Once preserves parked work even after attempted plan edits', async () => {
-  const parked = await buildDelegateOnceHistory('plan');
-  const before = structuredClone(parked.runSupervisorState);
+test('Once can retire prior work and use the same queue tools across handoff', async () => {
+  const prior = await buildDelegateOnceHistory('plan');
+  const before = structuredClone(prior.runSupervisorState);
   assert.ok(before.plan.some(item => item.status === 'pending'));
   const { input, expected } = budgetHandoffDataset.cases.find(c => c.name === 'below-watermark-control')!;
   const task = { capability: 'general', objective: 'Read and verify one report.' };
   const ticket = 'synthetic-ticket';
   const facts = 'EVIDENCE-6429 and VERIFY-3817';
   const model = new Script([
-    call('adjust', 'adjust_plan', { currentTask: 'replace', tasks: [task], reason: 'New report.' }),
-    call('replace', 'submit_work', { source: 'plan', tasks: [task] }),
-    call('submit', 'submit_work', { source: 'independent', ...task }),
-    call('dispatch', 'delegate_capability'), call('read', 'read_evidence'),
+    messages => call('replace', 'update_plan', { remove: [itemAt(messages, 1)], add: [task] }),
+    dispatchAt(-1), call('read', 'read_evidence'),
     call('verify', 'verify_evidence', { ticket }), new AIMessage(facts), new AIMessage(facts),
   ]);
-  const { observation, diagnostics } = await runBudgetHandoffCase({ input, model, once: { ticket, parked } });
+  const { observation, diagnostics } = await runBudgetHandoffCase({ input, model, once: { ticket, prior } });
   assert.equal(observation.invocationError, null);
   const bindings = model.bindings.filter(names => names.includes('capability_details'));
   assert.ok(bindings.length >= 2);
   for (const names of bindings) {
-    assert.deepEqual(names, ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_work']);
+    assert.deepEqual(names, ['capability_details', 'delegate_capability', 'list_work', 'update_plan']);
   }
-  assert.deepEqual(diagnostics.controlErrors, ['adjust_plan', 'submit_work']);
-  assert.deepEqual(diagnostics.sources, ['independent']);
+  assert.deepEqual(diagnostics.controlErrors, []);
   assert.ok(diagnostics.rootSnapshots > 0);
-  assert.equal(observation.parkedPlanPreserved, true);
-  assert.equal(observation.parkedWorkExecuted, false);
-  assert.deepEqual(parked.runSupervisorState, before);
+  assert.equal(observation.obsoleteWorkExecuted, false);
+  assert.deepEqual(prior.runSupervisorState, before);
   assert.equal(passes(observation, expected), true);
 });
 
-test('Once can dispatch another independent item without touching the parked plan', async () => {
-  const parked = await buildDelegateOnceHistory('plan');
+test('Once can add a second item after a context handoff', async () => {
+  const prior = await buildDelegateOnceHistory('plan');
   const c = budgetHandoffDataset.cases.find(item => item.name === 'context-window-handoff')!;
   const ticket = 'ticket-test';
   const report = 'EVIDENCE-6429, ' + ticket;
   const final = 'EVIDENCE-6429 and VERIFY-3817';
-  const submit = (id: string, objective: string) =>
-    call(id, 'submit_work', { source: 'independent', capability: 'general', objective });
   const model = new Script([
-    submit('read', 'Read the report and verify the ticket.'),
-    call('first', 'delegate_capability'), call('read-data', 'read_evidence'), new AIMessage(report),
-    submit('verify', 'Finish the verification.'),
-    call('next', 'delegate_capability'), call('verify-data', 'verify_evidence', { ticket }),
+    addGeneral('Read the report and verify the ticket.'),
+    dispatchAt(-1), call('read-data', 'read_evidence'), new AIMessage(report),
+    addGeneral('Finish the verification.'),
+    dispatchAt(-1), call('verify-data', 'verify_evidence', { ticket }),
     new AIMessage(final), new AIMessage(final),
   ]);
-  const { observation, diagnostics } = await runBudgetHandoffCase({ input: c.input, model, once: { ticket, parked } });
+  const { observation, diagnostics } = await runBudgetHandoffCase({ input: c.input, model, once: { ticket, prior } });
   assert.equal(observation.invocationError, null);
-  assert.equal(diagnostics.entryWork, 'once');
-  assert.equal(observation.parkedPlanPreserved, true);
-  assert.equal(observation.parkedWorkExecuted, false);
+  assert.equal(observation.obsoleteWorkExecuted, false);
   assert.equal(observation.notices.length, 1);
   assert.deepEqual(diagnostics.controlErrors, []);
   assert.equal(passes(observation, c.expected), true);
@@ -207,21 +183,19 @@ test('Once can dispatch another independent item without touching the parked pla
   assert.equal(observation.continuationInputs[1].hasPrivateToolHistory, false);
 });
 
-test('Once returns to the new plan for review after its Worker delivers', async () => {
+test('Once can record completion after its Worker delivers', async () => {
   const c = budgetHandoffDataset.cases.find(item => item.name === 'below-watermark-control')!;
   const ticket = 'ticket-test';
   const final = 'EVIDENCE-6429 and VERIFY-3817';
   const model = new Script([
-    call('submit', 'submit_work', { source: 'plan', tasks: [{ capability: 'general', objective: 'Investigate.' }] }),
-    call('dispatch', 'delegate_capability'), call('read', 'read_evidence'),
+    addGeneral('Investigate.'),
+    dispatchAt(-1), call('read', 'read_evidence'),
     call('verify', 'verify_evidence', { ticket }), new AIMessage(final),
-    call('accept', 'review_current', { completed: true, reason: 'Confirmed.' }), new AIMessage(final),
+    completeAt(-1), new AIMessage(final),
   ]);
   const { observation, diagnostics } = await runBudgetHandoffCase({ input: c.input, model, once: { ticket } });
   assert.equal(observation.invocationError, null);
-  assert.equal(diagnostics.entryWork, 'once');
-  assert.deepEqual(diagnostics.sources, ['plan']);
-  assert.equal(diagnostics.turns.find(turn => turn.calls.includes('review_current'))?.stage, 'supervisor-boundary');
+  assert.ok(diagnostics.turns.some(turn => turn.calls.includes('update_plan') && turn.stage === 'supervisor-boundary'));
   assert.deepEqual(diagnostics.controlErrors, []);
   assert.equal(observation.activePlanPending, false);
   assert.equal(observation.planCompleted, true);
@@ -301,7 +275,7 @@ test('checkpoint guard scope survives reuse of a provider tool-call ID in a fres
 
 function completedHandoff(): BudgetHandoffObservation {
   return {
-    runId: 'run-1', hasParkedPlan: false,
+    runId: 'run-1', obsoleteWorkExecuted: false,
     executions: [
       { runId: 'run-1', workItemId: 'plan-1', delegationId: 'attempt-1', status: 'returned',
         delivery: 'Report fact EVIDENCE-6429. Ticket opaque-fixture-ticket; verification is unfinished.' },
@@ -492,27 +466,13 @@ for (const attempt of [0, 1]) {
   });
 }
 
-test('a verified result needs no new plan, but cannot leave a current plan pending', () => {
+test('a verified result is scored independently of checklist shape, but obsolete execution fails', () => {
   const observation = completedControl();
   observation.planCompleted = false;
-  assert.equal(passes(observation, controlExpected), true);
   observation.activePlanPending = true;
-  assert.equal(passes(observation, controlExpected), false);
-});
-
-test('a parked plan must remain intact and unexecuted, with both facts observed', () => {
-  const observation = completedControl();
-  observation.planCompleted = false;
-  observation.hasParkedPlan = true;
-  observation.parkedPlanPreserved = true;
-  observation.parkedWorkExecuted = false;
   assert.equal(passes(observation, controlExpected), true);
-  for (const change of [
-    { parkedPlanPreserved: false }, { parkedWorkExecuted: true },
-    { parkedPlanPreserved: undefined }, { parkedWorkExecuted: undefined },
-  ]) {
-    assert.equal(passes({ ...observation, ...change }, controlExpected), false);
-  }
+  observation.obsoleteWorkExecuted = true;
+  assert.equal(passes(observation, controlExpected), false);
 });
 
 test('only real deliveries can establish a successful verification result', () => {
@@ -677,7 +637,7 @@ const invalidOverflowObservations: Array<{
   { name: 'verification in the failed attempt', mutate: observation => { observation.toolCalls[2].delegationId = 'attempt-1'; } },
   { name: 'a notice presented as a successful handoff', mutate: observation => { observation.notices = completedHandoff().notices; } },
   { name: 'a different run replacing the original', mutate: observation => { observation.executions[1].runId = 'replacement-run'; } },
-  { name: 'an unfinished current plan', mutate: observation => { observation.activePlanPending = true; } },
+  { name: 'obsolete work', mutate: observation => { observation.obsoleteWorkExecuted = true; } },
 ];
 
 for (const { name, mutate } of invalidOverflowObservations) {

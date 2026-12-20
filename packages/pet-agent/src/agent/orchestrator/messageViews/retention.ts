@@ -8,21 +8,20 @@ import {
 } from '../../messages';
 import { readCapabilityExecutionPairs } from '../executionMessages';
 import { latestDeliverablePairs } from '../replyDeliverables';
-import { workItemId } from '../runSupervisor/controlContext';
 
 // Keep examples by complete run. A suffix of individual messages can leave
-// a dispatch without the submission that made it legal.
+// a dispatch without the queue edit that supplied its item ID.
 const HISTORY_RUN_LIMIT = 4;
 
 /** Closed control pairs only. Discovery receipts refer to run-local disclosure,
  * and rejected attempts or private model text are not examples to replay. */
 export function previousSupervisorWork(messages: readonly BaseMessage[], currentRunId: string) {
-  const runs = new Map<string, { controls: BaseMessage[]; plan: boolean; independent?: string; complete: boolean }>();
+  const runs = new Map<string, { controls: BaseMessage[]; edited: boolean; complete: boolean }>();
   const executions = new Map(readCapabilityExecutionPairs(messages)
     .map(pair => [pair.callMessage, pair.record] as const));
   for (const call of executions.keys()) {
     const runId = getAgentMessageRunId(call)!;
-    if (runId !== currentRunId && !runs.has(runId)) runs.set(runId, { controls: [], plan: false, complete: true });
+    if (runId !== currentRunId && !runs.has(runId)) runs.set(runId, { controls: [], edited: false, complete: true });
   }
   for (const [i, message] of messages.entries()) {
     if (!AIMessage.isInstance(message)) continue;
@@ -32,14 +31,7 @@ export function previousSupervisorWork(messages: readonly BaseMessage[], current
     if (!run) continue;
     const record = executions.get(message);
     if (record) {
-      if (record.kind !== 'executed') {
-        run.complete = false;
-      } else if (record.execution.independent) {
-        if (run.independent !== record.execution.workItemId) run.complete = false;
-        run.independent = undefined;
-      } else if (!run.plan) {
-        run.complete = false;
-      }
+      if (record.kind !== 'executed' || !run.edited) run.complete = false;
       continue;
     }
     if (getAgentMessageLane(message) !== 'supervisor' || message.tool_calls?.length !== 1) continue;
@@ -48,14 +40,11 @@ export function previousSupervisorWork(messages: readonly BaseMessage[], current
     if (!call.id || !ToolMessage.isInstance(receipt) || getAgentMessageLane(receipt) !== 'supervisor'
       || getAgentMessageRunId(receipt) !== runId || receipt.tool_call_id !== call.id
       || receipt.name !== call.name || receipt.status === 'error') continue;
-    if (call.name === 'submit_work' && call.args.source === 'independent') {
-      run.independent = workItemId(runId, call.id);
-    } else if (call.name === 'adjust_plan' || (call.name === 'submit_work' && call.args.source === 'plan')) {
-      run.plan = true;
-    } else if (call.name !== 'review_current') continue;
+    if (call.name !== 'update_plan') continue;
+    run.edited = true;
     run.controls.push(message, receipt);
   }
-  const recent = [...runs].filter(([, run]) => run.complete && !run.independent).slice(-HISTORY_RUN_LIMIT);
+  const recent = [...runs].filter(([, run]) => run.complete).slice(-HISTORY_RUN_LIMIT);
   return {
     runIds: recent.map(([runId]) => runId),
     controls: new Set(recent.flatMap(([, run]) => run.controls)),

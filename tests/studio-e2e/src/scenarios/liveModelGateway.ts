@@ -1,19 +1,19 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { workQueueChangeSchema } from '../../../../packages/pet-agent/src/agent/workQueue/queue';
 import { isHeadActionStage } from './headFixtureStage';
 
 const localKey = 'scenario-local-only';
 const maxRequestBytes = 512 * 1024;
 const maxResponseBytes = 8 * 1024 * 1024;
 const maxEventBytes = 256 * 1024;
-const adjustmentFields = ['reason', 'currentTask', 'adjustedGoal'];
 const toolFields: Record<string, readonly string[]> = {
   plan_request: ['goal'],
+  delegate_once: ['objective'],
   continue: ['goal'],
   capability_details: ['names'],
-  submit_work: ['source', 'tasks', 'capability', 'objective'],
-  adjust_plan: ['tasks', 'capability', 'objective', ...adjustmentFields],
-  review_current: ['completed', 'reason'],
-  delegate_capability: ['briefing'],
+  list_work: [],
+  update_plan: ['add', 'update', 'complete', 'remove', 'id', 'capability', 'objective'],
+  delegate_capability: ['item', 'briefing'],
   runtime_budget_status: [],
   synthetic_lookup: ['recordId'],
 };
@@ -97,12 +97,6 @@ function validateSchema(value: unknown, fields: readonly string[], depth = 0) {
   ].includes(String(value.$schema))) blocked();
   delete value.$schema;
 }
-function validateAdjustment(args: Record<string, unknown>) {
-  if (typeof args.reason !== 'string' || !args.reason.trim() || args.reason.trim().length > 2000
-    || (args.currentTask !== 'keep' && args.currentTask !== 'replace')
-    || (args.adjustedGoal !== undefined && (typeof args.adjustedGoal !== 'string'
-      || !args.adjustedGoal.trim() || args.adjustedGoal.trim().length > 4000))) blocked();
-}
 function validateCall(value: unknown) {
   if (!record(value) || value.type !== 'function' || typeof value.id !== 'string' || !record(value.function)) blocked();
   onlyKeys(value, ['id', 'type', 'function']);
@@ -111,35 +105,16 @@ function validateCall(value: unknown) {
   let args: unknown;
   try { args = JSON.parse(value.function.arguments); } catch { blocked(); }
   if (!record(args)) blocked();
-  if (value.function.name === 'delegate_capability') {
-    onlyKeys(args, toolFields.delegate_capability);
-    if (args.briefing !== undefined && (typeof args.briefing !== 'string' || !args.briefing.trim())) blocked();
+  if (value.function.name === 'update_plan') {
+    if (!workQueueChangeSchema.safeParse(args).success) blocked();
     return;
   }
-  if (value.function.name === 'submit_work') {
-    if (args.source === 'plan') {
-      onlyKeys(args, ['source', 'tasks']);
-      if (!Array.isArray(args.tasks) || args.tasks.length === 0) blocked();
-    } else if (args.source === 'independent') {
-      onlyKeys(args, ['source', 'capability', 'objective']);
-      if (typeof args.capability !== 'string' || typeof args.objective !== 'string') blocked();
-    } else blocked();
-  } else if (value.function.name === 'adjust_plan') {
-    onlyKeys(args, ['tasks', ...adjustmentFields]);
-    if (!Array.isArray(args.tasks) || !args.tasks.length || args.tasks.length > 24) blocked();
-    validateAdjustment(args);
-  } else onlyKeys(args, toolFields[value.function.name]);
-  const stringFields = ['goal', 'reason', 'capability', 'objective', 'recordId'];
+  onlyKeys(args, toolFields[value.function.name]);
+  if (value.function.name === 'delegate_capability' && (typeof args.item !== 'string' || !args.item.trim())) blocked();
+  if (args.briefing !== undefined && typeof args.briefing !== 'string') blocked();
+  const stringFields = ['goal', 'objective', 'recordId'];
   if (stringFields.some(key => args[key] !== undefined && typeof args[key] !== 'string')) blocked();
-  if (args.completed !== undefined && typeof args.completed !== 'boolean') blocked();
   if (args.names !== undefined && (!Array.isArray(args.names) || args.names.some(name => typeof name !== 'string'))) blocked();
-  if (args.tasks !== undefined) {
-    if (!Array.isArray(args.tasks)) blocked();
-    for (const task of args.tasks) {
-      if (!record(task) || typeof task.capability !== 'string' || typeof task.objective !== 'string') blocked();
-      onlyKeys(task, ['capability', 'objective']);
-    }
-  }
   if (value.function.name === 'synthetic_lookup' && args.recordId !== 'cobalt') blocked();
 }
 function validateRequest(value: unknown, model: string): asserts value is Record<string, unknown> {
@@ -193,8 +168,9 @@ function validateRequest(value: unknown, model: string): asserts value is Record
       if (name === 'delegate_capability') {
         const schema = tool.function.parameters;
         if (!record(schema) || schema.type !== 'object' || schema.additionalProperties !== false
-          || !record(schema.properties) || !record(schema.properties.briefing) || schema.properties.briefing.type !== 'string'
-          || (Array.isArray(schema.required) && schema.required.length)) blocked();
+          || !record(schema.properties) || !record(schema.properties.item) || schema.properties.item.type !== 'string'
+          || !record(schema.properties.briefing) || schema.properties.briefing.type !== 'string'
+          || !Array.isArray(schema.required) || schema.required.length !== 1 || schema.required[0] !== 'item') blocked();
       }
     }
   }

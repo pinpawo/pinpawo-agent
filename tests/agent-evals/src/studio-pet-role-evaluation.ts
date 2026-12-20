@@ -17,7 +17,7 @@ import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog.ts';
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure.ts';
-import { identity } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlContext.ts';
+import { createSupervisorQueue } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state.ts';
 import { executionForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testingExecution.ts';
 import { isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
 import { createRunSupervisorProbe, parseSupervisorControl, scriptedSupervisorResult, supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
@@ -108,24 +108,26 @@ export function buildStudioPetBoundaryInput(testCase: StudioPetRoleCase, catalog
   const runId = opaque('run').slice(0, 8);
   const metadata = { runId };
   const callId = `call_${opaque('delegation-call')}`;
-  const planCallId = `call_${opaque('plan-call')}`;
   // Valid native call/result pair; this delivery is supplied evidence, never a
   // claim that this harness executed the described tools or changed a project.
   const briefing = boundary.task;
-  const state: RunSupervisorInput['state'] = { runId, goal: boundary.goal, plan: [
+  const queue = createSupervisorQueue({ runId, goal: boundary.goal, plan: [] }, runId);
+  queue.apply({ add: [
     { objective: boundary.task, capability: boundary.capability }, ...(boundary.remaining ?? []),
-  ].map((task, index) => ({ ...task, id: identity('task', runId, planCallId, String(index)), status: 'pending' })) };
-  const work = { item: { id: state.plan[0].id, capability: boundary.capability, objective: boundary.task }, briefing };
-  const execution = executionForFixture({ ...work, goal: boundary.goal, origin: { source: 'plan' } }, runId, callId);
+  ] });
+  const { idPrefix, items } = queue.snapshot();
+  const state = { runId, goal: boundary.goal, idPrefix, plan: items };
+  const work = { item: { id: items[0].id, capability: boundary.capability, objective: boundary.task }, briefing };
+  const execution = executionForFixture({ ...work, goal: boundary.goal }, runId, callId);
   const delegationId = execution.delegationId;
   return {
-    work: 'plan', mode: 'boundary', inputId: opaque('boundary'), ...metadata, userRequest: boundary.goal,
+    mode: 'boundary', inputId: opaque('boundary'), ...metadata, userRequest: boundary.goal,
     catalog,
     capabilityDisclosure: createCapabilityDisclosureState({ catalog, seedCapabilityNames: boundary.disclosedCapabilities ?? [] }),
     state,
     messages: [...messages,
       setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
-        id: callId, type: 'tool_call', name: 'delegate_capability', args: { briefing },
+        id: callId, type: 'tool_call', name: 'delegate_capability', args: { item: work.item.id, briefing },
       }] }), { ...metadata, source: 'supervisor' }),
       createCapabilityExecutionMessage({ callId, metadata, goal: boundary.goal,
         execution,
@@ -229,7 +231,7 @@ export async function runStudioPetRoleCase(params: {
   const contextHash = createHash('sha256').update(JSON.stringify({ evidence, config: context.config, flow: testCase.flow })).digest('hex');
   let input: RunSupervisorInput | undefined;
   let entryMessages: BaseMessage[] = [];
-  let result: (Extract<RunSupervisorResult, { work: 'plan' }> & Pick<OrchestratorStateType, 'runPendingDelegation'>) | undefined;
+  let result: (RunSupervisorResult & Pick<OrchestratorStateType, 'runPendingDelegation'>) | undefined;
   let goal: string | null = null;
   let executions: ReturnType<typeof readCapabilityExecutions> = [];
   try {
@@ -264,7 +266,7 @@ export async function runStudioPetRoleCase(params: {
       // The graph captures raw user input before Entry. It becomes a model-set
       // goal only after Entry actually hands off to Supervisor.
       goal = flow.runSupervisorState.runId === flow.runId ? flow.runUserRequest : null;
-      result = { work: 'plan', messages: flow.messages, runSupervisorState: flow.runSupervisorState, runPendingDelegation: flow.runPendingDelegation,
+      result = { messages: flow.messages, runSupervisorState: flow.runSupervisorState, runPendingDelegation: flow.runPendingDelegation,
         capabilityDisclosure: flow.runCapabilityDisclosure ?? createCapabilityDisclosureState({ catalog: context.catalog }) };
       executions = readCapabilityExecutions(flow.messages);
     }

@@ -10,7 +10,6 @@ import { Command, MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import { buildAgentEventEnvelope, parseAgentServerMessage, type AgentRuntimeEvent } from '@pinpawo/agent-session';
 import {
-  buildOrchestratorRunInput,
   compileAgentRegistry,
   createOrchestratorGraph,
   defineInstructionDocument,
@@ -21,13 +20,12 @@ import {
 } from '@pinpawo/pet-agent';
 import { createArtifactsToolkit } from '@pinpawo-toolkit/artifacts';
 import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
-import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
+import { planWorkForFixture } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { readArtifactSource, writeArtifactDownload } from '../artifacts/files';
 import { createLocalArtifactStore } from '../artifacts/localStore';
 import { buildHostRuntimeConfig } from '../config/runtimeConfig';
 import { buildHostSessionSnapshot } from '../conversation/agentSessionSnapshot';
 import { readTuiCheckpointMessages } from '../conversation/transcriptProjection';
-import { rootStreamModes } from '../events/rootStreamEventAdapter';
 import { FileSaver } from '../fileSaver';
 import { createInflightOperationRun } from '../inflightOperationRun';
 import { projectToolOperationEvent } from '../serverOperationEvents';
@@ -38,6 +36,14 @@ import { runAgentSessionTurn } from './chatSessionAdapter';
 
 function call(name: string, args: Record<string, unknown>, id: string) {
   return new AIMessage({ content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
+}
+
+function delegate(task: { capability: string; objective: string }, callId: string, briefing?: string) {
+  return (messages: BaseMessage[]) => call('delegate_capability', planWorkForFixture(messages, task, briefing), callId);
+}
+
+function complete(task: { capability: string; objective: string }, callId: string) {
+  return (messages: BaseMessage[]) => call('update_plan', { complete: [planWorkForFixture(messages, task).item] }, callId);
 }
 
 class ScriptedModel extends BaseChatModel {
@@ -52,7 +58,7 @@ class ScriptedModel extends BaseChatModel {
   }
 }
 
-const independentBriefing = 'Publish once.txt.';
+const onceBriefing = 'Publish once.txt.';
 const fileContents = { 'plan.txt': 'Reviewed plan evidence.', 'once.txt': 'Independent verification evidence.' };
 
 async function attachmentFixture(t: TestContext, threadId: string) {
@@ -86,14 +92,15 @@ test('Plan and Once publish separate files through the same reply and tool event
   const { directory, registry, readFiles } = await attachmentFixture(t, threadId);
   const planTasks = [{ capability: 'report', objective: 'Publish the plan file.' },
     { capability: 'report', objective: 'Leave the follow-up pending.' }];
-  const independentWork = { capability: 'report', objective: 'Publish the independent file.' };
+  const onceTask = { capability: 'report', objective: 'Publish the independent file.' };
   const supervisor = new ScriptedModel([
-    call('submit_work', { source: 'plan', tasks: planTasks }, 'plan-submit'),
-    call('delegate_capability', { briefing: 'Publish plan.txt.' }, 'plan-delegate'),
-    call('review_current', { completed: true, reason: 'The plan file was published.' }, 'plan-review'),
+    call('update_plan', { add: planTasks }, 'plan-add'),
+    delegate(planTasks[0], 'plan-delegate', 'Publish plan.txt.'),
+    complete(planTasks[0], 'plan-complete'),
     new AIMessage('Plan file ready.'),
-    call('submit_work', { source: 'independent', ...independentWork }, 'once-submit'),
-    call('delegate_capability', { briefing: independentBriefing }, 'once-delegate'),
+    call('update_plan', { add: [onceTask] }, 'once-add'),
+    delegate(onceTask, 'once-delegate', onceBriefing),
+    complete(onceTask, 'once-complete'),
     new AIMessage({ content: 'Independent file ready.', additional_kwargs: {
       deliverables: [{ uri: 'artifact://invented/reference' }],
     } }),
@@ -111,13 +118,15 @@ test('Plan and Once publish separate files through the same reply and tool event
   const planConfig = {
     models: {
       act: supervisor, subagent: capability, observe: summarizer,
-      answer: new ScriptedModel([call('plan_request', { goal: 'Publish the plan file first.' }, 'entry-plan')]),
+      answer: new ScriptedModel([
+        call('plan_request', { goal: 'Publish the plan file first.' }, 'entry-plan'),
+        call('delegate_once', { objective: 'Publish only my independent report.' }, 'entry-once'),
+      ]),
     },
     checkpoint: new MemorySaver(),
   };
   const service = new HostGraphService();
-  const run = async (requestId: 'plan' | 'once', message: string, graphConfig: AgentChannelSetup['graphConfig'],
-    graphService: Parameters<typeof runAgentSessionTurn>[0]['graphService'] = service) => {
+  const run = async (requestId: 'plan' | 'once', message: string, graphConfig: AgentChannelSetup['graphConfig']) => {
     const history = requestId === 'plan'
       ? Array.from({ length: 12 }, (_, index) => new AIMessage({ id: `history-${index}`, content: `Previous note ${index}.` }))
       : [];
@@ -128,7 +137,7 @@ test('Plan and Once publish separate files through the same reply and tool event
     const events: AgentRuntimeEvent[] = [];
     const publishEvents: string[] = [];
     const result = await runAgentSessionTurn({
-      request: { kind: 'user_message', requestId, message }, setup, graphService,
+      request: { kind: 'user_message', requestId, message }, setup, graphService: service,
       isCurrent: () => true, emitEvent: event => events.push(event),
       projectToolEvent: ({ name, event }) => { if (name === 'publish_artifact') publishEvents.push(event); },
     });
@@ -144,14 +153,17 @@ test('Plan and Once publish separate files through the same reply and tool event
     assert.equal(handoffs.length, 1);
     assert.equal(handoffs[0].callId, `${requestId}-delegate`);
     const { callId, messageId, args } = handoffs[0];
-    assert.deepEqual(args, { briefing: requestId === 'once' ? independentBriefing : 'Publish plan.txt.' });
+    const selected = events.flatMap(event => event.type === 'plan.updated' ? event.plan?.items ?? [] : [])
+      .find(item => item.status === 'active' && item.task === (requestId === 'once' ? onceTask : planTasks[0]).objective);
+    assert.ok(selected);
+    assert.deepEqual(args, { item: selected.id, briefing: requestId === 'once' ? onceBriefing : 'Publish plan.txt.' });
     assert.deepEqual(events.filter(event => event.type === 'tool_call.settled' && event.callId === callId),
       [{ type: 'tool_call.settled', requestId, messageId, callId, status: 'completed' }]);
     if (requestId === 'once') {
       const followUp = events.flatMap(event => event.type === 'plan.updated' ? event.plan?.items ?? [] : [])
         .filter(item => item.task === planTasks[1].objective);
       assert.ok(followUp.length > 0);
-      assert.ok(followUp.every(item => item.status === 'pending'), 'independent work must not activate the saved follow-up');
+      assert.ok(followUp.every(item => item.status === 'pending'), 'dispatch by ID must not activate a different pending item');
     }
     return completion;
   };
@@ -165,27 +177,14 @@ test('Plan and Once publish separate files through the same reply and tool event
   assert.deepEqual(oldPlan.plan.map(({ id: _id, status, ...item }) => ({ ...item, status })),
     [{ ...planTasks[0], status: 'completed' }, { ...planTasks[1], status: 'pending' }]);
 
-  const runner = createRunSupervisorAgent({ model: supervisor });
   const onceReply = await run('once', 'Publish only my independent report.', {
     ...planConfig, contextWindowTokens: 1_000, generationReserveTokens: 100, subagentContextWindowTokens: 32_000,
-    runSupervisorRunner: { invoke: (input, config) => runner.invoke(input.work === 'once' ? input
-      : { ...input, work: 'once', mode: 'entry' }, config) },
-  }, {
-    readThreadState: setup => service.readThreadState(setup),
-    async stream(setup) {
-      // Start at the existing Supervisor boundary until Entry gains an Once route.
-      const seed = await service.updateState(setup, {
-        ...buildOrchestratorRunInput(setup.input.messages), runUserRequest: setup.input.messages.at(-1)!.text,
-      }, 'delegationBoundary');
-      return createOrchestratorGraph(setup.graphConfig).stream(null, {
-        configurable: { ...buildAgentGraphConfigurable(setup), ...seed.configurable },
-        context: setup.input.context, streamMode: [...rootStreamModes], subgraphs: true,
-      });
-    },
   });
 
   const onceState = (await graph.getState(options)).values as OrchestratorStateType;
-  assert.deepEqual(onceState.runSupervisorState, oldPlan);
+  assert.equal(onceState.runSupervisorState.idPrefix, oldPlan.idPrefix);
+  assert.deepEqual(onceState.runSupervisorState.plan.slice(0, 2), oldPlan.plan);
+  assert.equal(onceState.runSupervisorState.plan[2]?.status, 'completed');
   assert.ok(onceState.messages.some(isContextCompactionMessage));
   const [planFile, onceFile] = await readFiles();
   assert.deepEqual(planReply.deliverables, [planFile]);
@@ -195,8 +194,8 @@ test('Plan and Once publish separate files through the same reply and tool event
   assert.deepEqual(settled.map(record => [record.call.id, record.result.deliverables]),
     [['plan-delegate', [planFile]], ['once-delegate', [onceFile]]]);
   assert.equal(settled[0].execution.workItemId, oldPlan.plan[0].id);
-  assert.deepEqual(settled.map(record => record.execution.briefing), ['Publish plan.txt.', independentBriefing]);
-  assert.ok(!oldPlan.plan.some(item => item.id === settled[1].execution.workItemId));
+  assert.deepEqual(settled.map(record => record.execution.briefing), ['Publish plan.txt.', onceBriefing]);
+  assert.equal(settled[1].execution.workItemId, onceState.runSupervisorState.plan[2].id);
 });
 
 for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Plan and Once files after ${first} runs first and context compacts`, async (t) => {
@@ -204,23 +203,23 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
   const { directory, registry, readFiles } = await attachmentFixture(t, threadId);
   const request = 'Publish the plan file and the independent verification file. Attach both files to your reply.';
   const planTask = { capability: 'report', objective: 'Publish the plan file.' };
-  const independentWork = { capability: 'report', objective: 'Publish the independent file.' };
+  const onceTask = { capability: 'report', objective: 'Publish the independent file.' };
   const plan = [
-    call('submit_work', { source: 'plan', tasks: [planTask] }, 'submit-plan'),
-    call('delegate_capability', {}, 'delegate-plan'),
-    call('review_current', { completed: true, reason: 'The plan file was published.' }, 'review-plan'),
+    call('update_plan', { add: [planTask] }, 'add-plan'),
+    delegate(planTask, 'delegate-plan'),
+    complete(planTask, 'complete-plan'),
   ];
   const once = [
-    call('submit_work', { source: 'independent', ...independentWork }, 'submit-once'),
-    call('delegate_capability', { briefing: independentBriefing }, 'delegate-once'),
+    call('update_plan', { add: [onceTask] }, 'add-once'),
+    delegate(onceTask, 'delegate-once', onceBriefing),
   ];
   // Four checks and the second publication fill the ten-message main suffix.
   // Private Supervisor calls do not count towards it.
   const checks = Array.from({ length: 4 }, (_, i) => `check-${i}`);
-  const inspections = checks.flatMap(id => [
-    call('submit_work', { source: 'independent', capability: 'report', objective: 'Check the publication.' }, `submit-${id}`),
-    call('delegate_capability', {}, id),
-  ]);
+  const inspections = checks.flatMap(id => {
+    const task = { capability: 'report', objective: 'Check the publication ' + id };
+    return [call('update_plan', { add: [task] }, 'add-' + id), delegate(task, id)];
+  });
   const sources = first === 'plan' ? ['plan', 'once'] : ['once', 'plan'];
   const supervisor = new ScriptedModel([
     ...(first === 'plan' ? plan : once), ...inspections, ...(first === 'plan' ? once : plan),
@@ -263,7 +262,9 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
   const state = (await createOrchestratorGraph(graphConfig).getState({ configurable: {
     thread_id: threadId, registry,
   } })).values as OrchestratorStateType;
-  assert.equal(state.runEntryWork, first);
+  const queue = state.runSupervisorState.plan;
+  assert.equal(queue.length, checks.length + 2);
+  assert.equal(queue[0].objective, first === 'plan' ? planTask.objective : onceTask.objective);
   assert.ok(state.messages.some(isContextCompactionMessage));
   const files = await readFiles();
   const expected = first === 'plan' ? files : [...files].reverse();
@@ -275,8 +276,8 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
   assert.deepEqual(executions.map(record => record.call.id), [`delegate-${sources[0]}`, ...checks, `delegate-${sources[1]}`]);
   assert.deepEqual(executions.filter(record => record.result.deliverables?.length).map(({ call, metadata, execution, result }) =>
     [call.id, call.args, metadata.runId, execution.briefing, result.deliverables]), sources.map((source, index) =>
-    [`delegate-${source}`, source === 'once' ? { briefing: independentBriefing } : {}, state.runId,
-      source === 'once' ? independentBriefing : '', [expected[index]]]));
+    [`delegate-${source}`, { item: queue.at(index ? -1 : 0)!.id, ...(source === 'once' && { briefing: onceBriefing }) }, state.runId,
+      source === 'once' ? onceBriefing : '', [expected[index]]]));
 });
 
 test('Host continue after reopening FileSaver restores Worker evidence without exposing it in the session', async (t) => {
@@ -345,8 +346,8 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
   const first = await run(before, 'initial', task.objective, 'The report still needs verification.', {
     answer: new ScriptedModel([call('plan_request', { goal: task.objective }, 'entry-plan')]),
     act: new ScriptedModel([
-      call('submit_work', { source: 'plan', tasks: [task] }, 'submit-plan'),
-      call('delegate_capability', { briefing: 'Inspect the report.' }, 'inspect-report'),
+      call('update_plan', { add: [task] }, 'add-plan'),
+      delegate(task, 'inspect-report', 'Inspect the report.'),
       new AIMessage('The report still needs verification.'),
     ]),
     subagent: new ScriptedModel([inspection, new AIMessage(publicDelivery)]),
@@ -368,8 +369,8 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
     second = await run(reopened, 'continued', 'Continue with verification.', 'Verification complete.', {
       answer: new ScriptedModel([call('continue', {}, 'entry-continue')]),
       act: new ScriptedModel([
-        call('delegate_capability', { briefing: 'Verify the contents of the report.' }, 'verify-report'),
-        call('review_current', { completed: true, reason: 'The report was verified.' }, 'accept-report'),
+        delegate(task, 'verify-report', 'Verify the contents of the report.'),
+        complete(task, 'complete-report'),
         new AIMessage('Verification complete.'),
       ]),
       subagent: new ScriptedModel([messages => {

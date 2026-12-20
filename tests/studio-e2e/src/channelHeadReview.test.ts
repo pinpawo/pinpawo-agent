@@ -62,7 +62,7 @@ test('HTTP Channel replies bind the original author and exact wait across two re
       async readThreadState(setup: AgentChannelSetup) {
         const snapshot = await graph.getState(config(setup));
         return { messages: snapshot.values.messages ?? [], pendingInterrupt: readPendingInterrupt(snapshot),
-          acceptsResume: snapshot.next.length > 0, currentPlan: null };
+          currentPlan: null };
       },
       async stream(setup: AgentChannelSetup, resume?: InterruptResume) {
         if (resume) resumes.push({ interruptId: resume.interruptId, runId: (await graph.getState(config(setup))).values.runId });

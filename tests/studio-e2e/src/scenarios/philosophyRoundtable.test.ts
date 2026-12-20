@@ -1,4 +1,4 @@
-import { currentPlanWorkForFixture } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { singleTaskFixture } from './supervisorFixture';
 import { headActionCalls, headFixtureStage, headRouteFixture } from './headFixtureStage';
 import './isolateScenarioConfig';
 import { readChannelEnvelope, type ChannelEnvelope } from './channelWire';
@@ -65,16 +65,22 @@ async function scriptedModel(waitForReviewSlot: () => Promise<void>) {
         const input = JSON.parse(raw) as WireRequest;
         const names = input.tools?.map(item => item.function.name) ?? [];
         let head: HeadInput | undefined;
+        let preview: string | undefined;
         for (const message of input.messages) {
           if (message.role !== 'user') continue;
           try {
             const value = JSON.parse(text(message.content));
-            if (value.pet?.petId && value.message?.messageId && value.context) head = value;
+            if (typeof value.body === 'string' && Object.keys(value).length === 1) preview = value.body;
+            else if (value.pet?.petId && value.message?.messageId && value.context) head = value;
           } catch { /* Execution is not a Head request. */ }
         }
         let content = '';
         let call: { name: string; args: Record<string, unknown> } | undefined;
-        if (head) {
+        if (preview !== undefined) {
+          assert.deepEqual(names, []);
+          assert.equal(preview, peerReport);
+          content = '合成圆桌报告。';
+        } else if (head) {
           const stage = headFixtureStage(input);
           const key = `${head.pet.petId}:${head.message.messageId}:${stage}`;
           const attempt = (attempts.get(key) ?? 0) + 1;
@@ -126,20 +132,10 @@ async function scriptedModel(waitForReviewSlot: () => Promise<void>) {
             : phase === 2 ? (role.petId === 'roundtable-language' ? peerReport
               : `${role.name}回应维特根斯坦的“规则的共同使用”：共同规则允许纠错，却不能单凭一致证明理解相同。RESULT_2_${role.petId}`)
             : `${role.name}直接回应维特根斯坦的同伴发言：纠错规则的成立还预设了我们共同置身的意义世界。RESULT_3_${role.petId}`;
-          const resultOf = (name: string) => {
-            const ids = new Set(input.messages.flatMap(message => message.tool_calls ?? []).filter(item => item.function.name === name).map(item => item.id));
-            return [...input.messages].reverse().find(message => message.role === 'tool' && !!message.tool_call_id && ids.has(message.tool_call_id));
-          };
           if (names.includes('plan_request')) call = { name: 'plan_request', args: { goal: marker } };
-          else if (names.includes('submit_work') && names.includes('delegate_capability')) {
-            const item = { capability: 'general', objective: marker };
-            const submitted = resultOf('submit_work');
-            if (!submitted) call = { name: 'submit_work', args: { source: 'plan', tasks: [item] } };
-            else if (!resultOf('delegate_capability')) {
-              const { plan } = JSON.parse(text(submitted.content));
-              call = { name: 'delegate_capability', args: currentPlanWorkForFixture(plan, marker) };
-            } else if (!resultOf('review_current')) call = { name: 'review_current', args: { completed: true, reason: 'The synthetic philosophical response is complete.' } };
-            else content = answer;
+          else if (names.includes('update_plan') && names.includes('delegate_capability')) {
+            call = singleTaskFixture(input.messages, text, marker, marker);
+            if (!call) content = answer;
           } else content = answer;
         }
         // This scenario exercises a peer assignment after round two, not a
@@ -269,7 +265,8 @@ test('manual three-Pet roundtable retains execution sessions and bounded Head to
     // A real Pet execution publication, not a human quote, triggers exactly one peer execution.
     const peerTrigger = secondReplies.find(message => message.author.id === 'roundtable-language')!;
     assert.ok(peerReport.length >= 5000 && peerReport.length <= 10000);
-    assert.deepEqual([...model.reviewed.values()], [{ type: 'channel_message', version: 1, message: peerTrigger }],
+    const { summary: _displayPreview, ...canonical } = peerTrigger;
+    assert.deepEqual([...model.reviewed.values()], [{ type: 'channel_message', version: 1, message: canonical }],
       'The review Agent provider gets only the canonical source envelope, with exact body, source ID, and Pet author');
     const peerResponses = (await replies()).filter(message => message.body.includes('RESULT_3_'));
     assert.equal(peerResponses.length, 1);

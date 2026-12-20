@@ -134,11 +134,11 @@ test('Worker history requires a named lane and complete ownership on that lane',
 test('Supervisor working history is run-scoped without changing main or Capability ownership', () => {
   const main = new HumanMessage({ id: 'user', content: 'request' });
   const control = setAgentMessageMetadata(new AIMessage({ id: 'control', content: '',
-    tool_calls: [{ id: 'c1', name: 'submit_work',
-      args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Inspect.' }] } }],
+    tool_calls: [{ id: 'c1', name: 'update_plan',
+      args: { add: [{ capability: 'general', objective: 'Inspect.' }] } }],
   }), { lane: 'supervisor', runId: 'run-1' });
   const confirmation = setAgentMessageMetadata(new ToolMessage({ id: 'confirmation',
-    content: 'submitted', tool_call_id: 'c1', name: 'submit_work',
+    content: 'submitted', tool_call_id: 'c1', name: 'update_plan',
   }), { lane: 'supervisor', runId: 'run-1' });
   const nextRun = setAgentMessageMetadata(new AIMessage({ id: 'next-run', content: 'working' }),
     { lane: 'supervisor', runId: 'run-2' });

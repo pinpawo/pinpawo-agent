@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { execSync } from 'node:child_process';
-import { readFileSync, rmSync } from 'node:fs';
-import { test } from 'node:test';
+import { execFileSync, execSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
 import type { AgentToolkit } from '@pinpawo/pet-agent';
 import {
   createProcessTools,
@@ -210,7 +212,17 @@ test('another session cannot reach or list a process it did not start', { skip: 
   await shell.dispose();
 });
 
-test('Bash and Git sharing one ShellRS share one logical session per Agent session', { skip: isWindows }, async () => {
+async function runGitProbe(t: TestContext, git: AgentToolkit, threadId: string) {
+  // Exercise the real CLI without committing anything from the developer's index.
+  const cwd = mkdtempSync(join(tmpdir(), 'pinpawo-shell-git-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  execFileSync('git', ['init', '--quiet'], { cwd });
+  writeFileSync(join(cwd, 'probe.txt'), 'probe');
+  await toolFrom(git, 'git_add').invoke({ cwd, pathspecs: ['probe.txt'] }, call(threadId));
+  assert.equal(execFileSync('git', ['diff', '--cached', '--name-only'], { cwd, encoding: 'utf8' }).trim(), 'probe.txt');
+}
+
+test('Bash and Git sharing one ShellRS share one logical session per Agent session', { skip: isWindows }, async t => {
   const shell = new PosixShellRS();
   const bash = createShellToolkit({ shell });
   const git = createGitToolkit({ shell });
@@ -221,7 +233,7 @@ test('Bash and Git sharing one ShellRS share one logical session per Agent sessi
 
   // Git's CLI invocations go through the same instance; they add no held
   // processes and do not disturb Bash's handle.
-  await toolFrom(git, 'git_commit').invoke({ message: 'x' }, call('thread-shared'));
+  await runGitProbe(t, git, 'thread-shared');
   const listed = await shell.list('thread-shared');
   assert.deepEqual(listed.map((item) => item.processId), [processId]);
   assert.match(
@@ -231,7 +243,7 @@ test('Bash and Git sharing one ShellRS share one logical session per Agent sessi
   await shell.dispose();
 });
 
-test('Bash and Git on separate ShellRS instances are isolated', { skip: isWindows }, async () => {
+test('Bash and Git on separate ShellRS instances are isolated', { skip: isWindows }, async t => {
   const bashShell = new PosixShellRS();
   const gitShell = new PosixShellRS();
   const bash = createShellToolkit({ shell: bashShell });
@@ -241,7 +253,7 @@ test('Bash and Git on separate ShellRS instances are isolated', { skip: isWindow
   }, call('thread-split')));
   processIdFrom(started);
 
-  assert.match(String(await toolFrom(git, 'git_commit').invoke({ message: 'x' }, call('thread-split'))), /\S/);
+  await runGitProbe(t, git, 'thread-split');
   assert.equal((await bashShell.list('thread-split')).length, 1);
   assert.equal((await gitShell.list('thread-split')).length, 0);
 

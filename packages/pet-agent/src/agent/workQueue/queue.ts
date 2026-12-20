@@ -3,8 +3,13 @@ import { z } from 'zod';
 // Separate field instances keep provider-facing JSON schemas self-contained.
 const text = () => z.string().trim().min(1);
 const id = () => z.string().min(1);
-const fields = () => z.object({ capability: text(), objective: text() }).strict();
-const storedItem = fields().extend({ id: id(), status: z.enum(['pending', 'completed', 'superseded']) });
+export const MAX_OBJECTIVE_CHARS = 120;
+const fields = () => z.object({
+  capability: text().max(200),
+  objective: text().max(MAX_OBJECTIVE_CHARS),
+}).strict();
+export const workItemInputSchema = fields();
+export const storedItem = fields().extend({ id: id(), status: z.enum(['pending', 'completed', 'superseded']) });
 const snapshotSchema = z.object({ idPrefix: text(), items: z.array(storedItem) }).strict();
 
 export const workQueueChangeSchema = z.object({

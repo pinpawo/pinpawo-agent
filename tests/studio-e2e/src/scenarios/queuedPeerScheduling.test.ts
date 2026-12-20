@@ -1,4 +1,4 @@
-import { currentPlanWorkForFixture } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { singleTaskFixture } from './supervisorFixture';
 import { headActionCalls, headFixtureStage, headRouteFixture } from './headFixtureStage';
 import { readChannelEnvelope } from './channelWire';
 import './isolateScenarioConfig';
@@ -47,12 +47,14 @@ async function fixture() {
         const input = JSON.parse(raw) as WireRequest;
         const names = input.tools?.map(t => t.function.name) ?? [];
         let head: HeadInput | undefined;
+        let preview: string | undefined;
         let composition: { message: HeadMessage; evidence: { status: string } } | undefined;
         for (const message of input.messages) {
           if (message.role !== 'user') continue;
           try {
             const value = JSON.parse(text(message.content));
-            if (value.pet?.petId && value.message?.messageId && value.context) head = value;
+            if (typeof value.body === 'string' && Object.keys(value).length === 1) preview = value.body;
+            else if (value.pet?.petId && value.message?.messageId && value.context) head = value;
             else if (value.message?.messageId && value.evidence?.status) composition = value;
           } catch { /* Executor. */ }
         }
@@ -71,6 +73,10 @@ async function fixture() {
           const stage = headFixtureStage(input);
           if (stage === 'dispatch' || !route) heads.push({ petId, messageId: head.message.messageId, action, addressed: head.addressed });
           call = stage === 'relevance' ? headRouteFixture(!!route) : headActionCalls(!!route)[0];
+        } else if (preview !== undefined) {
+          assert.deepEqual(names, []);
+          assert.equal(preview, queuedRequest);
+          content = 'Independent synthetic follow-up.';
         } else if (composition) {
           assert.deepEqual(names, [], 'reply composition cannot expose scheduling or execution tools');
           assert.equal(input.response_format, undefined);
@@ -91,21 +97,12 @@ async function fixture() {
             assert.equal(released, true, 'Queued input cannot replace or enter the still-active subject');
             content = 'RESULT_QUEUED';
           } else {
-            const resultOf = (name: string) => {
-              const ids = new Set(input.messages.flatMap(m => m.tool_calls ?? []).filter(c => c.function.name === name).map(c => c.id));
-              return [...input.messages].reverse().find(m => m.role === 'tool' && !!m.tool_call_id && ids.has(m.tool_call_id));
-            };
             if (names.includes('plan_request')) {
               call = { name: 'plan_request', args: { goal: 'ROUTE_ACTIVE' } };
-            } else if (names.includes('submit_work')) {
-              const item = { capability: 'general', objective: 'ROUTE_ACTIVE' };
-              const submitted = resultOf('submit_work');
-              if (!submitted) call = { name: 'submit_work', args: { source: 'plan', tasks: [item] } };
-              else if (!resultOf('delegate_capability')) {
-                const { plan } = JSON.parse(text(submitted.content));
-                call = { name: 'delegate_capability', args: currentPlanWorkForFixture(plan, 'ROUTE_ACTIVE') };
-              } else if (!resultOf('review_current')) { parentResumes++; call = { name: 'review_current', args: { completed: true, reason: 'Original synthetic subject completed.' } }; }
-              else content = 'RESULT_ACTIVE';
+            } else if (names.includes('update_plan')) {
+              call = singleTaskFixture(input.messages, text, 'ROUTE_ACTIVE', 'ROUTE_ACTIVE');
+              if (call?.args.complete) parentResumes++;
+              if (!call) content = 'RESULT_ACTIVE';
             } else {
               assert.equal(held, false, 'Only one original delegated execution');
               hold = true; content = 'Original subject delivery ROUTE_ACTIVE';

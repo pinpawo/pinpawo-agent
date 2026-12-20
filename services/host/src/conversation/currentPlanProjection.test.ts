@@ -4,14 +4,14 @@ import { AIMessage } from '@langchain/core/messages';
 import { createCapabilityExecutionMessage } from '@pinpawo/pet-agent/testing';
 import { currentPlansEqual, projectCurrentPlan } from './currentPlanProjection';
 
-function execution(workItemId: string, capability: string, lane?: string, source: 'plan' | 'independent' = 'plan') {
+function execution(workItemId: string, capability: string, task = 'Inspect', lane?: string) {
   const metadata = { runId: 'run', lane };
-  const args = { briefing: 'Plan' };
+  const args = { item: workItemId, briefing: 'Plan' };
   return [new AIMessage({ content: '', additional_kwargs: { pinpawo: { ...metadata, source: 'supervisor' } },
     tool_calls: [{ id: `call:${workItemId}`, name: 'delegate_capability', args }] }),
   createCapabilityExecutionMessage({ callId: `call:${workItemId}`, metadata, goal: 'Deliver work',
-    execution: { workItemId, ...(source === 'independent' && { independent: true }), capability, task: 'Work', delegationId: 'delegation', briefing: 'Plan' },
-    result: { status: 'returned', delivery: { id: `delivery:${workItemId}`, task: 'Work', text: 'Delivery',
+    execution: { workItemId, capability, task, delegationId: 'delegation', briefing: 'Plan' },
+    result: { status: 'returned', delivery: { id: `delivery:${workItemId}`, task, text: 'Delivery',
       scope: { lane: `capability:${capability}`, runId: 'run', delegationId: 'delegation' } } } })];
 }
 
@@ -24,7 +24,7 @@ test('projects business progress and derives active execution from Root messages
   assert.deepEqual(plan?.items.map((task) => [task.id, task.status]), [['1', 'completed'], ['2', 'active'], ['3', 'pending']]);
   assert.equal(projectCurrentPlan({ runSupervisorState: { plan: [
     { id: '1', capability: 'general', objective: 'Review delivery', status: 'pending' },
-  ] }, messages: [...execution('1', 'general')] })?.items[0].status, 'active');
+  ] }, messages: [...execution('1', 'general', 'Review delivery')] })?.items[0].status, 'active');
 });
 
 test('completed A and pending B survive the gap and remain displayable from the saved snapshot', () => {
@@ -55,7 +55,7 @@ test('excludes superseded and malformed tasks and ignores private execution mess
     { id: 'new', capability: 'writer', objective: 'New task', status: 'pending' },
     { id: 'invalid', task: 'Missing capability', status: 'pending' },
     { id: 'unknown', capability: 'general', objective: 'Bad status', status: 'finished' },
-  ] }, messages: [null, { content: 'This is not a plan.' }, ...execution('new', 'writer', 'supervisor'), ...execution('new', 'general')] });
+  ] }, messages: [null, { content: 'This is not a plan.' }, ...execution('new', 'writer', 'New task', 'supervisor'), ...execution('new', 'general', 'New task')] });
   assert.deepEqual(plan?.items, [{ id: 'new', capability: 'writer', task: 'New task', status: 'pending' }]);
 });
 
@@ -66,7 +66,7 @@ test('compares plans structurally to avoid duplicate transport events', () => {
 });
 
 test('native pending handoff marks only its matching plan item active, including interrupted execution', () => {
-  const identity = { runId: 'run', toolCallId: 'call:a', goal: 'Deliver work', origin: { source: 'plan' } };
+  const identity = { runId: 'run', toolCallId: 'call:a', goal: 'Deliver work' };
   const item = { id: 'a', capability: 'general', objective: 'Inspect' };
   const runPendingDelegation = { ...identity, item, briefing: 'Plan' };
   const state = { runId: 'run', runPendingDelegation, runSupervisorState: { plan: [
@@ -80,14 +80,15 @@ test('native pending handoff marks only its matching plan item active, including
     { ...state, runPendingDelegation: { ...runPendingDelegation, toolCallId: 'other' } },
     { ...state, runPendingDelegation: { ...runPendingDelegation, item: { ...item, id: 'other-item' } } },
   ]) assert.deepEqual(projectCurrentPlan(mismatched)?.items.map(item => item.status), ['pending', 'pending']);
-  const independent = execution('a', 'general', undefined, 'independent');
-  for (const messages of [[independent[0]], independent]) {
-    assert.deepEqual(projectCurrentPlan({ ...state, messages, runPendingDelegation: {
-      ...runPendingDelegation, origin: { source: 'independent' },
-    } })?.items.map(item => item.status), ['pending', 'pending']);
+  const edited = { ...state, runSupervisorState: { plan: [
+    { ...item, status: 'pending', objective: 'Replacement work' },
+  ] } };
+  // Editing an objective preserves its ID. A handoff or result for the old task
+  // must not make that replacement look as though it already ran.
+  for (const messages of [state.messages, execution('a', 'general')]) {
+    assert.equal(projectCurrentPlan({ ...edited, messages })?.items[0]?.status, 'pending');
   }
-
   const untrusted = new AIMessage({ content: '', additional_kwargs: { pinpawo: { runId: 'run' } },
-    tool_calls: [{ id: 'call:a', name: 'delegate_capability', args: { briefing: 'Plan' } }] });
+    tool_calls: [{ id: 'call:a', name: 'delegate_capability', args: { item: 'a', briefing: 'Plan' } }] });
   assert.deepEqual(projectCurrentPlan({ ...state, messages: [untrusted] })?.items.map(item => item.status), ['pending', 'pending']);
 });

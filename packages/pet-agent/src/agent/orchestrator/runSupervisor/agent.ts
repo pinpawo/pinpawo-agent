@@ -1,9 +1,5 @@
-import { isDeepStrictEqual } from 'node:util';
 import { createSupervisorControlValidationMiddleware } from './controlMiddleware';
-import { createReviewCurrentTool } from './tools/reviewCurrentTool';
-import { createDelegateCapabilityTool } from './tools/delegateCapabilityTool';
-import { createSubmitWorkTool } from './tools/submitWorkTool';
-import { createAdjustPlanTool } from './tools/adjustPlanTool';
+import { createSupervisorWorkTools } from './tools/delegateCapabilityTool';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { GraphRecursionError } from '@langchain/langgraph';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
@@ -21,9 +17,7 @@ import { createSupervisorCapabilityDetailsTool } from './tools/detailsTool';
 import { createCapabilityRoutingManifest } from './routingManifest';
 import { supervisorWorkMessages } from './workMessages';
 import { selectSupervisorMessages } from '../messageViews';
-import { supervisorControlContext } from './input';
-import { buildWorkProgress, hasPlanConfirmation, renderCurrentWorkItem, renderWorkProgress, supervisorPlanReceipt } from './workProgress';
-import { currentSupervisorTask, supervisorAgentStateSchema } from './state';
+import { createSupervisorQueue, supervisorSnapshot } from './state';
 
 /**
  * Graph steps, roughly 20 model turns. A healthy invocation uses 2-6 turns; this
@@ -44,7 +38,6 @@ export function createRunSupervisorAgent(params: {
       signal?.throwIfAborted();
 
       // Project Root history and read-only facts for this invocation.
-      const context = supervisorControlContext(input);
       const documents = createSupervisorDocumentReader(input.catalog, params.maxDocumentReadBytes);
       const routing = createCapabilityRoutingManifest({
         catalog: input.catalog,
@@ -62,50 +55,30 @@ export function createRunSupervisorAgent(params: {
         id: `supervisor-context:${input.runId}`,
         content: buildRunSupervisorContextInput(input, disclosedDocuments, routing),
       });
-      // Saved plans stay read-only until Entry adopts them for this run.
-      const initialPlan = input.work === 'plan' && (input.state.runId === null || input.state.runId === input.runId)
-        ? input.state : null;
-      const progress = buildWorkProgress({
-        plan: initialPlan, messages: selected, runId: input.runId,
-      });
+      const queue = createSupervisorQueue(input.state, input.runId);
       const agentMessages = [...selected.slice(0, at), runContext, ...selected.slice(at)];
-      const progressId = `supervisor-progress:${input.runId}:${input.inputId}`;
-      if (progress) agentMessages.push(new HumanMessage({
-        id: progressId,
-        content: renderWorkProgress(progress),
-      }));
-      let firstModelRequest = true;
+      const workTools = createSupervisorWorkTools(input, queue, agentMessages.length);
       const agent = createAgent({
         name: 'runSupervisor',
         model: params.model,
         tools: [
           createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames }),
-          createSubmitWorkTool(context),
-          createReviewCurrentTool(context),
-          createAdjustPlanTool(context),
-          createDelegateCapabilityTool(input, agentMessages.length),
+          ...Object.values(workTools),
         ],
         systemPrompt: buildRunSupervisorAgentSystemPrompt(),
         middleware: [
-          createSupervisorControlValidationMiddleware(),
+          createSupervisorControlValidationMiddleware(input, queue, agentMessages.length),
           systemPromptMiddleware,
           createToolProtocolMiddleware({ uniqueInHistory: true, reservedToolCallIds }),
           createMiddleware({
             name: 'SupervisorWorkProgress',
-            stateSchema: supervisorAgentStateSchema,
-            wrapModelCall: (request, handler) => {
-              let messages = request.messages;
-              if (progress && !firstModelRequest) {
-                // Later requests use fresh plan receipts or a compact current-item reminder.
-                const { runSupervisorState: plan, independentWork } = request.state;
-                messages = messages.filter(message => message.id !== progressId);
-                const current = !independentWork && plan?.runId === input.runId && !hasPlanConfirmation(messages, plan)
-                  ? currentSupervisorTask(plan) : null;
-                if (current) messages.push(new HumanMessage({ id: progressId, content: renderCurrentWorkItem(current) }));
-              }
-              firstModelRequest = false;
-              return handler({ ...request, messages: messages.map(supervisorPlanReceipt) });
-            },
+            // A fresh view on every call, never written to the main conversation.
+            wrapModelCall: (request, handler) => handler({ ...request,
+              messages: [...request.messages, new HumanMessage({
+                id: `supervisor-progress:${input.inputId}`,
+                content: 'Active work: ' + JSON.stringify({ items: queue.list() }),
+              })],
+            }),
           }),
         ],
       });
@@ -117,8 +90,6 @@ export function createRunSupervisorAgent(params: {
       try {
         result = await agent.invoke({
           messages: agentMessages,
-          independentWork: null,
-          runSupervisorState: initialPlan,
           disclosedCapabilityNames: [...input.capabilityDisclosure.disclosedCapabilityNames],
         }, {
           ...runnableConfig,
@@ -140,17 +111,12 @@ export function createRunSupervisorAgent(params: {
         });
       } catch (error) {
         if (!(error instanceof GraphRecursionError) || !ownsRecursionLimit) throw error;
-        // A runtime stop, like the Root iteration limit: keep the facts this
-        // invocation started from and hand the user a deterministic notice.
+        // Retain successful queue edits even when this tool loop exhausts its budget.
         result = {
-          runSupervisorState: initialPlan,
-          independentWork: null,
           disclosedCapabilityNames: [],
           messages: [...agentMessages, new AIMessage({
             id: `supervisor-step-limit:${input.runId}:${input.inputId}`,
-            content: input.work === 'once'
-              ? '本轮独立任务达到决策步数上限，已结束。'
-              : RUN_SUPERVISOR_STEP_LIMIT_NOTICE,
+            content: RUN_SUPERVISOR_STEP_LIMIT_NOTICE,
           })],
         };
       }
@@ -159,19 +125,13 @@ export function createRunSupervisorAgent(params: {
       // never persist temporary context or retag canonical main messages.
       const work = result.messages.slice(agentMessages.length);
       const capabilityDisclosure = mergeCapabilityDisclosure(input.capabilityDisclosure, result.disclosedCapabilityNames ?? []);
-      const records = supervisorWorkMessages(context, work);
+      const records = supervisorWorkMessages(input.runId, work);
       const last = records.at(-1);
       if (AIMessage.isInstance(last) && !last.tool_calls?.length && last.text.trim()) {
         // Publish the final message itself; private tool-loop work stays in its lane.
         delete getAgentMessageMetadata(last).lane;
         stampAgentMessageCreatedAt(last);
-        const reply = { capabilityDisclosure, messages: records };
-        const plan = result.runSupervisorState;
-        // An independent clarification can leave a previously saved plan untouched.
-        if (plan && (!result.independentWork || !isDeepStrictEqual(plan, initialPlan))) {
-          return { ...reply, work: 'plan', runSupervisorState: plan };
-        }
-        return { ...reply, work: 'once' };
+        return { capabilityDisclosure, messages: records, runSupervisorState: supervisorSnapshot(input, queue) };
       }
       throw new Error('Supervisor must reply or explicitly request execution.');
     },

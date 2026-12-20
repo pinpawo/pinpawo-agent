@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import type { RunnableConfig } from '@langchain/core/runnables';
 import { MemorySaver } from '@langchain/langgraph';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
@@ -12,9 +13,9 @@ import { SUBAGENT_BUDGET_HANDOFF_EVENT } from '../../../subagent/createSubagent'
 import { getAgentMessageDelegationScope } from '../../messages';
 import { readCapabilityExecutionRecord, readCapabilityExecutions } from '../executionMessages';
 import { compileAgentRegistry } from '../registry';
-import { createOrchestratorGraph } from '../runtime/graph';
+import { createOrchestratorGraph, type OrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput } from '../state';
-import { workItemId } from './controlContext';
+import { visibleItems } from './testing';
 
 function call(name: string, args: Record<string, unknown>, id: string) {
   return new AIMessage({ content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
@@ -30,6 +31,9 @@ class ScriptedModel extends BaseChatModel {
     this.inputs.push(messages);
     const message = this.responses[this.index++];
     if (!message) throw new Error('Unexpected Supervisor invocation');
+    const control = message.tool_calls?.[0];
+    if (control?.name === 'delegate_capability') control.args.item = visibleItems(messages)[0].id;
+    if (control?.name === 'update_plan' && control.args.complete) control.args.complete = [visibleItems(messages)[0].id];
     return { generations: [{ message, text: message.text }] };
   }
 }
@@ -76,6 +80,18 @@ function noticePhases(messages: BaseMessage[]) {
   return phases;
 }
 
+async function streamHandoffEvents(graph: OrchestratorGraph, options: RunnableConfig) {
+  const stream = await graph.stream(null, {
+    ...options, streamMode: 'custom', subgraphs: true, interruptBefore: ['runSupervisor'],
+  });
+  const events = [];
+  for await (const [, payload] of stream) {
+    const event = payload as { name: string; data: { reason: string; phase: string } };
+    if (event.name === SUBAGENT_BUDGET_HANDOFF_EVENT) events.push(event.data);
+  }
+  return events;
+}
+
 test('budget handoff returns partial work and permits a fresh delegation of the same pending plan item', async () => {
   let probes = 0;
   const toolkit = defineToolkit({
@@ -91,15 +107,13 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
   const task = { capability: 'general', objective: 'Inspect the repository.' };
   const goal = 'Verify the repository evidence.';
   const input = buildOrchestratorRunInput([new HumanMessage(task.objective)]);
-  const item = { ...task, id: workItemId(input.runId, 'plan') };
   const first = { briefing: 'Inspect the repository.' };
   const second = { briefing: 'Finish verification.' };
   const supervisor = new ScriptedModel([
-    call('submit_work', { source: 'plan', tasks: [task] }, 'plan'),
+    call('update_plan', { add: [task] }, 'plan'),
     call('delegate_capability', first, 'first'),
-    call('review_current', { completed: false, reason: 'Verification remains.' }, 'retry'),
     call('delegate_capability', second, 'second'),
-    call('review_current', { completed: true, reason: 'Verified.' }, 'accept'),
+    call('update_plan', { complete: [0] }, 'accept'),
     new AIMessage('Done.'),
   ]);
   const executor = new BudgetExecutor({});
@@ -113,15 +127,11 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
     ...options, interruptBefore: ['capability'],
   });
   const before = await graph.getState(options);
+  const item = { ...task, id: before.values.runSupervisorState.plan[0].id };
   assert.deepEqual(before.values.runPendingDelegation, {
-    runId: input.runId, toolCallId: 'first', item, briefing: first.briefing, goal, origin: { source: 'plan' },
+    runId: input.runId, toolCallId: 'first', item, briefing: first.briefing, goal,
   });
-  const run = await graph.streamEvents(null, { ...options, version: 'v3', interruptBefore: ['runSupervisor'] });
-  const events: Array<{ name?: unknown; data?: unknown }> = [];
-  for await (const event of run) {
-    if (event.method === 'custom') events.push(event.params.data as { name?: unknown; data?: unknown });
-  }
-  await run.output;
+  const handoffEvents = await streamHandoffEvents(graph, options);
   const partial = await graph.getState(options);
   assert.equal(partial.values.runPendingDelegation, null);
   assert.equal(partial.values.runSupervisorState.plan[0].status, 'pending');
@@ -140,7 +150,6 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
   assert.deepEqual(noticePhases(executor.inputs[90]), ['prepare']);
   assert.deepEqual(noticePhases(executor.inputs[98]), ['prepare']);
   assert.deepEqual(noticePhases(executor.inputs[99]), ['prepare', 'finalize']);
-  const handoffEvents = events.filter(event => event.name === SUBAGENT_BUDGET_HANDOFF_EVENT).map(event => event.data);
   assert.equal(handoffEvents.length, 2);
   assert.deepEqual(handoffEvents[0], { iteration: 91, maxIterations: 100, remainingModelCalls: 10, phase: 'prepare', reason: 'model_calls' });
   assert.deepEqual(handoffEvents.at(-1), { iteration: 100, maxIterations: 100, remainingModelCalls: 1, phase: 'finalize', reason: 'model_calls' });
@@ -162,7 +171,7 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
   assert.deepEqual(executions.map(({ result }) => result.status), ['returned', 'returned']);
   assert.equal(executions[0].execution.workItemId, output.runSupervisorState.plan[0].id);
   assert.equal(executions[1].execution.workItemId, executions[0].execution.workItemId);
-  assert.deepEqual(executions.map(({ call }) => [call.id, call.args]), [['first', first], ['second', second]]);
+  assert.deepEqual(executions.map(({ call }) => [call.id, call.args]), [['first', { ...first, item: item.id }], ['second', { ...second, item: item.id }]]);
   assert.notEqual(executions[0].execution.delegationId, executions[1].execution.delegationId);
   assert.equal(output.runSupervisorState.plan[0].status, 'completed');
   assert.equal(executor.inputs.length, 101);
@@ -229,11 +238,10 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
     : mode === 'retained-history' ? [createContextCompactionMessage('Durable facts from a prior round.', 30)] : [];
   const input = buildOrchestratorRunInput([...history, new HumanMessage(task.objective)]);
   const supervisor = new ScriptedModel([
-    call('submit_work', { source: 'plan', tasks: [task] }, 'context-plan'),
+    call('update_plan', { add: [task] }, 'context-plan'),
     call('delegate_capability', { briefing: 'Inspect the repository.' }, 'context-first'),
-    call('review_current', { completed: false, reason: 'Verification remains.' }, 'context-retry'),
     call('delegate_capability', { briefing: 'Reuse the inspection and finish verification.' }, 'context-second'),
-    call('review_current', { completed: true, reason: 'Verified.' }, 'context-accept'),
+    call('update_plan', { complete: [0] }, 'context-accept'),
     new AIMessage('Done.'),
   ]);
   const executor = new ContextBudgetExecutor(useSmallerWindowOnRetry ? 77_000 : 11_000);
@@ -258,12 +266,7 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
     ...options, interruptBefore: ['capability'],
   });
   const before = await graph.getState(options);
-  const run = await graph.streamEvents(null, { ...options, version: 'v3', interruptBefore: ['runSupervisor'] });
-  const events: Array<{ name?: unknown; data?: unknown }> = [];
-  for await (const event of run) {
-    if (event.method === 'custom') events.push(event.params.data as { name?: unknown; data?: unknown });
-  }
-  await run.output;
+  const handoffEvents = await streamHandoffEvents(graph, options);
   const partial = await graph.getState(options);
   const firstResult = readCapabilityExecutions(partial.values.messages);
   assert.equal(partial.values.runSupervisorState.plan[0].status, 'pending');
@@ -287,8 +290,6 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   assert.equal(noticeData.phase, 'finalize');
   assert.equal(noticeData.reason, 'context_window');
   assert.equal(noticeData.iteration, 2);
-  const handoffEvents = events.filter(event => event.name === SUBAGENT_BUDGET_HANDOFF_EVENT)
-    .map(event => event.data as { reason: string; phase: string });
   assert.equal(handoffEvents.length, 1);
   assert.equal(handoffEvents[0].reason, 'context_window');
   assert.equal(handoffEvents[0].phase, 'finalize');
@@ -350,7 +351,7 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   assert.ok(executor.inputs.flat().every(message => message.additional_kwargs.lc_source !== 'summarization'));
 }
 
-test('context handoff uses Supervisor review and a fresh delegation for the same pending plan item',
+test('context handoff uses a fresh delegation for the same pending plan item',
   () => verifyContextHandoff('disabled'));
 test('Supervisor reuses main compaction after a context-heavy handoff',
   () => verifyContextHandoff('fresh-history'));

@@ -22,7 +22,7 @@ export function createSupervisorEvalProbe({ model, registry }: { model: BaseChat
       runUserRequest: input.userRequest, runSupervisorState: input.state, runCapabilityDisclosure: input.capabilityDisclosure,
     }, 'delegationBoundary');
     const root = await graph.invoke(null, { ...config, interruptBefore: ['capability'] });
-    // Expose the final Plan snapshot for comparing state, including when independent work preserved it.
+    // Expose the final checklist and the selected item, if any.
     return { runSupervisorState: root.runSupervisorState, runPendingDelegation: root.runPendingDelegation,
       messages: root.messages.slice(input.messages.length) };
   } };

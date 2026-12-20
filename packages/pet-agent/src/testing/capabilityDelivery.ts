@@ -35,7 +35,8 @@ export function withDeliveryCalls(messages: BaseMessage[]): BaseMessage[] {
     if (!ToolMessage.isInstance(message) || message.name !== 'delegate_capability' || ids.has(message.tool_call_id)) return [message];
     const record = message.artifact == null ? null : readCapabilityExecutionRecord(message);
     const briefing = record?.kind === 'executed' ? record.execution.briefing : 'Fixture plan';
-    const args = briefing ? { briefing } : {};
+    const item = record?.kind === 'executed' ? record.execution.workItemId : record?.workItemId ?? message.tool_call_id;
+    const args = { item, ...(briefing && { briefing }) };
     const request = setAgentMessageMetadata(new AIMessage({ id: `request:${message.id ?? message.tool_call_id}`, content: '',
       tool_calls: [{ id: message.tool_call_id, name: message.name, args }],
     }), { ...getAgentMessageMetadata(message), source: 'supervisor' });

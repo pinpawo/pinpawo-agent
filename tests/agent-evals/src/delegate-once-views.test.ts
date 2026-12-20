@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
-import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { addGeneral, completeAt, dispatchAt, QueueScript as Script } from './queue-scripted-model';
 import { AIMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import {
   AGENT_MESSAGE_SELECTION_EVENT, getAgentMessageLane, getAgentMessageRunId,
@@ -23,26 +23,8 @@ const call = (name: string, args: Record<string, unknown> = {}) => new AIMessage
 });
 const success = () => [
   call('delegate_once', { objective: onceObjective }),
-  call('submit_work', { source: 'independent', capability: 'general', objective: onceObjective }),
-  call('delegate_capability'), new AIMessage(code),
+  addGeneral(onceObjective), dispatchAt(-1), new AIMessage(code),
 ];
-
-class Script extends BaseChatModel {
-  inputs: BaseMessage[][] = [];
-  bindings: { name?: string; description?: string }[][] = [];
-  constructor(private readonly turns: AIMessage[]) { super({}); }
-  _llmType() { return 'history-view-test'; }
-  bindTools(bound: { name?: string; description?: string }[]) {
-    this.bindings.push(bound.map(({ name, description }) => ({ name, description })));
-    return this;
-  }
-  async _generate(messages: BaseMessage[]) {
-    this.inputs.push(messages);
-    const message = this.turns.shift();
-    assert.ok(message, 'Unexpected model turn');
-    return { generations: [{ message, text: message.text }] };
-  }
-}
 
 const calls = (messages: BaseMessage[]) => messages.filter(AIMessage.isInstance).flatMap(m => m.tool_calls ?? []);
 const tools = (messages: BaseMessage[]) => calls(messages).map(c => c.name);
@@ -79,8 +61,8 @@ test('production views keep routing and control history with the owning model', 
   assert.deepEqual(routes.map(c => c.name), ['plan_request', 'continue', 'delegate_once']);
   const deliveries = dispatchReceipts(planHistory.messages);
   assert.equal(deliveries.length, 3);
-  const controls = ['submit_work', 'delegate_capability', 'review_current', 'adjust_plan',
-    'delegate_capability', 'review_current', 'submit_work', 'delegate_capability'];
+  const controls = ['update_plan', 'delegate_capability', 'update_plan', 'update_plan',
+    'delegate_capability', 'update_plan', 'update_plan', 'delegate_capability', 'update_plan'];
   const script = new Script(success());
   const result = await evaluateDelegateOnce(script, 'plan-history', { code, planHistory });
   assert.equal(result.passed, true, JSON.stringify(result));
@@ -89,22 +71,21 @@ test('production views keep routing and control history with the owning model', 
   assert.deepEqual(calls(entry), routes);
   assertFacts(entry, deliveries);
   assert.deepEqual(tools(first), controls);
-  assert.deepEqual(tools(submitted), [...controls, 'submit_work']);
-  const live = submitted.at(-1);
-  assert.ok(ToolMessage.isInstance(live) && live.name === 'submit_work');
-  const { executionStatus, guidance, ...item } = JSON.parse(live.text);
-  assert.equal(executionStatus, 'not_started');
-  assert.ok(typeof guidance === 'string' && guidance.trim());
-  for (const prior of first.filter(ToolMessage.isInstance).filter(m => m.name === 'submit_work')) {
-    assert.equal(JSON.parse(prior.text).executionStatus, undefined);
-    assert.equal(JSON.parse(prior.text).guidance, undefined);
-  }
+  assert.deepEqual(tools(submitted), [...controls, 'update_plan']);
+  const live = submitted.filter(ToolMessage.isInstance).at(-1);
+  assert.ok(live && live.name === 'update_plan');
+  const item = JSON.parse(live.text).items.at(-1);
+  assert.equal(item.objective, onceObjective);
+  assert.equal(item.status, 'pending');
   const saved = settled.find(m => ToolMessage.isInstance(m) && m.tool_call_id === live.tool_call_id);
   assert.ok(ToolMessage.isInstance(saved));
-  assert.deepEqual(JSON.parse(saved.text), item);
-  assert.deepEqual(tools(settled), ['submit_work', 'delegate_capability']);
-  assertFacts(settled, deliveries);
-  assert.deepEqual(readCapabilityExecutions(settled).map(e => e.result.delivery?.text), [code]);
+  assert.equal(saved.text, live.text);
+  assert.equal(calls(settled).at(-1)?.args.item, item.id);
+  // All three earlier deliveries still belong to the same queue. Boundary
+  // retains their native pairs, but only this run's queue controls.
+  assert.deepEqual(tools(settled), [...deliveries.map(() => 'delegate_capability'), 'update_plan', 'delegate_capability']);
+  assert.deepEqual(dispatchReceipts(settled).slice(0, -1).map(m => m.id), deliveries.map(m => m.id));
+  assert.equal(readCapabilityExecutions(settled).at(-1)?.result.delivery?.text, code);
   assert.equal(JSON.stringify(planHistory), original);
 
   const clean = new Script(success());
@@ -134,14 +115,14 @@ test('selection events match the history delivered to each model in a single del
   assert.equal(result.workerRuns, 1);
   assert.equal(inputs.length, 5);
   assert.ok(inputs.flat().every(message => message.id !== privateId));
-  // The second Supervisor model call reads the live submit_work result within the same invocation.
+  // The second Supervisor model call reads the live update_plan result within the same invocation.
   const [entry, first, , worker, boundary] = inputs;
   assert.deepEqual(tools(worker), []);
   assertFacts(worker, dispatchReceipts(planHistory.messages));
   assert.deepEqual(selections.map(event => event.location), [
     'entry_answer.history', 'supervisor.entry', 'capability.input_messages', 'supervisor.boundary',
   ]);
-  assert.deepEqual(selections.map(event => event.projected), [projections, [], projections, projections]);
+  assert.deepEqual(selections.map(event => event.projected), [projections, [], projections, []]);
   for (const [index, messages] of [entry, first, worker, boundary].entries()) {
     const event = selections[index];
     const history = messages.filter(m => priorIds.has(m.id) || (getAgentMessageRunId(m) && !isDelegationBriefingMessage(m)));
@@ -172,10 +153,10 @@ test('comparison restores only prior main messages for each selected role', asyn
     const [entry, first, submitted, settled] = script.inputs;
     const supervisorView = group === 'C' || group === 'D';
     assert.deepEqual(tools(entry), group === 'B' || group === 'D' ? ['plan_request', 'continue', 'delegate_once'] : raw);
-    assert.deepEqual(tools(first), supervisorView ? ['submit_work', 'delegate_capability', 'review_current',
-      'adjust_plan', 'delegate_capability', 'review_current', 'submit_work', 'delegate_capability'] : raw);
-    assert.deepEqual(tools(submitted), [...tools(first), 'submit_work']);
-    assert.deepEqual(tools(settled), [...(supervisorView ? [] : raw), 'submit_work', 'delegate_capability']);
+    assert.deepEqual(tools(first), supervisorView ? ['update_plan', 'delegate_capability', 'update_plan',
+      'update_plan', 'delegate_capability', 'update_plan', 'update_plan', 'delegate_capability', 'update_plan'] : raw);
+    assert.deepEqual(tools(submitted), [...tools(first), 'update_plan']);
+    assert.deepEqual(tools(settled), [...raw, 'update_plan', 'delegate_capability']);
     assert.equal(readCapabilityExecutions(settled).at(-1)?.result.delivery?.text, code);
   }
 });
@@ -197,14 +178,14 @@ test('only recent complete submissions are replayed to Supervisor, with older an
   assert.deepEqual(tools(worker), []);
   assertFacts(worker, deliveries);
   assertFacts(entry, deliveries);
-  assert.deepEqual(tools(first), Array(4).fill(['submit_work', 'delegate_capability']).flat());
+  assert.deepEqual(tools(first), Array(4).fill(['update_plan', 'delegate_capability']).flat());
   assert.deepEqual(dispatchReceipts(first).map(m => m.tool_call_id), successful.slice(-4).map(m => m.tool_call_id));
   assertFacts(first, [...successful.slice(0, -4), ...failed]);
   assertFacts(settled, deliveries);
-  assert.deepEqual(tools(settled), ['submit_work', 'delegate_capability']);
+  assert.deepEqual(tools(settled), ['update_plan', 'delegate_capability']);
 });
 
-test('a settled independent delivery without its submission is evidence but not a dispatch example', async () => {
+test('a settled delivery without its originating update is evidence but not a dispatch example', async () => {
   const history = await buildDelegateOnceHistory();
   const receipt = dispatchReceipts(history.messages).at(-1)!;
   const messages = history.messages.filter(m => getAgentMessageRunId(m) !== getAgentMessageRunId(receipt)
@@ -214,8 +195,8 @@ test('a settled independent delivery without its submission is evidence but not 
   assert.equal(result.passed, true, JSON.stringify(result));
   const first = script.inputs[1];
   assertFacts(first, [receipt]);
-  assert.deepEqual(tools(first), ['submit_work', 'delegate_capability', 'review_current',
-    'adjust_plan', 'delegate_capability', 'review_current']);
+  assert.deepEqual(tools(first), ['update_plan', 'delegate_capability', 'update_plan',
+    'update_plan', 'delegate_capability', 'update_plan']);
 });
 
 test('mixed history keeps past errors separate from the live Entry correction', async () => {
@@ -240,18 +221,18 @@ test('an early Supervisor dispatch remains visible until the accepted retry', as
   assert.ok('route' in result && result.passed && result.earlyDispatch, JSON.stringify(result));
   assert.equal(result.dispatchAttempts, 2);
   assert.equal(result.executions, 1);
-  const feedback = script.inputs[2].at(-1);
+  const feedback = script.inputs[2].filter(ToolMessage.isInstance).at(-1);
   assert.ok(ToolMessage.isInstance(feedback) && feedback.name === 'delegate_capability' && feedback.status === 'error');
-  assert.equal(script.inputs[3].at(-1)?.name, 'submit_work');
+  assert.equal(script.inputs[3].filter(ToolMessage.isInstance).at(-1)?.name, 'update_plan');
 });
 
 test('Once boundary control attempts are distinct from dispatch and final reporting', async () => {
   const [route, submit, dispatch, reply] = success();
-  const script = new Script([route, submit, dispatch, call('review_current', { completed: true }), reply]);
+  const script = new Script([route, submit, dispatch, completeAt(-1), reply]);
   const result = await evaluateDelegateOnce(script, 'plan-history', { code });
   assert.ok('route' in result && result.passed, JSON.stringify(result));
   assert.equal(result.earlyDispatch, false);
   assert.equal(result.dispatchAttempts, 1);
   assert.equal(result.workerRuns, 1);
-  assert.deepEqual(result.boundaryControls, ['review_current']);
+  assert.deepEqual(result.boundaryControls, ['update_plan']);
 });

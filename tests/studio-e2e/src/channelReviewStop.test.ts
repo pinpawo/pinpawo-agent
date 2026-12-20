@@ -57,8 +57,8 @@ for (const outcome of ['interrupted', 'failed'] as const) {
       toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
       checkpointer: new FileSaver(runtimeConfig.checkpointPath), sessionStatePath: runtimeConfig.tuiSessionPath,
       graphService: {
-        readThreadState: async () => ({ messages: [], pendingInterrupt: waiting ? pending : null, acceptsResume: waiting, currentPlan: null }),
-        settleAbortedRun: async () => {
+        readThreadState: async () => ({ messages: [], pendingInterrupt: waiting ? pending : null, currentPlan: null }),
+        endRun: async () => {
           confirmAbort();
           await settlement;
           if (outcome === 'failed') throw new Error('Synthetic settlement failure');
@@ -181,7 +181,7 @@ for (const decision of ['approve', 'approve twice', 'reject', 'cancel', 'disconn
       }) }, checkpoint: checkpointer,
       runSupervisorRunner: withScriptedDelegation({ invoke: async (input) => {
         supervisorCalls++;
-        if (supervisorCalls === 1) return { name: 'submit_work', args: { source: 'plan', tasks: [
+        if (supervisorCalls === 1) return { name: 'update_plan', delegate: 0, args: { add: [
           { capability: 'general', objective: 'Inspect.' }, { capability: 'general', objective: 'Report.' },
         ] } };
         assert.deepEqual(input.state.plan.map(item => item.objective), ['Inspect.', 'Report.']);
@@ -196,7 +196,14 @@ for (const decision of ['approve', 'approve twice', 'reject', 'cancel', 'disconn
       async readThreadState(setup: AgentChannelSetup) {
         const snapshot = await graph.getState(config(setup));
         return { messages: snapshot.values.messages ?? [], pendingInterrupt: readPendingInterrupt(snapshot),
-          acceptsResume: snapshot.next.length > 0, currentPlan: null };
+          currentPlan: null };
+      },
+      async endRun(setup: AgentChannelSetup) {
+        await graph.endRun(config(setup));
+        return null;
+      },
+      async settleAbortedRun(setup: AgentChannelSetup) {
+        return readPendingInterrupt(await graph.getState(config(setup)));
       },
       async stream(setup: AgentChannelSetup, resume?: InterruptResume) {
         const input = resume ? undefined : buildOrchestratorRunInput(setup.input.messages);
@@ -408,12 +415,14 @@ for (const decision of ['approve', 'approve twice', 'reject', 'cancel', 'disconn
           value: { action: 'cancel' },
         });
       }
-      await waitFor(async () => (await outputs(id)).length === 4 && host.resident.dispatch.getQueueSnapshot().queuedDispatches === 0);
+      const cancelled = decision === 'cancel';
+      await waitFor(async () => (await outputs(id)).length === (cancelled ? 3 : 4)
+        && host.resident.dispatch.getQueueSnapshot().queuedDispatches === 0);
       assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes], repeated ? [4, 4, 2, 1] : decision === 'approve' ? [4, 4, 1, 1] : [4, 3, 0, 0]);
       assert.equal((await channel.service.getSession(id, 'one'))?.sessionId, binding.sessionId);
       // The review answer reports through its own lifecycle before queued work runs.
-      const replyOf = (externalRef?: string) => events.find(event => event.type === 'dispatch.message' && event.payload.message.messageId === externalRef)?.payload;
-      const answer = replyOf((await outputs(id))[1]!.externalRef);
+      const answerEvents = events.filter(event => event.payload?.resumesInvocationId === parentId);
+      const answer = answerEvents.find(event => event.type === (cancelled ? 'dispatch.interrupted' : 'dispatch.message'))?.payload;
       assert.ok(answer?.invocationId && answer.invocationId !== waiting!.invocationId);
       assert.equal(answer.resumesInvocationId, parentId);
       assert.notEqual(answer.invocationId, parentId);
@@ -426,14 +435,21 @@ for (const decision of ['approve', 'approve twice', 'reject', 'cancel', 'disconn
           ['again', answer.invocationId, parentId, binding.sessionId, target.scope],
         ]);
       }
-      assert.equal((await outputs(id)).filter(message => message.externalRef === answer.message.messageId).length, 1);
+      const published = await outputs(id);
+      if (cancelled) {
+        assert.deepEqual(resumed, []);
+        assert.deepEqual(answerEvents.map(event => event.type), ['dispatch.running', 'dispatch.interrupted']);
+      } else {
+        assert.equal(published[1]!.externalRef, answer.message.messageId);
+        assert.equal(published.filter(message => message.externalRef === answer.message.messageId).length, 1);
+        assert.ok(events.some(event => event.type === 'dispatch.completed' && event.payload.invocationId === answer.invocationId));
+      }
       assert.equal(answer.sessionId, binding.sessionId);
-      assert.ok(events.some(event => event.type === 'dispatch.completed' && event.payload.invocationId === answer.invocationId));
       const completedAnswer = host.resident.dispatch.readExecution(target).recent.find(item => item.dispatchId === answer.invocationId);
       assert.equal(completedAnswer?.sourceMessageId, waiting.messageId);
       assert.equal(completedAnswer?.origin, undefined);
-      assert.ok((await outputs(id))[2]!.body.includes('Continue with different constraints.'));
-      assert.ok((await outputs(id))[3]!.body.includes('Use staging.'));
+      assert.ok(published.at(-2)!.body.includes('Continue with different constraints.'));
+      assert.ok(published.at(-1)!.body.includes('Use staging.'));
       const completed = await host.interaction.snapshot();
       if (completed.type !== 'session.snapshot.result') throw Error('snapshot');
       assert.equal(completed.snapshot.session.sessionId, activeSessionId);

@@ -79,10 +79,8 @@ export async function evaluateEntryPublication(
       reply: AIMessage.isInstance(reply) && !reply.tool_calls?.length ? reply.text : '',
       work: readCapabilityExecutions(out.messages)
         .filter(({ metadata }) => metadata.runId === out.runId)
-        .map(({ execution, source, result }) => ({ id: execution.workItemId, source, status: result.status })),
+        .map(({ execution, result }) => ({ id: execution.workItemId, status: result.status })),
       attempts: trace.attempts.map(({ name }) => name),
-      reviews: trace.attempts.filter(attempt => attempt.name === 'review_current').map(attempt =>
-        (attempt.args as { completed?: unknown } | undefined)?.completed),
       plan: out.runSupervisorState?.plan.map(({ id, status }) => ({ id, status })) ?? [],
       leakedPrivateRef: privateDraft && JSON.stringify(out.messages).includes(draftReference),
     };

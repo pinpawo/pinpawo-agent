@@ -1,3 +1,4 @@
+import { visibleItems } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
@@ -104,8 +105,10 @@ test('lifecycle runner grades final public output and actual Worker operations t
   const answer = 'I checked the configuration. Please provide the staging URL and read-only access.';
   const subjectModel = new ScriptedModel([
     toolCall('plan_request', { goal: objective }, 'entry'),
-    toolCall('submit_work', { source: 'plan', tasks: [{ capability: 'workspace_analysis', objective }] }, 'plan'),
-    new AIMessage({ content: dispatchText, tool_calls: [{ name: 'delegate_capability', args: {}, id: 'delegate' }] }),
+    toolCall('update_plan', { add: [{ capability: 'workspace_analysis', objective }] }, 'plan'),
+    messages => new AIMessage({ content: dispatchText, tool_calls: [
+      { name: 'delegate_capability', args: { item: visibleItems(messages)[0].id }, id: 'delegate' },
+    ] }),
     toolCall('check_fixture_staging_access', {}, 'check-access'),
     messages => {
       assert.ok(messages.some(message => ToolMessage.isInstance(message) && message.tool_call_id === 'check-access'
@@ -145,19 +148,18 @@ test('first Worker requests expose a private tool pair on a retry and clear it o
   ];
   const subjectModel = new ScriptedModel([
     toolCall('plan_request', { goal: testCase.input.turns[0].userMessage }, 'entry'),
-    toolCall('submit_work', { source: 'plan', tasks }, 'plan'),
-    toolCall('delegate_capability', {}, 'first'),
+    toolCall('update_plan', { add: tasks }, 'plan'),
+    messages => toolCall('delegate_capability', { item: visibleItems(messages)[0].id }, 'first'),
     toolCall('read_fixture_file', { path: 'package.json' }, 'package'),
     new AIMessage('Node 24.x. The workflow build command still needs checking.'),
-    toolCall('review_current', { completed: false, reason: 'CI has not been checked.' }, 'partial'),
-    toolCall('delegate_capability', { briefing: 'Use the Node finding and check the workflow.' }, 'retry'),
+    messages => toolCall('delegate_capability', { item: visibleItems(messages)[0].id, briefing: 'Use the Node finding and check the workflow.' }, 'retry'),
     toolCall('read_fixture_file', { path: '.github/workflows/release.yml' }, 'workflow'),
     new AIMessage('CI uses Node 24 and runs npm run build.'),
-    toolCall('review_current', { completed: true, reason: 'Node and CI are confirmed.' }, 'accept-a'),
-    toolCall('delegate_capability', {}, 'next'),
+    messages => toolCall('update_plan', { complete: [visibleItems(messages)[0].id] }, 'accept-a'),
+    messages => toolCall('delegate_capability', { item: visibleItems(messages)[1].id }, 'next'),
     toolCall('read_fixture_file', { path: 'deploy/release.json' }, 'region'),
     new AIMessage('The region is null.'),
-    toolCall('review_current', { completed: true, reason: 'The deployment setting was read.' }, 'accept-b'),
+    messages => toolCall('update_plan', { complete: [visibleItems(messages)[1].id] }, 'accept-b'),
     new AIMessage('CI builds on Node 24 with npm run build. The deployment region is not pinned.'),
   ]);
   const judge = { withStructuredOutput: () => ({ invoke: async () => ({

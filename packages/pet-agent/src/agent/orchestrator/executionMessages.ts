@@ -15,9 +15,7 @@ const executionResultSchema = z.object({
     scope: z.object({
       lane: z.string().refine((lane): lane is `capability:${string}` => lane.startsWith('capability:')),
       runId: z.string().min(1), delegationId: z.string().min(1),
-      // Old receipts still carry the retired key; it is not part of execution identity.
-      taskId: z.unknown().optional(),
-    }).strict().transform(({ taskId: _retired, ...scope }) => scope),
+    }).strict(),
   }).strict().nullable(),
 }).strict().refine(result => !result.reviewDecision
   || (result.status === 'missing_deliverable' && result.delivery === null), {
@@ -31,11 +29,10 @@ const executionResultSchema = z.object({
  */
 const recordedGoal = z.string().min(1);
 const executionRecordSchema = z.discriminatedUnion('kind', [
-  // Older receipts can carry retired artifact metadata. Read only execution facts.
   z.object({ kind: z.literal('executed'), execution: capabilityExecutionSnapshotSchema,
     result: executionResultSchema, goal: recordedGoal }),
   z.object({ kind: z.literal('rejected'), workItemId: z.string().min(1),
-    independent: z.literal(true).optional(), goal: recordedGoal }).strict(),
+    goal: recordedGoal }).strict(),
 ]);
 
 export type CapabilityExecutionResultRecord = z.infer<typeof executionResultSchema>;
@@ -68,11 +65,10 @@ export function createRejectedCapabilityExecutionMessage(params: {
   workItemId: string;
   content: string;
   metadata: AgentMessageMetadata;
-  independent?: true;
   goal: string;
 }): ToolMessage {
   const record: CapabilityExecutionRecord = {
-    kind: 'rejected', workItemId: params.workItemId, ...(params.independent && { independent: true }),
+    kind: 'rejected', workItemId: params.workItemId,
     goal: params.goal,
   };
   const message = new ToolMessage({
@@ -109,9 +105,12 @@ function corrupted(resultMessage: ToolMessage, reason: string): never {
 
 function settledScope(call: ToolCall, metadata: AgentMessageMetadata, resultMessage: ToolMessage, record: CapabilityExecutionRecord) {
   const receipt = record.kind === 'executed' ? record.execution : record;
-  const source = receipt.independent ? 'independent' as const : 'plan' as const;
   if (metadata.source !== 'supervisor') corrupted(resultMessage, 'request was not sent by Supervisor');
-  if (!delegateCapabilitySchema.safeParse(call.args).success) corrupted(resultMessage, 'invalid request arguments');
+  const args = delegateCapabilitySchema.safeParse(call.args).data;
+  if (!args || args.item !== receipt.workItemId) corrupted(resultMessage, 'invalid request arguments or work item');
+  if (record.kind === 'executed' && (args.briefing ?? '') !== record.execution.briefing) {
+    corrupted(resultMessage, 'briefing does not match its delegation');
+  }
   const status = record.kind === 'executed' ? record.result.status : 'rejected';
   if ((resultMessage.status === 'error') !== (status !== 'returned')) {
     corrupted(resultMessage, `message status ${resultMessage.status ?? 'success'} contradicts ${status}`);
@@ -124,7 +123,7 @@ function settledScope(call: ToolCall, metadata: AgentMessageMetadata, resultMess
       corrupted(resultMessage, 'delivery scope does not match its delegation');
     }
   }
-  return { source, goal: record.goal };
+  return { goal: record.goal };
 }
 
 /**
@@ -156,40 +155,13 @@ export function readCapabilityExecutionPairs(messages: readonly unknown[]) {
 
 /** Execution evidence excludes calls refused before execution. */
 export function readCapabilityExecutions(messages: readonly unknown[]) {
-  return readCapabilityExecutionPairs(messages).flatMap(({ call, metadata, record, source, goal }) => {
+  return readCapabilityExecutionPairs(messages).flatMap(({ call, metadata, record, goal }) => {
     if (record.kind !== 'executed') return [];
     const { execution, result } = record;
-    return [{ call, metadata, execution, result, source, goal }];
+    return [{ call, metadata, execution, result, goal }];
   });
-}
-
-export function executionsForPlanItem(context: { messages: readonly BaseMessage[] }, planItemId: string) {
-  return readCapabilityExecutions(context.messages).filter(({ execution }) =>
-    !execution.independent && execution.workItemId === planItemId);
 }
 
 export function readDelegationDeliveries(messages: readonly unknown[]) {
   return readCapabilityExecutions(messages).flatMap(({ result }) => result.delivery ? [result.delivery] : []);
-}
-
-/** Current native receipt only; a prior run cannot switch Supervisor's work mode. */
-export function currentIndependentReceipt(
-  messages: readonly BaseMessage[], runId: string,
-) {
-  const message = messages.filter((entry): entry is ToolMessage => {
-    const metadata = getAgentMessageMetadata(entry);
-    return ToolMessage.isInstance(entry) && entry.name === DELEGATE_CAPABILITY_TOOL_NAME
-      && !metadata.lane && metadata.runId === runId;
-  }).at(-1);
-  if (!message) return;
-  const record = parseExecutionRecord(message);
-  const work = record.kind === 'rejected' ? record : record.execution;
-  if (!work.independent) return;
-  for (const entry of messages) {
-    const request = readCapabilityExecutionCall(entry);
-    if (request?.call.id !== message.tool_call_id || request.metadata.runId !== runId) continue;
-    settledScope(request.call, request.metadata, message, record);
-    return { workItemId: work.workItemId, record };
-  }
-  corrupted(message, 'independent result has no matching current request');
 }

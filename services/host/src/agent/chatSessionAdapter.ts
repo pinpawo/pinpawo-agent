@@ -5,7 +5,9 @@ import type { Deliverable } from '@pinpawo/agent-contracts';
 import {
   createTokenUsageSnapshot,
   isGraphRecursionLimitError,
+  isHumanReviewCancelResume,
   isValidHumanReviewResume,
+  ReviewResponseResolutionError,
   isPublicConversationMessage,
   withInvalidReviewResponseNotice,
   readLatestProviderInputTokens,
@@ -49,7 +51,10 @@ export type AgentSessionTurnResult =
   | { status: 'completed'; reply: string }
   /** The run is waiting on a pending interrupt of any kind. */
   | { status: 'waiting'; pendingInterrupt: PendingInterrupt }
-  | { status: 'interrupted' };
+  | { status: 'interrupted'; pendingInterrupt?: PendingInterrupt };
+
+/** The turn could not establish which review, if any, it owns. */
+export class InitialStateReadError extends Error {}
 
 export type AgentSessionTurnRequest =
   | {
@@ -187,41 +192,41 @@ export async function runAgentSessionTurn(
     ? request.attachments ?? []
     : [];
 
-  const initialThreadState = await graphService.readThreadState(setup);
+  const initialThreadState = await graphService.readThreadState(setup).catch(cause => {
+    throw new InitialStateReadError('Could not read the current session.', { cause });
+  });
+  const pending = initialThreadState.pendingInterrupt;
   if (!isCurrent()) {
+    if (pending && (request.kind !== 'resume' || pending.interruptId !== request.resume.interruptId)) {
+      return { status: 'interrupted', pendingInterrupt: pending };
+    }
     return { status: 'interrupted' };
   }
 
-  if (
-    initialThreadState.pendingInterrupt
-    && !isResumeRequest
-  ) {
+  if (pending && !isResumeRequest) {
     // A review holds a tool call open; ordinary input cannot bypass it.
     if (message.trim() || attachments.length > 0 || request.artifactReferences?.length) {
       emitEvent(agentSystemNoticeEvent(requestId, { code: 'review_pending_input_not_sent' }));
     }
     return waitOnInterrupt({
-      pendingInterrupt: initialThreadState.pendingInterrupt,
+      pendingInterrupt: pending,
       requestId,
       emitEvent,
     });
   }
 
-  if (isResumeRequest && !initialThreadState.acceptsResume) {
-    throw new AgentNoticeError({ code: 'interrupt_closed' });
-  }
-
-  if (request.kind === 'resume'
-    && initialThreadState.pendingInterrupt?.interruptId === request.resume.interruptId
-    && !isValidHumanReviewResume(request.resume.value)) {
-    // LangGraph records an addressed resume map before the interrupt consumes
-    // and validates it. Reject malformed input before constructing that map;
-    // the Runtime owns its schema and the existing invalid-decision view.
-    return waitOnInterrupt({
-      pendingInterrupt: withInvalidReviewResponseNotice(initialThreadState.pendingInterrupt),
-      requestId,
-      emitEvent,
-    });
+  if (request.kind === 'resume') {
+    if (!pending) throw new AgentNoticeError({ code: 'interrupt_closed' });
+    // Validate before writing a resume map or closing the pending turn.
+    if (pending.interruptId !== request.resume.interruptId || !isValidHumanReviewResume(request.resume.value)) {
+      return waitOnInterrupt({
+        pendingInterrupt: withInvalidReviewResponseNotice(pending), requestId, emitEvent,
+      });
+    }
+    if (isHumanReviewCancelResume(request.resume.value)) {
+      // The Host closes the turn through the same path as a running Stop.
+      return { status: 'interrupted' };
+    }
   }
 
   // The reply stays structured all the way down; the LangGraph `Command` is
@@ -257,11 +262,17 @@ export async function runAgentSessionTurn(
       if (!isCurrent()) return;
       latestSessionUsage = usage;
       emitEvent({ type: 'usage.updated', requestId, usage: { ...usage, scope: 'session' } });
-    });
+    }, pending);
     await consumeRootStream(run, {
       requestId, isCurrent, emitEvent, projectToolEvent, acceptDelegationOperations, onPlan: emitCurrentPlan,
     }, streamResult);
   } catch (error) {
+    if (!run && error instanceof ReviewResponseResolutionError && pending) {
+      return waitOnInterrupt({
+        pendingInterrupt: withInvalidReviewResponseNotice(pending),
+        requestId, emitEvent,
+      });
+    }
     // The orchestrator graph's hard recursion breaker fired — the run did not
     // converge within its step budget. Degrade to the same graceful "待续跑"
     // outcome as the soft run-iteration guard instead of surfacing a raw

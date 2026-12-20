@@ -4,18 +4,19 @@ import test from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
-import { Command, MemorySaver } from '@langchain/langgraph';
+import { MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import type { AgentModels } from '../../../types/agent';
 import { defineInstructionDocument } from '../../../types/capability';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { createRunSupervisorAgent } from '../runSupervisor/agent';
 import { buildAgentRunnableConfig } from '../../runAgent';
+import { isDelegationBriefingMessage, materializeDelegation } from '../delegation';
 import { readCapabilityExecutions } from '../executionMessages';
-import { readPendingInterrupt, settleAbortedRun } from '../interrupt';
+import { buildReviewCommand, readPendingInterrupt } from '../interrupt';
 import { compileAgentRegistry } from '../registry';
 import type { RunSupervisorInput } from '../runSupervisor/runner';
-import { withScriptedDelegation } from '../runSupervisor/testing';
+import { planWorkForFixture, withScriptedDelegation } from '../runSupervisor/testing';
 import { buildOrchestratorRunInput, type OrchestratorStateType } from '../state';
 import { getInvokeOptions } from './config';
 import { createOrchestratorGraph } from './graph';
@@ -64,12 +65,13 @@ function fixture() {
     checkpoint: new MemorySaver(),
     runSupervisorRunner: withScriptedDelegation({ invoke: async (input) => {
       supervisorInputs.push(input);
-      if (input.mode === 'entry') return { name: 'submit_work', args: { source: 'plan', tasks: [
+      if (input.mode === 'entry') return { name: 'update_plan', delegate: 0, args: { add: [
         { capability: 'general', objective }, { capability: 'general', objective: secondObjective },
       ] } };
-      return { name: 'review_current', args: { completed: true, reason: randomUUID(),
-        ...(input.state.plan[0].status === 'completed' ? { reply: randomUUID() } : {}),
-      } };
+      const [first, second] = input.state.plan;
+      return first.status === 'completed'
+        ? { name: 'update_plan', args: { complete: [second.id] }, reply: randomUUID() }
+        : { name: 'update_plan', args: { complete: [first.id] }, delegate: second.id };
     } }),
   });
   const config = buildAgentRunnableConfig({ messages: [], threadId: randomUUID() }, { registry });
@@ -89,7 +91,8 @@ test('a boundary abort preserves returned delivery for the next fresh Entry cont
       if (boundaryCalls === 2) controller.abort();
     } },
   }));
-  const interrupted = (await run.graph.getState(run.config)).values as OrchestratorStateType;
+  const snapshot = await run.graph.getState(run.config);
+  const interrupted = snapshot.values as OrchestratorStateType;
   assert.equal(controller.signal.aborted, true);
   assert.equal(boundaryCalls, 2);
   assert.equal(run.supervisorInputs.length, 2, 'no Supervisor call runs after the abort');
@@ -98,7 +101,9 @@ test('a boundary abort preserves returned delivery for the next fresh Entry cont
   const executions = readCapabilityExecutions(interrupted.messages);
   assert.deepEqual(executions.map(execution => execution.result?.delivery?.text), run.delivery);
   assert.ok(executions.every(execution => execution.result?.status === 'returned'));
-  assert.equal(await settleAbortedRun({ getState: () => run.graph.getState(run.config) }), null);
+  assert.equal(readPendingInterrupt(snapshot), null);
+  await run.graph.endRun(run.config);
+  assert.deepEqual((await run.graph.getState(run.config)).tasks, []);
 
   const incoming = new HumanMessage({ id: randomUUID(), content: randomUUID() });
   const next = await run.graph.invoke(buildOrchestratorRunInput([incoming]), run.config);
@@ -120,7 +125,7 @@ test('a boundary abort preserves returned delivery for the next fresh Entry cont
 });
 
 for (const withHook of [false, true]) {
-  test(`delegation completion ${withHook ? 'with a passive hook' : 'without a hook'} retains normal Supervisor acceptance`, async () => {
+  test(`delegation completion ${withHook ? 'with a passive hook' : 'without a hook'} retains Supervisor checklist changes`, async () => {
     const run = fixture();
     let boundaryCalls = 0;
     const config = { ...run.config, configurable: { ...run.config.configurable,
@@ -174,101 +179,182 @@ const call = (id: string, name: string, args: Record<string, unknown>) =>
   new AIMessage({ content: '', tool_calls: [{ id, name, args }] });
 
 class Scripted extends BaseChatModel {
-  constructor(private readonly turns: AIMessage[], private readonly onBind?: (names: string[]) => void) { super({}); }
+  constructor(private readonly turns: Array<AIMessage | ((messages: BaseMessage[]) => AIMessage)>, private readonly onBind?: (names: string[]) => void) { super({}); }
   _llmType() { return 'entry-once-fixture'; }
   bindTools(tools: Array<{ name: string }>) {
     this.onBind?.(tools.map(tool => tool.name));
     return this;
   }
-  async _generate() {
-    const message = this.turns.shift();
-    assert.ok(message, 'unexpected model call');
+  async _generate(messages: BaseMessage[]) {
+    const turn = this.turns.shift();
+    assert.ok(turn, 'unexpected model call');
+    const message = typeof turn === 'function' ? turn(messages) : turn;
     return { generations: [{ message, text: message.text }] };
   }
 }
 
-test('Entry delegates one independent lookup and resumes the same parked plan item', async () => {
-  const inspection = 'Check the currently checked-out branch.';
-  const entries = [
-    ['plan_request', { goal: 'Prepare and proofread the report.' }],
-    ['delegate_once', { objective: inspection }],
-    ['continue', {}],
-  ] as const;
+function dispatchGraph(items: { capability: string; objective: string }[], subagent: Scripted, checkpoint = new MemorySaver()) {
+  return createOrchestratorGraph({ checkpoint, models: {
+    answer: new Scripted([call('entry', 'plan_request', { goal: 'Inspect.' })]),
+    act: new Scripted([
+      call('plan', 'update_plan', { add: items }),
+      messages => new AIMessage({ content: '', tool_calls: items.map((item, i) => ({
+        id: 'dispatch-' + i, name: 'delegate_capability', args: planWorkForFixture(messages, item),
+      })) }),
+    ]),
+    subagent,
+  } });
+}
+
+for (const node of ['capability', 'parallel'] as const) {
+  test(`endRun drops only the unanswered delegation before ${node}`, async () => {
+    const items = Array.from({ length: node === 'parallel' ? 2 : 1 }, () => ({
+      capability: 'general', objective: randomUUID(),
+    }));
+    const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
+      name: 'general', description: 'Inspect.', uses: [],
+      instructions: defineInstructionDocument({ content: 'Inspect.' }),
+    }] });
+    const graph = dispatchGraph(items, new Scripted([]));
+    const config = { configurable: { registry, thread_id: randomUUID() } };
+    await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Inspect.')]), { ...config, interruptBefore: [node] });
+    const paused = await graph.getState(config);
+    assert.deepEqual(paused.next, [node]);
+    assert.equal(paused.values.messages.at(-1).tool_calls.length, items.length);
+    await graph.endRun(config);
+    const ended = await graph.getState(config);
+    assert.deepEqual(ended.next, []);
+    assert.deepEqual(ended.tasks, []);
+    assert.equal(ended.values.runPendingDelegation, null);
+    assert.deepEqual(ended.values.messages, paused.values.messages.slice(0, -1));
+    assert.deepEqual(ended.values.runSupervisorState, paused.values.runSupervisorState);
+  });
+}
+
+test('endRun preserves completed siblings and private evidence without resuming a stopped Worker', async () => {
+  const items = ['north', 'east'].map(objective => ({ capability: 'general', objective }));
+  const evidence = randomUUID();
+  let reads = 0;
+  const registry = compileAgentRegistry({
+    capabilities: [{ name: 'general', description: 'Inspect.', uses: ['checks'],
+      instructions: defineInstructionDocument({ content: 'Inspect.' }) }],
+    toolkits: [{ name: 'checks', description: 'Checks.', tools: [
+      { tool: tool(() => { reads++; return evidence; }, {
+        name: 'inspect', description: 'Inspect.', schema: z.object({}),
+      }) },
+      { tool: tool(() => assert.fail('stopped action executed'), {
+        name: 'publish', description: 'Publish.', schema: z.object({}),
+      }), review: { request: () => buildReviewSpec({ view: { kind: 'plain', body: 'Publish?' }, options: [
+        { id: 'approve', label: 'Approve', decision: { type: 'approve' } },
+      ] }) } },
+    ] }],
+  });
+  const config = { configurable: { thread_id: randomUUID(), registry,
+    reviewCapabilities: { humanReview: true, sessionAuthorization: false },
+    globalReviewPolicy: { mode: 'require_authorization' as const } } };
+  const checkpoint = new MemorySaver();
+  const worker = (messages: BaseMessage[]) => {
+    if (ToolMessage.isInstance(messages.at(-1))) return call('proposal', 'publish', {});
+    return messages.find(isDelegationBriefingMessage)!.text.includes(items[1].objective)
+      ? call('lookup', 'inspect', {}) : new AIMessage('North delivery');
+  };
+  const graph = dispatchGraph(items, new Scripted([worker, worker, worker]), checkpoint);
+  await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Inspect both.')]), config);
+  const paused = await graph.getState(config);
+  assert.ok(readPendingInterrupt(paused));
+  for (const entry of ['invoke', 'stream'] as const) {
+    const fresh = buildOrchestratorRunInput([new HumanMessage('Continue.')]);
+    await assert.rejects(graph[entry](fresh, config), /pending review/i);
+    const current = await graph.getState(config);
+    assert.deepEqual(readPendingInterrupt(current), readPendingInterrupt(paused));
+    assert.deepEqual(current.values.messages, paused.values.messages);
+  }
+  await graph.endRun(config);
+  const ended = await graph.getState(config);
+  assert.deepEqual(ended.tasks, []);
+  assert.deepEqual(ended.next, []);
+  assert.equal(ended.values.runPendingDelegation, null);
+  assert.deepEqual(readCapabilityExecutions(ended.values.messages).map(r => r.result.delivery?.text), ['North delivery']);
+  const next = await createOrchestratorGraph({ checkpoint, models: {
+    answer: new Scripted([call('continue', 'continue', {})]),
+    act: new Scripted([
+      messages => call('new', 'delegate_capability', planWorkForFixture(messages, items[1])),
+      new AIMessage('Done.'),
+    ]),
+    subagent: new Scripted([messages => {
+      assert.deepEqual(messages.filter(ToolMessage.isInstance).map(m => m.text), [evidence]);
+      return new AIMessage('East delivery');
+    }]),
+  } }).invoke(buildOrchestratorRunInput([new HumanMessage('Report on east.')]), config);
+  assert.notEqual(next.runId, paused.values.runId);
+  assert.deepEqual(readCapabilityExecutions(next.messages).map(r => r.result.delivery?.text), ['North delivery', 'East delivery']);
+  assert.equal(reads, 1);
+});
+
+for (const explicit of [true, false]) test(`delegate_once revises one checklist and continues with an ${explicit ? 'explicit' : 'implicit'} goal`, async () => {
+  const draft = { capability: 'general', objective: 'Draft the report.' };
+  const obsolete = { capability: 'general', objective: 'Publish the report.' };
+  const proofread = { capability: 'general', objective: 'Proofread the report.' };
+  const inspect = { capability: 'general', objective: 'Check the report’s branch.' };
   const workerOutputs = ['Report draft.', 'Current branch: fixture-main.', 'Proofread report.'];
   const observedTools: string[][] = [];
-  const oncePhases: string[] = [];
-  const entry = { bindTools: (tools: Array<{ name: string }>) => {
-    assert.deepEqual(tools.map(tool => tool.name), ['plan_request', 'continue', 'delegate_once']);
-    return { invoke: async () => {
-      const turn = entries[entryIndex];
-      assert.ok(turn);
-      return call(`entry-${entryIndex++}`, turn[0], turn[1]);
-    } };
-  } } as unknown as AgentModels['act'];
-  let entryIndex = 0;
-  const tasks = [{ capability: 'general', objective: inspection }];
+  const entry = new Scripted([
+    call('entry-1', 'plan_request', { goal: 'Draft, publish and proofread.' }),
+    call('entry-2', 'delegate_once', { objective: inspect.objective }),
+    call('entry-3', 'continue', explicit ? { goal: proofread.objective } : {}),
+  ]);
   const model = new Scripted([
-    call('replace-parked', 'submit_work', { source: 'plan', tasks }),
-    call('adjust-parked', 'adjust_plan', { tasks, currentTask: 'replace', reason: 'Inspect the branch.' }),
-    call('once-submit', 'submit_work', { source: 'independent', capability: 'general', objective: inspection }),
-    call('once-delegate', 'delegate_capability', {}),
-    call('review-parked', 'review_current', { completed: false, reason: 'Proofreading is still pending.' }),
-    call('dispatch-parked', 'delegate_capability', {}),
+    call('create', 'update_plan', { add: [draft, obsolete, proofread] }),
+    messages => call('draft', 'delegate_capability', planWorkForFixture(messages, draft)),
+    messages => call('finished-draft', 'update_plan', { complete: [planWorkForFixture(messages, draft).item] }),
+    new AIMessage('Draft ready.'),
+    messages => call('revise', 'update_plan', { remove: [planWorkForFixture(messages, obsolete).item], add: [inspect] }),
+    messages => call('inspect', 'delegate_capability', planWorkForFixture(messages, inspect)),
+    messages => call('finished-inspection', 'update_plan', { complete: [planWorkForFixture(messages, inspect).item] }),
     new AIMessage(workerOutputs[1]),
+    messages => call('proofread', 'delegate_capability', planWorkForFixture(messages, proofread)),
+    messages => call('finished-proofreading', 'update_plan', { complete: [planWorkForFixture(messages, proofread).item] }),
+    new AIMessage(workerOutputs[2]),
   ], names => observedTools.push(names));
-  const once = createRunSupervisorAgent({ model });
-  const plan = withScriptedDelegation({ invoke: async input => {
-    if (input.mode === 'entry') return { name: 'submit_work', args: { source: 'plan', tasks: [
-      { capability: 'general', objective: 'Draft the report.' },
-      { capability: 'general', objective: 'Proofread the report.' },
-    ] } };
-    if (input.state.plan[0].status === 'pending') {
-      return { name: 'review_current', args: { completed: true, reason: 'Draft returned.', reply: 'Draft ready; proofreading is next.' } };
-    }
-    if (input.state.runId === input.runId && !readCapabilityExecutions(input.messages)
-      .some(record => record.execution.workItemId === input.state.plan[1].id && record.result?.status === 'returned')) {
-      return { name: 'review_current', args: { reason: 'Proceed with the saved proofreading item.' } };
-    }
-    return { name: 'review_current', args: { completed: true, reason: 'Proofreading returned.', reply: 'Proofreading complete.' } };
-  } });
   const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
     name: 'general', description: 'Carry out the current objective.', uses: [],
     instructions: defineInstructionDocument({ content: 'Carry out the current objective.' }),
   }] });
+  const briefings: string[] = [];
+  const worker = new Scripted(workerOutputs.map(text => (messages: BaseMessage[]) => {
+    briefings.push(messages.find(isDelegationBriefingMessage)!.text);
+    return new AIMessage(text);
+  }));
   const graph = createOrchestratorGraph({
-    models: { act: model, answer: entry, subagent: new Scripted(workerOutputs.map(text => new AIMessage(text))) },
+    models: { act: model, answer: entry, subagent: worker },
     checkpoint: new MemorySaver(),
-    runSupervisorRunner: { invoke: (input, config) => {
-      if (input.work === 'plan') return plan.invoke(input, config);
-      oncePhases.push(input.mode);
-      assert.equal(input.userRequest, inspection);
-      return once.invoke(input, config);
-    } },
   });
   const config = buildAgentRunnableConfig({ messages: [], threadId: randomUUID() }, { registry });
   const turn = (message: string) => graph.invoke(buildOrchestratorRunInput([new HumanMessage(message)]), config);
   const first = await turn('Please start the report.');
-  assert.deepEqual(first.runSupervisorState.plan.map(item => item.status), ['completed', 'pending']);
-  const parkedPlan = structuredClone(first.runSupervisorState);
-  const second = await turn('First check the current branch. Continue the report later.');
-  assert.equal(second.runEntryWork, 'once');
-  assert.deepEqual(oncePhases, ['entry', 'boundary']);
-  assert.ok(observedTools.length >= 2);
-  for (const tools of observedTools) {
-    assert.deepEqual(tools.sort(), ['adjust_plan', 'capability_details', 'delegate_capability', 'review_current', 'submit_work']);
-  }
-  assert.deepEqual(second.messages.filter(ToolMessage.isInstance).filter(message => message.status === 'error')
-    .map(message => message.tool_call_id), ['replace-parked', 'adjust-parked', 'review-parked', 'dispatch-parked']);
-  assert.deepEqual(second.runSupervisorState, parkedPlan);
+  const initial = first.runSupervisorState.plan;
+  assert.deepEqual(initial.map(item => item.status), ['completed', 'pending', 'pending']);
+  const second = await turn('Cancel publication. Check the branch now. Proofread later.');
+  const revised = second.runSupervisorState.plan;
+  assert.deepEqual(revised.slice(0, 3).map(item => item.id), initial.map(item => item.id));
+  assert.deepEqual(revised.map(item => item.status), ['completed', 'superseded', 'pending', 'completed']);
+  assert.equal(second.runSupervisorState.goal, inspect.objective);
   assert.equal(second.messages.at(-1)?.text, workerOutputs[1]);
-  const resumed = await turn('Continue proofreading the report.');
-  assert.equal(resumed.runEntryWork, 'plan');
-  assert.deepEqual(resumed.runSupervisorState.plan.map(item => item.id), parkedPlan.plan.map(item => item.id));
-  assert.deepEqual(resumed.runSupervisorState.plan.map(item => item.status), ['completed', 'completed']);
+  const latest = explicit ? 'Continue proofreading the report.' : 'Continue.';
+  const resumed = await turn(latest);
+  const request = explicit ? proofread.objective : latest;
+  assert.equal(briefings[2], materializeDelegation({ userRequest: request, task: proofread.objective, briefing: '' }).text);
+  assert.equal(resumed.runSupervisorState.goal, explicit ? proofread.objective : inspect.objective);
+  assert.deepEqual(resumed.runSupervisorState.plan.map(item => item.id), revised.map(item => item.id));
+  assert.deepEqual(resumed.runSupervisorState.plan.map(item => item.status), ['completed', 'superseded', 'completed', 'completed']);
   const records = readCapabilityExecutions(resumed.messages);
-  assert.deepEqual(records.map(record => record.result?.delivery?.text), workerOutputs);
-  assert.deepEqual(records.map(record => record.execution.independent === true), [false, true, false]);
-  assert.equal(records[2].execution.workItemId, parkedPlan.plan[1].id);
+  assert.deepEqual(records.map(record => record.result.delivery?.text), workerOutputs);
+  assert.deepEqual(records.map(record => record.execution.workItemId), [initial[0].id, revised[3].id, initial[2].id]);
+  assert.deepEqual(records.map(record => record.goal), [first.runSupervisorState.goal, inspect.objective, request]);
+  assert.ok(observedTools.length >= 3);
+  for (const tools of observedTools) {
+    assert.deepEqual(tools.sort(), ['capability_details', 'delegate_capability', 'list_work', 'update_plan']);
+  }
 });
 
 for (const decision of ['approve', 'reject', 'cancel'] as const) {
@@ -289,8 +375,9 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) {
     const objective = 'Check the fixture.';
     const phases: string[] = [];
     const act = new Scripted([
-      call('submit', 'submit_work', { source: 'independent', capability: 'general', objective }),
-      call('delegate', 'delegate_capability', {}),
+      call('add', 'update_plan', { add: [{ capability: 'general', objective }] }),
+      messages => call('delegate', 'delegate_capability', planWorkForFixture(messages, { capability: 'general', objective })),
+      messages => call('finish', 'update_plan', { complete: [planWorkForFixture(messages, { capability: 'general', objective }).item] }),
       new AIMessage('Checked.'),
     ]);
     const supervisor = createRunSupervisorAgent({ model: act });
@@ -299,7 +386,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) {
         subagent: new Scripted([call('verify', 'check_fixture', {}), new AIMessage('Checked.')]) },
       checkpoint: new MemorySaver(),
       runSupervisorRunner: { invoke(input: RunSupervisorInput, config?: Parameters<typeof supervisor.invoke>[1]) {
-        phases.push(`${input.mode}/${input.work}`);
+        phases.push(input.mode);
         return supervisor.invoke(input, config);
       } },
     };
@@ -311,17 +398,20 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) {
     const paused = await graph.getState(config);
     const pending = readPendingInterrupt(paused);
     assert.ok(pending);
-    assert.equal(paused.values.runEntryWork, 'once');
+    const [selected] = paused.values.runSupervisorState.plan;
+    assert.equal(selected.id, paused.values.runPendingDelegation.item.id);
+    assert.equal(selected.status, 'pending');
     assert.equal(executions, 0);
     const response = decision === 'cancel' ? { action: 'cancel' }
       : { decisions: [{ reviewId: 'tool-review:check_fixture:verify', selectedOptionId: decision }] };
-    const out = await createOrchestratorGraph(wiring).invoke(new Command({
-      resume: { [pending.interruptId]: response },
-    }), config);
+    // Direct Worker cancellation exercises the native path. Host cancellation ends the turn.
+    const command = buildReviewCommand(pending, { interruptId: pending.interruptId, value: response });
+    const out = await createOrchestratorGraph(wiring).invoke(command, config);
+    assert.equal(out.runReviewAnswers.length, 1);
     const approved = decision === 'approve';
     assert.equal(executions, approved ? 1 : 0);
-    assert.deepEqual(phases, approved ? ['entry/once', 'boundary/once'] : ['entry/once']);
-    assert.deepEqual(out.runSupervisorState.plan, []);
+    assert.deepEqual(phases, approved ? ['entry', 'boundary'] : ['entry']);
+    assert.deepEqual(out.runSupervisorState.plan, [{ ...selected, status: approved ? 'completed' : 'pending' }]);
     assert.equal(out.runPendingDelegation, null);
     const records = readCapabilityExecutions(out.messages);
     assert.equal(records.length, 1);
@@ -329,7 +419,6 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) {
     if (!approved) {
       assert.equal(records[0].result?.reviewDecision, decision);
       assert.match(out.messages.at(-1)?.text ?? '', /操作未执行，本轮已结束/);
-      assert.doesNotMatch(out.messages.at(-1)?.text ?? '', /计划已保留|继续/);
     }
   });
 }

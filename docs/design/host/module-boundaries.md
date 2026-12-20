@@ -198,20 +198,15 @@ Host 的完整组装类型留在组合入口，业务模块不反向依赖它。
 
 | 方法 | 处理 |
 |---|---|
-| run() | 删除无人使用的结果包装 |
-| invokeState() | 保留 abort settlement 使用的 invoke 能力；可收为 private |
-| updateState() | abort settlement 和 compact 都在使用；保留必要能力 |
-| getRawState() | 保持内部方法，供读取和 settlement 使用 |
-| streamEvents() / readThreadState() | 保留执行与查询能力 |
-| settleAbortedRun() | 移除 graph service 的公开包装；agent 执行入口在取消收尾时内部调用 pet-agent 的结算能力，返回 PendingInterrupt 或 null |
-| buildResumeCommand() | 删除公开方法；执行入口接收 { interruptId, value }，在内部的 LangGraph 适配边界转换成 Command |
+| stream() | 为新输入或已验证的审批回复启动一次原生流 |
+| readThreadState() | 投影主消息、用量、待审批表单和清单 |
+| endRun() | 用户主动停止时结束本轮，返回更新后的清单 |
+| settleAbortedRun() | 异常中止后只读确认是否仍有待审批项 |
+| updateState() | 保留压缩等显式更新入口 |
+| getRawState() | 保持内部方法，供读取和异常收尾使用 |
 
-pet-agent 内部保留 settleAbortedRun 名称，表示取消后的结算；上述两个方法都不再
-作为 graph service 的公开入口。统一的是对外数据契约与执行入口，不合并取消结算
-和用户回复这两个不同动作，详见第四节。
-
-公开接口按消费者需求收窄。删除 run() 不会自动消除重复装配：streamEvents 当前也
-接收完整 setup 并创建 graph；装配与复用由第二节的依赖契约解决。
+执行入口接收 `{ interruptId, value }`。HostGraphService 将当前表单和答复交给
+Runtime 构造一次 Command。停止无需额外的 invoke 入口。
 
 ---
 
@@ -222,69 +217,29 @@ pet-agent 内部保留 settleAbortedRun 名称，表示取消后的结算；上�
 目标是复用 pet-agent 已有的 interrupt domain，收窄 Host 需要理解的概念。
 取消执行与回复 interrupt 是不同阶段的动作，不合并成一个操作，也不新增统一控制器。
 
-用户回复在 Host 内保持结构化，到执行入口的 LangGraph 适配边界才转为 Command：
+Host 以 `{ interruptId, value }` 接收当前表单的回复。会话和表单身份由 Host
+核对。Runtime 校验整批决定并映射回各原生中断 ID，通过同一个
+`Command({ resume, update })` 在 Root 记录本轮已答的问题。审批同意后继续原委派，
+一项拒绝就退回整批待审操作。
 
-```ts
-type InterruptResume = {
-  interruptId: string;
-  value: unknown;
-};
+提交期间，Host 仅在重连快照中暂时隐藏对应会话的这张表单。新提问到达或本次处理
+结束就清除标记。Root 根据任务和问题内容识别已答记录，同 ID 的新问题仍可提交。
+如果进程在 Host 确认接收后、图记录答复前退出，重启后仍需提交原表单。
 
-// 执行入口内部的框架适配；不是 handler 的输入格式。
-new Command({ resume: { [input.interruptId]: input.value } });
-```
+### 主动停止与异常收尾
 
-这个类型表达已有协议中的 id/value，不另造协议；优先复用已有合适的契约类型。
-requestId、session 身份仍由外层请求携带，Host 保留 session/id 校验及过期请求处理。
-review 与 pause 都经同一入口传递，Host 不解读 value；具体回复解析由 pet-agent
-的 AgentInterrupt.resume(value) 负责。删除 handler 提前构造 id→value map、
-turn 请求中把整个 resume 声明为 unknown、再调用公开 buildResumeCommand 的中间链。
+- 用户停止正在执行的请求时，等待对应执行及其流退出，再由 HostGraphService
+  调用 Root 的 `endRun`。取消待审批的表单同样结束本轮。Host 发布收尾后的清单
+  和 `run.interrupted`。审批刚被接受但尚未执行时，先核对表单 ID 再结束。
+  表单进入等待时，Host 先释放运行请求再刷新会话摘要。迟到的停止请求只能重新展示当前表单。
+- 断线或关机等异常中止未表达用户的审批决定。此时 `settleAbortedRun` 只读当前
+  中断。仍待审批时返回 `PendingInterrupt`，沿 `interrupt.requested` 通知。
+  没有待审批项时返回 `null`。
+- 收尾不继承已中止的 signal。后继执行等待前一轮收尾，收尾抛错走失败路径。
 
-### 取消结算复用 PendingInterrupt
+详见[中断设计](../agent-runtime/interrupt.md)。
 
-当前 pet-agent 的 AbortSettlement 使用 paused / finished 两种状态。其中 paused
-也可能携带已存在的 human_review，finished 仅表示没有待处理 interrupt，不能表示
-任务成功完成。目标将这个窄接口收敛为：
-
-```ts
-settleAbortedRun(graph): Promise<PendingInterrupt | null>
-```
-
-- 返回 PendingInterrupt：已有或新产生的 interrupt，agent 统一报告 waiting，并沿
-  interrupt.requested 链路发布；不区分 review 来源还是 abort 来源。
-- 返回 null：取消收尾后没有 pending interrupt，被取消的执行报告 interrupted。
-- 收尾失败：抛错，进入执行入口的失败处理；不能捕获后伪装成 null 或正常 interrupted。
-
-该返回值只属于取消结算接口，不替代一般执行的 completed / waiting / interrupted /
-failed 结果。正常执行读到 interrupt 也使用同一 PendingInterrupt 结构：
-
-```text
-正常执行 ───────────────────→ PendingInterrupt → waiting
-取消执行 → Runtime 收尾 ────→ PendingInterrupt → waiting
-                        └──→ null             → interrupted
-用户回复 → { interruptId, value } → Runtime 恢复执行
-```
-
-取消信号发出后先等待原执行停止和流结算，再用其原配置及原 graph 完成收尾；收尾不
-继承已中止的 signal，也不抢先启动后继执行。若取消到达前已产生 interrupt，保留
-它的 id 和 payload，不擅自 resolve 或另造 pause。
-
-### 区分用户 resume 与内部 checkpoint 推进
-
-AbortSettlementGraph 当前的 resume() 回调实际调用 invoke(null)，用于推进到暂停
-边界，不是用户按 interruptId 回复。将该内部回调命名为 continueFromCheckpoint，
-保留 Runtime 对 checkpoint 更新和挂起位置的控制；它不调用 AgentInterrupt.resume。
-
-AgentInterrupt 继续只负责各 kind 的 interaction 与回复解析，不增加取消、排队或
-checkpoint 存储职责。执行入口统一调用和发布结果，底层 settlement 与 Command
-适配仍各自实现，不为统一命名再套一层服务。
-
-本节是跨 pet-agent / host 的小范围契约调整。落地时同步更新 Runtime 导出、
-普通对话与 resident dispatch 消费者及测试，删除旧 AbortSettlement 状态分支和公开
-buildResumeCommand，不保留兼容别名。相应更新
-[interrupt 设计](../agent-runtime/interrupt.md)，使公共契约与本节一致。
-
-来源：[settleAbortedRun.ts](../../../packages/pet-agent/src/agent/orchestrator/interrupt/settleAbortedRun.ts)、
+来源：[serverChatHandler.ts](../../../services/host/src/agent/serverChatHandler.ts)、
 [AgentInterrupt](../../../packages/pet-agent/src/agent/orchestrator/interrupt/agentInterrupt.ts)、
 [chatSessionAdapter.ts](../../../services/host/src/agent/chatSessionAdapter.ts)。
 
@@ -296,15 +251,11 @@ buildResumeCommand，不保留兼容别名。相应更新
 | 关注面 | 当前状态与目标 |
 |---|---|
 | interrupt 解码 | readThreadState 已调用 pet-agent 的 readPendingInterrupt；继续由 Runtime 拥有 |
-| abort 是否产生 pause | 已由 pet-agent 的 settleAbortedRun 决定；Host 不重复推断 |
-| readGraphInterrupt | agentGraphService 中未使用的残留函数，可删除 |
-| acceptsResume | 仍在 Host 读取 next/tasks；只判断能否投递 resume，不能据此推断 interrupt 或执行结局 |
+| 执行取消 | 主动停止使用 endRun，异常中止用 settleAbortedRun 读取真实审批 |
+| 审批身份 | 只有与当前待审表单 ID 一致的请求能提交决定。Host 不从 next 或 tasks 推断可恢复性 |
 | messages/currentPlan 与界面事件 | Host 仍需快照/事件投影，不因 interrupt 解码迁移而全部删除 |
 | checkpoint 读写协议 | LangGraph BaseCheckpointSaver |
 | 文件存储、写锁、GC | host FileSaver |
-
-剩余 acceptsResume 等框架适配先收在 agent 内部，不泄漏到 wire；若要变成 Runtime 公共语义接口，需按 interrupt 设计
-单独确认契约，不能靠搬目录或引用 #772 宣称已经解决。
 
 ---
 
@@ -340,10 +291,10 @@ buildResumeCommand，不保留兼容别名。相应更新
 - [ ] 更新配置影响下一次获准执行；活跃执行与 abort 收尾使用原配置
 - [ ] 普通对话和 resident dispatch 都经过既定准入与执行路径，终结事件不重复发布
 - [ ] 客户端断连只取消其拥有的执行；Host 关闭停止准入、取消并等待收尾后释放资源
-- [ ] review/pause 的回复都以 id/value 进入执行入口，Host 不解读 value；错误 session/id 仍被拒绝
-- [ ] 正常执行和取消结算产生的 PendingInterrupt 经同一通知链发布；取消前已有 interrupt 保持原 id
-- [ ] 无待处理 interrupt 的取消报告 interrupted；settlement 抛错走失败路径，不被吞成 null
-- [ ] 内部 checkpoint 推进不消耗用户 resume value，也不重新执行被取消的模型/工具工作
+- [ ] 审批回复以 id/value 进入执行入口，错误 session/id 仍被拒绝
+- [ ] 正常执行和异常中止时保留的 PendingInterrupt 经同一通知链发布
+- [ ] 主动停止报告 interrupted，收尾抛错走失败路径
+- [ ] 主动停止清空旧委派，不再执行原模型或工具调用
 - [ ] 普通对话与 resident dispatch 同步删除旧 paused/finished 结算分支，interrupt 设计与实现契约一致
 - [ ] 若复用 graph：模型/构建配置变化生效，跨 thread 不串消息或工具绑定，失败/取消后无残留执行状态
 - [ ] 文档、类型检查及受影响的执行/会话/resident 行为测试通过

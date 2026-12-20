@@ -59,7 +59,7 @@ test('Host close cancels queued session changes and waits for the executing comm
     toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
     graphService: { readThreadState: async () => {
       if (block) { block = false; entered.resolve(); await release.promise; }
-      return { messages: [], pendingInterrupt: null, acceptsResume: false, currentPlan: null };
+      return { messages: [], pendingInterrupt: null, currentPlan: null };
     } } as never,
     runAgentTurn: async () => { turns++; return { status: 'completed', reply: '' }; },
   });
@@ -113,7 +113,7 @@ test('same-turn Host stop prevents a selected but unstarted Agent turn', async t
     capabilities: [], toolkitInventory: new HostToolkitInventoryStore(),
     checkpointer: new FileSaver(config.checkpointPath), sessionStatePath: config.tuiSessionPath,
     toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
-    graphService: { readThreadState: async () => ({ messages: [], pendingInterrupt: null, acceptsResume: false, currentPlan: null }) } as never,
+    graphService: { readThreadState: async () => ({ messages: [], pendingInterrupt: null, currentPlan: null }) } as never,
     runAgentTurn: async () => { turns++; return { status: 'completed', reply: '' }; },
   });
   t.after(async () => { await host.close(); await rm(root, { recursive: true, force: true }); });

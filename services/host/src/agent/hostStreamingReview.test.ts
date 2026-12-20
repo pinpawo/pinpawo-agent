@@ -78,7 +78,7 @@ for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
         models: { act: entry, answer: entry, decision: policyModel, subagent: model }, checkpoint: new FileSaver(path),
         runSupervisorRunner: withScriptedDelegation({ invoke: async () => {
           supervisorCalls++;
-          if (supervisorCalls === 1) return { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Inspect.' }] } };
+          if (supervisorCalls === 1) return { name: 'update_plan', delegate: 0, args: { add: [{ capability: 'general', objective: 'Inspect.' }] } };
           return { reply: 'Done.' };
         } }),
       },
@@ -147,7 +147,9 @@ for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
         && message.text.includes('Verified evidence 74902.');
       assert.equal(mainConversationMessages((await freshHost.readThreadState(followup)).messages).filter(isDelivery).length, 1);
       await consume(freshHost, followup);
-      assert.ok(nextEntryMessages.some(isDelivery), 'the next model turn can see the canonical delivery');
+      assert.ok(nextEntryMessages.some(message => message.text.includes('Verified evidence 74902.')),
+        'Entry can see the result of the previous execution');
+      assert.ok(!nextEntryMessages.some(isDelivery), 'Entry does not receive a native delegation receipt');
     }
     assert.ok(observed.every((item) => !item.text?.includes('PRIVATE-') && !item.text?.includes('THOUGHT')));
   });

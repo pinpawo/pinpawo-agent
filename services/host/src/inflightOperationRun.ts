@@ -10,6 +10,7 @@ import { ToolOperationTracker } from './toolOperationTracker';
 export type InflightOperationRun = {
   requestId: string;
   controller: AbortController;
+  stopRequested?: boolean;
   operationTracker: ToolOperationTracker;
 };
 

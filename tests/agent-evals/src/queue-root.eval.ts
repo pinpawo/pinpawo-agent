@@ -3,100 +3,102 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { goalScenario, queueGoalCases } from './queue-goal';
 import { queueRootCases, runQueueRoot } from './queue-root';
+import { scenarioFor } from './queue-root-cases';
 import { createDecisionEvalModel } from './scripts/decision-eval-model';
 
-const arms = { main: ['baseline', 'guard'], batch: ['guard', 'serial'] } as const;
-type Group = keyof typeof arms;
-type Arm = typeof arms[Group][number];
-const groups = Object.keys(arms) as Group[];
 const { values } = parseArgs({ options: { list: { type: 'boolean' } } });
+const goalOnly = process.argv[1].endsWith('queue-goal.eval.ts');
+// "compressed" in the Root suite stops after a delivery. The goal suite
+// compresses a long conversation after the item has already been marked done.
+const goals = [...queueGoalCases, 'afterNotice'];
+const defaults = goalOnly ? goals : [...new Set([
+  ...queueRootCases.main, ...queueRootCases.batch, ...goals.map(s => s === 'compressed' ? 'compressedLong' : s),
+])];
+// The combined live Entry + Supervisor experiment is opt-in.
+const available = goalOnly ? defaults : [...defaults, 'switchContinue'];
 if (values.list) {
-  console.log(JSON.stringify(queueRootCases));
+  console.log(JSON.stringify(available));
   process.exit(0);
 }
 
 const repeats = Number(process.env.PROMPT_EVAL_REPEATS ?? 3);
 if (!Number.isInteger(repeats) || repeats < 1 || repeats > 10) throw new Error('Expected 1–10 repeats.');
-const all = groups.flatMap(group => queueRootCases[group].map(scenario => ({ group, scenario })));
-const selected = new Set(process.env.EVAL_CASES?.split(',').map(s => s.trim()) ?? all.map(c => c.scenario));
-const cases = all.filter(c => selected.has(c.scenario));
+const selected = new Set(process.env.EVAL_CASES?.split(',').map(s => s.trim()) ?? defaults);
+const cases = available.filter(s => selected.has(s));
 if (!cases.length || cases.length !== selected.size) throw new Error('Unknown scenario. Use --list.');
 
 const profileId = process.env.PROMPT_EVAL_PROFILE_ID ?? 'deepseek-v4-flash-wasu';
 const { model, metadata } = createDecisionEvalModel({ profileId, role: 'subject' });
 const { model: modelName, temperature, fingerprint, reasoningEffort } = metadata;
 const createdAt = new Date().toISOString();
-const dir = resolve(process.env.QUEUE_ROOT_OUTPUT_DIR ?? '.eval-results/queue-root-' + createdAt.replace(/[:.]/g, '-'));
+const parent = goalOnly ? process.env.QUEUE_GOAL_OUTPUT_DIR : process.env.QUEUE_ROOT_OUTPUT_DIR;
+const dir = resolve(parent ?? '.eval-results/queue-root-' + createdAt.replace(/[:.]/g, '-'));
 mkdirSync(dir, { recursive: true });
 const path = join(dir, 'report.json');
 const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 const hash = createHash('sha256');
 for (const file of readdirSync(new URL('.', import.meta.url)).sort()) {
-  if (file.startsWith('queue-root') && file.endsWith('.ts') && !file.endsWith('.test.ts')) {
+  if (/^queue-(root|goal).*\.ts$/.test(file) && !file.endsWith('.test.ts')) {
     hash.update(file).update(readFileSync(new URL(file, import.meta.url)));
   }
 }
-const header = { createdAt, revision, harnessHash: hash.digest('hex'), cases, arms, repeats,
+const series = process.env.QUEUE_EVAL_SEED ?? randomUUID();
+const header = { createdAt, revision, harnessHash: hash.digest('hex'), cases, repeats, series,
   subject: { model: modelName, temperature, fingerprint, reasoningEffort } };
 console.log(JSON.stringify({ event: 'start', ...header, path }));
 
-async function trial(group: Group, scenario: string, repeat: number, arm: Arm, seed: string) {
-  const identity = { group, scenario, repeat, arm, seed };
+async function trial(scenario: string, repeat: number) {
+  // Match the exact requests, contingent notices and synthetic credentials
+  // across revisions. Model responses and real compaction run independently.
+  const seed = String(repeat % 2) + createHash('sha256').update(JSON.stringify([series, scenario, repeat])).digest('hex');
+  const identity = { scenario, repeat, seed };
+  const spec = scenario === 'compressedLong' ? goalScenario('compressed', seed)
+    : goals.includes(scenario) && (goalOnly || scenario !== 'compressed') ? goalScenario(scenario, seed)
+    : scenarioFor(scenario, seed);
   const start = Date.now();
   try {
-    const result = await runQueueRoot({ scenario, arm, seed, model });
+    const result = await runQueueRoot({ scenario: spec, seed, model, observe: model });
     return { ...result, ...identity, durationMs: Date.now() - start };
   } catch (error) {
-    // Provider exceptions can contain private headers and request bodies.
+    // Provider exceptions may contain private headers and request bodies.
     return { ...identity, passed: null, error: error instanceof Error ? error.name : 'UnknownError',
       durationMs: Date.now() - start };
   }
 }
 
-const results: (Awaited<ReturnType<typeof trial>> & { paired: boolean })[] = [];
+const results: Awaited<ReturnType<typeof trial>>[] = [];
+function summarize(scenario?: string) {
+  const rows = results.filter(row => !scenario || row.scenario === scenario);
+  const valid = rows.flatMap(row => row.passed !== null ? [row] : []);
+  const counts: Record<string, number> = {};
+  for (const row of valid) for (const key of row.failures) counts[key] = (counts[key] ?? 0) + 1;
+  return { scenario, total: rows.length, errors: rows.length - valid.length, valid: valid.length,
+    passed: valid.filter(row => row.passed).length, counts,
+    executionPassed: valid.filter(row => row.failures.every(key => key === 'report')).length,
+    modelCalls: valid.reduce((n, row) => n + row.modelCalls, 0) };
+}
+
 function save() {
-  const summary = groups.flatMap(group => arms[group].map(arm => {
-    const rows = results.filter(row => row.group === group && row.arm === arm);
-    const paired = rows.flatMap(row => row.paired && row.passed !== null ? [row] : []);
-    const counts: Record<string, number> = {};
-    const batches = { mixed: 0, delegations: 0, other: 0 };
-    for (const row of paired) {
-      for (const key of row.failures) counts[key] = (counts[key] ?? 0) + 1;
-      batches.mixed += row.batches.mixed;
-      batches.delegations += row.batches.delegations;
-      batches.other += row.batches.other;
-    }
-    return { group, arm, total: rows.length, errors: rows.filter(row => row.passed === null).length,
-      paired: paired.length, passed: paired.filter(row => row.passed).length, counts, batches,
-      executionPassed: paired.filter(row => row.failures.every(k =>
-        k === 'report')).length,
-      withBatch: paired.filter(row => Object.values(row.batches).some(n => n > 0)).length,
-      modelCalls: paired.reduce((n, row) => n + row.modelCalls, 0) };
-  })).filter(row => row.total);
-  writeFileSync(path + '.tmp', JSON.stringify({ ...header, summary, results }, null, 2) + '\n');
+  const summary = summarize();
+  const byScenario = cases.map(summarize);
+  writeFileSync(path + '.tmp', JSON.stringify({ ...header, summary, byScenario, results }, null, 2) + '\n');
   renameSync(path + '.tmp', path);
   return summary;
 }
 
 const jobs = Array.from({ length: repeats }, (_, i) =>
-  cases.map(({ group, scenario }, j) => ({ group, scenario, repeat: i + 1, reverse: (i + j) % 2 }))).flat();
-async function runPairs() {
+  cases.map(scenario => ({ scenario, repeat: i + 1 }))).flat();
+async function runJobs() {
   for (let job; (job = jobs.shift());) {
-    const { group, scenario, repeat, reverse } = job;
-    // Cover both synthetic notices when running two or more pairs.
-    const seed = String(repeat % 2) + randomUUID().slice(1);
-    const order = [...arms[group]];
-    if (reverse) order.reverse();
-    const rows = await Promise.all(order.map(arm => trial(group, scenario, repeat, arm, seed)));
-    const paired = rows.every(row => row.passed !== null);
-    results.push(...rows.map(row => ({ ...row, paired })));
+    const row = await trial(job.scenario, job.repeat);
+    results.push(row);
     save();
-    console.log(JSON.stringify({ group, scenario, repeat, paired,
-      outcome: rows.map(row => [row.arm, row.passed === null ? row.error : row.failures]) }));
+    console.log(JSON.stringify({ ...job, outcome: row.passed === null ? row.error : row.failures }));
   }
 }
 
-await Promise.all([runPairs(), runPairs(), runPairs()]);
+await Promise.all(Array.from({ length: 5 }, runJobs));
 console.log(JSON.stringify(save()));
-process.exitCode = results.some(row => !row.paired) ? 2 : results.some(row => !row.passed) ? 1 : 0;
+process.exitCode = results.some(row => row.passed === null) ? 2 : results.some(row => !row.passed) ? 1 : 0;

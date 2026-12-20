@@ -75,7 +75,7 @@ for (const finalDecision of ['approve', 'cancel'] as const) {
         checkpoint: new FileSaver(path),
         runSupervisorRunner: withScriptedDelegation({ invoke: async () => {
           supervisorCalls++;
-          if (supervisorCalls === 1) return { name: 'submit_work', args: { source: 'plan', tasks: [{ capability: 'general', objective: 'Inspect.' }] } };
+          if (supervisorCalls === 1) return { name: 'update_plan', delegate: 0, args: { add: [{ capability: 'general', objective: 'Inspect.' }] } };
           return { reply: 'Done.' };
         } }),
       },
@@ -140,10 +140,13 @@ for (const finalDecision of ['approve', 'cancel'] as const) {
     assert.equal(modelCalls, 1);
     assert.equal(toolRuns, 0);
 
-    await consume({ kind: 'resume', requestId: 'corrected', resume: {
+    const corrected = await consume({ kind: 'resume', requestId: 'corrected', resume: {
       interruptId: originalPending.interruptId,
       value: finalDecision === 'cancel' ? { action: 'cancel' } : { decisions: [{ reviewId, selectedOptionId: 'approve' }] },
     } });
+    assert.equal(corrected.status, finalDecision === 'cancel' ? 'interrupted' : 'completed');
+    // The session adapter validates the form. Host owns the one graph close.
+    if (corrected.status === 'interrupted') await new HostGraphService().endRun(makeSetup());
     assert.equal((await new HostGraphService().readThreadState(makeSetup())).pendingInterrupt, null);
     assert.equal(policyCalls, 1);
     assert.equal(toolRuns, finalDecision === 'approve' ? 1 : 0);

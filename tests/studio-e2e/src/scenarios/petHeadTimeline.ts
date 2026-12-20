@@ -1,4 +1,4 @@
-import { currentPlanWorkForFixture } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { singleTaskFixture } from './supervisorFixture';
 import assert from 'node:assert/strict';
 
 import { headFixtureStage, headRouteFixture } from './headFixtureStage';
@@ -416,7 +416,7 @@ export async function createDeterministicScenarioModel(
             if (action.excerpts) additionalCall = {
               name: 'pet_head_submit_work', args: { excerpts: action.excerpts },
             };
-            supervisorStep = 0; // the cancelled lookup never reaches review_current
+            supervisorStep = 0; // the cancelled lookup never reaches completion
           } else if (stage === 'relevance') toolCall = headRouteFixture(true);
           else if (action === 'keep-running') toolCall = { name: 'pet_head_respond', args: { reply: null } };
           else toolCall = { name: 'pet_head_submit_work', args: action === 'replace-pending' ? { replacePending: true } : {} };
@@ -428,19 +428,11 @@ export async function createDeterministicScenarioModel(
           const lookupResult = [...input.messages].reverse().find(message => message.role === 'tool' && !!message.tool_call_id && lookupIds.has(message.tool_call_id));
           if (!lookupResult) toolCall = { name: 'synthetic_lookup', args: { recordId: 'cobalt' } };
           else content = wireText(lookupResult.content);
-        } else if (names.includes('submit_work') || names.includes('review_current') || names.includes('delegate_capability')) {
+        } else if (names.includes('update_plan') && names.includes('delegate_capability')) {
           const step = supervisorStep++ % 4;
-          const item = { capability: 'general', objective: 'Read the synthetic cobalt record.' };
-          if (step === 0) toolCall = { name: 'submit_work', args: { source: 'plan', tasks: [item] } };
-          else if (step === 1) {
-            const submitted = [...input.messages].reverse().find(message => message.role === 'tool' && input.messages.some(request =>
-              request.tool_calls?.some(call => call.id === message.tool_call_id && call.function.name === 'submit_work')));
-            if (!submitted) throw new Error('Expected a submit_work confirmation before delegation.');
-            const { plan } = JSON.parse(wireText(submitted.content));
-            toolCall = { name: 'delegate_capability', args: currentPlanWorkForFixture(plan,
-              'Read the synthetic cobalt record with synthetic_lookup and report units and the exact receipt.') };
-          } else if (step === 2) toolCall = { name: 'review_current', args: { completed: true, reason: 'The read-only lookup returned a synthetic record.' } };
-          else {
+          toolCall = singleTaskFixture(step === 0 ? [] : input.messages, wireText, 'Read the synthetic cobalt record.',
+            'Read the synthetic cobalt record with synthetic_lookup and report units and the exact receipt.');
+          if (!toolCall) {
             const delivery = [...input.messages].reverse().find(message => message.role === 'tool' && input.messages.some(item => item.tool_calls?.some(call => call.id === message.tool_call_id && call.function.name === 'delegate_capability')));
             content = delivery ? wireText(delivery.content) : 'Synthetic record read.';
           }

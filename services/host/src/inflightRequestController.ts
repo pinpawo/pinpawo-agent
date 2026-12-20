@@ -115,6 +115,7 @@ export class InflightRequestController<TKey> {
       requestId: run.requestId,
       message: 'interrupting',
     });
+    run.stopRequested = true;
     run.controller.abort();
     return run;
   }

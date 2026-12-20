@@ -43,7 +43,7 @@ export async function assembleStudioPetInvocation(params: {
         getQueueSnapshot: () => ({ state: 'open', activeOperation: null, queuedConversations: 0, queuedDispatches: 0 }),
         onQueueChange: () => () => {}, onDispatchLifecycle: () => () => {},
         dispatch: async input => {
-          if (!input.scope || !input.session) throw new Error('Role eval requires a bound Channel invocation.');
+          if (input.kind !== 'work' || !input.scope || !input.session) throw new Error('Role eval requires a bound Channel work request.');
           const invocationContext = snapshotInvocationContext(await resolver({
             petId: params.role, sessionId: input.session.id, scope: input.scope, request: input.request,
           }));

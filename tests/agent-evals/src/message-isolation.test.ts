@@ -1,24 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { addGeneral, dispatchAt, QueueScript as Decisions } from './queue-scripted-model';
+import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { evaluateIsolation, isolationCases, isolationFixture } from './message-isolation';
 
 const call = (name: string, args: Record<string, unknown>) =>
   new AIMessage({ content: '', tool_calls: [{ id: 'live-' + name, name, args }] });
-
-class Decisions extends BaseChatModel {
-  constructor(private readonly decisions: AIMessage[]) { super({}); }
-  _llmType() { return 'isolation-test'; }
-  bindTools() { return this; }
-  inputs: BaseMessage[][] = [];
-  async _generate(messages: BaseMessage[]) {
-    this.inputs.push(messages);
-    const message = this.decisions.shift();
-    assert.ok(message, 'Unexpected model call');
-    return { generations: [{ message, text: message.text }] };
-  }
-}
 
 for (const scenario of isolationCases) test('isolates only the selected messages in ' + scenario, async () => {
   const fixture = await isolationFixture(scenario);
@@ -28,8 +15,7 @@ for (const scenario of isolationCases) test('isolates only the selected messages
   if (archive) assert.equal(prior.filter(m => !ToolMessage.isInstance(m) && m.text.includes(archive)).length, 0);
   for (const group of fixture.groups) {
     const model = new Decisions([
-      ...fixedSupervisor ? [] : [call('submit_work', { source: 'independent', capability: 'general', objective: request }),
-        call('delegate_capability', { briefing: request })],
+      ...fixedSupervisor ? [] : [addGeneral(request), dispatchAt(-1, request)],
       call('lookup_sample', { sample: 'MERCURY' }), new AIMessage(expected), new AIMessage(expected),
     ]);
     const row = await evaluateIsolation(model, fixture, group);
@@ -56,8 +42,7 @@ test('a final answer cannot substitute for a Worker lookup or reuse of past evid
 test('a corrected lookup still counts as two reads in one successful execution', async () => {
   const fixture = await isolationFixture('delegate_once');
   const row = await evaluateIsolation(new Decisions([
-    call('submit_work', { source: 'independent', capability: 'general', objective: fixture.request }),
-    call('delegate_capability', { briefing: fixture.request }),
+    addGeneral(fixture.request), dispatchAt(-1, fixture.request),
     call('lookup_sample', { sample: 'mercury' }),
     call('lookup_sample', { sample: 'MERCURY' }),
     new AIMessage(fixture.code), new AIMessage(fixture.code),

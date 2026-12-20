@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { AgentServerMessage } from '@pinpawo/agent-session';
-import { buildReviewSpec, type AgentInvocationHint } from '@pinpawo/pet-agent';
+import { buildReviewSpec, isHumanReviewCancelResume, type AgentInvocationHint } from '@pinpawo/pet-agent';
 
 import { createStudioPetHost } from './studioPetHost';
 import { PetSessionNotFoundError, PetSessionReviewRefusedError, type AgentSessionPeer } from '../../../../services/host/src/residentPetHost';
@@ -15,6 +15,7 @@ import { buildHostRuntimeConfig } from '../../../../services/host/src/config/run
 import { createTestModelProfiles } from '../../../../services/host/src/testing/modelProfiles';
 import { HostToolkitInventoryStore } from '../../../../services/host/src/toolkits/toolkitInventory';
 import { readResidentPetRuntimeContext } from '../../../../services/host/src/host/runtimeContext';
+import { runAgentSessionTurn } from '../../../../services/host/src/agent/chatSessionAdapter';
 
 async function waitFor(predicate: () => boolean, message: string): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
@@ -48,6 +49,7 @@ async function createWaitingHost(resolveInvocationContext?: Parameters<typeof cr
   const gates: { resume?: Promise<void>; read?: Promise<void>; resumeFailure?: Error } = {};
   const reads: string[] = [];
   const settlements: string[] = [];
+  const ended: string[] = [];
   const host = await createStudioPetHost({
     petId: 'pet',
     petName: 'Pet',
@@ -73,9 +75,14 @@ async function createWaitingHost(resolveInvocationContext?: Parameters<typeof cr
           pendingInterrupt: thread?.reviewing
             ? { interruptId: 'interrupt-1', payload: { kind: 'human_review' as const, reviews: [review] } }
             : null,
-          acceptsResume: thread?.reviewing ?? false,
           currentPlan: null,
         };
+      },
+      endRun: async (setup: { input: { threadId?: string } }) => {
+        const threadId = setup.input.threadId!;
+        ended.push(threadId);
+        threads.get(threadId)!.reviewing = false;
+        return null;
       },
       settleAbortedRun: async (setup: { input: { threadId?: string } }) => {
         const threadId = setup.input.threadId ?? '';
@@ -85,7 +92,8 @@ async function createWaitingHost(resolveInvocationContext?: Parameters<typeof cr
           : null;
       },
     } as never,
-    runAgentTurn: async ({ request, setup, emitEvent }) => {
+    runAgentTurn: async turn => {
+      const { request, setup, emitEvent } = turn;
       const threadId = setup.input.threadId ?? '';
       turns.push(`${threadId}:${request.kind}`);
       promptSnapshots.push({ threadId, kind: request.kind, sections: [...(setup.input.context?.systemPromptSections ?? [])], ...(setup.input.context?.hint ? { hint: setup.input.context.hint } : {}) });
@@ -101,6 +109,7 @@ async function createWaitingHost(resolveInvocationContext?: Parameters<typeof cr
         });
         return { status: 'waiting', pendingInterrupt: { interruptId: 'interrupt-1', payload: { kind: 'human_review', reviews: [review] } } };
       }
+      if (isHumanReviewCancelResume(request.resume.value)) return runAgentSessionTurn(turn);
       await gates.resume;
       if (gates.resumeFailure) throw gates.resumeFailure;
       threads.set(threadId, { messages: [new AIMessage('approved')], reviewing: false });
@@ -112,7 +121,7 @@ async function createWaitingHost(resolveInvocationContext?: Parameters<typeof cr
   });
   const lifecycle: PetDispatchLifecycleEvent[] = [];
   host.resident.dispatch.onDispatchLifecycle((event) => lifecycle.push(event));
-  return { host, threads, turns, lifecycle, gates, promptSnapshots, reads, settlements };
+  return { host, threads, turns, lifecycle, gates, promptSnapshots, reads, settlements, ended };
 }
 
 test('an exact session is read, followed and reviewed without changing the active session', async () => {
@@ -394,6 +403,32 @@ async function waitInReview(host: Awaited<ReturnType<typeof createWaitingHost>>)
 
 const approve = (requestId: string) => ({
   requestId, interruptId: 'interrupt-1', value: { decisions: [{ interactionId: 'review-1', selectedOptionId: 'approve' }] },
+});
+
+test('cancelling a Studio review from the TUI ends its turn and closes the approval', async t => {
+  const fixture = await createWaitingHost();
+  const { host, lifecycle, turns, settlements, ended } = fixture;
+  t.after(() => host.close());
+  const sessionId = await waitInReview(fixture);
+  await waitFor(() => !host.resident.dispatch.getQueueSnapshot().activeDispatch, 'review did not settle');
+  const threadId = turns[0].split(':user_message')[0];
+  const messages: AgentServerMessage[] = [];
+  const peer: AgentSessionPeer = { isConnected: () => true, send: message => { messages.push(message); return true; } };
+  await host.interaction.connect(peer);
+  await host.interaction.handle(peer, { type: 'session.resume', requestId: 'select', sessionId });
+  const requestId = 'cancel-review';
+  await host.interaction.handle(peer, {
+    type: 'interrupt.resume', requestId, interruptId: 'interrupt-1', value: { action: 'cancel' },
+  });
+  assert.deepEqual(events(messages).filter(event => event.requestId === requestId).map(event => event.type),
+    ['run.started', 'run.interrupted']);
+  assert.deepEqual(lifecycle.filter(event => event.requestId === requestId).map(event => event.state),
+    ['running', 'interrupted']);
+  assert.deepEqual(ended, [threadId]);
+  assert.deepEqual(settlements, [], 'an ended turn needs no second review lookup');
+  assert.equal((await host.sessions.snapshot(sessionId)).session.pendingInterrupt, null);
+  await assert.rejects(host.resident.dispatch.dispatch({ kind: 'review', sessionId, answer: approve('late') }),
+    { code: 'review_closed' });
 });
 
 test('Studio requires a matching continuation at native admission even when it changes during validation', async t => {

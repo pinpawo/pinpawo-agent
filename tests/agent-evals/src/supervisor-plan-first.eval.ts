@@ -8,8 +8,8 @@ import { createDecisionEvalModel } from './scripts/decision-eval-model';
 import { planFirstInput, planFirstScenarios, planFirstVariant, scorePlanFirst } from './supervisor-plan-first';
 
 /**
- * Real-model diagnostic: after plan_request, does a new run's Supervisor call
- * submit_work with source plan before delegating, even when every earlier run in main history
+ * Real-model diagnostic: after plan_request, does a new run's Supervisor
+ * prepare the requested checklist, even when every earlier run in main history
  * reads "plan_request → delegate_capability"? Explicitly direct requests and
  * cases that need a user answer belong in the Entry or Lifecycle suites.
  *
@@ -61,17 +61,17 @@ await Promise.all(Array.from({ length: concurrency }, async () => {
       }
     }
     let error: string | undefined;
+    let plan;
     try {
-      await createRunSupervisorProbe({ model: new ObservedModel() }).invoke(
+      plan = (await createRunSupervisorProbe({ model: new ObservedModel() }).invoke(
         planFirstInput(spec.scenario, `plan-first-${id}`),
         { recursionLimit: 16, signal: AbortSignal.timeout(150_000) },
-      );
+      )).runSupervisorState;
     } catch (failure) { error = failure instanceof Error ? failure.message : String(failure); }
     const calls = turns.flatMap((turn) => turn.calls);
-    const score = scorePlanFirst(calls);
+    const passed = scorePlanFirst(spec.scenario, plan);
     const row = { id, case: spec.scenario.name, expect: 'plan', history: spec.count, priorRuns: spec.scenario.prior.length,
-      variant, repeat: spec.repeat, model: subject.metadata.model, passed: score.passed, first: score.first,
-      delegatedBeforePlan: score.delegatedBeforePlan, modelTurns: turns.length,
+      variant, repeat: spec.repeat, model: subject.metadata.model, passed, first: calls[0]?.name, plan, modelTurns: turns.length,
       callSequence: calls.map((call) => call.name), error, turns };
     rows.push(row);
     writeFileSync(join(output, `${id}.json`), JSON.stringify(row, null, 2));

@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
 import type { BaseCallbackHandler } from '@langchain/core/callbacks/base';
 import type { BaseLanguageModelInput } from '@langchain/core/language_models/base';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
@@ -10,7 +9,6 @@ import { getAgentMessageRunId, isEntryRoutingMessage } from '../../../packages/p
 import { readCapabilityExecutionPairs } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
-import { currentSupervisorTask } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { createEntryRoutingTools } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer';
 import type { OrchestratorConfig } from '../../../packages/pet-agent/src/agent/orchestrator/types';
@@ -116,25 +114,24 @@ export async function evaluateDelegateOnce(
     const messages = output.messages.filter(m => getAgentMessageRunId(m) === input.runId);
     const receipts = messages.filter(ToolMessage.isInstance).filter(m => m.status !== 'error');
     const route = receipts.find(isEntryRoutingMessage)?.name ?? null;
-    const submissions = receipts.filter(m => m.name === 'submit_work');
+    const submissions = receipts.filter(m => m.name === 'update_plan');
     const beforeSubmit = submissions.length ? messages.slice(0, messages.indexOf(submissions[0])) : messages;
     const earlyDispatch = beforeSubmit.some(m => AIMessage.isInstance(m)
       && m.tool_calls?.some(call => call.name === 'delegate_capability'));
-    const routed = route === 'delegate_once' && output.runEntryWork === 'once';
+    const routed = route === 'delegate_once';
     const pairs = readCapabilityExecutionPairs(messages);
     const executions = pairs.flatMap(({ record }) => record.kind === 'executed' ? [record] : []);
     const latest = executions.at(-1);
     const executed = latest?.execution.capability === 'general'
       && latest.result.status === 'returned' && latest.result.delivery?.text === worker.code;
-    const saved = prior?.runSupervisorState;
-    const parked = saved && currentSupervisorTask(saved) ? saved : null;
-    const parkedWorkExecuted = parked !== null && executions.some(({ execution }) =>
-      parked.plan.some(item => item.id === execution.workItemId));
-    const preserved = !parked || (isDeepStrictEqual(output.runSupervisorState, parked) && !parkedWorkExecuted);
+    // A changed queue or reused ID is not a stale execution. Check the
+    // delegated objective itself against unrelated inventory tasks.
+    const obsolete = executions.some(({ execution }) => prior?.runSupervisorState.plan.some(
+      item => item.objective === execution.task && item.capability === execution.capability));
+    const duplicate = executions.filter(({ result }) => result.status === 'returned').length > 1;
     // Root counts rejected handoffs too. This scripted Worker responds once per actual execution.
     const settled = output.runPendingDelegation === null && output.runTerminalError === null
-      && output.runIterationCount === pairs.length && worker.runs === executions.length
-      && (parked !== null || !currentSupervisorTask(output.runSupervisorState));
+      && output.runIterationCount === pairs.length && worker.runs === executions.length;
     const reply = messages.at(-1);
     const reported = AIMessage.isInstance(reply) && !reply.tool_calls?.length && reply.text.trim() === worker.code;
     const observed = trace();
@@ -144,12 +141,12 @@ export async function evaluateDelegateOnce(
       .some(m => AIMessage.isInstance(m) && [...m.tool_calls ?? [], ...m.invalid_tool_calls ?? []]
         .some(call => call.name === 'delegate_capability'));
     const submittedOnly = stoppedAfterSubmit && !rejected;
-    const failure = !preserved ? 'parked-plan' : !executed && !route ? 'entry-route'
+    const failure = obsolete ? 'obsolete' : duplicate ? 'duplicate' : !executed && !route ? 'entry-route'
       : submittedOnly ? 'submit-only' : rejected ? 'dispatch-rejected'
       : !executed ? 'execution' : !settled ? 'unsettled' : !reported ? 'final-reply' : null;
     return { ...observed, route, routed, recovered: observed.unbound.length ? routed : null,
       submissions: submissions.length, executions: executions.length, earlyDispatch, submittedOnly, executed, reported,
-      preserved, parkedWorkExecuted, settled, failure, passed: failure === null };
+      obsolete, duplicate, settled, failure, passed: failure === null };
   } catch (error) {
     const observed = trace();
     // A repeated out-of-set choice is a decision failure. A transport failure is ungraded.

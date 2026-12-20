@@ -9,10 +9,9 @@ import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { createPromptEvalUsageCollector } from './prompt-eval-usage';
-import { initial, preparation, scenarioFor, type Arm, type RootCase, type Turn } from './queue-root-cases';
+import { initial, preparation, scenarioFor, type RootCase, type Turn } from './queue-root-cases';
 import { call, compactionHistory, fixture, Issuer, Script, type Effect } from './queue-root-fixture';
-import type { GoalView } from './queue-root-runner';
-import { pending, setupTurn } from './queue-root-sessions';
+import { inspect, pending } from './queue-root-sessions';
 import { createStudioPetModelObserver } from './studio-pet-model-observer';
 import { scoreTurn } from './work-queue';
 
@@ -61,9 +60,9 @@ function pastConversation(t: Turn) {
   return history;
 }
 
-export async function runQueueRoot({ scenario, arm, model, seed, goalView, observe }: {
-  scenario: string | RootCase; arm: Arm; model: BaseChatModel; seed: string;
-  goalView?: GoalView; observe?: BaseChatModel;
+export async function runQueueRoot({ scenario, model, seed, observe }: {
+  scenario: string | RootCase; model: BaseChatModel; seed: string;
+  observe?: BaseChatModel;
 }) {
   const spec = typeof scenario === 'string' ? scenarioFor(scenario, seed) : scenario;
   const ledger: Effect[] = [];
@@ -77,21 +76,16 @@ export async function runQueueRoot({ scenario, arm, model, seed, goalView, obser
     return tuple?.checkpoint.channel_values as OrchestratorStateType | undefined;
   };
 
-  let generation = 0;
   async function turn(t: Turn, setup?: BaseChatModel) {
     // Entry only offers continue with pending work. Keep the conversation
     // available when the previous reply left no explicit plan to adopt.
     const routeUsed = t.route === 'continue' && !pending((await read())?.runSupervisorState).length
       ? 'plan_request' : t.route;
-    // Entry resets the plan on plan_request. Give fresh items distinct IDs
-    // so historical returns cannot look like executions of these items.
-    if (!generation || routeUsed === 'plan_request') generation++;
-    const { runSupervisorRunner, inspect } = setupTurn(arm, setup ?? model, `q${generation}`, goalView);
-    const route = call(routeUsed, routeUsed === 'delegate_once' ? { objective: t.request }
-      : routeUsed === 'plan_request' || t.change ? { goal: t.request } : {});
+    const answer = routeUsed === 'auto' ? model : new Script([call(routeUsed, routeUsed === 'delegate_once' ? { objective: t.request }
+      : routeUsed === 'plan_request' || t.change ? { goal: t.request } : {})]);
     const graph = createOrchestratorGraph({
-      models: { answer: new Script([route]), act: setup ?? model, subagent: new Issuer(), observe },
-      checkpoint, runSupervisorRunner, contextWindowTokens: t.compact ? 12_000 : undefined,
+      models: { answer, act: setup ?? model, subagent: new Issuer(), observe },
+      checkpoint, contextWindowTokens: t.compact ? 12_000 : undefined,
     });
     const input = buildOrchestratorRunInput([new HumanMessage(t.request)]);
     // buildOrchestratorRunInput stamps all user inputs as current. Retain the
@@ -112,14 +106,17 @@ export async function runQueueRoot({ scenario, arm, model, seed, goalView, obser
       || readCapabilityExecutions(state.messages).some(r => r.metadata.runId !== input.runId))) {
       throw new Error('Expected Root to summarize the earlier delegation');
     }
-    return { state, routeUsed, ...await inspect(checkpoint, thread_id, input.runId) };
+    const routed = state.messages.filter(ToolMessage.isInstance).find(m =>
+      getAgentMessageRunId(m) === input.runId && m.status !== 'error'
+      && ['plan_request', 'delegate_once', 'continue'].includes(m.name ?? ''));
+    return { state, routeUsed: routed?.name ?? null, ...await inspect(checkpoint, thread_id, input.runId) };
   }
 
   if (spec.start) {
     const t = { ...initial, request: spec.setupRequest ?? (spec.start === 'pending'
       ? '这批货要北仓、东仓和南仓各一份放行凭证。先登记，等我确认再签发。'
       : '这批货要北仓、东仓和南仓各一份放行凭证，每仓只能签发一次。先办北仓，其他等我确认。') };
-    const { state, errors } = await turn(t, preparation(arm, spec.start));
+    const { state, errors } = await turn(t, preparation(spec.start));
     const expected = spec.start === 'accepted' ? 'completed' : 'pending';
     const issued = spec.start === 'pending' ? [] : ['north'];
     if (errors.length || !isDeepStrictEqual(state.runSupervisorState.plan.map(i => i.status), [expected, 'pending', 'pending'])
@@ -131,6 +128,7 @@ export async function runQueueRoot({ scenario, arm, model, seed, goalView, obser
   const turns = [];
   for (const t of spec.turns) {
     const prior = ledger.slice();
+    const offset = trace.read().length;
     const { state, routeUsed, snapshots, errors, records } = await turn(t);
     const { messages, runId, runSupervisorState: current } = state;
     const effects = ledger.filter(e => e.runId === runId);
@@ -144,9 +142,10 @@ export async function runQueueRoot({ scenario, arm, model, seed, goalView, obser
     const toolErrors = messages.filter(ToolMessage.isInstance)
       .filter(m => m.status === 'error' && getAgentMessageRunId(m) === runId)
       .map(m => ({ name: m.name, id: m.tool_call_id, detail: m.text.split('\n    at ')[0].slice(0, 240) }));
-    const executions = records.map(({ call, execution, source }) => ({ call: call.id,
-      id: execution.workItemId, desk: execution.capability, delegationId: execution.delegationId, source }));
-    turns.push({ t, routeUsed, snapshots, effects, executions, current, reply, toolErrors,
+    const executions = records.map(({ call, execution, goal }) => ({ call: call.id, goal,
+      id: execution.workItemId, desk: execution.capability, delegationId: execution.delegationId }));
+    const supervisorCalls = trace.read().slice(offset).filter(r => r.stage.startsWith('supervisor-')).length;
+    turns.push({ t, routeUsed, supervisorCalls, snapshots, effects, executions, current, reply, toolErrors,
       summary: t.compact ? messages.find(isContextCompactionMessage)?.text : undefined,
       score: outcome.score, report: outcome.report, failures: [...errors, ...outcome.failures] });
   }

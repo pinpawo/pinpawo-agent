@@ -1,9 +1,5 @@
-import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, type BaseMessage } from '@langchain/core/messages';
-import { runQueueRoot } from './queue-root';
 import { initial, scenarioFor, type RootCase, type Turn } from './queue-root-cases';
 import { desks } from './queue-root-fixture';
-import type { GoalView } from './queue-root-runner';
 
 export const queueGoalCases = [
   'liveContinue', 'interrupted', 'bare', 'long', 'compressed',
@@ -84,35 +80,4 @@ export function goalScenario(name: string, seed: string): RootCase {
     turns: [{ route: 'continue', request: '继续', history, compact: name.startsWith('compressed'),
       target: ['north', revised ? 'west' : next, held], deferred: [held], cancelled: revised ? [next] : [] }],
   };
-}
-
-// One real summary per matched triple. Root independently selects its retained
-// suffix in every arm. Check all input text except generated receipt IDs before
-// sharing a response. A divergent prefix is an experiment error, not a model miss.
-class SharedSummary extends BaseChatModel {
-  private source?: string;
-  private response?: Promise<string>;
-  constructor(private readonly model: BaseChatModel) { super({}); }
-  _llmType() { return 'paired-root-summary'; }
-  async _generate(messages: BaseMessage[], options: this['ParsedCallOptions']) {
-    const source = JSON.stringify(messages.map(m => [m._getType(), m.text
-      .replaceAll(/\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/gi, '<uuid>')
-      .replaceAll(/delegation:[\da-f]{32}/gi, '<delegation>')]));
-    this.source ??= source;
-    if (this.source !== source) throw new Error('Unequal inputs for shared Root compaction');
-    this.response ??= this.model.invoke(messages, { signal: options.signal, callbacks: [] }).then(m => m.text);
-    const text = await this.response;
-    return { generations: [{ message: new AIMessage(text), text }] };
-  }
-}
-
-export function createGoalTrial({ scenario, seed, model }: {
-  scenario: string; seed: string; model: BaseChatModel;
-}) {
-  const spec = goalScenario(scenario, seed);
-  const observe = spec.turns.some(t => t.compact) ? new SharedSummary(model) : undefined;
-  return (view: GoalView | 'production') => runQueueRoot({
-    scenario: spec, seed, model, observe, arm: view === 'production' ? 'baseline' : 'guard',
-    goalView: view === 'A' || view === 'B' ? view : undefined,
-  });
 }

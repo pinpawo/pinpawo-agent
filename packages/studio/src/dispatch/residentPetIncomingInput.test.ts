@@ -153,7 +153,7 @@ async function fixture(run: (turn: AgentSessionTurnOptions) => Promise<AgentSess
   petId?: string;
   beforeContextLoad?: () => Promise<void>;
   beforeReadState?: (threadId: string) => Promise<void>;
-  beforeSettleAbort?: (threadId: string) => Promise<void>;
+  beforeEndRun?: (threadId: string) => Promise<void>;
   resolveInvocationContext?: StudioPetOptions['resolveInvocationContext'];
 } = {}) {
   const petId = hooks.petId ?? 'worker';
@@ -175,11 +175,13 @@ async function fixture(run: (turn: AgentSessionTurnOptions) => Promise<AgentSess
     graphService: {
       readThreadState: async ({ input }: AgentSessionTurnOptions['setup']) => {
         await hooks.beforeReadState?.(input.threadId!);
-        return { messages: [], pendingInterrupt: pending(input.threadId!), acceptsResume: reviews.has(input.threadId!), currentPlan: null };
+        return { messages: [], pendingInterrupt: pending(input.threadId!), currentPlan: null };
       },
-      settleAbortedRun: async ({ input }: AgentSessionTurnOptions['setup']) => {
-        await hooks.beforeSettleAbort?.(input.threadId!);
-        return pending(input.threadId!);
+      settleAbortedRun: async ({ input }: AgentSessionTurnOptions['setup']) => pending(input.threadId!),
+      endRun: async ({ input }: AgentSessionTurnOptions['setup']) => {
+        await hooks.beforeEndRun?.(input.threadId!);
+        reviews.delete(input.threadId!);
+        return null;
       },
     } as never,
     runAgentTurn: run,
@@ -266,14 +268,20 @@ test('immediate input during setup interrupts the admitted request without cance
 
 test('immediate input during review settlement cannot cancel a later human approval', async () => {
   const settling = deferred(), releaseSettlement = deferred();
+  const releaseResume = deferred();
   let blockRead = false;
   let resumed = false;
   let h!: Awaited<ReturnType<typeof fixture>>;
   h = await fixture(async turn => {
     if (turn.request.kind === 'resume') {
       assert.equal(turn.setup.input.signal?.aborted, false);
+      assert.notEqual(readPetInvocationContext()?.dispatchId, 'first');
+      assert.equal(turn.setup.input.context?.systemPromptSections?.find(section => section.id === 'domain')?.content, scope.id);
       resumed = true;
       h.reviews.delete(turn.setup.input.threadId!);
+      await releaseResume.promise;
+      await turn.setup.input.onDelegationComplete?.();
+      turn.setup.input.signal?.throwIfAborted();
       return reply(turn, 'approved');
     }
     if (turn.request.message === 'first') {
@@ -301,13 +309,20 @@ test('immediate input during review settlement cannot cancel a later human appro
     await h.resident.dispatch.dispatch({ kind: 'review', sessionId, answer: { requestId: 'human-approval', interruptId: 'review-interrupt',
       value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] } } });
     await waitFor(() => resumed);
-    assert.equal(resumed, true, 'the incoming input must not leave a cancellation flag for the review resume');
+    const active = h.resident.dispatch.readExecution({ sessionId, scope });
+    const running = h.events.find(event => event.resumesDispatchId === 'first' && event.state === 'running');
+    assert.ok(running);
+    assert.equal(active.active?.dispatchId, running.dispatchId);
+    assert.deepEqual(active.queued.map(item => item.dispatchId), ['next']);
+    assert.ok(!active.recent.some(item => item.dispatchId === 'first' && item.state === 'waiting'));
+    assert.equal(h.resident.dispatch.getQueueSnapshot().activeDispatch, undefined, 'review answer does not enter FIFO');
+    releaseResume.resolve();
     await waitFor(() => h.events.some(event => event.dispatchId === 'next' && event.state === 'completed'));
     assert.equal(h.context.sessions.getSession('worker', sessionId)?.continuation, undefined);
     const answer = h.events.find(event => event.resumesDispatchId === 'first' && event.state === 'completed');
     assert.ok(answer && answer.dispatchId !== 'first');
     assert.deepEqual(h.events.filter(event => event.state === 'message').map(event => event.dispatchId), [answer.dispatchId, 'next']);
-  } finally { releaseSettlement.resolve(); await h.close(); }
+  } finally { releaseSettlement.resolve(); releaseResume.resolve(); await h.close(); }
 });
 
 test('ordinary queued input preserves admission FIFO across sessions and scopes', async () => {
@@ -517,21 +532,11 @@ test('explicit interrupt is immediate only for the same scoped session', async (
   }
 });
 
-test('an immediate interruption that races with native review preserves approval and queued input', async () => {
-  const started = deferred(), resumeStarted = deferred(), resumeBoundary = deferred();
-  let resumed = false;
+test('an immediate interruption closes a racing review before running the new input', async () => {
+  const started = deferred();
   let h!: Awaited<ReturnType<typeof fixture>>;
   h = await fixture(async turn => {
-    if (turn.request.kind === 'resume') {
-      resumed = true;
-      assert.notEqual(readPetInvocationContext()?.dispatchId, 'first');
-      assert.equal(turn.setup.input.context?.systemPromptSections?.find(section => section.id === 'domain')?.content, scope.id);
-      h.reviews.delete(turn.setup.input.threadId!);
-      resumeStarted.resolve(); await resumeBoundary.promise;
-      await turn.setup.input.onDelegationComplete?.();
-      turn.setup.input.signal?.throwIfAborted();
-      return reply(turn, 'approved work completed');
-    }
+    assert.equal(turn.request.kind, 'user_message');
     if (turn.request.message === 'first') {
       const signal = turn.setup.input.signal!;
       started.resolve();
@@ -548,29 +553,13 @@ test('an immediate interruption that races with native review preserves approval
     await h.resident.dispatch.dispatch({ kind: 'work', ...target, dispatchId: 'first', request: 'first' });
     await started.promise;
     await h.resident.dispatch.dispatch({ kind: 'work', ...target, dispatchId: 'next', request: 'next', delivery: 'interrupt' });
-    await waitFor(() => h.events.some(event => event.dispatchId === 'first' && event.state === 'waiting'));
-    assert.equal(resumed, false);
-    assert.equal(h.resident.dispatch.getQueueSnapshot().queuedDispatches, 1);
-    assert.equal(h.context.sessions.getSession('worker', sessionId)?.continuation?.interruptId, 'review-interrupt');
-    assert.ok(!h.events.some(event => event.dispatchId === 'next' && event.state === 'running'));
-    await waitFor(() => h.context.activeRuns.read() === null);
-    await h.resident.dispatch.dispatch({ kind: 'review', sessionId, answer: { requestId: 'human-approval', interruptId: 'review-interrupt',
-      value: { decisions: [{ interactionId: 'approval', selectedOptionId: 'approve' }] } } });
-    await resumeStarted.promise;
-    const active = h.resident.dispatch.readExecution({ sessionId, scope });
-    const answerRunning = h.events.find(event => event.resumesDispatchId === 'first' && event.state === 'running');
-    assert.ok(answerRunning);
-    assert.equal(active.active?.dispatchId, answerRunning.dispatchId);
-    assert.deepEqual(active.queued.map(item => item.dispatchId), ['next']);
-    assert.ok(!active.recent.some(item => item.dispatchId === 'first' && item.state === 'waiting'));
-    assert.equal(h.resident.dispatch.getQueueSnapshot().activeDispatch, undefined, 'review answer does not enter FIFO');
-    resumeBoundary.resolve();
     await waitFor(() => h.events.some(event => event.dispatchId === 'next' && event.state === 'completed'));
+    assert.deepEqual(h.events.filter(event => event.dispatchId === 'first').map(event => event.state),
+      ['queued', 'running', 'interrupted']);
+    assert.equal((await h.sessions.snapshot(sessionId)).session.pendingInterrupt, null);
     assert.equal(h.context.sessions.getSession('worker', sessionId)?.continuation, undefined);
-    const answer = h.events.find(event => event.resumesDispatchId === 'first' && event.state === 'completed');
-    assert.ok(answer && answer.dispatchId !== 'first');
-    assert.deepEqual(h.events.filter(event => event.state === 'message').map(event => event.dispatchId), [answer.dispatchId, 'next']);
-  } finally { resumeBoundary.resolve(); await h.close(); }
+    assert.deepEqual(h.events.filter(event => event.state === 'message').map(event => event.dispatchId), ['next']);
+  } finally { await h.close(); }
 });
 
 
@@ -1003,7 +992,7 @@ test('failed stop confirmation keeps the queue fenced until a successful refresh
 test('stop cannot settle a bound dispatch with the open TUI Session checkpoint', async t => {
   const started = deferred(), exit = deferred();
   const turns: string[] = [];
-  const reads: string[] = [];
+  const closeAttempts: string[] = [];
   let stoppedThread: string;
   let failSettlement = true;
   const h = await fixture(async turn => {
@@ -1016,8 +1005,8 @@ test('stop cannot settle a bound dispatch with the open TUI Session checkpoint',
       turn.setup.input.signal!.throwIfAborted();
     }
     return reply(turn, 'done');
-  }, { beforeSettleAbort: async threadId => {
-    reads.push(threadId);
+  }, { beforeEndRun: async threadId => {
+    closeAttempts.push(threadId);
     if (threadId === stoppedThread && failSettlement) throw new Error('Stopped checkpoint unavailable');
   } });
   try {
@@ -1037,7 +1026,7 @@ test('stop cannot settle a bound dispatch with the open TUI Session checkpoint',
     }));
     assert.equal(service.stop('a'), true);
     exit.resolve();
-    await waitFor(() => reads.length > 1 || turns.length > 1);
+    await waitFor(() => closeAttempts.length > 1 || turns.length > 1);
     await waitFor(() => service.getQueueSnapshot().activeOperation === null);
     assert.equal(service.getQueueSnapshot().state, 'blocked');
     assert.deepEqual(turns, ['A']);
@@ -1052,20 +1041,21 @@ test('stop cannot settle a bound dispatch with the open TUI Session checkpoint',
     failSettlement = false;
     await h.context.coordinator.refreshState();
     await waitFor(() => h.events.some(event => event.dispatchId === 'c' && event.state === 'completed'));
-    assert.deepEqual(turns, ['A', 'C']);
-    assert.ok(reads.every(threadId => threadId === bound.threadId));
-    assert.equal(h.context.sessions.getSession('worker', sessionId)?.continuation?.dispatchId, 'a');
+    assert.deepEqual(turns, ['A', 'B', 'C']);
+    assert.ok(closeAttempts.every(threadId => threadId === bound.threadId));
+    assert.equal(h.context.sessions.getSession('worker', sessionId)?.continuation, undefined);
+    assert.equal((await h.sessions.snapshot(sessionId)).session.pendingInterrupt, null);
     assert.deepEqual(h.events.filter(event => event.dispatchId === 'a').map(event => event.state),
-      ['queued', 'running', 'waiting']);
-    assert.deepEqual(service.getQueueSnapshot().entries?.map(entry => entry.dispatchId), ['b']);
+      ['queued', 'running', 'failed']);
+    assert.equal(service.getQueueSnapshot().queuedDispatches, 0);
     assert.ok(h.events.every(event => event.dispatchId !== 'd'));
   } finally { exit.resolve(); await h.close(); }
 });
 
-for (const failFirstRead of [false, true]) {
-  test(`a stopped turn does not retry a confirmed graph when the review link cannot save (first read fails: ${failFirstRead})`, async (t) => {
+for (const failFirstStop of [false, true]) {
+  test(`a confirmed stop never stores a review continuation (first close fails: ${failFirstStop})`, async t => {
     const started = deferred(), release = deferred();
-    let reads = 0;
+    let attempts = 0;
     let h!: Awaited<ReturnType<typeof fixture>>;
     h = await fixture(async turn => {
       if (turn.request.kind === 'user_message' && turn.request.message === 'stop me') {
@@ -1078,27 +1068,27 @@ for (const failFirstRead of [false, true]) {
         turn.setup.input.signal!.throwIfAborted();
       }
       return reply(turn, 'done');
-    }, { beforeSettleAbort: async () => {
-      reads++;
-      if (failFirstRead && reads === 1) throw new Error('checkpoint unreadable once');
+    }, { beforeEndRun: async () => {
+      attempts++;
+      if (failFirstStop && attempts === 1) throw new Error('stop failed once');
     } });
     try {
       const dispatch = h.resident.dispatch;
-      const persist = t.mock.method(h.context.sessions, 'setContinuation', () => {
-        throw new Error('review link write failed');
-      });
+      const persist = t.mock.method(h.context.sessions, 'setContinuation');
       await dispatch.dispatch({ kind: 'work', ...target, request: 'stop me', dispatchId: 'stopped' });
       await started.promise;
       assert.equal(dispatch.stop('stopped'), true);
       release.resolve();
-      await waitFor(() => h.events.some(event => event.dispatchId === 'stopped' && event.state === 'failed'));
+      const outcome = failFirstStop ? 'failed' : 'interrupted';
+      await waitFor(() => h.events.some(event => event.dispatchId === 'stopped' && event.state === outcome));
       await waitFor(() => dispatch.getQueueSnapshot().activeOperation === null);
-      assert.equal(reads, failFirstRead ? 2 : 1);
-      assert.equal(persist.mock.callCount(), 1);
-      assert.equal(h.events.find(event => event.dispatchId === 'stopped' && event.state === 'failed')?.error, 'review link write failed');
+      assert.equal(attempts, failFirstStop ? 2 : 1);
+      assert.equal(persist.mock.callCount(), 0);
+      assert.equal(h.reviews.size, 0);
+      if (failFirstStop) assert.equal(h.events.find(event => event.state === 'failed')?.error, 'stop failed once');
       await dispatch.dispatch({ kind: 'work', request: 'other', dispatchId: 'other', session: { id: 'worker:00000002', create: true }, scope });
       await waitFor(() => h.events.some(event => event.dispatchId === 'other' && event.state === 'completed'));
-      assert.equal(reads, failFirstRead ? 2 : 1);
+      assert.equal(attempts, failFirstStop ? 2 : 1);
     } finally { release.resolve(); await h.close(); }
   });
 }
@@ -1216,7 +1206,7 @@ test('a scoped supersede commits pending replacements before requesting stop on 
   } finally { release.resolve(); await h.close(); }
 });
 
-test('a standalone stop that settles into review keeps same-Session work waiting and lets other ready work run', async () => {
+test('a standalone stop closes an in-flight review and releases same-Session work in order', async () => {
   const started = deferred(), release = deferred();
   const turns: string[] = [];
   let h!: Awaited<ReturnType<typeof fixture>>;
@@ -1245,10 +1235,11 @@ test('a standalone stop that settles into review keeps same-Session work waiting
     release.resolve();
     await waitFor(() => h.events.some(event => event.dispatchId === 'c' && event.state === 'completed'));
     await waitFor(() => service.getQueueSnapshot().activeOperation === null);
-    assert.deepEqual(turns, ['A', 'C']);
-    assert.deepEqual(service.getQueueSnapshot().entries?.map(entry => entry.dispatchId), ['b']);
-    assert.ok(h.events.some(event => event.dispatchId === 'a' && event.state === 'waiting'));
-    assert.equal(h.context.sessions.getSession('worker', sessionId)?.continuation?.dispatchId, 'a');
+    assert.deepEqual(turns, ['A', 'B', 'C']);
+    assert.equal(service.getQueueSnapshot().queuedDispatches, 0);
+    assert.ok(h.events.some(event => event.dispatchId === 'a' && event.state === 'interrupted'));
+    assert.equal(h.context.sessions.getSession('worker', sessionId)?.continuation, undefined);
+    assert.equal(h.reviews.size, 0);
   } finally { release.resolve(); await h.close(); }
 });
 

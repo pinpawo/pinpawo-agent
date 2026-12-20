@@ -35,7 +35,7 @@ for (const action of ['close', 'remove'] as const) {
         modelProfiles: createTestModelProfiles(), capabilities: [], toolkitInventory: new HostToolkitInventoryStore(),
         checkpointer: new FileSaver(config.checkpointPath), sessionStatePath: config.tuiSessionPath,
         toolAuthorizationMode: 'require_authorization', autoAuthorizationSafetyLevel: 'strict',
-        graphService: { readThreadState: async () => ({ messages: [], pendingInterrupt: null, acceptsResume: false, currentPlan: null }),
+        graphService: { readThreadState: async () => ({ messages: [], pendingInterrupt: null, currentPlan: null }),
           settleAbortedRun: async () => null } as never,
         runAgentTurn: async ({ setup }) => {
           turns++;
@@ -95,7 +95,7 @@ for (const action of ['close', 'remove'] as const) {
         const reviewing = threads.get(setup.input.threadId ?? '')?.reviewing;
         return { messages: reviewing ? [new AIMessage('Needs approval')] : [],
           pendingInterrupt: reviewing ? { interruptId: 'pending', payload: { kind: 'human_review', reviews: [review] } } : null,
-          acceptsResume: !!reviewing, currentPlan: null };
+          currentPlan: null };
       }, settleAbortedRun: async () => null } as never,
       runAgentTurn: async ({ request, setup, emitEvent }) => {
         turns.push(request.kind);
@@ -156,7 +156,7 @@ test('confirmed Close and Reopen rebuild a real Host on the same identity, owner
         graphService: { readThreadState: async (setup: { input: { threadId?: string } }) => {
           const pending = reviewing.has(setup.input.threadId ?? '');
           return { messages: [], pendingInterrupt: pending ? { interruptId: 'reopen-pending', payload: { kind: 'human_review', reviews: [review] } } : null,
-            acceptsResume: pending, currentPlan: null };
+            currentPlan: null };
         }, settleAbortedRun: async () => null } as never,
         runAgentTurn: async ({ setup, request, emitEvent }) => {
           turns++;

@@ -8,7 +8,7 @@ import {
   createOrchestratorGraph,
   ORCHESTRATOR_RECURSION_LIMIT,
 } from '../../../../packages/pet-agent/src/agent/createAgentRuntime.ts';
-import { getAgentMessageLane } from '../../../../packages/pet-agent/src/agent/messages/index.ts';
+import { getAgentMessageLane, queryAgentMessages } from '../../../../packages/pet-agent/src/agent/messages/index.ts';
 import {
   defineInstructionDocument,
   type AgentCapability,
@@ -102,7 +102,6 @@ function buildScriptedAnswerModel(goal: string) {
 
 function buildScriptedSupervisorRunner() {
   let supervisorDecisionCount = 0;
-  const selectedCapabilityNames: string[] = [];
   const plannedObjectives: string[] = [];
   let secondTaskSawHandoff = false;
   const runner: RunSupervisorRunner = {
@@ -111,41 +110,32 @@ function buildScriptedSupervisorRunner() {
       if (supervisorDecisionCount === 1) {
         const objective = '调查 auth 模块的结构、依赖和风险';
         plannedObjectives.push(objective);
-        selectedCapabilityNames.push('explore');
         return {
-          name: 'submit_work', args: {
-            source: 'plan',
-            tasks: [{
-              capability: 'explore',
-              objective: objective,
-            }, {
-              capability: 'code_modify',
-              objective: '根据调查结论重构 auth 模块',
-            }]
-          }
+          name: 'update_plan',
+          args: { add: [
+            { capability: 'explore', objective },
+            { capability: 'code_modify', objective: '根据调查结论重构 auth 模块' },
+          ] },
+          delegate: 0,
         };
       }
+      const [investigation, implementation] = input.state.plan;
       if (supervisorDecisionCount > 2) {
         return {
-          name: 'review_current', args: {
-            completed: true,
-            reason: 'Current task delivery is evidenced.',
-            reply: 'auth 重构已经完成：token validation 已提取，循环依赖已移除，公开接口保持不变，测试通过。'
-          }
+          name: 'update_plan',
+          args: { complete: [implementation.id] },
+          reply: 'auth 重构已经完成：token validation 已提取，循环依赖已移除，公开接口保持不变，测试通过。',
         };
       }
       secondTaskSawHandoff = /循环依赖|token validation/.test(
         input.messages.filter((message) => ToolMessage.isInstance(message) && message.name === 'delegate_capability')
           .map((message) => readMessageText(message)).join('\n'),
       );
-      const objective = input.state.plan.find((task) => task.status === 'pending')?.objective ?? '';
-      plannedObjectives.push(objective);
-      selectedCapabilityNames.push('code_modify');
+      plannedObjectives.push(implementation.objective);
       return {
-        name: 'review_current', args: {
-          completed: true,
-          reason: 'Current task delivery is evidenced.'
-        }
+        name: 'update_plan',
+        args: { complete: [investigation.id] },
+        delegate: implementation.id,
       };
     },
   };
@@ -154,7 +144,6 @@ function buildScriptedSupervisorRunner() {
     stats: () => ({
       supervisorDecisionCount,
       plannedObjectives,
-      selectedCapabilityNames,
       secondTaskSawHandoff,
     }),
   };
@@ -197,11 +186,14 @@ async function runCase(testCase: typeof multiTaskFlowBasicsDataset.cases[number]
     .join('\n');
   const stats = {
     ...supervisor.stats(),
+    selectedCapabilityNames: summaries.map(summary => summary.lane.slice('capability:'.length)),
   };
   const messages = result.messages;
   const finalMessage = messages.at(-1);
   const finalText = finalMessage ? readMessageText(finalMessage) : '';
-  const remainingLaneMessageCount = messages.filter((message) => getAgentMessageLane(message as never) !== null).length;
+  // Entry and Supervisor keep their own records in Root. Worker-private messages stay outside Root.
+  const remainingLaneMessageCount = queryAgentMessages(messages)
+    .main().entryRouting().supervisor(result.runId).select().diagnostics.excluded.length;
   const expected = testCase.expected;
   const scores: LangfuseEvalScore[] = [
     {
@@ -220,7 +212,6 @@ async function runCase(testCase: typeof multiTaskFlowBasicsDataset.cases[number]
       score: stats.plannedObjectives.length === expected.expectedPlannedObjectiveTerms.length
         && stats.plannedObjectives.every((objective, index) =>
           (expected.expectedPlannedObjectiveTerms[index] ?? []).every((term) => objective.includes(term)))
-        && stats.supervisorDecisionCount === expected.expectedDelegationCount + 1
         && JSON.stringify(stats.selectedCapabilityNames) === JSON.stringify(expected.expectedCapabilityNames)
         && summaries.length === expected.expectedTaskTerms.length ? 1 : 0,
       comment: `plannedObjectives=${JSON.stringify(stats.plannedObjectives)}, supervisorDecisions=${stats.supervisorDecisionCount}, selected=${JSON.stringify(stats.selectedCapabilityNames)}`,

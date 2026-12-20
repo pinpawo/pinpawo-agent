@@ -27,7 +27,7 @@ test('a run ending on the recursion limit lands its notice as the Pet message, n
   const checkpointer = new FileSaver(runtimeConfig.checkpointPath);
   // The run's stream as Host reads it: a main message announcing a call, then the hard breaker.
   const graphService = {
-    async readThreadState() { return { messages: [], pendingInterrupt: null, acceptsResume: false, currentPlan: null }; },
+    async readThreadState() { return { messages: [], pendingInterrupt: null, currentPlan: null }; },
     async *stream() {
       const runId = 'run-1', pinpawo = { runId };
       const human = new HumanMessage({ id: 'human-1', content: 'Inspect.', additional_kwargs: { pinpawo } });

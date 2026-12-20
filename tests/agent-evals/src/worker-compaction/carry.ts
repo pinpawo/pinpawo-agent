@@ -1,0 +1,66 @@
+// Loaded only by the disposable eval process. The child graph, not a side
+// cache or a ledger of receipts, owns all messages supplied to this query.
+import { AIMessage, type BaseMessage } from '@langchain/core/messages';
+import {
+  getAgentMessageMetadata, queryAgentMessages, toolProtocolSafeMessages, type DelegationMessageScope,
+} from '../../../../packages/pet-agent/src/agent/messages';
+import { createDelegationContinuation as native } from '../../../../packages/pet-agent/src/subagent/continuation';
+import { isSubagentGuardStopMessage } from '../../../../packages/pet-agent/src/subagent/guardStop';
+import { readMessageToolCallIds } from '../../../../packages/pet-agent/src/utils/messages';
+import { isPrivateSummary, trial, type CarryPolicy } from './budget';
+
+export { readSubagentMessages } from '../../../../packages/pet-agent/src/subagent/continuation';
+
+export function compactHistory(inherited: BaseMessage[], scope: DelegationMessageScope, policy: CarryPolicy,
+  fits: (evidence: BaseMessage[]) => boolean, reserved: Set<string>) {
+  if (policy === 'base') return [];
+  const history = queryAgentMessages(inherited).workerHistory(scope.lane).select().messages;
+  const summary = history.filter(isPrivateSummary).at(-1);
+  if (!summary || !fits([summary])) return [];
+  if (policy === 'summary') return [summary];
+
+  // The newest batch at the cut was left verbatim. Its first message is
+  // earlier than the summary in storage. Append only whole, recent exchanges.
+  const start = getAgentMessageMetadata(summary).retainedFrom;
+  const index = history.findIndex(m => m.id === start);
+  if (typeof start !== 'string' || index < 0) return [summary];
+  const tail = toolProtocolSafeMessages(history.slice(index).filter(m =>
+    !isPrivateSummary(m) && !isSubagentGuardStopMessage(m) && getAgentMessageMetadata(m).runtimeNotice !== 'subagent_budget'));
+  for (const [i, message] of tail.entries()) {
+    if (!AIMessage.isInstance(message)) continue;
+    const suffix = tail.slice(i);
+    if (suffix.some(m => readMessageToolCallIds(m).some(id => reserved.has(id)))) continue;
+    if (fits([summary, ...suffix])) return [summary, ...suffix];
+  }
+  return [summary];
+}
+
+export function createDelegationContinuation(...args: Parameters<typeof native>) {
+  const continuation = native(...args);
+  const policy = trial.getStore()?.carry;
+  if (!policy || !continuation) return continuation;
+  const [input, inputIds, fits] = args;
+  const { scope, modelHistory, briefing } = input.continuation!;
+  const wrap = continuation.modelInput.wrapModelCall!;
+  let fallback: BaseMessage[] | undefined;
+  continuation.modelInput.wrapModelCall = (request, handler) => {
+    // Keep all arms' raw-history fit checks identical. Current summaries are
+    // already in the budget adapter's view, never inject them a second time.
+    const withoutSummaries = (messages: BaseMessage[]) => messages.filter(m => !isPrivateSummary(m));
+    const state = { ...request.state, messages: withoutSummaries(request.state.messages) };
+    return wrap({ ...request, state, messages: withoutSummaries(request.messages) }, next => {
+      if (!fallback) {
+        const rawIncluded = next.messages[modelHistory.length]?.id !== briefing.id;
+        fallback = rawIncluded ? [] : compactHistory(
+          request.state.messages.filter(m => inputIds.has(m.id!) || isPrivateSummary(m)
+            && getAgentMessageMetadata(m).delegationId !== scope.delegationId),
+          scope, policy, evidence => fits([...modelHistory, ...evidence, briefing]),
+          new Set(input.messages.flatMap(readMessageToolCallIds)),
+        );
+      }
+      if (!fallback.length) return handler(next);
+      return handler({ ...next, messages: [...modelHistory, ...fallback, ...next.messages.slice(modelHistory.length)] });
+    });
+  };
+  return continuation;
+}

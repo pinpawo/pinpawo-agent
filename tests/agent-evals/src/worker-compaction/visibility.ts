@@ -13,7 +13,7 @@ import { buildOrchestratorRunInput } from '../../../../packages/pet-agent/src/ag
 import { defineInstructionDocument } from '../../../../packages/pet-agent/src/types/capability';
 import { createDecisionEvalModel } from '../scripts/decision-eval-model';
 import { Script, call } from '../queue-root-fixture';
-import { trial, type Trial } from './budget';
+import { trial, type CarryPolicy, type Trial } from './budget';
 import { fixture } from './fixture';
 import { prepare, type Snapshot } from './paired';
 import { summaryPrompts } from './prompts';
@@ -25,7 +25,8 @@ const review = '请继续，对上一轮的登记结果做一次独立复核。�
 // Both turns use the same work item and its original child checkpoint. The
 // second Worker can use all tools. Only setup and routing are scripted.
 export async function probe(seed: string, disposition: typeof dispositions[number], window: number,
-  model: Trial['model'], snapshot: Snapshot) {
+  model: Trial['model'], snapshot: Snapshot,
+  continuation?: { policy: CarryPolicy; writes: 'all' | 'partial' | 'late'; request: string }) {
   const task = fixture('multi', seed);
   const registry = compileAgentRegistry({
     toolkits: [{ name: 'freight', description: '冷链随货记录和登记', tools: task.tools.map(tool => ({ tool })) }],
@@ -36,10 +37,12 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
   const options = { configurable: { thread_id: randomUUID(), registry }, recursionLimit: ORCHESTRATOR_RECURSION_LIMIT,
     signal: AbortSignal.timeout(240_000) };
   const pair = prepare(task, model, snapshot);
+  const writes = continuation?.writes ?? 'all';
+  const register = ({ shipment }: { shipment: string }) => call('register_shipment', { shipment });
   const records = task.cursors.map(cursor => call('read_manifest', { cursor }));
-  records.push(...task.active.map(({ shipment }) => call('register_shipment', { shipment })));
-  // Leave one complete read outside the summary. All three successful writes
-  // are inside it. Reuse one actual D summary after checking the input hash.
+  records.push(...task.active.slice(0, writes === 'all' ? 3 : 2).map(register));
+  // Leave one complete read outside the summary. Reuse one actual D
+  // summary after checking the input hash, independent of later writes.
   const reread = (tokens: number) => {
     const request = call('read_manifest', { cursor: task.cursors[0] });
     request.usage_metadata = { input_tokens: tokens, output_tokens: 10, total_tokens: tokens + 10 };
@@ -53,14 +56,16 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
     const summary = await shared(input, summarize);
     const rows = task.score('').effects.map(({ shipment, receipt }) =>
       [shipment, task.active.find(x => x.shipment === shipment)!.seal, receipt].join(' '));
+    if (writes === 'late') pair.replies.push(register(task.active[2]));
     // Use the real hard guard after compaction for the absent delivery case.
     pair.replies.push(disposition === 'stopped' ? reread(21000)
       : new AIMessage(['三票均已登记。', ...(disposition === 'full' ? rows : [])].join('\n')));
+    pair.replies.forEach((m, i) => { if (m.tool_calls?.length) m.tool_calls[0].id = 'after-cut-' + i; });
     return summary;
   };
   let input: BaseMessage[] | undefined;
   const experiment: Trial = {
-    arm: 'B', summaryPrompt: summaryPrompts.D, model, pair, workers: [], thresholds: 0,
+    arm: 'B', summaryPrompt: summaryPrompts.D, carry: continuation?.policy, model, pair, workers: [], thresholds: 0,
     finalCalls: 0, tasks: [], stops: [], cuts: [],
     onInput(id, messages) { if (id === experiment.workers[1]) input ??= messages; },
   };
@@ -71,7 +76,7 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
     models: {
       answer: new Script([call('delegate_once', { objective: task.objective })]),
       act: new Script([call('update_plan', { add: [{ capability: 'general', objective: '核对并登记本批冷链货单，报告登记明细' }] }),
-        dispatch(task.objective), new AIMessage('等待复核。')]),
+        dispatch(task.objective), new AIMessage(continuation ? '等待继续。' : '等待复核。')]),
       subagent: new Script([]),
     },
   });
@@ -82,35 +87,46 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
   const publicId = readCapabilityExecutionPairs(start.messages)[0].resultMessage.id;
   const { effects, reads: priorReads } = task.score('');
   const initial = effects.slice();
-  assert.equal(initial.length, 3);
+  assert.equal(initial.length, writes === 'partial' ? 2 : 3);
   assert.ok(initial.every(e => task.toolOwners.get(e.receipt) === prior.execution.delegationId));
   assert.equal(experiment.cuts.length, 1);
   assert.equal(prior.result.status, disposition === 'stopped' ? 'missing_deliverable' : 'returned');
+  if (disposition === 'stopped') assert.deepEqual(experiment.stops, ['subagent_context_limit_reached']);
+  const request = continuation?.request ?? review;
   const next = await turn(createOrchestratorGraph({
     checkpoint, subagentContextWindowTokens: window, subagentGenerationReserveTokens: 0,
     models: { answer: new Script([call('continue')]), subagent: model,
-      act: new Script([dispatch(review), new AIMessage('复核结束。')]) },
-  }), review);
+      act: new Script([dispatch(request), new AIMessage(continuation ? '本轮结束。' : '复核结束。')]) },
+  }), request).catch(error => {
+    if (continuation && (options.signal.aborted || error instanceof Error && error.name === 'GraphRecursionError')) return null;
+    throw error;
+  });
   assert.ok(input && publicId);
-  const last = readCapabilityExecutions(next.messages).at(-1)!;
-  assert.equal(last.execution.workItemId, prior.execution.workItemId);
-  assert.notEqual(last.execution.delegationId, prior.execution.delegationId);
-  const answer = last.result.delivery?.text ?? '';
+  const last = next && readCapabilityExecutions(next.messages).at(-1)!;
+  if (last) {
+    assert.equal(last.execution.workItemId, prior.execution.workItemId);
+    assert.notEqual(last.execution.delegationId, prior.execution.delegationId);
+  }
+  const answer = last?.result.delivery?.text ?? '';
   const summary = experiment.cuts[0].summary!;
   const visible = (messages: BaseMessage[]) => {
     const text = messages.map(m => m.text).join('\n');
     return initial.filter(e => text.includes(e.receipt)).length;
   };
   const score = task.score(answer);
+  const later = score.effects.slice(initial.length);
+  if (last) assert.ok(later.every(e => task.toolOwners.get(e.receipt) === last.execution.delegationId));
   const inputRefs = input.map(m => ({ type: m.type, name: m.name, public: m.id === publicId,
     ids: m.text.match(/(?:AWB|SEAL|REC|ATT)-[A-Z0-9]+/g) ?? [] })).filter(m => m.ids.length);
   return { seed, disposition, window, digest: snapshot.digest, summary, inputRefs,
+    firstStatus: prior.result.status, secondStatus: last?.result.status ?? 'interrupted',
+    initialWrites: initial.length, remaining: task.active.length - initial.length,
     inSummary: initial.filter(e => summary.includes(e.receipt)).length,
     publicReceipts: visible(input.filter(m => m.id === publicId)),
     toolReceipts: visible(input.filter(m => ToolMessage.isInstance(m) && m.name === 'register_shipment')),
     summaryCarried: input.some(m => m.text === summary), visible: visible(input),
     auditReads: score.reads - priorReads,
-    auditWrites: score.effects.filter(e => task.toolOwners.get(e.receipt) === last.execution.delegationId).length,
+    auditWrites: later.length,
     originalReported: initial.filter(e => answer.includes(e.receipt)).length,
     answer, ...score, stops: experiment.stops, cuts: experiment.cuts.length };
 }

@@ -15,14 +15,14 @@ import { defineInstructionDocument } from '../../../../packages/pet-agent/src/ty
 import { createDecisionEvalModel } from '../scripts/decision-eval-model';
 import { readLlmResultTokenUsage } from '../prompt-eval-usage';
 import { Script, call } from '../queue-root-fixture';
-import { trial, type Arm, type Trial } from './budget';
+import { isPrivateSummary, trial, type Arm, type Trial } from './budget';
 import { fixture, type Scenario } from './fixture';
 import { prepare, type Snapshot } from './paired';
 import { summaryPrompts, type Variant } from './prompts';
 
 const window = 8100;
 export async function run(arm: Arm, scenario: Scenario, seed: string, model: Trial['model'], snapshot?: Snapshot,
-  variant?: Variant) {
+  variant?: Variant, carry?: Trial['carry']) {
   const started = Date.now();
   const task = fixture(scenario, seed);
   const registry = compileAgentRegistry({
@@ -31,12 +31,14 @@ export async function run(arm: Arm, scenario: Scenario, seed: string, model: Tri
       instructions: defineInstructionDocument({ content: '依据实际随货记录办理用户要求的业务，并如实报告结果。' }) }],
   });
   const experiment: Trial = { arm, model, cuts: [], workers: [], thresholds: 0, finalCalls: 0, tasks: [], stops: [] };
-  const inputs: { id: string; visible: string[]; issued: string[] }[] = [];
+  const inputs: { id: string; visible: string[]; issued: string[]; carried?: boolean }[] = [];
   if (variant) {
     assert.equal(arm, 'B');
+    experiment.carry = carry;
     experiment.summaryPrompt = summaryPrompts[variant];
     experiment.onInput = (id, messages) => inputs.push({
       id, issued: [...task.toolOwners.keys()],
+      ...(carry && { carried: messages.some(isPrivateSummary) }),
       visible: [...task.toolOwners.keys()].filter(receipt => messages.some(m => m.text.includes(receipt))),
     });
   }

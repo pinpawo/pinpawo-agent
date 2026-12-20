@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import type { prepare } from './paired';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { isCommand } from '@langchain/langgraph';
+import { Command, isCommand } from '@langchain/langgraph';
+import { getAgentMessageMetadata, setAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages';
 import { ClearToolUsesEdit, countTokensApproximately, summarizationMiddleware } from 'langchain';
 import { createSubagentBudgetMiddleware as production } from '../../../../packages/pet-agent/src/subagent/budgetMiddleware';
 import { isDelegationBriefingMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing';
@@ -13,12 +14,17 @@ import { readSubagentGuardStopReason } from '../../../../packages/pet-agent/src/
 export * from '../../../../packages/pet-agent/src/subagent/budgetMiddleware';
 
 export type Arm = 'A' | 'B' | 'C' | 'D';
+export type CarryPolicy = 'base' | 'summary' | 'tail';
+export function isPrivateSummary(message: BaseMessage | undefined) {
+  return !!message && getAgentMessageMetadata(message).source === 'worker_summary';
+}
 export type Cut = { id: string; iteration: number; before: number; after: number; summary?: string };
 export type Trial = {
   arm: Arm; model: BaseChatModel; cuts: Cut[]; workers: string[]; thresholds: number; finalCalls: number;
   stops: string[]; tasks: string[];
   pair?: ReturnType<typeof prepare>;
   summaryPrompt?: string;
+  carry?: CarryPolicy;
   onInput?: (id: string, messages: BaseMessage[]) => void;
 };
 export const trial = new AsyncLocalStorage<Trial>();
@@ -87,6 +93,15 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
   // view. The original set also drives delivery accounting and stays untouched.
   const anchors = new Set<string>();
   const budget = production({ ...options, inputMessageIds: anchors });
+  if (experiment.carry) {
+    const after = budget.handoff.afterModel!;
+    const original = typeof after === 'function' ? after : after.hook;
+    budget.handoff.afterModel = {
+      canJumpTo: ['model'],
+      hook: (state, runtime) => isPrivateSummary(state.messages.at(-1))
+        ? { jumpTo: 'model' as const } : original(state, runtime),
+    };
+  }
   const wrap = budget.handoff.wrapModelCall!;
   let projection: { view: BaseMessage[]; length: number } | undefined;
   budget.handoff.wrapModelCall = async (request, handler) => {
@@ -129,6 +144,16 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     projection = { view, length: raw.length };
     for (const m of raw) if (AIMessage.isInstance(m) && m.id) anchors.add(m.id);
     cuts.push({ id, iteration: JSON.parse(notice.text).iteration, before, after, summary: reduced.summary });
+    if (experiment.carry) {
+      // Let the child's normal reducer stamp the owner. Commit before the next
+      // model call so an AI call and its tool results can never be split.
+      const [summary, retained] = reduced.view;
+      if (!reduced.summary || !retained?.id) throw new Error('Expected summary and retained batch');
+      const record = setAgentMessageMetadata(new HumanMessage({ id: summary.id, content: summary.text }), {
+        synthetic: true, source: 'worker_summary', retainedFrom: retained.id,
+      });
+      return new Command({ update: { messages: [record] } });
+    }
     // D keeps the original notice. On re-entry it sees the reduced view
     // plus that notice and gets the same text-only final call as A.
     return arm === 'D' ? step : wrap({ ...request, messages: view }, forward);

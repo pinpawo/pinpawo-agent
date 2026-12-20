@@ -5,7 +5,13 @@ import { parseSupervisorControl, supervisorReply } from '../../../packages/pet-a
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure';
-import { setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
+import { createEntryGoal, queryAgentMessages, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
+
+export function fixtureGoal(input: Pick<RunSupervisorInput, 'messages'>) {
+  const goal = queryAgentMessages(input.messages).goals('latest').select().messages[0];
+  if (!goal) throw new Error('Supervisor fixture requires an Entry goal.');
+  return goal.text;
+}
 
 export function hasSuccessfulReceipt(call: ToolCall, messages: readonly BaseMessage[]) {
   return Boolean(call.id && messages.some(message => ToolMessage.isInstance(message)
@@ -58,13 +64,16 @@ export function supervisorFixture(params: {
   const itemId = `${idPrefix}-${completed.length + 1}`;
   const priorCount = completed.length + (params.task ? 1 : 0);
   const capability = params.capability ?? 'general';
-  const messages = [new HumanMessage(params.goal)];
+  const messages = [
+    setAgentMessageMetadata(new HumanMessage(params.goal), { runId: params.runId }),
+    createEntryGoal(params.runId, params.goal),
+  ];
   const input: RunSupervisorInput = {
     mode: params.task ? 'boundary' : 'entry',
     inputId: `${params.task ? 'boundary' : 'entry'}:${params.runId}`,
-    runId: params.runId, userRequest: params.goal, messages,
+    runId: params.runId, messages,
     catalog: params.catalog, capabilityDisclosure: createCapabilityDisclosureState({ catalog: params.catalog }),
-    state: { runId: params.task ? params.runId : null, goal: params.goal, idPrefix, plan: [
+    state: { runId: params.task ? params.runId : null, idPrefix, plan: [
       ...completed.map((task, i) => ({ ...task, id: `${idPrefix}-${i + 1}`, status: 'completed' as const })),
       ...(params.task ? [{ id: itemId, objective: params.task, capability, status: 'pending' as const }] : []),
       ...(params.remaining ?? []).map((task, i) => ({ ...task, id: `${idPrefix}-${priorCount + 1 + i}`, status: 'pending' as const })),
@@ -79,7 +88,7 @@ export function supervisorFixture(params: {
       id, name: 'delegate_capability', type: 'tool_call',
       args: { item: itemId, briefing },
     }] }), { ...metadata, source: 'supervisor' }),
-    createCapabilityExecutionMessage({ callId: id, metadata, goal: params.goal,
+    createCapabilityExecutionMessage({ callId: id, metadata,
       execution: { workItemId: itemId, delegationId: 'delegation-fixture', capability, task: params.task, briefing },
       result: { status: 'returned', delivery: { id: `delivery:${id}`, task: params.task, text: params.evidence,
         scope: { ...metadata, lane: `capability:${capability}`, delegationId: 'delegation-fixture' } } } }),

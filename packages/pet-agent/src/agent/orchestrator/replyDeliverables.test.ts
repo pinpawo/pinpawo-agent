@@ -33,7 +33,7 @@ function execution(id: string, workItemId: string, uri: string, options: {
   return [setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
     id, name: 'delegate_capability', args: { item: workItemId, briefing },
   }] }), { ...metadata, source: 'supervisor' }),
-    createCapabilityExecutionMessage({ callId: id, metadata, goal: 'Write report',
+    createCapabilityExecutionMessage({ callId: id, metadata,
       execution: { workItemId, delegationId: id, capability: 'general', task: 'Write report', briefing },
       result: { status, deliverables: [{ uri }], delivery: status === 'returned'
         ? { id: `delivery:${id}`, task: 'Write report', text: 'Ready',
@@ -43,7 +43,7 @@ function execution(id: string, workItemId: string, uri: string, options: {
 }
 
 test('reply includes current pending and completed deliveries once and ignores superseded or unrelated work', () => {
-  const plan: RunSupervisorState = { runId: 'run', goal: 'Reports', idPrefix: 'report', plan: [
+  const plan: RunSupervisorState = { runId: 'run', idPrefix: 'report', plan: [
     { id: 'report-1', capability: 'general', objective: 'Write report', status: 'completed' },
     { id: 'report-2', capability: 'general', objective: 'Write report', status: 'pending' },
     { id: 'report-3', capability: 'general', objective: 'Write report', status: 'superseded' },
@@ -73,7 +73,7 @@ test('reply includes current pending and completed deliveries once and ignores s
 test('changing an item in place cannot attach a file produced for its previous task or capability', () => {
   const item = { id: 'q-1', capability: 'general', objective: 'Write report', status: 'pending' as const };
   const messages = execution('old', item.id, 'artifact://old/report');
-  const plan = { runId: 'run', goal: 'Reports', idPrefix: 'q', plan: [item] };
+  const plan = { runId: 'run', idPrefix: 'q', plan: [item] };
   assert.deepEqual(selectReplyDeliverables(messages, plan, 'run'), [{ uri: 'artifact://old/report' }]);
   for (const change of [{ objective: 'Other report' }, { capability: 'other' }]) {
     const revised = { ...plan, plan: [{ ...item, ...change }] };
@@ -86,7 +86,7 @@ test('Entry commits selected references on the final reply and ignores model-aut
     additional_kwargs: { deliverables: [{ uri: 'https://example.com/model-invention' }], provider: 'retained' },
   }) }) } as unknown as BaseChatModel;
   const graph = createEntryAnswerSubgraph({ models: { act: model } });
-  const plan: RunSupervisorState = { runId: 'run', goal: 'Report', idPrefix: 'report', plan: [
+  const plan: RunSupervisorState = { runId: 'run', idPrefix: 'report', plan: [
     { id: 'report-1', capability: 'general', objective: 'Write report', status: 'completed' },
   ] };
   for (const runId of ['run', 'next-run']) {

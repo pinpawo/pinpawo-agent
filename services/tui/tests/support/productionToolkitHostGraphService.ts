@@ -15,6 +15,7 @@ import {
   type RunSupervisorRunner,
 } from '@pinpawo/pet-agent';
 import { z } from 'zod';
+import { queryAgentMessages } from '../../../../packages/pet-agent/src/agent/messages';
 import { withScriptedDelegation } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import type {
   AgentChannelSetup,
@@ -202,14 +203,15 @@ function buildFixture(setup: AgentChannelSetup): ProductionToolkitFixture {
   } as unknown as AgentModels['act'];
   const runSupervisorRunner: RunSupervisorRunner = withScriptedDelegation({
     async invoke(input) {
+      const goal = queryAgentMessages(input.messages).goals('latest').select().messages[0];
+      const readsAttachment = goal.text.includes(ATTACHMENT_TOOL_INPUT);
       if (input.mode === 'boundary') {
         return {
           name: 'update_plan',
           args: { complete: [input.state.plan[0].id] },
-          reply: input.userRequest.includes(ATTACHMENT_TOOL_INPUT) ? ATTACHMENT_TOOL_REPLY : GUARDED_HOST_REPLY,
+          reply: readsAttachment ? ATTACHMENT_TOOL_REPLY : GUARDED_HOST_REPLY,
         };
       }
-      const readsAttachment = input.userRequest.includes(ATTACHMENT_TOOL_INPUT);
       return {
         name: 'update_plan',
         delegate: 0,

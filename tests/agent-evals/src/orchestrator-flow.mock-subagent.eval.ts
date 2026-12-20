@@ -1,6 +1,6 @@
 // @ts-nocheck — eval script, types from langsmith barrel are incomplete
 import { readCapabilityExecutionPairs, readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import { delegationMessageScopesEqual, getAgentMessageDelegationId, getAgentMessageDelegationScope } from '../../../packages/pet-agent/src/agent/messages';
+import { GOAL_LANE, getAgentMessageLane, delegationMessageScopesEqual, getAgentMessageDelegationId, getAgentMessageDelegationScope } from '../../../packages/pet-agent/src/agent/messages';
 import { isDelegationBriefingMessage } from '../../../packages/pet-agent/src/agent/orchestrator/delegation';
 import { xmlTextBlock } from '../../../packages/pet-agent/src/prompts/xml';
 import { readFixtureDelivery } from '../../../packages/pet-agent/src/testing/capabilityDelivery';
@@ -264,7 +264,7 @@ class ProbeSubagentModel extends BaseChatModel {
     const briefing = nonSystem.find(isDelegationBriefingMessage);
     this.invocationStats.push({
       delegationId: briefing && getAgentMessageDelegationId(briefing),
-      privateMessages: nonSystem.filter(messageHasLaneMeta),
+      privateMessages: nonSystem.filter(message => messageHasLaneMeta(message) && getAgentMessageLane(message) !== GOAL_LANE),
       priorDeliverySeen: nonSystem.some(this.isPriorDelivery),
       untaggedReplies: nonSystem.filter(message => AIMessage.isInstance(message)
         && !messageHasLaneMeta(message) && !this.isPriorDelivery(message)).map((message) =>

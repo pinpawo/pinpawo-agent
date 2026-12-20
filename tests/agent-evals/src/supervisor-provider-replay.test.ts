@@ -10,6 +10,7 @@ import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orch
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { materializeDelegation } from '../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing';
+import { queryAgentMessages } from '../../../packages/pet-agent/src/agent/messages';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 
 type ProviderCall = { id: string; type: 'function'; function: { name: string; arguments: string } };
@@ -91,7 +92,7 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   const supervisorRequests = requests.filter(request => request.tools?.some(tool => tool.function.name === 'delegate_capability'));
   for (const request of supervisorRequests) {
     assert.equal(request.messages.filter(m => m.role === 'user' && m.content === requestText).length, 1);
-    assert.ok(!JSON.stringify(request.messages).includes(goal));
+    assert.equal(request.messages.filter(m => m.role === 'user' && String(m.content).includes(goal)).length, 1);
     const change = request.tools!.find(tool => tool.function.name === 'update_plan')!.function.parameters;
     assert.deepEqual(Object.keys(change.properties).sort(), ['add', 'complete', 'remove', 'update']);
     assert.ok(request.tools!.some(tool => tool.function.name === 'list_work'));
@@ -136,10 +137,13 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   assert.ok(JSON.stringify(afterB[bIndex + 1].content).includes(receiptB));
 
   for (const [request, task, briefing] of [[requests[3], a.objective, briefA], [requests[6], b.objective, briefB]] as const) {
-    const handoff = materializeDelegation({ userRequest: goal, task, briefing });
+    const handoff = materializeDelegation({ task, briefing });
+    assert.equal(request.messages.filter(m => m.role === 'user' && String(m.content).includes(goal)).length, 1);
     assert.ok(request.messages.some(message => message.role === 'user' && message.content === handoff.text),
-      'Worker receives the confirmed task, briefing and trusted goal in its model input.');
+      'Worker receives the confirmed task and briefing separately from the goal.');
   }
+  const goals = queryAgentMessages(result.messages).goals('all').select().messages;
+  assert.deepEqual(goals.map(m => [m.id, m.text]), [['goal:' + result.runId, goal]]);
   const executions = readCapabilityExecutions(result.messages);
   assert.deepEqual(executions.map(execution => [execution.call.id, execution.result.delivery?.text]), [
     ['delegate-a', receiptA], ['delegate-b', receiptB],
@@ -152,7 +156,7 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     assert.equal(record.execution.capability, item.capability);
     assert.equal(record.execution.task, item.objective);
     assert.equal(record.execution.briefing, briefing);
-    assert.equal(record.goal, goal);
+    assert.equal(record.metadata.runId, result.runId);
     assert.equal(record.execution.workItemId, id);
   }
   assert.deepEqual(result.runSupervisorState.plan, initialPlan.items.map(item => ({ ...item, status: 'completed' })));

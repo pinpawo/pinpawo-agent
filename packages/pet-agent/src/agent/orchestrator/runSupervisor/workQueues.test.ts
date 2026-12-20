@@ -54,7 +54,7 @@ const work = {
 const briefing = '  # Evidence to verify\n\nKeep the source format.\nReturn a single verified attachment.  ';
 const request = 'Verify only the current finding.';
 const supervisorTools = ['capability_details', 'delegate_capability', 'list_work', 'update_plan'];
-const initial: RunSupervisorState = { runId: 'prior', goal: request, idPrefix: 'q', plan: [] };
+const initial: RunSupervisorState = { runId: 'prior', idPrefix: 'q', plan: [] };
 
 test('the execution budget still allows checklist edits and a reply based on the last receipt', async () => {
   const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
@@ -74,7 +74,7 @@ test('the execution budget still allows checklist edits and a reply based on the
   });
   const options = { configurable: { thread_id: 'shared-work-budget', registry } };
   await graph.updateState(options, { ...buildOrchestratorRunInput([new HumanMessage(request)]),
-    runIterationCount: ORCHESTRATOR_MAX_ITERATIONS - 1, runUserRequest: request,
+    runIterationCount: ORCHESTRATOR_MAX_ITERATIONS - 1,
     runSupervisorState: initial }, 'delegationBoundary');
   const output = await graph.invoke(null, options);
   assert.equal(output.runPendingDelegation, null);
@@ -153,7 +153,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   assert.notEqual(pending.workItemId, pending.id);
   assert.equal(executor.seen.length, 1);
   assert.ok(executor.seen[0].some(m => m.text.includes(request)));
-  const workerBriefing = materializeDelegation({ userRequest: request, task: work.objective, briefing: selected.briefing }).text;
+  const workerBriefing = materializeDelegation({ task: work.objective, briefing: selected.briefing }).text;
   assert.equal(executor.seen[0].find(isDelegationBriefingMessage)?.text, workerBriefing);
 
   const review = readPendingInterrupt(paused);
@@ -180,7 +180,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   assert.ok(ToolMessage.isInstance(settledReceipt));
   const settled = readCapabilityExecutionRecord(settledReceipt);
   assert.equal(settled?.kind, 'executed');
-  const settledRecord = { kind: 'executed', execution: result.execution, result: result.result, goal: request };
+  const settledRecord = { kind: 'executed', execution: result.execution, result: result.result };
   assert.deepEqual(settled, settledRecord);
   assert.deepEqual(JSON.parse(settledReceipt.text), result.result);
   for (const messages of [output.messages, ...supervisor.seen]) {
@@ -250,12 +250,12 @@ for (const resume of ['missing-delivery', 'capability-unavailable'] as const) te
   let boundaries = 0;
   const options = { configurable: { thread_id: resume, registry, onDelegationComplete: () => { boundaries++; } } };
   await graph.updateState(options, { ...input,
-    runUserRequest: request, runSupervisorState: initial }, 'delegationBoundary');
+    runSupervisorState: initial }, 'delegationBoundary');
   await graph.invoke(null, { ...options, interruptBefore: ['capability'] });
   const dispatched = await graph.getState(options);
   assert.deepEqual(dispatched.values.runSupervisorState.plan, [{ ...selected.item, status: 'pending' }]);
   assert.deepEqual(dispatched.values.runPendingDelegation, {
-    ...selected, runId: input.runId, toolCallId: 'once-failure', goal: request,
+    ...selected, runId: input.runId, toolCallId: 'once-failure',
   });
   assert.deepEqual(delegationRequest(dispatched.values.messages, 'once-failure').tool_calls, dispatch.tool_calls);
   assert.deepEqual(dispatched.next, ['capability']);
@@ -291,14 +291,13 @@ for (const resume of ['missing-delivery', 'capability-unavailable'] as const) te
   assert.equal(response.status, 'error');
   const record = readCapabilityExecutionRecord(response);
   assert.ok(record);
-  assert.equal(record.goal, request);
   assert.equal(record.kind, resume === 'missing-delivery' ? 'executed' : 'rejected');
   if (record.kind === 'executed') {
     assert.equal(record.execution.workItemId, submittedId);
     assert.equal(record.execution.briefing, selected.briefing);
     assert.deepEqual(record.result, { status: 'missing_deliverable', delivery: null });
   } else {
-    assert.deepEqual(record, { kind: 'rejected', workItemId: submittedId, goal: request });
+    assert.deepEqual(record, { kind: 'rejected', workItemId: submittedId });
   }
   const reply = output.messages.at(-1);
   assert.equal(reply?.text, 'Could not verify this finding.');

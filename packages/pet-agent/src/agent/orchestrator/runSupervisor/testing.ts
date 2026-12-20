@@ -98,7 +98,7 @@ export function scriptedSupervisorSequence(input: RunSupervisorInput,
   const queue = createSupervisorQueue(input.state, input.runId);
   let handoff: PendingDelegation | null = null;
   for (const step of decisions) {
-    const control = typeof step === 'function' ? step(supervisorSnapshot(input, queue)) : step;
+    const control = typeof step === 'function' ? step(supervisorSnapshot(input.runId, queue)) : step;
     if (!('name' in control)) {
       messages.push(new AIMessage({ id: `${id}:reply`, content: control.reply }));
       continue;
@@ -108,13 +108,13 @@ export function scriptedSupervisorSequence(input: RunSupervisorInput,
       tool_calls: [{ id: callId, name: control.name, args: control.args, type: 'tool_call' }] });
     messages.push(request);
     if (control.name === 'delegate_capability') {
-      handoff = selectDelegation(queue.select(control.args.item), control.args.briefing, input, callId);
+      handoff = selectDelegation(queue.select(control.args.item), control.args.briefing, input.runId, callId);
     } else {
       const items = control.name === 'update_plan' ? queue.apply(control.args) : queue.list();
       messages.push(new ToolMessage({ name: control.name, tool_call_id: callId, content: JSON.stringify({ items }) }));
     }
   }
-  return { runSupervisorState: supervisorSnapshot(input, queue), capabilityDisclosure: input.capabilityDisclosure,
+  return { runSupervisorState: supervisorSnapshot(input.runId, queue), capabilityDisclosure: input.capabilityDisclosure,
     runPendingDelegation: handoff,
     messages: handoff
       ? delegationMessages(input.runId, messages, handoff.toolCallId)
@@ -175,7 +175,7 @@ export function createRunSupervisorProbe(params: Parameters<typeof createRunSupe
       .addEdge(START, 'runSupervisor').addConditionalEdges('capability', state =>
         ToolMessage.isInstance(state.messages.at(-1)) ? 'runSupervisor' : END, ['runSupervisor', END]).compile();
     const result = await graph.invoke({ runId: input.runId,
-      runSupervisorState: input.state, runUserRequest: input.userRequest, runCapabilityDisclosure: input.capabilityDisclosure }, config);
+      runSupervisorState: input.state, runCapabilityDisclosure: input.capabilityDisclosure }, config);
     return { messages: result.messages, runSupervisorState: result.runSupervisorState, runPendingDelegation: result.runPendingDelegation,
       capabilityDisclosure: result.runCapabilityDisclosure! };
   } };
@@ -188,7 +188,7 @@ export function capabilityResultMessage(state: Pick<OrchestratorStateType, 'runI
   const { id, ...input } = call;
   const pending = state.runPendingDelegation;
   if (!pending) throw new Error('A fixture result requires a pending delegation.');
-  return createCapabilityExecutionMessage({ callId: id, goal: pending.goal,
+  return createCapabilityExecutionMessage({ callId: id,
     execution: { ...input, briefing: input.briefing ?? pending.briefing },
     result: result as CapabilityExecutionResultRecord,
     metadata: { runId: state.runId } });

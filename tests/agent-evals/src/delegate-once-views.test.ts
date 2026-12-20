@@ -68,7 +68,7 @@ test('production views keep routing and control history with the owning model', 
   assert.equal(result.passed, true, JSON.stringify(result));
   const [entry, first, submitted, settled] = script.inputs;
   for (const messages of script.inputs) assert.deepEqual(makeToolProtocolSafe(messages).removedMessageIds, []);
-  assert.deepEqual(calls(entry), routes);
+  assert.deepEqual(calls(entry), []);
   assertFacts(entry, deliveries);
   assert.deepEqual(tools(first), controls);
   assert.deepEqual(tools(submitted), [...controls, 'update_plan']);
@@ -133,13 +133,11 @@ test('selection events match the history delivered to each model in a single del
     for (const { callMessageId } of event.projected) {
       assert.equal(excluded.get(callMessageId), 'execution_projected', event.location);
     }
-    const isEntry = event.location === 'entry_answer.history';
     const visible = event.selectedMessageIds.filter(id => failedIds.includes(id));
-    assert.deepEqual(visible, isEntry ? failedIds : [request.id, reply.id], event.location);
-    if (!isEntry) {
-      assert.equal(excluded.get(attempt.id!), 'entry_routing_not_selected', event.location);
-      assert.equal(excluded.get(error.id!), 'entry_routing_not_selected', event.location);
-    }
+    assert.deepEqual(visible, [request.id, reply.id], event.location);
+    const reason = event.location === 'entry_answer.history' ? 'scope_mismatch' : 'entry_routing_not_selected';
+    assert.equal(excluded.get(attempt.id!), reason, event.location);
+    assert.equal(excluded.get(error.id!), reason, event.location);
   }
 });
 
@@ -152,7 +150,7 @@ test('comparison restores only prior main messages for each selected role', asyn
     assert.equal(result.passed, true, JSON.stringify(result));
     const [entry, first, submitted, settled] = script.inputs;
     const supervisorView = group === 'C' || group === 'D';
-    assert.deepEqual(tools(entry), group === 'B' || group === 'D' ? ['plan_request', 'continue', 'delegate_once'] : raw);
+    assert.deepEqual(tools(entry), group === 'B' || group === 'D' ? [] : raw);
     assert.deepEqual(tools(first), supervisorView ? ['update_plan', 'delegate_capability', 'update_plan',
       'update_plan', 'delegate_capability', 'update_plan', 'update_plan', 'delegate_capability', 'update_plan'] : raw);
     assert.deepEqual(tools(submitted), [...tools(first), 'update_plan']);
@@ -205,7 +203,7 @@ test('mixed history keeps past errors separate from the live Entry correction', 
   assert.ok('route' in result && result.passed && result.recovered, JSON.stringify(result));
   assert.equal(result.earlyDispatch, false);
   const [entry, retry, first] = script.inputs;
-  assert.deepEqual(tools(entry), Array(4).fill('delegate_once'));
+  assert.deepEqual(tools(entry), []);
   assertFacts(entry, dispatchReceipts(delegateOnceInput('mixed').messages));
   assert.deepEqual(tools(retry), [...tools(entry), 'delegate_capability']);
   const feedback = retry.at(-1);

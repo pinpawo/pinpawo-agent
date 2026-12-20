@@ -3,7 +3,7 @@ import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import type { AgentModels } from '../../../../packages/pet-agent/src/types/agent';
-import { getAgentMessageRunId, setAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages';
+import { getAgentMessageRunId, queryAgentMessages, setAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages';
 import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
@@ -99,12 +99,13 @@ export async function runCase(spec: Turn[], variant: string, seed: string,
     }
     const tools = messages.filter(ToolMessage.isInstance).filter(m => getAgentMessageRunId(m) === runId);
     const errors = new Set(tools.filter(m => m.status === 'error').map(m => m.tool_call_id));
-    const route = tools.find(m => m.status !== 'error' && ['plan_request', 'delegate_once', 'continue'].includes(m.name ?? ''));
+    const query = queryAgentMessages(messages);
+    const route = query.entryRouting(runId).select().messages.find(m => ToolMessage.isInstance(m) && m.status !== 'error');
     const calls = trace.read();
     observe?.(state, calls);
     turns.push({
       ...result, reply, stopped: stop.signal.aborted, route: route?.name ?? null,
-      resolvedRequest: state.runUserRequest,
+      resolvedRequest: route ? query.goals('latest').select().messages[0]?.text ?? null : null,
       work: receipts.map(r => ({ desk: r.execution.capability, task: r.execution.task })),
       issued: current.map(({ desk, code }) => ({ desk, code })),
       summaryCodes: summaries.flatMap(m => codes(m.text)), summaries: summaries.map(m => m.text),

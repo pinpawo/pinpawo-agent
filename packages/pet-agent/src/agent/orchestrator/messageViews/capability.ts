@@ -1,7 +1,7 @@
 import type { BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import {
-  getAgentMessageMetadata, queryAgentMessages, setAgentMessageMetadata, type DelegationMessageScope,
+  getAgentMessageMetadata, isMainConversationMessage, queryAgentMessages, setAgentMessageMetadata, type DelegationMessageScope,
 } from '../../messages';
 import type { CapabilityExecutionInput } from '../capabilityExecution/types';
 import { materializeDelegation } from '../delegation';
@@ -13,7 +13,7 @@ export function selectCapabilityMessages(
 ) {
   const briefing = materializeDelegation(delegation, `briefing:${delegation.id}`);
   setAgentMessageMetadata(briefing, { runId: delegation.runId, delegationId: delegation.id });
-  const selection = queryAgentMessages(history).main().select();
+  const selection = queryAgentMessages(history).main().goals('all').select();
   if (selection.messages.some(message => !message.id?.trim())) {
     throw new Error('Capability history messages must have stable IDs before execution.');
   }
@@ -21,9 +21,10 @@ export function selectCapabilityMessages(
   // Worker model, while Toolkit state and call ID reservations use the originals.
   const view = selectMessageView(selection, {
     location: 'capability.input_messages',
+    runId: delegation.runId,
     nativeRunIds: new Set([delegation.runId]),
   }, config);
-  return { ...view, canonicalMessages: selection.messages, briefing };
+  return { ...view, canonicalMessages: selection.messages.filter(isMainConversationMessage), briefing };
 }
 
 /** Only the work item's own child checkpoint can supply these messages. */

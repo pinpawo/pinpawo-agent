@@ -26,8 +26,8 @@ const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
 const options = { configurable: { registry } };
 const tasks = [{ capability: 'general', objective: 'Prepare the document.' }, { capability: 'general', objective: 'Publish it.' }];
 function state(): OrchestratorStateType {
-  return { ...buildRunStateReset(), runId: 'r1', runUserRequest: 'Prepare and publish.',
-    runSupervisorState: { runId: null, goal: null, plan: [] },
+  return { ...buildRunStateReset(), runId: 'r1',
+    runSupervisorState: { runId: null, plan: [] },
     messages: [new HumanMessage({ id: 'human', content: 'Prepare and publish.' }),
       new AIMessage({ content: '', tool_calls: [{ id: 'entry', name: 'plan_request', args: { goal: 'Prepare and publish.' } }] }),
       new ToolMessage({ name: 'plan_request', tool_call_id: 'entry', content: 'Handed off.' }),
@@ -97,10 +97,11 @@ test('accepted A and pending B survive an answer and new run without a continuat
   const accepted = apply(input, await node({ name: 'update_plan',
     args: { complete: [input.runSupervisorState.plan[0].id] }, reply: 'Choose a destination.' })(input, options));
   const resumed = { ...accepted, ...buildRunStateReset(), runId: 'r2',
+    messages: [...accepted.messages, new HumanMessage('Publish now.')],
     runSupervisorState: { ...accepted.runSupervisorState, runId: 'r2' } };
   assert.deepEqual(resumed.runSupervisorState.plan.map((task) => task.status), ['completed', 'pending']);
   const next = apply(resumed, await node({ name: 'delegate_capability', args: { item: resumed.runSupervisorState.plan[1].id } })(
-    { ...resumed, runUserRequest: 'Publish now.' }, options));
+    resumed, options));
   assert.equal(readCapabilityCall(next).task, tasks[1].objective);
 });
 
@@ -113,7 +114,7 @@ test('natural question does not accept the returned task or erase its results', 
 
 test('Supervisor can mark a summarized delivery complete after raw execution messages leave context', async () => {
   const input = state();
-  input.runSupervisorState = { runId: input.runId, goal: input.runUserRequest,
+  input.runSupervisorState = { runId: input.runId,
     idPrefix: 'q', plan: tasks.map((task, index) => ({ ...task, id: 'q-' + (index + 1), status: 'pending' })) };
   input.messages = [createContextCompactionMessage('Draft saved. Publication pending.', 12)];
   const next = apply(input, await node({ name: 'update_plan',

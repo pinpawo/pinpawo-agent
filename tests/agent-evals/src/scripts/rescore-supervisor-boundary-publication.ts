@@ -24,6 +24,8 @@ const phaseActivity = {
 const capturedPhase = z.object({
   ...phaseActivity,
   runId: id,
+  request: id,
+  entryGoal: id.optional(),
   receipts: z.array(z.object({
     id: z.string(),
     name: z.string().optional(),
@@ -38,7 +40,6 @@ const capturedPhase = z.object({
     capability: id,
     objective: id,
     briefing: z.string(),
-    goal: id,
     status: z.enum(['returned', 'missing_deliverable']),
     delivery: z.string().optional(),
   }).transform(execution => ({ ...execution, delivery: execution.delivery }))),

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
-import { ENTRY_ROUTING_LANE, setAgentMessageDelegationScope, setAgentMessageMetadata } from './metadata';
+import { createEntryGoal, ENTRY_ROUTING_LANE, setAgentMessageDelegationScope, setAgentMessageMetadata } from './metadata';
 import { isMainConversationMessage, isPublicConversationMessage, queryAgentMessages } from './query';
 import { createContextCompactionMessage } from '../orchestrator/contextCompaction';
 
@@ -10,6 +10,33 @@ const scope = {
   runId: 'run-1',
   delegationId: 'delegation-1',
 };
+
+test('goals are opt-in and latest follows message order across a run without a new goal', () => {
+  const first = createEntryGoal('z', 'First');
+  const last = createEntryGoal('a', 'Revised');
+  const user = new HumanMessage({ id: 'user', content: 'Change direction' });
+  const next = new HumanMessage({ id: 'next', content: 'Continue' });
+  const query = queryAgentMessages([first, user, last, next]);
+  assert.deepEqual(query.main().select().messages, [user, next]);
+  assert.equal(isPublicConversationMessage(last), false);
+  assert.deepEqual(query.goals('latest').select().messages, [last]);
+  assert.deepEqual(query.main().goals('latest').select().messages, [user, last, next]);
+  assert.deepEqual(query.main().goals('all').select().messages, [first, user, last, next]);
+  assert.deepEqual(query.main().goals('latest').select().diagnostics.excluded,
+    [{ messageId: first.id, reason: 'goal_not_selected' }]);
+  assert.deepEqual(queryAgentMessages([user]).goals('latest').select().messages, []);
+});
+
+test('Entry can select current corrections without replaying a prior route with the same tool ID', () => {
+  const route = (runId: string) => setAgentMessageMetadata(new AIMessage({ id: runId, content: '',
+    tool_calls: [{ id: 'reused', name: 'continue', args: {} }],
+  }), { lane: ENTRY_ROUTING_LANE, runId });
+  const old = route('old');
+  const current = route('current');
+  const query = queryAgentMessages([old, current]);
+  assert.deepEqual(query.entryRouting('current').select().messages, [current]);
+  assert.deepEqual(query.entryRouting().select().messages, [old, current]);
+});
 
 test('query chains main and an exact delegation while preserving chronology', () => {
   const mainBefore = new HumanMessage({ id: 'main-before', content: 'goal' });

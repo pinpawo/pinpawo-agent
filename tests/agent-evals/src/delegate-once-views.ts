@@ -2,7 +2,7 @@ import type { BaseLanguageModelInput } from '@langchain/core/language_models/bas
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { BaseMessage, HumanMessage } from '@langchain/core/messages';
 import { RunnableLambda } from '@langchain/core/runnables';
-import { queryAgentMessages } from '../../../packages/pet-agent/src/agent/messages';
+import { GOAL_LANE, getAgentMessageLane, queryAgentMessages } from '../../../packages/pet-agent/src/agent/messages';
 
 export const groups = ['A', 'B', 'C', 'D'] as const;
 export type ViewGroup = typeof groups[number];
@@ -24,13 +24,17 @@ class MainHistory extends BaseChatModel {
       if (start < 0 || end <= start || !input.slice(start, end + 1).every(m => m.id && this.priorIds.has(m.id))) {
         throw new Error('Unexpected synthetic history boundary');
       }
-      return bound.invoke([...input.slice(0, start), ...this.main, ...input.slice(end + 1)], config);
+      // Keep each role's already-rendered goals in place. Only the raw tool
+      // exchanges should change between history projections.
+      const goals = new Map(input.filter(m => getAgentMessageLane(m) === GOAL_LANE).map(m => [m.id, m]));
+      const native = this.main.flatMap(m => getAgentMessageLane(m) === GOAL_LANE ? goals.get(m.id) ?? [] : m);
+      return bound.invoke([...input.slice(0, start), ...native, ...input.slice(end + 1)], config);
     });
   }
 }
 
 export function withNativeMainHistory(subject: BaseChatModel, prior: BaseMessage[]) {
-  const main = queryAgentMessages(prior).main().select().messages;
+  const main = queryAgentMessages(prior).main().goals('all').select().messages;
   if (!HumanMessage.isInstance(main[0]) || prior.some(m => !m.id)) throw new Error('Invalid synthetic prefix');
   return new MainHistory(subject, main, new Set(prior.map(m => m.id)));
 }

@@ -4,7 +4,7 @@ import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { xmlTextBlock } from '../../../prompts/xml';
 import { createDeliveryResult, withDeliveryCalls } from '../../../testing/capabilityDelivery';
-import { ENTRY_ROUTING_LANE, markToolResultAttachment, setAgentMessageMetadata } from '../../messages';
+import { createEntryGoal, ENTRY_ROUTING_LANE, markToolResultAttachment, setAgentMessageMetadata } from '../../messages';
 import { readCapabilityExecutionPairs } from '../executionMessages';
 import { CapabilityUnavailableError, recoverCapabilityError } from '../runtime/capabilityError';
 import { buildRunStateReset } from '../state';
@@ -14,11 +14,11 @@ for (const mode of ['entry', 'boundary'] as const) {
   test(`Supervisor ${mode} projects a prior rejected delegation without replaying plan goals`, () => {
     const old = buildRunStateReset();
     const task = { id: 'queue-1', capability: 'general', objective: randomUUID(), status: 'pending' as const };
-    const plan = { runId: old.runId, goal: randomUUID(), idPrefix: 'queue', plan: [task] };
+    const plan = { runId: old.runId, idPrefix: 'queue', plan: [task] };
     const call = setAgentMessageMetadata(new AIMessage({ id: randomUUID(), content: '',
       tool_calls: [{ id: randomUUID(), name: 'delegate_capability', args: { item: task.id } }],
     }), { runId: old.runId, source: 'supervisor' });
-    const error = new CapabilityUnavailableError(task.id, plan.goal);
+    const error = new CapabilityUnavailableError(task.id);
     const recovery = recoverCapabilityError({
       ...old, messages: [call], runSupervisorState: plan, sessionToolAuthorizations: { generation: '', records: [] },
     }, { node: 'capability', error });
@@ -36,12 +36,12 @@ for (const mode of ['entry', 'boundary'] as const) {
     const canonical = JSON.stringify(history);
     const runId = randomUUID();
     const view = selectSupervisorMessages({
-      mode, runId, inputId: randomUUID(), messages: history, userRequest: randomUUID(),
+      mode, runId, inputId: randomUUID(), messages: history,
       state: { ...plan, runId }, catalog: { registryDigest: 'test', capabilityNames: [], entries: [] },
       capabilityDisclosure: { registryDigest: 'test', disclosedCapabilityNames: [] },
     });
     const worker = selectCapabilityMessages({ history,
-      delegation: { runId, id: randomUUID(), userRequest: randomUUID(), task: randomUUID(), briefing: '' },
+      delegation: { runId, id: randomUUID(), task: randomUUID(), briefing: '' },
     });
     assert.equal(JSON.stringify(history), canonical);
     assert.deepEqual(JSON.parse(receipt.text), { error: error.message, item: task.id });
@@ -62,7 +62,7 @@ for (const mode of ['entry', 'boundary'] as const) {
   });
 }
 
-test('Entry reports missing requests, incomplete dispatches and projected pairs using original IDs', () => {
+test('Entry reports earlier routes, incomplete dispatches and projected pairs using original IDs', () => {
   const secret = 'private briefing';
   const control = { lane: 'supervisor', runId: 'old' };
   const route = { lane: ENTRY_ROUTING_LANE, runId: 'old' };
@@ -88,10 +88,26 @@ test('Entry reports missing requests, incomplete dispatches and projected pairs 
     { kind: 'previous_execution', callMessageId: 'canonical:3', resultMessageId: 'canonical:4' },
   ]);
   assert.deepEqual(Object.fromEntries(view.diagnostics.excluded.map(({ messageId, reason }) => [messageId, reason])), {
-    hidden: 'supervisor_not_selected', route: 'entry_request_missing', routed: 'entry_request_missing',
+    hidden: 'supervisor_not_selected', route: 'scope_mismatch', routed: 'scope_mismatch',
     'canonical:3': 'execution_projected', orphan: 'unpaired_execution',
   });
   assert.ok(!JSON.stringify(view).includes(secret));
+});
+
+test('Worker goal context keeps its ID and position without entering the Toolkit or briefing', () => {
+  const goal = createEntryGoal('old', randomUUID() + ']]> end');
+  const request = new HumanMessage({ id: 'user', content: 'Continue' });
+  const history = [goal, request];
+  const before = JSON.stringify(history);
+  const view = selectCapabilityMessages({
+    history, delegation: { runId: 'new', id: 'worker', task: 'Inspect', briefing: 'Verify' },
+  });
+  assert.deepEqual(view.canonicalMessages, [request]);
+  assert.deepEqual(view.diagnostics.selectedMessageIds, [goal.id, request.id]);
+  assert.deepEqual(view.messages.map(m => m.id), [goal.id, request.id]);
+  assert.ok(view.messages[0].text.includes(goal.text.replace(']]>', ']]]]><![CDATA[>')));
+  assert.equal(view.briefing.text.includes(goal.text.split(']]>')[0]), false);
+  assert.equal(JSON.stringify(history), before);
 });
 
 test('Capability reports protocol order and pending calls without changing the Toolkit input', () => {
@@ -104,7 +120,7 @@ test('Capability reports protocol order and pending calls without changing the T
       tool_calls: [{ id: 'live', name: 'delegate_capability', args: { item: 'queue-1' } }] }), { runId: 'run', source: 'supervisor' }),
   ];
   const view = selectCapabilityMessages({
-    history, delegation: { runId: 'run', id: 'worker', userRequest: 'Check', task: 'Check', briefing: 'Verify' },
+    history, delegation: { runId: 'run', id: 'worker', task: 'Check', briefing: 'Verify' },
   });
   assert.deepEqual(view.messages, history);
   assert.deepEqual(view.canonicalMessages, history);
@@ -135,7 +151,7 @@ test('Worker sees past deliveries and untagged errors as data, preserving curren
   const history = [...previous.flat(), ...current];
   const before = JSON.stringify(history);
   const view = selectCapabilityMessages({ history,
-    delegation: { runId: 'current', id: 'worker', userRequest: 'Inspect', task: 'Inspect', briefing: 'Verify' } });
+    delegation: { runId: 'current', id: 'worker', task: 'Inspect', briefing: 'Verify' } });
 
   assert.equal(JSON.stringify(history), before);
   assert.deepEqual(view.canonicalMessages, history);

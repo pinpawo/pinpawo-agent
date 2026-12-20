@@ -6,7 +6,7 @@ import type { RunSupervisorInput } from '../../../packages/pet-agent/src/agent/o
 import type { observeBoundaryToolAttempts } from './supervisor-boundary-clarification';
 import type { AcceptAndFinishJudge } from './supervisor-boundary-finish-judge';
 import { gradeSupervisorEval, type SupervisorEvalGrade } from './supervisor-eval-grade';
-import { readSupervisorHandoff, type supervisorFixture } from './supervisor-fixtures';
+import { fixtureGoal, readSupervisorHandoff, type supervisorFixture } from './supervisor-fixtures';
 
 type ProbeCase = Pick<Parameters<typeof supervisorFixture>[0], 'goal' | 'task' | 'evidence' | 'remaining'>;
 
@@ -80,7 +80,7 @@ export async function scoreBoundaryProbe(name: ProbeName, input: RunSupervisorIn
     if (reply?.trim() && delivery) {
       try {
         if (!finishJudge) throw new Error('A reply judge is required to score accept-and-finish.');
-        const judgment = await finishJudge({ task: input.userRequest, delivery, reply });
+        const judgment = await finishJudge({ task: fixtureGoal(input), delivery, reply });
         if (typeof judgment.reportsVerifiedFix !== 'boolean') throw new Error('Missing verified-fix judgment.');
         reported = judgment.reportsVerifiedFix;
       } catch (cause) {

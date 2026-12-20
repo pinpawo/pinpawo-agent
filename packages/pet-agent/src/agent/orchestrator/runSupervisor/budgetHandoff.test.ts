@@ -10,8 +10,8 @@ import { z } from 'zod';
 import { defineInstructionDocument } from '../../../types/capability';
 import { defineToolkit } from '../../../types/toolkit';
 import { SUBAGENT_BUDGET_HANDOFF_EVENT } from '../../../subagent/createSubagent';
-import { getAgentMessageDelegationScope } from '../../messages';
-import { readCapabilityExecutionRecord, readCapabilityExecutions } from '../executionMessages';
+import { getAgentMessageDelegationScope, queryAgentMessages } from '../../messages';
+import { readCapabilityExecutions } from '../executionMessages';
 import { compileAgentRegistry } from '../registry';
 import { createOrchestratorGraph, type OrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput } from '../state';
@@ -129,7 +129,7 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
   const before = await graph.getState(options);
   const item = { ...task, id: before.values.runSupervisorState.plan[0].id };
   assert.deepEqual(before.values.runPendingDelegation, {
-    runId: input.runId, toolCallId: 'first', item, briefing: first.briefing, goal,
+    runId: input.runId, toolCallId: 'first', item, briefing: first.briefing,
   });
   const handoffEvents = await streamHandoffEvents(graph, options);
   const partial = await graph.getState(options);
@@ -180,7 +180,7 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
   assert.equal(JSON.parse(prior.text).delivery.text, firstResult[0].result.delivery?.text);
   const resultMessages = output.messages.filter((message: BaseMessage) => ToolMessage.isInstance(message) && message.name === 'delegate_capability') as ToolMessage[];
   assert.deepEqual(resultMessages.map(message => message.status), ['success', 'success']);
-  assert.deepEqual(resultMessages.map(message => readCapabilityExecutionRecord(message)?.goal), [goal, goal]);
+  assert.deepEqual(queryAgentMessages(output.messages).goals('all').select().messages.map(message => message.text), [goal]);
 });
 
 class ContextBudgetExecutor extends BaseChatModel {

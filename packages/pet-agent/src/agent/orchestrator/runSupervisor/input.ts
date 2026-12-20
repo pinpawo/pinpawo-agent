@@ -9,12 +9,10 @@ export function buildRunSupervisorInput(params: {
   mode: RunSupervisorInput['mode'];
 }): RunSupervisorInput {
   const { root, catalog, capabilityDisclosure, mode } = params;
-  if (!root.runUserRequest) throw new Error('Supervisor requires the current user request.');
-
   return {
     mode,
     inputId: `${mode}:${root.runId}:${root.runIterationCount}`,
-    runId: root.runId, userRequest: root.runUserRequest,
+    runId: root.runId,
     ...(params.hint === undefined ? {} : { hint: params.hint }),
     state: root.runSupervisorState, messages: root.messages, catalog, capabilityDisclosure,
   };

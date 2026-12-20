@@ -48,7 +48,7 @@ export function readTaskActiveDelegation(result: EvalOrchestratorStateSnapshot) 
   return { id: latest.execution.delegationId, lane: `capability:${latest.execution.capability}` as const,
     task: latest.execution.task, contextSummary: latest.execution.briefing, runId: String(latest.metadata.runId),
     status: latest.result?.status === 'returned' ? 'awaiting_decision' : 'pending',
-    resultPreview: null, userRequest: latest.goal };
+    resultPreview: null };
 }
 export function hasObservedDelegation(result: EvalOrchestratorStateSnapshot): boolean {
   return readRunDelegationSummaries(result).some((task) => task.status === 'progress' || task.status === 'completed');

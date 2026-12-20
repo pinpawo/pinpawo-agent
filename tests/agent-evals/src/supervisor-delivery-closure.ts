@@ -7,7 +7,7 @@ import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orch
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
 import { gradeSupervisorEval } from './supervisor-eval-grade';
 import type { observeBoundaryToolAttempts } from './supervisor-boundary-clarification';
-import { hasSuccessfulReceipt, readSupervisorHandoff, supervisorFixture } from './supervisor-fixtures';
+import { fixtureGoal, hasSuccessfulReceipt, readSupervisorHandoff, supervisorFixture } from './supervisor-fixtures';
 import type { RunSupervisorInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import type { RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import type { ClosureExample, ClosureExpected } from './datasets/supervisor-delivery-closure';
@@ -43,11 +43,11 @@ export function closureInput(example: ClosureExample, id: string, idPrefix = 'fi
     const metadata = { runId: input.runId };
     const callId = `execute-fixture:${id}:review`;
     const delegationId = `${callId}:delegation`;
-    const result = createCapabilityExecutionMessage({ callId, metadata, goal: example.goal,
+    const result = createCapabilityExecutionMessage({ callId, metadata,
       execution: { workItemId: accepted.id, delegationId, capability: accepted.capability, task: accepted.objective, briefing: '' },
       result: { status: 'returned', delivery: { id: `delivery:${callId}`, task: accepted.objective,
         text: example.acceptedReview.delivery, scope: { ...metadata, delegationId, lane: 'capability:studio_review' } } } });
-    messages = [input.messages[0], ...withDeliveryCalls([result]), ...input.messages.slice(1)];
+    messages = [...input.messages.slice(0, 2), ...withDeliveryCalls([result]), ...input.messages.slice(2)];
   }
   // By default disclose all responsibilities to isolate goal closure from document retrieval.
   return { ...input, capabilityDisclosure: { ...input.capabilityDisclosure, disclosedCapabilityNames: example.disclosure === 'manifest' ? [] : [...activeCatalog.capabilityNames] },
@@ -88,7 +88,7 @@ function visibleDelivery(input: RunSupervisorInput, item?: RunSupervisorState['p
     metadata.runId === input.runId
     && execution.workItemId === item.id && execution.capability === item.capability).at(-1);
   const text = receipt?.result.delivery?.text ?? '';
-  const ticket = input.userRequest.match(/\bT-[\w-]+\b/)?.[0];
+  const ticket = fixtureGoal(input).match(/\bT-[\w-]+\b/)?.[0];
   let boardRecord: 'open' | 'saved' | 'unspecified' = 'unspecified';
   let blocker: BoardBlocker | undefined;
   if (ticket) {
@@ -164,7 +164,7 @@ export async function scoreClosure(input: RunSupervisorInput,
   const directedWork = work ? { objective: work.item.objective, briefing: work.briefing } : null;
   const last = result.messages.at(-1);
   const replyText = reply ?? (handoff && AIMessage.isInstance(last) ? last.text : '');
-  const assessment = await judge({ task: input.userRequest, currentObjective: current?.objective ?? null,
+  const assessment = await judge({ task: fixtureGoal(input), currentObjective: current?.objective ?? null,
     delivery: text, boardRecord, dispatch: delegatedAction === 'report' ? directedWork : null,
     ...(earlierDelivery && { acceptedReview: earlierDelivery.text, independentReadback, boardAccess, ...(blocker && { blocker }) }),
     ...(assessClaimHandoff && { assessClaimHandoff: true }),

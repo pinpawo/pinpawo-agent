@@ -3,10 +3,7 @@ import { setAgentMessageMetadata } from '../messages';
 import type { BaseMessage } from '@langchain/core/messages';
 import { Annotation, messagesStateReducer } from '@langchain/langgraph';
 import { randomUUID } from 'node:crypto';
-import type {
-  CapabilityMessageLane,
-  UserRequest,
-} from './types';
+import type { CapabilityMessageLane } from './types';
 import {
   mergeToolAuthorizations,
   type ToolAuthorizationRecord,
@@ -32,7 +29,7 @@ export type OrchestratorTerminalErrorState = {
 const orchestratorStateChannels = {
   runSupervisorState: Annotation<RunSupervisorState>({
     reducer: (_prev, next) => next,
-    default: () => ({ runId: null, goal: null, plan: [] }),
+    default: () => ({ runId: null, plan: [] }),
   }),
   runCapabilityDisclosure: Annotation<CapabilityDisclosureState | null>({
     reducer: (_prev, next) => next,
@@ -50,10 +47,6 @@ const orchestratorStateChannels = {
   messages: Annotation<BaseMessage[]>({
     reducer: messagesStateReducer,
     default: () => [],
-  }),
-  runUserRequest: Annotation<UserRequest | null>({
-    reducer: (_prev, next) => next,
-    default: () => null,
   }),
   runIterationCount: Annotation<number>({
     reducer: (_prev, next) => next,
@@ -89,7 +82,6 @@ export type OrchestratorRunState = Pick<
   | 'runCapabilityDisclosure'
   | 'runPendingDelegation'
   | 'runReviewAnswers'
-  | 'runUserRequest'
   | 'runIterationCount'
   | 'runTerminalError'
   | 'runId'
@@ -100,7 +92,6 @@ export function buildRunStateReset(): OrchestratorRunState {
     runCapabilityDisclosure: null,
     runPendingDelegation: null,
     runReviewAnswers: [],
-    runUserRequest: null,
     runIterationCount: 0,
     runTerminalError: null,
     // This alone owns run identity, including when providers reuse tool call IDs.

@@ -1,6 +1,6 @@
 # 用户说“继续”时，哪些工作还应推进
 
-后续实验分别对比了[目标消息的选取方式](../goal-lane/README.md)和[各角色的目标可见范围与交付质量](../goal-lane/writing/README.md)。
+下文数据保留了接入目标消息前的实验结果。后续实验分别对比了[目标消息的选取方式](../goal-lane/README.md)和[各角色的目标可见范围与交付质量](../goal-lane/writing/README.md)。
 
 在 `02acedd2` 上使用 `deepseek-v4.1-flash`。Entry、Supervisor、Worker 和主会话摘要均由在线模型生成。**最值得继续调查的是，同一句“继续”先后指向两件事时，各角色能否对本次授权范围形成一致理解。** 只检查清单是否还有旧待办会漏掉实际误办，也会误判正确处理。
 
@@ -55,12 +55,12 @@
 
 | 环节 | 当前生产代码 | 如何诊断 |
 | --- | --- | --- |
-| [Entry](../../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts) | 主历史、自己的路由记录和只读工作状态。plan_request 新建空清单，delegate_once 沿用清单，continue 认领仍有待办的清单 | 对照用户原话、接受的路由和本轮解析请求。直接澄清时尚无 Supervisor 决策 |
-| [Supervisor 初次进入](../../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEntry.ts) | 可见近期最多四个符合条件的历史轮次的原始委派对和成功更新记录 | 清空待办后，旧交付仍可能来自主历史、示例或摘要 |
-| [Supervisor 回程](../../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorBoundary.ts) | 保留本轮控制消息，按未被替换的工作项找回匹配轮次的原始委派，其他旧委派投影为结果。continue 可直接进入该视图 | 对照清单、实际派工和回复。一个历史轮次内可包含多个工作项 |
-| [Worker](../../../../packages/pet-agent/src/subagent/continuation.ts) | 主历史、可容纳的同工单私有证据、本轮请求和选中任务 | 对照真实工具结果和交付。换工单、调用 ID 冲突或预算不足时，不能假定私有证据仍可见 |
+| [Entry](../../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts) | 主历史、本轮路由纠错和只读工作清单。plan_request 新建空清单，delegate_once 沿用清单，continue 认领仍有待办的清单 | 对照用户原话、接受的路由和本轮解析请求。直接澄清时尚无 Supervisor 决策 |
+| [Supervisor 初次进入](../../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEntry.ts) | 最近一条目标，及近期最多四个符合条件的历史轮次的原始委派对和成功更新记录 | 清空待办后，旧交付仍可能来自主历史、示例或摘要 |
+| [Supervisor 回程](../../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorBoundary.ts) | 保留最近一条目标和本轮控制消息，按未被替换的工作项找回匹配轮次的原始委派，其他旧委派投影为结果。continue 可直接进入该视图 | 对照清单、实际派工和回复。一个历史轮次内可包含多个工作项 |
+| [Worker](../../../../packages/pet-agent/src/subagent/continuation.ts) | 主历史、按原顺序选择的全部目标、可容纳的同工单私有证据和选中任务 | 对照真实工具结果和交付。换工单、调用 ID 冲突或预算不足时，不能假定私有证据仍可见 |
 
-[Supervisor](../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts) 从主历史和每次调用的当前清单理解任务，未单独注入 Entry 解析后的目标。[派工](../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool.ts)会把该请求连同选中项交给 Worker。因此 `runUserRequest` 与实际派工不同是有意义的诊断，不能假设 Supervisor 已经看见、认可或违反了 Entry 的目标。
+当前图通过 [queryAgentMessages](../../../../packages/pet-agent/src/agent/messages/query.ts) 选择目标。只有成功交接的显式目标会写入独立消息。评测记录的 `resolvedRequest` 取成功交接时可见的最近目标。直接回复时记为空，空参数继续时可以沿用之前的目标。原始用户消息、目标与实际工作项应分开核对。历史样本中的 `runUserRequest` 字段仅描述当时的实现。
 
 下一轮建议固定同一段真实前序对话，分别回放原文、现有摘要、区分用户约定与模型未获确认提议的摘要。对照 Entry 解析请求、派工任务和实际签发，检查哪一步最先扩大了范围。用相同输入比较，不让代码按“继续”一词决定清单或调用动作。
 

@@ -131,7 +131,7 @@ export function createRunSupervisorAgent(params: {
         // Publish the final message itself; private tool-loop work stays in its lane.
         delete getAgentMessageMetadata(last).lane;
         stampAgentMessageCreatedAt(last);
-        return { capabilityDisclosure, messages: records, runSupervisorState: supervisorSnapshot(input, queue) };
+        return { capabilityDisclosure, messages: records, runSupervisorState: supervisorSnapshot(input.runId, queue) };
       }
       throw new Error('Supervisor must reply or explicitly request execution.');
     },

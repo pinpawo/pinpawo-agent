@@ -18,10 +18,7 @@ import { createExecuteSelectedWorkTool } from './executeSelectedWorkTool';
 import { ToolNode } from '@langchain/langgraph/prebuilt';
 import { recoverCapabilityError } from './capabilityError';
 import { createRunSupervisorNode } from './nodes/runSupervisor';
-import {
-  captureRunUserRequest,
-  createEntryAnswerSubgraph,
-} from './nodes/entryAnswer';
+import { createEntryAnswerSubgraph } from './nodes/entryAnswer';
 import {
   createCompactContextNode,
   createPrepareNode,
@@ -56,7 +53,6 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
   const graph = new StateGraph(OrchestratorState, agentRuntimeContextSchema as InteropZodObject)
     .addNode('prepare', prepare, { ends: ['compactContext', 'throwRunFailure'], errorHandler: runTermination.onNodeError })
     .addNode('compactContext', compactContext, { ends: ['throwRunFailure'], errorHandler: runTermination.onNodeError })
-    .addNode('captureUserRequest', captureRunUserRequest, { ends: ['throwRunFailure'], errorHandler: runTermination.onNodeError })
     .addNode('entryAnswer', entryAnswer, {
       ends: ['runSupervisor', 'throwRunFailure'],
       errorHandler: runTermination.onNodeError,
@@ -90,8 +86,7 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
     .addNode('throwRunFailure', runTermination.throwRunFailure)
     .addEdge(START, 'prepare')
     // Every fresh run enters Entry Answer. Native resume uses its checkpoint.
-    .addEdge('compactContext', 'captureUserRequest')
-    .addEdge('captureUserRequest', 'entryAnswer')
+    .addEdge('compactContext', 'entryAnswer')
     .addEdge('entryAnswer', END)
     .addEdge('delegationBoundary', 'runSupervisor');
 

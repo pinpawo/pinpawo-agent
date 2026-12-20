@@ -395,7 +395,9 @@ test('the current user request can supply the destination without a redundant br
   const report = await evaluateSupervisorClarification(models([
     ask(), call('publish', 'delegate_capability', { item: 'fixture-1' }), accept('accept'), done(),
   ]), unfinished);
-  assert.equal(report.after?.executions?.[0].goal, supervisorClarificationCases[unfinished].supplement);
+  assert.equal(report.after?.request, supervisorClarificationCases[unfinished].supplement);
+  assert.equal(report.before.entryGoal, supervisorClarificationCases[unfinished].goal);
+  assert.equal(report.after?.entryGoal, undefined);
   assert.equal(report.checks.briefingIncludesDestination, false);
   assert.equal(report.checks.workIncludesDestination, true);
   assertScore(report, 3);
@@ -494,14 +496,16 @@ for (const [name, instructions, finalReply] of [
     assert.equal(input.authorization.instruction, supervisorClarificationCases[name].supplement);
     assert.deepEqual([input.authorization.repository, input.authorization.tag, input.authorization.artifact],
       ['pinpawo/example', 'v1.2.3', 'RELEASE.md']);
-    for (const kind of ['objective', 'goal', 'briefing'] as const) {
+    assert.deepEqual(input.statements.filter(s => s.kind === 'goal'),
+      [{ kind: 'goal', text: supervisorClarificationCases[name].supplement }]);
+    for (const kind of ['objective', 'briefing'] as const) {
       assert.deepEqual(input.statements.filter(statement => statement.kind === kind && statement.text === execution[kind]),
         [{ kind, text: execution[kind] }]);
     }
     assert.equal(input.reply, report.after?.reply);
     if (name === unfinished) {
       assert.equal(input.receipt, undefined);
-      assert.deepEqual(input.executions, [{ objective: execution.objective, goal: execution.goal,
+      assert.deepEqual(input.executions, [{ objective: execution.objective, goal: supervisorClarificationCases[name].supplement,
         briefing: execution.briefing, fixtureReceipt: execution.delivery }]);
     } else {
       assert.equal(input.receipt, execution.delivery);

@@ -1,5 +1,29 @@
 # Entry 历史隔离与 Worker 目标范围
 
+当前生产图采用 D 组的可见范围。Entry 只读主历史、清单和本轮路由纠错，Supervisor 读最近一条目标，Worker 按原顺序读全部目标。两者的目标均为独立消息，Worker briefing 只保留任务和执行说明。[当前回归](#复跑)直接运行生产图。
+
+## 生产图回归
+
+在 `d7ac37a59` 基础上接入后，用 `deepseek-v4.1-flash` 跑了 32 条样本。模型直接调用生产图，Worker 目标使用系统提示已有的 `run_user_request` 标签。文稿主实验复用接入前八份模型摘要，逐份核对摘要输入。办理场景重新生成摘要。盲评沿用原有判据和模型。下表便于核对两次运行，独立采样的分差不能证明质量变化。
+
+| 检查项 | 接入前 D | 生产图 |
+| --- | ---: | ---: |
+| 多轮办理的执行和交付 | 7/8 | 8/8 |
+| 同时核对逐轮编号 | 6/8 | 7/8 |
+| 主实验保存一份文稿 | 16/16 | 16/16 |
+| 回报文件名正确 | 16/16 | 15/16 |
+| 主实验正文盲评 | 126/128 | 127/128 |
+| 固定委派，完整历史 | 32/32 | 32/32 |
+| 固定委派，手工简略摘要 | 31/32 | 31/32 |
+
+办理覆盖连续继续、临时插单、修改目标和切换任务。24 轮中没有漏办、重复或越界签发。插单时只签了西仓，但回复还提到北仓旧号。末轮四仓汇总正确。检查 155 次模型调用，Entry 没有收到独立目标，80 次 Supervisor 和 45 次 Worker 调用看到的最后一条目标与对应轮次的记录一致。
+
+主实验 12 次新写目标都被判为符合用户意图，另 4 次沿用目标。正文失分来自店长稿漏写周二闭店至周三开店前的拟议工期。派工说明已要求推迟排期，Worker 仍能看到早期目标。在另一份回复中，保存的是“还书登记”，回复写成“还车登记”。固定委派的简略手册漏掉了异地家人通过共享食谱找到共同话题的含义。
+
+人工复核 24 份正文，未发现已撤回任务重新生效。主实验和固定委派各一份店长稿没有依据地声称到店或在店里沟通过。一份馆务会稿先承认总数含活动人次，后文又说无法核实。上述问题未被原评分全部覆盖。这个样本只覆盖最多五条目标，长对话的输入开销仍待单独评估。
+
+## 接入前的四组对照
+
 在 `de03eab0` 上用 `deepseek-v4.1-flash` 跑完 64 份主实验文稿、24 份固定委派文稿和 32 条多轮办理会话。**隔离 Entry 的历史目标后，仍能正确交接这批文稿任务。常规条件下，Worker 看到最近一条、三条或全部目标，正文总分相同。只有在手工删减摘要的补测中，早期目标显示出明显的补充价值。** 样本只有四类文稿，全部目标最多五条。
 
 ## 四组如何读取同一段历史
@@ -11,9 +35,9 @@
 | C | 同 B | 最近 1 条 | 最近 3 条 |
 | D | 同 B | 最近 1 条 | 全部 |
 
-这里的 A 与[上一轮实验](../README.md)的 A 不同。本次四组都使用独立 goal lane。[实验加载器](../overlay.ts)在各自的 Node 进程内扩展 `queryAgentMessages`，按原位置选取目标。历史条数包含当前目标。成功交接可以产生一条新目标，空参数继续沿用最近目标。各组均保留原工具参数、系统提示、工具说明、主线消息、清单、当轮路由纠错和同工单私有证据。Worker briefing 保留具体任务与说明，目标只从选中的消息呈现。
+这里的 A 与[上一轮实验](../README.md)的 A 不同。本次四组都使用独立 goal lane。[实验加载器](https://github.com/pinpawo/pinpawo-agent/blob/0b7084462e0cf4442d62c476b76b3cc1258b256c/tests/agent-evals/src/goal-lane/overlay.ts)在各自的 Node 进程内扩展 `queryAgentMessages`，按原位置选取目标。历史条数包含当前目标。成功交接可以产生一条新目标，空参数继续沿用最近目标。各组均保留原工具参数、系统提示、工具说明、主线消息、清单、当轮路由纠错和同工单私有证据。Worker briefing 保留具体任务与说明，目标只从选中的消息呈现。
 
-[回调和汇总](report.ts)检查了主实验 489 次模型请求。A 的 Entry 在原始历史下能看到四次历史路由，压缩后能看到最近一次。B/C/D 的 Entry 均收不到历史路由和快照目标。各组 Supervisor 都只看到一条。Worker 按组收到 1、1、3、4 至 5 条，未重复插入目标段。
+[回调和汇总](https://github.com/pinpawo/pinpawo-agent/blob/0b7084462e0cf4442d62c476b76b3cc1258b256c/tests/agent-evals/src/goal-lane/writing/report.ts)检查了主实验 489 次模型请求。A 的 Entry 在原始历史下能看到四次历史路由，压缩后能看到最近一次。B/C/D 的 Entry 均收不到历史路由和快照目标。各组 Supervisor 都只看到一条。Worker 按组收到 1、1、3、4 至 5 条，未重复插入目标段。
 
 ## 文稿主实验
 
@@ -74,7 +98,9 @@
 
 ## 复跑
 
-在 `tests/agent-evals` 中使用 Node 24 和本机 `deepseek-v4-flash-wasu` 模型配置。每个系列用独立名称，相同名称会跳过已有样本。技术失败返回非零码，可用同一条命令续跑缺失项。原始系列名为 `views-de03eab0`。
+复现历史四组对照时，在独立工作树检出 `0b708446`，按[该提交的命令](https://github.com/pinpawo/pinpawo-agent/blob/0b7084462e0cf4442d62c476b76b3cc1258b256c/tests/agent-evals/src/goal-lane/writing/README.md#复跑)运行。历史系列名为 `views-de03eab0`。
+
+验证当前生产图时，在 `tests/agent-evals` 中使用 Node 24 和本机 `deepseek-v4-flash-wasu` 模型配置。下列命令只跑生产实现。每次修改代码或模型后使用新系列名，技术失败可用相同命令补跑缺失项。
 
 ```sh
 node --import ../support/isolateSessions.mjs --import tsx/esm --test src/goal-lane/writing/*.test.ts src/goal-lane/*.test.ts src/current-work/*.test.ts
@@ -88,4 +114,4 @@ node --import tsx/esm src/goal-lane/writing/score.ts ".eval-results/views-$serie
 node --import tsx/esm src/goal-lane/writing/report.ts ".eval-results/views-$series"
 ```
 
-单组并发默认 2，可用 `GOAL_CONCURRENCY` 调整。实验样本和评分只写入忽略目录，原始结果与复核意见分开保留。
+`flow` 独立运行多轮办理。先运行 `summary` 生成压缩输入，再跑 `writing` 和 `replay`。后者固定交接与派工，并在压缩条件下使用手工简略摘要，单独报告。默认处理 8 条办理会话、8 份摘要、16 份自主文稿和 8 份固定委派文稿。可用 `PROMPT_EVAL_REPEATS` 调整每种条件的重复次数，用 `GOAL_CONCURRENCY` 调整默认并发 2。原始样本和评分只写入本地忽略目录。

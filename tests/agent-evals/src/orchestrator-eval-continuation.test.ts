@@ -52,7 +52,8 @@ test('route fixtures pair current plan IDs with real public call/result evidence
     assert.equal(record.metadata.runId, input.runId);
     assert.equal(record.result.delivery?.scope.runId, input.runId);
   }
-  assert.equal(input.messages.some(message => getAgentMessageMetadata(message).lane), false);
+  assert.deepEqual(input.messages.filter(message => getAgentMessageMetadata(message).lane).map(m => [m.id, m.text]),
+    [['goal:' + input.runId, 'Inspect and verify.']]);
   for (const field of ['taskActiveDelegation', 'taskRunContinuation', 'runDelegationSummaries']) {
     assert.equal(field in input, false);
   }
@@ -95,7 +96,7 @@ test('explicit prior-run continuation reaches Entry continue and retains the exp
 
 test('a continued Worker must receive the exact earlier result under its original receipt ID', () => {
   const { messages } = buildRouteEvalInput({ user_message: 'Check.', progress_results: ['Partial evidence ]]> and more.'] });
-  messages.forEach((message, index) => { message.id = `root-${index}`; });
+  messages.forEach((message, index) => { message.id ??= `root-${index}`; });
   const [pair] = renderExecutionHistory(messages).projected;
   const matches = matchPriorWorkerDelivery(messages);
   assert.equal(matches(pair.data), true);

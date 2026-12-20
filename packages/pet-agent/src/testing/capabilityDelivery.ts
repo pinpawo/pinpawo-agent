@@ -10,7 +10,7 @@ export function createDeliveryResult(data: {
   const task = data.task ?? 'Fixture task';
   const scope = { lane: data.sourceLane, delegationId: data.delegationId, runId: data.runId };
   const message = createCapabilityExecutionMessage({
-    callId: `call:${data.deliveryId}`, goal: task,
+    callId: `call:${data.deliveryId}`,
     execution: { workItemId: data.workItemId ?? data.delegationId, delegationId: data.delegationId,
       capability: data.sourceLane.slice(11), task, briefing: 'Fixture plan' },
     result: { status: 'returned', delivery: { id: data.deliveryId, task, text: data.result, scope } },

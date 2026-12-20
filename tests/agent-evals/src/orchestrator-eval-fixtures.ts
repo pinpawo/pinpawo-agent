@@ -1,8 +1,8 @@
-import { AIMessage, HumanMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { createCapabilityExecutionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { runSupervisorStateSchema, type SupervisorPlanItem } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
-import { setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
+import { createEntryGoal, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
 
 /** Seed factual plans and native call/result pairs, never obsolete scheduling fields. */
 export function buildRouteEvalInput(inputs: Record<string, unknown>) {
@@ -16,9 +16,7 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
   const previousRun = lane.length > 0;
   const evidenceRunId = previousRun ? 'fixture-previous-run' : input.runId;
   const goal = previousRun ? String(inputs.resume_original_user_message ?? userMessage) : userMessage;
-  if (previousRun) input.messages.unshift(setAgentMessageMetadata(new HumanMessage(goal), {
-    runId: evidenceRunId,
-  }));
+  const evidence: BaseMessage[] = [];
 
   let evidenceCount = 0;
   function addEvidence(item: SupervisorPlanItem, text: string) {
@@ -31,8 +29,8 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
     const request = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
       id: callId, name: 'delegate_capability', args: { item: item.id, briefing },
     }] }), { ...metadata, source: 'supervisor' });
-    input.messages.push(request, createCapabilityExecutionMessage({
-      callId, goal,
+    evidence.push(request, createCapabilityExecutionMessage({
+      callId,
       execution: { workItemId: item.id, delegationId: id, capability: item.capability,
         task: item.objective, briefing },
       result: { status: 'returned', delivery: { id: `delivery:${id}`,
@@ -67,7 +65,13 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
     plan.push(item);
     for (const text of progress) addEvidence(item, text);
   }
+  if (plan.length) {
+    evidence.unshift(createEntryGoal(evidenceRunId, goal));
+    if (previousRun) input.messages.unshift(
+      setAgentMessageMetadata(new HumanMessage(goal), { runId: evidenceRunId }), ...evidence);
+    else input.messages.push(...evidence);
+  }
   return { ...input, runSupervisorState: runSupervisorStateSchema.parse({
-    runId: plan.length ? evidenceRunId : null, goal: plan.length ? goal : null, idPrefix: 'fixture', plan,
+    runId: plan.length ? evidenceRunId : null, idPrefix: 'fixture', plan,
   }) };
 }

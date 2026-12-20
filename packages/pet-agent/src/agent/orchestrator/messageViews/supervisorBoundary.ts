@@ -7,7 +7,7 @@ import { selectMessageView } from './selection';
 export function selectSupervisorBoundaryMessages(input: RunSupervisorInput, config?: RunnableConfig) {
   // Keep current controls with their delivery. Show native pairs still in
   // history for adopted work, leaving older summaries intact.
-  const selection = queryAgentMessages(input.messages).main().supervisor(input.runId).select();
+  const selection = queryAgentMessages(input.messages).main().supervisor(input.runId).goals('latest').select();
   const nativeRunIds = new Set([input.runId]);
   const items = new Set(input.state.plan.filter(item => item.status !== 'superseded').map(item => item.id));
   for (const { callMessage, record } of readCapabilityExecutionPairs(selection.messages)) {
@@ -15,5 +15,5 @@ export function selectSupervisorBoundaryMessages(input: RunSupervisorInput, conf
       nativeRunIds.add(getAgentMessageRunId(callMessage)!);
     }
   }
-  return selectMessageView(selection, { location: 'supervisor.boundary', nativeRunIds }, config);
+  return selectMessageView(selection, { location: 'supervisor.boundary', runId: input.runId, nativeRunIds }, config);
 }

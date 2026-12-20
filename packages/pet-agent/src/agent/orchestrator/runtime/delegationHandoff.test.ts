@@ -6,8 +6,7 @@ import { readDelegationHandoff } from './delegationHandoff';
 
 const scope = { runId: 'run' };
 const toolCallId = 'delegate-once';
-const args = { item: { id: 'queue-1', capability: 'general', objective: 'Check status.' }, briefing: 'Return the status.' };
-const work = { ...args, goal: 'Verify the current status.' };
+const work = { item: { id: 'queue-1', capability: 'general', objective: 'Check status.' }, briefing: 'Return the status.' };
 
 function request(args: Record<string, unknown>) {
   return setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
@@ -24,13 +23,13 @@ test('a private handoff is valid only for the current native request and run', (
     assert.equal(readDelegationHandoff({ ...state, runPendingDelegation }, toolCallId), null);
   }
   assert.equal(readDelegationHandoff({ ...state, runPendingDelegation: handoff }, 'another-call'), null);
-  assert.equal(readDelegationHandoff({ ...state, messages: [request(args)], runPendingDelegation: handoff }, toolCallId), null);
+  assert.equal(readDelegationHandoff({ ...state, messages: [request(work)], runPendingDelegation: handoff }, toolCallId), null);
   const privateAttempt = setAgentMessageMetadata(request({ item: work.item.id, briefing: work.briefing }), { ...scope, lane: 'supervisor' });
   assert.equal(readDelegationHandoff({ ...state, messages: [privateAttempt], runPendingDelegation: handoff }, toolCallId), null);
 });
 
 test('work is resolved only from a complete handoff in Root state', () => {
-  const partial = { ...scope, toolCallId, goal: work.goal };
+  const partial = { ...scope, toolCallId };
   assert.equal(readDelegationHandoff({ ...scope, messages: [request({ item: work.item.id, briefing: work.briefing })], runPendingDelegation: partial }, toolCallId), null);
   assert.equal(readDelegationHandoff({ ...scope, messages: [request(work)] }, toolCallId), null);
   for (const call of [{ item: 'queue-2', briefing: work.briefing }, { item: work.item.id, briefing: 'Different briefing.' },

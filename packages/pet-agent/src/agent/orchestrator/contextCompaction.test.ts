@@ -44,7 +44,7 @@ function executionCall(id: string, item: string, runId = 'run') {
 function executionResult(id: string, planItemId: string, text: string, runId = 'run') {
   const delegationId = `delegation:${planItemId}`;
   const task = `Work on ${planItemId}`;
-  return createCapabilityExecutionMessage({ callId: id, goal: 'Execute the plan',
+  return createCapabilityExecutionMessage({ callId: id,
     execution: { workItemId: planItemId, delegationId, capability: 'general', task, briefing: 'Execute the confirmed task.' },
     result: { status: 'returned', delivery: { id: `delivery:${id}`, task, text,
       scope: { lane: 'capability:general', runId, delegationId } } },
@@ -154,8 +154,8 @@ test('boundary compaction summarizes earlier results and keeps the latest return
       id: callId, name: 'delegate_capability', args: { item: workItemId, briefing },
     }] }), { ...metadata, source: 'supervisor' });
     const result = rejected ? createRejectedCapabilityExecutionMessage({
-      callId, workItemId, metadata, goal: 'Write report', content: 'Capability unavailable.',
-    }) : createCapabilityExecutionMessage({ callId, metadata, goal: 'Write report',
+      callId, workItemId, metadata, content: 'Capability unavailable.',
+    }) : createCapabilityExecutionMessage({ callId, metadata,
       execution: { workItemId, delegationId: callId, capability: 'general',
         task: 'Write report', briefing },
       result: { status: 'returned',
@@ -174,7 +174,7 @@ test('boundary compaction summarizes earlier results and keeps the latest return
   const pairs = [...pending, ...previous, ...current];
   const state: OrchestratorStateType = { ...buildRunStateReset(), runId: 'this-run',
     messages: [...pairs, ...Array.from({ length: 11 }, (_, i) => new HumanMessage(`Recent note ${i}`))],
-    runSupervisorState: { idPrefix: 'queue', runId: 'this-run', goal: 'Review the report', plan: [
+    runSupervisorState: { idPrefix: 'queue', runId: 'this-run', plan: [
       { id: 'queue-1', capability: 'general', objective: 'Work on queue-1', status: 'pending' },
       { id: 'queue-2', capability: 'general', objective: 'Write report', status: 'pending' },
     ] }, sessionToolAuthorizations: { generation: '', records: [] } };
@@ -213,7 +213,7 @@ test('same-run attachment selection survives compaction before completion, inclu
   });
   assert.ok(summarized.includes('No files'));
   assert.deepEqual(messages.slice(2, -1), [...currentFile, ...latest]);
-  const plan = { goal: 'Reports', runId: 'run', plan: ['report', 'retry'].map(id =>
+  const plan = { runId: 'run', plan: ['report', 'retry'].map(id =>
     ({ id, capability: 'general', objective: `Work on ${id}`, status: 'completed' as const })) };
   assert.deepEqual(selectReplyDeliverables(messages, plan, 'run'), [{ uri: 'artifact://thread/current' }]);
   assert.deepEqual(selectReplyDeliverables(messages, plan, 'other-run'), []);

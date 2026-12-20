@@ -34,7 +34,7 @@ function input(id = 'd1', toolkits: AgentToolkit[] = [], lifecycle?: CapabilityL
     capability: registry.capabilities[0],
     delegation: {
       id, runId: 'r1',
-      userRequest: 'Prepare two documents.', task: `Prepare ${id}`, briefing: 'Execute the planned work and return evidence.',
+      task: `Prepare ${id}`, briefing: 'Execute the planned work and return evidence.',
     },
     history: [new HumanMessage({ id: 'user', content: 'Prepare two documents.' })],
   };

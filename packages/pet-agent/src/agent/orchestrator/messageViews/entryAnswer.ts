@@ -1,25 +1,16 @@
-import { HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import type { BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
-import {
-  getAgentMessageRunId, isEntryRoutingMessage, isPublicConversationMessage, queryAgentMessages,
-} from '../../messages';
+import { queryAgentMessages } from '../../messages';
 import { selectMessageView } from './selection';
 
 export function selectEntryAnswerMessages(
   { messages, runId }: { messages: readonly BaseMessage[]; runId: string },
   config?: RunnableConfig,
 ) {
-  const selection = queryAgentMessages(messages).main().entryRouting().select();
-  // Compaction may retain a route for audit after summarizing its user request.
-  const requests = new Set(selection.messages.flatMap(message => {
-    if (!HumanMessage.isInstance(message) || !isPublicConversationMessage(message)) return [];
-    const id = getAgentMessageRunId(message);
-    return id ? [id] : [];
-  }));
+  // Keep validation failures for Entry's own retry. Earlier route arguments
+  // would expose past goals even when the goal lane itself is excluded.
+  const selection = queryAgentMessages(messages).main().entryRouting(runId).select();
   return selectMessageView(selection, {
-    location: 'entry_answer.history',
-    nativeRunIds: new Set([runId]),
-    exclude: message => isEntryRoutingMessage(message) && !requests.has(getAgentMessageRunId(message) ?? '')
-      ? 'entry_request_missing' : undefined,
+    location: 'entry_answer.history', runId, nativeRunIds: new Set([runId]),
   }, config);
 }

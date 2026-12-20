@@ -12,8 +12,6 @@ import type { GlobalReviewPolicy } from './review/globalReviewPolicy';
 import type { CapabilityMessageLane } from '../messages';
 
 export type { CapabilityMessageLane };
-/** Current user goal, including an explicitly requested Supervisor adjustment. */
-export type UserRequest = string;
 
 export type OrchestratorConfig = {
   models: AgentModels;

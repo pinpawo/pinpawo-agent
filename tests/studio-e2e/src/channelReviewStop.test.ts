@@ -8,12 +8,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from '@langchain/langgraph';
-import { AIMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { FakeToolCallingModel } from 'langchain';
 import { z } from 'zod';
 import { buildOrchestratorRunInput, buildReviewSpec, compileAgentRegistry, createOrchestratorGraph,
   defineInstructionDocument, readPendingInterrupt, type AgentModels } from '@pinpawo/pet-agent';
+import { queryAgentMessages } from '../../../packages/pet-agent/src/agent/messages';
 import { withScriptedDelegation } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { attachPetHead, bindPetHeadChannel, createPetHead } from '../../../packages/studio/src/host/petHead';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
@@ -185,7 +186,10 @@ for (const decision of ['approve', 'approve twice', 'reject', 'cancel', 'disconn
           { capability: 'general', objective: 'Inspect.' }, { capability: 'general', objective: 'Report.' },
         ] } };
         assert.deepEqual(input.state.plan.map(item => item.objective), ['Inspect.', 'Report.']);
-        return { reply: `Fresh input ${supervisorCalls}: ${input.userRequest}` };
+        const query = queryAgentMessages(input.messages);
+        assert.equal(query.goals('latest').select().messages[0].text, 'Inspect and report.');
+        const request = query.main().select().messages.filter(HumanMessage.isInstance).at(-1)!;
+        return { reply: `Fresh input ${supervisorCalls}: ${request.text}` };
       } }),
     });
     const config = (setup: AgentChannelSetup) => ({ configurable: { thread_id: setup.input.threadId, registry,

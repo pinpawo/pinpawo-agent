@@ -1,4 +1,4 @@
-import type { BaseMessage, HumanMessage } from '@langchain/core/messages';
+import { type BaseMessage, HumanMessage } from '@langchain/core/messages';
 
 export type CapabilityMessageLane = `capability:${string}`;
 
@@ -11,6 +11,7 @@ export type DelegationMessageScope = {
 export type AgentMessageMetadata = Record<string, unknown>;
 
 export const ENTRY_ROUTING_LANE = 'entry_routing';
+export const GOAL_LANE = 'goal';
 
 export function getAgentMessageMetadata(message: BaseMessage): AgentMessageMetadata {
   const pinpawo = message.additional_kwargs?.pinpawo;
@@ -28,6 +29,13 @@ export function setAgentMessageMetadata(
     pinpawo: { ...getAgentMessageMetadata(message), ...patch },
   };
   return message;
+}
+
+/** One accepted interpretation per run. Keep the original user message untouched. */
+export function createEntryGoal(runId: string, goal: string) {
+  return setAgentMessageMetadata(new HumanMessage({ id: `goal:${runId}`, content: goal }), {
+    lane: GOAL_LANE, source: 'entry', runId, synthetic: true,
+  });
 }
 
 /** Link native user-message content to its tool receipt for model-input ordering. */

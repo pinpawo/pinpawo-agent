@@ -4,7 +4,7 @@ import test from 'node:test';
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from '@langchain/core/messages';
 import { stampAgentMessageCreatedAt } from '@pinpawo/pet-agent';
 import { createContextCompactionMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
-import { ENTRY_ROUTING_LANE, setAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages';
+import { createEntryGoal, ENTRY_ROUTING_LANE, setAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages';
 import {
   readTuiCheckpointInputModalities,
   readTuiCheckpointMessages,
@@ -50,7 +50,7 @@ test('readTuiCheckpointMessages hides paired, private and unmatched Capability d
   const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
     id: 'dispatch-1', name: 'delegate_capability', args,
   }] }), { ...metadata, source: 'supervisor' });
-  const result = createCapabilityExecutionMessage({ callId: 'dispatch-1', execution, metadata, goal: execution.task,
+  const result = createCapabilityExecutionMessage({ callId: 'dispatch-1', execution, metadata,
     result: { status: 'returned', delivery: { id: 'delivery-1', task: execution.task,
       text: 'Verified delivery', scope: { ...metadata, delegationId: execution.delegationId, lane: 'capability:general' } } } });
   // The delegation is the call itself; its delivery never replays as text.
@@ -68,7 +68,7 @@ test('readTuiCheckpointMessages hides paired, private and unmatched Capability d
   assert.equal(result.content, before);
 });
 
-test('checkpoint display keeps the Entry goal and associates its completed receipt', () => {
+test('checkpoint display shows the completed Entry route without duplicating the goal as user input', () => {
   const routing = { lane: ENTRY_ROUTING_LANE, runId: 'entry-run' };
   const goal = 'Verify the earlier inspection.';
   const call = setAgentMessageMetadata(new AIMessage({ id: 'route-message', content: '',
@@ -77,7 +77,7 @@ test('checkpoint display keeps the Entry goal and associates its completed recei
   const receipt = setAgentMessageMetadata(new ToolMessage({
     name: 'plan_request', tool_call_id: 'route', content: 'Routed.',
   }), routing);
-  assert.deepEqual(readTuiCheckpointMessages([call, receipt]), [{
+  assert.deepEqual(readTuiCheckpointMessages([call, receipt, createEntryGoal(routing.runId, goal)]), [{
     id: 'route-message', role: 'assistant', text: '', runId: 'entry-run',
     toolCalls: [{ id: 'route', name: 'plan_request', args: { goal }, status: 'completed' }],
   }]);

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { Command, MemorySaver } from '@langchain/langgraph';
+import { getAgentMessageRunId, queryAgentMessages } from '../../../packages/pet-agent/src/agent/messages';
 import { isContextCompactionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { readPendingInterrupt } from '../../../packages/pet-agent/src/agent/orchestrator/interrupt';
@@ -73,15 +74,19 @@ test('one checklist survives a related request and a change of goal without reis
     dispatch('south'), complete('south'), new AIMessage(''),
   ]));
   const replacement = done.runSupervisorState.plan[3].id;
-  assert.deepEqual(done.runSupervisorState, { runId: done.runId, goal: revised, idPrefix: initial.runSupervisorState.idPrefix, plan: [
+  assert.deepEqual(done.runSupervisorState, { runId: done.runId, idPrefix: initial.runSupervisorState.idPrefix, plan: [
     { ...north, status: 'completed' }, { ...east, status: 'superseded' }, issued,
     { ...south, id: replacement, status: 'completed' },
   ] });
   assert.deepEqual(ledger.map(e => [e.runId, e.desk]), [
     [initial.runId, 'north'], [added.runId, 'west'], [done.runId, 'south'],
   ]);
-  assert.deepEqual(readCapabilityExecutions(done.messages).map(r => [r.execution.workItemId, r.goal]), [
-    [north.id, goal], [issued.id, detour], [replacement, revised],
+  assert.deepEqual(readCapabilityExecutions(done.messages).map(r => [r.execution.workItemId, r.metadata.runId]), [
+    [north.id, initial.runId], [issued.id, added.runId], [replacement, done.runId],
+  ]);
+  const goals = queryAgentMessages(done.messages).goals('all').select().messages;
+  assert.deepEqual(goals.map(m => [getAgentMessageRunId(m), m.text]), [
+    [initial.runId, goal], [added.runId, detour], [done.runId, revised],
   ]);
   assert.deepEqual(new Set(done.messages.at(-1)!.text.split(' ')), new Set(ledger.map(e => e.code)));
   assert.deepEqual(readReplyDeliverables(done.messages.at(-1)), [{ uri: 'artifact://test/south/1' }]);

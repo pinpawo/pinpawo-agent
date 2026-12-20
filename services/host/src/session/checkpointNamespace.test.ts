@@ -75,7 +75,7 @@ async function verifyNamespace(t: TestContext, host: 'Chat' | 'TUI') {
   await writeMessages(currentSaver, current.threadId, [
     new HumanMessage('Current request.'),
     setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{ id: 'v7-call', name: 'delegate_capability', args }] }), { ...metadata, source: 'supervisor' }),
-    createCapabilityExecutionMessage({ callId: 'v7-call', metadata, goal: 'Current request.',
+    createCapabilityExecutionMessage({ callId: 'v7-call', metadata,
       execution: { workItemId: item.id, delegationId: 'v7-delegation', task: item.objective, capability: item.capability, briefing: args.briefing },
       result: { status: 'returned', delivery: { id: 'v7-delivery', task: item.objective, text: 'Current delivery.',
         scope: { ...metadata, delegationId: 'v7-delegation', lane: 'capability:general' } } } }),

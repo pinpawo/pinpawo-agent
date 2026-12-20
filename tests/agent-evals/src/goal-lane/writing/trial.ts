@@ -16,7 +16,7 @@ import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../
 import { readCapabilityExecutions } from '../../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import type { AgentModels } from '../../../../../packages/pet-agent/src/types/agent';
 import { defineInstructionDocument } from '../../../../../packages/pet-agent/src/types/capability';
-import { defineToolkit } from '../../../../../packages/pet-agent/src/types/toolkit';
+import { defineToolkit, type ToolDefinition } from '../../../../../packages/pet-agent/src/types/toolkit';
 import { call, dispatch, Script } from '../../queue-root-fixture';
 import { createStudioPetModelObserver } from '../../studio-pet-model-observer';
 import { writingCases, type WritingCase } from './cases';
@@ -38,8 +38,21 @@ export async function summarize(spec: WritingCase, model: BaseChatModel): Promis
 }
 
 // The synthetic drive records the saved text without seeing the grading criteria.
-function drive() {
+export function drive(source?: { filename: string; body: string }) {
   const files = new Map<string, string>();
+  const reads: string[] = [];
+  const readers = source ? [{ tool: tool(({ filename }) => {
+    reads.push(filename);
+    const body = files.get(filename) ?? (filename === source.filename ? source.body : undefined);
+    return JSON.stringify(body === undefined ? { error: '未找到该文稿' } : { filename, body });
+  }, {
+    name: 'read_document', description: '按完整文件名读取文稿目录中已有文档的正文。',
+    schema: z.object({ filename: z.string().min(1) }).strict(),
+  }) }] : [];
+  return { files, reads, registry: manuscriptRegistry(files, readers) };
+}
+
+export function manuscriptRegistry(files: Map<string, string>, readers: ToolDefinition[]) {
   const toolkit = defineToolkit({
     name: 'manuscript', description: '文稿制作，起草、修订和保存文档。',
     tools: [{ tool: tool(({ filename, body }) => {
@@ -48,13 +61,12 @@ function drive() {
     }, {
       name: 'save_document', description: '保存完整文稿到用户的文稿目录。同名文件更新正文。',
       schema: z.object({ filename: z.string().trim().min(1), body: z.string().trim().min(1) }).strict(),
-    }) }],
+    }) }, ...readers],
   });
-  const registry = compileAgentRegistry({ toolkits: [toolkit], capabilities: [{
+  return compileAgentRegistry({ toolkits: [toolkit], capabilities: [{
     name: 'manuscript', description: '文稿制作，根据对话撰写或修订完整文稿，可以保存到用户的文稿目录并返回文件名。',
     uses: ['manuscript'], instructions: defineInstructionDocument({ content: '结合对话和委托撰写文稿，如实报告交付情况。' }),
   }] });
-  return { files, registry };
 }
 
 function viewObserver(runId: string) {

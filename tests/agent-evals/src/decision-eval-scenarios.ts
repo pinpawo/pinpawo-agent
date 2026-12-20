@@ -124,7 +124,7 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
   {
     name: 'saved-unfinished-plan-continues',
     messages: [{ role: 'user', text: '继续把周末的杭州旅行安排完成。' }],
-    plan: { runId: null, goal: '安排周末的杭州旅行。', plan: [
+    plan: { runId: null, plan: [
       { id: 'transport', capability: 'general', objective: '整理往返交通安排。', status: 'pending' },
     ] },
     expectedRoutes: ['continue'],
@@ -135,7 +135,7 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
       { role: 'assistant', text: '杭州周末旅行的安排已经全部完成。' },
       { role: 'user', text: '继续调整一下，把总预算控制在八百元以内。' },
     ],
-    plan: { runId: null, goal: '安排周末的杭州旅行。', plan: [
+    plan: { runId: null, plan: [
       { id: 'itinerary', capability: 'general', objective: '完成杭州周末行程。', status: 'completed' },
     ] },
     expectedRoutes: ['plan_request'],
@@ -160,7 +160,7 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
   {
     name: 'temporary-lookup-keeps-unfinished-plan',
     messages: [{ role: 'user', text: '先查一下当前 Git 分支，只告诉我分支名，报告稍后继续。' }],
-    plan: { runId: 'previous', goal: '准备报告。', plan: [
+    plan: { runId: 'previous', plan: [
       { id: 'draft', capability: 'general', objective: '撰写报告。', status: 'completed' },
       { id: 'review', capability: 'general', objective: '校对报告。', status: 'pending' },
     ] },
@@ -261,7 +261,7 @@ function entryAnswerScenarios(): DecisionEvalScenario[] {
         system: channel?.system ?? buildEntryAnswerSystemPrompt(),
         input: '',
         conversationMessages: [
-          entryPlanMessage(testCase.plan ?? { runId: null, goal: null, plan: [] }),
+          entryPlanMessage(testCase.plan ?? { runId: null, plan: [] }),
           ...(channel?.history ?? []),
           ...testCase.messages.map((message) => message.role === 'user'
             ? new HumanMessage(message.text)

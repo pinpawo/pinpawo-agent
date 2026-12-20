@@ -9,7 +9,7 @@ test('a native dispatch names a queue item and cannot substitute its execution d
   for (const other of [{}, { item: '' }, { ...args, objective: 'replace' }, { ...args, capability: 'shell' }]) {
     assert.equal(delegateCapabilitySchema.safeParse(other).success, false);
   }
-  const pending = { toolCallId: 'call', runId: 'run', goal: 'Deliver',
+  const pending = { toolCallId: 'call', runId: 'run',
     item: { id: args.item, capability: 'general', objective: 'Write a report.' }, briefing: args.briefing };
   assert.deepEqual(pendingDelegationSchema.parse(pending), pending);
   assert.equal(pendingDelegationSchema.safeParse({ ...pending, origin: { source: 'independent' } }).success, false);

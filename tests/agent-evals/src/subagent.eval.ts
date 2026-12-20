@@ -22,13 +22,14 @@
  *   npm run eval:subagent -w @pinpawo-tests/agent-evals
  */
 import { tool } from '@langchain/core/tools';
-import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { homedir } from 'node:os';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import { createSubagent } from '../../../packages/pet-agent/src/subagent/createSubagent';
-import { materializeDelegation } from '../../../packages/pet-agent/src/agent/orchestrator/delegation';
+import { createEntryGoal } from '../../../packages/pet-agent/src/agent/messages';
+import { selectCapabilityMessages } from '../../../packages/pet-agent/src/agent/orchestrator/messageViews';
 import { CAPABILITY_SUBAGENT_MAX_ITERATIONS } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/constants';
 import { createDecisionEvalModel } from './scripts/decision-eval-model';
 import { resolveLangfuseConfig } from './scripts/langfuse-api';
@@ -382,18 +383,17 @@ async function target(inputs: Record<string, unknown>): Promise<Record<string, u
 
 function buildEvalMessages(inputs: Record<string, unknown>) {
   const task = String(inputs.task ?? '');
-  const briefing = materializeDelegation({
-    userRequest: String(inputs.user_request ?? task),
-    task,
-    briefing: [task, inputs.essential_context, inputs.prior_progress, inputs.gap_note]
-      .filter(value => typeof value === 'string' && value.trim()).join('\n\n'),
-  });
+  const runId = 'subagent-eval';
   const mainContext = typeof inputs.main_context === 'string'
     ? inputs.main_context
     : `用户请求：${task}`;
-  const messages: BaseMessage[] = [new HumanMessage(mainContext)];
-  messages.push(briefing);
-  return messages;
+  const { messages, briefing } = selectCapabilityMessages({
+    history: [new HumanMessage({ id: 'user', content: mainContext }), createEntryGoal(runId, String(inputs.user_request ?? task))],
+    delegation: { id: 'worker', runId, task,
+      briefing: [task, inputs.essential_context, inputs.prior_progress, inputs.gap_note]
+        .filter(value => typeof value === 'string' && value.trim()).join('\n\n') },
+  });
+  return [...messages, briefing];
 }
 
 async function runTarget(inputs: Record<string, unknown>, runtime: Awaited<ReturnType<typeof buildMockTools>>) {

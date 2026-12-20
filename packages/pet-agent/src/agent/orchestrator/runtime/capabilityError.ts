@@ -5,7 +5,7 @@ import { createRejectedCapabilityExecutionMessage } from '../executionMessages';
 
 /** Root rechecks availability using the selected item. */
 export class CapabilityUnavailableError extends Error {
-  constructor(readonly workItemId: string, readonly goal: string) {
+  constructor(readonly workItemId: string) {
     super('Capability is no longer available.');
   }
 }
@@ -22,7 +22,6 @@ export function recoverCapabilityError(state: CapabilityTask, { error }: NodeErr
   const receipt = createRejectedCapabilityExecutionMessage({
     callId: call.id!,
     workItemId: error.workItemId,
-    goal: error.goal,
     content: JSON.stringify({ error: error.message, item: error.workItemId }),
     metadata: { runId: state.runId },
   });

@@ -40,7 +40,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     };
     const compiledCapability = registry.capabilities.find(({ capability }) => capability.name === input.capability);
     if (!compiledCapability || !catalog.capabilityNames.includes(input.capability)) {
-      throw new CapabilityUnavailableError(work.item.id, work.goal);
+      throw new CapabilityUnavailableError(work.item.id);
     }
     const { workdir } = getAgentRuntimeContext(runtime.config);
     const name = await selectWorkerTask(JSON.stringify([
@@ -54,7 +54,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
         const execution = await executeCapability({
           capability: compiledCapability,
           delegation: { id: input.delegationId, runId: state.runId,
-            userRequest: work.goal, task: input.task, briefing: input.briefing },
+            task: input.task, briefing: input.briefing },
           history: state.messages,
         }, {
           review: {
@@ -77,7 +77,6 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     // Native Command tool pattern: use the injected call ID for the actual result.
     const result = createCapabilityExecutionMessage({
       callId: runtime.toolCallId,
-      goal: work.goal,
       execution: input,
       result: { status: execution.status, delivery: execution.delivery,
         ...(execution.deliverables.length ? { deliverables: execution.deliverables } : {}),

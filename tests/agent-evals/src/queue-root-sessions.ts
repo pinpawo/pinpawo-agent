@@ -20,9 +20,9 @@ export async function inspect(checkpoint: MemorySaver, thread_id: string, runId:
     snapshots++;
     const handoff = root.runPendingDelegation;
     if (handoff) {
-      const { item, goal } = handoff;
+      const { item } = handoff;
       const plan = root.runSupervisorState;
-      const owned = plan.runId === runId && goal === root.runUserRequest && plan.plan.some(i =>
+      const owned = plan.runId === runId && plan.plan.some(i =>
         i.id === item.id && i.status === 'pending' && i.capability === item.capability && i.objective === item.objective);
       if (handoff.runId !== runId || !owned) errors.add('ownership');
       handoffs.set(handoff.toolCallId, handoff);
@@ -33,9 +33,10 @@ export async function inspect(checkpoint: MemorySaver, thread_id: string, runId:
   }
   if (!snapshots) throw new Error('Missing measured Root checkpoint');
   const records = [...observed.values()];
-  for (const { call, execution, goal } of records) {
+  for (const { call, execution } of records) {
     const handoff = call.id && handoffs.get(call.id);
-    if (!handoff || call.args.item !== handoff.item.id || handoff.goal !== goal || handoff.briefing !== execution.briefing
+    if (!handoff || call.args.item !== handoff.item.id || (call.args.briefing ?? '') !== handoff.briefing
+      || handoff.briefing !== execution.briefing
       || handoff.item.id !== execution.workItemId || handoff.item.capability !== execution.capability
       || handoff.item.objective !== execution.task) errors.add('ownership');
   }

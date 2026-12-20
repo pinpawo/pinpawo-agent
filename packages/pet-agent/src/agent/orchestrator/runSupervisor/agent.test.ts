@@ -36,6 +36,7 @@ import { MAX_OBJECTIVE_CHARS } from './protocol';
 type SupervisorDelegationInput = { delegationId: string; runId: string; capability: string; task: string };
 type CapabilityPlanTask = { capability: string; objective: string };
 import {
+  createEntryGoal,
   setAgentMessageDelegationScope,
   setAgentMessageMetadata,
 } from '../../messages';
@@ -298,8 +299,8 @@ function supervisorInput(
 ): RunSupervisorInput {
   const input: RunSupervisorInput = {
     mode: 'entry', inputId: 'trace_started:trace-test', runId: 'run-test',
-    userRequest: 'Research the repository and then prepare a review.', messages: [],
-    state: { runId: null, goal: null, plan: [] }, catalog,
+    messages: [],
+    state: { runId: null, plan: [] }, catalog,
     capabilityDisclosure: createCapabilityDisclosureState({ catalog }), ...overrides,
   };
   const current = overrides.currentTask;
@@ -320,7 +321,7 @@ function supervisorInput(
       id: callId, name: 'delegate_capability', type: 'tool_call',
       args: { item: 'fixture-1', briefing: 'Execute the confirmed task.' },
     }] }), { ...metadata, source: 'supervisor' }));
-    messages.push(createCapabilityExecutionMessage({ callId, metadata, goal: input.userRequest,
+    messages.push(createCapabilityExecutionMessage({ callId, metadata,
       execution: { workItemId: 'fixture-1', delegationId: current!.delegationId,
         capability: current!.capability, task: current!.task, briefing: 'Execute the confirmed task.' },
       result: { status: 'returned', delivery: { id: `delivery:${callId}`, task: current!.task, text: report.result, scope: {
@@ -331,7 +332,7 @@ function supervisorInput(
   const boundaryNames = plan.map((task) => task.capability).filter((name) => catalog.capabilityNames.includes(name));
   return { ...input, messages,
     state: overrides.state ?? { runId: input.mode === 'boundary' && plan.length ? input.runId : null,
-      goal: input.userRequest, idPrefix: 'fixture', plan },
+      idPrefix: 'fixture', plan },
     capabilityDisclosure: overrides.capabilityDisclosure ?? { ...input.capabilityDisclosure,
       disclosedCapabilityNames: [...new Set([...input.capabilityDisclosure.disclosedCapabilityNames, ...boundaryNames])] },
   };
@@ -398,20 +399,19 @@ test('completed graph checkpoints retain the decision without replaying the Supe
     .addEdge('supervisor', END)
     .compile({ checkpointer });
   const config = { configurable: { thread_id: 'supervisor-lane-root' } };
+  const goalA = randomUUID();
   const entryA = supervisorInput(catalog, {
     inputId: 'trace_started:trace-a',
     runId: 'run-a1',
-    userRequest: 'PRIVATE_TRACE_A_GOAL',
     messages: [
       new HumanMessage('PRIOR_MAIN_CONVERSATION'),
-      new HumanMessage('PRIVATE_TRACE_A_GOAL'),
+      createEntryGoal('run-a1', goalA),
     ],
   });
   const boundaryA = supervisorInput(catalog, {
     mode: 'boundary',
     inputId: 'announce:delegation-a:1',
     runId: 'run-a2',
-    userRequest: entryA.userRequest,
     currentTask: {
       delegationId: 'delegation-a',
       runId: 'run-a',
@@ -440,8 +440,8 @@ test('completed graph checkpoints retain the decision without replaying the Supe
   });
   assert.equal(model.invocations.length, 2);
   for (const messages of model.invocations) {
-    const visible = messages.filter(message => message.text.includes(entryA.userRequest));
-    assert.deepEqual(visible.map(readMessageText), [entryA.userRequest]);
+    const visible = messages.filter(message => message.text.includes(goalA));
+    assert.equal(visible.length, 1);
     assert.ok(HumanMessage.isInstance(visible[0]));
   }
   assert.match(
@@ -480,11 +480,11 @@ test('completed graph checkpoints retain the decision without replaying the Supe
   assert.equal(model.invocations.length, 3, 'a new invocation revalidates registry documents');
 
   const requestB = new HumanMessage(randomUUID());
+  const goalB = randomUUID();
   const entryB = supervisorInput(catalog, {
     inputId: 'trace_started:trace-b',
     runId: 'run-b1',
-    userRequest: randomUUID(),
-    messages: [requestB],
+    messages: [requestB, createEntryGoal('run-b1', goalB)],
   });
   const traceBState = await graph.invoke({ input: entryB }, config);
   assert.deepEqual(commandOnly(traceBState.command), {
@@ -493,8 +493,8 @@ test('completed graph checkpoints retain the decision without replaying the Supe
   assert.equal(model.invocations.length, 4);
   const traceBMessages = model.invocations[3]?.map(readMessageText).join('\n') ?? '';
   assert.ok(traceBMessages.includes(requestB.text));
-  assert.ok(!traceBMessages.includes(entryB.userRequest));
-  assert.ok(!traceBMessages.includes(entryA.userRequest));
+  assert.ok(traceBMessages.includes(goalB));
+  assert.ok(!traceBMessages.includes(goalA));
   assert.equal('messageUpdates' in (traceBState.command as object), false);
 
 });
@@ -528,7 +528,8 @@ test('Supervisor Agent explores Capability documents and returns a compact order
     },
   ]);
   const request = new HumanMessage(randomUUID());
-  const input = supervisorInput(catalog, { messages: [request], userRequest: randomUUID() });
+  const resolvedGoal = randomUUID();
+  const input = supervisorInput(catalog, { messages: [request, createEntryGoal('run-test', resolvedGoal)] });
   const result = await createRunSupervisorAgent({ model }).invoke(input);
 
   assertSupervisorTools(model.boundToolNameHistory);
@@ -543,9 +544,10 @@ test('Supervisor Agent explores Capability documents and returns a compact order
   assert.equal(model.invocations.length, 2);
   for (const messages of model.invocations) {
     assert.ok(messages.some(message => HumanMessage.isInstance(message) && message.text === request.text));
-    assert.ok(!messages.some(message => message.text.includes(input.userRequest)));
+    assert.equal(messages.filter(message => message.text.includes(resolvedGoal)).length, 1);
   }
-  assert.equal(result.runPendingDelegation?.goal, input.userRequest);
+  assert.ok(result.runPendingDelegation);
+  assert.equal('goal' in result.runPendingDelegation, false);
   const detailsResult = model.invocations[1]?.find((message) =>
     ToolMessage.isInstance(message)
     && message.name === RUN_SUPERVISOR_CAPABILITY_DETAILS_TOOL_NAME);
@@ -722,7 +724,7 @@ test('Supervisor receives General routing metadata without preloading its docume
 
   const result = await createRunSupervisorAgent({ model }).invoke(
     supervisorInput(catalog, {
-      userRequest: '查看并整理 /Users/mac/Downloads 目录。\n\n用户明确允许使用通用工具。',
+      messages: [new HumanMessage('查看并整理 /Users/mac/Downloads 目录。\n\n用户明确允许使用通用工具。')],
     }),
   );
 
@@ -742,7 +744,7 @@ test('Supervisor receives General routing metadata without preloading its docume
   assert.doesNotMatch(readMessageText(systemMessage), /<capability_context/);
   assert.doesNotMatch(readMessageText(systemMessage), /通用工具读取和修改工作区/);
   const supervisorInputMessage = model.invocations[0]?.find(
-    (message) => message instanceof HumanMessage,
+    (message) => message.id?.startsWith('supervisor-context:'),
   );
   assert.ok(supervisorInputMessage instanceof HumanMessage);
   assert.match(readMessageText(supervisorInputMessage), /<capability name="general">/);
@@ -810,7 +812,7 @@ test('boundary projects the current lane announce into the standard model-visibl
   await createRunSupervisorAgent({ model }).invoke(
     supervisorInput(catalog, {
       mode: 'boundary',
-      runId: 'run-current', inputId: 'returned-inspection', userRequest: resolvedGoal,
+      runId: 'run-current', inputId: 'returned-inspection',
       currentTask: {
         delegationId: 'delegation-current',
         runId: 'run-current',
@@ -823,6 +825,7 @@ test('boundary projects the current lane announce into the standard model-visibl
         priorMainReply,
         currentMainRequest,
         currentMainContext,
+        createEntryGoal('run-current', resolvedGoal),
         privateLaneMessage,
         currentAnnounce,
       ], ...[{ messageId: 'announce-current', result: currentAnnounce.text }].map((attempt) => createDeliveryResult({
@@ -853,7 +856,8 @@ test('boundary projects the current lane announce into the standard model-visibl
   assert.equal(model.invocations[0]?.includes(currentMainContext), true);
   const runContext = model.invocations[0]?.find((message) => message.id?.startsWith('supervisor-context:'));
   assert.ok(runContext instanceof HumanMessage);
-  assert.ok(!invocationText.includes(resolvedGoal));
+  assert.ok(invocationText.includes(resolvedGoal));
+  assert.ok(!runContext.text.includes(resolvedGoal));
   const disclosed = catalog.entries.find(entry => entry.capabilityName === 'explore')!;
   assert.ok(runContext.text.includes(disclosed.description));
   assert.ok(runContext.text.includes(disclosed.content.trim()));
@@ -1435,7 +1439,7 @@ test('a plan completed in this run can be revised to add work', async () => {
   const args = { add: [followUp] };
   const model = new ScriptedSupervisorModel([{ toolCalls: [{ id: 'revise', name: 'update_plan', args }] }]);
   const result = await createRunSupervisorAgent({ model }).invoke(supervisorInput(catalog, {
-    mode: 'boundary', state: { runId: 'run-test', goal: 'Resolve issue #587.', idPrefix: 'issue', plan: [previous] },
+    mode: 'boundary', state: { runId: 'run-test', idPrefix: 'issue', plan: [previous] },
   }));
   const [completed, pending] = result.runSupervisorState.plan;
   assert.deepEqual(completed, previous);
@@ -1500,7 +1504,7 @@ test('entry Supervisor can request a user-owned choice with a structured questio
 
   const result = await createRunSupervisorAgent({ model }).invoke(
     supervisorInput(catalog, {
-      userRequest: 'Deploy the service to production or staging; I will choose the target.',
+      messages: [new HumanMessage('Deploy the service to production or staging; I will choose the target.')],
     }),
   );
 
@@ -1697,7 +1701,7 @@ test('boundary natural text leaves acceptance to the root control protocol', asy
 
   const result = await createRunSupervisorAgent({ model }).invoke(supervisorInput(catalog, {
     mode: 'boundary',
-    userRequest: 'Finish the remaining request.',
+    messages: [new HumanMessage('Finish the remaining request.')],
     currentTask: {
       delegationId: 'delegation-1',
       runId: 'run-1',
@@ -1800,7 +1804,8 @@ test('Supervisor sees the original message and invocation hints without persisti
   const runner = createRunSupervisorAgent({ model });
   const hint = { source: randomUUID(), instruction: randomUUID(), focus: randomUUID() };
   const request = new HumanMessage(randomUUID());
-  const input = supervisorInput(catalog, { messages: [request], userRequest: randomUUID() });
+  const resolvedGoal = randomUUID();
+  const input = supervisorInput(catalog, { messages: [request, createEntryGoal('run-test', resolvedGoal)] });
   const config = { context: { hint }, tags: [] };
   const first = await runner.invoke({ ...input, hint }, config);
   await runner.invoke(input);
@@ -1808,7 +1813,7 @@ test('Supervisor sees the original message and invocation hints without persisti
     const context = messages.find(message => message.id?.startsWith('supervisor-context:'));
     assert.ok(context);
     assert.ok(messages.some(message => HumanMessage.isInstance(message) && message.text === request.text));
-    assert.ok(!messages.some(message => message.text.includes(input.userRequest)));
+    assert.equal(messages.filter(message => message.text.includes(resolvedGoal)).length, 1);
     for (const value of Object.values(hint)) {
       assert.equal(context.text.includes(value), index === 0);
       assert.equal(messages.map(message => message.text).join('\n').split(value).length - 1, index === 0 ? 1 : 0);
@@ -1964,7 +1969,7 @@ test('empty Entry and active Plan share the same system, tools and run context',
   const runner = createRunSupervisorAgent({ model });
   const entry = supervisorInput(catalog, { messages: [prior, current] });
   const boundary = { ...entry, inputId: 'boundary:run-test:1', mode: 'boundary' as const,
-    state: { runId: entry.runId, goal: entry.userRequest, idPrefix: 'fixture', plan: [
+    state: { runId: entry.runId, idPrefix: 'fixture', plan: [
       { id: 'fixture-1', capability: 'general', objective: 'Inspect the latest evidence.', status: 'pending' as const },
     ] } };
   await runner.invoke(entry);

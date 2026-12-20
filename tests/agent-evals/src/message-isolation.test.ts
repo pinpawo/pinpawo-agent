@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { addGeneral, dispatchAt, QueueScript as Decisions } from './queue-scripted-model';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
+import { queryAgentMessages } from '../../../packages/pet-agent/src/agent/messages';
 import { evaluateIsolation, isolationCases, isolationFixture } from './message-isolation';
 
 const call = (name: string, args: Record<string, unknown>) =>
@@ -23,6 +24,9 @@ for (const scenario of isolationCases) test('isolates only the selected messages
     assert.equal(row.reads, 1);
     assert.deepEqual(row.workerUnbound, []);
     const [first, after] = model.inputs.slice(-3);
+    const goalIds = queryAgentMessages(first).goals('all').select().messages.map(m => m.id);
+    assert.deepEqual(goalIds, [...queryAgentMessages(prior).goals('all').select().messages.map(m => m.id),
+      'goal:' + fixture.input.runId]);
     assert.ok(!first.some(m => m.text.includes(code)));
     if (archive) assert.equal(first.filter(m => m.text.includes(archive)).length, 1);
     assert.equal(after.at(-1)?.text, code);

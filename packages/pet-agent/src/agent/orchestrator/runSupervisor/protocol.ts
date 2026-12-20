@@ -17,7 +17,6 @@ export type WorkItem = z.infer<typeof workItemSchema>;
 export const selectedWorkSchema = z.object({
   item: workItemSchema,
   briefing: z.string(),
-  goal: z.string().min(1),
 }).strict();
 export type SelectedWork = z.infer<typeof selectedWorkSchema>;
 

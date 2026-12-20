@@ -6,10 +6,11 @@ import { selectMessageView } from './selection';
 
 export function selectSupervisorEntryMessages({ messages, runId }: RunSupervisorInput, config?: RunnableConfig) {
   const history = previousSupervisorWork(messages, runId);
-  let query = queryAgentMessages(messages).main().supervisor(runId);
+  let query = queryAgentMessages(messages).main().supervisor(runId).goals('latest');
   for (const prior of history.runIds) query = query.supervisor(prior);
   return selectMessageView(query.select(), {
     location: 'supervisor.entry',
+    runId,
     nativeRunIds: new Set([runId, ...history.runIds]),
     exclude: message => getAgentMessageLane(message) === 'supervisor'
       && getAgentMessageRunId(message) !== runId && !history.controls.has(message)

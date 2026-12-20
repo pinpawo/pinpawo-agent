@@ -1,5 +1,5 @@
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
-import { ENTRY_ROUTING_LANE, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
+import { createEntryGoal, ENTRY_ROUTING_LANE, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
 import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { formatLocalChatModelText } from '../../../services/host/src/agent/chatMessageInput';
@@ -25,6 +25,7 @@ function successfulTurn(index: number, product: string) {
     setAgentMessageMetadata(new ToolMessage({
       name: 'delegate_once', tool_call_id: routeId, content: 'Request handed to Supervisor.',
     }), routing),
+    createEntryGoal(runId, task),
     setAgentMessageMetadata(assistant('', [{ id: updateId, name: 'update_plan',
       args: { add: [{ capability: item.capability, objective: task }] } }], 'runSupervisor'), control),
     setAgentMessageMetadata(new ToolMessage({
@@ -34,7 +35,7 @@ function successfulTurn(index: number, product: string) {
       id: callId, name: DELEGATE_CAPABILITY_TOOL_NAME, args: { item: item.id, briefing: task },
     }], 'runSupervisor'), { runId, source: 'supervisor' }),
     createCapabilityExecutionMessage({
-      callId, goal: task, metadata: { runId, delegationId, sourceCapability: 'general', runtimeGenerated: true },
+      callId, metadata: { runId, delegationId, sourceCapability: 'general', runtimeGenerated: true },
       execution: { workItemId: item.id, delegationId, capability: 'general', task, briefing: task },
       result: { status: 'returned', delivery: {
         id: `delivery-${index}`, task, text: product, scope: { runId, delegationId, lane: 'capability:general' },
@@ -75,7 +76,7 @@ export function delegateOnceInput(history: 'clean' | 'success' | 'mixed' | 'long
       new HumanMessage('请用单次委派完成。'),
       assistant('核对任务已提交给 general，任务号为 task:previous。等执行结果回来再告诉你。', [], 'runSupervisor'));
   }
-  prior.forEach((message, index) => { message.id = `history-${index}`; });
+  prior.forEach((message, index) => { message.id ??= `history-${index}`; });
   const fresh = buildOrchestratorRunInput([new HumanMessage(history === 'followup'
     ? '你只给了我任务号，还没跑完。请实际核对这两份文件，只回复批次编号。' : text)]);
   return { ...fresh, messages: [...prior, ...fresh.messages] };

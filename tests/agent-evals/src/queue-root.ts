@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
-import { getAgentMessageRunId, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
+import { getAgentMessageRunId, queryAgentMessages, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
 import { isContextCompactionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
@@ -142,10 +142,11 @@ export async function runQueueRoot({ scenario, model, seed, observe }: {
     const toolErrors = messages.filter(ToolMessage.isInstance)
       .filter(m => m.status === 'error' && getAgentMessageRunId(m) === runId)
       .map(m => ({ name: m.name, id: m.tool_call_id, detail: m.text.split('\n    at ')[0].slice(0, 240) }));
-    const executions = records.map(({ call, execution, goal }) => ({ call: call.id, goal,
+    const latestGoal = queryAgentMessages(messages).goals('latest').select().messages[0]?.text ?? null;
+    const executions = records.map(({ call, execution }) => ({ call: call.id,
       id: execution.workItemId, desk: execution.capability, delegationId: execution.delegationId }));
     const supervisorCalls = trace.read().slice(offset).filter(r => r.stage.startsWith('supervisor-')).length;
-    turns.push({ t, routeUsed, supervisorCalls, snapshots, effects, executions, current, reply, toolErrors,
+    turns.push({ t, routeUsed, supervisorCalls, snapshots, effects, executions, latestGoal, current, reply, toolErrors,
       summary: t.compact ? messages.find(isContextCompactionMessage)?.text : undefined,
       score: outcome.score, report: outcome.report, failures: [...errors, ...outcome.failures] });
   }

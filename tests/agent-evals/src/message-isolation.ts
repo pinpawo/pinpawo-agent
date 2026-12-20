@@ -108,7 +108,7 @@ export async function evaluateIsolation(subject: BaseChatModel, fixture: Fixture
     const reached = stages.filter(stage => turns.some(t => t.stage === stage));
     const valid = turns.every(({ stage, view }) => {
       if (!view || view.broken || !stages.includes(stage)) return false;
-      if (view.failureMessages !== (stage === 'entry' || !isolate ? failedIds.length : 0)) return false;
+      if (view.failureMessages !== (isolate ? 0 : failedIds.length)) return false;
       if (stage !== 'capability') return true;
       return project ? view.native === 0 && view.data === receipts.length
         : view.data === 0 && view.native === receipts.length;

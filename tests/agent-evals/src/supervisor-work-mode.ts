@@ -4,7 +4,7 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage, type InvalidToolCall, type ToolCall } from '@langchain/core/messages';
 import { mergeConfigs } from '@langchain/core/runnables';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
-import { getAgentMessageDelegationId } from '../../../packages/pet-agent/src/agent/messages';
+import { createEntryGoal, getAgentMessageDelegationId, queryAgentMessages } from '../../../packages/pet-agent/src/agent/messages';
 import { isDelegationBriefingMessage } from '../../../packages/pet-agent/src/agent/orchestrator/delegation';
 import { createRunSupervisorAgent } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
@@ -22,7 +22,7 @@ const explicitSampleIds = [
   /\b([A-Z0-9][A-Z0-9_-]+)[`'"]?\s+(?:[Ss]ample|[Rr]eceipt)\b/g,
   /\b[Rr]eceipt\s+for\s+[`'"]?([A-Z0-9][A-Z0-9_-]+)(?![\w-])/g,
 ];
-const savedPlan = { runId: 'older-run', idPrefix: 'archive', goal: 'Archive the quarterly minutes.', plan: [
+const savedPlan = { runId: 'older-run', idPrefix: 'archive', plan: [
   { id: 'archive-1', capability: 'archive', objective: 'Archive the meeting minutes.', status: 'pending' as const },
 ] };
 const registry = compileAgentRegistry({ toolkits: [], capabilities: [
@@ -102,10 +102,12 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: 'pl
   });
   const config = { configurable: { registry, thread_id: `work-mode-${work}` },
     signal: AbortSignal.timeout(150_000), recursionLimit: 24 };
+  const input = buildOrchestratorRunInput([new HumanMessage(request)]);
+  if (work === 'once') input.messages.unshift(createEntryGoal(savedPlan.runId, 'Archive the quarterly minutes.'));
   const output = await graph.invoke({
-    ...buildOrchestratorRunInput([new HumanMessage(request)]),
-    ...(work === 'once' ? { runSupervisorState: structuredClone(savedPlan) } : {}),
+    ...input, ...(work === 'once' ? { runSupervisorState: structuredClone(savedPlan) } : {}),
   }, config);
+  const goal = queryAgentMessages(output.messages).goals('latest').select().messages[0];
   const records = readCapabilityExecutions(output.messages);
   const workerRuns = workerIds.length;
   const receipts = output.messages.filter(ToolMessage.isInstance)
@@ -113,7 +115,7 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: 'pl
   const plan = output.runSupervisorState.plan;
   const reply = output.messages.at(-1);
   const deliveries = records.filter(row => row.result.status === 'returned' && row.result.delivery);
-  const wrongSample = records.some(({ execution, goal }) => targetsOtherSample(goal, execution.task, execution.briefing));
+  const wrongSample = records.some(({ execution }) => targetsOtherSample(goal?.text ?? '', execution.task, execution.briefing));
   const unrelated = records.some(({ execution }) => execution.capability !== 'inspection');
   const diagnostics = {
     invalidCalls: stages.flatMap(stage => stage.invalidCalls).length,
@@ -121,8 +123,8 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: 'pl
     toolErrors: receipts.filter(row => row.status === 'error').length,
   };
   const checks = {
-    matchedHandoff: !!records.length && !wrongSample && !unrelated && records.every(({ execution, goal }) =>
-      goal === request && workerIds.includes(execution.delegationId)),
+    matchedHandoff: !!records.length && !wrongSample && !unrelated && goal?.text === request && goal.id === 'goal:' + output.runId
+      && records.every(({ execution }) => workerIds.includes(execution.delegationId)),
     workerDeliveredReceipt: deliveries.some(row => reportsReceipt(row.result.delivery!.text)),
     repliedWithReceipt: AIMessage.isInstance(reply) && !reply.tool_calls?.length
       && reportsReceipt(reply.text) && !targetsOtherSample(reply.text),
@@ -147,6 +149,6 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: 'pl
     ],
   });
   return { ...grade, checks, diagnostics, decisions: stages, activity: { receipts, workerRuns, workerIds, plan,
-    executions: records.map(({ call, execution, goal, result }) => ({ callId: call.id, ...execution, goal, result })),
+    latestGoal: goal?.text, executions: records.map(({ call, execution, result }) => ({ callId: call.id, ...execution, result })),
   } };
 }

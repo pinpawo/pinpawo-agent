@@ -20,7 +20,7 @@ relevant call site, so source and tests establish the current details.
 
 ### Canonical message ownership
 
-Root state holds main messages, Entry routing and Supervisor work in separate
+Root state holds main messages, Entry routing, accepted goals and Supervisor work in separate
 [message lanes](../../../packages/pet-agent/src/agent/messages/query.ts). Capability
 internal messages stay in the child graph; with a configured checkpointer, they
 use its child namespace. Root receives the paired `delegate_capability` tool result. A new delegation is a new execution;
@@ -55,7 +55,7 @@ selected main history, including the pending dispatch used for ID reservations.
 ## 2. Graph shape
 
 ```text
-prepare -> compactContext -> captureUserRequest -> entryAnswer
+prepare -> compactContext -> entryAnswer
   entryAnswer -> direct reply / end, or runSupervisor
   runSupervisor -> end, or capability -> delegationBoundary -> runSupervisor
   runSupervisor -> parallel -> capability (one Send per call) -> joinParallel -> delegationBoundary -> runSupervisor
@@ -82,8 +82,8 @@ and [workdir context](workdir.md).
 
 ## 4. Node: entryAnswer
 
-Entry selects main and its own routing lane. It replays prior routing pairs
-only while their user requests remain in main. A failed bound route followed
+Entry selects main and its own routing messages from this run. It sees the
+current checklist without a goal field. Prior routes and goal messages stay hidden. A failed bound route followed
 by a direct answer retains the call and error in `entry_routing`. Only the
 user request and answer enter main. A successful retry publishes only the
 successful routing pair. Unbound-tool feedback stays local to the retry.
@@ -100,8 +100,9 @@ projections, not a second conversation store. See
 
 ## 5. Node: runSupervisor
 
-Supervisor selects main and the current run's work lane. It never selects Entry
-routing. The [history view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)
+Supervisor selects main, the current run's work lane and the latest goal by
+message order. The model sees the goal as read-only `entry_goal` context in its
+original position. It never selects Entry routing. The [history view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)
 depends on the phase.
 
 - At entry, up to four recent runs can supply examples of paired, successful
@@ -118,8 +119,7 @@ retained summary and the latest user message. The temporary context contains
 an optional hint, routing information and disclosed documents.
 Each request includes the latest [visible items](../../../packages/pet-agent/src/agent/workQueue/queue.ts)
 with stable IDs. Queue tools return the items without an extra goal. Supervisor
-can select any pending ID. The original tool arguments stay intact and Root
-keeps the resolved goal for the Worker handoff.
+can select any pending ID. The original tool arguments stay intact.
 
 Run context and progress are invocation-only. See
 the [Supervisor agent](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts),
@@ -131,13 +131,16 @@ and [execution records](../../../packages/pet-agent/src/agent/orchestrator/execu
 For each delegated call, the executor assembles a task briefing, selected Toolkit
 instructions and Capability instructions. It exposes only the tools in the
 compiled Capability and forwards the parent runtime context and cancellation.
-The selected main history must have stable message IDs. The Worker and Entry
+The model sees all retained goals in conversation order. Each appears once
+as read-only `run_user_request` context marked with its origin. The task briefing
+contains only the current task and briefing. The selected history must have
+stable message IDs. The Worker and Entry
 share the same rendering of earlier runs' dispatches. The model sees each
 paired result and its status as `previous_execution` data. Current-run pairs
 and the Worker's own tools keep their native protocol. The
 [continuation middleware](../../../packages/pet-agent/src/subagent/continuation.ts)
 uses the same order for budget checks and the initial model input. After the
-rendered main history come any eligible private messages from the same work
+rendered main history and goals come any eligible private messages from the same work
 item's checkpoint, then the current briefing once. New tool exchanges follow
 the briefing. Private messages stay in the child.
 The [Worker view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)
@@ -160,16 +163,20 @@ normal Supervisor return to `END`. See the [graph](../../../packages/pet-agent/s
 and [Supervisor node](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/runSupervisor.ts).
 This retained heading supports earlier links; it does not prescribe a future node.
 
-## 8. Run request and plan goal
+## 8. User input and Entry goals
 
-`captureRunUserRequest` seeds the current user request before Entry. Entry can
-resolve it through `plan_request`, `delegate_once` or a revised goal on `continue`.
-The Worker receives that run's `runUserRequest` with the selected item and briefing.
-For `continue({})` the request is the latest user message, even a bare “continue”.
-The last explicit goal stays in `runSupervisorState.goal` for Entry's routing view.
-This keeps a previous turn's temporary scope out of the new assignment. See
-[Entry implementation](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts)
-and [Supervisor state](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state.ts).
+The user message stays in main. After a successful handoff, Entry places a
+synthetic message on the `goal` lane after the route receipt. Its text comes
+from `plan_request.goal`, `delegate_once.objective` or an explicit
+`continue.goal`. If the trimmed argument matches the user message, Entry
+preserves the original formatting. Direct answers, failed routes and
+`continue({})` leave the goal history unchanged.
+
+[Role views](../../../packages/pet-agent/src/agent/orchestrator/messageViews/selection.ts)
+render these messages with the original ID and a current-run or previous-run
+origin. The checklist, pending delegation and execution records carry their
+own work data without copying the overall goal. Goal messages stay out of
+public conversation, Toolkit history and the Worker's private evidence.
 
 ## 9. Compaction
 
@@ -181,6 +188,8 @@ can enter the summary even while an item remains pending.
 If a historical execution leaves main, the whole run's private Supervisor
 example is retired. Private lanes never enter the summary. Entry routing
 can remain available for audit after its request has been summarized.
+Goal messages also remain available outside the summary. Their cumulative
+size contributes to the Worker model's input budget.
 Capability execution keeps its private transcript
 and requests a final handoff when its context or model-call budget is reached;
 the transcript remains in its checkpoint. Every new delegation has its own

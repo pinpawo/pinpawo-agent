@@ -7,7 +7,8 @@ import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
 import {
   ENTRY_ROUTING_LANE,
-  mainConversationMessages,
+  createEntryGoal,
+  isPublicConversationMessage,
   stampAgentMessageCreatedAt,
   setAgentMessageMetadata,
 } from '../../../messages';
@@ -31,62 +32,15 @@ export const PLAN_REQUEST_TOOL_NAME = 'plan_request';
 
 export const MAX_PLAN_REQUEST_GOAL_CHARS = 2_000;
 
-function readCurrentUserRequest(messages: BaseMessage[]) {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
+function currentUserRequest(messages: BaseMessage[]) {
+  for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message?._getType() !== 'human') continue;
-    if (typeof message.content === 'string') {
-      return message.content.trim() ? message.content : null;
-    }
-    const text = message.text;
-    return text.trim() ? text : null;
+    if (!HumanMessage.isInstance(message) || !isPublicConversationMessage(message)) continue;
+    const text = typeof message.content === 'string' ? message.content : message.text;
+    if (text.trim()) return text;
+    break;
   }
-  return null;
-}
-
-/**
- * Seed runUserRequest with the latest human message before Entry Answer runs.
- *
- * This is a provisional value, not the authoritative run goal. A continuation
- * utterance ("嗯，开始吧") is a valid message but not a statable goal, and this
- * node cannot tell the difference — it has no view of what the utterance refers
- * back to. Entry Answer resolves the real goal against the whole conversation
- * and commits it through plan_request's `goal` argument; until then this value
- * only has to be non-empty so the state invariant holds.
- */
-export function captureRunUserRequest(state: OrchestratorStateType) {
-  const runUserRequest = readCurrentUserRequest(mainConversationMessages(state.messages));
-  if (!runUserRequest) {
-    throw new Error('Entry Answer requires a current HumanMessage.');
-  }
-  return {
-    runUserRequest,
-  };
-}
-
-/**
- * Resolve the authoritative run goal from the plan_request argument, which the
- * tool schema has already trimmed and bounded. Supervisor input and Capability
- * execution read this resolved run request; accepted planning decisions retain
- * the goal in runSupervisorState.
- *
- * When the resolved goal is just the current message again, the original is kept
- * byte-for-byte. The verbatim guarantee matters for requests whose formatting is
- * part of the content (pasted code, exact paths, deliberate layout), and it is
- * only worth spending when the model actually had to look past the current
- * message — which is exactly the continuation-utterance case.
- */
-function resolveRunUserRequest(state: OrchestratorStateType, goal: string) {
-  const provisional = state.runUserRequest;
-  return provisional?.trim() === goal ? provisional : goal;
-}
-
-function requireRunUserRequest(state: OrchestratorStateType) {
-  const request = state.runUserRequest;
-  if (!request?.trim()) {
-    throw new Error('Entry Answer requires a current user request.');
-  }
-  return request;
+  throw new Error('Entry Answer requires a current HumanMessage.');
 }
 
 function entryRoutingMetadata(runId: string) {
@@ -105,7 +59,7 @@ class EntryRoutingToolNode extends ToolNode<OrchestratorStateType> {
 
 function entryHandoff(
   runtime: ToolRuntime<OrchestratorStateType>,
-  runUserRequest: string,
+  goal: string | undefined,
   update: Partial<Pick<OrchestratorStateType, 'runSupervisorState'>> = {},
 ) {
   const last = runtime.state.messages.at(-1);
@@ -116,9 +70,15 @@ function entryHandoff(
     name: last.tool_calls[0].name, tool_call_id: runtime.toolCallId,
     content: 'Request handed to Supervisor.',
   }), entryRoutingMetadata(runtime.state.runId));
+  const messages: BaseMessage[] = [last, confirmation];
+  // An implicit continuation leaves the most recent goal in place.
+  if (goal) {
+    const original = currentUserRequest(runtime.state.messages);
+    messages.push(createEntryGoal(runtime.state.runId, original.trim() === goal ? original : goal));
+  }
   return new Command({
     graph: Command.PARENT,
-    update: { ...update, runUserRequest, messages: [last, confirmation] },
+    update: { ...update, messages },
     goto: 'runSupervisor',
   });
 }
@@ -131,13 +91,8 @@ export function createContinueTool() {
     }
     // Choosing to continue adopts the saved plan into this run, so Supervisor
     // enters at a boundary over facts it now owns rather than re-entering.
-    if (!goal) {
-      return entryHandoff(runtime, requireRunUserRequest(runtime.state), {
-        runSupervisorState: { ...saved, runId: runtime.state.runId },
-      });
-    }
-    return entryHandoff(runtime, resolveRunUserRequest(runtime.state, goal), {
-      runSupervisorState: { ...saved, runId: runtime.state.runId, goal },
+    return entryHandoff(runtime, goal, {
+      runSupervisorState: { ...saved, runId: runtime.state.runId },
     });
   }, {
     name: 'continue',
@@ -153,12 +108,9 @@ export function createContinueTool() {
 export function createPlanRequestTool() {
   return tool(
     async ({ goal }: { goal: string }, runtime: ToolRuntime<OrchestratorStateType>) => {
-      // Commit the resolved request with the routing messages before Supervisor runs.
-      // A new request retires the saved plan: Supervisor plans it from an empty
-      // snapshot instead of inheriting an earlier run's goal and items.
-      const runUserRequest = resolveRunUserRequest(runtime.state, goal);
-      return entryHandoff(runtime, runUserRequest, {
-        runSupervisorState: { runId: null, goal: null, plan: [] },
+      // A new request starts from an empty checklist.
+      return entryHandoff(runtime, goal, {
+        runSupervisorState: { runId: null, plan: [] },
       });
     },
     {
@@ -174,11 +126,8 @@ export function createPlanRequestTool() {
 
 export function createDelegateOnceTool() {
   return tool(async ({ objective }: { objective: string }, runtime: ToolRuntime<OrchestratorStateType>) => {
-    const goal = resolveRunUserRequest(runtime.state, objective);
-    // A bounded request can amend or extend current work. There is no parked queue.
-    return entryHandoff(runtime, goal, {
-      runSupervisorState: { ...runtime.state.runSupervisorState, goal },
-    });
+    // A bounded request can amend or extend the current checklist.
+    return entryHandoff(runtime, objective);
   }, {
     name: 'delegate_once',
     description: 'Send a bounded request for execution. The Supervisor manages it on the current checklist.',
@@ -200,20 +149,15 @@ export function entryPlanMessage(state: RunSupervisorState, runId?: string) {
     : state.runId && state.runId === runId ? 'current_run'
     : 'previous_run';
   const items = state.plan.filter(item => item.status !== 'superseded');
-  const body = items.length > 0 || state.goal
+  const body = items.length > 0
     ? [
-        ...(state.goal ? [indentXmlBlock(xmlTextBlock('goal', state.goal), 2)] : []),
-        ...(items.length > 0
-          ? [
-              '  <plan>',
-              ...items.map((item) => [
-                `    <item capability="${escapeXmlAttribute(item.capability)}" status="${item.status}">`,
-                indentXmlBlock(xmlTextBlock('objective', item.objective), 6),
-                '    </item>',
-              ].join('\n')),
-              '  </plan>',
-            ]
-          : ['  <plan />']),
+        '  <plan>',
+        ...items.map((item) => [
+          `    <item capability="${escapeXmlAttribute(item.capability)}" status="${item.status}">`,
+          indentXmlBlock(xmlTextBlock('objective', item.objective), 6),
+          '    </item>',
+        ].join('\n')),
+        '  </plan>',
       ]
     : ['  <none />'];
   return new HumanMessage({
@@ -282,6 +226,7 @@ export function createEntryAnswerSubgraph(
     runnableConfig?: RunnableConfig,
   ) => {
     const history = selectEntryAnswerMessages(state, runnableConfig);
+    currentUserRequest(history.messages);
     // Only caller-supplied sections select role-aware goal resolution. The
     // framework's workdir section is independent; empty/absent sections keep
     // the original Entry system prompt on every invocation. Tool descriptions

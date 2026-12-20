@@ -7,6 +7,7 @@ import { Annotation, Command, END, interrupt, MemorySaver, messagesStateReducer,
 import { ToolNode } from '@langchain/langgraph/prebuilt';
 import { createAgent, createMiddleware } from 'langchain';
 import { z } from 'zod';
+import { createEntryGoal } from '../../../../packages/pet-agent/src/agent/messages';
 import { createCapabilityExecutor } from '../../../../packages/pet-agent/src/agent/orchestrator/capabilityExecution';
 import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { defineInstructionDocument } from '../../../../packages/pet-agent/src/types/capability';
@@ -74,9 +75,9 @@ function setup(responses: AIMessage[], review = false, useProductionExecutor = f
           capability: registry.capabilities[0],
           delegation: {
             id: 'delegation-1', runId: 'business-run-1',
-            userRequest: args.task, task: args.task, briefing: args.task,
+            task: args.task, briefing: args.task,
           },
-          history: [new HumanMessage({ id: 'executor-input', content: args.task })],
+          history: [new HumanMessage({ id: 'executor-input', content: args.task }), createEntryGoal('business-run-1', args.task)],
         }, { review: { authorizations: [] }, runnableConfig: config });
         assert.equal(result.status, 'returned');
         return JSON.stringify({ status: result.status, delivery: result.delivery });

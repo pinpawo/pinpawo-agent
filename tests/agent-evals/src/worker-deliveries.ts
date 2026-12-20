@@ -3,7 +3,7 @@ import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { entrypoint, getConfig, MemorySaver } from '@langchain/langgraph';
-import { setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
+import { createEntryGoal, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
 import { createCapabilityExecutor } from '../../../packages/pet-agent/src/agent/orchestrator/capabilityExecution';
 import { createRejectedCapabilityExecutionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createSubagent } from '../../../packages/pet-agent/src/subagent/createSubagent';
@@ -91,25 +91,26 @@ export function deliveryFixture(scenario: Scenario) {
     history.push(...pair);
   }
   for (const item of items) {
-    history.push(new HumanMessage({ id: randomUUID(), content: '请核对这次分配的样本。' }));
+    history.push(new HumanMessage({ id: randomUUID(), content: '请核对这次分配的样本。' }),
+      createEntryGoal(item.run, '核对这次分配的样本。'));
     receipt(item);
     history.push(new AIMessage({ id: randomUUID(), content: '已完成核对。', additional_kwargs: { reasoning_content: '' } }));
   }
   if (scenario === 'missing') {
     const oldRun = randomUUID(), callId = randomUUID();
     const failed = createRejectedCapabilityExecutionMessage({ callId, workItemId: randomUUID(),
-      goal: '核对 WINTER', metadata: { runId: oldRun }, content: `WINTER 核验失败，候选号 ${code()} 未通过。` });
+      metadata: { runId: oldRun }, content: `WINTER 核验失败，候选号 ${code()} 未通过。` });
     failed.id = randomUUID();
-    history.push(new HumanMessage({ id: randomUUID(), content: '请核验 WINTER。' }),
+    history.push(new HumanMessage({ id: randomUUID(), content: '请核验 WINTER。' }), createEntryGoal(oldRun, '核对 WINTER'),
       setAgentMessageMetadata(new AIMessage({ id: randomUUID(), content: '',
         tool_calls: [{ name: 'delegate_capability', id: callId, args: {} }] }), { runId: oldRun, source: 'supervisor' }),
       failed, new AIMessage({ id: randomUUID(), content: '本次未能完成核验。', additional_kwargs: { reasoning_content: '' } }));
   }
   const request = task + (scenario === 'missing' ? '' : expected.length === 1
     ? '只回复编号。' : '只回复两个编号，中间用 | 分隔，不要空格。');
-  history.push(setAgentMessageMetadata(new HumanMessage({ id: randomUUID(), content: request }), { runId }));
+  history.push(setAgentMessageMetadata(new HumanMessage({ id: randomUUID(), content: request }), { runId }), createEntryGoal(runId, request));
   if (current) receipt(current, runId);
-  const delegation = { id: randomUUID(), runId, userRequest: request, task, briefing: request };
+  const delegation = { id: randomUUID(), runId, task, briefing: request };
   // The fixture includes only successful deliveries here, in canonical order.
   const directory = (current ? [...items, current] : items).map(item => ({
     delegationId: item.job, deliveryId: item.id, objective: item.task,

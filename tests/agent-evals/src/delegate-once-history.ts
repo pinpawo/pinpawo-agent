@@ -1,7 +1,7 @@
 import { addGeneral, completeAt, dispatchAt, itemAt, QueueScript as HistoryModel } from './queue-scripted-model';
 import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
-import { getAgentMessageRunId, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
+import { GOAL_LANE, getAgentMessageLane, getAgentMessageRunId, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
@@ -58,6 +58,8 @@ export async function buildDelegateOnceHistory(stopAfter?: 'plan') {
     await turn('inventory-continue', resume);
     runSupervisorState = await turn('inventory-once', once);
   }
-  messages.forEach((message, index) => { message.id = `inventory-message-${index}`; });
+  messages.forEach((message, index) => {
+    if (getAgentMessageLane(message) !== GOAL_LANE) message.id = `inventory-message-${index}`;
+  });
   return { messages, runSupervisorState };
 }

@@ -52,8 +52,8 @@ function pair(messages: BaseMessage[]) {
 function probe(model: RecoveryModel, remainingDelegations = 2) {
   const catalog = createCapabilityCatalog({ registry });
   return createRunSupervisorProbe({ model }).invoke({ catalog, remainingDelegations,
-    mode: 'entry', userRequest: task.objective, inputId: 'test', runId: 'run',
-    messages: [], state: { runId: null, goal: null, plan: [] },
+    mode: 'entry', inputId: 'test', runId: 'run',
+    messages: [], state: { runId: null, plan: [] },
     capabilityDisclosure: createCapabilityDisclosureState({ catalog }) });
 }
 

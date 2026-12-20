@@ -218,7 +218,7 @@ for (const route of [
     });
     assert.equal(observed.length, 1);
     const [context] = observed;
-    assert.equal(context.task, input.userRequest);
+    assert.equal(context.task, compound.input.goal);
     assert.equal(context.currentObjective, compound.input.task);
     assert.equal(context.delivery, evidence);
     assert.deepEqual(context.dispatch, { objective: reporting.objective, briefing });

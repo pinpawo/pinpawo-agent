@@ -34,7 +34,7 @@ const previousExpectation = {
 
 function currentBriefing(overrides: Partial<typeof inputExpectation> = {}) {
   const { runId, delegationId, task, briefing } = { ...inputExpectation, ...overrides };
-  return setAgentMessageMetadata(materializeDelegation({ userRequest: 'Read and verify one report.', task, briefing }),
+  return setAgentMessageMetadata(materializeDelegation({ task, briefing }),
     { runId, delegationId });
 }
 
@@ -45,7 +45,7 @@ function priorExecution(status: 'returned' | 'missing_deliverable' = 'returned',
     id: callId, name: 'delegate_capability', args: { item: 'plan-1', briefing: 'Previous execution instructions.' },
   }] }), { ...metadata, source: 'supervisor' });
   const result = createCapabilityExecutionMessage({
-    callId, goal: 'Read and verify one report.',
+    callId,
     execution: { workItemId: 'plan-1', delegationId: previousExpectation.delegationId,
       capability: 'general', task: inputExpectation.task, briefing: 'Previous execution instructions.' },
     result: { status, delivery: delivery === null ? null : {

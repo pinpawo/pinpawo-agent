@@ -19,16 +19,15 @@ import { compileAgentRegistry } from '../registry';
 import { defineInstructionDocument } from '../../../types/capability';
 
 const taskA = { capability: 'general', objective: 'Inspect A.' };
-type Fixture = { state: RunSupervisorState; messages: BaseMessage[]; runId: string; userRequest: string; mode: 'entry' | 'boundary' };
+type Fixture = { state: RunSupervisorState; messages: BaseMessage[]; runId: string; mode: 'entry' | 'boundary' };
 function buildFixtureExecution(input: Fixture, briefing: string, id: string) {
   const task = input.state.plan[0];
   assert.ok(task);
   const { id: workItemId, capability, objective } = task;
-  return executionForFixture({ item: { id: workItemId, capability, objective }, briefing,
-    goal: input.userRequest }, input.runId, id);
+  return executionForFixture({ item: { id: workItemId, capability, objective }, briefing }, input.runId, id);
 }
 function context(overrides: Partial<Fixture> = {}): Fixture {
-  return { state: { runId: null, goal: null, plan: [] }, runId: 'r1', userRequest: 'Inspect the project.',
+  return { state: { runId: null, plan: [] }, runId: 'r1',
     mode: 'entry', messages: [], ...overrides };
 }
 function control(name: string, args: Record<string, unknown>, id: string) {
@@ -40,10 +39,9 @@ function dispatchResult(input: Fixture, id = 'execute-first') {
 }
 function resultFor(input: Fixture, dispatch: AIMessage) {
   const [call] = dispatch.tool_calls!;
-  const goal = input.userRequest;
   const execution = buildFixtureExecution(input, delegateCapabilitySchema.parse(call.args).briefing ?? '', call.id!);
   const metadata = getAgentMessageMetadata(dispatch);
-  return createCapabilityExecutionMessage({ callId: call.id!, goal, execution, metadata,
+  return createCapabilityExecutionMessage({ callId: call.id!, execution, metadata,
     result: { status: 'returned', delivery: {
       id: 'delivery', task: execution.task, text: 'Verified execution evidence.', scope: {
         runId: metadata.runId as string, delegationId: execution.delegationId, lane: `capability:${execution.capability}`,
@@ -52,7 +50,7 @@ function resultFor(input: Fixture, dispatch: AIMessage) {
 }
 function returned() {
   const initial = context();
-  const input = context({ state: { runId: initial.runId, goal: initial.userRequest, idPrefix: 'q',
+  const input = context({ state: { runId: initial.runId, idPrefix: 'q',
     plan: [{ ...taskA, id: 'q-1', status: 'pending' }] } });
   const dispatch = dispatchResult(input).messages[0] as AIMessage;
   return { ...input, mode: 'boundary' as const, messages: [dispatch, resultFor(input, dispatch)] };
@@ -110,7 +108,7 @@ test('a failed retry remains in execution history independently of plan review',
   const first = returned();
   const retry = dispatchResult(first, 'retry');
   const dispatch = retry.messages.at(-1) as AIMessage;
-  const failure = createCapabilityExecutionMessage({ callId: dispatch.tool_calls![0].id!, goal: first.userRequest,
+  const failure = createCapabilityExecutionMessage({ callId: dispatch.tool_calls![0].id!,
     execution: buildFixtureExecution(first, 'Execute the current objective.', dispatch.tool_calls![0].id!),
     result: { status: 'missing_deliverable', delivery: null }, metadata: getAgentMessageMetadata(dispatch) });
   const input = { ...first, messages: [...first.messages, ...retry.messages, failure] };

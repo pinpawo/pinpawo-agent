@@ -1,7 +1,7 @@
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
-import { setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
+import { createEntryGoal, ENTRY_ROUTING_LANE, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
 import { createCapabilityExecutionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
@@ -87,14 +87,15 @@ function priorRunMessages(run: PriorRun, index: number): BaseMessage[] {
     setAgentMessageMetadata(new HumanMessage(run.request), metadata),
     setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
       id: planCall, name: PLAN_REQUEST_TOOL_NAME, type: 'tool_call', args: { goal: run.request },
-    }] }), metadata),
+    }] }), { ...metadata, lane: ENTRY_ROUTING_LANE }),
     setAgentMessageMetadata(new ToolMessage({ name: PLAN_REQUEST_TOOL_NAME, tool_call_id: planCall,
-      content: 'Request handed to Supervisor.' }), metadata),
+      content: 'Request handed to Supervisor.' }), { ...metadata, lane: ENTRY_ROUTING_LANE }),
+    createEntryGoal(runId, run.request),
     setAgentMessageMetadata(new AIMessage({ content: `我来${run.task}`, tool_calls: [{
       id: delegateCall, name: 'delegate_capability', type: 'tool_call',
       args: { item: workItemId, briefing: run.task },
     }] }), { ...metadata, source: 'supervisor' }),
-    createCapabilityExecutionMessage({ callId: delegateCall, metadata, goal: run.request,
+    createCapabilityExecutionMessage({ callId: delegateCall, metadata,
       execution: { workItemId, delegationId: `${runId}:delegation`, capability: 'general', task: run.task, briefing: run.task },
       result: { status: 'returned', delivery: { id: `delivery:${runId}`, task: run.task, text: run.delivery,
         scope: { ...metadata, lane: 'capability:general', delegationId: `${runId}:delegation` } } } }),
@@ -107,18 +108,19 @@ export function planFirstInput(scenario: PlanFirstScenario, runId: string): RunS
   const metadata = { runId };
   const planCall = `plan-request:${runId}`;
   return {
-    mode: 'entry', inputId: `entry:${runId}:0`, runId, userRequest: scenario.goal,
+    mode: 'entry', inputId: `entry:${runId}:0`, runId,
     catalog: planFirstCatalog,
     capabilityDisclosure: { ...createCapabilityDisclosureState({ catalog: planFirstCatalog }), disclosedCapabilityNames: ['general'] },
-    state: { runId: null, goal: null, plan: [] },
+    state: { runId: null, plan: [] },
     messages: [
       ...scenario.prior.flatMap(priorRunMessages),
       setAgentMessageMetadata(new HumanMessage(scenario.request), metadata),
       setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
         id: planCall, name: PLAN_REQUEST_TOOL_NAME, type: 'tool_call', args: { goal: scenario.goal },
-      }] }), metadata),
+      }] }), { ...metadata, lane: ENTRY_ROUTING_LANE }),
       setAgentMessageMetadata(new ToolMessage({ name: PLAN_REQUEST_TOOL_NAME, tool_call_id: planCall,
-        content: 'Request handed to Supervisor.' }), metadata),
+        content: 'Request handed to Supervisor.' }), { ...metadata, lane: ENTRY_ROUTING_LANE }),
+      createEntryGoal(runId, scenario.goal),
     ],
   };
 }

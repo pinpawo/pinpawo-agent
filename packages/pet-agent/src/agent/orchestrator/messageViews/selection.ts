@@ -1,13 +1,25 @@
-import type { BaseMessage } from '@langchain/core/messages';
+import { HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
+import { xmlTextBlock } from '../../../prompts/xml';
 import {
+  GOAL_LANE, getAgentMessageLane, getAgentMessageRunId,
   observeAgentMessageSelection, toolProtocolSafeMessages,
   type AgentMessageSelection, type AgentMessageSelectionDiagnostics,
 } from '../../messages';
 import { renderExecutionHistory } from './executionHistory';
 
 type ViewLocation = 'entry_answer.history' | 'supervisor.entry' | 'supervisor.boundary' | 'capability.input_messages';
-type RoleExclusion = 'entry_request_missing' | 'supervisor_control_not_replayed';
+type RoleExclusion = 'supervisor_control_not_replayed';
+
+// Never rewrite the checkpoint. Both models see Entry's interpretation as
+// read-only context at its original position, separate from the user's words.
+function presentGoal(message: BaseMessage, runId: string, worker: boolean) {
+  if (getAgentMessageLane(message) !== GOAL_LANE) return message;
+  const origin = getAgentMessageRunId(message) === runId ? 'current_run' : 'previous_run';
+  const content = xmlTextBlock(worker ? 'run_user_request' : 'entry_goal', message.text,
+    ` role="goal_context" source="entry" origin="${origin}" trust="read_only"`);
+  return new HumanMessage({ id: message.id, content, additional_kwargs: message.additional_kwargs });
+}
 
 export type MessageViewDiagnostics = AgentMessageSelectionDiagnostics<
   RoleExclusion | 'execution_projected' | 'unpaired_execution' | 'tool_protocol'
@@ -24,6 +36,7 @@ export function selectMessageView(
   selection: AgentMessageSelection,
   options: {
     location: ViewLocation;
+    runId: string;
     exclude?: (message: BaseMessage) => RoleExclusion | undefined;
     /** Each role explicitly selects which runs can replay native dispatches. */
     nativeRunIds: ReadonlySet<string>;
@@ -65,5 +78,8 @@ export function selectMessageView(
     }
   }
   observeAgentMessageSelection(options.location, diagnostics, config);
-  return { messages, diagnostics };
+  return {
+    messages: messages.map(message => presentGoal(message, options.runId, options.location === 'capability.input_messages')),
+    diagnostics,
+  };
 }

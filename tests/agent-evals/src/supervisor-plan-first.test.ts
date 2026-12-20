@@ -3,7 +3,7 @@ import test from 'node:test';
 import { AIMessage } from '@langchain/core/messages';
 import { planFirstInput, planFirstScenarios, planFirstVariant, scorePlanFirst } from './supervisor-plan-first';
 
-test('fixture reproduces main history: plan_request then delegate per earlier run, no private plan submission', () => {
+test('fixture reproduces canonical history: plan_request then delegate per earlier run, no private plan submission', () => {
   for (const scenario of planFirstScenarios(3)) {
     const input = planFirstInput(scenario, `fixture-${scenario.name}`);
     const calls = input.messages.flatMap((m) => AIMessage.isInstance(m) ? m.tool_calls ?? [] : []).map((c) => c.name);
@@ -14,7 +14,7 @@ test('fixture reproduces main history: plan_request then delegate per earlier ru
     assert.deepEqual(calls.slice(0, 2), ['plan_request', 'delegate_capability']);
     assert.equal(calls.at(-1), 'plan_request');
     assert.equal(input.mode, 'entry');
-    assert.deepEqual(input.state, { runId: null, goal: null, plan: [] });
+    assert.deepEqual(input.state, { runId: null, plan: [] });
   }
 });
 
@@ -26,7 +26,7 @@ test('each explicit Plan scenario retains its relevant prior run', () => {
 
 test('the requested checklist must contain distinct tasks without prescribing tool order', () => {
   const [scenario, three] = planFirstScenarios(0);
-  const plan = { goal: scenario.goal, runId: 'trial', idPrefix: 'q', plan: ['Inspect C', 'Inspect D'].map((objective, i) =>
+  const plan = { runId: 'trial', idPrefix: 'q', plan: ['Inspect C', 'Inspect D'].map((objective, i) =>
     ({ id: `q-${i + 1}`, capability: 'general', objective, status: 'pending' as const })) };
   assert.equal(scorePlanFirst(scenario, plan), true);
   assert.equal(scorePlanFirst(three, plan), false);

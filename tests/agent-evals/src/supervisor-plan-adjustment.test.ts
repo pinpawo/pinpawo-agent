@@ -57,7 +57,8 @@ test('continuation can edit the pending tasks or replace them while preserving t
     { capability: 'general', objective: 'Check the migration notes in example/correct.' }, report,
   ] }), delegate('fixture-3')]);
   assert.equal(edit.score, 3, JSON.stringify(edit));
-  assert.equal(edit.handoff?.goal, adjustmentCases.find(scenario => scenario.name === 'continue')!.guidance);
+  assert.equal(edit.handoff?.item.id, edit.plan.plan[0].id);
+  assert.equal(edit.latestGoal, adjustmentCases.find(scenario => scenario.name === 'continue')!.guidance);
   assert.equal(replace.score, 3, JSON.stringify(replace));
 });
 

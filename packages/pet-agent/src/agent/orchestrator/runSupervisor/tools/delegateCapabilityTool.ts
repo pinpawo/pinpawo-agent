@@ -20,14 +20,9 @@ export function delegationMessages(runId: string, messages: BaseMessage[], callI
 
 export function selectDelegation(
   { id, capability, objective }: WorkItem, briefing: string | undefined,
-  { runId, userRequest }: Pick<RunSupervisorInput, 'runId' | 'userRequest'>, toolCallId: string,
+  runId: string, toolCallId: string,
 ): PendingDelegation {
-  // A previous turn's saved goal can contain a temporary instruction to wait.
-  // Entry resolved this turn's request. History and the selected item supply context.
-  return {
-    runId, toolCallId,
-    item: { id, capability, objective }, briefing: briefing ?? '', goal: userRequest,
-  };
+  return { runId, toolCallId, item: { id, capability, objective }, briefing: briefing ?? '' };
 }
 
 type DelegationRuntime = ToolRuntime<{ messages: BaseMessage[]; disclosedCapabilityNames: string[] }>;
@@ -38,7 +33,7 @@ export function delegationHandoff(input: RunSupervisorInput, queue: WorkQueue, m
   disclosed: readonly string[], pending: PendingDelegation | null) {
   return new Command({ graph: Command.PARENT, goto: pending ? 'capability' : 'parallel', update: {
     runPendingDelegation: pending,
-    runSupervisorState: supervisorSnapshot(input, queue),
+    runSupervisorState: supervisorSnapshot(input.runId, queue),
     runCapabilityDisclosure: mergeCapabilityDisclosure(input.capabilityDisclosure, disclosed),
     messages: pending ? delegationMessages(input.runId, messages, pending.toolCallId)
       : supervisorWorkMessages(input.runId, messages, true),
@@ -52,6 +47,6 @@ export function createSupervisorWorkTools(input: RunSupervisorInput, queue: Work
     }
     const { state, toolCallId } = runtime;
     return delegationHandoff(input, queue, state.messages.slice(messageCount), state.disclosedCapabilityNames,
-      selectDelegation(item, briefing, input, toolCallId));
+      selectDelegation(item, briefing, input.runId, toolCallId));
   }, input.catalog.capabilityNames);
 }

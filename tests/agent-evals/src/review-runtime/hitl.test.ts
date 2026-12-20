@@ -5,7 +5,8 @@ import { tool } from '@langchain/core/tools';
 import { Command, END, isInterrupted, MemorySaver, MessagesAnnotation, START, StateGraph } from '@langchain/langgraph';
 import { humanInTheLoopMiddleware, type HITLRequest } from 'langchain';
 import { z } from 'zod';
-import { materializeDelegation } from '../../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing';
+import { createEntryGoal } from '../../../../packages/pet-agent/src/agent/messages';
+import { selectCapabilityMessages } from '../../../../packages/pet-agent/src/agent/orchestrator/messageViews';
 import { createToolkitReviewMiddleware } from '../../../../packages/pet-agent/src/agent/orchestrator/toolkitReviewMiddleware';
 import { createSubagent } from '../../../../packages/pet-agent/src/subagent/createSubagent';
 import { buildReviewSpec, isHumanReviewBatchInterruptPayload } from '../../../../packages/pet-agent/src/types/reviewSpec';
@@ -43,12 +44,15 @@ async function observe(arm: 'current' | 'native', scenario: 'approve' | 'reject'
           }) },
         })), { models: { act: model }, messages, globalReviewPolicy: { mode: 'require_authorization' } });
       assert.ok(review);
-      const briefing = materializeDelegation({ userRequest: goal, task: goal, briefing: '' }, 'briefing');
+      const { messages: modelHistory, briefing } = selectCapabilityMessages({
+        history: [...messages, createEntryGoal('run', goal)],
+        delegation: { id: 'worker', runId: 'run', task: goal, briefing: '' },
+      });
       const worker = await createSubagent({
         model, tools, messages: [...messages, briefing], promptSections: [], middleware: [review], runnableConfig,
         continuation: {
           scope: { lane: 'capability:permits', runId: 'run', delegationId: 'worker' },
-          modelHistory: messages, briefing, readDeliverableUris: () => [],
+          modelHistory, briefing, readDeliverableUris: () => [],
         },
       });
       return { messages: worker.messages };

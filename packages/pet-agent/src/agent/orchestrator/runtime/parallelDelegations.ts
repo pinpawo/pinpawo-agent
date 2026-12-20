@@ -15,8 +15,7 @@ import { ORCHESTRATOR_MAX_ITERATIONS } from './constants';
  * even a subset of the batch is valid tool history on a later user turn. */
 export function dispatchParallel(state: OrchestratorStateType) {
   const batch = state.messages.at(-1);
-  const goal = state.runUserRequest;
-  if (!AIMessage.isInstance(batch) || !batch.id || !goal || getAgentMessageMetadata(batch).source !== 'supervisor'
+  if (!AIMessage.isInstance(batch) || !batch.id || getAgentMessageMetadata(batch).source !== 'supervisor'
     || getAgentMessageMetadata(batch).runId !== state.runId || state.runSupervisorState.runId !== state.runId
     || !batch.tool_calls || batch.tool_calls.length < 2
     || state.runIterationCount + batch.tool_calls.length > ORCHESTRATOR_MAX_ITERATIONS) {
@@ -40,8 +39,7 @@ export function dispatchParallel(state: OrchestratorStateType) {
     setAgentMessageMetadata(request, { runId: state.runId, source: 'supervisor' });
     return new Send('capability', {
       ...state, parallel: true, messages: [...history, request],
-      runPendingDelegation: selectDelegation(queue.select(item), briefing,
-        { runId: state.runId, userRequest: goal }, call.id),
+      runPendingDelegation: selectDelegation(queue.select(item), briefing, state.runId, call.id),
     });
   });
   return new Command({ goto: sends, update: {

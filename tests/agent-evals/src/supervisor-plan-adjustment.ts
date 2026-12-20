@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { HumanMessage, ToolMessage } from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { createEntryGoal } from '../../../packages/pet-agent/src/agent/messages';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
@@ -8,7 +9,7 @@ import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { observeBoundaryToolAttempts } from './supervisor-boundary-clarification';
-import { readSupervisorHandoff, supervisorFixture } from './supervisor-fixtures';
+import { fixtureGoal, readSupervisorHandoff, supervisorFixture } from './supervisor-fixtures';
 import { gradeSupervisorEval } from './supervisor-eval-grade';
 import { createSupervisorEvalProbe } from './supervisor-eval-probe';
 
@@ -40,9 +41,16 @@ function inputFor(scenario: Scenario) {
     task: scenario.name === 'entry' ? undefined : 'Inspect the example/old repository.',
     remaining: scenario.name === 'entry' ? [] : [{ capability: 'general', objective: 'Publish the findings.' }],
   });
-  return { ...fixture, capabilityDisclosure: disclosure,
-    userRequest: scenario.name === 'entry' || !scenario.guidance ? fixture.userRequest : scenario.guidance,
-    messages: scenario.guidance ? [...fixture.messages, new HumanMessage(scenario.guidance)] : fixture.messages };
+  const messages = [...fixture.messages];
+  if (scenario.guidance) messages.push(new HumanMessage(scenario.guidance));
+  if (!('goal' in scenario)) {
+    // The user's correction supersedes the earlier interpretation on a new turn.
+    const runId = scenario.name + ':correction';
+    messages.push(createEntryGoal(runId, scenario.guidance));
+    return { ...fixture, runId, inputId: 'boundary:' + runId, state: { ...fixture.state, runId },
+      capabilityDisclosure: disclosure, messages };
+  }
+  return { ...fixture, capabilityDisclosure: disclosure, messages };
 }
 
 function asksWhichTarget(reply: string) {
@@ -82,7 +90,7 @@ export async function evaluatePlanAdjustment(model: BaseChatModel, scenario: Sce
         ...(message.status === 'error' ? { error: message.text } : {}) }] : []);
     const activity = { scope, firstControl: attempts[0]?.name ?? null, attempts, receipts,
       firstFailure: receipts.find(receipt => receipt.status === 'error'),
-      plan, handoff: handoff?.work ?? null, reply, workerExecutions: 0 };
+      plan, latestGoal: fixtureGoal(input), handoff: handoff?.work ?? null, reply, workerExecutions: 0 };
     const critical: string[] = [];
     const missing: string[] = [];
     let progress = false;

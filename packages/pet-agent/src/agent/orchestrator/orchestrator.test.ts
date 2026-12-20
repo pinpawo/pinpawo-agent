@@ -483,8 +483,10 @@ test('execution boundary routes through runSupervisor before the next task', asy
 
   });
   assert.deepEqual(supervisorInputs[2]?.capabilityDisclosure, boundaryPlannerInput?.capabilityDisclosure);
-  assert.equal(entryPlannerInput?.userRequest, '看 issue #269，再查本地实现，最后总结。');
-  assert.deepEqual(boundaryPlannerInput?.userRequest, entryPlannerInput?.userRequest);
+  for (const input of supervisorInputs) {
+    const goals = queryAgentMessages(input.messages).goals('all').select().messages;
+    assert.deepEqual(goals.map(m => m.text), ['看 issue #269，再查本地实现，最后总结。']);
+  }
   assert.equal(currentExecution(supervisorInputs[1])?.task, '读取 issue #269 并提炼需求点。');
   assert.match(announces(supervisorInputs[1])[0]?.result ?? '', /issue #269 需求点/);
   assert.equal(announces(supervisorInputs[1]).length, 1);
@@ -3884,11 +3886,11 @@ test('delegation briefing stays invocation-scoped across sequential tasks', asyn
     const latestBriefing = briefings[0];
     assert.ok(latestBriefing);
     assert.equal(input.at(-1), latestBriefing);
-    assert.match(String(latestBriefing.content), /<run_user_request role="goal_context"/);
-    assert.equal(
-      String(latestBriefing.content).includes(String(state.runUserRequest)),
-      true,
-    );
+    const goals = queryAgentMessages(input).goals('all').select().messages;
+    const goal = queryAgentMessages(state.messages).goals('latest').select().messages[0];
+    assert.deepEqual(goals.map(m => m.id), [goal.id]);
+    assert.ok(goals[0].text.includes(goal.text));
+    assert.ok(!latestBriefing.text.includes(goal.text));
   }
   const briefingA = String(firstInput.find(isDelegationBriefingMessage)?.content ?? '');
   const briefingB = String(secondInput.filter(isDelegationBriefingMessage).at(-1)?.content ?? '');
@@ -3898,7 +3900,7 @@ test('delegation briefing stays invocation-scoped across sequential tasks', asyn
   assert.doesNotMatch(briefingB, /计划进度|剩余计划|\[已完成\]/);
 
   // The original user request is intact — no copy, rewrite, or demotion.
-  const humanMessages = state.messages.filter((message) => message._getType() === 'human');
+  const humanMessages = mainConversationMessages(state.messages).filter(HumanMessage.isInstance);
   assert.equal(humanMessages.length, 1);
   assert.equal(String(humanMessages[0].content), '关闭 issue #272，然后删除 packages/goat 目录。');
 
@@ -4138,8 +4140,8 @@ for (const continuePlan of [false, true]) {
     assert.notEqual(next.runId, cancelled.values.runId);
     // Cancelled plan facts stay factual across the boundary; only `continue`
     // adopts them into the new run, which is what puts Supervisor at a boundary.
-    assert.deepEqual({ goal: next.runSupervisorState.goal, plan: next.runSupervisorState.plan },
-      { goal: cancelled.values.runSupervisorState.goal, plan: cancelled.values.runSupervisorState.plan });
+    assert.deepEqual(next.runSupervisorState.plan, cancelled.values.runSupervisorState.plan);
+    assert.deepEqual(queryAgentMessages(next.messages).goals('all').select().messages.map(m => m.text), ['Inspect and report.']);
     assert.equal(next.runSupervisorState.runId,
       continuePlan ? next.runId : cancelled.values.runSupervisorState.runId);
   });

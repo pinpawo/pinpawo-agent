@@ -1,24 +1,16 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import type { BaseMessage } from '@langchain/core/messages';
-import { installViews } from '../overlay';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { MemorySaver } from '@langchain/langgraph';
+import { getAgentMessageLane as lane, getAgentMessageMetadata as meta, isEntryRoutingMessage,
+  queryAgentMessages } from '../../../../../packages/pet-agent/src/agent/messages';
+import { createOrchestratorGraph } from '../../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
+import { buildOrchestratorRunInput } from '../../../../../packages/pet-agent/src/agent/orchestrator/state';
+import { Script, call, dispatch, fixture, compactionHistory } from '../../queue-root-fixture';
+import { writingCases } from './cases';
+import { replay, summarize, write } from './trial';
 
-const arms = ['A', 'B', 'C', 'D'] as const;
-if (process.argv[2] === '--probe') {
-  const arm = arms.find(a => a === process.argv[3]);
-  assert.ok(arm);
-  installViews(arm);
-  const { AIMessage, HumanMessage, ToolMessage } = await import('@langchain/core/messages');
-  const { MemorySaver } = await import('@langchain/langgraph');
-  const { getAgentMessageLane: lane, getAgentMessageMetadata: meta, isEntryRoutingMessage } =
-    await import('../../../../../packages/pet-agent/src/agent/messages');
-  const { createOrchestratorGraph } = await import('../../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph');
-  const { buildOrchestratorRunInput } = await import('../../../../../packages/pet-agent/src/agent/orchestrator/state');
-  const { Script, call, dispatch, fixture, compactionHistory } = await import('../../queue-root-fixture');
-
-  // Four distinct goals separate latest, latest three and all. The last item stays pending.
+test('Entry and Worker history stay scoped across correction and compacted continuation', async () => {
   const turns = [1, 2, 3, 4].map(n => ({ goal: 'scope-' + n, task: 'task-' + n,
     input: buildOrchestratorRunInput([new HumanMessage('request-' + n)]) }));
   const answer = new Script([call('continue'), ...turns.map(t => call('plan_request', { goal: t.goal })), call('continue')]);
@@ -30,7 +22,7 @@ if (process.argv[2] === '--probe') {
   const observe = new Script([new AIMessage('summary')]);
   const graph = createOrchestratorGraph({ checkpoint: new MemorySaver(), models: { answer, act, subagent, observe },
     contextWindowTokens: 12_000, subagentContextWindowTokens: 128_000 });
-  const config = { configurable: { thread_id: arm, registry: fixture(arm, []) } };
+  const config = { configurable: { thread_id: 'views', registry: fixture('views', []) } };
   for (const { input } of turns) await graph.invoke(input, config);
 
   const retry = answer.inputs[1].filter(isEntryRoutingMessage);
@@ -38,14 +30,13 @@ if (process.argv[2] === '--probe') {
   assert.ok(AIMessage.isInstance(retry[0]) && ToolMessage.isInstance(retry[1]));
   assert.equal(retry[0].tool_calls?.[0].id, retry[1].tool_call_id);
   const entry = answer.inputs.at(-1)!;
-  assert.equal(entry.some(isEntryRoutingMessage), arm === 'A');
+  assert.ok(!entry.some(isEntryRoutingMessage));
   const snapshot = entry.find(m => m.text.includes(turns[2].task));
   assert.ok(snapshot);
-  assert.equal(snapshot.text.includes(turns[2].goal), arm === 'A');
+  assert.ok(!snapshot.text.includes(turns[2].goal));
 
   const goalRuns = (messages: BaseMessage[]) => messages.filter(m => lane(m) === 'goal').map(m => meta(m).runId);
-  const count = { A: 1, B: 1, C: 3, D: turns.length }[arm];
-  const expected = turns.slice(-count).map(t => t.input.runId);
+  const expected = turns.map(t => t.input.runId);
   const worker = subagent.inputs.at(-1)!;
   assert.deepEqual(goalRuns(worker), expected);
   for (const [i, m] of worker.entries()) {
@@ -65,17 +56,37 @@ if (process.argv[2] === '--probe') {
   next.messages.unshift(...compactionHistory());
   const result = await graph.invoke(next, config);
   assert.equal(observe.inputs.length, 1);
-  assert.equal(result.runUserRequest, last.goal);
+  assert.deepEqual(queryAgentMessages(result.messages).goals('latest').select().messages.map(m => m.text), [last.goal]);
   for (const input of act.inputs.slice(-2)) assert.deepEqual(goalRuns(input), [last.input.runId]);
   const resumed = subagent.inputs.at(-1)!;
   assert.deepEqual(goalRuns(resumed), expected);
   const receipts = resumed.filter(m => lane(m) === 'capability:north' && ToolMessage.isInstance(m));
   assert.deepEqual(receipts.map(m => meta(m).runId), [last.input.runId]);
-} else {
-  for (const arm of arms) {
-    test(arm + ' scopes Entry and Worker history across correction and compacted continuation', () => {
-      execFileSync(process.execPath, ['--import', 'tsx/esm', fileURLToPath(import.meta.url), '--probe', arm],
-        { timeout: 60_000 });
-    });
+});
+
+test('writing and fixed replay preserve the saved body and show each goal once after compaction', async () => {
+  const spec = writingCases.withdraw;
+  const summary = await summarize(spec, new Script([new AIMessage('Earlier exchanges')]));
+  const file = { filename: 'draft.md', body: 'Revised manuscript' };
+  const worker = () => new Script([call('save_document', file), new AIMessage(file.filename)]);
+  const continued = await write(spec, {
+    answer: new Script([call('continue')]), act: new Script([dispatch('manuscript'), new AIMessage(file.filename)]),
+    subagent: worker(),
+  }, summary);
+  const fixed = await replay('withdraw', worker(), summary);
+  assert.equal(continued.explicit, null);
+  assert.equal(continued.request, spec.history.at(-1)!.goal);
+  assert.ok(fixed.explicit);
+  assert.equal(fixed.request, fixed.explicit);
+  assert.notEqual(continued.summaryHash, fixed.summaryHash);
+  for (const row of [continued, fixed]) {
+    assert.ok(row.finished && row.summaryHash);
+    assert.deepEqual(row.files, [file]);
+    assert.deepEqual(new Set(row.views.map(v => v.stage)), new Set(['entry', 'supervisor', 'worker']));
+    const goals = row === fixed ? [1, 2, 3, 4, 5] : [1, 2, 3, 4];
+    for (const view of row.views) {
+      assert.deepEqual(view.goals, view.stage === 'entry' ? [] : view.stage === 'supervisor' ? goals.slice(-1) : goals);
+      assert.ok(!view.snapshot && !view.routes && !view.repeated);
+    }
   }
-}
+});

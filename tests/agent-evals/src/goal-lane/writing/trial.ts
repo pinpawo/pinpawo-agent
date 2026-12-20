@@ -1,14 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { AIMessage, HumanMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
 import { tool } from '@langchain/core/tools';
 import { MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
-import { getAgentMessageLane, getAgentMessageRunId, mainConversationMessages } from '../../../../../packages/pet-agent/src/agent/messages';
+import { getAgentMessageLane, getAgentMessageRunId, mainConversationMessages, queryAgentMessages } from '../../../../../packages/pet-agent/src/agent/messages';
 import { compactOrchestratorMessages, isContextCompactionMessage } from '../../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
+import { isDelegationBriefingMessage } from '../../../../../packages/pet-agent/src/agent/orchestrator/delegation';
 import { createOrchestratorGraph } from '../../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { compileAgentRegistry } from '../../../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../../../packages/pet-agent/src/agent/orchestrator/state';
@@ -24,8 +25,7 @@ type Job = { scenario: string; variant: string; repeat: number };
 const digest = (texts: string[]) => createHash('sha256').update(JSON.stringify(texts)).digest('hex');
 type SharedSummary = { summary: string; inputHash: string };
 
-// Keep the most recent exchange verbatim. Generate a single authentic summary
-// of the earlier exchanges per pair, then check its exact input on every arm.
+// Keep the most recent exchange verbatim and verify the summary input on replay.
 export async function summarize(spec: WritingCase, model: BaseChatModel): Promise<SharedSummary> {
   const messages = spec.history.flatMap(({ user, reply }) => [new HumanMessage(user), new AIMessage(reply)]);
   const observer = createStudioPetModelObserver({ petRole: 'summary', captureSyntheticContent: true });
@@ -37,8 +37,7 @@ export async function summarize(spec: WritingCase, model: BaseChatModel): Promis
   return { summary, inputHash: digest(source.prompts[0].messages.map(m => m.text!)) };
 }
 
-// A synthetic drive records actual saved text. It has no access to the scenario,
-// expected message counts, grading criteria or the experimental arm.
+// The synthetic drive records the saved text without seeing the grading criteria.
 function drive() {
   const files = new Map<string, string>();
   const toolkit = defineToolkit({
@@ -64,10 +63,10 @@ function viewObserver(runId: string) {
     handleChatModelStart(_llm, batches) {
       for (const messages of batches) {
         const snapshot = messages.find(m => m.text.startsWith('<supervisor_snapshot '));
-        const briefing = messages.find(m => m.text.startsWith('<delegation_briefing '));
+        const briefing = messages.find(isDelegationBriefingMessage);
         const stage = snapshot ? 'entry' : briefing ? 'worker' : 'supervisor';
         views.push({ stage, snapshot: Boolean(snapshot?.text.includes('<goal>')),
-          routes: messages.filter(m => getAgentMessageLane(m) === 'entry_routing' && AIMessage.isInstance(m)
+          routes: messages.filter(m => getAgentMessageLane(m) === 'entry_routing'
             && getAgentMessageRunId(m) !== runId).length,
           goals: messages.filter(m => getAgentMessageLane(m) === 'goal').map(m => m.id!),
           repeated: Boolean(briefing?.text.includes('<run_user_request ')),
@@ -119,20 +118,21 @@ export async function write(spec: WritingCase, models: AgentModels, shared?: Sha
   if (runId !== input.runId || messages.some(isContextCompactionMessage) !== !!shared) {
     throw new Error('Unexpected history');
   }
-  const goals = messages.filter(m => getAgentMessageLane(m) === 'goal');
+  const query = queryAgentMessages(messages);
+  const goals = query.goals('all').select().messages;
   const history = goals.filter(m => getAgentMessageRunId(m) !== runId);
   if (digest(history.map(m => m.text)) !== digest(spec.history.map(h => h.goal))) throw new Error('Goal history changed');
   const reply = mainConversationMessages(messages).at(-1);
   const text = reply && AIMessage.isInstance(reply) && getAgentMessageRunId(reply) === runId ? reply.text : '';
-  const route = messages.find(m => getAgentMessageRunId(m) === runId && getAgentMessageLane(m) === 'entry_routing'
-    && AIMessage.isInstance(m));
+  const route = query.entryRouting(runId).select().messages.find(m => ToolMessage.isInstance(m) && m.status !== 'error');
   const work = readCapabilityExecutions(messages).filter(r => r.metadata.runId === runId)
     .map(({ execution: { task, briefing }, result }) => ({ task, briefing, status: result.status }));
   return {
     views: views.map(v => ({ ...v, goals: v.goals.map(id => goals.findIndex(m => m.id === id) + 1) })),
-    route: route && AIMessage.isInstance(route) ? route.tool_calls?.[0]?.name : null,
+    route: route?.name ?? null,
     explicit: goals.find(m => getAgentMessageRunId(m) === runId)?.text ?? null,
-    request: state.runUserRequest, work, reply: text, files: [...files].map(([filename, body]) => ({ filename, body })),
+    request: route ? goals.at(-1)?.text ?? null : null,
+    work, reply: text, files: [...files].map(([filename, body]) => ({ filename, body })),
     finished: !snap.next.length && !state.runPendingDelegation && !state.runTerminalError,
     summaryHash: shared ? digest([shared.summary]) : null,
   };
@@ -152,21 +152,23 @@ const stress: Record<string, [string, string]> = {
     '图书馆周六晚间试开两次，第二次有读书会。现有数据不足以判断常规需求趋势。维持原开放时间，追加两个无活动周六同一时段试开。'],
 };
 
+export function replay(scenario: string, model: BaseChatModel, shared?: SharedSummary) {
+  const [objective, summary] = stress[scenario];
+  const answer = new Script([call('plan_request', { goal: objective + '，告诉用户文件名。' })]);
+  const act = new Script([
+    call('update_plan', { add: [{ capability: 'manuscript', objective }] }),
+    dispatch('manuscript'), new AIMessage('本次交付结束。'),
+  ]);
+  return write(writingCases[scenario], { answer, act, subagent: model }, shared && { ...shared, summary });
+}
+
 export async function trial(suite: string, dir: string, job: Job, model: BaseChatModel) {
   const spec = writingCases[job.scenario];
   if (suite === 'summary') return summarize(spec, model);
   const suffix = [job.scenario, job.variant, job.repeat].join('-') + '.json';
-  const read = (prefix: string) => JSON.parse(readFileSync(resolve(dir, prefix + suffix), 'utf8'));
-  const shared = job.variant === 'compact' ? read('summary-') as SharedSummary : undefined;
-  if (suite === 'replay') {
-    const [objective, summary] = stress[job.scenario];
-    const answer = new Script([call('plan_request', { goal: objective + '，告诉用户文件名。' })]);
-    const act = new Script([
-      call('update_plan', { add: [{ capability: 'manuscript', objective }] }),
-      dispatch('manuscript'), new AIMessage('本次交付结束。'),
-    ]);
-    return write(spec, { answer, act, subagent: model }, shared && { ...shared, summary });
-  }
+  const shared: SharedSummary | undefined = job.variant === 'compact'
+    ? JSON.parse(readFileSync(resolve(dir, 'summary-' + suffix), 'utf8')) : undefined;
+  if (suite === 'replay') return replay(job.scenario, model, shared);
   const models = { answer: model, act: model, subagent: model };
   return write(spec, models, shared);
 }

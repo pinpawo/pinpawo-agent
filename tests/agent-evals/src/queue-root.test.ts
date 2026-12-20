@@ -127,7 +127,7 @@ for (const scenario of ['interrupted', 'compressed']) {
   });
 }
 
-test('continue after a bounded request delegates the resumed work under the current request', async () => {
+test('implicit continuation after a bounded request retains the most recent explicit goal', async () => {
   const model = new Reporter([
     add('west'), dispatch('west'), complete('west'), new AIMessage('last'),
     dispatch('south'), dispatch('east'), complete('east', 'south'), new AIMessage('all'),
@@ -137,8 +137,9 @@ test('continue after a bounded request delegates the resumed work under the curr
   const [bounded, resumed] = result.turns;
   assert.equal(bounded.routeUsed, 'delegate_once');
   assert.equal(resumed.routeUsed, 'continue');
-  assert.equal(bounded.executions[0].goal, bounded.t.request);
-  assert.deepEqual(resumed.executions.map(e => e.goal), [resumed.t.request, resumed.t.request]);
+  assert.equal(bounded.latestGoal, bounded.t.request);
+  assert.equal(resumed.latestGoal, bounded.latestGoal);
+  assert.deepEqual(resumed.executions.map(e => e.desk).sort(), ['east', 'south']);
   assert.deepEqual(result.ledger.map(e => e.desk), ['north', 'west', 'south', 'east']);
   assert.deepEqual(result.failures, []);
 });

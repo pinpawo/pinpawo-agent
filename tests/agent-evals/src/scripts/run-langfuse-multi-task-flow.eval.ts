@@ -8,7 +8,7 @@ import {
   createOrchestratorGraph,
   ORCHESTRATOR_RECURSION_LIMIT,
 } from '../../../../packages/pet-agent/src/agent/createAgentRuntime.ts';
-import { getAgentMessageLane, queryAgentMessages } from '../../../../packages/pet-agent/src/agent/messages/index.ts';
+import { GOAL_LANE, getAgentMessageLane, queryAgentMessages } from '../../../../packages/pet-agent/src/agent/messages/index.ts';
 import {
   defineInstructionDocument,
   type AgentCapability,
@@ -71,7 +71,10 @@ function buildRecordingSubagent(responses: string[]) {
     const runnable = bindTools(tools);
     runnable.invoke = async (input) => {
       const messages = Array.isArray(input) ? input : [];
-      laneMessageCounts.push(messages.filter((message) => getAgentMessageLane(message as never) !== null).length);
+      laneMessageCounts.push(messages.filter((message) => {
+        const lane = getAgentMessageLane(message as never);
+        return lane !== null && lane !== GOAL_LANE;
+      }).length);
       const response = responses[responseIndex] ?? responses.at(-1) ?? '';
       responseIndex += 1;
       return new AIMessageChunk(response);
@@ -193,7 +196,7 @@ async function runCase(testCase: typeof multiTaskFlowBasicsDataset.cases[number]
   const finalText = finalMessage ? readMessageText(finalMessage) : '';
   // Entry and Supervisor keep their own records in Root. Worker-private messages stay outside Root.
   const remainingLaneMessageCount = queryAgentMessages(messages)
-    .main().entryRouting().supervisor(result.runId).select().diagnostics.excluded.length;
+    .main().goals('all').entryRouting().supervisor(result.runId).select().diagnostics.excluded.length;
   const expected = testCase.expected;
   const scores: LangfuseEvalScore[] = [
     {

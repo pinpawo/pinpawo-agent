@@ -1,6 +1,7 @@
 import type { BaseMessage } from '@langchain/core/messages';
 import {
   ENTRY_ROUTING_LANE,
+  GOAL_LANE,
   delegationMessageScopesEqual,
   getAgentMessageDelegationScope,
   getAgentMessageLane,
@@ -14,6 +15,7 @@ import {
 export type AgentMessageSelectionExclusionReason =
   | 'main_not_selected'
   | 'entry_routing_not_selected'
+  | 'goal_not_selected'
   | 'delegation_not_selected'
   | 'supervisor_not_selected'
   | 'scope_mismatch'
@@ -37,7 +39,9 @@ export type AgentMessageQuery = {
   /** Include the untagged main conversation. */
   main(): AgentMessageQuery;
   /** Include Entry's routing calls, confirmations and errors in their original positions. */
-  entryRouting(): AgentMessageQuery;
+  entryRouting(runId?: string): AgentMessageQuery;
+  /** Select accepted Entry goals in conversation order, including across implicit continuations. */
+  goals(range: 'latest' | 'all'): AgentMessageQuery;
   /** Include only the Supervisor working messages owned by this business run. */
   supervisor(runId: string): AgentMessageQuery;
   /** Include the private messages for one exact delegation scope. */
@@ -49,7 +53,8 @@ export type AgentMessageQuery = {
 
 type AgentMessageQueryState = {
   includeMain: boolean;
-  includeEntryRouting: boolean;
+  entryRouting: 'all' | readonly string[];
+  goals?: 'latest' | 'all';
   delegationScopes: readonly DelegationMessageScope[];
   workerLanes: readonly CapabilityMessageLane[];
   supervisorRunIds: readonly string[];
@@ -69,8 +74,13 @@ function createQuery(
         ? createQuery(canonicalMessages, state)
         : createQuery(canonicalMessages, { ...state, includeMain: true });
     },
-    entryRouting() {
-      return createQuery(canonicalMessages, { ...state, includeEntryRouting: true });
+    entryRouting(runId?: string) {
+      const entryRouting = runId === undefined || state.entryRouting === 'all'
+        ? 'all' : [...state.entryRouting, runId];
+      return createQuery(canonicalMessages, { ...state, entryRouting });
+    },
+    goals(range: 'latest' | 'all') {
+      return createQuery(canonicalMessages, { ...state, goals: state.goals === 'all' ? 'all' : range });
     },
     delegation(scope: DelegationMessageScope) {
       if (state.delegationScopes.some((candidate) =>
@@ -98,20 +108,33 @@ function createQuery(
       const messages: BaseMessage[] = [];
       const selectedMessageIds: string[] = [];
       const excluded: AgentMessageSelectionDiagnostics['excluded'] = [];
+      let lastGoal = -1;
+      if (state.goals === 'latest') {
+        lastGoal = canonicalMessages.length - 1;
+        while (lastGoal >= 0 && getAgentMessageLane(canonicalMessages[lastGoal]) !== GOAL_LANE) lastGoal--;
+      }
 
       canonicalMessages.forEach((message, index) => {
         const messageId = messageIdentity(message, index);
         const lane = getAgentMessageLane(message);
-        if (!lane || lane === ENTRY_ROUTING_LANE) {
-          if (lane ? state.includeEntryRouting : state.includeMain) {
-            messages.push(message);
-            selectedMessageIds.push(messageId);
-          } else {
-            excluded.push({ messageId, reason: lane ? 'entry_routing_not_selected' : 'main_not_selected' });
-          }
+        if (lane === GOAL_LANE && state.goals !== 'all' && index !== lastGoal) {
+          excluded.push({ messageId, reason: 'goal_not_selected' });
           return;
         }
-
+        if (lane === ENTRY_ROUTING_LANE && state.entryRouting !== 'all'
+          && !state.entryRouting.includes(getAgentMessageRunId(message) ?? '')) {
+          excluded.push({ messageId, reason: state.entryRouting.length ? 'scope_mismatch' : 'entry_routing_not_selected' });
+          return;
+        }
+        if (!lane && !state.includeMain) {
+          excluded.push({ messageId, reason: 'main_not_selected' });
+          return;
+        }
+        if (!lane || lane === ENTRY_ROUTING_LANE || lane === GOAL_LANE) {
+          messages.push(message);
+          selectedMessageIds.push(messageId);
+          return;
+        }
         if (lane === 'supervisor') {
           const runId = getAgentMessageRunId(message);
           if (!runId) throw new Error(`Supervisor message ${messageId} is missing its run id.`);
@@ -167,7 +190,7 @@ export function queryAgentMessages(
   const snapshot = [...canonicalMessages];
   return createQuery(snapshot, {
     includeMain: false,
-    includeEntryRouting: false,
+    entryRouting: [],
     delegationScopes: [],
     workerLanes: [],
     supervisorRunIds: [],

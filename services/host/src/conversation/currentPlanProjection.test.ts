@@ -9,14 +9,14 @@ function execution(workItemId: string, capability: string, task = 'Inspect', lan
   const args = { item: workItemId, briefing: 'Plan' };
   return [new AIMessage({ content: '', additional_kwargs: { pinpawo: { ...metadata, source: 'supervisor' } },
     tool_calls: [{ id: `call:${workItemId}`, name: 'delegate_capability', args }] }),
-  createCapabilityExecutionMessage({ callId: `call:${workItemId}`, metadata, goal: 'Deliver work',
+  createCapabilityExecutionMessage({ callId: `call:${workItemId}`, metadata,
     execution: { workItemId, capability, task, delegationId: 'delegation', briefing: 'Plan' },
     result: { status: 'returned', delivery: { id: `delivery:${workItemId}`, task, text: 'Delivery',
       scope: { lane: `capability:${capability}`, runId: 'run', delegationId: 'delegation' } } } })];
 }
 
 test('projects business progress and derives active execution from Root messages', () => {
-  const plan = projectCurrentPlan({ runSupervisorState: { goal: 'Inspect and verify.', plan: [
+  const plan = projectCurrentPlan({ runSupervisorState: { plan: [
     { id: '1', capability: 'general', objective: 'Understand', status: 'completed' },
     { id: '2', capability: 'explore', objective: 'Inspect', status: 'pending' },
     { id: '3', capability: 'browser', objective: 'Verify', status: 'pending' },
@@ -28,7 +28,7 @@ test('projects business progress and derives active execution from Root messages
 });
 
 test('completed A and pending B survive the gap and remain displayable from the saved snapshot', () => {
-  const state = { runSupervisorState: { goal: 'Prepare and publish.', plan: [
+  const state = { runSupervisorState: { plan: [
     { id: '1', capability: 'general', objective: 'Prepare', status: 'completed' },
     { id: '2', capability: 'general', objective: 'Publish', status: 'pending' },
   ] } };
@@ -66,7 +66,7 @@ test('compares plans structurally to avoid duplicate transport events', () => {
 });
 
 test('native pending handoff marks only its matching plan item active, including interrupted execution', () => {
-  const identity = { runId: 'run', toolCallId: 'call:a', goal: 'Deliver work' };
+  const identity = { runId: 'run', toolCallId: 'call:a' };
   const item = { id: 'a', capability: 'general', objective: 'Inspect' };
   const runPendingDelegation = { ...identity, item, briefing: 'Plan' };
   const state = { runId: 'run', runPendingDelegation, runSupervisorState: { plan: [

@@ -3,6 +3,8 @@ import { toJsonSchema } from '@langchain/core/utils/json_schema';
 import { z } from 'zod';
 import {
   ENTRY_ROUTING_LANE,
+  GOAL_LANE,
+  getAgentMessageMetadata,
   getAgentMessageLane,
   getAgentMessageRunId,
 } from '../../../packages/pet-agent/src/agent/messages/index.ts';
@@ -121,6 +123,10 @@ export function evaluateLifecycleLaneIsolation(messages: readonly BaseMessage[])
   const unexpected = retainedLaneMessages.filter((message) => {
     const lane = getAgentMessageLane(message);
     const runId = getAgentMessageRunId(message);
+    if (lane === GOAL_LANE) {
+      const { source, synthetic } = getAgentMessageMetadata(message);
+      return !runId || message.id !== 'goal:' + runId || source !== 'entry' || synthetic !== true || !HumanMessage.isInstance(message);
+    }
     if (lane === ENTRY_ROUTING_LANE || lane === 'supervisor') return !runId;
     // Worker tool history belongs to the child graph. Root retains only its public handoff and receipt.
     return true;

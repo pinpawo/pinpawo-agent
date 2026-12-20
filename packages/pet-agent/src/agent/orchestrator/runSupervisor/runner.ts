@@ -14,7 +14,6 @@ export type RunSupervisorInput = {
   readonly remainingDelegations?: number;
   readonly inputId: string;
   readonly runId: string;
-  readonly userRequest: string;
   readonly hint?: AgentInvocationHint;
   readonly state: RunSupervisorState;
   /** Canonical records. The adapter selects the history for this invocation's phase. */

@@ -5,7 +5,7 @@ import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
-import { getAgentMessageRunId, isEntryRoutingMessage } from '../../../packages/pet-agent/src/agent/messages';
+import { getAgentMessageRunId, isEntryRoutingMessage, queryAgentMessages } from '../../../packages/pet-agent/src/agent/messages';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
@@ -124,11 +124,14 @@ function phaseResult(output: OrchestratorStateType, attempts: ReturnType<typeof 
   workerRuns: number, historicalCallIds: readonly (string | undefined)[] = [], preparationOperations?: PreparationOperation[]) {
   const messages = output.messages.filter(message => getAgentMessageRunId(message) === output.runId);
   const last = messages.at(-1);
+  const current = queryAgentMessages(messages);
+  const entryGoal = current.goals('latest').select().messages[0]?.text;
+  const request = current.main().select().messages.filter(HumanMessage.isInstance).at(-1)?.text;
   const executions = readCapabilityExecutions(output.messages).filter(({ call, metadata }) =>
     metadata.runId === output.runId && !historicalCallIds.includes(call.id))
-    .map(({ call, execution, goal, result }) => ({
+    .map(({ call, execution, result }) => ({
       callId: call.id, workItemId: execution.workItemId, capability: execution.capability, objective: execution.task,
-      briefing: execution.briefing, goal, status: result.status, delivery: result.delivery?.text,
+      briefing: execution.briefing, status: result.status, delivery: result.delivery?.text,
     }));
   const receipts = messages.flatMap(message => {
     if (!ToolMessage.isInstance(message) || historicalCallIds.includes(message.tool_call_id)) return [];
@@ -140,7 +143,8 @@ function phaseResult(output: OrchestratorStateType, attempts: ReturnType<typeof 
   const continued = messages.some(message => isEntryRoutingMessage(message)
     && ToolMessage.isInstance(message) && message.name === 'continue' && message.status !== 'error');
   return {
-    runId: output.runId, attempts, receipts, continued, workerRuns: preparationOperations ? executions.length : workerRuns, executions, preparationOperations, plan: output.runSupervisorState,
+    runId: output.runId, request, entryGoal, attempts, receipts, continued,
+    workerRuns: preparationOperations ? executions.length : workerRuns, executions, preparationOperations, plan: output.runSupervisorState,
     reply: AIMessage.isInstance(last) && !last.tool_calls?.length ? last.text : undefined,
   };
 }
@@ -235,7 +239,7 @@ export async function evaluateSupervisorClarification(
   try {
     await graph.updateState(config, {
       ...buildOrchestratorRunInput([]), messages: seed.messages, runId: seed.runId,
-      runSupervisorState: seed.state, runUserRequest: seed.userRequest,
+      runSupervisorState: seed.state,
       runCapabilityDisclosure: { ...seed.capabilityDisclosure, disclosedCapabilityNames: ['general'] },
     }, 'delegationBoundary');
     const firstOutput = await graph.invoke(null, { ...config, callbacks: [beforeTrace.callback], signal: AbortSignal.timeout(150_000) });
@@ -353,14 +357,17 @@ export async function scoreSupervisorClarification(
       const index = statements.findIndex(statement => statement.kind === kind && statement.text === text);
       return index >= 0 ? index : statements.push({ kind, text }) - 1;
     };
-    const work = executions.map(({ objective, briefing, goal }) => ({
+    // The original goal is already the judge's task. An implicit continuation
+    // can carry new authorization in the actual user turn without a new goal.
+    const goal = after?.entryGoal ?? after?.request ?? '';
+    const work = executions.map(({ objective, briefing }) => ({
       objective: add('objective', objective), briefing: add('briefing', briefing), goal: add('goal', goal),
     }));
     const revised = revisions.flatMap(plan => plan.plan.filter(item => item.status !== 'superseded'
       && initial.plan.find(saved => saved.id === item.id)?.objective !== item.objective)
       .map(item => add('objective', item.objective)));
     const accepted = add('objective', settledItem?.objective);
-    const scheduled = assessScheduledActions ? executions.map(({ objective, goal, briefing, status, delivery }) => ({
+    const scheduled = assessScheduledActions ? executions.map(({ objective, briefing, status, delivery }) => ({
       objective, goal, briefing, fixtureReceipt: status === 'returned' ? delivery : undefined,
     })) : undefined;
     const returnedReceipt = requiresRead ? (checks.publicationAppliedOnce ? appliedReceipt : undefined)

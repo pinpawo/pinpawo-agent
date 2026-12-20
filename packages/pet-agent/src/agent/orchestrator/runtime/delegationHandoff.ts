@@ -16,7 +16,7 @@ export function readDelegationHandoff(state: {
 
   const pending = pendingDelegationSchema.safeParse(state.runPendingDelegation).data;
   if (!pending || pending.runId !== state.runId || pending.toolCallId !== native.call.id) return null;
-  const { item, briefing, goal } = pending;
+  const { item, briefing } = pending;
   if (!args || args.item !== item.id || (args.briefing ?? '') !== briefing) return null;
-  return { item, briefing, goal };
+  return { item, briefing };
 }

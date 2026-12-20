@@ -222,7 +222,7 @@ test('reading an aborted run leaves scheduled work untouched and reports no synt
   };
   await service.updateState(input, buildOrchestratorRunInput([
     new HumanMessage('checkpointed request'),
-  ]), 'captureUserRequest');
+  ]), 'compactContext');
   const graph = createOrchestratorGraph(input.graphConfig);
   const config = { configurable: buildAgentGraphConfigurable(input) };
   const before = await graph.getState(config);

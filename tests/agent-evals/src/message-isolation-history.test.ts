@@ -45,7 +45,7 @@ async function replay(history: BaseMessage[], failedAttempt?: string) {
 }
 
 for (const name of routes) {
-  test(`failed ${name} followed by a direct answer stays visible only to Entry after isolation`, async () => {
+  test(`failed ${name} followed by a direct answer stays out of later runs after isolation`, async () => {
     const { messages } = await buildFailedRouteHistory(name);
     const [human, attempt, receipt, reply] = messages;
     assert.equal(messages.length, 4);
@@ -67,11 +67,11 @@ for (const name of routes) {
     const prior = (batch: BaseMessage[]) => batch.filter(m => ids.has(m.id));
     const control = await replay(exposed);
     const experiment = await replay(messages);
-    for (const { entry, root } of [control, experiment]) {
+    for (const [{ entry, root }, expected] of [[control, messages], [experiment, [human, reply]]] as const) {
       assert.equal(entry.length, 1);
       assert.deepEqual(prior(root).map(m => m.id), messages.map(m => m.id));
-      assert.deepEqual(prior(entry[0]).map(m => m.id), messages.map(m => m.id));
-      assert.deepEqual(prior(entry[0]).map(m => m.content), messages.map(m => m.content));
+      assert.deepEqual(prior(entry[0]).map(m => m.id), expected.map(m => m.id));
+      assert.deepEqual(prior(entry[0]).map(m => m.content), expected.map(m => m.content));
       assert.deepEqual(makeToolProtocolSafe(entry[0]).removedMessageIds, []);
     }
     for (const batch of control.downstream) assert.deepEqual(prior(batch).map(m => m.id), messages.map(m => m.id));

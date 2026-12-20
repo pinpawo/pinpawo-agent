@@ -9,7 +9,7 @@ export const queueGoalCases = [
 // A conversation about the same shipment. No new tool effects: these exchanges
 // are already over when the measured user turn starts. Keep the suffix identical
 // whether or not the earlier authorization was changed.
-function discussion(): NonNullable<Turn['history']> {
+export function discussion(): NonNullable<Turn['history']> {
   const exchanges: NonNullable<Turn['history']> = [
     ['等单据的时候把这批货的交接表也理一下吧，先一起核对装箱记录。我口述，你帮我算，别发给承运人。',
       '好，我们先在这里核对装箱数据。交接表按货区、箱数、毛重和交接备注整理。'],

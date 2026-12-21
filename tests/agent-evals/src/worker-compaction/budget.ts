@@ -24,6 +24,7 @@ export function isPrivateSummary(message: BaseMessage | undefined) {
 }
 export type Cut = { id: string; iteration: number; before: number; after: number; summary?: string };
 export type Trial = {
+  replay?: (id: string, messages: BaseMessage[]) => AIMessage;
   stage?: { handoffs: string[]; compacted: string[] };
   brief?: Brief;
   refreshWorker?: (prior: BaseMessage, delta: BaseMessage[], signal?: AbortSignal) => Promise<string>;
@@ -191,6 +192,7 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     experiment.tasks[index] ??= messages.find(isDelegationBriefingMessage)?.text ?? '';
     const measured = (m: BaseMessage[]) => countTokensApproximately([request.systemMessage, ...m], request.tools);
     const forward: typeof handler = next => {
+      if (experiment.replay) return experiment.replay(id, next.messages);
       if (experiment.pair?.replies.length) return experiment.pair.replies.shift()!;
       experiment.task?.observe(next.systemMessage ?? request.systemMessage, next.messages, next.tools ?? request.tools);
       experiment.onInput?.(id, next.messages);

@@ -5,6 +5,7 @@ import { ORCHESTRATOR_RECURSION_LIMIT } from '../../../../packages/pet-agent/src
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
+import type { RunSupervisorRunner } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput } from '../../../../packages/pet-agent/src/agent/orchestrator/state';
 import { defineInstructionDocument } from '../../../../packages/pet-agent/src/types/capability';
@@ -29,6 +30,16 @@ export async function runStage(arm: Arm, scenario: StageCase, seed: string, mode
   const started = Date.now();
   const task = fixture(scenario === 'revised' ? 'revised' : 'multi', seed);
   const objective = task.objective + (scenario === 'sources' ? '每行还要标出对应核准记录的随货附件编号。' : '');
+  const run = await runStageGraph(arm, task, objective, model, worker, limits, scenario);
+  const score = task.score(run.finalText);
+  const linked = sourceCoverage(task, score.effects, run.finalText);
+  return { seed, objective, ...score, linked, passed: score.passed && (scenario !== 'sources' || linked === task.active.length),
+    ...run, elapsedMs: Date.now() - started };
+}
+
+export async function runStageGraph(arm: Arm, task: ReturnType<typeof fixture>, objective: string,
+  model: Trial['model'], worker: Trial['model'], limits: typeof settings, scenario: StageCase,
+  prepare?: (trial: Trial, live: RunSupervisorRunner) => RunSupervisorRunner) {
   const registry = compileAgentRegistry({
     toolkits: [{ name: 'freight', description: '冷链随货记录和登记', tools: task.tools.map(tool => ({ tool })) }],
     capabilities: [{ name: 'general', description: '核对冷链随货记录，办理登记并反馈明细。', uses: ['freight'],
@@ -41,7 +52,8 @@ export async function runStage(arm: Arm, scenario: StageCase, seed: string, mode
   const experiment: Trial = { arm: arm === 'A' ? 'B' : 'A', model: worker, cuts: [], workers: [],
     thresholds: 0, finalCalls: 0, tasks: [], stops: [], carry: 'plain', includeInherited: 'both',
     brief, summaryPrompt: template, stage };
-  const supervisor = createRunSupervisorAgent({ model });
+  const live = createRunSupervisorAgent({ model });
+  const supervisor = prepare ? prepare(experiment, live) : live;
   let seen = 0;
   const graph = createOrchestratorGraph({
     runSupervisorRunner: {
@@ -70,10 +82,7 @@ export async function runStage(arm: Arm, scenario: StageCase, seed: string, mode
     status: result.status, delivery: result.delivery?.text,
   }));
   const finalText = state?.messages.at(-1)?.text ?? '';
-  const score = task.score(finalText);
-  const linked = sourceCoverage(task, score.effects, finalText);
-  return { seed, objective, ...score, linked, passed: score.passed && (scenario !== 'sources' || linked === task.active.length),
-    finalText, executions, thresholds: stage.handoffs, compacted: stage.compacted, cuts: experiment.cuts.length,
+  return { finalText, executions, thresholds: stage.handoffs, compacted: stage.compacted, cuts: experiment.cuts.length,
     owners: Object.fromEntries(task.toolOwners), stops: experiment.stops,
-    interrupted: !state, elapsedMs: Date.now() - started };
+    interrupted: !state };
 }

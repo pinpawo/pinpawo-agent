@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { annotateSummaries, briefSystem, evidenceArms, type EvidenceArm } from './evidence-prompts';
+import type { taskView } from './task-view';
 import type { prepare } from './paired';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { Command, isCommand } from '@langchain/langgraph';
@@ -30,6 +31,7 @@ export type Trial = {
   carry?: CarryPolicy;
   neutralResultId?: string;
   evidenceArm?: EvidenceArm;
+  task?: ReturnType<typeof taskView>;
   includeInherited?: 'plain' | 'marked' | 'both';
   onInput?: (id: string, messages: BaseMessage[]) => void;
 };
@@ -129,12 +131,16 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     if (factors?.brief) request = { ...request, systemMessage: briefSystem(request.systemMessage) };
     const marked = (view: BaseMessage[]) => mode === 'both' && prior >= 0
       ? [...view.slice(0, prior), ...inherited, ...view.slice(start - 1)] : view;
-    const workerView = (view: BaseMessage[]) => factors?.note
-      ? annotateSummaries(marked(view), isPrivateSummary) : marked(view);
+    const workerView = (view: BaseMessage[]) => {
+      const history = marked(view);
+      if (experiment.task) return experiment.task.render(history);
+      return factors?.note ? annotateSummaries(history, isPrivateSummary) : history;
+    };
     experiment.tasks[index] ??= messages.find(isDelegationBriefingMessage)?.text ?? '';
     const measured = (m: BaseMessage[]) => countTokensApproximately([request.systemMessage, ...m], request.tools);
     const forward: typeof handler = next => {
       if (experiment.pair?.replies.length) return experiment.pair.replies.shift()!;
+      experiment.task?.observe(next.systemMessage ?? request.systemMessage, next.messages, next.tools ?? request.tools);
       experiment.onInput?.(id, next.messages);
       if (next.toolChoice === 'none') experiment.finalCalls++;
       return handler(next);
@@ -152,7 +158,8 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     if (!notice || JSON.parse(notice.text).reason !== 'context_window') return step;
     experiment.thresholds++;
     if (arm === 'A' || !start) return step;
-    const reduced = await shorten(messages[start - 1], messages.slice(start), model, arm === 'C',
+    const summarizer = experiment.task?.models[cuts.length - 1] ?? model;
+    const reduced = await shorten(messages[start - 1], messages.slice(start), summarizer, arm === 'C',
       options.contextWindowTokens!, request.runtime, {
         inherited,
         // Preserve the original live freight trigger across every prompt arm.

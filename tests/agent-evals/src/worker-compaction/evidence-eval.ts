@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseArgs } from 'node:util';
 import { briefPrompt, continuationNote, evidenceArms, evidenceCases, tailPages, type EvidenceArm, type EvidenceCase } from './evidence-prompts';
 import type { Snapshot } from './paired';
 import { factPrompts, verifiedPrompt } from './prompts';
@@ -10,8 +11,10 @@ import { factPrompts, verifiedPrompt } from './prompts';
 const { probeCarry } = await import('./carry-replay');
 const { traceSample } = await import('./trace');
 const { createDecisionEvalModel } = await import('../scripts/decision-eval-model');
-const [, , tag, repeats = '6', replayFrom, subset] = process.argv;
-assert.ok(!subset || subset === '--supplement');
+const { positionals: [tag, repeats = '6', replayFrom], values: { supplement, baseline } } = parseArgs({
+  allowPositionals: true, options: { supplement: { type: 'boolean' }, baseline: { type: 'boolean' } },
+});
+assert.ok(!supplement || !baseline);
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 if (replayFrom) assert.match(replayFrom, /^[a-z0-9_-]+$/i);
 const concurrency = Number(process.env.EVAL_CONCURRENCY ?? 8);
@@ -22,12 +25,14 @@ mkdirSync(dir, { recursive: true, mode: 0o700 });
 const { model, metadata } = createDecisionEvalModel({ profileId: 'deepseek-v4-flash-wasu', role: 'subject' });
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const jobs: (() => Promise<void>)[] = [];
-const arms = Object.keys(evidenceArms) as EvidenceArm[];
+// Generate only the reference traces required by task-eval on a clean checkout.
+const arms: EvidenceArm[] = baseline ? ['F'] : Object.keys(evidenceArms) as EvidenceArm[];
 
 // Share only the first cut within a summarizer treatment. All later decisions
 // and compressions run independently. Never give the summarizer a future edit.
 for (let i = 0; i < +repeats; i++) {
   for (const verified of [false, true]) for (const first of ['done', 'partial'] as const) {
+    if (verified && baseline) continue;
     const snapshot: Snapshot = {};
     const template = verified ? verifiedPrompt : factPrompts.direct;
     const variants = arms.filter(a => evidenceArms[a].verified === verified);
@@ -72,7 +77,7 @@ for (let i = 0; i < +repeats; i++) {
     }
     const schedule = () => {
       for (const scenario of evidenceCases) {
-        if (subset && scenario !== 'implicit') continue;
+        if (supplement && scenario !== 'implicit') continue;
         if ((first === 'done') !== (scenario === 'done')) continue;
         for (let j = 0; j < variants.length; j++) {
           const arm = variants[(i + j) % variants.length];
@@ -80,7 +85,7 @@ for (let i = 0; i < +repeats; i++) {
           jobs.push(() => run(arm, scenario));
         }
       }
-      if (!verified && first === 'done') {
+      if (!baseline && !verified && first === 'done') {
         for (const s of Object.keys(tailPages) as (keyof typeof tailPages)[]) jobs.push(() => run('F', s));
       }
     };

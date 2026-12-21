@@ -16,11 +16,13 @@ import { Script, call } from '../queue-root-fixture';
 import { trial, type Arm, type CarryPolicy, type Trial } from './budget';
 import { fixture, type EvidenceRevision } from './fixture';
 import { prepare, type Snapshot } from './paired';
+import { taskView, type Recap, type TaskArm } from './task-view';
 import { summaryPrompts } from './prompts';
 
 const dispositions = ['full', 'status', 'stopped'] as const;
 const windows = [24000, 8100];
 export type ProgressProbe = {
+  task?: { arm: TaskArm; recaps: Recap[] };
   arm: Arm | 'E' | 'F'; twoCuts?: boolean; askAttribution?: boolean;
   evidenceArm?: Trial['evidenceArm']; revision?: EvidenceRevision; lastPage?: 6 | 11;
 };
@@ -127,6 +129,8 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
   const revision = continuation?.progress?.revision;
   const evidence = revision && task.reviseEvidence(revision);
   const request = evidence?.request ?? continuation?.request ?? review;
+  const treatment = continuation?.progress?.task;
+  if (treatment) experiment.task = taskView(treatment.arm, request, treatment.recaps);
   const next = await turn(createOrchestratorGraph({
     checkpoint, subagentContextWindowTokens: window, subagentGenerationReserveTokens: 0,
     models: { answer: new Script([call('continue')]), subagent: model,
@@ -152,7 +156,7 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
   if (last) assert.ok(later.every(e => task.toolOwners.get(e.receipt) === last.execution.delegationId));
   const inputRefs = input.map(m => ({ type: m.type, name: m.name, public: m.id === publicId,
     ids: m.text.match(/(?:AWB|SEAL|REC|ATT)-[A-Z0-9]+/g) ?? [] })).filter(m => m.ids.length);
-  return { seed, disposition, window, digest: snapshot.digest, summary, inputRefs,
+  return { seed, disposition, window, digest: snapshot.digest, summary, inputRefs, taskInput: experiment.task?.input,
     firstStatus: prior.result.status, secondStatus: last?.result.status ?? 'interrupted',
     initialWrites: initial.length, remaining: task.active.length - initial.length,
     inSummary: initial.filter(e => summary.includes(e.receipt)).length,

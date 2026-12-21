@@ -39,7 +39,7 @@ export function compactHistory(inherited: BaseMessage[], scope: DelegationMessag
 // No final model call is guaranteed on interruption. Fold only the results
 // since the last complete cut into that previous delegation's text, before
 // exposing either the new request or the new delegation to the summarizer.
-async function refreshSummary(messages: BaseMessage[], scope: DelegationMessageScope, experiment: Trial, runtime: object) {
+async function refreshSummary(messages: BaseMessage[], scope: DelegationMessageScope, experiment: Trial, runtime: { signal?: AbortSignal }) {
   const history = queryAgentMessages(messages).workerHistory(scope.lane).select().messages;
   const prior = history.filter(isPrivateSummary).at(-1);
   if (!prior) {
@@ -49,10 +49,12 @@ async function refreshSummary(messages: BaseMessage[], scope: DelegationMessageS
   const delta = history.slice(history.indexOf(prior) + 1).filter(m =>
     !isSubagentGuardStopMessage(m) && getAgentMessageMetadata(m).runtimeNotice !== 'subagent_budget');
   if (!delta.some(ToolMessage.isInstance)) return [prior];
-  const merged = await shorten(prior, delta, experiment.setupSummary ?? experiment.model, false, 0, runtime,
-    { plain: true, summaryPrompt: experiment.summaryPrompt });
-  if (!merged?.summary) throw new Error('Uncovered results after interruption');
-  const content = experiment.brief?.fault === 2 ? experiment.brief.replacement! : merged.summary;
+  const updated = experiment.refreshWorker
+    ? await experiment.refreshWorker(prior, delta, runtime.signal)
+    : (await shorten(prior, delta, experiment.setupSummary ?? experiment.model, false, 0, runtime,
+      { plain: true, summaryPrompt: experiment.summaryPrompt }))?.summary;
+  if (!updated) throw new Error('Uncovered results after interruption');
+  const content = experiment.brief?.fault === 2 ? experiment.brief.replacement! : updated;
   return [new HumanMessage({ id: prior.id, content, additional_kwargs: prior.additional_kwargs })];
 }
 

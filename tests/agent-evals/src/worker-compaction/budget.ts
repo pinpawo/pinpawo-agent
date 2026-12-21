@@ -24,6 +24,7 @@ export function isPrivateSummary(message: BaseMessage | undefined) {
 export type Cut = { id: string; iteration: number; before: number; after: number; summary?: string };
 export type Trial = {
   brief?: Brief;
+  refreshWorker?: (prior: BaseMessage, delta: BaseMessage[], signal?: AbortSignal) => Promise<string>;
   arm: Arm; model: BaseChatModel; cuts: Cut[]; workers: string[]; thresholds: number; finalCalls: number;
   stops: string[]; tasks: string[];
   pair?: ReturnType<typeof prepare>;
@@ -72,7 +73,7 @@ function resultMessages(messages: BaseMessage[]) {
 export async function shorten(briefing: BaseMessage, messages: BaseMessage[], model: BaseChatModel, clear: boolean,
   window: number, runtime: object, options: Pick<Trial, 'summaryPrompt'> & {
     shared?: ReturnType<typeof prepare>['shared']; manifestOnly?: boolean; inherited?: BaseMessage[]; plain?: boolean;
-    foldNote?: string;
+    foldNote?: string; writeSummary?: () => Promise<string>;
   } = {}):
   Promise<{ view: BaseMessage[]; summary?: string } | undefined> {
   const { shared, summaryPrompt, manifestOnly, plain } = options;
@@ -88,13 +89,14 @@ export async function shorten(briefing: BaseMessage, messages: BaseMessage[], mo
     await edit.apply({ messages: copy, model, countTokens: countTokensApproximately });
     return { view: copy };
   }
-  if (shared) {
-    const summary = await shared([briefing, ...copy], async () => {
+  if (shared || options.writeSummary) {
+    const generate = options.writeSummary ?? (async () => {
       const reduced = await shorten(briefing, copy, model, false, window, runtime,
         { summaryPrompt, plain, foldNote: options.foldNote });
       if (!reduced?.summary) throw new Error('Missing paired summary');
       return reduced.summary;
     });
+    const summary = shared ? await shared([briefing, ...copy], generate) : await generate();
     return { summary, view: [new HumanMessage({ content: summary, id: randomUUID(),
       additional_kwargs: { lc_source: 'summarization' } }), ...copy.slice(tail)] };
   }
@@ -165,6 +167,11 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
       // only the latest note, in chronological order relative to newer results.
       if (active) view = [...view.slice(0, start + 1), handoffMessage(active, false, voice), ...view.slice(start + 1)];
       if (mode !== 'both' || prior < 0) return view;
+      // After this delegation's first rolling update the old summary is
+      // already folded in. Keep the original goal, request and briefing.
+      if (brief?.selfSummary && view[start]?.additional_kwargs.lc_source === 'summarization') {
+        return [...view.slice(0, prior), ...view.slice(start - 1)];
+      }
       const old = !active && brief?.arm === 'C' && messages[prior].additional_kwargs.evalHandoff;
       const section = typeof old === 'string' && old
         ? [inherited[0], handoffMessage(old, true, voice), ...inherited.slice(1)] : inherited;
@@ -200,6 +207,24 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     if (arm === 'A' || !start) return step;
     const summarizer = experiment.task?.models[cuts.length - 1] ?? experiment.setupSummary ?? model;
     const segment = messages.slice(start);
+    let writeSummary: (() => Promise<string>) | undefined;
+    if (brief?.selfSummary) {
+      const writer = model.bindTools?.(request.tools, { tool_choice: 'none' }) ?? model;
+      const system = request.systemMessage;
+      const prompt = new HumanMessage(experiment.summaryPrompt!);
+      const write = async (history: BaseMessage[], signal?: AbortSignal) => {
+        const response = await writer.invoke([system, ...history, prompt],
+          { metadata: { lc_source: 'summarization', evalWorkerSummary: true }, signal });
+        return response.text.trim();
+      };
+      writeSummary = () => write(workerView(messages), request.runtime.signal);
+      // At the boundary only the original Worker's prefix is reusable.
+      // The previous record and all newer results come from the child graph.
+      if (!index && !cuts.length) {
+        const prefix = messages.slice(0, start);
+        experiment.refreshWorker = (prior, delta, signal) => write([...prefix, prior, ...delta], signal);
+      }
+    }
     let note: string | undefined;
     if (brief && brief.arm !== 'A' && segment.some(m => ToolMessage.isInstance(m) && m.name === 'read_manifest')) {
       // Replay the original author's inputs until the first autonomous decision.
@@ -215,7 +240,7 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
         inherited, plain: experiment.carry === 'plain', foldNote: brief?.arm === 'B' ? note : undefined,
         // Preserve the original live freight trigger across every prompt arm.
         manifestOnly: !experiment.fileCut, shared: experiment.fileCut ?? (cuts.length ? undefined : experiment.pair?.shared),
-        summaryPrompt: experiment.summaryPrompt,
+        summaryPrompt: experiment.summaryPrompt, writeSummary,
       });
     if (!reduced) return step;
     // The second summary folds post-cut results into the previous delegation

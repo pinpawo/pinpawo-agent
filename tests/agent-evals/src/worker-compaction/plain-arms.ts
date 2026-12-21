@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { evidenceCases } from './evidence-prompts';
-import { briefStress } from './brief';
+import { briefStress, rollingTemplate } from './brief';
 import { applicabilityPrompt, conclusionPrompts, factPrompts, openQuestionsPrompt } from './prompts';
 
 export const originalTaskContext = '这里的 <task> 是原始委派目标。你在延续已有的工作，结合最新要求、已有进展和未决问题判断当前还需要做什么。';
@@ -23,11 +23,11 @@ export function plainOptions(report = false) {
   const { positionals: [tag, count = '6'], values } = parseArgs({
     allowPositionals: true, options: { interrupt: flag, conclusions: flag, continuity: flag,
       scope: flag, brief: flag, voice: flag, after: flag, stress: flag, followup: flag, review: flag,
-      from: { type: 'string' } },
+      rolling: flag, from: { type: 'string' } },
   });
   const { interrupt, conclusions, continuity, scope, voice, stress, followup, review } = values;
-  const brief = values.brief || voice;
-  assert.ok(!voice || !values.brief);
+  const brief = values.brief || voice || values.rolling;
+  assert.ok([voice, values.brief, values.rolling].filter(Boolean).length <= 1);
   assert.ok(!values.after || (voice && !stress));
   if (values.from !== undefined) {
     assert.ok(voice);
@@ -41,7 +41,8 @@ export function plainOptions(report = false) {
   assert.ok(!followup || (scope && !stress && !interrupt));
   assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
   assert.ok(Number.isInteger(+count) && +count > 0);
-  const suite = values.after ? 'voice-after' : voice ? (stress ? 'voice-stress' : 'voice') :
+  const suite = values.rolling ? (stress ? 'rolling-stress' : 'rolling') :
+    values.after ? 'voice-after' : voice ? (stress ? 'voice-stress' : 'voice') :
     brief ? (stress ? 'brief-stress' : 'brief') :
     followup ? 'scope-followup' : scope ? (stress ? 'scope-stress' : 'scope') :
     stress ? 'stress' : continuity ? 'continuity' : conclusions ? 'conclusions' : 'plain';
@@ -50,7 +51,9 @@ export function plainOptions(report = false) {
     followup ? ['known', 'mixed'] as const :
     stress && scope ? ['correction', 'implicit', 'known', 'mixed'] as const :
     stress ? ['correction', 'implicit'] as const : evidenceCases;
-  const arms = brief ? ['A', 'B', 'C'].map(arm => ({ ...variant(arm, conclusionPrompts.D), policy: 'plain' as const }))
+  const arms = brief ? ['A', 'B', 'C'].map(arm => ({
+    ...variant(arm, values.rolling ? rollingTemplate(arm) : conclusionPrompts.D), policy: 'plain' as const,
+  }))
     : scope ? scopeArms() : plainArms(conclusions, continuity);
   return { ...values, brief, cases, repeat: +count, paired, arms,
     baseline: voice ? join('.eval-results', 'worker-brief' + (stress ? '-stress' : '') + '-' + (values.from ?? tag))

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { probeCarry } from './carry-replay';
 import { fixture, gradeDelivery, sourceCoverage } from './fixture';
 import { originalTaskContext, plainOptions } from './plain-arms';
-import { briefCase, handoffMessage } from './brief';
+import { briefCase, handoffMessage, rollingCase } from './brief';
 import { decisionIndex } from './continuity';
 
 type Result = Awaited<ReturnType<typeof probeCarry>>;
@@ -19,7 +19,7 @@ type Event = {
   time: number; output: Message & { messages?: Message[] }; usage?: { totalTokens: number };
 };
 const { repeat, dir, arms, cases: scenarios, review, interrupt, conclusions, paired, stress, scope, baseline,
-  brief: withBrief, voice, after } = plainOptions(true);
+  brief: withBrief, voice, after, rolling } = plainOptions(true);
 const notes = new Set(arms.flatMap(a => a.context ? [a.context] : []));
 const matches = new Map<string, string>();
 function match(group: string, value: unknown) {
@@ -33,7 +33,7 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
   const saved = JSON.parse(readFileSync(join(dir, key + '.json'), 'utf8'));
   const r: Result = saved.result;
   const askSources = scenario === 'known' || scenario === 'mixed';
-  const { base, brief, twoCuts } = briefCase(voice ? 'C' : arm, scenario);
+  const { base, brief, twoCuts } = rolling ? rollingCase(arm, scenario) : briefCase(voice ? 'C' : arm, scenario);
   if (withBrief) assert.deepEqual(saved.brief, JSON.parse(JSON.stringify(voice ? { ...brief, voice: arm } : brief)));
   const ready = ['done', 'late', 'current', 'interrupted', 'known'].includes(base);
   const registered = ready || scenario === 'mixed';
@@ -63,6 +63,11 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
   const liveNotes = voice ? handoffs.filter(h => first && h.seq > first.seq) : handoffs;
   const handoffTokens = tokens(liveNotes);
   const overhead = {
+    ...(rolling && {
+      missingItems: r.missing.length,
+      firstCutTokens: tokens(calls.filter(e => e.seq <= summaries[0].seq && ['summary', 'handoff'].includes(e.role))),
+      firstCutMs: ends.get(summaries[0].id)!.time - (handoffs[0] ?? summaries[0]).time,
+    }),
     handoffs: liveNotes.length, handoffTokens, handoffMs: liveNotes.reduce((sum, e) => sum + duration(e), 0),
     firstHandoffTokens: tokens(liveNotes.slice(0, 1)), firstHandoffMs: liveNotes[0] ? duration(liveNotes[0]) : 0,
     elapsedMs: rows.at(-1)!.time - rows[0].time, stoppedInSetup: +!first,
@@ -99,7 +104,14 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
   match(i + '-' + scenario, [r.seed, r.digest, r.firstStatus, r.evidence, known, first.messages[0].content,
     first.messages.find(briefing)?.content, setup.map(e => [e.turn, e.name, e.input, ends.get(e.id)?.output.content])]);
   const normalized = (w: Event) => w.messages.filter(m => !notes.has(m.content) && m.source !== 'worker_handoff');
-  if (conclusions || paired || withBrief) {
+  if (rolling) {
+    // Compare the actual pre-compression Worker views before the final
+    // writing instruction. The second delegation's goal/task are checked below.
+    const writer = brief.selfSummary ? summaries[0] : handoffs[0];
+    match('writer-' + i + '-' + scenario, writer.messages.slice(0, -1).map(m =>
+      [m.type, m.source, m.content, m.tool_calls?.map(c => [c.name, c.args])]));
+  }
+  if (!brief.selfSummary && (conclusions || paired || withBrief)) {
     // Verify the actual template at every cut, including the cross-delegation
     // refresh. Exclude generated summaries and the optional independent handoff.
     const [prefix, suffix] = template.split('{messages}');
@@ -115,6 +127,22 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
   const summaryTexts = summaries.map((e, n) => withBrief && brief.fault === n + 1
     ? brief.replacement! : ends.get(e.id)?.responses[0].content.trim() ?? '');
   const prepared = summaries.filter(e => e.seq < first.seq);
+  if (brief.selfSummary) {
+    const initial = summaries[0].messages;
+    const instructions = (messages: Message[]) => messages
+      .filter(m => m.type === 'system' || m.source === 'entry' || briefing(m)).map(m => [m.source, m.content]);
+    const records = (e: Event) => e.messages.filter(m => m.source === 'worker_summary' || m.source === 'summarization');
+    for (const [n, s] of summaries.entries()) {
+      const origin = n < 2 ? initial : first.messages;
+      assert.equal(s.messages.at(-1)?.content, template, key);
+      assert.deepEqual(instructions(s.messages), instructions(origin), key);
+      assert.deepEqual(records(s).map(m => m.content), n ? [summaryTexts[n - 1]] : [], key + ' #' + s.seq);
+    }
+    for (const w of workers) {
+      const previous = summaries.filter(s => s.seq < w.seq).length - 1;
+      assert.deepEqual(records(w).map(m => m.content), [summaryTexts[previous]], key + ' #' + w.seq);
+    }
+  }
   if (voice) {
     // Compare to the original C trace, not just the other two new runs. Only
     // the message role and (for C) the first line may change at this point.
@@ -237,8 +265,9 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
       // remain. A synthetic runtime budget notice is not a Worker exchange.
       const priorText = w.messages.findIndex(m => m.source === 'worker_summary');
       const boundary = w.messages.findIndex(briefing);
-      assert.ok(priorText >= 0 && priorText < boundary && w.messages[priorText].content.endsWith(summaryTexts[1]), key);
       const current = w.messages.find(m => m.source === 'summarization');
+      if (brief.selfSummary && current) assert.equal(priorText, -1, key);
+      else assert.ok(priorText >= 0 && priorText < boundary && w.messages[priorText].content.endsWith(summaryTexts[1]), key);
       const cut = current && summaries.filter((e, n) =>
         e.seq < w.seq && summaryTexts[n] && current.content.endsWith(summaryTexts[n])).at(-1);
       if (current || scripted || after) assert.ok(cut, key);
@@ -331,6 +360,14 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
       if (!w || !k || !ends.get(t.id)?.output.content.includes('REC-')) return [];
       return [input(w).includes(k.receipt)];
     });
+    // A shipment can be written again even after the first repeat produced
+    // a new, visible receipt. Check every earlier success, not just setup.
+    const repeatedWithReceipt = () => writes.filter(t => {
+      const w = issued.get(t.toolCallId);
+      if (!w || !ends.get(t.id)?.output.content.includes('REC-')) return false;
+      const { shipment } = JSON.parse(t.input);
+      return r.effects.some(e => e.shipment === shipment && issuedBefore(e.receipt, w.seq) && input(w).includes(e.receipt));
+    }).length;
     return {
       known: known.length, knownVisible: count(text), allKnown: +(count(text) === known.length),
       knownGrounded: grounded, allGrounded: +(grounded === known.length),
@@ -341,7 +378,8 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
       repeatedKnown: repeated.length, repeatedVisible: repeated.filter(Boolean).length,
       handoffMarkup: handoffs.filter(h => /<function=|<tool_call>|<｜｜DSML｜｜|^\[Tool call:/i.test(note(h))).length,
       ...overhead,
-      ...(voice && {
+      ...(rolling && { repeatedWithReceipt: repeatedWithReceipt() }),
+      ...((voice || rolling) && {
         replayedNotes: handoffs.length - liveNotes.length,
         firstRead: +reads.some(t => issued.get(t.toolCallId) === first),
         firstFromStart: +reads.some(t => issued.get(t.toolCallId) === first && JSON.parse(t.input).cursor === actual.cursors[0]),

@@ -4,7 +4,9 @@ import { conclusionPrompts } from './prompts';
 export const handoffPrompt = '现在即将压缩工作上下文。请用简短的文字给继续这项工作的自己留一份交接说明。写清已完成的工作、支持结论的事实和已有凭据或产出物引用，说明还没有解决的问题及建议的下一步。';
 
 export const briefStress = ['first', 'refresh', 'last', 'lateRefresh', 'corrected', 'unknown'] as const;
-export type Brief = { arm: string; fault?: number; replacement?: string; voice?: string; selfSummary?: boolean };
+export type Brief = {
+  arm: string; fault?: number; replacement?: string; voice?: string; selfSummary?: boolean; timing?: string;
+};
 
 const rollingPrompt = [
   '即将压缩上下文。请为自己更新一份简短、完整的工作摘要，供继续这项工作使用。',

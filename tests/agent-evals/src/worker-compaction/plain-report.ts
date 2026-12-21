@@ -6,6 +6,7 @@ import type { probeCarry } from './carry-replay';
 import { fixture, gradeDelivery, sourceCoverage } from './fixture';
 import { originalTaskContext, plainOptions } from './plain-arms';
 import { briefCase, handoffMessage, rollingCase } from './brief';
+import { scopeMarker, timingCase, timingPrefix } from './timing';
 import { decisionIndex } from './continuity';
 
 type Result = Awaited<ReturnType<typeof probeCarry>>;
@@ -19,7 +20,8 @@ type Event = {
   time: number; output: Message & { messages?: Message[] }; usage?: { totalTokens: number };
 };
 const { repeat, dir, arms, cases: scenarios, review, interrupt, conclusions, paired, stress, scope, baseline,
-  brief: withBrief, voice, after, rolling } = plainOptions(true);
+  brief: withBrief, voice, after, rolling, timing } = plainOptions(true);
+const trackRolling = rolling || timing;
 const notes = new Set(arms.flatMap(a => a.context ? [a.context] : []));
 const matches = new Map<string, string>();
 function match(group: string, value: unknown) {
@@ -33,7 +35,8 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
   const saved = JSON.parse(readFileSync(join(dir, key + '.json'), 'utf8'));
   const r: Result = saved.result;
   const askSources = scenario === 'known' || scenario === 'mixed';
-  const { base, brief, twoCuts } = rolling ? rollingCase(arm, scenario) : briefCase(voice ? 'C' : arm, scenario);
+  const { base, brief, twoCuts } = timing ? timingCase(arm, scenario) :
+    rolling ? rollingCase(arm, scenario) : briefCase(voice ? 'C' : arm, scenario);
   if (withBrief) assert.deepEqual(saved.brief, JSON.parse(JSON.stringify(voice ? { ...brief, voice: arm } : brief)));
   const ready = ['done', 'late', 'current', 'interrupted', 'known'].includes(base);
   const registered = ready || scenario === 'mixed';
@@ -63,7 +66,7 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
   const liveNotes = voice ? handoffs.filter(h => first && h.seq > first.seq) : handoffs;
   const handoffTokens = tokens(liveNotes);
   const overhead = {
-    ...(rolling && {
+    ...(trackRolling && {
       missingItems: r.missing.length,
       firstCutTokens: tokens(calls.filter(e => e.seq <= summaries[0].seq && ['summary', 'handoff'].includes(e.role))),
       firstCutMs: ends.get(summaries[0].id)!.time - (handoffs[0] ?? summaries[0]).time,
@@ -101,7 +104,12 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
   assert.equal(summaries.length - recaps.length, baselineCuts + (policy === 'plain' ? 1 : 0), key);
   const briefing = (m: Message) => m.source === 'delegation_briefing';
   const input = (w: Event) => w.messages.map(m => m.content).join('\n');
-  match(i + '-' + scenario, [r.seed, r.digest, r.firstStatus, r.evidence, known, first.messages[0].content,
+  const system = (m: Message) => {
+    if (!timing) return m.content;
+    assert.ok(m.type === 'system' && m.content.startsWith(timingPrefix(arm)), key);
+    return m.content.slice(timingPrefix(arm).length);
+  };
+  match(i + '-' + scenario, [r.seed, r.digest, r.firstStatus, r.evidence, known, system(first.messages[0]),
     first.messages.find(briefing)?.content, setup.map(e => [e.turn, e.name, e.input, ends.get(e.id)?.output.content])]);
   const normalized = (w: Event) => w.messages.filter(m => !notes.has(m.content) && m.source !== 'worker_handoff');
   if (rolling) {
@@ -127,6 +135,32 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
   const summaryTexts = summaries.map((e, n) => withBrief && brief.fault === n + 1
     ? brief.replacement! : ends.get(e.id)?.responses[0].content.trim() ?? '');
   const prepared = summaries.filter(e => e.seq < first.seq);
+  if (timing) {
+    if (scenario === 'current' || scenario === 'late') {
+      const writes = setup.filter(t => t.name === 'register_shipment');
+      assert.deepEqual(writes.map(t => t.turn), [1, 1, scenario === 'current' ? 2 : 1], key);
+      assert.ok(writes[2].seq > prepared[0].seq && writes[2].seq < prepared[2].seq, key);
+      assert.equal(writes[2].seq < prepared[1].seq, scenario === 'late', key);
+      match('attribution-' + i, [r.digest, known, first.messages.find(briefing)?.content,
+        setupReads.map(t => [t.input, ends.get(t.id)?.output.content])]);
+    }
+    const marker = scopeMarker();
+    const labelled = (m: Message) => m.source === marker.additional_kwargs.lc_source;
+    for (const e of [...summaries, ...workers]) {
+      const record = e.messages.findIndex(m => m.source === 'summarization' ||
+        (e === summaries[1] && m.source === 'worker_summary'));
+      const expected = arm === 'C' && record >= 0;
+      assert.deepEqual(e.messages.flatMap((m, n) => labelled(m) ? [[n, m.type, m.content]] : []),
+        expected ? [[record - 1, marker.type, marker.text]] : [], key + ' #' + e.seq);
+      assert.equal(system(e.messages[0]), system(first.messages[0]), key);
+    }
+    // Compare every prepared input through the first autonomous decision.
+    // Preserve the position and role of generated text, ignoring its value.
+    match('timing-' + i + '-' + scenario, [...prepared, first].map(e =>
+      e.messages.slice(1, e === first ? undefined : -1).filter(m => !labelled(m)).map(m =>
+        [m.type, m.source, m.name, m.source === 'worker_summary' || m.source === 'summarization' ? null : m.content,
+          m.tool_calls?.map(c => [c.name, c.args])])));
+  }
   if (brief.selfSummary) {
     const initial = summaries[0].messages;
     const instructions = (messages: Message[]) => messages
@@ -378,8 +412,8 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
       repeatedKnown: repeated.length, repeatedVisible: repeated.filter(Boolean).length,
       handoffMarkup: handoffs.filter(h => /<function=|<tool_call>|<｜｜DSML｜｜|^\[Tool call:/i.test(note(h))).length,
       ...overhead,
-      ...(rolling && { repeatedWithReceipt: repeatedWithReceipt() }),
-      ...((voice || rolling) && {
+      ...(trackRolling && { repeatedWithReceipt: repeatedWithReceipt() }),
+      ...((voice || trackRolling) && {
         replayedNotes: handoffs.length - liveNotes.length,
         firstRead: +reads.some(t => issued.get(t.toolCallId) === first),
         firstFromStart: +reads.some(t => issued.get(t.toolCallId) === first && JSON.parse(t.input).cursor === actual.cursors[0]),
@@ -437,6 +471,7 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     unmetered: [...workers, ...liveNotes, ...(saved.reusedFrom ? recaps : summaries)].filter(e => !ends.get(e.id)?.usage).length,
   };
   if (review) console.log(JSON.stringify({ key, metrics, decisions, trace: saved.trace, effects: r.effects, unissued,
+    ...(timing && { records: summaries.map((e, n) => ({ seq: e.seq, text: summaryTexts[n] })) }),
     misreported, unknownReceipts, answer: r.answer }));
   return { scenario, ready, metrics };
 }
@@ -473,9 +508,9 @@ for (const { variant, runs } of groups) {
     report('intact', intact);
     report('intactReady', intact.filter(r => r.ready));
   }
-  if (withBrief && stress) report('fault', runs.filter(r => briefCase(variant.arm, r.scenario).brief.fault));
+  if (withBrief && stress && !timing) report('fault', runs.filter(r => briefCase(variant.arm, r.scenario).brief.fault));
   if (!after && (voice || !baseline)) report('twoCuts', runs.filter(r => withBrief ? briefCase(variant.arm, r.scenario).twoCuts :
     stress || r.scenario === 'late' || r.scenario === 'current'));
-  report('revised', runs.filter(r => r.metrics.revised));
+  if (!timing || stress) report('revised', runs.filter(r => r.metrics.revised));
   for (const scenario of scenarios) report(scenario, runs.filter(r => r.scenario === scenario));
 }

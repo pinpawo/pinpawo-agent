@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { annotateSummaries, briefSystem, evidenceArms, type EvidenceArm } from './evidence-prompts';
 import { handoffMessage, handoffPrompt, type Brief } from './brief';
+import { scopeMarker, timingSystem } from './timing';
 import type { taskView } from './task-view';
 import type { prepare } from './paired';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
@@ -161,6 +162,7 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     }
     const factors = experiment.evidenceArm && evidenceArms[experiment.evidenceArm];
     if (factors?.brief) request = { ...request, systemMessage: briefSystem(request.systemMessage) };
+    if (brief?.timing === 'D') request = { ...request, systemMessage: timingSystem(request.systemMessage) };
     const marked = (view: BaseMessage[], active = latest, replayWriter = false) => {
       const voice = replayWriter ? undefined : brief?.voice;
       // The attached note is never an input to C's history summarizer. Show
@@ -180,6 +182,8 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     };
     const workerView = (view: BaseMessage[], active = latest, replayWriter = false) => {
       const history = marked(view, active, replayWriter);
+      if (brief?.timing === 'C') return history.flatMap(m =>
+        m.additional_kwargs.lc_source === 'summarization' ? [scopeMarker(), m] : [m]);
       if (experiment.task) return experiment.task.render(history);
       return factors?.note ? annotateSummaries(history, isPrivateSummary) : history;
     };
@@ -222,7 +226,8 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
       // The previous record and all newer results come from the child graph.
       if (!index && !cuts.length) {
         const prefix = messages.slice(0, start);
-        experiment.refreshWorker = (prior, delta, signal) => write([...prefix, prior, ...delta], signal);
+        experiment.refreshWorker = (prior, delta, signal) =>
+          write([...prefix, ...(brief.timing === 'C' ? [scopeMarker()] : []), prior, ...delta], signal);
       }
     }
     let note: string | undefined;

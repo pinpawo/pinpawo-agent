@@ -5,12 +5,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { plainOptions } from './plain-arms';
 import { briefCase, handoffMessage, handoffPrompt, rollingCase } from './brief';
+import { timingCase, scopeMarker, timingPrefix } from './timing';
 
 const { replaySetup } = await import('./continuity');
 const { probeCarry } = await import('./carry-replay');
 const { traceSample } = await import('./trace');
 const { createDecisionEvalModel } = await import('../scripts/decision-eval-model');
-const { repeat, dir, arms, cases, paired, stress, baseline, brief: withBrief, voice, after, rolling } = plainOptions();
+const { repeat, dir, arms, cases, paired, stress, baseline, brief: withBrief, voice, after, rolling, timing } = plainOptions();
 const concurrency = Number(process.env.EVAL_CONCURRENCY ?? 8);
 assert.ok(Number.isInteger(concurrency) && concurrency >= 1 && concurrency <= 10);
 mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -38,7 +39,8 @@ for (let i = 0; i < repeat; i++) {
         let source: { key: string; trace: string } | undefined;
         for (const { arm, policy, prompt, template, context } of group) {
           const key = [i, arm, scenario].join('-');
-          const brief = rolling ? rollingCase(arm, scenario).brief : voice ? { ...briefCase('C', scenario).brief, voice: arm } :
+          const brief = timing ? timingCase(arm, scenario).brief : rolling ? rollingCase(arm, scenario).brief :
+            voice ? { ...briefCase('C', scenario).brief, voice: arm } :
             withBrief ? briefCase(arm, scenario).brief : undefined;
           const file = join(dir, key + '.json');
           // Voice trials share one C trace per fixture. The earlier scope
@@ -56,6 +58,7 @@ for (let i = 0; i < repeat; i++) {
             source = { key: prior, trace: saved.trace };
           }
           const spec = [key, prompt, policy, history, twoCuts, ...(paired ? [context, source?.trace] : []),
+            ...(timing ? [timingPrefix(arm), arm === 'C' && scopeMarker().text] : []),
             ...(voice ? [source?.trace, handoffMessage('', true, arm).text, handoffMessage('', false, arm).text] : []),
             ...(askSources ? [proofPage] : []), ...(brief ? [brief, handoffPrompt] : [])];
           const config = createHash('sha256').update(JSON.stringify(spec)).digest('hex');

@@ -1,6 +1,6 @@
 // Loaded only by the disposable eval process. The child graph, not a side
 // cache or a ledger of receipts, owns all messages supplied to this query.
-import { AIMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import {
   getAgentMessageMetadata, queryAgentMessages, toolProtocolSafeMessages, type DelegationMessageScope,
 } from '../../../../packages/pet-agent/src/agent/messages';
@@ -8,11 +8,11 @@ import { createDelegationContinuation as native } from '../../../../packages/pet
 import { isSubagentGuardStopMessage } from '../../../../packages/pet-agent/src/subagent/guardStop';
 import { readMessageToolCallIds } from '../../../../packages/pet-agent/src/utils/messages';
 import { xmlTextBlock } from '../../../../packages/pet-agent/src/prompts/xml';
-import { isPrivateSummary, trial, type CarryPolicy } from './budget';
+import { isPrivateSummary, shorten, trial, type CarryPolicy, type Trial } from './budget';
 
 export { readSubagentMessages } from '../../../../packages/pet-agent/src/subagent/continuation';
 
-export function compactHistory(inherited: BaseMessage[], scope: DelegationMessageScope, policy: CarryPolicy,
+export function compactHistory(inherited: BaseMessage[], scope: DelegationMessageScope, policy: Exclude<CarryPolicy, 'plain'>,
   fits: (evidence: BaseMessage[]) => boolean, reserved: Set<string>) {
   if (policy === 'base') return [];
   const history = queryAgentMessages(inherited).workerHistory(scope.lane).select().messages;
@@ -36,10 +36,30 @@ export function compactHistory(inherited: BaseMessage[], scope: DelegationMessag
   return [summary];
 }
 
+// No final model call is guaranteed on interruption. Fold only the results
+// since the last complete cut into that previous delegation's text, before
+// exposing either the new request or the new delegation to the summarizer.
+async function refreshSummary(messages: BaseMessage[], scope: DelegationMessageScope, experiment: Trial, runtime: object) {
+  const history = queryAgentMessages(messages).workerHistory(scope.lane).select().messages;
+  const prior = history.filter(isPrivateSummary).at(-1);
+  if (!prior) {
+    if (history.length) throw new Error('Missing initial text cut in replay');
+    return [];
+  }
+  const delta = history.slice(history.indexOf(prior) + 1).filter(m =>
+    !isSubagentGuardStopMessage(m) && getAgentMessageMetadata(m).runtimeNotice !== 'subagent_budget');
+  if (!delta.some(ToolMessage.isInstance)) return [prior];
+  const merged = await shorten(prior, delta, experiment.model, false, 0, runtime,
+    { plain: true, summaryPrompt: experiment.summaryPrompt });
+  if (!merged?.summary) throw new Error('Uncovered results after interruption');
+  return [new HumanMessage({ id: prior.id, content: merged.summary, additional_kwargs: prior.additional_kwargs })];
+}
+
 export function createDelegationContinuation(...args: Parameters<typeof native>) {
   const continuation = native(...args);
-  const { carry: policy, neutralResultId } = trial.getStore() ?? {};
-  if (!policy || !continuation) return continuation;
+  const experiment = trial.getStore();
+  if (!experiment?.carry || !continuation) return continuation;
+  const { carry: policy, neutralResultId } = experiment;
   const [input, inputIds, fits] = args;
   const { scope, modelHistory, briefing } = input.continuation!;
   const wrap = continuation.modelInput.wrapModelCall!;
@@ -55,7 +75,13 @@ export function createDelegationContinuation(...args: Parameters<typeof native>)
     // already in the budget adapter's view, never inject them a second time.
     const withoutSummaries = (messages: BaseMessage[]) => messages.filter(m => !isPrivateSummary(m));
     const state = { ...request.state, messages: withoutSummaries(request.state.messages) };
-    return wrap({ ...request, state, messages: withoutSummaries(request.messages) }, next => {
+    return wrap({ ...request, state, messages: withoutSummaries(request.messages) }, async next => {
+      if (policy === 'plain') {
+        fallback ??= await refreshSummary(request.state.messages, scope, experiment, request.runtime);
+        const start = next.messages.findIndex(m => m.id === briefing.id);
+        if (start < 0) throw new Error('Missing current delegation');
+        return handler({ ...next, messages: [...history, ...fallback, ...next.messages.slice(start)] });
+      }
       if (!fallback) {
         const rawIncluded = next.messages[modelHistory.length]?.id !== briefing.id;
         fallback = rawIncluded ? [] : compactHistory(

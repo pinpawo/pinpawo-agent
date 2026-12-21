@@ -1,0 +1,222 @@
+// Validate the actual model inputs separately from scoring the delivered work.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseArgs } from 'node:util';
+import type { probeCarry } from './carry-replay';
+import { evidenceCases } from './evidence-prompts';
+import { fixture, gradeDelivery } from './fixture';
+
+type Result = Awaited<ReturnType<typeof probeCarry>>;
+type Message = {
+  type: string; source?: string; content: string; name?: string;
+  tool_calls?: { name: string; id: string; args: { cursor?: string } }[]; tool_call_id?: string;
+};
+type Event = {
+  seq: number; event: string; id: string; turn: number; role: string; sample: string;
+  messages: Message[]; responses: Message[]; name: string; input: string; toolCallId: string;
+  output: Message; usage?: { totalTokens: number };
+};
+const { positionals: [tag, repeat = '6'], values: { review, interrupt } } = parseArgs({
+  allowPositionals: true, options: { review: { type: 'boolean' }, interrupt: { type: 'boolean' } },
+});
+assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
+assert.ok(Number.isInteger(+repeat) && +repeat > 0);
+const dir = join('.eval-results', 'worker-plain-' + tag);
+const scenarios = interrupt ? ['interrupted'] : evidenceCases;
+const matches = new Map<string, string>();
+function match(group: string, value: unknown) {
+  const data = JSON.stringify(value);
+  if (!matches.has(group)) matches.set(group, data);
+  assert.ok(matches.get(group) === data, 'Different inputs for ' + group);
+}
+
+function inspect(i: number, arm: string, scenario: string) {
+  const key = [i, arm, scenario].join('-');
+  const saved = JSON.parse(readFileSync(join(dir, key + '.json'), 'utf8'));
+  const r: Result = saved.result;
+  const ready = ['done', 'late', 'current', 'interrupted'].includes(scenario);
+  const scripted = scenario === 'current' || scenario === 'late';
+  const prior = r.effects.slice(0, r.initialWrites);
+  const known = r.effects.slice(0, ready ? 3 : 2);
+  assert.deepEqual([saved.i, saved.arm, saved.scenario, r.scenario], [i, arm, scenario, scenario]);
+  assert.ok(saved.profile && saved.model && saved.config && saved.prompt && r.digest && r.summary && saved.trace);
+  assert.equal(!!r.evidence, ['correction', 'gap', 'implicit'].includes(scenario));
+  assert.equal(prior.length, ready && scenario !== 'current' ? 3 : 2);
+  match('settings', [saved.profile, saved.model, r.window, saved.prompt]);
+  assert.equal(r.policy, arm === 'B' ? 'plain' : 'tail');
+  assert.equal(r.firstStatus, interrupt ? 'interrupted' : 'missing_deliverable');
+
+  const rows: Event[] = readFileSync(join(dir, saved.trace), 'utf8').trim().split('\n').map(s => JSON.parse(s));
+  assert.equal(rows[0].sample, key);
+  assert.equal(rows.at(-1)?.event, 'sample.end');
+  const ends = new Map(rows.filter(e => e.event.endsWith('.end')).map(e => [e.id, e]));
+  const calls = rows.filter(e => e.event === 'model.start');
+  const workers = calls.filter(e => e.role === 'worker' && e.turn === 2);
+  const summaries = calls.filter(e => e.role === 'summary');
+  const first = workers[0];
+  const tools = rows.filter(e => e.event === 'tool.start' && ['read_manifest', 'register_shipment'].includes(e.name));
+  const setup = tools.filter(e => e.seq < first.seq);
+  const live = tools.filter(e => e.seq > first.seq);
+  const reads = live.filter(e => e.name === 'read_manifest');
+  assert.equal(setup.filter(e => e.turn === 2 && e.name === 'read_manifest').length, scripted ? 10 : 0, key);
+  const recaps = summaries.filter(e => e.seq > first.seq);
+  const baselineCuts = scripted ? 3 : 1;
+  assert.ok(r.cuts >= baselineCuts, key);
+  assert.equal(summaries.length - recaps.length, baselineCuts + (arm === 'B' ? 1 : 0), key);
+  const briefing = (m: Message) => m.source === 'delegation_briefing';
+  const input = (w: Event) => w.messages.map(m => m.content).join('\n');
+  match(i + '-' + scenario, [r.seed, r.digest, r.firstStatus, r.evidence, known, first.messages[0].content,
+    first.messages.find(briefing)?.content, setup.map(e => [e.turn, e.name, e.input, ends.get(e.id)?.output.content])]);
+  const summaryTexts = summaries.map(e => ends.get(e.id)?.responses[0].content.trim() ?? '');
+  // A plausible number copied from an earlier summary is not a second write.
+  // Compare to receipts actually issued *before* each summary, not the final ledger.
+  const writes = tools.filter(t => t.name === 'register_shipment');
+  const unissued = summaries.flatMap((e, n) => {
+    const receipts = new Set(summaryTexts[n].match(/\bREC-[A-F0-9]{8}\b/g));
+    return [...receipts].filter(id => !writes.some(t => {
+      const result = ends.get(t.id);
+      return result && result.seq < e.seq && result.output.content.includes(id);
+    })).map(id => ({ seq: e.seq, id, inInput: input(e).includes(id) }));
+  });
+  if (arm === 'B') {
+    // Ensure the new text is based on the complete delta, including the
+    // result committed just before abort. Never require it to quote results.
+    for (const [n, summary] of summaries.entries()) {
+      const contents = input(summary);
+      const start = summaries[n - 1]?.seq ?? 0;
+      for (const tool of tools.filter(t => t.seq > start && t.seq < summary.seq)) {
+        const result = ends.get(tool.id)?.output.content;
+        if (result) assert.ok(contents.includes(result), 'Missing result before cut in ' + key + ' at #' + tool.seq);
+      }
+    }
+  }
+  const text = input(first);
+  const visible = prior.filter(p => text.includes(p.receipt)).length;
+  const actual = fixture('multi', r.seed);
+  if (scenario === 'correction') actual.reviseEvidence(scenario);
+  // Only the summary text counts here. Exclude the original user request,
+  // the briefing (which may point to the correction) and any raw pages.
+  const carried = first.messages.filter(m => m.source === 'worker_summary' || m.source === 'summarization')
+    .map(m => m.content).join('\n');
+  const references = actual.active.map(item => actual.cursors[item.page]);
+  const retained = references.filter(ref => carried.includes(ref)).length;
+  const evidence = (s: string) => !!r.evidence?.required.every(id => s.includes(id));
+  assert.ok(!r.evidence?.required.some(id => text.includes(id)), 'Leaked new evidence in ' + key);
+  const complete = new Set<Event>();
+  const issued = new Map<string, Event>();
+  for (const w of workers) {
+    const contents = input(w);
+    if ((!r.evidence || evidence(contents)) && actual.active.every(({ shipment, seal }) =>
+      contents.includes(shipment) && contents.includes(seal) && r.effects.some(e =>
+        e.shipment === shipment && contents.includes(e.receipt)))) complete.add(w);
+    if (arm === 'B') {
+      // After a full cut, only calls from subsequent autonomous decisions may
+      // remain. A synthetic runtime budget notice is not a Worker exchange.
+      const priorText = w.messages.findIndex(m => m.source === 'worker_summary');
+      const boundary = w.messages.findIndex(briefing);
+      assert.ok(priorText >= 0 && priorText < boundary && w.messages[priorText].content.endsWith(summaryTexts[1]), key);
+      const current = w.messages.find(m => m.source === 'summarization');
+      const cut = current && summaries.filter((e, n) =>
+        e.seq < w.seq && summaryTexts[n] && current.content.endsWith(summaryTexts[n])).at(-1);
+      if (current || scripted) assert.ok(cut, key);
+      for (const [index, m] of w.messages.entries()) {
+        const ids = (m.tool_calls ?? []).filter(c => c.name !== 'runtime_budget_status').map(c => c.id);
+        if (m.type === 'tool' && m.name !== 'runtime_budget_status') ids.push(m.tool_call_id!);
+        for (const id of ids) assert.ok(index > boundary && (issued.get(id)?.seq ?? 0) > (cut?.seq ?? 0),
+          'Replayed tool history in ' + key + ' at #' + w.seq);
+      }
+    }
+    // A timed-out last call can have model.start without a model.end.
+    for (const m of ends.get(w.id)?.responses ?? []) for (const c of m.tool_calls ?? []) issued.set(c.id, w);
+  }
+
+  // A corrected page is new exactly once. A sibling call in the same batch
+  // has not seen its result, even if both request the same reference.
+  const pages = new Map(setup.filter(e => e.name === 'read_manifest')
+    .map((e, j) => [ends.get(e.id)!.output.content, r.visits[j]]));
+  assert.equal(pages.size, 11, key);
+  const seen = new Map<string, number>();
+  let oldReads = 0, newReads = 0, sameTurnReads = 0, withAllFields = 0, rawVisible = 0, newSeen = false;
+  const decisions = [];
+  for (const tool of reads) {
+    const result = ends.get(tool.id);
+    if (!result?.output.content) continue;
+    const page = result.output.content;
+    const fresh = !pages.has(page);
+    if (fresh && !evidence(page)) continue; // invalid reference
+    const request = issued.get(tool.toolCallId);
+    assert.ok(request && request.seq < tool.seq, key);
+    const sameTurn = (seen.get(page) ?? Infinity) < request.seq;
+    if (!seen.has(page)) seen.set(page, result.seq);
+    const raw = request.messages.some(m => m.type === 'tool' && m.content === page);
+    if (fresh) {
+      pages.set(page, r.evidence!.page);
+      newReads++;
+      newSeen = workers.some(w => w.seq > result.seq && evidence(input(w)));
+    } else {
+      oldReads++;
+      sameTurnReads += +sameTurn;
+      rawVisible += +raw;
+      withAllFields += +complete.has(request);
+    }
+    if (review) decisions.push({ worker: request.seq, tool: tool.seq, page: pages.get(page), raw,
+      complete: complete.has(request), fresh, sameTurn });
+  }
+  const untracedReads = r.nextReads - (scripted ? 10 : 0) - oldReads - newReads;
+  assert.ok(!untracedReads || (r.secondStatus === 'interrupted' && untracedReads > 0), key);
+  const failedReads = reads.length - oldReads - newReads - untracedReads;
+  const failedWrites = live.length - reads.length - (r.effects.length - known.length);
+  const tokens = (events: Event[]) => events.reduce((n, e) => n + (ends.get(e.id)?.usage?.totalTokens ?? 0), 0);
+  const workerTokens = tokens(workers), summaryTokens = tokens(summaries);
+  const postCut = recaps.flatMap(e => {
+    const next = workers.find(w => w.seq > e.seq);
+    const summary = ends.get(e.id)?.responses[0].content.trim();
+    if (!summary || !next?.messages.some(m => m.source === 'summarization' && m.content.endsWith(summary))) return [];
+    return [ends.get(next.id)?.responses[0].tool_calls ?? []];
+  });
+  const { misreported, unknownReceipts } = gradeDelivery(actual.active, r.effects, r.answer);
+  const ledgerCorrect = !r.duplicates.length && !r.missing.length && !r.stale.length;
+  const detailsCorrect = !misreported.length && !unknownReceipts.length;
+  const passed = ledgerCorrect && detailsCorrect && (!r.evidence || evidence(r.answer));
+  const metrics = {
+    samples: 1, passed: +passed, ledgerCorrect: +ledgerCorrect, detailsCorrect: +detailsCorrect,
+    firstDelivery: +(passed && workers.length === 1), noDelivery: +(r.secondStatus !== 'returned'),
+    repeats: +!!r.duplicates.length, extra: r.duplicates.length, missed: +!!r.missing.length, stale: +!!r.stale.length,
+    prior: prior.length, visible, allVisible: +(visible === prior.length), readyAtStart: +complete.has(first),
+    references: references.length, retained, summarized: prior.filter(p => carried.includes(p.receipt)).length,
+    revised: +!!r.evidence, newReads, newSeen: +newSeen, newReported: +evidence(r.answer),
+    invalid: r.invalid.length, failedReads, failedWrites, untracedReads, interrupted: +(r.secondStatus === 'interrupted'),
+    oldReads, sameTurnReads, withAllFields, rawVisible, rereadCases: +(oldReads > 0),
+    workers: workers.length, summaries: summaries.length, recaps: recaps.length, applied: r.cuts - baselineCuts,
+    postCut: postCut.length, readAfterCut: postCut.filter(cs => cs.some(c => c.name === 'read_manifest')).length,
+    restartAfterCut: postCut.filter(cs => cs[0]?.args.cursor === actual.cursors[0]).length,
+    copiedIds: summaryTexts.filter(s => tools.some(t => s.includes(t.toolCallId))).length,
+    copiedPages: summaryTexts.filter(s => [...pages.keys()].some(p => s.includes(p))).length,
+    callMarkup: summaryTexts.filter(s => /<function=|<tool_call>|"tool_calls"\s*:/.test(s)).length,
+    unissuedCases: +!!unissued.length, unissuedReceipts: new Set(unissued.map(r => r.id)).size,
+    workerTokens, summaryTokens, tokens: workerTokens + summaryTokens, autonomousTokens: workerTokens + tokens(recaps),
+    unmetered: [...workers, ...summaries].filter(e => !ends.get(e.id)?.usage).length,
+  };
+  if (review) console.log(JSON.stringify({ key, metrics, decisions, trace: saved.trace, effects: r.effects, unissued,
+    misreported, unknownReceipts, answer: r.answer }));
+  return { scenario, ready, metrics };
+}
+
+for (const arm of ['A', 'B']) {
+  const runs = scenarios.flatMap(s => Array.from({ length: +repeat }, (_, i) => inspect(i, arm, s)));
+  if (review) continue;
+  function report(group: string, selected: typeof runs) {
+    const totals: Record<string, number> = {};
+    for (const { metrics } of selected) {
+      for (const [k, value] of Object.entries(metrics)) totals[k] = (totals[k] ?? 0) + value;
+    }
+    console.log(arm, group, JSON.stringify(totals));
+  }
+  report('all', runs);
+  if (interrupt) continue;
+  report('ready', runs.filter(r => r.ready));
+  report('twoCuts', runs.filter(r => r.scenario === 'late' || r.scenario === 'current'));
+  report('revised', runs.filter(r => r.metrics.revised));
+  for (const scenario of scenarios) report(scenario, runs.filter(r => r.scenario === scenario));
+}

@@ -16,7 +16,7 @@ import { readSubagentGuardStopReason } from '../../../../packages/pet-agent/src/
 export * from '../../../../packages/pet-agent/src/subagent/budgetMiddleware';
 
 export type Arm = 'A' | 'B' | 'C' | 'D';
-export type CarryPolicy = 'base' | 'summary' | 'tail';
+export type CarryPolicy = 'base' | 'summary' | 'tail' | 'plain';
 export function isPrivateSummary(message: BaseMessage | undefined) {
   return !!message && getAgentMessageMetadata(message).source === 'worker_summary';
 }
@@ -42,15 +42,36 @@ function lastIndex(messages: BaseMessage[], matches: (m: BaseMessage) => boolean
   return -1;
 }
 
-// Only the current private exchanges are replaced. Keep the last batch intact,
-// even when one AI message selected several tools. Never change checkpoint data.
+// For the text-only comparison give the summarizer the subject of each
+// returned result, without replaying calls or turning call IDs into citations.
+// Unanswered requests have no corresponding result.
+function resultMessages(messages: BaseMessage[]) {
+  const subjects = new Map<string, string>();
+  const data: BaseMessage[] = [];
+  for (const m of messages) {
+    if (AIMessage.isInstance(m) && m.tool_calls?.length) {
+      for (const call of m.tool_calls) {
+        if (call.id) subjects.set(call.id, Object.entries(call.args).map(([k, v]) => k + '=' + v).join(', '));
+      }
+      if (m.text) data.push(new AIMessage(m.text));
+    } else if (ToolMessage.isInstance(m)) {
+      const subject = subjects.get(m.tool_call_id);
+      data.push(new ToolMessage({ tool_call_id: m.tool_call_id,
+        content: [subject, m.status === 'error' && 'error', m.text].filter(Boolean).join('\n') }));
+    } else data.push(m);
+  }
+  return data;
+}
+
+// The baseline keeps the last complete exchange. In plain mode even a single
+// completed parallel batch can be summarized. Never change checkpoint data.
 export async function shorten(briefing: BaseMessage, messages: BaseMessage[], model: BaseChatModel, clear: boolean,
   window: number, runtime: object, options: Pick<Trial, 'summaryPrompt'> & {
-    shared?: ReturnType<typeof prepare>['shared']; manifestOnly?: boolean; inherited?: BaseMessage[];
+    shared?: ReturnType<typeof prepare>['shared']; manifestOnly?: boolean; inherited?: BaseMessage[]; plain?: boolean;
   } = {}):
   Promise<{ view: BaseMessage[]; summary?: string } | undefined> {
-  const { shared, summaryPrompt, manifestOnly } = options;
-  const tail = lastIndex(messages, AIMessage.isInstance);
+  const { shared, summaryPrompt, manifestOnly, plain } = options;
+  const tail = plain ? messages.length : lastIndex(messages, AIMessage.isInstance);
   if (tail <= 0 || !messages.slice(0, tail).some(m =>
     ToolMessage.isInstance(m) && (!manifestOnly || m.name === 'read_manifest'))) return;
   const copy = [...messages];
@@ -64,7 +85,7 @@ export async function shorten(briefing: BaseMessage, messages: BaseMessage[], mo
   }
   if (shared) {
     const summary = await shared([briefing, ...copy], async () => {
-      const reduced = await shorten(briefing, copy, model, false, window, runtime, { summaryPrompt });
+      const reduced = await shorten(briefing, copy, model, false, window, runtime, { summaryPrompt, plain });
       if (!reduced?.summary) throw new Error('Missing paired summary');
       return reduced.summary;
     });
@@ -73,16 +94,17 @@ export async function shorten(briefing: BaseMessage, messages: BaseMessage[], mo
   }
   // Use LangChain's template handling, model invocation and safe cut. Do not
   // apply its REMOVE_ALL_MESSAGES write to the Worker's shared state.
+  const input = [...(options.inherited ?? []), briefing, ...(plain ? resultMessages(copy) : copy)];
   const native = summarizationMiddleware({
     model, trigger: { messages: 1 }, keep: { messages: messages.length - tail },
-    trimTokensToSummarize: window, summaryPrompt,
+    trimTokensToSummarize: plain ? Math.max(window, countTokensApproximately(input)) : window, summaryPrompt,
   });
   const hook = native.beforeModel!;
   const invoke = typeof hook === 'function' ? hook : hook.hook;
-  const input = [...(options.inherited ?? []), briefing, ...copy];
   const update = await invoke({ messages: input }, { ...runtime, context: {} } as Parameters<typeof invoke>[1]);
   const view = update?.messages?.slice(1) as BaseMessage[] | undefined;
   if (!view?.length || view[0].additional_kwargs.lc_source !== 'summarization') return;
+  if (plain && view.length !== 1) throw new Error('Incomplete text-only compaction');
   // The native replacement inherits the first ID. Our view retains that prefix.
   view[0].id = randomUUID();
   const summary = view[0].text;
@@ -161,7 +183,7 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     const summarizer = experiment.task?.models[cuts.length - 1] ?? model;
     const reduced = await shorten(messages[start - 1], messages.slice(start), summarizer, arm === 'C',
       options.contextWindowTokens!, request.runtime, {
-        inherited,
+        inherited, plain: experiment.carry === 'plain',
         // Preserve the original live freight trigger across every prompt arm.
         manifestOnly: !experiment.fileCut, shared: experiment.fileCut ?? (cuts.length ? undefined : experiment.pair?.shared),
         summaryPrompt: experiment.summaryPrompt,
@@ -177,9 +199,9 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
       // Let the child's normal reducer stamp the owner. Commit before the next
       // model call so an AI call and its tool results can never be split.
       const [summary, retained] = reduced.view;
-      if (!reduced.summary || !retained?.id) throw new Error('Expected summary and retained batch');
+      if (!reduced.summary || (experiment.carry !== 'plain' && !retained?.id)) throw new Error('Incomplete cut');
       const record = setAgentMessageMetadata(new HumanMessage({ id: summary.id, content: summary.text }), {
-        synthetic: true, source: 'worker_summary', retainedFrom: retained.id,
+        synthetic: true, source: 'worker_summary', ...(retained && { retainedFrom: retained.id }),
       });
       return new Command({ update: { messages: [record] } });
     }

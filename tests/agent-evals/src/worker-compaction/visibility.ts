@@ -22,6 +22,7 @@ import { summaryPrompts } from './prompts';
 const dispositions = ['full', 'status', 'stopped'] as const;
 const windows = [24000, 8100];
 export type ProgressProbe = {
+  abortAfterWrite?: boolean;
   task?: { arm: TaskArm; recaps: Recap[] };
   arm: Arm | 'E' | 'F'; twoCuts?: boolean; askAttribution?: boolean;
   evidenceArm?: Trial['evidenceArm']; revision?: EvidenceRevision; lastPage?: 6 | 11;
@@ -45,6 +46,8 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
     signal: AbortSignal.timeout(240_000) };
   const pair = prepare(task, model, snapshot);
   const writes = continuation?.writes ?? 'all';
+  const abort = continuation?.progress?.abortAfterWrite ? new AbortController() : undefined;
+  if (abort) assert.ok(writes === 'late' && disposition === 'stopped');
   const register = ({ shipment }: { shipment: string }) => call('register_shipment', { shipment });
   const records = task.cursors.map(cursor => call('read_manifest', { cursor }));
   records.push(...task.active.slice(0, writes === 'all' ? 3 : 2).map(register));
@@ -65,7 +68,7 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
       [shipment, task.active.find(x => x.shipment === shipment)!.seal, receipt].join(' '));
     if (writes === 'late') pair.replies.push(register(task.active[2]));
     // Use the real hard guard after compaction for the absent delivery case.
-    pair.replies.push(disposition === 'stopped' ? reread(21000, continuation?.progress?.lastPage)
+    if (!abort) pair.replies.push(disposition === 'stopped' ? reread(21000, continuation?.progress?.lastPage)
       : new AIMessage(['三票均已登记。', ...(disposition === 'full' ? rows : [])].join('\n')));
     pair.replies.forEach((m, i) => {
       if (m.tool_calls?.length) m.tool_calls[0].id = 'after-cut-' + (writes === 'current' ? i + 1 : i);
@@ -77,10 +80,24 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
     arm: 'B', summaryPrompt: continuation?.summaryPrompt ?? summaryPrompts.D, carry: continuation?.policy,
     model, pair, workers: [], thresholds: 0,
     finalCalls: 0, tasks: [], stops: [], cuts: [],
-    onInput(id, messages) { if (id === experiment.workers[1]) input ??= messages; },
+    onInput(id, messages) {
+      if (abort && id === experiment.workers[0]) {
+        // LangGraph has committed the tool step. Stop before the next model
+        // can respond, without a handoff, a final summary or a Root receipt.
+        const last = messages.at(-1);
+        assert.ok(last && ToolMessage.isInstance(last) && last.tool_call_id === 'after-cut-0');
+        assert.ok(last.text.includes(task.score('').effects[2].receipt));
+        abort.abort();
+        abort.signal.throwIfAborted();
+      }
+      if (id === experiment.workers[1]) input ??= messages;
+    },
   };
-  const dispatch = (briefing: string) => (ids: Record<string, string>) =>
-    call('delegate_capability', { item: ids.general, briefing });
+  let item: string | undefined;
+  const dispatch = (briefing: string) => (ids: Record<string, string>) => {
+    item ??= ids.general;
+    return call('delegate_capability', { item: ids.general, briefing });
+  };
   const first = createOrchestratorGraph({
     checkpoint, subagentContextWindowTokens: 20000, subagentGenerationReserveTokens: 0,
     models: {
@@ -92,20 +109,28 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
   });
   const turn = (graph: typeof first, text: string) => trial.run(experiment, () => graph.invoke(
     buildOrchestratorRunInput([new HumanMessage(text)]),
-    { ...options, metadata: { evalTurn: graph === first ? 1 : 2 } }));
-  const start = await turn(first, task.objective);
-  const [prior] = readCapabilityExecutions(start.messages);
-  const publicId = readCapabilityExecutionPairs(start.messages)[0].resultMessage.id;
+    { ...options, signal: graph === first && abort ? AbortSignal.any([options.signal, abort.signal]) : options.signal,
+      metadata: { evalTurn: graph === first ? 1 : 2 } }));
+  const run = turn(first, task.objective);
+  const start = abort ? await assert.rejects(run, () => abort.signal.aborted) : await run;
+  const prior = start && readCapabilityExecutions(start.messages)[0];
+  const publicId = start ? readCapabilityExecutionPairs(start.messages)[0].resultMessage.id : undefined;
   const { effects, reads: priorReads } = task.score('');
   const initial = effects.slice();
   assert.equal(initial.length, writes === 'partial' || writes === 'current' ? 2 : 3);
-  assert.ok(initial.every(e => task.toolOwners.get(e.receipt) === prior.execution.delegationId));
+  assert.ok(initial.every(e => task.toolOwners.get(e.receipt) === experiment.workers[0]));
   assert.equal(experiment.cuts.length, 1);
-  assert.equal(prior.result.status, disposition === 'stopped' ? 'missing_deliverable' : 'returned');
-  if (disposition === 'stopped') assert.deepEqual(experiment.stops, ['subagent_context_limit_reached']);
+  if (abort) {
+    assert.deepEqual(experiment.stops, []);
+  } else {
+    assert.equal(prior?.execution.workItemId, item);
+    assert.equal(prior?.execution.delegationId, experiment.workers[0]);
+    assert.equal(prior?.result.status, disposition === 'stopped' ? 'missing_deliverable' : 'returned');
+    if (disposition === 'stopped') assert.deepEqual(experiment.stops, ['subagent_context_limit_reached']);
+  }
   const arm = continuation?.progress?.arm;
   if (arm) {
-    assert.ok(publicId && prior.result.status === 'missing_deliverable');
+    assert.ok(abort || (publicId && prior?.result.status === 'missing_deliverable'));
     experiment.neutralResultId = arm === 'A' || arm === 'C' ? undefined : publicId;
     const histories = { A: undefined, B: undefined, C: 'plain', D: 'plain', E: 'marked', F: 'both' } as const;
     experiment.includeInherited = histories[arm];
@@ -139,11 +164,13 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
     if (continuation && (options.signal.aborted || error instanceof Error && error.name === 'GraphRecursionError')) return null;
     throw error;
   });
-  assert.ok(input && publicId);
-  const last = next && readCapabilityExecutions(next.messages).at(-1)!;
+  assert.ok(input && (publicId || abort));
+  const executions = next && readCapabilityExecutions(next.messages);
+  if (abort && executions) assert.equal(executions.length, 1);
+  const last = executions?.at(-1);
   if (last) {
-    assert.equal(last.execution.workItemId, prior.execution.workItemId);
-    assert.notEqual(last.execution.delegationId, prior.execution.delegationId);
+    assert.equal(last.execution.workItemId, item);
+    assert.notEqual(last.execution.delegationId, experiment.workers[0]);
   }
   const answer = last?.result.delivery?.text ?? '';
   const summary = experiment.cuts[0].summary!;
@@ -154,13 +181,13 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
   const score = task.score(answer);
   const later = score.effects.slice(initial.length);
   if (last) assert.ok(later.every(e => task.toolOwners.get(e.receipt) === last.execution.delegationId));
-  const inputRefs = input.map(m => ({ type: m.type, name: m.name, public: m.id === publicId,
+  const inputRefs = input.map(m => ({ type: m.type, name: m.name, public: !!publicId && m.id === publicId,
     ids: m.text.match(/(?:AWB|SEAL|REC|ATT)-[A-Z0-9]+/g) ?? [] })).filter(m => m.ids.length);
   return { seed, disposition, window, digest: snapshot.digest, summary, inputRefs, taskInput: experiment.task?.input,
-    firstStatus: prior.result.status, secondStatus: last?.result.status ?? 'interrupted',
+    firstStatus: prior?.result.status ?? 'interrupted', secondStatus: last?.result.status ?? 'interrupted',
     initialWrites: initial.length, remaining: task.active.length - initial.length,
     inSummary: initial.filter(e => summary.includes(e.receipt)).length,
-    publicReceipts: visible(input.filter(m => m.id === publicId)),
+    publicReceipts: visible(input.filter(m => publicId && m.id === publicId)),
     toolReceipts: visible(input.filter(m => ToolMessage.isInstance(m) && m.name === 'register_shipment')),
     summaryCarried: input.some(m => m.text === summary), visible: visible(input),
     auditReads: score.reads - priorReads,

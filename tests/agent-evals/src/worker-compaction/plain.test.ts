@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { factPrompts } from './prompts';
+import { plainArms } from './plain-arms';
 
 const { Script, call } = await import('../queue-root-fixture');
 const { shorten } = await import('./budget');
@@ -10,6 +11,34 @@ const { probeCarry } = await import('./carry-replay');
 const { fixture } = await import('./fixture');
 const plain = (ms: BaseMessage[]) => !ms.some(m =>
   ToolMessage.isInstance(m) || (AIMessage.isInstance(m) && m.tool_calls?.length));
+
+test('conclusion variants share the same evidence and score a correct delivery with or without rechecking', async () => {
+  const seed = 'evidence-scope';
+  const task = fixture('multi', seed);
+  const lines = [];
+  for (const { shipment, seal } of task.active) {
+    await task.tools[1].invoke({ shipment });
+    lines.push([shipment, seal, task.score('').effects.at(-1)!.receipt].join(' '));
+  }
+  const answer = lines.join('\n');
+  const pairs = new Set<string>();
+  const reads = new Set<number>();
+  const arms = plainArms(true);
+  assert.equal(new Set(arms.map(a => a.prompt)).size, 3);
+  for (const [index, { template, policy }] of arms.entries()) {
+    const recheck = task.cursors.slice(0, index).map(cursor => call('read_manifest', { cursor }));
+    const model = new Script([new AIMessage(answer), new AIMessage(answer), ...recheck, new AIMessage(answer)]);
+    const run = await probeCarry(seed, 'done', policy, model, {}, 13000, template, { arm: 'F' });
+    const worker = model.inputs[2];
+    assert.ok(plain(worker) && worker.some(m => m.text.includes(answer)));
+    assert.ok(run.passed);
+    assert.equal(run.nextWrites, 0);
+    pairs.add(JSON.stringify([run.digest, worker.map(m => [m.type, m.text])]));
+    reads.add(run.nextReads);
+  }
+  assert.equal(pairs.size, 1);
+  assert.equal(reads.size, arms.length);
+});
 
 test('the last parallel batch is summarized including its results, never presented as calls or call IDs', async () => {
   const subject = new HumanMessage('earlier-state');

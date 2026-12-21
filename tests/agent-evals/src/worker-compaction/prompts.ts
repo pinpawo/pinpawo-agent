@@ -25,5 +25,14 @@ export const factPrompts = { original: summaryPrompts.D, direct: results('') };
 export type FactArm = keyof typeof factPrompts;
 export const factArms = Object.keys(factPrompts) as FactArm[];
 
-export const verifiedPrompt = results('',
-  'For checks already made, preserve the scope covered, the conclusions and the evidence for them. Keep gaps and corrections distinct from confirmed findings.');
+const verified = 'For checks already made, preserve the scope covered, the conclusions and the evidence for them. Keep gaps and corrections distinct from confirmed findings.';
+export const verifiedPrompt = results('', verified);
+
+// Same text-only history in each arm. The extra instruction addresses the
+// scope of evidence across cuts, without directing the Worker's next action.
+export const conclusionPrompts = {
+  B: factPrompts.direct,
+  C: verifiedPrompt,
+  D: results('', verified,
+    'For each part of the task, carry forward what prior evidence still establishes. Distinguish an unfinished recheck from a gap in the underlying work.'),
+};

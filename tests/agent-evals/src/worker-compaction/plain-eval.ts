@@ -5,22 +5,22 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { evidenceCases } from './evidence-prompts';
-import { factPrompts } from './prompts';
+import { plainArms } from './plain-arms';
 
 const { probeCarry } = await import('./carry-replay');
 const { traceSample } = await import('./trace');
 const { createDecisionEvalModel } = await import('../scripts/decision-eval-model');
-const { positionals: [tag, repeat = '6'], values: { interrupt } } = parseArgs({
-  allowPositionals: true, options: { interrupt: { type: 'boolean' } },
+const { positionals: [tag, repeat = '6'], values: { interrupt, conclusions } } = parseArgs({
+  allowPositionals: true, options: { interrupt: { type: 'boolean' }, conclusions: { type: 'boolean' } },
 });
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 const concurrency = Number(process.env.EVAL_CONCURRENCY ?? 8);
 assert.ok(Number.isInteger(concurrency) && concurrency >= 1 && concurrency <= 10);
 assert.ok(Number.isInteger(+repeat) && +repeat > 0);
-const dir = join('.eval-results', 'worker-plain-' + tag);
+const dir = join('.eval-results', (conclusions ? 'worker-conclusions-' : 'worker-plain-') + tag);
 mkdirSync(dir, { recursive: true, mode: 0o700 });
 const { model, metadata } = createDecisionEvalModel({ profileId: 'deepseek-v4-flash-wasu', role: 'subject' });
-const prompt = createHash('sha256').update(factPrompts.direct).digest('hex');
+const arms = plainArms(conclusions);
 const jobs: (() => Promise<void>)[] = [];
 const cases = interrupt ? ['interrupted'] as const : evidenceCases;
 
@@ -32,8 +32,8 @@ for (let i = 0; i < +repeat; i++) {
     const twoCuts = scenario === 'current' || scenario === 'late';
     const history = scenario === 'interrupted' ? 'late' : scenario === 'done' || twoCuts ? scenario : 'partial';
     let digest: string | undefined;
-    for (const arm of (i + offset) % 2 ? ['B', 'A'] : ['A', 'B']) {
-      const policy = arm === 'A' ? 'tail' : 'plain';
+    for (let j = 0; j < arms.length; j++) {
+      const { arm, policy, prompt, template } = arms[(i + offset + j) % arms.length];
       const key = [i, arm, scenario].join('-');
       const file = join(dir, key + '.json');
       const config = createHash('sha256').update(JSON.stringify([key, prompt, policy, history, twoCuts])).digest('hex');
@@ -45,7 +45,7 @@ for (let i = 0; i < +repeat; i++) {
           assert.equal(saved.result.digest, digest);
           return;
         }
-        const execute = () => probeCarry('carry-' + i, history, policy, model, {}, 13000, factPrompts.direct,
+        const execute = () => probeCarry('carry-' + i, history, policy, model, {}, 13000, template,
           { arm: 'F', twoCuts, askAttribution: twoCuts, revision, abortAfterWrite: scenario === 'interrupted' });
         const { result, trace } = await traceSample(dir, key, execute);
         assert.ok(trace && result.digest);

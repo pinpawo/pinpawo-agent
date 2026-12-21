@@ -4,12 +4,13 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { plainOptions } from './plain-arms';
+import { briefCase, handoffPrompt } from './brief';
 
 const { replaySetup } = await import('./continuity');
 const { probeCarry } = await import('./carry-replay');
 const { traceSample } = await import('./trace');
 const { createDecisionEvalModel } = await import('../scripts/decision-eval-model');
-const { repeat, dir, arms, cases, paired, stress, baseline } = plainOptions();
+const { repeat, dir, arms, cases, paired, stress, baseline, brief: withBrief } = plainOptions();
 const concurrency = Number(process.env.EVAL_CONCURRENCY ?? 8);
 assert.ok(Number.isInteger(concurrency) && concurrency >= 1 && concurrency <= 10);
 mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -21,13 +22,14 @@ const groups = paired ? [...new Set(arms.map(a => a.prompt))].map(p => arms.filt
   : arms.map(a => [a]);
 for (let i = 0; i < repeat; i++) {
   for (const [offset, scenario] of cases.entries()) {
+    const { base, twoCuts: prepared } = briefCase('', scenario);
     const askSources = scenario === 'known' || scenario === 'mixed';
     const revision = scenario === 'mixed' ? 'implicit' :
-      scenario === 'gap' || scenario === 'correction' || scenario === 'implicit' ? scenario : undefined;
+      base === 'gap' || base === 'correction' || base === 'implicit' ? base : undefined;
     const proofPage = scenario === 'mixed' && i % 2 ? 11 : 6;
-    const twoCuts = stress || scenario === 'current' || scenario === 'late';
+    const twoCuts = withBrief ? prepared : stress || scenario === 'current' || scenario === 'late';
     const history = askSources ? 'done' : scenario === 'interrupted' ? 'late' :
-      scenario === 'done' || scenario === 'current' || scenario === 'late' ? scenario : 'partial';
+      base === 'done' || base === 'current' || base === 'late' ? base : 'partial';
     let digest: string | undefined;
     for (let j = 0; j < groups.length; j++) {
       const group = [...groups[(i + offset + j) % groups.length]];
@@ -36,6 +38,7 @@ for (let i = 0; i < repeat; i++) {
         let source: { key: string; trace: string } | undefined;
         for (const { arm, policy, prompt, template, context } of group) {
           const key = [i, arm, scenario].join('-');
+          const brief = withBrief ? briefCase(arm, scenario).brief : undefined;
           const file = join(dir, key + '.json');
           // The follow-up control branches from this arm's "done" history before
           // any autonomous decision, changing only the request and unseen proof.
@@ -46,7 +49,7 @@ for (let i = 0; i < repeat; i++) {
             source = { key: prior, trace: saved.trace };
           }
           const spec = [key, prompt, policy, history, twoCuts, ...(paired ? [context, source?.trace] : []),
-            ...(askSources ? [proofPage] : [])];
+            ...(askSources ? [proofPage] : []), ...(brief ? [brief, handoffPrompt] : [])];
           const config = createHash('sha256').update(JSON.stringify(spec)).digest('hex');
           if (existsSync(file)) {
             const saved = JSON.parse(readFileSync(file, 'utf8'));
@@ -59,7 +62,7 @@ for (let i = 0; i < repeat; i++) {
           const setupSummary = source && replaySetup(join(baseline ?? dir, source.trace), source.key, twoCuts ? 4 : 2);
           // All variants use the same earlier F boundary markers in both model views.
           const execute = () => probeCarry('carry-' + i, history, policy, model, {}, 13000, template,
-            { arm: 'F', twoCuts, askAttribution: scenario === 'current' || scenario === 'late',
+            { arm: 'F', twoCuts, brief, askAttribution: base === 'current' || scenario === 'late',
               revision, askSources, proofPage, taskContext: context, setupSummary,
               abortAfterWrite: scenario === 'interrupted' });
           const { result, trace } = await traceSample(dir, key, execute, undefined, source?.key);
@@ -67,7 +70,7 @@ for (let i = 0; i < repeat; i++) {
           assert.ok(trace && result.digest);
           digest ??= result.digest;
           assert.equal(result.digest, digest);
-          const sample = { i, arm, scenario, trace, reusedFrom: source?.key, result: { ...result, scenario },
+          const sample = { i, arm, scenario, brief, trace, reusedFrom: source?.key, result: { ...result, scenario },
             config, prompt, model: metadata.model, profile: metadata.fingerprint };
           writeFileSync(file, JSON.stringify(sample), { flag: 'wx', mode: 0o600 });
           source = { key, trace };

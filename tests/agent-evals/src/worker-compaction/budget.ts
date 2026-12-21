@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { annotateSummaries, briefSystem, evidenceArms, type EvidenceArm } from './evidence-prompts';
+import { handoffMessage, handoffPrompt, type Brief } from './brief';
 import type { taskView } from './task-view';
 import type { prepare } from './paired';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
@@ -22,6 +23,7 @@ export function isPrivateSummary(message: BaseMessage | undefined) {
 }
 export type Cut = { id: string; iteration: number; before: number; after: number; summary?: string };
 export type Trial = {
+  brief?: Brief;
   arm: Arm; model: BaseChatModel; cuts: Cut[]; workers: string[]; thresholds: number; finalCalls: number;
   stops: string[]; tasks: string[];
   pair?: ReturnType<typeof prepare>;
@@ -70,6 +72,7 @@ function resultMessages(messages: BaseMessage[]) {
 export async function shorten(briefing: BaseMessage, messages: BaseMessage[], model: BaseChatModel, clear: boolean,
   window: number, runtime: object, options: Pick<Trial, 'summaryPrompt'> & {
     shared?: ReturnType<typeof prepare>['shared']; manifestOnly?: boolean; inherited?: BaseMessage[]; plain?: boolean;
+    foldNote?: string;
   } = {}):
   Promise<{ view: BaseMessage[]; summary?: string } | undefined> {
   const { shared, summaryPrompt, manifestOnly, plain } = options;
@@ -87,7 +90,8 @@ export async function shorten(briefing: BaseMessage, messages: BaseMessage[], mo
   }
   if (shared) {
     const summary = await shared([briefing, ...copy], async () => {
-      const reduced = await shorten(briefing, copy, model, false, window, runtime, { summaryPrompt, plain });
+      const reduced = await shorten(briefing, copy, model, false, window, runtime,
+        { summaryPrompt, plain, foldNote: options.foldNote });
       if (!reduced?.summary) throw new Error('Missing paired summary');
       return reduced.summary;
     });
@@ -97,6 +101,7 @@ export async function shorten(briefing: BaseMessage, messages: BaseMessage[], mo
   // Use LangChain's template handling, model invocation and safe cut. Do not
   // apply its REMOVE_ALL_MESSAGES write to the Worker's shared state.
   const input = [...(options.inherited ?? []), briefing, ...(plain ? resultMessages(copy) : copy)];
+  if (options.foldNote) input.push(handoffMessage(options.foldNote));
   const native = summarizationMiddleware({
     model, trigger: { messages: 1 }, keep: { messages: messages.length - tail },
     trimTokensToSummarize: plain ? Math.max(window, countTokensApproximately(input)) : window, summaryPrompt,
@@ -119,7 +124,7 @@ export async function shorten(briefing: BaseMessage, messages: BaseMessage[], mo
 export function createSubagentBudgetMiddleware(options: Parameters<typeof production>[0]) {
   const experiment = trial.getStore();
   if (!experiment) return production(options);
-  const { arm, workers, cuts, model } = experiment;
+  const { arm, workers, cuts, model, brief } = experiment;
   const id = options.invocationId;
   const index = workers.push(id) - 1;
   // Only input estimation should ignore measurements from a larger, retired
@@ -137,6 +142,7 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
   }
   const wrap = budget.handoff.wrapModelCall!;
   let projection: { view: BaseMessage[]; length: number } | undefined;
+  let latest: string | undefined;
   budget.handoff.wrapModelCall = async (request, handler) => {
     for (const input of options.inputMessageIds) anchors.add(input);
     const raw = request.messages;
@@ -153,13 +159,19 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     }
     const factors = experiment.evidenceArm && evidenceArms[experiment.evidenceArm];
     if (factors?.brief) request = { ...request, systemMessage: briefSystem(request.systemMessage) };
-    const marked = (view: BaseMessage[]) => {
+    const marked = (view: BaseMessage[], active = latest) => {
+      // The attached note is never an input to C's history summarizer. Show
+      // only the latest note, in chronological order relative to newer results.
+      if (active) view = [...view.slice(0, start + 1), handoffMessage(active), ...view.slice(start + 1)];
       if (mode !== 'both' || prior < 0) return view;
+      const old = !active && brief?.arm === 'C' && messages[prior].additional_kwargs.evalHandoff;
+      const section = typeof old === 'string' && old
+        ? [inherited[0], handoffMessage(old, true), ...inherited.slice(1)] : inherited;
       const note = experiment.taskContext ? [new HumanMessage(experiment.taskContext)] : [];
-      return [...view.slice(0, prior), ...inherited, ...note, ...view.slice(start - 1)];
+      return [...view.slice(0, prior), ...section, ...note, ...view.slice(start - 1)];
     };
-    const workerView = (view: BaseMessage[]) => {
-      const history = marked(view);
+    const workerView = (view: BaseMessage[], active = latest) => {
+      const history = marked(view, active);
       if (experiment.task) return experiment.task.render(history);
       return factors?.note ? annotateSummaries(history, isPrivateSummary) : history;
     };
@@ -186,17 +198,34 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     experiment.thresholds++;
     if (arm === 'A' || !start) return step;
     const summarizer = experiment.task?.models[cuts.length - 1] ?? experiment.setupSummary ?? model;
-    const reduced = await shorten(messages[start - 1], messages.slice(start), summarizer, arm === 'C',
+    const segment = messages.slice(start);
+    let note: string | undefined;
+    if (brief && brief.arm !== 'A' && segment.some(m => ToolMessage.isInstance(m) && m.name === 'read_manifest')) {
+      const writer = model.bindTools?.(request.tools, { tool_choice: 'none' }) ?? model;
+      const response = await writer.invoke([request.systemMessage, ...workerView(messages), new HumanMessage(handoffPrompt)],
+        { metadata: { evalWorkerHandoff: true }, signal: request.runtime.signal });
+      note = response.text.trim();
+    }
+    const reduced = await shorten(messages[start - 1], segment, summarizer, arm === 'C',
       options.contextWindowTokens!, request.runtime, {
-        inherited, plain: experiment.carry === 'plain',
+        inherited, plain: experiment.carry === 'plain', foldNote: brief?.arm === 'B' ? note : undefined,
         // Preserve the original live freight trigger across every prompt arm.
         manifestOnly: !experiment.fileCut, shared: experiment.fileCut ?? (cuts.length ? undefined : experiment.pair?.shared),
         summaryPrompt: experiment.summaryPrompt,
       });
     if (!reduced) return step;
+    // The second summary folds post-cut results into the previous delegation
+    // in carry.ts. Only the live budget cuts have a Worker to write a note.
+    const ordinal = cuts.length + 1 + (index === 0 ? 0 : 1);
+    if (brief?.fault === ordinal) {
+      reduced.summary = brief.replacement!;
+      reduced.view[0].content = reduced.summary;
+    }
+    const independent = brief?.arm === 'C' ? note : undefined;
     const view = [...messages.slice(0, start), ...reduced.view];
-    const before = measured(workerView(messages)), after = measured(workerView(view));
+    const before = measured(workerView(messages)), after = measured(workerView(view, independent));
     if (after >= before) return step;
+    latest = independent;
     projection = { view, length: raw.length };
     for (const m of raw) if (AIMessage.isInstance(m) && m.id) anchors.add(m.id);
     cuts.push({ id, iteration: JSON.parse(notice.text).iteration, before, after, summary: reduced.summary });
@@ -205,7 +234,8 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
       // model call so an AI call and its tool results can never be split.
       const [summary, retained] = reduced.view;
       if (!reduced.summary || (experiment.carry !== 'plain' && !retained?.id)) throw new Error('Incomplete cut');
-      const record = setAgentMessageMetadata(new HumanMessage({ id: summary.id, content: summary.text }), {
+      const record = setAgentMessageMetadata(new HumanMessage({ id: summary.id, content: summary.text,
+        additional_kwargs: latest ? { evalHandoff: latest } : {} }), {
         synthetic: true, source: 'worker_summary', ...(retained && { retainedFrom: retained.id }),
       });
       return new Command({ update: { messages: [record] } });

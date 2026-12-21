@@ -24,7 +24,7 @@ type Emit = (event: string, fields: Record<string, unknown>) => void;
 function localCallback(emit: Emit) {
   const callback = BaseCallbackHandler.fromMethods({
     handleChatModelStart(_llm, [messages], id, parent, _extra, _tags, meta) {
-      const role = meta?.lc_source === 'summarization' ? 'summary'
+      const role = meta?.evalWorkerHandoff ? 'handoff' : meta?.lc_source === 'summarization' ? 'summary'
         : messages.some(isDelegationBriefingMessage) ? 'worker' : 'root';
       emit('model.start', { id, parent, turn: meta?.evalTurn, role, messages: messages.map(message) });
     },

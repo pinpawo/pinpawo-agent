@@ -52,7 +52,8 @@ async function refreshSummary(messages: BaseMessage[], scope: DelegationMessageS
   const merged = await shorten(prior, delta, experiment.setupSummary ?? experiment.model, false, 0, runtime,
     { plain: true, summaryPrompt: experiment.summaryPrompt });
   if (!merged?.summary) throw new Error('Uncovered results after interruption');
-  return [new HumanMessage({ id: prior.id, content: merged.summary, additional_kwargs: prior.additional_kwargs })];
+  const content = experiment.brief?.fault === 2 ? experiment.brief.replacement! : merged.summary;
+  return [new HumanMessage({ id: prior.id, content, additional_kwargs: prior.additional_kwargs })];
 }
 
 export function createDelegationContinuation(...args: Parameters<typeof native>) {

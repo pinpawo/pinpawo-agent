@@ -22,6 +22,7 @@ import { summaryPrompts } from './prompts';
 const dispositions = ['full', 'status', 'stopped'] as const;
 const windows = [24000, 8100];
 export type ProgressProbe = {
+  brief?: Trial['brief'];
   askSources?: boolean;
   proofPage?: 6 | 11;
   taskContext?: string;
@@ -81,6 +82,7 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
   };
   let input: BaseMessage[] | undefined;
   const experiment: Trial = {
+    brief: continuation?.progress?.brief,
     taskContext: continuation?.progress?.taskContext, setupSummary: continuation?.progress?.setupSummary,
     arm: 'B', summaryPrompt: continuation?.summaryPrompt ?? summaryPrompts.D, carry: continuation?.policy,
     model, pair, workers: [], thresholds: 0,
@@ -183,10 +185,13 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
     if (continuation && (options.signal.aborted || error instanceof Error && error.name === 'GraphRecursionError')) return null;
     throw error;
   });
-  assert.ok(input && (publicId || abort));
   const executions = next && readCapabilityExecutions(next.messages);
   if (abort && executions) assert.equal(executions.length, 1);
   const last = executions?.at(-1);
+  // An oversized summary can stop the second delegation during setup.
+  // Count this real missing delivery instead of dropping the sample.
+  if (!input && experiment.brief && last?.result.status === 'missing_deliverable') input = [];
+  assert.ok(input && (publicId || abort));
   if (last) {
     assert.equal(last.execution.workItemId, item);
     assert.notEqual(last.execution.delegationId, experiment.workers[0]);

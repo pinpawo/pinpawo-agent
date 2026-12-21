@@ -7,6 +7,7 @@ import {
 import { createDelegationContinuation as native } from '../../../../packages/pet-agent/src/subagent/continuation';
 import { isSubagentGuardStopMessage } from '../../../../packages/pet-agent/src/subagent/guardStop';
 import { readMessageToolCallIds } from '../../../../packages/pet-agent/src/utils/messages';
+import { xmlTextBlock } from '../../../../packages/pet-agent/src/prompts/xml';
 import { isPrivateSummary, trial, type CarryPolicy } from './budget';
 
 export { readSubagentMessages } from '../../../../packages/pet-agent/src/subagent/continuation';
@@ -37,11 +38,17 @@ export function compactHistory(inherited: BaseMessage[], scope: DelegationMessag
 
 export function createDelegationContinuation(...args: Parameters<typeof native>) {
   const continuation = native(...args);
-  const policy = trial.getStore()?.carry;
+  const { carry: policy, neutralResultId } = trial.getStore() ?? {};
   if (!policy || !continuation) return continuation;
   const [input, inputIds, fits] = args;
   const { scope, modelHistory, briefing } = input.continuation!;
   const wrap = continuation.modelInput.wrapModelCall!;
+  // Only change the Worker's rendering of this prior absence of delivery.
+  // Keep the Root receipt, tool status and history selection intact.
+  const history = neutralResultId ? modelHistory.map(m => m.id === neutralResultId && AIMessage.isInstance(m)
+    ? new AIMessage({ id: m.id, additional_kwargs: m.additional_kwargs,
+      content: xmlTextBlock('previous_execution', JSON.stringify({ delivery: null }), ' role="data"') })
+    : m) : modelHistory;
   let fallback: BaseMessage[] | undefined;
   continuation.modelInput.wrapModelCall = (request, handler) => {
     // Keep all arms' raw-history fit checks identical. Current summaries are
@@ -58,8 +65,8 @@ export function createDelegationContinuation(...args: Parameters<typeof native>)
           new Set(input.messages.flatMap(readMessageToolCallIds)),
         );
       }
-      if (!fallback.length) return handler(next);
-      return handler({ ...next, messages: [...modelHistory, ...fallback, ...next.messages.slice(modelHistory.length)] });
+      if (!fallback.length && !neutralResultId) return handler(next);
+      return handler({ ...next, messages: [...history, ...fallback, ...next.messages.slice(modelHistory.length)] });
     });
   };
   return continuation;

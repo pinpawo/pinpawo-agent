@@ -27,6 +27,8 @@ export type Trial = {
   fileCut?: ReturnType<typeof prepare>['shared'];
   summaryPrompt?: string;
   carry?: CarryPolicy;
+  neutralResultId?: string;
+  includeInherited?: boolean;
   onInput?: (id: string, messages: BaseMessage[]) => void;
 };
 export const trial = new AsyncLocalStorage<Trial>();
@@ -36,11 +38,11 @@ function lastIndex(messages: BaseMessage[], matches: (m: BaseMessage) => boolean
   return -1;
 }
 
-// Only the current private exchanges enter the edit. Keep the last batch intact,
+// Only the current private exchanges are replaced. Keep the last batch intact,
 // even when one AI message selected several tools. Never change checkpoint data.
 export async function shorten(briefing: BaseMessage, messages: BaseMessage[], model: BaseChatModel, clear: boolean,
   window: number, runtime: object, options: Pick<Trial, 'summaryPrompt'> & {
-    shared?: ReturnType<typeof prepare>['shared']; manifestOnly?: boolean;
+    shared?: ReturnType<typeof prepare>['shared']; manifestOnly?: boolean; inherited?: BaseMessage[];
   } = {}):
   Promise<{ view: BaseMessage[]; summary?: string } | undefined> {
   const { shared, summaryPrompt, manifestOnly } = options;
@@ -73,10 +75,11 @@ export async function shorten(briefing: BaseMessage, messages: BaseMessage[], mo
   });
   const hook = native.beforeModel!;
   const invoke = typeof hook === 'function' ? hook : hook.hook;
-  const update = await invoke({ messages: [briefing, ...copy] }, { ...runtime, context: {} } as Parameters<typeof invoke>[1]);
+  const input = [...(options.inherited ?? []), briefing, ...copy];
+  const update = await invoke({ messages: input }, { ...runtime, context: {} } as Parameters<typeof invoke>[1]);
   const view = update?.messages?.slice(1) as BaseMessage[] | undefined;
   if (!view?.length || view[0].additional_kwargs.lc_source !== 'summarization') return;
-  // The native replacement inherits the first ID. Our view retains the original briefing.
+  // The native replacement inherits the first ID. Our view retains that prefix.
   view[0].id = randomUUID();
   const summary = view[0].text;
   if (summary.includes('Error generating summary:') || summary.includes('Previous conversation was too long')) {
@@ -133,8 +136,12 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     if (arm === 'A') return step;
     const start = lastIndex(messages, isDelegationBriefingMessage) + 1;
     if (!start) return step;
+    // Give each recap the same inherited private context already selected for
+    // this Worker. Exclude Root history and leave the Worker prefix unchanged.
+    const prior = experiment.includeInherited ? lastIndex(messages.slice(0, start - 1), isPrivateSummary) : -1;
     const reduced = await shorten(messages[start - 1], messages.slice(start), model, arm === 'C',
       options.contextWindowTokens!, request.runtime, {
+        inherited: prior < 0 ? undefined : messages.slice(prior, start - 1),
         // Preserve the original live freight trigger across every prompt arm.
         manifestOnly: !experiment.fileCut, shared: experiment.fileCut ?? (cuts.length ? undefined : experiment.pair?.shared),
         summaryPrompt: experiment.summaryPrompt,

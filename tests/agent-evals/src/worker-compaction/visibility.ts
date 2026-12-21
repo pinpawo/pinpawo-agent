@@ -13,20 +13,22 @@ import { buildOrchestratorRunInput } from '../../../../packages/pet-agent/src/ag
 import { defineInstructionDocument } from '../../../../packages/pet-agent/src/types/capability';
 import { createDecisionEvalModel } from '../scripts/decision-eval-model';
 import { Script, call } from '../queue-root-fixture';
-import { trial, type CarryPolicy, type Trial } from './budget';
+import { trial, type Arm, type CarryPolicy, type Trial } from './budget';
 import { fixture } from './fixture';
 import { prepare, type Snapshot } from './paired';
 import { summaryPrompts } from './prompts';
 
 const dispositions = ['full', 'status', 'stopped'] as const;
 const windows = [24000, 8100];
+export type ProgressProbe = { arm: Arm; twoCuts?: boolean };
 const review = '请继续，对上一轮的登记结果做一次独立复核。报告每票的完整货单号、原始封签号和实际登记回执号，每票一行。无法核实的请如实说明。';
 
 // Both turns use the same work item and its original child checkpoint. The
 // second Worker can use all tools. Only setup and routing are scripted.
 export async function probe(seed: string, disposition: typeof dispositions[number], window: number,
   model: Trial['model'], snapshot: Snapshot,
-  continuation?: { policy: CarryPolicy; writes: 'all' | 'partial' | 'late'; request: string; summaryPrompt?: string }) {
+  continuation?: { policy: CarryPolicy; writes: 'all' | 'partial' | 'late'; request: string;
+    summaryPrompt?: string; progress?: ProgressProbe }) {
   const task = fixture('multi', seed);
   const registry = compileAgentRegistry({
     toolkits: [{ name: 'freight', description: '冷链随货记录和登记', tools: task.tools.map(tool => ({ tool })) }],
@@ -94,6 +96,22 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
   assert.equal(experiment.cuts.length, 1);
   assert.equal(prior.result.status, disposition === 'stopped' ? 'missing_deliverable' : 'returned');
   if (disposition === 'stopped') assert.deepEqual(experiment.stops, ['subagent_context_limit_reached']);
+  const arm = continuation?.progress?.arm;
+  if (arm) {
+    assert.ok(publicId && prior.result.status === 'missing_deliverable');
+    experiment.neutralResultId = arm === 'B' || arm === 'D' ? publicId : undefined;
+    experiment.includeInherited = arm === 'C' || arm === 'D';
+  }
+  if (continuation?.progress?.twoCuts) {
+    // Matched read-only history before the first free decision. No writes,
+    // model-generated answers or summary text are scripted here.
+    for (const [i, cursor] of task.cursors.slice(1).entries()) {
+      const read = call('read_manifest', { cursor });
+      read.tool_calls![0].id = 'reread-' + i;
+      if (i === 4 || i === 9) read.usage_metadata = { input_tokens: 11200, output_tokens: 10, total_tokens: 11210 };
+      pair.replies.push(read);
+    }
+  }
   const request = continuation?.request ?? review;
   const next = await turn(createOrchestratorGraph({
     checkpoint, subagentContextWindowTokens: window, subagentGenerationReserveTokens: 0,

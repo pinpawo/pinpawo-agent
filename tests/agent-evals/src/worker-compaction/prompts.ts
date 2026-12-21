@@ -30,9 +30,12 @@ export const verifiedPrompt = results('', verified);
 
 // Same text-only history in each arm. The extra instruction addresses the
 // scope of evidence across cuts, without directing the Worker's next action.
+const scope = 'For each part of the task, carry forward what prior evidence still establishes. Distinguish an unfinished recheck from a gap in the underlying work.';
 export const conclusionPrompts = {
   B: factPrompts.direct,
   C: verifiedPrompt,
-  D: results('', verified,
-    'For each part of the task, carry forward what prior evidence still establishes. Distinguish an unfinished recheck from a gap in the underlying work.'),
+  D: results('', verified, scope),
 };
+
+export const openQuestionsPrompt = results('', verified, scope,
+  'In light of the original task and the latest instructions, state what remains unresolved and why. Keep changes and missing evidence distinct from optional next steps.');

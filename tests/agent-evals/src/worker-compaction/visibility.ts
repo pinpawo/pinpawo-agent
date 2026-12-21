@@ -22,6 +22,8 @@ import { summaryPrompts } from './prompts';
 const dispositions = ['full', 'status', 'stopped'] as const;
 const windows = [24000, 8100];
 export type ProgressProbe = {
+  taskContext?: string;
+  setupSummary?: Trial['setupSummary'];
   abortAfterWrite?: boolean;
   task?: { arm: TaskArm; recaps: Recap[] };
   arm: Arm | 'E' | 'F'; twoCuts?: boolean; askAttribution?: boolean;
@@ -77,6 +79,7 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
   };
   let input: BaseMessage[] | undefined;
   const experiment: Trial = {
+    taskContext: continuation?.progress?.taskContext, setupSummary: continuation?.progress?.setupSummary,
     arm: 'B', summaryPrompt: continuation?.summaryPrompt ?? summaryPrompts.D, carry: continuation?.policy,
     model, pair, workers: [], thresholds: 0,
     finalCalls: 0, tasks: [], stops: [], cuts: [],
@@ -90,7 +93,12 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
         abort.abort();
         abort.signal.throwIfAborted();
       }
-      if (id === experiment.workers[1]) input ??= messages;
+      if (id === experiment.workers[1]) {
+        // Replay ends before the first autonomous decision. Every future cut
+        // must summarize only the actions taken by this particular Worker.
+        experiment.setupSummary = undefined;
+        input ??= messages;
+      }
     },
   };
   let item: string | undefined;
@@ -144,7 +152,11 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
       write.tool_calls![0].id = 'after-cut-0';
       pair.replies.push(write);
     }
-    for (const [i, cursor] of task.cursors.slice(1).entries()) {
+    // Both revised fixtures use the same old pages. Neither page 6 nor 11
+    // may be fetched by the scripted setup after the revision is published.
+    const pages = continuation.progress.revision ? [0, 1, 2, 3, 4, 6, 7, 8, 9, 0] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    for (const [i, page] of pages.entries()) {
+      const cursor = task.cursors[page];
       const read = call('read_manifest', { cursor });
       read.tool_calls![0].id = 'reread-' + i;
       if (i === 4 || i === 9) read.usage_metadata = { input_tokens: 11200, output_tokens: 10, total_tokens: 11210 };

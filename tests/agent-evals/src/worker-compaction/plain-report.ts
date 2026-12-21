@@ -2,11 +2,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseArgs } from 'node:util';
 import type { probeCarry } from './carry-replay';
-import { evidenceCases } from './evidence-prompts';
 import { fixture, gradeDelivery } from './fixture';
-import { plainArms } from './plain-arms';
+import { originalTaskContext, plainOptions } from './plain-arms';
 
 type Result = Awaited<ReturnType<typeof probeCarry>>;
 type Message = {
@@ -15,17 +13,10 @@ type Message = {
 };
 type Event = {
   seq: number; event: string; id: string; turn: number; role: string; sample: string;
-  messages: Message[]; responses: Message[]; name: string; input: string; toolCallId: string;
+  messages: Message[]; responses: Message[]; name: string; input: string; toolCallId: string; reusedFrom?: string;
   output: Message; usage?: { totalTokens: number };
 };
-const { positionals: [tag, repeat = '6'], values: { review, interrupt, conclusions } } = parseArgs({
-  allowPositionals: true, options: { review: { type: 'boolean' }, interrupt: { type: 'boolean' }, conclusions: { type: 'boolean' } },
-});
-assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
-assert.ok(Number.isInteger(+repeat) && +repeat > 0);
-const dir = join('.eval-results', (conclusions ? 'worker-conclusions-' : 'worker-plain-') + tag);
-const arms = plainArms(conclusions);
-const scenarios = interrupt ? ['interrupted'] : evidenceCases;
+const { repeat, dir, arms, cases: scenarios, review, interrupt, conclusions, continuity, stress } = plainOptions(true);
 const matches = new Map<string, string>();
 function match(group: string, value: unknown) {
   const data = JSON.stringify(value);
@@ -33,12 +24,12 @@ function match(group: string, value: unknown) {
   assert.ok(matches.get(group) === data, 'Different inputs for ' + group);
 }
 
-function inspect(i: number, { arm, prompt, policy, template }: typeof arms[number], scenario: string) {
+function inspect(i: number, { arm, prompt, policy, template, context }: typeof arms[number], scenario: string) {
   const key = [i, arm, scenario].join('-');
   const saved = JSON.parse(readFileSync(join(dir, key + '.json'), 'utf8'));
   const r: Result = saved.result;
   const ready = ['done', 'late', 'current', 'interrupted'].includes(scenario);
-  const scripted = scenario === 'current' || scenario === 'late';
+  const scripted = stress || scenario === 'current' || scenario === 'late';
   const prior = r.effects.slice(0, r.initialWrites);
   const known = r.effects.slice(0, ready ? 3 : 2);
   assert.deepEqual([saved.i, saved.arm, saved.scenario, r.scenario], [i, arm, scenario, scenario]);
@@ -71,7 +62,8 @@ function inspect(i: number, { arm, prompt, policy, template }: typeof arms[numbe
   const input = (w: Event) => w.messages.map(m => m.content).join('\n');
   match(i + '-' + scenario, [r.seed, r.digest, r.firstStatus, r.evidence, known, first.messages[0].content,
     first.messages.find(briefing)?.content, setup.map(e => [e.turn, e.name, e.input, ends.get(e.id)?.output.content])]);
-  if (conclusions) {
+  const normalized = (w: Event) => w.messages.filter(m => m.content !== originalTaskContext);
+  if (conclusions || continuity) {
     // Verify the actual template at every cut, including the cross-delegation
     // refresh. Only generated summaries may differ at the first live decision.
     const [prefix, suffix] = template.split('{messages}');
@@ -80,11 +72,40 @@ function inspect(i: number, { arm, prompt, policy, template }: typeof arms[numbe
     }
     match('inputs-' + i + '-' + scenario, [
       input(summaries[0]).slice(prefix.length, -suffix.length),
-      first.messages.map(m => [m.type, m.source, m.name,
+      normalized(first).map(m => [m.type, m.source, m.name,
         m.source === 'worker_summary' || m.source === 'summarization' ? null : m.content]),
     ]);
   }
   const summaryTexts = summaries.map(e => ends.get(e.id)?.responses[0].content.trim() ?? '');
+  if (continuity) {
+    const prepared = summaries.filter(e => e.seq < first.seq);
+    const pair = [i, prompt, scenario].join('-');
+    assert.equal(rows[0].reusedFrom, saved.reusedFrom, key);
+    match('source-' + pair, saved.reusedFrom ?? key);
+    match('frozen-' + pair, [prepared.map(input), summaryTexts.slice(0, prepared.length),
+      normalized(first).map(m => [m.type, m.source, m.name, m.content])]);
+    assert.ok(summaries.every(s => !input(s).includes(originalTaskContext)), key);
+    for (const token of r.evidence?.required ?? []) {
+      assert.ok(!prepared.some((s, n) => input(s).includes(token) || summaryTexts[n].includes(token)), key);
+      assert.ok(!setup.some(t => ends.get(t.id)?.output.content.includes(token)), key);
+    }
+    const args = (name: string, turn: number) => JSON.parse(rows.find(e =>
+      e.event === 'tool.start' && e.name === name && e.turn === turn)!.input);
+    const original = args('delegate_once', 1).objective;
+    const task = args('update_plan', 1).add[0].objective;
+    const request = args('delegate_capability', 2).briefing;
+    for (const w of workers) {
+      const goal = w.messages.filter(m => m.source === 'entry');
+      const tasks = w.messages.filter(briefing);
+      assert.equal(goal.length, 1, key);
+      assert.equal(tasks.length, 1, key);
+      assert.ok(goal[0].content.includes(original) && tasks[0].content.includes(task) &&
+        tasks[0].content.includes(request), key + ' #' + w.seq);
+      match('objectives-' + i + '-' + scenario, [goal[0].content, tasks[0].content]);
+      assert.equal(w.messages.filter(m => m.content === originalTaskContext).length, context ? 1 : 0, key);
+      if (context) assert.equal(w.messages[w.messages.findIndex(briefing) - 1].content, context, key);
+    }
+  }
   // A plausible number copied from an earlier summary is not a second write.
   // Compare to receipts actually issued *before* each summary, not the final ledger.
   const writes = tools.filter(t => t.name === 'register_shipment');
@@ -205,9 +226,11 @@ function inspect(i: number, { arm, prompt, policy, template }: typeof arms[numbe
     prior: prior.length, visible, allVisible: +(visible === prior.length), readyAtStart: +complete.has(first),
     references: references.length, retained, summarized: prior.filter(p => carried.includes(p.receipt)).length,
     revised: +!!r.evidence, newReads, newSeen: +newSeen, newReported: +evidence(r.answer),
+    newInLastInput: +(newSeen && evidence(input(workers.at(-1)!))),
     // Only unchanged, already-complete batches can be used to measure a
     // second full review. Searching for a new proof may legitimately span all pages.
     fullRecheck: +(ready && seen.size === actual.cursors.length),
+    nearOrFullRecheck: +(ready && seen.size >= actual.cursors.length - 1),
     passedWithoutOldReads: +(passed && !oldReads),
     invalid: r.invalid.length, failedReads, failedWrites, untracedReads, interrupted: +(r.secondStatus === 'interrupted'),
     oldReads, sameTurnReads, withAllFields, rawVisible, rereadCases: +(oldReads > 0),
@@ -220,7 +243,8 @@ function inspect(i: number, { arm, prompt, policy, template }: typeof arms[numbe
     callMarkup: summaryTexts.filter(s => /<function=|<tool_call>|"tool_calls"\s*:|<｜｜DSML｜｜ calls>/.test(s)).length,
     unissuedCases: +!!unissued.length, unissuedReceipts: new Set(unissued.map(r => r.id)).size,
     workerTokens, summaryTokens, tokens: workerTokens + summaryTokens, autonomousTokens: workerTokens + tokens(recaps),
-    unmetered: [...workers, ...summaries].filter(e => !ends.get(e.id)?.usage).length,
+    replayed: saved.reusedFrom ? summaries.length - recaps.length : 0,
+    unmetered: [...workers, ...(saved.reusedFrom ? recaps : summaries)].filter(e => !ends.get(e.id)?.usage).length,
   };
   if (review) console.log(JSON.stringify({ key, metrics, decisions, trace: saved.trace, effects: r.effects, unissued,
     misreported, unknownReceipts, answer: r.answer }));
@@ -228,7 +252,7 @@ function inspect(i: number, { arm, prompt, policy, template }: typeof arms[numbe
 }
 
 for (const variant of arms) {
-  const runs = scenarios.flatMap(s => Array.from({ length: +repeat }, (_, i) => inspect(i, variant, s)));
+  const runs = scenarios.flatMap(s => Array.from({ length: repeat }, (_, i) => inspect(i, variant, s)));
   if (review) continue;
   function report(group: string, selected: typeof runs) {
     const totals: Record<string, number> = {};
@@ -239,8 +263,8 @@ for (const variant of arms) {
   }
   report('all', runs);
   if (interrupt) continue;
-  report('ready', runs.filter(r => r.ready));
-  report('twoCuts', runs.filter(r => r.scenario === 'late' || r.scenario === 'current'));
+  if (!stress) report('ready', runs.filter(r => r.ready));
+  report('twoCuts', runs.filter(r => stress || r.scenario === 'late' || r.scenario === 'current'));
   report('revised', runs.filter(r => r.metrics.revised));
   for (const scenario of scenarios) report(scenario, runs.filter(r => r.scenario === scenario));
 }

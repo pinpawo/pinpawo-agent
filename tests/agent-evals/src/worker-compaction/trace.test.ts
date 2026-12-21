@@ -10,6 +10,8 @@ const { fixture } = await import('./fixture');
 const { probeCarry } = await import('./carry-replay');
 const { traceSample } = await import('./trace');
 const { factPrompts } = await import('./prompts');
+const { plainArms } = await import('./plain-arms');
+const { replaySetup } = await import('./continuity');
 
 function scratch(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'worker-trace-'));
@@ -18,6 +20,42 @@ function scratch(t: TestContext) {
 }
 function events(file: string) {
   return readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+}
+
+for (const revision of ['implicit', 'correction'] as const) {
+  test(`frozen setup leaves ${revision} unresolved across two cuts and later compresses only this Worker's results`, async t => {
+    const dir = scratch(t);
+    const seed = 'continuity-' + revision;
+    const task = fixture('multi', seed);
+    const { required, page } = task.reviseEvidence(revision);
+    const [base, framed] = plainArms(false, true).slice(revision === 'implicit' ? 0 : 2);
+    const setup = { arm: 'F', twoCuts: true, revision } as const;
+    const source = new Script(['prior', 'refresh', 'first', 'second', 'private answer'].map(s => new AIMessage(s)));
+    const { trace } = await traceSample(dir, seed, () =>
+      probeCarry(seed, 'partial', base.policy, source, {}, 13000, base.template, setup));
+    const file = join(dir, trace!);
+    const replay = replaySetup(file, seed, 4);
+    const read = call('read_manifest', { cursor: task.cursors[page - 1] });
+    read.usage_metadata = { input_tokens: 11200, output_tokens: 10, total_tokens: 11210 };
+    const live = new Script([read, new AIMessage(required.join(' ')), new AIMessage('own answer')]);
+    const result = await probeCarry(seed, 'partial', framed.policy, live, {}, 13000, framed.template,
+      { ...setup, setupSummary: replay, taskContext: framed.context });
+    const [before, summary, after] = live.inputs;
+    assert.equal(replay.inputs.length, 4);
+    assert.equal(result.cuts, 4);
+    assert.equal(result.answer, 'own answer');
+    assert.equal(before.length, source.inputs[4].length + 1);
+    const withoutNote = before.filter(m => m.text !== framed.context);
+    assert.deepEqual(withoutNote.map(m => [m.type, m.text]), source.inputs[4].map(m => [m.type, m.text]));
+    assert.deepEqual(after.slice(0, -1).map(m => m.text), before.slice(0, -1).map(m => m.text));
+    for (const token of required) {
+      assert.ok(![...replay.inputs.flat(), ...before].some(m => m.text.includes(token)));
+      assert.ok(summary[0].text.includes(token) && after.at(-1)!.text.includes(token));
+    }
+    assert.ok(!summary[0].text.includes(framed.context!));
+    assert.throws(() => replaySetup(file, seed, 2));
+    assert.throws(() => replaySetup(file, seed + '-other', 4));
+  });
 }
 
 test('concurrent samples trace actual summary and Worker inputs, matching batched calls to tool results', async t => {

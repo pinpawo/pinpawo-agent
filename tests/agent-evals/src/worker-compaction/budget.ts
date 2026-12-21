@@ -28,6 +28,8 @@ export type Trial = {
   // Paired file revisions reuse all three identical pre-edit cuts.
   fileCut?: ReturnType<typeof prepare>['shared'];
   summaryPrompt?: string;
+  setupSummary?: BaseChatModel;
+  taskContext?: string;
   carry?: CarryPolicy;
   neutralResultId?: string;
   evidenceArm?: EvidenceArm;
@@ -151,8 +153,11 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     }
     const factors = experiment.evidenceArm && evidenceArms[experiment.evidenceArm];
     if (factors?.brief) request = { ...request, systemMessage: briefSystem(request.systemMessage) };
-    const marked = (view: BaseMessage[]) => mode === 'both' && prior >= 0
-      ? [...view.slice(0, prior), ...inherited, ...view.slice(start - 1)] : view;
+    const marked = (view: BaseMessage[]) => {
+      if (mode !== 'both' || prior < 0) return view;
+      const note = experiment.taskContext ? [new HumanMessage(experiment.taskContext)] : [];
+      return [...view.slice(0, prior), ...inherited, ...note, ...view.slice(start - 1)];
+    };
     const workerView = (view: BaseMessage[]) => {
       const history = marked(view);
       if (experiment.task) return experiment.task.render(history);
@@ -180,7 +185,7 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     if (!notice || JSON.parse(notice.text).reason !== 'context_window') return step;
     experiment.thresholds++;
     if (arm === 'A' || !start) return step;
-    const summarizer = experiment.task?.models[cuts.length - 1] ?? model;
+    const summarizer = experiment.task?.models[cuts.length - 1] ?? experiment.setupSummary ?? model;
     const reduced = await shorten(messages[start - 1], messages.slice(start), summarizer, arm === 'C',
       options.contextWindowTokens!, request.runtime, {
         inherited, plain: experiment.carry === 'plain',

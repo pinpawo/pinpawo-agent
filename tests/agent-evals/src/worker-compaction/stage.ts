@@ -25,7 +25,7 @@ export type StageCase = typeof scenarios[number];
 export const settings = { window: 20000, reserve: 9500, timeout: 240000 };
 const note = '刚才有委派因上下文预算进入收尾。请依据实际成果判断原请求还需要什么。';
 
-export async function runStage(arm: Arm, scenario: StageCase, seed: string, model: Trial['model'],
+export async function runStage(arm: Arm | 'native', scenario: StageCase, seed: string, model: Trial['model'],
   worker = model, limits = settings) {
   const started = Date.now();
   const task = fixture(scenario === 'revised' ? 'revised' : 'multi', seed);
@@ -37,7 +37,7 @@ export async function runStage(arm: Arm, scenario: StageCase, seed: string, mode
     ...run, elapsedMs: Date.now() - started };
 }
 
-export async function runStageGraph(arm: Arm, task: ReturnType<typeof fixture>, objective: string,
+export async function runStageGraph(arm: Arm | 'native', task: ReturnType<typeof fixture>, objective: string,
   model: Trial['model'], worker: Trial['model'], limits: typeof settings, scenario: StageCase,
   prepare?: (trial: Trial, live: RunSupervisorRunner) => RunSupervisorRunner) {
   const registry = compileAgentRegistry({
@@ -56,7 +56,8 @@ export async function runStageGraph(arm: Arm, task: ReturnType<typeof fixture>, 
   const supervisor = prepare ? prepare(experiment, live) : live;
   let seen = 0;
   const graph = createOrchestratorGraph({
-    runSupervisorRunner: {
+    // In the production comparison, neither arm receives an experimental hint.
+    runSupervisorRunner: arm === 'native' ? supervisor : {
       invoke(input, config) {
         const returning = input.mode === 'boundary' && stage.handoffs.length > seen;
         seen = stage.handoffs.length;

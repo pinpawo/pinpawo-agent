@@ -7,6 +7,7 @@ import { AIMessage } from '@langchain/core/messages';
 import './recheck-hooks';
 
 const { runRecheck } = await import('./recheck');
+const { productionArms } = await import('./recheck-prompts');
 const { recheckFixture } = await import('./recheck-fixture');
 const { auditInput, failedResponse } = await import('./recheck-audit');
 const { traceSample } = await import('./trace');
@@ -41,6 +42,21 @@ test('paired decision starts after two identical real handoffs, including the or
     assert.ok(supervisor.inputs[1].some(m => m.text.includes(original)));
     const events = readFileSync(join(dir, trace!), 'utf8').trim().split('\n').map(s => JSON.parse(s));
     return auditInput(events, arm, original, 'gap').digest;
+  }));
+  assert.equal(new Set(digests).size, 1);
+});
+
+test('production comparison keeps identical deliveries without the experimental hint on either side', async t => {
+  const seed = 'native-0';
+  const dir = mkdtempSync(join(tmpdir(), 'recheck-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const digests = await Promise.all((['A', 'D'] as const).map(async arm => {
+    const supervisor = new Script([new AIMessage('done')]);
+    const { result, trace } = await traceSample(dir, arm, () =>
+      runRecheck(productionArms[arm], 'plain', seed, supervisor));
+    assert.equal(result.executions.length, 2);
+    const events = readFileSync(join(dir, trace!), 'utf8').trim().split('\n').map(s => JSON.parse(s));
+    return auditInput(events, arm, result.lastSeal, 'plain', true).digest;
   }));
   assert.equal(new Set(digests).size, 1);
 });

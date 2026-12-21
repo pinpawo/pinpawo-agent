@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util';
 import { fixture, gradeDelivery, sourceCoverage } from './fixture';
 import { cases, type RecheckCase, type recheckFixture } from './recheck-fixture';
 import { auditInput, failedResponse, type Event as TraceEvent } from './recheck-audit';
+import { productionArms } from './recheck-prompts';
 import type { Arm } from './budget';
 
 type Result = ReturnType<ReturnType<typeof recheckFixture>['score']> & {
@@ -79,7 +80,10 @@ export function recheckReport(scenario: RecheckCase, r: Result, events: Event[])
 }
 
 async function main() {
-  const { positionals: [tag], values } = parseArgs({ allowPositionals: true, options: { review: { type: 'boolean' } } });
+  const { positionals: [tag], values } = parseArgs({ allowPositionals: true, options: {
+    review: { type: 'boolean' }, production: { type: 'boolean' },
+  } });
+  const arms = values.production ? Object.keys(productionArms) : ['A', 'B', 'C', 'D'];
   assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
   const dir = join('.eval-results', 'worker-recheck-' + tag);
   const profiles = new Set<string>();
@@ -87,9 +91,9 @@ async function main() {
   function review(key: string, i: number, arm: Arm, scenario: RecheckCase,
     trace: string, result: Result, events: TraceEvent[]) {
     assert.equal(key, [i, arm, scenario].join('-'));
-    assert.ok(cases.includes(scenario) && ['A', 'B', 'C', 'D'].includes(arm));
+    assert.ok(cases.includes(scenario) && arms.includes(arm));
     assert.equal(events[0].sample, key);
-    const { digest, firstSeq } = auditInput(events, arm, result.lastSeal, scenario);
+    const { digest, firstSeq } = auditInput(events, arm, result.lastSeal, scenario, values.production);
     const pair = [i, scenario].join('-');
     if (inputs.has(pair)) assert.equal(digest, inputs.get(pair), 'Unpaired initial state ' + key);
     inputs.set(pair, digest);
@@ -121,12 +125,12 @@ async function main() {
     rows.push(review(key, +index, arm, scenario, trace, result, events));
   }
   assert.equal(profiles.size, 1, 'Missing or mixed model profiles');
-  assert.equal(rows.length, inputs.size * 4, 'Missing arm in the paired comparison');
+  assert.equal(rows.length, inputs.size * arms.length, 'Missing arm in the paired comparison');
   if (values.review) {
     for (const row of rows) console.log(JSON.stringify(row));
     return;
   }
-  for (const arm of ['A', 'B', 'C', 'D']) {
+  for (const arm of arms) {
     const all = rows.filter(row => row.arm === arm);
     function report(group: string, selected: typeof all) {
       if (!selected.length) return;

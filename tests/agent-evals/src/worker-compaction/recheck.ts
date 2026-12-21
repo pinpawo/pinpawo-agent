@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
 import { Script, call } from '../queue-root-fixture';
-import type { Arm, Trial } from './budget';
+import type { Trial } from './budget';
 import { recheckFixture, type RecheckCase } from './recheck-fixture';
-import { recheckArm } from './recheck-prompts';
+import { recheckArm, type Policy } from './recheck-prompts';
 import { runStageGraph, settings } from './stage';
 
 // Fixed setup through two real budget handoffs, including actual reads and
 // writes. No script, fixture ledger or scoring signal reaches the live policy.
-export async function runRecheck(arm: Arm, scenario: RecheckCase, seed: string, model: Trial['model'], worker = model) {
+export async function runRecheck(arm: Policy, scenario: RecheckCase, seed: string, model: Trial['model'], worker = model) {
   const f = recheckFixture(scenario, seed);
   const { task, objective } = f;
   const setup = createRunSupervisorAgent({ model: new Script([
@@ -27,7 +27,8 @@ export async function runRecheck(arm: Arm, scenario: RecheckCase, seed: string, 
   // Anchor the last input of each preparation phase in the soft handoff zone.
   for (const calls of scripts) calls.at(-1)!.usage_metadata = { input_tokens: 7600, output_tokens: 10, total_tokens: 7610 };
   let started = 0;
-  const run = await runStageGraph('D', task, objective, model, worker, settings, scenario === 'plain' ? 'multi' : 'sources',
+  const stage = arm === 'before' || arm === 'after' ? 'native' : 'D';
+  const run = await runStageGraph(stage, task, objective, model, worker, settings, scenario === 'plain' ? 'multi' : 'sources',
     (experiment, live) => {
       experiment.replay = (id, messages) => {
         const index = experiment.workers.indexOf(id);

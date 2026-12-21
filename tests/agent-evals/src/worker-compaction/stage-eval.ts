@@ -1,22 +1,29 @@
-import './eval';
+import './recheck-hooks';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Arm } from './budget';
 import type { RecheckCase } from './recheck-fixture';
+import type { Policy } from './recheck-prompts';
 import type { StageCase } from './stage';
 const args = process.argv.slice(2);
 const recheck = args[0] === '--recheck';
 const live = args[0] === '--recheck-live';
-if (recheck || live) {
-  args.shift();
-  await import('./recheck-hooks');
-}
+if (recheck || live) args.shift();
 const { runStage, scenarios, settings, strategies } = await import('./stage');
 const comparison = recheck ? await import('./recheck') : undefined;
 const cases = recheck ? (await import('./recheck-fixture')).cases : scenarios;
-const policy = recheck || live ? await import('./recheck-prompts') : undefined;
+const policy = await import('./recheck-prompts');
+const production = args[0] === '--production';
+if (production) {
+  assert.ok(recheck || live, '--production requires --recheck or --recheck-live');
+  args.shift();
+}
+const pair: Partial<Record<Arm, Policy>> | undefined = production ? policy.productionArms : undefined;
+const arms = Object.keys(pair ?? strategies) as Arm[];
+const prompts = production ? policy.productionPrompts : policy.prompts;
+const variants = recheck || live ? [prompts, ...(live ? ['live'] : [])] : [];
 const { traceSample } = await import('./trace');
 const { createDecisionEvalModel } = await import('../scripts/decision-eval-model');
 const [tag, count = '5', ...requested] = args;
@@ -32,12 +39,10 @@ const { model, metadata } = createDecisionEvalModel({ profileId: 'deepseek-v4-fl
 const jobs: (() => Promise<void>)[] = [];
 for (let i = 0; i < +count; i++) for (const [j, scenario] of cases.entries()) {
   if (requested.length && !requested.includes(scenario)) continue;
-  const arms = Object.keys(strategies) as Arm[];
   const offset = (i + j) % arms.length;
   for (const arm of [...arms.slice(offset), ...arms.slice(0, offset)]) {
     const key = [i, arm, scenario].join('-');
     const file = join(dir, key + '.json');
-    const variants = policy ? [policy.prompts, ...(live ? ['live'] : [])] : [];
     const config = createHash('sha256').update(JSON.stringify([key, settings, strategies, ...variants])).digest('hex');
     if (existsSync(file)) {
       const saved = JSON.parse(readFileSync(file, 'utf8'));
@@ -53,10 +58,12 @@ for (let i = 0; i < +count; i++) for (const [j, scenario] of cases.entries()) {
     jobs.push(async () => {
       try {
         const { result, trace } = await traceSample(dir, key, async () => {
-          if (comparison) return comparison.runRecheck(arm, scenario as RecheckCase, 'recheck-' + i, model);
-          const run = () => runStage(live ? 'D' : arm, scenario as StageCase, scenario + '-' + i, model);
-          // Compare from the initial plan as well, with autonomous replanning for every arm.
-          return policy ? policy.recheckArm.run(arm, run) : run();
+          const variant = pair?.[arm] ?? arm;
+          if (comparison) return comparison.runRecheck(variant, scenario as RecheckCase, 'recheck-' + i, model);
+          // The original stage experiment varied only the handoff strategy.
+          const strategy = production ? 'native' : live ? 'D' : arm;
+          return policy.recheckArm.run(live ? variant : 'A', () =>
+            runStage(strategy, scenario as StageCase, scenario + '-' + i, model));
         });
         assert.ok(trace);
         writeFileSync(file, JSON.stringify({ key, i, scenario, arm, model: metadata.model,

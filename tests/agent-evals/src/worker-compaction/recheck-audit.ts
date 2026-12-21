@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { prompts } from './recheck-prompts';
+import { productionPrompts, prompts } from './recheck-prompts';
 import { recheckFixture, type RecheckCase } from './recheck-fixture';
 import type { Arm } from './budget';
 
@@ -15,18 +15,21 @@ export type Event = {
 
 // Compare the first autonomous inputs, ignoring only per-run identifiers and
 // the two deliberate prompt variations. Include the private tool results too.
-export function auditInput(events: Event[], arm: Arm, lastSeal: string, scenario: RecheckCase) {
+export function auditInput(events: Event[], arm: Arm, lastSeal: string, scenario: RecheckCase, production = false) {
   const request = events.find(e => e.event === 'model.start' && e.role === 'root' &&
     e.messages?.filter(m => m.name === 'delegate_capability' && m.delegationId).length === 2);
   assert.ok(request?.messages);
   const [system, context, ...history] = request.messages;
   const blocks: unknown = system.content;
-  assert.equal(Array.isArray(blocks) ? blocks.map(b => b.text).join('') : blocks, prompts[arm]);
+  const expected: Partial<Record<Arm, string>> = production ? productionPrompts : prompts;
+  assert.ok(arm in expected);
+  assert.equal(Array.isArray(blocks) ? blocks.map(b => b.text).join('') : blocks, expected[arm]);
   const suffix = context.content.indexOf('<capability_routing_manifest');
-  assert.ok(suffix > 0);
+  if (production) assert.equal(suffix, 0, 'Unexpected guidance before routing context');
+  else assert.ok(suffix > 0);
   const prefix = context.content.slice(0, suffix).trim();
-  const advice = arm === 'D' ? prefix : prefix.match(/<!\[CDATA\[([\s\S]+?)\]\]>/)?.[1].trim();
-  assert.ok(advice);
+  const advice = production || arm === 'D' ? prefix : prefix.match(/<!\[CDATA\[([\s\S]+?)\]\]>/)?.[1].trim();
+  if (!production) assert.ok(advice);
   const item = JSON.parse(history.find(m => m.name === 'update_plan' && m.type === 'tool')!.content).items[0].id;
   const messages = history.map(m => {
     let content = m.content;

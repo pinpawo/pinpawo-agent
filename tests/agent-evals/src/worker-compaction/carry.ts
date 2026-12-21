@@ -1,6 +1,8 @@
 // Loaded only by the disposable eval process. The child graph, not a side
 // cache or a ledger of receipts, owns all messages supplied to this query.
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { Command } from '@langchain/langgraph';
+import { stageHistory } from './stage-history';
 import {
   getAgentMessageMetadata, queryAgentMessages, toolProtocolSafeMessages, type DelegationMessageScope,
 } from '../../../../packages/pet-agent/src/agent/messages';
@@ -73,7 +75,12 @@ export function createDelegationContinuation(...args: Parameters<typeof native>)
       content: xmlTextBlock('previous_execution', JSON.stringify({ delivery: null }), ' role="data"') })
     : m) : modelHistory;
   let fallback: BaseMessage[] | undefined;
-  continuation.modelInput.wrapModelCall = (request, handler) => {
+  continuation.modelInput.wrapModelCall = async (request, handler) => {
+    if (!fallback && experiment.stage) {
+      const record = await stageHistory(request.state.messages, scope, experiment, request.runtime.signal);
+      fallback = record ? [record] : [];
+      if (record && !request.state.messages.includes(record)) return new Command({ update: { messages: [record] } });
+    }
     // Keep all arms' raw-history fit checks identical. Current summaries are
     // already in the budget adapter's view, never inject them a second time.
     const withoutSummaries = (messages: BaseMessage[]) => messages.filter(m => !isPrivateSummary(m));

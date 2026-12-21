@@ -24,6 +24,7 @@ export function isPrivateSummary(message: BaseMessage | undefined) {
 }
 export type Cut = { id: string; iteration: number; before: number; after: number; summary?: string };
 export type Trial = {
+  stage?: { handoffs: string[]; compacted: string[] };
   brief?: Brief;
   refreshWorker?: (prior: BaseMessage, delta: BaseMessage[], signal?: AbortSignal) => Promise<string>;
   arm: Arm; model: BaseChatModel; cuts: Cut[]; workers: string[]; thresholds: number; finalCalls: number;
@@ -208,6 +209,7 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     const notice = notices.find(m => ToolMessage.isInstance(m) && m.name === 'runtime_budget_status');
     if (!notice || JSON.parse(notice.text).reason !== 'context_window') return step;
     experiment.thresholds++;
+    if (experiment.stage && arm === 'A') experiment.stage.handoffs.push(id);
     if (arm === 'A' || !start) return step;
     const summarizer = experiment.task?.models[cuts.length - 1] ?? experiment.setupSummary ?? model;
     const segment = messages.slice(start);

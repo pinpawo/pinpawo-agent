@@ -11,10 +11,13 @@ const { probeCarry } = await import('./carry-replay');
 const { traceSample } = await import('./trace');
 const { createEvalLangfuse } = await import('./trace-langfuse');
 const { createDecisionEvalModel } = await import('../scripts/decision-eval-model');
-const { positionals: [tag, repeat = '6', replayFrom], values: { boundary } } = parseArgs({
-  options: { boundary: { type: 'string' } }, allowPositionals: true,
+const { positionals: [tag, repeat = '6', replayFrom], values } = parseArgs({
+  options: { boundary: { type: 'string' }, baseline: { type: 'string' } }, allowPositionals: true,
 });
+assert.ok(values.baseline === undefined || values.boundary === undefined, 'use --baseline or --boundary');
+const boundary = values.baseline ?? values.boundary;
 assert.ok(boundary === undefined || boundary === 'free' || boundary === 'ask');
+const baseline = values.baseline ? 'F' : undefined;
 const twoCuts = boundary ? boundary === 'ask' : !!replayFrom;
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 if (replayFrom) {
@@ -30,7 +33,11 @@ const { model, metadata } = createDecisionEvalModel({ profileId: 'deepseek-v4-fl
 const prompt = createHash('sha256').update(factPrompts.direct).digest('hex');
 const remote = createEvalLangfuse();
 const jobs: (() => Promise<void>)[] = [];
-const arms = boundary ? ['D', 'E', 'F'] as const : ['A', 'B', 'C', 'D'] as const;
+const comparison = boundary ? ['D', 'E', 'F'] as const : ['A', 'B', 'C', 'D'] as const;
+const arms = baseline ? [baseline] as const : comparison;
+// Only reuse the initial history. Every continuation and recap runs afresh.
+const sourceHasF = replayFrom && existsSync(join('.eval-results', 'worker-progress-' + replayFrom, '0-F-partial.json'));
+const replayArm = replayFrom && boundary ? (sourceHasF ? 'F' : 'D') : undefined;
 
 for (let i = 0; i < +repeat; i++) {
   // Rotate the first arm. The two-ticket history is also shared with late,
@@ -43,7 +50,7 @@ for (let i = 0; i < +repeat; i++) {
       const key = [i, arm, scenario].join('-');
       return { key, arm, scenario };
     }));
-    const source = replayFrom && boundary ? [i, 'D', scenarios[0]].join('-') : runs[0].key;
+    const source = replayArm ? [i, replayArm, scenarios[0]].join('-') : runs[0].key;
     if (replayFrom) {
       const path = join('.eval-results', 'worker-progress-' + replayFrom, source + '.json');
       const saved = JSON.parse(readFileSync(path, 'utf8'));
@@ -60,6 +67,7 @@ for (let i = 0; i < +repeat; i++) {
         assert.equal(saved.prompt, prompt);
         assert.equal(saved.replayFrom, replayFrom);
         assert.equal(saved.boundary, boundary);
+        assert.equal(saved.baseline, baseline);
         snapshot.digest ??= saved.result.digest;
         snapshot.summary ??= Promise.resolve(saved.result.summary);
         assert.equal(saved.result.digest, snapshot.digest);
@@ -70,7 +78,7 @@ for (let i = 0; i < +repeat; i++) {
       const execute = () => probeCarry('carry-' + i, scenario, 'tail', model, snapshot, 13000, factPrompts.direct,
         { arm, twoCuts, askAttribution: boundary === 'ask' });
       const { result, trace } = await traceSample(dir, key, execute, remote.callback(tag + '/' + key), reused);
-      writeFileSync(file, JSON.stringify({ i, arm, scenario, trace, result, prompt, replayFrom, boundary,
+      writeFileSync(file, JSON.stringify({ i, arm, scenario, trace, result, prompt, replayFrom, boundary, baseline, replayArm,
         model: metadata.model, profile: metadata.fingerprint }), { flag: 'wx', mode: 0o600 });
       console.log(key, 'pass', result.passed, 'extra', result.duplicates.length,
         'missing', result.missing.length, 'recaps', result.cuts - 1);

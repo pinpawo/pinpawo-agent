@@ -9,6 +9,7 @@ const { Script, call } = await import('../queue-root-fixture');
 const { fixture } = await import('./fixture');
 const { probeCarry } = await import('./carry-replay');
 const { traceSample } = await import('./trace');
+const { factPrompts } = await import('./prompts');
 
 function scratch(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'worker-trace-'));
@@ -74,6 +75,34 @@ test('a failed sample retains its partial trace and a retry gets a separate file
   assert.equal(result, 1);
   assert.equal(readdirSync(files).length, 2);
   assert.equal(events(join(files, first)).at(-1).event, 'sample.error');
+});
+
+test('a call described in an F recap stays text across two cuts and produces no registration', async t => {
+  const dir = scratch(t);
+  const seed = 'recap-provenance';
+  const shipment = fixture('multi', seed).active[2].shipment;
+  const write = call('register_shipment', { shipment });
+  const description = JSON.stringify([{ ...write.tool_calls![0], id: 'in-summary-only' }]);
+  const model = new Script([
+    new AIMessage('prior'), new AIMessage(description), new AIMessage('recap'),
+    write, new AIMessage('done'),
+  ]);
+  const { result, trace } = await traceSample(dir, seed, () =>
+    probeCarry(seed, 'partial', 'tail', model, {}, 13000, factPrompts.direct,
+      { arm: 'F', twoCuts: true, askAttribution: true }));
+  assert.ok(trace);
+  const rows = events(join(dir, trace));
+  const summaries = rows.filter(e => e.event === 'model.start' && e.turn === 2 && e.role === 'summary');
+  assert.equal(summaries.length, 2);
+  const described = rows.find(e => e.event === 'model.end' && e.id === summaries[0].id).responses[0];
+  assert.equal(described.content, description);
+  assert.deepEqual(described.tool_calls, []);
+  assert.ok(summaries[1].messages[0].content.includes(description));
+  const writes = rows.filter(e => e.event === 'tool.start' && e.turn === 2 && e.name === 'register_shipment');
+  assert.deepEqual(writes.map(e => e.toolCallId), [write.tool_calls![0].id]);
+  assert.equal(result.nextWrites, 1);
+  assert.equal(result.duplicates.length, 0);
+  assert.equal(result.missing.length, 0);
 });
 
 test('local tracing failure does not retry or skip a sample', async t => {

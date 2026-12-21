@@ -2,7 +2,7 @@
 // are diagnostics, including whether the model ever needed a second summary.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { probeCarry } from './carry-replay';
 import { factPrompts } from './prompts';
@@ -19,8 +19,10 @@ assert.ok(!review || review === '--review');
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 assert.ok(Number.isInteger(+repeat) && +repeat > 0);
 const dir = join('.eval-results', 'worker-progress-' + tag);
-const { boundary } = JSON.parse(readFileSync(join(dir, '0-D-partial.json'), 'utf8'));
+const first = join(dir, '0-F-partial.json');
+const { boundary, baseline } = JSON.parse(readFileSync(existsSync(first) ? first : join(dir, '0-D-partial.json'), 'utf8'));
 assert.ok(boundary === undefined || boundary === 'free' || boundary === 'ask');
+assert.ok(baseline === undefined || (baseline === 'F' && boundary));
 const scenarios = ['partial', 'late', 'done'];
 if (boundary === 'ask') scenarios.push('current');
 const settings = new Set<string>();
@@ -36,12 +38,14 @@ function inspect(i: number, arm: string, scenario: string) {
   assert.deepEqual([saved.i, saved.arm, saved.scenario, r.scenario], [i, arm, scenario, scenario]);
   assert.ok(saved.profile && saved.model && r.digest && r.summary);
   assert.equal(saved.boundary, boundary);
+  assert.equal(saved.baseline, baseline);
   const twoCuts = boundary ? boundary === 'ask' : !!saved.replayFrom;
   assert.equal(saved.prompt, prompt);
   settings.add(JSON.stringify([saved.profile, saved.model, r.policy, r.window, saved.replayFrom]));
   if (saved.replayFrom) {
     assert.match(saved.replayFrom, /^[a-z0-9_-]+$/i);
-    const sourceKey = boundary ? [i, 'D', scenario === 'current' ? 'partial' : scenario].join('-') : key;
+    assert.ok(saved.replayArm === undefined || saved.replayArm === 'D' || saved.replayArm === 'F');
+    const sourceKey = boundary ? [i, saved.replayArm ?? 'D', scenario === 'current' ? 'partial' : scenario].join('-') : key;
     const original = join('.eval-results', 'worker-progress-' + saved.replayFrom, sourceKey + '.json');
     const source: Result = JSON.parse(readFileSync(original, 'utf8')).result;
     assert.equal(source.summary, r.summary);
@@ -80,7 +84,7 @@ function inspect(i: number, arm: string, scenario: string) {
   const seen = outputs.filter(o => workers.some(w => w.seq > o.seq && input(w).includes(o.text)));
   const beforeFirst = recaps.filter(e => e.seq < workers[0]?.seq);
   if (twoCuts) assert.equal(beforeFirst.length, 2, 'unmatched two-cut setup: ' + key);
-  if (boundary === 'ask' && (arm === 'E' || arm === 'F')) {
+  if (!baseline && boundary === 'ask' && (arm === 'E' || arm === 'F')) {
     // Both arms get the same marked history until the first generated recap.
     const digest = createHash('sha256').update(input(beforeFirst[0])).digest('hex');
     if (arm === 'E') firstMarkedInputs.set(pair, digest);
@@ -138,7 +142,8 @@ function inspect(i: number, arm: string, scenario: string) {
   return { scenario, metrics };
 }
 
-for (const arm of boundary ? ['D', 'E', 'F'] : ['A', 'B', 'C', 'D']) {
+const comparison = boundary ? ['D', 'E', 'F'] : ['A', 'B', 'C', 'D'];
+for (const arm of baseline ? [baseline] : comparison) {
   const runs = scenarios.flatMap(s => Array.from({ length: +repeat }, (_, i) => inspect(i, arm, s)));
   assert.equal(settings.size, 1, 'inconsistent model, prompt or continuation settings');
   if (review) continue;

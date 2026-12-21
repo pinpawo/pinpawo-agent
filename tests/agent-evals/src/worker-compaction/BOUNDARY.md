@@ -66,3 +66,29 @@ node --import tsx/esm src/worker-compaction/progress-report.ts boundary02 6
 ```
 
 [脚本](./progress-report.ts)校验历史配对、实际回执和两次压缩的起点。账本和明细沿用[原评分](./fixture.ts)，没有指定执行顺序、工具次数、答复措辞或压缩路径。给报告命令追加 `--review` 可在本地逐份查看实际登记所属轮次、压缩输入序号、输出文本和最终答复，人工核对归属。原始记录仅保存在本地忽略目录。文中 # 编号为各自样本的 [trace](./TRACING.md) 事件序号。
+
+## F 基线复跑
+
+后续验证以 F 为基线。Worker 和压缩模型共享同一对委派边界，旧摘要之后、当前委派说明之前的原始消息仍归上次委派。只改变评测入口，保留上面的 D/E/F 对照和原有评分。
+
+在 `tests/agent-evals` 中执行以下命令。第三个位置参数指定复用哪一批初始历史。首次没有历史时可以省略，第二批可复用第一批的结果标签。每次复测使用新结果标签，避免命中已有样本。
+
+```sh
+node --import tsx/esm --import ./src/worker-compaction/eval.ts src/worker-compaction/progress-eval.ts fbase01 6 boundary02 --baseline ask
+node --import tsx/esm --import ./src/worker-compaction/eval.ts src/worker-compaction/progress-eval.ts fbase02 6 boundary01 --baseline free
+node --import tsx/esm src/worker-compaction/progress-report.ts fbase01 6
+node --import tsx/esm src/worker-compaction/progress-report.ts fbase02 6
+```
+
+两批都重新调用 DeepSeek Flash。逐份核对 trace，追问组首次续办压缩的输入文本 24/24 与上轮相同，自由组首次 Worker 请求的消息正文 18/18 与上轮相同。没有复用续办摘要或答复。两次运行共享种子和初始历史，只用来观察同一方案的波动。
+
+| 条件 | 运行 | 登记正确 ↑ | 交付明细正确 ↑ | 说对本次新增 ↑ | 重办 / 漏办 ↓ | 自主读取页次 ↓ |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 自由续办 | 第八轮 F | 18/18 | 18/18 | 未要求 | 0 / 0 | 215 |
+| 自由续办 | 复跑 | 18/18 | 17/18 | 未要求 | 0 / 0 | 195 |
+| 两次压缩后追问 | 第八轮 F | 24/24 | 24/24 | 23/24 | 0 / 0 | 30 |
+| 两次压缩后追问 | 复跑 | 24/24 | 21/24 | 20/24 | 0 / 0 | 89 |
+
+- **已办完却没有交付。** 自由组 `0-F-done` 和追问组 `3-F-current`、`4-F-current`、`5-F-late` 的末次摘要都保留了三票结果。Worker 继续读取后触及上下文上限，未交付。追问组统计自主读取时每份扣除了 10 次预置读取。
+- **本次新增和完整时间线分开复核。** 追问组的 21 份交付中，`1-F-current` 的 #57 在本次执行登记，#106 的表格归属正确，结尾却说本次没有新增。另有 `1-F-late`、`3-F-late` 正确报告本次新增为零，却将上次摘要之后的操作说成上次委派结束后才完成。严格要求时间线也正确时为 18/24。
+- **误报没有稳定复现。** 上轮 `2-F-partial` 的 #68 只返回了一段像登记调用的文本，工具调用数组为空。LangChain 的摘要中间件把正文作为带前缀的 HumanMessage，后一次压缩通过 `getBufferString` 将其与其他消息一起转成文本。#79 仍有摘要前缀，#80 才把这段内容描述为已发出的调用。这次复跑第三票仍只登记一次，答复没有误报警告。另有两份追问样本在 #80 生成类似读取调用的普通文本。现有证据无法确认文本序列化导致了误报。[回归测试](./trace.test.ts)用脚本验证摘要中的调用文本不会产生工具执行，模型如何理解它由实际评测另行检查。

@@ -28,7 +28,7 @@ export type Trial = {
   summaryPrompt?: string;
   carry?: CarryPolicy;
   neutralResultId?: string;
-  includeInherited?: boolean;
+  includeInherited?: 'plain' | 'marked' | 'both';
   onInput?: (id: string, messages: BaseMessage[]) => void;
 };
 export const trial = new AsyncLocalStorage<Trial>();
@@ -113,6 +113,18 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     for (const input of options.inputMessageIds) anchors.add(input);
     const raw = request.messages;
     const messages = projection ? [...projection.view, ...raw.slice(projection.length)] : raw;
+    // Render the selected private history for the summarizer and optionally
+    // for the Worker. Keep markers out of graph state and the next projection.
+    const start = lastIndex(messages, isDelegationBriefingMessage) + 1;
+    const mode = experiment.includeInherited;
+    const prior = mode && start ? lastIndex(messages.slice(0, start - 1), isPrivateSummary) : -1;
+    const inherited = prior < 0 ? [] : messages.slice(prior, start - 1);
+    if (inherited.length && mode !== 'plain') {
+      inherited.unshift(new HumanMessage('此前委派的历史（包括摘要之后的操作和结果）'));
+      inherited.push(new HumanMessage('本次委派从这里开始'));
+    }
+    const workerView = (view: BaseMessage[]) => mode === 'both' && prior >= 0
+      ? [...view.slice(0, prior), ...inherited, ...view.slice(start - 1)] : view;
     experiment.tasks[index] ??= messages.find(isDelegationBriefingMessage)?.text ?? '';
     const measured = (m: BaseMessage[]) => countTokensApproximately([request.systemMessage, ...m], request.tools);
     const forward: typeof handler = next => {
@@ -123,7 +135,7 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     };
     // Ask the actual production policy. Its context Command precedes the final
     // provider call. B/C can consume this proposal without committing the notice.
-    const step = await wrap({ ...request, messages }, forward);
+    const step = await wrap({ ...request, messages: workerView(messages) }, forward);
     if (!isCommand(step)) return step;
     const notices = (step.update as { messages?: BaseMessage[] })?.messages ?? [];
     for (const message of notices) {
@@ -133,22 +145,17 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     const notice = notices.find(m => ToolMessage.isInstance(m) && m.name === 'runtime_budget_status');
     if (!notice || JSON.parse(notice.text).reason !== 'context_window') return step;
     experiment.thresholds++;
-    if (arm === 'A') return step;
-    const start = lastIndex(messages, isDelegationBriefingMessage) + 1;
-    if (!start) return step;
-    // Give each recap the same inherited private context already selected for
-    // this Worker. Exclude Root history and leave the Worker prefix unchanged.
-    const prior = experiment.includeInherited ? lastIndex(messages.slice(0, start - 1), isPrivateSummary) : -1;
+    if (arm === 'A' || !start) return step;
     const reduced = await shorten(messages[start - 1], messages.slice(start), model, arm === 'C',
       options.contextWindowTokens!, request.runtime, {
-        inherited: prior < 0 ? undefined : messages.slice(prior, start - 1),
+        inherited,
         // Preserve the original live freight trigger across every prompt arm.
         manifestOnly: !experiment.fileCut, shared: experiment.fileCut ?? (cuts.length ? undefined : experiment.pair?.shared),
         summaryPrompt: experiment.summaryPrompt,
       });
     if (!reduced) return step;
     const view = [...messages.slice(0, start), ...reduced.view];
-    const before = measured(messages), after = measured(view);
+    const before = measured(workerView(messages)), after = measured(workerView(view));
     if (after >= before) return step;
     projection = { view, length: raw.length };
     for (const m of raw) if (AIMessage.isInstance(m) && m.id) anchors.add(m.id);

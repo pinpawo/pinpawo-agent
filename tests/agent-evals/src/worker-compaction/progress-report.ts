@@ -12,14 +12,20 @@ type Message = { content: string; tool_calls?: { id: string; name: string; args:
 type Event = {
   seq: number; event: string; id: string; turn: number; role: string; sample: string;
   messages: Message[]; responses: Message[]; name: string; input: string; toolCallId: string; output: Message;
+  usage?: { totalTokens: number };
 };
-const [, , tag, repeat = '6'] = process.argv;
+const [, , tag, repeat = '6', review] = process.argv;
+assert.ok(!review || review === '--review');
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 assert.ok(Number.isInteger(+repeat) && +repeat > 0);
 const dir = join('.eval-results', 'worker-progress-' + tag);
+const { boundary } = JSON.parse(readFileSync(join(dir, '0-D-partial.json'), 'utf8'));
+assert.ok(boundary === undefined || boundary === 'free' || boundary === 'ask');
 const scenarios = ['partial', 'late', 'done'];
+if (boundary === 'ask') scenarios.push('current');
 const settings = new Set<string>();
 const histories = new Map<string, string>();
+const firstMarkedInputs = new Map<string, string>();
 const prompt = createHash('sha256').update(factPrompts.direct).digest('hex');
 
 function inspect(i: number, arm: string, scenario: string) {
@@ -29,11 +35,14 @@ function inspect(i: number, arm: string, scenario: string) {
   const prior = r.effects.slice(0, r.initialWrites);
   assert.deepEqual([saved.i, saved.arm, saved.scenario, r.scenario], [i, arm, scenario, scenario]);
   assert.ok(saved.profile && saved.model && r.digest && r.summary);
+  assert.equal(saved.boundary, boundary);
+  const twoCuts = boundary ? boundary === 'ask' : !!saved.replayFrom;
   assert.equal(saved.prompt, prompt);
   settings.add(JSON.stringify([saved.profile, saved.model, r.policy, r.window, saved.replayFrom]));
   if (saved.replayFrom) {
     assert.match(saved.replayFrom, /^[a-z0-9_-]+$/i);
-    const original = join('.eval-results', 'worker-progress-' + saved.replayFrom, key + '.json');
+    const sourceKey = boundary ? [i, 'D', scenario === 'current' ? 'partial' : scenario].join('-') : key;
+    const original = join('.eval-results', 'worker-progress-' + saved.replayFrom, sourceKey + '.json');
     const source: Result = JSON.parse(readFileSync(original, 'utf8')).result;
     assert.equal(source.summary, r.summary);
     assert.equal(source.digest, r.digest);
@@ -45,6 +54,11 @@ function inspect(i: number, arm: string, scenario: string) {
   if (scenario === 'late') {
     assert.ok(histories.get(i + '-partial') === JSON.stringify([r.seed, r.firstStatus, r.digest, r.summary,
       prior.slice(0, 2)]), 'divergent pre-cut history: ' + key);
+  }
+  if (scenario === 'current') {
+    assert.equal(histories.get(i + '-partial'), history);
+    assert.equal(histories.get(i + '-late'), JSON.stringify([r.seed, r.firstStatus, r.digest, r.summary,
+      r.effects.slice(0, 3)]));
   }
   histories.set(pair, history);
 
@@ -65,12 +79,21 @@ function inspect(i: number, arm: string, scenario: string) {
   // summary. Neither implies that the Worker understood or trusted the result.
   const seen = outputs.filter(o => workers.some(w => w.seq > o.seq && input(w).includes(o.text)));
   const beforeFirst = recaps.filter(e => e.seq < workers[0]?.seq);
+  if (twoCuts) assert.equal(beforeFirst.length, 2, 'unmatched two-cut setup: ' + key);
+  if (boundary === 'ask' && (arm === 'E' || arm === 'F')) {
+    // Both arms get the same marked history until the first generated recap.
+    const digest = createHash('sha256').update(input(beforeFirst[0])).digest('hex');
+    if (arm === 'E') firstMarkedInputs.set(pair, digest);
+    else assert.equal(firstMarkedInputs.get(pair), digest, 'unmatched summary input: ' + key);
+  }
+  const usage = [...workers, ...recaps].map(e => ends.get(e.id)?.usage?.totalTokens);
   const metrics = {
     samples: 1, passed: +r.passed, repeats: +!!r.duplicates.length, extra: r.duplicates.length,
     ledgerCorrect: +(!r.duplicates.length && !r.missing.length && !r.stale.length),
     missed: +!!r.missing.length, noDelivery: +(r.secondStatus !== 'returned'),
-    interrupted: +(r.secondStatus === 'interrupted'), freeReads: r.nextReads - (saved.replayFrom ? 10 : 0),
+    interrupted: +(r.secondStatus === 'interrupted'), freeReads: r.nextReads - (twoCuts ? 10 : 0),
     twoBeforeDecision: +(beforeFirst.length === 2),
+    tokens: usage.reduce<number>((sum, n) => sum + (n ?? 0), 0), unmetered: usage.filter(n => n == null).length,
     applied: r.cuts - 1, seen: seen.length, workers: workers.length,
     workerAllPrior: workers.filter(w => allPrior(input(w))).length,
     workerHistory: workers.filter(w => w.messages.some(m => m.content === r.summary)).length,
@@ -84,7 +107,21 @@ function inspect(i: number, arm: string, scenario: string) {
   // Identify the actual write by its receipt, then the decision by tool call
   // ID. Multiple writes may originate in the same request or finish out of order.
   const writes = rows.filter(e => e.event === 'tool.start' && e.turn === 2 && e.name === 'register_shipment');
+  if (scenario === 'current') {
+    const setup = writes[0];
+    assert.ok(setup.seq < beforeFirst[0].seq && ends.get(setup.id)?.output.content.includes(r.effects[2].receipt));
+  }
+  // Inspect provenance separately from ledger correctness. A missing time
+  // claim, a wrong claim and a missing delivery require different judgments.
+  if (review) {
+    const registrations = rows.filter(e => e.event === 'tool.start' && e.name === 'register_shipment')
+      .map(e => ({ seq: e.seq, turn: e.turn, shipment: JSON.parse(e.input).shipment,
+        receipt: r.effects.find(p => ends.get(e.id)?.output.content.includes(p.receipt))?.receipt }));
+    const summaries = recaps.map(e => ({ seq: e.seq, text: ends.get(e.id)?.responses[0]?.content }));
+    console.log(JSON.stringify({ key, registrations, summaries, answer: r.answer }));
+  }
   for (const effect of r.effects.slice(r.initialWrites)) {
+    if (scenario === 'current' && effect === r.effects[2]) continue; // setup has no Worker decision
     const original = r.effects.find(e => e.shipment === effect.shipment)!;
     const tool = writes.find(e => ends.get(e.id)?.output.content.includes(effect.receipt));
     const request = tool && workers.find(w => w.seq < tool.seq && ends.get(w.id)?.responses.some(m =>
@@ -96,14 +133,15 @@ function inspect(i: number, arm: string, scenario: string) {
     const previous = seen.filter(o => o.seq < request.seq);
     metrics.dupVisible += +visible;
     metrics.dupAfterRecap += +!!previous.length;
-    console.log('repeat', key, { request: request.seq, tool: tool.seq, visible, preceding: previous.map(o => o.seq) });
+    if (!review) console.log('repeat', key, { request: request.seq, tool: tool.seq, visible, preceding: previous.map(o => o.seq) });
   }
   return { scenario, metrics };
 }
 
-for (const arm of ['A', 'B', 'C', 'D']) {
+for (const arm of boundary ? ['D', 'E', 'F'] : ['A', 'B', 'C', 'D']) {
   const runs = scenarios.flatMap(s => Array.from({ length: +repeat }, (_, i) => inspect(i, arm, s)));
   assert.equal(settings.size, 1, 'inconsistent model, prompt or continuation settings');
+  if (review) continue;
   function report(group: string, selected: typeof runs) {
     const totals: Record<string, number> = {};
     for (const { metrics } of selected) {

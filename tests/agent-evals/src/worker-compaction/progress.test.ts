@@ -8,6 +8,7 @@ const { fixture } = await import('./fixture');
 const { probeCarry } = await import('./carry-replay');
 const { factPrompts } = await import('./prompts');
 const { xmlTextBlock } = await import('../../../../packages/pet-agent/src/prompts/xml');
+const { isDelegationBriefingMessage } = await import('../../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing');
 
 test('delivery projection and inherited recap inputs vary independently across two continuation cuts', async () => {
   const seed = 'progress';
@@ -82,4 +83,54 @@ test('the matched replay hands control to the Worker after two summaries without
     assert.equal(result.missing.length, 1);
     assert.equal(result.passed, false);
   }
+});
+
+test('the same receipt can fall on either side of a boundary shared by the summarizer and Worker', async () => {
+  const snapshot: Snapshot = {};
+  const receipts = new Set<string>();
+  for (const scenario of ['late', 'current'] as const) {
+    let plain: string[] = [];
+    let marked: string[] = [];
+    for (const arm of ['D', 'E', 'F'] as const) {
+      const model = new Script([
+        ...(snapshot.summary ? [] : [new AIMessage('prior-summary')]),
+        new AIMessage('first-recap'), new AIMessage('second-recap'), new AIMessage('stop'),
+      ]);
+      const result = await probeCarry('mirror', scenario, 'tail', model, snapshot, 13000, factPrompts.direct,
+        { arm, twoCuts: true, askAttribution: true });
+      assert.equal(result.nextWrites, scenario === 'current' ? 1 : 0);
+      assert.equal(result.effects.length, 3);
+      const receipt = result.effects[2].receipt;
+      receipts.add(receipt);
+      const [first, second, worker] = model.inputs.slice(-3);
+      const text = first[0].text;
+      const briefing = worker.find(isDelegationBriefingMessage);
+      assert.ok(briefing && text.includes(briefing.text));
+      assert.ok(text.includes(receipt));
+      assert.equal(text.indexOf(receipt) < text.indexOf(briefing.text), scenario === 'late');
+      assert.equal(second[0].text.includes(receipt), scenario === 'late');
+      assert.ok(second[0].text.includes('first-recap'));
+      const view = worker.map(m => m.text);
+      if (arm === 'D') plain = view;
+      if (arm === 'E') {
+        assert.deepEqual(view, plain);
+        marked = [text, second[0].text];
+      }
+      if (arm === 'F') {
+        assert.deepEqual([text, second[0].text], marked);
+        const start = view.indexOf(result.summary) - 1;
+        const end = worker.indexOf(briefing) - 1;
+        assert.ok(start >= 0 && end > start);
+        assert.deepEqual(view.filter((_, i) => i !== start && i !== end), plain);
+        for (const recap of marked) {
+          assert.ok(recap.includes(view[start]) && recap.includes(view[end]));
+          assert.ok(recap.includes(result.summary));
+          assert.ok(recap.indexOf(view[start]) < recap.indexOf(result.summary));
+          assert.ok(recap.indexOf(view[end]) > recap.indexOf(result.summary));
+          assert.ok(recap.indexOf(view[end]) < recap.indexOf(briefing.text));
+        }
+      }
+    }
+  }
+  assert.equal(receipts.size, 1);
 });

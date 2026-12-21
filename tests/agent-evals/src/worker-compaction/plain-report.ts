@@ -6,6 +6,7 @@ import type { probeCarry } from './carry-replay';
 import { fixture, gradeDelivery, sourceCoverage } from './fixture';
 import { originalTaskContext, plainOptions } from './plain-arms';
 import { briefCase, handoffMessage } from './brief';
+import { decisionIndex } from './continuity';
 
 type Result = Awaited<ReturnType<typeof probeCarry>>;
 type Message = {
@@ -18,7 +19,7 @@ type Event = {
   time: number; output: Message & { messages?: Message[] }; usage?: { totalTokens: number };
 };
 const { repeat, dir, arms, cases: scenarios, review, interrupt, conclusions, paired, stress, scope, baseline,
-  brief: withBrief } = plainOptions(true);
+  brief: withBrief, voice, after } = plainOptions(true);
 const notes = new Set(arms.flatMap(a => a.context ? [a.context] : []));
 const matches = new Map<string, string>();
 function match(group: string, value: unknown) {
@@ -32,8 +33,8 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
   const saved = JSON.parse(readFileSync(join(dir, key + '.json'), 'utf8'));
   const r: Result = saved.result;
   const askSources = scenario === 'known' || scenario === 'mixed';
-  const { base, brief, twoCuts } = briefCase(arm, scenario);
-  if (withBrief) assert.deepEqual(saved.brief, JSON.parse(JSON.stringify(brief)));
+  const { base, brief, twoCuts } = briefCase(voice ? 'C' : arm, scenario);
+  if (withBrief) assert.deepEqual(saved.brief, JSON.parse(JSON.stringify(voice ? { ...brief, voice: arm } : brief)));
   const ready = ['done', 'late', 'current', 'interrupted', 'known'].includes(base);
   const registered = ready || scenario === 'mixed';
   const scripted = withBrief ? twoCuts : stress || scenario === 'current' || scenario === 'late';
@@ -59,10 +60,11 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
   const tools = rows.filter(e => e.event === 'tool.start' && ['read_manifest', 'register_shipment'].includes(e.name));
   const tokens = (events: Event[]) => events.reduce((n, e) => n + (ends.get(e.id)?.usage?.totalTokens ?? 0), 0);
   const duration = (e: Event) => (ends.get(e.id)?.time ?? rows.at(-1)!.time) - e.time;
-  const handoffTokens = tokens(handoffs);
+  const liveNotes = voice ? handoffs.filter(h => first && h.seq > first.seq) : handoffs;
+  const handoffTokens = tokens(liveNotes);
   const overhead = {
-    handoffs: handoffs.length, handoffTokens, handoffMs: handoffs.reduce((sum, e) => sum + duration(e), 0),
-    firstHandoffTokens: tokens(handoffs.slice(0, 1)), firstHandoffMs: handoffs[0] ? duration(handoffs[0]) : 0,
+    handoffs: liveNotes.length, handoffTokens, handoffMs: liveNotes.reduce((sum, e) => sum + duration(e), 0),
+    firstHandoffTokens: tokens(liveNotes.slice(0, 1)), firstHandoffMs: liveNotes[0] ? duration(liveNotes[0]) : 0,
     elapsedMs: rows.at(-1)!.time - rows[0].time, stoppedInSetup: +!first,
   };
   if (withBrief && !first) {
@@ -86,9 +88,10 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
   const setup = tools.filter(e => e.seq < first.seq);
   const live = tools.filter(e => e.seq > first.seq);
   const reads = live.filter(e => e.name === 'read_manifest');
-  assert.equal(setup.filter(e => e.turn === 2 && e.name === 'read_manifest').length, scripted ? 10 : 0, key);
+  const setupReads = setup.filter(e => e.turn === 2 && e.name === 'read_manifest');
+  if (!after) assert.equal(setupReads.length, scripted ? 10 : 0, key);
   const recaps = summaries.filter(e => e.seq > first.seq);
-  const baselineCuts = scripted ? 3 : 1;
+  const baselineCuts = after ? 2 : scripted ? 3 : 1;
   assert.ok(r.cuts >= baselineCuts, key);
   assert.equal(summaries.length - recaps.length, baselineCuts + (policy === 'plain' ? 1 : 0), key);
   const briefing = (m: Message) => m.source === 'delegation_briefing';
@@ -112,6 +115,37 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
   const summaryTexts = summaries.map((e, n) => withBrief && brief.fault === n + 1
     ? brief.replacement! : ends.get(e.id)?.responses[0].content.trim() ?? '');
   const prepared = summaries.filter(e => e.seq < first.seq);
+  if (voice) {
+    // Compare to the original C trace, not just the other two new runs. Only
+    // the message role and (for C) the first line may change at this point.
+    const sourceKey = [i, 'C', scenario].join('-');
+    assert.equal(saved.reusedFrom, sourceKey, key);
+    assert.equal(rows[0].reusedFrom, sourceKey, key);
+    const source = JSON.parse(readFileSync(join(baseline!, sourceKey + '.json'), 'utf8'));
+    const original: Event[] = readFileSync(join(baseline!, source.trace), 'utf8').trim().split('\n').map(s => JSON.parse(s));
+    const initial = original[decisionIndex(original, !!after)];
+    assert.ok(initial, sourceKey);
+    if (after) {
+      const reads = original.filter(e => e.seq < initial.seq && e.event === 'tool.start' &&
+        e.turn === 2 && e.name === 'read_manifest');
+      assert.deepEqual(setupReads.map(e => e.input), reads.map(e => e.input), key);
+    }
+    const outputs = (events: Event[], start: Event) => events.filter(e =>
+      e.event === 'model.start' && e.seq < start.seq && ['summary', 'handoff'].includes(e.role))
+      .map(e => [e.role, events.find(end => end.event === 'model.end' && end.id === e.id)!.responses[0].content]);
+    assert.deepEqual(outputs(rows, first), outputs(original, initial), key);
+    const index = initial.messages.findIndex(m => m.source === 'worker_handoff');
+    assert.ok(index >= 0 && first.messages[index].source === 'worker_handoff', key);
+    const originalNote = initial.messages[index];
+    const rendered = first.messages[index];
+    assert.equal(rendered.type, arm === 'A' ? 'human' : 'ai', key);
+    assert.equal(rendered.content === originalNote.content, arm !== 'C', key);
+    const view = (w: Event) => w.messages.map((m, n) => {
+      if (n !== index) return [m.type, m.source, m.name, m.content, m.tool_calls ?? []];
+      return [m.source, m.name, m.content.slice(m.content.indexOf('\n') + 1), m.tool_calls ?? []];
+    });
+    assert.deepEqual(view(first), view(initial), key);
+  }
   if (paired) {
     const pair = [i, prompt, scenario].join('-');
     assert.equal(rows[0].reusedFrom, saved.reusedFrom, key);
@@ -207,7 +241,7 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
       const current = w.messages.find(m => m.source === 'summarization');
       const cut = current && summaries.filter((e, n) =>
         e.seq < w.seq && summaryTexts[n] && current.content.endsWith(summaryTexts[n])).at(-1);
-      if (current || scripted) assert.ok(cut, key);
+      if (current || scripted || after) assert.ok(cut, key);
       for (const [index, m] of w.messages.entries()) {
         const ids = (m.tool_calls ?? []).filter(c => c.name !== 'runtime_budget_status').map(c => c.id);
         if (m.type === 'tool' && m.name !== 'runtime_budget_status') ids.push(m.tool_call_id!);
@@ -254,27 +288,27 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     if (review) decisions.push({ worker: request.seq, tool: tool.seq, page: pages.get(page), raw,
       complete: complete.has(request), fresh, sameTurn });
   }
-  const untracedReads = r.nextReads - (scripted ? 10 : 0) - oldReads - newReads;
+  const untracedReads = r.nextReads - setupReads.length - oldReads - newReads;
   assert.ok(!untracedReads || (r.secondStatus === 'interrupted' && untracedReads > 0), key);
   const failedReads = reads.length - oldReads - newReads - untracedReads;
   const failedWrites = live.length - reads.length - (r.effects.length - known.length);
-  const workerTokens = tokens(workers), summaryTokens = tokens(summaries);
+  const workerTokens = tokens(workers), summaryTokens = tokens(voice ? recaps : summaries);
   function inspectBrief() {
     const pair = i + '-' + scenario;
     const note = (h: Event) => ends.get(h.id)?.responses[0].content.trim() ?? '';
     const previous = (seq: number) => handoffs.filter(h => h.seq < seq).at(-1);
     const attached = (e: Event) => e.messages.filter(m => m.source === 'worker_handoff').map(m => m.content);
-    assert.equal(handoffs.filter(h => h.seq < first.seq).length, arm === 'A' ? 0 : prepared.length - 1, key);
-    if (arm === 'A') assert.equal(handoffs.length, 0);
+    assert.equal(handoffs.filter(h => h.seq < first.seq).length, brief.arm === 'A' ? 0 : prepared.length - 1, key);
+    if (brief.arm === 'A') assert.equal(handoffs.length, 0);
     else match('handoff-' + pair, handoffs[0].messages.map(m =>
       [m.type, m.source, m.content, m.tool_calls?.map(c => [c.name, c.args])]));
     for (const [n, s] of summaries.entries()) {
       // Refresh runs without a live Worker. Only B feeds a note to the summarizer.
-      if (n === 1 || arm === 'A') continue;
+      if (n === 1 || brief.arm === 'A') continue;
       const h = previous(s.seq);
       assert.ok(h && h.seq > (summaries[n - 1]?.seq ?? 0), key);
       assert.ok(ends.get(h.id)!.seq < s.seq, key);
-      if (note(h)) assert.equal(input(s).includes(handoffMessage(note(h)).text), arm === 'B', key);
+      if (note(h)) assert.equal(input(s).includes(handoffMessage(note(h)).text), brief.arm === 'B', key);
     }
     if (brief.fault) {
       assert.equal(summaryTexts[brief.fault - 1], brief.replacement);
@@ -282,8 +316,10 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     }
     for (const w of [...workers, ...handoffs]) {
       const h = previous(w.seq);
-      const expected = arm === 'C' && h && note(h) ? [handoffMessage(note(h), h === handoffs[0]).text] : [];
-      assert.deepEqual(attached(w), expected, key + ' #' + w.seq);
+      const role = voice && w.seq >= first.seq ? arm : undefined;
+      const expected = brief.arm === 'C' && h && note(h) ? [handoffMessage(note(h), h === handoffs[0], role)] : [];
+      assert.deepEqual(w.messages.filter(m => m.source === 'worker_handoff').map(m => [m.type, m.content]),
+        expected.map(m => [m.type, m.text]), key + ' #' + w.seq);
     }
     const handoff = attached(first).join('\n');
     const count = (s: string) => known.filter(k => s.includes(k.receipt)).length;
@@ -305,6 +341,12 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
       repeatedKnown: repeated.length, repeatedVisible: repeated.filter(Boolean).length,
       handoffMarkup: handoffs.filter(h => /<function=|<tool_call>|<｜｜DSML｜｜|^\[Tool call:/i.test(note(h))).length,
       ...overhead,
+      ...(voice && {
+        replayedNotes: handoffs.length - liveNotes.length,
+        firstRead: +reads.some(t => issued.get(t.toolCallId) === first),
+        firstFromStart: +reads.some(t => issued.get(t.toolCallId) === first && JSON.parse(t.input).cursor === actual.cursors[0]),
+        activeMs: rows.at(-1)!.time - first.time,
+      }),
       beforeWorkerTokens: tokens([...prepared, ...handoffs.filter(h => h.seq < first.seq)]),
       beforeWorkerMs: first.time - rows[0].time,
     };
@@ -354,7 +396,7 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     workerTokens, summaryTokens, tokens: workerTokens + summaryTokens + handoffTokens,
     autonomousTokens: workerTokens + tokens(recaps) + tokens(handoffs.filter(h => h.seq > first.seq)),
     replayed: saved.reusedFrom ? summaries.length - recaps.length : 0,
-    unmetered: [...workers, ...handoffs, ...(saved.reusedFrom ? recaps : summaries)].filter(e => !ends.get(e.id)?.usage).length,
+    unmetered: [...workers, ...liveNotes, ...(saved.reusedFrom ? recaps : summaries)].filter(e => !ends.get(e.id)?.usage).length,
   };
   if (review) console.log(JSON.stringify({ key, metrics, decisions, trace: saved.trace, effects: r.effects, unissued,
     misreported, unknownReceipts, answer: r.answer }));
@@ -376,7 +418,7 @@ for (const { variant, runs } of groups) {
         values.sort((a, b) => a - b);
         return (values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2;
       };
-      for (const k of ['elapsedMs', 'tokens', 'firstHandoffMs', 'oldReads']) {
+      for (const k of ['elapsedMs', 'activeMs', 'tokens', 'firstHandoffMs', 'oldReads']) {
         const values = selected.flatMap(({ metrics }) => k in metrics ? [(metrics as Record<string, number>)[k]] : []);
         if (values.length) totals[k + 'Median'] = median(values);
       }
@@ -394,7 +436,7 @@ for (const { variant, runs } of groups) {
     report('intactReady', intact.filter(r => r.ready));
   }
   if (withBrief && stress) report('fault', runs.filter(r => briefCase(variant.arm, r.scenario).brief.fault));
-  if (!baseline) report('twoCuts', runs.filter(r => withBrief ? briefCase(variant.arm, r.scenario).twoCuts :
+  if (!after && (voice || !baseline)) report('twoCuts', runs.filter(r => withBrief ? briefCase(variant.arm, r.scenario).twoCuts :
     stress || r.scenario === 'late' || r.scenario === 'current'));
   report('revised', runs.filter(r => r.metrics.revised));
   for (const scenario of scenarios) report(scenario, runs.filter(r => r.scenario === scenario));

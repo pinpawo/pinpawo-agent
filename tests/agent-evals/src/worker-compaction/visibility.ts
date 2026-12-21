@@ -22,6 +22,7 @@ import { summaryPrompts } from './prompts';
 const dispositions = ['full', 'status', 'stopped'] as const;
 const windows = [24000, 8100];
 export type ProgressProbe = {
+  setupReads?: AIMessage[];
   brief?: Trial['brief'];
   askSources?: boolean;
   proofPage?: 6 | 11;
@@ -148,7 +149,9 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
     experiment.includeInherited = histories[arm];
     experiment.evidenceArm = continuation?.progress?.evidenceArm;
   }
-  if (continuation?.progress?.twoCuts) {
+  if (continuation?.progress?.setupReads?.length) {
+    pair.replies.push(...continuation.progress.setupReads);
+  } else if (continuation?.progress?.twoCuts) {
     // Mirror "late" with the same tool, call ID and receipt on the other
     // side of the briefing. Only the fixture acts before the first decision.
     if (writes === 'current') {

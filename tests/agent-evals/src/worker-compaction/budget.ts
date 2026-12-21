@@ -159,19 +159,20 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     }
     const factors = experiment.evidenceArm && evidenceArms[experiment.evidenceArm];
     if (factors?.brief) request = { ...request, systemMessage: briefSystem(request.systemMessage) };
-    const marked = (view: BaseMessage[], active = latest) => {
+    const marked = (view: BaseMessage[], active = latest, replayWriter = false) => {
+      const voice = replayWriter ? undefined : brief?.voice;
       // The attached note is never an input to C's history summarizer. Show
       // only the latest note, in chronological order relative to newer results.
-      if (active) view = [...view.slice(0, start + 1), handoffMessage(active), ...view.slice(start + 1)];
+      if (active) view = [...view.slice(0, start + 1), handoffMessage(active, false, voice), ...view.slice(start + 1)];
       if (mode !== 'both' || prior < 0) return view;
       const old = !active && brief?.arm === 'C' && messages[prior].additional_kwargs.evalHandoff;
       const section = typeof old === 'string' && old
-        ? [inherited[0], handoffMessage(old, true), ...inherited.slice(1)] : inherited;
+        ? [inherited[0], handoffMessage(old, true, voice), ...inherited.slice(1)] : inherited;
       const note = experiment.taskContext ? [new HumanMessage(experiment.taskContext)] : [];
       return [...view.slice(0, prior), ...section, ...note, ...view.slice(start - 1)];
     };
-    const workerView = (view: BaseMessage[], active = latest) => {
-      const history = marked(view, active);
+    const workerView = (view: BaseMessage[], active = latest, replayWriter = false) => {
+      const history = marked(view, active, replayWriter);
       if (experiment.task) return experiment.task.render(history);
       return factors?.note ? annotateSummaries(history, isPrivateSummary) : history;
     };
@@ -201,8 +202,11 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     const segment = messages.slice(start);
     let note: string | undefined;
     if (brief && brief.arm !== 'A' && segment.some(m => ToolMessage.isInstance(m) && m.name === 'read_manifest')) {
-      const writer = model.bindTools?.(request.tools, { tool_choice: 'none' }) ?? model;
-      const response = await writer.invoke([request.systemMessage, ...workerView(messages), new HumanMessage(handoffPrompt)],
+      // Replay the original author's inputs until the first autonomous decision.
+      // From there each Worker must describe only its own trajectory.
+      const writer = experiment.setupSummary ?? model.bindTools?.(request.tools, { tool_choice: 'none' }) ?? model;
+      const history = workerView(messages, latest, !!experiment.setupSummary);
+      const response = await writer.invoke([request.systemMessage, ...history, new HumanMessage(handoffPrompt)],
         { metadata: { evalWorkerHandoff: true }, signal: request.runtime.signal });
       note = response.text.trim();
     }

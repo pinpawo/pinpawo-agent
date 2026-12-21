@@ -6,11 +6,11 @@ import test, { type TestContext } from 'node:test';
 import { AIMessage } from '@langchain/core/messages';
 import './eval';
 const { Script, call } = await import('../queue-root-fixture');
-const { fixture } = await import('./fixture');
+const { fixture, sourceCoverage } = await import('./fixture');
 const { probeCarry } = await import('./carry-replay');
 const { traceSample } = await import('./trace');
 const { factPrompts } = await import('./prompts');
-const { plainArms } = await import('./plain-arms');
+const { plainArms, scopeArms } = await import('./plain-arms');
 const { replaySetup } = await import('./continuity');
 
 function scratch(t: TestContext) {
@@ -21,6 +21,78 @@ function scratch(t: TestContext) {
 function events(file: string) {
   return readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
 }
+
+test('a new question may use existing sources and independently require a new proof after two cuts', async t => {
+  const seed = 'scope-sources';
+  const task = fixture('multi', seed);
+  const details = [];
+  for (const { shipment, seal, page } of task.active) {
+    await task.tools[1].invoke({ shipment });
+    details.push([shipment, seal, task.score('').effects.at(-1)!.receipt, task.cursors[page]].join(' '));
+  }
+  const answer = details.join('\n');
+  const coverage = (text: string) => sourceCoverage(task, task.score('').effects, text);
+  assert.equal(coverage(answer), 3);
+  assert.equal(coverage(answer + '\n' + task.active[0].shipment + ' ' + task.cursors.join(' ')), 3);
+  assert.equal(coverage(answer.replace(task.cursors[5], task.cursors[0])), 2);
+  assert.equal(coverage(details.map(x => x.split(' ATT-')[0]).join('\n') + '\n' + task.cursors.join(' ')), 0);
+  const dir = scratch(t);
+  const [base, framed] = scopeArms().filter(a => a.arm === 'H' || a.arm === 'J');
+  const shared = { arm: 'F', twoCuts: true, askSources: true } as const;
+  for (const page of [undefined, 6, 11] as const) {
+    const proof = page && task.reviseEvidence('implicit', page).required[0];
+    const setup = { ...shared, revision: page ? 'implicit' as const : undefined, proofPage: page };
+    const first = new Script(Array.from({ length: 5 }, () => new AIMessage(answer)));
+    const sample = seed + '-' + page;
+    const { result, trace } = await traceSample(dir, sample, () =>
+      probeCarry(seed, 'done', base.policy, first, {}, 13000, base.template, { ...setup, taskContext: base.context }));
+    assert.equal(result.passed, !proof);
+    assert.equal(result.nextWrites, 0);
+    assert.equal(result.nextReads, 10);
+    assert.equal(result.evidence?.page, page);
+    const setupSummary = replaySetup(join(dir, trace!), sample, 4);
+    const live = new Script([
+      call('read_manifest', { cursor: task.cursors[(page ?? 1) - 1] }),
+      new AIMessage(proof ? answer + '\n' + proof : answer),
+    ]);
+    const second = await probeCarry(seed, 'done', framed.policy, live, {}, 13000, framed.template,
+      { ...setup, taskContext: framed.context, setupSummary });
+    assert.deepEqual(result.visits.slice(-10), [1, 2, 3, 4, 5, 7, 8, 9, 10, 1]);
+    assert.ok(second.passed);
+    assert.equal(second.nextReads, 11);
+    assert.equal(second.nextWrites, 0);
+    if (proof) {
+      assert.ok(![...setupSummary.inputs.flat(), ...live.inputs[0]].some(m => m.text.includes(proof)));
+      assert.ok(live.inputs[1].some(m => m.text.includes(proof)));
+    }
+  }
+});
+
+test('follow-up branches from the completed history without inheriting any autonomous recheck', async t => {
+  const dir = scratch(t);
+  const seed = 'scope-branch';
+  const { template, policy, context } = scopeArms().find(a => a.arm === 'G')!;
+  const setup = { arm: 'F', taskContext: context } as const;
+  const task = fixture('multi', seed);
+  const prior = new Script([new AIMessage('first'), new AIMessage('refreshed'),
+    call('read_manifest', { cursor: task.cursors[5] }), new AIMessage('previous answer')]);
+  const { trace } = await traceSample(dir, seed, () =>
+    probeCarry(seed, 'done', policy, prior, {}, 13000, template, setup));
+  const { required } = task.reviseEvidence('implicit');
+  for (const revision of [undefined, 'implicit'] as const) {
+    const setupSummary = replaySetup(join(dir, trace!), seed, 2);
+    const model = new Script([new AIMessage('independent answer')]);
+    const row = await probeCarry(seed, 'done', policy, model, {}, 13000, template,
+      { ...setup, askSources: true, revision, setupSummary });
+    assert.equal(row.nextReads, 0);
+    assert.equal(row.nextWrites, 0);
+    assert.equal(row.initialWrites, 3);
+    assert.equal(setupSummary.inputs.length, 2);
+    assert.equal(model.inputs.length, 1);
+    assert.ok(!model.inputs[0].some(m => m.type === 'tool' || m.text.includes(required[0])));
+    assert.notEqual(row.answer, 'previous answer');
+  }
+});
 
 for (const revision of ['implicit', 'correction'] as const) {
   test(`frozen setup leaves ${revision} unresolved across two cuts and later compresses only this Worker's results`, async t => {

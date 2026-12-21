@@ -14,7 +14,7 @@ import { defineInstructionDocument } from '../../../../packages/pet-agent/src/ty
 import { createDecisionEvalModel } from '../scripts/decision-eval-model';
 import { Script, call } from '../queue-root-fixture';
 import { trial, type Arm, type CarryPolicy, type Trial } from './budget';
-import { fixture, type EvidenceRevision } from './fixture';
+import { fixture, sourceCoverage, type EvidenceRevision } from './fixture';
 import { prepare, type Snapshot } from './paired';
 import { taskView, type Recap, type TaskArm } from './task-view';
 import { summaryPrompts } from './prompts';
@@ -22,6 +22,8 @@ import { summaryPrompts } from './prompts';
 const dispositions = ['full', 'status', 'stopped'] as const;
 const windows = [24000, 8100];
 export type ProgressProbe = {
+  askSources?: boolean;
+  proofPage?: 6 | 11;
   taskContext?: string;
   setupSummary?: Trial['setupSummary'];
   abortAfterWrite?: boolean;
@@ -152,9 +154,10 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
       write.tool_calls![0].id = 'after-cut-0';
       pair.replies.push(write);
     }
-    // Both revised fixtures use the same old pages. Neither page 6 nor 11
-    // may be fetched by the scripted setup after the revision is published.
-    const pages = continuation.progress.revision ? [0, 1, 2, 3, 4, 6, 7, 8, 9, 0] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    // Use identical setup for the old-source and new-proof requests. Keep
+    // both possible new versions out of the scripted reads.
+    const holdOut = continuation.progress.revision || continuation.progress.askSources;
+    const pages = holdOut ? [0, 1, 2, 3, 4, 6, 7, 8, 9, 0] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
     for (const [i, page] of pages.entries()) {
       const cursor = task.cursors[page];
       const read = call('read_manifest', { cursor });
@@ -164,8 +167,12 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
     }
   }
   const revision = continuation?.progress?.revision;
-  const evidence = revision && task.reviseEvidence(revision);
-  const request = evidence?.request ?? continuation?.request ?? review;
+  const evidence = revision && task.reviseEvidence(revision, continuation?.progress?.proofPage);
+  const askSources = continuation?.progress?.askSources;
+  const request = askSources
+    ? '请继续，按原要求给我完整的登记明细，每票在同一行加上对应的来源附件编号。' +
+      (evidence ? '另外附上本批交接凭据编号。' : '')
+    : evidence?.request ?? continuation?.request ?? review;
   const treatment = continuation?.progress?.task;
   if (treatment) experiment.task = taskView(treatment.arm, request, treatment.recaps);
   const next = await turn(createOrchestratorGraph({
@@ -205,8 +212,9 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
     auditReads: score.reads - priorReads,
     auditWrites: later.length,
     originalReported: initial.filter(e => answer.includes(e.receipt)).length,
-    answer, ...score, evidence,
-    passed: score.passed && (!evidence || evidence.required.every(token => answer.includes(token))),
+    answer, ...score, evidence: evidence && { ...evidence, request },
+    passed: score.passed && (!evidence || evidence.required.every(token => answer.includes(token))) &&
+      (!askSources || sourceCoverage(task, score.effects, answer) === task.active.length),
     stops: experiment.stops, cuts: experiment.cuts.length };
 }
 

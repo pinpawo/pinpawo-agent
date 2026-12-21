@@ -37,5 +37,7 @@ export const conclusionPrompts = {
   D: results('', verified, scope),
 };
 
-export const openQuestionsPrompt = results('', verified, scope,
-  'In light of the original task and the latest instructions, state what remains unresolved and why. Keep changes and missing evidence distinct from optional next steps.');
+const openQuestions = 'In light of the original task and the latest instructions, state what remains unresolved and why. Keep changes and missing evidence distinct from optional next steps.';
+export const openQuestionsPrompt = results('', verified, scope, openQuestions);
+export const applicabilityPrompt = results('', verified, scope, openQuestions,
+  'Relate conclusions to the questions and versions actually examined. Preserve what still holds after a change, distinguishing evidence of absence from a question not examined.');

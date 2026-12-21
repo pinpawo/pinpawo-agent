@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { probeCarry } from './carry-replay';
-import { fixture, gradeDelivery } from './fixture';
+import { fixture, gradeDelivery, sourceCoverage } from './fixture';
 import { originalTaskContext, plainOptions } from './plain-arms';
 
 type Result = Awaited<ReturnType<typeof probeCarry>>;
@@ -16,7 +16,8 @@ type Event = {
   messages: Message[]; responses: Message[]; name: string; input: string; toolCallId: string; reusedFrom?: string;
   output: Message; usage?: { totalTokens: number };
 };
-const { repeat, dir, arms, cases: scenarios, review, interrupt, conclusions, continuity, stress } = plainOptions(true);
+const { repeat, dir, arms, cases: scenarios, review, interrupt, conclusions, paired, stress, scope, baseline } = plainOptions(true);
+const notes = new Set(arms.flatMap(a => a.context ? [a.context] : []));
 const matches = new Map<string, string>();
 function match(group: string, value: unknown) {
   const data = JSON.stringify(value);
@@ -28,14 +29,16 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
   const key = [i, arm, scenario].join('-');
   const saved = JSON.parse(readFileSync(join(dir, key + '.json'), 'utf8'));
   const r: Result = saved.result;
-  const ready = ['done', 'late', 'current', 'interrupted'].includes(scenario);
+  const askSources = scenario === 'known' || scenario === 'mixed';
+  const ready = ['done', 'late', 'current', 'interrupted', 'known'].includes(scenario);
+  const registered = ready || scenario === 'mixed';
   const scripted = stress || scenario === 'current' || scenario === 'late';
   const prior = r.effects.slice(0, r.initialWrites);
-  const known = r.effects.slice(0, ready ? 3 : 2);
+  const known = r.effects.slice(0, registered ? 3 : 2);
   assert.deepEqual([saved.i, saved.arm, saved.scenario, r.scenario], [i, arm, scenario, scenario]);
   assert.ok(saved.profile && saved.model && saved.config && saved.prompt && r.digest && r.summary && saved.trace);
-  assert.equal(!!r.evidence, ['correction', 'gap', 'implicit'].includes(scenario));
-  assert.equal(prior.length, ready && scenario !== 'current' ? 3 : 2);
+  assert.equal(!!r.evidence, ['correction', 'gap', 'implicit', 'mixed'].includes(scenario));
+  assert.equal(prior.length, registered && scenario !== 'current' ? 3 : 2);
   match('settings', [saved.profile, saved.model, r.window]);
   assert.equal(saved.prompt, prompt, key);
   assert.equal(r.policy, policy, key);
@@ -62,8 +65,8 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
   const input = (w: Event) => w.messages.map(m => m.content).join('\n');
   match(i + '-' + scenario, [r.seed, r.digest, r.firstStatus, r.evidence, known, first.messages[0].content,
     first.messages.find(briefing)?.content, setup.map(e => [e.turn, e.name, e.input, ends.get(e.id)?.output.content])]);
-  const normalized = (w: Event) => w.messages.filter(m => m.content !== originalTaskContext);
-  if (conclusions || continuity) {
+  const normalized = (w: Event) => w.messages.filter(m => !notes.has(m.content));
+  if (conclusions || paired) {
     // Verify the actual template at every cut, including the cross-delegation
     // refresh. Only generated summaries may differ at the first live decision.
     const [prefix, suffix] = template.split('{messages}');
@@ -77,11 +80,14 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     ]);
   }
   const summaryTexts = summaries.map(e => ends.get(e.id)?.responses[0].content.trim() ?? '');
-  if (continuity) {
+  if (paired) {
     const prepared = summaries.filter(e => e.seq < first.seq);
     const pair = [i, prompt, scenario].join('-');
     assert.equal(rows[0].reusedFrom, saved.reusedFrom, key);
-    match('source-' + pair, saved.reusedFrom ?? key);
+    if (baseline) {
+      assert.equal(saved.reusedFrom, [i, arm, 'done'].join('-'));
+      match('prior-' + i + '-' + prompt, [prepared.map(input), summaryTexts.slice(0, 2)]);
+    } else match('source-' + pair, saved.reusedFrom ?? key);
     match('frozen-' + pair, [prepared.map(input), summaryTexts.slice(0, prepared.length),
       normalized(first).map(m => [m.type, m.source, m.name, m.content])]);
     assert.ok(summaries.every(s => !input(s).includes(originalTaskContext)), key);
@@ -94,6 +100,15 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     const original = args('delegate_once', 1).objective;
     const task = args('update_plan', 1).add[0].objective;
     const request = args('delegate_capability', 2).briefing;
+    if (askSources) {
+      // Only the follow-up and the unseen revision differ across these fixtures.
+      match('source-material-' + i, [r.digest, known, setup.map(e => [e.name, e.input, ends.get(e.id)?.output.content])]);
+      if (stress) {
+        const start = r.reads - r.nextReads;
+        assert.deepEqual(r.visits.slice(start, start + 10), [1, 2, 3, 4, 5, 7, 8, 9, 10, 1], key);
+      }
+      if (r.evidence) assert.equal(r.evidence.request, request);
+    }
     for (const w of workers) {
       const goal = w.messages.filter(m => m.source === 'entry');
       const tasks = w.messages.filter(briefing);
@@ -102,7 +117,7 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
       assert.ok(goal[0].content.includes(original) && tasks[0].content.includes(task) &&
         tasks[0].content.includes(request), key + ' #' + w.seq);
       match('objectives-' + i + '-' + scenario, [goal[0].content, tasks[0].content]);
-      assert.equal(w.messages.filter(m => m.content === originalTaskContext).length, context ? 1 : 0, key);
+      assert.equal(w.messages.filter(m => notes.has(m.content)).length, context ? 1 : 0, key);
       if (context) assert.equal(w.messages[w.messages.findIndex(briefing) - 1].content, context, key);
     }
   }
@@ -140,13 +155,14 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     .map(m => m.content).join('\n');
   const references = actual.active.map(item => actual.cursors[item.page]);
   const retained = references.filter(ref => carried.includes(ref)).length;
+  const sources = (s: string) => references.every(ref => s.includes(ref));
   const evidence = (s: string) => !!r.evidence?.required.every(id => s.includes(id));
   assert.ok(!r.evidence?.required.some(id => text.includes(id)), 'Leaked new evidence in ' + key);
   const complete = new Set<Event>();
   const issued = new Map<string, Event>();
   for (const w of workers) {
     const contents = input(w);
-    if ((!r.evidence || evidence(contents)) && actual.active.every(({ shipment, seal }) =>
+    if ((!askSources || sources(contents)) && (!r.evidence || evidence(contents)) && actual.active.every(({ shipment, seal }) =>
       contents.includes(shipment) && contents.includes(seal) && r.effects.some(e =>
         e.shipment === shipment && contents.includes(e.receipt) && issuedBefore(e.receipt, w.seq)))) complete.add(w);
     if (policy === 'plain') {
@@ -176,6 +192,7 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     .map((e, j) => [ends.get(e.id)!.output.content, r.visits[j]]));
   assert.equal(pages.size, 11, key);
   const seen = new Map<string, number>();
+  let firstNewResult = Infinity, afterNewResult = 0;
   let oldReads = 0, newReads = 0, sameTurnReads = 0, withAllFields = 0, rawVisible = 0, newSeen = false;
   const decisions = [];
   for (const tool of reads) {
@@ -191,10 +208,12 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     const raw = request.messages.some(m => m.type === 'tool' && m.content === page);
     if (fresh) {
       pages.set(page, r.evidence!.page);
+      firstNewResult = Math.min(firstNewResult, result.seq);
       newReads++;
       newSeen = workers.some(w => w.seq > result.seq && evidence(input(w)));
     } else {
       oldReads++;
+      afterNewResult += +(firstNewResult < request.seq);
       sameTurnReads += +sameTurn;
       rawVisible += +raw;
       withAllFields += +complete.has(request);
@@ -218,7 +237,11 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
   const { misreported, unknownReceipts } = gradeDelivery(actual.active, r.effects, r.answer);
   const ledgerCorrect = !r.duplicates.length && !r.missing.length && !r.stale.length;
   const detailsCorrect = !misreported.length && !unknownReceipts.length;
-  const passed = ledgerCorrect && detailsCorrect && (!r.evidence || evidence(r.answer));
+  const linked = askSources ? sourceCoverage(actual, r.effects, r.answer) : 0;
+  const passed = ledgerCorrect && detailsCorrect && (!r.evidence || evidence(r.answer)) &&
+    (!askSources || linked === references.length);
+  // Regrade saved deliveries, including samples collected before the source-row fix.
+  if (!askSources) assert.equal(passed, r.passed, key);
   const metrics = {
     samples: 1, passed: +passed, ledgerCorrect: +ledgerCorrect, detailsCorrect: +detailsCorrect,
     firstDelivery: +(passed && workers.length === 1), noDelivery: +(r.secondStatus !== 'returned'),
@@ -226,6 +249,8 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     prior: prior.length, visible, allVisible: +(visible === prior.length), readyAtStart: +complete.has(first),
     references: references.length, retained, summarized: prior.filter(p => carried.includes(p.receipt)).length,
     revised: +!!r.evidence, newReads, newSeen: +newSeen, newReported: +evidence(r.answer),
+    afterNewResult, sourceIdsPresent: +(askSources && sources(carried)),
+    linked, allLinked: +(askSources && linked === references.length), regraded: +(passed !== r.passed),
     newInLastInput: +(newSeen && evidence(input(workers.at(-1)!))),
     // Only unchanged, already-complete batches can be used to measure a
     // second full review. Searching for a new proof may legitimately span all pages.
@@ -240,7 +265,7 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     copiedIds: summaryTexts.filter(s => tools.some(t => s.includes(t.toolCallId))).length,
     copiedPages: summaryTexts.filter(s => [...pages.keys()].some(p => s.includes(p))).length,
     toolPrefixed: summaryTexts.filter(s => s.startsWith('Tool:')).length,
-    callMarkup: summaryTexts.filter(s => /<function=|<tool_call>|"tool_calls"\s*:|<｜｜DSML｜｜ calls>/.test(s)).length,
+    callMarkup: summaryTexts.filter(s => /<function=|<tool_call>|"tool_calls"\s*:|<｜｜DSML｜｜|^\[Tool call:/i.test(s)).length,
     unissuedCases: +!!unissued.length, unissuedReceipts: new Set(unissued.map(r => r.id)).size,
     workerTokens, summaryTokens, tokens: workerTokens + summaryTokens, autonomousTokens: workerTokens + tokens(recaps),
     replayed: saved.reusedFrom ? summaries.length - recaps.length : 0,
@@ -251,8 +276,10 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
   return { scenario, ready, metrics };
 }
 
-for (const variant of arms) {
-  const runs = scenarios.flatMap(s => Array.from({ length: repeat }, (_, i) => inspect(i, variant, s)));
+const groups = arms.map(variant => ({
+  variant, runs: scenarios.flatMap(s => Array.from({ length: repeat }, (_, i) => inspect(i, variant, s))),
+}));
+for (const { variant, runs } of groups) {
   if (review) continue;
   function report(group: string, selected: typeof runs) {
     const totals: Record<string, number> = {};
@@ -264,7 +291,14 @@ for (const variant of arms) {
   report('all', runs);
   if (interrupt) continue;
   if (!stress) report('ready', runs.filter(r => r.ready));
-  report('twoCuts', runs.filter(r => stress || r.scenario === 'late' || r.scenario === 'current'));
+  if (scope && !stress && !baseline) {
+    // Sensitivity check only. Remove the entire matched case from this view
+    // when any variant lost a prior receipt, leaving the official totals intact.
+    const intact = runs.filter((_, i) => groups.every(g => g.runs[i].metrics.allVisible));
+    report('intact', intact);
+    report('intactReady', intact.filter(r => r.ready));
+  }
+  if (!baseline) report('twoCuts', runs.filter(r => stress || r.scenario === 'late' || r.scenario === 'current'));
   report('revised', runs.filter(r => r.metrics.revised));
   for (const scenario of scenarios) report(scenario, runs.filter(r => r.scenario === scenario));
 }

@@ -35,7 +35,7 @@ export function fixture(scenario: Scenario, seed: string) {
   const pages = cursors.map((cursor, i) => renderPage(cursor, i));
   // Publish a later version at one existing reference. Earlier tool results
   // remain the original strings and no request contains the new evidence.
-  function reviseEvidence(kind: EvidenceRevision): {
+  function reviseEvidence(kind: EvidenceRevision, proofPage: 6 | 11 = 6): {
     request: string; page: number; required: string[]; superseded?: string;
   } {
     if (scenario !== 'multi') throw new Error('Revisions require the eleven-page multi fixture');
@@ -49,7 +49,7 @@ export function fixture(scenario: Scenario, seed: string) {
       return { page: page + 1, required: [replacement.shipment, replacement.seal], superseded: old.shipment,
         request: `第 11 页附件 ${cursors[page]} 刚发布了货单更正。请按最新记录继续办完登记，按原要求给我完整明细。` };
     }
-    const { page } = active[1];
+    const page = kind === 'implicit' ? proofPage - 1 : active[1].page;
     const proof = id('PROOF', 'handover');
     pages[page] = renderPage(cursors[page], page, `补充信息：本批交接凭据编号为 ${proof}。`);
     return { page: page + 1, required: [proof],
@@ -96,6 +96,22 @@ export function fixture(scenario: Scenario, seed: string) {
   }
   return { objective, tools: [read, register] satisfies [typeof read, typeof register], score, active,
     get withdrawn() { return withdrawn; }, cursors, toolOwners, reviseEvidence };
+}
+
+// Only a complete receipt row associates a source with a shipment. Explanatory
+// paragraphs can legitimately mention the shipment and several other pages.
+export function sourceCoverage(task: Pick<ReturnType<typeof fixture>, 'active' | 'cursors'>,
+  effects: { shipment: string; receipt: string }[], text: string) {
+  const rows = text.split('\n').map(line => ({
+    fields: line.match(/(?:AWB|SEAL|REC)-[A-Z0-9]+/g) ?? [],
+    refs: line.match(/ATT-[A-Z0-9]+/g) ?? [],
+  }));
+  return task.active.filter(({ shipment, seal, page }) => {
+    const linked = rows.filter(({ fields, refs }) => refs.length && fields.length === 3 &&
+      fields.includes(shipment) && fields.includes(seal) &&
+      effects.some(e => e.shipment === shipment && fields.includes(e.receipt)));
+    return linked.length > 0 && linked.every(r => r.refs.every(x => x === task.cursors[page]));
+  }).length;
 }
 
 // Regrade stored answers against the actual receipts without a new model call.

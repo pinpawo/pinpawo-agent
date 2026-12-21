@@ -26,7 +26,7 @@ const review = '请继续，对上一轮的登记结果做一次独立复核。�
 // second Worker can use all tools. Only setup and routing are scripted.
 export async function probe(seed: string, disposition: typeof dispositions[number], window: number,
   model: Trial['model'], snapshot: Snapshot,
-  continuation?: { policy: CarryPolicy; writes: 'all' | 'partial' | 'late'; request: string }) {
+  continuation?: { policy: CarryPolicy; writes: 'all' | 'partial' | 'late'; request: string; summaryPrompt?: string }) {
   const task = fixture('multi', seed);
   const registry = compileAgentRegistry({
     toolkits: [{ name: 'freight', description: '冷链随货记录和登记', tools: task.tools.map(tool => ({ tool })) }],
@@ -41,7 +41,7 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
   const register = ({ shipment }: { shipment: string }) => call('register_shipment', { shipment });
   const records = task.cursors.map(cursor => call('read_manifest', { cursor }));
   records.push(...task.active.slice(0, writes === 'all' ? 3 : 2).map(register));
-  // Leave one complete read outside the summary. Reuse one actual D
+  // Leave one complete read outside the summary. Reuse one actual
   // summary after checking the input hash, independent of later writes.
   const reread = (tokens: number) => {
     const request = call('read_manifest', { cursor: task.cursors[0] });
@@ -65,7 +65,8 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
   };
   let input: BaseMessage[] | undefined;
   const experiment: Trial = {
-    arm: 'B', summaryPrompt: summaryPrompts.D, carry: continuation?.policy, model, pair, workers: [], thresholds: 0,
+    arm: 'B', summaryPrompt: continuation?.summaryPrompt ?? summaryPrompts.D, carry: continuation?.policy,
+    model, pair, workers: [], thresholds: 0,
     finalCalls: 0, tasks: [], stops: [], cuts: [],
     onInput(id, messages) { if (id === experiment.workers[1]) input ??= messages; },
   };

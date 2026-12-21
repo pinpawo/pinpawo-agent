@@ -7,7 +7,7 @@ import { createSubagent } from '../../../../packages/pet-agent/src/subagent/crea
 import { shorten } from './budget';
 import { fixture } from './fixture';
 import { product } from './products';
-import { summaryPrompts, type Variant } from './prompts';
+import { factPrompts, summaryPrompts, type FactArm, type Variant } from './prompts';
 
 // Replay two actual registrations and a pending correction. The last page
 // stays verbatim, so the Worker still has a decision and a real action to take.
@@ -38,7 +38,8 @@ export async function freight(seed: string) {
 }
 
 export async function replay(scenario: 'document' | 'code' | 'freight', seed: string, model: BaseChatModel,
-  variant: Variant, late = false) {
+  variant: Variant | FactArm, late = false) {
+  const summaryPrompt = { ...summaryPrompts, ...factPrompts }[variant];
   const work = scenario === 'freight' ? await freight(seed) : product(scenario, seed, late);
   const briefing = materializeDelegation(work);
   const frozen = createHash('sha256').update(JSON.stringify([briefing.text,
@@ -48,7 +49,7 @@ export async function replay(scenario: 'document' | 'code' | 'freight', seed: st
   for (const batch of work.batches) {
     // Last exchange remains in the suffix and enters the next summary once.
     const history = [...view, ...batch];
-    const result = await shorten(briefing, history, model, false, 8100, {}, { summaryPrompt: summaryPrompts[variant] });
+    const result = await shorten(briefing, history, model, false, 8100, {}, { summaryPrompt });
     assert.ok(result?.summary);
     assert.deepEqual(result.view.slice(1), batch.slice(-2));
     view = result.view;

@@ -14,12 +14,13 @@ import { createPromptEvalUsageCollector, readLlmResultTokenUsage } from '../prom
 import { Script, call } from '../queue-root-fixture';
 import { isPrivateSummary, shorten, trial, type Trial } from './budget';
 import { source, workspace } from './locations-fixture';
-import { summaryPrompts } from './prompts';
+import { factPrompts, summaryPrompts } from './prompts';
 
 const preserve = 'When useful, preserve existing precise citations such as file paths and line ranges, and what they support.';
 const infer = 'You may also identify the relevant lines directly from numbered source excerpts. Use only locations supported by the evidence.';
 const extend = (...lines: string[]) => summaryPrompts.D.replace('<messages>', [...lines, '<messages>'].join('\n'));
 export const locationPrompts = { A: summaryPrompts.D, B: extend(preserve), C: extend(preserve, infer) };
+const prompts = { ...locationPrompts, ...factPrompts };
 export const revisions = ['stable', 'shift', 'replace', 'warned', 'brief-stable', 'brief-shift', 'brief-replace'] as const;
 export type Revision = typeof revisions[number];
 export type Policy = keyof typeof locationPrompts;
@@ -53,7 +54,7 @@ function investigation(seed: string, first: number) {
 
 // All continuations start from fresh graphs with the very same three
 // summaries. No edited file or oracle is visible during the historical cuts.
-export async function locate(index: number, policy: Policy, revision: Revision, model: Trial['model'], chain: Chain) {
+export async function locate(index: number, policy: keyof typeof prompts, revision: Revision, model: Trial['model'], chain: Chain) {
   const seed = 'locations-' + index;
   const files = workspace(seed);
   const registry = compileAgentRegistry({
@@ -79,7 +80,7 @@ export async function locate(index: number, policy: Policy, revision: Revision, 
   });
   let firstInput: BaseMessage[] | undefined;
   const experiment: Trial = {
-    arm: 'B', summaryPrompt: locationPrompts[policy], carry: 'tail', model,
+    arm: 'B', summaryPrompt: prompts[policy], carry: 'tail', model,
     workers: [], thresholds: 0, finalCalls: 0, tasks: [], stops: [], cuts: [],
     async fileCut(input, summarize) {
       if (!firstTurn) return summarize();
@@ -140,7 +141,7 @@ export type Outcome = Awaited<ReturnType<typeof locate>>;
 
 // Negative control. Only the archived version has observable line numbers.
 // Symbol excerpts contain the full current functions but no global offsets.
-export async function unnumbered(index: number, policy: Policy, model: Trial['model']) {
+export async function unnumbered(index: number, policy: keyof typeof prompts, model: Trial['model']) {
   const seed = 'locations-' + index;
   const old = source(seed, 'stable');
   const current = source(seed, 'replace');
@@ -160,7 +161,7 @@ export async function unnumbered(index: number, policy: Policy, model: Trial['mo
   add('list_files', '.', 'src/routing.ts, archive/routing.ts'); // retained suffix
   const usage = createPromptEvalUsageCollector();
   const cut = await shorten(briefing, history, model, false, 10500, { callbacks: [usage.callback] },
-    { summaryPrompt: locationPrompts[policy] });
+    { summaryPrompt: prompts[policy] });
   assert.ok(cut?.summary && usage.read());
   return { seed, policy, hash: digest(getBufferString([briefing, ...history])), summary: cut.summary, tokens: usage.read() };
 }

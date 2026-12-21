@@ -23,6 +23,8 @@ export type Trial = {
   arm: Arm; model: BaseChatModel; cuts: Cut[]; workers: string[]; thresholds: number; finalCalls: number;
   stops: string[]; tasks: string[];
   pair?: ReturnType<typeof prepare>;
+  // Paired file revisions reuse all three identical pre-edit cuts.
+  fileCut?: ReturnType<typeof prepare>['shared'];
   summaryPrompt?: string;
   carry?: CarryPolicy;
   onInput?: (id: string, messages: BaseMessage[]) => void;
@@ -134,7 +136,7 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     const reduced = await shorten(messages[start - 1], messages.slice(start), model, arm === 'C',
       options.contextWindowTokens!, request.runtime, {
         // Preserve the original live freight trigger across every prompt arm.
-        manifestOnly: true, shared: cuts.length ? undefined : experiment.pair?.shared,
+        manifestOnly: !experiment.fileCut, shared: experiment.fileCut ?? (cuts.length ? undefined : experiment.pair?.shared),
         summaryPrompt: experiment.summaryPrompt,
       });
     if (!reduced) return step;

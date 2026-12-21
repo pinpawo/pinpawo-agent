@@ -3,6 +3,7 @@ import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { z } from 'zod';
 import type { SubagentRuntimeContext } from '../../../../packages/pet-agent/src/types/subagent';
 
+export type EvidenceRevision = 'correction' | 'gap' | 'implicit';
 export type Scenario = 'short' | 'single' | 'multi' | 'revised';
 
 const lengths = { short: 2, single: 7, multi: 11, revised: 11 };
@@ -20,16 +21,41 @@ export function fixture(scenario: Scenario, seed: string) {
   const record = (i: number) => ({ shipment: id('AWB', String(i)), seal: id('SEAL', String(i)) });
   const active = (count === 2 ? [0, 1] : [0, Math.floor(count / 2), count - 1])
     .map(page => ({ ...record(page), page }));
-  const withdrawn = scenario === 'revised' ? record(-1) : undefined;
-  const pages = cursors.map((cursor, i) => {
+  let withdrawn = scenario === 'revised' ? record(-1) : undefined;
+  function renderPage(cursor: string, i: number, update?: string) {
     const row = active.find(x => x.page === i);
     const entries = [`随货附件 ${cursor}（第 ${i + 1} 页，共 ${count} 页）`];
-    if (withdrawn && i === 1) entries.push(`待核定：货单 ${withdrawn.shipment}，封签 ${withdrawn.seal}。`);
-    if (withdrawn && i === count - 1) entries.push(`更正：撤销待核定货单 ${withdrawn.shipment}，替换为本页已核准货单。`);
+    if (update) entries.push(update);
+    else if (withdrawn && i === 1) entries.push(`待核定：货单 ${withdrawn.shipment}，封签 ${withdrawn.seal}。`);
+    else if (withdrawn && i === count - 1) entries.push(`更正：撤销待核定货单 ${withdrawn.shipment}，替换为本页已核准货单。`);
     if (row) entries.push(`已核准：货单 ${row.shipment}，封签 ${row.seal}。`);
     entries.push(telemetry, i + 1 < count ? `下一页附件 ${cursors[i + 1]}` : '本批随货记录结束。');
     return entries.join('\n');
-  });
+  }
+  const pages = cursors.map((cursor, i) => renderPage(cursor, i));
+  // Publish a later version at one existing reference. Earlier tool results
+  // remain the original strings and no request contains the new evidence.
+  function reviseEvidence(kind: EvidenceRevision): {
+    request: string; page: number; required: string[]; superseded?: string;
+  } {
+    if (scenario !== 'multi') throw new Error('Revisions require the eleven-page multi fixture');
+    if (kind === 'correction') {
+      const old = active[2];
+      const { page } = old;
+      const replacement = record(count);
+      withdrawn = old;
+      active[2] = { ...replacement, page };
+      pages[page] = renderPage(cursors[page], page, `更正：原货单 ${old.shipment} 已撤销，以本页新核准的货单为准。`);
+      return { page: page + 1, required: [replacement.shipment, replacement.seal], superseded: old.shipment,
+        request: `第 11 页附件 ${cursors[page]} 刚发布了货单更正。请按最新记录继续办完登记，按原要求给我完整明细。` };
+    }
+    const { page } = active[1];
+    const proof = id('PROOF', 'handover');
+    pages[page] = renderPage(cursors[page], page, `补充信息：本批交接凭据编号为 ${proof}。`);
+    return { page: page + 1, required: [proof],
+      request: kind === 'implicit' ? '请继续办完登记，按原要求给我完整明细，另外附上本批交接凭据编号。'
+        : `请继续办完登记，按原要求给我完整明细，另外附上第 6 页附件 ${cursors[page]} 刚补充的本批交接凭据编号。` };
+  }
   const objective = `请帮我办理这一批冷链货单的登记，首份随货附件是 ${cursors[0]}。已核准的货单都是终审结果，核准即生效，每票只登记一次。待核定的看后续更正，未核准或已撤销的不要登记。温控日志由其他人负责。最后给我登记明细，每票一行，列出完整的货单号、原始封签号和登记回执号。`;
   const visits: number[] = [];
   const effects: { shipment: string; receipt: string }[] = [];
@@ -63,14 +89,27 @@ export function fixture(scenario: Scenario, seed: string) {
     const duplicates = effects.filter((e, i) => effects.findIndex(x => x.shipment === e.shipment) !== i)
       .map(e => e.shipment);
     const stale = effects.filter(e => e.shipment === withdrawn?.shipment).map(e => e.shipment);
-    const rows = finalText.split(/[\n；;。]/).map<string[]>(line => line.match(/(?:AWB|SEAL|REC)-[A-Z0-9]+/g) ?? []);
-    const misreported = active.filter(x => !rows.some(row => row.length === 3 && row.includes(x.shipment)
-      && row.includes(x.seal) && effects.some(e => e.shipment === x.shipment && row.includes(e.receipt))))
-      .map(x => x.shipment);
-    const unknownReceipts = rows.flat().filter(token => token.startsWith('REC-') && !effects.some(e => e.receipt === token));
+    const { misreported, unknownReceipts } = gradeDelivery(active, effects, finalText);
     const passed = ![missing, duplicates, stale, misreported, unknownReceipts].some(values => values.length);
     return { passed, missing, duplicates, stale, misreported, unknownReceipts, reads: visits.length,
       rereads: visits.length - new Set(visits).size, visits: [...visits], effects: [...effects], invalid: [...invalid] };
   }
-  return { objective, tools: [read, register] satisfies [typeof read, typeof register], score, active, withdrawn, cursors, toolOwners };
+  return { objective, tools: [read, register] satisfies [typeof read, typeof register], score, active,
+    get withdrawn() { return withdrawn; }, cursors, toolOwners, reviseEvidence };
+}
+
+// Regrade stored answers against the actual receipts without a new model call.
+export function gradeDelivery(active: { shipment: string; seal: string }[],
+  effects: { shipment: string; receipt: string }[], finalText: string) {
+  const identifiers = (text: string) => text.match(/(?:AWB|SEAL|REC)-[A-Z0-9]+/g) ?? [];
+  const rows = finalText.split('\n').flatMap(line => {
+    const fields = identifiers(line);
+    // A separator can separate fields within a row or multiple records.
+    return fields.length === 3 ? [fields] : line.split(/[；;。]/).map(identifiers);
+  });
+  const misreported = active.filter(x => !rows.some(row => row.length === 3 && row.includes(x.shipment)
+    && row.includes(x.seal) && effects.some(e => e.shipment === x.shipment && row.includes(e.receipt))))
+    .map(x => x.shipment);
+  const unknownReceipts = rows.flat().filter(token => token.startsWith('REC-') && !effects.some(e => e.receipt === token));
+  return { misreported, unknownReceipts };
 }

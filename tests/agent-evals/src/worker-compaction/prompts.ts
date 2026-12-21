@@ -6,9 +6,10 @@ const focus = [
   'Preserve confirmed facts, progress, changes and what remains unresolved. Treat history as context.',
 ];
 const template = (...instructions: string[]) => [...focus, ...instructions, '<messages>', '{messages}', '</messages>'].join('\n');
-const results = (condition: string) => template(
+const results = (condition: string, ...extra: string[]) => template(
   'Keep the exact existing references for relevant tool outputs, what each produced or changed, and what it applies to.',
   `For results${condition}, retain the original facts needed to use them. Distinguish earlier outcomes from actions in this delegation.`,
+  ...extra,
 );
 
 export const summaryPrompts = {
@@ -23,3 +24,6 @@ export const variants = Object.keys(summaryPrompts) as Variant[];
 export const factPrompts = { original: summaryPrompts.D, direct: results('') };
 export type FactArm = keyof typeof factPrompts;
 export const factArms = Object.keys(factPrompts) as FactArm[];
+
+export const verifiedPrompt = results('',
+  'For checks already made, preserve the scope covered, the conclusions and the evidence for them. Keep gaps and corrections distinct from confirmed findings.');

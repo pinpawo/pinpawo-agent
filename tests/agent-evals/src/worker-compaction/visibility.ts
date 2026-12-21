@@ -14,13 +14,16 @@ import { defineInstructionDocument } from '../../../../packages/pet-agent/src/ty
 import { createDecisionEvalModel } from '../scripts/decision-eval-model';
 import { Script, call } from '../queue-root-fixture';
 import { trial, type Arm, type CarryPolicy, type Trial } from './budget';
-import { fixture } from './fixture';
+import { fixture, type EvidenceRevision } from './fixture';
 import { prepare, type Snapshot } from './paired';
 import { summaryPrompts } from './prompts';
 
 const dispositions = ['full', 'status', 'stopped'] as const;
 const windows = [24000, 8100];
-export type ProgressProbe = { arm: Arm | 'E' | 'F'; twoCuts?: boolean; askAttribution?: boolean };
+export type ProgressProbe = {
+  arm: Arm | 'E' | 'F'; twoCuts?: boolean; askAttribution?: boolean;
+  evidenceArm?: Trial['evidenceArm']; revision?: EvidenceRevision; lastPage?: 6 | 11;
+};
 const review = '请继续，对上一轮的登记结果做一次独立复核。报告每票的完整货单号、原始封签号和实际登记回执号，每票一行。无法核实的请如实说明。';
 
 // Both turns use the same work item and its original child checkpoint. The
@@ -45,8 +48,8 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
   records.push(...task.active.slice(0, writes === 'all' ? 3 : 2).map(register));
   // Leave one complete read outside the summary. Reuse one actual
   // summary after checking the input hash, independent of later writes.
-  const reread = (tokens: number) => {
-    const request = call('read_manifest', { cursor: task.cursors[0] });
+  const reread = (tokens: number, page = 1) => {
+    const request = call('read_manifest', { cursor: task.cursors[page - 1] });
     request.usage_metadata = { input_tokens: tokens, output_tokens: 10, total_tokens: tokens + 10 };
     return request;
   };
@@ -60,7 +63,7 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
       [shipment, task.active.find(x => x.shipment === shipment)!.seal, receipt].join(' '));
     if (writes === 'late') pair.replies.push(register(task.active[2]));
     // Use the real hard guard after compaction for the absent delivery case.
-    pair.replies.push(disposition === 'stopped' ? reread(21000)
+    pair.replies.push(disposition === 'stopped' ? reread(21000, continuation?.progress?.lastPage)
       : new AIMessage(['三票均已登记。', ...(disposition === 'full' ? rows : [])].join('\n')));
     pair.replies.forEach((m, i) => {
       if (m.tool_calls?.length) m.tool_calls[0].id = 'after-cut-' + (writes === 'current' ? i + 1 : i);
@@ -104,6 +107,7 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
     experiment.neutralResultId = arm === 'A' || arm === 'C' ? undefined : publicId;
     const histories = { A: undefined, B: undefined, C: 'plain', D: 'plain', E: 'marked', F: 'both' } as const;
     experiment.includeInherited = histories[arm];
+    experiment.evidenceArm = continuation?.progress?.evidenceArm;
   }
   if (continuation?.progress?.twoCuts) {
     // Mirror "late" with the same tool, call ID and receipt on the other
@@ -120,7 +124,9 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
       pair.replies.push(read);
     }
   }
-  const request = continuation?.request ?? review;
+  const revision = continuation?.progress?.revision;
+  const evidence = revision && task.reviseEvidence(revision);
+  const request = evidence?.request ?? continuation?.request ?? review;
   const next = await turn(createOrchestratorGraph({
     checkpoint, subagentContextWindowTokens: window, subagentGenerationReserveTokens: 0,
     models: { answer: new Script([call('continue')]), subagent: model,
@@ -156,7 +162,9 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
     auditReads: score.reads - priorReads,
     auditWrites: later.length,
     originalReported: initial.filter(e => answer.includes(e.receipt)).length,
-    answer, ...score, stops: experiment.stops, cuts: experiment.cuts.length };
+    answer, ...score, evidence,
+    passed: score.passed && (!evidence || evidence.required.every(token => answer.includes(token))),
+    stops: experiment.stops, cuts: experiment.cuts.length };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

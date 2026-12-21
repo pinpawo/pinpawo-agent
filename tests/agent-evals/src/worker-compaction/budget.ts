@@ -2,6 +2,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { annotateSummaries, briefSystem, evidenceArms, type EvidenceArm } from './evidence-prompts';
 import type { prepare } from './paired';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { Command, isCommand } from '@langchain/langgraph';
@@ -28,6 +29,7 @@ export type Trial = {
   summaryPrompt?: string;
   carry?: CarryPolicy;
   neutralResultId?: string;
+  evidenceArm?: EvidenceArm;
   includeInherited?: 'plain' | 'marked' | 'both';
   onInput?: (id: string, messages: BaseMessage[]) => void;
 };
@@ -123,8 +125,12 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
       inherited.unshift(new HumanMessage('此前委派的历史（包括摘要之后的操作和结果）'));
       inherited.push(new HumanMessage('本次委派从这里开始'));
     }
-    const workerView = (view: BaseMessage[]) => mode === 'both' && prior >= 0
+    const factors = experiment.evidenceArm && evidenceArms[experiment.evidenceArm];
+    if (factors?.brief) request = { ...request, systemMessage: briefSystem(request.systemMessage) };
+    const marked = (view: BaseMessage[]) => mode === 'both' && prior >= 0
       ? [...view.slice(0, prior), ...inherited, ...view.slice(start - 1)] : view;
+    const workerView = (view: BaseMessage[]) => factors?.note
+      ? annotateSummaries(marked(view), isPrivateSummary) : marked(view);
     experiment.tasks[index] ??= messages.find(isDelegationBriefingMessage)?.text ?? '';
     const measured = (m: BaseMessage[]) => countTokensApproximately([request.systemMessage, ...m], request.tools);
     const forward: typeof handler = next => {

@@ -82,7 +82,8 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
     },
   });
   const turn = (graph: typeof first, text: string) => trial.run(experiment, () => graph.invoke(
-    buildOrchestratorRunInput([new HumanMessage(text)]), options));
+    buildOrchestratorRunInput([new HumanMessage(text)]),
+    { ...options, metadata: { evalTurn: graph === first ? 1 : 2 } }));
   const start = await turn(first, task.objective);
   const [prior] = readCapabilityExecutions(start.messages);
   const publicId = readCapabilityExecutionPairs(start.messages)[0].resultMessage.id;

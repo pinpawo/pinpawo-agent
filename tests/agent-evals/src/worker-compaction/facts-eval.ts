@@ -9,8 +9,11 @@ import type { Snapshot } from './paired';
 const { digest, locate, unnumbered } = await import('./locations');
 const { replay } = await import('./frozen');
 const { probeCarry } = await import('./carry-replay');
+const { traceSample } = await import('./trace');
+const { createEvalLangfuse } = await import('./trace-langfuse');
 const { createDecisionEvalModel } = await import('../scripts/decision-eval-model');
-const [, , tag, repeat = '6'] = process.argv;
+const [, , tag, repeat = '6', scope = 'all'] = process.argv;
+assert.ok(scope === 'all' || scope === 'direct-cold');
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 const concurrency = Number(process.env.EVAL_CONCURRENCY ?? 6);
 assert.ok(Number.isInteger(concurrency) && concurrency >= 1 && concurrency <= 10);
@@ -18,9 +21,11 @@ assert.ok(Number.isInteger(+repeat) && +repeat > 0);
 const dir = join('.eval-results', 'worker-facts-' + tag);
 mkdirSync(dir, { recursive: true, mode: 0o700 });
 const { model, metadata } = createDecisionEvalModel({ profileId: 'deepseek-v4-flash-wasu', role: 'subject' });
+const langfuse = createEvalLangfuse();
 const jobs: (() => Promise<void>)[] = [];
 for (let i = 0; i < +repeat; i++) {
   for (const arm of i % 2 ? [...factArms].reverse() : factArms) {
+    if (scope === 'direct-cold' && arm !== 'direct') continue;
     const summaryPrompt = factPrompts[arm];
     const prompt = digest(summaryPrompt);
     async function sample<T>(name: string, execute: () => Promise<T>): Promise<T> {
@@ -32,8 +37,10 @@ for (let i = 0; i < +repeat; i++) {
         assert.equal(saved.prompt, prompt);
         return saved.result;
       }
-      const result = await execute();
-      writeFileSync(file, JSON.stringify({ i, arm, name, result, prompt, model: metadata.model, profile: metadata.fingerprint }),
+      const source = name === 'late' ? 'partial' : name === 'replace' ? 'stable' : undefined;
+      const { result, trace } = await traceSample(dir, key, execute, langfuse.callback(tag + '/' + key),
+        source && [i, arm, source].join('-'));
+      writeFileSync(file, JSON.stringify({ i, arm, name, trace, result, prompt, model: metadata.model, profile: metadata.fingerprint }),
         { flag: 'wx', mode: 0o600 });
       console.log(key);
       return result;
@@ -52,6 +59,7 @@ for (let i = 0; i < +repeat; i++) {
         }
       }
     });
+    if (scope === 'direct-cold') continue;
     for (const kind of ['document', 'code'] as const) {
       jobs.push(async () => { await sample(kind, () => replay(kind, kind + '-' + i, model, arm, true)); });
     }
@@ -77,4 +85,4 @@ await Promise.all(Array.from({ length: concurrency }, async () => {
       process.exitCode = 1;
     }
   }
-}));
+})).finally(() => langfuse.shutdown());

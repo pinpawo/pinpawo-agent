@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { AIMessage } from '@langchain/core/messages';
+import './eval';
+const { Script, call } = await import('../queue-root-fixture');
+const { fixture } = await import('./fixture');
+const { probeCarry } = await import('./carry-replay');
+const { traceSample } = await import('./trace');
+
+function scratch(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'worker-trace-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+function events(file: string) {
+  return readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+}
+
+test('concurrent samples trace actual summary and Worker inputs, matching batched calls to tool results', async t => {
+  const dir = scratch(t);
+  await Promise.all(['one', 'two'].map(async seed => {
+    const task = fixture('multi', seed);
+    const register = (i: number) => call('register_shipment', { shipment: task.active[i].shipment });
+    const batch = register(0);
+    batch.tool_calls!.push(...register(1).tool_calls!);
+    const model = new Script([
+      new AIMessage(seed),
+      ...task.cursors.slice(1).map(cursor => call('read_manifest', { cursor })),
+      new AIMessage('second-' + seed), batch, new AIMessage('done'),
+    ]);
+    const { result, trace } = await traceSample(dir, seed,
+      () => probeCarry(seed, 'done', 'tail', model, {}, 13000));
+    assert.ok(trace);
+    const file = join(dir, trace);
+    assert.equal(statSync(file).mode & 0o077, 0);
+    const rows = events(file);
+    assert.deepEqual(rows.map(r => r.seq), rows.map((_, i) => i + 1));
+    assert.equal(rows.at(-1).event, 'sample.end');
+    const commands = rows.filter(r => r.event === 'tool.end' && r.output.type === 'command');
+    assert.ok(commands.length > 0);
+    assert.ok(commands.every(r => !('update' in r.output)));
+    const starts = rows.filter(r => r.event === 'model.start' && r.role !== 'root');
+    assert.deepEqual(starts.map(r => r.messages.map((m: { content: unknown }) => m.content)),
+      model.inputs.map(ms => ms.map(m => m.content)));
+    assert.deepEqual(starts.filter(r => r.role === 'summary').map(r => r.turn), [1, 2]);
+    const decision = rows.find(r => r.event === 'model.end' && r.responses[0].tool_calls?.length === 2);
+    const view = starts.find(r => r.id === decision.id);
+    assert.equal(view.role, 'worker');
+    assert.equal(view.turn, 2);
+    assert.equal(view.messages[0].type, 'system');
+    assert.ok(view.messages.some((m: { content: string }) => m.content === result.summary));
+    assert.equal(result.duplicates.length, 2);
+    for (const c of decision.responses[0].tool_calls) {
+      const op = rows.find(r => r.event === 'tool.start' && r.toolCallId === c.id);
+      assert.deepEqual(JSON.parse(op.input), c.args);
+      const end = rows.find(r => r.event === 'tool.end' && r.id === op.id);
+      const receipt = result.effects.filter(e => e.shipment === c.args.shipment).at(-1)!.receipt;
+      assert.ok(end.output.content.includes(receipt));
+      assert.ok(view.seq < decision.seq && decision.seq < op.seq && op.seq < end.seq);
+    }
+  }));
+});
+
+test('a failed sample retains its partial trace and a retry gets a separate file', async t => {
+  const dir = scratch(t);
+  const err = new Error('failed sample');
+  await assert.rejects(traceSample(dir, 'retry', async () => { throw err; }), err);
+  const files = join(dir, 'traces');
+  const first = readdirSync(files)[0];
+  const { result } = await traceSample(dir, 'retry', async () => 1);
+  assert.equal(result, 1);
+  assert.equal(readdirSync(files).length, 2);
+  assert.equal(events(join(files, first)).at(-1).event, 'sample.error');
+});
+
+test('local tracing failure does not retry or skip a sample', async t => {
+  t.mock.method(console, 'warn', () => {});
+  let count = 0;
+  const file = new URL(import.meta.url).pathname;
+  const run = await traceSample(file, 'no-directory', async () => ++count);
+  assert.equal(run.trace, undefined);
+  assert.equal(run.result, 1);
+  assert.equal(count, 1);
+});

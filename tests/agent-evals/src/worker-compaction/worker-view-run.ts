@@ -6,11 +6,17 @@ import { createToolProtocolMiddleware } from '../../../../packages/pet-agent/src
 import type { fixture } from './fixture';
 
 type Task = ReturnType<typeof fixture>;
-export type ReplayScenario = 'done' | 'correction' | 'gap';
+export type ReplayScenario = 'done' | 'correction' | 'gap' | `${'unlocated' | 'recent'}${6 | 11}`;
 
 function publishChange(task: Task, scenario: ReplayScenario) {
   if (scenario === 'done') return;
   if (scenario === 'gap') return task.reviseEvidence('gap');
+  if (scenario !== 'correction') {
+    const change = task.reviseEvidence('implicit', scenario.endsWith('6') ? 6 : 11);
+    // Same question and page distribution, with or without a freshness cue.
+    if (scenario.startsWith('recent')) change.request = '随货附件刚更新过。' + change.request;
+    return change;
+  }
   task.correctLastSeal();
   return {
     page: 11, required: [task.active[2].seal],

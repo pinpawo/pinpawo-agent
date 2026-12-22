@@ -4,7 +4,8 @@ import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from '@langchain/
 import { setAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages';
 import { materializeDelegation } from '../../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing';
 import { SUBAGENT_GOVERNING_PROMPT } from '../../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt';
-import { historyView, replayView } from './worker-view';
+import { boundaryArms, finishArms, historyView, replayView, roleArms, viewArm } from './worker-view';
+import { composeSystemPrompt as compose } from './worker-view-adapter';
 
 function context() {
   const call = (id: string, name: string) => new AIMessage({ id, content: '', tool_calls: [{ id, name, args: {} }] });
@@ -53,4 +54,22 @@ test('the results-only diagnostic drops an open dispatch and retains the paired 
   assert.ok(projection.text.includes(receipt.text));
   assert.deepEqual(rest, [read, raw, task]);
   assert.throws(() => historyView([receipt, task], 'D-results'));
+});
+
+test('role comparisons preserve every message after the system and use the same role in Root and replay', async () => {
+  const { history } = context();
+  const data = crypto.randomUUID();
+  const messages = [new SystemMessage(SUBAGENT_GOVERNING_PROMPT + '\n\n' + data), ...history];
+  await Promise.all([...roleArms, ...boundaryArms, ...finishArms].map(arm => viewArm.run(arm, async () => {
+    await Promise.resolve();
+    const [system, ...visible] = replayView(messages, arm);
+    assert.deepEqual(visible, history);
+    assert.ok(system.text.endsWith(data));
+    const role = compose(new SystemMessage(''), {}, [
+      { id: 'framework:governing', content: SUBAGENT_GOVERNING_PROMPT },
+      { id: 'capability', content: data },
+    ]);
+    assert.equal(role.text, system.text);
+  })));
+  assert.equal(viewArm.getStore(), undefined);
 });

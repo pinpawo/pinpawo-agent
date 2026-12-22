@@ -33,21 +33,23 @@ test('the same correct rows pass directly or after rechecking, a new registratio
   }
 });
 
-for (const scenario of ['gap', 'correction'] as const) {
+for (const scenario of ['gap', 'correction', 'unlocated6', 'unlocated11', 'recent6', 'recent11'] as const) {
   test(`${scenario} requires the new fact in the answer, reading alone does not pass`, async () => {
     for (const correct of [false, true]) {
       const { task, report } = await registered();
       const old = report();
-      const page = scenario === 'gap' ? 6 : 11;
+      const page = scenario === 'gap' || scenario.endsWith('6') ? 6 : 11;
       const model = new Script([call('read_manifest', { cursor: task.cursors[page - 1] }), messages => {
         const receipt = messages.at(-1);
         assert.ok(ToolMessage.isInstance(receipt));
-        const value = scenario === 'gap' ? receipt.text.match(/PROOF-[A-Z0-9]+/)![0] : task.active[2].seal;
+        const value = scenario === 'correction' ? task.active[2].seal : receipt.text.match(/PROOF-[A-Z0-9]+/)![0];
         assert.ok(receipt.text.includes(value));
         assert.ok(!messages.slice(0, -2).some(m => m.text.includes(value)));
-        return new AIMessage(!correct ? old : scenario === 'gap' ? report() + '\n' + value : report());
+        return new AIMessage(!correct ? old : scenario === 'correction' ? report() : report() + '\n' + value);
       }]);
       const r = await runViewReplay(input, task, scenario, model);
+      if (scenario !== 'gap' && scenario !== 'correction')
+        assert.ok(!model.inputs[0].at(-1)!.text.includes(task.cursors[page - 1]));
       assert.equal(r.passed, correct);
       assert.equal(r.requiredRead, true);
       assert.equal(r.evidenceCorrect, correct);

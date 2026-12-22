@@ -8,10 +8,53 @@ import { renderExecutionHistory } from '../../../../packages/pet-agent/src/agent
 import { SUBAGENT_GOVERNING_PROMPT } from '../../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt';
 
 export const arms = ['A', 'B', 'C', 'D'] as const;
-export type ViewArm = typeof arms[number] | 'D-results';
+// The prompt-only experiments all use the unmodified history.
+export const roleArms = ['production', 'task', 'background', 'progress'] as const;
+export const boundaryArms = ['fields', 'scope'] as const;
+export const finishArms = ['finish', 'local'] as const;
+type RoleArm = typeof roleArms[number] | typeof boundaryArms[number] | typeof finishArms[number];
+export type ViewArm = typeof arms[number] | 'D-results' | RoleArm;
 export const viewArm = new AsyncLocalStorage<ViewArm>();
 export const minimal = 'Complete the task and report the result accurately.';
-export const shortRole = (arm: ViewArm) => arm !== 'A' && arm !== 'C';
+const assignment = 'Complete only the work specified by the current task and briefing.';
+const fields = 'Complete only the work specified by the current <task> and <briefing>.';
+const background = 'The broader request and earlier work provide context. They do not expand the current task.';
+const evidence = 'Use prior results while they still apply. Revisit what has changed, conflicts, or lacks support.';
+const scope = 'New information can change your conclusions. Only the current assignment determines which actions you may take.';
+const report = 'Report the result accurately.';
+const finish = 'Stop when the current task is done, even if the broader request is unfinished.';
+// Retain the local execution and reporting guidance as a separate control.
+// No upstream roles, planning, or transport details are included.
+const local = [
+  'Complete the current task defined in <task> and <briefing>.',
+  '',
+  '## Task boundary',
+  '- The user’s overall goal and constraints are background. <task> defines the boundary of your work.',
+  '- Combine <task> and <briefing> to do the work, and do not expand into later tasks.',
+  '- Build on existing results and do not repeat work already confirmed.',
+  '- Stop when the current task is done or cannot continue, even if the broader goal is unfinished.',
+  '',
+  '## Execution result',
+  '- Use the available tools as the task requires, and verify results enough to support your conclusions.',
+  '- The final reply delivers the result of the current task with its key evidence. If the task is unfinished, state the progress so far, the blockers and what remains.',
+  '- When a finding relies on a file you read, cite the relevant path and line range in your final reply (e.g. RELEASE.md:12–18).',
+  '- Write the final reply in the output language the user explicitly asked for, otherwise in the language of the request.',
+].join('\n');
+export const rolePrompts = {
+  production: SUBAGENT_GOVERNING_PROMPT,
+  task: [assignment, report].join(' '),
+  background: [assignment, background, report].join(' '),
+  progress: [assignment, background, evidence, report].join(' '),
+  fields: [fields, background, report].join(' '),
+  scope: [fields, background, scope, report].join(' '),
+  finish: [fields, background, finish, report].join(' '),
+  local,
+};
+
+export const isRoleArm = (arm: ViewArm): arm is RoleArm => Object.hasOwn(rolePrompts, arm);
+export const governing = (arm: ViewArm) => isRoleArm(arm) ? rolePrompts[arm]
+  : arm === 'A' || arm === 'C' ? SUBAGENT_GOVERNING_PROMPT : minimal;
+export const nativeHistory = (arm: ViewArm) => arm === 'A' || arm === 'B' || isRoleArm(arm);
 
 /** Only hide the private copy when the same delivery is already in the public view. */
 function publicDeliveries(messages: BaseMessage[], canonical: BaseMessage[]) {
@@ -27,7 +70,7 @@ function publicDeliveries(messages: BaseMessage[], canonical: BaseMessage[]) {
 
 /** Apply before the budget check and again for rendering. Never change the stored state. */
 export function historyView(messages: BaseMessage[], arm: ViewArm, canonical = messages) {
-  if (arm === 'A' || arm === 'B') return messages;
+  if (nativeHistory(arm)) return messages;
   const boundary = messages.findIndex(isDelegationBriefingMessage);
   assert.ok(boundary >= 0, 'Missing current Worker assignment');
   const previous = messages.slice(0, boundary);
@@ -58,7 +101,8 @@ export function replayView(messages: BaseMessage[], arm: ViewArm) {
   const [role, ...rest] = messages;
   assert.ok(SystemMessage.isInstance(role) && role.text.startsWith(SUBAGENT_GOVERNING_PROMPT),
     'Replay requires the captured production role');
-  const system = shortRole(arm) ? new SystemMessage({ id: role.id,
-    content: minimal + role.text.slice(SUBAGENT_GOVERNING_PROMPT.length) }) : role;
+  const prompt = governing(arm);
+  const system = prompt === SUBAGENT_GOVERNING_PROMPT ? role : new SystemMessage({ id: role.id,
+    content: prompt + role.text.slice(SUBAGENT_GOVERNING_PROMPT.length) });
   return [system, ...historyView(rest, arm)];
 }

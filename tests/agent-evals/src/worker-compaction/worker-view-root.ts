@@ -87,6 +87,7 @@ export async function runViewRoot(scenario: 'live' | 'roomy' | 'correction' | 'g
   const targetRead = visits.includes(revision.page);
   return { ...score, seed, objective, finalText, executions, interrupted: !state, passed: score.passed && requiredVisible,
     targetPage: revision.page, targetRead, requiredVisible, visits, reads: visits.length,
+    owners: Object.fromEntries(task.toolOwners), priorWrites: initial.effects.length,
     rereads: visits.length - Number(targetRead), revision,
     sameItem: executions.filter(e => e.item === first.execution.workItemId).length };
 }

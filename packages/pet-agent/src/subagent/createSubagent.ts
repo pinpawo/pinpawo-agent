@@ -1,5 +1,5 @@
 import { getAgentMessageDelegationId, getAgentMessageMetadata } from '../agent/messages/metadata';
-import { isWorkerSummary } from '../agent/orchestrator/messageViews';
+import { isWorkerHistoryNote } from '../agent/orchestrator/messageViews';
 import { readLatestProviderInputTokens, readMessagesTokenUsage } from '../agent/tokenUsage';
 import { AIMessage, SystemMessage, type BaseMessage } from '@langchain/core/messages';
 import { getInteropZodObjectShape, isInteropZodObject } from '@langchain/core/utils/types';
@@ -194,7 +194,7 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   const invocationMessages = latestMessages.filter(message => !inputMessageIds.has(message.id!));
   // The summary is input to this Worker, but its cost belongs to this delegation.
   const tokenUsage = readMessagesTokenUsage(latestMessages.filter(message => !inputMessageIds.has(message.id!)
-    || (isWorkerSummary(message) && getAgentMessageDelegationId(message) === input.continuation?.scope.delegationId)));
+    || (isWorkerHistoryNote(message) && getAgentMessageDelegationId(message) === input.continuation?.scope.delegationId)));
   const firstResponse = invocationMessages.find(message => AIMessage.isInstance(message)
     && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget');
   const initialInputTokens = firstResponse ? readLatestProviderInputTokens([firstResponse]) : null;

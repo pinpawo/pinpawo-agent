@@ -28,21 +28,27 @@ export function selectCapabilityMessages(
   return { ...view, canonicalMessages: selection.messages.filter(isMainConversationMessage), briefing };
 }
 
-export function isWorkerSummary(message: BaseMessage) {
+export function isWorkerHistoryNote(message: BaseMessage) {
   const metadata = getAgentMessageMetadata(message);
   return HumanMessage.isInstance(message) && metadata.synthetic === true
-    && metadata.source === 'worker_summary' && Boolean(message.text.trim());
+    && (metadata.source === 'worker_summary' || metadata.source === 'worker_history_gap');
 }
 
 /** Only the work item's own child checkpoint can supply these messages. */
 export function selectWorkerHistory(inherited: readonly BaseMessage[], scope: DelegationMessageScope) {
-  const history = queryAgentMessages(inherited).workerHistory(scope.lane).select().messages;
+  const history = queryAgentMessages(inherited).workerHistory(scope.lane).select().messages.filter(message => {
+    const meta = getAgentMessageMetadata(message);
+    // A failed attempt may disclose a gap to its own Worker. A later delegation
+    // can retry from the original facts, including any subsequent writes.
+    if (isWorkerHistoryNote(message)) return !!message.text.trim()
+      && (meta.source === 'worker_summary' || meta.delegationId === scope.delegationId);
+    return !isSubagentGuardStopMessage(message) && meta.runtimeNotice !== 'subagent_budget';
+  });
   // A summary covers the prefix before it. Later tool results, including
   // those written before an interruption, are still first-hand evidence.
   let start = history.length - 1;
-  while (start > 0 && !isWorkerSummary(history[start])) start--;
-  return history.slice(start).filter(message => !isSubagentGuardStopMessage(message)
-    && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget');
+  while (start > 0 && !isWorkerHistoryNote(history[start])) start--;
+  return history.slice(start);
 }
 
 export function selectWorkerMessages(

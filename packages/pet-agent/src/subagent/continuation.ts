@@ -3,7 +3,7 @@ import { Command, MessagesValue, ReducedValue, StateSchema } from '@langchain/la
 import { createMiddleware } from 'langchain';
 import { z } from 'zod';
 import { getAgentMessageDelegationScope, setAgentMessageDelegationScope, type DelegationMessageScope } from '../agent/messages';
-import { isWorkerSummary, selectWorkerHistory, selectWorkerMessages } from '../agent/orchestrator/messageViews';
+import { isWorkerHistoryNote, selectWorkerHistory, selectWorkerMessages } from '../agent/orchestrator/messageViews';
 import { createToolProtocolMiddleware } from '../agent/orchestrator/modelInvocation';
 import type { SubagentRunInput } from '../types/subagent';
 import { readMessageToolCallIds } from '../utils/messages';
@@ -76,9 +76,9 @@ export function createDelegationContinuation(
     beforeAgent: async (state, runtime) => {
       const evidence = selectWorkerHistory(state.messages, scope);
       if (!evidence.length || canInherit(evidence) || !fitsModelInput(modelInputWith([]))) return;
-      if (evidence.length === 1 && isWorkerSummary(evidence[0])) return;
-      const summary = await summarizeWorkerHistory(input, evidence, state.messages, runtime.signal);
-      if (summary && canInherit([summary])) return { messages: [summary] };
+      if (evidence.length === 1 && isWorkerHistoryNote(evidence[0])) return;
+      const summary = await summarizeWorkerHistory(input, evidence, state.messages, canInherit, runtime.signal);
+      return { messages: [summary] };
     },
   });
   // The Agent owns their real schemas and reducers. The hook needs only a read view

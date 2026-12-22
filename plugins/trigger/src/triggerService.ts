@@ -12,6 +12,12 @@ export type TriggerDeliveryMutation = {
   event: TriggerDeliveryEvent;
 };
 
+const RECOVERY_NOTE = 'dispatch outcome unknown after restart';
+
+function uncertain(delivery: TriggerDelivery): boolean {
+  return delivery.outcomeUnknown === true || delivery.note === RECOVERY_NOTE;
+}
+
 function nonEmpty(value: string, label: string): string {
   const normalized = value.trim();
   if (!normalized) throw new Error(`Trigger ${label} must not be empty.`);
@@ -34,7 +40,7 @@ export class TriggerService {
   }
 
   /** Records a delivery once per trigger and idempotency key; a repeat returns the first one. */
-  async claim(triggerId: string, idempotencyKey: string, dispatch?: { targetPetId: string; request: string }): Promise<{
+  async claim(triggerId: string, idempotencyKey: string, dispatch?: { channelId?: string; targetPetId: string; request: string }): Promise<{
     delivery: TriggerDelivery;
     duplicate: boolean;
   }> {
@@ -48,6 +54,7 @@ export class TriggerService {
       triggerId: normalizedTriggerId,
       idempotencyKey: normalizedKey,
       ...(dispatch === undefined ? {} : {
+        ...(dispatch.channelId === undefined ? {} : { channelId: nonEmpty(dispatch.channelId, 'channelId') }),
         targetPetId: nonEmpty(dispatch.targetPetId, 'targetPetId'),
         request: nonEmpty(dispatch.request, 'request'),
       }),
@@ -70,17 +77,25 @@ export class TriggerService {
   }
 
   async accept(deliveryId: string, receipt?: TriggerDeliveryReceipt): Promise<TriggerDelivery> {
-    return this.transition(deliveryId, 'dispatching', 'accepted', 'accepted', undefined, receipt);
+    return this.transition(deliveryId, 'dispatching', 'accepted', 'accepted', { receipt });
   }
 
-  async fail(deliveryId: string, note: string): Promise<TriggerDelivery> {
-    return this.transition(deliveryId, 'dispatching', 'failed', 'failed', nonEmpty(note, 'failure'));
+  async fail(
+    deliveryId: string,
+    note: string,
+    { outcomeUnknown, receipt }: Pick<TriggerDelivery, 'outcomeUnknown' | 'receipt'> = {},
+  ): Promise<TriggerDelivery> {
+    return this.transition(deliveryId, 'dispatching', 'failed', 'failed', {
+      note: nonEmpty(note, 'failure'), receipt,
+      // A failed write after admission must never make the delivery retryable.
+      outcomeUnknown: outcomeUnknown || receipt !== undefined,
+    });
   }
 
   async retry(deliveryId: string): Promise<TriggerDelivery> {
     const id = nonEmpty(deliveryId, 'deliveryId');
     const current = await this.store.getDelivery(id);
-    if (!current || current.status !== 'failed') throw new Error(`Trigger delivery "${id}" is not retryable.`);
+    if (!current || current.status !== 'failed' || uncertain(current)) throw new Error(`Trigger delivery "${id}" is not retryable.`);
     if (!current.targetPetId || !current.request) throw new Error(`Trigger delivery "${id}" has no retained dispatch input.`);
     return this.transition(id, 'failed', 'dispatching', 'retried');
   }
@@ -94,7 +109,7 @@ export class TriggerService {
   async redeliver(deliveryId: string): Promise<TriggerDelivery> {
     const id = nonEmpty(deliveryId, 'deliveryId');
     const current = await this.store.getDelivery(id);
-    if (!current || current.status !== 'accepted') {
+    if (!current || current.status !== 'accepted' || uncertain(current)) {
       throw new Error(`Trigger delivery "${id}" is not accepted and cannot be redelivered.`);
     }
     if (!current.targetPetId || !current.request) {
@@ -106,6 +121,7 @@ export class TriggerService {
       deliveryId: nextId,
       triggerId: current.triggerId,
       idempotencyKey: `${current.idempotencyKey}:redelivery:${nextId}`,
+      ...(current.channelId === undefined ? {} : { channelId: current.channelId }),
       targetPetId: current.targetPetId,
       request: current.request,
       status: 'dispatching',
@@ -145,15 +161,17 @@ export class TriggerService {
   }
 
   /**
-   * A delivery left dispatching by a stopped Studio may or may not have
-   * reached its Pet; it is marked failed so an operator can retry it.
+   * A stopped Studio may have reached the Pet before persisting a receipt.
+   * Preserve deduplication and prevent another attempt for this input.
    */
   async recoverInterrupted(): Promise<void> {
-    const note = 'dispatch outcome unknown after restart';
+    const note = RECOVERY_NOTE;
     for (const delivery of await this.store.listDeliveries({ status: 'dispatching' })) {
       const occurredAt = new Date().toISOString();
       const event = await this.store.transaction(async (store) => {
-        if (!(await store.transition(delivery.deliveryId, { from: 'dispatching', status: 'failed', note, updatedAt: occurredAt }))) return null;
+        if (!(await store.transition(delivery.deliveryId, {
+          from: 'dispatching', status: 'failed', note, outcomeUnknown: true, updatedAt: occurredAt,
+        }))) return null;
         return store.appendEvent({
           deliveryId: delivery.deliveryId, triggerId: delivery.triggerId, eventType: 'recovered', status: 'failed', note, occurredAt,
         });
@@ -167,17 +185,18 @@ export class TriggerService {
     from: TriggerDeliveryStatus,
     status: TriggerDeliveryStatus,
     eventType: TriggerDeliveryEvent['eventType'],
-    note?: string,
-    receipt?: TriggerDeliveryReceipt,
+    { note, receipt, outcomeUnknown }: Pick<TriggerDelivery, 'note' | 'receipt' | 'outcomeUnknown'> = {},
   ): Promise<TriggerDelivery> {
     const id = nonEmpty(deliveryId, 'deliveryId');
     const current = await this.store.getDelivery(id);
     if (!current || current.status !== from) throw new Error(`Trigger delivery "${id}" is not ${from}.`);
+    if (from === 'failed' && uncertain(current)) throw new Error(`Trigger delivery "${id}" is not retryable.`);
     const occurredAt = new Date().toISOString();
     const event = await this.store.transaction(async (store) => {
       const changed = await store.transition(id, {
         from, status, updatedAt: occurredAt,
         ...(note === undefined ? {} : { note }),
+        ...(outcomeUnknown ? { outcomeUnknown: true } : {}),
         ...(receipt === undefined ? {} : { receipt }),
       });
       if (!changed) throw new Error(`Trigger delivery "${id}" is not ${from}.`);

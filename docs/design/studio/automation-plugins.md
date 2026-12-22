@@ -1,12 +1,12 @@
 # Studio Automation Plugins
 
 > 状态：当前实现边界
-> 更新：2026-10-19
+> 更新：2026-12-22
 
 Scheduler 与 Trigger 是两个可选 Studio Plugin。Scheduler 表达时间条件；Trigger
 表达“满足某个事件源条件时，向哪个 Pet 派发什么请求”。二者都通过 Channel 的 `inputs.run()` 向目标 Pet 提交执行请求，通过 `notify()` 发布领域事件。
 
-Trigger 的 `request` 可以是静态字符串，也可以是有限的 request template。模板只把规范化
+配置文件中的 Trigger 的 `request` 可以是静态字符串，也可以是有限的 request template。模板只把规范化
 Trigger envelope 投射成一条 dispatch request；它不选择 Capability、Toolkit、模型、thread
 或 Agent prompt。结构化形式支持 `{{payload.taskId}}` 这类无逻辑点路径替换，并通过
 `context` 显式选择附加字段。它不提供条件、循环或任意表达式，也不会默认把完整 GitHub
@@ -53,33 +53,50 @@ HTTP 只承载 request/response；领域校验、幂等、持久化和 recovery 
 
 第一版支持 durable one-shot schedule：`scheduleId/channelId/petId/request/runAt/status`。启动时把所有
 已到期且仍为 `scheduled` 的记录视为 missed fire，并按原计划只 claim/dispatch 一次。
-一次带条件的更新（只在仍是 `scheduled` 时生效）先把记录转成 `dispatching`，所以多个 Studio 共用一个数据库时
+一次带条件的更新（状态仍是 `scheduled`、版本仍匹配、`run_at` 不晚于选取候选时的同一截止时间）先把记录转成 `dispatching`，所以多个 Studio 共用一个数据库时
 同一条 schedule 只会被 claim 一次；然后经 Channel 派发（见下）；接受后
 标记 `dispatched`，表示 resident queue 已接纳而不是 Agent 执行完成；admission 失败标记
 `failed`。崩溃遗留的 `dispatching` 标记为
-`failed`，避免无法证明安全时重复派发。
+`failed` 并携带 `outcomeUnknown: true`。若提交后会话确认丢失，也标记结果未知。
+这些情况只发布 `schedule.recovered`，不会因 `schedule.failed` 触发另一项工作。
 
 schedule 必须带 `channelId`（`POST /scheduler` 缺它返回 400）。schedule 到期后不直接 dispatch，而是和
 Trigger 一样调用 Channel 的 `inputs.run()`（origin `{kind:'scheduler', id: scheduleId}`），Pet 在该 Channel 的
 session 里执行，它的公开回复落在 Channel 里。Channel Plugin 没有运行或 Pet 不是成员时，这条 schedule 标记
 `failed`，不退回直接 dispatch。Host 回执保存为 schedule 的 `receipt`。
 
-Scheduler 的数据在 [Studio 存储](storage.md)里（表 `schedules`、`schedule_events`，迁移 `0001_schedules`），
+Scheduler 的数据在 [Studio 存储](storage.md)里（表 `schedules`、`schedule_events`，迁移 `0001_schedules`、`0002_schedule_management`），
 SQLite 和 Postgres 都可以；接口是 `ScheduleStore`（`plugins/scheduler/src/store/`）。以前的 `scheduler.sqlite`
 不读取。Scheduler 等 Studio core 发布 `plugins.activated`（所有 Plugin 启动完成）后才开始处理到期
 schedule，所以停机期间到期的 channel-bound schedule 不会因为 Channel Plugin 启动得比它晚而失败。
 
 管理 API：
 
-- `GET /scheduler`：snapshot；
-- `POST /scheduler`：创建 `{ channelId, petId, request, runAt }`；
-- `POST /scheduler/control`：`cancel` 尚未 claim 的 schedule；
-- `GET /scheduler/events`：durable history cursor。
+- `GET /scheduler` 提供计划、`lastEventSequence` 和能力标记 `supportsEditing`。
+- `POST /scheduler` 创建一次性计划，字段为 `{ channelId, petId, request, runAt, creationKey? }`。
+  `runAt` 必须带时区偏移或 Z。Pet 必须处于指定 Channel。每个新意图可带一个 UUID。
+  原意图重发时复用同一键并返回已有记录，换内容复用返回 409。复制计划使用新键。
+- `POST /scheduler/control` 支持 `{ action: "cancel", scheduleId }` 和
+  `{ action: "edit", scheduleId, expectedUpdatedAt, channelId, petId, request, runAt }`。
+  编辑在原记录上进行，要求仍是 `scheduled` 且 `updatedAt` 匹配。冲突返回 409。
+- `GET /scheduler/events?after=N&limit=200` 读取持久事件。编辑有独立的 `edited` 记录。
 
 周期/cron、时区规则、重试和复杂 missed-fire policy 留到后续；第一版不自己实现 cron
 parser。
 
-## Trigger 第一版
+## 在 Channel 内管理 Trigger
+
+Studio 权限可用 `GET /triggers` 查看 `supportsRuleEditing` 及规则。带 `managed: true` 的规则可编辑。
+`POST /triggers/rules` 接受 `{ triggerId, channelId, petId, source, request, enabled, expectedRevision?, preview? }`。
+首次创建省略版本，编辑和暂停携带已加载的 `revision`。ID 冲突或版本过期返回 409。
+`preview: true` 只校验并返回 `{ preview }`，保存返回 `{ trigger }`。
+指令按预览字面值发送，不做模板替换或拼接事件载荷。
+
+可选来源限定在规则指定的 Channel 内。仅人类发布的消息匹配 `channel.message.created`，
+`schedule.fired` 表示计划已被接纳，`schedule.failed` 表示明确的派发失败。
+已安装的配置规则保留原有匹配方式、模板与密钥配置，在管理页只读。同名配置优先。
+
+## 配置文件中的 Trigger
 
 一个 Trigger 是一条独立绑定：`source condition -> petId + request`。第一版有三种 source：
 
@@ -101,9 +118,9 @@ secret。Trigger 先验证定义、secret、body 和 idempotency key，再以
 调用返回已有 delivery，不再次派发。admission 失败持久化为 `failed`，不自动重试。
 
 Trigger 的数据在 [Studio 存储](storage.md)里（表 `trigger_deliveries`、`trigger_delivery_events`，迁移
-`0001_trigger_deliveries`），SQLite 和 Postgres 都可以；接口是 `TriggerStore`（`plugins/trigger/src/store/`），
+`0001_trigger_deliveries`，迁移 `0002_managed_trigger_rules` 新增 `trigger_rules` 表和投递目标、结果未知字段），SQLite 和 Postgres 都可以；接口是 `TriggerStore`（`plugins/trigger/src/store/`），
 规则在 `TriggerService`。`(triggerId, idempotencyKey)` 唯一约束让共用一个数据库的多个 Studio 也只创建一条
-delivery；状态变化是条件更新。启动时仍是 `dispatching` 的 delivery 标记为 `failed`（结果未知），可由操作者重试。
+delivery；状态变化是条件更新。启动时仍是 `dispatching` 的 delivery 标记为 `failed`（结果未知），不开放重试。
 以前的 `trigger.sqlite` 不读取。
 
 GitHub webhook 固定投递到 `POST /triggers/github`。它要求 `X-GitHub-Event`、
@@ -132,14 +149,14 @@ source 的 secret 校验。相同 delivery 会按 Trigger binding 去重；签�
 
 ### 重新投递
 
-`POST /triggers/control` 接受 `{ action, deliveryId }`，两种动作都用 delivery 保存的目标与渲染后的 request，
+`POST /triggers/control` 需要 Studio 权限，接受 `{ action, deliveryId }`，两种动作都用 delivery 保存的目标与渲染后的 request，
 而不重新渲染：
 
-- `retry`：只对 `failed` 的 delivery 生效，把同一条 delivery 转回 `dispatching` 再派发一次；
+- `retry`：只对确认失败、结果明确的 `failed` delivery 生效，把同一条 delivery 转回 `dispatching` 再派发一次；
 - `redeliver`：只对 `accepted` 的 delivery 生效，新建一条 delivery（idempotency key 加
   `:redelivery:<id>` 后缀）再派发，原回执不变。接纳不代表执行完成，所以这一步需要操作者显式发起。
 
-规则已被删除、目标 Pet 不再注册、或目标已不在当前规则的允许范围内时，两种动作都返回 409，不派发。
+缺少原 Channel 或投递指令、规则已被删除或暂停、目标 Pet 不再注册、或目标已不在当前规则的允许范围内时，两种动作都返回 409，不派发。
 
 Trigger source 负责“何时触发”，request template 负责“发送什么”，`petId` 负责“发给谁”，
 `channelId` 负责“结果落在哪个 Channel”。
@@ -157,6 +174,6 @@ Plugin 发布的领域事件不是 Channel 消息或 Agent 执行输入。
 
 ## Kanban 退役后的默认装配
 
-默认模板不预置 Trigger 规则；需要时在 Channel 建立、Pet 实例可用后显式配置。Wiki 更新需要明确请求，
+默认模板不预置 Trigger 规则。创建 Channel 并加入 Pet 后可在 Automations 新建规则，也可显式配置外部来源。Wiki 更新需要明确请求，
 不以 dispatch.completed 替代交付验收。旧规则迁移见[配置](../../studio/configuration.md#retired-kanban-workdirs)，
 可选周期队列巡检见[Queue Notices](../studio-dispatch-queue-notices.md)。

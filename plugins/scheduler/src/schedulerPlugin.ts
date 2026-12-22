@@ -1,7 +1,7 @@
 import type { StudioDispatchQueue, StudioPlugin, StudioPluginContext } from '@pinpawo/studio-core';
 import type { StudioHttpRoutesHook } from '@pinpawo-plugin/studio-http';
 import type { ChannelInputsHook } from '@pinpawo-plugin/channel';
-import { SchedulerService, type Schedule, type ScheduleReceipt } from './schedulerService';
+import { ScheduleConflictError, SchedulerService, type Schedule, type ScheduleReceipt } from './schedulerService';
 import type { ScheduleStore } from './store/scheduleStore';
 import { KyselyScheduleStore, schedulerMigrations, type SchedulerDatabase } from './store/kysely';
 
@@ -26,6 +26,27 @@ export type SchedulerPlugin = StudioPlugin & {
 
 function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
+}
+
+function isLiveTarget(context: StudioPluginContext, petId: string, channelId: string): boolean {
+  return context.listPets().some(pet => pet.petId === petId && pet.channelId === channelId);
+}
+
+function readScheduleFields(value: Record<string, unknown>, context: StudioPluginContext) {
+  if (!value || typeof value.petId !== 'string' || typeof value.channelId !== 'string'
+    || typeof value.request !== 'string' || typeof value.runAt !== 'string') {
+    throw new Error('Scheduler request requires petId, channelId, request, and runAt.');
+  }
+  const { petId, channelId, request, runAt } = value;
+  if (!isLiveTarget(context, petId, channelId)) {
+    throw new Error('The selected Pet is not active in this Channel.');
+  }
+  return { petId, channelId, request, runAt };
+}
+
+function mutationError(error: unknown) {
+  const status = error instanceof ScheduleConflictError ? 409 : 400;
+  return { kind: 'json' as const, status, body: { error: asError(error).message } };
 }
 
 function readCursor(url: URL, name: string, fallback: number): number {
@@ -78,28 +99,50 @@ export function createSchedulerPlugin(options: CreateSchedulerPluginOptions = {}
   let channelInputs: ChannelInputsHook | undefined;
   let polling: Promise<void> | undefined;
 
-  // A schedule runs the Pet in its Channel session, where the Pet's reply
-  // becomes its Channel message. The schedule keeps the Host's receipt.
-  const send = async (schedule: Schedule): Promise<ScheduleReceipt> => {
-    const idempotencyKey = `schedule:${schedule.scheduleId}`;
-    if (!channelInputs) throw new Error('This schedule needs the Channel Plugin, which is not running.');
-    return channelInputs.run(schedule.channelId, schedule.petId, schedule.request,
-      { kind: 'scheduler', id: schedule.scheduleId }, { idempotencyKey });
+  const dispatchSchedule = async (service: SchedulerService, schedule: Schedule) => {
+    const { scheduleId, channelId, petId, request } = schedule;
+    if (!channelInputs) return service.fail(scheduleId, 'This schedule needs the Channel Plugin, which is not running.');
+    if (!context || !isLiveTarget(context, petId, channelId)) {
+      return service.fail(scheduleId, 'The selected Pet is not a member of this Channel.');
+    }
+    let receipt: ScheduleReceipt;
+    try {
+      receipt = await channelInputs.run(channelId, petId, request,
+        { kind: 'scheduler', id: scheduleId }, { idempotencyKey: `schedule:${scheduleId}` });
+      if (!receipt?.invocationId?.trim()) throw new Error('Channel did not return an admission receipt.');
+    } catch (cause) {
+      // Channel can throw while confirming the session after Studio admitted the work.
+      const error = asError(cause);
+      const detail = error.message.replaceAll('\0', '').trim();
+      if (error.name === 'PetDispatchRefusedError') {
+        return service.fail(scheduleId, detail || 'The Pet refused dispatch.');
+      }
+      const note = 'Dispatch outcome unknown. Check for an existing invocation before resubmitting.';
+      return service.markOutcomeUnknown(scheduleId, detail ? `${note} ${detail}` : note);
+    }
+    try {
+      // The receipt confirms admission. Execution and any Channel reply happen separately.
+      await service.markDispatched(scheduleId, receipt);
+    } catch (error) {
+      const note = 'Dispatch outcome unknown after receipt storage failed. Admission was acknowledged. Check before resubmitting.';
+      try {
+        await service.markOutcomeUnknown(scheduleId, note, receipt);
+      } catch {
+        // The receipt columns themselves may be unwritable. Preserve the warning if possible.
+        await service.markOutcomeUnknown(scheduleId, note);
+      }
+      throw error;
+    }
   };
 
   const poll = async () => {
     if (polling || !context || !activated) return;
     polling = (async () => {
       const service = schedulerService();
-      while (context) {
-        const schedule = await service.claimDue();
+      while (activated) {
+        const schedule = await service.claimDue(new Date(), () => activated);
         if (!schedule) break;
-        try {
-          const receipt = await send(schedule);
-          await service.markDispatched(schedule.scheduleId, receipt);
-        } catch (error) {
-          await service.fail(schedule.scheduleId, asError(error).message);
-        }
+        await dispatchSchedule(service, schedule);
       }
     })();
     try {
@@ -158,11 +201,12 @@ export function createSchedulerPlugin(options: CreateSchedulerPluginOptions = {}
               channelId: schedule.channelId,
               status: schedule.status,
               ...(schedule.receipt === undefined ? {} : { receipt: schedule.receipt }),
+              ...(schedule.outcomeUnknown === undefined ? {} : { outcomeUnknown: schedule.outcomeUnknown }),
               sequence: event.sequence,
               ...(event.note === undefined ? {} : { note: event.note }),
             },
           });
-          if (event.eventType === 'created') requestPoll();
+          if (event.eventType === 'created' || event.eventType === 'edited') requestPoll();
         });
         await service.recoverInterrupted();
         unsubscribeActivation = pluginContext.subscribe((event) => {
@@ -175,7 +219,12 @@ export function createSchedulerPlugin(options: CreateSchedulerPluginOptions = {}
           'inputs',
           (hook) => {
             channelInputs = hook;
-            return () => { if (channelInputs === hook) channelInputs = undefined; };
+            return () => {
+              if (channelInputs !== hook) return;
+              channelInputs = undefined;
+              // Channel can stop first during reverse-order Plugin shutdown.
+              activated = false;
+            };
           },
         );
         const route = options.httpRoute;
@@ -189,32 +238,24 @@ export function createSchedulerPlugin(options: CreateSchedulerPluginOptions = {}
               try {
                 unregister.push(routes.register({
                   method: 'GET', path: base,
-                  handle: async () => ({ kind: 'json', body: await service.snapshot() }),
+                  handle: async () => ({ kind: 'json', body: {
+                    ...await service.snapshot(),
+                    supportsEditing: !!store.editSchedule && !!store.insertScheduleOnce,
+                  } }),
                 }));
                 unregister.push(routes.register({
                   method: 'POST', path: base,
                   handle: async ({ readJson }) => {
                     try {
                       const value = await readJson() as Record<string, unknown>;
-                      if (!value || typeof value !== 'object'
-                        || typeof value.petId !== 'string'
-                        || typeof value.request !== 'string'
-                        || typeof value.runAt !== 'string'
-                        || typeof value.channelId !== 'string') {
-                        throw new Error('Scheduler request requires petId, channelId, request, and runAt.');
+                      const fields = readScheduleFields(value, pluginContext);
+                      if (value.creationKey !== undefined && typeof value.creationKey !== 'string') {
+                        throw new Error('Scheduler creationKey must be a UUID.');
                       }
-                      if (!pluginContext.listPets().some(({ petId }) => petId === value.petId)) {
-                        throw new Error(`Unknown Studio petId "${value.petId}".`);
-                      }
-                      const schedule = await service.create({
-                        petId: value.petId,
-                        channelId: value.channelId,
-                        request: value.request,
-                        runAt: value.runAt,
-                      });
+                      const schedule = await service.create({ ...fields, creationKey: value.creationKey });
                       return { kind: 'json', status: 201, body: { schedule } };
                     } catch (error) {
-                      return { kind: 'json', status: 400, body: { error: asError(error).message } };
+                      return mutationError(error);
                     }
                   },
                 }));
@@ -223,16 +264,24 @@ export function createSchedulerPlugin(options: CreateSchedulerPluginOptions = {}
                   handle: async ({ readJson }) => {
                     try {
                       const value = await readJson() as Record<string, unknown>;
-                      if (!value || value.action !== 'cancel' || typeof value.scheduleId !== 'string') {
-                        throw new Error('Scheduler control requires action=cancel and scheduleId.');
+                      if (!value || typeof value.scheduleId !== 'string') {
+                        throw new Error('Scheduler control requires scheduleId.');
                       }
-                      const schedule = await service.cancel(value.scheduleId);
-                      return {
-                        kind: 'json',
-                        body: { schedule },
-                      };
+                      if (value.action === 'cancel') {
+                        const schedule = await service.cancel(value.scheduleId);
+                        return { kind: 'json', body: { schedule } };
+                      }
+                      if (value.action !== 'edit' || typeof value.expectedUpdatedAt !== 'string') {
+                        throw new Error('Scheduler control requires action=cancel or action=edit with expectedUpdatedAt.');
+                      }
+                      const schedule = await service.edit({
+                        ...readScheduleFields(value, pluginContext),
+                        scheduleId: value.scheduleId,
+                        expectedUpdatedAt: value.expectedUpdatedAt,
+                      });
+                      return { kind: 'json', body: { schedule } };
                     } catch (error) {
-                      return { kind: 'json', status: 400, body: { error: asError(error).message } };
+                      return mutationError(error);
                     }
                   },
                 }));
@@ -291,24 +340,27 @@ export function createSchedulerPlugin(options: CreateSchedulerPluginOptions = {}
       }
     },
     stop: async () => {
+      activated = false;
+      unsubscribeActivation?.();
+      unsubscribeActivation = undefined;
       if (timer) clearInterval(timer);
       timer = undefined;
       if (dispatchQueueAuditTimer) clearInterval(dispatchQueueAuditTimer);
       dispatchQueueAuditTimer = undefined;
       if (initialDispatchQueueAuditTimer) clearTimeout(initialDispatchQueueAuditTimer);
       initialDispatchQueueAuditTimer = undefined;
-      await polling;
-      context = undefined;
-      activated = false;
-      unsubscribeMutations?.();
-      unsubscribeMutations = undefined;
-      unsubscribeActivation?.();
-      unsubscribeActivation = undefined;
       unregisterRoutes?.();
       unregisterRoutes = undefined;
-      removeChannelInputs?.();
-      removeChannelInputs = undefined;
-      current = undefined;
+      try {
+        await polling;
+      } finally {
+        context = undefined;
+        unsubscribeMutations?.();
+        unsubscribeMutations = undefined;
+        removeChannelInputs?.();
+        removeChannelInputs = undefined;
+        current = undefined;
+      }
     },
   };
 }

@@ -12,11 +12,15 @@ export type {
 export { TriggerService } from './triggerService';
 export type { TriggerDeliveryMutation } from './triggerService';
 export type {
+  ManagedTriggerInput,
+  ManagedTriggerRule,
+  ManagedTriggerSource,
   TriggerDelivery,
   TriggerDeliveryEvent,
   TriggerDeliveryReceipt,
   TriggerDeliveryStatus,
   TriggerDeliveryTransition,
+  TriggerRuleStore,
   TriggerStore,
 } from './store/triggerStore';
 export { KyselyTriggerStore, triggerMigrations } from './store/kysely';

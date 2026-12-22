@@ -1,5 +1,5 @@
 import type { Kysely, Selectable } from 'kysely';
-import type { Schedule, ScheduleEvent, ScheduleStatus, ScheduleStore, ScheduleTransition } from '../scheduleStore';
+import type { Schedule, ScheduleEvent, ScheduleFields, ScheduleStatus, ScheduleStore, ScheduleTransition } from '../scheduleStore';
 import type { SchedulerDatabase } from './schema';
 
 function scheduleRow(record: Selectable<SchedulerDatabase['schedules']>): Schedule {
@@ -11,6 +11,7 @@ function scheduleRow(record: Selectable<SchedulerDatabase['schedules']>): Schedu
     runAt: record.run_at,
     status: record.status,
     ...(record.note === null ? {} : { note: record.note }),
+    ...(record.status === 'failed' ? { outcomeUnknown: record.outcome_unknown === 1 } : {}),
     ...(record.invocation_id === null ? {} : {
       receipt: { invocationId: record.invocation_id, ...(record.session_id === null ? {} : { sessionId: record.session_id }) },
     }),
@@ -38,20 +39,49 @@ export class KyselyScheduleStore implements ScheduleStore {
     return this.db.transaction().execute(trx => work(new KyselyScheduleStore(trx)));
   }
 
-  async insertSchedule(schedule: Schedule): Promise<void> {
-    await this.db.insertInto('schedules').values({
+  private insert(schedule: Schedule, key?: string, hash?: string) {
+    return this.db.insertInto('schedules').values({
       schedule_id: schedule.scheduleId,
+      creation_key: key ?? null,
+      creation_hash: hash ?? null,
       pet_id: schedule.petId,
       channel_id: schedule.channelId,
       request: schedule.request,
       run_at: schedule.runAt,
       status: schedule.status,
       note: schedule.note ?? null,
+      outcome_unknown: schedule.outcomeUnknown ? 1 : 0,
       invocation_id: schedule.receipt?.invocationId ?? null,
       session_id: schedule.receipt?.sessionId ?? null,
       created_at: schedule.createdAt,
       updated_at: schedule.updatedAt,
-    }).execute();
+    });
+  }
+
+  async insertSchedule(schedule: Schedule): Promise<void> {
+    await this.insert(schedule).execute();
+  }
+
+  async insertScheduleOnce(schedule: Schedule, key: string, hash: string) {
+    const inserted = await this.insert(schedule, key, hash)
+      .onConflict(conflict => conflict.column('creation_key').doNothing())
+      .returning('schedule_id').executeTakeFirst();
+    if (inserted) return undefined;
+    const existing = await this.db.selectFrom('schedules').selectAll()
+      .where('creation_key', '=', key).executeTakeFirstOrThrow();
+    return { schedule: scheduleRow(existing), hash: existing.creation_hash! };
+  }
+
+  async editSchedule(id: string, expectedUpdatedAt: string, fields: ScheduleFields & { updatedAt: string }) {
+    const record = await this.db.updateTable('schedules').set({
+      pet_id: fields.petId,
+      channel_id: fields.channelId,
+      request: fields.request,
+      run_at: fields.runAt,
+      updated_at: fields.updatedAt,
+    }).where('schedule_id', '=', id).where('status', '=', 'scheduled')
+      .where('updated_at', '=', expectedUpdatedAt).returningAll().executeTakeFirst();
+    return record ? scheduleRow(record) : undefined;
   }
 
   async getSchedule(scheduleId: string): Promise<Schedule | undefined> {
@@ -69,12 +99,16 @@ export class KyselyScheduleStore implements ScheduleStore {
   }
 
   async transition(scheduleId: string, change: ScheduleTransition): Promise<boolean> {
-    const result = await this.db.updateTable('schedules').set({
+    let query = this.db.updateTable('schedules').set({
       status: change.status,
       note: change.note ?? null,
+      outcome_unknown: change.outcomeUnknown ? 1 : 0,
       updated_at: change.updatedAt,
       ...(change.receipt ? { invocation_id: change.receipt.invocationId, session_id: change.receipt.sessionId ?? null } : {}),
-    }).where('schedule_id', '=', scheduleId).where('status', '=', change.from).executeTakeFirst();
+    }).where('schedule_id', '=', scheduleId).where('status', '=', change.from);
+    if (change.expectedUpdatedAt !== undefined) query = query.where('updated_at', '=', change.expectedUpdatedAt);
+    if (change.dueBy !== undefined) query = query.where('run_at', '<=', change.dueBy);
+    const result = await query.executeTakeFirst();
     return Number(result.numUpdatedRows) === 1;
   }
 

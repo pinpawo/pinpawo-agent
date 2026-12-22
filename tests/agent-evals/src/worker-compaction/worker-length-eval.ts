@@ -4,13 +4,15 @@ import { join } from 'node:path';
 import { createDecisionEvalModel } from '../scripts/decision-eval-model';
 import { traceSample } from './trace';
 import { events, loadCrossing, samples, variation } from './worker-crossing';
-import { jobs, linesFor, withHistory } from './worker-length';
+import { jobs } from './worker-length';
+import { lengthInput } from './worker-middle';
 import { gradeLength } from './worker-length-grade';
 import { restore } from './worker-view-replay';
 import { continueWorker } from './worker-view-run';
 
 process.env.LANGSMITH_TRACING = process.env.LANGCHAIN_TRACING_V2 = 'false';
-const [, , tag, repeats = '1'] = process.argv;
+const [, , tag, repeats = '1', mode = 'original'] = process.argv;
+assert.ok(mode === 'original' || mode === 'middle');
 const parallel = Number(process.env.EVAL_CONCURRENCY ?? 4);
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 assert.ok(Number.isInteger(+repeats) && +repeats > 0 && Number.isInteger(parallel) && parallel > 0 && parallel <= 10);
@@ -22,15 +24,15 @@ const inputs = new Map(samples.map(seed => {
   const cut = loadCrossing(source, seed);
   assert.equal(cut.profile, metadata.fingerprint);
   assert.ok(!cut.views.B.some(m => m.source === 'worker_summary'));
-  return [seed, cut.views.B];
+  return [seed, cut];
 }));
 
 const queue = jobs(+repeats);
 async function run(job: typeof queue[number]) {
-  const { key, seed, kind, size, scenario } = job;
+  const { key, seed, size, scenario } = job;
   const { task, change, update } = variation(seed, scenario);
-  const lines = linesFor(seed, size);
-  const input = [...withHistory(inputs.get(seed)!, kind, lines), ...update.map(restore)];
+  const { input, lines, positions } = lengthInput(job, inputs.get(seed)!, task, mode);
+  input.push(...update.map(restore));
   assert.ok(!change?.required.some(id => input.some(m => m.text.includes(id))));
   const start = performance.now();
   // Normal Worker tool loop, no budget handoff, summarizer or truncation.
@@ -47,7 +49,7 @@ async function run(job: typeof queue[number]) {
   const tokens = ends.reduce((sum, r) => sum + r.usage!.totalTokens!, 0);
   const prompt = ends.reduce((sum, r) => sum + r.usage!.inputTokens!, 0);
   const grade = gradeLength(task, change, result.finalText);
-  const row = { ...job, trace, model: metadata.model, profile: metadata.fingerprint, lines,
+  const row = { ...job, trace, model: metadata.model, profile: metadata.fingerprint, lines, mode, positions,
     ms, calls: ends.length, first, prompt, tokens, interrupted: result.interrupted, ...grade };
   writeFileSync(join(dir, key + '.json'), JSON.stringify(row), { mode: 0o600, flag: 'wx' });
   console.log(key, first, grade.passed, grade.extra, ends.length, tokens, ms);

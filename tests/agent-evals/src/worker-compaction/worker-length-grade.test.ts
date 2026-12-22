@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fixture } from './fixture';
-import { gradeLength } from './worker-length-grade';
+import { gradeLength, priorEvidence, registrationTiming } from './worker-length-grade';
 
 async function register(task: ReturnType<typeof fixture>) {
   for (const { shipment } of task.active) await task.tools[1].invoke({ shipment });
@@ -59,4 +59,36 @@ test('registering a withdrawn shipment fails even with correct replacement rows'
   await task.tools[1].invoke({ shipment: change.superseded! });
   const result = gradeLength(task, change, text);
   assert.ok(result.changedCorrect && result.delivery && result.stale === 1 && !result.passed);
+});
+
+test('an updated proof cannot count as recall of the same page, even with a correct ticket', async () => {
+  const task = fixture('multi', 'prior');
+  const change = task.reviseEvidence('gap');
+  const text = await register(task);
+  const read = (page: number) => task.tools[0].invoke({ cursor: task.cursors[page - 1] });
+  await read(6);
+  assert.deepEqual(priorEvidence(task, change, text), {
+    eligible: 1, direct: 1, withRead: 0, incorrect: 0, extraPrior: 0,
+  });
+  await read(6);
+  await read(1);
+  await read(9);
+  assert.deepEqual(priorEvidence(task, change, text), {
+    eligible: 1, direct: 0, withRead: 1, incorrect: 0, extraPrior: 2,
+  });
+  assert.equal(priorEvidence(task, change, text.replace(task.active[0].seal, 'SEAL-WRONG')).incorrect, 1);
+});
+
+test('a read in the registration batch cannot have supplied the shipment number', () => {
+  const task = fixture('multi', 'parallel');
+  const [a, b] = task.active;
+  const read = (page: number) => ({ name: 'read_manifest', args: { cursor: task.cursors[page] } });
+  const write = (shipment: string) => ({ name: 'register_shipment', args: { shipment } });
+  const both = [read(a.page), write(a.shipment)];
+  assert.deepEqual(registrationTiming(task, undefined, [both, [write(b.shipment)], [read(b.page)]]), {
+    noRead: 0, readFirst: 0, sameBatch: 1, writeFirst: 1, missingWrite: 0,
+  });
+  assert.deepEqual(registrationTiming(task, task.reviseEvidence('gap'), [[read(a.page)], both]), {
+    noRead: 0, readFirst: 1, sameBatch: 0, writeFirst: 0, missingWrite: 0,
+  });
 });

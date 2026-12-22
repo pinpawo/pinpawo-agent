@@ -23,7 +23,7 @@ const positions = [2, 4, 7];
 
 // Nested, deterministic archival records. Neither history supplies the answer,
 // a new instruction, a receipt or an alternative version of a task identifier.
-function archive(kind: History, position: number, count: number) {
+export function archive(kind: History, position: number, count: number) {
   const lines = [headers[kind]];
   let state = position;
   const next = (max: number) => {

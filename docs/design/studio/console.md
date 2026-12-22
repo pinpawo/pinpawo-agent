@@ -1,6 +1,6 @@
 # Studio Console
 
-状态：当前实现设计，2026-10-05。
+状态：当前实现设计，2026-12-22。
 
 Console 是独立纯前端，消费 HTTP Plugin 和领域 Plugin API，不是 Plugin，也不访问
 Studio core、Agent、checkpoint、hook 或 SQLite。连接地址与 Bearer 是运行时输入。
@@ -10,10 +10,24 @@ Studio core、Agent、checkpoint、hook 或 SQLite。连接地址与 Bearer 是�
 |---|---|
 | Channel（默认页） | `/channels/*`；成员与消息模型见 [Channel 模型](channel-model.md)，寻址语义见 [Channel 设计](channel-addressing-and-execution.md)。 |
 | 直接 Pet 请求 | `/pets`、`/dispatch`、`/dispatch/queues`；只对自身 HTTP 失败请求创建新的 retry dispatch。 |
-| Scheduler | `/scheduler`、`/scheduler/events`；创建一次性计划与取消未触发计划。 |
+| Scheduler | `/scheduler`、`/scheduler/events`；新建、编辑、复制及取消一次性计划。 |
 | Notice | `/notices`；读取持久通知，不控制运行。 |
-| Trigger | `/triggers`、`/triggers/events`；查看定义、交付历史与外部接收说明。 |
+| Trigger | `/triggers`、`/triggers/events`；预览、保存、暂停规则，查看配置与投递历史。 |
 | Knowledge | Project Files 的 `/knowledge*` 只读项目 Wiki；默认展示 `PROJECT.md`，渲染 Markdown，支持目录、Wiki 内链接与锚点导航和显式刷新，不提供编辑或图索引。 |
+
+## Channel 自动化
+
+持有 Studio 权限的用户可以从 Channel 标题栏或 Pet 成员打开 Automations。入口固定当前 Channel，
+优先使用显式选中的 Pet 或唯一可用的 Pet。更换目标或成员失效时，重新确认选择。
+Scheduler 与 Trigger 导航进入同一界面的对应标签。概览和 Activity 复用同一组记录。
+
+一次性计划按本地时间编辑，提交带时区的确定时刻。保持时间不变时保留原始 UTC 时刻。
+重复提交保护覆盖写入和回读，过期版本不会覆盖较新的计划。触发器保存前预览来源、目标和实际发送的指令。
+配置规则为只读。详见 [自动化插件](automation-plugins.md)。
+
+每个插件从 `max(0, lastEventSequence - 200)` 读取最近事件，再按 Channel 过滤。
+接纳凭据、生命周期与 Channel 写入分别显示。实时证据缺失时保留未知状态。
+确认失败的投递可重试，已接纳的投递需要明确确认后另行投递，结果未知时不提供重试。
 
 ## Channel 布局与交互
 

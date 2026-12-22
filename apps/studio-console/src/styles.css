@@ -194,7 +194,6 @@ button { color: #bdebed; background: #153438; }
 .row em.done, .row em.dispatched, .row em.accepted, .row em.completed { color: #72c69c; }
 .row em.interrupted { color: #aab5b4; }
 .composer { display: grid; grid-template-columns: 180px minmax(0, 1fr) 110px; gap: 8px; padding: 16px 0 24px; }
-.composer.scheduler { grid-template-columns: 150px minmax(0, 1fr) 220px 110px; }
 .composer-target { display: grid; align-content: start; gap: 8px; }
 .composer-target span, .chat-input > label { color: #8a9c9e; font-size: var(--text-sm); font-weight: 500; line-height: 1; }
 .composer-target select { width: 100%; }

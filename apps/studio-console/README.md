@@ -26,6 +26,18 @@ A Pet's work in a Channel is not part of the Channel. **View session** on a Pet 
 member list, or on a Pet's message, opens that Pet's Channel session read-only, where
 its tool calls and current review are visible.
 
+## Automations
+
+With Studio access, open **Automations** in a Channel or **Automate** beside a Pet.
+The Scheduler and Trigger rail shortcuts open the same workspace across all Channels.
+New schedules use local time. Managed triggers listen within their Channel and show
+the exact instruction for review before saving. Configuration rules are read-only.
+
+**Activity** lists schedule attempts and trigger deliveries. Its filter also opens
+recent Plugin event history. Use **All Channels** to find older deliveries without
+a recorded Channel. Open a record to inspect its admission receipt, observed
+execution and linked Channel writes. Events missed while disconnected are unknown.
+
 ## Full-screen Channel messages
 
 Each Timeline message offers **Full screen** in its hover toolbar, including while disconnected.
@@ -52,6 +64,7 @@ npm run test:browser:layout -w @pinpawo/studio-console
 npm run test:browser:message -w @pinpawo/studio-console
 npm run test:browser:session -w @pinpawo/studio-console
 npm run test:browser:knowledge -w @pinpawo/studio-console
+npm run test:browser:scheduler -w @pinpawo/studio-console
 ```
 
 Both browser suites start temporary production Resident Host / HTTP / Channel
@@ -88,3 +101,9 @@ HTTP/SSE fixture, without real Studio data. It tests the Channel entry, access
 boundary, Wiki navigation, mobile layout, and delayed-response races during
 page selection, refresh, Host switches and credential changes. Set
 `KNOWLEDGE_BROWSER_EXECUTABLE` to use an existing Chromium executable.
+
+The Automations suite uses a synthetic HTTP/SSE fixture and a local frontend on
+port 5229. Set `SCHEDULER_TEST_PORT`, `SCHEDULER_BROWSER_EXECUTABLE` or
+`SCHEDULER_SCREENSHOTS` to override the port, browser or screenshot directory
+(default `/tmp/studio-console-automations`). It exercises Channel and Pet scoping,
+editing conflicts, previews, duplicate prevention, receipts and access changes.

@@ -2,13 +2,13 @@
 
 [PR #1181](https://github.com/pinpawo/pinpawo-agent/pull/1181) 围绕 [#1177](https://github.com/pinpawo/pinpawo-agent/issues/1177) 做了 23 轮实验。**下一步优先验证先交付、同单续派时再按需压缩。** 这样 Supervisor 可以先用原始执行上下文形成的成果判断是否还需要工作。后续 Worker 则可以同时看到公开交付和自己的工作记录。具体推进顺序见 [设计 Issue #1183](https://github.com/pinpawo/pinpawo-agent/issues/1183)。
 
-## 合并后会发生什么
+## #1181 合并时的生产边界
 
 | 范围 | 当前行为 |
 | --- | --- |
 | 已有生产机制 | [Worker 接近预算上限时收尾](../../../../packages/pet-agent/src/subagent/budgetMiddleware.ts#L191-L216)，可以把进度和证据交回主线。Supervisor 自主决定是否续派。新委派重置调用计数，审批同意后恢复原委派则延续原计数。 |
 | 本次生产改动 | 只调整 [Supervisor 的系统提示](../../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/runSupervisorAgent.prompt.ts#L3)。依据已有上下文判断请求是否得到满足，阶段性交付后判断还剩什么。工具、权限、计划和 Worker 提示保持不变。 |
-| 仍在实验 | [跨委派私有摘要](./stage-history.ts) 由[评测入口](./eval.ts)加载。生产[续办逻辑](../../../../packages/pet-agent/src/subagent/continuation.ts#L83-L99)仅在可容纳且工具调用 ID 不冲突时带入原始私有历史，放不下时没有这份摘要。主会话压缩照旧。 |
+| 当时仍在实验 | [跨委派私有摘要](./stage-history.ts) 由[评测入口](./eval.ts)加载。[当时的续办逻辑](https://github.com/pinpawo/pinpawo-agent/blob/c127d2ff88ab057041721ccfaed38ae602dc0fa4/packages/pet-agent/src/subagent/continuation.ts#L83-L99)仅在可容纳且工具调用 ID 不冲突时带入原始私有历史，放不下时没有这份摘要。后续实现见[第二阶段生产对照](./PRIVATE-HISTORY.md)。 |
 
 ## 为什么改变了交接顺序
 

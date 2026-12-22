@@ -1,6 +1,6 @@
 # Worker 压缩后是否需要交回 Supervisor
 
-先读 [23 轮阶段总结](./FINDINGS.md)，了解先交付、同单续派时再按需压缩的依据、反例及生产边界。后续架构计划见 [#1183](https://github.com/pinpawo/pinpawo-agent/issues/1183)。本 PR 只调整了生产 Supervisor 的系统提示，跨委派私有摘要仍限于评测。
+先读 [23 轮阶段总结](./FINDINGS.md)，了解先交付、同单续派时再按需压缩的依据及反例。[#1183](https://github.com/pinpawo/pinpawo-agent/issues/1183) 第二阶段的[生产对照](./PRIVATE-HISTORY.md)覆盖原始历史复用、按需摘要和一次工具调用直接超限。
 
 ## 实验索引
 

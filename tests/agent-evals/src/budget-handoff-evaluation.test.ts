@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { addGeneral, completeAt, dispatchAt, itemAt, QueueScript as Script } from './queue-scripted-model';
-import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, AIMessageChunk, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { markSubagentGuardStop } from '../../../packages/pet-agent/src/subagent/guardStop.ts';
 import { materializeDelegation } from '../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing.ts';
 import { createCapabilityExecutionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
@@ -123,8 +123,18 @@ test('the graph counts Worker requests for each attempt, including a tool-less c
     completeAt(-1), new AIMessage('Done.'),
   ];
   const input = budgetHandoffDataset.cases.find(c => c.name === 'context-window-handoff')!.input;
-  const { observation } = await runBudgetHandoffCase({ input, model: new Script(turns) });
+  // Summary calls use the same model but don't consume a scripted agent turn.
+  const model = new Script(turns);
+  let summaries = 0;
+  const invoke = model.invoke.bind(model);
+  model.invoke = async (messages, options) => {
+    if (options?.metadata?.lc_source !== 'summarization') return invoke(messages, options);
+    summaries++;
+    return new AIMessageChunk('The report was read. Verification is outstanding.');
+  };
+  const { observation } = await runBudgetHandoffCase({ input, model });
   assert.equal(observation.invocationError, null);
+  assert.ok(summaries > 0);
   assert.deepEqual(observation.childModelCalls.map(call => call.count), [2, 1]);
   assert.deepEqual(observation.notices.map(notice => notice.delegationId), [observation.executions[0].delegationId]);
   assert.ok(observation.continuationInputs.every(item => item.taskMatches && item.briefingMatches));

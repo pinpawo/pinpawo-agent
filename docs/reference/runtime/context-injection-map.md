@@ -146,7 +146,15 @@ the briefing. Private messages stay in the child.
 The [Worker view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)
 uses `workerHistory(lane)` only inside the isolated work-item checkpoint and
 `delegation(scope)` for new messages. Replies, tool exchanges and attachments
-retain their original lane, run and delegation. The invocation's input ID
+retain their original lane, run and delegation. On fresh delegation,
+the [private summary](../../../packages/pet-agent/src/subagent/workerSummary.ts)
+can replace the model-visible prefix when the composed request would reach
+the handoff threshold or private tool IDs conflict with Root. The summarizer sees
+the previous summary, matching earlier briefs and new private records. It uses
+the Worker model without tools and processes oversized text in order.
+The child retains original records. A failed cut leaves them available for
+the next delegation. No summary is scheduled at delivery or on approval resume.
+The invocation's input ID
 snapshot separates inherited records from new writes across approval pauses.
 Toolkit state, ID checks
 and checkpoint storage retain the native input. The briefing metadata and

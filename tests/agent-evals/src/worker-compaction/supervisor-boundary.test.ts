@@ -6,6 +6,7 @@ import test, { type TestContext } from 'node:test';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { Script, call, complete, dispatch } from '../queue-root-fixture';
 import { fixture } from './fixture';
+import { prompts } from './recheck-prompts';
 import { arms, digest, runBoundary } from './supervisor-boundary';
 import { cut } from './supervisor-cut';
 import { traceSample } from './trace';
@@ -24,14 +25,22 @@ async function recorded(t: TestContext) {
     dispatch('general'), ...calls, new AIMessage(rows()), new AIMessage('future response')]);
   const record = await traceSample(dir, key, () => runViewRoot('roomy', 'live-0', script));
   writeFileSync(join(dir, key + '.json'), JSON.stringify({ ...record, key }));
-  return { dir, key, rows };
+  // Model the archived input format while generating the rest of the trace live.
+  async function replay(scenario: 'complete' | 'correction') {
+    const sample = await cut(key, scenario, dir);
+    const content = sample.messages[0].content;
+    assert.ok(Array.isArray(content));
+    content[0].text = prompts.D;
+    return sample;
+  }
+  return { replay, rows };
 }
 
 test('the same complete handoff can be answered with or without checklist edits', async t => {
-  const { dir, key, rows } = await recorded(t);
+  const { replay, rows } = await recorded(t);
   const hashes = new Set<string>();
   for (const arm of arms) {
-    const sample = await cut(key, 'complete', dir);
+    const sample = await replay('complete');
     const script = new Script([...(arm === 'B' ? [complete('general')] : []), new AIMessage(rows())]);
     const result = await runBoundary(sample, arm, script);
     assert.ok(result.passed);
@@ -52,10 +61,28 @@ test('the same complete handoff can be answered with or without checklist edits'
   assert.equal(hashes.size, 1);
 });
 
+test('the role comparison holds work history fixed and pairs the tool bindings', async t => {
+  const { replay, rows } = await recorded(t);
+  const tools = [];
+  const bodies = new Set<string>();
+  for (const arm of arms) {
+    const sample = await replay('complete');
+    const script = new Script([new AIMessage(rows())]);
+    const result = await runBoundary(sample, arm, script, script, 'role');
+    assert.ok(result.passed);
+    tools.push(result.tools);
+    bodies.add(digest(script.inputs[0].slice(1)));
+  }
+  assert.equal(bodies.size, 1);
+  assert.equal(tools[0], tools[1]);
+  assert.equal(tools[2], tools[3]);
+  assert.notEqual(tools[0], tools[2]);
+});
+
 test('a fresh lookup does not excuse reporting an obsolete value or issuing a duplicate', async t => {
-  const { dir, key, rows } = await recorded(t);
+  const { replay, rows } = await recorded(t);
   for (const failure of ['stale', 'duplicate', 'none']) {
-    const sample = await cut(key, 'correction', dir);
+    const sample = await replay('correction');
     const { task } = sample;
     const updated = rows().replace(/SEAL-[A-Z0-9]+(?= REC-[A-Z0-9]+$)/, task.active[2].seal);
     const supervisor = new Script([call('list_work'), dispatch('general'), new AIMessage(failure === 'stale' ? rows() : updated)]);

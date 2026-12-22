@@ -41,7 +41,7 @@ export function delegationHandoff(input: RunSupervisorInput, queue: WorkQueue, m
 }
 
 export function createSupervisorWorkTools(input: RunSupervisorInput, queue: WorkQueue, messageCount: number) {
-  return createWorkQueueTools(queue, (item, briefing, runtime: DelegationRuntime) => {
+  const tools = createWorkQueueTools(queue, (item, briefing, runtime: DelegationRuntime) => {
     if (input.delegationBudgetReached || input.remainingDelegations === 0) {
       throw new WorkQueueError('The run has reached its execution limit. Answer using the available results.');
     }
@@ -49,4 +49,7 @@ export function createSupervisorWorkTools(input: RunSupervisorInput, queue: Work
     return delegationHandoff(input, queue, state.messages.slice(messageCount), state.disclosedCapabilityNames,
       selectDelegation(item, briefing, input.runId, toolCallId));
   }, input.catalog.capabilityNames);
+  tools.updatePlan.description += ' Call update_plan alone. One call can include multiple changes.';
+  tools.delegateCapability.description += ' To run work in parallel, group only delegate_capability calls for distinct, independent items whose actions cannot interfere.';
+  return tools;
 }

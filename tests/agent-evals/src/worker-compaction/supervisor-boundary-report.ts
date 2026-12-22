@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SystemMessage } from '@langchain/core/messages';
-import { arms, digest, view, type Arm, type runBoundary } from './supervisor-boundary';
+import { arms, digest, view, type Arm, type Study, type runBoundary } from './supervisor-boundary';
 import { controls, cut, seeds, unfinished, type Recorded, type Scenario } from './supervisor-cut';
 import { events } from './worker-crossing';
 import { restore } from './worker-view-replay';
 
 type Result = Awaited<ReturnType<typeof runBoundary>>;
-type Row = { key: string; arm: Arm; seed: string; scenario: Scenario; i: number; model: string;
+type Row = { key: string; arm: Arm; study?: Study; seed: string; scenario: Scenario; i: number; model: string;
   seq: number; trace: string; result: Result; stats: { tokens: number; ms: number } };
 type Step = ReturnType<typeof events>[number] & { input?: string; output?: Recorded };
 
@@ -32,7 +32,7 @@ for (const tag of tags) {
     const first = log.find(e => e.role === 'root')!.messages!;
     const original = [new SystemMessage({ content: messages[0].content }), ...messages.slice(1).map(restore)];
     assert.equal(digest(messages), result.original);
-    assert.equal(digest(first), digest(view(original, arm)), key);
+    assert.equal(digest(first), digest(view(original, arm, row.study)), key);
     const workers = new Map<string, number>();
     for (const e of log.filter(e => e.role === 'worker')) {
       const id = e.messages!.filter(m => m.source === 'delegation_briefing').at(-1)?.delegationId;
@@ -81,6 +81,18 @@ for (const tag of tags) {
   }
 }
 assert.ok(rows.length);
+assert.equal(new Set(rows.map(row => row.study ?? 'boundary')).size, 1);
+if (rows[0].study === 'role') {
+  const bindings = arms.map(arm => {
+    const hashes = new Set(rows.filter(row => row.arm === arm).map(row => row.result.tools));
+    assert.equal(hashes.size, 1);
+    return [...hashes][0];
+  });
+  assert.ok(bindings.every(Boolean));
+  assert.equal(bindings[0], bindings[1]);
+  assert.equal(bindings[2], bindings[3]);
+  assert.notEqual(bindings[0], bindings[2]);
+}
 const repeats = Math.max(...rows.map(row => row.i)) + 1;
 for (const scenario of new Set(rows.map(r => r.scenario))) {
   const expected = scenario === 'complete' ? seeds : scenario === 'unfinished' ? unfinished : controls;

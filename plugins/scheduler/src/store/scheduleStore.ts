@@ -32,7 +32,7 @@ export type ScheduleEvent = {
 /** A status change, applied only while the schedule still has status `from`. */
 export type ScheduleTransition = {
   from: ScheduleStatus;
-  /** A claim must still match the row selected as due. */
+  /** Match the version selected for a claim or confirmed for cancellation. */
   expectedUpdatedAt?: string;
   /** Recheck runAt against the cutoff used to select the candidate. */
   dueBy?: string;

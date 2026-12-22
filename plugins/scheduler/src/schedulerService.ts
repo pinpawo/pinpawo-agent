@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { Schedule, ScheduleEvent, ScheduleFields, ScheduleReceipt, ScheduleStatus, ScheduleStore } from './store/scheduleStore';
+import type { Schedule, ScheduleEvent, ScheduleFields, ScheduleReceipt, ScheduleStore, ScheduleTransition } from './store/scheduleStore';
 
 export type { Schedule, ScheduleEvent, ScheduleReceipt, ScheduleStatus } from './store/scheduleStore';
 
@@ -31,6 +31,14 @@ function parseRunAt(value: string): string {
   const utc = new Date(timestamp).toISOString();
   if (utc.length !== 24) throw invalid; // Keep run_at sortable as text.
   return utc;
+}
+
+function parseExpectedUpdatedAt(value: string): number {
+  const timestamp = value?.length === 24 ? Date.parse(value) : NaN;
+  if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString() !== value) {
+    throw new Error('Scheduler expectedUpdatedAt must be the updatedAt from the schedule.');
+  }
+  return timestamp;
 }
 
 function scheduleFields(input: ScheduleFields): ScheduleFields {
@@ -96,10 +104,7 @@ export class SchedulerService {
     const scheduleId = nonEmpty(input.scheduleId, 'scheduleId');
     const fields = scheduleFields(input);
     const { expectedUpdatedAt } = input;
-    const previous = expectedUpdatedAt?.length === 24 ? Date.parse(expectedUpdatedAt) : NaN;
-    if (!Number.isFinite(previous) || new Date(previous).toISOString() !== expectedUpdatedAt) {
-      throw new Error('Scheduler expectedUpdatedAt must be the updatedAt from the schedule.');
-    }
+    const previous = parseExpectedUpdatedAt(expectedUpdatedAt);
     // A second edit in the same millisecond must invalidate the first version too.
     const updatedAt = new Date(Math.max(Date.now(), previous + 1)).toISOString();
     const mutation = await this.store.transaction(async (store) => {
@@ -113,8 +118,9 @@ export class SchedulerService {
     return mutation.schedule;
   }
 
-  async cancel(scheduleId: string): Promise<Schedule> {
-    return this.transition(scheduleId, ['scheduled'], 'cancelled', 'cancelled');
+  async cancel(scheduleId: string, expectedUpdatedAt?: string): Promise<Schedule> {
+    if (expectedUpdatedAt !== undefined) parseExpectedUpdatedAt(expectedUpdatedAt);
+    return this.transition(scheduleId, 'cancelled', { from: 'scheduled', status: 'cancelled', expectedUpdatedAt });
   }
 
   /**
@@ -144,11 +150,11 @@ export class SchedulerService {
   }
 
   async markDispatched(scheduleId: string, receipt?: ScheduleReceipt): Promise<Schedule> {
-    return this.transition(scheduleId, ['dispatching'], 'dispatched', 'dispatched', undefined, receipt);
+    return this.transition(scheduleId, 'dispatched', { from: 'dispatching', status: 'dispatched', receipt });
   }
 
   async fail(scheduleId: string, note: string): Promise<Schedule> {
-    return this.transition(scheduleId, ['dispatching'], 'failed', 'failed', nonEmpty(note, 'failure'));
+    return this.transition(scheduleId, 'failed', { from: 'dispatching', status: 'failed', note: nonEmpty(note, 'failure') });
   }
 
   async get(scheduleId: string): Promise<Schedule | null> {
@@ -192,25 +198,22 @@ export class SchedulerService {
 
   private async transition(
     scheduleId: string,
-    allowed: readonly ScheduleStatus[],
-    status: ScheduleStatus,
     eventType: ScheduleEvent['eventType'],
-    note?: string,
-    receipt?: ScheduleReceipt,
+    change: Omit<ScheduleTransition, 'updatedAt'>,
   ): Promise<Schedule> {
     const id = nonEmpty(scheduleId, 'scheduleId');
-    const current = await this.store.getSchedule(id);
-    if (!current) throw new Error(`Scheduler schedule "${id}" does not exist.`);
-    if (!allowed.includes(current.status)) {
-      throw new Error(`Scheduler schedule "${id}" is ${current.status}.`);
+    const { from, status, expectedUpdatedAt, note } = change;
+    if (expectedUpdatedAt === undefined) {
+      const current = await this.store.getSchedule(id);
+      if (!current) throw new Error(`Scheduler schedule "${id}" does not exist.`);
+      if (current.status !== from) throw new Error(`Scheduler schedule "${id}" is ${current.status}.`);
     }
     const occurredAt = new Date().toISOString();
     const event = await this.store.transaction(async (store) => {
-      const changed = await store.transition(id, {
-        from: current.status, status, updatedAt: occurredAt,
-        ...(note === undefined ? {} : { note }),
-        ...(receipt === undefined ? {} : { receipt }),
-      });
+      const changed = await store.transition(id, { ...change, updatedAt: occurredAt });
+      if (!changed && expectedUpdatedAt !== undefined) {
+        throw new ScheduleConflictError('Schedule has changed or is no longer scheduled. Refresh before cancelling.');
+      }
       if (!changed) throw new Error(`Scheduler schedule "${id}" changed concurrently.`);
       return store.appendEvent({ scheduleId: id, eventType, status, ...(note === undefined ? {} : { note }), occurredAt });
     });

@@ -90,9 +90,9 @@ const server = createServer(async (req, res) => {
     }
     if (path === '/scheduler/control') {
       const schedule = schedules.find(item => item.scheduleId === input.scheduleId);
+      if (schedule.status !== 'scheduled' || schedule.updatedAt !== input.expectedUpdatedAt) return send(409, {});
       if (input.action === 'cancel') schedule.status = 'cancelled';
       else {
-        if (schedule.updatedAt !== input.expectedUpdatedAt) return send(409, {});
         schedule.request = input.request;
         schedule.updatedAt = '2030-01-02T00:00:00.000Z';
       }
@@ -228,9 +228,25 @@ try {
   assert.equal(posts.length, 3);
   await click('Go back');
   await click('Cancel schedule');
+  const shown = creations.get(creationKey);
+  const cancel = { action: 'cancel', scheduleId: 'created-0', expectedUpdatedAt: shown.updatedAt };
+  // Another writer edits the schedule while the confirmation is open.
+  shown.request = 'Review the revised checklist';
+  shown.updatedAt = '2030-01-03T00:00:00.000Z';
+  await click('Confirm cancellation');
+  await dialog.getByText(/409/).waitFor();
+  await dialog.getByText(shown.request).waitFor();
+  assert.deepEqual(posts.slice(3), [{ path: '/scheduler/control', input: cancel }]);
+  assert.equal(shown.status, 'scheduled');
+  assert.ok(await button('Cancel schedule').isDisabled());
+  await close();
+
+  await row(shown.request).click();
+  await click('Cancel schedule');
   await click('Confirm cancellation');
   await submitted();
-  assert.deepEqual(posts.at(-1).input, { action: 'cancel', scheduleId: 'created-0' });
+  assert.deepEqual(posts.at(-1).input, { ...cancel, expectedUpdatedAt: shown.updatedAt });
+  assert.equal(shown.status, 'cancelled');
   await row('Prepare the release brief').click();
   await click('Edit schedule');
   await field('Instruction').fill('Keep my draft');

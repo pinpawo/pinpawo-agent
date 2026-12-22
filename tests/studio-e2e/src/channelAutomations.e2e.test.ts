@@ -95,7 +95,11 @@ test('Concurrent creates coalesce, stale edits cannot win, and a cancelled plan 
   assert.equal(schedule.request, edit.request);
   assert.notEqual(schedule.updatedAt, updatedAt);
   assert.equal((await api('/scheduler/control', edit)).status, 409);
-  await request('/scheduler/control', { action: 'cancel', scheduleId });
+  const cancel = { action: 'cancel', scheduleId, expectedUpdatedAt: schedule.updatedAt };
+  assert.equal((await api('/scheduler/control', { ...cancel, expectedUpdatedAt: updatedAt })).status, 409);
+  const { schedule: cancelled } = await request<{ schedule: Schedule }>('/scheduler/control', cancel);
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal((await api('/scheduler/control', cancel)).status, 409);
   assert.equal((await api('/scheduler/control', { ...edit, expectedUpdatedAt: schedule.updatedAt })).status, 409);
   const history = await request<{ events: { eventType: string }[] }>('/scheduler/events?after=0&limit=200');
   assert.deepEqual(history.events.map(event => event.eventType), ['created', 'edited', 'cancelled']);

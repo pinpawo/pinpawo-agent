@@ -70,15 +70,22 @@ SQLite 和 Postgres 都可以；接口是 `ScheduleStore`（`plugins/scheduler/s
 不读取。Scheduler 等 Studio core 发布 `plugins.activated`（所有 Plugin 启动完成）后才开始处理到期
 schedule，所以停机期间到期的 channel-bound schedule 不会因为 Channel Plugin 启动得比它晚而失败。
 
+**升级提示（SQLite 与 PGlite 验证）** 升级前先停止所有旧版 worker 和其他写入进程，再为数据库创建快照。
+迁移后切勿用旧版程序重新打开该数据库。若需回滚，恢复快照前先核对并逐项处理快照以来的变更，
+包括新建、编辑、取消、领取和执行记录，避免遗漏新计划、恢复旧指令或重新派发已取消及已执行的计划。
+
 管理 API：
 
 - `GET /scheduler` 提供计划、`lastEventSequence` 和能力标记 `supportsEditing`。
 - `POST /scheduler` 创建一次性计划，字段为 `{ channelId, petId, request, runAt, creationKey? }`。
   `runAt` 必须带时区偏移或 Z。Pet 必须处于指定 Channel。每个新意图可带一个 UUID。
   原意图重发时复用同一键并返回已有记录，换内容复用返回 409。复制计划使用新键。
-- `POST /scheduler/control` 支持 `{ action: "cancel", scheduleId }` 和
+- `POST /scheduler/control` 支持 `{ action: "cancel", scheduleId, expectedUpdatedAt? }` 和
   `{ action: "edit", scheduleId, expectedUpdatedAt, channelId, petId, request, runAt }`。
-  编辑在原记录上进行，要求仍是 `scheduled` 且 `updatedAt` 匹配。冲突返回 409。
+  `expectedUpdatedAt` 原样传入用户确认的 `updatedAt` 字符串，传入 `null`、空串或格式错误的值返回 400。
+  编辑和带版本的取消在同一事务中按 ID、`scheduled` 状态和版本做条件更新并写入事件。
+  版本不符、已领取或已取消时返回 409，不写入或发布事件。Console 刷新后需用户重新确认。
+  旧调用方省略取消版本时仍可取消当前的 `scheduled` 计划，记录不存在或状态不符仍返回 400。
 - `GET /scheduler/events?after=N&limit=200` 读取持久事件。编辑有独立的 `edited` 记录。
 
 周期/cron、时区规则、重试和复杂 missed-fire policy 留到后续；第一版不自己实现 cron

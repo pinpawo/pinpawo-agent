@@ -90,9 +90,17 @@ test('Studio routes validate live ownership and input, support keyed creation, e
   assert.equal((await call(control, edit)).status, 409);
   await studio.pets.closeInstance('reviewer', { confirmStop: true });
   assert.equal((await call(control, { ...edit, expectedUpdatedAt: edited?.updatedAt })).status, 400);
-  const cancelled = await call(control, { action: 'cancel', scheduleId: first.scheduleId });
+  const cancel = { action: 'cancel', scheduleId: first.scheduleId };
+  for (const expectedUpdatedAt of [null, '', 123, 'invalid', '2099-02-29T00:00:00.000Z']) {
+    assert.equal((await call(control, { ...cancel, expectedUpdatedAt })).status, 400);
+  }
+  assert.equal((await call(control, { ...cancel, expectedUpdatedAt: first.updatedAt })).status, 409);
+  assert.deepEqual(await scheduler.service.get(first.scheduleId), edited);
+  const cancelled = await call(control, cancel);
   assert.equal((await scheduler.service.get(first.scheduleId))?.status, 'cancelled');
   assert.deepEqual(cancelled.body, { schedule: await scheduler.service.get(first.scheduleId) });
+  assert.equal((await call(control, cancel)).status, 400);
+  assert.equal((await call(control, { ...cancel, scheduleId: 'missing' })).status, 400);
   const events = await scheduler.service.events(1);
   assert.deepEqual(events.map(event => event.eventType), ['edited', 'cancelled']);
   assert.deepEqual((await call('/scheduler/events?after=1&limit=200')).body, { events });

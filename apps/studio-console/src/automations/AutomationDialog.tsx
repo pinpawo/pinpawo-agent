@@ -104,7 +104,8 @@ function Detail({ data, observations, scope, panel, blocked, pending, submit, on
   const pet = data.pets.find(item => item.petId === petId && item.channelId === channelId);
   const disabled = blocked || !!data.directoryError || !channel;
   const reason = delivery && deliveryBlock(data, delivery);
-  const action = schedule?.status === 'scheduled' ? 'cancel' : delivery && !reason ? deliveryAction(delivery) : undefined;
+  const expectedUpdatedAt = schedule?.updatedAt;
+  const action = schedule?.status === 'scheduled' && expectedUpdatedAt ? 'cancel' : delivery && !reason ? deliveryAction(delivery) : undefined;
   const [confirm, setConfirm] = useState<string>();
   const version = JSON.stringify([action, item?.updatedAt, channelId, petId]);
   const confirming = !!action && confirm === version;
@@ -112,7 +113,7 @@ function Detail({ data, observations, scope, panel, blocked, pending, submit, on
     if (!action || disabled || !confirming) return;
     setConfirm(undefined);
     if (action === 'cancel') {
-      submit<{ schedule: Schedule }>('/scheduler/control', { action, scheduleId: panel.id }, result => {
+      submit<{ schedule: Schedule }>('/scheduler/control', { action, scheduleId: panel.id, expectedUpdatedAt }, result => {
         if (result.schedule?.scheduleId !== panel.id || result.schedule.status !== 'cancelled') throw new AutomationError(0);
         onSaved('Schedule cancelled.');
       });

@@ -268,7 +268,11 @@ export function createSchedulerPlugin(options: CreateSchedulerPluginOptions = {}
                         throw new Error('Scheduler control requires scheduleId.');
                       }
                       if (value.action === 'cancel') {
-                        const schedule = await service.cancel(value.scheduleId);
+                        const { expectedUpdatedAt } = value;
+                        if (expectedUpdatedAt !== undefined && typeof expectedUpdatedAt !== 'string') {
+                          throw new Error('Scheduler expectedUpdatedAt must be a string.');
+                        }
+                        const schedule = await service.cancel(value.scheduleId, expectedUpdatedAt);
                         return { kind: 'json', body: { schedule } };
                       }
                       if (value.action !== 'edit' || typeof value.expectedUpdatedAt !== 'string') {

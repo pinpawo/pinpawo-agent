@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { sql } from 'kysely';
 import { createStudioStorage, type StudioStorageConfig } from '@pinpawo/studio-core';
 import { createPglitePool } from '../../../tests/support/pglitePool';
-import { ScheduleConflictError, SchedulerService } from './schedulerService';
+import { ScheduleConflictError, SchedulerService, type ScheduleEvent } from './schedulerService';
 import { KyselyScheduleStore, schedulerMigrations, type SchedulerDatabase } from './store/kysely';
 
 const backends: Array<[string, () => StudioStorageConfig]> = [
@@ -12,6 +12,16 @@ const backends: Array<[string, () => StudioStorageConfig]> = [
   ['postgres', () => ({ kind: 'postgres', pool: createPglitePool() })],
 ];
 const past = () => new Date(Date.now() - 1000).toISOString();
+
+// Commit the other writer after any reads but before the pending transaction acquires the database.
+function beforeNextWrite(service: SchedulerService, commit: () => Promise<unknown>) {
+  const transaction = service.store.transaction.bind(service.store);
+  service.store.transaction = async work => {
+    service.store.transaction = transaction;
+    await commit();
+    return transaction(work);
+  };
+}
 
 for (const [backend, config] of backends) {
   async function withServices(run: (open: () => Promise<SchedulerService>) => Promise<void>) {
@@ -99,6 +109,49 @@ for (const [backend, config] of backends) {
     assert.deepEqual((await a.events()).map(({ eventType }) => eventType), published);
     assert.deepEqual((await a.snapshot()).schedules, [cancelled]);
     assert.notEqual((await b.create({ ...input, creationKey: randomUUID() })).scheduleId, first.scheduleId);
+  }));
+
+  test(`${backend}: edit and versioned cancellation each invalidate a pending write`, () => withServices(async (open) => {
+    const [editor, canceller] = [await open(), await open()];
+    const published: ScheduleEvent[] = [];
+    for (const service of [editor, canceller]) service.subscribe(({ event }) => published.push(event));
+    const original = await editor.create({ petId: 'worker', channelId: 'ops', request: 'report', runAt: past() });
+    const { scheduleId, updatedAt } = original;
+    beforeNextWrite(canceller, () => editor.edit({ ...original, request: 'revised', expectedUpdatedAt: updatedAt }));
+    await assert.rejects(canceller.cancel(scheduleId, updatedAt), ScheduleConflictError);
+    const edited = await canceller.get(scheduleId);
+    assert.ok(edited && edited.status === 'scheduled' && edited.request === 'revised');
+
+    beforeNextWrite(editor, () => canceller.cancel(scheduleId, edited.updatedAt));
+    await assert.rejects(editor.edit({ ...original, expectedUpdatedAt: edited.updatedAt }), ScheduleConflictError);
+    const cancelled = await editor.get(scheduleId);
+    assert.ok(cancelled && cancelled.status === 'cancelled' && cancelled.request === 'revised');
+    await assert.rejects(canceller.cancel(scheduleId, cancelled.updatedAt), ScheduleConflictError);
+    assert.deepEqual(published.map(event => event.eventType), ['created', 'edited', 'cancelled']);
+    assert.deepEqual(await editor.events(), published);
+  }));
+
+  test(`${backend}: a due claim and versioned cancellation only publish the winner`, () => withServices(async (open) => {
+    const [poller, canceller] = [await open(), await open()];
+    const published: ScheduleEvent[] = [];
+    for (const service of [poller, canceller]) service.subscribe(({ event }) => published.push(event));
+    const input = { petId: 'worker', channelId: 'ops', request: 'report', runAt: past() };
+    const first = await canceller.create(input);
+    beforeNextWrite(poller, () => canceller.cancel(first.scheduleId, first.updatedAt));
+    assert.equal(await poller.claimDue(), null);
+    assert.equal((await poller.get(first.scheduleId))?.status, 'cancelled');
+
+    const second = await canceller.create(input);
+    beforeNextWrite(canceller, () => poller.claimDue());
+    await assert.rejects(canceller.cancel(second.scheduleId, second.updatedAt), ScheduleConflictError);
+    const claimed = await canceller.get(second.scheduleId);
+    assert.ok(claimed && claimed.status === 'dispatching');
+    await assert.rejects(canceller.cancel(second.scheduleId, claimed.updatedAt), ScheduleConflictError);
+    assert.deepEqual(published.map(event => [event.scheduleId, event.eventType]), [
+      [first.scheduleId, 'created'], [first.scheduleId, 'cancelled'],
+      [second.scheduleId, 'created'], [second.scheduleId, 'claimed'],
+    ]);
+    assert.deepEqual(await poller.events(), published);
   }));
 
   test(`${backend}: the store checks both the cutoff and the version when claiming`, () => withServices(async (open) => {

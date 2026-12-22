@@ -1,5 +1,5 @@
 import { HumanMessage, SystemMessage } from '@langchain/core/messages';
-import { SUBAGENT_GOVERNING_PROMPT } from '../../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt';
+import { SUBAGENT_GOVERNING_PROMPT } from './worker-baseline';
 import { rollingCase, rollingTemplate } from './brief';
 
 const baseline = rollingTemplate('B');

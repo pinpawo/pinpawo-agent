@@ -63,6 +63,8 @@ async function refreshSummary(messages: BaseMessage[], scope: DelegationMessageS
 export function createDelegationContinuation(...args: Parameters<typeof native>) {
   const continuation = native(...args);
   const experiment = trial.getStore();
+  // Historical trials own the compression policy in every arm, including the control.
+  if (experiment && continuation) continuation.history.beforeAgent = undefined;
   if (!experiment?.carry || !continuation) return continuation;
   const { carry: policy, neutralResultId } = experiment;
   const [input, inputIds, fits] = args;

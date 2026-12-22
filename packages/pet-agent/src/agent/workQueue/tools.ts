@@ -24,7 +24,7 @@ export function createWorkQueueTools<State = unknown, Output = string>(
 
   const listWork = tool(() => JSON.stringify({ items: queue.list() }), {
     name: 'list_work',
-    description: 'Read the queue.',
+    description: 'List current work items with their IDs, capabilities, objectives and status.',
     schema: z.object({}).strict(),
   });
 
@@ -40,7 +40,7 @@ export function createWorkQueueTools<State = unknown, Output = string>(
     }
   }, {
     name: 'update_plan', verboseParsingErrors: true,
-    description: 'Add work, edit pending items, mark them complete, or remove them. Changes do not dispatch work.',
+    description: 'Add items or edit, complete or remove pending items. Checklist changes do not dispatch work.',
     schema: workQueueChangeSchema,
   });
 
@@ -52,7 +52,7 @@ export function createWorkQueueTools<State = unknown, Output = string>(
     }
   }, {
     name: 'delegate_capability', verboseParsingErrors: true,
-    description: 'Delegate a pending item by its stable queue ID. The result does not mark the item complete.',
+    description: 'Run a pending item by ID with an optional briefing. The result leaves its checklist status unchanged.',
     schema: delegateCapabilitySchema,
   });
 

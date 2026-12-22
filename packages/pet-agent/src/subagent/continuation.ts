@@ -3,10 +3,11 @@ import { Command, MessagesValue, ReducedValue, StateSchema } from '@langchain/la
 import { createMiddleware } from 'langchain';
 import { z } from 'zod';
 import { getAgentMessageDelegationScope, setAgentMessageDelegationScope, type DelegationMessageScope } from '../agent/messages';
-import { selectWorkerMessages } from '../agent/orchestrator/messageViews';
+import { isWorkerHistoryNote, selectWorkerHistory, selectWorkerMessages } from '../agent/orchestrator/messageViews';
 import { createToolProtocolMiddleware } from '../agent/orchestrator/modelInvocation';
 import type { SubagentRunInput } from '../types/subagent';
 import { readMessageToolCallIds } from '../utils/messages';
+import { summarizeWorkerHistory } from './workerSummary';
 
 const delegationInputSchema = z.object({
   workerInvocation: z.object({
@@ -65,6 +66,21 @@ export function createDelegationContinuation(
   const modelInputWith = (evidence: BaseMessage[]) => [...modelHistory, ...evidence, briefing];
   const inheritedCallIds: string[] = [];
   const rootCallIds = new Set(messages.flatMap(readMessageToolCallIds));
+  const canInherit = (evidence: BaseMessage[]) => !evidence.some(message =>
+    readMessageToolCallIds(message).some(id => rootCallIds.has(id))) && fitsModelInput(modelInputWith(evidence));
+
+  // Runs once on fresh graph input, never on a tool round or review resume.
+  // Keep this hook messages-only so Toolkit reducers don't receive state echoes.
+  const history = createMiddleware({
+    name: 'WorkerHistory',
+    beforeAgent: async (state, runtime) => {
+      const evidence = selectWorkerHistory(state.messages, scope);
+      if (!evidence.length || canInherit(evidence) || !fitsModelInput(modelInputWith([]))) return;
+      if (evidence.length === 1 && isWorkerHistoryNote(evidence[0])) return;
+      const summary = await summarizeWorkerHistory(input, evidence, state.messages, canInherit, runtime.signal);
+      return { messages: [summary] };
+    },
+  });
   // The Agent owns their real schemas and reducers. The hook needs only a read view
   // for the current deliverable baseline.
   const readStateSchema = delegationInputSchema.extend(Object.fromEntries(
@@ -90,8 +106,7 @@ export function createDelegationContinuation(
       const invocation = resumed ?? {
         delegationId: scope.delegationId,
         inputIds,
-        includePriorWorkerMessages: !priorEvidence.some(message =>
-          readMessageToolCallIds(message).some(id => rootCallIds.has(id))) && fitsModelInput(modelInputWith(priorEvidence)),
+        includePriorWorkerMessages: canInherit(priorEvidence),
         priorDeliverableUris: previous ? continuation.readDeliverableUris(request.state) : [],
       };
       const evidence = invocation.includePriorWorkerMessages ? priorEvidence : [];
@@ -104,6 +119,7 @@ export function createDelegationContinuation(
 
   return {
     stateSchema: new StateSchema({ ...input.stateSchema?.fields, messages: workerMessages(scope, messages) }),
+    history,
     modelInput,
     toolProtocol: createToolProtocolMiddleware({ reservedToolCallIds: inheritedCallIds }),
     settle(state: unknown) {

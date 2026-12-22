@@ -74,10 +74,18 @@ Worker 在[子图写入消息时](../../../packages/pet-agent/src/subagent/conti
 `queryAgentMessages(...).workerHistory(lane)` 读取历次委派的私有消息，保留原归属并排除过期预算通知。
 本次新增的消息用 `.delegation(scope)` 精确选取。工单隔离由子图保证，单靠能力名无法区分不同工单。
 
-模型依次收到主会话视图、预算允许且工具调用 ID 无冲突的私有历史、本次 briefing 和本次工具交互。
+模型依次收到主会话视图、可用的私有历史、本次 briefing 和本次工具交互。
 首次模型响应和本次结算基线一起保存，
 Root 只收到本次的公开输出、用量与交付。审批恢复由 LangGraph 接回原委派，沿用相同的作用域
 和基线。Host 从当前会话状态继续运行。本地 Host 使用的 `FileSaver` 保留每个作用域的最新状态。
+
+### 阶段性交付与同单续办
+
+Worker 接近预算临界点时，用仍然完整的执行上下文交付。Supervisor 根据主线中的实际结果决定是否再委派、调整目标或答复用户。若单次工具返回直接超过可用预算，这次委派可能只有 `missing_deliverable`，已经写入子图的工具结果仍可供同单续办。
+
+同一工单收到新委派时，LangChain 的 `beforeAgent` 检查私有历史能否与主线、当前 briefing、系统提示和工具定义一起放入新请求。能放下且工具调用 ID 无冲突时直接使用。否则在输入仍有余量时，Worker 用[私有摘要](../../../packages/pet-agent/src/subagent/workerSummary.ts)保留此前委派的工作事实、判断依据、未决事项和已有产出物引用。超大返回按顺序分段处理。当前任务由最新 briefing 给出。
+
+后续读取从最近一份有效摘要开始，带上此后新增的工作记录。原始记录仍留在子图。摘要失败或被截断时，在可用空间内向当前 Worker 标明历史缺口，下次委派仍可从原记录重试。没有续派就没有私有压缩，工具回合和审批恢复也不会触发另一次压缩。设计见 [#1183](https://github.com/pinpawo/pinpawo-agent/issues/1183)。
 
 ### 消息归属
 
@@ -87,7 +95,7 @@ Root 只收到本次的公开输出、用量与交付。审批恢复由 LangGrap
 | Entry 路由调用、确认和错误回执 | `entry_routing` lane，Entry 只看本轮纠错，Supervisor 和 Worker 不读取 |
 | Entry 明确交接的目标 | `goal` lane，Entry 不读取，Supervisor 取最近一条，Worker 读取全部保留目标 |
 | delegation 调用与结果 | 主会话执行记录，来源 Capability 用 metadata 表示 |
-| Worker 私有工具调用与回执 | 当前线程的 Worker 子图 |
+| Worker 私有工具调用、回执和工作摘要 | 当前工单的 Worker 子图 |
 | Supervisor 内部控制、确认及查询消息 | Supervisor 工作上下文，不因迁入 Root 就变成主会话消息 |
 
 [查询器](../../../packages/pet-agent/src/agent/messages/query.ts)管理消息归属和时序。

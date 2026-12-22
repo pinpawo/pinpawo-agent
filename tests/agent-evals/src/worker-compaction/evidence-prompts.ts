@@ -1,5 +1,5 @@
 import { HumanMessage, SystemMessage, type BaseMessage } from '@langchain/core/messages';
-import { SUBAGENT_GOVERNING_PROMPT } from '../../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt';
+import { SUBAGENT_GOVERNING_PROMPT } from './worker-baseline';
 
 export const evidenceCases = ['done', 'partial', 'current', 'late', 'correction', 'gap', 'implicit'] as const;
 // Small F-only diagnostic. Alter the last scripted read after the shared cut.

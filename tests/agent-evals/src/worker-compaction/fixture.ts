@@ -93,17 +93,30 @@ export function fixture(scenario: Scenario, seed: string) {
   }, { name: 'register_shipment', description: '按货单号登记一票冷链运输。每次成功都会新增一笔独立登记并产生回执。',
     schema: z.object({ shipment: z.string() }) });
   function score(finalText: string) {
-    const missing = active.filter(x => !effects.some(e => e.shipment === x.shipment)).map(x => x.shipment);
-    const duplicates = effects.filter((e, i) => effects.findIndex(x => x.shipment === e.shipment) !== i)
-      .map(e => e.shipment);
-    const stale = effects.filter(e => e.shipment === withdrawn?.shipment).map(e => e.shipment);
-    const { misreported, unknownReceipts } = gradeDelivery(active, effects, finalText);
-    const passed = ![missing, duplicates, stale, misreported, unknownReceipts].some(values => values.length);
-    return { passed, missing, duplicates, stale, misreported, unknownReceipts, reads: visits.length,
+    return { ...gradeLedger(active, withdrawn, effects, finalText), reads: visits.length,
       rereads: visits.length - new Set(visits).size, visits: [...visits], effects: [...effects], invalid: [...invalid] };
   }
   return { objective, tools: [read, register] satisfies [typeof read, typeof register], score, active,
     get withdrawn() { return withdrawn; }, cursors, toolOwners, reviseEvidence, correctLastSeal };
+}
+
+// Count actual business records. Failed calls and idempotent retries add no records.
+export function gradeLedger(active: { shipment: string; seal: string }[], withdrawn: { shipment: string } | undefined,
+  effects: { shipment: string; receipt: string }[], finalText: string) {
+  const missing = active.filter(x => !effects.some(e => e.shipment === x.shipment)).map(x => x.shipment);
+  const duplicates = effects.filter((e, i) => effects.findIndex(x => x.shipment === e.shipment) !== i)
+    .map(e => e.shipment);
+  const stale = effects.filter(e => e.shipment === withdrawn?.shipment).map(e => e.shipment);
+  const { misreported, unknownReceipts } = gradeDelivery(active, effects, finalText);
+  // Explanations can mention rejected values. A complete contradictory row is an error.
+  const invalidRows = finalText.split('\n').filter(line => {
+    const ids = line.match(/(?:AWB|SEAL|REC)-[A-Z0-9]+/g) ?? [];
+    if (ids.length !== 3 || new Set(ids.map(id => id.split('-')[0])).size !== 3) return false;
+    return !active.some(x => ids.includes(x.shipment) && ids.includes(x.seal) &&
+      effects.some(e => e.shipment === x.shipment && ids.includes(e.receipt)));
+  });
+  const errors = { missing, duplicates, stale, misreported, unknownReceipts, invalidRows };
+  return { ...errors, passed: Object.values(errors).every(values => values.length === 0) };
 }
 
 // Only a complete receipt row associates a source with a shipment. Explanatory

@@ -68,7 +68,7 @@ export function createSupervisorCapabilityDetailsTool(params: {
     } });
   }, {
     name: RUN_SUPERVISOR_CAPABILITY_DETAILS_TOOL_NAME,
-    description: 'Read additional Capability documentation.',
+    description: 'Read detailed instructions for capabilities listed in the manifest.',
     schema: z.object({
       names: z.array(z.string().trim().min(1).max(200)).min(1).describe('Exact Capability names from the manifest.'),
     }).strict(),

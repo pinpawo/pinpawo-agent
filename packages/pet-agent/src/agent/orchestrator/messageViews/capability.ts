@@ -1,5 +1,6 @@
-import type { BaseMessage } from '@langchain/core/messages';
+import { HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
+import { isSubagentGuardStopMessage } from '../../../subagent/guardStop';
 import {
   getAgentMessageMetadata, isMainConversationMessage, queryAgentMessages, setAgentMessageMetadata, type DelegationMessageScope,
 } from '../../messages';
@@ -27,15 +28,28 @@ export function selectCapabilityMessages(
   return { ...view, canonicalMessages: selection.messages.filter(isMainConversationMessage), briefing };
 }
 
+export function isWorkerSummary(message: BaseMessage) {
+  const metadata = getAgentMessageMetadata(message);
+  return HumanMessage.isInstance(message) && metadata.synthetic === true
+    && metadata.source === 'worker_summary' && Boolean(message.text.trim());
+}
+
 /** Only the work item's own child checkpoint can supply these messages. */
+export function selectWorkerHistory(inherited: readonly BaseMessage[], scope: DelegationMessageScope) {
+  const history = queryAgentMessages(inherited).workerHistory(scope.lane).select().messages;
+  // A summary covers the prefix before it. Later tool results, including
+  // those written before an interruption, are still first-hand evidence.
+  let start = history.length - 1;
+  while (start > 0 && !isWorkerSummary(history[start])) start--;
+  return history.slice(start).filter(message => !isSubagentGuardStopMessage(message)
+    && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget');
+}
+
 export function selectWorkerMessages(
   inherited: readonly BaseMessage[], added: readonly BaseMessage[], scope: DelegationMessageScope,
 ) {
-  // An earlier attempt may belong to another run. Budget notices apply only
-  // to the attempt that generated them, even when other evidence is reusable.
-  const history = queryAgentMessages(inherited).workerHistory(scope.lane).select().messages;
   return {
-    priorEvidence: history.filter(message => getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget'),
+    priorEvidence: selectWorkerHistory(inherited, scope),
     current: queryAgentMessages(added).delegation(scope).select().messages,
   };
 }

@@ -12,7 +12,9 @@ export const arms = ['A', 'B', 'C', 'D'] as const;
 export const roleArms = ['production', 'task', 'background', 'progress'] as const;
 export const boundaryArms = ['fields', 'scope'] as const;
 export const finishArms = ['finish', 'local'] as const;
-type RoleArm = typeof roleArms[number] | typeof boundaryArms[number] | typeof finishArms[number];
+export const upstreamArms = ['production', 'noUpstream'] as const;
+type RoleArm = typeof roleArms[number] | typeof boundaryArms[number] | typeof finishArms[number]
+  | typeof upstreamArms[number];
 export type ViewArm = typeof arms[number] | 'D-results' | RoleArm;
 export const viewArm = new AsyncLocalStorage<ViewArm>();
 export const minimal = 'Complete the task and report the result accurately.';
@@ -40,8 +42,23 @@ const local = [
   '- When a finding relies on a file you read, cite the relevant path and line range in your final reply (e.g. RELEASE.md:12–18).',
   '- Write the final reply in the output language the user explicitly asked for, otherwise in the language of the request.',
 ].join('\n');
+// A deletion-only ablation. Fail before running the study if a future edit
+// makes a deletion ambiguous or turns the two arms into the same prompt.
+function withoutUpstreamReferences(prompt: string) {
+  for (const phrase of [
+    ' of the current plan item',
+    ' the Supervisor',
+    '; follow-up work beyond the task is decided by the main flow',
+  ]) {
+    assert.equal(prompt.split(phrase).length, 2, 'Review the upstream ablation against the current prompt');
+    prompt = prompt.replace(phrase, '');
+  }
+  return prompt;
+}
+
 export const rolePrompts = {
   production: SUBAGENT_GOVERNING_PROMPT,
+  get noUpstream() { return withoutUpstreamReferences(SUBAGENT_GOVERNING_PROMPT); },
   task: [assignment, report].join(' '),
   background: [assignment, background, report].join(' '),
   progress: [assignment, background, evidence, report].join(' '),

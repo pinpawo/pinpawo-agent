@@ -19,7 +19,7 @@ registerHooks({
     return next(name, context);
   },
 });
-const { arms, roleArms, boundaryArms, finishArms, governing, replayView, viewArm } = await import('./worker-view');
+const { arms, roleArms, boundaryArms, finishArms, upstreamArms, governing, replayView, viewArm } = await import('./worker-view');
 const { runRoleScope } = await import('./worker-role-scope');
 const { loadReplay } = await import('./worker-view-replay');
 const { runViewReplay } = await import('./worker-view-run');
@@ -27,7 +27,7 @@ const { runViewRoot } = await import('./worker-view-root');
 const { createDecisionEvalModel } = await import('../scripts/decision-eval-model');
 const { traceSample } = await import('./trace');
 const [, , tag, suite, repeats = '3', experiment = 'views'] = process.argv;
-assert.ok(['views', 'roles', 'boundary', 'finish'].includes(experiment));
+assert.ok(['views', 'roles', 'boundary', 'finish', 'upstream'].includes(experiment));
 const parallel = Number(process.env.EVAL_CONCURRENCY ?? 6);
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 assert.ok(['root', 'roomy', 'done', 'changes', 'coverage'].includes(suite)
@@ -48,7 +48,7 @@ type Job = { arm: ViewArm; i: number } & (
 const jobs: Job[] = [];
 const variants: readonly ViewArm[] = {
   views: suite === 'coverage' ? arms : [...arms, 'D-results'] as const,
-  roles: roleArms, boundary: boundaryArms, finish: finishArms,
+  roles: roleArms, boundary: boundaryArms, finish: finishArms, upstream: upstreamArms,
 }[experiment]!;
 for (let i = 0; i < +repeats; i++) {
   const rotation = i % variants.length;
@@ -103,8 +103,9 @@ async function run(job: Job) {
   }
 }
 const only = process.env.EVAL_VIEW_ARM;
-const selected = only ? jobs.filter(job => job.arm === only) : jobs;
-assert.ok(selected.length, 'No matching arm');
+const scenario = process.env.EVAL_VIEW_SCENARIO;
+const selected = jobs.filter(job => (!only || job.arm === only) && (!scenario || job.scenario === scenario));
+assert.ok(selected.length, 'No matching arm or scenario');
 console.log(metadata.model, dir, selected.length);
 await Promise.all(Array.from({ length: parallel }, async () => {
   while (selected.length) await run(selected.shift()!);

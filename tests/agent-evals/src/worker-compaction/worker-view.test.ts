@@ -4,7 +4,7 @@ import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from '@langchain/
 import { setAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages';
 import { materializeDelegation } from '../../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing';
 import { SUBAGENT_GOVERNING_PROMPT } from '../../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt';
-import { boundaryArms, finishArms, historyView, replayView, roleArms, viewArm } from './worker-view';
+import { boundaryArms, finishArms, historyView, replayView, roleArms, upstreamArms, viewArm } from './worker-view';
 import { composeSystemPrompt as compose } from './worker-view-adapter';
 
 function context() {
@@ -60,7 +60,8 @@ test('role comparisons preserve every message after the system and use the same 
   const { history } = context();
   const data = crypto.randomUUID();
   const messages = [new SystemMessage(SUBAGENT_GOVERNING_PROMPT + '\n\n' + data), ...history];
-  await Promise.all([...roleArms, ...boundaryArms, ...finishArms].map(arm => viewArm.run(arm, async () => {
+  const variants = new Set([...roleArms, ...boundaryArms, ...finishArms, ...upstreamArms]);
+  await Promise.all([...variants].map(arm => viewArm.run(arm, async () => {
     await Promise.resolve();
     const [system, ...visible] = replayView(messages, arm);
     assert.deepEqual(visible, history);

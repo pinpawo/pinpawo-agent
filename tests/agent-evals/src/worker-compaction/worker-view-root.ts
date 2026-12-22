@@ -14,10 +14,11 @@ import { QueueScript } from '../queue-scripted-model';
 import { recheckFixture } from './recheck-fixture';
 import { runStage, settings } from './stage';
 
-export async function runViewRoot(scenario: 'live' | 'roomy' | 'correction' | 'gap', seed: string, model: BaseChatModel) {
+export async function runViewRoot(scenario: 'live' | 'roomy' | 'correction' | 'gap', seed: string,
+  model: BaseChatModel, entry?: BaseChatModel) {
   if (scenario === 'live' || scenario === 'roomy') {
     // Same cold start, tools and data. Only the available context changes.
-    const limits = scenario === 'live' ? settings : { ...settings, window: 64_000 };
+    const limits = { ...settings, entry, window: scenario === 'live' ? settings.window : 64_000 };
     const { thresholds, cuts, compacted, stops, ...result } = await runStage('native', 'multi', seed, model, model, limits);
     return { ...result, targetPage: null, targetRead: null, requiredVisible: null };
   }
@@ -60,11 +61,11 @@ export async function runViewRoot(scenario: 'live' | 'roomy' | 'correction' | 'g
   assert.equal(new Set(initial.visits).size, 11);
   const revision = task.reviseEvidence(scenario);
 
-  // The measured turn only fixes the Entry route. Supervisor may continue,
-  // change the plan or answer directly. Any fresh Worker uses the normal budget.
+  // Historical comparisons pinned the Entry route. The production regression
+  // passes a real Entry model and leaves all routing decisions to the graph.
   const graph = createOrchestratorGraph({
     checkpoint, subagentContextWindowTokens: settings.window, subagentGenerationReserveTokens: settings.reserve,
-    models: { answer: new Script([call('continue')]), act: model, subagent: model },
+    models: { answer: entry ?? new Script([call('continue')]), act: model, subagent: model },
   });
   const signal = AbortSignal.timeout(settings.timeout);
   const state = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(revision.request)]),

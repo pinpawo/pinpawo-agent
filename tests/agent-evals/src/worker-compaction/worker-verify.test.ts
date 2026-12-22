@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SUBAGENT_GOVERNING_PROMPT } from '../../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt';
+import { SUBAGENT_GOVERNING_PROMPT } from './worker-baseline';
 import { fixture } from './fixture';
 import { samples } from './worker-crossing';
 import { rolePrompts } from './worker-view';

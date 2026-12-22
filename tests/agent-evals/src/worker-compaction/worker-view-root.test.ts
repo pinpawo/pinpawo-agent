@@ -5,6 +5,20 @@ import { call, dispatch, Script } from '../queue-root-fixture';
 import { fixture } from './fixture';
 import { runViewRoot } from './worker-view-root';
 
+for (const kind of ['roomy', 'gap'] as const) {
+  test(kind + ' keeps an Entry-only answer in the overall outcome without attributing work to the Worker', async () => {
+    const entry = new Script([new AIMessage('Please supply the records.')]);
+    const downstream = new Script([]);
+    const result = await runViewRoot(kind, 'entry-only', downstream, entry);
+    assert.equal(entry.inputs.length, 1);
+    assert.equal(downstream.inputs.length, 0);
+    assert.equal(result.executions.length, 0);
+    assert.equal(result.passed, false);
+    assert.equal(result.missing.length, kind === 'roomy' ? 3 : 1);
+    assert.equal(result.rereads, 0);
+  });
+}
+
 for (const kind of ['correction', 'gap'] as const) {
   test(kind + ' grades the new evidence and actual registrations, not the number of page reads', async () => {
     const seed = 'follow-up-' + kind;

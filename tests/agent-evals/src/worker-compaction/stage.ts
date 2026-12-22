@@ -23,10 +23,11 @@ export const strategies = {
 export const scenarios = ['multi', 'revised', 'sources'] as const;
 export type StageCase = typeof scenarios[number];
 export const settings = { window: 20000, reserve: 9500, timeout: 240000 };
+type StageSettings = typeof settings & { entry?: Trial['model'] };
 const note = '刚才有委派因上下文预算进入收尾。请依据实际成果判断原请求还需要什么。';
 
 export async function runStage(arm: Arm | 'native', scenario: StageCase, seed: string, model: Trial['model'],
-  worker = model, limits = settings) {
+  worker = model, limits: StageSettings = settings) {
   const started = Date.now();
   const task = fixture(scenario === 'revised' ? 'revised' : 'multi', seed);
   const objective = task.objective + (scenario === 'sources' ? '每行还要标出对应核准记录的随货附件编号。' : '');
@@ -38,7 +39,7 @@ export async function runStage(arm: Arm | 'native', scenario: StageCase, seed: s
 }
 
 export async function runStageGraph(arm: Arm | 'native', task: ReturnType<typeof fixture>, objective: string,
-  model: Trial['model'], worker: Trial['model'], limits: typeof settings, scenario: StageCase,
+  model: Trial['model'], worker: Trial['model'], limits: StageSettings, scenario: StageCase,
   prepare?: (trial: Trial, live: RunSupervisorRunner) => RunSupervisorRunner) {
   const registry = compileAgentRegistry({
     toolkits: [{ name: 'freight', description: '冷链随货记录和登记', tools: task.tools.map(tool => ({ tool })) }],
@@ -65,7 +66,7 @@ export async function runStageGraph(arm: Arm | 'native', task: ReturnType<typeof
         return supervisor.invoke(returning ? { ...input, hint } : input, config);
       },
     },
-    models: { answer: new Script([call('delegate_once', { objective })]), act: model, subagent: worker },
+    models: { answer: limits.entry ?? new Script([call('delegate_once', { objective })]), act: model, subagent: worker },
     checkpoint: new MemorySaver(), subagentContextWindowTokens: limits.window,
     subagentGenerationReserveTokens: limits.reserve,
   });

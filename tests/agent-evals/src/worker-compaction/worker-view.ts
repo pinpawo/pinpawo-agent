@@ -5,7 +5,7 @@ import { getAgentMessageDelegationId, getAgentMessageMetadata, toolProtocolSafeM
   from '../../../../packages/pet-agent/src/agent/messages';
 import { isDelegationBriefingMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing';
 import { renderExecutionHistory } from '../../../../packages/pet-agent/src/agent/orchestrator/messageViews/executionHistory';
-import { SUBAGENT_GOVERNING_PROMPT } from '../../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt';
+import { SUBAGENT_GOVERNING_PROMPT } from './worker-baseline';
 
 export const arms = ['A', 'B', 'C', 'D'] as const;
 // The prompt-only experiments all use the unmodified history.

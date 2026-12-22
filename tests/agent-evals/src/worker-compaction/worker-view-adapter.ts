@@ -9,7 +9,7 @@ export { readSubagentMessages } from '../../../../packages/pet-agent/src/subagen
 
 export function composeSystemPrompt(...[role, context, sections]: Parameters<typeof compose>) {
   const arm = viewArm.getStore();
-  if (!arm || arm === 'A' || arm === 'C' || arm === 'production') return compose(role, context, sections);
+  if (!arm) return compose(role, context, sections);
   return compose(role, context, sections?.map(section =>
     section.id === 'framework:governing' ? { ...section, content: governing(arm) } : section));
 }

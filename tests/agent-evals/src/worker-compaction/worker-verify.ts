@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SUBAGENT_GOVERNING_PROMPT } from '../../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt';
+import { SUBAGENT_GOVERNING_PROMPT } from './worker-baseline';
 import { events, loadCrossing, samples, variation } from './worker-crossing';
 import { gradeLength } from './worker-length-grade';
 import { rolePrompts } from './worker-view';

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SystemMessage } from '@langchain/core/messages';
-import { SUBAGENT_GOVERNING_PROMPT } from '../../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt';
+import { SUBAGENT_GOVERNING_PROMPT } from './worker-baseline';
 import { createDecisionEvalModel } from '../scripts/decision-eval-model';
 import { fixture } from './fixture';
 import { traceSample } from './trace';

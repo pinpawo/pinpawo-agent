@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { SystemMessage, type AIMessage, type BaseMessage } from '@langchain/core/messages';
-import { SUBAGENT_GOVERNING_PROMPT } from '../../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt';
+import { SUBAGENT_GOVERNING_PROMPT } from './worker-baseline';
 
 export const arms = ['A', 'B', 'C', 'D', 'E'] as const;
 export type Arm = typeof arms[number];

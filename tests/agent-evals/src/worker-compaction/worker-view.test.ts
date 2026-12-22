@@ -3,7 +3,7 @@ import test from 'node:test';
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from '@langchain/core/messages';
 import { setAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages';
 import { materializeDelegation } from '../../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing';
-import { SUBAGENT_GOVERNING_PROMPT } from '../../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt';
+import { SUBAGENT_GOVERNING_PROMPT } from './worker-baseline';
 import { boundaryArms, finishArms, historyView, replayView, roleArms, upstreamArms, viewArm } from './worker-view';
 import { composeSystemPrompt as compose } from './worker-view-adapter';
 
@@ -67,7 +67,7 @@ test('role comparisons preserve every message after the system and use the same 
     assert.deepEqual(visible, history);
     assert.ok(system.text.endsWith(data));
     const role = compose(new SystemMessage(''), {}, [
-      { id: 'framework:governing', content: SUBAGENT_GOVERNING_PROMPT },
+      { id: 'framework:governing', content: crypto.randomUUID() },
       { id: 'capability', content: data },
     ]);
     assert.equal(role.text, system.text);

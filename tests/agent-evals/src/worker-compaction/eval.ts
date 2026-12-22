@@ -6,6 +6,9 @@ import { pathToFileURL } from 'node:url';
 process.env.LANGSMITH_TRACING = process.env.LANGCHAIN_TRACING_V2 = 'false';
 registerHooks({
   resolve(name, context, next) {
+    if (context.parentURL?.endsWith('/subagent/createSubagent.ts') && name === './prompts/templates/governing.prompt') {
+      return { url: new URL('./worker-baseline.ts', import.meta.url).href, shortCircuit: true };
+    }
     if (context.parentURL?.endsWith('/subagent/createSubagent.ts') && name === './budgetMiddleware') {
       return { url: new URL('./budget.ts', import.meta.url).href, shortCircuit: true };
     }

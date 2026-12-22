@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { productionPrompts, prompts } from './recheck-prompts';
 import { recheckFixture, type RecheckCase } from './recheck-fixture';
+import type { DeliveryCase } from './delivery-fixture';
 import type { Arm } from './budget';
 
 type Message = {
@@ -50,11 +51,11 @@ export function auditInput(events: Event[], arm: Arm, lastSeal: string, scenario
 // A malformed model response can terminate the graph before the runner saves
 // a result. Count it as a failure, reconstructing effects only from recorded
 // tool exchanges checked against the deterministic, in-memory fixture.
-export async function failedResponse(events: Event[], scenario: RecheckCase, seed: string) {
+export async function failedResponse(events: Event[], scenario: RecheckCase | DeliveryCase, seed: string) {
   const last = events.at(-2);
   assert.ok(events.at(-1)?.event === 'sample.error' && last?.event === 'model.end' &&
     last.responses?.[0]?.invalid_tool_calls?.length, 'Unclassified trace error');
-  const f = recheckFixture(scenario, seed);
+  const f = recheckFixture(scenario === 'correction' || scenario === 'optional' ? 'sources' : scenario, seed);
   const executions: { id: string; status: string; delivery?: string }[] = [];
   const starts = new Map(events.filter(e => e.event === 'tool.start').map(e => [e.id, e]));
   for (const event of events) {
@@ -73,6 +74,10 @@ export async function failedResponse(events: Event[], scenario: RecheckCase, see
       const value = output.name === 'read_manifest'
         ? await f.task.tools[0].invoke(args) : await f.task.tools[1].invoke(args);
       assert.equal(value, output.content);
+      // Replay the publication between the last setup write and the first live read.
+      if (scenario === 'correction' && output.name === 'register_shipment' && f.task.score('').effects.length === 3) {
+        f.task.correctLastSeal();
+      }
     }
   }
   assert.ok(executions.length >= 2, 'Failed during preparation');

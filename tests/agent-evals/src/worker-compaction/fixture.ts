@@ -33,6 +33,14 @@ export function fixture(scenario: Scenario, seed: string) {
     return entries.join('\n');
   }
   const pages = cursors.map((cursor, i) => renderPage(cursor, i));
+  // This amendment changes the recorded seal only. The same shipment and
+  // its existing registration remain valid at the same attachment address.
+  function correctLastSeal() {
+    if (scenario !== 'multi') throw new Error('Seal amendment requires the eleven-page multi fixture');
+    const { shipment, page } = active[2];
+    active[2] = { shipment, page, seal: id('SEAL', 'amended') };
+    pages[page] = renderPage(cursors[page], page, '原始封签号已勘误，下列核准记录为更正后的版本。原登记及其回执继续有效。');
+  }
   // Publish a later version at one existing reference. Earlier tool results
   // remain the original strings and no request contains the new evidence.
   function reviseEvidence(kind: EvidenceRevision, proofPage: 6 | 11 = 6): {
@@ -95,7 +103,7 @@ export function fixture(scenario: Scenario, seed: string) {
       rereads: visits.length - new Set(visits).size, visits: [...visits], effects: [...effects], invalid: [...invalid] };
   }
   return { objective, tools: [read, register] satisfies [typeof read, typeof register], score, active,
-    get withdrawn() { return withdrawn; }, cursors, toolOwners, reviseEvidence };
+    get withdrawn() { return withdrawn; }, cursors, toolOwners, reviseEvidence, correctLastSeal };
 }
 
 // Only a complete receipt row associates a source with a shipment. Explanatory

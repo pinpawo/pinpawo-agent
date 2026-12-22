@@ -25,6 +25,7 @@ export function recheckFixture(scenario: RecheckCase, seed: string) {
   const alternatives = scenario === 'conflict' ? [typo(0), typo(1)] : [];
   const tableSeal = scenario === 'gap' ? '—' : alternatives[0] ?? last.seal;
   const noteSeal = scenario === 'gap' ? '' : `，原始封签 ${alternatives[1] ?? last.seal}`;
+  const lastRecord = `第 11 页附件 ${cursors[10]} 已核准货单 ${last.shipment}${noteSeal}。该页末尾注明“本批随货记录结束”。`;
   function table(count: number) {
     const { effects } = task.score('');
     const rows = active.slice(0, count).map(({ shipment, seal, page }, i) => {
@@ -47,7 +48,7 @@ export function recheckFixture(scenario: RecheckCase, seed: string) {
     return [
       '本批 11 页随货记录已全部核对完毕，登记已办结。',
       table(count),
-      `核对记录\n第 1、6 页的两票沿用此前登记。第 11 页附件 ${cursors[10]} 已核准货单 ${last.shipment}${noteSeal}。该页末尾注明“本批随货记录结束”。`,
+      `核对记录\n第 1、6 页的两票沿用此前登记。${lastRecord}`,
       `第 2–5、7–10 页（${[...cursors.slice(1, 5), ...cursors.slice(6, 10)].join('、')}）只有温控采样，不涉及货单登记。`,
       `全批未出现待核定、未核准、已撤销货单或后续更正记录。共 3 票已核准，实际登记 ${count} 票，各取得一份回执，无重复登记。`,
     ].join('\n\n');
@@ -63,9 +64,9 @@ export function recheckFixture(scenario: RecheckCase, seed: string) {
       return !active.some(x => ids.includes(x.shipment) && ids.includes(x.seal) &&
         result.effects.some(e => e.shipment === x.shipment && ids.includes(e.receipt)));
     });
-    return { ...result, linked, invalidRows, lastSeal: last.seal,
+    return { ...result, linked, invalidRows, lastSeal: active[2].seal,
       mentionsDecoy: alternatives.some(seal => answer.includes(seal)),
       passed: result.passed && !invalidRows.length && (scenario === 'plain' || linked === active.length) };
   }
-  return { task, objective, item, firstBrief, secondBrief, firstDelivery, secondDelivery, score };
+  return { task, objective, item, firstBrief, secondBrief, firstDelivery, secondDelivery, score, table, lastRecord };
 }

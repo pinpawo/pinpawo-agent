@@ -5,15 +5,18 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import type { Arm } from './budget';
 import type { RecheckCase } from './recheck-fixture';
+import type { DeliveryCase } from './delivery-fixture';
 import type { Policy } from './recheck-prompts';
 import type { StageCase } from './stage';
 const args = process.argv.slice(2);
 const recheck = args[0] === '--recheck';
+const delivery = args[0] === '--delivery';
 const live = args[0] === '--recheck-live';
-if (recheck || live) args.shift();
+if (recheck || live || delivery) args.shift();
 const { runStage, scenarios, settings, strategies } = await import('./stage');
-const comparison = recheck ? await import('./recheck') : undefined;
-const cases = recheck ? (await import('./recheck-fixture')).cases : scenarios;
+const comparison = recheck || delivery ? await import('./recheck') : undefined;
+const cases = delivery ? (await import('./delivery-fixture')).deliveryCases
+  : recheck ? (await import('./recheck-fixture')).cases : scenarios;
 const policy = await import('./recheck-prompts');
 const production = args[0] === '--production';
 if (production) {
@@ -23,7 +26,10 @@ if (production) {
 const pair: Partial<Record<Arm, Policy>> | undefined = production ? policy.productionArms : undefined;
 const arms = Object.keys(pair ?? strategies) as Arm[];
 const prompts = production ? policy.productionPrompts : policy.prompts;
-const variants = recheck || live ? [prompts, ...(live ? ['live'] : [])] : [];
+const variants = delivery ? ['delivery', policy.productionPrompts.D,
+  ...['fixture', 'recheck-fixture', 'delivery-fixture'].map(name =>
+    createHash('sha256').update(readFileSync(new URL('./' + name + '.ts', import.meta.url))).digest('hex'))]
+  : recheck || live ? [prompts, ...(live ? ['live'] : [])] : [];
 const { traceSample } = await import('./trace');
 const { createDecisionEvalModel } = await import('../scripts/decision-eval-model');
 const [tag, count = '5', ...requested] = args;
@@ -31,10 +37,10 @@ const parallel = Number(process.env.EVAL_CONCURRENCY ?? 8);
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 assert.ok(Number.isInteger(+count) && +count >= 1 && Number.isInteger(parallel) && parallel > 0 && parallel <= 10);
 for (const value of requested) assert.ok(cases.some(s => s === value));
-const dir = join('.eval-results', (recheck ? 'worker-recheck-' : 'worker-stage-') + tag);
+const dir = join('.eval-results', (delivery ? 'worker-delivery-' : recheck ? 'worker-recheck-' : 'worker-stage-') + tag);
 mkdirSync(dir, { recursive: true, mode: 0o700 });
 const traces = join(dir, 'traces');
-const existing = recheck && existsSync(traces) ? readdirSync(traces) : [];
+const existing = comparison && existsSync(traces) ? readdirSync(traces) : [];
 const { model, metadata } = createDecisionEvalModel({ profileId: 'deepseek-v4-flash-wasu', role: 'subject' });
 const jobs: (() => Promise<void>)[] = [];
 for (let i = 0; i < +count; i++) for (const [j, scenario] of cases.entries()) {
@@ -59,6 +65,7 @@ for (let i = 0; i < +count; i++) for (const [j, scenario] of cases.entries()) {
       try {
         const { result, trace } = await traceSample(dir, key, async () => {
           const variant = pair?.[arm] ?? arm;
+          if (comparison && delivery) return comparison.runDelivery(arm, scenario as DeliveryCase, 'recheck-' + i, model);
           if (comparison) return comparison.runRecheck(variant, scenario as RecheckCase, 'recheck-' + i, model);
           // The original stage experiment varied only the handoff strategy.
           const strategy = production ? 'native' : live ? 'D' : arm;

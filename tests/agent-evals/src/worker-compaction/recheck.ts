@@ -2,15 +2,25 @@ import assert from 'node:assert/strict';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
 import { Script, call } from '../queue-root-fixture';
-import type { Trial } from './budget';
+import type { Arm, Trial } from './budget';
+import { deliveryFixture, type DeliveryCase } from './delivery-fixture';
 import { recheckFixture, type RecheckCase } from './recheck-fixture';
 import { recheckArm, type Policy } from './recheck-prompts';
 import { runStageGraph, settings } from './stage';
 
+export async function runRecheck(arm: Policy, scenario: RecheckCase, seed: string, model: Trial['model'], worker = model) {
+  return runPrepared(arm, scenario, seed, model, worker, recheckFixture(scenario, seed));
+}
+
+// The delivery arm changes only the second handoff. All four use the native Supervisor.
+export async function runDelivery(arm: Arm, scenario: DeliveryCase, seed: string, model: Trial['model'], worker = model) {
+  return runPrepared('after', scenario, seed, model, worker, deliveryFixture(scenario, seed, arm));
+}
+
 // Fixed setup through two real budget handoffs, including actual reads and
 // writes. No script, fixture ledger or scoring signal reaches the live policy.
-export async function runRecheck(arm: Policy, scenario: RecheckCase, seed: string, model: Trial['model'], worker = model) {
-  const f = recheckFixture(scenario, seed);
+async function runPrepared(arm: Policy, scenario: RecheckCase | DeliveryCase, seed: string,
+  model: Trial['model'], worker: Trial['model'], f: ReturnType<typeof recheckFixture>) {
   const { task, objective } = f;
   const setup = createRunSupervisorAgent({ model: new Script([
     call('capability_details', { names: ['general'] }), call('list_work'),

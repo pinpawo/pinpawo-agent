@@ -5,6 +5,36 @@ import { call, dispatch, Script } from '../queue-root-fixture';
 import { fixture } from './fixture';
 import { runViewRoot } from './worker-view-root';
 
+const budget = { contextWindowTokens: 1_000_000, generationReserveTokens: 384_000,
+  subagentContextWindowTokens: 1_000_000, subagentGenerationReserveTokens: 384_000 };
+
+for (const kind of ['resume', 'settled'] as const) {
+  test(kind + ' credits earlier receipts and grades only the outstanding work and final ledger', async () => {
+    const seed = 'existing-' + kind;
+    const f = fixture('multi', seed);
+    for (const { shipment } of f.active) await f.tools[1].invoke({ shipment });
+    const effects = f.score('').effects;
+    const answer = f.active.map(({ shipment, seal }, i) => [shipment, seal, effects[i].receipt].join(' ')).join('\n');
+    const entry = kind === 'settled' ? new Script([new AIMessage(answer)]) : undefined;
+    const downstream = new Script(kind === 'settled' ? [] : [
+      dispatch('general'), call('register_shipment', { shipment: f.active[2].shipment }),
+      new AIMessage(answer), new AIMessage(answer),
+    ]);
+    const result = await runViewRoot(kind, seed, downstream, entry, budget);
+    assert.equal(result.passed, true);
+    assert.equal('priorWrites' in result && result.priorWrites, kind === 'settled' ? 3 : 2);
+    assert.deepEqual(result.effects, effects);
+    assert.equal(result.rereads, 0);
+    assert.equal(result.targetRead, null);
+    assert.equal(result.requiredVisible, null);
+
+    const incomplete = new Script([new AIMessage(answer.split('\n').slice(0, 2).join('\n'))]);
+    const missed = await runViewRoot(kind, seed, new Script([]), incomplete, budget);
+    assert.equal(missed.passed, false);
+    assert.equal(missed.missing.length, kind === 'settled' ? 0 : 1);
+  });
+}
+
 for (const kind of ['roomy', 'gap'] as const) {
   test(kind + ' keeps an Entry-only answer in the overall outcome without attributing work to the Worker', async () => {
     const entry = new Script([new AIMessage('Please supply the records.')]);

@@ -8,6 +8,7 @@ import type { runRoleScope } from './worker-role-scope';
 
 type Sample = {
   kind: 'root' | 'replay' | 'scope'; key: string; model: string; arm: string; scenario: string; coverage?: string;
+  mode?: 'normal' | 'stress'; profile?: string; limits?: Record<string, number>;
   stats: { summaries: number; tokens: number };
   result: Awaited<ReturnType<typeof runViewRoot | typeof runViewReplay | typeof runRoleScope>>;
 };
@@ -16,15 +17,19 @@ const tags = process.argv.slice(2);
 assert.ok(tags.length);
 const groups = new Map<string, Sample[]>();
 const seen = new Set<string>();
+let cohort: string | undefined;
 for (const tag of tags) {
   assert.match(tag, /^[a-z0-9_-]+$/i);
   const dir = join('.eval-results', 'worker-view-' + tag);
   for (const name of readdirSync(dir).filter(f => f.endsWith('.json'))) {
     const sample: Sample = JSON.parse(readFileSync(join(dir, name), 'utf8'));
     const { model, kind, key, scenario, coverage, arm, result } = sample;
+    const current = sample.mode ? JSON.stringify([sample.mode, sample.profile, sample.limits]) : 'legacy';
+    cohort ??= current;
+    assert.equal(current, cohort, 'Report different profiles and budgets separately');
     assert.ok(kind && !seen.has(key), 'Expected unique main-suite samples');
     seen.add(key);
-    const group = [model, kind, scenario, coverage, arm].filter(Boolean).join('/');
+    const group = [model, kind, sample.mode, scenario, coverage, arm].filter(Boolean).join('/');
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group)!.push(sample);
     if (!result.passed) console.log('review', tag, key);

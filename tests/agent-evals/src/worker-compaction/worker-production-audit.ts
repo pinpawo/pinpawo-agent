@@ -16,7 +16,7 @@ function audit(log: Row[], result: Result) {
   const calls = new Map<string, Row>();
   const reads = new Map<string, Row>();
   const seen = new Set<number>();
-  if (result.targetPage) {
+  if ('priorWrites' in result) {
     for (let page = 1; page <= 11; page++) if (page !== result.targetPage) seen.add(page);
   }
   const required = 'revision' in result ? result.revision.required : [];
@@ -58,13 +58,42 @@ function audit(log: Row[], result: Result) {
   return { noWorker: +!requests.size, summaryCases: +summary, rereads, withSummary, afterReceipts };
 }
 
-for (const tag of process.argv.slice(2)) {
+const tags = process.argv.slice(2);
+const pairs = new Map<string, Map<string, ReturnType<typeof audit>>>();
+for (const tag of tags) {
   assert.match(tag, /^[a-z0-9_-]+$/i);
   const dir = join('.eval-results', 'worker-view-' + tag);
   const rows = readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(file => {
-    const { key, trace, result } = JSON.parse(readFileSync(join(dir, file), 'utf8'));
-    return { key, ...audit(events(dir, trace), result) };
+    const { key, trace, result, arm, mode, profile, limits } = JSON.parse(readFileSync(join(dir, file), 'utf8'));
+    const row = audit(events(dir, trace), result);
+    if (mode) {
+      const id = JSON.stringify([mode, profile, limits, result.seed, result.objective, result.revision]);
+      const pair = pairs.get(id) ?? new Map<string, ReturnType<typeof audit>>();
+      assert.ok(!pair.has(arm), 'Duplicate sample ' + key);
+      pair.set(arm, row);
+      pairs.set(id, pair);
+    }
+    return { key, ...row };
   });
   assert.ok(rows.length);
   console.table(rows);
+}
+
+// A direct answer or an early stop can hide all rereads. Keep the overall
+// report intact and compare exposure only for pairs that reached a Worker.
+if (pairs.size && tags.length === 2) {
+  const totals = { bothWorkers: 0, mainRereads: 0, prRereads: 0, fewer: 0, same: 0, more: 0 };
+  for (const pair of pairs.values()) {
+    const main = pair.get('main');
+    const pr = pair.get('pr');
+    assert.ok(main && pr, 'Expected paired main and PR trials with the same budget, profile and task');
+    if (main.noWorker || pr.noWorker) continue;
+    totals.bothWorkers++;
+    totals.mainRereads += main.rereads;
+    totals.prRereads += pr.rereads;
+    if (pr.rereads < main.rereads) totals.fewer++;
+    else if (pr.rereads === main.rereads) totals.same++;
+    else totals.more++;
+  }
+  console.table([totals]);
 }

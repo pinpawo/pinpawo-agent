@@ -23,7 +23,9 @@ export const strategies = {
 export const scenarios = ['multi', 'revised', 'sources'] as const;
 export type StageCase = typeof scenarios[number];
 export const settings = { window: 20000, reserve: 9500, timeout: 240000 };
-type StageSettings = typeof settings & { entry?: Trial['model'] };
+export type RootBudget = { contextWindowTokens: number; generationReserveTokens?: number;
+  subagentContextWindowTokens: number; subagentGenerationReserveTokens?: number };
+type StageSettings = typeof settings & { entry?: Trial['model']; budget?: RootBudget };
 const note = '刚才有委派因上下文预算进入收尾。请依据实际成果判断原请求还需要什么。';
 
 export async function runStage(arm: Arm | 'native', scenario: StageCase, seed: string, model: Trial['model'],
@@ -69,6 +71,7 @@ export async function runStageGraph(arm: Arm | 'native', task: ReturnType<typeof
     models: { answer: limits.entry ?? new Script([call('delegate_once', { objective })]), act: model, subagent: worker },
     checkpoint: new MemorySaver(), subagentContextWindowTokens: limits.window,
     subagentGenerationReserveTokens: limits.reserve,
+    ...limits.budget,
   });
   const config = { configurable: { thread_id: randomUUID(), registry },
     recursionLimit: ORCHESTRATOR_RECURSION_LIMIT, signal: AbortSignal.timeout(limits.timeout) };

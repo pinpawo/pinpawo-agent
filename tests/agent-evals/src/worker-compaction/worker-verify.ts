@@ -4,31 +4,41 @@ import { join } from 'node:path';
 import { SUBAGENT_GOVERNING_PROMPT } from '../../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt';
 import { events, loadCrossing, samples, variation } from './worker-crossing';
 import { gradeLength } from './worker-length-grade';
+import { rolePrompts } from './worker-view';
 import type { ReplaySample, restore } from './worker-view-replay';
 
 export const arms = ['A', 'B', 'C', 'D'] as const;
 export const scenarios = ['done', 'recheck', 'raw', 'compressed', 'correction', 'gap'] as const;
 type Recorded = Parameters<typeof restore>[0];
-type Arm = typeof arms[number];
+type Arm = typeof arms[number] | 'E';
+
+export function studyArms(study = 'verify'): readonly Arm[] {
+  if (study === 'upstream') return ['D', 'E'];
+  assert.equal(study, 'verify');
+  return arms;
+}
 
 export function promptInput(messages: Recorded[], arm: Arm) {
   const [system, ...history] = messages;
   assert.ok(system.type === 'system' && system.content.startsWith(SUBAGENT_GOVERNING_PROMPT));
-  let role = SUBAGENT_GOVERNING_PROMPT;
+  // E uses the same three deletions as the earlier upstream study, on D.
+  let role = arm === 'E' ? rolePrompts.noUpstream : SUBAGENT_GOVERNING_PROMPT;
+  const base = arm === 'E' ? 'D' : arm;
   const verify = ', and verify results enough to support your conclusions';
   const evidence = ' with its key evidence';
   for (const fragment of [verify, evidence]) assert.equal(role.split(fragment).length, 2);
-  if (arm === 'B' || arm === 'D') role = role.replace(verify, '');
-  if (arm === 'C' || arm === 'D') role = role.replace(evidence, '');
+  if (base === 'B' || base === 'D') role = role.replace(verify, '');
+  if (base === 'C' || base === 'D') role = role.replace(evidence, '');
   return [{ ...system, content: role + system.content.slice(SUBAGENT_GOVERNING_PROMPT.length) }, ...history];
 }
 
-export function jobs(repeats: number) {
+export function jobs(repeats: number, study?: string) {
+  const group = studyArms(study);
   return Array.from({ length: repeats }, (_, i) => scenarios.flatMap((_, s) =>
-    samples.flatMap((seed, j) => arms.map((_, k) => {
+    samples.flatMap((seed, j) => group.map((_, k) => {
       const index = (s + i) % scenarios.length;
       const scenario = scenarios[index];
-      const arm = arms[(k + i + j + index) % arms.length];
+      const arm = group[(k + i + j + index) % group.length];
       return { i, seed, scenario, arm, key: [i, seed, scenario, arm].join('-') };
     })))).flat();
 }

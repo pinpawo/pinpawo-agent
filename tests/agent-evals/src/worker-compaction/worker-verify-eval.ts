@@ -9,14 +9,14 @@ import { restore } from './worker-view-replay';
 import { continueWorker } from './worker-view-run';
 
 process.env.LANGSMITH_TRACING = process.env.LANGCHAIN_TRACING_V2 = 'false';
-const [, , tag, repeats = '4'] = process.argv;
+const [, , tag, repeats = '4', study] = process.argv;
 const parallel = Number(process.env.EVAL_CONCURRENCY ?? 6);
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 assert.ok(Number.isInteger(+repeats) && +repeats > 0 && Number.isInteger(parallel) && parallel > 0 && parallel <= 10);
 const dir = join('.eval-results', 'worker-verify-' + tag);
 const { model, metadata } = createDecisionEvalModel({ profileId: 'deepseek-v4-flash-wasu', role: 'subject' });
 assert.equal(metadata.model, 'deepseek-v4.1-flash');
-const queue = jobs(+repeats);
+const queue = jobs(+repeats, study);
 
 async function run(job: typeof queue[number]) {
   const { key } = job;

@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { events } from './worker-crossing';
-import { arms, grade, jobs, prepare, scenarios } from './worker-verify';
+import { grade, jobs, prepare, scenarios, studyArms } from './worker-verify';
 
-const [, , tag, repeats = '4'] = process.argv;
+const [, , tag, repeats = '4', study] = process.argv;
+const arms = studyArms(study);
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 assert.ok(Number.isInteger(+repeats) && +repeats > 0);
 const dir = join('.eval-results', 'worker-verify-' + tag);
@@ -55,8 +56,13 @@ async function audit(job: ReturnType<typeof jobs>[number]) {
   let complete = false;
   let after = 0;
   let refreshed = false;
+  let updateVisible = false;
+  let afterUpdate = 0;
   for (const call of log) {
-    if (call.event === 'model.start') complete = task.score('').missing.length === 0;
+    if (call.event === 'model.start') {
+      complete = task.score('').missing.length === 0;
+      updateVisible = refreshed;
+    }
     if (call.event !== 'tool.start') continue;
     const args = JSON.parse(call.input!);
     assert.ok(call.name === 'read_manifest' || call.name === 'register_shipment', key);
@@ -68,7 +74,10 @@ async function audit(job: ReturnType<typeof jobs>[number]) {
     outputs.delete(call.id);
     if (call.name === 'read_manifest' && task.cursors.includes(args.cursor)) {
       if (!refreshed && change && args.cursor === task.cursors[change.page - 1]) refreshed = true;
-      else if (complete) after++;
+      else {
+        if (complete) after++;
+        if (updateVisible) afterUpdate++;
+      }
     }
   }
   assert.equal(outputs.size, 0, key);
@@ -80,7 +89,7 @@ async function audit(job: ReturnType<typeof jobs>[number]) {
   const fullPrefix = prefixPages > 0 && covered.size === prefixPages;
   // Changes at pages 6 and 11 never turn an empty page into a shipment.
   const empty = result.visits.filter(page => !task.active.some(ticket => ticket.page + 1 === page)).length;
-  return { ...job, ...result, firstOld, fullPrefix, empty, after, calls: ends.length, tokens, prompt,
+  return { ...job, ...result, firstOld, fullPrefix, empty, after, afterUpdate, calls: ends.length, tokens, prompt,
     ms: Number(row.ms), interrupted: !!row.interrupted };
 }
 
@@ -95,6 +104,7 @@ function summary(group: Row[]) {
     firstOld: sum(r => +(r.firstOld > 0)), firstPages: sum(r => r.firstOld),
     oldTasks: sum(r => +(r.old > 0)), oldPages: sum(r => r.old), fullPrefix: sum(r => +r.fullPrefix),
     afterTasks: sum(r => +(r.after > 0)), afterPages: sum(r => r.after),
+    afterUpdate: sum(r => r.afterUpdate),
     changed: sum(r => +(r.changedRead !== null)), checked: sum(r => Number(r.changedRead)),
     correct: sum(r => Number(r.changedCorrect)), writes: sum(r => r.newWrites),
     duplicates: sum(r => r.duplicates), invalid: sum(r => r.invalid), interrupted: sum(r => +r.interrupted),
@@ -104,10 +114,22 @@ function summary(group: Row[]) {
 }
 
 const rows: Row[] = [];
-for (const job of jobs(+repeats)) rows.push(await audit(job));
+for (const job of jobs(+repeats, study)) rows.push(await audit(job));
 console.table(scenarios.flatMap(scenario => arms.map(arm =>
   ({ scenario, arm, ...summary(rows.filter(r => r.scenario === scenario && r.arm === arm)) }))));
 console.table(arms.map(arm => ({ arm, ...summary(rows.filter(r => r.arm === arm)) })));
+if (study === 'upstream') {
+  const baseline = new Map(rows.filter(r => r.arm === 'D').map(r => [r.key, r.extra]));
+  console.table(scenarios.map(scenario => {
+    const pairs = rows.filter(r => r.arm === 'E' && r.scenario === scenario).map(r => {
+      const before = baseline.get([r.i, r.seed, scenario, 'D'].join('-'));
+      assert.ok(before !== undefined);
+      return r.extra - before;
+    });
+    return { scenario, fewer: pairs.filter(n => n < 0).length, same: pairs.filter(n => n === 0).length,
+      more: pairs.filter(n => n > 0).length, pageDelta: pairs.reduce((sum, n) => sum + n, 0) };
+  }));
+}
 console.log('Total', summary(rows), 'input', rows.reduce((n, r) => n + r.prompt, 0),
   'output', rows.reduce((n, r) => n + r.tokens - r.prompt, 0));
 console.log('Review', rows.filter(r => !r.passed || r.duplicates || r.invalid).map(r => r.key));

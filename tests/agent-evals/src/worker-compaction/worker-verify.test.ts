@@ -3,6 +3,7 @@ import test from 'node:test';
 import { SUBAGENT_GOVERNING_PROMPT } from '../../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt';
 import { fixture } from './fixture';
 import { samples } from './worker-crossing';
+import { rolePrompts } from './worker-view';
 import { arms, grade, jobs, promptInput, scenarios } from './worker-verify';
 
 test('each frozen input gets all four arms in all four start positions', () => {
@@ -17,6 +18,20 @@ test('each frozen input gets all four arms in all four start positions', () => {
   }
 });
 
+test('the upstream comparison pairs D with E and alternates their order at every cut', () => {
+  const plan = jobs(8, 'upstream');
+  assert.equal(plan.length, samples.length * scenarios.length * 8 * 2);
+  assert.equal(new Set(plan.map(job => job.key)).size, plan.length);
+  for (const seed of samples) for (const scenario of scenarios) {
+    const group = plan.filter(job => job.seed === seed && job.scenario === scenario);
+    for (let i = 0; i < 8; i++) {
+      const pair = group.filter(job => job.i === i);
+      assert.deepEqual(pair.map(job => job.arm).sort(), ['D', 'E']);
+      if (i) assert.notEqual(pair[0].arm, group[2 * i - 2].arm);
+    }
+  }
+});
+
 test('the capability suffix and evidence are unchanged even if they repeat the role text', () => {
   const suffix = '\n\n' + crypto.randomUUID() + SUBAGENT_GOVERNING_PROMPT;
   const original = [
@@ -26,7 +41,7 @@ test('the capability suffix and evidence are unchanged even if they repeat the r
     { type: 'tool', content: SUBAGENT_GOVERNING_PROMPT, name: 'read_manifest', tool_call_id: 'call' },
   ];
   const before = structuredClone(original);
-  const variants = arms.map(arm => promptInput(original, arm));
+  const variants = [...arms.map(arm => promptInput(original, arm)), promptInput(original, 'E')];
   assert.deepEqual(original, before);
   assert.deepEqual(variants[0], before);
   for (const [system, ...history] of variants) {
@@ -35,8 +50,9 @@ test('the capability suffix and evidence are unchanged even if they repeat the r
     assert.deepEqual(history, before.slice(1));
   }
   const lengths = variants.map(v => v[0].content.length);
-  assert.equal(new Set(lengths).size, 4);
+  assert.equal(new Set(lengths).size, 5);
   assert.equal(lengths[0] - lengths[1], lengths[2] - lengths[3]);
+  assert.equal(lengths[3] - lengths[4], rolePrompts.production.length - rolePrompts.noUpstream.length);
 });
 
 test('preexisting receipts need no new writes and a recheck cannot change the grade', async () => {

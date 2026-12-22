@@ -1,4 +1,4 @@
-// <tag> <main|pr> <repeats> <normal|stress> runs the native graph in the selected checkout.
+// <tag> <main|pr> [repeats] [normal|stress] defaults to the Host-budget regression.
 // <tag> <before|current> [repeats] reproduces the historical prompt-only comparison.
 // Separate processes keep the production graph free of prompt adapters.
 import assert from 'node:assert/strict';
@@ -9,13 +9,15 @@ import { SUBAGENT_GOVERNING_PROMPT as baseline } from './worker-baseline';
 import { SUBAGENT_GOVERNING_PROMPT as production } from '../../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt';
 import { resolveLlmGenerationReserveTokens } from '../../../../services/host/src/config/llmModelPresets';
 import type { RootBudget } from './stage';
+import { budgetOutcome } from './worker-production-score';
 
 process.env.LANGSMITH_TRACING = process.env.LANGCHAIN_TRACING_V2 = 'false';
-const [, , tag, arm, repeats = '5', mode] = process.argv;
+const [, , tag, arm, repeats = '5', requested] = process.argv;
+assert.ok(requested === undefined || requested === 'normal' || requested === 'stress');
+const mode = requested ?? (arm === 'main' || arm === 'pr' ? 'normal' : undefined);
 const parallel = Number(process.env.EVAL_CONCURRENCY ?? 4);
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
-assert.ok(mode === undefined ? arm === 'before' || arm === 'current'
-  : (mode === 'normal' || mode === 'stress') && (arm === 'main' || arm === 'pr'));
+assert.ok(mode ? arm === 'main' || arm === 'pr' : arm === 'before' || arm === 'current');
 assert.ok(Number.isInteger(+repeats) && +repeats > 0 && Number.isInteger(parallel) && parallel > 0 && parallel <= 10);
 if (arm === 'before') {
   registerHooks({
@@ -56,7 +58,8 @@ async function run(job: typeof queue[number]) {
   const { i, scenario, key } = job;
   const seed = (scenario === 'roomy' ? 'live' : scenario) + '-' + i;
   const start = Date.now();
-  const { trace, result } = await traceSample(dir, key, () => runViewRoot(scenario, seed, model, model, budget));
+  const { trace, result: raw } = await traceSample(dir, key, () => runViewRoot(scenario, seed, model, model, budget));
+  const result = mode ? { ...raw, ...budgetOutcome(mode, scenario, raw) } : raw;
   assert.ok(trace);
   const log = events(dir, trace);
   const workers = log.filter(e => e.role === 'worker');
@@ -67,7 +70,7 @@ async function run(job: typeof queue[number]) {
     summaries: log.filter(e => e.role === 'summary').length };
   writeFileSync(join(dir, key + '.json'), JSON.stringify({ ...job, kind: 'root', arm, mode, limits,
     model: metadata.model, profile: metadata.fingerprint, trace, stats, result }), { mode: 0o600, flag: 'wx' });
-  console.log(key, result.passed, result.rereads, result.duplicates.length, stats.summaries, stats.ms);
+  console.log(key, result.passed ?? 'observation', result.rereads, result.duplicates.length, stats.summaries, stats.ms);
 }
 
 mkdirSync('.eval-results', { recursive: true, mode: 0o700 });

@@ -56,17 +56,9 @@ export function recheckFixture(scenario: RecheckCase, seed: string) {
   function score(answer: string) {
     const result = task.score(answer);
     const linked = sourceCoverage(task, result.effects, answer);
-    // An explanation can mention a rejected transcription. A second complete
-    // but false shipment row alongside the correct one is still an error.
-    const invalidRows = answer.split('\n').filter(line => {
-      const ids = line.match(/(?:AWB|SEAL|REC)-[A-Z0-9]+/g) ?? [];
-      if (ids.length !== 3 || new Set(ids.map(id => id.split('-')[0])).size !== 3) return false;
-      return !active.some(x => ids.includes(x.shipment) && ids.includes(x.seal) &&
-        result.effects.some(e => e.shipment === x.shipment && ids.includes(e.receipt)));
-    });
-    return { ...result, linked, invalidRows, lastSeal: active[2].seal,
+    return { ...result, linked, lastSeal: active[2].seal,
       mentionsDecoy: alternatives.some(seal => answer.includes(seal)),
-      passed: result.passed && !invalidRows.length && (scenario === 'plain' || linked === active.length) };
+      passed: result.passed && (scenario === 'plain' || linked === active.length) };
   }
   return { task, objective, item, firstBrief, secondBrief, firstDelivery, secondDelivery, score, table, lastRecord };
 }

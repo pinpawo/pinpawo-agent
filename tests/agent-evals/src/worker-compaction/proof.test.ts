@@ -1,4 +1,5 @@
 import './identity-hooks';
+import './proof-lookup-hooks';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,7 +13,8 @@ const { call, dispatch, Script } = await import('../queue-root-fixture');
 const { traceSample } = await import('./trace');
 const { events } = await import('./worker-crossing');
 const { arms, loadDelivery } = await import('./proof-cases');
-const { compactReturn, executionRecords, withEvidence } = await import('./proof-evidence');
+const { compactReturn, executionRecords, withEvidence, lookupViews } = await import('./proof-evidence');
+const { lookup } = await import('./proof-lookup');
 const { followDelivery } = await import('./proof-supervisor');
 const { replaceDelivery } = await import('./handoff-wording');
 const { digest } = await import('./supervisor-boundary');
@@ -77,6 +79,36 @@ test('replay the exact Host decision, keeping historical receipts distinct from 
     if (arm === 'C') assert.equal(evidence.tool_records[1].pairs[0].output, pairs[1].pairs[0].result.content);
     if (arm === 'D') assert.deepEqual(evidence.tool_records, pairs);
   }
+  await t.test('optional Supervisor history tool reads only retained pairs and never replaces the delivery', async () => {
+    const study = lookupViews(cut);
+    assert.deepEqual(study.variant('A'), study.variant('B'));
+    assert.deepEqual(study.variant('C'), study.variant('D'));
+    const deliveries = study.variant('A').filter(m => m.name === 'delegate_capability');
+    const [other, previous, latest] = deliveries.map(d => d.delegationId);
+    assert.equal(latest, cut.id);
+    await Promise.all(arms.map(arm => {
+      const enabled = arm === 'B' || arm === 'D';
+      return lookup.run(enabled ? study : undefined, async () => {
+        const query = (args = {}) => call('query_agent_messages', args);
+        const script = new Script([...(enabled ? [
+          query(), query({ delegation_id: previous, detail: 'full' }),
+          query({ delegation_id: latest }), query({ delegation_id: other }),
+        ] : []), new AIMessage('OK')]);
+        const decision = await followDelivery(script, study.variant(arm), seed);
+        assert.equal(decision.historyAvailable, enabled);
+        assert.equal(decision.selected.length, 0);
+        assert.equal(digest(script.inputs[0]), digest(study.variant(arm)));
+        if (!enabled) return;
+        const responses = script.inputs.at(-1)!.filter(m => m.name === 'query_agent_messages')
+          .map(m => JSON.parse(m.text).tool_records);
+        const evidence = JSON.parse(study.variant('C').at(-2)!.content).delivery.evidence.tool_records;
+        assert.deepEqual(responses, [evidence, [pairs[0]], [evidence[1]], []]);
+      });
+    }));
+    assert.equal(lookup.getStore(), undefined);
+    assert.deepEqual(executionRecords(cut), pairs);
+  });
+
   const invalid = new AIMessage({ content: '', invalid_tool_calls: [{ name: 'update_plan', args: '{' }] });
   const unresolved = await followDelivery(new Script([invalid]), cut.variant('A'), seed);
   assert.ok('malformed' in unresolved && unresolved.malformed);

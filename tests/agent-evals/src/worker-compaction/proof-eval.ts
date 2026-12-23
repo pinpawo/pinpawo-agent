@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { arms, cuts, loadDelivery } from './proof-cases';
-import { withEvidence } from './proof-evidence';
-import { followDelivery } from './proof-supervisor';
-import { digest } from './supervisor-boundary';
-import { traceSample } from './trace';
-import { events } from './worker-crossing';
 
 process.env.LANGSMITH_TRACING = process.env.LANGCHAIN_TRACING_V2 = 'false';
-const { createDecisionEvalModel } = await import('../scripts/decision-eval-model');
 const [, , tag, repeats = '3', study = 'wording'] = process.argv;
+if (study === 'lookup') await import('./proof-lookup-hooks');
+const { arms, cuts, loadDelivery } = await import('./proof-cases');
+const { lookupViews, withEvidence } = await import('./proof-evidence');
+const { followDelivery } = await import('./proof-supervisor');
+const { digest } = await import('./supervisor-boundary');
+const { traceSample } = await import('./trace');
+const { events } = await import('./worker-crossing');
+const { createDecisionEvalModel } = await import('../scripts/decision-eval-model');
 const parallel = Number(process.env.EVAL_CONCURRENCY ?? 6);
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 assert.ok(Number.isInteger(+repeats) && +repeats > 0 && Number.isInteger(parallel) && parallel > 0 && parallel <= 10);
@@ -18,10 +19,13 @@ const { model, metadata } = createDecisionEvalModel({ profileId: 'deepseek-v4-fl
 assert.equal(metadata.model, 'deepseek-v4.1-flash');
 const dir = join('.eval-results', 'proof-' + tag);
 mkdirSync(dir, { recursive: true, mode: 0o700 });
-assert.ok(study === 'wording' || study === 'evidence');
+assert.ok(study === 'wording' || study === 'evidence' || study === 'lookup');
+assert.equal(tag.startsWith('lookup'), study === 'lookup');
+const history = study === 'lookup' ? await import('./proof-lookup') : undefined;
 assert.equal(tag.startsWith('evidence'), study === 'evidence');
 const samples = cuts.map(cut => {
   const sample = loadDelivery(cut);
+  if (history) return lookupViews(sample);
   return study === 'evidence' ? withEvidence(sample, dir) : sample;
 });
 const queue = Array.from({ length: +repeats }, (_, i) => samples.flatMap((cut, index) =>
@@ -30,7 +34,7 @@ const queue = Array.from({ length: +repeats }, (_, i) => samples.flatMap((cut, i
     return { cut, arm, i, key: [index, cut.kind, i, arm].join('-') };
   }))).flat();
 
-let tools: string | undefined;
+const schemas = new Map<boolean, string>();
 async function run({ key, cut, arm, i }: typeof queue[number]) {
   const { source, profile, kind, seq } = cut;
   const file = join(dir, key + '.json');
@@ -40,11 +44,15 @@ async function run({ key, cut, arm, i }: typeof queue[number]) {
   const identity = { key, kind, source, seq, profile, arm, i, input, original: digest(cut.variant('A')) };
   const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
   if (saved) for (const [field, value] of Object.entries(identity)) assert.equal(saved[field], value);
+  const enabled = !!history && (arm === 'B' || arm === 'D');
+  const runDecision = () => followDelivery(model, records, cut.seed);
   const { trace, result } = saved ? { trace: saved.trace, result: saved } :
-    await traceSample(dir, key, () => followDelivery(model, records, cut.seed));
+    await traceSample(dir, key, () => history
+      ? history.lookup.run(enabled ? cut : undefined, runDecision) : runDecision());
   assert.ok(trace && result.tools);
-  tools ??= result.tools;
-  assert.equal(result.tools, tools);
+  if (history) assert.equal(result.historyAvailable, enabled, 'Missing or unexpected history tool');
+  if (!schemas.has(enabled)) schemas.set(enabled, result.tools);
+  assert.equal(result.tools, schemas.get(enabled));
   const log = events(dir, trace);
   const calls = log.filter(e => e.event === 'model.start');
   assert.ok(calls[0]?.messages && digest(calls[0].messages) === input);

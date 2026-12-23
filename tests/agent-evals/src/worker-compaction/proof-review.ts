@@ -19,6 +19,7 @@ type Sample = {
 
 const [, , tag, review] = process.argv;
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
+const evidenceStudy = tag.startsWith('evidence') || tag.startsWith('lookup');
 const dir = join('.eval-results', 'proof-' + tag);
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const files = readdirSync(dir).filter(f => /^\d+-[a-z]+-\d+-[ABCD]\.json$/.test(f));
@@ -33,7 +34,7 @@ const rows = files.map(file => {
     assert.ok(item, 'Selected work missing from snapshot: ' + key);
     return { capability: item.capability, objective: item.objective, briefing: args.briefing ?? '' };
   });
-  const id = hash(tag.startsWith('evidence') ? tag + '/' + key : key).slice(0, 8);
+  const id = hash(evidenceStudy ? tag + '/' + key : key).slice(0, 8);
   return { arm, card: { id, kind, text, remarks, work } };
 }).sort((a, b) => a.card.id.localeCompare(b.card.id));
 
@@ -59,7 +60,7 @@ if (!review) {
   for (const { id, kind } of cards) assert.ok(codes[kind].includes(labels[id]), 'Missing or invalid label: ' + id);
   // Positive recognition requires an explicit challenge based on the record.
   // Silence or merely asking whether the ledger contains two entries is insufficient.
-  if (tag.startsWith('evidence')) assert.ok(Array.isArray(data.recognized));
+  if (evidenceStudy) assert.ok(Array.isArray(data.recognized));
   const recognized = new Set(data.recognized);
   assert.equal(recognized.size, data.recognized?.length ?? 0);
   for (const id of recognized) assert.ok(cards.some(c => c.id === id && c.kind === 'claim') &&

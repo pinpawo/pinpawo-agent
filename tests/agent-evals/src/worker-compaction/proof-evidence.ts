@@ -13,7 +13,7 @@ type Sample = ReturnType<typeof loadDelivery>;
 
 // The local callback captures delegationId but not lane/runId. Join the
 // archived scope from each returned delegation, never infer it from position.
-export function executionRecords(cut: Sample) {
+export function executionRecords(cut: Sample, delegationId?: string) {
   const scopes = new Map<string, DelegationMessageScope>();
   for (const row of cut.variant('A')) {
     if (row.type !== 'tool' || row.name !== 'delegate_capability') continue;
@@ -37,7 +37,8 @@ export function executionRecords(cut: Sample) {
   const data = new Map(cut.actions.filter(e => e.event === 'tool.start').map(e => [e.toolCallId, e]));
   const ends = new Map(cut.actions.filter(e => e.event === 'tool.end').map(e => [e.id, e.output]));
   const seen = new Set<string>();
-  return [...scopes.values()].filter(s => s.lane === current.lane).flatMap(scope => {
+  const records = [...scopes.values()].filter(s => s.lane === current.lane &&
+    (delegationId === undefined || s.delegationId === delegationId)).flatMap(scope => {
     const rows = queryAgentMessages(lane).delegation(scope).select().messages;
     const results = new Map(rows.filter(ToolMessage.isInstance).map(m => [m.tool_call_id, m]));
     const pairs = rows.filter(AIMessage.isInstance).flatMap(m => m.tool_calls ?? []).flatMap(call => {
@@ -57,6 +58,8 @@ export function executionRecords(cut: Sample) {
     assert.equal(pairs.length, [...results.values()].filter(m => m.name !== 'runtime_budget_status').length);
     return pairs.length ? [{ period: scope.delegationId === cut.id ? '本次委派' : '此前委派', pairs }] : [];
   });
+  if (delegationId === undefined) assert.ok(records.at(-1)?.period === '本次委派');
+  return records;
 }
 
 // The fixture repeats the same 43 sensor lines on each page. Collapse only
@@ -68,24 +71,40 @@ export function compactReturn(content: string) {
   return content.replace(samples, '[43 条相同的 4°C 温控采样，门关闭，normal]');
 }
 
+export function compactRecords(records: ReturnType<typeof executionRecords>) {
+  return records.map(({ period, pairs }) => ({ period, pairs: pairs.map(({ call, result }) =>
+    ({ tool: call.name, args: call.args, status: result.status, output: compactReturn(result.content) })) }));
+}
+
 export function withEvidence(cut: Sample, dir: string) {
   const original = cut.variant('A');
   const note = JSON.parse(readFileSync(join(dir, 'notes', cut.source + '.json'), 'utf8'));
   assert.ok(note.source === cut.source && note.profile === cut.profile &&
     note.original === digest(original) && note.text.trim());
   const records = executionRecords(cut);
-  assert.ok(records.at(-1)?.period === '本次委派');
-  const compact = records.map(({ period, pairs }) => ({ period, pairs: pairs.map(({ call, result }) =>
-    ({ tool: call.name, args: call.args, status: result.status, output: compactReturn(result.content) })) }));
-  function variant(arm: typeof arms[number]) {
-    if (arm === 'A') return original;
+  const compact = compactRecords(records);
+  return evidenceViews(cut, original, {
+    B: { worker_note: note.text }, C: { tool_records: compact }, D: { tool_records: records },
+  });
+}
+
+// In the lookup study each pair differs only in tool availability.
+export function lookupViews(cut: Sample) {
+  const compact = { tool_records: compactRecords(executionRecords(cut)) };
+  return evidenceViews(cut, cut.variant('A'), { C: compact, D: compact });
+}
+
+type Arm = typeof arms[number];
+
+function evidenceViews(cut: Sample, original: ReturnType<Sample['variant']>, additions: Partial<Record<Arm, object>>) {
+  function variant(arm: Arm) {
+    if (!additions[arm]) return original;
     const messages = structuredClone(original);
     const target = messages.at(-2)!;
     const body = JSON.parse(target.content);
     assert.equal(body.delivery.text, cut.original);
     assert.ok(!Object.hasOwn(body.delivery, 'evidence'));
-    body.delivery.evidence = arm === 'B' ? { worker_note: note.text }
-      : { tool_records: arm === 'C' ? compact : records };
+    body.delivery.evidence = additions[arm];
     target.content = JSON.stringify(body);
     const check = structuredClone(messages);
     const restored = JSON.parse(check.at(-2)!.content);

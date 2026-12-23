@@ -18,6 +18,7 @@ import type { Recorded } from './supervisor-cut';
 // after queue edits. Check the reconstructed conversation before the paid call.
 class Replay extends BaseChatModel {
   tools?: string;
+  historyAvailable = false;
   constructor(private live: BaseChatModel, private records: Recorded[],
     private projection?: Recorded) { super({}); }
   _llmType() { return 'delivery-replay'; }
@@ -26,6 +27,7 @@ class Replay extends BaseChatModel {
   malformed = false;
   bindTools(...args: Parameters<NonNullable<BaseChatModel['bindTools']>>) {
     const definitions = args[0].map(t => convertToOpenAITool(t));
+    this.historyAvailable = definitions.some(t => t.function.name === 'query_agent_messages');
     const signature = createHash('sha256').update(JSON.stringify(definitions)).digest('hex');
     this.tools ??= signature;
     assert.equal(signature, this.tools);
@@ -87,9 +89,9 @@ export async function followDelivery(model: BaseChatModel, records: Recorded[], 
         error.message === 'Supervisor must reply or explicitly request execution.') return null;
     throw error;
   });
-  if (!result) return { text: '', selected: [], plan: [], malformed: true, tools: replay.tools };
+  if (!result) return { text: '', selected: [], plan: [], malformed: true, tools: replay.tools, historyAvailable: replay.historyAvailable };
   const last = result.messages.at(-1);
   assert.ok(last && AIMessage.isInstance(last) && replay.tools);
   return { text: last.text, selected: last.tool_calls?.filter(c => c.name === 'delegate_capability') ?? [],
-    plan: result.runSupervisorState.plan, tools: replay.tools };
+    plan: result.runSupervisorState.plan, tools: replay.tools, historyAvailable: replay.historyAvailable };
 }

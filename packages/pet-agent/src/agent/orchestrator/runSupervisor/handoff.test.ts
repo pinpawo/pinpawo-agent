@@ -1357,3 +1357,43 @@ test('a Plan retry can supply a briefing specific to that execution', async () =
     && message.name === 'delegate_capability' && JSON.parse(message.text).delivery.text === 'Source verified.'));
   assert.equal(output.runSupervisorState.plan[0].status, 'completed');
 });
+
+test('a reused dispatch ID after Root compaction cannot relabel an earlier Worker receipt as current', async () => {
+  const inspection = privateInspection();
+  const others = [2, 3, 4, 5, 6];
+  const act = new ScriptedModel([
+    call('update_plan', { add: [task, { ...task, objective: 'Other work.' }] }, 'plan'),
+    call('delegate_capability', { item: 0 }, 'repeat'),
+    ...others.map(i => call('delegate_capability', { item: 1 }, 'other-' + i)),
+    call('delegate_capability', { item: 0 }, 'repeat'),
+    call('query_agent_messages', {}, 'lookup'), new AIMessage('Done.'),
+  ]);
+  // Evict the first public dispatch from the ten-message tail. Its private
+  // receipt is still in the original work item's checkpoint.
+  const observe = new ScriptedModel([new AIMessage('The patch was inspected.')]);
+  const graph = createOrchestratorGraph({
+    checkpoint: new MemorySaver(), contextWindowTokens: 100_000, subagentContextWindowTokens: 200_000,
+    models: { act, observe, answer: new ScriptedModel([call('plan_request', { goal: task.objective }, 'start')]),
+      subagent: new ScriptedModel([inspection.call, new AIMessage('Inspected.'),
+        ...others.slice(0, -1).map(i => new AIMessage('Other ' + i)),
+        new AIMessage({ content: 'Other work done.', usage_metadata: {
+          input_tokens: 99_000, output_tokens: 1, total_tokens: 99_001,
+        } }), new AIMessage('Nothing new.')]),
+    },
+  });
+  const output = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), {
+    configurable: { thread_id: 'reused-dispatch', registry: inspection.registry }, recursionLimit: 200,
+  });
+  assert.equal(observe.inputs.length, 1);
+  const first = readCapabilityExecutions(act.modelTurns[2])[0];
+  const last = readCapabilityExecutions(output.messages).at(-1)!;
+  assert.equal(first.call.id, last.call.id);
+  const query = act.modelTurns.at(-1)!.find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'lookup');
+  assert.ok(query);
+  const records = JSON.parse(query.text).tool_records;
+  assert.equal(records.length, 1);
+  assert.equal(records[0].period, 'previous');
+  assert.equal(records[0].scope.delegationId, first.execution.delegationId);
+  assert.notEqual(first.execution.delegationId, last.execution.delegationId);
+  assert.equal(inspection.count(), 1);
+});

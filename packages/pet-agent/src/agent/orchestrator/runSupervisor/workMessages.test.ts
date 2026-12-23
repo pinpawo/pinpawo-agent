@@ -5,7 +5,7 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { getAgentMessageMetadata, setAgentMessageMetadata, queryAgentMessages } from '../../messages';
 import { delegationMessages } from './tools/delegateCapabilityTool';
 import { delegateCapabilitySchema } from './protocol';
-import { executionForFixture } from './testingExecution';
+import { capabilityExecutionInput } from '../runtime/delegationHandoff';
 
 import type { RunSupervisorState } from './state';
 import { identity } from './controlContext';
@@ -24,7 +24,7 @@ function buildFixtureExecution(input: Fixture, briefing: string, id: string) {
   const task = input.state.plan[0];
   assert.ok(task);
   const { id: workItemId, capability, objective } = task;
-  return executionForFixture({ item: { id: workItemId, capability, objective }, briefing }, input.runId, id);
+  return capabilityExecutionInput({ item: { id: workItemId, capability, objective }, briefing }, input.runId, 0, id);
 }
 function context(overrides: Partial<Fixture> = {}): Fixture {
   return { state: { runId: null, plan: [] }, runId: 'r1',

@@ -129,7 +129,10 @@ select one group. The compact view shows up to 1,024 characters of each result
 with a truncation marker. Use `detail: "full"` for complete result text and
 call IDs. Both views include tool names and arguments. Neither retrieves
 attachments, hidden reasoning or history outside the final Worker input.
-Only a short receipt is persisted for a successful query. This transient view
+When a configured input budget would be exceeded, the model projection
+replaces older query results first with a size warning and the same call ID.
+The model can ask for a smaller view. The raw tool events can still contain
+private text. Only a short receipt is persisted for a successful query. This transient view
 does not survive a new Root invocation or a process restart.
 
 Run context and progress are invocation-only. See

@@ -70,3 +70,5 @@ node --import tsx/esm src/worker-compaction/query-root-report.ts run_name path/t
 [评分与统计](./query-root-report.ts)校验配对事实、提示、工具定义、模型配置和用量，标注格式见[本轮匿名标签](./query-root-labels.json)。原始 trace、映射表和模型上下文仅保存在本地。
 
 线上采样后，记录来源移到 Worker 实际模型请求，配对改为按模型轮次隔离重复 ID、排除未闭合调用批次。用原 trace 中 Worker 末次输入和交付归属离线重放全部 11 次查询，返回正文逐字节一致。涉及的 76 批、89 对私有工具记录未遇到重复 ID 或半批。这两种边界由[单元回归](../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.test.ts)单独覆盖，没有补抽模型样本。
+
+合并前 Review 又修正了同轮压缩后派工调用 ID 复用导致的归属错误，补齐参数解析失败的调用与错误回执，并在 Supervisor 请求超过可用输入预算时省略放不下的查询正文。原 60 份未出现同一任务内复用调用 ID。固定原有归属重放后，11 次查询正文一致。将预算处理应用到 B 组的 147 份 Supervisor 模型请求，未省略任何正文。派工 ID 的生成已变化，以上为原样本的离线核对。另用[真实图回归](../parallel-root.test.ts)验证两份独立交付的全文合计超限时可以改查简略结果且没有重复写入。

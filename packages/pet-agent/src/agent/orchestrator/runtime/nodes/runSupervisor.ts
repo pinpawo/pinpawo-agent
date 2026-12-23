@@ -15,10 +15,12 @@ import { getAgentRuntimeContext } from '../../../../runtime/context';
 import { withReplyDeliverables } from '../../replyDeliverables';
 
 export function createRunSupervisorNode(
-  config: Pick<OrchestratorConfig, 'models' | 'defaultCapabilityName' | 'runSupervisorRunner'>,
+  config: Pick<OrchestratorConfig, 'models' | 'defaultCapabilityName' | 'runSupervisorRunner'
+    | 'contextWindowTokens' | 'generationReserveTokens'>,
 ) {
   const runner = config.runSupervisorRunner ?? createRunSupervisorAgent({
     model: config.models.act, defaultCapabilityName: config.defaultCapabilityName,
+    inputBudgetTokens: config.contextWindowTokens && Math.max(1, config.contextWindowTokens - (config.generationReserveTokens ?? 0)),
   });
   return async (root: OrchestratorStateType, runnableConfig?: RunnableConfig) => {
     const budgetReached = runIterationBudgetReached(root, runnableConfig);

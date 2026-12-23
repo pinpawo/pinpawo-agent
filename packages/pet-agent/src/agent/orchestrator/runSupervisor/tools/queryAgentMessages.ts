@@ -1,6 +1,7 @@
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
+import { readMessageToolCalls } from '../../../../utils/messages';
 import { delegationMessageScopesEqual, getAgentMessageDelegationScope, getAgentMessageMetadata, queryAgentMessages,
   toolProtocolSafeMessages, type DelegationMessageScope } from '../../../messages';
 import { takeDeliveredViews } from '../../messageViews/workerRecords';
@@ -13,15 +14,17 @@ export const QUERY_AGENT_MESSAGES = 'query_agent_messages';
 function pairedCalls(messages: readonly BaseMessage[]) {
   const rows = toolProtocolSafeMessages(messages);
   return rows.flatMap((message, index) => {
-    if (!AIMessage.isInstance(message) || !message.tool_calls?.length) return [];
+    if (!AIMessage.isInstance(message)) return [];
+    const calls = readMessageToolCalls(message);
+    if (!calls.length) return [];
     const results = new Map<string, ToolMessage>();
     for (let i = index + 1; i < rows.length; i++) {
       const result = rows[i];
       if (!ToolMessage.isInstance(result)) break;
       results.set(result.tool_call_id, result);
     }
-    return message.tool_calls.flatMap(call => {
-      const result = call.id && results.get(call.id);
+    return calls.flatMap(call => {
+      const result = results.get(call.id);
       return result && (!result.name || result.name === call.name) ? [{ call, result }] : [];
     });
   });
@@ -29,17 +32,17 @@ function pairedCalls(messages: readonly BaseMessage[]) {
 
 // The supplied messages have already passed Worker scope and budget selection.
 function records(messages: readonly BaseMessage[], current: DelegationMessageScope, id?: string, full = false) {
-  const scopes = new Map<string, DelegationMessageScope>();
-  for (const m of messages) {
-    const scope = getAgentMessageDelegationScope(m);
-    if (scope?.lane === current.lane && (!id || id === scope.delegationId)) {
-      scopes.set(JSON.stringify([scope.runId, scope.delegationId]), scope);
-    }
+  const history = queryAgentMessages(messages).workerHistory(current.lane).select();
+  const groups = new Map<string, { scope: DelegationMessageScope; rows: BaseMessage[] }>();
+  for (const message of history.messages) {
+    const scope = getAgentMessageDelegationScope(message);
+    if (!scope || (id && scope.delegationId !== id) || getAgentMessageMetadata(message).runtimeNotice === 'subagent_budget') continue;
+    const key = JSON.stringify([scope.runId, scope.delegationId]);
+    const group = groups.get(key);
+    if (group) group.rows.push(message);
+    else groups.set(key, { scope, rows: [message] });
   }
-  const history = queryAgentMessages(messages);
-  return [...scopes.values()].flatMap(scope => {
-    const rows = history.delegation(scope).select().messages.filter(m =>
-      getAgentMessageMetadata(m).runtimeNotice !== 'subagent_budget');
+  return [...groups.values()].flatMap(({ scope, rows }) => {
     const pairs = pairedCalls(rows).map(({ call, result }) => {
       const text = result.text;
       const output = !full && text.length > 1024 ? text.slice(0, 512) + '\n[…truncated…]\n' + text.slice(-512) : text;

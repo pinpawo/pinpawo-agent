@@ -65,3 +65,17 @@ test('compact lookup bounds long results and full lookup still omits private art
   const full = JSON.parse(await query.invoke({ detail: 'full', delegation_id: 'inspect' }));
   assert.deepEqual(full.tool_records[0].pairs, [{ tool: 'inspect', args: { file: 'A' }, call_id: '1', output: text }]);
 });
+
+test('lookup includes a provider call with invalid arguments and its actual error receipt', async () => {
+  const args = '{"file":';
+  const query = history([
+    new AIMessage({ content: '', tool_calls: [],
+      additional_kwargs: { tool_calls: [{ id: 'bad', type: 'function', function: { name: 'inspect', arguments: args } }] },
+      invalid_tool_calls: [{ id: 'bad', name: 'inspect', args, type: 'invalid_tool_call', error: 'Invalid JSON' }],
+    }),
+    new ToolMessage({ tool_call_id: 'bad', status: 'error', content: 'Invalid JSON' }),
+  ]);
+  assert.deepEqual(JSON.parse(await query.invoke({})).tool_records, [{ scope, period: 'current', pairs: [
+    { tool: 'inspect', args, status: 'error', output: 'Invalid JSON' },
+  ] }]);
+});

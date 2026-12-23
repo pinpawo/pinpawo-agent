@@ -1,5 +1,7 @@
 # 统一执行主体和职责切换能减少重复工作吗？
 
+第二轮见[真实 Host 身份与跨能力续办](./PET-IDENTITY.md)。本页使用默认 Entry 和单一 Capability，未注入 PET.md。两轮的组号分别定义。
+
 **暂时保留生产提示。** 只加第二人称共同说明的 B 在正常预算下总重读最少。只改职责开头的 C 在压缩观察中总重读最少。两者结合后没有稳定改善。第一人称没有显示出跨场景的优势。
 
 基于 [#1185 合并后的 main](https://github.com/pinpawo/pinpawo-agent/tree/8df0454d)，使用 DeepSeek V4.1 Flash。共运行 144 份真实 Root 图任务和 108 份固定 Supervisor 决策。工具操作都发生在合成冷链任务的本地模拟账本中。

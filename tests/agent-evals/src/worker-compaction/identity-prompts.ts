@@ -8,6 +8,7 @@ import { SUBAGENT_GOVERNING_PROMPT as worker }
   from '../../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt';
 import { composeSystemPrompt as compose } from '../../../../packages/pet-agent/src/prompts/systemPrompt';
 import type { events } from './worker-crossing';
+import { petPrompt, study as petStudy } from './pet-prompts';
 
 export { ENTRY_ANSWER_DEFAULT_GUIDANCE, ENTRY_ANSWER_CONTEXT_GUIDANCE }
   from '../../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/entryAnswer.prompt';
@@ -37,6 +38,8 @@ const introductions = {
 };
 
 export function identityPrompt(role: Role, original: string, arm: Arm = study.getStore() ?? 'A') {
+  const petArm = petStudy.getStore();
+  if (petArm) return petPrompt(role, original, petArm);
   const [before, after] = introductions[role];
   const duties = arm === 'C' || arm === 'D' || arm === 'F';
   if (duties) assert.ok(original.startsWith(before), 'Unexpected role introduction for ' + role);

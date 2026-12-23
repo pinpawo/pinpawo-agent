@@ -18,7 +18,7 @@ import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/o
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog.ts';
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure.ts';
 import { createSupervisorQueue } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state.ts';
-import { executionForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testingExecution.ts';
+import { capabilityExecutionInput } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/delegationHandoff.ts';
 import { isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
 import { createRunSupervisorProbe, parseSupervisorControl, scriptedSupervisorResult, supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner.ts';
@@ -118,7 +118,7 @@ export function buildStudioPetBoundaryInput(testCase: StudioPetRoleCase, catalog
   const { idPrefix, items } = queue.snapshot();
   const state = { runId, idPrefix, plan: items };
   const work = { item: { id: items[0].id, capability: boundary.capability, objective: boundary.task }, briefing };
-  const execution = executionForFixture(work, runId, callId);
+  const execution = capabilityExecutionInput(work, runId, 0, callId);
   const delegationId = execution.delegationId;
   return {
     mode: 'boundary', inputId: opaque('boundary'), ...metadata,

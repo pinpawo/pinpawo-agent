@@ -26,6 +26,7 @@
 | `list_work` | 按创建顺序返回可见项 |
 | `update_plan` | 在一次原子变更内增、改、删待办或勾选完成，可同时处理多项 |
 | `delegate_capability` | 指定待办的确切 ID，可附带执行说明。由 Root 按原调用执行并返回实际结果 |
+| [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts) | 交付后按需查看实际工具调用与返回。只读，不产生新的执行，也不查询外部实时状态 |
 
 没有默认的派工对象。交付可以同时满足多个待办，用户也可以自行完成其中一项。Supervisor 根据完整上下文判断，能直接回答、补做、修订清单或询问用户。勾选完成只登记进度，无需引用某条回执。工具返回本身也不改变工作项的完成状态。
 
@@ -34,7 +35,7 @@
 Supervisor 自行判断哪些工作独立、哪些需要等待上游结果或避免资源冲突。可以逐项委派，也可以在一条模型回复中多次调用 `delegate_capability`。[控制中间件](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlMiddleware.ts)在执行前校验整批的参数、待办 ID、能力与剩余预算。重复选择同一待办、混合查询和派工、将更新与其他操作同发时，整批均未执行，模型收到纠错反馈。只读查询仍可同批，一次 `update_plan` 仍可提交多项修改。
 
 1. [交接工具](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool.ts)通过一次 `Command.PARENT` 将原生调用、当前清单和披露状态交给 Root。单次派工直接携带 `runPendingDelegation`。多次派工从同一清单快照按 ID 选择工作项，每个 LangGraph `Send` 分支各自携带 `runId`、`toolCallId`、`item` 和 `briefing`。Supervisor 正常答复时也提交清单。
-2. 各分支共享派发前的历史，使用同一个 [capability 节点](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts)。Root 核对请求来源、轮次、调用 ID、工作项 ID 和 briefing，按执行时的能力目录与授权执行。同一等待点的待审操作合并为一个表单。全部同意后按原生中断 ID 一次恢复，同一授权版本的新增授权在返回时合并。任一项拒绝时，拒绝项记为拒绝，其余待审项取消，整批待审操作都不执行。Root 汇报已完成的交付和本批未执行的操作，结束本轮。
+2. 各分支共享派发前的历史，使用同一个 [capability 节点](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts)。Root 核对请求来源、轮次、调用 ID、工作项 ID 和 briefing，按执行时的能力目录与授权执行。[委派 ID](../../../packages/pet-agent/src/agent/orchestrator/runtime/delegationHandoff.ts)由轮次、派发前已有的执行计数和调用 ID 共同确定。审批恢复沿用原 ID，旧派发退出主会话后复用调用 ID 也能区分新旧委派。同一等待点的待审操作合并为一个表单。全部同意后按原生中断 ID 一次恢复，同一授权版本的新增授权在返回时合并。任一项拒绝时，拒绝项记为拒绝，其余待审项取消，整批待审操作都不执行。Root 汇报已完成的交付和本批未执行的操作，结束本轮。
 3. 结果按同一个调用 ID 配对，交接字段在结算时清空。回执记录实际工作项、执行身份、具体任务、briefing 与交付。能力已不可用时，Root 给出配对错误和工作项 ID。模型根据可用信息决定如何继续。重试可沿用工作项 ID，每次真实委派使用新的执行身份。
 4. 运行预算耗尽时，Supervisor 仍可阅读最后的回执、更新进度并答复用户，新的派工会被拒绝。Supervisor 自己的工具循环达到上限时，保留已成功的清单修改。下一轮可以继续当前工作。
 
@@ -95,8 +96,15 @@ Worker 接近预算临界点时，用仍然完整的执行上下文交付。Supe
 | Entry 路由调用、确认和错误回执 | `entry_routing` lane，Entry 只看本轮纠错，Supervisor 和 Worker 不读取 |
 | Entry 明确交接的目标 | `goal` lane，Entry 不读取，Supervisor 取最近一条，Worker 读取全部保留目标 |
 | delegation 调用与结果 | 主会话执行记录，来源 Capability 用 metadata 表示 |
-| Worker 私有工具调用、回执和工作摘要 | 当前工单的 Worker 子图 |
+| Worker 私有工具调用和回执 | 保存在工单的 Worker 子图。Supervisor 可在收到交付的这次决策中主动查阅可见的调用与返回 |
+| Worker 私有摘要、内部推理和附件正文 | 执行记录查询不返回这些内容 |
 | Supervisor 内部控制、确认及查询消息 | Supervisor 工作上下文，不因迁入 Root 就变成主会话消息 |
+
+[执行记录视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/workerRecords.ts)在一次 Root 调用内暂存各分支最后一次模型请求的消息引用。交付回到 Supervisor 后，只选择当前 run 中与交付归属匹配的视图。工具通过 `queryAgentMessages` 按委派选择已配对的调用与返回，同一工单此前的可见记录标为 `previous`。已被摘要替代的原文不会重新出现。Supervisor 自己决定是否查询，直接回复和续派都不依赖查询结果。
+
+Supervisor [组装模型请求](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages.ts)时会估算包括系统提示、工具定义和查询结果的输入量。估算超过模型窗口扣除生成预留后的容量时，先把较早的查询正文替换为带原调用 ID 的超限提示。交付和 Worker 原始记录不变。是否改用简略查询、按委派查询或直接答复仍由模型决定。
+
+Supervisor 工作历史保留配对的简短回执，不保存查询正文。底层模型和工具事件仍可能包含原文，调试 trace 需要按私有数据处理。审批暂停、重启或下一次 Root 调用不会恢复这个临时视图，已经交付的公开结果仍按原机制保留。空结果无法证明某个操作从未发生。
 
 [查询器](../../../packages/pet-agent/src/agent/messages/query.ts)管理消息归属和时序。
 [角色视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)统一选择 Root 历史。[Entry](../../../packages/pet-agent/src/agent/orchestrator/messageViews/entryAnswer.ts) 选择 `.main().entryRouting(runId)`，将历史派发与结果呈现为[只读执行数据](../../../packages/pet-agent/src/agent/orchestrator/messageViews/executionHistory.ts)，保留本轮原生纠错反馈。

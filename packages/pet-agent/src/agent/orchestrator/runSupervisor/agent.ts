@@ -15,7 +15,7 @@ import { systemPromptMiddleware } from '../../../prompts/systemPrompt';
 import { mergeCapabilityDisclosure } from './capabilityDisclosure';
 import { createSupervisorCapabilityDetailsTool } from './tools/detailsTool';
 import { createCapabilityRoutingManifest } from './routingManifest';
-import { supervisorWorkMessages } from './workMessages';
+import { fitQueryResults, supervisorWorkMessages } from './workMessages';
 import { selectSupervisorMessages } from '../messageViews';
 import { createSupervisorQueue, supervisorSnapshot } from './state';
 
@@ -31,6 +31,7 @@ export function createRunSupervisorAgent(params: {
   model: BaseChatModel;
   defaultCapabilityName?: string;
   maxDocumentReadBytes?: number;
+  inputBudgetTokens?: number;
 }): RunSupervisorRunner {
   return {
     async invoke(input: RunSupervisorInput, runnableConfig?: RunnableConfig): Promise<RunSupervisorResult> {
@@ -60,6 +61,9 @@ export function createRunSupervisorAgent(params: {
       const workTools = createSupervisorWorkTools(input, queue, agentMessages.length);
       const agent = createAgent({
         name: 'runSupervisor',
+        // Root persists the decision. Do not checkpoint a transient tool loop
+        // that can see private execution records.
+        ...(workTools.queryAgentMessages && { checkpointer: false }),
         model: params.model,
         tools: [
           createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames }),
@@ -73,12 +77,16 @@ export function createRunSupervisorAgent(params: {
           createMiddleware({
             name: 'SupervisorWorkProgress',
             // A fresh view on every call, never written to the main conversation.
-            wrapModelCall: (request, handler) => handler({ ...request,
-              messages: [...request.messages, new HumanMessage({
+            wrapModelCall: (request, handler) => {
+              const messages = [...request.messages, new HumanMessage({
                 id: `supervisor-progress:${input.inputId}`,
                 content: 'Active work: ' + JSON.stringify({ items: queue.list() }),
-              })],
-            }),
+              })];
+              if (workTools.queryAgentMessages && params.inputBudgetTokens) {
+                fitQueryResults(messages, request, params.inputBudgetTokens);
+              }
+              return handler({ ...request, messages });
+            },
           }),
         ],
       });

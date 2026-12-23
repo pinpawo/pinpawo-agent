@@ -3,6 +3,7 @@ import { Command, MessagesValue, ReducedValue, StateSchema } from '@langchain/la
 import { createMiddleware } from 'langchain';
 import { z } from 'zod';
 import { getAgentMessageDelegationScope, setAgentMessageDelegationScope, type DelegationMessageScope } from '../agent/messages';
+import { recordWorkerView } from '../agent/orchestrator/messageViews/workerRecords';
 import { isWorkerHistoryNote, selectWorkerHistory, selectWorkerMessages } from '../agent/orchestrator/messageViews';
 import { createToolProtocolMiddleware } from '../agent/orchestrator/modelInvocation';
 import type { SubagentRunInput } from '../types/subagent';
@@ -121,6 +122,15 @@ export function createDelegationContinuation(
     stateSchema: new StateSchema({ ...input.stateSchema?.fields, messages: workerMessages(scope, messages) }),
     history,
     modelInput,
+    // Observe only requests that reach the model, after Toolkit redaction,
+    // tool-pair filtering and budget handling. Never reopen child state.
+    visibleMessages: createMiddleware({
+      name: 'WorkerVisibleMessages',
+      wrapModelCall: (request, handler) => {
+        recordWorkerView({ scope, messages: request.messages });
+        return handler(request);
+      },
+    }),
     toolProtocol: createToolProtocolMiddleware({ reservedToolCallIds: inheritedCallIds }),
     settle(state: unknown) {
       const invocation = readInvocation(state);

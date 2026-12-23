@@ -158,8 +158,11 @@ test('Once can retire prior work and use the same queue tools across handoff', a
   assert.equal(observation.invocationError, null);
   const bindings = model.bindings.filter(names => names.includes('capability_details'));
   assert.ok(bindings.length >= 2);
+  assert.ok(!bindings[0].includes('query_agent_messages'));
+  assert.ok(bindings.at(-1)!.includes('query_agent_messages'));
   for (const names of bindings) {
-    assert.deepEqual(names, ['capability_details', 'delegate_capability', 'list_work', 'update_plan']);
+    assert.deepEqual(names.filter(name => name !== 'query_agent_messages'),
+      ['capability_details', 'delegate_capability', 'list_work', 'update_plan']);
   }
   assert.deepEqual(diagnostics.controlErrors, []);
   assert.ok(diagnostics.rootSnapshots > 0);

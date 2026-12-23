@@ -6,10 +6,10 @@ import { readCapabilityCall } from '../../../packages/pet-agent/src/agent/orches
 export type EvalOrchestratorStateSnapshot = Partial<OrchestratorStateType> & Record<string, unknown>;
 
 export function readPendingDelegation(result: EvalOrchestratorStateSnapshot) {
-  if (!result.messages || !result.runId || !result.runSupervisorState) return null;
+  if (!result.messages || !result.runId || result.runIterationCount === undefined) return null;
   try {
     const call = readCapabilityCall({ messages: result.messages, runId: result.runId,
-      runSupervisorState: result.runSupervisorState, runPendingDelegation: result.runPendingDelegation });
+      runIterationCount: result.runIterationCount, runPendingDelegation: result.runPendingDelegation });
     return { id: call.delegationId, lane: `capability:${call.capability}` as const, task: call.task,
       contextSummary: call.briefing };
   } catch { return null; }

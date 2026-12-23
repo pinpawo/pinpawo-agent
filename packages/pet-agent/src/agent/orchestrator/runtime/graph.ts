@@ -14,6 +14,7 @@ import {
   readSubagentContextWindowTokens,
   readSubagentGenerationReserveTokens,
 } from './config';
+import { withWorkerViews } from '../messageViews/workerRecords';
 import { createExecuteSelectedWorkTool } from './executeSelectedWorkTool';
 import { ToolNode } from '@langchain/langgraph/prebuilt';
 import { recoverCapabilityError } from './capabilityError';
@@ -125,8 +126,10 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
     return input;
   }
 
-  const invoke: typeof root.invoke = async (input, options) => root.invoke(await prepareInput(input, options), options);
-  const stream: typeof root.stream = async (input, options) => root.stream(await prepareInput(input, options), options);
+  const invoke: typeof root.invoke = (input, options) =>
+    withWorkerViews(async () => root.invoke(await prepareInput(input, options), options));
+  const stream: typeof root.stream = (input, options) =>
+    withWorkerViews(async () => root.stream(await prepareInput(input, options), options));
   return {
     nodes: root.nodes, invoke, stream, getState: root.getState.bind(root), endRun,
     getStateHistory: root.getStateHistory.bind(root),

@@ -1,6 +1,7 @@
 import type { BaseMessage } from '@langchain/core/messages';
+import { identity } from '../runSupervisor/controlContext';
 import { readCapabilityExecutionCall } from '../executionMessages';
-import { delegateCapabilitySchema, pendingDelegationSchema, type SelectedWork } from '../runSupervisor/protocol';
+import { delegateCapabilitySchema, pendingDelegationSchema, type CapabilityExecutionInput, type SelectedWork } from '../runSupervisor/protocol';
 
 /** Read the selected work for the current native Supervisor request. */
 export function readDelegationHandoff(state: {
@@ -19,4 +20,17 @@ export function readDelegationHandoff(state: {
   const { item, briefing } = pending;
   if (!args || args.item !== item.id || (args.briefing ?? '') !== briefing) return null;
   return { item, briefing };
+}
+
+// Compaction can retire a dispatch before a provider reuses its call ID.
+// The pre-dispatch iteration is stable across approval resume and shared
+// by parallel branches, whose individual call IDs distinguish them.
+export function capabilityExecutionInput(
+  { item, briefing }: SelectedWork, runId: string, iteration: number, callId: string,
+): CapabilityExecutionInput {
+  return {
+    workItemId: item.id,
+    delegationId: identity('delegation', runId, String(iteration), callId),
+    capability: item.capability, task: item.objective, briefing,
+  };
 }

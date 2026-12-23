@@ -198,7 +198,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
     assert.deepEqual([privateReceipt.name, privateReceipt.tool_call_id, privateReceipt.text], ['verify_finding', 'inner-check', privateEvidence]);
     assert.equal(executor.seen[1].find(isDelegationBriefingMessage)?.text, workerBriefing);
     assert.equal(supervisor.seen.length, preparation.length + 1);
-    assert.deepEqual([...supervisor.toolNames.at(-1)!].sort(), supervisorTools);
+    assert.deepEqual([...supervisor.toolNames.at(-1)!].sort(), [...supervisorTools, 'query_agent_messages'].sort());
     const replyInput = supervisor.seen.at(-1)!;
     const replayed = delegationRequest(replyInput, pending.id);
     assert.equal(replayed.id, delegationRequest(output.messages, pending.id).id);

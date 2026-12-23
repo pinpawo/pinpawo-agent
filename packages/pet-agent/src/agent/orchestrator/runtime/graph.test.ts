@@ -364,8 +364,11 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
   assert.deepEqual(records.map(record => record.result.delivery?.text), workerOutputs);
   assert.deepEqual(records.map(record => record.execution.workItemId), [initial[0].id, revised[3].id, initial[2].id]);
   assert.ok(observedTools.length >= 3);
+  assert.ok(!observedTools[0].includes('query_agent_messages'));
+  assert.ok(observedTools.at(-1)!.includes('query_agent_messages'));
   for (const tools of observedTools) {
-    assert.deepEqual(tools.sort(), ['capability_details', 'delegate_capability', 'list_work', 'update_plan']);
+    assert.deepEqual(tools.filter(name => name !== 'query_agent_messages').sort(),
+      ['capability_details', 'delegate_capability', 'list_work', 'update_plan']);
   }
 });
 

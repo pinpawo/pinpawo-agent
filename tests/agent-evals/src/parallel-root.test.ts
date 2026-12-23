@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { AIMessage, HumanMessage } from '@langchain/core/messages';
+import { countTokensApproximately } from 'langchain';
+import { visibleItems } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { buildReviewCommand, readPendingInterrupt } from '../../../packages/pet-agent/src/agent/orchestrator/interrupt';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
-import { call, complete, dispatch, Issuer, Script, type Step } from './queue-root-fixture';
+import { call, complete, dispatch, fixture, Issuer, Script, type Effect as Issuance, type Step } from './queue-root-fixture';
 import { parallelFixture, type Effect, type FixtureOptions } from './parallel-fixture';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 
@@ -191,3 +193,39 @@ for (const mode of ['invoke', 'stream'] as const) {
     assert.equal(ledger.length, 3);
   });
 }
+
+test('a large parallel lookup leaves room to query a smaller view without repeating either write', async () => {
+  const ledger: Issuance[] = [];
+  const registry = fixture('lookup', ledger, false, false, ' normal.'.repeat(2000));
+  // Each branch can read its own receipt in full. Both together exceed the window.
+  class Worker extends Issuer {
+    bindTools() { return this; }
+    async _generate(messages: BaseMessage[]) {
+      const message = ToolMessage.isInstance(messages.at(-1)) ? new AIMessage('Issued.') : call('issue_west');
+      return { generations: [{ message, text: message.text }] };
+    }
+  }
+  const answer = new Script([call('plan_request', { goal: 'Issue two west tickets.' })]);
+  const add = ['First ticket', 'Second ticket'].map(objective => ({ capability: 'west', objective }));
+  const act: Script = new Script([
+    call('update_plan', { add }),
+    () => new AIMessage({ content: '', tool_calls: visibleItems(act.inputs.at(-1)!).map(({ id }, i) =>
+      ({ name: 'delegate_capability', id: 'dispatch-' + i, args: { item: id } })) }),
+    call('query_agent_messages', { detail: 'full' }), call('query_agent_messages'), new AIMessage('Done.'),
+  ]);
+  const graph = createOrchestratorGraph({ checkpoint: new MemorySaver(), models: { act, answer, subagent: new Worker() },
+    contextWindowTokens: 8192, generationReserveTokens: 1024 });
+  await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Issue two west tickets.')]),
+    { configurable: { thread_id: randomUUID(), registry } });
+  assert.equal(ledger.length, 2);
+  assert.ok(act.inputs.every(messages => countTokensApproximately(messages) < 8192 - 1024));
+  const replies = act.inputs.at(-1)!.filter(m => ToolMessage.isInstance(m) && m.name === 'query_agent_messages');
+  assert.equal(replies.length, 2);
+  assert.ok(ToolMessage.isInstance(replies[0]) && replies[0].status === 'error');
+  const records = JSON.parse(replies[1].text).tool_records;
+  assert.equal(records.length, 2);
+  for (const entry of ledger) {
+    const group = records.find((r: { scope: { delegationId: string } }) => r.scope.delegationId === entry.delegationId);
+    assert.ok(group.pairs[0].output.includes(entry.code));
+  }
+});

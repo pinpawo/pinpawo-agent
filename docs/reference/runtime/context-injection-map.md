@@ -121,6 +121,20 @@ Each request includes the latest [visible items](../../../packages/pet-agent/src
 with stable IDs. Queue tools return the items without an extra goal. Supervisor
 can select any pending ID. The original tool arguments stay intact.
 
+After delivery, [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)
+can inspect retained Worker tool calls and results during that decision. With
+`{}`, it groups records from the latest delivered branches and any earlier
+delegations those Workers still see on the same items. Pass `delegation_id` to
+select one group. The compact view shows up to 1,024 characters of each result
+with a truncation marker. Use `detail: "full"` for complete result text and
+call IDs. Both views include tool names and arguments. Neither retrieves
+attachments, hidden reasoning or history outside the final Worker input.
+When a configured input budget would be exceeded, the model projection
+replaces older query results first with a size warning and the same call ID.
+The model can ask for a smaller view. The raw tool events can still contain
+private text. Only a short receipt is persisted for a successful query. This transient view
+does not survive a new Root invocation or a process restart.
+
 Run context and progress are invocation-only. See
 the [Supervisor agent](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts),
 [control middleware](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlMiddleware.ts)

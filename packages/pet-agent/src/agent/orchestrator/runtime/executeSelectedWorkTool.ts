@@ -2,15 +2,14 @@ import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command, END, getConfig, isGraphBubbleUp, task } from '@langchain/langgraph';
 import { createHash } from 'node:crypto';
 import { buildDelegationStop } from '../interrupt/reviewStop';
-import { delegateCapabilitySchema, type CapabilityExecutionInput } from '../runSupervisor/protocol';
-import { identity } from '../runSupervisor/controlContext';
+import { delegateCapabilitySchema } from '../runSupervisor/protocol';
 import { parallelReturn, type CapabilityTask } from './parallelDelegations';
 import { createCapabilityExecutor, type CapabilityExecutionOptions } from '../capabilityExecution';
 import { getInvokeOptions, getInvokeRegistry } from './config';
 import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME } from '../executionMessages';
 import { createCapabilityCatalog } from '../runSupervisor/capabilityCatalog';
 import { CapabilityUnavailableError } from './capabilityError';
-import { readDelegationHandoff } from './delegationHandoff';
+import { capabilityExecutionInput, readDelegationHandoff } from './delegationHandoff';
 import { getAgentRuntimeContext } from '../../../runtime/context';
 import { restoreRunError, serializeRunError } from './runTermination';
 
@@ -31,13 +30,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     const invokeOptions = getInvokeOptions(runtime.config);
     // The same catalog the Supervisor planned from decides what may execute.
     const catalog = createCapabilityCatalog({ registry, allowedCapabilityNames: invokeOptions.allowedCapabilityNames });
-    const input: CapabilityExecutionInput = {
-      workItemId: work.item.id,
-      delegationId: identity('delegation', state.runId, runtime.toolCallId),
-      capability: work.item.capability,
-      task: work.item.objective,
-      briefing: work.briefing,
-    };
+    const input = capabilityExecutionInput(work, state.runId, state.runIterationCount, runtime.toolCallId);
     const compiledCapability = registry.capabilities.find(({ capability }) => capability.name === input.capability);
     if (!compiledCapability || !catalog.capabilityNames.includes(input.capability)) {
       throw new CapabilityUnavailableError(work.item.id);

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, AIMessageChunk, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
-import { tool } from '@langchain/core/tools';
+import { AIMessage, AIMessageChunk, HumanMessage, RemoveMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { tool, type ToolRuntime } from '@langchain/core/tools';
+import { Command } from '@langchain/langgraph';
 import { z } from 'zod';
 import { getAgentMessageLane, queryAgentMessages } from '../../../../packages/pet-agent/src/agent/messages';
 import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
@@ -17,19 +18,20 @@ import { buildOrchestratorRunInput } from '../../../../packages/pet-agent/src/ag
 import { FileSaver } from '../../../../services/host/src/fileSaver';
 import { call, dispatch, fixture, Script, type Effect } from '../queue-root-fixture';
 
-const lane = process.env.EVIDENCE_LANE === '1';
+const arm = Number(process.env.EVIDENCE_LANE ?? 0);
+const lane = arm > 0;
 const query = 'query_agent_messages';
 const goal = 'Issue one west receipt, then prepare the report.';
 const summary = 'Private note: west has issued its receipt.';
 const hidden = 'unpublished manifest details';
 const reasoning = 'private provider reasoning';
 const receipt = 'west receipt detail';
-const publish = () => call('publish_evidence', { tool: 'issue_west' });
+const publish = () => arm === 3 ? call('collect_evidence') : call('publish_evidence', { tool: 'issue_west' });
 const input = (request: string) => buildOrchestratorRunInput([new HumanMessage(request)]);
 const evidence = (m: BaseMessage) => getAgentMessageLane(m) === 'evidence';
 const answers = (script: Script) => script.inputs.at(-1)!.filter(m => ToolMessage.isInstance(m) && m.name === query);
 
-function thread(t: TestContext, notice = receipt) {
+function thread(t: TestContext, notice = receipt, retire = false) {
   const dir = mkdtempSync(join(tmpdir(), 'evidence-history-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const ledger: Effect[] = [];
@@ -39,13 +41,13 @@ function thread(t: TestContext, notice = receipt) {
   });
   const registry = compileAgentRegistry({
     capabilities: capabilities.map(c => c.capability),
-    toolkits: toolkits.map(k => k.name === 'west' ? { ...k, tools: [...k.tools, { tool: inspect }] } : k),
+    toolkits: toolkits.map(k => k.name === 'west' ? { ...k, tools: [...k.tools, { tool: inspect }, ...(retire ? [{ tool: evict }] : [])] } : k),
   });
   const checkpoint = () => new FileSaver(join(dir, 'root.json'));
   const options = { configurable: { thread_id: randomUUID(), registry }, recursionLimit: 100 };
   const answer = new Script([call('plan_request', { goal })]);
   const plan = call('update_plan', { add: [{ capability: 'west', objective: goal }] });
-  return { checkpoint, options, ledger, answer, plan };
+  return { dir, checkpoint, options, ledger, answer, plan };
 }
 
 class Worker extends Script {
@@ -69,7 +71,7 @@ class Supervisor extends Script {
 
 for (const mode of ['raw', 'main', 'private', 'private+main']) {
   test('FileSaver: selective publication across ' + mode + ' history', async t => {
-    const { checkpoint, options, ledger, answer, plan } = thread(t, receipt + ' warehouse line'.repeat(4_000));
+    const { dir, checkpoint, options, ledger, answer, plan } = thread(t, receipt + ' warehouse line'.repeat(4_000));
     const issue = call('issue_west');
     issue.additional_kwargs.reasoning_content = reasoning;
     const first = new Worker([call('inspect_manifest'), issue, ...(lane ? [publish()] : []),
@@ -79,6 +81,11 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
       models: { answer, act: new Script([plan, dispatch('west')]), subagent: first },
     });
     await start.invoke(input(goal), { ...options, interruptBefore: ['delegationBoundary'] });
+    // At this boundary all four modes still have the same history. Measure
+    // the whole temporary directory, without opening any checkpoint records.
+    const bytes = readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter(f => f.isFile()).reduce((n, f) => n + statSync(join(f.parentPath, f.name)).size, 0);
+    t.diagnostic('FileSaver bytes after first delivery: ' + bytes);
     const before = await start.getState(options);
     const [original] = readCapabilityExecutions(before.values.messages);
     assert.ok(original.result.delivery);
@@ -181,7 +188,7 @@ test('FileSaver: a fresh turn can look up a publication before any new delegatio
   const stale = call(query, { delegation_id: id });
   const act = new Script([
     call('update_plan', { remove: [original.execution.workItemId], add: [{ capability: 'west', objective: replacement }] }),
-    // B bound its query tool on entry. Recheck the live queue even before the next delegation.
+    // Recheck the live queue even if the query tool was already bound on entry.
     ...(lane ? [stale] : []), dispatch('west'), call(query, { delegation_id: id }), call(query), new AIMessage('Issued.'),
   ]);
   const subagent = new Script([call('issue_west'), ...(lane ? [publish()] : []), new AIMessage('New permit issued.')]);
@@ -213,4 +220,51 @@ test('FileSaver: an unpublished delivery alone gives no persisted query access',
   assert.equal(act.canQuery, !lane);
   assert.equal(answers(act).length, Number(!lane));
   if (!lane) assert.ok(answers(act)[0].text.includes(ledger[0].code!));
+});
+
+// Fault injection, separate from normal compaction. Remove just the source
+// batch via the Worker's native reducer; keep the selection calls and replies.
+type WorkerState = { messages: BaseMessage[]; collectedEvidence?: unknown[] };
+const evict = tool((_, runtime: ToolRuntime<WorkerState>) => {
+  const batch = runtime.state.messages.filter(m =>
+    AIMessage.isInstance(m) && m.tool_calls?.some(c => c.name === 'issue_west')
+    || ToolMessage.isInstance(m) && (m.name === 'issue_west' || m.name === 'inspect_manifest'));
+  assert.equal(batch.length, 3);
+  assert.equal(JSON.stringify(runtime.state.collectedEvidence ?? []).includes(receipt), arm >= 2);
+  return new Command({ update: { messages: [
+    ...batch.map(m => new RemoveMessage({ id: m.id! })),
+    new ToolMessage({ name: 'evict_batch', tool_call_id: runtime.toolCallId!, content: 'Retired.' }),
+  ] } });
+}, { name: 'evict_batch', description: 'Remove the source batch before delivery.', schema: z.object({}) });
+
+test('FileSaver: evict the batch after selection but before Worker delivery', async t => {
+  const { checkpoint, options, ledger, answer, plan } = thread(t, receipt, true);
+  const issue = call('issue_west');
+  const batch = new AIMessage({ content: '', tool_calls: [...call('inspect_manifest').tool_calls!, ...issue.tool_calls!] });
+  const select = () => arm === 3 ? call('collect_evidence', { positions: [2] }) : publish();
+  const worker = new Worker([batch, ...(lane ? [select(), select()] : []), call('evict_batch'), new AIMessage('Issued.')]);
+  const act: Supervisor = new Supervisor([plan, dispatch('west'),
+    () => act.canQuery ? call(query, { detail: 'full' }) : new AIMessage('No records.'), new AIMessage('Reported.')]);
+  const graph = createOrchestratorGraph({ checkpoint: checkpoint(), models: { answer, act, subagent: worker } });
+  const result = await graph.invoke(input(goal), options);
+  assert.equal(ledger.length, 1);
+  const { code } = ledger[0];
+  assert.ok(code);
+  const current = worker.inputs.at(-1)!;
+  assert.ok(worker.inputs[1].some(m => m.text.includes(code)));
+  assert.ok(!JSON.stringify(current).includes(code));
+  const choices = current.filter(m => ToolMessage.isInstance(m) && m.name?.endsWith('_evidence'));
+  assert.deepEqual(choices.map(m => JSON.parse(m.text).selected), lane ? [1, 1] : []);
+  const [entry] = readCapabilityExecutions(result.messages);
+  assert.equal(entry.result.status, 'returned');
+  const records = result.messages.filter(evidence);
+  assert.equal(records.length, Number(arm >= 2));
+  const replies = answers(act);
+  assert.equal(replies.some(m => m.text.includes(code)), arm >= 2);
+  if (arm >= 2) {
+    const [record] = JSON.parse(replies[0].text).tool_records;
+    assert.equal(record.pairs.length, 1);
+    assert.equal(record.pairs[0].call_id, issue.tool_calls![0].id);
+    assert.ok(!JSON.stringify([records, replies]).includes(hidden));
+  }
 });

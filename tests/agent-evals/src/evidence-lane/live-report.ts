@@ -10,9 +10,11 @@ import { petOutcome } from '../worker-compaction/pet-audit';
 const [, , tag, review] = process.argv;
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 const dir = join('.eval-results', 'lane-' + tag);
-const arms = ['A', 'B'] as const;
+// Historical sets have A/B. New sets must include both snapshot arms.
+const files = readdirSync(dir).filter(f => /^(live|correction|gap)-\d+-[ABCD]\.json$/.test(f));
+const arms = files.some(f => /-[CD]\.json$/.test(f)) ? ['A', 'B', 'C', 'D'] : ['A', 'B'];
 const scenarios = ['live', 'correction', 'gap'] as const;
-const repeats = readdirSync(dir).filter(f => /^(live|correction|gap)-\d+-[AB]\.json$/.test(f)).length
+const repeats = files.length
   / (scenarios.length * arms.length);
 assert.ok(Number.isInteger(repeats) && repeats > 0, 'Incomplete comparison');
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
+import type { Command } from '@langchain/langgraph';
 import { z } from 'zod';
 import {
   getAgentMessageLane, getAgentMessageMetadata, queryAgentMessages, setAgentMessageMetadata,
@@ -12,10 +13,10 @@ import type { RunSupervisorInput } from '../../../../packages/pet-agent/src/agen
 import { readMessageToolCalls } from '../../../../packages/pet-agent/src/utils/messages';
 
 // These fixtures only exercise tools with synthetic, shareable arguments and text.
-const sources = new Set(['register_shipment', 'read_manifest', 'issue_north', 'issue_east', 'issue_west', 'inspect_manifest']);
+export const sources = new Set(['register_shipment', 'read_manifest', 'issue_north', 'issue_east', 'issue_west', 'inspect_manifest']);
 const publish = 'publish_evidence';
 
-function receipts(messages: BaseMessage[], scope: DelegationMessageScope) {
+export function receipts(messages: BaseMessage[], scope: DelegationMessageScope) {
   const rows = toolProtocolSafeMessages(queryAgentMessages(messages).delegation(scope).select().messages);
   return rows.flatMap((message, i) => {
     if (!AIMessage.isInstance(message)) return [];
@@ -28,21 +29,30 @@ function receipts(messages: BaseMessage[], scope: DelegationMessageScope) {
       const result = results.get(call.id);
       if (!result?.id || (result.name && result.name !== call.name)
         || getAgentMessageMetadata(result).runtimeNotice === 'subagent_budget') return [];
-      return [{ call, result, id: result.id }];
+      return [{ call, result, id: result.id, batch: i }];
     });
   });
 }
 
-export function publicationTool(scope: DelegationMessageScope) {
+export type Receipt = ReturnType<typeof receipts>[number];
+
+export function pair({ call, result }: Receipt) {
+  return { tool: call.name, args: call.args, status: result.status, output: result.text, call_id: call.id };
+}
+
+export type Capture = (rows: Receipt[], response: ToolMessage) => Command;
+
+// B and C share the exact same model-facing tool and selection logic.
+export function publicationTool(scope: DelegationMessageScope, capture?: Capture) {
   return tool(({ tool: name, occurrences }, runtime: ToolRuntime<{ messages: BaseMessage[] }>) => {
     const matches = receipts(runtime.state.messages, scope).filter(row => sources.has(name) && row.call.name === name);
-    const ids = matches.filter((_, i) => !occurrences || occurrences.includes(i + 1)).map(row => row.id);
-    return new ToolMessage({
+    const rows = matches.filter((_, i) => !occurrences || occurrences.includes(i + 1));
+    const message = new ToolMessage({
       name: publish, tool_call_id: runtime.toolCallId!,
-      content: JSON.stringify({ selected: ids.length, available: matches.length }),
-      // Only references, held by the Worker and scoped to the current delegation.
-      artifact: { ids },
+      content: JSON.stringify({ selected: rows.length, available: matches.length }),
+      ...(!capture && { artifact: { ids: rows.map(row => row.id) } }),
     });
+    return capture ? capture(rows, message) : message;
   }, {
     name: publish,
     description: 'Attach useful existing tool results to this delivery as evidence. Does not rerun the tool.',
@@ -58,8 +68,7 @@ export function published(messages: BaseMessage[], scope: DelegationMessageScope
   const records = receipts(messages, scope);
   const ids = new Set(records.flatMap(({ call, result }) =>
     call.name === publish && result.status !== 'error' ? result.artifact?.ids ?? [] : []));
-  return records.flatMap(({ call, result, id }) => sources.has(call.name) && ids.has(id)
-    ? [{ tool: call.name, args: call.args, status: result.status, output: result.text, call_id: call.id }] : []);
+  return records.filter(row => sources.has(row.call.name) && ids.has(row.id)).map(pair);
 }
 
 type Origin = { workItemId: string; capability: string; task: string };

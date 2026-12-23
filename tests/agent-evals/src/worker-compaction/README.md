@@ -6,6 +6,8 @@
 
 [Supervisor 自主查询执行记录的真实 Root 对照](./QUERY-ROOT.md)覆盖 30 对正常预算任务。两组登记和明细都正确，误报重复提交从 3 份降到 0 份。额外读页的差异集中在一对任务中。
 
+[执行中采集凭据的四组实验](../evidence-lane/COLLECTION.md)比较交付时回查原消息与当场写入 Worker 私有 State，单独观察仅采集最近批次对重读的影响。
+
 [交付时发布到 Root 的 evidence lane](../evidence-lane/README.md)验证可选发布工具、并行审批和重启查询，另用 6 对真实模型任务观察发布选择和额外读页。
 
 [执行凭据发布的四组对照](./PUBLICATION.md)比较 Worker 自选、运行时精简和 Supervisor 自主查询，覆盖 200 份固定回放与 96 份真实图任务。

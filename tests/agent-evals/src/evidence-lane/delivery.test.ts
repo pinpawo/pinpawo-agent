@@ -9,8 +9,12 @@ import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agen
 import { runAgent } from '../../../../packages/pet-agent/src/agent/runAgent';
 import { call, dispatch, fixture, Script, type Effect } from '../queue-root-fixture';
 
-const lane = process.env.EVIDENCE_LANE === '1';
-const publish = (occurrences?: number[]) => call('publish_evidence', { tool: 'issue_west', occurrences });
+const arm = Number(process.env.EVIDENCE_LANE ?? 0);
+const lane = arm > 0;
+const latest = arm === 3;
+const toolName = latest ? 'collect_evidence' : 'publish_evidence';
+const publish = (indices?: number[]) => call(toolName,
+  latest ? { positions: indices } : { tool: 'issue_west', occurrences: indices });
 const lookup = 'query_agent_messages';
 const goal = 'Issue three independent receipts.';
 const plan = () => call('update_plan', { add: [{ capability: 'west', objective: goal }] });
@@ -31,7 +35,7 @@ for (const deliver of [true, false]) {
     };
     const subagent = new Script([
       issue(), issue(),
-      ...(lane ? [publish([2, 2, 3]), publish([2])] : []),
+      ...(lane ? [publish(latest ? [1, 1, 2] : [2, 2, 3]), publish(latest ? [1] : [2])] : []),
       issue(), new AIMessage(deliver ? 'Issued.' : ''),
     ]);
     const graph = createOrchestratorGraph({ checkpoint: new MemorySaver(), models: {
@@ -86,8 +90,31 @@ test('Root: a later delivery cannot publish a receipt from an earlier delegation
   const inherited = subagent.inputs.at(-1)!;
   assert.ok(inherited.some(m => ToolMessage.isInstance(m) && m.text.includes(ledger[0].code!)));
   if (lane) {
-    const choices = inherited.filter(m => ToolMessage.isInstance(m) && m.name === 'publish_evidence');
+    const choices = inherited.filter(m => ToolMessage.isInstance(m) && m.name === toolName);
     assert.deepEqual(choices.map(m => JSON.parse(m.text).selected), [1, 0]);
   }
   assert.ok(!values.messages.some((m: AIMessage) => getAgentMessageLane(m) === 'evidence'));
+});
+
+// A collection concurrent with a new issue can only reference the prior batch.
+// Two concurrent selections may overlap, without duplicating the actual record.
+test('Root: collecting while another tool executes sees only completed batches', async () => {
+  const batch = (...steps: AIMessage[]) => new AIMessage({ content: '', tool_calls: steps.flatMap(m => m.tool_calls!) });
+  const issue = () => call('issue_west');
+  const ledger: Effect[] = [];
+  const act = new Script([plan(), dispatch('west'), call(lookup), new AIMessage('Reported.')]);
+  const subagent = new Script([batch(issue(), issue()),
+    batch(issue(), ...(lane ? [publish(), publish([2])] : [])), new AIMessage('Done.')]);
+  const graph = createOrchestratorGraph({ checkpoint: new MemorySaver(), models: {
+    act, subagent, answer: new Script([call('plan_request', { goal })]),
+  } });
+  await runAgent(graph, { threadId: randomUUID(), messages: [new HumanMessage(goal)] },
+    { registry: fixture('mixed', ledger) });
+  assert.equal(ledger.length, 3);
+  const choices = subagent.inputs.at(-1)!.filter(m => ToolMessage.isInstance(m) && m.name === toolName);
+  assert.deepEqual(choices.map(m => JSON.parse(m.text).available), lane ? [2, 2] : []);
+  const reply = act.inputs.at(-1)!.find(m => ToolMessage.isInstance(m) && m.name === lookup);
+  assert.ok(reply);
+  assert.deepEqual(reply.text.match(/WH-[A-F0-9]{8}/g)?.sort(),
+    ledger.slice(0, lane ? 2 : 3).map(row => row.code).sort());
 });

@@ -1,5 +1,7 @@
 # 交付时发布执行凭据
 
+[第三轮对照](./COLLECTION.md)继续验证调用时立即把执行结果保存到 Worker 私有 State，交付时直接取出。下文保留第二轮的独立样本和当时的实现。
+
 [PR #1189](https://github.com/pinpawo/pinpawo-agent/pull/1189) 的第二轮实验，基于 `3c8462e2` 的生产代码。组名只适用于本轮。[上一轮](../worker-compaction/PUBLICATION.md)有单独的模型选择请求。本轮在 Worker 的正常工具集中提供发布工具，选择发生在工作过程中，交付时才写入 Root。
 
 **结论**　独立 lane 解决了已发布回执在压缩、审批和重启后的可查性。Worker 自选时存在漏选、选错序号和大批量发布，正常预算下未观察到节省。保留这条实验路径，暂不据此替换生产查询。
@@ -69,7 +71,7 @@
 
 ## 复现
 
-从仓库根目录执行。使用支持 `registerHooks` 的 Node 24，已安装工作区依赖。线上实验需要本机配置 `deepseek-v4-flash-wasu`，仅使用合成业务数据。新批次更换标签，重复相同标签会复用已完成的样本。
+以下命令对应[第二轮代码](https://github.com/pinpawo/pinpawo-agent/tree/e82be6c34bc677f1e750f34390f14d88d2392d9d/tests/agent-evals/src/evidence-lane)，从该版本的仓库根目录执行。使用支持 `registerHooks` 的 Node 24，已安装工作区依赖。线上实验需要本机配置 `deepseek-v4-flash-wasu`，仅使用合成业务数据。新批次更换标签，重复相同标签会复用已完成的样本。
 
 ```sh
 cd tests/agent-evals

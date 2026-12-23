@@ -1,9 +1,12 @@
-// Only this isolated eval process uses the substitutions. Both arms load the
+// Only this isolated eval process uses the substitutions. All arms load the
 // same checkout, including imports from the Host. No source is written back.
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { readFileSync } from 'node:fs';
 
-export const lane = process.env.EVIDENCE_LANE === '1';
+const mode = process.env.EVIDENCE_LANE ?? '0';
+if (!/^[0-3]$/.test(mode)) throw new Error('Unknown evidence eval arm');
+const lane = mode !== '0';
+const collector = JSON.stringify(new URL('./collection.ts', import.meta.url).href);
 const adapter = JSON.stringify(new URL('./publication.ts', import.meta.url).href);
 const changes: Record<string, [string | RegExp, string][]> = {
   '/runtime/graph.ts': [
@@ -19,7 +22,12 @@ const changes: Record<string, [string | RegExp, string][]> = {
   '/subagent/createSubagent.ts': [
     ['...(continuation ? [continuation.visibleMessages] : []),', ''],
   ],
-  '/capabilityExecution/runner.ts': [
+  '/capabilityExecution/runner.ts': mode === '2' || mode === '3' ? [
+    ['export function createCapabilityExecutor', 'import { collection, collected } from ' + collector + ';\nexport function createCapabilityExecutor'],
+    ['const toolkitList = [...input.capability.toolkits];',
+      `const toolkitList = [...input.capability.toolkits, collection(scope, ${mode === '3'})];`],
+    ['      delivery,', '      delivery, publishedEvidence: delivery ? collected(result.state, scope) : [],'],
+  ] : [
     ['export function createCapabilityExecutor', 'import { publicationTool, published } from ' + adapter + ';\nexport function createCapabilityExecutor'],
     ['tools: usedResolvedToolkitExecution.tools,', 'tools: [...usedResolvedToolkitExecution.tools, publicationTool(scope)],'],
     ['      delivery,', '      delivery, publishedEvidence: delivery ? published(result.messages, scope) : [],'],

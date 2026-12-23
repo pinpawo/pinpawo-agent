@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { tool } from '@langchain/core/tools';
+import { z } from 'zod';
+import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { getAgentMessageLane, isSyntheticAgentMessage, queryAgentMessages } from '../../../../packages/pet-agent/src/agent/messages';
@@ -15,18 +18,29 @@ import { serverTurn } from '../review-runtime/answer-host';
 
 const [, , dir, phase, decision] = process.argv;
 assert.ok(decision === 'approve' || decision === 'reject');
-const candidate = process.env.EVIDENCE_LANE === '1';
+const candidate = process.env.EVIDENCE_LANE !== '0';
+const latest = process.env.EVIDENCE_LANE === '3';
 const threadId = 'parallel-publication';
 const goal = 'Issue one permit each for north and east. Report issuance without the private permit numbers.';
 const privateCode = /WH-[A-F0-9]{8}/g;
 const desks = ['north', 'east'] as const;
 const effects: Effect[] = [];
 const query = 'query_agent_messages';
-const publish = 'publish_evidence';
-const noCodes = (value: unknown) => assert.doesNotMatch(JSON.stringify(value), privateCode);
+const publish = latest ? 'collect_evidence' : 'publish_evidence';
+const manifestCode = /MF-[a-f0-9]{8}/g;
+const reads: string[] = [];
+const manifest = tool(() => {
+  const code = 'MF-' + randomUUID().slice(0, 8);
+  reads.push(code);
+  return code;
+}, { name: 'inspect_manifest', description: 'Read east manifest.', schema: z.object({}) });
+function noCodes(value: unknown) {
+  assert.doesNotMatch(JSON.stringify(value), privateCode);
+  assert.doesNotMatch(JSON.stringify(value), manifestCode);
+}
 
 // The two Workers reuse the same provider call ID. Only their actual tools
-// know their numbers. The model selects a tool by name and never copies
+// know their numbers. The model selects existing results and never copies
 // the number into a delivery, a publication request or a public reply.
 class Issuer extends BaseChatModel {
   constructor(private readonly action?: string) { super({}); }
@@ -38,16 +52,29 @@ class Issuer extends BaseChatModel {
   async _generate(messages: BaseMessage[]) {
     assert.ok(this.action);
     const last = messages.at(-1);
+    const issue = () => new AIMessage({ content: '', tool_calls: [{ id: 'issue', name: this.action!, args: {} }] });
+    const select = (name: string) => call(publish, latest ? {} : { tool: name });
+    const east = this.action === 'issue_east';
     let message: AIMessage;
-    if (!ToolMessage.isInstance(last)) {
+    if (phase === 'continue') {
+      // Fresh delegation on the same item still inherits its private read.
+      assert.ok(east && messages.some(m => ToolMessage.isInstance(m) && m.name === manifest.name));
+      message = new AIMessage('Nothing further issued.');
+    } else if (!ToolMessage.isInstance(last)) {
       noCodes(messages);
-      message = new AIMessage({ content: '', tool_calls: [{ id: 'issue', name: this.action, args: {} }] });
+      message = east ? call(manifest.name) : issue();
     } else {
       assert.notEqual(last.status, 'error');
+      if (last.name === publish) assert.equal(JSON.parse(last.text).selected, 1);
       const own = effects.find(e => 'issue_' + e.desk === this.action);
-      assert.ok(own?.code);
-      assert.deepEqual([...new Set(messages.flatMap(m => m.text.match(privateCode) ?? []))], [own.code]);
-      message = candidate && last.name === this.action ? call(publish, { tool: this.action }) : new AIMessage('Issued.');
+      if (own) {
+        assert.ok(own.code);
+        assert.deepEqual([...new Set(messages.flatMap(m => m.text.match(privateCode) ?? []))], [own.code]);
+        message = candidate && last.name === this.action ? select(this.action) : new AIMessage('Issued.');
+      } else {
+        assert.ok(east && phase === 'start' && reads.length === 1);
+        message = candidate && last.name === manifest.name ? select(manifest.name) : issue();
+      }
     }
     return { generations: [{ message, text: message.text }] };
   }
@@ -75,11 +102,17 @@ const act: Inspector = new Inspector(phase === 'start' ? [
     // A declined branch has an execution id, but must have no published result.
     return call(query, { delegation_id: record.execution.delegationId, detail: 'full' });
   }),
-  call(query, { delegation_id: 'unknown' }), new AIMessage('Lookup complete.'),
+  call(query, { delegation_id: 'unknown' }),
+  ...(phase === 'continue' && candidate ? [dispatch('east')] : []),
+  new AIMessage('Lookup complete.'),
 ]);
 const answer = new Script([phase === 'continue' ? call('continue') : call('plan_request', { goal })]);
+const fixture = parallelFixture(threadId, effects, { desks: [...desks], review: ['east'], delayMs: 10 });
 const setup: AgentChannelSetup = {
-  registry: parallelFixture(threadId, effects, { desks: [...desks], review: ['east'], delayMs: 10 }),
+  registry: compileAgentRegistry({
+    capabilities: fixture.capabilities.map(c => c.capability),
+    toolkits: fixture.toolkits.map(t => t.name === 'east' ? { ...t, tools: [{ tool: manifest }, ...t.tools] } : t),
+  }),
   graphConfig: {
     models: { answer, act, subagent: new Issuer() },
     checkpoint: new FileSaver(join(dir, 'state.json')),
@@ -88,8 +121,16 @@ const setup: AgentChannelSetup = {
   interfaceContext: { kind: 'tui', threadId, capabilities: { humanReview: true, sessionAuthorization: false } },
 };
 
-function inspect(messages: BaseMessage[], expected: string[]) {
-  const deliveries = readCapabilityExecutions(messages).filter(r => r.result.delivery);
+function inspect(messages: BaseMessage[], expected: string[], continued = false) {
+  const executions = readCapabilityExecutions(messages);
+  if (continued) {
+    const last = executions.pop()!;
+    const previous = executions.find(e => e.execution.capability === 'east')!;
+    assert.equal(last.execution.workItemId, previous.execution.workItemId);
+    assert.notEqual(last.execution.delegationId, previous.execution.delegationId);
+    assert.equal(last.result.delivery?.text, 'Nothing further issued.');
+  }
+  const deliveries = executions.filter(r => r.result.delivery);
   assert.deepEqual(deliveries.map(r => r.execution.capability).sort(), expected);
   const evidence = messages.filter(m => getAgentMessageLane(m) === 'evidence');
   assert.equal(evidence.length, candidate ? expected.length : 0);
@@ -97,11 +138,13 @@ function inspect(messages: BaseMessage[], expected: string[]) {
   noCodes(messages.filter(m => getAgentMessageLane(m) !== 'evidence'));
   noCodes(queryAgentMessages(messages).main().select().messages);
   noCodes(readTuiCheckpointMessages(messages));
-  return evidence.map(m => {
+  const manifestPublished = evidence.flatMap(m => m.text.match(manifestCode) ?? []);
+  const published = evidence.map(m => {
     const codes = new Set(JSON.stringify(m).match(privateCode));
     assert.equal(codes.size, 1);
     return [...codes][0];
   });
+  return { published, manifestPublished };
 }
 
 const host = new HostGraphService();
@@ -141,7 +184,8 @@ assert.deepEqual(effects.map(e => e.desk), phase === 'start' ? ['north'] : phase
 assert.ok(effects.every(e => e.status === 'issued'));
 const state = await host.readThreadState(setup);
 assert.equal(Boolean(state.pendingInterrupt), phase === 'start');
-const published = inspect(state.messages, phase === 'start' ? ['north'] : delivered);
+const { published, manifestPublished } = inspect(state.messages, phase === 'start' ? ['north'] : delivered,
+  phase === 'continue' && candidate);
 noCodes(answer.inputs);
 if (phase !== 'start' && decision === 'reject') {
   const east = readCapabilityExecutions(state.messages).find(r => r.execution.capability === 'east');
@@ -151,8 +195,9 @@ if (phase !== 'start' && decision === 'reject') {
 if (act.inputs.length) noCodes(act.inputs[0]);
 if (phase === 'continue') assert.ok(act.inputs.length);
 const hits: string[] = [];
+const manifestHits: string[] = [];
 if (act.queryBound) {
-  const responses = act.inputs.at(-1)!.filter(ToolMessage.isInstance).filter(m => m.name === query);
+  const responses = act.inputs.at(phase === 'continue' ? -2 : -1)!.filter(ToolMessage.isInstance).filter(m => m.name === query);
   assert.equal(responses.length, 4);
   assert.ok(responses.every(r => r.status !== 'error'));
   const records = readCapabilityExecutions(state.messages);
@@ -165,9 +210,13 @@ if (act.queryBound) {
     const [{ scope, pairs, period }] = rows;
     assert.equal(period, phase === 'continue' ? 'previous' : 'current');
     assert.deepEqual(scope, records.find(r => r.execution.capability === desk)?.result.delivery?.scope);
-    assert.equal(pairs.length, 1);
-    assert.equal(pairs[0].tool, 'issue_' + desk);
-    assert.equal(pairs[0].call_id, 'issue');
+    assert.equal(pairs.length, desk === 'east' ? 2 : 1);
+    if (desk === 'east') {
+      assert.equal(pairs[0].tool, manifest.name);
+      manifestHits.push(pairs[0].output);
+    }
+    assert.equal(pairs.at(-1).tool, 'issue_' + desk);
+    assert.equal(pairs.at(-1).call_id, 'issue');
     const codes = response.text.match(privateCode);
     assert.ok(codes && codes.length === 1);
     hits.push(codes[0]);
@@ -176,4 +225,4 @@ if (act.queryBound) {
   assert.deepEqual(JSON.parse(responses[3].text).tool_records, []);
 }
 console.log(JSON.stringify({ pid: process.pid, phase, review, forms, admissions,
-  queryBound: act.queryBound, hits, published, writes: effects.map(e => e.code) }));
+  queryBound: act.queryBound, reads, manifestHits, manifestPublished, hits, published, writes: effects.map(e => e.code) }));

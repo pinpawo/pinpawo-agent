@@ -56,31 +56,36 @@ class Replay extends BaseChatModel {
   }
 }
 
-export async function followDelivery(model: BaseChatModel, records: Recorded[], seed: string) {
+function defaultRegistry(seed: string) {
   const task = fixture('multi', seed);
   // Mirror pet-root's two public capabilities without changing its archived
   // input fingerprint. The model-facing catalog is included in the digest.
   const descriptions = ['查阅冷链随货附件，核对货单状态、封签及更正信息。', '办理冷链货单登记并提供登记回执。'];
   const names = ['manifest', 'registry'];
-  const registry = compileAgentRegistry({
+  return compileAgentRegistry({
     toolkits: task.tools.map((tool, i) => ({ name: names[i], description: descriptions[i], tools: [{ tool }] })),
     capabilities: names.map((name, i) => ({ name, description: descriptions[i], uses: [name],
       instructions: defineInstructionDocument({ content: descriptions[i] + '如实报告结果。' }) })),
   });
+}
+
+export async function followDelivery(model: BaseChatModel, records: Recorded[], seed: string,
+  registry = defaultRegistry(seed), inputBudgetTokens?: number) {
   const catalog = createCapabilityCatalog({ registry });
   const target = records.at(-2)!;
   const body = JSON.parse(target.content);
-  const projected = Object.hasOwn(body.delivery, 'evidence');
+  const projected = Object.hasOwn(body.delivery, 'evidence') || Object.hasOwn(body, 'worker_progress');
   const canonical = records.slice();
   if (projected) {
     delete body.delivery.evidence;
+    delete body.worker_progress;
     canonical[records.length - 2] = { ...target, content: JSON.stringify(body) };
   }
   const { runId, messages, runSupervisorState, disclosedCapabilityNames } = snapshot(canonical);
   const progress = records.at(-1)?.id;
   assert.ok(progress?.startsWith('supervisor-progress:'));
   const replay = new Replay(model, records, projected ? target : undefined);
-  const result = await createRunSupervisorProbe({ model: replay }).invoke({
+  const result = await createRunSupervisorProbe({ model: replay, inputBudgetTokens }).invoke({
     mode: 'boundary', runId, messages, state: runSupervisorState, catalog,
     inputId: progress!.slice('supervisor-progress:'.length),
     capabilityDisclosure: { registryDigest: catalog.registryDigest, disclosedCapabilityNames },

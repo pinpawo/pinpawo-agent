@@ -107,7 +107,7 @@ class BoundaryModel extends BaseChatModel {
 
 // Restore only the recorded public conversation and Supervisor work. The
 // private checkpoint of the original Worker is not part of a model trace.
-function snapshot(records: Recorded[]) {
+export function snapshot(records: Recorded[]) {
   const context = records.findIndex(m => m.id?.startsWith('supervisor-context:'));
   assert.ok(context > 0);
   const runId = records[context].id!.slice('supervisor-context:'.length);
@@ -147,14 +147,18 @@ function snapshot(records: Recorded[]) {
     disclosedCapabilityNames: records[context].content.includes('<none />') ? [] : ['general'] };
 }
 
-export async function runBoundary(sample: Sample, arm: Arm, model: BaseChatModel, worker = model, study: Study = 'boundary') {
-  const { task, required, targetPage, initialWrites } = sample;
-  const { disclosedCapabilityNames, ...state } = snapshot(sample.messages);
-  const registry = compileAgentRegistry({
+export function freightRegistry(task: Sample['task']) {
+  return compileAgentRegistry({
     toolkits: [{ name: 'freight', description: '冷链随货记录和登记', tools: task.tools.map(tool => ({ tool })) }],
     capabilities: [{ name: 'general', description: '核对冷链随货记录，办理登记并反馈明细。', uses: ['freight'],
       instructions: defineInstructionDocument({ content: '依据实际随货记录办理用户要求的业务，并如实报告结果。' }) }],
   });
+}
+
+export async function runBoundary(sample: Sample, arm: Arm, model: BaseChatModel, worker = model, study: Study = 'boundary') {
+  const { task, required, targetPage, initialWrites } = sample;
+  const { disclosedCapabilityNames, ...state } = snapshot(sample.messages);
+  const registry = freightRegistry(task);
   const { registryDigest } = createCapabilityCatalog({ registry });
   const original = digest(sample.messages);
   const act = new BoundaryModel(model, arm, original, new SystemMessage({ content: sample.messages[0].content }), study);

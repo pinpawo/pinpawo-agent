@@ -6,6 +6,8 @@ import test, { type TestContext } from 'node:test';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { Script, call, complete, dispatch } from '../queue-root-fixture';
 import { fixture } from './fixture';
+import { follow } from './handoff-supervisor';
+import { replaceDelivery } from './handoff-wording';
 import { prompts } from './recheck-prompts';
 import { arms, digest, runBoundary } from './supervisor-boundary';
 import { cut } from './supervisor-cut';
@@ -33,8 +35,26 @@ async function recorded(t: TestContext) {
     content[0].text = prompts.D;
     return sample;
   }
-  return { replay, rows };
+  return { replay, rows, current: () => cut(key, 'complete', dir) };
 }
+
+test('handoff replay observes the decision after queue edits without executing another Worker', async t => {
+  const { current } = await recorded(t);
+  const { task, messages } = await current();
+  const id = messages.find(m => m.name === 'delegate_capability')!.delegationId!;
+  const changed = replaceDelivery(messages, id, 'new delivery');
+  const initial = task.score('');
+  for (const next of [dispatch('general'), new AIMessage('answer')]) {
+    const add = call('update_plan', { add: [{ capability: 'general', objective: '补查缺页' }] });
+    const script = new Script([add, next]);
+    const result = await follow(script, changed, task);
+    assert.equal(script.inputs.length, 2);
+    assert.equal(result.plan.length, 2);
+    assert.equal(digest(script.inputs[0]), digest(changed));
+    assert.equal(result.selected.length, typeof next === 'function' ? 1 : 0);
+    assert.deepEqual(task.score(''), initial);
+  }
+});
 
 test('the same complete handoff can be answered with or without checklist edits', async t => {
   const { replay, rows } = await recorded(t);

@@ -120,7 +120,7 @@ export function snapshot(records: Recorded[]) {
     if (!i || i === context || i === records.length - 1) continue;
     if (row.source === 'entry') {
       const goal = row.content.split('<![CDATA[\n')[1].split('\n]]>')[0];
-      messages.push(createEntryGoal(runId, goal));
+      messages.push(createEntryGoal(i < context ? prior : runId, goal));
       continue;
     }
     const owner = i < context ? prior : runId;
@@ -134,7 +134,9 @@ export function snapshot(records: Recorded[]) {
       const args = request.tool_calls!.find(c => c.id === message.tool_call_id)!.args;
       const result = JSON.parse(row.content);
       const artifact = { kind: 'executed', result, execution: {
-        capability: 'general', workItemId: args.item, delegationId: row.delegationId,
+        capability: result.delivery?.scope.lane.slice('capability:'.length)
+          ?? plan.find(p => p.id === args.item)?.capability ?? 'general',
+        workItemId: args.item, delegationId: row.delegationId,
         task: result.delivery?.task ?? plan.find(p => p.id === args.item)?.objective, briefing: args.briefing ?? '',
       } };
       messages.push(new ToolMessage({ ...message, artifact }));
@@ -143,8 +145,9 @@ export function snapshot(records: Recorded[]) {
     messages.push(message);
   }
   const count = readCapabilityExecutions(messages).filter(e => e.metadata.runId === runId).length;
-  return { runId, messages, runIterationCount: count, runSupervisorState: { runId, idPrefix, plan },
-    disclosedCapabilityNames: records[context].content.includes('<none />') ? [] : ['general'] };
+  const disclosed = records[context].content.split('<capability_context ')[1] ?? '';
+  const disclosedCapabilityNames = Array.from(disclosed.matchAll(/<capability name="([^"]+)">/g), m => m[1]);
+  return { runId, messages, runIterationCount: count, runSupervisorState: { runId, idPrefix, plan }, disclosedCapabilityNames };
 }
 
 export function freightRegistry(task: Sample['task']) {

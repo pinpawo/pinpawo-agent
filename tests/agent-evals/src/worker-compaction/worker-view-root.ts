@@ -15,7 +15,7 @@ import { recheckFixture } from './recheck-fixture';
 import { runStage, settings, type RootBudget } from './stage';
 
 export async function runViewRoot(scenario: 'live' | 'roomy' | 'correction' | 'gap' | 'resume' | 'settled', seed: string,
-  model: BaseChatModel, entry?: BaseChatModel, budget?: RootBudget) {
+  model: BaseChatModel, entry?: BaseChatModel, budget?: RootBudget, continuationBudget = budget) {
   if (scenario === 'live' || scenario === 'roomy') {
     // Same cold start, tools and data. Only the available context changes.
     const limits = { ...settings, entry, budget, window: scenario === 'live' ? settings.window : 64_000 };
@@ -73,7 +73,7 @@ export async function runViewRoot(scenario: 'live' | 'roomy' | 'correction' | 'g
   // passes a real Entry model and leaves all routing decisions to the graph.
   const graph = createOrchestratorGraph({
     checkpoint, subagentContextWindowTokens: settings.window, subagentGenerationReserveTokens: settings.reserve,
-    ...budget,
+    ...continuationBudget,
     models: { answer: entry ?? new Script([call('continue')]), act: model, subagent: model },
   });
   const signal = AbortSignal.timeout(settings.timeout);

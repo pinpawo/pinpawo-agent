@@ -2,11 +2,17 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { createSupervisorWorkTools as nativeTools } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool';
-import type { loadDelivery } from './proof-cases';
+import { searchTools } from './proof-search';
+import type { arms, loadDelivery } from './proof-cases';
 import { compactRecords, executionRecords } from './proof-evidence';
 
 type Sample = ReturnType<typeof loadDelivery>;
-export const lookup = new AsyncLocalStorage<Sample | undefined>();
+type Arm = typeof arms[number];
+export const lookup = new AsyncLocalStorage<{ sample: Sample; arm: Arm } | undefined>();
+
+export function withSearch<T>(sample: Sample, arm: Arm, run: () => T) {
+  return lookup.run({ sample, arm }, run);
+}
 
 export function historyTool(sample: Sample) {
   return tool(({ delegation_id, detail }) => {
@@ -33,6 +39,9 @@ export function historyTool(sample: Sample) {
 // and decides whether to answer, inspect further, edit the queue or delegate.
 export function createSupervisorWorkTools(...args: Parameters<typeof nativeTools>) {
   const tools = nativeTools(...args);
-  const sample = lookup.getStore();
-  return sample ? { ...tools, queryAgentMessages: historyTool(sample) } : tools;
+  const study = lookup.getStore();
+  if (!study) return tools;
+  const extra = study.arm === 'A' ? { queryAgentMessages: historyTool(study.sample) }
+    : searchTools(study.sample, study.arm);
+  return { ...tools, ...extra };
 }

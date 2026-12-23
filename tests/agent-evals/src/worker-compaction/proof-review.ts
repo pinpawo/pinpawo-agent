@@ -19,7 +19,7 @@ type Sample = {
 
 const [, , tag, review] = process.argv;
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
-const evidenceStudy = tag.startsWith('evidence') || tag.startsWith('lookup');
+const evidenceStudy = tag.startsWith('evidence') || tag.startsWith('lookup') || tag.startsWith('search');
 const dir = join('.eval-results', 'proof-' + tag);
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const files = readdirSync(dir).filter(f => /^\d+-[a-z]+-\d+-[ABCD]\.json$/.test(f));

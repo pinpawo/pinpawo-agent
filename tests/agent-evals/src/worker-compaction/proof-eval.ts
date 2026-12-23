@@ -4,7 +4,8 @@ import { join } from 'node:path';
 
 process.env.LANGSMITH_TRACING = process.env.LANGCHAIN_TRACING_V2 = 'false';
 const [, , tag, repeats = '3', study = 'wording'] = process.argv;
-if (study === 'lookup') await import('./proof-lookup-hooks');
+const searching = study === 'search';
+if (searching || study === 'lookup') await import('./proof-lookup-hooks');
 const { arms, cuts, loadDelivery } = await import('./proof-cases');
 const { lookupViews, withEvidence } = await import('./proof-evidence');
 const { followDelivery } = await import('./proof-supervisor');
@@ -19,13 +20,18 @@ const { model, metadata } = createDecisionEvalModel({ profileId: 'deepseek-v4-fl
 assert.equal(metadata.model, 'deepseek-v4.1-flash');
 const dir = join('.eval-results', 'proof-' + tag);
 mkdirSync(dir, { recursive: true, mode: 0o700 });
-assert.ok(study === 'wording' || study === 'evidence' || study === 'lookup');
+assert.ok(study === 'wording' || study === 'evidence' || study === 'lookup' || searching);
 assert.equal(tag.startsWith('lookup'), study === 'lookup');
-const history = study === 'lookup' ? await import('./proof-lookup') : undefined;
+assert.equal(tag.startsWith('search'), searching);
+if (searching) {
+  const { execFileSync } = await import('node:child_process');
+  execFileSync('rg', ['--version']);
+}
+const history = searching || study === 'lookup' ? await import('./proof-lookup') : undefined;
 assert.equal(tag.startsWith('evidence'), study === 'evidence');
 const samples = cuts.map(cut => {
   const sample = loadDelivery(cut);
-  if (history) return lookupViews(sample);
+  if (study === 'lookup') return lookupViews(sample);
   return study === 'evidence' ? withEvidence(sample, dir) : sample;
 });
 const queue = Array.from({ length: +repeats }, (_, i) => samples.flatMap((cut, index) =>
@@ -34,25 +40,29 @@ const queue = Array.from({ length: +repeats }, (_, i) => samples.flatMap((cut, i
     return { cut, arm, i, key: [index, cut.kind, i, arm].join('-') };
   }))).flat();
 
-const schemas = new Map<boolean, string>();
+const schemas = new Map<boolean | string, string>();
+const searchTools = { A: ['query_agent_messages'], B: ['query_agent_messages'],
+  C: ['read_execution', 'search_execution'], D: ['search_execution'] };
 async function run({ key, cut, arm, i }: typeof queue[number]) {
   const { source, profile, kind, seq } = cut;
   const file = join(dir, key + '.json');
   assert.equal(metadata.fingerprint, profile);
-  const records = cut.variant(arm);
+  const records = cut.variant(searching ? 'A' : arm);
   const input = digest(records);
   const identity = { key, kind, source, seq, profile, arm, i, input, original: digest(cut.variant('A')) };
   const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
   if (saved) for (const [field, value] of Object.entries(identity)) assert.equal(saved[field], value);
-  const enabled = !!history && (arm === 'B' || arm === 'D');
+  const enabled = searching || (study === 'lookup' && (arm === 'B' || arm === 'D'));
   const runDecision = () => followDelivery(model, records, cut.seed);
   const { trace, result } = saved ? { trace: saved.trace, result: saved } :
-    await traceSample(dir, key, () => history
-      ? history.lookup.run(enabled ? cut : undefined, runDecision) : runDecision());
+    await traceSample(dir, key, () => history && enabled
+      ? history.withSearch(cut, searching ? arm : 'A', runDecision) : runDecision());
   assert.ok(trace && result.tools);
   if (history) assert.equal(result.historyAvailable, enabled, 'Missing or unexpected history tool');
-  if (!schemas.has(enabled)) schemas.set(enabled, result.tools);
-  assert.equal(result.tools, schemas.get(enabled));
+  if (searching) assert.deepEqual(result.historyTools, searchTools[arm]);
+  const schema = searching ? arm : enabled;
+  if (!schemas.has(schema)) schemas.set(schema, result.tools);
+  assert.equal(result.tools, schemas.get(schema));
   const log = events(dir, trace);
   const calls = log.filter(e => e.event === 'model.start');
   assert.ok(calls[0]?.messages && digest(calls[0].messages) === input);

@@ -1,6 +1,7 @@
 import './identity-hooks';
 import './proof-lookup-hooks';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +15,8 @@ const { traceSample } = await import('./trace');
 const { events } = await import('./worker-crossing');
 const { arms, loadDelivery } = await import('./proof-cases');
 const { compactReturn, executionRecords, withEvidence, lookupViews } = await import('./proof-evidence');
-const { lookup } = await import('./proof-lookup');
+const { lookup, withSearch } = await import('./proof-lookup');
+const { searchRecords } = await import('./proof-search');
 const { followDelivery } = await import('./proof-supervisor');
 const { replaceDelivery } = await import('./handoff-wording');
 const { digest } = await import('./supervisor-boundary');
@@ -88,7 +90,7 @@ test('replay the exact Host decision, keeping historical receipts distinct from 
     assert.equal(latest, cut.id);
     await Promise.all(arms.map(arm => {
       const enabled = arm === 'B' || arm === 'D';
-      return lookup.run(enabled ? study : undefined, async () => {
+      return lookup.run(enabled ? { sample: study, arm: 'A' } : undefined, async () => {
         const query = (args = {}) => call('query_agent_messages', args);
         const script = new Script([...(enabled ? [
           query(), query({ delegation_id: previous, detail: 'full' }),
@@ -107,6 +109,63 @@ test('replay the exact Host decision, keeping historical receipts distinct from 
     }));
     assert.equal(lookup.getStore(), undefined);
     assert.deepEqual(executionRecords(cut), pairs);
+  });
+
+  const rg = spawnSync('rg', ['--version']);
+  const skip = (rg.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT' && 'requires ripgrep';
+  await t.test('concurrent Supervisor search arms keep identical inputs and isolate full reads', { skip }, async () => {
+    const query = 'query_agent_messages', search = 'search_execution', read = 'read_execution';
+    const tools = { A: [query], B: [query], C: [read, search], D: [search] };
+    const original = cut.variant('A');
+    const [a, b, c, d] = await Promise.all(arms.map(arm => withSearch(cut, arm, async () => {
+      const steps = {
+        A: [call(query, { detail: 'full' })],
+        B: [call(query, { pattern: receipts[0], detail: 'full' })],
+        C: [call(search, { pattern: receipts[0] }), () => {
+          const reply = JSON.parse(script.inputs.at(-1)!.find(m => m.name === search)!.text);
+          return call(read, { call_id: reply.matches[0].call_id });
+        }, call(read, { call_id: 'outside-the-view' })],
+        D: [call(search, { pattern: receipts[0] })],
+      };
+      const script: InstanceType<typeof Script> = new Script([...steps[arm], new AIMessage('OK')]);
+      const decision = await followDelivery(script, original, seed);
+      assert.deepEqual(decision.historyTools, tools[arm]);
+      assert.equal(digest(script.inputs[0]), digest(original));
+      return script.inputs.at(-1)!.filter(m => m.name && tools[arm].includes(m.name)).map(m => JSON.parse(m.text));
+    })));
+    const first = pairs[0].pairs[0];
+    assert.deepEqual(a[0].tool_records, pairs);
+    assert.equal(b[0].total, 1);
+    assert.deepEqual(b[0].matches[0].result, first.result);
+    assert.deepEqual(c[0], d[0]);
+    assert.equal(c[0].matches[0].call_id, first.call.id);
+    assert.ok(!('result' in c[0].matches[0]));
+    assert.deepEqual(c[1].record, { period: pairs[0].period, ...first });
+    assert.equal(c[2].record, null);
+  });
+
+  await t.test('match calls once across arguments and result lines, with scoped context', { skip }, () => {
+    const [other] = cut.variant('A').filter(m => m.name === 'delegate_capability');
+    const limited = searchRecords(cut, { pattern: 'AWB-|REC-', limit: 1 });
+    assert.ok(limited.matches);
+    assert.equal(limited.total, 3);
+    assert.equal(limited.matches.length, 1);
+    const byArgs = searchRecords(cut, { pattern: task.active[2].shipment, literal: true, delegation_id: cut.id });
+    assert.ok(byArgs.matches);
+    assert.deepEqual(byArgs.matches.map(m => m.call_id), [pairs[1].pairs[0].call.id]);
+    for (const filter of [{ delegation_id: other.delegationId }, { tool: 'read_manifest' }]) {
+      const excluded = searchRecords(cut, { ...filter, pattern: 'REC-' });
+      assert.ok('matches' in excluded && excluded.total === 0);
+    }
+    assert.ok('error' in searchRecords(cut, { pattern: '[' }));
+    const fixture = { ...cut, ...structuredClone({ visible: cut.visible, actions: cut.actions }) };
+    const result = fixture.visible.find(m => m.name === 'register_shipment')!;
+    const event = fixture.actions.find(e => e.output?.tool_call_id === result.tool_call_id)!;
+    result.content = event.output!.content = 'before\nleft\n[\n[\nright\nafter';
+    const hits = searchRecords(fixture, { pattern: '[', literal: true, context: 1 });
+    assert.ok(hits.total === 1 && 'lines' in hits.matches[0]);
+    assert.deepEqual(hits.matches[0].lines.map(l => [l.line, l.text]),
+      [[2, 'left'], [3, '['], [4, '['], [5, 'right']]);
   });
 
   const invalid = new AIMessage({ content: '', invalid_tool_calls: [{ name: 'update_plan', args: '{' }] });

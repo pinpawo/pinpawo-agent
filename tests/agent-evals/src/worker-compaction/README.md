@@ -2,6 +2,8 @@
 
 先读 [23 轮阶段总结](./FINDINGS.md)，了解先交付、同单续派时再按需压缩的依据及反例。[#1183](https://github.com/pinpawo/pinpawo-agent/issues/1183) 第二阶段的[生产对照](./PRIVATE-HISTORY.md)覆盖原始历史复用、按需摘要和一次工具调用直接超限。
 
+[Supervisor 判断 Worker 交付的六轮研究总结](./IDENTITY-FINDINGS.md)汇总了身份、交付措辞和执行记录的对照结果，以及固定节点回放的局限。
+
 ## 实验索引
 
 下列结论按实验当时的条件记录。组别字母仅在各轮内部有效。

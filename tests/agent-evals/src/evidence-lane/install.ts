@@ -5,7 +5,10 @@ import { readFileSync } from 'node:fs';
 
 const mode = process.env.EVIDENCE_LANE ?? '0';
 if (!/^[0-3]$/.test(mode)) throw new Error('Unknown evidence eval arm');
-const lane = mode !== '0';
+const noteArm = process.env.NOTE_LANE;
+if (noteArm !== undefined && !/^[A-D]$/.test(noteArm)) throw new Error('Unknown progress eval arm');
+const lane = noteArm ? noteArm !== 'A' : mode !== '0';
+const notes = JSON.stringify(new URL('./notes.ts', import.meta.url).href);
 const collector = JSON.stringify(new URL('./collection.ts', import.meta.url).href);
 const adapter = JSON.stringify(new URL('./publication.ts', import.meta.url).href);
 const changes: Record<string, [string | RegExp, string][]> = {
@@ -22,7 +25,10 @@ const changes: Record<string, [string | RegExp, string][]> = {
   '/subagent/createSubagent.ts': [
     ['...(continuation ? [continuation.visibleMessages] : []),', ''],
   ],
-  '/capabilityExecution/runner.ts': mode === '2' || mode === '3' ? [
+  '/capabilityExecution/runner.ts': noteArm ? [
+    ['export function createCapabilityExecutor', 'import { publishNotes } from ' + notes + ';\nexport function createCapabilityExecutor'],
+    ['      delivery,', `      delivery, publishedProgress: delivery ? publishNotes(result.messages, scope, ${'BCD'.indexOf(noteArm)}) : [],`],
+  ] : mode === '2' || mode === '3' ? [
     ['export function createCapabilityExecutor', 'import { collection, collected } from ' + collector + ';\nexport function createCapabilityExecutor'],
     ['const toolkitList = [...input.capability.toolkits];',
       `const toolkitList = [...input.capability.toolkits, collection(scope, ${mode === '3'})];`],

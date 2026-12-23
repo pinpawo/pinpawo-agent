@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
+import type { WorkerProgress } from '../evidence-lane/publication';
 import { events } from '../worker-compaction/worker-crossing';
 import { suites } from './suite';
 
@@ -22,6 +23,20 @@ assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 const dir = join('.eval-results', 'progress-' + tag);
 const labels: Record<string, unknown> = judgments ? JSON.parse(readFileSync(judgments, 'utf8')) : {};
 
+// Independently reconstruct the preceding calls from the input actually seen
+// by the Worker, before its current response or any results from this batch.
+function prior(start: Event, id: string, depth: number) {
+  const history = start.messages!.filter(m => m.delegationId === id);
+  if (!depth) return [];
+  return history.flatMap((m, index) => {
+    if (m.type !== 'tool') return [];
+    const call = history.slice(0, index).reverse().find(a => a.type === 'ai')
+      ?.tool_calls?.find(c => c.id === m.tool_call_id);
+    assert.ok(call && call.id && call.name === m.name);
+    return [{ tool: call.name, args: call.args, call_id: call.id, output: m.content, status: m.status }];
+  }).slice(-depth);
+}
+
 function review(file: string) {
   const { spec, result, trace, ms } = JSON.parse(readFileSync(join(dir, file), 'utf8'));
   const task = tasks.find(t => t.id === spec.task)!;
@@ -38,6 +53,11 @@ function review(file: string) {
   const batches = new Map<string, { remarks: number; business: boolean }[]>();
   const timeline: object[] = [];
   const visible = new Map<string, string[]>();
+  const lane = spec.noteLane;
+  const expected = new Map<string, WorkerProgress[]>();
+  const published = new Map<string, WorkerProgress[]>((result.published ?? []).map(
+    (row: { scope: { delegationId: string }; worker_progress: WorkerProgress[] }) =>
+      [row.scope.delegationId, row.worker_progress]));
   const candidates = new Map<string, string[]>();
   let input = 0, total = 0, missing = 0, turns = 0, natural = 0, notes = 0, queries = 0, full = 0;
   for (const start of starts) {
@@ -49,10 +69,30 @@ function review(file: string) {
     } else missing++;
     const supervisor = start.messages?.some(m => m.id?.startsWith('supervisor-context:'));
     for (const m of start.messages ?? []) {
-      if (m.name !== 'delegate_capability' || m.type !== 'tool' || !m.delegationId) continue;
+      if (lane) {
+        assert.notEqual(m.source, 'worker_publication');
+        if (lane !== 'A' && m.type === 'tool' && m.name === 'query_agent_messages'
+          && m.content.includes('"worker_progress"')) {
+          assert.ok(supervisor);
+          for (const { scope, worker_progress } of JSON.parse(m.content).tool_records) {
+            const source = published.get(scope.delegationId);
+            assert.ok(source);
+            assert.equal(worker_progress.length, source.length);
+            for (const [i, note] of source.entries()) {
+              const observed: WorkerProgress = worker_progress[i];
+              assert.equal(observed.text, note.text);
+              assert.deepEqual(observed.pairs.map(p => p.tool), note.pairs.map(p => p.tool));
+            }
+            visible.set(scope.delegationId, source.map(n => n.text.trim()));
+          }
+        }
+      }
+      // Workers can also try an unavailable delegate_capability and get
+      // a plain-text tool error. Only successful deliveries carry JSON.
+      if (m.name !== 'delegate_capability' || m.type !== 'tool' || !m.delegationId || m.status === 'error') continue;
       const progress = JSON.parse(m.content).worker_progress;
       if (!progress) continue;
-      assert.ok(supervisor && m.delegationId && spec.arm !== 'A');
+      assert.ok(!lane && supervisor && m.delegationId && spec.arm !== 'A');
       assert.equal(progress.source, 'worker_self_report');
       visible.set(m.delegationId, progress.notes);
     }
@@ -72,7 +112,11 @@ function review(file: string) {
         const tool = log.find(e => e.event === 'tool.start' && e.toolCallId === c.id && e.seq > start.seq);
         return { call: c, output: tool && ends.get(tool.id)?.output };
       });
-      const remarks = spec.arm === 'D' ? actions.flatMap(({ call, output }) =>
+      if (lane && lane !== 'A' && id && text && result.executions[branch]?.delivery) {
+        const note = { text: response.content, pairs: prior(start, id, 'BCD'.indexOf(lane)) };
+        expected.set(id, [...(expected.get(id) ?? []), note]);
+      }
+      const remarks = !lane && spec.arm === 'D' ? actions.flatMap(({ call, output }) =>
         call.name === 'record_progress' && output?.status === 'success' ? [call.args.text.trim()] : [])
         : text ? [text] : [];
       notes += remarks.length;
@@ -104,6 +148,10 @@ function review(file: string) {
       }
     }
   }
+  if (lane) {
+    assert.equal(published.size, result.published.length);
+    assert.deepEqual(published, expected);
+  }
   for (const [id, projected] of visible) assert.deepEqual(projected, candidates.get(id));
   // A note in a batch cannot have seen that same batch's tool results yet.
   // Count ordinary actions per delegation, excluding the recording tool.
@@ -130,12 +178,18 @@ function review(file: string) {
   }
   return { id, card, spec, stats: {
     turns, natural, notes, shown, opening, middle, closing, queries, full,
+    ...(lane && {
+      published: [...published.values()].flat().length,
+      pairs: [...published.values()].flat().reduce((n, p) => n + p.pairs.length, 0),
+      shownWithPairs: [...visible.keys()].flatMap(id => published.get(id)!).filter(p => p.pairs.length).length,
+    }),
     delegations: result.executions.length, input, total, missing, ms, ...label,
   } };
 }
 
 const rows = readdirSync(dir).filter(f => /-\d+-[ABCD]\.json$/.test(f)).map(review);
 assert.ok(rows.length && new Set(rows.map(r => r.id)).size === rows.length);
+assert.equal(new Set(rows.map(r => !!r.spec.noteLane)).size, 1);
 const cards = Object.fromEntries(rows.sort((a, b) => a.id.localeCompare(b.id)).map(r => [r.id, r.card]));
 writeFileSync(join(dir, 'cards.json'), JSON.stringify(cards), { mode: 0o600 });
 if (judgments) {

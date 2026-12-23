@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { HumanMessage } from '@langchain/core/messages';
+import { HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
+import { getAgentMessageLane } from '../../../../packages/pet-agent/src/agent/messages';
 import { ORCHESTRATOR_RECURSION_LIMIT } from '../../../../packages/pet-agent/src/agent/orchestrator/controlPrimitives';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
@@ -23,8 +24,12 @@ const [, , tag, repeats = '1', suite = 'all'] = process.argv;
 assert.ok(suite === 'all' || suite === 'basic' || suite === 'extended');
 const tasks = suites[suite];
 const arm = process.env.PROGRESS_ARM;
+const noteLane = process.env.NOTE_LANE;
 const parallel = Number(process.env.EVAL_CONCURRENCY ?? 1);
-assert.ok(arm && /^[ABCD]$/.test(arm) && process.execArgv.some(a => a.endsWith('/install.ts')));
+assert.ok(arm && /^[ABCD]$/.test(arm));
+const loader = noteLane ? 'evidence-lane' : 'worker-progress';
+if (noteLane) assert.equal(arm, noteLane);
+assert.ok(process.execArgv.some(name => name.endsWith('/' + loader + '/install.ts')));
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 assert.ok(Number.isSafeInteger(+repeats) && +repeats > 0 && Number.isSafeInteger(parallel) && parallel > 0);
 const { model, metadata, output } = subject();
@@ -39,7 +44,9 @@ const budget = {
 };
 const context = await petHostContext();
 const hash = createHash('sha256').update(JSON.stringify(context));
-for (const file of ['live', 'install', 'subject', 'progress', 'suite', 'code', 'research', 'development', 'investigation']) {
+const adapter = noteLane ? ['../evidence-lane/install', '../evidence-lane/notes', '../evidence-lane/publication']
+  : ['install', 'progress'];
+for (const file of ['live', ...adapter, 'subject', 'suite', 'code', 'research', 'development', 'investigation']) {
   hash.update(readFileSync(new URL('./' + file + '.ts', import.meta.url)));
 }
 const inputs = hash.digest('hex');
@@ -62,7 +69,10 @@ async function run(task: Scenario) {
   const executions = readCapabilityExecutions(history.messages).map(({ execution, result }) => ({
     ...execution, status: result.status, delivery: result.delivery?.text,
   }));
-  return { executions, finalText: state?.messages.at(-1)?.text ?? '', interrupted: !state, outcome: outcome?.() };
+  const published = noteLane && (history.messages as BaseMessage[]).filter(m => getAgentMessageLane(m) === 'evidence')
+    .map(m => JSON.parse(m.text));
+  return { ...(noteLane && { published }), executions, finalText: state?.messages.at(-1)?.text ?? '',
+    interrupted: !state, outcome: outcome?.() };
 }
 
 const queue = Array.from({ length: +repeats }, (_, i) =>
@@ -73,7 +83,8 @@ await Promise.all(Array.from({ length: parallel }, async () => {
     const { task, key, i } = queue.shift()!;
     try {
       const file = join(dir, key + '.json');
-      const spec: Record<string, unknown> = { key, arm, i, task: task.id, inputs, model: metadata.model, profile: metadata.fingerprint, output, budget };
+      const spec: Record<string, unknown> = { key, arm, ...(noteLane && { noteLane }), i, task: task.id,
+        inputs, model: metadata.model, profile: metadata.fingerprint, output, budget };
       if (!existsSync(file)) {
         const start = Date.now();
         const { result, trace } = await traceSample(dir, key, () => run(task));

@@ -18,6 +18,10 @@ const publish = 'publish_evidence';
 
 export function receipts(messages: BaseMessage[], scope: DelegationMessageScope) {
   const rows = toolProtocolSafeMessages(queryAgentMessages(messages).delegation(scope).select().messages);
+  return batchReceipts(rows);
+}
+
+export function batchReceipts(rows: BaseMessage[]) {
   return rows.flatMap((message, i) => {
     if (!AIMessage.isInstance(message)) return [];
     const results = new Map<string, ToolMessage>();
@@ -72,19 +76,21 @@ export function published(messages: BaseMessage[], scope: DelegationMessageScope
 }
 
 type Origin = { workItemId: string; capability: string; task: string };
-type RecordBody = { scope: DelegationMessageScope; pairs: ReturnType<typeof published> };
+type Pairs = ReturnType<typeof published>;
+export type WorkerProgress = { text: string; pairs: Pairs };
+type RecordBody = { scope: DelegationMessageScope; pairs?: Pairs; worker_progress?: WorkerProgress[] };
 
 export function boundary(workdir: string | undefined, generation: string) {
   return createHash('sha256').update(JSON.stringify([workdir ?? null, generation])).digest('hex');
 }
 
 export function evidenceMessages(execution: { delivery: { scope: DelegationMessageScope } | null;
-  publishedEvidence: RecordBody['pairs'] }, input: Origin, owner: string) {
-  const { delivery, publishedEvidence: pairs } = execution;
-  if (!delivery || !pairs.length) return [];
+  publishedEvidence?: Pairs; publishedProgress?: WorkerProgress[] }, input: Origin, owner: string) {
+  const { delivery, publishedEvidence: pairs, publishedProgress: worker_progress } = execution;
+  if (!delivery || !(pairs?.length || worker_progress?.length)) return [];
   const { scope } = delivery;
   return [setAgentMessageMetadata(new HumanMessage({
-    id: 'evidence:' + scope.delegationId, content: JSON.stringify({ scope, pairs }),
+    id: 'evidence:' + scope.delegationId, content: JSON.stringify({ scope, pairs, worker_progress }),
   }), {
     lane: 'evidence', synthetic: true, source: 'worker_publication', owner,
     workItemId: input.workItemId, capability: input.capability, task: input.task,
@@ -110,13 +116,16 @@ export function history(input: RunSupervisorInput & { owner: string }, queue: Wo
     .map(({ execution }) => [execution.workItemId, execution.delegationId]));
   // A plan edit can change visibility while this Supervisor invocation is active.
   return (id?: string, full = false) => visible.select().messages.flatMap(m => {
-    const { scope, pairs } = JSON.parse(m.text) as RecordBody;
+    const { scope, pairs, worker_progress } = JSON.parse(m.text) as RecordBody;
     if (id && scope.delegationId !== id) return [];
     const current = scope.runId === input.runId && latest.get(String(getAgentMessageMetadata(m).workItemId)) === scope.delegationId;
+    const render = (rows: Pairs) => full ? rows : rows.map(({ call_id, output, ...pair }) => ({
+      ...pair, output: output.length > 1024 ? output.slice(0, 512) + '\n[…truncated…]\n' + output.slice(-512) : output,
+    }));
     return [{ scope, period: current ? 'current' : 'previous',
-      pairs: full ? pairs : pairs.map(({ call_id, output, ...pair }) => ({
-        ...pair, output: output.length > 1024 ? output.slice(0, 512) + '\n[…truncated…]\n' + output.slice(-512) : output,
-      })) }];
+      pairs: pairs && render(pairs),
+      worker_progress: worker_progress?.map(note => ({ text: note.text, pairs: render(note.pairs) })),
+    }];
   });
 }
 

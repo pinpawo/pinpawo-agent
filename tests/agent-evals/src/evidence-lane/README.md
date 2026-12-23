@@ -1,5 +1,7 @@
 # 交付时发布执行凭据
 
+[交付时发布阶段性记录](./NOTES.md)比较纯文字、附带前一次或两次调用的效果，分析跨委派和压缩后对旧记录的误信。
+
 [第三轮对照](./COLLECTION.md)继续验证调用时立即把执行结果保存到 Worker 私有 State，交付时直接取出。下文保留第二轮的独立样本和当时的实现。
 
 [PR #1189](https://github.com/pinpawo/pinpawo-agent/pull/1189) 的第二轮实验，基于 `3c8462e2` 的生产代码。组名只适用于本轮。[上一轮](../worker-compaction/PUBLICATION.md)有单独的模型选择请求。本轮在 Worker 的正常工具集中提供发布工具，选择发生在工作过程中，交付时才写入 Root。

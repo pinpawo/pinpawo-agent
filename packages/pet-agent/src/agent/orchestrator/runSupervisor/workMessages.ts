@@ -1,6 +1,7 @@
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { setAgentMessageMetadata } from '../../messages';
 import { identity } from './controlContext';
+import { QUERY_AGENT_MESSAGES } from './tools/queryAgentMessages';
 import { capabilityDetailsWorkRecord } from './tools/detailsTool';
 
 /**
@@ -17,8 +18,13 @@ export function supervisorWorkMessages(
   dispatching = false,
 ) {
   return messages.map((message, index) => {
-    const copy = AIMessage.isInstance(message) ? new AIMessage({ ...message })
+    let copy = AIMessage.isInstance(message) ? new AIMessage({ ...message })
       : ToolMessage.isInstance(message) ? capabilityDetailsWorkRecord(new ToolMessage({ ...message })) : message;
+    // Execution history belongs to the Worker. Retain a paired receipt only.
+    if (ToolMessage.isInstance(copy) && copy.name === QUERY_AGENT_MESSAGES && copy.status !== 'error') {
+      copy = new ToolMessage({ name: copy.name, tool_call_id: copy.tool_call_id, status: copy.status,
+        content: 'This history query was local to the previous decision.' });
+    }
     const dispatch = dispatching && index === messages.length - 1
       && AIMessage.isInstance(copy) && Boolean(copy.tool_calls?.length);
     copy.id = identity('supervisor-message', runId, message.id ?? (ToolMessage.isInstance(message) ? message.tool_call_id : String(index)));

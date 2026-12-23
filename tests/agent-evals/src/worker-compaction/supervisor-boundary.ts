@@ -83,7 +83,8 @@ class BoundaryModel extends BaseChatModel {
   async _generate(): Promise<never> { throw new Error('Expected native tool binding'); }
   bindTools(...args: Parameters<NonNullable<BaseChatModel['bindTools']>>) {
     const current = this.study === 'role' && (this.arm === 'C' || this.arm === 'D');
-    args[0] = args[0].map(tool => {
+    // This replay predates execution lookup. Keep the recorded tool set in all arms.
+    args[0] = args[0].filter(tool => !isStructuredTool(tool) || tool.name !== 'query_agent_messages').map(tool => {
       assert.ok(isStructuredTool(tool) && Object.hasOwn(previous, tool.name));
       return current ? tool : Object.create(tool, { description: { value: previous[tool.name], enumerable: true } });
     });

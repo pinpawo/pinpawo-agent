@@ -60,6 +60,9 @@ export function createRunSupervisorAgent(params: {
       const workTools = createSupervisorWorkTools(input, queue, agentMessages.length);
       const agent = createAgent({
         name: 'runSupervisor',
+        // Root persists the decision. Do not checkpoint a transient tool loop
+        // that can see private execution records.
+        ...(workTools.queryAgentMessages && { checkpointer: false }),
         model: params.model,
         tools: [
           createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames }),

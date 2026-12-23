@@ -1,0 +1,36 @@
+import './query-root-hooks';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { AIMessage } from '@langchain/core/messages';
+import type { Trial } from './query-root-tools';
+
+const { trial } = await import('./query-root-tools');
+const { petCase, runPetRoot } = await import('./pet-root');
+const { petHostContext } = await import('./pet-host');
+const { call, dispatch, Script } = await import('../queue-root-fixture');
+
+test('the Root comparison isolates optional lookup without replacing the real Host or Worker', async () => {
+  const context = await petHostContext();
+  const limits = { contextWindowTokens: 1_000_000, generationReserveTokens: 384_000,
+    subagentContextWindowTokens: 1_000_000, subagentGenerationReserveTokens: 384_000 };
+  const seed = 'root-query';
+  const { task } = petCase('gap', seed);
+  const [proof] = task.reviseEvidence('gap').required;
+  const rows = await Promise.all((['A', 'B'] as const).map(async arm => {
+    const state: Trial = { arm, bindings: [] };
+    const model = new Script([call('continue'), dispatch('manifest'), call('read_manifest', { cursor: task.cursors[5] }),
+      new AIMessage(proof), ...(arm === 'B' ? [call('query_agent_messages', { detail: 'full' })] : []),
+      new AIMessage('OK')]);
+    const result = await trial.run(state, () => runPetRoot('gap', seed, model, context, limits, limits));
+    assert.equal(result.finalText, 'OK');
+    const record = model.inputs.at(-1)?.find(m => m.name === 'query_agent_messages');
+    assert.equal(!!record, arm === 'B');
+    if (record) assert.ok(JSON.parse(record.text).tool_records.some((group: { period: string; pairs: { output: string }[] }) =>
+      group.period === 'current' && group.pairs.some(p => p.output.includes(proof))));
+    assert.ok(state.bindings.length >= 2);
+    assert.equal(state.bindings[0].history, false);
+    assert.equal(state.bindings.at(-1)?.history, arm === 'B');
+    return state.bindings.map(b => b.schema);
+  }));
+  assert.deepEqual(rows[0], rows[1]);
+});

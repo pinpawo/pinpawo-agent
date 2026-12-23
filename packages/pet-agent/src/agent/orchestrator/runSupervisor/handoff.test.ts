@@ -605,6 +605,54 @@ test('committed result survives restart without repeating Capability execution',
   assert.equal(supervisor.inputs.length, 2);
 });
 
+test('Supervisor queries only the returned Worker view across invoke, stream and a change of item', async () => {
+  const checkpoint = new MemorySaver();
+  const inspection = privateInspection();
+  const options = { configurable: { thread_id: 'query-worker-history', registry: inspection.registry } };
+  const entry = new ScriptedModel([call('plan_request', { goal: task.objective }, 'start'), call('continue', {}, 'continue')]);
+  const worker = new ScriptedModel([inspection.call, new AIMessage('Inspected.'),
+    new AIMessage('Verified.'), new AIMessage('Other task done.')]);
+  const supervisor = new ScriptedModel([
+    call('update_plan', { add: [task, { ...task, objective: 'Check the changelog.' }] }, 'plan'),
+    call('delegate_capability', { item: 0 }, 'inspect'),
+    call('query_agent_messages', { detail: 'full' }, 'query-current'),
+    new AIMessage('Waiting for input.'),
+    call('delegate_capability', { item: 0 }, 'verify'),
+    call('query_agent_messages', {}, 'query-inherited'),
+    call('delegate_capability', { item: 1 }, 'other'),
+    call('query_agent_messages', {}, 'query-other'),
+    new AIMessage('Done.'),
+  ]);
+  const graph = createOrchestratorGraph({ checkpoint, models: { answer: entry, act: supervisor, subagent: worker } });
+  const first = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
+  const stream = await graph.stream(buildOrchestratorRunInput([new HumanMessage('Continue.')]), {
+    ...options, streamMode: 'values',
+  });
+  for await (const state of stream) assertInspectionHistory(state.messages, inspection, false);
+
+  const query = (id: string) => {
+    const result = supervisor.modelTurns.flat().find(m => ToolMessage.isInstance(m) && m.tool_call_id === id);
+    assert.ok(result && ToolMessage.isInstance(result) && result.status !== 'error', id);
+    return JSON.parse(result.text).tool_records;
+  };
+  const scope = readDelegationDeliveries(first.messages)[0].scope;
+  const pair = { tool: 'inspect_patch', args: { file: 'parser.ts' }, output: inspection.marker };
+  assert.deepEqual(query('query-current'), [{ scope, period: 'current', pairs: [{ ...pair, call_id: 'inspect-hunk' }] }]);
+  assert.deepEqual(query('query-inherited'), [{ scope, period: 'previous', pairs: [pair] }]);
+  assert.deepEqual(query('query-other'), []);
+  assert.equal(inspection.count(), 1);
+  assertInspectionHistory(first.messages, inspection, false);
+  assertInspectionHistory(entry.modelTurns[1], inspection, false);
+  assertInspectionHistory(worker.modelTurns.at(-1)!, inspection, false);
+  assertInspectionHistory(supervisor.modelTurns.at(-1)!, inspection, false);
+  for await (const tuple of checkpoint.list({ configurable: { thread_id: options.configurable.thread_id } })) {
+    const namespace = tuple.config.configurable?.checkpoint_ns ?? '';
+    if (namespace.startsWith('capability|worker-')) continue;
+    const stored = JSON.stringify([tuple.checkpoint.channel_values, tuple.pendingWrites]);
+    assert.equal(stored.includes(inspection.marker), false, namespace || 'Root');
+  }
+});
+
 test('Root checkpoint writes retain the public delivery and exclude private Worker evidence', async () => {
   const saver = new MemorySaver();
   const { config } = setup(saver);

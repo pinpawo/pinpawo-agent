@@ -24,7 +24,7 @@ class ModeModel extends BaseChatModel {
   constructor(private readonly turns: Array<AIMessage | typeof delegateConfirmed>) { super({}); }
   _llmType() { return 'work-mode-test'; }
   bindTools(bound: { name?: string }[]) {
-    assert.deepEqual(bound.map(tool => tool.name).sort(), tools);
+    assert.deepEqual(bound.map(tool => tool.name).filter(name => name !== 'query_agent_messages').sort(), tools);
     return this;
   }
   async _generate(messages: BaseMessage[]) {

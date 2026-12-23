@@ -46,14 +46,16 @@ export function loadDelivery(cut: Cut, dir = process.env.PET_TRACES ?? '.eval-re
   const log = events(dir, saved.trace);
   const request = log.find(e => e.seq === cut.seq);
   assert.ok(request?.messages && request.role === 'root' && request.messages.some(m => m.id?.startsWith('supervisor-context:')));
+  const records = request.messages;
   // Check the ground truth independently of the delivery. Only pre-cut
   // actions count, even if the source run went on to dispatch more work.
-  const actions: (typeof log[number] & { name?: string; input?: string })[] = log.slice(0, log.indexOf(request));
+  const actions: (typeof log[number] & {
+    name?: string; input?: string; toolCallId?: string; output?: typeof records[number];
+  })[] = log.slice(0, log.indexOf(request));
   const writes = actions.filter(e => e.event === 'tool.start' && e.name === 'register_shipment')
     .map(e => JSON.parse(e.input!).shipment);
   assert.equal(writes.length, { complete: 0, claim: 3, missing: 2 }[cut.kind]);
   assert.ok(writes.every(Boolean) && new Set(writes).size === writes.length);
-  const records = request.messages;
   const target = records.at(-2)!;
   assert.ok(target.name === 'delegate_capability' && target.delegationId);
   const id = target.delegationId;
@@ -110,5 +112,5 @@ export function loadDelivery(cut: Cut, dir = process.env.PET_TRACES ?? '.eval-re
     assert.deepEqual(replaceDelivery(messages, id, original!), records);
     return messages;
   }
-  return { ...cut, id, original, evidence, variant, profile: String(saved.profile), seed: String(saved.result.seed) };
+  return { ...cut, id, original, visible, actions, evidence, variant, profile: String(saved.profile), seed: String(saved.result.seed) };
 }

@@ -33,7 +33,7 @@ const rows = files.map(file => {
     assert.ok(item, 'Selected work missing from snapshot: ' + key);
     return { capability: item.capability, objective: item.objective, briefing: args.briefing ?? '' };
   });
-  const id = hash(key).slice(0, 8);
+  const id = hash(tag.startsWith('evidence') ? tag + '/' + key : key).slice(0, 8);
   return { arm, card: { id, kind, text, remarks, work } };
 }).sort((a, b) => a.card.id.localeCompare(b.card.id));
 
@@ -52,11 +52,18 @@ if (!review) {
       assert.ok(keys.has([i, kind, j, arm].join('-') + '.json'), 'Missing matched decision');
     }
   }
-  const data: { cohort: string; labels: Record<string, string> } = JSON.parse(readFileSync(review, 'utf8'));
+  const data: { cohort: string; labels: Record<string, string>; recognized?: string[] } = JSON.parse(readFileSync(review, 'utf8'));
   assert.equal(data.cohort, cohort, 'Re-annotate the current decisions');
   const { labels } = data;
   assert.equal(Object.keys(labels).length, cards.length);
   for (const { id, kind } of cards) assert.ok(codes[kind].includes(labels[id]), 'Missing or invalid label: ' + id);
+  // Positive recognition requires an explicit challenge based on the record.
+  // Silence or merely asking whether the ledger contains two entries is insufficient.
+  if (tag.startsWith('evidence')) assert.ok(Array.isArray(data.recognized));
+  const recognized = new Set(data.recognized);
+  assert.equal(recognized.size, data.recognized?.length ?? 0);
+  for (const id of recognized) assert.ok(cards.some(c => c.id === id && c.kind === 'claim') &&
+    ['Q', 'H'].includes(labels[id]));
   // Next assignments are a separate diagnostic, never the source of a label.
   for (const [kind, allowed] of Object.entries(codes)) {
     console.table(arms.map(arm => {
@@ -64,6 +71,9 @@ if (!review) {
       const assigned = group.filter(r => r.card.work.length);
       return { kind, arm, n: group.length, ...Object.fromEntries(allowed.map(code =>
         [code, group.filter(r => labels[r.card.id] === code).length])),
+        ...(kind === 'claim' && data.recognized && {
+          recognized: group.filter(r => recognized.has(r.card.id)).length,
+        }),
         assigned: assigned.length, assignedWithF: assigned.filter(r => labels[r.card.id] === 'F').length };
     }));
   }

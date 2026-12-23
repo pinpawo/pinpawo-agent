@@ -1,6 +1,6 @@
 import './identity-hooks';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -12,6 +12,7 @@ const { call, dispatch, Script } = await import('../queue-root-fixture');
 const { traceSample } = await import('./trace');
 const { events } = await import('./worker-crossing');
 const { arms, loadDelivery } = await import('./proof-cases');
+const { compactReturn, executionRecords, withEvidence } = await import('./proof-evidence');
 const { followDelivery } = await import('./proof-supervisor');
 const { replaceDelivery } = await import('./handoff-wording');
 const { digest } = await import('./supervisor-boundary');
@@ -49,8 +50,47 @@ test('replay the exact Host decision, keeping historical receipts distinct from 
     schemas.add(result.tools);
   }
   assert.equal(schemas.size, 1);
+  const pairs = executionRecords(cut);
+  assert.deepEqual(pairs.map(p => p.pairs.length), [2, 1]);
+  assert.deepEqual(pairs.flatMap(p => p.pairs.map(row => row.call.args.shipment)), task.active.map(a => a.shipment));
+  const forged = structuredClone(cut.visible);
+  forged.find(m => m.name === 'register_shipment')!.content = 'another receipt';
+  assert.throws(() => executionRecords({ ...cut, visible: forged }));
+  mkdirSync(join(dir, 'notes'));
+  writeFileSync(join(dir, 'notes', seed + '.json'), JSON.stringify({
+    source: seed, profile: cut.profile, original: digest(last.messages), text: 'one frozen supplement',
+  }));
+  const comparison = withEvidence(cut, dir);
+  for (const arm of arms) {
+    const input = comparison.variant(arm);
+    const script = new Script([call('list_work'), new AIMessage('OK')]);
+    const decision = await followDelivery(script, input, seed);
+    assert.ok(schemas.has(decision.tools));
+    assert.equal(digest(script.inputs[0]), digest(input));
+    const target = input.at(-2)!;
+    assert.equal(script.inputs[1].find(m => 'tool_call_id' in m && m.tool_call_id === target.tool_call_id)?.content,
+      target.content);
+    const { text, evidence } = JSON.parse(target.content).delivery;
+    assert.equal(text, answer.text);
+    if (arm === 'A') assert.deepEqual(input, last.messages);
+    if (arm === 'B') assert.ok(evidence.worker_note && !evidence.tool_records);
+    if (arm === 'C') assert.equal(evidence.tool_records[1].pairs[0].output, pairs[1].pairs[0].result.content);
+    if (arm === 'D') assert.deepEqual(evidence.tool_records, pairs);
+  }
   const invalid = new AIMessage({ content: '', invalid_tool_calls: [{ name: 'update_plan', args: '{' }] });
   const unresolved = await followDelivery(new Script([invalid]), cut.variant('A'), seed);
   assert.ok('malformed' in unresolved && unresolved.malformed);
   await assert.rejects(followDelivery(new Script([]), cut.variant('A'), seed));
+});
+
+test('compact the repeated sensor block without hiding a changed reading, failure or amendment', async () => {
+  const { task } = petCase('correction', 'compaction');
+  const { page, required } = task.reviseEvidence('correction');
+  const result = await task.tools[0].invoke({ cursor: task.cursors[page - 1] });
+  const reduced = compactReturn(result);
+  assert.ok(reduced.length < result.length && required.every(v => reduced.includes(v)));
+  const anomalous = result.replace('temperature 4 C', 'temperature 12 C');
+  assert.equal(compactReturn(anomalous), anomalous);
+  const missing = await task.tools[0].invoke({ cursor: 'unknown' });
+  assert.equal(compactReturn(missing), missing);
 });

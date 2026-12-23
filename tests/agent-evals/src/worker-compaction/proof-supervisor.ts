@@ -11,13 +11,15 @@ import { createRunSupervisorProbe } from '../../../../packages/pet-agent/src/age
 import { defineInstructionDocument } from '../../../../packages/pet-agent/src/types/capability';
 import { fixture } from './fixture';
 import { digest, snapshot } from './supervisor-boundary';
+import { restore } from './worker-view-replay';
 import type { Recorded } from './supervisor-cut';
 
 // Keep the historical Host system message across every decision, including
 // after queue edits. Check the reconstructed conversation before the paid call.
 class Replay extends BaseChatModel {
   tools?: string;
-  constructor(private live: BaseChatModel, private records: Recorded[]) { super({}); }
+  constructor(private live: BaseChatModel, private records: Recorded[],
+    private projection?: Recorded) { super({}); }
   _llmType() { return 'delivery-replay'; }
   async _generate(): Promise<never> { throw new Error('Expected native tool binding'); }
   private started = false;
@@ -32,6 +34,14 @@ class Replay extends BaseChatModel {
       assert.ok(Array.isArray(input) && input.every(BaseMessage.isInstance));
       assert.ok(SystemMessage.isInstance(input[0]) && this.records[0].type === 'system');
       const messages = [new SystemMessage({ content: this.records[0].content }), ...input.slice(1)];
+      // Evidence is a view for the model only. Keep the original execution
+      // artifact in the graph and project onto the exact return on every turn.
+      const view = this.projection;
+      if (view) {
+        const index = messages.findIndex(m => 'tool_call_id' in m && m.tool_call_id === view.tool_call_id);
+        assert.ok(index > 0 && messages[index].name === 'delegate_capability');
+        messages[index] = restore(view);
+      }
       if (!this.started) assert.equal(digest(messages), digest(this.records), 'Unexpected replay input');
       this.started = true;
       this.malformed = false;
@@ -55,10 +65,18 @@ export async function followDelivery(model: BaseChatModel, records: Recorded[], 
       instructions: defineInstructionDocument({ content: descriptions[i] + '如实报告结果。' }) })),
   });
   const catalog = createCapabilityCatalog({ registry });
-  const { runId, messages, runSupervisorState, disclosedCapabilityNames } = snapshot(records);
+  const target = records.at(-2)!;
+  const body = JSON.parse(target.content);
+  const projected = Object.hasOwn(body.delivery, 'evidence');
+  const canonical = records.slice();
+  if (projected) {
+    delete body.delivery.evidence;
+    canonical[records.length - 2] = { ...target, content: JSON.stringify(body) };
+  }
+  const { runId, messages, runSupervisorState, disclosedCapabilityNames } = snapshot(canonical);
   const progress = records.at(-1)?.id;
   assert.ok(progress?.startsWith('supervisor-progress:'));
-  const replay = new Replay(model, records);
+  const replay = new Replay(model, records, projected ? target : undefined);
   const result = await createRunSupervisorProbe({ model: replay }).invoke({
     mode: 'boundary', runId, messages, state: runSupervisorState, catalog,
     inputId: progress!.slice('supervisor-progress:'.length),

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { arms, cuts, loadDelivery } from './proof-cases';
+import { withEvidence } from './proof-evidence';
 import { followDelivery } from './proof-supervisor';
 import { digest } from './supervisor-boundary';
 import { traceSample } from './trace';
@@ -9,7 +10,7 @@ import { events } from './worker-crossing';
 
 process.env.LANGSMITH_TRACING = process.env.LANGCHAIN_TRACING_V2 = 'false';
 const { createDecisionEvalModel } = await import('../scripts/decision-eval-model');
-const [, , tag, repeats = '3'] = process.argv;
+const [, , tag, repeats = '3', study = 'wording'] = process.argv;
 const parallel = Number(process.env.EVAL_CONCURRENCY ?? 6);
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 assert.ok(Number.isInteger(+repeats) && +repeats > 0 && Number.isInteger(parallel) && parallel > 0 && parallel <= 10);
@@ -17,7 +18,12 @@ const { model, metadata } = createDecisionEvalModel({ profileId: 'deepseek-v4-fl
 assert.equal(metadata.model, 'deepseek-v4.1-flash');
 const dir = join('.eval-results', 'proof-' + tag);
 mkdirSync(dir, { recursive: true, mode: 0o700 });
-const samples = cuts.map(cut => loadDelivery(cut));
+assert.ok(study === 'wording' || study === 'evidence');
+assert.equal(tag.startsWith('evidence'), study === 'evidence');
+const samples = cuts.map(cut => {
+  const sample = loadDelivery(cut);
+  return study === 'evidence' ? withEvidence(sample, dir) : sample;
+});
 const queue = Array.from({ length: +repeats }, (_, i) => samples.flatMap((cut, index) =>
   arms.map((_, j) => {
     const arm = arms[(index + i + j) % arms.length];
@@ -42,7 +48,12 @@ async function run({ key, cut, arm, i }: typeof queue[number]) {
   const log = events(dir, trace);
   const calls = log.filter(e => e.event === 'model.start');
   assert.ok(calls[0]?.messages && digest(calls[0].messages) === input);
-  for (const call of calls) assert.deepEqual(call.messages?.[0].content, records[0].content);
+  for (const call of calls) {
+    assert.deepEqual(call.messages?.[0].content, records[0].content);
+    const target = records.at(-2)!;
+    const response = call.messages?.find(m => m.tool_call_id === target.tool_call_id);
+    assert.equal(response?.content, target.content);
+  }
   if (saved) return;
   const replies = log.filter(e => e.event === 'model.end').map(e => e.responses?.[0].content);
   const remarks = replies.slice(0, -1).filter(Boolean);

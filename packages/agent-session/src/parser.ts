@@ -56,6 +56,7 @@ export function parseAgentSessionSummary(
     || typeof value.createdAt !== 'string'
     || typeof value.updatedAt !== 'string'
     || typeof value.active !== 'boolean'
+    || (value.incompatible !== undefined && value.incompatible !== true)
   ) {
     return null;
   }
@@ -67,6 +68,7 @@ export function parseAgentSessionSummary(
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
     active: value.active,
+    ...(value.incompatible && { incompatible: true }),
   };
 }
 

@@ -9,7 +9,8 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { parseAgentServerMessage } from '@pinpawo/agent-session';
 import type { HostGraphService } from './agent/agentGraphService';
 import { ActiveRunRegister } from './agent/activeRunRegister';
 import { createChatHostHandlers as createProductionChatHostHandlers } from './serverHandlers';
@@ -63,6 +64,62 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
+
+test('incompatible delegations are isolated on list and reported on attach and resume without changing selection', async (t) => {
+  const workdir = mkdtempSync(join(tmpdir(), 'pinpawo-incompatible-'));
+  t.after(() => rmSync(workdir, { recursive: true, force: true }));
+  const sent: HostServerMessage[] = [];
+  const peer = createPeer(sent);
+  const metadata = { pinpawo: { runId: 'run', source: 'supervisor' } };
+  const history = [
+    new AIMessage({ content: '', additional_kwargs: metadata, tool_calls: [
+      { id: 'call', name: 'delegate_capability', args: { briefing: 'Read the report' } },
+    ] }),
+    new ToolMessage({ content: '', name: 'delegate_capability', tool_call_id: 'call',
+      additional_kwargs: metadata, artifact: { kind: 'rejected', workItemId: 'one', independent: true } }),
+  ];
+  let oldThread: string | undefined;
+  let unavailable = false;
+  const handlers = createChatHostHandlers({
+    petId: 'pet-a', runtimeConfig: buildHostRuntimeConfig(workdir), ...createTestModelServerDeps(),
+  }, {
+    loadContext: loadTestContext,
+    chatGraphService: {
+      async readThreadState({ input }: { input: { threadId: string } }) {
+        if (unavailable) throw new Error('store unavailable');
+        oldThread ??= input.threadId;
+        return { messages: input.threadId === oldThread ? history : [], pendingInterrupt: null, currentPlan: null };
+      },
+    } as unknown as HostGraphService,
+  });
+  t.after(() => handlers.close());
+  const api = handlers.peerHandlers;
+  const receive = () => parseAgentServerMessage(JSON.stringify(sent.shift()));
+  await api.onSessionSnapshotGet(peer, { type: 'session.snapshot.get', requestId: 'attach' });
+  const error = receive();
+  assert.ok(error?.type === 'session.error' && error.operation === 'snapshot' && error.code === 'session_incompatible');
+  await api.onSessionNew(peer, { type: 'session.new', requestId: 'new' });
+  const fresh = receive();
+  assert.ok(fresh?.type === 'session.new.result');
+  await api.onSessionList(peer, { type: 'session.list', requestId: 'list' });
+  const list = receive();
+  assert.ok(list?.type === 'session.list.result');
+  assert.equal(list.sessions.length, 2);
+  assert.equal(list.sessions[0].id, fresh.session.id);
+  assert.equal(list.sessions[0].incompatible, undefined);
+  assert.equal(list.sessions[1].incompatible, true);
+  await api.onSessionResume(peer, { type: 'session.resume', requestId: 'select', sessionId: list.sessions[1].id });
+  const resume = receive();
+  assert.ok(resume?.type === 'session.error' && resume.operation === 'resume' && resume.code === 'session_incompatible');
+  await api.onSessionSnapshotGet(peer, { type: 'session.snapshot.get', requestId: 'refresh' });
+  const current = receive();
+  assert.ok(current?.type === 'session.snapshot.result' && current.snapshot.session.sessionId === fresh.session.id);
+
+  unavailable = true;
+  await api.onSessionSnapshotGet(peer, { type: 'session.snapshot.get', requestId: 'offline' });
+  const offline = receive();
+  assert.ok(offline?.type === 'session.error' && !offline.code && offline.message === 'store unavailable');
+});
 
 test('session.new returns an authoritative empty snapshot for a unique session', async () => {
   const workdir = mkdtempSync(join(tmpdir(), 'pinpawo-session-new-'));

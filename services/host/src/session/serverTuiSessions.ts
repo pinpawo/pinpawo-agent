@@ -8,6 +8,7 @@ import type {
 } from '@pinpawo/agent-session';
 import {
   readAgentMessageCreatedAt,
+  IncompatibleExecutionRecordError,
   readCapabilityExecutions,
   readLatestProviderInputTokens,
   readMessagesTokenUsage,
@@ -317,6 +318,9 @@ export class ServerTuiSessionService {
     session: TuiSessionRecord,
   ): Promise<TuiCheckpointPoint> {
     const state = await this.readSessionThreadState(deps, session);
+    // Even an interrupted turn without a final assistant reply can carry
+    // receipts that would fail when the next turn reads the history.
+    readCapabilityExecutions(state.messages);
     return {
       sessionId: session.id,
       modelProfileId: session.modelProfileId,
@@ -389,9 +393,14 @@ export class ServerTuiSessionService {
   async listSessions(deps: ServerDeps) {
     const sessions = listTuiSessions(this.state, deps.petId);
     const enriched = await Promise.all(sessions.map(async (session) => {
-      const messages = await this.readSessionCheckpointMessages(deps, session);
-      const summary = summarizeTuiCheckpointMessages(messages, session.updatedAt);
-      return { ...session, ...summary };
+      try {
+        const messages = await this.readSessionCheckpointMessages(deps, session);
+        const summary = summarizeTuiCheckpointMessages(messages, session.updatedAt);
+        return { ...session, ...summary };
+      } catch (error) {
+        if (!(error instanceof IncompatibleExecutionRecordError)) throw error;
+        return { ...session, incompatible: true as const };
+      }
     }));
     return enriched.sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt.localeCompare(a.updatedAt));
   }

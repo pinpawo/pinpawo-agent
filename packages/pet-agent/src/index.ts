@@ -1,4 +1,4 @@
-export { readCapabilityExecutions, readCapabilityExecutionCall } from './agent/orchestrator/executionMessages';
+export { IncompatibleExecutionRecordError, readCapabilityExecutions, readCapabilityExecutionCall } from './agent/orchestrator/executionMessages';
 export { readDelegationHandoff } from './agent/orchestrator/runtime/delegationHandoff';
 export { readReplyDeliverables } from './agent/orchestrator/replyDeliverables';
 

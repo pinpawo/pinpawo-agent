@@ -1,5 +1,6 @@
 import type { AgentSessionSummary } from '@pinpawo/agent-session';
 import stringWidth from 'string-width';
+import { tuiText } from '../i18n/text';
 import { truncateTerminalLine } from '../text/terminalText';
 
 export type SessionPickerPhase =
@@ -56,7 +57,7 @@ export function beginSessionPickerLoad(
 export function loadSessionPickerSessions(
   sessions: AgentSessionSummary[],
 ): SessionPickerState {
-  const firstInactive = sessions.findIndex((session) => !session.active);
+  const firstInactive = sessions.findIndex((session) => !session.active && !session.incompatible);
   return {
     phase: 'ready',
     sessions,
@@ -182,9 +183,11 @@ export function formatSessionPicker(
   return visible.map((session, offset) => {
     const selected = windowStart + offset === state.selectedIndex;
     const prefix = selected ? '› ' : '  ';
-    const meta = session.active
-      ? `${session.messageCount} · active`
-      : `${session.messageCount} · ${formatSessionTime(session.updatedAt)}`;
+    const meta = session.incompatible
+      ? tuiText().incompatibleSessionLabel
+      : session.active
+        ? `${session.messageCount} · active`
+        : `${session.messageCount} · ${formatSessionTime(session.updatedAt)}`;
     const minimumTitleWidth = Math.min(
       16,
       Math.max(4, Math.floor(innerWidth * 0.45)),

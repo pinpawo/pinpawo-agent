@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { compactOrchestratorMessages } from '@pinpawo/pet-agent';
+import { compactOrchestratorMessages, IncompatibleExecutionRecordError } from '@pinpawo/pet-agent';
 import type { AgentLlmConfig } from './config/agentConfig';
 import { HostGraphService } from './agent/agentGraphService';
 import { InflightRequestController } from './inflightRequestController';
@@ -112,7 +112,7 @@ export type ServerHandlerOptions = {
 
 type SessionSummarySource = Pick<
   AgentSessionSummary,
-  'id' | 'title' | 'messageCount' | 'createdAt' | 'updatedAt' | 'active'
+  'id' | 'title' | 'messageCount' | 'createdAt' | 'updatedAt' | 'active' | 'incompatible'
 >;
 
 /** Shown whenever a command is refused because a run holds the session. */
@@ -127,6 +127,7 @@ function projectChatSessionSummary(session: SessionSummarySource): AgentSessionS
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
     active: session.active,
+    ...(session.incompatible && { incompatible: true }),
   };
 }
 
@@ -621,7 +622,9 @@ export function createChatHostHandlers(
         type: 'session.error',
         requestId,
         operation,
-        message: error instanceof Error ? error.message : `${operation} failed`,
+        ...(error instanceof IncompatibleExecutionRecordError && (operation === 'snapshot' || operation === 'resume')
+          ? agentNoticeMessage({ code: 'session_incompatible' })
+          : { message: error instanceof Error ? error.message : `${operation} failed` }),
       });
     }
   };

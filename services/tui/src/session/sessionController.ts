@@ -12,6 +12,7 @@ import {
   type ToolAuthorizationMode,
 } from '@pinpawo/agent-session';
 import { formatAttachmentDisplayText } from '../attachments/attachmentModel';
+import { tuiText } from '../i18n/text';
 import { prepareReviewDecision } from './reviewDecision';
 import {
   RuntimeConfigCoordinator,
@@ -112,6 +113,13 @@ export class TuiSessionController {
       onConnection: (connection, detail) => {
         this.setConnection(connection, detail);
       },
+      onIncompatibleSession: () => {
+        void this.sessionCommands.startNewSession('attach-incompatible').catch((error: Error) => {
+          if (this.transport.isConnected() && (this.state.connection === 'connecting' || this.state.connection === 'reconnecting')) {
+            this.setConnection('error', error.message);
+          }
+        });
+      },
       onSnapshot: (snapshot, reason) => {
         const liveSession = this.state.session;
         if (
@@ -158,13 +166,20 @@ export class TuiSessionController {
       send: (message) => this.transport.send(message),
       getUnavailableReason: () => this.sessionCommandUnavailable(),
       getSessionId: () => this.state.session.sessionId,
-      onSnapshot: (snapshot) => {
+      onSnapshot: (snapshot, replacedIncompatible) => {
         this.transport.clearSnapshotRequests();
-        this.updateSession(applySessionSnapshot(
-          this.state.session,
-          snapshot,
-          { observedAt: this.now() },
-        ));
+        const observedAt = this.now();
+        const session = applySessionSnapshot(this.state.session, snapshot, { observedAt });
+        if (!replacedIncompatible) return this.updateSession(session);
+        this.reviewSubmissionId = undefined;
+        this.state = {
+          connection: 'ready',
+          session: reduceSession(session, {
+            type: 'message.appended',
+            message: { role: 'system', text: tuiText().incompatibleSessionReplaced },
+          }, { observedAt }),
+        };
+        this.notify();
       },
       timeoutMs: sessionCommandTimeoutMs,
       timelineLimit,

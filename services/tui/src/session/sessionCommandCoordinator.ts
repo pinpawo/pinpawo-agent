@@ -4,13 +4,14 @@ import type {
   AgentSessionSnapshot,
   AgentSessionSummary,
 } from '@pinpawo/agent-session';
-import { hostMessageText } from '../i18n/text';
+import { hostMessageText, tuiText } from '../i18n/text';
 
 type TimerHandle = ReturnType<typeof setTimeout>;
 
 export type ResumeSessionResult = {
   session: AgentSessionSummary;
   snapshot: AgentSessionSnapshot;
+  replacedIncompatible?: true;
 };
 
 export type StartNewSessionResult = ResumeSessionResult;
@@ -30,6 +31,7 @@ type PendingSessionCommand =
     }
   | {
       operation: 'new';
+      replacing: boolean;
       requestId: string;
       timer: TimerHandle | null;
       resolve: (result: StartNewSessionResult) => void;
@@ -69,7 +71,7 @@ export type SessionCommandCoordinatorOptions = {
   send: (message: AgentClientMessage) => boolean;
   getUnavailableReason: () => string | null;
   getSessionId: () => string;
-  onSnapshot: (snapshot: AgentSessionSnapshot) => void;
+  onSnapshot: (snapshot: AgentSessionSnapshot, replacedIncompatible?: boolean) => void;
   /** Newest timeline entries a resumed session's snapshot carries. */
   timelineLimit: number;
   timeoutMs: number;
@@ -87,18 +89,27 @@ export class SessionCommandCoordinator {
     return this.commands.size > 0;
   }
 
-  startNewSession(): Promise<StartNewSessionResult> {
-    const unavailable = this.unavailableReason();
-    if (unavailable) return Promise.reject(new Error(unavailable));
+  startNewSession(
+    reason: 'new' | 'attach-incompatible' | 'resume-incompatible' = 'new',
+  ): Promise<StartNewSessionResult> {
+    // During attach the old snapshot could not be loaded, so the controller
+    // cannot become ready until the Host accepts this normal session.new.
+    const replacing = reason !== 'new';
+    const failure = (error: Error) => replacing
+      ? new Error(tuiText().incompatibleSessionFailed(error.message), { cause: error })
+      : error;
+    const unavailable = this.unavailableReason(reason === 'attach-incompatible');
+    if (unavailable) return Promise.reject(failure(new Error(unavailable)));
 
     const requestId = this.options.requestIdFactory();
     return new Promise((resolve, reject) => {
       const pending: PendingSessionCommand = {
         operation: 'new',
+        replacing,
         requestId,
         timer: null,
         resolve,
-        reject,
+        reject: (error) => reject(failure(error)),
       };
       this.start(pending, { type: 'session.new', requestId });
     });
@@ -187,10 +198,11 @@ export class SessionCommandCoordinator {
       const pending = this.commands.get(message.requestId);
       if (pending?.operation !== 'new') return;
       this.clear(pending);
-      this.options.onSnapshot(message.snapshot);
+      this.options.onSnapshot(message.snapshot, pending.replacing);
       pending.resolve({
         session: message.session,
         snapshot: message.snapshot,
+        ...(pending.replacing && { replacedIncompatible: true }),
       });
       return;
     }
@@ -239,6 +251,10 @@ export class SessionCommandCoordinator {
     const pending = this.commands.get(message.requestId);
     if (!pending || pending.operation !== message.operation) return;
     this.clear(pending);
+    if (pending.operation === 'resume' && message.code === 'session_incompatible') {
+      this.startNewSession('resume-incompatible').then(pending.resolve, pending.reject);
+      return;
+    }
     pending.reject(new Error(hostMessageText(message)));
   }
 
@@ -249,8 +265,8 @@ export class SessionCommandCoordinator {
     }
   }
 
-  private unavailableReason() {
-    const unavailable = this.options.getUnavailableReason();
+  private unavailableReason(attaching = false) {
+    const unavailable = attaching ? null : this.options.getUnavailableReason();
     if (unavailable) return unavailable;
     if (this.commands.size > 0) {
       return 'another session command is already in progress';

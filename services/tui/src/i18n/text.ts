@@ -20,6 +20,9 @@ export type TuiText = {
   planMore: (count: number) => string;
   runningPlaceholder: string;
   detailsHint: string;
+  incompatibleSessionLabel: string;
+  incompatibleSessionReplaced: string;
+  incompatibleSessionFailed: (reason: string) => string;
   turnElapsed: (elapsed: string) => string;
   resultReference: (index: number, title: string) => string;
   /** Host notices this language renders itself; the rest show their default text. */
@@ -37,6 +40,9 @@ const EN: TuiText = {
   planMore: (count) => `… ${count} more`,
   runningPlaceholder: 'Type the next message… · Esc interrupt',
   detailsHint: 'PageUp details',
+  incompatibleSessionLabel: 'Incompatible · opens new chat',
+  incompatibleSessionReplaced: 'The previous session is incompatible with this version. Your history is saved. A new session is ready.',
+  incompatibleSessionFailed: (reason) => `The previous session is incompatible. Could not open a new session (${reason}).`,
   turnElapsed: (elapsed) => `this turn ${elapsed}`,
   resultReference: (index, title) => `Result ${index} · ${title}`,
   notices: {},
@@ -53,6 +59,9 @@ const ZH: TuiText = {
   planMore: (count) => `… 还有 ${count} 项`,
   runningPlaceholder: '输入下一条消息… · Esc 中断',
   detailsHint: 'PageUp 详情',
+  incompatibleSessionLabel: '不兼容 · 选择后新建会话',
+  incompatibleSessionReplaced: '旧会话与当前版本不兼容，历史记录已保留。已自动创建新会话，可以继续提问。',
+  incompatibleSessionFailed: (reason) => `旧会话与当前版本不兼容，无法自动创建新会话（${reason}）。`,
   turnElapsed: (elapsed) => `本轮 ${elapsed}`,
   resultReference: (index, title) => `执行结果 ${index} · ${title}`,
   notices: {
@@ -78,6 +87,7 @@ const ZH: TuiText = {
     history_rejected_switch_failed: ({ params }) =>
       `${params.detail}\n\n未能切换到新会话（${params.reason}），仍停留在原会话。`,
     run_in_flight: () => '请等待当前回复结束。',
+    session_incompatible: () => '旧会话与当前版本不兼容，历史记录已保留。',
     session_compaction_unsupported: () => '当前 Host 不支持手动压缩，请升级 Host 后重试。',
     review_pending_input_not_sent: () => '当前有待确认的 review，请先通过确认面板应答；这条文本没有作为新消息发送。',
     tool_authorized_for_session: ({ params }) => params.toolName

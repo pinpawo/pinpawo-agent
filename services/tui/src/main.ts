@@ -1262,7 +1262,7 @@ function resumeSelectedSession() {
   sessionPickerGeneration = generation;
   sessionPicker = beginSessionResume(sessionPicker);
   refreshSessionPicker();
-  void controller.resumeSession(selected.id).then(({ session }) => {
+  void controller.resumeSession(selected.id).then(({ session, replacedIncompatible }) => {
     if (
       sessionPickerGeneration !== generation
       || sessionPicker.phase !== 'resuming'
@@ -1271,7 +1271,7 @@ function resumeSelectedSession() {
     }
     attachments = [];
     clearComposerPreservingNotice();
-    localNotice = `resumed: ${session.title}`;
+    localNotice = replacedIncompatible ? null : `resumed: ${session.title}`;
     closeSessionPickerUi();
     refreshHeader();
     syncComposerLayout();

@@ -5,6 +5,9 @@ import type { ScheduleEvent, ScheduleStatus } from '../scheduleStore';
 export type SchedulerDatabase = {
   schedules: {
     schedule_id: string;
+    creation_key: string | null;
+    creation_hash: string | null;
+    outcome_unknown: Generated<number>;
     pet_id: string;
     channel_id: string;
     request: string;

@@ -1,11 +1,16 @@
+import { parsePendingInterruptProjection } from '@pinpawo/agent-session';
+
 export type LiveEvent = { type: string; source: string; occurredAt: string; payload?: unknown };
 export type DispatchState = 'queued' | 'running' | 'waiting' | 'completed' | 'interrupted' | 'superseded' | 'failed';
 export type DispatchRecord = {
   invocationId: string;
+  resumesInvocationId?: string;
+  sessionId?: string;
   petId: string;
   request: string;
   producer: string;
   state: DispatchState;
+  awaitingReview?: boolean;
   updatedAt: string;
   source: 'admission_receipt' | 'lifecycle';
   error?: string;
@@ -13,8 +18,9 @@ export type DispatchRecord = {
   observationLost?: boolean;
 };
 
-export function dispatchLabel(state: DispatchState) {
+export function dispatchLabel(state: DispatchState, awaitingReview = false) {
   if (state === 'queued') return 'input accepted';
+  if (state === 'waiting' && awaitingReview) return 'Awaiting review';
   if (state === 'completed') return 'invocation ended';
   if (state === 'superseded') return 'input superseded';
   return state;
@@ -43,10 +49,13 @@ export function dispatchRecordFromEvent(event: LiveEvent): DispatchRecord | null
   const scope = payload.scope as Record<string, unknown> | undefined;
   return {
     invocationId: payload.invocationId,
+    ...(typeof payload.resumesInvocationId === 'string' ? { resumesInvocationId: payload.resumesInvocationId } : {}),
+    ...(typeof payload.sessionId === 'string' ? { sessionId: payload.sessionId } : {}),
     petId: payload.petId,
     request: payload.request,
     producer: typeof payload.producer === 'string' ? payload.producer : 'resident-pet',
     state,
+    awaitingReview: state === 'waiting' && parsePendingInterruptProjection(payload.pendingInterrupt)?.payload.kind === 'human_review',
     updatedAt: event.occurredAt,
     source,
     observationLost: false,

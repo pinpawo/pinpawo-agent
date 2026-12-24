@@ -185,7 +185,7 @@ test('Trigger keys event deliveries by event identity, not by the millisecond', 
   assert.equal((await plugin.service.snapshot()).deliveries.length, 3);
 });
 
-test('Trigger resolves an explicit event payload target and records a retryable failed delivery', async (t) => {
+test('Trigger retains the resolved target and blocks retry after an ambiguous dispatch failure', async (t) => {
   let attempts = 0;
   const { channelId, channel, provisionPets } = await seedChannel(t, ['executor']);
   const plugin = createTriggerPlugin({
@@ -226,10 +226,10 @@ test('Trigger resolves an explicit event payload target and records a retryable 
   const failed = (await plugin.service.snapshot()).deliveries[0];
   assert.equal(failed?.status, 'failed');
   assert.equal(failed?.targetPetId, 'executor');
-  const retry = await plugin.service.retry(failed!.deliveryId);
-  await studio.dispatch({ petId: retry.targetPetId!, request: retry.request!, idempotencyKey: `trigger:${retry.deliveryId}` });
-  await plugin.service.accept(retry.deliveryId);
-  assert.equal((await plugin.service.snapshot()).deliveries[0]?.status, 'accepted');
+  assert.equal(failed?.channelId, channelId);
+  assert.equal(failed?.outcomeUnknown, true);
+  await assert.rejects(plugin.service.retry(failed!.deliveryId), /not retryable/);
+  assert.equal(attempts, 1);
 });
 
 test('Trigger request templates reject invalid expressions and duplicate context paths', () => {

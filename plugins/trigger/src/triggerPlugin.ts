@@ -2,7 +2,8 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { StudioEvent, StudioPlugin, StudioPluginContext } from '@pinpawo/studio-core';
 import type { StudioHttpRoutesHook } from '@pinpawo-plugin/studio-http';
 import type { ChannelInputsHook } from '@pinpawo-plugin/channel';
-import { TriggerService, type TriggerDeliveryReceipt } from './triggerService';
+import { TriggerService, type TriggerDelivery } from './triggerService';
+import { managedDefinition, managedEventScope, managedRuleRoute } from './managedRules';
 import type { TriggerStore } from './store/triggerStore';
 import { KyselyTriggerStore, triggerMigrations, type TriggerDatabase } from './store/kysely';
 
@@ -130,6 +131,7 @@ type TriggerRequestEnvelope = {
 
 const TEMPLATE_EXPRESSION = /{{\s*([A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)\s*}}/g;
 const BLOCKED_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+const MANAGED_EVENT_KEY_PREFIX = 'managed:studio:';
 
 function validateTemplatePath(value: string, label: string): string {
   const candidate = value.trim();
@@ -414,34 +416,74 @@ export function createTriggerPlugin(options: CreateTriggerPluginOptions): Trigge
     get service() { return triggerService(); },
     start: async (pluginContext) => {
       if (context) throw new Error('Trigger Plugin is already started.');
-      // Targets are checked when a rule fires, not here: Pets are created while
-      // Studio runs. An unknown target fails the delivery, which keeps the
-      // reason.
-      const isLivePet = (petId: string) => pluginContext.listPets().some((pet) => pet.petId === petId);
+      // Channel membership is the live Pet's immutable owner in the Studio registry.
+      const isLivePet = (channelId: string, petId: string) => pluginContext.listPets()
+        .some(pet => pet.petId === petId && pet.channelId === channelId);
       context = pluginContext;
       try {
         const service = new TriggerService(options.store ?? new KyselyTriggerStore(
           await pluginContext.storage.open<TriggerDatabase>(triggerMigrations(pluginContext.storage.dialect)),
         ));
         current = service;
-        if (definitions.size > 0) {
-          removeChannelInputs = pluginContext.hooks.contribute<ChannelInputsHook>(
-            options.channel?.pluginName ?? 'channel',
-            'inputs',
-            (hook) => {
-              channelInputs = hook;
-              return () => { if (channelInputs === hook) channelInputs = undefined; };
-            },
-          );
-        }
-        // A rule runs the Pet in its Channel session, where the Pet's reply
-        // becomes its Channel message. The request is the Pet's task, not a
-        // Channel message, so nothing in it addresses another member. The
-        // delivery keeps the receipt.
-        const send = async (definition: ParsedTriggerDefinition, petId: string, request: string, deliveryId: string): Promise<TriggerDeliveryReceipt> => {
-          const idempotencyKey = `trigger:${deliveryId}`;
-          if (!channelInputs) throw new Error(`Trigger "${definition.triggerId}" needs the Channel Plugin, which is not running.`);
-          return channelInputs.run(definition.channelId, petId, request, { kind: 'trigger', id: definition.triggerId }, { idempotencyKey });
+        const rules = service.store.rules;
+        // The first Studio rule may be created long after startup.
+        removeChannelInputs = pluginContext.hooks.contribute<ChannelInputsHook>(
+          options.channel?.pluginName ?? 'channel',
+          'inputs',
+          (hook) => {
+            channelInputs = hook;
+            return () => { if (channelInputs === hook) channelInputs = undefined; };
+          },
+        );
+        const requireRoute = async (delivery: TriggerDelivery, revision?: number) => {
+          const { triggerId, deliveryId, channelId, targetPetId, request } = delivery;
+          if (!channelId || !targetPetId || !request) {
+            throw new Error(`Trigger delivery "${deliveryId}" has no retained destination or dispatch input.`);
+          }
+          const configured = definitions.get(triggerId);
+          const managed = configured ? undefined : await rules?.get(triggerId);
+          const permitted = configured
+            ? configured.channelId === channelId && permitsTargetPetId(configured, targetPetId)
+            : managed?.enabled && managed.channelId === channelId && managed.petId === targetPetId
+              && (revision === undefined || managed.revision === revision);
+          if (!channelInputs || context !== pluginContext) {
+            throw new Error(`Trigger "${triggerId}" needs the Channel Plugin, which is not running.`);
+          }
+          if (!permitted || !isLivePet(channelId, targetPetId)) {
+            throw new Error(`Trigger delivery "${deliveryId}" is no longer routable by its current rule.`);
+          }
+          return { inputs: channelInputs, channelId, targetPetId, request };
+        };
+        const send = async (delivery: TriggerDelivery, revision?: number) => {
+          const { triggerId, deliveryId } = delivery;
+          let stage: 'checking' | 'sending' | 'recording' = 'checking';
+          let receipt: TriggerDelivery['receipt'];
+          try {
+            const { inputs, channelId, targetPetId, request } = await requireRoute(delivery, revision);
+            stage = 'sending';
+            receipt = await inputs.run(channelId, targetPetId, request,
+              { kind: 'trigger', id: triggerId }, { idempotencyKey: `trigger:${deliveryId}` });
+            stage = 'recording';
+            return { delivery: await service.accept(deliveryId, receipt) };
+          } catch (cause) {
+            const error = asError(cause);
+            // Channel may throw after admission while confirming the session. Only
+            // the resident port's explicit refusal proves a send was rejected.
+            const outcomeUnknown = stage === 'recording' || (stage === 'sending' && error.name !== 'PetDispatchRefusedError');
+            const note = error.message.trim() || 'Trigger dispatch failed.';
+            return { delivery: await service.fail(deliveryId, note, { outcomeUnknown, receipt }), error };
+          }
+        };
+        const claimAndSend = async (
+          { triggerId, channelId }: { triggerId: string; channelId: string },
+          idempotencyKey: string,
+          targetPetId: string,
+          request: string,
+          revision?: number,
+        ): Promise<{ duplicate: boolean; delivery: TriggerDelivery; error?: Error }> => {
+          const claimed = await service.claim(triggerId, idempotencyKey, { channelId, targetPetId, request });
+          if (claimed.duplicate) return { duplicate: true, delivery: claimed.delivery };
+          return { duplicate: false, ...await send(claimed.delivery, revision) };
         };
         const dispatchDelivery = async (
           definition: ParsedTriggerDefinition,
@@ -451,32 +493,49 @@ export function createTriggerPlugin(options: CreateTriggerPluginOptions): Trigge
             | { kind: 'github'; event: string; action?: string; deliveryId: string; payload: unknown }
             | { kind: 'studio_event'; event: StudioEvent },
         ) => {
+          // A later webhook configuration can shadow a stored Studio rule. Its
+          // external caller must never receive that rule's saved dispatch input
+          // through an idempotency hit, including on an explicit redelivery.
+          if (input.kind !== 'studio_event' && idempotencyKey.trim().startsWith(MANAGED_EVENT_KEY_PREFIX)
+            && await rules?.get(definition.triggerId)) {
+            throw new Error('This delivery key is reserved for a Studio rule.');
+          }
           const envelope = buildTriggerRequestEnvelope(definition, input);
           const targetPetId = resolveTargetPetId(definition, envelope);
           const request = buildTriggerRequest(definition, input);
-          const claimed = await service.claim(definition.triggerId, idempotencyKey, { targetPetId, request });
-          if (claimed.duplicate) return { duplicate: true, delivery: claimed.delivery };
-          try {
-            const receipt = await send(definition, targetPetId, request, claimed.delivery.deliveryId);
-            return { duplicate: false, delivery: await service.accept(claimed.delivery.deliveryId, receipt) };
-          } catch (error) {
-            const delivery = await service.fail(claimed.delivery.deliveryId, asError(error).message);
-            return { duplicate: false, delivery, error: asError(error) };
-          }
+          return claimAndSend(definition, idempotencyKey, targetPetId, request);
         };
         unsubscribeEvents = pluginContext.subscribe(async (event) => {
-          if (!context) return;
+          if (context !== pluginContext) return;
+          const payload = event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload)
+            ? event.payload as Record<string, unknown> : undefined;
+          // Producer sequences survive restarts. Otherwise use Studio's unique event ID.
+          const suffix = typeof payload?.sequence === 'number' || typeof payload?.sequence === 'string'
+            ? String(payload.sequence)
+            : event.eventId;
+          const identity = `${event.source}:${event.type}:${suffix}`;
           for (const definition of definitions.values()) {
             if (definition.source.kind !== 'studio_event'
               || !matchesStudioEvent(definition.source, event)) continue;
-            const payload = event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload)
-              ? event.payload as Record<string, unknown> : undefined;
-            // A producer's persisted sequence survives restarts; otherwise the Studio-assigned
-            // eventId keeps same-millisecond events apart while one event still dedupes.
-            const suffix = typeof payload?.sequence === 'number' || typeof payload?.sequence === 'string'
-              ? String(payload.sequence)
-              : event.eventId;
-            await dispatchDelivery(definition, `studio:${event.source}:${event.type}:${suffix}`, { kind: 'studio_event', event });
+            try {
+              await dispatchDelivery(definition, `studio:${identity}`, { kind: 'studio_event', event });
+            } catch {
+              // A missing template path or invalid dynamic target is local to one rule.
+              console.error('[trigger] could not process Studio event for rule', definition.triggerId);
+            }
+          }
+          const scope = managedEventScope(event);
+          if (!scope || !rules) return;
+          for (const rule of await rules.list(scope)) {
+            // An installed definition always owns its ID, even if added after a Studio rule.
+            if (definitions.has(rule.triggerId) || !rule.enabled || rule.source !== scope.source
+              || rule.channelId !== scope.channelId) continue;
+            try {
+              // Managed text is literal. Never render a template or append event data.
+              await claimAndSend(rule, MANAGED_EVENT_KEY_PREFIX + identity, rule.petId, rule.request, rule.revision);
+            } catch {
+              console.error('[trigger] could not process Studio event for rule', rule.triggerId);
+            }
           }
         });
         unsubscribeMutations = service.subscribe(({ delivery, event }) => {
@@ -485,6 +544,7 @@ export function createTriggerPlugin(options: CreateTriggerPluginOptions): Trigge
             payload: {
               deliveryId: delivery.deliveryId,
               triggerId: delivery.triggerId,
+              ...(delivery.channelId === undefined ? {} : { channelId: delivery.channelId }),
               status: delivery.status,
               sequence: event.sequence,
               ...(event.note === undefined ? {} : { note: event.note }),
@@ -506,11 +566,16 @@ export function createTriggerPlugin(options: CreateTriggerPluginOptions): Trigge
                   handle: async () => ({
                     kind: 'json',
                     body: {
-                      triggers: [...definitions.values()].map(publicDefinition),
+                      supportsRuleEditing: !!rules,
+                      triggers: [
+                        ...[...definitions.values()].map(publicDefinition),
+                        ...(await rules?.list() ?? []).filter(rule => !definitions.has(rule.triggerId)).map(managedDefinition),
+                      ],
                       ...(await service.snapshot()),
                     },
                   }),
                 }));
+                if (rules) unregister.push(routes.register(managedRuleRoute(rules, definitions, isLivePet)));
                 unregister.push(routes.register({
                   method: 'GET', path: `${base}/events`,
                   handle: async ({ url }) => {
@@ -598,11 +663,16 @@ export function createTriggerPlugin(options: CreateTriggerPluginOptions): Trigge
                     const deliveries = [];
                     let failed = false;
                     for (const definition of matching) {
-                      const result = await dispatchDelivery(definition, deliveryId, {
-                        kind: 'github', event, action, deliveryId, payload,
-                      });
-                      if (result.error) failed = true;
-                      deliveries.push(result.delivery);
+                      try {
+                        const result = await dispatchDelivery(definition, deliveryId, {
+                          kind: 'github', event, action, deliveryId, payload,
+                        });
+                        if (result.error) failed = true;
+                        deliveries.push(result.delivery);
+                      } catch {
+                        failed = true;
+                        console.error('[trigger] could not process GitHub event for rule', definition.triggerId);
+                      }
                     }
                     return {
                       kind: 'json',
@@ -612,7 +682,7 @@ export function createTriggerPlugin(options: CreateTriggerPluginOptions): Trigge
                   },
                 }));
                 unregister.push(routes.register({
-                  method: 'POST', path: `${base}/control`, authorization: 'route',
+                  method: 'POST', path: `${base}/control`,
                   handle: async ({ readJson }) => {
                     try {
                       const value = await readJson();
@@ -624,22 +694,15 @@ export function createTriggerPlugin(options: CreateTriggerPluginOptions): Trigge
                         throw new Error('Trigger control requires action "retry" or "redeliver" and deliveryId.');
                       }
                       const prior = await service.getDelivery(input.deliveryId);
-                      if (!prior || !prior.targetPetId || !prior.request) throw new Error(`Trigger delivery "${input.deliveryId}" has no retained dispatch input.`);
-                      const definition = definitions.get(prior.triggerId);
-                      if (!definition || !isLivePet(prior.targetPetId) || !permitsTargetPetId(definition, prior.targetPetId)) {
-                        throw new Error(`Trigger delivery "${input.deliveryId}" is no longer routable by its current rule.`);
-                      }
-                      const targetPetId = prior.targetPetId;
-                      const request = prior.request;
+                      if (!prior) throw new Error(`Unknown Trigger delivery "${input.deliveryId}".`);
+                      await requireRoute(prior);
                       const delivery = input.action === 'retry'
                         ? await service.retry(input.deliveryId)
                         : await service.redeliver(input.deliveryId);
-                      try {
-                        const receipt = await send(definition, targetPetId, request, delivery.deliveryId);
-                        return { kind: 'json', status: 202, body: { delivery: await service.accept(delivery.deliveryId, receipt) } };
-                      } catch (error) {
-                        return { kind: 'json', status: 422, body: { error: asError(error).message, delivery: await service.fail(delivery.deliveryId, asError(error).message) } };
-                      }
+                      const result = await send(delivery);
+                      return result.error
+                        ? { kind: 'json', status: 422, body: { error: result.error.message, delivery: result.delivery } }
+                        : { kind: 'json', status: 202, body: { delivery: result.delivery } };
                     } catch (error) {
                       return { kind: 'json', status: 409, body: { error: asError(error).message } };
                     }

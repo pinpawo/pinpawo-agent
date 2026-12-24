@@ -1,5 +1,7 @@
 # Worker 压缩后是否需要交回 Supervisor
 
+[同批工具结果与阶段性发言](../evidence-lane/BATCHES.md)比较同批返回、前一次调用和生产视图，分开发言位置、压缩和实际复核行为。
+
 [交付时发布阶段性记录](../evidence-lane/NOTES.md)比较纯文字、附带前一次或两次调用的效果，分析跨委派和压缩后对旧记录的误信。
 
 先读 [23 轮阶段总结](./FINDINGS.md)，了解先交付、同单续派时再按需压缩的依据及反例。[#1183](https://github.com/pinpawo/pinpawo-agent/issues/1183) 第二阶段的[生产对照](./PRIVATE-HISTORY.md)覆盖原始历史复用、按需摘要和一次工具调用直接超限。

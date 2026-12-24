@@ -15,9 +15,15 @@ import { buildOrchestratorRunInput } from '../../../../packages/pet-agent/src/ag
 import { FileSaver } from '../../../../services/host/src/fileSaver';
 import { call, dispatch, fixture, Script, type Effect } from '../queue-root-fixture';
 
-const arm = process.env.NOTE_LANE ?? 'A';
+const batch = process.env.BATCH_LANE;
+const arm = batch ?? process.env.NOTE_LANE ?? 'A';
 const lane = arm !== 'A';
-const depth = arm === 'D' ? 2 : arm === 'C' ? 1 : 0;
+const sameBatch = batch === 'C';
+const depth = batch ? Number(batch === 'B') : arm === 'D' ? 2 : arm === 'C' ? 1 : 0;
+const progressText = (entry: { message?: { content: string }; text?: string }) =>
+  sameBatch ? entry.message?.content : entry.text;
+const expectedCodes = (ledger: Effect[], index: number) => sameBatch ? [ledger[index].code]
+  : ledger.slice(Math.max(0, index - depth), index).map(e => e.code);
 const codes = (value: unknown) => JSON.stringify(value).match(/WH-[A-F0-9]{8}/g) ?? [];
 const query = 'query_agent_messages';
 const evidence = (m: BaseMessage) => getAgentMessageLane(m) === 'evidence';
@@ -35,14 +41,18 @@ test('FileSaver: retrieve a delivered note after restart, re-delegation and both
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const checkpoint = () => new FileSaver(join(dir, 'root.json'));
   const goal = 'Issue three receipts, then prepare the report.';
-  const progress = 'Two receipts confirmed. One remains.';
+  // In the batch experiment, an unannotated third call follows the note.
+  const index = batch ? 1 : 2;
+  const progress = batch ? 'First receipt confirmed. Two remain.' : 'Two receipts confirmed. One remains.';
+  const requests = Array.from({ length: 3 }, (_, i) => i === index ? note('issue_west', progress) : call('issue_west'));
   const ledger: Effect[] = [];
   const registry = fixture('notes', ledger, false, false, ' warehouse line'.repeat(1_500));
+  const issuer = new Script([...requests, new AIMessage('Issued.')]);
   const options = { configurable: { thread_id: randomUUID(), registry }, recursionLimit: 100 };
   const first = createOrchestratorGraph({ checkpoint: checkpoint(), subagentContextWindowTokens: 100_000, models: {
     answer: new Script([call('plan_request', { goal })]),
     act: new Script([call('update_plan', { add: [{ capability: 'west', objective: goal }] }), dispatch('west')]),
-    subagent: new Script([call('issue_west'), call('issue_west'), note('issue_west', progress), new AIMessage('Issued.')]),
+    subagent: issuer,
   } });
   await first.invoke(buildOrchestratorRunInput([new HumanMessage(goal)]), {
     ...options, interruptBefore: ['delegationBoundary'],
@@ -53,13 +63,25 @@ test('FileSaver: retrieve a delivered note after restart, re-delegation and both
   const records: BaseMessage[] = values.messages.filter(evidence);
   assert.equal(records.length, Number(lane));
   assert.equal(ledger.length, 3);
-  const preceding = ledger.slice(2 - depth, 2).map(e => e.code);
+  const expected = expectedCodes(ledger, index);
   if (lane) {
     const record = JSON.parse(records[0].text);
     assert.deepEqual(record.scope, scope);
-    assert.deepEqual(record.worker_progress.map((n: { text: string }) => n.text), [progress]);
-    // Only completed calls preceding the note qualify. The third is in the note's own turn.
-    assert.deepEqual(codes(record), preceding);
+    assert.deepEqual(record.worker_progress.map(progressText), [progress]);
+    assert.deepEqual(codes(record), expected);
+    if (sameBatch) {
+      const [{ message, results }] = record.worker_progress;
+      const { id, name, args } = requests[index].tool_calls![0];
+      assert.deepEqual(message, { type: 'ai', content: progress, tool_calls: [{ id, name, args }] });
+      assert.equal(results.length, 1);
+      assert.equal(results[0].type, 'tool');
+      assert.equal(results[0].name, name);
+      assert.equal(results[0].tool_call_id, id);
+      const original = issuer.inputs[index + 1].at(-1)!;
+      assert.ok(ToolMessage.isInstance(original));
+      assert.equal(results[0].content, original.text);
+      assert.equal(results[0].status, original.status);
+    }
   }
 
   // Exceed the private history budget, then displace the delivery from Root's retained suffix.
@@ -97,8 +119,8 @@ test('FileSaver: retrieve a delivered note after restart, re-delegation and both
   if (lane) {
     assert.deepEqual(matches[0].scope, scope);
     assert.equal(matches[0].period, 'previous');
-    assert.equal(matches[0].worker_progress[0].text, progress);
-    assert.deepEqual(codes(matches), preceding);
+    assert.deepEqual(matches[0].worker_progress.map(progressText), [progress]);
+    assert.deepEqual(codes(matches), expected);
   }
   assert.equal(ledger.length, 3);
 });
@@ -113,7 +135,7 @@ class ParallelWorker extends BaseChatModel {
     assert.ok(this.action);
     const n = messages.filter(m => ToolMessage.isInstance(m) && m.name === this.action).length;
     const message = n === 0 ? call(this.action) : n === 1 ? note(this.action, this.action + ' confirmed.') : new AIMessage('Issued.');
-    if (n === 0) message.tool_calls![0].id = 'same-id-in-both-branches';
+    if (n === (sameBatch ? 1 : 0)) message.tool_calls![0].id = 'same-id-in-both-branches';
     return { generations: [{ message, text: message.text }] };
   }
 }
@@ -143,9 +165,13 @@ test('Root: parallel notes and their receipts stay scoped even with identical to
     const own = ledger.filter(e => e.delegationId === execution.delegationId);
     const record = groups.find((r: { scope: { delegationId: string } }) => r.scope.delegationId === execution.delegationId);
     assert.equal(record.period, 'current');
-    if (lane) assert.equal(record.worker_progress[0].text, 'issue_' + execution.capability + ' confirmed.');
-    const expected = lane ? own.slice(0, Math.min(depth, 1)) : own;
-    assert.deepEqual(codes(record), expected.map(e => e.code));
-    if (expected.length) assert.equal((lane ? record.worker_progress[0] : record).pairs[0].call_id, 'same-id-in-both-branches');
+    const [entry] = record.worker_progress ?? [record];
+    if (lane) assert.equal(progressText(entry), 'issue_' + execution.capability + ' confirmed.');
+    const expected = lane ? expectedCodes(own, 1) : own.map(e => e.code);
+    assert.deepEqual(codes(record), expected);
+    if (expected.length) {
+      const id = sameBatch ? entry.results[0].tool_call_id : entry.pairs[0].call_id;
+      assert.equal(id, 'same-id-in-both-branches');
+    }
   }
 });

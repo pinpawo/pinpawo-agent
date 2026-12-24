@@ -23,11 +23,14 @@ process.env.LANGSMITH_TRACING = process.env.LANGCHAIN_TRACING_V2 = 'false';
 const [, , tag, repeats = '1', suite = 'all'] = process.argv;
 assert.ok(suite === 'all' || suite === 'basic' || suite === 'extended');
 const tasks = suites[suite];
-const arm = process.env.PROGRESS_ARM;
+const batchLane = process.env.BATCH_LANE;
+const arm = batchLane ?? process.env.PROGRESS_ARM;
 const noteLane = process.env.NOTE_LANE;
+const evidence = batchLane ?? noteLane;
+if (batchLane) assert.equal(profileId, 'deepseek-v4-flash');
 const parallel = Number(process.env.EVAL_CONCURRENCY ?? 1);
 assert.ok(arm && /^[ABCD]$/.test(arm));
-const loader = noteLane ? 'evidence-lane' : 'worker-progress';
+const loader = evidence ? 'evidence-lane' : 'worker-progress';
 if (noteLane) assert.equal(arm, noteLane);
 assert.ok(process.execArgv.some(name => name.endsWith('/' + loader + '/install.ts')));
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
@@ -44,8 +47,9 @@ const budget = {
 };
 const context = await petHostContext();
 const hash = createHash('sha256').update(JSON.stringify(context));
-const adapter = noteLane ? ['../evidence-lane/install', '../evidence-lane/notes', '../evidence-lane/publication']
+const adapter = evidence ? ['../evidence-lane/install', '../evidence-lane/notes', '../evidence-lane/publication']
   : ['install', 'progress'];
+if (batchLane) adapter.push('../evidence-lane/batches');
 for (const file of ['live', ...adapter, 'subject', 'suite', 'code', 'research', 'development', 'investigation']) {
   hash.update(readFileSync(new URL('./' + file + '.ts', import.meta.url)));
 }
@@ -69,9 +73,9 @@ async function run(task: Scenario) {
   const executions = readCapabilityExecutions(history.messages).map(({ execution, result }) => ({
     ...execution, status: result.status, delivery: result.delivery?.text,
   }));
-  const published = noteLane && (history.messages as BaseMessage[]).filter(m => getAgentMessageLane(m) === 'evidence')
+  const published = evidence && (history.messages as BaseMessage[]).filter(m => getAgentMessageLane(m) === 'evidence')
     .map(m => JSON.parse(m.text));
-  return { ...(noteLane && { published }), executions, finalText: state?.messages.at(-1)?.text ?? '',
+  return { ...(evidence && { published }), executions, finalText: state?.messages.at(-1)?.text ?? '',
     interrupted: !state, outcome: outcome?.() };
 }
 
@@ -83,7 +87,7 @@ await Promise.all(Array.from({ length: parallel }, async () => {
     const { task, key, i } = queue.shift()!;
     try {
       const file = join(dir, key + '.json');
-      const spec: Record<string, unknown> = { key, arm, ...(noteLane && { noteLane }), i, task: task.id,
+      const spec: Record<string, unknown> = { key, arm, ...(noteLane && { noteLane }), ...(batchLane && { batchLane }), i, task: task.id,
         inputs, model: metadata.model, profile: metadata.fingerprint, output, budget };
       if (!existsSync(file)) {
         const start = Date.now();

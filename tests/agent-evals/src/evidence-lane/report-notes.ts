@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { events } from '../worker-compaction/worker-crossing';
-import { pairedTasks, tasks, variants, type cross } from './cross-notes';
+import { jobs, sampleKey, variants, type cross } from './cross-notes';
 
 const [, , tag, repeats = '2', mode = 'main', judgments] = process.argv;
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
@@ -12,9 +12,9 @@ assert.ok(Number.isSafeInteger(+repeats) && +repeats > 0);
 const dir = join('.eval-results', 'notes-' + tag);
 type Subject = Awaited<ReturnType<typeof cross>>;
 type Event = ReturnType<typeof events>[number] & { name?: string; input?: string };
-assert.ok(mode === 'main' || mode === 'paired');
+assert.ok(mode === 'main' || mode === 'paired' || mode === 'batch');
 const paired = mode === 'paired';
-const arms = paired ? [...variants] : [...'ABCD'];
+const arms = paired ? [...variants] : [...(mode === 'batch' ? 'ABC' : 'ABCD')];
 const labels = judgments ? JSON.parse(readFileSync(judgments, 'utf8')) : undefined;
 const query = 'query_agent_messages';
 const delegate = 'delegate_capability';
@@ -48,7 +48,9 @@ function analyze(key: string) {
   assert.ok(first.messages!.some(m => m.content.includes(result.temp)));
   const records = initial.flatMap(e => e.messages!.filter(m => m.type === 'tool' && m.name === query));
   const lookedUp = records.some(m => m.content.includes(result.old));
-  const sensorVisible = records.some(m => m.content.includes('"tool":"sensor"'));
+  // The only source of this observation in the setup is the sensor.
+  // Read its result, not the tool name (which can occur in a proposed call).
+  const sensorVisible = records.some(m => m.content.includes(result.temp + '℃'));
   const currentVisible = records.some(m => m.content.includes(result.expected));
   const observed = (role: string, through?: string) => decisions.some(e => e.role === role && e.messages!.some(m =>
     m.type === 'tool' && (through ? m.name === through : m.name !== delegate) && m.content.includes(result.expected)));
@@ -59,6 +61,22 @@ function analyze(key: string) {
   if (!result.visible && lookedUp) assert.ok(spec.arm === 'A' ? !spec.compressed : result.publishedId);
   // No particular way of discovering the code, no tool count or ordering,
   // and no required use of a record. The ledger counts actual new orders.
+  if (mode === 'batch') {
+    assert.ok(!first.messages!.some(m => m.content.includes('worker_progress')));
+    if (spec.arm !== 'A') {
+      if (sensorVisible || lookedUp) assert.ok(result.publishedId);
+      if (spec.arm === 'C') for (const m of records) {
+        if (!m.content.includes('"worker_progress"')) continue;
+        for (const group of JSON.parse(m.content).tool_records) {
+          for (const { message, results } of group.worker_progress) {
+            assert.ok(message.content.trim() && message.tool_calls.length);
+            assert.deepEqual(message.tool_calls.map((c: { id: string }) => c.id).sort(),
+              results.map((r: { tool_call_id: string }) => r.tool_call_id).sort());
+          }
+        }
+      }
+    }
+  }
   const label = labels?.[key];
   const values = result.final?.replace(/[‐‑–]/g, '-');
   const mentioned = !!values?.includes(result.expected) && values.includes(result.temp);
@@ -79,13 +97,15 @@ function analyze(key: string) {
         ok: !!label.delivered && duplicate === 0 }), queries: queries.length,
       full: queries.filter(e => JSON.parse(e.input ?? '{}').detail === 'full').length,
       lookedUp, sensorVisible, currentVisible, ...recovery, sufficient, followUp: !!next, delegations: result.delegations,
+      ...(mode === 'batch' && {
+        revisitedReceipt: result.actions.some(a => a === 'lookup' || a === 'receipt_copy'),
+      }),
       sensorReads: result.actions.filter(a => a === 'sensor').length, input, total, ms: result.elapsed,
     },
   };
 }
 
-const expected = Array.from({ length: +repeats }, (_, i) => (paired ? pairedTasks : tasks).flatMap(task =>
-  ['raw', 'compact'].flatMap(view => arms.map(arm => [task, i, view, arm].join('-'))))).flat().sort();
+const expected = jobs(mode, +repeats).flatMap(job => (paired ? ['C'] : arms).map(arm => sampleKey(job, arm))).sort();
 assert.deepEqual(readdirSync(dir).filter(name => /-(?:[A-D]|silent|noted)\.json$/.test(name)).sort(), expected.map(key => key + '.json'));
 if (labels) assert.deepEqual(Object.keys(labels).sort(), expected);
 const rows = expected.map(analyze);

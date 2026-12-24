@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { WorkerBatch } from './batches';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import type { Command } from '@langchain/langgraph';
@@ -78,14 +79,14 @@ export function published(messages: BaseMessage[], scope: DelegationMessageScope
 type Origin = { workItemId: string; capability: string; task: string };
 type Pairs = ReturnType<typeof published>;
 export type WorkerProgress = { text: string; pairs: Pairs };
-type RecordBody = { scope: DelegationMessageScope; pairs?: Pairs; worker_progress?: WorkerProgress[] };
+type RecordBody = { scope: DelegationMessageScope; pairs?: Pairs; worker_progress?: (WorkerProgress | WorkerBatch)[] };
 
 export function boundary(workdir: string | undefined, generation: string) {
   return createHash('sha256').update(JSON.stringify([workdir ?? null, generation])).digest('hex');
 }
 
 export function evidenceMessages(execution: { delivery: { scope: DelegationMessageScope } | null;
-  publishedEvidence?: Pairs; publishedProgress?: WorkerProgress[] }, input: Origin, owner: string) {
+  publishedEvidence?: Pairs; publishedProgress?: RecordBody['worker_progress'] }, input: Origin, owner: string) {
   const { delivery, publishedEvidence: pairs, publishedProgress: worker_progress } = execution;
   if (!delivery || !(pairs?.length || worker_progress?.length)) return [];
   const { scope } = delivery;
@@ -119,12 +120,15 @@ export function history(input: RunSupervisorInput & { owner: string }, queue: Wo
     const { scope, pairs, worker_progress } = JSON.parse(m.text) as RecordBody;
     if (id && scope.delegationId !== id) return [];
     const current = scope.runId === input.runId && latest.get(String(getAgentMessageMetadata(m).workItemId)) === scope.delegationId;
+    const compact = (text: string) => text.length > 1024 ? text.slice(0, 512) + '\n[…truncated…]\n' + text.slice(-512) : text;
     const render = (rows: Pairs) => full ? rows : rows.map(({ call_id, output, ...pair }) => ({
-      ...pair, output: output.length > 1024 ? output.slice(0, 512) + '\n[…truncated…]\n' + output.slice(-512) : output,
+      ...pair, output: compact(output),
     }));
     return [{ scope, period: current ? 'current' : 'previous',
       pairs: pairs && render(pairs),
-      worker_progress: worker_progress?.map(note => ({ text: note.text, pairs: render(note.pairs) })),
+      worker_progress: full ? worker_progress : worker_progress?.map(note => 'results' in note
+        ? { message: note.message, results: note.results.map(r => ({ ...r, content: compact(r.content) })) }
+        : { text: note.text, pairs: render(note.pairs) }),
     }];
   });
 }

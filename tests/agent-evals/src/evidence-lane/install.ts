@@ -7,7 +7,12 @@ const mode = process.env.EVIDENCE_LANE ?? '0';
 if (!/^[0-3]$/.test(mode)) throw new Error('Unknown evidence eval arm');
 const noteArm = process.env.NOTE_LANE;
 if (noteArm !== undefined && !/^[A-D]$/.test(noteArm)) throw new Error('Unknown progress eval arm');
-const lane = noteArm ? noteArm !== 'A' : mode !== '0';
+const batchArm = process.env.BATCH_LANE;
+if (batchArm !== undefined && (!/^[A-C]$/.test(batchArm) || noteArm || process.env.EVIDENCE_LANE !== undefined)) {
+  throw new Error('Set BATCH_LANE=A, B or C without NOTE_LANE or EVIDENCE_LANE');
+}
+const lane = batchArm ? batchArm !== 'A' : noteArm ? noteArm !== 'A' : mode !== '0';
+const batches = JSON.stringify(new URL('./batches.ts', import.meta.url).href);
 const notes = JSON.stringify(new URL('./notes.ts', import.meta.url).href);
 const collector = JSON.stringify(new URL('./collection.ts', import.meta.url).href);
 const adapter = JSON.stringify(new URL('./publication.ts', import.meta.url).href);
@@ -25,9 +30,12 @@ const changes: Record<string, [string | RegExp, string][]> = {
   '/subagent/createSubagent.ts': [
     ['...(continuation ? [continuation.visibleMessages] : []),', ''],
   ],
-  '/capabilityExecution/runner.ts': noteArm ? [
+  '/capabilityExecution/runner.ts': batchArm === 'C' ? [
+    ['export function createCapabilityExecutor', 'import { publishBatches } from ' + batches + ';\nexport function createCapabilityExecutor'],
+    ['      delivery,', '      delivery, publishedProgress: delivery ? publishBatches(result.messages, scope) : [],'],
+  ] : noteArm || batchArm === 'B' ? [
     ['export function createCapabilityExecutor', 'import { publishNotes } from ' + notes + ';\nexport function createCapabilityExecutor'],
-    ['      delivery,', `      delivery, publishedProgress: delivery ? publishNotes(result.messages, scope, ${'BCD'.indexOf(noteArm)}) : [],`],
+    ['      delivery,', `      delivery, publishedProgress: delivery ? publishNotes(result.messages, scope, ${noteArm ? 'BCD'.indexOf(noteArm) : 1}) : [],`],
   ] : mode === '2' || mode === '3' ? [
     ['export function createCapabilityExecutor', 'import { collection, collected } from ' + collector + ';\nexport function createCapabilityExecutor'],
     ['const toolkitList = [...input.capability.toolkits];',

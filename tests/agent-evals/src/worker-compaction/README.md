@@ -1,10 +1,22 @@
 # Worker 压缩后是否需要交回 Supervisor
 
+[同批工具结果与阶段性发言](../evidence-lane/BATCHES.md)比较同批返回、前一次调用和生产视图，分开发言位置、压缩和实际复核行为。
+
+[交付时发布阶段性记录](../evidence-lane/NOTES.md)比较纯文字、附带前一次或两次调用的效果，分析跨委派和压缩后对旧记录的误信。
+
 先读 [23 轮阶段总结](./FINDINGS.md)，了解先交付、同单续派时再按需压缩的依据及反例。[#1183](https://github.com/pinpawo/pinpawo-agent/issues/1183) 第二阶段的[生产对照](./PRIVATE-HISTORY.md)覆盖原始历史复用、按需摘要和一次工具调用直接超限。
 
 [Supervisor 判断 Worker 交付的六轮研究总结](./IDENTITY-FINDINGS.md)汇总了身份、交付措辞和执行记录的对照结果，以及固定节点回放的局限。
 
 [Supervisor 自主查询执行记录的真实 Root 对照](./QUERY-ROOT.md)覆盖 30 对正常预算任务。两组登记和明细都正确，误报重复提交从 3 份降到 0 份。额外读页的差异集中在一对任务中。
+
+[Worker 阶段性发现与 Supervisor 复核](../worker-progress/README.md)对比自然表达、可选提示和主动记录，以软件排障、隔离分支修复与多来源调查区分已有结论和真正缺项。
+
+[执行中采集凭据的四组实验](../evidence-lane/COLLECTION.md)比较交付时回查原消息与当场写入 Worker 私有 State，单独观察仅采集最近批次对重读的影响。
+
+[交付时发布到 Root 的 evidence lane](../evidence-lane/README.md)验证可选发布工具、并行审批和重启查询，另用 6 对真实模型任务观察发布选择和额外读页。
+
+[执行凭据发布的四组对照](./PUBLICATION.md)比较 Worker 自选、运行时精简和 Supervisor 自主查询，覆盖 200 份固定回放与 96 份真实图任务。
 
 ## 实验索引
 

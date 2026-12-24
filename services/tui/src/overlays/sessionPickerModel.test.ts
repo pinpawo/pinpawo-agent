@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import stringWidth from 'string-width';
 import type { AgentSessionSummary } from '@pinpawo/agent-session';
+import { tuiText } from '../i18n/text';
 import {
   applySessionPickerAction,
   beginSessionPickerLoad,
@@ -39,6 +40,13 @@ test('session picker preserves cached rows while loading and selects an inactive
     selectedIndex: 1,
   });
   assert.equal(selectedSession(previous)?.id, 'previous');
+});
+
+test('session picker labels incompatible sessions and selects a resumable conversation first', () => {
+  const state = loadSessionPickerSessions([sessions[0], { ...sessions[1], incompatible: true },
+    { ...sessions[1], id: 'readable' }]);
+  assert.equal(selectedSession(state)?.id, 'readable');
+  assert.ok(formatSessionPicker(state, 90).includes(tuiText().incompatibleSessionLabel));
 });
 
 test('session picker owns navigation while ready and locks while resuming', () => {

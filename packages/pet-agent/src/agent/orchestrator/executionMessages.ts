@@ -6,6 +6,9 @@ import { capabilityExecutionSnapshotSchema, delegateCapabilitySchema, type Capab
 
 export const DELEGATE_CAPABILITY_TOOL_NAME = 'delegate_capability';
 
+/** A persisted delegation uses a shape this reader cannot interpret. */
+export class IncompatibleExecutionRecordError extends Error {}
+
 const executionResultSchema = z.object({
   status: z.enum(['returned', 'missing_deliverable']),
   reviewDecision: z.enum(['reject', 'cancel']).optional(),
@@ -82,7 +85,7 @@ export function readCapabilityExecutionRecord(message: ToolMessage): CapabilityE
 function parseExecutionRecord(message: ToolMessage): CapabilityExecutionRecord {
   const parsed = executionRecordSchema.safeParse(message.artifact);
   if (parsed.success) return parsed.data;
-  corrupted(message, 'artifact is not an execution record');
+  corrupted(message, 'artifact is not an execution record', parsed.error.issues);
 }
 
 /** Read native tool-call identity; execution data lives in the actual tool result artifact. */
@@ -94,15 +97,24 @@ export function readCapabilityExecutionCall(message: BaseMessage) {
   return { call, metadata };
 }
 
-function corrupted(resultMessage: ToolMessage, reason: string): never {
-  throw new Error(`Corrupted ${DELEGATE_CAPABILITY_TOOL_NAME} record for call ${resultMessage.tool_call_id}: ${reason}.`);
+function corrupted(resultMessage: ToolMessage, reason: string, issues: z.ZodIssue[] = []): never {
+  const message = `Corrupted ${DELEGATE_CAPABILITY_TOOL_NAME} record for call ${resultMessage.tool_call_id}: ${reason}.`;
+  // Only structural differences warrant opening a new session. Preserve errors
+  // for missing receipts, invalid values and contradictory execution evidence.
+  if (issues.some(issue => issue.code === 'unrecognized_keys'
+    || (issue.code === 'invalid_type' && issue.path.length > 0))) {
+    throw new IncompatibleExecutionRecordError(message);
+  }
+  throw new Error(message);
 }
 
 function validateReceipt(call: ToolCall, metadata: AgentMessageMetadata, resultMessage: ToolMessage, record: CapabilityExecutionRecord) {
   const receipt = record.kind === 'executed' ? record.execution : record;
   if (metadata.source !== 'supervisor') corrupted(resultMessage, 'request was not sent by Supervisor');
-  const args = delegateCapabilitySchema.safeParse(call.args).data;
-  if (!args || args.item !== receipt.workItemId) corrupted(resultMessage, 'invalid request arguments or work item');
+  const parsed = delegateCapabilitySchema.safeParse(call.args);
+  if (!parsed.success) corrupted(resultMessage, 'invalid request arguments or work item', parsed.error.issues);
+  const args = parsed.data;
+  if (args.item !== receipt.workItemId) corrupted(resultMessage, 'invalid request arguments or work item');
   if (record.kind === 'executed' && (args.briefing ?? '') !== record.execution.briefing) {
     corrupted(resultMessage, 'briefing does not match its delegation');
   }

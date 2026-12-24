@@ -205,4 +205,6 @@ export type AgentSessionSummary = {
   createdAt: string;
   updatedAt: string;
   active: boolean;
+  /** Derived while listing. The Host retained the summary but cannot read this history. */
+  incompatible?: true;
 };

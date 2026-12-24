@@ -5,6 +5,7 @@ import { setAgentMessageMetadata } from '../messages';
 import {
   createCapabilityExecutionMessage,
   createRejectedCapabilityExecutionMessage,
+  IncompatibleExecutionRecordError,
   readCapabilityExecutionPairs,
   readCapabilityExecutionRecord,
   readCapabilityExecutions,
@@ -97,6 +98,18 @@ test('Plan evidence requires the current request and receipt shapes', () => {
     { item: 'wrong-item', briefing: execution.briefing }, legacyWorkArgs]) {
     assert.throws(() => readCapabilityExecutions([invocation(args), receipt]), /Corrupted delegate_capability record/);
   }
+});
+
+test('unsupported delegation shapes are distinct from inconsistent or missing evidence', () => {
+  const receipt = createCapabilityExecutionMessage({ callId: 'call', execution, result, metadata });
+  const read = (args?: Record<string, unknown>) => readCapabilityExecutionPairs([invocation(args), receipt]);
+  assert.throws(() => read({ briefing: execution.briefing }), IncompatibleExecutionRecordError);
+  const ordinaryError = (error: unknown) => error instanceof Error && !(error instanceof IncompatibleExecutionRecordError);
+  assert.throws(() => read({ item: 'other' }), ordinaryError);
+  receipt.artifact = { ...receipt.artifact, execution: { ...execution, independent: true } };
+  assert.throws(() => read(), IncompatibleExecutionRecordError);
+  receipt.artifact = undefined;
+  assert.throws(() => read(), ordinaryError);
 });
 
 test('rejected work settles its item without becoming execution evidence', () => {

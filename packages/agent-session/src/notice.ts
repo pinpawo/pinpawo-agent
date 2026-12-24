@@ -45,6 +45,7 @@ export type AgentNotice =
   | { code: 'history_rejected_switch_failed'; params: { detail: string; reason: string } }
   // The command waits for the current response to finish.
   | { code: 'run_in_flight' }
+  | { code: 'session_incompatible' }
   | { code: 'session_compaction_unsupported' }
   // Text sent while a review is pending is not delivered as a new message.
   | { code: 'review_pending_input_not_sent' }
@@ -65,6 +66,7 @@ export type AgentErrorCode = Extract<AgentNoticeCode,
   | 'history_rejected_session_switched'
   | 'history_rejected_switch_failed'
   | 'run_in_flight'
+  | 'session_incompatible'
   | 'session_compaction_unsupported'>;
 
 /** Codes a `system.notice` event may carry. */
@@ -93,6 +95,7 @@ const ERROR_CODES: ReadonlySet<string> = new Set<AgentErrorCode>([
   'history_rejected_session_switched',
   'history_rejected_switch_failed',
   'run_in_flight',
+  'session_incompatible',
   'session_compaction_unsupported',
 ]);
 
@@ -138,6 +141,8 @@ export function agentNoticeToText(notice: AgentNotice): string {
       return `${notice.params.detail}\n\nCould not switch to a new session (${notice.params.reason}); still in the current session.`;
     case 'run_in_flight':
       return 'Wait for the current response to finish.';
+    case 'session_incompatible':
+      return 'This session is incompatible with the current version. Its history has been preserved.';
     case 'session_compaction_unsupported':
       return 'This Host does not support manual compaction. Upgrade the Host and try again.';
     case 'review_pending_input_not_sent':
@@ -190,6 +195,7 @@ export function parseAgentNotice(record: Record<string, unknown>): AgentNotice |
     case 'interaction_busy':
     case 'client_message_invalid':
     case 'run_in_flight':
+    case 'session_incompatible':
     case 'session_compaction_unsupported':
     case 'review_pending_input_not_sent':
       return params === undefined ? { code: notice.code } : null;

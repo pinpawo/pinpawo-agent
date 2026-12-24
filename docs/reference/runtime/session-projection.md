@@ -178,6 +178,16 @@ session events.
 
 ## Local snapshot transport
 
+When a stored delegation has an incompatible structure, the Host returns
+`session.error` with code `session_incompatible` for snapshot and resume requests.
+`session.list` keeps that session's saved summary with `incompatible: true`.
+Reading the list leaves the active selection unchanged.
+
+On startup, reconnect, or explicit resume, the TUI responds to this code
+with one `session.new` request. After the Host confirms the switch, the TUI
+shows a local notice and accepts input. The previous checkpoint remains intact.
+Background reads and manual refreshes never create sessions.
+
 - `/snapshot` returns the current versioned snapshot for the active session.
 - `/sessions/resume` switches the active thread and returns its current versioned snapshot.
 - There is no `/history` restore endpoint or message-only fallback.

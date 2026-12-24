@@ -5,6 +5,7 @@ import {
   readHumanReviewPendingInterrupt,
 } from '@pinpawo/agent-session';
 import { TuiSessionController } from './sessionController';
+import { tuiText } from '../i18n/text';
 import {
   eventMessage,
   FakeConnection,
@@ -13,6 +14,100 @@ import {
   sessionSummary,
   snapshotResult,
 } from './sessionControllerTestSupport';
+
+function lastRequest(connection: FakeConnection) {
+  const request = connection.sent.at(-1);
+  assert.ok(request && 'requestId' in request);
+  return request;
+}
+
+for (const trigger of ['startup', 'reconnect', 'resume'] as const) {
+  test(`incompatible ${trigger} opens one fresh session on the same connection and allows chat`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let connection!: FakeConnection;
+    const controller = new TuiSessionController({
+      connectionFactory: (handlers) => connection = new FakeConnection(handlers),
+      reconnectDelaysMs: [1],
+    });
+    t.after(() => controller.stop());
+    controller.start();
+    connection.open();
+    if (trigger !== 'startup') connection.receive(snapshotResult(lastRequest(connection).requestId, 'chat:one'));
+    if (trigger === 'reconnect') {
+      connection.close();
+      t.mock.timers.tick(1);
+      assert.equal(connection.connectCount, 2);
+      connection.open();
+    }
+    const resume = trigger === 'resume' ? controller.resumeSession('chat:old') : undefined;
+    const failure = {
+      type: 'session.error' as const, requestId: lastRequest(connection).requestId,
+      operation: trigger === 'resume' ? 'resume' as const : 'snapshot' as const,
+      code: 'session_incompatible' as const, message: 'unsupported session',
+    };
+    connection.receive(failure);
+    connection.receive(failure);
+    assert.equal(lastRequest(connection).type, 'session.new');
+    assert.equal(controller.submitChat('wait').ok, false);
+    connection.receive({
+      type: 'session.new.result', requestId: lastRequest(connection).requestId, session: sessionSummary('chat:fresh', true),
+      snapshot: createAgentSessionSnapshot({
+        sessionId: 'chat:fresh', kind: 'chat', timeline: [], activeRun: null, pendingInterrupt: null,
+      }),
+    });
+    if (resume) assert.equal((await resume).replacedIncompatible, true);
+    const { connection: status, session } = controller.getState();
+    assert.equal(status, 'ready');
+    assert.equal(session.sessionId, 'chat:fresh');
+    const entry = session.timeline[0];
+    assert.ok(entry?.type === 'message' && entry.role === 'system');
+    assert.equal(entry.text, tuiText().incompatibleSessionReplaced);
+    assert.equal(connection.sent.filter(m => m.type === 'session.new').length, 1);
+    assert.equal(controller.submitChat('hello').ok, true);
+    assert.equal(lastRequest(connection).type, 'chat_request');
+  });
+}
+
+test('failed recovery surfaces the error once and never retries session.new', async (t) => {
+  let connection!: FakeConnection;
+  const controller = new TuiSessionController({
+    connectionFactory: (handlers) => connection = new FakeConnection(handlers),
+  });
+  t.after(() => controller.stop());
+  controller.start();
+  connection.open();
+  connection.receive({
+    type: 'session.error', requestId: lastRequest(connection).requestId, operation: 'snapshot',
+    code: 'session_incompatible', message: 'unsupported session',
+  });
+  connection.receive({
+    type: 'session.error', requestId: lastRequest(connection).requestId, operation: 'new', message: 'store unavailable',
+  });
+  await Promise.resolve();
+  assert.equal(controller.getState().connection, 'error');
+  assert.equal(controller.getState().connectionDetail, tuiText().incompatibleSessionFailed('store unavailable'));
+  assert.deepEqual(connection.sent.map(m => m.type), ['session.snapshot.get', 'session.new']);
+});
+
+test('manual refresh and unrelated resume failures leave the selected session in place', async (t) => {
+  let connection!: FakeConnection;
+  const controller = new TuiSessionController({
+    connectionFactory: (handlers) => connection = new FakeConnection(handlers),
+  });
+  t.after(() => controller.stop());
+  controller.start();
+  connection.open();
+  connection.receive(snapshotResult(lastRequest(connection).requestId, 'chat:one'));
+  controller.refreshSession();
+  connection.receive({ type: 'session.error', requestId: lastRequest(connection).requestId, operation: 'snapshot',
+    code: 'session_incompatible', message: 'unsupported session' });
+  const resume = controller.resumeSession('chat:two');
+  connection.receive({ type: 'session.error', requestId: lastRequest(connection).requestId, operation: 'resume',
+    message: 'store unavailable' });
+  await assert.rejects(resume, /store unavailable/);
+  assert.equal(controller.getState().session.sessionId, 'chat:one');
+  assert.equal(connection.sent.some(m => m.type === 'session.new'), false);
+});
 
 test('TuiSessionController synchronizes one session and projects a chat run', () => {
   const requestIds = ['snapshot-1', 'chat-1', 'snapshot-2'];

@@ -45,6 +45,7 @@ export type SessionTransportCoordinatorOptions = {
     snapshot: AgentSessionSnapshot,
     reason: SessionSnapshotReason,
   ) => void;
+  onIncompatibleSession?: () => void;
   onMessage: (message: SessionApplicationServerMessage) => void;
   onDisconnected: () => void;
 };
@@ -186,6 +187,12 @@ export class SessionTransportCoordinator {
       this.snapshotRequests.delete(message.requestId);
       if (!isCompletionSnapshotReason(reason)) {
         this.clearSnapshotTimer();
+        if (message.operation === 'snapshot' && message.code === 'session_incompatible'
+          && this.options.onIncompatibleSession) {
+          this.reconnectAttempt = 0;
+          this.options.onIncompatibleSession();
+          return;
+        }
         this.options.onConnection('error', hostMessageText(message));
       } else {
         this.options.onConnection(

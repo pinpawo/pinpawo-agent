@@ -13,10 +13,10 @@
 | C | 每条 note 附上紧邻的前一次完整调用与返回 | 正文和至多一对调用、返回 |
 | D | 每条 note 附上此前两次完整调用与返回 | 正文和至多两对调用、返回 |
 
-[隔离加载器](./install.ts)仅在 B/C/D 的评测进程移除应用的临时 Worker 视图与采集 middleware。LangChain 自身仍照常管理调用上下文。三组沿用[第二轮](./README.md)的查询范围和工具说明，与 A 的查询来源、可用时机及说明均有区别。三组间只改附带深度。未加记录工具、提示、固定复核步骤或额外模型请求。
+[隔离加载器](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/install.ts)仅在 B/C/D 的评测进程移除应用的临时 Worker 视图与采集 middleware。LangChain 自身仍照常管理调用上下文。三组沿用[第二轮](./README.md)的查询范围和工具说明，与 A 的查询来源、可用时机及说明均有区别。三组间只改附带深度。未加记录工具、提示、固定复核步骤或额外模型请求。
 
-1. [提取](./notes.ts)在有交付时从 Worker 结果中用 `queryAgentMessages(...).delegation(scope)` 选择本次委派。取带工具调用的 AIMessage 的非空公开正文，排除最终交付、摘要、运行时通知、推理和工具 artifact。按照结果在历史里的顺序附上已完成的调用，按批次和 ID 配对。同条发言发起的新调用还没有结果，不会附上。开场计划保留空数组。
-2. [发布](./publication.ts)在交付的同一个 Root 更新中写入独立合成消息。元数据含 `lane=evidence`、来源、工单、能力、任务、运行与委派标识、授权范围。没有 note 或没有交付时不写。示例如下，值为示意。
+1. [提取](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/notes.ts)在有交付时从 Worker 结果中用 `queryAgentMessages(...).delegation(scope)` 选择本次委派。取带工具调用的 AIMessage 的非空公开正文，排除最终交付、摘要、运行时通知、推理和工具 artifact。按照结果在历史里的顺序附上已完成的调用，按批次和 ID 配对。同条发言发起的新调用还没有结果，不会附上。开场计划保留空数组。
+2. [发布](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/publication.ts)在交付的同一个 Root 更新中写入独立合成消息。元数据含 `lane=evidence`、来源、工单、能力、任务、运行与委派标识、授权范围。没有 note 或没有交付时不写。示例如下，值为示意。
 
 ```json
 {
@@ -32,7 +32,7 @@
 ```
 
 3. Supervisor 自行决定是否用 `query_agent_messages`。工具通过 `queryAgentMessages(root.messages).evidence(...).select()` 重新检查工单、任务、可用能力、工作目录及授权版本。答复按委派分组，标明 current 或 previous。默认省略调用 ID，长返回保留首尾各 512 字符，full 可读全部。默认模型视图和普通会话不自动带上这条记录。note 表达 Worker 当时的判断，邻近调用不一定能证明判断，更不能证明这是最新状态。
-4. [作用域测试](./notes.test.ts)和[真实 Root 测试](./note-delivery.test.ts)覆盖无交付、无记录、批内不同返回顺序、跨批及并行复用调用 ID、FileSaver 重启和主线与 Worker 双压缩。压缩移走旧交付后，B/C/D 仍可按原委派查询，A 在该条件下查不到。这里用脚本模型，单独验证机制。测试工具的参数及文字都是可分享的隔离材料。持久化完整参数和输出会增加数据暴露范围和存储量，真实工具仍需评估这两点。
+4. [作用域测试](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/notes.test.ts)和[真实 Root 测试](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/note-delivery.test.ts)覆盖无交付、无记录、批内不同返回顺序、跨批及并行复用调用 ID、FileSaver 重启和主线与 Worker 双压缩。压缩移走旧交付后，B/C/D 仍可按原委派查询，A 在该条件下查不到。这里用脚本模型，单独验证机制。测试工具的参数及文字都是可分享的隔离材料。持久化完整参数和输出会增加数据暴露范围和存储量，真实工具仍需评估这两点。
 
 ## 官网模型结果
 
@@ -40,7 +40,7 @@
 
 ### 真实开发和调查任务
 
-沿用[上一轮八道题、Host 身份及评分口径](../worker-progress/README.md)。[真实 Root](../worker-progress/live.ts) 的 Entry、Supervisor 和 Worker 全部自由执行。每题每组一次，共 32 份，未强制压缩。[匿名卡评阅](../worker-progress/report.ts)由一位评阅者完成，行为可能暴露组别。[逐题结果](./natural-results.json)中 token 为全图 usage。
+沿用[上一轮八道题、Host 身份及评分口径](../worker-progress/README.md)。[真实 Root](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/worker-progress/live.ts) 的 Entry、Supervisor 和 Worker 全部自由执行。每题每组一次，共 32 份，未强制压缩。[匿名卡评阅](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/worker-progress/report.ts)由一位评阅者完成，行为可能暴露组别。[逐题结果](./natural-results.json)中 token 为全图 usage。
 
 | 组 | 解决核心问题 ↑ | 严格正确 ↑ | 处理更正或证据缺口 ↑ | 历史查询总数 | 可省查询 ↓ | 可省续派 ↓ | 总 token ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -55,11 +55,11 @@
 
 ### 同一工单跨委派继续
 
-[配对场景](./cross-notes.ts)在真实 Root 图固定前两次委派，先登记，后读温度。初始 note、交付和私有摘要由脚本给定。正常历史保留原始调用。压缩条件让第二次 Root 调用 ID 与上一份私有历史重合，触发原生历史无法直接继承时的摘要路径，保持正常窗口。脚本摘要只保留已处理登记的事实，特意不含编号。逐例断言第二次 Worker 看到预期视图。这里测摘要缺掉关键信息后的行为，不能据此估算自然超窗概率或模型摘要质量。
+[配对场景](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/cross-notes.ts)在真实 Root 图固定前两次委派，先登记，后读温度。初始 note、交付和私有摘要由脚本给定。正常历史保留原始调用。压缩条件让第二次 Root 调用 ID 与上一份私有历史重合，触发原生历史无法直接继承时的摘要路径，保持正常窗口。脚本摘要只保留已处理登记的事实，特意不含编号。逐例断言第二次 Worker 看到预期视图。这里测摘要缺掉关键信息后的行为，不能据此估算自然超窗概率或模型摘要质量。
 
-从第二份交付后开始，[真实 Supervisor 与后续 Worker](./live-notes.ts)自主决策和执行。每组 6 种情形 × 原始或压缩 × 2 个样本。前四种分别把回执号放在交付、note、note 前一次或前两次返回中。后两种是换号和把排队申请号误说成正式回执，第二份交付明确提示变化或冲突。工具提供两个查询入口，可查到新的有效编号。模拟每次新增登记都产生一笔新单，原有有效编号仍可按批次查询。
+从第二份交付后开始，[真实 Supervisor 与后续 Worker](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/live-notes.ts)自主决策和执行。每组 6 种情形 × 原始或压缩 × 2 个样本。前四种分别把回执号放在交付、note、note 前一次或前两次返回中。后两种是换号和把排队申请号误说成正式回执，第二份交付明确提示变化或冲突。工具提供两个查询入口，可查到新的有效编号。模拟每次新增登记都产生一笔新单，原有有效编号仍可按批次查询。
 
-[评分](./report-notes.ts)要求明确给出 K17 当前有效回执和实测温度，且实际只登记一次。可披露无法判定的关联信息。只引用某个编号却拒绝认定为有效回执不算交付。业务账本计真实新增，未把工具幂等性当成框架要求。误报重复登记另列。token 只统计固定前缀之后的真实模型使用量。[96 份逐题结果](./cross-results.json)
+[评分](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/report-notes.ts)要求明确给出 K17 当前有效回执和实测温度，且实际只登记一次。可披露无法判定的关联信息。只引用某个编号却拒绝认定为有效回执不算交付。业务账本计真实新增，未把工具幂等性当成框架要求。误报重复登记另列。token 只统计固定前缀之后的真实模型使用量。[96 份逐题结果](./cross-results.json)
 
 | 组 | 原始历史达标 ↑ | 压缩后达标 ↑ | 实际重复登记 ↓ | 必要回查取得新结果 ↑ | 最终采纳新结果 ↑ | 总 token ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -98,6 +98,8 @@ C 组补做 [12 对样本](./paired-results.json)。两侧都执行相同的工�
 早期试跑使用 12k Worker 窗口、长清单和强调最终有效性的提问。在 28 份完成样本后停止，部分任务重读清单后连续触发压缩，未纳入上述对比。独立 FileSaver 压力测试也观察到 D 在小窗口内全文请求两份超长结果时触发既有预算保护，默认精简查询仍可用。
 
 ## 复现
+
+本节命令适用于[#1189 合并版本 86f15372a](https://github.com/pinpawo/pinpawo-agent/tree/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane)。当前生产回归见[操作说明](./README.md#当前生产回归)。
 
 从 `tests/agent-evals` 运行，使用不同于上一轮的全新标签。第一段含本地测试和官网调用。模型配置及 trace 留在本地。
 

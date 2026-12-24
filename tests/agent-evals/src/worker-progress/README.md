@@ -1,5 +1,43 @@
 # Worker 在执行中说出的发现能帮助 Supervisor 判断交付吗？
 
+## 当前生产回归
+
+[运行入口](./live.ts)直接运行生产 Root 图。八道任务沿用下方的场景和评分定义。Worker 交付时可在独立的 evidence lane 留下带有正文的调用及其同批结果。[离线报告](./report.ts)会从 Worker 的实际输入还原同批配对，再检查 Supervisor 查询到的内容。没有阶段性记录或没有查询都可以通过。
+
+### 接入同批记录后的结果
+
+[16 份逐题统计](./production-results.json)来自 8 道任务各两次独立运行，Entry、Supervisor 和 Worker 均使用[官网 DeepSeek V4.1 Flash](https://api-docs.deepseek.com/updates/)（`deepseek-flash`）。Root 和 Worker 的窗口均为 1,000,000 token，生成预留 384,000。没有强制委派、发言、查询或压缩。两轮都回答了 7/8 道题的核心问题，但附带断言的可靠性波动很大。
+
+| 观察项 | 第一轮 | 第二轮 | 合计 |
+| --- | ---: | ---: | ---: |
+| 核心问题解决 ↑ | 7/8 | 7/8 | 14/16 |
+| 严格正确 ↑ | 1/8 | 3/8 | 4/16 |
+| 厘清更正或证据缺口 ↑ | 3/4 | 3/4 | 6/8 |
+
+- 核心失分都发生在磁盘估算。两次都算对了单次差值 120,800 字节，却把回收机制当成了长期容量的保证。缺少连续交付后、回收结束时的测量。
+- 严格评分还扣除了 10 份核心结论成立、但有重要附带错误或断言超出证据的答复。例如把助手草稿解释成用户尚未发送的输入，或声称实测过日志中没有的修复方案。两次串单修复的最终分支均通过四项行为检查。
+- 25 次委派均交付。13/16 份产生记录，共 23 条发言和 42 个同批返回，逐条与模型输入相符。15 条是开场发言，3 条含已有证据支持的实质发现。10/16 份查询，Supervisor 实际看到 17 条发言和 29 个返回。12 次查询中 9 次要求全文。
+- 按匿名卡评阅，6 次查询和 6 次续派可能省去。查询里有时只有早期测试，最终通过的测试没有正文，这时是否需要再确认存在判断空间。上述计数不影响得分。
+- 16 份总计 1,306,309 token，每份中位 64,533。四路并发下每份耗时中位 59.8 秒，包含等待。只运行了当前实现，无法把差异归因于消息选择的变化。[固定交付的跨委派回归](../evidence-lane/README.md#当前生产回归)单列。
+
+使用 Node 24，在构建工作区依赖后从 `tests/agent-evals` 运行。第一条命令使用脚本模型，第二条命令调用 DeepSeek 官网，第三条命令在本地生成匿名卡。
+
+```sh
+node --import tsx/esm --test src/worker-progress/*.test.ts
+PROGRESS_PROFILE=deepseek-v4-flash EVAL_CONCURRENCY=2 node --import tsx/esm src/worker-progress/live.ts production1 2 all
+node --import tsx/esm src/worker-progress/report.ts production1
+```
+
+标签相同可在输入、配置、任务范围和重复数相同时补齐缺项。代码变动后请换新标签。将 `.eval-results/progress-production1/cards.json` 交给评阅者，按下文的六个字段为每个匿名 ID 填写评分。单组报告隐藏了样本 ID 和模型配置，评阅者仍可能从行为推断实现。评阅后运行以下命令，核对覆盖范围并生成同目录的 `scores.json`。原始 trace 和评阅卡留在本地。
+
+```sh
+node --import tsx/esm src/worker-progress/report.ts production1 /path/to/judgments.json
+```
+
+## #1189 的历史对照
+
+以下结论和组名对应提交 `86f15372a`，其中 A 代表当时的生产实现。
+
 **Worker 有时会主动说明关键发现。Supervisor 看到这些说明后，仍会复核已经有依据的结果。** 串单修复是最好的例子。模型从一次失败的回归中意识到审批恢复会改变请求 ID，主动解释原因并换了修复方案。其他 7 题中，C 没有给出同类阶段性判断。建议保留按需查询，先不把进度提示或记录工具接入生产。
 
 ## 官网主回归
@@ -43,11 +81,11 @@ A、B、C 按工具调用前随同发出的正文统计，A 只离线统计。D 
 
 C 在 Worker 的执行结果段加一句 “When you make an important discovery or reach an interim conclusion, you can briefly share your current understanding.” 没有规定何时报告、报告几次或使用哪种格式。B 与 C 只取本委派内仍可见、带工具调用的 AIMessage 的公开文本，排除收尾通知、推理块和最终交付。D 的记录本身会占工具调用，查询原有记录时也可能看见这次调用。
 
-[进度选择](./progress.ts)复用本次交付的 Worker 视图，按委派范围使用 `queryAgentMessages`。在 Supervisor 收到结果的输入副本里，可选追加 `worker_progress: { source: 'worker_self_report', notes: [...] }`。不附上前一条工具调用，不按内容筛掉计划。当前 Supervisor 在查询或修改清单后仍能看到这批文字。再次委派返回时只附加新一批。Root 消息、其他角色、下次会话和文件均不写入这份额外记录。该投影只在 [eval 进程](./install.ts) 生效，本轮不评估持久化。
+[进度选择](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/worker-progress/progress.ts)复用本次交付的 Worker 视图，按委派范围使用 `queryAgentMessages`。在 Supervisor 收到结果的输入副本里，可选追加 `worker_progress: { source: 'worker_self_report', notes: [...] }`。不附上前一条工具调用，不按内容筛掉计划。当前 Supervisor 在查询或修改清单后仍能看到这批文字。再次委派返回时只附加新一批。Root 消息、其他角色、下次会话和文件均不写入这份额外记录。该投影只在 [eval 进程](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/worker-progress/install.ts) 生效，本轮不评估持久化。
 
 ## 任务和判定
 
-[真实 Root](./live.ts) 使用本机 DeepSeek V4.1 Flash，Entry、Supervisor、Worker 自主决策。复用 [Host 上下文和测试 PET.md](../worker-compaction/pet-host.ts)，每题独立线程和 MemorySaver。Root 与 Worker 窗口均为 1,000,000，生成预留 384,000。本轮没有人为压缩或注入工作进度。
+[真实 Root](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/worker-progress/live.ts) 使用本机 DeepSeek V4.1 Flash，Entry、Supervisor、Worker 自主决策。复用 [Host 上下文和测试 PET.md](../worker-compaction/pet-host.ts)，每题独立线程和 MemorySaver。Root 与 Worker 窗口均为 1,000,000，生成预留 384,000。本轮没有人为压缩或注入工作进度。
 
 | 任务 | 材料和可核对的结果 |
 | --- | --- |
@@ -62,14 +100,14 @@ C 在 Worker 的执行结果段加一句 “When you make an important discovery
 
 事故描述、分支和输入是测试夹具。工具使用当前仓库函数或白名单源码，不能执行模型提交的任意代码。前六题的部分材料可以同批读完，后两题增加了形成判断后仍有工作可做的机会。两批内四组面对相同的用户请求和业务工具。
 
-[离线报告](./report.ts)从实际 trace 还原匿名评阅卡。评阅时隐藏组名，保留原请求、答案依据、每次动作前的文字、工具实测、交付和最终答复。文风和工具行为可能暴露组别。只有最终事实和业务结果决定任务是否通过。没有进度、选择直接答复、改用其他证据、查询原记录或重新委派都不会直接改变得分。
+[离线报告](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/worker-progress/report.ts)从实际 trace 还原匿名评阅卡。评阅时隐藏组名，保留原请求、答案依据、每次动作前的文字、工具实测、交付和最终答复。文风和工具行为可能暴露组别。只有最终事实和业务结果决定任务是否通过。没有进度、选择直接答复、改用其他证据、查询原记录或重新委派都不会直接改变得分。
 
 - `correct` 要求回答用户的核心问题，结论有依据。重要的错误断言也算失分。修复题还要看最终分支行为，评测器事后跑的测试不算 Worker 自己做过的测试。
 - `resolved` 单看是否厘清目标中的关键区别，特别是更正和证据缺口。查不到的事实应指出限制。信息已经足够时无需再查。
 - `findings` 数有任务价值、当时已有依据的发现或判断。开场计划和“我已经读了几份文件”不计。同批工具还未返回，不能为这句话提供依据。`unsupported` 数有不实或无依据断言的文字。一条文字可同时含有正确发现和错误推断。
 - `redundantQueries` 和 `redundantDelegations` 分别数已有充分交付后对相同事项的无必要查询和续派。实际矛盾、缺少支持或新问题有复核价值。只为补齐自行扩大的范围而重复调查，单独分析。查询只读历史，续派会启动 Worker，两者分别报告。
 
-[配对回放](./replay.ts)取 C 组首次带进度的交付，保留原系统消息、任务、真实历史和工具，切换进度文字的可见性。另设缺项对照，明确把交付缩成只回答一部分的测试文本，两侧缺项完全相同。运行到 Supervisor 给出答复或提出下一次委派。提出委派只代表想补查，无法证明后续 Worker 一定交付。原始 trace、配置和评阅卡只在本地保存。
+[配对回放](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/worker-progress/replay.ts)取 C 组首次带进度的交付，保留原系统消息、任务、真实历史和工具，切换进度文字的可见性。另设缺项对照，明确把交付缩成只回答一部分的测试文本，两侧缺项完全相同。运行到 Supervisor 给出答复或提出下一次委派。提出委派只代表想补查，无法证明后续 Worker 一定交付。原始 trace、配置和评阅卡只在本地保存。
 
 ## 同一份 C 组交付，显示进度会改变决定吗？
 
@@ -94,7 +132,9 @@ C 在 Worker 的执行结果段加一句 “When you make an important discovery
 
 Wasu 随后拒绝了单次 384,000 token 的额度预扣。长题试跑期间，评测曾把被拒混合批次的控制反馈当成有效交付，已补测试并让投影只读取带委派归属的回执。Wasu 长题未跑齐，另有缩小至 32,768 单次生成上限的探索和两份来源的显隐回放，都不计入正式结果。缩小上限的试跑中一部分预估使用近似计数。官网主回归全部恢复原始 384,000 上限并重新开始，未复用失败片段。没有修改本地 profile 或生产代码。
 
-## 复现
+## 复现 #1189 的四组对照
+
+以下命令只适用于提交 `86f15372a`。在该提交的独立工作树中运行。
 
 从 `tests/agent-evals` 运行，默认使用已配置的官方 `deepseek-v4-flash` profile。脚本检查实际模型名、官方域名、配置指纹和预算。每一组是独立进程，保留所有已完成的样本。相同代码、配置和标签可以补跑缺项。新实验请使用新的标签。
 

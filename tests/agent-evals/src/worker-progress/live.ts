@@ -1,5 +1,4 @@
-// One isolated process per arm. The graph, including Entry and routing, runs
-// unscripted. Use the same tag to resume missing jobs after provider errors.
+// Run the production graph unscripted. Reuse the tag to resume missing jobs.
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -23,16 +22,8 @@ process.env.LANGSMITH_TRACING = process.env.LANGCHAIN_TRACING_V2 = 'false';
 const [, , tag, repeats = '1', suite = 'all'] = process.argv;
 assert.ok(suite === 'all' || suite === 'basic' || suite === 'extended');
 const tasks = suites[suite];
-const batchLane = process.env.BATCH_LANE;
-const arm = batchLane ?? process.env.PROGRESS_ARM;
-const noteLane = process.env.NOTE_LANE;
-const evidence = batchLane ?? noteLane;
-if (batchLane) assert.equal(profileId, 'deepseek-v4-flash');
+assert.equal(profileId, 'deepseek-v4-flash');
 const parallel = Number(process.env.EVAL_CONCURRENCY ?? 1);
-assert.ok(arm && /^[ABCD]$/.test(arm));
-const loader = evidence ? 'evidence-lane' : 'worker-progress';
-if (noteLane) assert.equal(arm, noteLane);
-assert.ok(process.execArgv.some(name => name.endsWith('/' + loader + '/install.ts')));
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 assert.ok(Number.isSafeInteger(+repeats) && +repeats > 0 && Number.isSafeInteger(parallel) && parallel > 0);
 const { model, metadata, output } = subject();
@@ -47,10 +38,7 @@ const budget = {
 };
 const context = await petHostContext();
 const hash = createHash('sha256').update(JSON.stringify(context));
-const adapter = evidence ? ['../evidence-lane/install', '../evidence-lane/notes', '../evidence-lane/publication']
-  : ['install', 'progress'];
-if (batchLane) adapter.push('../evidence-lane/batches');
-for (const file of ['live', ...adapter, 'subject', 'suite', 'code', 'research', 'development', 'investigation']) {
+for (const file of ['live', 'subject', 'suite', 'code', 'research', 'development', 'investigation']) {
   hash.update(readFileSync(new URL('./' + file + '.ts', import.meta.url)));
 }
 const inputs = hash.digest('hex');
@@ -73,21 +61,21 @@ async function run(task: Scenario) {
   const executions = readCapabilityExecutions(history.messages).map(({ execution, result }) => ({
     ...execution, status: result.status, delivery: result.delivery?.text,
   }));
-  const published = evidence && (history.messages as BaseMessage[]).filter(m => getAgentMessageLane(m) === 'evidence')
+  const published = (history.messages as BaseMessage[]).filter(m => getAgentMessageLane(m) === 'evidence')
     .map(m => JSON.parse(m.text));
-  return { ...(evidence && { published }), executions, finalText: state?.messages.at(-1)?.text ?? '',
+  return { published, executions, finalText: state?.messages.at(-1)?.text ?? '',
     interrupted: !state, outcome: outcome?.() };
 }
 
 const queue = Array.from({ length: +repeats }, (_, i) =>
-  tasks.map(task => ({ task, i, key: [task.id, i, arm].join('-') }))).flat();
-console.log(metadata.model, arm, dir, queue.length, budget, { output });
+  tasks.map(task => ({ task, i, key: task.id + '-' + i }))).flat();
+console.log(metadata.model, dir, queue.length, budget, { output });
 await Promise.all(Array.from({ length: parallel }, async () => {
   while (queue.length) {
     const { task, key, i } = queue.shift()!;
     try {
       const file = join(dir, key + '.json');
-      const spec: Record<string, unknown> = { key, arm, ...(noteLane && { noteLane }), ...(batchLane && { batchLane }), i, task: task.id,
+      const spec: Record<string, unknown> = { key, i, task: task.id, suite, repeats: +repeats,
         inputs, model: metadata.model, profile: metadata.fingerprint, output, budget };
       if (!existsSync(file)) {
         const start = Date.now();

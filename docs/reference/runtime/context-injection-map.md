@@ -20,11 +20,12 @@ relevant call site, so source and tests establish the current details.
 
 ### Canonical message ownership
 
-Root state holds main messages, Entry routing, accepted goals and Supervisor work in separate
+Root keeps main messages, Entry routing, accepted goals, Supervisor work and published Worker progress in separate
 [message lanes](../../../packages/pet-agent/src/agent/messages/query.ts). Capability
 internal messages stay in the child graph; with a configured checkpointer, they
-use its child namespace. Root receives the paired `delegate_capability` tool result. A new delegation is a new execution;
-it does not replay a previous child's internal transcript. See
+use its child namespace. Root receives the paired `delegate_capability` tool result
+and any published progress. A new delegation starts a fresh execution and
+may inherit its own work item's private history. See
 [execution records](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts)
 and the [state and handoff design](../../design/agent-runtime/run-scoped-supervisor-session.md).
 
@@ -121,19 +122,29 @@ Each request includes the latest [visible items](../../../packages/pet-agent/src
 with stable IDs. Queue tools return the items without an extra goal. Supervisor
 can select any pending ID. The original tool arguments stay intact.
 
-After delivery, [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)
-can inspect retained Worker tool calls and results during that decision. With
-`{}`, it groups records from the latest delivered branches and any earlier
-delegations those Workers still see on the same items. Pass `delegation_id` to
-select one group. The compact view shows up to 1,024 characters of each result
-with a truncation marker. Use `detail: "full"` for complete result text and
-call IDs. Both views include tool names and arguments. Neither retrieves
-attachments, hidden reasoning or history outside the final Worker input.
+On delivery, [Worker progress](../../../packages/pet-agent/src/agent/orchestrator/messageViews/workerProgress.ts)
+is published to the private Root `evidence` lane. Each `worker_progress` entry
+contains a Worker's text, the calls made in that same turn and their complete
+batch of text results, including errors. A note may describe a planned action.
+Calls without a note, including final calls, do not appear. The projection
+excludes provider reasoning, tool artifacts and attachments. It never replays
+a tool call. A delegation resumed under a different work directory or
+authorization generation still delivers its result but publishes no mixed-scope
+progress. The SDK reply and ordinary model views exclude the lane.
+
+Supervisor can use [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)
+when matching records exist. The tool checks the thread, work directory,
+authorization generation, allowed capabilities and current queue item
+(including objective) at lookup. Results are grouped by delegation. Pass
+`delegation_id` to select one group. Both views retain arguments and call IDs.
+Compact returns up to 1,024 characters of each result plus a truncation marker.
+Use `detail: "full"` for complete text. A missing record is inconclusive.
+
 When a configured input budget would be exceeded, the model projection
 replaces older query results first with a size warning and the same call ID.
-The model can ask for a smaller view. The raw tool events can still contain
-private text. Only a short receipt is persisted for a successful query. This transient view
-does not survive a new Root invocation or a process restart.
+Supervisor history keeps only a short query receipt. Published records survive
+main compaction and checkpoint reload. Tool arguments and text can contain
+sensitive data in Root state and traces.
 
 Run context and progress are invocation-only. See
 the [Supervisor agent](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts),

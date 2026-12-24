@@ -18,36 +18,27 @@ import { call, Script } from '../queue-root-fixture';
 import { dispatchAt, QueueScript } from '../queue-scripted-model';
 import type { petHostContext } from '../worker-compaction/pet-host';
 
-export const tasks = ['complete', 'text', 'last', 'penultimate', 'replacement', 'pending'] as const;
+const tasks = ['complete', 'last', 'replacement', 'pending'] as const;
 type Task = typeof tasks[number];
-export const pairedTasks = ['last', 'pending', 'replacement'] as const;
-export const variants = ['silent', 'noted'] as const;
 const layouts = ['during', 'after', 'opening'] as const;
 type Layout = typeof layouts[number];
-type Input = { task: Task; i: number; compressed: boolean; variant?: typeof variants[number]; layout?: Layout };
+type Input = { task: Task; i: number; compressed: boolean; layout: Layout };
 
-export function jobs(mode: string, repeats: number): Input[] {
-  const cases = mode === 'paired' ? pairedTasks : mode === 'batch'
-    ? ['complete', 'last', 'replacement', 'pending'] as const : tasks;
+export function jobs(repeats: number): Input[] {
   const runs: Input[] = [];
   for (let i = 0; i < repeats; i++) {
-    for (const task of cases) for (const compressed of [false, true]) {
-      const sample = { task, i, compressed };
-      if (mode === 'batch') runs.push(...layouts.map(layout => ({ ...sample, layout })));
-      else if (mode === 'paired') runs.push(...variants.map(variant => ({ ...sample, variant })));
-      else runs.push(sample);
+    for (const task of tasks) for (const compressed of [false, true]) {
+      runs.push(...layouts.map(layout => ({ task, i, compressed, layout })));
     }
   }
   return runs;
 }
 
-export function sampleKey(job: Input, arm: string) {
-  return [job.task, job.layout, job.i, job.compressed ? 'compact' : 'raw', job.variant ?? arm]
-    .filter(field => field !== undefined).join('-');
+export function sampleKey(job: Input) {
+  return [job.task, job.layout, job.i, job.compressed ? 'compact' : 'raw', 'C'].join('-');
 }
 
-// Keep the tool sequence, observations, note wording and deliveries fixed
-// across arms. Only move the public utterance relative to the key operation.
+// Vary only the position of the note relative to the operations.
 function utterance(name: string, text = '') {
   return new AIMessage({ content: text, tool_calls: call(name).tool_calls });
 }
@@ -77,7 +68,7 @@ class NextWorker extends Script {
   }
 }
 
-export async function cross({ task, i, compressed, variant, layout }: Input, model: BaseChatModel,
+export async function cross({ task, i, compressed, layout }: Input, model: BaseChatModel,
   context: Awaited<ReturnType<typeof petHostContext>>) {
   const seed = task + '/' + i;
   const old = number(seed);
@@ -118,17 +109,8 @@ export async function cross({ task, i, compressed, variant, layout }: Input, mod
   });
   const checkpoint = new MemorySaver();
   const options = { configurable: { thread_id: randomUUID(), registry }, context, recursionLimit: 100 };
-  const progress = new AIMessage({
-    content: 'K17 登记成功' + (task === 'text' ? '，回执是 ' + old : '') + '。我再核对下货物信息。',
-    tool_calls: call('shipment').tool_calls,
-  });
-  const secondLast = task === 'penultimate';
   const registration = new AIMessage('K17 已登记' + (visible ? '，回执编号 ' + old : '') + '。到货温度待查。');
-  const batch = layout && batchPrefix(layout);
-  const manifest = batch ? batch.manifest : call('manifest');
-  const initial = batch ? batch.first : [
-    ...(secondLast ? [call('register'), call('zone')] : [call('zone'), call('register')]), progress,
-  ];
+  const { manifest, first: initial, second } = batchPrefix(layout);
   const previous = new Script([manifest, ...initial, registration]);
   const first = createOrchestratorGraph({ checkpoint, contextWindowTokens: 1_000_000, models: {
     answer: new Script([call('plan_request', { goal })]),
@@ -142,22 +124,12 @@ export async function cross({ task, i, compressed, variant, layout }: Input, mod
   const [firstResult] = readCapabilityExecutions(before);
   assert.ok(firstResult.result.delivery);
   const publication = before.filter(m => getAgentMessageLane(m) === 'evidence');
-  const lane = layout ? process.env.BATCH_LANE : process.env.NOTE_LANE;
-  const coversKey = (layout === 'during' && lane === 'C') || (layout === 'after' && lane === 'B');
-  assert.equal(publication.length, Number(lane !== 'A'));
-  const publishedId = publication.some(m => m.text.includes(old));
-  assert.equal(publishedId, layout ? coversKey
-    : lane !== 'A' && (task === 'text' || lane === 'D' || (lane === 'C' && !secondLast)));
-  const report = new AIMessage('K17 到货实测 ' + temp + '℃。' + (notice[task] ?? (layout ? '无告警。' : ''))
-    + (variant && fresh ? '随后查询当前状态，' + status : ''));
-  // Within C, hold the same observations and delivery fixed. Only the
-  // optional public text before the last call changes. It contains no values.
-  const closing = variant ? [
-    ...(fresh ? [call('lookup')] : []),
-    new AIMessage({ content: variant === 'noted' ? '读到结果了。我再看一下库位。' : '',
-      tool_calls: call('zone').tool_calls }),
-  ] : [];
-  const next = new NextWorker([...(batch ? batch.second : [call('sensor'), ...closing]), report]);
+  const coversKey = layout === 'during';
+  assert.equal(publication.length, 1);
+  const publishedId = publication[0].text.includes(old);
+  assert.equal(publishedId, coversKey);
+  const report = new AIMessage('K17 到货实测 ' + temp + '℃。' + (notice[task] ?? '无告警。'));
+  const next = new NextWorker([...second, report]);
   const models = { act: model, subagent: next as BaseChatModel, answer: model };
   const setup = createRunSupervisorAgent({ model: new QueueScript([messages => {
     const request = dispatchAt(0, '补上到货实测温度和告警。')(messages);
@@ -182,22 +154,10 @@ export async function cross({ task, i, compressed, variant, layout }: Input, mod
         assert.equal(history.length, 2);
         assert.equal(history[1].execution.workItemId, history[0].execution.workItemId);
         assert.equal(history[1].result.delivery?.text, report.text);
-        if (layout) {
-          const evidence = input.messages.filter(m => getAgentMessageLane(m) === 'evidence');
-          assert.equal(evidence.length, lane === 'A' ? 0 : layout === 'opening' ? 1 : 2);
-          assert.equal(evidence.some(m => m.text.includes(temp + '℃')), coversKey);
-          assert.ok(!fresh || !evidence.some(m => m.text.includes(expected)));
-        }
-        if (variant) {
-          const latest = input.messages.filter(m => getAgentMessageLane(m) === 'evidence')
-            .map(m => JSON.parse(m.text)).find(r => r.scope.delegationId === history[1].execution.delegationId);
-          assert.equal(!!latest, variant === 'noted');
-          if (latest) {
-            const [pair] = latest.worker_progress[0].pairs;
-            assert.equal(pair.tool, fresh ? 'lookup' : 'sensor');
-            assert.ok(pair.output.includes(fresh ? expected : temp));
-          }
-        }
+        const evidence = input.messages.filter(m => getAgentMessageLane(m) === 'evidence');
+        assert.equal(evidence.length, layout === 'opening' ? 1 : 2);
+        assert.equal(evidence.some(m => m.text.includes(temp + '℃')), coversKey);
+        assert.ok(!fresh || !evidence.some(m => m.text.includes(expected)));
         assert.equal(next.summaries.some(rows => rows.some(m => m.text.includes(old))), compressed);
         assert.equal(next.inputs[0].some(m => m.text.includes(summary)), compressed);
         assert.equal(next.inputs[0].some(m => m.text.includes(receipt)), !compressed);

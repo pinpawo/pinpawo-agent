@@ -18,15 +18,12 @@ import { serverTurn } from '../review-runtime/answer-host';
 
 const [, , dir, phase, decision] = process.argv;
 assert.ok(decision === 'approve' || decision === 'reject');
-const candidate = process.env.EVIDENCE_LANE !== '0';
-const latest = process.env.EVIDENCE_LANE === '3';
 const threadId = 'parallel-publication';
 const goal = 'Issue one permit each for north and east. Report issuance without the private permit numbers.';
 const privateCode = /WH-[A-F0-9]{8}/g;
 const desks = ['north', 'east'] as const;
 const effects: Effect[] = [];
 const query = 'query_agent_messages';
-const publish = latest ? 'collect_evidence' : 'publish_evidence';
 const manifestCode = /MF-[a-f0-9]{8}/g;
 const reads: string[] = [];
 const manifest = tool(() => {
@@ -39,21 +36,20 @@ function noCodes(value: unknown) {
   assert.doesNotMatch(JSON.stringify(value), manifestCode);
 }
 
-// The two Workers reuse the same provider call ID. Only their actual tools
-// know their numbers. The model selects existing results and never copies
-// the number into a delivery, a publication request or a public reply.
+// Both branches reuse a provider call ID. Only the actual tools know the
+// receipt numbers. Neither the notes nor the final deliveries copy them.
 class Issuer extends BaseChatModel {
   constructor(private readonly action?: string) { super({}); }
   _llmType() { return 'private-issuer'; }
   bindTools(tools: { name?: string }[]) {
-    assert.equal(tools.some(t => t.name === publish), candidate);
     return new Issuer(tools.find(t => t.name?.startsWith('issue_'))?.name);
   }
   async _generate(messages: BaseMessage[]) {
     assert.ok(this.action);
     const last = messages.at(-1);
-    const issue = () => new AIMessage({ content: '', tool_calls: [{ id: 'issue', name: this.action!, args: {} }] });
-    const select = (name: string) => call(publish, latest ? {} : { tool: name });
+    const issue = () => new AIMessage({
+      content: 'Issuing the permit.', tool_calls: [{ id: 'issue', name: this.action!, args: {} }],
+    });
     const east = this.action === 'issue_east';
     let message: AIMessage;
     if (phase === 'continue') {
@@ -62,39 +58,31 @@ class Issuer extends BaseChatModel {
       message = new AIMessage('Nothing further issued.');
     } else if (!ToolMessage.isInstance(last)) {
       noCodes(messages);
-      message = east ? call(manifest.name) : issue();
+      message = east ? new AIMessage({
+        content: 'Reading the east manifest.', tool_calls: call(manifest.name).tool_calls,
+      }) : issue();
     } else {
       assert.notEqual(last.status, 'error');
-      if (last.name === publish) assert.equal(JSON.parse(last.text).selected, 1);
       const own = effects.find(e => 'issue_' + e.desk === this.action);
       if (own) {
         assert.ok(own.code);
         assert.deepEqual([...new Set(messages.flatMap(m => m.text.match(privateCode) ?? []))], [own.code]);
-        message = candidate && last.name === this.action ? select(this.action) : new AIMessage('Issued.');
+        message = new AIMessage('Issued.');
       } else {
         assert.ok(east && phase === 'start' && reads.length === 1);
-        message = candidate && last.name === manifest.name ? select(manifest.name) : issue();
+        assert.equal(last.name, manifest.name);
+        message = issue();
       }
     }
     return { generations: [{ message, text: message.text }] };
   }
 }
 
-// The control has no lookup on a new turn. Observe the actual binding
-// instead of having the model call a nonexistent tool.
-class Inspector extends Script {
-  queryBound = false;
-  override bindTools(tools: unknown[] = []) {
-    this.queryBound = tools.some(t => !!t && typeof t === 'object' && 'name' in t && t.name === query);
-    return this;
-  }
-}
-
-const act: Inspector = new Inspector(phase === 'start' ? [
+const act: Script = new Script(phase === 'start' ? [
   call('update_plan', { add: desks.map(capability => ({ capability, objective: 'Issue ' + capability })) }),
   ids => new AIMessage({ content: '', tool_calls: desks.flatMap(d => dispatch(d)(ids).tool_calls!) }),
 ] : [
-  () => act.queryBound ? call(query) : new AIMessage('No records available.'),
+  call(query),
   ...desks.map(desk => () => {
     const records = readCapabilityExecutions(act.inputs.at(-1)!);
     const record = records.find(r => r.execution.capability === desk);
@@ -103,7 +91,7 @@ const act: Inspector = new Inspector(phase === 'start' ? [
     return call(query, { delegation_id: record.execution.delegationId, detail: 'full' });
   }),
   call(query, { delegation_id: 'unknown' }),
-  ...(phase === 'continue' && candidate ? [dispatch('east')] : []),
+  ...(phase === 'continue' ? [dispatch('east')] : []),
   new AIMessage('Lookup complete.'),
 ]);
 const answer = new Script([phase === 'continue' ? call('continue') : call('plan_request', { goal })]);
@@ -133,7 +121,7 @@ function inspect(messages: BaseMessage[], expected: string[], continued = false)
   const deliveries = executions.filter(r => r.result.delivery);
   assert.deepEqual(deliveries.map(r => r.execution.capability).sort(), expected);
   const evidence = messages.filter(m => getAgentMessageLane(m) === 'evidence');
-  assert.equal(evidence.length, candidate ? expected.length : 0);
+  assert.equal(evidence.length, expected.length);
   assert.ok(evidence.every(isSyntheticAgentMessage));
   noCodes(messages.filter(m => getAgentMessageLane(m) !== 'evidence'));
   noCodes(queryAgentMessages(messages).main().select().messages);
@@ -185,7 +173,7 @@ assert.ok(effects.every(e => e.status === 'issued'));
 const state = await host.readThreadState(setup);
 assert.equal(Boolean(state.pendingInterrupt), phase === 'start');
 const { published, manifestPublished } = inspect(state.messages, phase === 'start' ? ['north'] : delivered,
-  phase === 'continue' && candidate);
+  phase === 'continue');
 noCodes(answer.inputs);
 if (phase !== 'start' && decision === 'reject') {
   const east = readCapabilityExecutions(state.messages).find(r => r.execution.capability === 'east');
@@ -196,7 +184,7 @@ if (act.inputs.length) noCodes(act.inputs[0]);
 if (phase === 'continue') assert.ok(act.inputs.length);
 const hits: string[] = [];
 const manifestHits: string[] = [];
-if (act.queryBound) {
+if (phase === 'continue' || (phase === 'resume' && decision === 'approve')) {
   const responses = act.inputs.at(phase === 'continue' ? -2 : -1)!.filter(ToolMessage.isInstance).filter(m => m.name === query);
   assert.equal(responses.length, 4);
   assert.ok(responses.every(r => r.status !== 'error'));
@@ -204,19 +192,19 @@ if (act.queryBound) {
   for (const [i, desk] of desks.entries()) {
     const response = responses[i + 1];
     const rows = JSON.parse(response.text).tool_records;
+    assert.equal(rows.length, Number(delivered.includes(desk)));
     if (!rows.length) continue;
-    assert.ok(delivered.includes(desk));
-    assert.equal(rows.length, 1);
-    const [{ scope, pairs, period }] = rows;
+    const [{ scope, worker_progress: batches, period }] = rows;
     assert.equal(period, phase === 'continue' ? 'previous' : 'current');
     assert.deepEqual(scope, records.find(r => r.execution.capability === desk)?.result.delivery?.scope);
-    assert.equal(pairs.length, desk === 'east' ? 2 : 1);
+    assert.equal(batches.length, desk === 'east' ? 2 : 1);
     if (desk === 'east') {
-      assert.equal(pairs[0].tool, manifest.name);
-      manifestHits.push(pairs[0].output);
+      assert.equal(batches[0].results[0].name, manifest.name);
+      manifestHits.push(batches[0].results[0].content);
     }
-    assert.equal(pairs.at(-1).tool, 'issue_' + desk);
-    assert.equal(pairs.at(-1).call_id, 'issue');
+    const [issued] = batches.at(-1).results;
+    assert.equal(issued.name, 'issue_' + desk);
+    assert.equal(issued.tool_call_id, 'issue');
     const codes = response.text.match(privateCode);
     assert.ok(codes && codes.length === 1);
     hits.push(codes[0]);
@@ -225,4 +213,4 @@ if (act.queryBound) {
   assert.deepEqual(JSON.parse(responses[3].text).tool_records, []);
 }
 console.log(JSON.stringify({ pid: process.pid, phase, review, forms, admissions,
-  queryBound: act.queryBound, reads, manifestHits, manifestPublished, hits, published, writes: effects.map(e => e.code) }));
+  reads, manifestHits, manifestPublished, hits, published, writes: effects.map(e => e.code) }));

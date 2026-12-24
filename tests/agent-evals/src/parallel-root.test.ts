@@ -201,7 +201,8 @@ test('a large parallel lookup leaves room to query a smaller view without repeat
   class Worker extends Issuer {
     bindTools() { return this; }
     async _generate(messages: BaseMessage[]) {
-      const message = ToolMessage.isInstance(messages.at(-1)) ? new AIMessage('Issued.') : call('issue_west');
+      const message = ToolMessage.isInstance(messages.at(-1)) ? new AIMessage('Issued.')
+        : new AIMessage({ content: 'Issuing a west ticket.', tool_calls: call('issue_west').tool_calls });
       return { generations: [{ message, text: message.text }] };
     }
   }
@@ -226,6 +227,6 @@ test('a large parallel lookup leaves room to query a smaller view without repeat
   assert.equal(records.length, 2);
   for (const entry of ledger) {
     const group = records.find((r: { scope: { delegationId: string } }) => r.scope.delegationId === entry.delegationId);
-    assert.ok(group.pairs[0].output.includes(entry.code));
+    assert.ok(group.worker_progress[0].results[0].content.includes(entry.code));
   }
 });

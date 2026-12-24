@@ -3,6 +3,7 @@ import { hasOnlyKeys, isJsonObject, parseDeliverables, type Deliverable } from '
 import { createSubagent } from '../../../subagent/createSubagent';
 import { getAgentRuntimeContext } from '../../../runtime/context';
 import type { SubagentRunInput } from '../../../types/subagent';
+import { workerProgress } from '../messageViews/workerProgress';
 import { selectCapabilityMessages } from '../messageViews';
 import { collectToolkitOperations, resolveToolkitExecution } from '../subagentDispatch';
 import { emitRuntimeEventToStreamWriter } from '../../../utils/streamWriterEvents';
@@ -175,6 +176,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       status: delivery ? 'returned' : 'missing_deliverable',
       ...(result.reviewDecision ? { reviewDecision: result.reviewDecision } : {}),
       delivery,
+      ...(delivery && { evidence: { scope, worker_progress: workerProgress(result.messages, scope) } }),
       deliverables,
       tokenUsage: result.tokenUsage ?? null,
       ...(result.initialInputTokens !== undefined ? { initialInputTokens: result.initialInputTokens } : {}),

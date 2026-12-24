@@ -24,7 +24,9 @@ test('publication reaches only the current Supervisor decision and preserves ind
   const { task } = petCase('gap', seed);
   const [proof] = task.reviseEvidence('gap').required;
   await Promise.all((['A', 'B', 'C', 'D'] as const).map(async arm => {
-    const model = new Probe([call('continue'), dispatch('manifest'), call('read_manifest', { cursor: task.cursors[5] }),
+    const action = call('read_manifest', { cursor: task.cursors[5] });
+    action.content = 'Checking the revised manifest page.';
+    const model = new Probe([call('continue'), dispatch('manifest'), action,
       new AIMessage(proof), ...(arm === 'B' ? [] : [call('query_agent_messages')]),
       dispatch('registry'), new AIMessage('Done.'), new AIMessage('OK')]);
     const selected: string[] = [];

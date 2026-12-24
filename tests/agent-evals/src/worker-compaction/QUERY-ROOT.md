@@ -4,7 +4,7 @@
 
 ## 对照条件
 
-- A 从生产 Supervisor 的绑定中移除 `query_agent_messages`。B 使用[接入后的工具](../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)。没有查询提示、必查步骤、指定搜索表达式或自动附加证据。两组保留已有系统提示、其他工具定义和交付格式。
+- A 从生产 Supervisor 的绑定中移除 `query_agent_messages`。B 使用[接入后的工具](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)。没有查询提示、必查步骤、指定搜索表达式或自动附加证据。两组保留已有系统提示、其他工具定义和交付格式。
 - 采用 [Host 上下文组装](./pet-host.ts)、测试身份和 PET.md，使用真实 Entry、Supervisor、Worker 及合成的冷链工具。模型为 DeepSeek V4.1 Flash，沿用本地配置，Root 和 Worker 的窗口均为 1,000,000，生成预留均为 384,000。没有缩小窗口或注入压缩，未触发摘要。
 - [六个场景](./pet-root.ts)各有 5 对。每对同一数据种子、用户请求、已有工作事实及更正内容，交错运行。新任务从头执行。其余先经真实图用脚本建立相同前置工作，再从新输入开始让模型自主决策。直接回答也计入，模型调用轨迹不要求相同。
 - 业务结果按工具实际写入、三票完整明细及新增凭据评分。额外读页、重复派给同一能力和查询次数均是诊断。真实回查需求按用户要求、纠正结果和新增信息分别判读。工具不对重复写入去重，每次成功都会形成新回执。
@@ -58,6 +58,8 @@
 30 对中 21 对总 token 下降。Supervisor 总量上升 10.7%，Worker 下降 27.6%。不计 `live-2` 时总量仍从 3,647,749 降至 3,153,809。样本来自一类业务，单个场景只有 5 对，且没有覆盖超长上下文压缩后的查询。
 
 ## 复现和校验
+
+复现本轮临时 Worker 视图的查询语义，请先检出 [#1189 合并时的版本](https://github.com/pinpawo/pinpawo-agent/tree/86f15372ab124fd9c6e85a453c94074128f9ff46)。后续生产版只查询交付时发布的记录。
 
 在 `tests/agent-evals` 下执行。第一条会调用配置的模型，使用新的运行名避免混用样本。第二条离线生成不带组别的判读卡片，复核后以第三条汇总。新样本需要独立标注并匹配本批次指纹。
 

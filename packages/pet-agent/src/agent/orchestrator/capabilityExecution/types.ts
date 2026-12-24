@@ -5,6 +5,7 @@ import type { LangGraphRunnableConfig } from '@langchain/langgraph';
 import type { createSubagent } from '../../../subagent/createSubagent';
 import type { AgentModels } from '../../../types/agent';
 import type { ModelInputModality, ToolkitReviewCapabilities } from '../../../types/toolkit';
+import type { WorkerEvidence } from '../messageViews/workerProgress';
 import type { DelegationSpec } from '../delegation';
 import type { DelegationDelivery } from '../delegation/delivery';
 import type { CompiledCapability } from '../registry';
@@ -53,6 +54,7 @@ export type CapabilityExecutionResult = {
   readonly status: 'returned' | 'missing_deliverable';
   readonly reviewDecision?: 'reject' | 'cancel';
   readonly delivery: DelegationDelivery | null;
+  readonly evidence?: WorkerEvidence;
   readonly deliverables: Deliverable[];
   /** Provider usage reported by this invocation. */
   readonly tokenUsage: ProviderTokenUsage | null;

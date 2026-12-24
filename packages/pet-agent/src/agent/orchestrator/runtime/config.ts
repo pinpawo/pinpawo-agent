@@ -1,5 +1,7 @@
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { isToolAuthorizationSafetyLevel } from '@pinpawo/agent-contracts';
+import { getAgentRuntimeContext } from '../../../runtime/context';
+import { identity } from '../runSupervisor/controlContext';
 import type { ToolkitReviewCapabilities } from '../../../types/toolkit';
 import type { CompiledAgentRegistry } from '../registry';
 import {
@@ -99,6 +101,12 @@ function readGlobalReviewPolicy(value: unknown): GlobalReviewPolicy {
     ...(value.safetyLevel ? { safetyLevel: value.safetyLevel } : {}),
     ...(value.structuredOutput ? { structuredOutput: value.structuredOutput as GlobalReviewPolicyStructuredOutputConfig } : {}),
   } as GlobalReviewPolicy;
+}
+
+// A Root record can outlive the invocation and the original work directory.
+export function workerOwner(config?: RunnableConfig) {
+  return identity('worker', readThreadId(config) ?? '', getAgentRuntimeContext(config).workdir ?? '',
+    getInvokeRegistry(config).authorizationGeneration);
 }
 
 export function readThreadId(runnableConfig?: RunnableConfig): string | null {

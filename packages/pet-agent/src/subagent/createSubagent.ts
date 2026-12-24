@@ -149,7 +149,6 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     createSystemPromptMiddleware(inputState.promptSections),
     budget.counter,
     budget.handoff,
-    ...(continuation ? [continuation.visibleMessages] : []),
   ];
   assertSubagentStateSchema(input.stateSchema, middleware, continuation ? ['workerInvocation'] : []);
   if (continuation) middleware.unshift(continuation.history, continuation.modelInput);

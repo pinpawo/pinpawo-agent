@@ -41,6 +41,8 @@ update_plan({
 
 清单没有独立的计划目标。用户修改交付要求时，模型结合本轮请求和可见上下文判断哪些待办和已有交付仍然适用。续办同一项时可以直接修改，独立工作应分配新 ID，避免沿用原 Worker 的私有历史。两种操作都不改写已经发生的执行。
 
+`pending` 只表示清单上尚未结项。暂时搁置、等待确认和已经交付但尚未登记的工作都可能处于这个状态。[Supervisor 提示](../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/runSupervisorAgent.prompt.ts)引导模型根据对话判断“继续”指向哪件事、还缺什么。切换话题本身不表示取消旧工作，待办的存在也不能证明用户授权本轮执行。对于可能已经产生外部影响的操作，结果不明时应先核实或询问用户。
+
 ### 委派、证据与恢复
 
 - `select` 按 ID 查找待办，`dispatch` 把选中项的只读快照交给调用方。任何顺序均可，显式重试沿用原 ID。没有指定目标时不会选择队首。委派返回不自动勾选完成。
@@ -56,7 +58,7 @@ update_plan({
 node --import tsx/esm --test packages/pet-agent/src/agent/workQueue/*.test.ts
 ```
 
-[最初的接入方案](https://github.com/pinpawo/pinpawo-agent/issues/1172)曾考虑为不同目标保存多份计划。后续讨论确定，同一会话通过主消息共享执行结果，清单只跟进当前工作。Supervisor 根据结果登记完成或移除失效工作。[Root 在新一轮开始时](run-scoped-supervisor-session.md#入口与当前工作)只保留待办。即使某项长期等待用户确认，期间完成的插单也会逐轮退出。用户补充要求或修改目标时，Supervisor 可以复用已有结果、更新待办。单次委派结束或主消息压缩都不会自动登记完成。
+[最初的接入方案](https://github.com/pinpawo/pinpawo-agent/issues/1172)曾考虑为不同目标保存多份计划。同一会话现在通过主消息共享执行结果，用一份清单跟踪工作。Supervisor 自行决定何时登记完成或移除失效工作。[Root 在新一轮开始时](run-scoped-supervisor-session.md#入口与当前工作)只保留待办。长期等待确认的工作可以保留，期间已登记完成的插单会逐轮退出。单次委派结束、主消息压缩和正常回复都不会自动登记完成。
 
 [Supervisor](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts) 从 Root 快照恢复队列，通过同一套工具读写当前工作。模型请求末尾展示最新清单，包含稳定的 ID 和状态。已知 ID 时可以直接派工。工具回执和临时视图都不追加旧的整体目标。
 

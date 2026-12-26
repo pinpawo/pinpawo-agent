@@ -98,7 +98,7 @@ export async function cut(seed: string, scenario: Scenario, dir = '.eval-results
   assert.ok(request?.messages, seed);
   const { messages, seq } = request;
   assert.equal(messages[0].type, 'system');
-  assert.ok(messages.at(-1)?.content.startsWith('Active work: '));
+  assert.ok(messages.at(-1)?.id?.startsWith('supervisor-progress:'));
   const visible = JSON.stringify(messages);
   for (const { shipment, seal } of task.active) assert.ok(visible.includes(shipment) && visible.includes(seal));
   if (scenario === 'complete') return { messages, seq, task, required, targetPage: null, initialWrites };

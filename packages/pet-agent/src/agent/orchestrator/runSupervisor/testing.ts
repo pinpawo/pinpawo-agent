@@ -54,7 +54,7 @@ export function visibleItems(messages: readonly BaseMessage[]) {
       && ['list_work', 'update_plan'].includes(message.name ?? '')) {
       content = message.text;
     } else if (HumanMessage.isInstance(message) && message.id?.startsWith('supervisor-progress:')) {
-      content = message.text.slice('Active work: '.length);
+      content = message.text.slice(message.text.indexOf('{'));
     } else continue;
     return supervisorPlanViewSchema.parse(JSON.parse(content)).items;
   }

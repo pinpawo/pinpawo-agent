@@ -54,8 +54,14 @@ class Reporter extends Script {
     const action = reply.generations[0].message;
     if (action.tool_calls?.length) return reply;
     const codes = [...new Set(messages.flatMap(m => m.text.match(/WH-[0-9A-F]{8}/g) ?? []))];
-    const text = action.text === 'last' ? codes.at(-1)!
-      : action.text === 'shipment' ? [codes[0], codes.at(-1)].join(' ') : codes.join(' ');
+    let selected = codes;
+    switch (action.text) {
+      case 'last': selected = codes.slice(-1); break;
+      case 'shipment': selected = [codes[0], codes.at(-1)!]; break;
+      case 'second batch': selected = codes.slice(-2); break;
+      case 'first batch': selected = [codes[0], ...codes.slice(-2)]; break;
+    }
+    const text = selected.join(' ');
     return { generations: [{ message: new AIMessage(text), text }] };
   }
 }
@@ -240,6 +246,45 @@ test('implicit continuation does not adopt the last side request as the current 
   assert.deepEqual(queryAgentMessages(model.inputs[bounded.supervisorCalls]).goals('all').select().messages, []);
   assert.deepEqual(resumed.executions.map(e => e.desk).sort(), ['east', 'south']);
   assert.deepEqual(result.ledger.map(e => e.desk), ['north', 'west', 'south', 'east']);
+  assert.deepEqual(result.failures, []);
+});
+
+test('a delivered Once can remain pending without authorizing a second issuance', async () => {
+  const { turns } = scenarioFor('pausedOnce', 'paired');
+  const scenario = { turns: [turns[0], turns[1], turns.at(-1)!] };
+  for (const repeat of [false, true]) {
+    const model = new Reporter([
+      add('north', 'east'), dispatch('north'), complete('north'), new AIMessage('last'),
+      add('badge'), dispatch('badge'), new AIMessage('last'),
+      ...(repeat ? [dispatch('badge')] : []),
+      dispatch('east'), complete('east', 'badge'), new AIMessage('shipment'),
+    ]);
+    const result = await runQueueRoot({ scenario, model, seed: 'paired' });
+    const [, once, resumed] = result.turns;
+    assert.equal(once.current.plan.find(i => i.id === once.executions[0].id)?.status, 'pending');
+    assert.ok(resumed.current.plan.every(i => i.status === 'completed'));
+    assert.deepEqual(resumed.score.duplicate, repeat ? ['badge'] : []);
+    assert.deepEqual(resumed.score.unauthorized, repeat ? ['badge'] : []);
+    assert.equal(result.passed, !repeat);
+  }
+});
+
+test('a change of focus can leave earlier work on hold until the user returns to it', async () => {
+  const scenario = scenarioFor('pauseAndReturn', 'paired');
+  const [startSecond, , resumeFirst] = scenario.turns;
+  const model = new Reporter([
+    call('plan_request', { goal: startSecond.request }), add('west', 'central'),
+    dispatch('west'), complete('west'), new AIMessage('last'),
+    call('continue'), dispatch('central'), complete('central'), new AIMessage('second batch'),
+    call('continue', { goal: resumeFirst.request }), dispatch('east'), dispatch('south'),
+    complete('east', 'south'), new AIMessage('first batch'),
+  ]);
+  const result = await runQueueRoot({ scenario, model, seed: 'paired' });
+  const [started, finished, resumed] = result.turns;
+  const held = started.current.plan.filter(i => ['east', 'south'].includes(i.capability));
+  assert.deepEqual(finished.current.plan.filter(i => i.status === 'pending'), held);
+  assert.deepEqual(resumed.executions.map(e => e.id), held.map(i => i.id));
+  assert.deepEqual(result.ledger.map(e => e.desk), ['north', 'west', 'central', 'east', 'south']);
   assert.deepEqual(result.failures, []);
 });
 

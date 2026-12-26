@@ -687,8 +687,10 @@ scores. See the [comparison and limitations](work-queue.md).
 ## WorkQueue on the Root graph
 
 `eval:queue-root` runs the production Supervisor on a real Root graph. The
-default scenarios script Entry decisions. The optional `switchContinue`
-scenario lets DeepSeek Flash choose Entry routes after a change of goal.
+default scenarios script Entry decisions. Two optional cases let the model
+choose Entry routes after a change of goal. In `switchContinue` the user
+cancels the old order. In `pauseAndReturn` the user sets it aside, finishes
+a second order with “继续”, then explicitly returns to the first.
 DeepSeek Flash controls the Supervisor and summarizes the conversation when
 triggered. Each synthetic issuance creates a new receipt.
 Scores use actual effects, ownership and requested identifiers. The model
@@ -701,7 +703,9 @@ and report both permit numbers. The latter case compacts the conversation
 before that turn. The [offline tests](queue-root.test.ts) also check the
 persisted items, Entry snapshot, Supervisor views and work item identities.
 Their `longPause` case runs 24 side requests and four compactions before
-the same one-word continuation.
+the same one-word continuation. A separate pair leaves an issued badge
+pending. Both scripts end with every item marked complete, but reissuing
+the badge fails the effect checks.
 
 ```sh
 npm run eval:queue-root -w @pinpawo-tests/agent-evals -- --list
@@ -710,7 +714,7 @@ QUEUE_EVAL_SEED=queue-1096a00b PROMPT_EVAL_REPEATS=3 \
   npm run eval:queue-root -w @pinpawo-tests/agent-evals
 EVAL_CASES=linked,onceExpand,compressed npm run eval:queue-root -w @pinpawo-tests/agent-evals
 EVAL_CASES=parallel,mixed npm run eval:queue-root -w @pinpawo-tests/agent-evals
-EVAL_CASES=switchContinue npm run eval:queue-root -w @pinpawo-tests/agent-evals
+EVAL_CASES=switchContinue,pauseAndReturn npm run eval:queue-root -w @pinpawo-tests/agent-evals
 ```
 
 Use the same `QUEUE_EVAL_SEED`, scene names and repeat count for matched

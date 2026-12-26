@@ -26,7 +26,7 @@ async function sample(t: TestContext, kind: 'roomy' | 'gap' = 'roomy', leak = fa
     call('a', leak ? task.active[1].seal : undefined),
     result('a', [...rows, ...task.active.map(x => x.seal)].join('\n')),
     ...(proof ? [call('b'), result('b', proof)] : []),
-    { type: 'human', content: 'Active work: ' + JSON.stringify({ items: [] }) },
+    { type: 'human', id: 'supervisor-progress:boundary:test', content: JSON.stringify({ items: [] }) },
   ];
   const trace = 'log.jsonl';
   const start = { event: 'model.start', role: 'root', messages };
@@ -106,7 +106,8 @@ test('unfinished cuts keep earlier writes but reject undisclosed effects and exc
   const delivery = { type: 'tool', name: 'delegate_capability',
     content: JSON.stringify({ rows: task.active.slice(0, 2), effects }) };
   log.push({ event: 'model.start', seq: 56, turn: 2, role: 'root', messages: [
-    { type: 'system', content: crypto.randomUUID() }, delivery, { type: 'human', content: 'Active work: {}' },
+    { type: 'system', content: crypto.randomUUID() }, delivery,
+    { type: 'human', id: 'supervisor-progress:boundary:test', content: JSON.stringify({ items: [] }) },
   ] });
   const shipment = task.active[2].shipment;
   const content = await task.tools[1].invoke({ shipment });

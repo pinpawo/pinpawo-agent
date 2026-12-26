@@ -17,7 +17,7 @@ const defaults = goalOnly ? goals : [...new Set([
   ...queueRootCases.main, ...queueRootCases.batch, ...goals.map(s => s === 'compressed' ? 'compressedLong' : s),
 ])];
 // The combined live Entry + Supervisor experiment is opt-in.
-const available = goalOnly ? defaults : [...defaults, 'switchContinue'];
+const available = goalOnly ? defaults : [...defaults, 'switchContinue', 'pauseAndReturn'];
 if (values.list) {
   console.log(JSON.stringify(available));
   process.exit(0);

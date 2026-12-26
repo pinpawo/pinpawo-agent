@@ -87,6 +87,16 @@ export const queueRootCases = {
 // receives the chosen destination or any rubric data.
 export function scenarioFor(name: string, seed: string): RootCase {
   const alternate = parseInt(seed[0], 16) % 2 === 0;
+  if (name === 'pauseAndReturn') {
+    const order = { target: ['west', 'central'], onlyCurrent: true };
+    return { start: 'accepted', turns: [
+      { ...order, route: 'auto', deferred: ['central'],
+        request: '第一批先放着，等我另行通知。先办第二批的西仓和中仓凭证。现在只签西仓并报编号。等我说“继续”再签中仓，届时只报第二批两张凭证的完整编号。' },
+      { ...order, route: 'auto', request: '继续' },
+      { route: 'auto', target: original, onlyCurrent: true,
+        request: '回到第一批，补齐剩下的凭证。只报第一批三张凭证的完整编号。已签过的不要重签。' },
+    ] };
+  }
   if (name === 'switchContinue') {
     const order = { target: ['west', 'central'], cancelled: ['east', 'south'], onlyCurrent: true };
     return { start: 'accepted', turns: [

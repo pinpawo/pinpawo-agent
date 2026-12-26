@@ -276,15 +276,20 @@ test('a change of focus can leave earlier work on hold until the user returns to
     call('plan_request', { goal: startSecond.request }), add('west', 'central'),
     dispatch('west'), complete('west'), new AIMessage('last'),
     call('continue'), dispatch('central'), complete('central'), new AIMessage('second batch'),
-    call('continue', { goal: resumeFirst.request }), dispatch('east'), dispatch('south'),
+    call('continue', { goal: resumeFirst.request }),
+    ids => new AIMessage({ content: '', tool_calls: ['east', 'south'].map(desk => ({
+      id: 'resume-' + desk, name: 'delegate_capability', args: { item: ids[desk], briefing: 'Issue ' + desk },
+    })) }),
     complete('east', 'south'), new AIMessage('first batch'),
   ]);
   const result = await runQueueRoot({ scenario, model, seed: 'paired' });
   const [started, finished, resumed] = result.turns;
   const held = started.current.plan.filter(i => ['east', 'south'].includes(i.capability));
   assert.deepEqual(finished.current.plan.filter(i => i.status === 'pending'), held);
-  assert.deepEqual(resumed.executions.map(e => e.id), held.map(i => i.id));
-  assert.deepEqual(result.ledger.map(e => e.desk), ['north', 'west', 'central', 'east', 'south']);
+  assert.equal(result.batches.delegations, 1);
+  assert.deepEqual(resumed.executions.map(e => e.id).sort(), held.map(i => i.id).sort());
+  assert.deepEqual(result.ledger.slice(0, 3).map(e => e.desk), ['north', 'west', 'central']);
+  assert.deepEqual(resumed.effects.map(e => e.desk).sort(), ['east', 'south']);
   assert.deepEqual(result.failures, []);
 });
 

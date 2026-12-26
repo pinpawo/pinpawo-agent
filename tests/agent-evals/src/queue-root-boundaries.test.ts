@@ -10,8 +10,9 @@ import { readPendingInterrupt } from '../../../packages/pet-agent/src/agent/orch
 import { readReplyDeliverables } from '../../../packages/pet-agent/src/agent/orchestrator/replyDeliverables';
 import { ORCHESTRATOR_MAX_ITERATIONS } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/constants';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
-import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
+import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { call, compactionHistory, complete, dispatch, fixture, Issuer, Script, type Effect, type Step } from './queue-root-fixture';
+import { inspect } from './queue-root-sessions';
 
 const goal = 'Issue one receipt each for north and east.';
 const desks = ['north', 'east'];
@@ -73,11 +74,14 @@ test('one checklist survives a related request and a change of goal without reis
     call('update_plan', { complete: [north.id], remove: [east.id], add: [south] }),
     dispatch('south'), complete('south'), new AIMessage(''),
   ]));
-  const replacement = done.runSupervisorState.plan[3].id;
-  assert.deepEqual(done.runSupervisorState, { runId: done.runId, idPrefix: initial.runSupervisorState.idPrefix, plan: [
-    { ...north, status: 'completed' }, { ...east, status: 'superseded' }, issued,
+  const replacement = done.runSupervisorState.plan[2].id;
+  assert.notEqual(replacement, issued.id);
+  assert.equal(done.runSupervisorState.idPrefix, initial.runSupervisorState.idPrefix);
+  assert.equal(done.runSupervisorState.runId, done.runId);
+  assert.deepEqual(done.runSupervisorState.plan, [
+    { ...north, status: 'completed' }, { ...east, status: 'superseded' },
     { ...south, id: replacement, status: 'completed' },
-  ] });
+  ]);
   assert.deepEqual(ledger.map(e => [e.runId, e.desk]), [
     [initial.runId, 'north'], [added.runId, 'west'], [done.runId, 'south'],
   ]);
@@ -124,6 +128,29 @@ for (const update of [false, true]) {
     assert.equal(out.runPendingDelegation, null);
   });
 }
+
+test('parallel receipts cannot prove ownership if one item is missing from the Root queue', async () => {
+  const { open, config, checkpoint } = thread([
+    ids => batch(dispatch('north')(ids), dispatch('east')(ids)), new AIMessage('Stop here.'),
+  ]);
+  const out = await open().invoke(input(), config);
+  const check = () => inspect(checkpoint, config.configurable.thread_id, out.runId);
+  assert.deepEqual((await check()).errors, []);
+
+  // Remove only Root's evidence, leaving both Send inputs and receipts intact.
+  const list = checkpoint.list.bind(checkpoint);
+  checkpoint.list = async function* (...args) {
+    for await (const tuple of list(...args)) {
+      const root = tuple.checkpoint.channel_values as Partial<OrchestratorStateType>;
+      const state = root.runSupervisorState;
+      if (state) state.plan = state.plan.filter(i => i.capability !== 'east');
+      yield tuple;
+    }
+  };
+  const { errors, records } = await check();
+  assert.equal(records.length, 2);
+  assert.deepEqual(errors, ['ownership']);
+});
 
 for (const decision of ['approve', 'reject', 'cancel'] as const) {
   test(`${decision} resolves the selected item across a graph restart`, async () => {

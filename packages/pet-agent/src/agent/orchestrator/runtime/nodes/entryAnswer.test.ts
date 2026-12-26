@@ -224,6 +224,7 @@ test('plan_request commits its routing pair to Root before Supervisor reads it',
 
   assert.deepEqual(scripted.counts(), { boundCalls: 1, resultCalls: 0 });
   assert.equal(latestGoal(supervisorInputs[0]), request);
+  assert.equal(supervisorInputs[0].replan, undefined);
   assert.equal(supervisorInputs[0]?.messages.some((message) => message.content === request), true);
   assert.equal(latestGoal(result), request);
   assert.equal(result.messages.some((message) => ToolMessage.isInstance(message) && message.name === PLAN_REQUEST_TOOL_NAME), true);
@@ -275,8 +276,17 @@ test('Entry routes the goal while runtime hints reach Supervisor independently a
   }
 });
 
-test('plan_request retires the saved plan so Supervisor plans the new request from empty', async () => {
-  const scripted = entryAnswerModel('plan');
+for (const route of ['plan_request', 'delegate_once'] as const) test(`${route} hands off only pending items with the accepted routing intent`, async () => {
+  const request = route === 'plan_request' ? 'Change the hotel and arrange a shuttle.' : 'Check the hotel address.';
+  const scripted = observeEntryBindings(messages => {
+    // A rejected plan_request must not turn a later successful Once into a replan.
+    if (route === 'delegate_once' && !messages.some(ToolMessage.isInstance)) {
+      return new AIMessage({ content: '', tool_calls: [{ name: 'plan_request', id: 'invalid', args: {} }] });
+    }
+    return new AIMessage({ content: '', tool_calls: [{
+      name: route, id: 'accepted', args: route === 'plan_request' ? { goal: request } : { objective: request },
+    }] });
+  });
   const supervisorInputs: RunSupervisorInput[] = [];
   const graph = createOrchestratorGraph({
     models: { act: scripted.model, answer: scripted.model },
@@ -285,15 +295,23 @@ test('plan_request retires the saved plan so Supervisor plans the new request fr
   const saved = { runId: 'earlier-run', idPrefix: 'trip', plan: [
     { id: 'trip-1', capability: 'general', objective: 'Book the flight.', status: 'completed' as const },
     { id: 'trip-2', capability: 'general', objective: 'Book the hotel.', status: 'pending' as const },
+    { id: 'trip-3', capability: 'general', objective: 'Rent a car.', status: 'superseded' as const },
   ] };
-  await graph.invoke({ ...buildOrchestratorRunInput([new HumanMessage('读取仓库文件并检查当前实现。')]), runSupervisorState: saved }, invokeConfig());
+  const output = await graph.invoke({ ...buildOrchestratorRunInput([new HumanMessage(request)]), runSupervisorState: saved }, invokeConfig());
+  const { capability, objective, status } = saved.plan[1];
+  assert.deepEqual(readSnapshot(scripted.invocations[0].messages[1].text), {
+    origin: 'previous_run', goal: null, plan: [{ capability, objective, status }],
+  });
   assert.equal(supervisorInputs[0]?.mode, 'entry');
-  assert.deepEqual(supervisorInputs[0]?.state, { runId: null, plan: [] });
+  assert.equal(supervisorInputs[0].replan, route === 'plan_request' ? true : undefined);
+  assert.equal(latestGoal(supervisorInputs[0]), request);
+  assert.deepEqual(supervisorInputs[0].state.plan, [saved.plan[1]]);
+  assert.deepEqual(output.runSupervisorState.plan, [saved.plan[1]]);
 });
 
 for (const { scenario, hasExternalContext } of (['keep', 'widen'] as const)
   .flatMap(scenario => [false, true].map(hasExternalContext => ({ scenario, hasExternalContext })))) {
-  test(`continue adopts the saved plan and ${scenario === 'keep' ? 'keeps' : 'replaces'} its goal with external context ${hasExternalContext}`, async () => {
+  test(`continue adopts the saved plan and ${scenario === 'keep' ? 'omits' : 'publishes'} a fresh goal with external context ${hasExternalContext}`, async () => {
     const supervisorInputs: RunSupervisorInput[] = [];
     const widened = 'Plan the trip and book the restaurant.';
     const model = { bindTools: () => ({ invoke: async () => new AIMessage({ content: '', tool_calls: [{
@@ -313,6 +331,7 @@ for (const { scenario, hasExternalContext } of (['keep', 'widen'] as const)
     });
     const state = supervisorInputs[0]!.state;
     assert.equal(supervisorInputs[0]?.mode, 'boundary');
+    assert.equal(supervisorInputs[0].replan, undefined);
     assert.equal(state.runId, output.runId);
     assert.deepEqual(state.plan, saved.plan);
     const goals = queryAgentMessages(supervisorInputs[0].messages).goals('all').select().messages;
@@ -976,21 +995,15 @@ test('Entry refreshes the capability summary and applies the current allowlist o
 
 for (const { status, hasExternalContext } of (['empty', 'completed', 'superseded'] as const)
   .flatMap(status => [false, true].map(hasExternalContext => ({ status, hasExternalContext })))) {
-  test(`Entry exposes the ${status} plan and rejects continue without handing off with external context ${hasExternalContext}`, async () => {
-    const plan = { runId: null, plan: status === 'empty' ? [] : [
-      { id: 'trip', capability: 'general', objective: 'Plan the trip.', status },
+  test(`Entry retires the ${status} plan and rejects continue with external context ${hasExternalContext}`, async () => {
+    const plan = { runId: 'previous', idPrefix: 'trip', plan: status === 'empty' ? [] : [
+      { id: 'trip-1', capability: 'general', objective: 'Plan the trip.', status },
     ] };
     let turns = 0;
     const model = { bindTools: (tools: Array<{ name: string }>) => {
       assert.deepEqual(tools.map(tool => tool.name), ['plan_request', 'continue', 'delegate_once']);
       return { invoke: async (messages: BaseMessage[]) => {
-        assert.deepEqual(readSnapshot(messages[1].text), {
-          origin: status === 'empty' ? 'none' : 'previous_run',
-          goal: null,
-          // Plan item ids are not projected; the model never cites them.
-          plan: plan.plan.filter(item => item.status !== 'superseded').map(({ capability, status: itemStatus, objective }) =>
-            ({ capability, status: itemStatus, objective })),
-        });
+        assert.deepEqual(readSnapshot(messages[1].text), { origin: 'none', goal: null, plan: [] });
         if (++turns === 1) return new AIMessage({ content: '', tool_calls: [{ name: 'continue', id: 'invalid-continue', args: {} }] });
         assert.ok(messages.some(message => ToolMessage.isInstance(message) && message.name === 'continue' && message.status === 'error'));
         return new AIMessage('请说明接下来要完成的目标。');
@@ -1004,7 +1017,7 @@ for (const { status, hasExternalContext } of (['empty', 'completed', 'superseded
       ...(hasExternalContext ? { context: { workdir: null, systemPromptSections: [{ id: randomUUID(), content: randomUUID() }] } } : {}),
     });
     assert.equal(turns, 2);
-    assert.deepEqual(output.runSupervisorState, plan);
+    assert.deepEqual(output.runSupervisorState, { runId: null, plan: [] });
     assert.equal(output.runIterationCount, 0);
   });
 }

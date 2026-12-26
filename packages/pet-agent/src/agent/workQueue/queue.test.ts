@@ -98,6 +98,38 @@ test('JSON round trips preserve creation order and status after partial completi
   assert.equal(queue.get(a.id)?.status, 'superseded');
 });
 
+test('pending snapshots retain the allocation cursor across interior gaps and a retired tail', () => {
+  const queue = createWorkQueue('work-list');
+  const [a, b, c, d] = queue.apply({ add: [east, west, report, east] });
+  queue.apply({ complete: [b.id], remove: [d.id] });
+  const saved = queue.snapshot({ pendingOnly: true });
+  assert.deepEqual(saved, { idPrefix: 'work-list', nextSerial: 5, items: [a, c] });
+  assert.equal(queue.snapshot().items.length, 4);
+  const restored = createWorkQueue(JSON.parse(JSON.stringify(saved)));
+  assert.throws(() => restored.apply({ complete: [d.id], add: [report] }));
+  assert.deepEqual(restored.snapshot(), saved);
+  const [, , e, f] = restored.apply({ add: [west, report] });
+  assert.deepEqual([e.id, f.id], ['work-list-5', 'work-list-6']);
+  assert.equal(createWorkQueue(restored.snapshot()).snapshot().nextSerial, 7);
+});
+
+test('sparse snapshots require ordered canonical IDs below a safe next serial', () => {
+  const { a, b } = setup();
+  const sparse = { idPrefix: 'plan', items: [b], nextSerial: 4 };
+  assert.throws(() => createWorkQueue({ idPrefix: 'plan', items: [b] }));
+  for (const nextSerial of [0, 2, 2.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => createWorkQueue({ ...sparse, nextSerial }));
+  }
+  for (const id of ['plan-0', 'plan-01', 'plan-1.5', 'plan-1e0', 'side-2']) {
+    assert.throws(() => createWorkQueue({ ...sparse, items: [{ ...a, id }] }));
+  }
+  assert.throws(() => createWorkQueue({ ...sparse, items: [b, a] }));
+  assert.throws(() => createWorkQueue({ ...sparse, items: [b, b] }));
+  const exhausted = createWorkQueue({ ...sparse, nextSerial: Number.MAX_SAFE_INTEGER });
+  assert.throws(() => exhausted.apply({ complete: [b.id], add: [east] }));
+  assert.deepEqual(exhausted.list(), [b]);
+});
+
 test('external inputs and returned views cannot assign identity or rewrite the queue', () => {
   const { queue, a } = setup();
   const forged = { ...report, id: a.id };

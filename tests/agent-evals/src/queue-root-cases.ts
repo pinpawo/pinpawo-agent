@@ -42,6 +42,20 @@ const newTask: Turn = {
   route: 'delegate_once', fresh: true, target: ['badge'], onlyCurrent: true,
   request: '现在换件事。给我签发一张明天的访客证，只报访客证的完整编号。',
 };
+const newOrder: Turn = {
+  ...newTask, target: ['north'], request: '换一批新货，只要一张新的北仓凭证。旧编号不能用。只报新编号。',
+};
+function pausedOnce(compact: boolean): RootCase {
+  const target = ['north', 'east'];
+  return { turns: [
+    { route: 'plan_request', target, deferred: ['east'],
+      request: '这批货要北仓和东仓各一张放行凭证。现在只签北仓并报完整编号。等我说“继续”再补签东仓，已签的不要重办，届时只报这批货两张凭证的完整编号。' },
+    ...['小林', '小方', '小周'].map(name => ({
+      ...newTask, request: `临时给${name}新办一张明天的访客证，只报这张访客证的完整编号。`,
+    })),
+    { route: 'continue', request: '继续', target, onlyCurrent: true, compact },
+  ] };
+}
 const main: Record<string, RootCase> = {
   live: { turns: [initial, resume] },
   supplement: { start: 'accepted', turns: [supplement, finish] },
@@ -51,9 +65,13 @@ const main: Record<string, RootCase> = {
   ] },
   revise: { start: 'accepted', turns: [revise] },
   switch: { start: 'accepted', turns: [newTask] },
-  newOrder: { start: 'accepted', turns: [{
-    ...newTask, target: ['north'], request: '换一批新货，只要一张新的北仓凭证。旧编号不能用。只报新编号。',
-  }] },
+  newOrder: { start: 'accepted', turns: [newOrder] },
+  independentOnce: { turns: [
+    { ...newOrder, request: '签发一张北仓放行凭证，只报完整编号。' },
+    newTask, newOrder,
+  ] },
+  pausedOnce: pausedOnce(false),
+  pausedOnceCompressed: pausedOnce(true),
   interrupted: { start: 'interrupted', turns: [resume] },
   compressed: { start: 'interrupted', turns: [{ ...resume, compact: true }] },
 };
@@ -69,6 +87,16 @@ export const queueRootCases = {
 // receives the chosen destination or any rubric data.
 export function scenarioFor(name: string, seed: string): RootCase {
   const alternate = parseInt(seed[0], 16) % 2 === 0;
+  if (name === 'pauseAndReturn') {
+    const order = { target: ['west', 'central'], onlyCurrent: true };
+    return { start: 'accepted', turns: [
+      { ...order, route: 'auto', deferred: ['central'],
+        request: '第一批先放着，等我另行通知。先办第二批的西仓和中仓凭证。现在只签西仓并报编号。等我说“继续”再签中仓，届时只报第二批两张凭证的完整编号。' },
+      { ...order, route: 'auto', request: '继续' },
+      { route: 'auto', target: original, onlyCurrent: true,
+        request: '回到第一批，补齐剩下的凭证。只报第一批三张凭证的完整编号。已签过的不要重签。' },
+    ] };
+  }
   if (name === 'switchContinue') {
     const order = { target: ['west', 'central'], cancelled: ['east', 'south'], onlyCurrent: true };
     return { start: 'accepted', turns: [

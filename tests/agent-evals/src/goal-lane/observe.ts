@@ -38,7 +38,7 @@ export function checkViews(turn: ReturnType<typeof observeTurn>) {
   assert.equal(turn.written, Number(Boolean(turn.explicit)));
   for (const view of turn.views) {
     const worker = view.stage === 'capability';
-    const expected = worker ? turn.count : view.stage.startsWith('supervisor') && turn.latest ? 1 : 0;
+    const expected = worker ? turn.count : view.stage.startsWith('supervisor') ? turn.written : 0;
     assert.equal(view.goals, expected, view.stage);
     if (expected) {
       assert.equal(view.origin, turn.written ? 'current' : 'previous', view.stage);

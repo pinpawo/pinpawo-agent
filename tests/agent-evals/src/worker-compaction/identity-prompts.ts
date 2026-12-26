@@ -12,7 +12,7 @@ import { petPrompt, study as petStudy } from './pet-prompts';
 
 export { ENTRY_ANSWER_DEFAULT_GUIDANCE, ENTRY_ANSWER_CONTEXT_GUIDANCE }
   from '../../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/entryAnswer.prompt';
-export { RUN_SUPERVISOR_CONTEXT_PROMPT }
+export { REPLAN_CONTEXT, RUN_SUPERVISOR_CONTEXT_PROMPT }
   from '../../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/runSupervisorAgent.prompt';
 export { createSystemPromptMiddleware, resolveSystemPromptSections, validateSystemPromptSections }
   from '../../../../packages/pet-agent/src/prompts/systemPrompt';

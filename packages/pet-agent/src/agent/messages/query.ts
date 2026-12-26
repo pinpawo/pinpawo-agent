@@ -37,13 +37,15 @@ export type AgentMessageSelection = {
   diagnostics: AgentMessageSelectionDiagnostics;
 };
 
+type GoalRange = 'latest' | 'all' | { runId: string };
+
 export type AgentMessageQuery = {
   /** Include the untagged main conversation. */
   main(): AgentMessageQuery;
   /** Include Entry's routing calls, confirmations and errors in their original positions. */
   entryRouting(runId?: string): AgentMessageQuery;
-  /** Select accepted Entry goals in conversation order, including across implicit continuations. */
-  goals(range: 'latest' | 'all'): AgentMessageQuery;
+  /** Select an explicit goal for one run, or inspect historical goals in conversation order. */
+  goals(range: GoalRange): AgentMessageQuery;
   /** Published Worker progress is opt-in and scoped to the current work. */
   evidence(accept: (message: BaseMessage) => boolean): AgentMessageQuery;
   /** Include only the Supervisor working messages owned by this business run. */
@@ -59,7 +61,7 @@ type AgentMessageQueryState = {
   includeMain: boolean;
   evidence?: (message: BaseMessage) => boolean;
   entryRouting: 'all' | readonly string[];
-  goals?: 'latest' | 'all';
+  goals?: GoalRange;
   delegationScopes: readonly DelegationMessageScope[];
   workerLanes: readonly CapabilityMessageLane[];
   supervisorRunIds: readonly string[];
@@ -87,7 +89,7 @@ function createQuery(
         ? 'all' : [...state.entryRouting, runId];
       return createQuery(canonicalMessages, { ...state, entryRouting });
     },
-    goals(range: 'latest' | 'all') {
+    goals(range: GoalRange) {
       return createQuery(canonicalMessages, { ...state, goals: state.goals === 'all' ? 'all' : range });
     },
     delegation(scope: DelegationMessageScope) {
@@ -117,9 +119,14 @@ function createQuery(
       const selectedMessageIds: string[] = [];
       const excluded: AgentMessageSelectionDiagnostics['excluded'] = [];
       let lastGoal = -1;
-      if (state.goals === 'latest') {
-        lastGoal = canonicalMessages.length - 1;
-        while (lastGoal >= 0 && getAgentMessageLane(canonicalMessages[lastGoal]) !== GOAL_LANE) lastGoal--;
+      const goals = state.goals;
+      if (goals && goals !== 'all') {
+        for (let i = canonicalMessages.length - 1; i >= 0; i--) {
+          if (getAgentMessageLane(canonicalMessages[i]) !== GOAL_LANE) continue;
+          if (goals !== 'latest' && getAgentMessageRunId(canonicalMessages[i]) !== goals.runId) continue;
+          lastGoal = i;
+          break;
+        }
       }
 
       canonicalMessages.forEach((message, index) => {

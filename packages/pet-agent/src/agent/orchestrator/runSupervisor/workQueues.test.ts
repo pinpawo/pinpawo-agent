@@ -116,12 +116,13 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
     ],
   });
   const earlierDraft = { ...work, objective: 'Verify the preliminary finding.' };
+  const saved: RunSupervisorState = { ...initial, plan: [{ ...earlierDraft, id: 'q-1', status: 'pending' }] };
   const submittedId = 'q-2';
   const delegationArgs = { item: submittedId, ...(decision !== 'cancel' && { briefing }) };
   const selected = { item: { id: submittedId, ...work }, briefing: delegationArgs.briefing ?? '' };
   const dispatch = call('delegate_capability', delegationArgs, 'native-once');
   const preparation = [
-    call('update_plan', { add: [earlierDraft, earlierDraft] }, 'draft'),
+    call('update_plan', { add: [earlierDraft] }, 'draft'),
     call('update_plan', { update: [{ id: submittedId, ...work }] }, 'revision'),
     dispatch,
   ];
@@ -138,10 +139,11 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   const opts = { configurable: { thread_id: `once-${decision}`, registry, onDelegationComplete: () => { boundaries++; },
     reviewCapabilities: { humanReview: true, sessionAuthorization: false },
     globalReviewPolicy: { mode: 'require_authorization' } } };
-  await graph.invoke({ ...buildOrchestratorRunInput([new HumanMessage(request)]), runSupervisorState: initial }, opts);
+  await graph.invoke({ ...buildOrchestratorRunInput([new HumanMessage(request)]), runSupervisorState: saved }, opts);
   const paused = await graph.getState(opts);
   assert.equal(executions, 0);
   assert.equal(boundaries, 0);
+  assert.deepEqual(visibleItems(supervisor.seen[0]), saved.plan);
   assert.equal(supervisor.seen.length, preparation.length);
   assert.deepEqual([...supervisor.toolNames[0]].sort(), supervisorTools);
   assert.ok(!paused.values.messages.some((m: BaseMessage) => getAgentMessageLane(m) === EVIDENCE_LANE));

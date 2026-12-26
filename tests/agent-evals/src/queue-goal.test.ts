@@ -52,7 +52,7 @@ test('real Root compaction retires old exchanges and carries the summary across 
   assert.ok(!model.inputs[0].some(m => m.text.includes(recent)));
   const turn = row.turns[0];
   assert.equal(turn.routeUsed, 'continue');
-  assert.equal(turn.latestGoal, spec.setupRequest);
+  assert.equal(turn.entryGoal, null);
   assert.ok(turn.summary?.includes(marker));
   const prompt = row.calls[0].prompts[0];
   assert.ok(prompt.some(m => m.text?.includes(marker)));
@@ -72,7 +72,7 @@ test('long history reaches Supervisor in order, including the correction and the
   assert.equal(result.turns[0].summary, undefined);
   assert.ok(texts.some(text => text.includes(result.ledger[0].code!)));
   assert.equal(texts.filter(text => text === spec.setupRequest).length, 1);
-  assert.equal(texts.filter(text => text !== spec.setupRequest && text.includes(spec.setupRequest!)).length, 1);
+  assert.equal(texts.filter(text => text !== spec.setupRequest && text.includes(spec.setupRequest!)).length, 0);
   const t = spec.turns[0];
   let index = -1;
   for (const expected of [...t.history!.flat(), t.request]) {

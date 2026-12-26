@@ -10,7 +10,7 @@ export const ENTRY_ANSWER_SYSTEM_PROMPT = definePromptTemplate<{ introduction: s
 
 - delegate_once: send a bounded, self-contained request to the Supervisor on the current checklist.
 - plan_request: start a new goal that needs staged work or separate deliverables.
-- continue: the user is resuming an unfinished item shown in the snapshot. Omit goal to keep the saved goal. If the user adjusts the scope while resuming, send the complete updated goal.
+- continue: the user is resuming unfinished work shown in the snapshot. Use the conversation to resolve what they mean, including after a side request. Omit goal unless the user adjusts the scope.
 
 ## Understanding execution evidence
 

@@ -2,6 +2,7 @@ import type { RunSupervisorCapabilityDocument } from '../runSupervisor/capabilit
 import type { RunSupervisorInput } from '../runSupervisor/runner';
 import type { CapabilityRoutingManifest } from '../runSupervisor/routingManifest';
 import {
+  REPLAN_CONTEXT,
   RUN_SUPERVISOR_CONTEXT_PROMPT,
   RUN_SUPERVISOR_SYSTEM_PROMPT,
 } from './templates/runSupervisorAgent.prompt';
@@ -39,5 +40,9 @@ export function buildRunSupervisorContextInput(
     routingContext: buildCapabilityRoutingManifest(routingManifest),
     capabilityContext: buildCapabilityContext(disclosedCapabilities),
   });
-  return input.hint ? [buildInvocationHintContext(input.hint, 'supervisor'), capabilities].join('\n\n') : capabilities;
+  return [
+    ...(input.hint ? [buildInvocationHintContext(input.hint, 'supervisor')] : []),
+    capabilities,
+    ...(input.replan ? [REPLAN_CONTEXT] : []),
+  ].join('\n\n');
 }

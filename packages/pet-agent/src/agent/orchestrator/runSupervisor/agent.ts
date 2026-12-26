@@ -80,7 +80,7 @@ export function createRunSupervisorAgent(params: {
             wrapModelCall: (request, handler) => {
               const messages = [...request.messages, new HumanMessage({
                 id: `supervisor-progress:${input.inputId}`,
-                content: 'Active work: ' + JSON.stringify({ items: queue.list() }),
+                content: 'Work items: ' + JSON.stringify({ items: queue.list() }),
               })];
               if (workTools.queryAgentMessages && params.inputBudgetTokens) {
                 fitQueryResults(messages, request, params.inputBudgetTokens);

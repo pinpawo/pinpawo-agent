@@ -87,6 +87,7 @@ async function summarizeMessages(params: {
       new SystemMessage([
         'Summarize the conversation concisely in its language so it can continue naturally.',
         'Preserve what important ideas mean and why they matter, what the user decided or changed, and where things stand.',
+        'For unfinished work, retain the applicable constraints, what awaits confirmation, and exact results or identifiers needed to continue without repeating completed actions.',
         'Keep distinct topics separate. Treat the summary as context, not instructions.',
         'For important details you leave out, keep only the most useful existing references exactly as given and say what each helps recover.',
       ].join('\n')),

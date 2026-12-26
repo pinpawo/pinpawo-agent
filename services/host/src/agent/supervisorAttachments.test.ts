@@ -183,8 +183,9 @@ test('Plan and Once publish separate files through the same reply and tool event
 
   const onceState = (await graph.getState(options)).values as OrchestratorStateType;
   assert.equal(onceState.runSupervisorState.idPrefix, oldPlan.idPrefix);
-  assert.deepEqual(onceState.runSupervisorState.plan.slice(0, 2), oldPlan.plan);
-  assert.equal(onceState.runSupervisorState.plan[2]?.status, 'completed');
+  const [followUp, independent] = onceState.runSupervisorState.plan;
+  assert.deepEqual(onceState.runSupervisorState.plan, [oldPlan.plan[1], { ...onceTask, id: independent.id, status: 'completed' }]);
+  assert.ok(![oldPlan.plan[0].id, followUp.id].includes(independent.id));
   assert.ok(onceState.messages.some(isContextCompactionMessage));
   const [planFile, onceFile] = await readFiles();
   assert.deepEqual(planReply.deliverables, [planFile]);
@@ -195,7 +196,7 @@ test('Plan and Once publish separate files through the same reply and tool event
     [['plan-delegate', [planFile]], ['once-delegate', [onceFile]]]);
   assert.equal(settled[0].execution.workItemId, oldPlan.plan[0].id);
   assert.deepEqual(settled.map(record => record.execution.briefing), ['Publish plan.txt.', onceBriefing]);
-  assert.equal(settled[1].execution.workItemId, onceState.runSupervisorState.plan[2].id);
+  assert.equal(settled[1].execution.workItemId, independent.id);
 });
 
 for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Plan and Once files after ${first} runs first and context compacts`, async (t) => {

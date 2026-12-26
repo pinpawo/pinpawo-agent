@@ -4,21 +4,23 @@
 
 ## 入口与当前工作
 
+每轮结束时，Root 保存 Supervisor 最后一次提交的清单，供本轮回执、附件和进度展示使用。下一轮收到新输入时，[prepare](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/prepare.ts) 在压缩和 Entry 读取快照前逐项清理。只保留 `pending` 及其原 ID，包括阶段性交付、等待确认和已交付但尚未登记完成的工单。没有待办时，清空清单、所属轮次和 ID 前缀。历史交付仍可通过主消息或压缩摘要复用。Worker 回程和审批恢复不经过这一步。
+
 [Entry Answer](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts)根据主对话、最新用户输入和当前清单决定直接回答、询问，或把工作交给 Supervisor。清单投影省去被移除的项目和内部 ID。
 
 | Entry 工具 | 工作状态 | 目标 |
 | --- | --- | --- |
-| `plan_request` | 新目标从空清单开始，保留会话历史 | 使用 Entry 解析的目标 |
-| `delegate_once` | 将本次请求带到当前清单，允许模型删改、增加任务或复用已有交付 | 使用本次请求的目标 |
-| `continue` | 采用仍有待办的清单，沿用已有工作项身份 | 默认保留已有目标，Entry 可按用户的新要求提交更新后的完整目标 |
+| `plan_request` | Supervisor 参考待办重新规划，保留适用项、移除失效项、按需新增 | 使用 Entry 解析的本轮目标 |
+| `delegate_once` | 有待办时可以在原清单上插单或调整工作，无待办时从空清单开始 | 使用本次请求的目标 |
+| `continue` | 采用仍有待办的清单，沿用已有工作项身份 | 默认根据用户输入、主历史和待办理解本轮请求。用户调整范围时 Entry 可明确提交新目标 |
 
-三种路由共享同一个 Supervisor 和同一套工具。一次交接可以扩展为多项工作。改变目标后，模型决定哪些结果仍然适用、哪些待办需要移除或更改。Root 没有保存另一份搁置计划，也不会在任务完成后自动切回旧目标。
+三种路由共享同一个 Supervisor 和同一套工具。一次交接可以扩展为多项工作。已有待办时，成功的 `plan_request` 在[首次交接](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/input.ts)提示 Supervisor 复核旧项，可用同一次 `update_plan` 提交变更。临时请求没涉及某个待办时，该项仍可继续。Root 只保存一份清单，不另设跨轮计划目标，也不自动切回旧目标。
 
 ## 状态和工具
 
-[Root 状态](../../../packages/pet-agent/src/agent/orchestrator/state.ts)中的 `runSupervisorState` 持有当前清单。其 `runId` 记录采用清单的轮次。清单的 `idPrefix` 跨轮保留，`plan` 是唯一的工作项数组。工作项持有 ID、能力、简短目标和状态。被移除项保留在快照中以免复用 ID，模型和 Host 的清单都不展示它们。
+[Root 状态](../../../packages/pet-agent/src/agent/orchestrator/state.ts)中的 `runSupervisorState` 持有当前清单。`runId` 记录采用清单的轮次。`plan` 是唯一的工作项数组，工作项持有 ID、能力、简短目标和状态。沿用清单时保留 `idPrefix`，裁剪过的清单通过 `nextSerial` 保留下一可分配序号。新清单[根据本轮 ID 生成前缀](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state.ts)，避免同一能力的新工单读取旧 Worker 的私有历史。被移除项只留在本轮快照中，模型和 Host 的清单都不展示它们。
 
-每次 [Supervisor 调用](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts)从这份快照恢复 [WorkQueue](work-queue.md)。模型结合对话、压缩摘要、本轮输入与最近一条目标消息理解当前请求。临时上下文提供调用提示、能力路由和已披露的文档，每次请求末尾带最新可见清单。清单和工具回执不额外注入整体目标。临时视图不会写回主消息。
+每次 [Supervisor 调用](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts)从这份快照恢复 [WorkQueue](work-queue.md)。模型结合对话、压缩摘要、本轮输入与本轮可选的目标消息理解当前请求。临时上下文提供调用提示、能力路由和已披露的文档，每次请求末尾带最新可见清单。清单和工具回执不额外注入整体目标。临时视图不会写回主消息。
 
 | 模型工具 | 影响 |
 | --- | --- |
@@ -119,7 +121,7 @@ Supervisor 工作历史只保留查询的简短回执。已发布的记录随 Ro
 重试后成功交接时，Root 只接收成功的路由对。未绑定工具的纠错反馈只用于当次重试。
 
 Supervisor 分为[入口](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEntry.ts)和[边界](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorBoundary.ts)两个视图。
-两阶段都选择 main、本轮 `supervisor` lane 和 `.goals('latest')`，保留本轮提交、派发及回执。最近目标按消息顺序确定，允许跨轮沿用。
+两阶段都选择 main、本轮 `supervisor` lane 和 `.goals({ runId })`，保留本轮提交、派发及回执。裸 `continue({})` 没有本轮目标消息，Supervisor 不会把最后一次临时请求当作继续目标。
 首次派发前按 runId 追加最近至多四轮有配套控制步骤的执行示例，包括成功的清单变更。
 旧的能力查询、失败尝试和私有文本不参加回放。回程及 `continue` 不选旧控制步骤。
 在仍可见的历史中，与当前计划项关联的执行所在轮次使用原生调用对，其余旧派发只呈现结果数据。隐藏的工具调用仍占用其 ID。
@@ -131,7 +133,7 @@ Worker 的系统提示省去当前委派 ID、历史交付目录及查找说明�
 四个视图共用[选择诊断](../../../packages/pet-agent/src/agent/orchestrator/messageViews/selection.ts)，每次选择记录工具协议过滤后可见的 Root 历史 ID、排除原因和转为数据的调用与结果 ID。临时上下文、工具循环新增消息及 Worker 私有历史不计入这个范围。字段见[上下文注入图](../../reference/runtime/context-injection-map.md#history-selected-for-each-role)。
 
 [主会话压缩](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts)保留最近的上下文，另为本轮最新委派回程及回复可能需要的附件保留完整调用对。附件按工作项取本轮最后一次实际执行。[回复附件](../../../packages/pet-agent/src/agent/orchestrator/replyDeliverables.ts)只从本轮符合条件的交付中选取。
-历史委派随普通主会话消息进入摘要，即使该项仍处于 `pending`。原始回执退出上下文不改变清单进度。跨轮登记完成不会重发旧附件。
+历史委派随普通主会话消息进入摘要，即使该项仍处于 `pending`。[摘要提示](../../../packages/pet-agent/src/agent/orchestrator/contextCompaction.ts)要求保留未完成工作适用的约束、等待确认的事项和续办所需的结果及编号。摘要仍可能遗漏事实。原始回执退出上下文不改变清单进度。跨轮登记完成不会重发旧附件。
 一轮旧派发有任一记录退出主线时，整轮历史控制示例随之退出。私有 lane 不进入摘要。当前保留规则会留下目标消息，长会话中的目标数量可能持续增长，增加 Worker 的输入开销。
 
 每组调用与结果一起选入模型上下文。失败遗留的半组消息沿用

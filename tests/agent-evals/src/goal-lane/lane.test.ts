@@ -26,7 +26,7 @@ for (const name of ['chain', 'extra', 'revise']) {
     if (name === 'revise') assert.equal(result.turns[1].resolvedRequest, null);
     assert.equal(last.count, name === 'extra' ? 2 : 1);
     assert.equal(last.latest, name === 'extra' ? turns[1].explicit : scenarios[name][0].request);
-    assert.equal(result.turns[2].resolvedRequest, last.latest);
+    assert.equal(result.turns[2].resolvedRequest, null);
     assert.deepEqual(result.turns[2].issued.map(t => t.desk), [desk]);
     assert.equal(result.turns[2].summaries.length, 1);
     assert.ok(last.views.some(v => v.stage === 'supervisor-boundary'));

@@ -9,6 +9,8 @@ export type RunSupervisorMode = 'entry' | 'boundary';
 
 export type RunSupervisorInput = {
   readonly mode: RunSupervisorMode;
+  /** Reconsider outstanding work at the first handoff for a new plan. */
+  readonly replan?: true;
   /** A final reply may still consume the last receipt when Root's execution budget is exhausted. */
   readonly delegationBudgetReached?: true;
   readonly remainingDelegations?: number;

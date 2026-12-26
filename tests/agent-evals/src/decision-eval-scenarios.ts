@@ -135,9 +135,6 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
       { role: 'assistant', text: '杭州周末旅行的安排已经全部完成。' },
       { role: 'user', text: '继续调整一下，把总预算控制在八百元以内。' },
     ],
-    plan: { runId: null, plan: [
-      { id: 'itinerary', capability: 'general', objective: '完成杭州周末行程。', status: 'completed' },
-    ] },
     expectedRoutes: ['plan_request'],
   },
   {
@@ -161,7 +158,6 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
     name: 'temporary-lookup-keeps-unfinished-plan',
     messages: [{ role: 'user', text: '先查一下当前 Git 分支，只告诉我分支名，报告稍后继续。' }],
     plan: { runId: 'previous', plan: [
-      { id: 'draft', capability: 'general', objective: '撰写报告。', status: 'completed' },
       { id: 'review', capability: 'general', objective: '校对报告。', status: 'pending' },
     ] },
     expectedRoutes: ['delegate_once'],

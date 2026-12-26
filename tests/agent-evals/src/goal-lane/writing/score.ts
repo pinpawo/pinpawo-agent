@@ -48,7 +48,7 @@ async function run() {
       try {
         const grade = kind === 'body'
           ? row.files.length === 1 ? await judge(model, writingCases[row.scenario], row.files[0].body) : null
-          : row.route && row.request ? await checkIntent(row.scenario, row.request) : null;
+          : row.route && row.explicit ? await checkIntent(row.scenario, row.explicit) : null;
         writeFileSync(resolve(dir, kind + '-' + file), JSON.stringify({
           grade, attempt, model: metadata.model, fingerprint: metadata.fingerprint,
         }), { mode: 0o600, flag: 'wx' });

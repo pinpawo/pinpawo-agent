@@ -8,7 +8,7 @@ import {
   mergeToolAuthorizations,
   type ToolAuthorizationRecord,
 } from '../../autoReview/reviewAuthorizations';
-import type { RunSupervisorState } from './runSupervisor/state';
+import { emptySupervisorState, type RunSupervisorState } from './runSupervisor/state';
 import type { CapabilityDisclosureState } from './runSupervisor/capabilityDisclosure';
 import type { PendingDelegation } from './runSupervisor/protocol';
 
@@ -29,7 +29,7 @@ export type OrchestratorTerminalErrorState = {
 const orchestratorStateChannels = {
   runSupervisorState: Annotation<RunSupervisorState>({
     reducer: (_prev, next) => next,
-    default: () => ({ runId: null, plan: [] }),
+    default: emptySupervisorState,
   }),
   runCapabilityDisclosure: Annotation<CapabilityDisclosureState | null>({
     reducer: (_prev, next) => next,

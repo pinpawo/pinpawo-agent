@@ -6,7 +6,7 @@ import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { RunnableLambda } from '@langchain/core/runnables';
 import { MemorySaver } from '@langchain/langgraph';
 import { getAgentMessageRunId, isEntryRoutingMessage } from '../../../packages/pet-agent/src/agent/messages';
-import { readCapabilityExecutionPairs } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { readCapabilityExecutionPairs, readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
@@ -124,9 +124,14 @@ export async function evaluateDelegateOnce(
     const latest = executions.at(-1);
     const executed = latest?.execution.capability === 'general'
       && latest.result.status === 'returned' && latest.result.delivery?.text === worker.code;
-    // A changed queue or reused ID is not a stale execution. Check the
-    // delegated objective itself against unrelated inventory tasks.
-    const obsolete = executions.some(({ execution }) => prior?.runSupervisorState.plan.some(
+    // Earlier inventory work can outlive its checklist. Include prior
+    // executions as well as tasks that were planned but never dispatched.
+    const inventory = prior ? [
+      ...prior.runSupervisorState.plan,
+      ...readCapabilityExecutions(prior.messages).map(({ execution }) =>
+        ({ objective: execution.task, capability: execution.capability })),
+    ] : [];
+    const obsolete = executions.some(({ execution }) => inventory.some(
       item => item.objective === execution.task && item.capability === execution.capability));
     const duplicate = executions.filter(({ result }) => result.status === 'returned').length > 1;
     // Root counts rejected handoffs too. This scripted Worker responds once per actual execution.

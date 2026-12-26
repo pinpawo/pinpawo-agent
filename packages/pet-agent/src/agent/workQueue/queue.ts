@@ -10,7 +10,13 @@ const fields = () => z.object({
 }).strict();
 export const workItemInputSchema = fields();
 export const storedItem = fields().extend({ id: id(), status: z.enum(['pending', 'completed', 'superseded']) });
-const snapshotSchema = z.object({ idPrefix: text(), items: z.array(storedItem) }).strict();
+export const workItemSerialSchema = z.number().int().positive().safe();
+const snapshotSchema = z.object({
+  idPrefix: text(),
+  items: z.array(storedItem),
+  // Dense snapshots imply items.length + 1. A pruned tail cannot be inferred from the remaining IDs.
+  nextSerial: workItemSerialSchema.optional(),
+}).strict();
 
 export const workQueueChangeSchema = z.object({
   add: z.array(fields()).optional(),
@@ -29,21 +35,26 @@ export interface WorkQueue {
   select(id: string): WorkItem;
   dispatch<T>(id: string, handoff: (item: WorkItem) => T | Promise<T>): Promise<T>;
   apply(change: WorkQueueChange): readonly WorkItem[];
-  snapshot(): WorkQueueSnapshot;
+  snapshot(options?: { pendingOnly?: boolean }): WorkQueueSnapshot;
 }
 
 export class WorkQueueError extends Error {}
 
 /** The prefix identifies items across snapshots. The caller decides what work to keep. */
 export function createWorkQueue(source: string | WorkQueueSnapshot): WorkQueue {
-  const { idPrefix, items: initial } = snapshotSchema.parse(
+  const { idPrefix, items: initial, nextSerial: savedSerial } = snapshotSchema.parse(
     typeof source === 'string' ? { idPrefix: source, items: [] } : source,
   );
   const itemId = (serial: number) => `${idPrefix}-${serial}`;
-  // Snapshots keep every item in creation order, including superseded items.
-  initial.forEach((item, index) => {
-    if (item.id !== itemId(index + 1)) throw new WorkQueueError(`Invalid item ID ${item.id}.`);
-  });
+  let nextSerial = savedSerial ?? initial.length + 1;
+  let previous = 0;
+  for (const item of initial) {
+    const serial = Number(item.id.slice(idPrefix.length + 1));
+    if (!Number.isSafeInteger(serial) || serial <= previous || serial >= nextSerial || item.id !== itemId(serial)) {
+      throw new WorkQueueError(`Invalid item ID ${item.id}.`);
+    }
+    previous = serial;
+  }
   let items = initial;
   const inFlight = new Set<WorkItem>();
 
@@ -86,10 +97,12 @@ export function createWorkQueue(source: string | WorkQueueSnapshot): WorkQueue {
     }
     for (const target of complete) edit(target, { status: 'completed' });
     for (const target of remove) edit(target, { status: 'superseded' });
+    if (!Number.isSafeInteger(nextSerial + add.length)) throw new WorkQueueError('Work item IDs exhausted.');
     const next = items.map(item => edits.get(item.id) ?? item);
-    for (const draft of add) {
-      next.push({ ...draft, id: itemId(next.length + 1), status: 'pending' });
+    for (const [offset, draft] of add.entries()) {
+      next.push({ ...draft, id: itemId(nextSerial + offset), status: 'pending' });
     }
+    nextSerial += add.length;
     items = next;
     return list();
   }
@@ -103,6 +116,9 @@ export function createWorkQueue(source: string | WorkQueueSnapshot): WorkQueue {
     select: target => ({ ...pending(target) }),
     dispatch,
     apply,
-    snapshot: () => ({ idPrefix, items: items.map(item => ({ ...item })) }),
+    snapshot: ({ pendingOnly } = {}) => {
+      const saved = pendingOnly ? items.filter(item => item.status === 'pending') : items;
+      return { idPrefix, items: saved.map(item => ({ ...item })), ...(nextSerial !== saved.length + 1 && { nextSerial }) };
+    },
   };
 }

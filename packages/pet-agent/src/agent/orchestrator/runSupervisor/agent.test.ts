@@ -439,11 +439,10 @@ test('completed graph checkpoints retain the decision without replaying the Supe
     name: 'update_plan', args: { complete: ['fixture-1'] }
   });
   assert.equal(model.invocations.length, 2);
-  for (const messages of model.invocations) {
-    const visible = messages.filter(message => message.text.includes(goalA));
-    assert.equal(visible.length, 1);
-    assert.ok(HumanMessage.isInstance(visible[0]));
-  }
+  const visible = model.invocations[0].filter(message => message.text.includes(goalA));
+  assert.equal(visible.length, 1);
+  assert.ok(HumanMessage.isInstance(visible[0]));
+  assert.ok(!model.invocations[1].some(message => message.text.includes(goalA)));
   assert.match(
     model.invocations[1]?.map(readMessageText).join('\n') ?? '',
     /Trace A execution is complete/,

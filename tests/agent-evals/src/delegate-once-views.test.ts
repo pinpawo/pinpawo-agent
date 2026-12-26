@@ -81,10 +81,10 @@ test('production views keep routing and control history with the owning model', 
   assert.ok(ToolMessage.isInstance(saved));
   assert.equal(saved.text, live.text);
   assert.equal(calls(settled).at(-1)?.args.item, item.id);
-  // All three earlier deliveries still belong to the same queue. Boundary
-  // retains their native pairs, but only this run's queue controls.
-  assert.deepEqual(tools(settled), [...deliveries.map(() => 'delegate_capability'), 'update_plan', 'delegate_capability']);
-  assert.deepEqual(dispatchReceipts(settled).slice(0, -1).map(m => m.id), deliveries.map(m => m.id));
+  // The previous lists have settled. Boundary keeps their deliveries as
+  // historical facts and only the new item's native dispatch.
+  assertFacts(settled, deliveries);
+  assert.deepEqual(tools(settled), ['update_plan', 'delegate_capability']);
   assert.equal(readCapabilityExecutions(settled).at(-1)?.result.delivery?.text, code);
   assert.equal(JSON.stringify(planHistory), original);
 
@@ -122,7 +122,7 @@ test('selection events match the history delivered to each model in a single del
   assert.deepEqual(selections.map(event => event.location), [
     'entry_answer.history', 'supervisor.entry', 'capability.input_messages', 'supervisor.boundary',
   ]);
-  assert.deepEqual(selections.map(event => event.projected), [projections, [], projections, []]);
+  assert.deepEqual(selections.map(event => event.projected), [projections, [], projections, projections]);
   for (const [index, messages] of [entry, first, worker, boundary].entries()) {
     const event = selections[index];
     const history = messages.filter(m => priorIds.has(m.id) || (getAgentMessageRunId(m) && !isDelegationBriefingMessage(m)));
@@ -154,7 +154,8 @@ test('comparison restores only prior main messages for each selected role', asyn
     assert.deepEqual(tools(first), supervisorView ? ['update_plan', 'delegate_capability', 'update_plan',
       'update_plan', 'delegate_capability', 'update_plan', 'update_plan', 'delegate_capability', 'update_plan'] : raw);
     assert.deepEqual(tools(submitted), [...tools(first), 'update_plan']);
-    assert.deepEqual(tools(settled), [...raw, 'update_plan', 'delegate_capability']);
+    assert.deepEqual(tools(settled), [...(supervisorView ? [] : raw), 'update_plan', 'delegate_capability']);
+    if (supervisorView) assertFacts(settled, dispatchReceipts(planHistory.messages));
     assert.equal(readCapabilityExecutions(settled).at(-1)?.result.delivery?.text, code);
   }
 });

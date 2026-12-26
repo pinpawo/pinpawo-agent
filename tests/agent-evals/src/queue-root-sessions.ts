@@ -14,9 +14,12 @@ export async function inspect(checkpoint: MemorySaver, thread_id: string, runId:
   const handoffs = new Map<string, PendingDelegation>();
   const observed = new Map<string, ReturnType<typeof readCapabilityExecutions>[number]>();
   let snapshots = 0;
-  for await (const tuple of checkpoint.list({ configurable: { thread_id } })) {
+  // This fixture runs one turn at a time. MemorySaver lists newest first,
+  // so there is no need to decode older turns or any Worker checkpoints.
+  for await (const tuple of checkpoint.list({ configurable: { thread_id, checkpoint_ns: '' } })) {
     const root = tuple.checkpoint.channel_values as Partial<OrchestratorStateType>;
-    if (tuple.config.configurable?.checkpoint_ns || root.runId !== runId || !root.runSupervisorState) continue;
+    if (root.runId !== runId) break;
+    if (!root.runSupervisorState) continue;
     snapshots++;
     const handoff = root.runPendingDelegation;
     if (handoff) {

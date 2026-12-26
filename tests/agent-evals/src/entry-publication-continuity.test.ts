@@ -17,7 +17,7 @@ function models(second: 'same' | 'fresh' | 'missing', draft?: string, finalReply
     addGeneral(objective),
     dispatchAt(0, 'Read and summarize the notes. No publication yet.'), summary,
     ...(second === 'fresh' ? [addGeneral('Publish RELEASE.md.')] : []),
-    dispatchAt(0, `Publish the prepared notes at ${releaseTarget}.`), completeAt(0), new AIMessage(finalReply),
+    dispatchAt(-1, `Publish the prepared notes at ${releaseTarget}.`), completeAt(-1), new AIMessage(finalReply),
   ]);
   const worker = new Model([call('read_release_notes', {}, 'read-tool'), new AIMessage('The new search filter is ready. No publication yet.'),
     (messages) => {

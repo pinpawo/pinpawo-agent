@@ -67,7 +67,7 @@ for (const suite of ['writing', 'replay']) {
     assert.ok(views.some(v => v.stage === 'entry'), file);
     for (const v of views) {
       assert.ok(!v.snapshot && !v.routes && !v.repeated, file);
-      assert.deepEqual(v.goals, v.stage === 'entry' ? [] : v.stage === 'worker' ? selected : selected.slice(-1), file);
+      assert.deepEqual(v.goals, v.stage === 'worker' ? selected : v.stage === 'supervisor' && r.explicit ? [n] : [], file);
     }
     const grade: Verdict | null = read('body-' + file).grade;
     const intent: { aligned: boolean; mentioned: boolean } | null =
@@ -83,7 +83,7 @@ for (const suite of ['writing', 'replay']) {
   if (suite === 'replay') {
     for (const scenario of Object.keys(writingCases)) {
       const paired = data.filter(r => r.scenario === scenario);
-      assert.equal(new Set(paired.map(r => JSON.stringify([r.request, r.work.map(w => [w.task, w.briefing])]))).size, 1, scenario);
+      assert.equal(new Set(paired.map(r => JSON.stringify([r.explicit, r.work.map(w => [w.task, w.briefing])]))).size, 1, scenario);
     }
   }
   console.log(suite);
@@ -95,7 +95,7 @@ for (const suite of ['writing', 'replay']) {
         explicit: a.filter(r => r.explicit).length,
         aligned: a.filter(r => r.explicit && r.intent?.aligned).length,
         mentioned: a.filter(r => r.explicit && r.intent?.mentioned).length,
-        carried: a.filter(r => !r.explicit && r.route).length }),
+        implicit: a.filter(r => !r.explicit && r.route).length }),
       ...Object.fromEntries(dimensions.map(d => [d, sum(r => r.points(d))])),
       points: sum(r => r.score), perfect: a.filter(r => r.score === 8).length,
       workerChars: Math.round(sum(r => r.views.find(v => v.stage === 'worker')?.chars ?? 0) / a.length),

@@ -12,7 +12,7 @@ import {
   stampAgentMessageCreatedAt,
   setAgentMessageMetadata,
 } from '../../../messages';
-import type { RunSupervisorState } from '../../runSupervisor/state';
+import { hasPendingWork, type RunSupervisorState } from '../../runSupervisor/state';
 import { escapeXmlAttribute, indentXmlBlock, xmlTextBlock } from '../../../../prompts/xml';
 import { isToolCallContentBlock } from '../../../../utils/messages';
 import { invokeOrchestratorModel } from '../../modelInvocation';
@@ -71,7 +71,7 @@ function entryHandoff(
     content: 'Request handed to Supervisor.',
   }), entryRoutingMetadata(runtime.state.runId));
   const messages: BaseMessage[] = [last, confirmation];
-  // An implicit continuation leaves the most recent goal in place.
+  // An implicit continuation relies on the user request, history and pending work.
   if (goal) {
     const original = currentUserRequest(runtime.state.messages);
     messages.push(createEntryGoal(runtime.state.runId, original.trim() === goal ? original : goal));
@@ -86,7 +86,7 @@ function entryHandoff(
 export function createContinueTool() {
   return tool(async ({ goal }: { goal?: string }, runtime: ToolRuntime<OrchestratorStateType>) => {
     const saved = runtime.state.runSupervisorState;
-    if (!saved.plan.some((task) => task.status === 'pending')) {
+    if (!hasPendingWork(saved)) {
       throw new Error('No unfinished plan is available to continue.');
     }
     // Choosing to continue adopts the saved plan into this run, so Supervisor
@@ -99,7 +99,7 @@ export function createContinueTool() {
     description: 'Continue the unfinished tasks in the current plan. Use it only when the user is resuming unfinished work in the saved plan.',
     schema: z.object({
       goal: z.string().trim().min(1).max(MAX_PLAN_REQUEST_GOAL_CHARS).optional()
-        .describe('Fill in only when the user adjusted the goal or scope while continuing: combine the original goal with what the user said this time and write the complete updated goal, in the output language the user asked for if they named one. Omit it to keep the original goal.'),
+        .describe('Only when the user adjusts the scope, state the updated request with the applicable constraints and requested output language. Omit it for a simple continuation.'),
     }).strict(),
   });
 }
@@ -107,12 +107,8 @@ export function createContinueTool() {
 /** Shared by runtime and evaluations. */
 export function createPlanRequestTool() {
   return tool(
-    async ({ goal }: { goal: string }, runtime: ToolRuntime<OrchestratorStateType>) => {
-      // A new request starts from an empty checklist.
-      return entryHandoff(runtime, goal, {
-        runSupervisorState: { runId: null, plan: [] },
-      });
-    },
+    // Supervisor can revise the existing work in one edit after seeing the request.
+    async ({ goal }: { goal: string }, runtime: ToolRuntime<OrchestratorStateType>) => entryHandoff(runtime, goal),
     {
       name: PLAN_REQUEST_TOOL_NAME,
       description: 'Create an execution plan for the user\'s current goal.',

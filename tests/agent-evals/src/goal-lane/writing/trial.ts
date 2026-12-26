@@ -142,8 +142,7 @@ export async function write(spec: WritingCase, models: AgentModels, shared?: Sha
   return {
     views: views.map(v => ({ ...v, goals: v.goals.map(id => goals.findIndex(m => m.id === id) + 1) })),
     route: route?.name ?? null,
-    explicit: goals.find(m => getAgentMessageRunId(m) === runId)?.text ?? null,
-    request: route ? goals.at(-1)?.text ?? null : null,
+    explicit: query.goals({ runId }).select().messages[0]?.text ?? null,
     work, reply: text, files: [...files].map(([filename, body]) => ({ filename, body })),
     finished: !snap.next.length && !state.runPendingDelegation && !state.runTerminalError,
     summaryHash: shared ? digest([shared.summary]) : null,

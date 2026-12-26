@@ -73,11 +73,14 @@ test('one checklist survives a related request and a change of goal without reis
     call('update_plan', { complete: [north.id], remove: [east.id], add: [south] }),
     dispatch('south'), complete('south'), new AIMessage(''),
   ]));
-  const replacement = done.runSupervisorState.plan[3].id;
-  assert.deepEqual(done.runSupervisorState, { runId: done.runId, idPrefix: initial.runSupervisorState.idPrefix, plan: [
-    { ...north, status: 'completed' }, { ...east, status: 'superseded' }, issued,
+  const replacement = done.runSupervisorState.plan[2].id;
+  assert.notEqual(replacement, issued.id);
+  assert.equal(done.runSupervisorState.idPrefix, initial.runSupervisorState.idPrefix);
+  assert.equal(done.runSupervisorState.runId, done.runId);
+  assert.deepEqual(done.runSupervisorState.plan, [
+    { ...north, status: 'completed' }, { ...east, status: 'superseded' },
     { ...south, id: replacement, status: 'completed' },
-  ] });
+  ]);
   assert.deepEqual(ledger.map(e => [e.runId, e.desk]), [
     [initial.runId, 'north'], [added.runId, 'west'], [done.runId, 'south'],
   ]);

@@ -83,6 +83,12 @@ and [workdir context](workdir.md).
 
 ## 4. Node: entryAnswer
 
+On fresh input, [prepare](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/prepare.ts)
+keeps only pending work with its original IDs and the next available serial.
+If nothing remains it clears the checklist and its ID prefix before Entry
+reads the snapshot. Past deliveries remain available
+through the conversation or its summary.
+
 Entry selects main and its own routing messages from this run. It sees the
 current checklist without a goal field. Prior routes and goal messages stay hidden. A failed bound route followed
 by a direct answer retains the call and error in `entry_routing`. Only the
@@ -101,13 +107,15 @@ projections, not a second conversation store. See
 
 ## 5. Node: runSupervisor
 
-Supervisor selects main, the current run's work lane and the latest goal by
-message order. The model sees the goal as read-only `entry_goal` context in its
-original position. It never selects Entry routing. The [history view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)
+Supervisor selects main, the current run's work lane and that run's explicit
+goal, if any. The model sees the goal as read-only `entry_goal` context in its
+original position. The model never receives Entry routing pairs. The [history view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)
 depends on the phase.
 
 - At entry, up to four recent runs can supply examples of paired, successful
-  controls alongside the native dispatches they explain. A new goal starts with an empty checklist. A bounded request can amend the current one. Earlier discovery, errors
+  controls alongside the native dispatches they explain. With pending work,
+  a successful `plan_request` adds a one-time instruction to review that work
+  for the new plan. A bounded request can amend the same checklist. Earlier discovery, errors
   and private model text are excluded.
 - At a boundary, only current-run controls are visible. Current submissions
   and returns stay together. When continuing a plan, native evidence from
@@ -205,7 +213,9 @@ synthetic message on the `goal` lane after the route receipt. Its text comes
 from `plan_request.goal`, `delegate_once.objective` or an explicit
 `continue.goal`. If the trimmed argument matches the user message, Entry
 preserves the original formatting. Direct answers, failed routes and
-`continue({})` leave the goal history unchanged.
+`continue({})` leave the goal history unchanged. On an implicit continuation,
+Supervisor relies on the latest user input, main conversation and pending items.
+The most recent side request stays in the history of its own turn.
 
 [Role views](../../../packages/pet-agent/src/agent/orchestrator/messageViews/selection.ts)
 render these messages with the original ID and a current-run or previous-run
@@ -219,7 +229,9 @@ Root evaluates the watermark on a fresh run before Entry. The
 [retention rules](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts) keep
 recent main messages, the latest dispatch pair for the current run, and
 pairs that may supply files for this run's reply. Results from previous runs
-can enter the summary even while an item remains pending.
+can enter the summary even while an item remains pending. The summarizer is
+asked to carry forward applicable constraints, outstanding decisions and exact
+results needed to avoid repeating work. A summary can still omit details.
 If a historical execution leaves main, the whole run's private Supervisor
 example is retired. Private lanes never enter the summary. Entry routing
 can remain available for audit after its request has been summarized.

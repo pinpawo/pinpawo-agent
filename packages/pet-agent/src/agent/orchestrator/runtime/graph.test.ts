@@ -69,10 +69,10 @@ function fixture() {
       if (input.mode === 'entry') return { name: 'update_plan', delegate: 0, args: { add: [
         { capability: 'general', objective }, { capability: 'general', objective: secondObjective },
       ] } };
-      const [first, second] = input.state.plan;
-      return first.status === 'completed'
-        ? { name: 'update_plan', args: { complete: [second.id] }, reply: randomUUID() }
-        : { name: 'update_plan', args: { complete: [first.id] }, delegate: second.id };
+      const [first, second] = input.state.plan.filter(item => item.status === 'pending');
+      return second
+        ? { name: 'update_plan', args: { complete: [first.id] }, delegate: second.id }
+        : { name: 'update_plan', args: { complete: [first.id] }, reply: randomUUID() };
     } }),
   });
   const config = buildAgentRunnableConfig({ messages: [], threadId: randomUUID() }, { registry });
@@ -113,14 +113,14 @@ test('a boundary abort preserves returned delivery for the next fresh Entry cont
   assert.notEqual(next.runId, interrupted.runId);
   assert.equal(next.runSupervisorState.runId, next.runId);
   assert.deepEqual(queryAgentMessages(next.messages).goals('all').select().messages.map(m => m.text), [run.objective]);
-  assert.deepEqual(next.runSupervisorState.plan.map(task => task.id), interrupted.runSupervisorState.plan.map(task => task.id));
-  assert.deepEqual(next.runSupervisorState.plan.map(task => task.status), ['completed', 'completed']);
+  assert.deepEqual(next.runSupervisorState.plan, [{ ...interrupted.runSupervisorState.plan[1], status: 'completed' }]);
   assert.deepEqual(readCapabilityExecutions(next.messages), executions);
   assert.deepEqual(run.toolRuns, run.delivery);
   assert.equal(run.supervisorInputs.length, 3);
   const resumed = run.supervisorInputs[2];
   assert.equal(resumed.mode, 'boundary');
-  assert.equal(queryAgentMessages(resumed.messages).goals('latest').select().messages[0].text, run.objective);
+  assert.deepEqual(queryAgentMessages(resumed.messages).goals({ runId: resumed.runId }).select().messages, []);
+  assert.deepEqual(resumed.state.plan, [interrupted.runSupervisorState.plan[1]]);
   assert.ok(resumed.messages.some(message => message.id === incoming.id));
   assert.equal(boundaryCalls, 2, 'the previous invocation hook does not leak into the new invocation');
 });
@@ -325,7 +325,12 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
     messages => call('inspect', 'delegate_capability', planWorkForFixture(messages, inspect)),
     messages => call('finished-inspection', 'update_plan', { complete: [planWorkForFixture(messages, inspect).item] }),
     new AIMessage(workerOutputs[1]),
-    messages => call('proofread', 'delegate_capability', planWorkForFixture(messages, proofread)),
+    messages => {
+      const goals = queryAgentMessages(messages).goals('all').select().messages;
+      assert.equal(goals.length, explicit ? 1 : 0);
+      if (explicit) assert.ok(goals[0].text.includes(proofread.objective));
+      return call('proofread', 'delegate_capability', planWorkForFixture(messages, proofread));
+    },
     messages => call('finished-proofreading', 'update_plan', { complete: [planWorkForFixture(messages, proofread).item] }),
     new AIMessage(workerOutputs[2]),
   ], names => observedTools.push(names));
@@ -349,8 +354,8 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
   assert.deepEqual(initial.map(item => item.status), ['completed', 'pending', 'pending']);
   const second = await turn('Cancel publication. Check the branch now. Proofread later.');
   const revised = second.runSupervisorState.plan;
-  assert.deepEqual(revised.slice(0, 3).map(item => item.id), initial.map(item => item.id));
-  assert.deepEqual(revised.map(item => item.status), ['completed', 'superseded', 'pending', 'completed']);
+  assert.deepEqual(revised.slice(0, 2).map(item => item.id), initial.slice(1).map(item => item.id));
+  assert.deepEqual(revised.map(item => item.status), ['superseded', 'pending', 'completed']);
   assert.equal(queryAgentMessages(second.messages).goals('latest').select().messages[0].text, inspect.objective);
   assert.equal(second.messages.at(-1)?.text, workerOutputs[1]);
   const latest = explicit ? 'Continue proofreading the report.' : 'Continue.';
@@ -358,11 +363,10 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
   assert.equal(briefings[2], materializeDelegation({ task: proofread.objective, briefing: '' }).text);
   assert.deepEqual(queryAgentMessages(resumed.messages).goals('all').select().messages.map(m => m.text),
     ['Draft, publish and proofread.', inspect.objective, ...(explicit ? [proofread.objective] : [])]);
-  assert.deepEqual(resumed.runSupervisorState.plan.map(item => item.id), revised.map(item => item.id));
-  assert.deepEqual(resumed.runSupervisorState.plan.map(item => item.status), ['completed', 'superseded', 'completed', 'completed']);
+  assert.deepEqual(resumed.runSupervisorState.plan, [{ ...initial[2], status: 'completed' }]);
   const records = readCapabilityExecutions(resumed.messages);
   assert.deepEqual(records.map(record => record.result.delivery?.text), workerOutputs);
-  assert.deepEqual(records.map(record => record.execution.workItemId), [initial[0].id, revised[3].id, initial[2].id]);
+  assert.deepEqual(records.map(record => record.execution.workItemId), [initial[0].id, revised[2].id, initial[2].id]);
   assert.ok(observedTools.length >= 3);
   // Text-only deliveries do not publish tool batches or enable lookup.
   for (const tools of observedTools) {

@@ -142,11 +142,14 @@ export async function runQueueRoot({ scenario, model, seed, observe }: {
     const toolErrors = messages.filter(ToolMessage.isInstance)
       .filter(m => m.status === 'error' && getAgentMessageRunId(m) === runId)
       .map(m => ({ name: m.name, id: m.tool_call_id, detail: m.text.split('\n    at ')[0].slice(0, 240) }));
-    const latestGoal = queryAgentMessages(messages).goals('latest').select().messages[0]?.text ?? null;
+    const entryGoal = queryAgentMessages(messages).goals({ runId }).select().messages[0]?.text ?? null;
     const executions = records.map(({ call, execution }) => ({ call: call.id,
       id: execution.workItemId, desk: execution.capability, delegationId: execution.delegationId }));
-    const supervisorCalls = trace.read().slice(offset).filter(r => r.stage.startsWith('supervisor-')).length;
-    turns.push({ t, routeUsed, supervisorCalls, snapshots, effects, executions, latestGoal, current, reply, toolErrors,
+    const requests = trace.read().slice(offset);
+    const entrySnapshot = requests.find(r => r.stage === 'entry')?.prompts[0]?.messages
+      .find(m => m.role === 'human' && m.text?.startsWith('<supervisor_snapshot '))?.text;
+    const supervisorCalls = requests.filter(r => r.stage.startsWith('supervisor-')).length;
+    turns.push({ t, routeUsed, entrySnapshot, supervisorCalls, snapshots, effects, executions, entryGoal, current, reply, toolErrors,
       summary: t.compact ? messages.find(isContextCompactionMessage)?.text : undefined,
       score: outcome.score, report: outcome.report, failures: [...errors, ...outcome.failures] });
   }

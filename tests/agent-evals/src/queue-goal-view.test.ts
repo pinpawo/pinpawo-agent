@@ -12,7 +12,7 @@ import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
 import { call, dispatch, Script } from './queue-root-fixture';
 
-test('Supervisor and Worker retain the latest explicit goal across implicit continuation without duplicating the briefing', async () => {
+test('bare continuation keeps prior goals in Worker history and out of the current Supervisor request', async () => {
   const goal = randomUUID();
   // User-authored content with the same value must still survive unchanged.
   const user = randomUUID() + '\n' + goal;
@@ -46,7 +46,7 @@ test('Supervisor and Worker retain the latest explicit goal across implicit cont
     assert.ok(input.some(m => m.text === user));
     if (i >= 4) assert.ok(input.some(m => m.text === followUp));
     const injected = input.filter(m => m.text !== user && m.text.includes(goal));
-    assert.deepEqual(injected.map(m => m.id), ['goal:' + first.runId]);
+    assert.deepEqual(injected.map(m => m.id), i < 4 ? ['goal:' + first.runId] : []);
     assert.equal(input.at(-1)!.text.includes(goal), false);
     assert.ok(input.some(m => m.text.includes(hint.instruction) && m.text.includes(description)));
     if (i >= 2) assert.ok(input.at(-1)!.text.includes(task.objective));

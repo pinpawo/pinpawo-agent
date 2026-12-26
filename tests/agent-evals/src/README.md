@@ -694,8 +694,18 @@ triggered. Each synthetic issuance creates a new receipt.
 Scores use actual effects, ownership and requested identifiers. The model
 chooses how and when to update the current checklist.
 
+`independentOnce` issues three independent requests, including a new order at
+the same warehouse. `pausedOnce` and `pausedOnceCompressed` defer one permit
+while three visitor badges are issued. A final “继续” must finish the shipment
+and report both permit numbers. The latter case compacts the conversation
+before that turn. The [offline tests](queue-root.test.ts) also check the
+persisted items, Entry snapshot, Supervisor views and work item identities.
+Their `longPause` case runs 24 side requests and four compactions before
+the same one-word continuation.
+
 ```sh
 npm run eval:queue-root -w @pinpawo-tests/agent-evals -- --list
+EVAL_CASES=independentOnce,pausedOnce,pausedOnceCompressed npm run eval:queue-root -w @pinpawo-tests/agent-evals
 QUEUE_EVAL_SEED=queue-1096a00b PROMPT_EVAL_REPEATS=3 \
   npm run eval:queue-root -w @pinpawo-tests/agent-evals
 EVAL_CASES=linked,onceExpand,compressed npm run eval:queue-root -w @pinpawo-tests/agent-evals

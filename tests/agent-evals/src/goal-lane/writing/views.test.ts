@@ -57,7 +57,7 @@ test('Entry and Worker history stay scoped across correction and compacted conti
   const result = await graph.invoke(next, config);
   assert.equal(observe.inputs.length, 1);
   assert.deepEqual(queryAgentMessages(result.messages).goals('latest').select().messages.map(m => m.text), [last.goal]);
-  for (const input of act.inputs.slice(-2)) assert.deepEqual(goalRuns(input), [last.input.runId]);
+  for (const input of act.inputs.slice(-2)) assert.deepEqual(goalRuns(input), []);
   const resumed = subagent.inputs.at(-1)!;
   assert.deepEqual(goalRuns(resumed), expected);
   const receipts = resumed.filter(m => lane(m) === 'capability:north' && ToolMessage.isInstance(m));
@@ -75,9 +75,7 @@ test('writing and fixed replay preserve the saved body and show each goal once a
   }, summary);
   const fixed = await replay('withdraw', worker(), summary);
   assert.equal(continued.explicit, null);
-  assert.equal(continued.request, spec.history.at(-1)!.goal);
   assert.ok(fixed.explicit);
-  assert.equal(fixed.request, fixed.explicit);
   assert.notEqual(continued.summaryHash, fixed.summaryHash);
   for (const row of [continued, fixed]) {
     assert.ok(row.finished && row.summaryHash);
@@ -85,7 +83,7 @@ test('writing and fixed replay preserve the saved body and show each goal once a
     assert.deepEqual(new Set(row.views.map(v => v.stage)), new Set(['entry', 'supervisor', 'worker']));
     const goals = row === fixed ? [1, 2, 3, 4, 5] : [1, 2, 3, 4];
     for (const view of row.views) {
-      assert.deepEqual(view.goals, view.stage === 'entry' ? [] : view.stage === 'supervisor' ? goals.slice(-1) : goals);
+      assert.deepEqual(view.goals, view.stage === 'worker' ? goals : view.stage === 'supervisor' && row.explicit ? [5] : []);
       assert.ok(!view.snapshot && !view.routes && !view.repeated);
     }
   }

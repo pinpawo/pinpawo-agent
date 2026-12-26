@@ -22,6 +22,8 @@ test('goals are opt-in and latest follows message order across a run without a n
   assert.deepEqual(query.goals('latest').select().messages, [last]);
   assert.deepEqual(query.main().goals('latest').select().messages, [user, last, next]);
   assert.deepEqual(query.main().goals('all').select().messages, [first, user, last, next]);
+  assert.deepEqual(query.main().goals({ runId: 'z' }).select().messages, [first, user, next]);
+  assert.deepEqual(query.main().goals({ runId: 'next' }).select().messages, [user, next]);
   assert.deepEqual(query.main().goals('latest').select().diagnostics.excluded,
     [{ messageId: first.id, reason: 'goal_not_selected' }]);
   assert.deepEqual(queryAgentMessages([user]).goals('latest').select().messages, []);

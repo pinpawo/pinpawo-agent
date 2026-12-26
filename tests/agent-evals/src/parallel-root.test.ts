@@ -104,7 +104,8 @@ test('partial failure and bare continuation retain the first receipt and retry t
   assert.equal(receipts.find(r => r.execution.capability === 'north')?.metadata.runId, first.runId);
   assert.equal(retry.execution.workItemId, east.execution.workItemId);
   assert.notEqual(retry.execution.delegationId, east.execution.delegationId);
-  assert.deepEqual(out.runSupervisorState.plan.map(item => item.status), ['completed', 'completed']);
+  assert.deepEqual(out.runSupervisorState.plan.map(item => [item.id, item.status]),
+    [[east.execution.workItemId, 'completed']]);
 });
 
 test('a finished sibling survives a rejection of the first proposal after a graph rebuild', async () => {

@@ -4,6 +4,7 @@ import { getAgentMessageLane, getAgentMessageRunId } from '../../../messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { evaluateGuard } from '../../../../guards';
 import { staleSupervisorMessageIds } from '../../messageViews/retention';
+import { prepareSupervisorState } from '../../runSupervisor/state';
 import { compactOrchestratorMessages } from '../../contextCompaction';
 import {
   contextCompactionWatermarkGuard,
@@ -23,7 +24,10 @@ export function createPrepareNode() {
     if (!freshMessages.length) throw new Error('Fresh run requires a HumanMessage bound to its runId.');
     const staleIds = staleSupervisorMessageIds(state.messages, state.runId);
     return new Command({
-      update: { messages: staleIds.map(id => new RemoveMessage({ id })) },
+      update: {
+        messages: staleIds.map(id => new RemoveMessage({ id })),
+        runSupervisorState: prepareSupervisorState(state.runSupervisorState),
+      },
       goto: 'compactContext',
     });
   };

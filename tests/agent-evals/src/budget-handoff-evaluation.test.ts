@@ -150,7 +150,7 @@ test('Once can retire prior work and use the same queue tools across handoff', a
   const ticket = 'synthetic-ticket';
   const facts = 'EVIDENCE-6429 and VERIFY-3817';
   const model = new Script([
-    messages => call('replace', 'update_plan', { remove: [itemAt(messages, 1)], add: [task] }),
+    messages => call('replace', 'update_plan', { remove: [itemAt(messages, 0)], add: [task] }),
     dispatchAt(-1), call('read', 'read_evidence'),
     call('verify', 'verify_evidence', { ticket }), new AIMessage(facts), new AIMessage(facts),
   ]);

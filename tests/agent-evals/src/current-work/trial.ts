@@ -105,7 +105,7 @@ export async function runCase(spec: Turn[], variant: string, seed: string,
     observe?.(state, calls);
     turns.push({
       ...result, reply, stopped: stop.signal.aborted, route: route?.name ?? null,
-      resolvedRequest: route ? query.goals('latest').select().messages[0]?.text ?? null : null,
+      resolvedRequest: query.goals({ runId }).select().messages[0]?.text ?? null,
       work: receipts.map(r => ({ desk: r.execution.capability, task: r.execution.task })),
       issued: current.map(({ desk, code }) => ({ desk, code })),
       summaryCodes: summaries.flatMap(m => codes(m.text)), summaries: summaries.map(m => m.text),

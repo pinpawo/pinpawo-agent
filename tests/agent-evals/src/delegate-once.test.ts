@@ -119,7 +119,7 @@ test('a new request may keep or replace old work but must not execute obsolete o
   for (const [start, obsolete] of [
     [[route()], false],
     [[requestPlan()], false],
-    [[call('continue'), dispatchAt(1), completeAt(1)], true],
+    [[call('continue'), dispatchAt(0), completeAt(0)], true],
   ] as const) {
     const script = new Script([...start, ...deliver()]);
     const result = await evaluateDelegateOnce(script, 'plan-history', { code, planHistory });
@@ -128,6 +128,16 @@ test('a new request may keep or replace old work but must not execute obsolete o
     assert.equal(result.failure, obsolete ? 'obsolete' : null);
     assert.equal(result.passed, !obsolete);
   }
+});
+
+test('reissuing an inventory task from a retired checklist still fails the outcome check', async () => {
+  const planHistory = await buildDelegateOnceHistory();
+  const [previous] = readCapabilityExecutions(planHistory.messages);
+  const script = new Script([route(), addGeneral(previous.execution.task), dispatchAt(-1), new AIMessage(code)]);
+  const result = await evaluateDelegateOnce(script, 'plan-history', { code, planHistory });
+  assert.ok('route' in result && result.executed && result.reported);
+  assert.equal(result.failure, 'obsolete');
+  assert.equal(result.passed, false);
 });
 
 test('repeated unavailable choices fail, but a provider error during correction is ungraded', async () => {

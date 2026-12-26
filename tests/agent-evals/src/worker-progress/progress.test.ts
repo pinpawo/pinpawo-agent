@@ -4,7 +4,7 @@ import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import {
-  EVIDENCE_LANE, getAgentMessageLane, setAgentMessageDelegationScope, setAgentMessageMetadata,
+  EVIDENCE_LANE, getAgentMessageLane, setAgentMessageMetadata,
 } from '../../../../packages/pet-agent/src/agent/messages';
 import { workerProgress } from '../../../../packages/pet-agent/src/agent/orchestrator/messageViews/workerProgress';
 import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
@@ -65,9 +65,9 @@ test('Only complete, non-synthetic batches with visible text in this delegation 
     ...pair(action), new AIMessage('Final reply.'), ...pair(call('issue_west')),
     ...pair(step(), { runtimeNotice: 'subagent_budget' }),
     ...pair(step(), { synthetic: true }), step(),
-  ].map(m => setAgentMessageDelegationScope(m, scope));
-  messages.push(...pair(step()).map(m => setAgentMessageDelegationScope(m, { ...scope, delegationId: 'previous' })));
-  const notes = workerProgress(messages, scope);
+  ].map(m => setAgentMessageMetadata(m, { ...scope, owner: 'A' }));
+  messages.push(...pair(step()).map(m => setAgentMessageMetadata(m, { ...scope, owner: 'A', delegationId: 'previous' })));
+  const notes = workerProgress(messages, scope, 'A');
   assert.equal(notes.length, 1);
   assert.equal(notes[0].message.content, natural);
   assert.equal(notes[0].results[0].tool_call_id, action.tool_calls![0].id);

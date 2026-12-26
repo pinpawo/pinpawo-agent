@@ -28,6 +28,8 @@ export type CapabilityExecutionInput = {
 
 /** Host-supplied execution context, separate from the delegated task. */
 export type CapabilityExecutionContext = {
+  /** Present only while this invocation matches the original Worker owner. */
+  readonly evidenceOwner?: string;
   readonly review: {
     readonly hostCapabilities?: ToolkitReviewCapabilities;
     readonly policy?: GlobalReviewPolicy;

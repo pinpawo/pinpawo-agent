@@ -6,23 +6,26 @@ import {
 } from '../../messages';
 import type { CapabilityExecutionInput } from '../runSupervisor/protocol';
 
-function internal(message: BaseMessage) {
-  return isSyntheticAgentMessage(message) || getAgentMessageMetadata(message).runtimeNotice === 'subagent_budget';
+function publishable(message: BaseMessage, owner: string) {
+  const meta = getAgentMessageMetadata(message);
+  return meta.owner === owner && !isSyntheticAgentMessage(message) && meta.runtimeNotice !== 'subagent_budget';
 }
 
 // A note describes the Worker's progress, not proof of the call it accompanies.
 // Publish just that turn's complete batch, never adjacent calls or provider state.
-export function workerProgress(messages: readonly BaseMessage[], scope: DelegationMessageScope) {
+export function workerProgress(messages: readonly BaseMessage[], scope: DelegationMessageScope, owner: string) {
+  // Check ownership inside each batch. Dropping individual rows first could pair
+  // a note with a later receipt that reused the same call ID.
   const rows = toolProtocolSafeMessages(queryAgentMessages(messages).delegation(scope).select().messages);
   return rows.flatMap((row, index) => {
-    if (!AIMessage.isInstance(row) || internal(row) || !row.text.trim()) return [];
+    if (!AIMessage.isInstance(row) || !publishable(row, owner) || !row.text.trim()) return [];
     const calls = readMessageToolCalls(row);
     if (!calls.length || new Set(calls.map(call => call.id)).size !== calls.length) return [];
     const results = [];
     for (let i = index + 1; i < rows.length; i++) {
       const result = rows[i];
       if (!ToolMessage.isInstance(result)) break;
-      if (internal(result) || !calls.some(call => call.id === result.tool_call_id
+      if (!publishable(result, owner) || !calls.some(call => call.id === result.tool_call_id
         && (!result.name || result.name === call.name))) return [];
       results.push({
         type: 'tool' as const, name: result.name, tool_call_id: result.tool_call_id,

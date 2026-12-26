@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import {
-  queryAgentMessages, setAgentMessageDelegationScope, setAgentMessageMetadata, type DelegationMessageScope,
+  queryAgentMessages, setAgentMessageMetadata, type DelegationMessageScope,
 } from '../../../messages';
 import { createWorkQueue } from '../../../workQueue/queue';
 import { createCapabilityExecutionMessage } from '../../executionMessages';
@@ -25,7 +25,8 @@ function history(current: BaseMessage[]) {
     callId: 'dispatch', metadata: { runId }, execution,
     result: { status: 'returned', delivery: { id: 'delivery', task: 'Review', text: 'Done.', scope } },
   });
-  const worker_progress = workerProgress(current.map(m => setAgentMessageDelegationScope(m, scope)), scope);
+  const rows = current.map(m => setAgentMessageMetadata(m, { ...scope, owner: 'owner' }));
+  const worker_progress = workerProgress(rows, scope, 'owner');
   const published = evidenceMessages(execution, 'owner', { scope, worker_progress });
   const input = { runId, workerOwner: 'owner', messages: [request, receipt, ...published],
     catalog: { capabilityNames: ['review'], entries: [], registryDigest: 'registry' } };
@@ -115,7 +116,7 @@ test('exclude other delegations, synthetic notices and mismatched receipts', () 
   const rows = [setAgentMessageMetadata(call(), { synthetic: true }), body('A', '1'),
     call(), setAgentMessageMetadata(body('A', '1'), { runtimeNotice: 'subagent_budget' }),
     call(), new ToolMessage({ name: 'other', content: 'Wrong', tool_call_id: '1' }),
-  ].map(m => setAgentMessageDelegationScope(m, scope));
-  rows.push(...[call(), body('A', '1')].map(m => setAgentMessageDelegationScope(m, { ...scope, delegationId: 'old' })));
-  assert.deepEqual(workerProgress(rows, scope), []);
+  ].map(m => setAgentMessageMetadata(m, { ...scope, owner: 'owner' }));
+  rows.push(...[call(), body('A', '1')].map(m => setAgentMessageMetadata(m, { ...scope, owner: 'owner', delegationId: 'old' })));
+  assert.deepEqual(workerProgress(rows, scope, 'owner'), []);
 });

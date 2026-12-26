@@ -14,9 +14,11 @@ import { capabilityExecutionInput, readDelegationHandoff } from './delegationHan
 import { restoreRunError, serializeRunError } from './runTermination';
 
 // LangGraph keeps the task's result across a pause, even if the Host config changes.
-const selectWorkerTask = task('selectWorkerTask', async (id: string, capability: string, owner: string) => ({
-  name: identity('worker', id, capability, owner).replace(':', '-'), owner,
-}));
+const selectWorkerTask = task('selectWorkerTask', async (id: string, capability: string, owner: string) => {
+  // Host recognizes Worker stream events by the 24-hex task namespace.
+  const digest = identity('worker', id, capability, owner).split(':')[1].slice(0, 24);
+  return { name: `worker-${digest}`, owner };
+});
 
 /** Root executes the work already selected by Supervisor. */
 export function createExecuteSelectedWorkTool(options: CapabilityExecutionOptions) {
@@ -38,6 +40,8 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     }
     const currentOwner = workerOwner(runtime.config);
     const { name, owner } = await selectWorkerTask(input.workItemId, input.capability, currentOwner);
+    // The task keeps its original namespace. Recheck ownership on every resume.
+    const evidenceOwner = owner === currentOwner ? owner : undefined;
     let executionError: Error | undefined;
     const outcome = await task(name, async () => {
       const runnableConfig = getConfig();
@@ -48,6 +52,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
             task: input.task, briefing: input.briefing },
           history: state.messages,
         }, {
+          evidenceOwner,
           review: {
             authorizations: state.sessionToolAuthorizations.generation === registry.authorizationGeneration
               ? state.sessionToolAuthorizations.records : [],
@@ -78,8 +83,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
         ...(execution.initialInputTokens !== undefined
           ? { capabilityInitialInputTokens: execution.initialInputTokens } : {}) },
     });
-    // A resumed call may span two workspaces or authorization scopes.
-    const evidence = owner === currentOwner ? evidenceMessages(input, owner, execution.evidence) : [];
+    const evidence = evidenceOwner ? evidenceMessages(input, evidenceOwner, execution.evidence) : [];
     const sessionToolAuthorizations = { generation: registry.authorizationGeneration, records: execution.toolAuthorizations };
     if (state.parallel) return parallelReturn(state, result, runtime.config, sessionToolAuthorizations, evidence);
     const stop = execution.reviewDecision ? buildDelegationStop(state, [...state.messages, result]) : null;

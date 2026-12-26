@@ -128,9 +128,11 @@ contains a Worker's text, the calls made in that same turn and their complete
 batch of text results, including errors. A note may describe a planned action.
 Calls without a note, including final calls, do not appear. The projection
 excludes provider reasoning, tool artifacts and attachments. It never replays
-a tool call. A delegation resumed under a different work directory or
-authorization generation still delivers its result but publishes no mixed-scope
-progress. The SDK reply and ordinary model views exclude the lane.
+a tool call. Each resume checks the working directory and authorization
+generation against the original delegation. A note and all its receipts must
+belong to that owner at write time. Returning to the original scope cannot
+make a mixed batch eligible. Delivery and private Worker history are unaffected.
+The SDK reply and ordinary model views exclude the lane.
 
 Supervisor can use [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)
 when matching records exist. The tool checks the thread, work directory,

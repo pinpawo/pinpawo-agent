@@ -52,5 +52,5 @@ export function createSupervisorWorkTools(input: RunSupervisorInput, queue: Work
   }, input.catalog.capabilityNames);
   tools.updatePlan.description += ' Call update_plan alone. One call can include multiple changes.';
   tools.delegateCapability.description += ' To run work in parallel, group only delegate_capability calls for distinct, independent items whose actions cannot interfere.';
-  return { ...tools, ...createHistoryTools(input) };
+  return { ...tools, ...createHistoryTools(input, queue) };
 }

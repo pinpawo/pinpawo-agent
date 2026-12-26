@@ -26,7 +26,7 @@
 | `list_work` | 按创建顺序返回可见项 |
 | `update_plan` | 在一次原子变更内增、改、删待办或勾选完成，可同时处理多项 |
 | `delegate_capability` | 指定待办的确切 ID，可附带执行说明。由 Root 按原调用执行并返回实际结果 |
-| [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts) | 交付后按需查看实际工具调用与返回。只读，不产生新的执行，也不查询外部实时状态 |
+| [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts) | 交付后按需查看 Worker 阶段性记录及同批工具调用与返回。只读，不产生新的执行，也不查询外部实时状态 |
 
 没有默认的派工对象。交付可以同时满足多个待办，用户也可以自行完成其中一项。Supervisor 根据完整上下文判断，能直接回答、补做、修订清单或询问用户。勾选完成只登记进度，无需引用某条回执。工具返回本身也不改变工作项的完成状态。
 
@@ -77,8 +77,10 @@ Worker 在[子图写入消息时](../../../packages/pet-agent/src/subagent/conti
 
 模型依次收到主会话视图、可用的私有历史、本次 briefing 和本次工具交互。
 首次模型响应和本次结算基线一起保存，
-Root 只收到本次的公开输出、用量与交付。审批恢复由 LangGraph 接回原委派，沿用相同的作用域
-和基线。Host 从当前会话状态继续运行。本地 Host 使用的 `FileSaver` 保留每个作用域的最新状态。
+Root 收到本次的公开输出、用量、交付和单独发布的阶段性记录。审批恢复由 LangGraph 接回原委派，沿用相同的作用域
+和基线。每次恢复都重新核对工作目录和授权版本。只有与原委派归属一致时，新写入的消息才带有可发布的归属标记。
+交付时逐批核对进度说明和全部回执。即使[中途切换后又切回](../../../tests/agent-evals/src/evidence-lane/resume.test.ts)，归属不明或混合的批次也不会发布。正常交付和 Worker 私有历史不受影响。
+本地 Host 使用的 `FileSaver` 保留每个作用域的最新状态。
 
 ### 阶段性交付与同单续办
 
@@ -96,15 +98,18 @@ Worker 接近预算临界点时，用仍然完整的执行上下文交付。Supe
 | Entry 路由调用、确认和错误回执 | `entry_routing` lane，Entry 只看本轮纠错，Supervisor 和 Worker 不读取 |
 | Entry 明确交接的目标 | `goal` lane，Entry 不读取，Supervisor 取最近一条，Worker 读取全部保留目标 |
 | delegation 调用与结果 | 主会话执行记录，来源 Capability 用 metadata 表示 |
-| Worker 私有工具调用和回执 | 保存在工单的 Worker 子图。Supervisor 可在收到交付的这次决策中主动查阅可见的调用与返回 |
+| Worker 私有工具调用和回执 | 完整历史保存在工单的 Worker 子图 |
+| Worker 随交付发布的阶段性记录 | Root 的 `evidence` lane。Supervisor 按需查询，其他角色的默认视图不读取 |
 | Worker 私有摘要、内部推理和附件正文 | 执行记录查询不返回这些内容 |
 | Supervisor 内部控制、确认及查询消息 | Supervisor 工作上下文，不因迁入 Root 就变成主会话消息 |
 
-[执行记录视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/workerRecords.ts)在一次 Root 调用内暂存各分支最后一次模型请求的消息引用。交付回到 Supervisor 后，只选择当前 run 中与交付归属匹配的视图。工具通过 `queryAgentMessages` 按委派选择已配对的调用与返回，同一工单此前的可见记录标为 `previous`。已被摘要替代的原文不会重新出现。Supervisor 自己决定是否查询，直接回复和续派都不依赖查询结果。
+[交付时的投影](../../../packages/pet-agent/src/agent/orchestrator/messageViews/workerProgress.ts)只处理本次委派。有正文的 AIMessage 如果同时发起工具调用，就把这段话、该批调用和配齐的 ToolMessage 文本结果放在一起，保留工具返回的错误状态。阶段性发言可能是判断或下一步打算，不能单独证明操作成功。无正文的调用不发布，也不补录末次调用。没有交付或没有符合条件的记录就不写入。
+
+[查询工具](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)通过 `queryAgentMessages` 选择已经发布的记录，按委派分组。只有同一会话、工作目录和授权配置下，仍在当前清单、目标和能力匹配且能力仍可用的工单可查。本轮同工单最近一次执行对应的记录标为 `current`，其他记录标为 `previous`。Supervisor 自己决定是否查询、直接答复或续派。空结果无法证明某个操作从未发生。
 
 Supervisor [组装模型请求](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages.ts)时会估算包括系统提示、工具定义和查询结果的输入量。估算超过模型窗口扣除生成预留后的容量时，先把较早的查询正文替换为带原调用 ID 的超限提示。交付和 Worker 原始记录不变。是否改用简略查询、按委派查询或直接答复仍由模型决定。
 
-Supervisor 工作历史保留配对的简短回执，不保存查询正文。底层模型和工具事件仍可能包含原文，调试 trace 需要按私有数据处理。审批暂停、重启或下一次 Root 调用不会恢复这个临时视图，已经交付的公开结果仍按原机制保留。空结果无法证明某个操作从未发生。
+Supervisor 工作历史只保留查询的简短回执。已发布的记录随 Root 状态持久化，可以跨委派、压缩和重启查询。工具参数和返回正文仍可能包含敏感信息，Root 状态及调试 trace 需要按私有数据处理。
 
 [查询器](../../../packages/pet-agent/src/agent/messages/query.ts)管理消息归属和时序。
 [角色视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)统一选择 Root 历史。[Entry](../../../packages/pet-agent/src/agent/orchestrator/messageViews/entryAnswer.ts) 选择 `.main().entryRouting(runId)`，将历史派发与结果呈现为[只读执行数据](../../../packages/pet-agent/src/agent/orchestrator/messageViews/executionHistory.ts)，保留本轮原生纠错反馈。

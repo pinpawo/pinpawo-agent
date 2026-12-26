@@ -83,6 +83,8 @@ export type SubagentRunInput = SubagentInputState & {
   /** A delegation in a native scope that retains the Subagent state. */
   continuation?: {
     scope: DelegationMessageScope;
+    /** Applies to new Worker writes only, including after an approval resume. */
+    evidenceOwner?: string;
     /** Rendered Root history. Native records remain in checkpoint state. */
     modelHistory: readonly BaseMessage[];
     briefing: HumanMessage;

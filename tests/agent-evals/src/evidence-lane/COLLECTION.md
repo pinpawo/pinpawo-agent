@@ -17,7 +17,7 @@ B、C、D 都沿用[上一轮的 evidence lane](./README.md) 和相同查询方�
 
 ### 采集和发布
 
-[采集实现](./collection.ts)沿用[附件工具](../../../../toolkits/artifacts/src/index.ts)的 StateSchema、ReducedValue 和 Command。Worker 调用工具时按当前委派从 `queryAgentMessages` 匹配已完成的工具调用和结果。保存工具名、参数、状态、文本结果和调用 ID 的独立副本。工具响应只报告本次选中数与可选数。模型无需重写凭据，也不会在采集后多收到一份完整结果。
+[采集实现](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/collection.ts)沿用[附件工具](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/toolkits/artifacts/src/index.ts)的 StateSchema、ReducedValue 和 Command。Worker 调用工具时按当前委派从 `queryAgentMessages` 匹配已完成的工具调用和结果。保存工具名、参数、状态、文本结果和调用 ID 的独立副本。工具响应只报告本次选中数与可选数。模型无需重写凭据，也不会在采集后多收到一份完整结果。
 
 快照随 Worker 私有状态保存。同一次委派内多次采集去重，按原始结果消息 ID 区分同名工具和重复使用的调用 ID。下一次实际采集会替换上个委派的批次。新委派未采集时，旧快照仍可能在私有 State，但不会被读取用于新交付。交付只读 `result.state.collectedEvidence`，不扫描原始消息。实验沿用现有附件协议，未扩展生产 Toolkit 的 `getResult`。
 
@@ -29,14 +29,14 @@ D 默认取最近一个已经结束的业务工具批次。`collect_evidence({po
 
 | 场景 | A | B | C / D |
 | --- | --- | --- | --- |
-| [正常跨委派压缩](./compaction.test.ts)，Worker 私有历史压缩，主线可同时压缩 | 旧回执不可查 | 可查 | 可查 |
+| [正常跨委派压缩](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/compaction.test.ts)，Worker 私有历史压缩，主线可同时压缩 | 旧回执不可查 | 可查 | 可查 |
 | 已经采集后、交付前主动删除原始工具对 | 不可查 | 只剩 ID，不可查 | 按原文返回，只有选中项 |
-| [同批签发和采集](./delivery.test.ts)，上批两张，本批再签发一张 | 可查三张 | 仅前两张 | 仅前两张 |
+| [同批签发和采集](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/delivery.test.ts)，上批两张，本批再签发一张 | 可查三张 | 仅前两张 | 仅前两张 |
 | 没有交付，下次委派仍继承原始记录 | 未发布 | 未发布 | 未发布 |
 
 删除原始工具对是独立的故障注入。测试工具在采集之后使用 `RemoveMessage` 移除原始调用和返回，验证 Worker 后续输入中已无原编号。正常压缩发生在跨委派的历史继承阶段，不能将这一故障解释为生产必然丢失回执。
 
-[Host 对照](./host.ts)有 8 条路径、24 个独立进程。并行时北仓先交付，东仓读取随机生成的资料，选中后等待签发审批。此时东仓资料尚未进入 Root。第 2 个进程重启后回答审批，第 3 个进程再重启说“继续”。
+[Host 对照](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/host.ts)有 8 条路径、24 个独立进程。并行时北仓先交付，东仓读取随机生成的资料，选中后等待签发审批。此时东仓资料尚未进入 Root。第 2 个进程重启后回答审批，第 3 个进程再重启说“继续”。
 
 - 同意后 A 可查东仓签发，B/C/D 可查两仓。东仓在审批前读到的资料均可核对。再重启继续，A 没有绑定查询工具，B/C/D 仍能查到两仓及东仓资料。
 - 拒绝后东仓没有签发，也没有发布先前采集的资料。再继续时 B/C/D 只能查到北仓。每条路径只读一次资料、提交一次审批，无重复签发。
@@ -99,6 +99,8 @@ B/C/D 每份任务都使用了采集工具。表中按每次调用计，若采�
 
 ## 复现
 
+本节命令适用于[#1189 合并版本 86f15372a](https://github.com/pinpawo/pinpawo-agent/tree/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane)。当前生产回归见[操作说明](./README.md#当前生产回归)。
+
 从仓库根目录执行。使用支持 `registerHooks` 的 Node 24 和已安装的工作区依赖。脚本模型不需要线上模型配置。
 
 ```sh
@@ -111,7 +113,7 @@ node --import tsx/esm src/evidence-lane/host.ts
 npm run typecheck
 ```
 
-[真实模型评测](./live.ts)读取本机 `deepseek-v4-flash-wasu`，仅使用合成任务。每次独立试验使用新标签，同标签只补跑缺少的结果。设置 `LANE_OFFLINE=1` 仅离线重算。模型接口发生并发预扣错误时降低并发，保留已完成样本。下列命令串行运行各组。
+[真实模型评测](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/live.ts)读取本机 `deepseek-v4-flash-wasu`，仅使用合成任务。每次独立试验使用新标签，同标签只补跑缺少的结果。设置 `LANE_OFFLINE=1` 仅离线重算。模型接口发生并发预扣错误时降低并发，保留已完成样本。下列命令串行运行各组。
 
 ```sh
 for arm in 0 1 2 3; do
@@ -121,4 +123,4 @@ done
 node --import tsx/esm src/evidence-lane/live-report.ts r2
 ```
 
-[报告脚本](./live-report.ts)核对各组的用户输入、先前账本、当前更正、预算和实验代码指纹，再生成匿名事实卡。按[盲评说明](./README.md#复现)保存本地判定，回查有疑问的陈述，再把评分文件作为最后一个参数重跑报告。原始 trace、卡片和配置不提交。
+[报告脚本](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/live-report.ts)核对各组的用户输入、先前账本、当前更正、预算和实验代码指纹，再生成匿名事实卡。按[盲评说明](./README.md#复现)保存本地判定，回查有疑问的陈述，再把评分文件作为最后一个参数重跑报告。原始 trace、卡片和配置不提交。

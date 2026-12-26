@@ -1,21 +1,24 @@
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command, END, getConfig, isGraphBubbleUp, task } from '@langchain/langgraph';
-import { createHash } from 'node:crypto';
+import { evidenceMessages } from '../messageViews/workerProgress';
+import { identity } from '../runSupervisor/controlContext';
 import { buildDelegationStop } from '../interrupt/reviewStop';
 import { delegateCapabilitySchema } from '../runSupervisor/protocol';
 import { parallelReturn, type CapabilityTask } from './parallelDelegations';
 import { createCapabilityExecutor, type CapabilityExecutionOptions } from '../capabilityExecution';
-import { getInvokeOptions, getInvokeRegistry } from './config';
+import { getInvokeOptions, getInvokeRegistry, workerOwner } from './config';
 import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME } from '../executionMessages';
 import { createCapabilityCatalog } from '../runSupervisor/capabilityCatalog';
 import { CapabilityUnavailableError } from './capabilityError';
 import { capabilityExecutionInput, readDelegationHandoff } from './delegationHandoff';
-import { getAgentRuntimeContext } from '../../../runtime/context';
 import { restoreRunError, serializeRunError } from './runTermination';
 
 // LangGraph keeps the task's result across a pause, even if the Host config changes.
-const selectWorkerTask = task('selectWorkerTask', async (scope: string) =>
-  `worker-${createHash('sha256').update(scope).digest('hex').slice(0, 24)}`);
+const selectWorkerTask = task('selectWorkerTask', async (id: string, capability: string, owner: string) => {
+  // Host recognizes Worker stream events by the 24-hex task namespace.
+  const digest = identity('worker', id, capability, owner).split(':')[1].slice(0, 24);
+  return { name: `worker-${digest}`, owner };
+});
 
 /** Root executes the work already selected by Supervisor. */
 export function createExecuteSelectedWorkTool(options: CapabilityExecutionOptions) {
@@ -35,11 +38,10 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     if (!compiledCapability || !catalog.capabilityNames.includes(input.capability)) {
       throw new CapabilityUnavailableError(work.item.id);
     }
-    const { workdir } = getAgentRuntimeContext(runtime.config);
-    const name = await selectWorkerTask(JSON.stringify([
-      input.workItemId, input.capability, workdir ?? null, registry.authorizationGeneration,
-    ]));
-    // Only the public execution result leaves this native Worker scope.
+    const currentOwner = workerOwner(runtime.config);
+    const { name, owner } = await selectWorkerTask(input.workItemId, input.capability, currentOwner);
+    // The task keeps its original namespace. Recheck ownership on every resume.
+    const evidenceOwner = owner === currentOwner ? owner : undefined;
     let executionError: Error | undefined;
     const outcome = await task(name, async () => {
       const runnableConfig = getConfig();
@@ -50,6 +52,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
             task: input.task, briefing: input.briefing },
           history: state.messages,
         }, {
+          evidenceOwner,
           review: {
             authorizations: state.sessionToolAuthorizations.generation === registry.authorizationGeneration
               ? state.sessionToolAuthorizations.records : [],
@@ -80,12 +83,13 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
         ...(execution.initialInputTokens !== undefined
           ? { capabilityInitialInputTokens: execution.initialInputTokens } : {}) },
     });
+    const evidence = evidenceOwner ? evidenceMessages(input, evidenceOwner, execution.evidence) : [];
     const sessionToolAuthorizations = { generation: registry.authorizationGeneration, records: execution.toolAuthorizations };
-    if (state.parallel) return parallelReturn(state, result, runtime.config, sessionToolAuthorizations);
+    if (state.parallel) return parallelReturn(state, result, runtime.config, sessionToolAuthorizations, evidence);
     const stop = execution.reviewDecision ? buildDelegationStop(state, [...state.messages, result]) : null;
     return new Command({ goto: stop ? END : 'delegationBoundary', update: {
       runPendingDelegation: null,
-      messages: [result, ...(stop ? [stop] : [])],
+      messages: [result, ...evidence, ...(stop ? [stop] : [])],
       runIterationCount: state.runIterationCount + 1,
       sessionToolAuthorizations,
     } });

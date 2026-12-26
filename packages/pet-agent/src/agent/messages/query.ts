@@ -1,6 +1,7 @@
 import type { BaseMessage } from '@langchain/core/messages';
 import {
   ENTRY_ROUTING_LANE,
+  EVIDENCE_LANE,
   GOAL_LANE,
   delegationMessageScopesEqual,
   getAgentMessageDelegationScope,
@@ -16,6 +17,7 @@ export type AgentMessageSelectionExclusionReason =
   | 'main_not_selected'
   | 'entry_routing_not_selected'
   | 'goal_not_selected'
+  | 'evidence_not_selected'
   | 'delegation_not_selected'
   | 'supervisor_not_selected'
   | 'scope_mismatch'
@@ -42,6 +44,8 @@ export type AgentMessageQuery = {
   entryRouting(runId?: string): AgentMessageQuery;
   /** Select accepted Entry goals in conversation order, including across implicit continuations. */
   goals(range: 'latest' | 'all'): AgentMessageQuery;
+  /** Published Worker progress is opt-in and scoped to the current work. */
+  evidence(accept: (message: BaseMessage) => boolean): AgentMessageQuery;
   /** Include only the Supervisor working messages owned by this business run. */
   supervisor(runId: string): AgentMessageQuery;
   /** Include the private messages for one exact delegation scope. */
@@ -53,6 +57,7 @@ export type AgentMessageQuery = {
 
 type AgentMessageQueryState = {
   includeMain: boolean;
+  evidence?: (message: BaseMessage) => boolean;
   entryRouting: 'all' | readonly string[];
   goals?: 'latest' | 'all';
   delegationScopes: readonly DelegationMessageScope[];
@@ -69,6 +74,9 @@ function createQuery(
   state: AgentMessageQueryState,
 ): AgentMessageQuery {
   return Object.freeze({
+    evidence(accept: (message: BaseMessage) => boolean) {
+      return createQuery(canonicalMessages, { ...state, evidence: accept });
+    },
     main() {
       return state.includeMain
         ? createQuery(canonicalMessages, state)
@@ -117,6 +125,10 @@ function createQuery(
       canonicalMessages.forEach((message, index) => {
         const messageId = messageIdentity(message, index);
         const lane = getAgentMessageLane(message);
+        if (lane === EVIDENCE_LANE && !state.evidence?.(message)) {
+          excluded.push({ messageId, reason: state.evidence ? 'scope_mismatch' : 'evidence_not_selected' });
+          return;
+        }
         if (lane === GOAL_LANE && state.goals !== 'all' && index !== lastGoal) {
           excluded.push({ messageId, reason: 'goal_not_selected' });
           return;
@@ -130,7 +142,7 @@ function createQuery(
           excluded.push({ messageId, reason: 'main_not_selected' });
           return;
         }
-        if (!lane || lane === ENTRY_ROUTING_LANE || lane === GOAL_LANE) {
+        if (!lane || lane === ENTRY_ROUTING_LANE || lane === GOAL_LANE || lane === EVIDENCE_LANE) {
           messages.push(message);
           selectedMessageIds.push(messageId);
           return;

@@ -19,20 +19,17 @@ type Step = {
   manifestPublished: string[];
   published: string[];
   hits: string[];
-  queryBound: boolean;
 };
 
-const arms = ['A', 'B', 'C', 'D'];
-
-function run(arm: string, decision: 'approve' | 'reject') {
+export function checkHost(decision: 'approve' | 'reject') {
   const dir = mkdtempSync(join(tmpdir(), 'evidence-lane-'));
   try {
     const env = { ...process.env, PINPAWO_WORKSPACES_DIR: dir, LANGCHAIN_TRACING_V2: 'false',
-      LANGSMITH_TRACING: 'false', LANGFUSE_TRACING_ENABLED: 'false', EVIDENCE_LANE: String(arms.indexOf(arm)) };
+      LANGSMITH_TRACING: 'false', LANGFUSE_TRACING_ENABLED: 'false' };
     const steps = ['start', 'resume', 'continue'].map(phase => {
       const stdout = execFileSync(process.execPath, [
         '--import', local('../../../support/isolateSessions.mjs'), '--import', 'tsx/esm',
-        '--import', local('./install.ts'), local('./host-turn.ts'), dir, phase, decision,
+        local('./host-turn.ts'), dir, phase, decision,
       ], { env, encoding: 'utf8', timeout: 60_000 });
       return JSON.parse(stdout.trim().split('\n').at(-1)!) as Step;
     });
@@ -41,29 +38,26 @@ function run(arm: string, decision: 'approve' | 'reject') {
     assert.ok(start.review && start.review === resume.review);
     // East collected a read before pausing. Its value must survive approval
     // without a second read and stay private on rejection.
-    const published = arm !== 'A';
     assert.equal(start.reads.length, 1);
     assert.deepEqual(steps.flatMap(step => step.reads), start.reads);
     assert.deepEqual(start.manifestPublished, []);
     const approved = decision === 'approve' ? start.reads : [];
     assert.deepEqual(resume.manifestHits, approved);
-    assert.deepEqual(continuation.manifestHits, published ? approved : []);
-    for (const step of [resume, continuation]) assert.deepEqual(step.manifestPublished, published ? approved : []);
+    assert.deepEqual(continuation.manifestHits, approved);
+    for (const step of [resume, continuation]) assert.deepEqual(step.manifestPublished, approved);
     const issued = steps.flatMap(step => step.writes);
     assert.equal(new Set(issued).size, decision === 'approve' ? 2 : 1);
-    assert.deepEqual(start.published, published ? start.writes : []);
-    assert.deepEqual(resume.published.sort(), published ? [...issued].sort() : []);
-    assert.deepEqual(continuation.published.sort(), published ? [...issued].sort() : []);
+    assert.deepEqual(start.published, start.writes);
+    assert.deepEqual(resume.published.sort(), [...issued].sort());
+    assert.deepEqual(continuation.published.sort(), [...issued].sort());
     // Reject closes the turn. Check the surviving sibling on the next user turn.
-    assert.deepEqual(resume.hits, decision === 'reject' ? [] : published ? issued : resume.writes);
-    assert.equal(continuation.queryBound, published);
-    assert.deepEqual(continuation.hits, published ? issued : []);
-    console.log(JSON.stringify({ arm, decision, steps }));
+    assert.deepEqual(resume.hits, decision === 'reject' ? [] : issued);
+    assert.deepEqual(continuation.hits, issued);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-for (const decision of ['approve', 'reject'] as const) {
-  for (const arm of arms) run(arm, decision);
+if (import.meta.main) {
+  for (const decision of ['approve', 'reject'] as const) checkHost(decision);
 }

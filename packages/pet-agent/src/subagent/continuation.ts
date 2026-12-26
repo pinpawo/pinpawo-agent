@@ -2,8 +2,7 @@ import type { BaseMessage } from '@langchain/core/messages';
 import { Command, MessagesValue, ReducedValue, StateSchema } from '@langchain/langgraph';
 import { createMiddleware } from 'langchain';
 import { z } from 'zod';
-import { getAgentMessageDelegationScope, setAgentMessageDelegationScope, type DelegationMessageScope } from '../agent/messages';
-import { recordWorkerView } from '../agent/orchestrator/messageViews/workerRecords';
+import { getAgentMessageDelegationScope, getAgentMessageMetadata, setAgentMessageMetadata, type DelegationMessageScope } from '../agent/messages';
 import { isWorkerHistoryNote, selectWorkerHistory, selectWorkerMessages } from '../agent/orchestrator/messageViews';
 import { createToolProtocolMiddleware } from '../agent/orchestrator/modelInvocation';
 import type { SubagentRunInput } from '../types/subagent';
@@ -21,7 +20,7 @@ const delegationInputSchema = z.object({
 
 // Use the native merge for chunks, replacements and removals. Stamp new child
 // writes here so tool errors, attachments and interrupted reviews share one rule.
-function workerMessages(scope: DelegationMessageScope, inputs: readonly BaseMessage[]) {
+function workerMessages(scope: DelegationMessageScope, inputs: readonly BaseMessage[], evidenceOwner?: string) {
   // Only this invocation's Root input and briefing enter from outside the
   // Worker. They replace any older record with the same ID without its owner.
   const injectedIds = new Set(inputs.map(message => message.id));
@@ -34,12 +33,13 @@ function workerMessages(scope: DelegationMessageScope, inputs: readonly BaseMess
       for (const [index, message] of merged.entries()) {
         const prior = original.get(message.id);
         if (prior === message || injectedIds.has(message.id)) continue;
-        // A replacement within the checkpoint keeps the original owner.
-        const owner = prior ? getAgentMessageDelegationScope(prior) : scope;
-        if (!owner) continue;
+        // Replacements keep their delegation, but cannot reclaim mixed or unknown provenance.
+        const delegation = prior ? getAgentMessageDelegationScope(prior) : scope;
+        if (!delegation) continue;
+        const owner = prior && getAgentMessageMetadata(prior).owner !== evidenceOwner ? null : evidenceOwner;
         // Keep the provider/tool's original instance free of checkpoint metadata.
         const copy: BaseMessage = Object.assign(Object.create(Object.getPrototypeOf(message)), message);
-        merged[index] = setAgentMessageDelegationScope(copy, owner);
+        merged[index] = setAgentMessageMetadata(copy, { ...delegation, owner });
       }
       return merged;
     },
@@ -119,18 +119,11 @@ export function createDelegationContinuation(
   });
 
   return {
-    stateSchema: new StateSchema({ ...input.stateSchema?.fields, messages: workerMessages(scope, messages) }),
+    stateSchema: new StateSchema({
+      ...input.stateSchema?.fields, messages: workerMessages(scope, messages, continuation.evidenceOwner),
+    }),
     history,
     modelInput,
-    // Observe only requests that reach the model, after Toolkit redaction,
-    // tool-pair filtering and budget handling. Never reopen child state.
-    visibleMessages: createMiddleware({
-      name: 'WorkerVisibleMessages',
-      wrapModelCall: (request, handler) => {
-        recordWorkerView({ scope, messages: request.messages });
-        return handler(request);
-      },
-    }),
     toolProtocol: createToolProtocolMiddleware({ reservedToolCallIds: inheritedCallIds }),
     settle(state: unknown) {
       const invocation = readInvocation(state);

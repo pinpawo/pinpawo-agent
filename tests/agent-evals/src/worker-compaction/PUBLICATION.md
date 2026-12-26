@@ -88,6 +88,8 @@ D 的 29 次交付后额外读页都来自两个种子 0 的案例。第一份�
 
 两名 AI 评阅者独立判读 96 份隐藏组别的最终答复。95 份分类完全一致。争议的一份先说明第 6 页仍有核准条目，又称该页除温控以外没有文字，按矛盾计入其他事实错误。交付完整度另扣除了凭空增加温控异常、混淆用户要求和自主计划等情况。标签只用于这次采样，见[固定回放](./publication-labels.json)和[真实图](./publication-root-labels.json)。
 
+复现时请先检出 [#1189 合并时的版本](https://github.com/pinpawo/pinpawo-agent/tree/86f15372ab124fd9c6e85a453c94074128f9ff46)。该版本的[固定回放脚本](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/worker-compaction/publication-replay.ts)依赖当时的临时 Worker 视图，后续生产版的查询范围已改为交付时发布的记录。
+
 在 `tests/agent-evals` 下运行，使用 Node 24 与本地配置 `deepseek-v4-flash-wasu`，校验实际模型名为 `deepseek-v4.1-flash`。固定回放依赖先前的私有合成 trace 归档，默认 `.eval-results/pet-host1`，也可指定 `PET_TRACES`。真实图实验不依赖该归档。新实验使用新标签。相同标签续跑会保留已落盘结果，只有请求异常导致未取得结果才补跑。
 
 ```bash

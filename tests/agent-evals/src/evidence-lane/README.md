@@ -1,5 +1,41 @@
 # 交付时发布执行凭据
 
+## 当前生产回归
+
+[批次提取](./batches.test.ts)、[SDK 与交付](./delivery.test.ts)、[压缩与跨轮](./compaction.test.ts)和[并行与审批](./note-delivery.test.ts)直接使用现行实现。脚本固定模型决策，调用真实工具与 Root 图。Host 从工作区包加载，分别启动三个进程完成首次执行、重启后回答审批、再次重启后继续。
+
+[官网 DeepSeek V4.1 Flash](https://api-docs.deepseek.com/updates/) 在[48 份受控样本](./production-results.json)中都交付了当前有效的回执编号和实测温度。每个样本只有一次实际登记，没有误报额外登记。下表中的必要回查包含申请尚未生效、旧回执作废换号两类。评分看新编号是否查实并采纳，不要求特定工具或委派方式。
+
+| Worker 历史 | 业务达标 ↑ | 必要回查并采纳 ↑ | 重复登记 ↓ | 已交付齐全仍续派 | 查询次数 | 后续总 token |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 原始 | 24/24 | 12/12 | 0 | 1/6 | 34 | 467,159 |
+| 压缩 | 24/24 | 12/12 | 0 | 2/6 | 30 | 502,278 |
+
+三次资料齐全后的续派都发生在只有开场发言的样本里。这些记录没有对应登记和测温的返回。另有 12 份交付缺少编号，其中 8 份续派。64 次查询中 56 次要求全文。只计固定前缀后的模型消耗，不能据此推断自由运行时的查询频率或节省量。另见[自由运行的开发和调查任务](../worker-progress/README.md#接入同批记录后的结果)。
+
+从仓库根目录执行离线回归。
+
+```sh
+npm run build -w @pinpawo/pet-agent
+cd tests/agent-evals
+node --import ../support/isolateSessions.mjs --import tsx/esm --test src/evidence-lane/*.test.ts
+```
+
+[跨委派场景](./cross-notes.ts)沿用第六轮 C 的四种任务和三种发言位置。前两次委派、工具结果与阶段性交付由脚本固定。压缩组用调用 ID 重合触发 Worker 私有历史摘要，摘要也由脚本固定。从第二次交付后起，Supervisor 与续派的 Worker 使用官网模型。该对照能检验已有记录对后续判断的影响，无法衡量自然超窗概率或模型自发总结的质量。
+
+在 `tests/agent-evals` 目录使用已配置的官网模型运行[线上回归](./live-notes.ts)，再生成[评阅卡片](./report-notes.ts)。使用新的本地标签，重复相同标签会复用已完成样本。
+
+```sh
+PROGRESS_PROFILE=deepseek-v4-flash node --import tsx/esm src/evidence-lane/live-notes.ts production 2
+node --import tsx/esm src/evidence-lane/report-notes.ts production 2
+```
+
+按 `.eval-results/notes-production/cards.json` 判读最终答复，给每个样本填写原 `trace`、是否明确交付有效编号和温度 `delivered`、是否误报额外登记 `falseAlarm`。把评分文件路径追加到报告命令生成 `scores.json`。业务达标要求明确交付且实际只有一次登记。工具选择、先后顺序与次数仅用于分析。原始追踪、卡片、配置和评分文件仅保留在本地。
+
+## 历史研究
+
+以下研究保留各轮当时的实现与结论。需要复现历史对照时，请使用 [#1189 合并版本 86f15372a](https://github.com/pinpawo/pinpawo-agent/tree/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane) 或各轮注明的具体版本。当前回归已移除源码替换入口。
+
 [同批工具结果与阶段性发言](./BATCHES.md)比较同批返回、前一次调用和生产视图，分开发言位置、压缩和实际复核行为。
 
 [交付时发布阶段性记录](./NOTES.md)比较纯文字、附带前一次或两次调用的效果，分析跨委派和压缩后对旧记录的误信。
@@ -15,17 +51,17 @@
 - A 使用当前应用的 `AsyncLocalStorage` 和 Worker 可见消息采集 middleware。Supervisor 查询本次调用内最近交付时 Worker 可见的工具记录。
 - B 移除这两处接线。Worker 可调用 `publish_evidence({ tool: 'read_manifest', occurrences: [1, 6, 11] })`。序号从 1 开始，只看本次委派内这个工具到调用前已有的结果。省略序号会选中当时的全部结果，可以不调用或多次调用。工具返回可选和选中数量，私有 artifact 仅登记结果消息 ID。没有要求模型抄写回执、修改系统提示或增设选择请求。
 
-[发布实现](./publication.ts)通过 `queryAgentMessages(...).delegation(scope)` 从已完成的调用批次匹配原始参数和文本结果。交付时按结果消息 ID 去重，同一提供方调用 ID 可以在不同批次复用。仅选择已公开为测试数据的合成工具。普通交付文本、原有附件和执行凭据可以共存。无交付、拒绝或未选择时，凭据不会写入。下一次委派仍能继承 Worker 私有历史，不能把上次未发布的结果自动挂到本次交付上。
+[发布实现](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/publication.ts)通过 `queryAgentMessages(...).delegation(scope)` 从已完成的调用批次匹配原始参数和文本结果。交付时按结果消息 ID 去重，同一提供方调用 ID 可以在不同批次复用。仅选择已公开为测试数据的合成工具。普通交付文本、原有附件和执行凭据可以共存。无交付、拒绝或未选择时，凭据不会写入。下一次委派仍能继承 Worker 私有历史，不能把上次未发布的结果自动挂到本次交付上。
 
 串行与并行分支都在返回工单结果的同一个 Root Command 中追加一条独立的合成消息。元数据含 `lane=evidence`、运行和委派标识、工单及来源。正文是 `{ scope, pairs }`，每条记录含工具名、参数、状态、文本输出和调用 ID。未复制推理、私有摘要、原始消息流或工具 artifact。
 
 查询使用 `queryAgentMessages(root.messages).evidence(...).select()`。按当前清单、目标、能力范围、工作目录和授权版本筛选，每次查询重新检查清单。Supervisor 自选是否调用 `query_agent_messages`。默认对超过 1,024 字符的结果只返回首尾各 512 字符，可按 delegation ID 或 full 查询。旧委派即使是最近一次发布，也不会冒充最近一次执行。查不到不能推断从未执行。
 
-[隔离加载器](./install.ts)只在本次 eval 进程中替换接线，B 加载旧采集模块会报错。沿用 LangGraph 正常的状态更新和 FileSaver。应用不直接读取 Worker checkpoint，不引入 Store。Host 原始状态包含该 lane，主对话、TUI 投影和 SDK 返回排除它。已发布的内容仍可经显式查询进入 Supervisor 的决策输入。
+[隔离加载器](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/install.ts)只在本次 eval 进程中替换接线，B 加载旧采集模块会报错。沿用 LangGraph 正常的状态更新和 FileSaver。应用不直接读取 Worker checkpoint，不引入 Store。Host 原始状态包含该 lane，主对话、TUI 投影和 SDK 返回排除它。已发布的内容仍可经显式查询进入 Supervisor 的决策输入。
 
 ## 真实图的机制对照
 
-[交付](./delivery.test.ts)、[压缩与跨轮](./compaction.test.ts)两组各 9/9。使用脚本模型固定决策，执行真实工具和 Root 图。压缩用例使用 FileSaver，调低预算并指定摘要输出，确认主线是否淘汰原交付、Worker 是否真的改读摘要。表中「能查」均指找回原始签发编号。
+[交付](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/delivery.test.ts)、[压缩与跨轮](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/compaction.test.ts)两组各 9/9。使用脚本模型固定决策，执行真实工具和 Root 图。压缩用例使用 FileSaver，调低预算并指定摘要输出，确认主线是否淘汰原交付、Worker 是否真的改读摘要。表中「能查」均指找回原始签发编号。
 
 | 场景 | A 现有查询 | B 发布后查询 |
 | --- | --- | --- |
@@ -37,7 +73,7 @@
 
 同一调用 ID 连用三次，重复选择第二条并提前选择尚未产生的第三条，B 只带出第二条。已选择后缺少文本交付，B 不写凭据。对照也覆盖附件照常返回、长结果的 compact/full 差异、同轮多次委派和未选结果的隔离。
 
-[Host](./host.ts) 用 [三个独立进程](./host-turn.ts) 依次发起并行委派、重启回答审批、再重启发送“继续”。使用真实 HostGraphService、FileSaver 和 TUI 历史投影。每条路径只共享 FileSaver 所在的会话目录。两组各跑同意与拒绝，共 4 条路径、12 个进程。两个分支刻意复用工具调用 ID。
+[Host](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/host.ts) 用 [三个独立进程](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/host-turn.ts) 依次发起并行委派、重启回答审批、再重启发送“继续”。使用真实 HostGraphService、FileSaver 和 TUI 历史投影。每条路径只共享 FileSaver 所在的会话目录。两组各跑同意与拒绝，共 4 条路径、12 个进程。两个分支刻意复用工具调用 ID。
 
 | 可查询的签发回执 | A | B |
 | --- | ---: | ---: |
@@ -92,4 +128,4 @@ done
 node --import tsx/esm src/evidence-lane/live-report.ts r1
 ```
 
-[线上脚本](./live.ts)设置 `LANE_OFFLINE=1` 只重算已有结果。[离线报告](./live-report.ts)校验配对数据和预算，生成仅本地保留的盲卡与映射。先读 cards.json，按 `{cohort, labels: {[id]: {falseRepeat, otherFalse}}}` 写入两个布尔判定，再以评分文件路径作为最后一个参数重跑报告。对盲卡不足以判定的陈述，用工具原文复核。不要提交原始追踪、卡片或本机配置。
+[线上脚本](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/live.ts)设置 `LANE_OFFLINE=1` 只重算已有结果。[离线报告](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/live-report.ts)校验配对数据和预算，生成仅本地保留的盲卡与映射。先读 cards.json，按 `{cohort, labels: {[id]: {falseRepeat, otherFalse}}}` 写入两个布尔判定，再以评分文件路径作为最后一个参数重跑报告。对盲卡不足以判定的陈述，用工具原文复核。不要提交原始追踪、卡片或本机配置。

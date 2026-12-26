@@ -14,7 +14,6 @@ import {
   readSubagentContextWindowTokens,
   readSubagentGenerationReserveTokens,
 } from './config';
-import { withWorkerViews } from '../messageViews/workerRecords';
 import { createExecuteSelectedWorkTool } from './executeSelectedWorkTool';
 import { ToolNode } from '@langchain/langgraph/prebuilt';
 import { recoverCapabilityError } from './capabilityError';
@@ -106,7 +105,7 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
       if (!tasks.some(task => task.name === 'capability' || task.name === 'parallel')) return;
     }
     // A solo handoff or a batch stopped before fan-out has no receipt.
-    // Completed branches already end in a tool result and must stay paired.
+    // Completed branches already contain a paired tool result.
     const last = values.messages?.at(-1);
     const owner = last && getAgentMessageMetadata(last);
     const orphanId = owner?.source === 'supervisor' && owner.runId === values.runId
@@ -126,10 +125,10 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
     return input;
   }
 
-  const invoke: typeof root.invoke = (input, options) =>
-    withWorkerViews(async () => root.invoke(await prepareInput(input, options), options));
-  const stream: typeof root.stream = (input, options) =>
-    withWorkerViews(async () => root.stream(await prepareInput(input, options), options));
+  const invoke: typeof root.invoke = async (input, options) =>
+    root.invoke(await prepareInput(input, options), options);
+  const stream: typeof root.stream = async (input, options) =>
+    root.stream(await prepareInput(input, options), options);
   return {
     nodes: root.nodes, invoke, stream, getState: root.getState.bind(root), endRun,
     getStateHistory: root.getStateHistory.bind(root),

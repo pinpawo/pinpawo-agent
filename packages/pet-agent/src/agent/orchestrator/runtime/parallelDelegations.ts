@@ -1,4 +1,4 @@
-import { AIMessage, RemoveMessage, ToolMessage } from '@langchain/core/messages';
+import { AIMessage, RemoveMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { Command, END, Send, type LangGraphRunnableConfig } from '@langchain/langgraph';
 import { getAgentMessageMetadata, setAgentMessageMetadata } from '../../messages';
 import { DELEGATE_CAPABILITY_TOOL_NAME, readCapabilityExecutionPairs } from '../executionMessages';
@@ -52,14 +52,14 @@ export function dispatchParallel(state: OrchestratorStateType) {
 export type CapabilityTask = OrchestratorStateType & { parallel?: true };
 
 export function parallelReturn(state: CapabilityTask, receipt: ToolMessage, config: LangGraphRunnableConfig,
-  grants?: SessionToolAuthorizationState) {
+  grants?: SessionToolAuthorizationState, evidence: BaseMessage[] = []) {
   const taskId = config.executionInfo?.taskId;
   if (!taskId) throw new Error('Parallel delegation requires a LangGraph task ID.');
   const request = state.messages.at(-1)!;
   if (!readCapabilityExecutionPairs([request, receipt]).length) throw new Error('Unpaired parallel delegation result.');
   const result = new ToolMessage({ ...receipt, id: identity('parallel-receipt', state.runId, taskId) });
   return new Command({ goto: 'joinParallel', update: {
-    messages: [request, result],
+    messages: [request, result, ...evidence],
     ...(grants && { sessionToolAuthorizations: { ...grants, merge: true } }),
   } });
 }

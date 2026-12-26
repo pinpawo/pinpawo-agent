@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage, HumanMessage, RemoveMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, RemoveMessage, type BaseMessage } from '@langchain/core/messages';
 import { FakeToolCallingModel } from 'langchain';
-import { getAgentMessageDelegationScope, setAgentMessageDelegationScope } from '../agent/messages';
+import { getAgentMessageDelegationScope, getAgentMessageMetadata, setAgentMessageDelegationScope } from '../agent/messages';
 import { selectWorkerMessages } from '../agent/orchestrator/messageViews';
 import { createDelegationContinuation } from './continuation';
 
@@ -31,4 +31,21 @@ test('Worker ownership follows native replacements, removals and new Root input 
   const added = merge(removed, [output]);
   assert.deepEqual(getAgentMessageDelegationScope(added.at(-1)!), scope);
   assert.equal(getAgentMessageDelegationScope(output), null);
+});
+
+test('returning to the original owner cannot reclaim a message replaced during a foreign resume', () => {
+  const scope = { lane: 'capability:general' as const, runId: 'run', delegationId: 'current' };
+  const briefing = new HumanMessage({ id: 'briefing', content: 'Check both permits.' });
+  const reducer = (evidenceOwner?: string) => createDelegationContinuation({
+    model: new FakeToolCallingModel({ toolCalls: [] }), tools: [], promptSections: [], messages: [briefing],
+    continuation: { scope, evidenceOwner, modelHistory: [], briefing, readDeliverableUris: () => [] },
+  }, new Set([briefing.id!]), () => true)!.stateSchema.fields.messages.reducer;
+  const local = reducer('A');
+  const foreign = reducer();
+  const note = (id: string, content: string) => new AIMessage({ id, content });
+  const original = local([], [note('one', 'First'), note('two', 'Second')]);
+  const changed = foreign(original, [note('two', 'Changed')]);
+  const resumed: BaseMessage[] = local(changed, [note('two', 'Changed again'), note('three', 'Third')]);
+  assert.deepEqual(resumed.map(m => getAgentMessageMetadata(m).owner), ['A', null, 'A']);
+  assert.deepEqual(getAgentMessageDelegationScope(resumed[1]), scope);
 });

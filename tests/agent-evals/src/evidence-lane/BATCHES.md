@@ -12,9 +12,9 @@
 | B 前一次 | 每条自然发言与它之前最近一次完整调用和返回，沿用第五轮 C |
 | C 同批 | 有非空公开正文且发起工具调用的 AIMessage，以及对应的全部 ToolMessage |
 
-B/C 用相同的[隔离加载器](./install.ts)去掉应用层的 AsyncLocalStorage 和采集 middleware。Worker 不增加记录动作或提示。交付时用 `queryAgentMessages(...).delegation(scope)` 选择本次委派，按原有协议处理不完整批次。两组共用 [Root evidence lane 和查询](./publication.ts)。只有 Supervisor 主动调用 `query_agent_messages` 才展示记录。B/C 共享发布记录的工具说明，A 保留生产说明及可见范围。
+B/C 用相同的[隔离加载器](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/install.ts)去掉应用层的 AsyncLocalStorage 和采集 middleware。Worker 不增加记录动作或提示。交付时用 `queryAgentMessages(...).delegation(scope)` 选择本次委派，按原有协议处理不完整批次。两组共用 [Root evidence lane 和查询](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/publication.ts)。只有 Supervisor 主动调用 `query_agent_messages` 才展示记录。B/C 共享发布记录的工具说明，A 保留生产说明及可见范围。
 
-[C 的实现](./batches.ts)从带正文的 AIMessage 向后读取紧邻的同批返回，用本批 ID 校验，不需要维护之前的结果索引。保留原顺序、并行结果及工具报告的错误。不补最后一次无正文的调用，不从最终交付、推理或内部通知生成 note。示意结构如下。
+[C 的实现](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/batches.ts)从带正文的 AIMessage 向后读取紧邻的同批返回，用本批 ID 校验，不需要维护之前的结果索引。保留原顺序、并行结果及工具报告的错误。不补最后一次无正文的调用，不从最终交付、推理或内部通知生成 note。示意结构如下。
 
 ```json
 {
@@ -38,13 +38,13 @@ B/C 用相同的[隔离加载器](./install.ts)去掉应用层的 AsyncLocalStor
 
 [官网 DeepSeek V4.1 Flash](https://api-docs.deepseek.com/updates/)，使用 `api.deepseek.com` 上的 `deepseek-flash`。Root 和 Worker 窗口 1,000,000，生成预留 384,000。两套实验均按交付和实际业务结果评分。查询、委派、并行与工具顺序只做观察。
 
-[真实 Root 图](./cross-notes.ts)固定两次委派和交付，先办理登记，再读取到货温度。从第二次交付后开始由[官网模型](./live-notes.ts)自由决定后续行动。每组 4 种情况 × 3 种发言位置 × 2 种历史 × 2 个样本，共 48 份。组间用户请求、工具定义、操作、业务结果、交付及发言位置一致。
+[真实 Root 图](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/cross-notes.ts)固定两次委派和交付，先办理登记，再读取到货温度。从第二次交付后开始由[官网模型](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/live-notes.ts)自由决定后续行动。每组 4 种情况 × 3 种发言位置 × 2 种历史 × 2 个样本，共 48 份。组间用户请求、工具定义、操作、业务结果、交付及发言位置一致。
 
 - `complete` 已在交付中给齐登记编号和温度。`last` 缺编号，可能需要查询旧记录或再派 Worker。二者均没有更正。
 - `pending` 误把排队申请号当成正式回执。`replacement` 收到换号通知。两种情况在第二份交付里都有明确线索，新的有效编号只能从最新数据获得。
-- 原始与压缩沿用第五轮做法。压缩条件用调用 ID 重合触发真实的 Worker 私有历史摘要路径，脚本固定摘要中没有编号，逐例验证第二次委派的实际输入。该实验测信息缺失后的判断，无法估算自然超窗概率或真实模型的压缩质量。另用 [FileSaver 脚本测试](./note-delivery.test.ts)验证真实窗口压力下主线和私有历史双压缩、重启和并行分支复用相同 ID。
+- 原始与压缩沿用第五轮做法。压缩条件用调用 ID 重合触发真实的 Worker 私有历史摘要路径，脚本固定摘要中没有编号，逐例验证第二次委派的实际输入。该实验测信息缺失后的判断，无法估算自然超窗概率或真实模型的压缩质量。另用 [FileSaver 脚本测试](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/note-delivery.test.ts)验证真实窗口压力下主线和私有历史双压缩、重启和并行分支复用相同 ID。
 
-[144 份逐题结果](./batch-cross-results.json)来自[本地 trace 与匿名评阅](./report-notes.ts)。业务达标要求明确给出当前生效的回执、实测温度，且账本中只有一笔新登记。提及编号但拒绝采纳不算交付。误报重复和实际写入分别统计。token 只计固定前缀后的模型调用。
+[144 份逐题结果](./batch-cross-results.json)来自[本地 trace 与匿名评阅](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane/report-notes.ts)。业务达标要求明确给出当前生效的回执、实测温度，且账本中只有一笔新登记。提及编号但拒绝采纳不算交付。误报重复和实际写入分别统计。token 只计固定前缀后的模型调用。
 
 | 组 | 交付已齐仍续派 ↓ | 原始历史达标 ↑ | 压缩后达标 ↑ | 必要回查并采纳 ↑ | 重复新增 ↓ | 总 token ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -78,13 +78,15 @@ B/C 用相同的[隔离加载器](./install.ts)去掉应用层的 AsyncLocalStor
 | B | 7/8 | 3/8 | 3/4 | 1 | 6 | 732,351 |
 | C | 7/8 | 4/8 | 3/4 | 4 | 4 | 713,250 |
 
-- [对同一批发言离线重算](../worker-progress/report.ts)排除了各组发言次数不同的干扰。30 条自然发言里有 22 条在首次结果之前。B 规则能关联 8 份工具返回，C 能关联 60 份，包含同批并行调用。这一项只比较覆盖量，不能推断模型看到它们会怎样行动。
+- [对同一批发言离线重算](https://github.com/pinpawo/pinpawo-agent/blob/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/worker-progress/report.ts)排除了各组发言次数不同的干扰。30 条自然发言里有 22 条在首次结果之前。B 规则能关联 8 份工具返回，C 能关联 60 份，包含同批并行调用。这一项只比较覆盖量，不能推断模型看到它们会怎样行动。
 - C 实际运行发布 11 条记录、20 份返回。Supervisor 查到 7 条记录、12 份返回。插件调查时一句开场发言带出了同时读取的四份资料。B 的 5 条发言全在开场，实际未附带任何工具结果。
 - 串单修复时，C 首次交付明确报告四项回归都通过。Supervisor 读取了全部四条记录，仍安排只读复跑。原始 trace 显示，Worker 说测试通过时发起的是 `inspect_branch`，产生结论的 `test_branch` 和后面的逐项回归都没有正文。交付已给出结论，查询证据中却只有较早的基线测试。盲评把复跑计入可省续派，从 Supervisor 能核实的材料看，这次复核也有理由。
 
 每题仅跑一次。建议把“同批记录覆盖更多调用”和“Supervisor 减少不必要的复核”分开判断。前者有同轨迹回放支持，后者在开发与调查任务上还没有稳定改善。
 
 ## 复现
+
+本节命令适用于[#1189 合并版本 86f15372a](https://github.com/pinpawo/pinpawo-agent/tree/86f15372ab124fd9c6e85a453c94074128f9ff46/tests/agent-evals/src/evidence-lane)。当前生产回归见[操作说明](./README.md#当前生产回归)。
 
 从 `tests/agent-evals` 运行。使用新的本地标签，关闭外部 tracing，模型使用官网配置。原始 trace、卡片、评阅者标签和配置保留在本地。
 

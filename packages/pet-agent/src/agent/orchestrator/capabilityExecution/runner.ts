@@ -3,6 +3,7 @@ import { hasOnlyKeys, isJsonObject, parseDeliverables, type Deliverable } from '
 import { createSubagent } from '../../../subagent/createSubagent';
 import { getAgentRuntimeContext } from '../../../runtime/context';
 import type { SubagentRunInput } from '../../../types/subagent';
+import { workerProgress } from '../messageViews/workerProgress';
 import { selectCapabilityMessages } from '../messageViews';
 import { collectToolkitOperations, resolveToolkitExecution } from '../subagentDispatch';
 import { emitRuntimeEventToStreamWriter } from '../../../utils/streamWriterEvents';
@@ -32,7 +33,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     input: CapabilityExecutionInput,
     context: CapabilityExecutionContext,
   ): Promise<CapabilityExecutionResult> {
-    const { runnableConfig, review } = context;
+    const { runnableConfig, review, evidenceOwner } = context;
     const { workdir } = getAgentRuntimeContext(runnableConfig);
     const threadId = readThreadId(runnableConfig);
     const { delegation } = input;
@@ -119,6 +120,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       messages,
       continuation: {
         scope,
+        evidenceOwner,
         modelHistory,
         briefing,
         readDeliverableUris: state => [...readDeliverables(state).keys()],
@@ -175,6 +177,9 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       status: delivery ? 'returned' : 'missing_deliverable',
       ...(result.reviewDecision ? { reviewDecision: result.reviewDecision } : {}),
       delivery,
+      ...(delivery && evidenceOwner && {
+        evidence: { scope, worker_progress: workerProgress(result.messages, scope, evidenceOwner) },
+      }),
       deliverables,
       tokenUsage: result.tokenUsage ?? null,
       ...(result.initialInputTokens !== undefined ? { initialInputTokens: result.initialInputTokens } : {}),

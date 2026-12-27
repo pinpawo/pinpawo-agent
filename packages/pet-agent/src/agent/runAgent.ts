@@ -1,6 +1,6 @@
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { getAgentRuntimeContext, type AgentRuntimeContext } from '../runtime/context';
-import { EVIDENCE_LANE, getAgentMessageLane } from './messages/metadata';
+import { EVIDENCE_LANE, getAgentMessageLane, withoutDeliveryReferences } from './messages/metadata';
 import { readMessageText } from '../utils/messages';
 import type { AgentCapability } from '../types/capability';
 import {
@@ -73,8 +73,14 @@ export async function runAgent(
     buildAgentRunnableConfig(input, { ...options, registry }),
   );
 
+  // Supervisor working messages can repeat private evidence in query arguments.
+  // Keep those calls and receipts together in Root, outside the SDK result.
   const messages = ((result as { messages?: BaseMessage[] }).messages ?? [])
-    .filter(message => getAgentMessageLane(message) !== EVIDENCE_LANE);
+    .filter(message => {
+      const lane = getAgentMessageLane(message);
+      return lane !== EVIDENCE_LANE && lane !== 'supervisor';
+    })
+    .map(withoutDeliveryReferences);
 
   return {
     reply: readReply(messages),

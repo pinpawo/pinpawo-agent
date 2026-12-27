@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { compactOrchestratorMessages, IncompatibleExecutionRecordError } from '@pinpawo/pet-agent';
+import { IncompatibleExecutionRecordError } from '@pinpawo/pet-agent';
 import type { AgentLlmConfig } from './config/agentConfig';
 import { HostGraphService } from './agent/agentGraphService';
 import { InflightRequestController } from './inflightRequestController';
@@ -589,20 +589,10 @@ export function createChatHostHandlers(
     }
     const ctx = await (options.loadContext ?? loadAgentContext)(requestDeps.petId);
     const setup = tuiSessions.buildChatSetup(requestDeps, ctx, session.threadId);
-    const state = await chatGraphService.readThreadState(setup);
-    if (state.pendingInterrupt) {
-      throw new Error('cannot compact context while human review is pending');
-    }
-    const result = await compactOrchestratorMessages({
-      messages: state.messages,
-      model: setup.graphConfig.models.observe ?? setup.graphConfig.models.act,
-    });
-    if (result.compacted) {
-      await chatGraphService.updateState(setup, { messages: result.messages });
-      await tuiSessions.refreshActiveSessionSummary(requestDeps);
-    }
+    const compacted = await chatGraphService.compactThread(setup);
+    if (compacted) await tuiSessions.refreshActiveSessionSummary(requestDeps);
     return {
-      compacted: result.compacted,
+      compacted,
       snapshot: await loadSnapshot(),
     };
   }, () => {

@@ -8,7 +8,7 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { getAgentMessageLane } from '../../../../packages/pet-agent/src/agent/messages';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import type { WorkerEvidence } from '../../../../packages/pet-agent/src/agent/orchestrator/messageViews/workerProgress';
+import type { EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messageHistory';
 import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/orchestrator/registry';
 import type { AgentChannelSetup } from '../../../../services/host/src/agent/agentChannel';
 import { HostGraphService } from '../../../../services/host/src/agent/agentGraphService';
@@ -23,8 +23,8 @@ const issue = (desk: string) => new AIMessage({
   content: 'Issuing a permit.', tool_calls: call('issue_' + desk).tool_calls,
 });
 const codes = (texts: string[]) => texts.flatMap(text => text.match(/WH-[A-F0-9]{8}/g) ?? []).sort();
-const receipts = (records: WorkerEvidence[]) => codes(records.flatMap(record =>
-  record.worker_progress.flatMap(batch => batch.results.map(result => result.content))));
+const receipts = (records: EvidenceRecord[]) => codes(records.flatMap(record =>
+  record.kind === 'progress' ? record.results.map(result => result.content) : []));
 
 for (const [path, change, parallel] of [
   ['AAA', 'workdir', false], ['ABB', 'workdir', false], ['ABA', 'workdir', false],
@@ -99,11 +99,18 @@ for (const [path, change, parallel] of [
     await turn('A', 'Continue.');
     const response = act.inputs.at(-1)!.find(m => ToolMessage.isInstance(m) && m.name === query);
     assert.ok(response && ToolMessage.isInstance(response) && response.status !== 'error');
-    const published = messages.filter(m => getAgentMessageLane(m) === 'evidence').map(m => JSON.parse(m.text));
-    const queried = JSON.parse(response.text).tool_records;
-    assert.ok(queried.every((record: { period: string }) => record.period === 'previous'));
+    const published: EvidenceRecord[] = messages.filter(m => getAgentMessageLane(m) === 'evidence').map(m => JSON.parse(m.text));
+    const queried: (EvidenceRecord & { period: string })[] = JSON.parse(response.text).records;
+    assert.ok(queried.every(record => record.period === 'previous'));
     const expected = (path === 'AAA' ? ledger : ledger.slice(0, 1)).map(e => e.code).sort();
     assert.deepEqual({ published: receipts(published), queried: receipts(queried) },
       { published: expected, queried: expected });
+    // Even if the final approval returned to A, mixed ownership must not
+    // authorize an archived copy of East's public delivery.
+    for (const records of [published, queried]) {
+      assert.deepEqual(records.flatMap(record => record.kind === 'delivery' ? [record.delivery.text] : []).sort(),
+        path === 'AAA' ? ['East issued.', 'North issued.'] : ['North issued.']);
+      assert.equal(records.filter(record => record.kind === 'progress').length, expected.length);
+    }
   });
 }

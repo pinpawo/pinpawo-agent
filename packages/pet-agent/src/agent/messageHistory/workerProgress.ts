@@ -1,10 +1,9 @@
-import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
-import { readMessageToolCalls } from '../../../utils/messages';
+import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { readMessageToolCalls } from '../../utils/messages';
 import {
-  EVIDENCE_LANE, getAgentMessageMetadata, isSyntheticAgentMessage, queryAgentMessages,
-  setAgentMessageMetadata, toolProtocolSafeMessages, type DelegationMessageScope,
-} from '../../messages';
-import type { CapabilityExecutionInput } from '../runSupervisor/protocol';
+  getAgentMessageMetadata, isSyntheticAgentMessage, queryAgentMessages,
+  toolProtocolSafeMessages, type DelegationMessageScope,
+} from '../messages';
 
 function publishable(message: BaseMessage, owner: string) {
   const meta = getAgentMessageMetadata(message);
@@ -13,10 +12,10 @@ function publishable(message: BaseMessage, owner: string) {
 
 // A note describes the Worker's progress, not proof of the call it accompanies.
 // Publish just that turn's complete batch, never adjacent calls or provider state.
-export function workerProgress(messages: readonly BaseMessage[], scope: DelegationMessageScope, owner: string) {
+function progressNotes(batch: readonly BaseMessage[], owner: string) {
   // Check ownership inside each batch. Dropping individual rows first could pair
   // a note with a later receipt that reused the same call ID.
-  const rows = toolProtocolSafeMessages(queryAgentMessages(messages).delegation(scope).select().messages);
+  const rows = toolProtocolSafeMessages(batch);
   return rows.flatMap((row, index) => {
     if (!AIMessage.isInstance(row) || !publishable(row, owner) || !row.text.trim()) return [];
     const calls = readMessageToolCalls(row);
@@ -38,18 +37,14 @@ export function workerProgress(messages: readonly BaseMessage[], scope: Delegati
   });
 }
 
-export type WorkerEvidence = {
-  scope: DelegationMessageScope;
-  worker_progress: ReturnType<typeof workerProgress>;
-};
-
-export function evidenceMessages(input: CapabilityExecutionInput, owner: string, evidence?: WorkerEvidence) {
-  if (!evidence?.worker_progress.length) return [];
-  const { scope } = evidence;
-  return [setAgentMessageMetadata(new HumanMessage({
-    id: `evidence:${scope.delegationId}`, content: JSON.stringify(evidence),
-  }), {
-    lane: EVIDENCE_LANE, synthetic: true, owner, workItemId: input.workItemId,
-    capability: input.capability, task: input.task, runId: scope.runId, delegationId: scope.delegationId,
-  })];
+// An approval can resume in a different environment and later switch back.
+// Each note has its own provenance. The final answer may use the whole delegation.
+export function collectWorkerEvidence(messages: readonly BaseMessage[], scope: DelegationMessageScope, owner: string) {
+  const rows = queryAgentMessages(messages).delegation(scope).select().messages;
+  return {
+    notes: progressNotes(rows, owner),
+    publishDelivery: rows.length > 0 && rows.every(row => getAgentMessageMetadata(row).owner === owner),
+  };
 }
+
+export type WorkerEvidence = ReturnType<typeof collectWorkerEvidence>;

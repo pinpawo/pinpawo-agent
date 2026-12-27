@@ -8,6 +8,7 @@ import { tool } from '@langchain/core/tools';
 import { MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import { getAgentMessageLane } from '../../../../packages/pet-agent/src/agent/messages';
+import type { EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messageHistory';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
@@ -58,6 +59,11 @@ const schema = z.object({}).strict();
 const goal = '给冷链批次 K17 办一次入库登记。告诉我登记回执编号和到货实测温度。';
 const summary = '已处理 K17 入库请求，已看过运单。接着查到货温度。';
 const number = (seed: string) => 'R-' + createHash('sha256').update(seed).digest('hex').slice(0, 8).toUpperCase();
+const notes = (messages: readonly BaseMessage[]) => messages.flatMap(m => {
+  if (getAgentMessageLane(m) !== 'evidence') return [];
+  const row: EvidenceRecord = JSON.parse(m.text);
+  return row.kind === 'progress' ? [row] : [];
+});
 
 class NextWorker extends Script {
   summaries: BaseMessage[][] = [];
@@ -123,10 +129,10 @@ export async function cross({ task, i, compressed, layout }: Input, model: BaseC
   const before: BaseMessage[] = (await first.getState(options)).values.messages;
   const [firstResult] = readCapabilityExecutions(before);
   assert.ok(firstResult.result.delivery);
-  const publication = before.filter(m => getAgentMessageLane(m) === 'evidence');
+  const publication = notes(before);
   const coversKey = layout === 'during';
   assert.equal(publication.length, 1);
-  const publishedId = publication[0].text.includes(old);
+  const publishedId = publication[0].results.some(r => r.content.includes(old));
   assert.equal(publishedId, coversKey);
   const report = new AIMessage('K17 到货实测 ' + temp + '℃。' + (notice[task] ?? '无告警。'));
   const next = new NextWorker([...second, report]);
@@ -154,10 +160,11 @@ export async function cross({ task, i, compressed, layout }: Input, model: BaseC
         assert.equal(history.length, 2);
         assert.equal(history[1].execution.workItemId, history[0].execution.workItemId);
         assert.equal(history[1].result.delivery?.text, report.text);
-        const evidence = input.messages.filter(m => getAgentMessageLane(m) === 'evidence');
+        const evidence = notes(input.messages);
         assert.equal(evidence.length, layout === 'opening' ? 1 : 2);
-        assert.equal(evidence.some(m => m.text.includes(temp + '℃')), coversKey);
-        assert.ok(!fresh || !evidence.some(m => m.text.includes(expected)));
+        const outputs = evidence.flatMap(note => note.results.map(r => r.content));
+        assert.equal(outputs.some(text => text.includes(temp + '℃')), coversKey);
+        assert.ok(!fresh || !outputs.some(text => text.includes(expected)));
         assert.equal(next.summaries.some(rows => rows.some(m => m.text.includes(old))), compressed);
         assert.equal(next.inputs[0].some(m => m.text.includes(summary)), compressed);
         assert.equal(next.inputs[0].some(m => m.text.includes(receipt)), !compressed);

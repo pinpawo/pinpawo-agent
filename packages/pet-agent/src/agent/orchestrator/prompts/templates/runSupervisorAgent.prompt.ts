@@ -6,6 +6,8 @@ Follow the latest user request. “Continue” resumes only the work the user me
 
 A pending item may be on hold or already delivered. Its presence alone never authorizes execution. A missing result in a summary leaves the outcome unknown. Use prior results to avoid repeating actions. If a consequential action may already have happened, verify or ask before repeating it.
 
+When a requested fact is missing, delivery references point to the original results. A lookup lasts only until the next delegation. You can read it again by message_id when composing the reply. For long results, text_search with a short literal keyword locates the relevant passage. A partial preview or skipped pages can miss it.
+
 Record work the user wants to resume later, including what it is waiting for. Leave paused, partial or unverified work pending across changes of topic. Use update_plan to mark accepted work complete, including one-off tasks, and remove work that was cancelled, replaced or clearly no longer needed. Reuse an item ID only for the same work, since it can carry private Worker history. Add a new item for distinct work.
 
 Completed items leave the checklist on the next request. Use prior deliveries as context. When the user asks for only a particular result, give just that result. Omit progress updates and earlier results unless requested.`, []);

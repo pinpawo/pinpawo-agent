@@ -7,6 +7,7 @@ import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/o
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { getAgentMessageLane, isSyntheticAgentMessage, queryAgentMessages } from '../../../../packages/pet-agent/src/agent/messages';
+import type { EvidenceRecord, ProgressRecord } from '../../../../packages/pet-agent/src/agent/messageHistory';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import type { AgentChannelSetup } from '../../../../services/host/src/agent/agentChannel';
 import { HostGraphService } from '../../../../services/host/src/agent/agentGraphService';
@@ -88,7 +89,7 @@ const act: Script = new Script(phase === 'start' ? [
     const record = records.find(r => r.execution.capability === desk);
     assert.ok(record);
     // A declined branch has an execution id, but must have no published result.
-    return call(query, { delegation_id: record.execution.delegationId, detail: 'full' });
+    return call(query, { kind: 'progress', delegation_id: record.execution.delegationId, detail: 'full' });
   }),
   call(query, { delegation_id: 'unknown' }),
   ...(phase === 'continue' ? [dispatch('east')] : []),
@@ -111,6 +112,7 @@ const setup: AgentChannelSetup = {
 
 function inspect(messages: BaseMessage[], expected: string[], continued = false) {
   const executions = readCapabilityExecutions(messages);
+  const allDeliveries = executions.flatMap(r => r.result.delivery ? [r.result.delivery] : []);
   if (continued) {
     const last = executions.pop()!;
     const previous = executions.find(e => e.execution.capability === 'east')!;
@@ -121,17 +123,21 @@ function inspect(messages: BaseMessage[], expected: string[], continued = false)
   const deliveries = executions.filter(r => r.result.delivery);
   assert.deepEqual(deliveries.map(r => r.execution.capability).sort(), expected);
   const evidence = messages.filter(m => getAgentMessageLane(m) === 'evidence');
-  assert.equal(evidence.length, expected.length);
+  assert.equal(new Set(evidence.map(m => m.id)).size, evidence.length);
   assert.ok(evidence.every(isSyntheticAgentMessage));
+  const records: EvidenceRecord[] = evidence.map(m => JSON.parse(m.text));
+  const archived = records.filter(r => r.kind === 'delivery');
+  assert.deepEqual(archived.map(r => r.delivery), allDeliveries);
+  noCodes(archived);
   noCodes(messages.filter(m => getAgentMessageLane(m) !== 'evidence'));
   noCodes(queryAgentMessages(messages).main().select().messages);
   noCodes(readTuiCheckpointMessages(messages));
-  const manifestPublished = evidence.flatMap(m => m.text.match(manifestCode) ?? []);
-  const published = evidence.map(m => {
-    const codes = new Set(JSON.stringify(m).match(privateCode));
-    assert.equal(codes.size, 1);
-    return [...codes][0];
-  });
+  const progress = records.filter(r => r.kind === 'progress');
+  const manifestPublished = progress.flatMap(r => JSON.stringify(r).match(manifestCode) ?? []);
+  const published = progress.flatMap(r => JSON.stringify(r).match(privateCode) ?? []);
+  assert.equal(manifestPublished.length, Number(expected.includes('east')));
+  assert.equal(published.length, expected.length);
+  assert.equal(progress.length, manifestPublished.length + published.length);
   return { published, manifestPublished };
 }
 
@@ -191,18 +197,19 @@ if (phase === 'continue' || (phase === 'resume' && decision === 'approve')) {
   const records = readCapabilityExecutions(state.messages);
   for (const [i, desk] of desks.entries()) {
     const response = responses[i + 1];
-    const rows = JSON.parse(response.text).tool_records;
-    assert.equal(rows.length, Number(delivered.includes(desk)));
-    if (!rows.length) continue;
-    const [{ scope, worker_progress: batches, period }] = rows;
-    assert.equal(period, phase === 'continue' ? 'previous' : 'current');
-    assert.deepEqual(scope, records.find(r => r.execution.capability === desk)?.result.delivery?.scope);
-    assert.equal(batches.length, desk === 'east' ? 2 : 1);
+    const batches: (ProgressRecord & { period: string })[] = JSON.parse(response.text).records;
+    assert.equal(batches.length, delivered.includes(desk) ? desk === 'east' ? 2 : 1 : 0);
+    if (!batches.length) continue;
+    for (const row of batches) {
+      assert.equal(row.kind, 'progress');
+      assert.equal(row.period, phase === 'continue' ? 'previous' : 'current');
+      assert.deepEqual(row.scope, records.find(r => r.execution.capability === desk)?.result.delivery?.scope);
+    }
     if (desk === 'east') {
       assert.equal(batches[0].results[0].name, manifest.name);
       manifestHits.push(batches[0].results[0].content);
     }
-    const [issued] = batches.at(-1).results;
+    const [issued] = batches.at(-1)!.results;
     assert.equal(issued.name, 'issue_' + desk);
     assert.equal(issued.tool_call_id, 'issue');
     const codes = response.text.match(privateCode);
@@ -210,7 +217,7 @@ if (phase === 'continue' || (phase === 'resume' && decision === 'approve')) {
     hits.push(codes[0]);
   }
   assert.deepEqual((responses[0].text.match(privateCode) ?? []).sort(), [...hits].sort());
-  assert.deepEqual(JSON.parse(responses[3].text).tool_records, []);
+  assert.deepEqual(JSON.parse(responses[3].text).records, []);
 }
 console.log(JSON.stringify({ pid: process.pid, phase, review, forms, admissions,
   reads, manifestHits, manifestPublished, hits, published, writes: effects.map(e => e.code) }));

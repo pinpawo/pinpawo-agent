@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { evaluateSupervisorWorkMode } from './supervisor-work-mode';
@@ -36,6 +36,24 @@ class ModeModel extends BaseChatModel {
 }
 
 for (const work of ['plan', 'once'] as const) {
+  test(`${work} can retrieve a silent delivery without repeating the inspection`, async () => {
+    const model = new ModeModel([
+      add(), delegateConfirmed, call('query_agent_messages', { kind: 'delivery', capability: 'inspection' }),
+      messages => {
+        const response = messages.find(m => ToolMessage.isInstance(m) && m.name === 'query_agent_messages');
+        assert.ok(response);
+        const { records } = JSON.parse(response.text);
+        assert.equal(records.length, 1);
+        assert.equal(records[0].kind, 'delivery');
+        assert.equal(records[0].period, 'current');
+        return new AIMessage(records[0].delivery.text);
+      },
+    ]);
+    const result = await evaluateSupervisorWorkMode(model, work);
+    assert.equal(result.passed, true, JSON.stringify(result));
+    assert.equal(result.activity.workerRuns, 1);
+  });
+
   for (const record of [true, false]) test(`${work} uses the receipt with completion recorded=${record}`, async () => {
     const model = new ModeModel([add(), delegateConfirmed, ...(record ? [complete] : []), answer()]);
     const result = await evaluateSupervisorWorkMode(model, work);

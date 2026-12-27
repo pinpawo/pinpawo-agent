@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
-import { AIMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 
 export type StudioPetModelStage = 'entry' | 'supervisor-entry' | 'supervisor-boundary' | 'capability' | 'unknown';
 export type StudioPetPromptSource = { id: string; owner?: string; content: string };
@@ -9,6 +9,8 @@ type ObservedMessage = {
   role: string;
   contentSha256: string;
   text?: string;
+  toolCallId?: string;
+  toolStatus?: string;
 };
 type ObservedCall = {
   name: string | null;
@@ -94,6 +96,8 @@ export function createStudioPetModelObserver(options: {
   };
   const project = (message: BaseMessage): ObservedMessage => ({
     role: message._getType(), contentSha256: digest(message.content), ...(capture ? { text: message.text } : {}),
+    ...(capture && ToolMessage.isInstance(message)
+      ? { toolCallId: message.tool_call_id, toolStatus: message.status } : {}),
   });
   const callback = BaseCallbackHandler.fromMethods({
     handleChatModelStart(_llm, batches, runId, parentRunId, extra, _tags, metadata = {}) {

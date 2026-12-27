@@ -4,7 +4,7 @@ import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messag
 import {
   setAgentMessageDelegationScope, setAgentMessageMetadata, type DelegationMessageScope,
 } from '../../../../packages/pet-agent/src/agent/messages';
-import { workerProgress } from '../../../../packages/pet-agent/src/agent/orchestrator/messageViews/workerProgress';
+import { collectWorkerEvidence } from '../../../../packages/pet-agent/src/agent/messageHistory';
 
 const scope: DelegationMessageScope = { lane: 'capability:inspect', runId: 'run', delegationId: 'work' };
 const own = (row: BaseMessage) => setAgentMessageMetadata(row, { ...scope, owner: 'A' });
@@ -23,7 +23,7 @@ test('a public note keeps its entire batch in receipt order, including failures 
     note('retry', 'b'), result('b', 'now found'),
     note(' ', 'a'), result('a', 'after'), own(new AIMessage('final')),
   ];
-  assert.deepEqual(workerProgress(rows, scope, 'A'), [{
+  assert.deepEqual(collectWorkerEvidence(rows, scope, 'A').notes, [{
     message: { type: 'ai', content: 'checking', tool_calls: [call('a'), call('b')] },
     results: [
       { type: 'tool', name: 'inspect', tool_call_id: 'b', content: 'missing', status: 'error' },
@@ -46,7 +46,7 @@ test('incomplete, ambiguous and internal batches cannot borrow results from anot
     note('interrupted', 'b'), setAgentMessageMetadata(result('b', 'internal'), { runtimeNotice: 'subagent_budget' }),
     note('pending', 'b'),
   ];
-  assert.deepEqual(workerProgress(rows, scope, 'A'), []);
+  assert.deepEqual(collectWorkerEvidence(rows, scope, 'A').notes, []);
 });
 
 test('a foreign or unowned message excludes its entire batch without losing valid neighbors', () => {
@@ -57,6 +57,6 @@ test('a foreign or unowned message excludes its entire batch without losing vali
     note('unknown', 'a'), setAgentMessageMetadata(result('a', 'unknown'), { owner: undefined }),
     note('after', 'a'), result('a', 'last'),
   ];
-  assert.deepEqual(workerProgress(rows, scope, 'A').map(batch => batch.results.map(r => r.content)),
+  assert.deepEqual(collectWorkerEvidence(rows, scope, 'A').notes.map(batch => batch.results.map(r => r.content)),
     [['first'], ['last']]);
 });

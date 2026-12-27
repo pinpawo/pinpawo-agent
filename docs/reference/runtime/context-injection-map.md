@@ -134,25 +134,41 @@ Each request includes the latest [visible items](../../../packages/pet-agent/src
 with stable IDs. Queue tools return the items without an extra goal. Supervisor
 can select any pending ID. The original tool arguments stay intact.
 
-On delivery, [Worker progress](../../../packages/pet-agent/src/agent/orchestrator/messageViews/workerProgress.ts)
-is published to the private Root `evidence` lane. Each `worker_progress` entry
-contains a Worker's text, the calls made in that same turn and their complete
-batch of text results, including errors. A note may describe a planned action.
-Calls without a note, including final calls, do not appear. The projection
-excludes provider reasoning, tool artifacts and attachments. It never replays
-a tool call. Each resume checks the working directory and authorization
-generation against the original delegation. A note and all its receipts must
-belong to that owner at write time. Returning to the original scope cannot
-make a mixed batch eligible. Delivery and private Worker history are unaffected.
-The SDK reply and ordinary model views exclude the lane.
+The [message history module](../../../packages/pet-agent/src/agent/messageHistory/index.ts)
+publishes separate synthetic messages to the private Root `evidence` lane alongside
+the native delegation receipt. Ordinary model views exclude this lane. The SDK
+result also excludes the Supervisor working lane because query arguments can
+repeat private text. Native dispatches and their receipts remain on the main line.
+
+- Each [progress note](../../../packages/pet-agent/src/agent/messageHistory/workerProgress.ts)
+  keeps the Worker's text, calls in that turn and complete batch of text results,
+  including errors. A note may describe a plan. Calls without a note, provider
+  reasoning, tool artifacts and attachment bodies are excluded.
+- A [delivery](../../../packages/pet-agent/src/agent/messageHistory/records.ts)
+  keeps the original delivery ID, task, text and deliverable references, even
+  when the Worker made no notes. A missing delivery publishes neither kind.
+  After an approval resume, every row of the delegation must match the original
+  owner to publish a delivery copy. Notes are checked batch by batch.
 
 Supervisor can use [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)
-when matching records exist. The tool checks the thread, work directory,
-authorization generation, allowed capabilities and current queue item
-(including objective) at lookup. Results are grouped by delegation. Pass
-`delegation_id` to select one group. Both views retain arguments and call IDs.
-Compact returns up to 1,024 characters of each result plus a truncation marker.
-Use `detail: "full"` for complete text. A missing record is inconclusive.
+when visible history exists. The [query](../../../packages/pet-agent/src/agent/messageHistory/query.ts)
+checks thread, work directory, authorization generation and allowed capabilities.
+Deliveries remain discoverable after the item leaves the queue. Progress requires
+the same item, capability and objective on the live queue, excluding removed items.
+Queries never replay calls, republish files or change acceptance.
+
+Filters combine `kind` (`delivery` or `progress`), `capability`, `work_item_id`,
+`run_id`, `delegation_id` and `message_id`. The newest delegation comes first,
+with original order within each delegation. Pages default to 8 records and allow
+up to 32. Pass `next_offset` as `offset` with the same filters for the next page.
+A response allows up to 16,384 Unicode code points across delivery bodies.
+If the next record would exceed that limit, the record cursor points to it.
+Compact retains up to 1,024 UTF-16 code units per delivery or tool result,
+including the truncation marker. With `detail: "full"`, deliveries over 16,384 Unicode code
+points start with a 4,096-point page. Use `message_id` with `text_offset` to read
+a page, or `text_search` to locate a case-sensitive literal in that delivery.
+Continue from `next_text_offset` without the search term. A missing record is
+inconclusive.
 
 When a configured input budget would be exceeded, the model projection
 replaces older query results first with a size warning and the same call ID.
@@ -229,18 +245,34 @@ public conversation, Toolkit history and the Worker's private evidence.
 
 ## 9. Compaction
 
-Root evaluates the watermark on a fresh run before Entry. The
+Root evaluates the watermark before Entry and after delegation. The
 [retention rules](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts) keep
-recent main messages, the latest dispatch pair for the current run, and
-pairs that may supply files for this run's reply. Results from previous runs
-can enter the summary even while an item remains pending. The summarizer is
-asked to carry forward applicable constraints, outstanding decisions and exact
-results needed to avoid repeating work. A summary can still omit details.
-If a historical execution leaves main, the whole run's private Supervisor
-example is retired. Private lanes never enter the summary. Entry routing
-can remain available for audit after its request has been summarized.
-Goal messages also remain available outside the summary. Their cumulative
-size contributes to the Worker model's input budget.
+recent main messages, the latest dispatch pair for this run and the pairs
+that may supply reply attachments. Older receipts can enter the summary even
+while the original work remains pending. Retiring one execution retires the
+historical Supervisor example for that run. Goal messages stay outside the
+summary and contribute to the Worker input budget.
+
+Automatic and [manual](../../../services/host/src/agent/agentGraphService.ts) compaction
+give the model the current visible checklist, the previous summary and the
+retiring main messages. The model writes a cumulative text summary and can
+[select references](../../../packages/pet-agent/src/agent/orchestrator/compactionReferences.ts)
+from the prior selection and newly retired deliveries with readable copies.
+Each such delivery contributes at most 1,024 UTF-16 code units of preview,
+with a shared budget of 16,384. The original remains in the evidence lane.
+Worker progress and private tool history stay out of the summary request.
+
+The model selects temporary labels for deliveries and files. The prompt encourages
+a short, prioritized list with concise reasons. The runtime validates the choices,
+deduplicates labels and resolves original IDs and file URIs. It saves valid references
+in summary metadata without fixed limits on count, total size or purpose length.
+Each summary replaces the prior selection. The shared model, Toolkit and SDK views omit reference metadata,
+including after checkpoint reload. Supervisor receives a
+[separate read-only block](../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent.ts)
+after a fresh permission check. A related item can differ from the source item.
+A link neither republishes a file nor changes checklist status. A summary can
+still omit details, and retained evidence continues to occupy checkpoint space.
+
 Capability execution keeps its private transcript
 and requests a final handoff when its context or model-call budget is reached;
 the transcript remains in its checkpoint. Every new delegation has its own

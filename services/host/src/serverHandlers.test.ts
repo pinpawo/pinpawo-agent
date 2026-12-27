@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { parseAgentServerMessage } from '@pinpawo/agent-session';
-import type { HostGraphService } from './agent/agentGraphService';
+import { HostGraphService } from './agent/agentGraphService';
 import { ActiveRunRegister } from './agent/activeRunRegister';
 import { createChatHostHandlers as createProductionChatHostHandlers } from './serverHandlers';
 import type { HostServerMessage } from './wire/protocol';
@@ -173,16 +173,10 @@ test('session.new returns an authoritative empty snapshot for a unique session',
 test('session.compact is a v2 session command and returns the authoritative snapshot', async () => {
   const workdir = mkdtempSync(join(tmpdir(), 'pinpawo-session-compact-'));
   const sent: HostServerMessage[] = [];
-  const graphService = {
-    readThreadState: async () => ({
-      messages: [],
-      pendingInterrupt: null,
-      currentPlan: null,
-    }),
-    updateState: async () => {
-      throw new Error('empty context must not be written');
-    },
-  } as unknown as HostGraphService;
+  const graphService = new HostGraphService();
+  graphService.updateState = async () => {
+    throw new Error('empty context must not be written');
+  };
   const handlers = createChatHostHandlers({
     petId: 'pet-a',
     runtimeConfig: buildHostRuntimeConfig(workdir),

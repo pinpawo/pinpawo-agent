@@ -9,6 +9,22 @@ import {
 import { buildCapabilityRoutingManifest } from './capabilityRoutingManifest';
 import { escapeXmlAttribute, indentXmlBlock, xmlTextBlock } from '../../../prompts/xml';
 import { buildInvocationHintContext } from '../../../prompts/invocationHint';
+import { deliveryIndex, visibleReferences } from '../../messageHistory';
+import { isContextCompactionMessage } from '../messageViews/retention';
+
+function referenceContext(input: RunSupervisorInput) {
+  const summary = input.messages.find(isContextCompactionMessage);
+  if (!summary || !input.workerOwner) return [];
+  const index = deliveryIndex(input.messages, input.workerOwner, input.catalog.capabilityNames);
+  // The item that may need a result can differ from the one that produced it.
+  // Do not present its ID as a query filter for the historical source.
+  const references = visibleReferences(summary, index).map(({ work_item_id, ...ref }) => ({
+    ...ref, related_work_item_id: work_item_id,
+  }));
+  if (!references.length) return [];
+  return [xmlTextBlock('delivery_references', JSON.stringify(references),
+    ' source="context_summary" trust="read_only" lookup="query_agent_messages"')];
+}
 
 function buildCapabilityContext(
   documents: readonly RunSupervisorCapabilityDocument[],
@@ -43,6 +59,7 @@ export function buildRunSupervisorContextInput(
   return [
     ...(input.hint ? [buildInvocationHintContext(input.hint, 'supervisor')] : []),
     capabilities,
+    ...referenceContext(input),
     ...(input.replan ? [REPLAN_CONTEXT] : []),
   ].join('\n\n');
 }

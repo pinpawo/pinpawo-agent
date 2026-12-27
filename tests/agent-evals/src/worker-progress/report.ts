@@ -5,14 +5,17 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import type { WorkerEvidence } from '../../../../packages/pet-agent/src/agent/orchestrator/messageViews/workerProgress';
+import type { EvidenceRecord, ProgressRecord } from '../../../../packages/pet-agent/src/agent/messageHistory';
+import { preview } from '../../../../packages/pet-agent/src/agent/messageHistory/preview';
 import { events } from '../worker-compaction/worker-crossing';
 import { suites } from './suite';
 
 type Event = ReturnType<typeof events>[number] & {
   toolCallId?: string; output?: { content?: string; status?: string };
 };
-type WorkerBatch = WorkerEvidence['worker_progress'][number];
+type WorkerBatch = Pick<ProgressRecord, 'message' | 'results'>;
+type Publication = EvidenceRecord & { message_id: string };
+type Lookup = Publication & { text_offset?: number; text_length?: number; next_text_offset?: number };
 const count = z.number().int().nonnegative();
 const labelSchema = z.object({
   correct: z.boolean(), resolved: z.boolean(), findings: count, unsupported: count,
@@ -50,8 +53,28 @@ function sameBatch(starts: Event[], start: Event, id: string, reply: NonNullable
 // can omit the middle of a long result, but must keep its association.
 function projection(note: WorkerBatch, full: boolean): WorkerBatch {
   if (full) return note;
-  const clip = (s: string) => s.length > 1024 ? s.slice(0, 512) + '\n[…truncated…]\n' + s.slice(-512) : s;
-  return { message: note.message, results: note.results.map(r => ({ ...r, content: clip(r.content) })) };
+  return { message: note.message, results: note.results.map(r => ({ ...r, content: preview(r.content) })) };
+}
+
+function deliveryText(original: string, record: Lookup, args: Record<string, unknown>) {
+  const offset = record.text_offset;
+  if (offset === undefined) {
+    assert.equal(args.text_offset, undefined);
+    assert.equal(args.text_search, undefined);
+    return args.detail === 'full' ? original : preview(original);
+  }
+  assert.ok(args.detail === 'full' || args.text_offset !== undefined || args.text_search !== undefined);
+  const chars = Array.from(original);
+  const from = Number(args.text_offset ?? 0);
+  if (typeof args.text_search === 'string') {
+    const remaining = chars.slice(from).join('');
+    const hit = remaining.indexOf(args.text_search);
+    assert.notEqual(hit, -1);
+    assert.equal(offset, from + Math.max(0, Array.from(remaining.slice(0, hit)).length - 256));
+  } else assert.equal(offset, from);
+  assert.equal(record.text_length, chars.length);
+  assert.equal(record.next_text_offset, offset + 4096 < chars.length ? offset + 4096 : undefined);
+  return chars.slice(offset, offset + 4096).join('');
 }
 
 function review(file: string) {
@@ -69,10 +92,17 @@ function review(file: string) {
   const evidence: string[] = [];
   const timeline: object[] = [];
   const seen = new Set<string>();
-  const visible = new Set<string>();
+  const visible = new Map<string, WorkerBatch>();
   const expected = new Map<string, WorkerBatch[]>();
-  const published = new Map<string, WorkerBatch[]>(result.published.map(
-    (row: WorkerEvidence) => [row.scope.delegationId, row.worker_progress]));
+  const published = new Map<string, WorkerBatch[]>();
+  const byId = new Map<string, Publication>();
+  for (const row of result.published as Publication[]) {
+    assert.ok(row.message_id && !byId.has(row.message_id));
+    byId.set(row.message_id, row);
+    if (row.kind !== 'progress') continue;
+    const id = row.scope.delegationId;
+    published.set(id, [...(published.get(id) ?? []), { message: row.message, results: row.results }]);
+  }
   let input = 0, total = 0, missing = 0, turns = 0, opening = 0, notes = 0, queries = 0, full = 0;
   for (const start of starts) {
     const end = ends.get(start.id);
@@ -83,7 +113,7 @@ function review(file: string) {
     } else missing++;
     const supervisor = start.messages?.some(m => m.id?.startsWith('supervisor-context:'));
     for (const m of start.messages ?? []) {
-      assert.ok(!m.id?.startsWith('evidence:'));
+      assert.ok(!m.id || !byId.has(m.id));
       if (m.type !== 'tool' || m.name !== 'query_agent_messages' || m.status === 'error') continue;
       // Later decisions replace this query result with a plain text notice.
       if (!m.content.trimStart().startsWith('{')) continue;
@@ -91,12 +121,24 @@ function review(file: string) {
       const query = start.messages?.flatMap(a => a.tool_calls ?? [])
         .find(c => c.id === m.tool_call_id && c.name === m.name);
       assert.ok(query);
-      for (const { scope, worker_progress } of JSON.parse(m.content).tool_records) {
-        const source = published.get(scope.delegationId);
+      const records = JSON.parse(m.content).records as Lookup[];
+      const fullRead: boolean = query.args.detail === 'full';
+      assert.equal(new Set(records.map(r => r.message_id)).size, records.length);
+      for (const record of records) {
+        const source = byId.get(record.message_id);
         assert.ok(source);
-        const projected = source.map((n): WorkerBatch => projection(n, query.args.detail === 'full'));
-        assert.deepEqual(worker_progress, projected);
-        visible.add(scope.delegationId);
+        assert.deepEqual(record.scope, source.scope);
+        if (record.kind === 'delivery') {
+          assert.equal(source.kind, 'delivery');
+          const text = deliveryText(source.delivery.text, record, query.args);
+          assert.deepEqual(record.delivery, { ...source.delivery, text });
+          assert.deepEqual(record.deliverables, source.deliverables);
+          continue;
+        }
+        assert.equal(source.kind, 'progress');
+        const note = { message: source.message, results: source.results };
+        assert.deepEqual({ message: record.message, results: record.results }, projection(note, fullRead));
+        visible.set(record.message_id, note);
       }
     }
     if (!response) continue;
@@ -142,10 +184,9 @@ function review(file: string) {
       }
     }
   }
-  assert.equal(published.size, result.published.length);
   assert.deepEqual(published, expected);
   const delivered = [...published.values()].flat();
-  const shown = [...visible].flatMap(id => published.get(id)!);
+  const shown = [...visible.values()];
   const pairs = (batches: WorkerBatch[]) => batches.reduce((n, batch) => n + batch.results.length, 0);
   const card = { task: task.id, request: task.request, key: task.key, timeline, evidence,
     final: result.finalText, outcome: result.outcome, interrupted: result.interrupted };

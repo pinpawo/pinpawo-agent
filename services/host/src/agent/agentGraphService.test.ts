@@ -182,6 +182,7 @@ test('local stream resume refreshes invocation metadata while preserving the che
     (task) => task.interrupts ?? [],
   )[0]?.id ?? '';
   assert.ok(interruptId, 'the fixture must leave an interrupt to resume');
+  await assert.rejects(service.compactThread(resumed), /human review is pending/);
   const disconnected = { ...input, input: { ...input.input, signal: AbortSignal.abort() } };
   assert.equal((await service.settleAbortedRun(disconnected))?.interruptId, interruptId);
   await assert.rejects(service.stream(resumed, { interruptId, value: true }), { code: 'invalid_response' });

@@ -57,7 +57,7 @@ function traceStats(log: Event[]) {
     if (!end?.output || end.output.status === 'error') continue;
     const result = end.output;
     assert.ok(result.tool_call_id && result.name === query);
-    const records = JSON.parse(result.content).tool_records;
+    const records = JSON.parse(result.content).records;
     assert.ok(Array.isArray(records));
     if (!records.length) empty++;
     if (starts.some(e => e.seq > end.seq && supervisor(e) && e.messages?.some(m => m.type === 'tool' &&

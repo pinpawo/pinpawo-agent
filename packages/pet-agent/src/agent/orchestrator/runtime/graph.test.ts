@@ -310,7 +310,8 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
   const proofread = { capability: 'general', objective: 'Proofread the report.' };
   const inspect = { capability: 'general', objective: 'Check the report’s branch.' };
   const workerOutputs = ['Report draft.', 'Current branch: fixture-main.', 'Proofread report.'];
-  const observedTools: string[][] = [];
+  const briefings: string[] = [];
+  const observedTools: { names: string[]; hasDelivery: boolean }[] = [];
   const entry = new Scripted([
     call('entry-1', 'plan_request', { goal: 'Draft, publish and proofread.' }),
     call('entry-2', 'delegate_once', { objective: inspect.objective }),
@@ -333,12 +334,11 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
     },
     messages => call('finished-proofreading', 'update_plan', { complete: [planWorkForFixture(messages, proofread).item] }),
     new AIMessage(workerOutputs[2]),
-  ], names => observedTools.push(names));
+  ], names => observedTools.push({ names, hasDelivery: briefings.length > 0 }));
   const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
     name: 'general', description: 'Carry out the current objective.', uses: [],
     instructions: defineInstructionDocument({ content: 'Carry out the current objective.' }),
   }] });
-  const briefings: string[] = [];
   const worker = new Scripted(workerOutputs.map(text => (messages: BaseMessage[]) => {
     briefings.push(messages.find(isDelegationBriefingMessage)!.text);
     return new AIMessage(text);
@@ -368,10 +368,11 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
   assert.deepEqual(records.map(record => record.result.delivery?.text), workerOutputs);
   assert.deepEqual(records.map(record => record.execution.workItemId), [initial[0].id, revised[2].id, initial[2].id]);
   assert.ok(observedTools.length >= 3);
-  // Text-only deliveries do not publish tool batches or enable lookup.
-  for (const tools of observedTools) {
-    assert.deepEqual([...tools].sort(),
-      ['capability_details', 'delegate_capability', 'list_work', 'update_plan']);
+  // A text-only delivery enables lookup even after its completed item leaves the checklist.
+  const tools = ['capability_details', 'delegate_capability', 'list_work', 'update_plan'];
+  assert.ok(observedTools.some(binding => binding.hasDelivery));
+  for (const { names, hasDelivery } of observedTools) {
+    assert.deepEqual([...names].sort(), hasDelivery ? [...tools, 'query_agent_messages'].sort() : tools);
   }
 });
 

@@ -21,7 +21,7 @@ export function fitQueryResults(
     if (excess <= 0) break;
     if (!isQueryResult(message)) continue;
     const notice = new ToolMessage({ name: message.name, tool_call_id: message.tool_call_id, status: 'error',
-      content: 'Lookup omitted to fit the context window. A compact or single-delegation query may fit.' });
+      content: 'Lookup omitted to fit the context window. Try compact detail, a smaller limit, or a single message_id.' });
     const saved = countTokensApproximately([message]) - countTokensApproximately([notice]);
     if (saved <= 0) continue;
     messages[index] = notice;

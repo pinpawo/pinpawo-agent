@@ -5,7 +5,7 @@ import type { LangGraphRunnableConfig } from '@langchain/langgraph';
 import type { createSubagent } from '../../../subagent/createSubagent';
 import type { AgentModels } from '../../../types/agent';
 import type { ModelInputModality, ToolkitReviewCapabilities } from '../../../types/toolkit';
-import type { WorkerEvidence } from '../messageViews/workerProgress';
+import type { WorkerEvidence } from '../../messageHistory';
 import type { DelegationSpec } from '../delegation';
 import type { DelegationDelivery } from '../delegation/delivery';
 import type { CompiledCapability } from '../registry';

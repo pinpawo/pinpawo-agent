@@ -19,6 +19,7 @@ import {
   type OrchestratorStateType,
 } from '@pinpawo/pet-agent';
 import { createArtifactsToolkit } from '@pinpawo-toolkit/artifacts';
+import { getAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages';
 import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { planWorkForFixture } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { readArtifactSource, writeArtifactDownload } from '../artifacts/files';
@@ -279,6 +280,62 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
     [call.id, call.args, metadata.runId, execution.briefing, result.deliverables]), sources.map((source, index) =>
     [`delegate-${source}`, { item: queue.at(index ? -1 : 0)!.id, ...(source === 'once' && { briefing: onceBriefing }) }, state.runId,
       source === 'once' ? onceBriefing : '', [expected[index]]]));
+});
+
+test('manual compaction links a delivery to pending work and rechecks access on the next summary', async () => {
+  const service = new HostGraphService();
+  const report = { capability: 'report', objective: 'Read the report.' };
+  const followup = { capability: 'report', objective: 'Check the totals.' };
+  const setup: AgentChannelSetup = {
+    registry: compileAgentRegistry({ toolkits: [], capabilities: [{
+      name: report.capability, description: 'Verify reports.', uses: [],
+      instructions: defineInstructionDocument({ content: report.objective }),
+    }] }),
+    graphConfig: {
+      checkpoint: new MemorySaver(),
+      models: {
+        answer: new ScriptedModel([call('plan_request', { goal: report.objective }, 'entry')]),
+        act: new ScriptedModel([
+          call('update_plan', { add: [report, followup] }, 'add'),
+          delegate(report, 'read'), complete(report, 'complete'), new AIMessage('Ready for verification.'),
+        ]),
+        subagent: new ScriptedModel([new AIMessage('Reported total is 37.')]),
+      },
+    },
+    input: { threadId: 'manual-compact', messages: [new HumanMessage('Start with the report.')],
+      context: { workdir: '/workspace/manual', systemPromptSections: [{ id: 'host:pet', content: 'private-host-12' }] } },
+  };
+  for await (const _event of await service.stream(setup)) { /* Commit the native delivery and checklist. */ }
+  const before = await service.readThreadState(setup);
+  const target = before.currentPlan?.items.find(item => item.status === 'pending');
+  const delivery = readCapabilityExecutions(before.messages)[0]?.result.delivery;
+  assert.ok(target && delivery);
+  const purpose = 'Report totals for verification';
+  setup.graphConfig.models.observe = new ScriptedModel([
+    messages => {
+      const input = messages.map(message => message.text).join('\n');
+      assert.ok(input.includes(target.id) && input.includes(target.task));
+      assert.ok(!input.includes('private-host-12'));
+      return new AIMessage(JSON.stringify({ summary: 'Verification pending.',
+        references: [{ source: 'D1', purpose, work_item_id: target.id }] }));
+    },
+    messages => {
+      assert.ok(!messages.some(message => message.text.includes(purpose)));
+      return new AIMessage('Verification pending.');
+    },
+  ]);
+  async function compact(extra: number) {
+    await service.updateState(setup, { messages: Array.from({ length: extra }, (_, i) => new HumanMessage(`Later ${i}`)) });
+    assert.equal(await service.compactThread(setup), true);
+    const state = await service.readThreadState(setup);
+    assert.deepEqual(state.currentPlan, before.currentPlan);
+    const summary = state.messages.find(isContextCompactionMessage);
+    assert.ok(summary);
+    return getAgentMessageMetadata(summary).deliveryReferences;
+  }
+  assert.deepEqual(await compact(12), [{ message_id: delivery.id, work_item_id: target.id, purpose }]);
+  setup.input.allowedCapabilityNames = [];
+  assert.equal(await compact(1), undefined);
 });
 
 test('Host continue after reopening FileSaver restores Worker evidence without exposing it in the session', async (t) => {

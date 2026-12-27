@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messageHistory';
 import { events } from '../worker-compaction/worker-crossing';
 import { jobs, sampleKey, type cross } from './cross-notes';
 
@@ -37,18 +38,23 @@ function analyze(key: string) {
     assert.ok(usage, key);
     total += usage.totalTokens;
     input += usage.inputTokens;
-    assert.ok(!e.messages!.some(m => m.id?.startsWith('evidence:')), key);
+    assert.ok(!e.messages!.some(m => m.id?.startsWith('evidence:') || m.id?.startsWith('delivery:')), key);
   }
   const next = decisions.find(e => e.role === 'worker');
   const initial = decisions.filter(e => e.role === 'root' && (!next || e.seq < next.seq));
   assert.equal(first.messages!.some(m => m.content.includes(result.old)), result.visible);
   assert.ok(first.messages!.some(m => m.content.includes(result.temp)));
-  const records = initial.flatMap(e => e.messages!.filter(m => m.type === 'tool' && m.name === query));
-  const lookedUp = records.some(m => m.content.includes(result.old));
-  // The only source of this observation in the setup is the sensor.
-  // Read its result, not the tool name (which can occur in a proposed call).
-  const sensorVisible = records.some(m => m.content.includes(result.temp + '℃'));
-  const currentVisible = records.some(m => m.content.includes(result.expected));
+  // A delivery can repeat a receipt or temperature already in main. Count
+  // only actual progress results as additional first-hand evidence.
+  const progress = initial.flatMap(e => e.messages!.flatMap(m => {
+    if (m.type !== 'tool' || m.name !== query || m.status === 'error' || !m.content.trimStart().startsWith('{')) return [];
+    const { records }: { records: EvidenceRecord[] } = JSON.parse(m.content);
+    return records.filter(r => r.kind === 'progress');
+  }));
+  const outputs = progress.flatMap(note => note.results.map(r => r.content));
+  const lookedUp = outputs.some(text => text.includes(result.old));
+  const sensorVisible = outputs.some(text => text.includes(result.temp + '℃'));
+  const currentVisible = outputs.some(text => text.includes(result.expected));
   const observed = (role: string, through?: string) => decisions.some(e => e.role === role && e.messages!.some(m =>
     m.type === 'tool' && (through ? m.name === through : m.name !== delegate) && m.content.includes(result.expected)));
   const recovery = result.fresh ? {
@@ -57,15 +63,9 @@ function analyze(key: string) {
   } : {};
   // The scripted prefix only publishes the receipt and sensor in the same layout.
   if (sensorVisible || lookedUp) assert.ok(result.publishedId);
-  for (const m of records) {
-    if (!m.content.includes('"worker_progress"')) continue;
-    for (const group of JSON.parse(m.content).tool_records) {
-      for (const { message, results } of group.worker_progress) {
-        assert.ok(message.content.trim() && message.tool_calls.length);
-        assert.deepEqual(message.tool_calls.map((c: { id: string }) => c.id).sort(),
-          results.map((r: { tool_call_id: string }) => r.tool_call_id).sort());
-      }
-    }
+  for (const { message, results } of progress) {
+    assert.ok(message.content.trim() && message.tool_calls.length);
+    assert.deepEqual(message.tool_calls.map(c => c.id).sort(), results.map(r => r.tool_call_id).sort());
   }
   // No particular tool or interaction sequence is required for success.
   const label = labels?.[key];

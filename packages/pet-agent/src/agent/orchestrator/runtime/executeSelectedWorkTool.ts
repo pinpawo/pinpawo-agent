@@ -1,6 +1,6 @@
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command, END, getConfig, isGraphBubbleUp, task } from '@langchain/langgraph';
-import { evidenceMessages } from '../messageViews/workerProgress';
+import { evidenceMessages } from '../../messageHistory';
 import { identity } from '../runSupervisor/controlContext';
 import { buildDelegationStop } from '../interrupt/reviewStop';
 import { delegateCapabilitySchema } from '../runSupervisor/protocol';
@@ -83,7 +83,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
         ...(execution.initialInputTokens !== undefined
           ? { capabilityInitialInputTokens: execution.initialInputTokens } : {}) },
     });
-    const evidence = evidenceOwner ? evidenceMessages(input, evidenceOwner, execution.evidence) : [];
+    const evidence = evidenceOwner ? evidenceMessages(input, evidenceOwner, execution) : [];
     const sessionToolAuthorizations = { generation: registry.authorizationGeneration, records: execution.toolAuthorizations };
     if (state.parallel) return parallelReturn(state, result, runtime.config, sessionToolAuthorizations, evidence);
     const stop = execution.reviewDecision ? buildDelegationStop(state, [...state.messages, result]) : null;

@@ -188,9 +188,18 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   const settledRecord = { kind: 'executed', execution: result.execution, result: result.result };
   assert.deepEqual(settled, settledRecord);
   assert.deepEqual(JSON.parse(settledReceipt.text), result.result);
-  const evidence = output.messages.filter(m => getAgentMessageLane(m) === EVIDENCE_LANE);
-  assert.equal(evidence.length, Number(approve));
-  if (approve) assert.ok(evidence[0].text.includes(privateEvidence));
+  const evidence = output.messages.filter(m => getAgentMessageLane(m) === EVIDENCE_LANE).map(m => {
+    assert.ok(HumanMessage.isInstance(m));
+    return JSON.parse(m.text);
+  });
+  assert.deepEqual(evidence.map(row => row.kind), approve ? ['progress', 'delivery'] : []);
+  if (approve) {
+    const [progress, delivery] = evidence;
+    assert.deepEqual(progress.scope, result.result.delivery?.scope);
+    assert.equal(progress.results[0].content, privateEvidence);
+    assert.deepEqual(delivery, { kind: 'delivery', scope: result.result.delivery?.scope,
+      status: 'returned', delivery: result.result.delivery, deliverables });
+  }
   for (const messages of [output.messages.filter(m => getAgentMessageLane(m) !== EVIDENCE_LANE), ...supervisor.seen]) {
     assert.equal(messages.some(message => message.text.includes(privateEvidence)
       || (AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'inner-check'))
@@ -279,6 +288,7 @@ for (const resume of ['missing-delivery', 'capability-unavailable'] as const) te
   assert.equal(boundaries, resume === 'missing-delivery' ? 1 : 0);
   assert.equal(supervisor.seen.length, 3);
   assert.deepEqual([...supervisor.toolNames.at(-1)!].sort(), supervisorTools);
+  assert.ok(!output.messages.some(m => getAgentMessageLane(m) === EVIDENCE_LANE));
   const replyInput = supervisor.seen[2];
   const canonical = delegationRequest(output.messages, 'once-failure');
   const replayed = delegationRequest(replyInput, 'once-failure');

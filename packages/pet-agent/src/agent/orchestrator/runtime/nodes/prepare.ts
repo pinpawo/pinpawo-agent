@@ -52,6 +52,7 @@ export function createCompactContextNode(params: {
     }
     const compacted = await compactOrchestratorMessages({
       messages: state.messages,
+      workItems: state.runSupervisorState.plan,
       model: params.config.models.observe ?? params.config.models.act,
       options: { currentRunId: state.runId },
       runnableConfig,

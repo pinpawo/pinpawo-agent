@@ -1,8 +1,10 @@
 import { HumanMessage, SystemMessage, type BaseMessage } from '@langchain/core/messages';
 import { toJsonSchema } from '@langchain/core/utils/json_schema';
 import { z } from 'zod';
+import { readEvidenceRecord } from '../../../packages/pet-agent/src/agent/messageHistory';
 import {
   ENTRY_ROUTING_LANE,
+  EVIDENCE_LANE,
   GOAL_LANE,
   getAgentMessageMetadata,
   getAgentMessageLane,
@@ -128,7 +130,15 @@ export function evaluateLifecycleLaneIsolation(messages: readonly BaseMessage[])
       return !runId || message.id !== 'goal:' + runId || source !== 'entry' || synthetic !== true || !HumanMessage.isInstance(message);
     }
     if (lane === ENTRY_ROUTING_LANE || lane === 'supervisor') return !runId;
-    // Worker tool history belongs to the child graph. Root retains only its public handoff and receipt.
+    if (lane === EVIDENCE_LANE) {
+      try {
+        readEvidenceRecord(message);
+        return false;
+      } catch {
+        return true;
+      }
+    }
+    // Raw Worker tool history belongs to the child graph.
     return true;
   });
   return {

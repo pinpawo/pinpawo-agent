@@ -22,8 +22,14 @@ for (const deliver of [true, false]) {
     const threadId = randomUUID();
     const ledger: Effect[] = [];
     const registry = fixture('selection', ledger, false, true, 'x'.repeat(2_000));
-    const act = new Script([
-      plan(), dispatch('west'), ...(deliver ? [call(lookup), call(lookup, { detail: 'full' })] : []),
+    const act: Script = new Script([
+      plan(), dispatch('west'), ...(deliver ? [call(lookup), call(lookup, { detail: 'full' }), () => {
+        // A search term can itself disclose a fact from a private Note.
+        const page = act.inputs.at(-1)!.find(m => ToolMessage.isInstance(m) && m.name === lookup)!;
+        const { records } = JSON.parse(page.text);
+        const delivery = records.find((r: { kind: string }) => r.kind === 'delivery');
+        return call(lookup, { message_id: delivery.message_id, text_search: ledger[1].code });
+      }] : []),
       new AIMessage('Reported.'),
     ]);
     const progress = 'Issuing the second receipt.';
@@ -42,17 +48,36 @@ for (const deliver of [true, false]) {
     assert.equal(entry.result.status, deliver ? 'returned' : 'missing_deliverable');
     assert.equal(entry.result.deliverables?.length, 1);
     const published: BaseMessage[] = values.messages.filter(evidence);
-    assert.equal(published.length, Number(deliver));
+    assert.equal(published.length, deliver ? 2 : 0);
     if (!deliver) return;
-    assert.deepEqual(published[0].text.match(/WH-[A-F0-9]{8}/g), [ledger[1].code]);
-    const results = act.inputs.at(-1)!.filter(m => ToolMessage.isInstance(m) && m.name === lookup);
+    assert.ok(published.every(HumanMessage.isInstance));
+    const note = published.find(m => JSON.parse(m.text).kind === 'progress')!;
+    const delivery = published.find(m => JSON.parse(m.text).kind === 'delivery')!;
+    assert.notEqual(note.id, delivery.id);
+    assert.deepEqual(note.text.match(/WH-[A-F0-9]{8}/g), [ledger[1].code]);
+    assert.deepEqual(JSON.parse(delivery.text), {
+      kind: 'delivery', scope: entry.result.delivery!.scope, status: 'returned',
+      delivery: entry.result.delivery, deliverables: entry.result.deliverables,
+    });
+    assert.ok(values.messages.some((m: BaseMessage) => AIMessage.isInstance(m)
+      && m.tool_calls?.some(c => c.name === lookup && c.args.text_search === ledger[1].code)));
+    const results = act.inputs.at(-2)!.filter(m => ToolMessage.isInstance(m) && m.name === lookup);
     assert.equal(results.length, 2);
     for (const [i, m] of results.entries()) {
-      const [record] = JSON.parse(m.text).tool_records;
-      assert.equal(record.period, 'current');
-      assert.equal(record.scope.delegationId, entry.execution.delegationId);
+      const { records } = JSON.parse(m.text);
+      assert.equal(records.length, 2);
+      for (const row of records) {
+        assert.equal(row.period, 'current');
+        assert.equal(row.scope.delegationId, entry.execution.delegationId);
+        assert.equal(row.work_item_id, entry.execution.workItemId);
+      }
+      const record = records.find((r: { message_id: string }) => r.message_id === note.id);
+      assert.equal(record.kind, 'progress');
+      const outcome = records.find((r: { message_id: string }) => r.message_id === delivery.id);
+      assert.deepEqual(outcome.delivery, entry.result.delivery);
+      assert.deepEqual(outcome.deliverables, entry.result.deliverables);
       assert.deepEqual(m.text.match(/WH-[A-F0-9]{8}/g), [ledger[1].code]);
-      const [{ message, results }] = record.worker_progress;
+      const { message, results } = record;
       assert.equal(message.content, progress);
       assert.equal(results.length, 1);
       assert.equal(results[0].content.length > 2_000, i === 1);
@@ -80,5 +105,10 @@ test('Root: a new delivery cannot publish a note inherited from an unfinished de
   assert.notEqual(first.execution.delegationId, next.execution.delegationId);
   const inherited = subagent.inputs.at(-1)!;
   assert.ok(inherited.some(m => ToolMessage.isInstance(m) && m.text.includes(ledger[0].code!)));
-  assert.ok(!values.messages.some(evidence));
+  const published: BaseMessage[] = values.messages.filter(evidence);
+  assert.equal(published.length, 1);
+  const body = JSON.parse(published[0].text);
+  assert.equal(body.kind, 'delivery');
+  assert.deepEqual(body.delivery, next.result.delivery);
+  assert.ok(!published[0].text.includes(ledger[0].code!));
 });

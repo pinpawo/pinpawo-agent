@@ -21,26 +21,25 @@ test('the Root comparison isolates optional lookup without replacing the real Ho
     const action = call('read_manifest', { cursor: task.cursors[5] });
     action.content = 'Checking the revised manifest page.';
     const model = new Script([call('continue'), dispatch('manifest'), action,
-      new AIMessage(proof), ...(arm === 'B' ? [call('query_agent_messages', { detail: 'full' })] : []),
+      new AIMessage(proof), ...(arm === 'B' ? [call('query_agent_messages', { kind: 'progress', detail: 'full' })] : []),
       new AIMessage('OK')]);
     const result = await trial.run(state, () => runPetRoot('gap', seed, model, context, limits, limits));
     assert.equal(result.finalText, 'OK');
     const record = model.inputs.at(-1)?.find(m => m.name === 'query_agent_messages');
     assert.equal(!!record, arm === 'B');
     if (record) {
-      const { tool_records } = JSON.parse(record.text);
-      assert.equal(tool_records.length, 1);
-      const [{ period, worker_progress }] = tool_records;
+      const { records } = JSON.parse(record.text);
+      assert.equal(records.length, 1);
+      const [{ kind, period, message, results }] = records;
+      assert.equal(kind, 'progress');
       assert.equal(period, 'current');
-      assert.equal(worker_progress.length, 1);
-      const [{ message, results }] = worker_progress;
       assert.equal(message.content, action.text);
       assert.equal(results.length, 1);
       assert.equal(results[0].tool_call_id, action.tool_calls![0].id);
       assert.ok(results[0].content.includes(proof));
     }
     assert.ok(state.bindings.length >= 2);
-    assert.equal(state.bindings[0].history, false);
+    assert.equal(state.bindings[0].history, arm === 'B');
     assert.equal(state.bindings.at(-1)?.history, arm === 'B');
     return state.bindings.map(b => b.schema);
   }));

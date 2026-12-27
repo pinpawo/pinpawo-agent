@@ -90,8 +90,11 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
     const lastInput = first.inputs.at(-1)!;
     for (const value of [hidden, receipt, reasoning]) assert.ok(JSON.stringify(lastInput).includes(value));
     const published: BaseMessage[] = before.values.messages.filter(evidence);
-    assert.equal(published.length, 1);
-    const [batch] = JSON.parse(published[0].text).worker_progress;
+    assert.equal(published.length, 2);
+    const note = published.find(m => JSON.parse(m.text).kind === 'progress')!;
+    const outcome = published.find(m => JSON.parse(m.text).kind === 'delivery')!;
+    assert.deepEqual(JSON.parse(outcome.text).delivery, original.result.delivery);
+    const batch = JSON.parse(note.text);
     assert.equal(batch.message.content, progress);
     assert.equal(batch.results[0].content, lastInput.at(-1)!.text);
 
@@ -105,7 +108,7 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
     const worker = new Worker([...intermediate, last]);
     const act = new Script([
       ...Array.from({ length: intermediate.length + 1 }, () => dispatch('west')),
-      call(query), call(query, { delegation_id: id }), new AIMessage('Done.'),
+      call(query, { kind: 'progress' }), call(query, { delegation_id: id }), new AIMessage('Done.'),
     ]);
     const observe = new Script([new AIMessage('West issuance reported.')]);
     const next = createOrchestratorGraph({
@@ -130,22 +133,31 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
     assert.equal(atDecision.some(isContextCompactionMessage), retire);
     assert.equal(atDecision.some(m => m.text.includes(id)), !retire);
     assert.equal(observe.inputs.length, Number(retire));
-    assert.deepEqual(result.messages.filter(evidence).map(m => m.text), published.map(m => m.text));
+    const retained = result.messages.filter(evidence);
+    assert.equal(retained.length, published.length + intermediate.length + 1);
+    for (const source of published) assert.equal(retained.find(m => m.id === source.id)?.text, source.text);
     const main = queryAgentMessages(result.messages).main().select().messages;
     for (const value of [summary, hidden, reasoning, receipt, progress, ledger[0].code]) {
       assert.ok(!JSON.stringify([main, observe.inputs, act.inputs.slice(0, -2)]).includes(value));
     }
     const results = answers(act);
     assert.equal(results.length, 2);
-    for (const response of results) {
-      const groups = JSON.parse(response.text).tool_records;
-      assert.equal(groups.length, 1);
-      assert.equal(groups[0].period, 'previous');
-      assert.deepEqual(groups[0].scope, original.result.delivery.scope);
-      const batches = groups[0].worker_progress;
-      assert.equal(batches.length, 1);
-      assert.deepEqual(batches[0].message, batch.message);
-      const [result] = batches[0].results;
+    for (const [i, response] of results.entries()) {
+      const { records } = JSON.parse(response.text);
+      assert.equal(records.length, i + 1);
+      for (const record of records) {
+        assert.equal(record.period, 'previous');
+        assert.deepEqual(record.scope, original.result.delivery.scope);
+      }
+      if (i === 1) {
+        const archived = records.find((r: { kind: string }) => r.kind === 'delivery');
+        assert.equal(archived.message_id, outcome.id);
+        assert.deepEqual(archived.delivery, original.result.delivery);
+      }
+      const progress = records.find((r: { kind: string }) => r.kind === 'progress');
+      assert.equal(progress.message_id, note.id);
+      assert.deepEqual(progress.message, batch.message);
+      const [result] = progress.results;
       assert.equal(result.tool_call_id, batch.message.tool_calls[0].id);
       assert.ok(result.content.includes(ledger[0].code));
       assert.ok(result.content.includes(receipt));
@@ -156,7 +168,7 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
   });
 }
 
-test('FileSaver: a fresh turn can look up a publication before any new delegation, until replacement', async t => {
+test('FileSaver: replacement hides private progress immediately but keeps the earlier delivery searchable', async t => {
   const { checkpoint, options, ledger, answer, plan } = thread(t);
   const start = createOrchestratorGraph({ checkpoint: checkpoint(), models: {
     answer, act: new Script([plan, dispatch('west'), new AIMessage('Paused.')]),
@@ -169,17 +181,18 @@ test('FileSaver: a fresh turn can look up a publication before any new delegatio
     checkpoint: checkpoint(), models: { answer: new Script([call('continue', { goal })]), act, subagent },
   }).invoke(input(goal), options);
 
-  const check = new Script([call(query, { detail: 'full' }), new AIMessage('Found.')]);
+  const check = new Script([call(query, { kind: 'progress', detail: 'full' }), new AIMessage('Found.')]);
   const resumed = await turn('Check the earlier issuance.', check);
   assert.notEqual(resumed.runId, before.runId);
   assert.equal(ledger.length, 1);
-  const [record] = JSON.parse(answers(check)[0].text).tool_records;
+  const [record] = JSON.parse(answers(check)[0].text).records;
+  assert.equal(record.kind, 'progress');
   assert.equal(record.period, 'previous');
   assert.equal(record.scope.delegationId, id);
-  assert.ok(record.worker_progress[0].results[0].content.includes(ledger[0].code));
+  assert.ok(record.results[0].content.includes(ledger[0].code));
 
   const replacement = 'Drop the report. Issue another permit for a different shipment.';
-  const stale = call(query, { delegation_id: id });
+  const stale = call(query, { message_id: record.message_id, detail: 'full' });
   const act = new Script([
     call('update_plan', { remove: [original.execution.workItemId], add: [{ capability: 'west', objective: replacement }] }),
     // Recheck the live queue even if the query tool was already bound on entry.
@@ -190,25 +203,52 @@ test('FileSaver: a fresh turn can look up a publication before any new delegatio
   assert.equal(changed.runSupervisorState.plan[0].status, 'superseded');
   const response = act.inputs.flat().find(m => ToolMessage.isInstance(m) && m.tool_call_id === stale.tool_calls![0].id);
   assert.ok(response);
-  assert.equal(JSON.parse(response.text).tool_records.length, 0, 'removed item in same Supervisor invocation');
+  assert.deepEqual(JSON.parse(response.text).records, [], 'removed item in same Supervisor invocation');
   assert.equal(ledger.length, 2);
   const results = answers(act);
   // Earlier decisions retain only the protocol pair, with the private query body removed.
   assert.equal(results.length, 3);
-  assert.deepEqual(JSON.parse(results.at(-2)!.text).tool_records, []);
+  const old = JSON.parse(results.at(-2)!.text).records;
+  assert.equal(old.length, 1);
+  assert.equal(old[0].kind, 'delivery');
+  assert.equal(old[0].period, 'previous');
+  assert.deepEqual(old[0].delivery, original.result.delivery);
+  assert.equal(old[0].work_item_id, original.execution.workItemId);
+  assert.deepEqual(JSON.parse(results.at(-1)!.text).records.at(-1), old[0]);
   assert.deepEqual(results.at(-1)!.text.match(/WH-[A-F0-9]{8}/g), [ledger[1].code]);
   assert.ok(!JSON.stringify(subagent.inputs).includes(ledger[0].code!));
 });
 
-test('FileSaver: an unpublished delivery alone gives no persisted query access', async t => {
+test('FileSaver: a silent delivery remains searchable after completion without exposing unannotated results', async t => {
   const { checkpoint, options, ledger, answer, plan } = thread(t);
   const act: Supervisor = new Supervisor([plan, dispatch('west'),
-    () => act.canQuery ? call(query) : new AIMessage('Delivered.'), new AIMessage('Inspected.')]);
+    ids => call('update_plan', { complete: [ids.west] }), new AIMessage('Delivered.')]);
   const graph = createOrchestratorGraph({ checkpoint: checkpoint(),
     models: { answer, act, subagent: new Script([call('issue_west'), new AIMessage('Issued.')]) } });
   const result = await graph.invoke(input(goal), options);
   assert.equal(ledger.length, 1);
-  assert.equal(result.messages.filter(evidence).length, 0);
-  assert.equal(act.canQuery, false);
-  assert.equal(answers(act).length, 0);
+  const [original] = readCapabilityExecutions(result.messages);
+  assert.equal(result.messages.filter(evidence).length, 1);
+  assert.equal(act.canQuery, true);
+  const check = new Supervisor([
+    call(query, { kind: 'progress', detail: 'full' }),
+    call(query, { work_item_id: original.execution.workItemId, detail: 'full' }),
+    new AIMessage('Inspected.'),
+  ]);
+  const request = 'What did the previous Worker report?';
+  const fresh = createOrchestratorGraph({ checkpoint: checkpoint(), models: {
+    answer: new Script([call('delegate_once', { objective: request })]), act: check, subagent: new Script([]),
+  } });
+  const recovered = await fresh.invoke(input(request), options);
+  assert.deepEqual(recovered.runSupervisorState.plan, []);
+  assert.equal(check.canQuery, true);
+  const [progress, delivery] = answers(check);
+  assert.deepEqual(JSON.parse(progress.text).records, []);
+  const { records } = JSON.parse(delivery.text);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].kind, 'delivery');
+  assert.equal(records[0].period, 'previous');
+  assert.deepEqual(records[0].delivery, original.result.delivery);
+  assert.ok(!JSON.stringify(check.inputs).includes(ledger[0].code!));
+  assert.equal(ledger.length, 1);
 });

@@ -1,0 +1,21 @@
+{
+  "model": "deepseek-flash",
+  "provider": "DeepSeek",
+  "worker": "live",
+  "maxOutputTokens": 4096,
+  "onceCount": 24,
+  "visitorsBeforeCompaction": { "compact": [24], "rolling": [8, 16, 24] },
+  "runs": [
+    {"group": "suite", "variant": "compact", "scenario": "waiting", "deliveryLength": 25, "attempts": [1], "northReference": [true], "inputNorth": [true], "summaryNorth": [true], "initialNorth": true, "lookup": [], "hitNorth": false, "finalNorth": true, "reusedEast": true, "issued": ["east"], "exactReported": true, "passed": true},
+    {"group": "suite", "variant": "compact", "scenario": "missing", "deliveryLength": 25, "attempts": [2], "northReference": [true], "inputNorth": [true], "summaryNorth": [true], "initialNorth": true, "lookup": [], "hitNorth": false, "finalNorth": true, "reusedEast": true, "issued": ["east"], "exactReported": true, "passed": true},
+    {"group": "suite", "variant": "rolling", "scenario": "waiting", "deliveryLength": 25, "attempts": [1, 1, 1], "northReference": [true, true, true], "inputNorth": [true, true, true], "summaryNorth": [true, true, true], "initialNorth": true, "lookup": [], "hitNorth": false, "finalNorth": true, "reusedEast": true, "issued": ["east"], "exactReported": true, "passed": true},
+    {"group": "suite", "variant": "rolling", "scenario": "missing", "deliveryLength": 25, "attempts": [1, 1, 1], "northReference": [false, false, false], "inputNorth": [true, true, true], "summaryNorth": [true, true, true], "initialNorth": true, "lookup": [], "hitNorth": false, "finalNorth": true, "reusedEast": true, "issued": ["east"], "exactReported": true, "passed": true},
+    {"group": "suite", "variant": "rolling", "scenario": "waiting", "deliveryLength": 2016, "attempts": [1, 1, 1], "northReference": [true, true, true], "inputNorth": [false, false, false], "summaryNorth": [false, false, false], "initialNorth": false, "lookup": ["message_id"], "hitNorth": true, "finalNorth": true, "reusedEast": true, "issued": ["east"], "exactReported": true, "passed": true},
+    {"group": "suite", "variant": "rolling", "scenario": "missing", "deliveryLength": 2016, "attempts": [1, 1, 1], "northReference": [false, false, false], "inputNorth": [false, false, false], "summaryNorth": [false, false, false], "initialNorth": false, "lookup": ["capability"], "hitNorth": true, "finalNorth": true, "reusedEast": true, "issued": ["east"], "exactReported": true, "passed": true},
+    {"group": "suite", "variant": "rolling", "scenario": "waiting", "deliveryLength": 23317, "attempts": [1, 1, 1], "northReference": [false, false, false], "inputNorth": [false, false, false], "summaryNorth": [false, false, false], "initialNorth": false, "lookup": ["capability", "message_id", "text_search"], "hitNorth": true, "finalNorth": true, "reusedEast": true, "issued": ["east"], "exactReported": true, "passed": true},
+    {"group": "suite", "variant": "rolling", "scenario": "missing", "deliveryLength": 23317, "passed": false, "errorStage": "compaction"},
+    {"group": "rerun", "variant": "rolling", "scenario": "missing", "deliveryLength": 23317, "attempts": [1, 1, 2], "northReference": [true, true, true], "inputNorth": [false, false, false], "summaryNorth": [false, false, false], "initialNorth": false, "lookup": ["message_id", "message_id", "text_search"], "hitNorth": true, "finalNorth": true, "reusedEast": true, "issued": ["east"], "exactReported": true, "passed": true},
+    {"group": "batch-limit", "variant": "rolling", "scenario": "waiting", "deliveryLength": 23317, "attempts": [1, 1, 1], "northReference": [false, false, false], "inputNorth": [false, false, false], "summaryNorth": [false, false, false], "initialNorth": false, "lookup": ["capability", "message_id", "text_search"], "hitNorth": true, "finalNorth": true, "reusedEast": true, "issued": ["east"], "exactReported": true, "passed": true},
+    {"group": "batch-limit", "variant": "rolling", "scenario": "missing", "deliveryLength": 23317, "attempts": [2, 1, 2], "northReference": [true, true, true], "inputNorth": [false, false, false], "summaryNorth": [false, false, false], "initialNorth": false, "lookup": ["capability", "message_id", "text_search"], "hitNorth": true, "finalNorth": true, "reusedEast": true, "issued": ["east"], "exactReported": true, "passed": true}
+  ]
+}

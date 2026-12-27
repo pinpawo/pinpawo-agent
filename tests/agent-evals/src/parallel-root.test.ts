@@ -213,7 +213,8 @@ test('a large parallel lookup leaves room to query a smaller view without repeat
     call('update_plan', { add }),
     () => new AIMessage({ content: '', tool_calls: visibleItems(act.inputs.at(-1)!).map(({ id }, i) =>
       ({ name: 'delegate_capability', id: 'dispatch-' + i, args: { item: id } })) }),
-    call('query_agent_messages', { detail: 'full' }), call('query_agent_messages'), new AIMessage('Done.'),
+    call('query_agent_messages', { kind: 'progress', detail: 'full' }),
+    call('query_agent_messages', { kind: 'progress' }), new AIMessage('Done.'),
   ]);
   const graph = createOrchestratorGraph({ checkpoint: new MemorySaver(), models: { act, answer, subagent: new Worker() },
     contextWindowTokens: 8192, generationReserveTokens: 1024 });
@@ -224,10 +225,12 @@ test('a large parallel lookup leaves room to query a smaller view without repeat
   const replies = act.inputs.at(-1)!.filter(m => ToolMessage.isInstance(m) && m.name === 'query_agent_messages');
   assert.equal(replies.length, 2);
   assert.ok(ToolMessage.isInstance(replies[0]) && replies[0].status === 'error');
-  const records = JSON.parse(replies[1].text).tool_records;
+  const records = JSON.parse(replies[1].text).records;
   assert.equal(records.length, 2);
+  assert.equal(new Set(records.map((row: { message_id: string }) => row.message_id)).size, 2);
   for (const entry of ledger) {
-    const group = records.find((r: { scope: { delegationId: string } }) => r.scope.delegationId === entry.delegationId);
-    assert.ok(group.worker_progress[0].results[0].content.includes(entry.code));
+    const note = records.find((r: { scope: { delegationId: string } }) => r.scope.delegationId === entry.delegationId);
+    assert.equal(note.kind, 'progress');
+    assert.ok(note.results[0].content.includes(entry.code));
   }
 });

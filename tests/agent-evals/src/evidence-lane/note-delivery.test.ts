@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
+import type { EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messageHistory';
 import { getAgentMessageLane } from '../../../../packages/pet-agent/src/agent/messages';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
@@ -19,7 +20,7 @@ test('Root: a note covers its full parallel tool batch, never the next silent de
     dispatch('west'), dispatch('west'),
     () => {
       const latest = readCapabilityExecutions(act.inputs.at(-1)!).at(-1)!;
-      return call(query, { delegation_id: latest.execution.delegationId });
+      return call(query, { kind: 'progress', delegation_id: latest.execution.delegationId });
     },
     call(query), new AIMessage('Done.'),
   ]);
@@ -35,17 +36,26 @@ test('Root: a note covers its full parallel tool batch, never the next silent de
     configurable: { thread_id: randomUUID(), registry: fixture('note-batch', ledger) },
   });
   assert.equal(ledger.length, 3);
-  assert.equal(result.messages.filter(m => getAgentMessageLane(m) === 'evidence').length, 1);
+  const published = result.messages.filter(m => getAgentMessageLane(m) === 'evidence');
+  assert.equal(published.length, 3);
+  assert.equal(new Set(published.map(m => m.id)).size, 3);
   const records = act.inputs.at(-1)!.filter(m => ToolMessage.isInstance(m) && m.name === query)
-    .map(m => JSON.parse(m.text).tool_records);
+    .map(m => JSON.parse(m.text).records as Array<EvidenceRecord & { period: string }>);
   assert.deepEqual(records[0], []);
-  assert.equal(records[1].length, 1);
-  const [previous] = records[1];
+  assert.equal(records[1].length, 3);
+  const [latest, ...earlier] = records[1];
+  assert.equal(latest.kind, 'delivery');
+  assert.equal(latest.period, 'current');
+  assert.equal(latest.scope.delegationId, ledger[2].delegationId);
+  assert.equal(latest.delivery.text, 'Last issued.');
+  assert.deepEqual(earlier.map(r => r.kind).sort(), ['delivery', 'progress']);
+  const previous = earlier.find(r => r.kind === 'progress');
+  assert.ok(previous);
   assert.equal(previous.period, 'previous');
   assert.equal(previous.scope.delegationId, ledger[0].delegationId);
-  const [{ message, results }] = previous.worker_progress;
+  const { message, results } = previous;
   assert.equal(message.content, batch.text);
-  assert.deepEqual(results.map((r: { tool_call_id: string }) => r.tool_call_id), batch.tool_calls!.map(c => c.id));
+  assert.deepEqual(results.map(r => r.tool_call_id), batch.tool_calls!.map(c => c.id));
   assert.deepEqual(JSON.stringify(results).match(/WH-[A-F0-9]{8}/g)?.sort(), ledger.slice(0, 2).map(e => e.code).sort());
 });
 

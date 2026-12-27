@@ -62,7 +62,7 @@ async function run(task: Scenario) {
     ...execution, status: result.status, delivery: result.delivery?.text,
   }));
   const published = (history.messages as BaseMessage[]).filter(m => getAgentMessageLane(m) === 'evidence')
-    .map(m => JSON.parse(m.text));
+    .map(m => ({ message_id: m.id, ...JSON.parse(m.text) }));
   return { published, executions, finalText: state?.messages.at(-1)?.text ?? '',
     interrupted: !state, outcome: outcome?.() };
 }

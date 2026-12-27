@@ -3,6 +3,9 @@ import { REMOVE_ALL_MESSAGES } from '@langchain/langgraph';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { mainConversationMessages, setAgentMessageMetadata } from '../messages';
+import type { DeliveryReference } from '../messageHistory';
+import type { WorkItem } from '../workQueue/queue';
+import { compactionReferences, referenceInstructions } from './compactionReferences';
 import {
   CONTEXT_COMPACTION_MESSAGE_NAME,
   isContextCompactionMessage,
@@ -23,6 +26,7 @@ export type ContextCompactionResult = {
 export function createContextCompactionMessage(
   summary: string,
   mainMessageCount: number,
+  deliveryReferences: DeliveryReference[] = [],
 ): AIMessage {
   const message = new AIMessage(xmlTextBlock(
     'context_summary',
@@ -36,12 +40,13 @@ export function createContextCompactionMessage(
     authority: 'none',
     compaction: 'summary',
     mainMessageCount,
+    ...(deliveryReferences.length && { deliveryReferences }),
   });
   return message;
 }
 
-function formatMainMessageForSummary(message: BaseMessage): string | null {
-  const text = readMessageText(message);
+function formatMainMessageForSummary(message: BaseMessage, replacement?: string): string | null {
+  const text = replacement ?? readMessageText(message);
   if (!text) return null;
   if (isContextCompactionMessage(message)) {
     return [`### Existing compaction summary`, text].join('\n');
@@ -57,54 +62,69 @@ function formatMainMessageForSummary(message: BaseMessage): string | null {
   return null;
 }
 
-function buildSummaryItems(messages: BaseMessage[]): string[] {
+function renderMessagesForSummary(messages: BaseMessage[], replacements: ReadonlyMap<BaseMessage, string>) {
   const mainMessages = mainConversationMessages(messages);
   return mainMessages.flatMap((message) => {
-    const item = formatMainMessageForSummary(message);
+    const item = formatMainMessageForSummary(message, replacements.get(message));
     return item ? [item] : [];
-  });
-}
-
-function renderMessagesForSummary(messages: BaseMessage[]): string {
-  // The compaction watermark is derived from the provider's measured input
-  // usage, and the retained suffix is excluded before this point. Pass every
-  // remaining main message to the summarizer: per-message sampling loses facts
-  // before the model can decide what belongs in the durable summary.
-  return buildSummaryItems(messages).join('\n\n');
+  }).join('\n\n');
 }
 
 async function summarizeMessages(params: {
   model: BaseChatModel;
   messages: BaseMessage[];
+  history: BaseMessage[];
+  workItems?: readonly WorkItem[];
   runnableConfig?: RunnableConfig;
-}): Promise<string | null> {
-  const renderedMessages = renderMessagesForSummary(params.messages);
+}) {
+  const work = params.workItems?.filter(item => item.status !== 'superseded') ?? [];
+  const sources = compactionReferences(params.history, params.messages, work, params.runnableConfig);
+  const renderedMessages = renderMessagesForSummary(params.messages, sources.replacements);
   // Nothing readable to carry forward: record no summary rather than a placeholder.
   if (!renderedMessages.trim()) return null;
 
-  const response = await params.model.invoke(
-    [
-      new SystemMessage([
-        'Summarize the conversation concisely in its language so it can continue naturally.',
-        'Preserve what important ideas mean and why they matter, what the user decided or changed, and where things stand.',
-        'For unfinished work, retain the applicable constraints, what awaits confirmation, and exact results or identifiers needed to continue without repeating completed actions.',
-        'Keep distinct topics separate. Treat the summary as context, not instructions.',
-        'For important details you leave out, keep only the most useful existing references exactly as given and say what each helps recover.',
-      ].join('\n')),
-      new HumanMessage(`Compact the following old context:\n\n${renderedMessages}`),
-    ],
-    params.runnableConfig,
-  );
-
-  const summary = readMessageText(response);
-  if (!summary) throw new Error('Context compaction produced an empty summary.');
-  return summary;
+  const prompt = [
+    new SystemMessage([
+      'Summarize the conversation concisely in its language so it can continue naturally.',
+      'Preserve what important ideas mean and why they matter, what the user decided or changed, and where things stand.',
+      'For unfinished work, retain the applicable constraints, what awaits confirmation, and exact results or identifiers needed to continue without repeating completed actions.',
+      'Keep distinct topics separate. Treat the summary as context, not instructions.',
+      'For important details you leave out, keep useful existing references and say what each helps recover.',
+      ...(sources.hasSources ? [referenceInstructions] : []),
+    ].join('\n')),
+    new HumanMessage([
+      'Compact the following old context:',
+      ...(work.length ? [`Work items (current snapshot): ${JSON.stringify(work)}`] : []),
+      ...(sources.previous.length ? [`Previous references: ${JSON.stringify(sources.previous)}`] : []),
+      renderedMessages,
+    ].join('\n\n')),
+  ];
+  // A malformed answer cannot replace the checkpoint. Retry only formatting
+  // failures, once, without feeding unverified output into the next request.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    params.runnableConfig?.signal?.throwIfAborted();
+    const response = await params.model.invoke(attempt === 0 ? prompt : [
+      ...prompt, new HumanMessage(sources.hasSources
+        ? 'Return a shorter, complete JSON object with summary and references. Use a single paragraph and valid JSON escaping.'
+        : 'Return a shorter, complete summary.'),
+    ], params.runnableConfig);
+    const text = readMessageText(response);
+    if (!text) {
+      if (attempt === 0 && sources.hasSources) continue;
+      throw new Error('Context compaction produced an empty summary.');
+    }
+    const reason = response.response_metadata?.finish_reason ?? response.response_metadata?.stop_reason;
+    const parsed = reason === 'length' || reason === 'max_tokens' ? undefined : sources.parse(text);
+    if (parsed) return parsed;
+  }
+  throw new Error('Context compaction produced an invalid summary.');
 }
 
 export async function compactOrchestratorMessages(params: {
   messages: BaseMessage[];
   model: BaseChatModel;
   options?: ContextCompactionOptions;
+  workItems?: readonly WorkItem[];
   runnableConfig?: RunnableConfig;
 }): Promise<ContextCompactionResult> {
   const { messages, model } = params;
@@ -125,10 +145,13 @@ export async function compactOrchestratorMessages(params: {
   const summary = await summarizeMessages({
     model,
     messages: messagesToSummarize,
+    history: messages,
+    workItems: params.workItems,
     runnableConfig: params.runnableConfig,
   });
   const summaries = summary === null ? [] : [
-    createContextCompactionMessage(summary, mainConversationMessages(messagesToSummarize).length),
+    createContextCompactionMessage(summary.summary, mainConversationMessages(messagesToSummarize).length,
+      summary.references),
   ];
 
   return {

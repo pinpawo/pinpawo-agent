@@ -44,6 +44,8 @@ const queue = Array.from({ length: +repeats }, (_, i) => scenarios.flatMap((scen
 
 const fingerprint = createHash('sha256').update(JSON.stringify(context));
 for (const source of ['pet-root.ts', 'pet-prompts.ts', 'fixture.ts', 'query-root-tools.ts',
+  '../../../../packages/pet-agent/src/agent/messageHistory/records.ts',
+  '../../../../packages/pet-agent/src/agent/messageHistory/query.ts',
   '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts']) {
   fingerprint.update(readFileSync(new URL(source, import.meta.url)));
 }

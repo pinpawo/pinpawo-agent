@@ -1,4 +1,4 @@
-import { type BaseMessage, HumanMessage } from '@langchain/core/messages';
+import { AIMessage, type BaseMessage, HumanMessage } from '@langchain/core/messages';
 
 export type CapabilityMessageLane = `capability:${string}`;
 
@@ -19,6 +19,18 @@ export function getAgentMessageMetadata(message: BaseMessage): AgentMessageMetad
   return pinpawo && typeof pinpawo === 'object'
     ? pinpawo as AgentMessageMetadata
     : {};
+}
+
+/** Only the permission-checked Supervisor context may expose saved references.
+ * A restored AIMessage also stores its original arguments in lc_kwargs. */
+export function withoutDeliveryReferences(message: BaseMessage): BaseMessage {
+  if (!AIMessage.isInstance(message)) return message;
+  const { deliveryReferences, ...pinpawo } = getAgentMessageMetadata(message);
+  if (deliveryReferences === undefined) return message;
+  return new AIMessage({
+    id: message.id, name: message.name, content: message.content,
+    additional_kwargs: { ...message.additional_kwargs, pinpawo },
+  });
 }
 
 export function setAgentMessageMetadata(

@@ -2,7 +2,7 @@ import { HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { xmlTextBlock } from '../../../prompts/xml';
 import {
-  GOAL_LANE, getAgentMessageLane, getAgentMessageRunId,
+  GOAL_LANE, getAgentMessageLane, getAgentMessageRunId, withoutDeliveryReferences,
   observeAgentMessageSelection, toolProtocolSafeMessages,
   type AgentMessageSelection, type AgentMessageSelectionDiagnostics,
 } from '../../messages';
@@ -13,8 +13,8 @@ type RoleExclusion = 'supervisor_control_not_replayed';
 
 // Never rewrite the checkpoint. Both models see Entry's interpretation as
 // read-only context at its original position, separate from the user's words.
-function presentGoal(message: BaseMessage, runId: string, worker: boolean) {
-  if (getAgentMessageLane(message) !== GOAL_LANE) return message;
+function presentMessage(message: BaseMessage, runId: string, worker: boolean) {
+  if (getAgentMessageLane(message) !== GOAL_LANE) return withoutDeliveryReferences(message);
   const origin = getAgentMessageRunId(message) === runId ? 'current_run' : 'previous_run';
   const content = xmlTextBlock(worker ? 'run_user_request' : 'entry_goal', message.text,
     ` role="goal_context" source="entry" origin="${origin}" trust="read_only"`);
@@ -79,7 +79,7 @@ export function selectMessageView(
   }
   observeAgentMessageSelection(options.location, diagnostics, config);
   return {
-    messages: messages.map(message => presentGoal(message, options.runId, options.location === 'capability.input_messages')),
+    messages: messages.map(message => presentMessage(message, options.runId, options.location === 'capability.input_messages')),
     diagnostics,
   };
 }

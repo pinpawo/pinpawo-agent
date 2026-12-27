@@ -2,7 +2,8 @@ import { HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { isSubagentGuardStopMessage } from '../../../subagent/guardStop';
 import {
-  getAgentMessageMetadata, isMainConversationMessage, queryAgentMessages, setAgentMessageMetadata, type DelegationMessageScope,
+  getAgentMessageMetadata, isMainConversationMessage, queryAgentMessages, setAgentMessageMetadata,
+  withoutDeliveryReferences, type DelegationMessageScope,
 } from '../../messages';
 import type { CapabilityExecutionInput } from '../capabilityExecution/types';
 import { materializeDelegation } from '../delegation';
@@ -25,7 +26,8 @@ export function selectCapabilityMessages(
     runId: delegation.runId,
     nativeRunIds: new Set([delegation.runId]),
   }, config);
-  return { ...view, canonicalMessages: selection.messages.filter(isMainConversationMessage), briefing };
+  const canonicalMessages = selection.messages.filter(isMainConversationMessage).map(withoutDeliveryReferences);
+  return { ...view, canonicalMessages, briefing };
 }
 
 export function isWorkerHistoryNote(message: BaseMessage) {

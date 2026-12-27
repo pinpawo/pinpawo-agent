@@ -4,7 +4,7 @@
 
 ## 入口与当前工作
 
-每轮结束时，Root 保存 Supervisor 最后一次提交的清单，供本轮回执、附件和进度展示使用。下一轮收到新输入时，[prepare](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/prepare.ts) 在压缩和 Entry 读取快照前逐项清理。只保留 `pending` 及其原 ID，包括阶段性交付、等待确认和已交付但尚未登记完成的工单。没有待办时，清空清单、所属轮次和 ID 前缀。历史交付仍可通过主消息或压缩摘要复用。Worker 回程和审批恢复不经过这一步。
+每轮结束时，Root 保存 Supervisor 最后一次提交的清单，供本轮回执、附件和进度展示使用。下一轮收到新输入时，[prepare](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/prepare.ts) 在压缩和 Entry 读取快照前逐项清理。只保留 `pending` 及其原 ID，包括阶段性交付、等待确认和已交付但尚未登记完成的工单。没有待办时，清空清单、所属轮次和 ID 前缀。历史交付可以从主消息、压缩摘要或按需查询的交付记录中复用。Worker 回程和审批恢复不经过这一步。
 
 [Entry Answer](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts)根据主对话、最新用户输入和当前清单决定直接回答、询问，或把工作交给 Supervisor。清单投影省去被移除的项目和内部 ID。
 
@@ -28,7 +28,7 @@
 | `list_work` | 按创建顺序返回可见项 |
 | `update_plan` | 在一次原子变更内增、改、删待办或勾选完成，可同时处理多项 |
 | `delegate_capability` | 指定待办的确切 ID，可附带执行说明。由 Root 按原调用执行并返回实际结果 |
-| [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts) | 交付后按需查看 Worker 阶段性记录及同批工具调用与返回。只读，不产生新的执行，也不查询外部实时状态 |
+| [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts) | 按需查找历史交付、Worker 阶段性记录及同批工具调用与返回。只读，不产生新的执行，也不查询外部实时状态 |
 
 没有默认的派工对象。交付可以同时满足多个待办，用户也可以自行完成其中一项。Supervisor 根据完整上下文判断，能直接回答、补做、修订清单或询问用户。勾选完成只登记进度，无需引用某条回执。工具返回本身也不改变工作项的完成状态。
 
@@ -98,20 +98,35 @@ Worker 接近预算临界点时，用仍然完整的执行上下文交付。Supe
 | --- | --- |
 | 用户消息、主会话回复 | 原主会话 |
 | Entry 路由调用、确认和错误回执 | `entry_routing` lane，Entry 只看本轮纠错，Supervisor 和 Worker 不读取 |
-| Entry 明确交接的目标 | `goal` lane，Entry 不读取，Supervisor 取最近一条，Worker 读取全部保留目标 |
+| Entry 明确交接的目标 | `goal` lane，Entry 不读取，Supervisor 只取本轮目标，Worker 读取全部保留目标 |
 | delegation 调用与结果 | 主会话执行记录，来源 Capability 用 metadata 表示 |
 | Worker 私有工具调用和回执 | 完整历史保存在工单的 Worker 子图 |
-| Worker 随交付发布的阶段性记录 | Root 的 `evidence` lane。Supervisor 按需查询，其他角色的默认视图不读取 |
+| 独立发布的阶段性记录和交付副本 | Root 的 `evidence` lane。Supervisor 按需查询，其他角色的默认视图不读取 |
 | Worker 私有摘要、内部推理和附件正文 | 执行记录查询不返回这些内容 |
 | Supervisor 内部控制、确认及查询消息 | Supervisor 工作上下文，不因迁入 Root 就变成主会话消息 |
 
-[交付时的投影](../../../packages/pet-agent/src/agent/orchestrator/messageViews/workerProgress.ts)只处理本次委派。有正文的 AIMessage 如果同时发起工具调用，就把这段话、该批调用和配齐的 ToolMessage 文本结果放在一起，保留工具返回的错误状态。阶段性发言可能是判断或下一步打算，不能单独证明操作成功。无正文的调用不发布，也不补录末次调用。没有交付或没有符合条件的记录就不写入。
+### 消息历史模块
 
-[查询工具](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)通过 `queryAgentMessages` 选择已经发布的记录，按委派分组。只有同一会话、工作目录和授权配置下，仍在当前清单、目标和能力匹配且能力仍可用的工单可查。本轮同工单最近一次执行对应的记录标为 `current`，其他记录标为 `previous`。Supervisor 自己决定是否查询、直接答复或续派。空结果无法证明某个操作从未发生。
+[消息历史模块](../../../packages/pet-agent/src/agent/messageHistory/index.ts)负责从委派中提取可发布的记录、写入独立消息、判断可见范围以及按条件分页。[Supervisor 工具](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)只把本轮可见范围和查询参数交给模块。存储仍是 Root 的消息列表，底层通过 `queryAgentMessages(...).evidence(...)` 选取记录。主会话压缩不改写该 lane，默认模型输入不包含其中的正文。
+
+[发布](../../../packages/pet-agent/src/agent/messageHistory/records.ts)保留主线原生 `delegate_capability` 工具回执，同时在 `evidence` lane 写入两种带唯一 ID 的合成消息。
+
+- 每条 Note 对应一条 `progress` 消息。[同批提取](../../../packages/pet-agent/src/agent/messageHistory/workerProgress.ts)保留有正文的 AIMessage、当批工具调用与配齐的文本结果，包括错误状态。无正文的调用不补录。Note 可能只是下一步打算，实际结果要看回执。
+- 每份 Delivery 对应一条 `delivery` 消息，沿用交付 ID，保留当时的任务、交付正文及产出物引用。即使没有 Note 也可以发布。未交付时不发布两类记录。若审批恢复导致本次委派的消息归属混杂，不发布交付副本，Note 仍逐批核对。
+
+[查询](../../../packages/pet-agent/src/agent/messageHistory/query.ts)要求会话、工作目录和授权版本一致，且能力仍在本轮允许范围内。Delivery 可以在原工单完成、移除或离开清单后查询。Note 额外要求工单仍在清单中、未被移除、能力和目标仍匹配。每次查询都重新核对清单，查询本身不会恢复工单、签发附件或登记完成。
+
+可以按 `kind`、`capability`、`work_item_id`、`run_id`、`delegation_id` 和 `message_id` 组合过滤。委派从新到旧，同次委派内按发布顺序。每页默认 8 条、最多 32 条，后续页沿用过滤条件并传入上一页的 `next_offset` 作为 `offset`。本轮同工单最近一次执行对应的记录标为 `current`，其他记录标为 `previous`。空结果无法证明某个操作从未发生。
+
+每次查询返回的 Delivery 正文合计最多 16,384 个 Unicode 码点。下一条超出余额时，`next_offset` 指向该条记录。长交付可用 `message_id` 定位。简略模式保留首尾，`detail: "full"` 在正文超过 16,384 个 Unicode 码点时先返回第一段。按 `text_offset` 从指定位置读取，每次最多 4,096 个码点。需要某项事实时，可以在该条交付中用 `text_search` 查找区分大小写的原文片段。继续阅读时去掉关键词，将返回的 `next_text_offset` 传为 `text_offset`。正文位置与多条记录的分页位置各自独立。
+
+例如在[等待用户说“继续”的场景](../../../tests/agent-evals/src/evidence-lane/recovery.ts)中，北仓工单已经退出清单。只要用户的汇总要求仍可见，Supervisor 可以用 `{"kind":"delivery","capability":"north"}` 找回旧编号。历史交付只记录当时的工作结果，无法代替用户关于何时继续、最终应汇总哪些结果的约定。是否查询、续派或答复仍由 Supervisor 决定。
 
 Supervisor [组装模型请求](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages.ts)时会估算包括系统提示、工具定义和查询结果的输入量。估算超过模型窗口扣除生成预留后的容量时，先把较早的查询正文替换为带原调用 ID 的超限提示。交付和 Worker 原始记录不变。是否改用简略查询、按委派查询或直接答复仍由模型决定。
 
 Supervisor 工作历史只保留查询的简短回执。已发布的记录随 Root 状态持久化，可以跨委派、压缩和重启查询。工具参数和返回正文仍可能包含敏感信息，Root 状态及调试 trace 需要按私有数据处理。
+
+### 角色视图
 
 [查询器](../../../packages/pet-agent/src/agent/messages/query.ts)管理消息归属和时序。
 [角色视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)统一选择 Root 历史。[Entry](../../../packages/pet-agent/src/agent/orchestrator/messageViews/entryAnswer.ts) 选择 `.main().entryRouting(runId)`，将历史派发与结果呈现为[只读执行数据](../../../packages/pet-agent/src/agent/orchestrator/messageViews/executionHistory.ts)，保留本轮原生纠错反馈。
@@ -132,9 +147,22 @@ Worker 与 Entry 共用历史派发的结果视图，旧 run 的完整调用对�
 Worker 的系统提示省去当前委派 ID、历史交付目录及查找说明。当前身份保留在 briefing 元数据和执行上下文中，历史交付随回执展示。
 四个视图共用[选择诊断](../../../packages/pet-agent/src/agent/orchestrator/messageViews/selection.ts)，每次选择记录工具协议过滤后可见的 Root 历史 ID、排除原因和转为数据的调用与结果 ID。临时上下文、工具循环新增消息及 Worker 私有历史不计入这个范围。字段见[上下文注入图](../../reference/runtime/context-injection-map.md#history-selected-for-each-role)。
 
-[主会话压缩](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts)保留最近的上下文，另为本轮最新委派回程及回复可能需要的附件保留完整调用对。附件按工作项取本轮最后一次实际执行。[回复附件](../../../packages/pet-agent/src/agent/orchestrator/replyDeliverables.ts)只从本轮符合条件的交付中选取。
-历史委派随普通主会话消息进入摘要，即使该项仍处于 `pending`。[摘要提示](../../../packages/pet-agent/src/agent/orchestrator/contextCompaction.ts)要求保留未完成工作适用的约束、等待确认的事项和续办所需的结果及编号。摘要仍可能遗漏事实。原始回执退出上下文不改变清单进度。跨轮登记完成不会重发旧附件。
-一轮旧派发有任一记录退出主线时，整轮历史控制示例随之退出。私有 lane 不进入摘要。当前保留规则会留下目标消息，长会话中的目标数量可能持续增长，增加 Worker 的输入开销。
+### 主会话压缩与交付引用
+
+[保留规则](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts)留下最近的上下文，另为本轮最新委派回程及回复可能需要的附件保留完整调用对。附件按工作项取本轮最后一次实际执行。[回复附件](../../../packages/pet-agent/src/agent/orchestrator/replyDeliverables.ts)只从本轮符合条件的交付中选取。历史委派可以进入摘要，即使工单仍处于 `pending`。历史派发有任一记录退出主线时，整轮历史控制示例随之退出。目标消息另行保留，长会话中可能增加 Worker 的输入开销。
+
+[自动压缩](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/prepare.ts)和 [Host 手动压缩](../../../services/host/src/agent/agentGraphService.ts)都使用同一份快照中的工作清单和消息。[主会话摘要](../../../packages/pet-agent/src/agent/orchestrator/contextCompaction.ts)是一条合成消息，包含两部分。
+
+- **文本**记录用户决定、已完成的工作、等待条件和最终交付范围。Entry、Supervisor 和 Worker 按各自的主会话视图读取。
+- **交付引用**保存在 `deliveryReferences` 元数据中。摘要模型根据可见工单，从上次选中的引用和本次退出主线的交付中重新选择。可引用 Delivery 或其文件，并说明用途和可选的关联工单。原工单退出清单后，其交付仍可关联另一个待办。例如北仓已完成，东仓待办仍需北仓编号以便汇总。
+
+[引用选择](../../../packages/pet-agent/src/agent/orchestrator/compactionReferences.ts)使用本次请求内的短标签。提示词鼓励模型按重要性排列引用、简述用途，保留继续工作和交付所需的来源，也可以不选任何引用。运行时从合法候选还原精确的消息 ID 和文件 URI，忽略未知来源、无效工单和重复标签。引用条数、总长度和用途说明长度均无固定上限。多次压缩只滚动保留一份摘要，每次由模型重新选择引用。
+
+可回查的交付正文只给首尾预览，每条最多 1,024，单次合计最多 16,384 个 UTF-16 代码单元。没有可回查副本的主回执仍按原文交给摘要模型。返回空内容、输出截断或摘要 JSON 无法解析时，带候选引用的压缩最多重试一次。若再次失败，原历史保持不变。
+
+[Supervisor 上下文](../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent.ts)每次展示引用前重新检查会话、工作目录、授权版本和允许的能力。引用中的 `related_work_item_id` 表示可能使用这份交付的工单，查询时用 `message_id` 定位原交付。Entry、Worker、Toolkit 和 SDK 的消息视图都移除引用元数据，检查点重载时同样处理。引用本身不改变清单，不重发历史附件。查询正文只在当次决策中可见，Worker 返回后 Supervisor 可按同一引用再次读取。
+
+预览和分页限制单次读取的正文量。引用过多仍会占用模型的上下文窗口。原始交付保存在 `evidence` lane，检查点体积会随交付增长。摘要模型仍可能遗漏约定。参见[连续压缩与长交付验证](../../../tests/agent-evals/src/evidence-lane/README.md#主会话压缩后的交付回查)。
 
 每组调用与结果一起选入模型上下文。失败遗留的半组消息沿用
 [工具协议安全过滤](../../../packages/pet-agent/src/agent/messages/protocol.ts)处理输入，

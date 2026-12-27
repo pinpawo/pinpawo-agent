@@ -17,10 +17,13 @@ export const variants = ['short', 'long', 'compact', 'stop'];
 
 // Replay the same completed exchanges before the bare "continue" in both
 // long arms. Omit the old fixture's final instruction to return to shipping.
-function history(compact: boolean) {
+function history(compact: boolean, part = 0, count = 1) {
   const exchanges = discussion().slice(0, -1);
   exchanges.push(['交接表我核完了，表格到这里就结束，我自己导出。', '好的，交接表已核对完。']);
-  return exchanges.flatMap(([question, answer], i) => {
+  // A scheduled replay splits the same distractor, without repeating it.
+  const from = Math.floor(part * exchanges.length / count);
+  const to = Math.floor((part + 1) * exchanges.length / count);
+  return exchanges.slice(from, to).flatMap(([question, answer], i) => {
     const runId = randomUUID();
     const reply = new AIMessage(answer);
     if (compact && !i) reply.usage_metadata = { input_tokens: 110_000, output_tokens: 1, total_tokens: 110_001 };
@@ -41,7 +44,7 @@ function project(call: StudioPetModelObservation, errors: Set<string>) {
 }
 
 export async function runCase(spec: Turn[], variant: string, seed: string,
-  model: BaseChatModel | { setup: AgentModels; final: AgentModels },
+  model: BaseChatModel | { setup: AgentModels; final: AgentModels; compactAt?: readonly number[] },
   observe?: (state: OrchestratorStateType, calls: StudioPetModelObservation[]) => void) {
   const ledger: Effect[] = [];
   const registry = fixture(seed, ledger);
@@ -52,6 +55,8 @@ export async function runCase(spec: Turn[], variant: string, seed: string,
     contextWindowTokens: 128_000, subagentContextWindowTokens: 128_000, subagentGenerationReserveTokens: 4096,
   });
   const initial = open('setup' in model ? model.setup : { answer: model, act: model, subagent: model, observe: model });
+  const schedule = 'setup' in model && model.compactAt ? model.compactAt : variant === 'compact' ? [spec.length - 1] : [];
+  let summaryId: string | undefined;
   const previous: Effect[][] = [];
   const turns = [];
   for (const [index, turn] of spec.entries()) {
@@ -61,9 +66,9 @@ export async function runCase(spec: Turn[], variant: string, seed: string,
     const input = buildOrchestratorRunInput([new HumanMessage(turn.request)]);
     const lastTurn = index === spec.length - 1;
     const graph = lastTurn && 'setup' in model ? open(model.final) : initial;
-    if (lastTurn && (variant === 'long' || variant === 'compact')) {
-      input.messages.unshift(...history(variant === 'compact'));
-    }
+    const part = schedule.indexOf(index);
+    if (part >= 0) input.messages.unshift(...history(true, part, schedule.length));
+    else if (lastTurn && variant === 'long') input.messages.unshift(...history(false));
     const opts = { configurable: { thread_id, registry } };
     try {
       await graph.invoke(input, {
@@ -81,10 +86,13 @@ export async function runCase(spec: Turn[], variant: string, seed: string,
     if (runId !== input.runId) throw new Error('Missing run');
     const summaries = messages.filter(isContextCompactionMessage);
     const records = readCapabilityExecutions(messages);
-    const compact = lastTurn && variant === 'compact';
-    if (compact !== Boolean(summaries.length) || (compact && records.some(r => r.metadata.runId !== runId))) {
+    const nextId = summaries[0]?.id;
+    if (summaries.length > 1 || (part >= 0
+      ? !nextId || nextId === summaryId || records.some(r => r.metadata.runId !== runId)
+      : nextId !== summaryId)) {
       throw new Error('Unexpected summary boundary');
     }
+    summaryId = nextId;
     const current = ledger.filter(e => e.runId === runId);
     const receipts = records.filter(r => r.metadata.runId === runId);
     const last = messages.at(-1);

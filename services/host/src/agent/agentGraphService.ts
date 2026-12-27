@@ -4,6 +4,7 @@ import type { TokenUsageSnapshot } from '@pinpawo/pet-agent';
 import {
   buildOrchestratorRunInput,
   buildReviewCommand,
+  compactOrchestratorMessages,
   createOrchestratorGraph,
   buildAgentRunnableConfig,
   readPendingInterrupt,
@@ -184,6 +185,29 @@ export class HostGraphService {
       pendingInterrupt: readPendingInterrupt(snapshot),
       currentPlan: projectCurrentPlan(values),
     };
+  }
+
+  async compactThread(setup: AgentChannelSetup): Promise<boolean> {
+    const snapshot = await this.getRawState(setup);
+    if (readPendingInterrupt(snapshot)) {
+      throw new Error('cannot compact context while human review is pending');
+    }
+    // Use the queue from the same snapshot as the receipts. The Session plan
+    // omits superseded items and projects in-flight work as active.
+    const state: Partial<OrchestratorStateType> = snapshot.values;
+    const { input, registry, graphConfig: { models } } = setup;
+    const runnableConfig = {
+      context: { workdir: input.context?.workdir },
+      configurable: { registry, thread_id: input.threadId, allowedCapabilityNames: input.allowedCapabilityNames },
+    };
+    const result = await compactOrchestratorMessages({
+      messages: readSnapshotMessages(snapshot),
+      workItems: state.runSupervisorState?.plan,
+      model: models.observe ?? models.act,
+      runnableConfig,
+    });
+    if (result.compacted) await this.updateState(setup, { messages: result.messages });
+    return result.compacted;
   }
 
   async updateState(

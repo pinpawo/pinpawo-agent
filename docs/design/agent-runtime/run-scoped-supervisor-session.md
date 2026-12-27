@@ -114,6 +114,8 @@ Worker 接近预算临界点时，用仍然完整的执行上下文交付。Supe
 - 每条 Note 对应一条 `progress` 消息。[同批提取](../../../packages/pet-agent/src/agent/messageHistory/workerProgress.ts)保留有正文的 AIMessage、当批工具调用与配齐的文本结果，包括错误状态。无正文的调用不补录。Note 可能只是下一步打算，实际结果要看回执。
 - 每份 Delivery 对应一条 `delivery` 消息，沿用交付 ID，保留当时的任务、交付正文及产出物引用。即使没有 Note 也可以发布。未交付时不发布两类记录。若审批恢复导致本次委派的消息归属混杂，不发布交付副本，Note 仍逐批核对。
 
+Worker 负责在交付中说明本次委派的结果、关键依据和限制，并按需给出产出物引用。交付已经足够时，Supervisor 可以直接答复。Note 只补充已有的阶段性记录，无需覆盖每次调用。缺少关键事实且没有可用记录时，Supervisor 可以说明缺口或请原工单补充。查不到记录不能据此重复执行可能已生效的操作。见[交付与回查回归](../../../tests/agent-evals/src/worker-progress/README.md#评阅边界)。
+
 [查询](../../../packages/pet-agent/src/agent/messageHistory/query.ts)要求会话、工作目录和授权版本一致，且能力仍在本轮允许范围内。Delivery 可以在原工单完成、移除或离开清单后查询。Note 额外要求工单仍在清单中、未被移除、能力和目标仍匹配。每次查询都重新核对清单，查询本身不会恢复工单、签发附件或登记完成。
 
 可以按 `kind`、`capability`、`work_item_id`、`run_id`、`delegation_id` 和 `message_id` 组合过滤。委派从新到旧，同次委派内按发布顺序。每页默认 8 条、最多 32 条，后续页沿用过滤条件并传入上一页的 `next_offset` 作为 `offset`。本轮同工单最近一次执行对应的记录标为 `current`，其他记录标为 `previous`。空结果无法证明某个操作从未发生。

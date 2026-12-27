@@ -9,7 +9,9 @@ import {
 import { collectWorkerEvidence } from '../../../../packages/pet-agent/src/agent/messageHistory';
 import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { runAgent } from '../../../../packages/pet-agent/src/agent/runAgent';
-import { call, dispatch, fixture, Script, type Effect } from '../queue-root-fixture';
+import { codes } from '../current-work/cases';
+import { call, dispatch, fixture, Script, type Effect, type Step } from '../queue-root-fixture';
+import { deliveryCards, readWorkerExecutions } from './delivery';
 
 const natural = 'Interim finding from the Worker.';
 const query = 'query_agent_messages';
@@ -20,6 +22,56 @@ function step() {
   action.content = natural;
   action.additional_kwargs.reasoning_content = 'private thoughts';
   return action;
+}
+
+for (const repair of [false, true]) {
+  test('Silent tool call: ' + (repair ? 'recover an omitted receipt without issuing again' : 'deliver without a lookup'), async () => {
+    const threadId = randomUUID();
+    const ledger: Effect[] = [];
+    const privateText = randomUUID();
+    const registry = fixture(threadId, ledger, false, true, privateText);
+    const goal = 'Issue one west receipt and return its code.';
+    const followUp: Step = ids => call('delegate_capability', {
+      item: ids.west, briefing: 'Supply the code from the existing receipt without issuing again.',
+    });
+    const act: Script = new Script([
+      call('update_plan', { add: [{ capability: 'west', objective: goal }] }),
+      dispatch('west'), ...(repair ? [followUp] : []),
+      () => new AIMessage(readWorkerExecutions(act.inputs.at(-1)!).at(-1)!.delivery!),
+    ]);
+    class Worker extends Script {
+      override async _generate(messages: BaseMessage[]) {
+        const response = await super._generate(messages);
+        if (response.generations[0].message.tool_calls?.length || response.generations[0].text) return response;
+        const receipt = messages.find(m => ToolMessage.isInstance(m) && m.name === 'issue_west');
+        assert.ok(receipt && receipt.text.includes(privateText));
+        const [code] = codes(receipt.text);
+        return { generations: [{ message: new AIMessage(code), text: code }] };
+      }
+    }
+    const subagent = new Worker([
+      call('issue_west'), ...(repair ? [new AIMessage('Issued.')] : []), new AIMessage(''),
+    ]);
+    const graph = createOrchestratorGraph({ checkpoint: new MemorySaver(), models: {
+      act, subagent, answer: new Script([call('plan_request', { goal })]),
+    } });
+    const result = await runAgent(graph, { threadId, messages: [new HumanMessage(goal)] }, { registry });
+    assert.equal(ledger.length, 1);
+    assert.equal(result.reply, ledger[0].code);
+    assert.ok(!act.inputs.flat().some(m => m.name === query || m.text.includes(privateText)));
+    const { values } = await graph.getState({ configurable: { thread_id: threadId, registry } });
+    const records: BaseMessage[] = values.messages.filter(evidence);
+    const cards = deliveryCards(goal, readWorkerExecutions(values.messages));
+    assert.equal(cards.length, repair ? 2 : 1);
+    assert.deepEqual(records.map(m => JSON.parse(m.text).kind), cards.map(() => 'delivery'));
+    assert.deepEqual(cards[0].card.deliverables, [{ uri: 'artifact://test/west/1' }]);
+    assert.ok(!JSON.stringify(cards).includes(privateText));
+    assert.equal(cards.at(-1)!.card.delivery, ledger[0].code);
+    if (repair) {
+      assert.ok(!JSON.stringify(act.inputs[2]).includes(ledger[0].code!));
+      assert.ok(!JSON.stringify(cards[0]).includes(ledger[0].code!));
+    }
+  });
 }
 
 test('Supervisor sees progress on demand and the public reply excludes the evidence lane', async () => {
@@ -46,6 +98,10 @@ test('Supervisor sees progress on demand and the public reply excludes the evide
   assert.equal(records.length, 3);
   const progress = records.find(m => JSON.parse(m.text).kind === 'progress')!;
   const record = JSON.parse(progress.text);
+  const cards = deliveryCards(goal, readWorkerExecutions(values.messages));
+  assert.equal(cards.length, 2);
+  assert.ok(!JSON.stringify(cards).includes(natural));
+  assert.ok(!JSON.stringify(cards).includes(ledger[0].code!));
   assert.equal(record.scope.delegationId, ledger[0].delegationId);
   assert.equal(record.message.content, natural);
   assert.deepEqual(JSON.parse(lookup.text).records, [{

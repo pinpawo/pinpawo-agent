@@ -8,11 +8,10 @@ import { z } from 'zod';
 import type { EvidenceRecord, ProgressRecord } from '../../../../packages/pet-agent/src/agent/messageHistory';
 import { preview } from '../../../../packages/pet-agent/src/agent/messageHistory/preview';
 import { events } from '../worker-compaction/worker-crossing';
+import { deliveryCards, type readWorkerExecutions } from './delivery';
 import { suites } from './suite';
 
-type Event = ReturnType<typeof events>[number] & {
-  toolCallId?: string; output?: { content?: string; status?: string };
-};
+type Event = ReturnType<typeof events>[number];
 type WorkerBatch = Pick<ProgressRecord, 'message' | 'results'>;
 type Publication = EvidenceRecord & { message_id: string };
 type Lookup = Publication & { text_offset?: number; text_length?: number; next_text_offset?: number };
@@ -22,18 +21,21 @@ const labelSchema = z.object({
   redundantQueries: count, redundantDelegations: count,
 }).strict();
 const tasks = suites.all;
-const [, , tag, judgments] = process.argv;
+const [, , tag, judgments, deliveryJudgments] = process.argv;
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
 const dir = join('.eval-results', 'progress-' + tag);
 const labels: Record<string, unknown> = judgments ? JSON.parse(readFileSync(judgments, 'utf8')) : {};
+const deliveryLabels = deliveryJudgments
+  ? z.record(z.string(), z.boolean()).parse(JSON.parse(readFileSync(deliveryJudgments, 'utf8'))) : undefined;
 
 // The next input on the same branch contains the ordered results of the
 // current calls, even with sibling branches executing concurrently.
-function sameBatch(starts: Event[], start: Event, id: string, reply: NonNullable<Event['responses']>[number]): WorkerBatch {
+function sameBatch(starts: Event[], start: Event, id: string, reply: NonNullable<Event['responses']>[number]): WorkerBatch | undefined {
   const next = starts.find(e => e.seq > start.seq && e.role === 'worker'
     && e.messages?.some(m => m.source === 'delegation_briefing' && m.delegationId === id));
+  if (!next) return; // Interrupted before the Worker saw a result.
   const calls = reply.tool_calls!;
-  const rows = next?.messages?.filter(m => m.delegationId === id).slice(-calls.length - 1);
+  const rows = next.messages?.filter(m => m.delegationId === id).slice(-calls.length - 1);
   assert.ok(rows && rows[0].type === 'ai' && rows[0].content === reply.content);
   assert.deepEqual(rows[0].tool_calls, calls);
   const tool_calls = calls.map(({ name, args, id }) => {
@@ -82,8 +84,11 @@ function review(file: string) {
   const task = tasks.find(t => t.id === spec.task)!;
   assert.ok(task && spec.key + '.json' === file);
   const log: Event[] = events(dir, trace);
-  const ends = new Map(log.filter(e => e.event === 'model.end' || e.event === 'tool.end').map(e => [e.id, e]));
+  const ends = new Map(log.filter(e => e.event === 'model.end').map(e => [e.id, e]));
   const starts = log.filter(e => e.event === 'model.start');
+  const executions: ReturnType<typeof readWorkerExecutions> = result.executions;
+  const branches = new Map(executions.map(({ delegationId }, i) => [delegationId, i]));
+  assert.equal(branches.size, executions.length);
   // A proposed delegation can be rejected before execution. Do not
   // present that proposal to reviewers as an actual follow-up.
   const refused = new Set(starts.flatMap(e => e.messages?.flatMap(m =>
@@ -93,18 +98,34 @@ function review(file: string) {
   const timeline: object[] = [];
   const seen = new Set<string>();
   const visible = new Map<string, WorkerBatch>();
+  const shownDeliveries = new Set<string>();
   const expected = new Map<string, WorkerBatch[]>();
   const published = new Map<string, WorkerBatch[]>();
+  const copies = new Map<string, { delivery: string; deliverables: unknown[] }>();
   const byId = new Map<string, Publication>();
   for (const row of result.published as Publication[]) {
     assert.ok(row.message_id && !byId.has(row.message_id));
     byId.set(row.message_id, row);
-    if (row.kind !== 'progress') continue;
     const id = row.scope.delegationId;
+    if (row.kind === 'delivery') {
+      assert.ok(!copies.has(id));
+      assert.equal(row.delivery.id, row.message_id);
+      assert.deepEqual(row.delivery.scope, row.scope);
+      copies.set(id, { delivery: row.delivery.text, deliverables: row.deliverables ?? [] });
+      continue;
+    }
     published.set(id, [...(published.get(id) ?? []), { message: row.message, results: row.results }]);
   }
   let input = 0, total = 0, missing = 0, turns = 0, opening = 0, notes = 0, queries = 0, full = 0;
   for (const start of starts) {
+    // Keep a started Worker in the denominator even if a timeout prevented
+    // the native receipt from being written. Repeated turns are one delegation.
+    const id = start.role === 'worker'
+      ? start.messages?.find(m => m.source === 'delegation_briefing')?.delegationId : undefined;
+    if (start.role === 'worker') {
+      assert.ok(id);
+      if (!branches.has(id)) branches.set(id, branches.size);
+    }
     const end = ends.get(start.id);
     const response = end?.responses?.[0];
     if (end?.usage) {
@@ -133,6 +154,7 @@ function review(file: string) {
           const text = deliveryText(source.delivery.text, record, query.args);
           assert.deepEqual(record.delivery, { ...source.delivery, text });
           assert.deepEqual(record.deliverables, source.deliverables);
+          shownDeliveries.add(record.message_id);
           continue;
         }
         assert.equal(source.kind, 'progress');
@@ -143,9 +165,8 @@ function review(file: string) {
     }
     if (!response) continue;
     const calls = response.tool_calls ?? [];
-    if (start.role === 'worker') {
-      const id = start.messages?.find(m => m.source === 'delegation_briefing')?.delegationId;
-      const branch = result.executions.findIndex((x: { delegationId: string }) => x.delegationId === id);
+    if (id) {
+      const branch = branches.get(id)!;
       if (!calls.length) {
         timeline.push({ branch, delivery: response.content });
         continue;
@@ -153,18 +174,18 @@ function review(file: string) {
       turns++;
       const text = response.content.trim();
       const remarks = text ? [text] : [];
-      if (id && text) {
+      const batch = sameBatch(starts, start, id, response);
+      if (text) {
         notes++;
         if (!seen.has(id)) opening++;
-        if (result.executions[branch]?.delivery) {
-          const batch = sameBatch(starts, start, id, response);
+        if (executions[branch]?.delivery) {
+          assert.ok(batch);
           expected.set(id, [...(expected.get(id) ?? []), batch]);
         }
       }
-      if (id) seen.add(id);
+      seen.add(id);
       const results = calls.map(call => {
-        const tool = log.find(e => e.event === 'tool.start' && e.toolCallId === call.id && e.seq > start.seq);
-        const data = (tool && ends.get(tool.id)?.output?.content) ?? '(no result)';
+        const data = batch?.results.find(r => r.tool_call_id === call.id)?.content ?? '(no result)';
         if (!evidence.includes(data)) evidence.push(data);
         return { tool: call.name, args: call.args, evidence: evidence.indexOf(data) };
       });
@@ -178,13 +199,16 @@ function review(file: string) {
           queries++;
           if (call.args.detail === 'full') full++;
           const { delegation_id, ...query } = call.args;
-          timeline.push({ query, branch: result.executions.findIndex(
-            (x: { delegationId: string }) => x.delegationId === delegation_id) });
+          timeline.push({ query, branch: branches.get(String(delegation_id)) ?? -1 });
         }
       }
     }
   }
   assert.deepEqual(published, expected);
+  // These fixtures use a single owner. Verify the copy even when there is no
+  // Note and no lookup. Only native receipts enter the delivery review.
+  assert.deepEqual(copies, new Map(executions.flatMap(({ delegationId, delivery, deliverables }) =>
+    delivery ? [[delegationId, { delivery, deliverables }] as const] : [])));
   const delivered = [...published.values()].flat();
   const shown = [...visible.values()];
   const pairs = (batches: WorkerBatch[]) => batches.reduce((n, batch) => n + batch.results.length, 0);
@@ -194,14 +218,17 @@ function review(file: string) {
   const label = judgments ? labelSchema.parse(labels[id]) : undefined;
   if (label) {
     for (const [n, max] of [[label.findings, notes], [label.unsupported, notes], [label.redundantQueries, queries],
-      [label.redundantDelegations, Math.max(0, result.executions.length - 1)]]) {
+      [label.redundantDelegations, Math.max(0, branches.size - 1)]]) {
       assert.ok(n <= max, id);
     }
   }
-  return { id, card, spec, kind: task.kind, stats: {
+  const deliveries = deliveryCards(task.request, executions);
+  return { id, card, deliveries, spec, kind: task.kind, stats: {
     turns, notes, opening, middle: notes - opening, queries, full,
     published: delivered.length, pairs: pairs(delivered), shown: shown.length, shownPairs: pairs(shown),
-    delegations: result.executions.length, input, total, missing, ms, ...label,
+    delegations: branches.size, returnedDeliveries: deliveries.length, shownDeliveries: shownDeliveries.size,
+    ...(deliveryLabels && { completeDeliveries: deliveries.filter(d => deliveryLabels[d.id]).length }),
+    input, total, missing, ms, ...label,
   } };
 }
 
@@ -217,10 +244,19 @@ for (const { spec } of rows) {
     assert.deepEqual(spec[field], first[field]);
   }
 }
-const cards = Object.fromEntries(rows.sort((a, b) => a.id.localeCompare(b.id)).map(r => [r.id, r.card]));
-writeFileSync(join(dir, 'cards.json'), JSON.stringify(cards), { mode: 0o600 });
+function writeCards(file: string, entries: { id: string; card: object }[]) {
+  const cards = Object.fromEntries(entries.map(({ id, card }) => [id, card] as const)
+    .sort(([a], [b]) => a.localeCompare(b)));
+  assert.equal(Object.keys(cards).length, entries.length, 'Duplicate card ID');
+  writeFileSync(join(dir, file), JSON.stringify(cards), { mode: 0o600 });
+  return Object.keys(cards).sort();
+}
+
+const deliveryIds = writeCards('delivery-cards.json', rows.flatMap(r => r.deliveries));
+const ids = writeCards('cards.json', rows);
 if (judgments) {
-  assert.deepEqual(Object.keys(labels).sort(), Object.keys(cards).sort());
+  assert.deepEqual(Object.keys(labels).sort(), ids);
+  if (deliveryLabels) assert.deepEqual(Object.keys(deliveryLabels).sort(), deliveryIds);
   // Only counters and labels leave the local trace directory.
   const scores = rows.map(({ spec, id, stats }) => ({ key: spec.key, id, ...stats }))
     .sort((a, b) => a.key.localeCompare(b.key));
@@ -231,3 +267,5 @@ if (judgments) {
 const totals = Object.fromEntries(Object.keys(rows[0].stats).map(field =>
   [field, rows.reduce((n, r) => n + Number(r.stats[field as keyof typeof r.stats]), 0)]));
 console.log('Production', rows.length, JSON.stringify(totals));
+if (deliveryLabels) console.log('Complete Worker deliveries',
+  totals.delegations ? totals.completeDeliveries + '/' + totals.delegations : 'N/A');

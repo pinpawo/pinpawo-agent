@@ -12,6 +12,7 @@ export type AgentMessageMetadata = Record<string, unknown>;
 
 export const ENTRY_ROUTING_LANE = 'entry_routing';
 export const GOAL_LANE = 'goal';
+export const SUPERVISOR_LANE = 'supervisor';
 export const EVIDENCE_LANE = 'evidence';
 
 export function getAgentMessageMetadata(message: BaseMessage): AgentMessageMetadata {

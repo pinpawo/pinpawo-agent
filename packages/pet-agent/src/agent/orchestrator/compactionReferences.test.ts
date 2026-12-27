@@ -5,10 +5,9 @@ import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messa
 import { MemorySaver } from '@langchain/langgraph';
 import { defineInstructionDocument } from '../../types/capability';
 import type { OrchestratorGraph } from '../createAgentRuntime';
-import { createMessageHistory, evidenceMessages, type DeliveryReference } from '../messageHistory';
+import { createEvidenceReader, evidenceMessages, type DeliveryReference } from '../messages/evidence';
 import { getAgentMessageMetadata, setAgentMessageMetadata } from '../messages';
 import { runAgent } from '../runAgent';
-import { createWorkQueue } from '../workQueue/queue';
 import { compactOrchestratorMessages, isContextCompactionMessage } from './contextCompaction';
 import { createCapabilityExecutionMessage } from './executionMessages';
 import { selectCapabilityMessages, selectEntryAnswerMessages } from './messageViews';
@@ -165,8 +164,10 @@ test('delivery previews stay bounded while the model can keep all useful referen
   const next = await compact(result.kept, [output(links[30])]);
   assert.ok(next.inputs[0].includes(longPurpose));
   assert.deepEqual(next.refs, [result.refs[30]]);
-  const view = createMessageHistory({ messages: result.kept, runId: 'new', owner,
-    capabilityNames: ['north'] }, createWorkQueue('fresh'))!;
+  const view = createEvidenceReader({
+    messages: result.kept, runId: 'new', owner, capabilityNames: ['north'],
+    visibleWork: () => undefined, latestDelegations: () => new Map(),
+  })!;
   const [record] = view.query({ message_id: result.refs[0].message_id, detail: 'full' }).records;
   assert.ok(record.kind === 'delivery');
   assert.equal(record.delivery.text, text);

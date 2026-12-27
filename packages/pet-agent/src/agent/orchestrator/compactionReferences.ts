@@ -1,8 +1,8 @@
 import type { BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { z } from 'zod';
-import { deliveryIndex, visibleReferences, type DeliveryReference } from '../messageHistory';
-import { MAX_PREVIEW_CHARS, TOTAL_PREVIEW_CHARS, preview } from '../messageHistory/preview';
+import { deliveryIndex, visibleReferences, type DeliveryReference } from '../messages/evidence';
+import { MAX_PREVIEW_CHARS, TOTAL_PREVIEW_CHARS, preview } from '../messages/evidence/preview';
 import { getAgentMessageMetadata } from '../messages';
 import type { WorkItem } from '../workQueue/queue';
 import { readCapabilityExecutionPairs } from './executionMessages';

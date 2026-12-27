@@ -3,7 +3,7 @@ import { hasOnlyKeys, isJsonObject, parseDeliverables, type Deliverable } from '
 import { createSubagent } from '../../../subagent/createSubagent';
 import { getAgentRuntimeContext } from '../../../runtime/context';
 import type { SubagentRunInput } from '../../../types/subagent';
-import { collectWorkerEvidence } from '../../messageHistory';
+import { collectWorkerEvidence } from '../../messages/evidence';
 import { selectCapabilityMessages } from '../messageViews';
 import { collectToolkitOperations, resolveToolkitExecution } from '../subagentDispatch';
 import { emitRuntimeEventToStreamWriter } from '../../../utils/streamWriterEvents';

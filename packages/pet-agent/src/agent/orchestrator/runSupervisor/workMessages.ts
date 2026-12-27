@@ -1,6 +1,6 @@
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { countTokensApproximately, type ModelRequest } from 'langchain';
-import { setAgentMessageMetadata } from '../../messages';
+import { SUPERVISOR_LANE, setAgentMessageMetadata } from '../../messages';
 import { identity } from './controlContext';
 import { QUERY_AGENT_MESSAGES } from './tools/queryAgentMessages';
 import { capabilityDetailsWorkRecord } from './tools/detailsTool';
@@ -52,7 +52,7 @@ export function supervisorWorkMessages(
     const dispatch = dispatching && index === messages.length - 1
       && AIMessage.isInstance(copy) && Boolean(copy.tool_calls?.length);
     copy.id = identity('supervisor-message', runId, message.id ?? (ToolMessage.isInstance(message) ? message.tool_call_id : String(index)));
-    return setAgentMessageMetadata(copy, { lane: dispatch ? undefined : 'supervisor',
+    return setAgentMessageMetadata(copy, { lane: dispatch ? undefined : SUPERVISOR_LANE,
       runId, ...(dispatch ? { source: 'supervisor' } : {}) });
   });
 }

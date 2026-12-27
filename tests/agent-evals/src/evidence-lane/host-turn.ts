@@ -7,7 +7,7 @@ import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/o
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { getAgentMessageLane, isSyntheticAgentMessage, queryAgentMessages } from '../../../../packages/pet-agent/src/agent/messages';
-import type { EvidenceRecord, ProgressRecord } from '../../../../packages/pet-agent/src/agent/messageHistory';
+import type { EvidenceRecord, ProgressRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import type { AgentChannelSetup } from '../../../../services/host/src/agent/agentChannel';
 import { HostGraphService } from '../../../../services/host/src/agent/agentGraphService';

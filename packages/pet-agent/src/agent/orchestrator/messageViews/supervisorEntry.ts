@@ -1,5 +1,5 @@
 import type { RunnableConfig } from '@langchain/core/runnables';
-import { getAgentMessageLane, getAgentMessageRunId, queryAgentMessages } from '../../messages';
+import { SUPERVISOR_LANE, getAgentMessageLane, getAgentMessageRunId, queryAgentMessages } from '../../messages';
 import type { RunSupervisorInput } from '../runSupervisor/runner';
 import { previousSupervisorWork } from './retention';
 import { selectMessageView } from './selection';
@@ -12,7 +12,7 @@ export function selectSupervisorEntryMessages({ messages, runId }: RunSupervisor
     location: 'supervisor.entry',
     runId,
     nativeRunIds: new Set([runId, ...history.runIds]),
-    exclude: message => getAgentMessageLane(message) === 'supervisor'
+    exclude: message => getAgentMessageLane(message) === SUPERVISOR_LANE
       && getAgentMessageRunId(message) !== runId && !history.controls.has(message)
       ? 'supervisor_control_not_replayed' : undefined,
   }, config);

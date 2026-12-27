@@ -89,7 +89,7 @@ import {
 import { withScriptedDelegation, type ScriptedSupervisorDecision as RunSupervisorResult,
   type ScriptedSupervisorRunner as RunSupervisorRunner } from './runSupervisor/testing';
 import { readCapabilityExecutions, readDelegationDeliveries } from './executionMessages';
-import type { DelegationDelivery } from './delegation/delivery';
+import type { DelegationDelivery } from '../messages/evidence';
 
 function currentExecution(input: RunSupervisorInput | undefined) {
   if (!input) return null;

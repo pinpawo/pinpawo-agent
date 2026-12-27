@@ -1,7 +1,7 @@
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { getAgentMessageMetadata, getAgentMessageRunId } from '../../../../packages/pet-agent/src/agent/messages';
-import { historyQuerySchema, type EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messageHistory';
+import { historyQuerySchema, type EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import type { OrchestratorStateType } from '../../../../packages/pet-agent/src/agent/orchestrator/state';

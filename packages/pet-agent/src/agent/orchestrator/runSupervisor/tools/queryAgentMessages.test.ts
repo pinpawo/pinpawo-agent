@@ -7,7 +7,7 @@ import {
 } from '../../../messages';
 import { createWorkQueue } from '../../../workQueue/queue';
 import { createCapabilityExecutionMessage, createRejectedCapabilityExecutionMessage } from '../../executionMessages';
-import { collectWorkerEvidence, evidenceMessages, type ProgressRecord } from '../../../messageHistory';
+import { collectWorkerEvidence, evidenceMessages, type ProgressRecord } from '../../../messages/evidence';
 import { fitQueryResults } from '../workMessages';
 import { createHistoryTools } from './queryAgentMessages';
 

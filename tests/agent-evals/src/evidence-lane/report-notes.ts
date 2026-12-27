@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messageHistory';
+import type { EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { events } from '../worker-compaction/worker-crossing';
 import { jobs, sampleKey, type cross } from './cross-notes';
 

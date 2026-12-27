@@ -9,7 +9,7 @@ import {
 import { buildCapabilityRoutingManifest } from './capabilityRoutingManifest';
 import { escapeXmlAttribute, indentXmlBlock, xmlTextBlock } from '../../../prompts/xml';
 import { buildInvocationHintContext } from '../../../prompts/invocationHint';
-import { deliveryIndex, visibleReferences } from '../../messageHistory';
+import { deliveryIndex, visibleReferences } from '../../messages/evidence';
 import { isContextCompactionMessage } from '../messageViews/retention';
 
 function referenceContext(input: RunSupervisorInput) {

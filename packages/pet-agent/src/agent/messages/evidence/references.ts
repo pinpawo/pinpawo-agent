@@ -1,6 +1,6 @@
 import type { BaseMessage } from '@langchain/core/messages';
 import { z } from 'zod';
-import { getAgentMessageMetadata } from '../messages';
+import { getAgentMessageMetadata } from '../metadata';
 import { visibleEvidence } from './query';
 import { readEvidenceRecord } from './records';
 

@@ -3,11 +3,9 @@ import { createMiddleware } from 'langchain';
 import { agentRuntimeContextSchema, type AgentRuntimeContext } from '../runtime/context';
 import { systemPromptSectionsSchema, type SystemPromptSection } from '../types/systemPrompt';
 
-export function validateSystemPromptSections(sections: readonly SystemPromptSection[]): void {
-  systemPromptSectionsSchema.parse(sections);
-}
+type SectionRenderer = (section: SystemPromptSection) => string;
 
-/** Order after the role prompt: Host sections, structured workdir, execution sections. */
+/** Resolve and validate the complete set, including IDs shared across sources. */
 export function resolveSystemPromptSections(
   context: AgentRuntimeContext,
   executionSections: readonly SystemPromptSection[] = [],
@@ -31,16 +29,18 @@ export function composeSystemPrompt(
   role: SystemMessage,
   context: AgentRuntimeContext = {},
   executionSections: readonly SystemPromptSection[] = [],
+  renderSection: SectionRenderer = section => section.content,
 ): SystemMessage {
   const sections = resolveSystemPromptSections(context, executionSections);
   if (!sections.length) return role;
   const separator = role.content === '' ? '' : '\n\n';
-  return role.concat(`${separator}${sections.map(({ content }) => content).join('\n\n')}`);
+  return role.concat(`${separator}${sections.map(renderSection).join('\n\n')}`);
 }
 
 /** Shared implementation; only execution-local sections may be captured by its factory. */
 export function createSystemPromptMiddleware(
   executionSections: readonly SystemPromptSection[] = [],
+  renderSection?: SectionRenderer,
 ) {
   const sections = systemPromptSectionsSchema.parse(executionSections);
   return createMiddleware({
@@ -52,6 +52,7 @@ export function createSystemPromptMiddleware(
         request.systemMessage,
         request.runtime.context,
         sections,
+        renderSection,
       ),
     }),
   });

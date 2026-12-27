@@ -7,7 +7,8 @@ import test from 'node:test';
 import { AIMessage, AIMessageChunk } from '@langchain/core/messages';
 import { fixture } from './fixture';
 import { observeIdentity } from './identity-audit';
-import { arms, identityPrompt, originals, roles, study } from './identity-prompts';
+import { arms, identityPrompt, originals, roles, study, verifyPrompts } from './identity-prompts';
+import { workerRole } from './pet-prompts';
 
 // Static graph imports would be resolved before the role hooks are installed.
 const { runViewRoot } = await import('./worker-view-root');
@@ -25,12 +26,18 @@ test('the shared paragraph and role change vary independently on concurrent grap
     await runViewRoot('resume', 'resume-0', subject, entry, normal);
     const inputs = { entry: entry.inputs[0], supervisor: subject.inputs[0], worker: subject.inputs[1] };
     for (const role of roles) {
-      assert.ok(inputs[role][0].text.startsWith(identityPrompt(role, originals[role], arm)), arm + '/' + role);
+      const text = inputs[role][0].text;
+      const expected = identityPrompt(role, originals[role], arm);
+      assert.ok(role === 'worker' ? workerRole(text) === expected : text.startsWith(expected), arm + '/' + role);
     }
     return inputs;
   })));
   for (const role of roles) {
-    const variants = results.map(r => r[role][0].text);
+    const systems = results.map(r => r[role][0].text);
+    const variants = role === 'worker' ? systems.map(workerRole) : systems;
+    if (role === 'worker') {
+      assert.equal(new Set(systems.map((text, i) => text.replace(variants[i], ''))).size, 1);
+    }
     assert.equal(new Set(variants).size, 6);
     const [a, b, c, d, e, f] = variants;
     for (const [plain, duties] of [[b, d], [e, f]]) {
@@ -66,8 +73,9 @@ test('changing only the measured window retains real prior writes and distinguis
       const { result, trace } = await traceSample(dir, 'gap', () =>
         runViewRoot('gap', seed, model, undefined, normal, measured));
       assert.ok(trace && result.passed);
-      const audit = observeIdentity('gap', result, events(dir, trace));
       const rejected = events(dir, trace);
+      assert.ok(verifyPrompts(rejected, 'A').worker > 0);
+      const audit = observeIdentity('gap', result, rejected);
       const request = [...rejected].reverse().find(e => e.messages?.some(m => m.id?.startsWith('supervisor-context:'))
         && e.messages.some(m => m.name === 'delegate_capability'))!;
       request.messages!.push({ type: 'tool', name: 'delegate_capability', status: 'error', content: 'rejected' });

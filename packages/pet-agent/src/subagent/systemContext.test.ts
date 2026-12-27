@@ -6,6 +6,7 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command, END, MemorySaver, MessagesAnnotation, START, StateGraph, interrupt } from '@langchain/langgraph';
 import type { RunnableConfig } from '@langchain/core/runnables';
+import { createMiddleware } from 'langchain';
 import { z } from 'zod';
 import { createSubagent, SUBAGENT_PROMPT_SECTIONS_EVENT } from './createSubagent';
 import type { SubagentRuntimeContext } from '../types/subagent';
@@ -43,7 +44,7 @@ function assertSections(messages: BaseMessage[], expected: ReturnType<typeof com
 test('concurrent root streams propagate isolated context, callbacks and invocation data into dynamic children', async () => {
   const invocations = new Map<string, BaseMessage[][]>();
   const runtimeContexts: SubagentRuntimeContext[] = [];
-  const executionSection = { id: 'execution:test', content: randomUUID() };
+  const executionSection = { id: 'execution:"<&>', content: randomUUID() };
   const invocationHint = { source: randomUUID(), instruction: randomUUID(), focus: randomUUID() };
   const childHint = { source: randomUUID(), instruction: randomUUID() };
   const inspect = tool(async (_args, runtime: ToolRuntime<unknown, SubagentRuntimeContext>) => {
@@ -83,8 +84,14 @@ test('concurrent root streams propagate isolated context, callbacks and invocati
     const seen = invocations.get(key) ?? [];
     assert.equal(seen.length, 2);
     assert.equal(callbackInputs.length, 2);
+    const expectedIds = [...sections.map(s => s.id), 'framework:workdir', executionSection.id, 'framework:governing'];
     for (const messages of [...seen, ...callbackInputs]) {
       assertSections(messages, [...sections, executionSection]);
+      const blocks = [...messages[0].text.matchAll(/<section id="([^"]+)">\n([\s\S]*?)\n<\/section>/g)];
+      assert.deepEqual(blocks.map(block => block[1]), expectedIds.map(id =>
+        id === executionSection.id ? 'execution:&quot;&lt;&amp;&gt;' : id));
+      assert.deepEqual(blocks.slice(0, sections.length).map(block => block[2]), sections.map(s => s.content));
+      assert.equal(blocks.at(-2)?.[2], executionSection.content);
       assert.equal(messages[0].text.split(`/workspace/${key}`).length - 1, 1);
       assert.equal(messages[0].text.includes('/forbidden-child-override'), false);
       assert.equal(JSON.stringify(messages).includes(inputs[1 - index][0].content), false);
@@ -101,7 +108,7 @@ test('concurrent root streams propagate isolated context, callbacks and invocati
       && (event.params.data as { name?: string }).name === SUBAGENT_PROMPT_SECTIONS_EVENT);
     assert.ok(promptEvent);
     const diagnostics = (promptEvent.params.data as { data: { sections: Array<{ id: string }> } }).data.sections;
-    assert.deepEqual(diagnostics.map(s => s.id), ['framework:governing', ...sections.map(s => s.id), 'framework:workdir', executionSection.id]);
+    assert.deepEqual(diagnostics.map(s => s.id), expectedIds);
   }));
   assert.equal(runtimeContexts.length, 2);
   for (const context of runtimeContexts) {
@@ -114,6 +121,44 @@ test('concurrent root streams propagate isolated context, callbacks and invocati
     assert.deepEqual(context.hint, index === 0 ? invocationHint : undefined);
     assert.equal('hint' in context, index === 0);
   }
+});
+
+test('Worker sections preserve upstream message blocks and metadata on every model call', async () => {
+  const seen: BaseMessage[][] = [];
+  const roles: SystemMessage[] = [];
+  const sections = commonSections();
+  const upstream = createMiddleware({
+    name: 'UpstreamContext',
+    wrapModelCall(request, handler) {
+      const role = new SystemMessage({
+        content: [{ type: 'text', text: randomUUID(), cache_control: { type: 'ephemeral' } }],
+        additional_kwargs: { marker: randomUUID() },
+      });
+      roles.push(role);
+      return handler({ ...request, systemMessage: role });
+    },
+  });
+  await createSubagent({
+    model: new ContextModel(seen), messages: [new HumanMessage('inspect')],
+    tools: [tool(async () => 'ok', { name: 'inspect_context', description: 'Inspect.', schema: z.object({}) })],
+    promptSections: [], middleware: [upstream], runnableConfig: { context: { systemPromptSections: sections } },
+  });
+  assert.equal(seen.length, 2);
+  for (const [i, messages] of seen.entries()) {
+    assertSections(messages, sections);
+    assert.deepEqual(messages[0].content[0], roles[i].content[0]);
+    assert.deepEqual(messages[0].additional_kwargs, roles[i].additional_kwargs);
+    assert.ok(!messages[0].text.includes(roles[1 - i].text));
+  }
+});
+
+test('Worker rejects a duplicate governing section before calling the model', async () => {
+  const seen: BaseMessage[][] = [];
+  await assert.rejects(createSubagent({
+    model: new ContextModel(seen), tools: [], messages: [new HumanMessage('inspect')],
+    promptSections: [{ id: ' framework:governing ', content: randomUUID() }],
+  }), /Duplicate system prompt section id: framework:governing/);
+  assert.equal(seen.length, 0);
 });
 
 test('checkpoint resume reapplies root context to the interrupted child without checkpointing prompt content', async () => {

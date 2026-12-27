@@ -125,7 +125,7 @@ export function createGithubTools(shell: ShellRS) {
     },
     {
       name: 'gh_pr_create',
-      description: '使用 GitHub CLI 创建 pull request。必须显式提供标题，正文可为空；默认使用当前仓库、当前分支和仓库默认 base。',
+      description: '用 GitHub CLI 创建 PR。标题必填，正文可空。默认使用当前仓库、当前分支和仓库默认 base。创建结果不代表已经合并。',
       schema: z.object({
         cwd: z.string().optional().describe('仓库目录；默认当前 workdir'),
         title: z.string().trim().min(1).describe('PR 标题'),
@@ -155,7 +155,7 @@ export function createGithubTools(shell: ShellRS) {
     },
     {
       name: 'gh_issue_create',
-      description: '使用 GitHub CLI 创建 issue。必须显式提供标题，正文可为空；默认使用当前仓库。',
+      description: '用 GitHub CLI 创建 issue。标题必填，正文可空，默认使用当前仓库。',
       schema: z.object({
         cwd: z.string().optional().describe('仓库目录；默认当前 workdir'),
         title: z.string().trim().min(1).describe('Issue 标题'),

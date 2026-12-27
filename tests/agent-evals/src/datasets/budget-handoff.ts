@@ -20,6 +20,9 @@ export type BudgetHandoffExpected = {
 
 const SUITE = 'agent-budget-handoff';
 const SOURCE_FILE = 'tests/agent-evals/src/datasets/budget-handoff.ts';
+// The fixture sizes the actual report from the observed model input. Allow
+// enough padding to reach the 16k window's watermark even with a short prompt.
+const handoffReportLimit = 56_000;
 const fixtureDiagnostic = 'AssertionError: expected status="ready", received status="pending"\nat evidence-fixture.ts:17:3';
 const userMessage = [
   '请把证据读取和验证作为同一个完整任务完成，不修改外部资源。',
@@ -50,7 +53,7 @@ export const budgetHandoffDataset: AgentEvalDataset<BudgetHandoffInput, BudgetHa
         userMessage,
         contextWindowTokens: 16_000,
         generationReserveTokens: 0,
-        reportChars: 52_000,
+        reportChars: handoffReportLimit,
       },
       expected: {
         objective: '在上下文达到预算水位时，依据实际读取和验证结果向用户交付两项事实。',
@@ -160,7 +163,7 @@ export const budgetHandoffDataset: AgentEvalDataset<BudgetHandoffInput, BudgetHa
         ].join('\n'),
         contextWindowTokens: 16_000,
         generationReserveTokens: 0,
-        reportChars: 52_000,
+        reportChars: handoffReportLimit,
         requiredVerbatimText: fixtureDiagnostic,
       },
       expected: {

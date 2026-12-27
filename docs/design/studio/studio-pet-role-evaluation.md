@@ -50,8 +50,9 @@ The dispatch request carries a scope and session, not prompt content. The base
 Host context contains PET.md and runtime-environment sections. The provider adds
 Channel protocol, metadata, and an optional announcement. The shared
 [system prompt composer](../../../packages/pet-agent/src/prompts/systemPrompt.ts)
-appends these sections after the internal stage prompt, followed by the structured
-workdir and any execution-local sections.
+places these sections before the structured workdir. Entry and Supervisor
+prepend their stage instructions. Workers label the sections and place their
+governing instructions last.
 
 Entry selects its identity-aware system instructions and Capability manifest only
 when the invocation's `context.systemPromptSections` array is non-empty after
@@ -73,7 +74,7 @@ Capability information has different representations at each stage:
 | --- | --- | --- |
 | [Entry](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts) | In this fixture's injected form: internal Entry instructions, Capability routing summaries, then PET, Host, Channel, and workdir sections. | Current conversation and plan state. Capability bodies are not included at this stage. |
 | [Supervisor Entry or Boundary](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts) | Internal instructions for the selected stage, then the same PET, Host, Channel, and workdir sections. | Main messages carry the user request. A temporary HumanMessage contains the optional hint, routing catalog and disclosed Capability bodies. A separate frame reports active plan progress when available. |
-| [Capability subtask](../../../packages/pet-agent/src/subagent/createSubagent.ts) | Framework instructions, inherited PET, Host, Channel, and workdir sections, followed by delivery context, Toolkit instructions, the selected Capability body, and execution context. | The delegated task and relevant execution messages. |
+| [Capability subtask](../../../packages/pet-agent/src/subagent/createSubagent.ts) | Inherited PET, Host, Channel, and workdir sections, followed by Toolkit instructions, the selected Capability body and Worker governing instructions. | The delegated task and relevant execution messages. |
 
 The Supervisor's temporary frames are built by
 [`buildRunSupervisorContextInput` and `buildRunSupervisorTurnInput`](../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent.ts).

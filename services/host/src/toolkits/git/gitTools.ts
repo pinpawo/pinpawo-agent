@@ -82,7 +82,7 @@ export function createGitTools(shell: ShellRS) {
     },
     {
       name: 'git_add',
-      description: '暂存指定文件或路径。必须显式传 pathspecs，不支持隐式 git add .。',
+      description: '暂存显式传入的 pathspecs 所匹配的变更。只选授权路径，避免隐式暂存整个仓库。',
       schema: z.object({
         cwd: z.string().optional().describe('仓库目录；默认当前 workdir'),
         pathspecs: z.array(z.string().min(1)).min(1).describe('要暂存的文件或路径列表'),
@@ -98,7 +98,7 @@ export function createGitTools(shell: ShellRS) {
     },
     {
       name: 'git_commit',
-      description: '创建本地 git commit。只支持 -m message；不会 push，也不会自动 add 文件。',
+      description: '根据当前暂存区创建本地提交。只支持 -m message，不自动暂存或推送。',
       schema: z.object({
         cwd: z.string().optional().describe('仓库目录；默认当前 workdir'),
         message: z.string().min(1).describe('commit message'),
@@ -125,7 +125,7 @@ export function createGitTools(shell: ShellRS) {
     },
     {
       name: 'git_push',
-      description: '执行普通、非 force 的 git push。默认将当前 HEAD 推送到 origin 并设置 upstream；不提供 force、删除远端引用、ext command transport 或额外参数入口。',
+      description: '执行普通推送，默认将 HEAD 推送到 origin 并设置 upstream。核对远端和目标引用。不支持强推、删除远端引用、ext 传输或额外命令参数。',
       schema: z.object({
         cwd: z.string().optional().describe('仓库目录；默认当前 workdir'),
         remote: z.string().trim().min(1).optional().describe('远端名称或地址，默认 origin'),

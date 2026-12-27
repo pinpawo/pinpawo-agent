@@ -267,7 +267,7 @@ export const viewFileChunkTool = tool(
   },
   {
     name: 'view_file_chunk',
-    description: `按行读取文件片段，返回带行号正文以及实际范围、总行数和 nextStartLine/complete。默认最多 200 行，单次模型可见结果最多 ${VIEW_FILE_CHUNK_MAX_BYTES} 字节。`,
+    description: `按行读取 UTF-8 文本，默认最多 200 行，单次可见结果最多 ${VIEW_FILE_CHUNK_MAX_BYTES} 字节。按实际返回范围引用。nextStartLine 可续读，complete 表示已到文件末尾。单行过长时无法从行中续读，必要时改用可用的定位工具。`,
     schema: z.object({
       path: z.string().describe('文件路径'),
       startLine: z.number().int().positive().optional().describe('起始行号，默认 1'),
@@ -286,7 +286,7 @@ export const statPathTool = tool(
   },
   {
     name: 'stat_path',
-    description: '查看文件或目录元信息。返回类型、大小、修改时间等。',
+    description: '查看路径类型、大小和修改时间等元信息。',
     schema: z.object({
       path: z.string().describe('文件或目录路径'),
     }),
@@ -320,7 +320,7 @@ export const writeFileTool = tool(
   },
   {
     name: 'write_file',
-    description: '写入本地文本文件。适合直接创建或覆盖文件内容；如需追加，传 append=true。默认会自动创建父目录。如果写入的是 JSON、manifest.json、package.json、tsconfig.json 等结构化文件，写完后应继续调用 validate_structured_file 做结构校验。',
+    description: '写入本地文本。默认创建缺失的父目录，目标已存在时默认覆盖整个文件。append=true 的参数效果是在末尾追加，已有文件的局部修改按 Files 规则处理。',
     schema: z.object({
       path: z.string().describe('目标文件路径；支持绝对路径或相对路径'),
       content: z.string().describe('要写入的文本内容'),
@@ -369,13 +369,9 @@ function worstFuzz(chunks: Array<{ fuzz: ResolvedPatchWrite['fuzz'] }>): Resolve
 }
 
 const APPLY_PATCH_DESCRIPTION = [
-  '使用补丁修改一个已存在的本地文件。每次调用只允许一个文件 update；建议每次只提交少量修改块，并按文件中的先后顺序排列。新增或完全重写用 write_file，移动用 move_path；删除文件不属于本工具。',
-  'patch 只接受 V4A，不接受或转换 Unified Diff。必须使用 *** Begin Patch / *** End Patch 包裹。',
-  'V4A 最小结构为：*** Begin Patch、*** Update File: <path>、@@ <可选唯一 anchor>、以空格/-/+开头的 diff 行、*** End Patch；每个 hunk 都必须显式写 @@ 并至少包含一条变更行。',
-  '完整补丁先通过语法解析，再按书写顺序逐块定位和应用；前面成功块对文件的修改会成为后续块看到的内容。某块匹配失败时，其他成功块仍会写入；语法错误不会写入任何块。',
-  '修改前先读取文件现状，并提供足以唯一定位修改位置的上下文。重复文本应增加唯一 anchor 或更多上下文，必要时拆成单独调用；工具不会自动重新生成补丁或循环重试失败块。',
-  'V4A 用 appliedHunks 返回成功块编号以节省 token；failedHunks 返回失败块的原始 diff、错误和相近上下文。',
-  '如果修改的是 JSON、manifest.json、package.json、tsconfig.json 等结构化文件，完成后应继续调用 validate_structured_file。整文件新建或完全重写可以直接用 write_file。',
+  '一次只更新一个已存在的本地文件。先读现状，按文件顺序写少量修改块，提供可唯一定位的上下文。仅接受 V4A，不接受 Unified Diff。',
+  '按行写 *** Begin Patch、*** Update File: <path>、@@ <可选唯一 anchor>、以空格/-/+ 开头的上下文/删除/新增行、*** End Patch。每块都要有 @@ 和至少一条变更行。',
+  '先解析完整补丁，语法错误不落盘。之后按顺序匹配，前面成功的修改对后续块可见。部分匹配失败时成功块仍会写入。查看 appliedHunks、failedHunks 和当前文件，只处理仍未完成的改动。',
 ].join('\n');
 
 function chunkDiffText(chunk: PatchChunk) {
@@ -572,7 +568,7 @@ export const validateStructuredFileTool = tool(
   },
   {
     name: 'validate_structured_file',
-    description: '验证结构化文件内容。当前支持 JSON 语法检查，以及 capability_manifest 这类 schema 校验。适合在 write_file / apply_patch 之后单独执行验证。',
+    description: '默认只检查当前文件的 JSON 语法。指定 schema=capability_manifest 时另做对应结构校验。保留错误和警告，不能据此断言业务值正确、其他字段未变或配置已生效。',
     schema: z.object({
       path: z.string().describe('要验证的文件路径'),
       format: z.enum(['auto', 'json']).optional().describe('结构格式；默认 auto，目前实际支持 json'),
@@ -635,7 +631,7 @@ export const movePathTool = tool(
   },
   {
     name: 'move_path',
-    description: '移动本地文件或目录。优先用于文件/目录搬迁，包括普通目录、外接磁盘和已挂载的 SMB/网络共享卷；跨卷移动会自动复制后删除源路径。若 destination 是已存在目录，则会移动到该目录下并保留原名称。默认不覆盖目标；如需覆盖，传 overwrite=true。',
+    description: '移动本地文件或目录。目标是已有目录时保留原名放入其中。默认创建缺失的父目录且不覆盖。overwrite=true 可能先删除目标，跨卷会复制后删除源。失败时核对两端状态。',
     schema: z.object({
       source: z.string().describe('源文件或目录路径'),
       destination: z.string().describe('目标路径；可以是目标文件路径，也可以是已存在目录'),
@@ -683,7 +679,7 @@ export const copyPathTool = tool(
   },
   {
     name: 'copy_path',
-    description: '复制本地文件或目录。优先用于文件/目录复制，包括普通目录、外接磁盘和已挂载的 SMB/网络共享卷。若 destination 是已存在目录，则复制到该目录下并保留原名称。默认不覆盖目标；如需覆盖，传 overwrite=true。',
+    description: '复制本地文件或目录，也支持已挂载卷。目标是已有目录时保留原名放入其中。默认创建缺失的父目录且不覆盖。仅在确认允许覆盖时传 overwrite=true。',
     schema: z.object({
       source: z.string().describe('源文件或目录路径'),
       destination: z.string().describe('目标路径；可以是目标文件路径，也可以是已存在目录'),
@@ -734,8 +730,8 @@ export const listDirTool = tool(
   },
   {
     name: 'list_dir',
-    description: '列出目录内容。返回每个条目的类型（d=目录, f=文件）和名称。',
-    schema: z.object({ path: z.string().describe('目录路径，默认 "." 表示当前目录') }),
+    description: '列出指定目录的直接子项、类型和名称。查看当前目录时显式传 path="."。',
+    schema: z.object({ path: z.string().describe('目录路径，当前目录传 .') }),
   },
 );
 

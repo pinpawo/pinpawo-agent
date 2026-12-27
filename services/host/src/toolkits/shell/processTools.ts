@@ -68,9 +68,7 @@ export function createProcessTools(shell: ShellRS): StructuredTool[] {
     },
     {
       name: WAIT_PROCESS_TOOL_NAME,
-      description: '等待一个后台进程并读取自上次查看以来的新增输出。'
-        + 'start_process 启动任务后，用它继续跟进；进程未结束时会在等待若干秒后返回当前进度，可重复调用。'
-        + '每次只返回新增输出，不会重复历史内容。',
+      description: '按当前会话的 processId 取进程状态和自上次查看以来的新增输出。仍在运行时可继续等待。无新增输出只说明这次没有新内容，结合该编号的先前输出、终态和退出码判断结果。',
       schema: z.object({
         processId: z.string().min(1).describe('start_process 返回的进程 id'),
         waitSeconds: z.number().int().positive().max(MAX_WAIT_SECONDS).optional()
@@ -90,7 +88,7 @@ export function createProcessTools(shell: ShellRS): StructuredTool[] {
     },
     {
       name: TERMINATE_PROCESS_TOOL_NAME,
-      description: '终止一个后台进程及其子进程。确认不再需要该命令继续运行时使用。',
+      description: '按 processId 停止本会话的托管进程及其子进程。先确认对象和停止意图，按返回状态确认结果。',
       schema: z.object({
         processId: z.string().min(1).describe('start_process 返回的进程 id'),
       }),
@@ -111,7 +109,7 @@ export function createProcessTools(shell: ShellRS): StructuredTool[] {
     },
     {
       name: LIST_PROCESSES_TOOL_NAME,
-      description: '列出当前会话启动的后台进程及其状态。',
+      description: '列出本会话托管进程的编号、命令和状态，可用于找回任务。列表不含完整诊断输出。',
       schema: z.object({}),
     },
   );

@@ -10,8 +10,7 @@ import { createGitTools, gitOperationMetadata } from './gitTools';
 export const GIT_TOOLKIT_NAME = 'git';
 
 const gitToolkitInstructions = [
-  '暂存、提交和普通推送用 git_add、git_commit、git_push，三者直接执行，不需要审批。',
-  'git_add 必须显式传 pathspecs，不要隐式暂存整个仓库。git_commit 只创建本地提交，需要推送时继续用 git_push。git_push 不支持强推或删除远端引用。',
+  '通过可用的只读检查工具查看本地工作区、提交或差异（git status、log、diff、show）。按委派分别选择 git_add、git_commit、git_push，不自动执行后续操作。三者直接执行，先核对目标和暂存区，保护已有改动。其他写操作仅在授权范围内走受审命令。',
 ];
 
 /** Everyday git writes (add, commit, push) through ShellRS. */

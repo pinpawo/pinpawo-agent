@@ -6,7 +6,7 @@ import {
   queryAgentMessages, setAgentMessageMetadata, type DelegationMessageScope,
 } from '../../../messages';
 import { createWorkQueue } from '../../../workQueue/queue';
-import { createCapabilityExecutionMessage } from '../../executionMessages';
+import { createCapabilityExecutionMessage, createRejectedCapabilityExecutionMessage } from '../../executionMessages';
 import { collectWorkerEvidence, evidenceMessages, type ProgressRecord } from '../../../messageHistory';
 import { fitQueryResults } from '../workMessages';
 import { createHistoryTools } from './queryAgentMessages';
@@ -159,6 +159,60 @@ test('publication is opt-in and the bound lookup follows edits to the current wo
   const { records } = JSON.parse(await query.invoke({}));
   assert.deepEqual(records.map((r: { kind: string }) => r.kind), ['delivery']);
   assert.equal(records[0].task, 'Review');
+  queue.apply({ update: [{ id: item.id, objective: item.objective }] });
+  assert.equal(JSON.parse(await query.invoke({})).total, 2);
+  queue.apply({ remove: [item.id] });
+  assert.deepEqual(JSON.parse(await query.invoke({})).records, records);
+});
+
+test('the same lookup recomputes visible pages after reassignment and keeps matching completed work', async () => {
+  const { input, queue, item, query, published } = history([
+    new AIMessage({ content: 'Checking', tool_calls: [inspect('A', '1')] }), body('A', '1'),
+  ]);
+  const first = async () => JSON.parse(await query.invoke({ limit: 1 }));
+  const page = await first();
+  assert.equal(page.total, 2);
+  assert.equal(page.records[0].kind, 'progress');
+  assert.equal(page.next_offset, 1);
+  queue.apply({ update: [{ id: item.id, capability: 'other' }] });
+  const changed = await first();
+  assert.equal(changed.total, 1);
+  assert.equal(changed.records[0].kind, 'delivery');
+  assert.equal(changed.next_offset, undefined);
+  assert.deepEqual(createHistoryTools({ ...input, messages: [published[0]] }, queue), {});
+  queue.apply({ update: [{ id: item.id, capability: item.capability }] });
+  queue.apply({ complete: [item.id] });
+  assert.deepEqual(await first(), page);
+});
+
+test('a missing delivery supersedes prior evidence for period classification, a rejected dispatch does not', async () => {
+  const { input, queue, item } = history([
+    new AIMessage({ content: 'Checking', tool_calls: [inspect('A', '1')] }), body('A', '1'),
+  ]);
+  const callId = 'retry';
+  const metadata = { runId: input.runId };
+  const request = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [
+    { name: 'delegate_capability', id: callId, args: { item: item.id } },
+  ] }), { ...metadata, source: 'supervisor' });
+  const rejected = createRejectedCapabilityExecutionMessage({
+    callId, metadata, workItemId: item.id, content: 'Unavailable',
+  });
+  const missing = createCapabilityExecutionMessage({
+    callId, metadata,
+    execution: { workItemId: item.id, delegationId: 'retry-attempt', capability: item.capability,
+      task: item.objective, briefing: '' },
+    result: { status: 'missing_deliverable', delivery: null },
+  });
+  async function periods(receipt: ToolMessage, runId = input.runId) {
+    const messages = [...input.messages, request, receipt];
+    const { queryAgentMessages } = createHistoryTools({ ...input, runId, messages }, queue);
+    assert.ok(queryAgentMessages);
+    const { records } = JSON.parse(await queryAgentMessages.invoke({ work_item_id: item.id }));
+    return records.map((r: { period: string }) => r.period);
+  }
+  assert.deepEqual(await periods(rejected), ['current', 'current']);
+  assert.deepEqual(await periods(missing), ['previous', 'previous']);
+  assert.deepEqual(await periods(rejected, 'next-run'), ['previous', 'previous']);
 });
 
 test('exclude other delegations, synthetic notices and mismatched receipts', () => {

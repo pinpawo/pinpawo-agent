@@ -112,6 +112,10 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   }
   assert.equal(requests.length, turns.length);
   assert.equal(supervisorRequests.length, 6);
+  // The reader is bound only once the first Worker has published visible evidence.
+  const lookupBindings = supervisorRequests.map(request =>
+    request.tools!.some(tool => tool.function.name === 'query_agent_messages'));
+  assert.deepEqual(lookupBindings, [false, false, true, true, true, true]);
   const replayedDelegations = (messages: ProviderMessage[]) => messages.flatMap(message => message.tool_calls ?? [])
     .filter(call => call.function.name === 'delegate_capability').map(call => call.id);
   const beforeB = supervisorRequests[3].messages;

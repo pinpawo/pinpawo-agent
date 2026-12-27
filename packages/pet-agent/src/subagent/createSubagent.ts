@@ -8,11 +8,12 @@ import {
   composeSystemPrompt,
   createSystemPromptMiddleware,
   resolveSystemPromptSections,
-  validateSystemPromptSections,
 } from '../prompts/systemPrompt';
+import { escapeXmlAttribute } from '../prompts/xml';
 import { createHash, randomUUID } from 'node:crypto';
 import type {
   SubagentInputState,
+  SubagentPromptSection,
   SubagentResult,
   SubagentRunInput,
   SubagentRuntimeContext,
@@ -47,6 +48,10 @@ const SUBAGENT_HARD_RECURSION_LIMIT = 10_000;
  */
 export const SUBAGENT_OPERATIONS_EVENT = 'subagent_operations';
 export const SUBAGENT_PROMPT_SECTIONS_EVENT = 'subagent_prompt_sections';
+
+function renderWorkerSection({ id, content }: SubagentPromptSection): string {
+  return `<section id="${escapeXmlAttribute(id)}">\n${content}\n</section>`;
+}
 
 function ensureSubagentMessageIds(messages: BaseMessage[]) {
   for (const message of messages) {
@@ -121,15 +126,12 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     ...getAgentRuntimeContext(input.runnableConfig),
     modelInputModalities: childRuntimeContext.modelInputModalities ?? ['text'],
   };
-  const frameworkSections = [
+  const executionSections = [
+    ...inputState.promptSections,
     { id: 'framework:governing', owner: 'framework', content: SUBAGENT_GOVERNING_PROMPT },
   ];
-  const systemPromptSections = [
-    ...frameworkSections,
-    ...resolveSystemPromptSections(runtimeContext, inputState.promptSections),
-  ];
-  validateSystemPromptSections(systemPromptSections);
-  const systemPrompt = composeSystemPrompt(new SystemMessage(''), {}, frameworkSections);
+  const systemPromptSections = resolveSystemPromptSections(runtimeContext, executionSections);
+  const systemPrompt = new SystemMessage('');
   const inputMessageIds = new Set(inputState.messages.map((message) => message.id!));
   const budget = createSubagentBudgetMiddleware({
     maxIterations,
@@ -140,13 +142,13 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   });
   const continuation = createDelegationContinuation(input, inputMessageIds, messages =>
     fitsContinuedHistory([
-      composeSystemPrompt(systemPrompt, runtimeContext, inputState.promptSections), ...messages,
+      composeSystemPrompt(systemPrompt, runtimeContext, executionSections, renderWorkerSection), ...messages,
     ], input.tools, inputState));
   const middleware: AnyAgentMiddleware[] = [
     budget.guard,
     ...(input.middleware ?? []),
     ...(continuation ? [continuation.toolProtocol] : []),
-    createSystemPromptMiddleware(inputState.promptSections),
+    createSystemPromptMiddleware(executionSections, renderWorkerSection),
     budget.counter,
     budget.handoff,
   ];

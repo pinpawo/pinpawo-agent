@@ -7,6 +7,7 @@ import { RUN_SUPERVISOR_SYSTEM_PROMPT as supervisor }
 import { SUBAGENT_GOVERNING_PROMPT as worker }
   from '../../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt';
 import { resolveSystemPromptSections } from '../../../../packages/pet-agent/src/prompts/systemPrompt';
+import { escapeXmlAttribute } from '../../../../packages/pet-agent/src/prompts/xml';
 import type { AgentRuntimeContext } from '../../../../packages/pet-agent/src/runtime/context';
 import type { events } from './worker-crossing';
 
@@ -16,14 +17,25 @@ export const study = new AsyncLocalStorage<Arm>();
 
 const originals = { entry: entry.render(ENTRY_ANSWER_CONTEXT_GUIDANCE), supervisor: supervisor.render({}), worker };
 type Role = keyof typeof originals;
+export const workerDuty: [string, string] = [
+  '完成最新 <delegation_briefing> 中属于本次委派的工作。',
+  '你当前的职责是完成最新 <delegation_briefing> 中属于本次委派的工作。',
+];
 const duties: Record<Role, [string, string]> = {
   entry: ['You handle the last user request as the current Agent and decide how to respond this turn.',
     'Your current responsibility is to handle the last user request and decide how to respond this turn.'],
   supervisor: ['You are the Supervisor. Coordinate and delegate work for the user’s request.',
     'Your current responsibility is to coordinate and delegate work for the user’s request.'],
-  worker: ['You are a Capability task executor. Complete the current task defined in the latest <delegation_briefing>.',
-    'Your current responsibility is to complete the current task defined in the latest <delegation_briefing>.'],
+  worker: workerDuty,
 };
+
+export function workerRole(text: string) {
+  const parts = text.split('<section id="framework:governing">\n');
+  const end = '\n</section>';
+  assert.equal(parts.length, 2, 'Expected a single Worker governing section');
+  assert.ok(parts[1].endsWith(end), 'Expected Worker instructions last');
+  return parts[1].slice(0, -end.length);
+}
 
 const identity = 'You are the Pet described in PET.md. You continue your own work toward the user’s goal as you switch responsibilities and use different capabilities.';
 const sources = 'Distinguish what the user asked for, what you planned, and what the evidence shows actually happened. A correction changes only the facts or requirements it addresses.';
@@ -45,6 +57,8 @@ export function verifyPrompts(log: ReturnType<typeof events>, arm: Arm, context:
     assert.ok(sections.some(section => section.id === id), 'Missing ' + id);
   }
   const host = sections.map(section => section.content).join('\n\n');
+  const workerHost = sections.map(({ id, content }) =>
+    `<section id="${escapeXmlAttribute(id)}">\n${content}\n</section>`).join('\n\n');
   const counts = { entry: 0, supervisor: 0, worker: 0 };
   for (const event of log) {
     if (event.event !== 'model.start' || event.role === 'summary') continue;
@@ -55,8 +69,14 @@ export function verifyPrompts(log: ReturnType<typeof events>, arm: Arm, context:
     const text = typeof system.content === 'string' ? system.content
       : (system.content as { text: string }[]).map(block => block.text).join('');
     const label = arm + '/' + role + '/' + event.seq;
-    assert.ok(system.type === 'system' && text.startsWith(petPrompt(role, originals[role], arm)), label);
-    assert.ok(text.includes(host), label + ' missing Host context');
+    const expected = petPrompt(role, originals[role], arm);
+    assert.equal(system.type, 'system', label);
+    if (role === 'worker') {
+      assert.ok(text.startsWith(workerHost), label + ' missing Worker Host context');
+      assert.ok(workerRole(text) === expected, label);
+    } else {
+      assert.ok(text.startsWith(expected) && text.includes(host), label);
+    }
     counts[role]++;
   }
   assert.ok(counts.entry);

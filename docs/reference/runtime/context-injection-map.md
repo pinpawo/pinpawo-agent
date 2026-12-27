@@ -72,11 +72,15 @@ writes remain visible on the next turn even if another Worker was interrupted.
 
 ## 3. Shared building blocks
 
-The role prompt is composed with Host-provided system sections, structured
-workdir when present, and execution-specific sections, in that order. Capability
-execution sections include selected Toolkit instructions and Capability
-instructions. Host sections can include PET.md. Context is supplied again on
-resume; it is not reconstructed from conversation history. See
+Entry and Supervisor start with their role instructions, then Host sections
+(including PET.md when present) and the optional workdir.
+The [Worker](../../../packages/pet-agent/src/subagent/createSubagent.ts)
+labels each section with its ID. Host sections and workdir come first, followed
+by each selected Toolkit's instructions, the Capability body and finally
+[Worker instructions](../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt.ts).
+The latter define scope and the evidence required in the reply. Tool descriptions
+and parameter schemas travel with the model's tools. History sizing uses the
+same section layout as model calls. Resume uses freshly supplied context. See
 [system prompt composition](../../../packages/pet-agent/src/prompts/systemPrompt.ts),
 [Capability execution](../../../packages/pet-agent/src/agent/orchestrator/capabilityExecution/runner.ts),
 and [workdir context](workdir.md).

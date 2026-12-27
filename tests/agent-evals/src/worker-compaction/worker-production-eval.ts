@@ -1,5 +1,5 @@
 // <tag> <main|pr> [repeats] [normal|stress] defaults to the Host-budget regression.
-// <tag> <before|current> [repeats] reproduces the historical prompt-only comparison.
+// <tag> <before|current> [repeats] compares only governing text in today's Worker layout.
 // Separate processes keep the production graph free of prompt adapters.
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -65,7 +65,9 @@ async function run(job: typeof queue[number]) {
   const workers = log.filter(e => e.role === 'worker');
   const expected = arm === 'before' ? baseline : production;
   // Entry may answer directly. Keep those outcomes even if no Worker ran.
-  for (const e of workers) assert.ok(e.messages?.[0].content.startsWith(expected), key);
+  for (const e of workers) {
+    assert.ok(e.messages?.[0].content.endsWith(`<section id="framework:governing">\n${expected}\n</section>`), key);
+  }
   const stats = { ms: Date.now() - start, tokens: log.reduce((n, e) => n + (e.usage?.totalTokens ?? 0), 0),
     summaries: log.filter(e => e.role === 'summary').length };
   writeFileSync(join(dir, key + '.json'), JSON.stringify({ ...job, kind: 'root', arm, mode, limits,

@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from '@langchain/core/messages';
+import { createAgent } from 'langchain';
 import { setAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages';
 import { materializeDelegation } from '../../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing';
+import { Script } from '../queue-root-fixture';
 import { SUBAGENT_GOVERNING_PROMPT } from './worker-baseline';
 import { boundaryArms, finishArms, historyView, replayView, roleArms, upstreamArms, viewArm } from './worker-view';
-import { composeSystemPrompt as compose } from './worker-view-adapter';
+import { composeSystemPrompt as compose, createSystemPromptMiddleware } from './worker-view-adapter';
 
 function context() {
   const call = (id: string, name: string) => new AIMessage({ id, content: '', tool_calls: [{ id, name, args: {} }] });
@@ -66,11 +68,16 @@ test('role comparisons preserve every message after the system and use the same 
     const [system, ...visible] = replayView(messages, arm);
     assert.deepEqual(visible, history);
     assert.ok(system.text.endsWith(data));
-    const role = compose(new SystemMessage(''), {}, [
-      { id: 'framework:governing', content: crypto.randomUUID() },
+    const sections = [
       { id: 'capability', content: data },
-    ]);
+      { id: 'framework:governing', content: crypto.randomUUID() },
+    ];
+    const role = compose(new SystemMessage(''), {}, sections);
     assert.equal(role.text, system.text);
+    const model = new Script([new AIMessage('done')]);
+    const agent = createAgent({ model, tools: [], middleware: [createSystemPromptMiddleware(sections)] });
+    await agent.invoke({ messages: [new HumanMessage('start')] });
+    assert.equal(model.inputs[0][0].text, system.text);
   })));
   assert.equal(viewArm.getStore(), undefined);
 });

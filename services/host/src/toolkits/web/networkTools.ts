@@ -153,7 +153,7 @@ export const httpFetchTool = tool(
   },
   {
     name: 'http_fetch',
-    description: '通过 HTTP 请求获取网页或 API 内容，不会打开浏览器窗口，也不会复用浏览器登录态。取静态页面、REST API、RSS、天气/汇率一类公开接口时应优先用它，一次请求就能拿到结果，比逐步驱动浏览器快得多；同一站点首次获批后，后续同源同方法的请求不再重复审批。适合不依赖 JS 渲染的页面、REST API、RSS 等。HTML 响应默认自动去除标签返回纯文本；JSON 响应格式化返回；传 format="raw" 返回原始内容。不支持需要登录态、页面交互或 JS 动态加载的页面；这类任务应交给浏览器 capability。',
+    description: '发起 HTTP 请求，默认 GET。同源同方法的请求可复用相应授权。不复用浏览器登录态，不渲染 JS。HTML 默认提取文本，JSON 尝试格式化，raw 保留原始格式。成功响应正文最多返回 8000 个字符，raw 同样可能截断。',
     schema: z.object({
       url: z.string().url().describe('目标 URL'),
       method: z.string().optional().describe('HTTP 方法，默认 GET'),
@@ -223,7 +223,7 @@ export const downloadFileTool = tool(
   },
   {
     name: 'download_file',
-    description: '从 URL 下载文件到本机 Downloads 目录。适合下载图片或页面里提取到的资源链接，不要再用 shell/curl 做下载。',
+    description: '从 URL 下载文件到本机 Downloads 目录，成功时返回路径、字节数和内容类型等。注意同名文件可能被覆盖。',
     schema: z.object({
       url: z.string().url().describe('要下载的文件 URL'),
       filename: z.string().optional().describe('可选的保存文件名；不传则自动推断'),

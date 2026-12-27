@@ -109,7 +109,7 @@ export const getCurrentTimeTool = tool(
   },
   {
     name: 'get_current_time',
-    description: '查询当前系统时间。回答“现在”“今天”“昨天”等相对时间问题时优先使用本工具，不要用 run_shell 包装 date 命令。默认返回本机时区下的时间，也可传 IANA timezone（例如 Asia/Shanghai）指定时区。',
+    description: '返回当前系统时间。默认使用本机时区，可传 IANA timezone（如 Asia/Shanghai）。',
     schema: z.object({
       timezone: z.string().optional().describe('可选 IANA 时区名，例如 Asia/Shanghai；省略时使用本机默认时区'),
     }),
@@ -215,11 +215,11 @@ export function createRunShellTool(
     },
     {
       name: variant?.name ?? 'run_shell',
-      description: variant?.description ?? '短命令兜底工具：执行有时限的非交互 shell 命令并等待结果。每次调用都要经过工具审批，因此明显慢于 inspect_shell。命令如果只是查看而不修改任何状态（grep、sed -n、cat、ls、find、wc、git log/status/diff 等，可含 cd 与管道），改用 inspect_shell，不要用本工具。只有确实会写入、安装、删除、推送，或需要重定向、heredoc、bash -c/node -e 这类内联执行时才用它。暂存、提交、普通推送和创建 PR/issue 优先用 git_add/git_commit/git_push/gh_pr_create/gh_issue_create，它们不需要审批；其他 git/gh 写操作用本工具。只有没有更具体的专用工具覆盖时才使用；不要用它替代 view_file_chunk/read_file/write_file/apply_patch/move_path/copy_path/mkdir_path/list_dir/http_fetch/download_file；搜索代码（rg）和查询 JSON（jq）用 inspect_shell。默认在当前 workdir 执行，相对路径也默认相对于该目录；如有需要可显式传 cwd 覆盖。支持命令自身携带内容的 heredoc 和输出重定向，写入效果仍受 toolkit 审批约束。默认超时 60s，可通过 timeoutSeconds 调整（上限 600s）；输出过长时保留开头和结尾，截断标记里给出完整输出文件的路径，需要中间内容时用 view_file_chunk 或 inspect_shell 的 rg 读取该文件，不要重跑命令。超时会终止进程组并返回结构化超时结果，不会自动转后台。安装依赖、完整构建、长测试或开发服务器等预计耗时或持续运行的任务用 start_process。超时不回滚已产生的副作用，改用 start_process 前先检查执行结果；终止未确认或结果未知时不要重复启动。不要用于需要交互输入或全屏 TTY 的命令。命令会先进入 toolkit 审批，可批准、拒绝或给出新的处理方向。',
+      description: variant?.description ?? `按当前审批策略执行有时限的非交互短命令并等待结果。支持重定向、heredoc 和内联执行。默认在当前工作目录，可传 cwd。默认 ${DEFAULT_SHELL_TIMEOUT_SECONDS} 秒，上限 ${MAX_SHELL_TIMEOUT_SECONDS} 秒。超时不自动转后台，查看 termination。输出截断时仅在有完整输出路径时据此补读，避免重跑有副作用的命令。不支持交互输入或全屏 TTY。`,
       schema: z.object({
         command: z.string().describe('要执行的 shell 命令'),
         cwd: z.string().optional().describe('命令执行目录；默认当前 workdir'),
-        timeoutSeconds: z.number().int().positive().optional().describe('命令执行时限（秒）；超时终止，不转后台；默认 60，上限 600'),
+        timeoutSeconds: z.number().int().positive().optional().describe(`超时尝试终止，不转后台，检查 termination。默认 ${DEFAULT_SHELL_TIMEOUT_SECONDS} 秒，上限 ${MAX_SHELL_TIMEOUT_SECONDS} 秒`),
       }),
     },
   );
@@ -273,7 +273,7 @@ export function createStartProcessTool(shell: ShellRS) {
     },
     {
       name: 'start_process',
-      description: '启动非交互长任务，启动成功即返回 processId，不等待完成。安装依赖、完整构建、长测试、开发服务器等用本工具。用 wait_process 读取进展和退出结果、list_processes 找回当前会话任务、terminate_process 停止任务。默认在当前 workdir 执行，可传 cwd 覆盖。任务跨调用和 Host 断连继续运行；不要重复启动同一任务。启动成功不表示命令成功，需查看退出结果。连接旧服务时，快速结束的命令可能直接返回 exited/timeout 结果而没有 processId，应按该结果处理，不要重复启动。短命令用 run_shell，只读短查询用 inspect_shell。执行前需要命令审核。不支持交互输入或 TTY。',
+      description: '按审批策略启动非交互托管任务。默认在当前工作目录，可传 cwd。直接传命令，不用 & 或 nohup。任务可跨调用和 Host 断连继续。返回 processId 只确认启动，按该编号取结果。如果直接返回 exited 或 timeout，按该次回执处理，不重复启动。',
       schema: z.object({
         command: z.string().min(1).describe('要启动的 shell 命令；直接运行，不要加 & 或 nohup 脱离管理'),
         cwd: z.string().optional().describe('命令执行目录；默认当前 workdir'),
@@ -286,9 +286,7 @@ export function createStartProcessTool(shell: ShellRS) {
 export function createInspectShellTool(shell: ShellRS) {
   return createRunShellTool(shell, {
     name: 'inspect_shell',
-    description: '检查用 shell：执行只读的检查命令并直接返回结果，无需审批。适合 rg、grep、cat、ls、find、wc、jq、git status/log/diff/show、gh pr view/checks 这类查询，可用 cd、管道和 && 组合，例如 `cd src && rg -n "foo" | head -20`。搜索代码优先 `rg -n`（-F 字面匹配、-i 忽略大小写、-C 2 带上下文、-g "*.ts" 限定文件、--files 按文件名找），查 JSON 用 jq。'
-      + '只放检查命令，不要放任何会修改状态的命令：git 写操作（commit、reset、checkout、stash、rebase、push 等）和 GitHub 写操作（评论、review、合并、关闭、编辑等）用 git_add、git_commit、git_push、gh_pr_create、gh_issue_create（有这些工具时）或 run_shell；写文件用 apply_patch、write_file 等文件工具；安装依赖、删除、结束进程等用 run_shell；执行脚本或下载内容（`curl … | sh`、`bash -c`、`node`/`python` 跑脚本）、测试和构建不算检查，用 run_shell 或 start_process；长任务用 start_process；没有对应工具时用 run_shell。'
-      + '仅稳定的查询命令及调用形式在免审白名单内；未知命令、动态展开、复杂 shell 和脚本执行会提示改用 run_shell 审核，不代表禁止执行。白名单不是沙箱。默认在当前 workdir 执行，可传 cwd 覆盖；输出过长时保留开头和结尾，截断标记里给出完整输出文件的路径，需要中间内容时用 view_file_chunk 或 rg 读取该文件，不要重跑命令；超时会终止进程组，不转后台。',
+    description: '执行受支持的短只读查询。可用 cd、管道、&& 组合受支持的命令。常用 rg -n 搜内容、rg --files 找文件、jq 取字段。禁止变更状态、运行脚本、测试或构建。仅受支持的形式免审，白名单不提供隔离。默认在当前工作目录执行，可传 cwd。命令形式被拒时尚未执行。超时看 termination。输出截断时仅在返回完整输出路径时据此补读。',
     admit: classifyReadOnlyShellCommand,
   });
 }

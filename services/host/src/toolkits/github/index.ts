@@ -10,7 +10,7 @@ import { createGithubTools, githubOperationMetadata } from './githubTools';
 export const GITHUB_TOOLKIT_NAME = 'github';
 
 const githubToolkitInstructions = [
-  '创建 PR 用 gh_pr_create，创建 issue 用 gh_issue_create：标题和正文作为结构化参数传入，不需要在命令行里转义长正文。两者直接执行，不需要审批。',
+  '创建 PR 或 issue 用 gh_pr_create 或 gh_issue_create，标题和正文作为参数传入。两者直接执行，先核对目标和内容。其他写操作仅在授权范围内走受审命令。',
 ];
 
 /** GitHub PR and issue creation through the gh CLI on ShellRS. */

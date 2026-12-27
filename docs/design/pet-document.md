@@ -88,9 +88,12 @@ the root's common sections through their local runtime context.
 `src/types/systemPrompt.ts` defines the shared section schema, used by both
 root context and execution-local sections. `src/prompts/systemPrompt.ts` owns
 SystemMessage composition and its middleware adapter; `src/prompts/petDocument.ts`
-formats the Pet document as a section. Order is role/framework instructions, common Host sections in
-input order, the structured workdir projection, then execution-local sections in input order. Empty IDs/content
-and duplicate IDs (after trimming) are errors, never silently skipped.
+formats the Pet document as a section. Entry and Supervisor start with role
+instructions, followed by common Host sections in input order and the structured
+workdir projection. Workers label each section by ID and place governing
+instructions last, after common Host sections, workdir, Toolkit instructions and
+the selected Capability. Empty IDs or content and duplicate IDs after trimming
+are errors.
 
 Role builders still own role content. Entry and final Answer role templates are
 parameterless: they no longer receive an AgentActor or inject its display name.

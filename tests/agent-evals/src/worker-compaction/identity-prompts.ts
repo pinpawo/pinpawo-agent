@@ -6,15 +6,16 @@ import { RUN_SUPERVISOR_SYSTEM_PROMPT as supervisor }
   from '../../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/runSupervisorAgent.prompt';
 import { SUBAGENT_GOVERNING_PROMPT as worker }
   from '../../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt';
-import { composeSystemPrompt as compose } from '../../../../packages/pet-agent/src/prompts/systemPrompt';
+import { composeSystemPrompt as compose, createSystemPromptMiddleware as middleware }
+  from '../../../../packages/pet-agent/src/prompts/systemPrompt';
 import type { events } from './worker-crossing';
-import { petPrompt, study as petStudy } from './pet-prompts';
+import { petPrompt, study as petStudy, workerDuty, workerRole } from './pet-prompts';
 
 export { ENTRY_ANSWER_DEFAULT_GUIDANCE, ENTRY_ANSWER_CONTEXT_GUIDANCE }
   from '../../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/entryAnswer.prompt';
 export { REPLAN_CONTEXT, RUN_SUPERVISOR_CONTEXT_PROMPT }
   from '../../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/runSupervisorAgent.prompt';
-export { createSystemPromptMiddleware, resolveSystemPromptSections, validateSystemPromptSections }
+export { resolveSystemPromptSections }
   from '../../../../packages/pet-agent/src/prompts/systemPrompt';
 
 export const arms = ['A', 'B', 'C', 'D', 'E', 'F'] as const;
@@ -33,8 +34,7 @@ const introductions = {
     'Your current responsibility is to handle the last user request in the main conversation and decide how to respond this turn.'],
   supervisor: ['You are the Supervisor. Coordinate and delegate work for the user’s request.',
     'Your current responsibility is to coordinate and delegate work for the user’s request.'],
-  worker: ['You are a Capability task executor. Complete the current task defined in the latest <delegation_briefing>.',
-    'Your current responsibility is to complete the current task defined in the latest <delegation_briefing>.'],
+  worker: workerDuty,
 };
 
 export function identityPrompt(role: Role, original: string, arm: Arm = study.getStore() ?? 'A') {
@@ -63,8 +63,11 @@ export function verifyPrompts(log: ReturnType<typeof events>, arm: Arm) {
     const role = event.role === 'worker' ? 'worker'
       : event.messages.some(m => m.id?.startsWith('supervisor-context:')) ? 'supervisor' : 'entry';
     const system = event.messages[0];
-    const text = typeof system.content === 'string' ? system.content : (system.content as { text: string }[])[0].text;
-    assert.ok(system.type === 'system' && text.startsWith(identityPrompt(role, originals[role], arm)), arm + '/' + role);
+    const text = typeof system.content === 'string' ? system.content
+      : (system.content as { text: string }[]).map(block => block.text).join('');
+    const expected = identityPrompt(role, originals[role], arm);
+    assert.equal(system.type, 'system', arm + '/' + role);
+    assert.ok(role === 'worker' ? workerRole(text) === expected : text.startsWith(expected), arm + '/' + role);
     counts[role]++;
   }
   assert.ok(counts.entry);
@@ -79,7 +82,15 @@ export const RUN_SUPERVISOR_SYSTEM_PROMPT = {
 };
 
 // Apply the Worker change before the native budget estimate and inheritance check.
-export function composeSystemPrompt(...[role, context, sections]: Parameters<typeof compose>) {
-  return compose(role, context, sections?.map(section => section.id === 'framework:governing'
-    ? { ...section, content: identityPrompt('worker', section.content) } : section));
+function workerSections(sections: Parameters<typeof middleware>[0]) {
+  return sections?.map(section => section.id === 'framework:governing'
+    ? { ...section, content: identityPrompt('worker', section.content) } : section);
+}
+
+export function composeSystemPrompt(...[role, context, sections, render]: Parameters<typeof compose>) {
+  return compose(role, context, workerSections(sections), render);
+}
+
+export function createSystemPromptMiddleware(...[sections, render]: Parameters<typeof middleware>) {
+  return middleware(workerSections(sections), render);
 }

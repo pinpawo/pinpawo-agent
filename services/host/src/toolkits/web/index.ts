@@ -15,8 +15,7 @@ import {
 export const WEB_TOOLKIT_NAME = 'web';
 
 const webToolkitInstructions = [
-  '联网取内容优先用 http_fetch：静态页面、REST API、RSS、天气或汇率这类公开接口一次请求即可拿到结果，不要为此逐步驱动浏览器。只有确实需要登录态、页面交互或 JS 动态渲染时才用浏览器。同一站点首次获批后，后续同源同方法的请求不再重复审批。',
-  '需要把文件保存到本地时用 download_file。',
+  '有专用查询方式时遵循对应 Toolkit 的说明。其余静态网页或 API 用 http_fetch。从 HTTP(S) 链接保存文件到本机用 download_file。需要登录态、页面交互或动态渲染而当前没有浏览器能力时，说明缺口并交回 Supervisor。',
 ];
 
 /** HTTP access. Runs in the Host process, so it needs no RS and is always available. */

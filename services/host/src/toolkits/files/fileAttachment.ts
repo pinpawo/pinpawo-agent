@@ -154,7 +154,7 @@ export const readFileTool = tool(
   },
   {
     name: 'read_file',
-    description: 'Attach one local PNG, JPEG, WebP, or PDF to the model without parsing or truncating it. The model profile must declare image input for images, or file input and endpoint support for native PDFs. Limit: 4 MiB per file and 8 MiB across retained read_file history; parallel calls share the remaining budget equally. The provider may also apply token or PDF page limits. Use view_file_chunk for UTF-8 text and convert unsupported formats first. Use list_dir if you need to find a file; directories are not attachments.',
+    description: `将一个本地 PNG、JPEG、WebP 或 PDF 原样交给模型查看。图片需模型声明 image 输入，原生 PDF 需 file 输入和端点支持。单文件上限 ${MAX_FILE_ATTACHMENT_BYTES / 1024 / 1024} MiB，保留历史合计 ${MAX_FILE_ATTACHMENT_TOTAL_BYTES / 1024 / 1024} MiB，并行调用均分剩余额度。供应商可能另限页数和 token。此操作不会发布交付附件。`,
     schema: z.object({ path: z.string().min(1).describe('Path to one local file: absolute (can be outside the workdir) or relative to the workdir.') }),
   },
 );

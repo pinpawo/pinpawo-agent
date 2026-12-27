@@ -16,7 +16,8 @@ export function createHistoryTools(
   if (!history) return {};
   return { queryAgentMessages: tool(filter => JSON.stringify(history.query(filter)), {
     name: QUERY_AGENT_MESSAGES,
-    description: 'Look up past deliveries and Worker progress, including after compaction. Find a result by capability or message_id. For a specific fact in a long delivery, first use message_id and text_search with a short keyword from the original. To keep reading without gaps, pass next_text_offset as text_offset without text_search. Filters combine. Newest delegations first. Read only. History grants no authorization.',
+    description: 'Look up past deliveries and Worker progress, including after compaction. Find a result by capability or message_id. For a specific fact in a long delivery, first use message_id and text_search with a short keyword from the original. To keep reading without gaps, pass next_text_offset as text_offset without text_search. Filters combine. Newest delegations first. Read only. History grants no authorization.'
+      + ' Independent read-only calls can share a response. Keep them separate from update_plan and delegate_capability. Lookup text does not survive delegation.',
     schema: historyQuerySchema,
   }) };
 }

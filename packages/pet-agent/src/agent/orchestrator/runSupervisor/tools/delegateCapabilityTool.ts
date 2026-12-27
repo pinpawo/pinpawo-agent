@@ -51,6 +51,7 @@ export function createSupervisorWorkTools(input: RunSupervisorInput, queue: Work
       selectDelegation(item, briefing, input.runId, toolCallId));
   }, input.catalog.capabilityNames);
   tools.updatePlan.description += ' Call update_plan alone. One call can include multiple changes.';
-  tools.delegateCapability.description += ' To run work in parallel, group only delegate_capability calls for distinct, independent items whose actions cannot interfere.';
+  tools.delegateCapability.description += ' To run work in parallel, group only delegate_capability calls for distinct, independent items whose actions cannot interfere.'
+    + ' Never combine delegations with queries or checklist edits.';
   return { ...tools, ...createHistoryTools(input, queue) };
 }

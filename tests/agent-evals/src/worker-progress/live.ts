@@ -7,13 +7,13 @@ import { HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { getAgentMessageLane } from '../../../../packages/pet-agent/src/agent/messages';
 import { ORCHESTRATOR_RECURSION_LIMIT } from '../../../../packages/pet-agent/src/agent/orchestrator/controlPrimitives';
-import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput } from '../../../../packages/pet-agent/src/agent/orchestrator/state';
 import { resolveLlmGenerationReserveTokens } from '../../../../services/host/src/config/llmModelPresets';
 import { readResolvedProfile } from '../scripts/decision-eval-model';
 import { petHostContext } from '../worker-compaction/pet-host';
 import { traceSample } from '../worker-compaction/trace';
+import { readWorkerExecutions } from './delivery';
 import { profileId, subject } from './subject';
 import { suites, workspace } from './suite';
 import type { Scenario } from './types';
@@ -38,7 +38,7 @@ const budget = {
 };
 const context = await petHostContext();
 const hash = createHash('sha256').update(JSON.stringify(context));
-for (const file of ['live', 'subject', 'suite', 'code', 'research', 'development', 'investigation']) {
+for (const file of ['live', 'delivery', 'subject', 'suite', 'code', 'research', 'development', 'investigation']) {
   hash.update(readFileSync(new URL('./' + file + '.ts', import.meta.url)));
 }
 const inputs = hash.digest('hex');
@@ -58,9 +58,7 @@ async function run(task: Scenario) {
     throw error;
   });
   const history = state ?? (await graph.getState({ configurable })).values;
-  const executions = readCapabilityExecutions(history.messages).map(({ execution, result }) => ({
-    ...execution, status: result.status, delivery: result.delivery?.text,
-  }));
+  const executions = readWorkerExecutions(history.messages);
   const published = (history.messages as BaseMessage[]).filter(m => getAgentMessageLane(m) === 'evidence')
     .map(m => ({ message_id: m.id, ...JSON.parse(m.text) }));
   return { published, executions, finalText: state?.messages.at(-1)?.text ?? '',

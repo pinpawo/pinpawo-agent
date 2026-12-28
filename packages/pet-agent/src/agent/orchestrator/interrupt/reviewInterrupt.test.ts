@@ -70,7 +70,7 @@ test('ReviewInterrupt only returns feedback for the calls that did not get appro
   const respond = { ...approval(2), selectedOptionId: 'respond', input: { message: 'Use an alternative.' } };
   const both = await review.resume({ decisions: [reject, respond] });
   assert.deepEqual(both.authorizations, []);
-  assert.deepEqual(both.feedback.map(({ toolCall, source, content }) => [toolCall.id, source, JSON.parse(content).reason]), [
+  assert.deepEqual(both.feedback.map(({ toolCall, source, reason }) => [toolCall.id, source, reason]), [
     ['call-1', 'human_reject', 'Do not run this command.'],
     ['call-2', 'human_respond', respond.input.message],
   ]);

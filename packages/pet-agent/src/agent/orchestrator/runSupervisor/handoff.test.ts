@@ -827,8 +827,7 @@ test('Root checkpoint writes retain the public delivery and exclude private Work
   assert.ok(savedPublicDelivery);
 });
 
-// Recreate the stored fields of an older process without using a live session.
-test('Capability interrupt resumes the original Worker namespace after rebuilding the graph', async () => {
+test('Capability interrupt resumes the original Worker namespace after a directory change', async () => {
   const briefing = 'Check the relevant source without changing the worktree.';
   const saver = new MemorySaver();
   const { config, supervisor } = setup(saver, { briefing });
@@ -847,7 +846,7 @@ test('Capability interrupt resumes the original Worker namespace after rebuildin
   });
   const executor = new ScriptedModel([
     new AIMessage({ content: 'Checking the repository.', tool_calls: call('check_repository', {}, 'inner-check').tool_calls }),
-    new AIMessage({ content: 'Approved inspection evidence.' }),
+    new AIMessage({ content: 'Inspection could not proceed in the new directory.' }),
   ]);
   const graphConfig = { ...config, models: { ...config.models, subagent: executor } };
   const graph = createOrchestratorGraph(graphConfig);
@@ -869,7 +868,10 @@ test('Capability interrupt resumes the original Worker namespace after rebuildin
     new Command({ resume: { decisions: [{ reviewId: 'tool-review:check_repository:inner-check', selectedOptionId: 'approve' }] } }),
     { ...options, context: { workdir: '/work/reopened' } },
   );
-  assert.equal(effects, 1);
+  assert.equal(effects, 0);
+  const receipt = executor.inputs[1].find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'inner-check');
+  assert.ok(receipt && ToolMessage.isInstance(receipt));
+  assert.equal(JSON.parse(receipt.text).source, 'policy_block');
   assert.equal(supervisor.inputs.length, 2);
   const workerBriefing = materializeDelegation({ task: task.objective, briefing }).text;
   assert.deepEqual(executor.inputs.map(messages => messages.find(isDelegationBriefingMessage)?.text), [workerBriefing, workerBriefing]);

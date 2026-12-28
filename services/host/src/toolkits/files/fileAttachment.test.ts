@@ -11,7 +11,6 @@ import { convertMessagesToCompletionsMessageParams, convertMessagesToResponsesIn
 import { convertPromptToAnthropic } from '@langchain/anthropic';
 import { END, isCommand, MessagesAnnotation, START, StateGraph } from '@langchain/langgraph';
 import { createSubagent, type ModelInputModality } from '@pinpawo/pet-agent';
-import { toolProtocolMiddleware } from '../../../../../packages/pet-agent/src/agent/orchestrator/modelInvocation';
 import { createFilesToolkit } from './index';
 import { MAX_FILE_ATTACHMENT_BYTES, MAX_FILE_ATTACHMENT_TOTAL_BYTES, readFileTool } from './fileAttachment';
 
@@ -208,7 +207,7 @@ for (const kind of ['file', 'image'] as const) {
       .addNode('inspect', async (state, runnableConfig) => {
         const result = await createSubagent({ model: new Model({}),
           tools: [createFilesToolkit().tools.find(definition => definition.tool.name === 'read_file')!.tool],
-          messages: state.messages, promptSections: [], maxIterations: 4, middleware: [toolProtocolMiddleware],
+          messages: state.messages, promptSections: [], maxIterations: 4,
           contextWindowTokens: 128_000, generationReserveTokens: 4_000,
           runtimeContext: config(root).context, runnableConfig,
         });
@@ -299,7 +298,7 @@ test('parallel and sequential read_file calls share a bounded byte allowance wit
   const result = await createSubagent({ model: new Model({}),
     tools: [createFilesToolkit().tools.find(definition => definition.tool.name === 'read_file')!.tool],
     messages: [new HumanMessage('Inspect files')], promptSections: [], maxIterations: 8,
-    middleware: [toolProtocolMiddleware], contextWindowTokens: 128_000, generationReserveTokens: 4_000,
+    contextWindowTokens: 128_000, generationReserveTokens: 4_000,
     runtimeContext: config(root).context,
   });
   const payloadBytes = (history: BaseMessage[]) => history.reduce((total, message) => total + (

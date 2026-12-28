@@ -64,22 +64,10 @@ export function assignToolCallIds<T extends BaseMessage>(
 
 /**
  * Filter incomplete tool pairs and order linked attachments only in model input,
- * never in canonical state, and settle the response's tool call IDs.
- *
- * `uniqueInHistory` checks IDs against the agent's whole history; it is for
- * agents whose calls land in the main history that spans runs. A Capability
- * subagent replays its turn on review resume, where its own earlier call is
- * already in the history and must keep its ID, so it only fills missing and
- * repeated-in-response IDs.
+ * never in canonical state. Check new responses against the full agent state
+ * and any call IDs reserved outside it (e.g. Root history hidden from Supervisor).
  */
-export function createToolProtocolMiddleware({
-  uniqueInHistory = false,
-  reservedToolCallIds = [],
-}: {
-  uniqueInHistory?: boolean;
-  /** IDs committed in canonical history but outside this agent's message view. */
-  reservedToolCallIds?: readonly string[];
-} = {}) {
+export function createToolProtocolMiddleware(reservedToolCallIds: readonly string[] = []) {
   return createMiddleware({
     name: 'ToolProtocol',
     wrapModelCall: async (request, handler) => {
@@ -87,9 +75,13 @@ export function createToolProtocolMiddleware({
         ...request,
         messages: toolProtocolSafeMessages(request.messages),
       });
-      return AIMessage.isInstance(response)
-        ? assignToolCallIds(response, uniqueInHistory ? request.state.messages ?? [] : [], reservedToolCallIds)
-        : response;
+      if (!AIMessage.isInstance(response)) return response;
+      const history = request.state.messages;
+      // Even a final answer must append. Reusing an action's message ID would
+      // replace it in place and leave its receipt as the last message.
+      const reply = response.id && history.some(message => message.id === response.id)
+        ? new AIMessage({ ...response, id: randomUUID() }) : response;
+      return assignToolCallIds(reply, history, reservedToolCallIds);
     },
   });
 }

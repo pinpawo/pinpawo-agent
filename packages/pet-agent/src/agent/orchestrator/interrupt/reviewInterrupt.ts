@@ -34,8 +34,9 @@ export type ReviewInterruptResolution = {
   authorizations: ToolAuthorizationRecord[];
   feedback: {
     toolCall: ToolCall;
+    toolkitName: string;
     source: 'human_reject' | 'human_respond';
-    content: string;
+    reason: string;
   }[];
 };
 
@@ -104,23 +105,11 @@ export class ReviewInterrupt implements AgentInterrupt<
         continue;
       }
 
-      const source = decision.type === 'respond' ? 'human_respond' : 'human_reject';
       feedback.push({
         toolCall: review.toolCall,
-        source,
-        content: JSON.stringify({
-          ok: false,
-          cancelled: true,
-          source,
-          toolName: review.toolName,
-          toolkitName: review.toolkitName,
-          reason: decision.message ?? 'tool call rejected by user',
-          input: review.input,
-          retryable: false,
-          guidance: decision.type === 'respond'
-            ? 'Treat the user response as new task guidance. Do not retry this action.'
-            : 'Respect the rejection. Do not retry this action.',
-        }),
+        toolkitName: review.toolkitName,
+        source: decision.type === 'respond' ? 'human_respond' : 'human_reject',
+        reason: decision.message ?? 'tool call rejected by user',
       });
     }
     return { approvedOnce, authorizations, feedback };

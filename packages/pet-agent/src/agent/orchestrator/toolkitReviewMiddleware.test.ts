@@ -64,7 +64,7 @@ function fixture(batches: ToolCall[][], options: {
     async _generate(messages: BaseMessage[]) {
       const calls = batches[inputs.length];
       inputs.push(messages);
-      const message = calls ? new AIMessage({ id: 'provider-action', content: '', tool_calls: calls }) : new AIMessage('Reported.');
+      const message = new AIMessage({ id: 'provider-action', content: calls ? '' : 'Reported.', tool_calls: calls });
       return { generations: [{ message, text: message.text }] };
     }
   }
@@ -142,6 +142,8 @@ test('one Worker executes each approved and exempt call once and feeds every dec
   assert.equal(JSON.parse(byCall.get('respond')!.text).reason, 'Use another desk.');
   const [result] = run.results;
   assert.equal(result.output, 'Reported.');
+  assert.equal(result.messages.at(-1)?.text, 'Reported.');
+  assert.notEqual(result.messages.at(-1)?.id, 'provider-action');
   assert.deepEqual(makeToolProtocolSafe(result.messages).removedMessageIds, []);
   const all = result.messages.filter(ToolMessage.isInstance);
   assert.equal(new Set(all.map(message => message.tool_call_id)).size, all.length);
@@ -182,6 +184,7 @@ test('a different delegation of the same run honors the refusal even with a fres
   assert.ok(denied && ToolMessage.isInstance(denied));
   assert.equal(denied.status, 'error');
   assert.equal(JSON.parse(denied.text).source, 'previously_declined');
+  assert.deepEqual(readRejectedActionKeys(run.results[0].state, runId), []);
 });
 
 test('thread grants from a mixed response survive the same Worker pausing for another review', async () => {
@@ -256,6 +259,26 @@ test('a different registry generation cannot use earlier grants or issue new one
   assert.deepEqual(run.grants, [[]]);
   const errors = run.inputs[2].filter(ToolMessage.isInstance).filter(message => message.status === 'error');
   assert.deepEqual(errors.map(message => message.tool_call_id).sort(), ['three', 'two']);
+});
+
+test('returning to an earlier registry does not restore a discarded Worker grant', async () => {
+  const options = { generation: 'original' };
+  const run = fixture([
+    [write('one', 'first')],
+    [{ id: 'two', name: 'record', args: { url: 'https://other.test/two' } }],
+    [{ id: 'three', name: 'record', args: { url: 'https://other.test/three' } }],
+    [write('again', 'first')],
+  ], options);
+  await run.start();
+  await run.resume('approve-and-authorize-thread');
+  options.generation = 'replacement';
+  await run.resume('approve');
+  options.generation = 'original';
+  await run.resume('approve');
+  assert.ok(await run.pending());
+  await run.resume('reject');
+  assert.deepEqual(run.grants, [[]]);
+  assert.deepEqual(run.effects, ['https://desk.test/first', 'https://other.test/two', 'https://other.test/three']);
 });
 
 test('only a matching one-time approval survives a change of authorization generation', async () => {

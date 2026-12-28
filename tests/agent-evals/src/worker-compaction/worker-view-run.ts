@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, SystemMessage, type BaseMessage } from '@langchain/core/messages';
 import { createAgent } from 'langchain';
-import { createToolProtocolMiddleware } from '../../../../packages/pet-agent/src/agent/orchestrator/modelInvocation';
+import { toolProtocolMiddleware } from '../../../../packages/pet-agent/src/agent/orchestrator/modelInvocation';
 import type { fixture } from './fixture';
 
 type Task = ReturnType<typeof fixture>;
@@ -30,7 +30,7 @@ export async function continueWorker(messages: BaseMessage[], task: Task, model:
   const [systemPrompt, ...history] = messages;
   assert.ok(SystemMessage.isInstance(systemPrompt));
   const agent = createAgent({ model, tools: task.tools, systemPrompt,
-    middleware: [createToolProtocolMiddleware({ uniqueInHistory: true })] });
+    middleware: [toolProtocolMiddleware] });
   const signal = AbortSignal.timeout(180_000);
   const result = await agent.invoke({ messages: history }, { signal, recursionLimit: 256 })
     .catch(error => {

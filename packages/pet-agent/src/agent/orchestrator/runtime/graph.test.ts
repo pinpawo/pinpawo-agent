@@ -8,6 +8,7 @@ import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import type { AgentModels } from '../../../types/agent';
+import { buildToolAuthorizationRecord, exactAuthorization } from '../../../autoReview/reviewAuthorizations';
 import { ReviewPolicies } from '../../../autoReview/reviewPolicies';
 import { defineInstructionDocument } from '../../../types/capability';
 import { buildReviewSpec } from '../../../types/reviewSpec';
@@ -511,6 +512,83 @@ test('Root carries refusals to another work item and clears them on fresh input'
   assert.equal(readPendingInterrupt(fresh)?.payload.reviews[0].id, 'tool-review:publish:fresh-id');
   await restored.endRun(config);
 });
+
+for (const change of ['mode', 'workdir', 'reuseAutoAuthorizations'] as const) {
+  test(`a ${change} change invalidates stale approvals in a mixed batch without terminating the Run`, async () => {
+    const changedDirectory = change === 'workdir';
+    const delivery = changedDirectory ? 'No files published.' : 'Report published.';
+    const writes: string[] = [];
+    const registry = compileAgentRegistry({
+      capabilities: [{ name: 'general', description: 'Publish.', uses: ['desk'],
+        instructions: defineInstructionDocument({ content: 'Publish.' }) }],
+      toolkits: [{ name: 'desk', description: 'Desk tools.', tools: [{
+        tool: tool(({ file }) => { writes.push(file); return file; }, {
+          name: 'publish', description: 'Publish.', schema: z.object({ file: z.string() }),
+        }),
+        review: ReviewPolicies.required({
+          authorization: 'exact',
+          canAutoApprove: ({ input, workdir }) => (input as { file: string }).file === 'draft' && workdir === '/work',
+        }),
+      }] }],
+    });
+    const threadId = randomUUID();
+    const config = (resume: boolean) => ({
+      context: { workdir: resume && changedDirectory ? '/other' : '/work' },
+      configurable: { thread_id: threadId, registry,
+        reviewCapabilities: { humanReview: true, sessionAuthorization: true },
+        globalReviewPolicy: change === 'reuseAutoAuthorizations'
+          ? { mode: 'custom', reuseAutoAuthorizations: !resume, resolve: () => ({ type: 'require_authorization' }) }
+          : { mode: resume && change === 'mode' ? 'require_authorization' : 'auto_authorization' },
+      },
+    });
+    const records = change === 'reuseAutoAuthorizations' ? [buildToolAuthorizationRecord({
+      toolName: 'publish', matcher: exactAuthorization({ file: 'draft' }), source: 'auto_review',
+    })] : [];
+    const item = { capability: 'general', objective: 'Publish.' };
+    const wiring = { checkpoint: new MemorySaver(), models: {
+      answer: new Scripted([call('entry', 'plan_request', { goal: item.objective })]),
+      act: new Scripted([
+        call('plan', 'update_plan', { add: [item] }),
+        messages => call('dispatch', 'delegate_capability', planWorkForFixture(messages, item)),
+        new AIMessage(delivery),
+      ]),
+      decision: {
+        withStructuredOutput: () => ({ invoke: async () => ({ riskScore: 10, reason: 'Review.' }) }),
+      } as unknown as AgentModels['act'],
+      subagent: new Scripted([
+        new AIMessage({ content: '', tool_calls: [
+          { id: 'auto', name: 'publish', args: { file: 'draft' } },
+          { id: 'manual', name: 'publish', args: { file: 'report' } },
+        ] }),
+        messages => {
+          const results = messages.filter(ToolMessage.isInstance);
+          for (const id of changedDirectory ? ['auto', 'manual'] : ['auto']) {
+            const blocked = results.find(message => message.tool_call_id === id);
+            assert.equal(blocked?.status, 'error');
+            assert.equal(JSON.parse(blocked.text).source, 'policy_block');
+          }
+          if (!changedDirectory) assert.equal(results.find(message => message.tool_call_id === 'manual')?.text, 'report');
+          return new AIMessage(delivery);
+        },
+      ]),
+    } };
+    const graph = createOrchestratorGraph(wiring);
+    await graph.invoke({
+      ...buildOrchestratorRunInput([new HumanMessage(item.objective)]),
+      sessionToolAuthorizations: { generation: registry.authorizationGeneration, records },
+    }, config(false));
+    const pending = readPendingInterrupt(await graph.getState(config(false)))!;
+    assert.deepEqual(pending.payload.reviews.map(review => review.id), ['tool-review:publish:manual']);
+    assert.deepEqual(writes, []);
+    const out = await createOrchestratorGraph(wiring).invoke(buildReviewCommand(pending, {
+      interruptId: pending.interruptId,
+      value: { decisions: [{ reviewId: pending.payload.reviews[0].id, selectedOptionId: 'approve' }] },
+    }), config(true));
+    assert.deepEqual(writes, changedDirectory ? [] : ['report']);
+    assert.equal(readCapabilityExecutions(out.messages)[0].result.delivery?.text, delivery);
+    assert.equal(out.messages.at(-1)?.text, delivery);
+  });
+}
 
 for (const change of ['full_access', 'unbound', 'session_authorization'] as const) {
   test(`a ${change} change cannot bypass a pending review after rebuilding Root`, async () => {

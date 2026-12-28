@@ -1,5 +1,6 @@
 import { getAgentMessageDelegationId, getAgentMessageMetadata } from '../agent/messages/metadata';
 import { isWorkerHistoryNote } from '../agent/orchestrator/messageViews';
+import { toolProtocolMiddleware } from '../agent/orchestrator/modelInvocation';
 import { readLatestProviderInputTokens, readMessagesTokenUsage } from '../agent/tokenUsage';
 import { AIMessage, SystemMessage, type BaseMessage } from '@langchain/core/messages';
 import { getInteropZodObjectShape, isInteropZodObject } from '@langchain/core/utils/types';
@@ -146,7 +147,7 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   const middleware: AnyAgentMiddleware[] = [
     budget.guard,
     ...(input.middleware ?? []),
-    ...(continuation ? [continuation.toolProtocol] : []),
+    toolProtocolMiddleware,
     createSystemPromptMiddleware(executionSections, renderWorkerSection),
     budget.counter,
     budget.handoff,

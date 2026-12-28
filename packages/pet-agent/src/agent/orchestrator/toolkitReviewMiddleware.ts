@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { AIMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
 import { task } from '@langchain/langgraph';
@@ -46,7 +45,6 @@ import {
   type GlobalReviewPolicyResolution,
 } from './review/globalReviewPolicy';
 import { ReviewInterrupt, type ReviewInterruptReview } from './interrupt';
-import { assignToolCallIds } from './modelInvocation';
 
 export type ToolkitReviewRuntimeContext = {
   models: AgentModels;
@@ -73,27 +71,24 @@ function actionKey(toolkitName: string, call: ToolCall) {
   return toolAuthorizationMatcherKey(exactAuthorization([toolkitName, call.name, call.args]));
 }
 
-function toolFeedback(toolCall: ToolCall, content: string) {
-  return new ToolMessage({ name: toolCall.name, tool_call_id: toolCall.id!, status: 'error', content });
-}
+const blockedToolGuidance = {
+  human_respond: 'Treat the user response as new task guidance. Do not retry this action.',
+  human_reject: 'Respect the rejection. Do not retry this action.',
+  review_unavailable: 'This action requires human authorization that is unavailable. Do not retry. Explain the constraint or use an allowed alternative.',
+  previously_declined: 'Do not retry this action. Explain the constraint or use an allowed alternative.',
+  policy_block: 'Do not retry this action. Explain the constraint or use an allowed alternative.',
+};
 
-function blockedTool(
-  call: ToolCall, toolkitName: string, source: 'policy_block' | 'review_unavailable' | 'previously_declined',
-  reason: string,
-) {
-  return toolFeedback(call, JSON.stringify({
-    ok: false,
-    cancelled: true,
-    source,
-    toolName: call.name,
-    toolkitName,
-    reason,
-    input: call.args,
-    retryable: false,
-    guidance: source === 'review_unavailable'
-      ? 'This action requires human authorization that is unavailable. Do not retry. Explain the constraint or use an allowed alternative.'
-      : 'Do not retry this action. Explain the constraint or use an allowed alternative.',
-  }));
+function blockedTool(call: ToolCall, toolkitName: string, source: keyof typeof blockedToolGuidance, reason: string) {
+  return new ToolMessage({
+    name: call.name,
+    tool_call_id: call.id!,
+    status: 'error',
+    content: JSON.stringify({
+      ok: false, cancelled: true, source, toolName: call.name, toolkitName, reason,
+      input: call.args, retryable: false, guidance: blockedToolGuidance[source],
+    }),
+  });
 }
 
 function reviewCapabilitiesForGlobalPolicy(ctx: ToolkitReviewRuntimeContext) {
@@ -317,7 +312,7 @@ const ToolkitReviewStateSchema = z.object({
     delegationId: z.string(),
     generation: z.string(),
     records: z.array(z.custom<ToolAuthorizationRecord>(value => !!readToolAuthorizationRecord(value))),
-  }).optional(),
+  }).nullish(),
 });
 
 export function readRejectedActionKeys(state: Readonly<Record<string, unknown>>, runId: string): string[] {
@@ -465,6 +460,18 @@ async function emitGlobalReviewAuthorizationEvent(params: {
   });
 }
 
+// A paused batch can include calls that were authorized without appearing
+// on the form. Their authorization depends on the original execution context.
+function reviewEnvironment(ctx: ToolkitReviewRuntimeContext) {
+  const policy = ctx.globalReviewPolicy;
+  return {
+    generation: ctx.authorizationGeneration ?? null,
+    workdir: ctx.reviewContext?.workdir ?? null,
+    mode: policy?.mode ?? GLOBAL_REVIEW_POLICY_MODE.REQUIRE_AUTHORIZATION,
+    reuseAutoAuthorizations: policy?.mode === GLOBAL_REVIEW_POLICY_MODE.CUSTOM && policy.reuseAutoAuthorizations === true,
+  };
+}
+
 async function prepareReviewBatch(
   calls: { toolCall: ToolCall; binding: ToolkitReviewBinding }[],
   ctx: ToolkitReviewRuntimeContext,
@@ -472,7 +479,7 @@ async function prepareReviewBatch(
   signal?: AbortSignal,
 ) {
   const batch = {
-    generation: ctx.authorizationGeneration,
+    environment: reviewEnvironment(ctx),
     pending: [] as ReviewInterruptReview[],
     feedback: [] as ToolMessage[],
     grants: [] as ToolAuthorizationRecord[],
@@ -570,18 +577,6 @@ export function createToolkitReviewMiddleware(
     name: 'ToolkitReviewMiddleware',
     stateSchema: ToolkitReviewStateSchema,
     contextSchema: subagentRuntimeContextSchema.pick({ executionScope: true }),
-    // LangChain checks call IDs against every earlier tool receipt when routing
-    // a mixed batch. Normalize provider ID reuse before the review checkpoint.
-    wrapModelCall: async (request, handler) => {
-      const response = await handler(request);
-      if (!AIMessage.isInstance(response) || !response.tool_calls?.length) return response;
-      const history = request.state.messages;
-      // A repeated message ID would replace the prior call in place, putting
-      // a stale receipt at the end of the transcript before afterModel runs.
-      const action = response.id && history.some(message => message.id === response.id)
-        ? new AIMessage({ ...response, id: randomUUID() }) : response;
-      return assignToolCallIds(action, history);
-    },
     afterModel: {
       canJumpTo: ['model'],
       hook: async (state, runtime) => {
@@ -597,15 +592,14 @@ export function createToolkitReviewMiddleware(
         // The parent recorder is rebuilt on every resume. Restore only this
         // delegation's committed grants under the same registry generation.
         const saved = state.toolkitReviewGrants;
-        const previous = saved && saved.runId === runId && saved.delegationId === delegationId
+        const currentGrants = saved && saved.runId === runId && saved.delegationId === delegationId
           && saved.generation === generation && ctx.reviewCapabilities?.sessionAuthorization
-          ? saved.records : [];
+          ? saved : null;
+        const previous = currentGrants?.records ?? [];
         if (previous.length) await ctx.recordToolAuthorizations?.(previous);
 
-        const rejected = new Set([
-          ...(ctx.rejectedActionKeys ?? []),
-          ...readRejectedActionKeys(state, runId),
-        ]);
+        const localRefusals = new Set(readRejectedActionKeys(state, runId));
+        const rejected = new Set([...(ctx.rejectedActionKeys ?? []), ...localRefusals]);
         // On resume the request policy or quick check may give a different
         // answer. Only the original, checkpointed form can accept a decision.
         const batch = await task('toolkitReviewPolicy', () =>
@@ -618,21 +612,22 @@ export function createToolkitReviewMiddleware(
           const result = await new ReviewInterrupt({ reviews: batch.pending }).run();
           grants = result.authorizations;
           approvedOnce = result.approvedOnce;
-          for (const { toolCall, content } of result.feedback) {
-            feedback.push(toolFeedback(toolCall, content));
-            const review = batch.pending.find(item => item.toolCall.id === toolCall.id)!;
-            rejected.add(actionKey(review.toolkitName, toolCall));
+          for (const { toolCall, toolkitName, source, reason } of result.feedback) {
+            feedback.push(blockedTool(toolCall, toolkitName, source, reason));
+            localRefusals.add(actionKey(toolkitName, toolCall));
           }
         }
-        if (batch.generation !== generation) {
-          // A grant cannot cross generations. Keep a fresh, explicit one-time
-          // approval only if the current policy presents the identical action.
+        const environment = reviewEnvironment(ctx);
+        if (!isDeepStrictEqual(batch.environment, environment)) {
+          // Only an explicit, one-time approval can survive a policy change.
+          // Even identical arguments can target a different object in another directory.
           grants = [];
           const answered = new Set(feedback.map(message => message.tool_call_id));
           for (const { toolCall, binding } of calls) {
             if (answered.has(toolCall.id!)) continue;
             const approved = approvedOnce.find(item => item.toolCall.id === toolCall.id);
-            if (approved && approved.toolkitName === binding.toolkit.name) {
+            if (approved && approved.toolkitName === binding.toolkit.name
+              && environment.workdir === batch.environment.workdir) {
               runtime.signal?.throwIfAborted();
               const current = await prepareToolkitToolReview({
                 binding, toolCall, ctx: { ...ctx, toolAuthorizations: [] },
@@ -646,16 +641,17 @@ export function createToolkitReviewMiddleware(
           }
         }
         await recordToolAuthorizations(ctx, grants);
-        const toolkitReviewGrants = grants.length && generation && delegationId
-          ? { runId, delegationId, generation, records: mergeToolAuthorizations(previous, grants) } : undefined;
-        if (!feedback.length) return toolkitReviewGrants ? { toolkitReviewGrants } : undefined;
+        const grantUpdate = grants.length && generation && delegationId
+          ? { toolkitReviewGrants: { runId, delegationId, generation, records: mergeToolAuthorizations(previous, grants) } }
+          : saved && !currentGrants ? { toolkitReviewGrants: null } : undefined;
+        if (!feedback.length) return grantUpdate;
         // Supplying only non-executed receipts leaves approved and unreviewed
         // calls pending for the native ToolNode. A fully answered batch needs
         // no ToolNode and goes straight back to the same budgeted Worker.
         return {
           messages: feedback,
-          ...(toolkitReviewGrants && { toolkitReviewGrants }),
-          toolkitReviewRefusals: { runId, keys: [...rejected] },
+          ...grantUpdate,
+          ...(localRefusals.size && { toolkitReviewRefusals: { runId, keys: [...localRefusals] } }),
           ...(feedback.length === message.tool_calls.length && { jumpTo: 'model' as const }),
         };
       },

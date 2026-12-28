@@ -91,9 +91,9 @@ test('local server dispatcher routes typed client messages and pong', async () =
   }), handlers);
   dispatchAgentSessionMessage(peer, JSON.stringify({
     type: 'interrupt.resume',
-    requestId: 'review-cancel-1',
+    requestId: 'review-stop-1',
     interruptId: 'action-1',
-    value: { action: 'cancel' },
+    value: { action: 'stop' },
   }), handlers);
   dispatchAgentSessionMessage(peer, JSON.stringify({
     type: 'new_session',
@@ -186,7 +186,7 @@ test('local server dispatcher routes typed client messages and pong', async () =
       'chat:chat-1:hi',
       'interrupt-resume:review-1:action-1',
       'run-interrupt:chat-1',
-      'interrupt-resume:review-cancel-1:action-1',
+      'interrupt-resume:review-stop-1:action-1',
       'new',
       'policy:auto_authorization',
       'policy:full_access',

@@ -10,7 +10,7 @@ import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/
 import { buildReviewCommand, readPendingInterrupt } from '../../../packages/pet-agent/src/agent/orchestrator/interrupt';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { call, complete, dispatch, fixture, Issuer, Script, type Effect as Issuance, type Step } from './queue-root-fixture';
-import { parallelFixture, type Effect, type FixtureOptions } from './parallel-fixture';
+import { parallelFixture, type Desk, type Effect, type FixtureOptions } from './parallel-fixture';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 
 const goal = 'Issue north and east once each.';
@@ -60,16 +60,36 @@ test('parallel Root returns both native Worker receipts to a single Supervisor b
   assert.equal(new Set(receipts.map(r => r.call.id)).size, 2);
 });
 
-for (const decision of ['approve', 'reject']) {
-  test(`one ${decision} submission settles the entire pending batch after rebuild`, async () => {
-    const { open, ledger, config, act } = setup({ review: ['north', 'east'] });
+function reviewed(review: Desk[], approved: Desk[]) {
+  const scenario = setup({ review }, [complete(...approved), (): AIMessage => {
+    const results = readCapabilityExecutions(scenario.act.inputs.at(-1)!);
+    return new AIMessage(results.flatMap(r => r.result.delivery?.text.match(/WH-[A-F0-9]{8}/g) ?? []).join(' '));
+  }]);
+  return scenario;
+}
+
+// The scripted Issuer echoes the ToolMessage it received from the Worker.
+function checkRefusal(receipts: ReturnType<typeof readCapabilityExecutions>, desk: Desk) {
+  const receipt = receipts.find(r => r.execution.capability === desk);
+  assert.ok(receipt?.result.delivery);
+  const feedback = JSON.parse(receipt.result.delivery.text);
+  assert.equal(feedback.source, 'human_reject');
+  assert.equal(feedback.toolName, 'issue_' + desk);
+  assert.equal(feedback.ok, false);
+}
+
+for (const denied of [undefined, 'north', 'east'] as const) {
+  test(`one full form settles both Workers after rebuild (${denied ? 'reject ' + denied : 'approve both'})`, async () => {
+    const desks: Desk[] = ['north', 'east'];
+    const approved = desks.filter(desk => desk !== denied);
+    const { open, ledger, config, act } = reviewed(desks, approved);
     await open().invoke(input(), config);
     const pending = readPendingInterrupt(await open().getState(config));
     assert.ok(pending);
     assert.equal(pending.payload.reviews.length, 2);
     assert.equal(ledger.length, 0);
-    const decisions = pending.payload.reviews.map(({ id }, index) => ({
-      reviewId: id, selectedOptionId: index === 0 ? 'approve' : decision,
+    const decisions = pending.payload.reviews.map(({ id }) => ({
+      reviewId: id, selectedOptionId: denied && id.includes('issue_' + denied + ':') ? 'reject' : 'approve',
     }));
     const command = buildReviewCommand(pending, { interruptId: pending.interruptId, value: { decisions } });
     const out = await open().invoke(command, config);
@@ -79,9 +99,11 @@ for (const decision of ['approve', 'reject']) {
     const receipts = readCapabilityExecutions(out.messages);
     checkDeliveries(receipts, ledger);
     assert.deepEqual(receipts.map(r => r.execution.capability).sort(), ['east', 'north']);
-    assert.deepEqual(ledger.map(l => l.desk).sort(), decision === 'approve' ? ['east', 'north'] : []);
-    assert.equal(act.inputs.length, decision === 'approve' ? 4 : 2);
-    if (decision === 'reject') assert.deepEqual(receipts.map(r => r.result.reviewDecision).sort(), ['cancel', 'reject']);
+    assert.deepEqual(ledger.map(l => l.desk).sort(), [...approved].sort());
+    for (const effect of ledger) assert.ok(out.messages.at(-1)?.text.includes(effect.code!));
+    assert.equal(act.inputs.length, 4);
+    if (denied) checkRefusal(receipts, denied);
+    assert.deepEqual(out.runSupervisorState.plan.filter(i => i.status === 'completed').map(i => i.capability), approved);
   });
 }
 
@@ -109,7 +131,7 @@ test('partial failure and bare continuation retain the first receipt and retry t
 });
 
 test('a finished sibling survives a rejection of the first proposal after a graph rebuild', async () => {
-  const { open, ledger, config, act } = setup({ review: ['north'] });
+  const { open, ledger, config, act } = reviewed(['north'], ['east']);
   await open().invoke(input(), config);
   const pending = readPendingInterrupt(await open().getState(config));
   assert.ok(pending);
@@ -120,10 +142,10 @@ test('a finished sibling survives a rejection of the first proposal after a grap
   const receipts = readCapabilityExecutions(out.messages);
   checkDeliveries(receipts, ledger);
   assert.deepEqual(receipts.map(r => r.execution.capability).sort(), ['east', 'north']);
-  assert.equal(receipts.find(r => r.execution.capability === 'north')?.result.reviewDecision, 'reject');
+  checkRefusal(receipts, 'north');
   assert.deepEqual(ledger.map(e => e.desk), ['east']);
   assert.ok(out.messages.at(-1)?.text.includes(ledger[0].code!));
-  assert.equal(act.inputs.length, 2);
+  assert.equal(act.inputs.length, 4);
 });
 
 async function abortDuringEast({ open, config, ledger, fixture }: ReturnType<typeof setup>) {

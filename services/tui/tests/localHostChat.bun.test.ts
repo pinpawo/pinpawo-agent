@@ -64,7 +64,7 @@ import {
   INTERRUPT_PARTIAL,
   REVIEW_APPROVE_MESSAGE,
   REVIEW_APPROVED_REPLY,
-  REVIEW_CANCEL_MESSAGE,
+  REVIEW_STOP_MESSAGE,
   REVIEW_CONTINUE_GUIDANCE,
   REVIEW_SPEC,
 } from './support/hostGraphFixture';
@@ -161,9 +161,9 @@ test('production host handlers drive the v2 host vertical slice', async () => {
     'chat-review-approve',
     'review-response-approve',
     'snapshot-review-approve',
-    'chat-review-cancel',
-    'review-cancel',
-    'snapshot-review-cancel',
+    'chat-review-stop',
+    'review-stop',
+    'snapshot-review-stop',
     'chat-review-continue',
     'snapshot-review-continue',
     'chat-error',
@@ -487,25 +487,26 @@ test('production host handlers drive the v2 host vertical slice', async () => {
       REVIEW_APPROVED_REPLY,
     ]);
 
-    assert.deepEqual(controller.submitChat(REVIEW_CANCEL_MESSAGE), {
+    assert.deepEqual(controller.submitChat(REVIEW_STOP_MESSAGE), {
       ok: true,
-      requestId: 'chat-review-cancel',
+      requestId: 'chat-review-stop',
     });
     await waitFor(() => (
       controller.getState().session.pendingInterrupt !== null
     ));
-    const cancellationInterrupt = readHumanReviewPendingInterrupt(
+    const stopInterrupt = readHumanReviewPendingInterrupt(
       controller.getState().session.pendingInterrupt,
     );
-    assert.ok(cancellationInterrupt);
-    assert.equal(cancellationInterrupt.interruptId, 'review-interrupt-cancel');
-    assert.deepEqual(controller.cancelReview({
-      interruptId: cancellationInterrupt.interruptId,
+    assert.ok(stopInterrupt);
+    assert.equal(stopInterrupt.interruptId, 'review-interrupt-stop');
+    assert.deepEqual(controller.submitReviewAction({
+      action: 'stop',
+      interruptId: stopInterrupt.interruptId,
     }), {
       ok: true,
     });
     await waitFor(() => snapshotRequestCount === 6 && controller.getState().session.activeRun === null);
-    assert.deepEqual(graphFixture.cancelledReviews(), [cancellationInterrupt.interruptId]);
+    assert.deepEqual(graphFixture.stoppedReviews(), [stopInterrupt.interruptId]);
     assert.equal(controller.getState().session.pendingInterrupt, null);
     assert.deepEqual(controller.submitChat(REVIEW_CONTINUE_GUIDANCE), {
       ok: true, requestId: 'chat-review-continue',
@@ -514,9 +515,9 @@ test('production host handlers drive the v2 host vertical slice', async () => {
       && controller.getState().session.activeRun === null
       && observedSessions.some(session => hasCompletedRequestMessage(session, 'chat-review-continue', ASSISTANT_MESSAGE)));
     assert.equal(graphFixture.reviewResumes().length, 1);
-    const cancelledOutput = committedRows.join('\n');
-    assertOrdered(cancelledOutput.slice(approvedOutput.length), [
-      REVIEW_CANCEL_MESSAGE, 'interrupted', REVIEW_CONTINUE_GUIDANCE, 'The host transport is aligned.',
+    const stoppedOutput = committedRows.join('\n');
+    assertOrdered(stoppedOutput.slice(approvedOutput.length), [
+      REVIEW_STOP_MESSAGE, 'interrupted', REVIEW_CONTINUE_GUIDANCE, 'The host transport is aligned.',
     ]);
 
     assert.deepEqual(controller.submitChat(ERROR_MESSAGE), {
@@ -546,7 +547,7 @@ test('production host handlers drive the v2 host vertical slice', async () => {
       ],
     );
     const errorOutput = committedRows.join('\n');
-    assertOrdered(errorOutput.slice(cancelledOutput.length), [
+    assertOrdered(errorOutput.slice(stoppedOutput.length), [
       ERROR_MESSAGE,
       ERROR_PARTIAL,
       GRAPH_ERROR,

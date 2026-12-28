@@ -13,14 +13,14 @@ import { createTestModelServerDeps } from '../../host/src/testing/modelProfiles'
 import { createTestHostToolkitInventory } from '../../host/src/testing/toolkitInventory';
 import { LocalHostConnection } from '../src/client/localHostConnection';
 import { TuiSessionController } from '../src/session/sessionController';
-import { ASSISTANT_MESSAGE, createHostGraphFixture, REVIEW_CANCEL_MESSAGE } from './support/hostGraphFixture';
+import { ASSISTANT_MESSAGE, createHostGraphFixture, REVIEW_STOP_MESSAGE } from './support/hostGraphFixture';
 
 async function waitFor(done: () => boolean) {
   for (let i = 0; i < 500; i++) { if (done()) return; await Bun.sleep(5); }
   throw new Error('Timed out waiting for Host review completion.');
 }
 
-test('real Host transport ends a cancelled review without a reply and accepts new TUI input', { timeout: 10_000 }, async () => {
+test('real Host transport stops a run awaiting review without a reply and accepts new TUI input', { timeout: 10_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'tui-review-stop-'));
   const runtimeConfig = buildHostRuntimeConfig(root);
   const fixture = createHostGraphFixture();
@@ -53,12 +53,12 @@ test('real Host transport ends a cancelled review without a reply and accepts ne
   try {
     controller.start();
     await waitFor(() => controller.getState().connection === 'ready');
-    assert.equal(controller.submitChat(REVIEW_CANCEL_MESSAGE).ok, true);
+    assert.equal(controller.submitChat(REVIEW_STOP_MESSAGE).ok, true);
     await waitFor(() => controller.getState().session.pendingInterrupt !== null);
-    assert.equal(controller.cancelReview({ interruptId: controller.getState().session.pendingInterrupt!.interruptId }).ok, true);
+    assert.equal(controller.submitReviewAction({ action: 'stop', interruptId: controller.getState().session.pendingInterrupt!.interruptId }).ok, true);
     await waitFor(() => controller.getState().session.activeRun === null && controller.getState().session.pendingInterrupt === null);
     assert.deepEqual(terminalEvents, ['run.interrupted']);
-    assert.deepEqual(fixture.cancelledReviews(), ['review-interrupt-cancel']);
+    assert.deepEqual(fixture.stoppedReviews(), ['review-interrupt-stop']);
     assert.equal(controller.getState().session.timeline.some(entry => entry.type === 'message' && entry.role === 'assistant'), false);
     assert.deepEqual(controller.submitChat(''), { ok: false, reason: 'empty' });
     assert.equal(controller.submitChat('Continue with explicit new constraints.').ok, true);

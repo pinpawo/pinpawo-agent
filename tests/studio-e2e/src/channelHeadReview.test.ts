@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { Annotation, Command, END, interrupt, START, StateGraph } from '@langchain/langgraph';
-import { buildReviewSpec, buildStandardReviewOptions, readPendingInterrupt } from '@pinpawo/pet-agent';
+import { buildReviewCommand, buildReviewSpec, buildStandardReviewOptions, readPendingInterrupt } from '@pinpawo/pet-agent';
 import { createChannelPlugin, type ChannelMessage } from '@pinpawo-plugin/channel';
 import { createStudioHttpPlugin } from '@pinpawo-plugin/studio-http';
 import type { StudioClients, StudioModelEndpoint } from '@pinpawo/studio-core';
@@ -65,9 +65,10 @@ test('HTTP Channel replies bind the original author and exact wait across two re
           currentPlan: null };
       },
       async stream(setup: AgentChannelSetup, resume?: InterruptResume) {
-        if (resume) resumes.push({ interruptId: resume.interruptId, runId: (await graph.getState(config(setup))).values.runId });
+        const snapshot = resume && await graph.getState(config(setup));
+        if (snapshot) resumes.push({ interruptId: resume.interruptId, runId: snapshot.values.runId });
         else starts.push(`run-${starts.length}`);
-        return graph.stream(resume ? new Command({ resume: { [resume.interruptId]: resume.value } })
+        return graph.stream(snapshot ? new Command({ resume: buildReviewCommand(readPendingInterrupt(snapshot), resume).resume })
           : { messages: setup.input.messages, runId: starts.at(-1)! },
         { ...config(setup), streamMode: ['updates', 'values', 'tools', 'custom', 'messages'], subgraphs: true });
       },

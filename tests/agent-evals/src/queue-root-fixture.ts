@@ -3,8 +3,10 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { z } from 'zod';
+import { getAgentMessageDelegationScope } from '../../../packages/pet-agent/src/agent/messages';
 import { visibleItems } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
+import { readSubagentMessages } from '../../../packages/pet-agent/src/subagent/continuation';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
 import { buildReviewSpec } from '../../../packages/pet-agent/src/types/reviewSpec';
 import type { SubagentRuntimeContext } from '../../../packages/pet-agent/src/types/subagent';
@@ -22,9 +24,15 @@ export function fixture(seed: string, ledger: Effect[], review = false, attachme
   const product = (desk: string, label: string) => desk === 'badge' ? '明天的访客证' : label + '放行凭证';
   const toolkits = Object.entries(offerings).map(([desk, label]) => defineToolkit({
     name: desk, description: `签发${product(desk, label)}。`,
-    ...(attachments && { getResult: () => ({
-      deliverables: [{ uri: `artifact://test/${desk}/${ledger.filter(e => e.desk === desk).length}` }],
-    }) }),
+    ...(attachments && { getResult: state => {
+      // A different delegation at this desk can already have issued a receipt.
+      const last = readSubagentMessages(state)?.at(-1);
+      const scope = last && getAgentMessageDelegationScope(last);
+      if (!scope) return { deliverables: [] };
+      const entries = ledger.filter(e => e.desk === desk);
+      const issued = entries.filter(e => e.code && e.runId === scope.runId && e.delegationId === scope.delegationId).at(-1);
+      return { deliverables: issued ? [{ uri: `artifact://test/${desk}/${entries.indexOf(issued) + 1}` }] : [] };
+    } }),
     tools: [{
       tool: tool((_, runtime: ToolRuntime<unknown, SubagentRuntimeContext>) => {
         const { runId, delegationId } = runtime.context.executionScope!;
@@ -38,6 +46,8 @@ export function fixture(seed: string, ledger: Effect[], review = false, attachme
         options: [
           { id: 'approve', label: '同意', decision: { type: 'approve' } },
           { id: 'reject', label: '拒绝', decision: { type: 'reject' } },
+          { id: 'respond', label: '另行指示', input: { kind: 'text', key: 'message' },
+            decision: { type: 'respond', messageInputKey: 'message' } },
         ],
       }) } }),
     }],

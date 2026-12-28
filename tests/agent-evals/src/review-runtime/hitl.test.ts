@@ -26,7 +26,8 @@ async function observe(arm: 'current' | 'native', scenario: 'approve' | 'reject'
   const reviewed = scenario === 'exempt' ? names.slice(1) : names;
   const model = new Script([
     new AIMessage({ content: '', tool_calls: names.map(name => ({ name, args: {}, id: name })) }),
-    scenario === 'retry' ? call('issue_east') : new AIMessage('Done'),
+    ...(scenario === 'retry' ? [call('issue_east')] : []),
+    new AIMessage('Done'),
   ]);
   const toolkit = { name: 'permits', description: 'Permits', tools: tools.map(tool => ({ tool })) };
   const graph = new StateGraph(MessagesAnnotation)
@@ -96,28 +97,28 @@ for (const arm of ['current', 'native'] as const) {
     assert.equal(result.modelCalls, 2);
   });
 
-  test(`${arm} rejects the whole batch when only east is refused`, async () => {
+  test(`${arm} checks the approved sibling when only east is refused`, async () => {
     const result = await observe(arm, 'reject');
-    assert.deepEqual(result.executed, []);
+    assert.deepEqual(result.executed, arm === 'current' ? ['issue_north'] : []);
     assert.equal(result.reviewsAfterSubmit, 0);
-    assert.equal(result.modelCalls, arm === 'current' ? 1 : 2);
-    assert.deepEqual(result.receipts, arm === 'current' ? names : ['issue_east']);
-    assert.deepEqual(result.calls, result.receipts);
-    assert.deepEqual(result.visibleReceipts, arm === 'current' ? undefined : ['issue_east']);
+    assert.equal(result.modelCalls, 2);
+    assert.deepEqual(result.receipts.sort(), arm === 'current' ? [...names].sort() : ['issue_east']);
+    assert.deepEqual(result.calls.sort(), result.receipts);
+    assert.deepEqual(result.visibleReceipts?.sort(), result.receipts);
   });
 
   test(`${arm} exposes whether a rejected proposal can immediately request another review`, async () => {
     const result = await observe(arm, 'retry');
-    assert.deepEqual(result.executed, []);
+    assert.deepEqual(result.executed, arm === 'current' ? ['issue_north'] : []);
     assert.equal(result.reviewsAfterSubmit, arm === 'current' ? 0 : 1);
   });
 
   test(`${arm} checks tool pairing when the rejected batch includes an exempt call`, async () => {
     const result = await observe(arm, 'exempt');
-    assert.deepEqual(result.executed, []);
+    assert.deepEqual(result.executed, arm === 'current' ? ['issue_north'] : []);
     assert.deepEqual(result.calls, names);
-    assert.deepEqual(result.receipts, arm === 'current' ? names : ['issue_east']);
+    assert.deepEqual(result.receipts.sort(), arm === 'current' ? [...names].sort() : ['issue_east']);
     // The Worker view drops the incomplete native pair, including the rejection.
-    assert.deepEqual(result.visibleReceipts, arm === 'current' ? undefined : []);
+    assert.deepEqual(result.visibleReceipts?.sort(), arm === 'current' ? [...names].sort() : []);
   });
 }

@@ -224,7 +224,7 @@ test('parallel native file results and an unrelated tool retain linkage under pr
   ] } }), { name: 'read_file', description: 'Read a native PDF.', schema: z.object({ path: z.string() }) });
   const inspect = tool(() => 'Independent evidence.', { name: 'inspect', description: 'Inspect.', schema: z.object({}) });
   const model = new ParallelAttachmentModel({});
-  const result = await createSubagent({ model, tools: [readFile, inspect], middleware: [toolProtocolMiddleware],
+  const result = await createSubagent({ model, tools: [readFile, inspect],
     messages: [new HumanMessage({ id: 'user', content: 'Inspect two PDFs and other evidence.' })], promptSections: [],
   });
 

@@ -14,7 +14,7 @@ import { z as z4 } from 'zod/v4';
 import { createOrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput } from '../state';
 import { compileAgentRegistry } from '../registry';
-import { readPendingInterrupt } from '../interrupt';
+import { buildReviewCommand, readPendingInterrupt } from '../interrupt';
 import { readReplyDeliverables } from '../replyDeliverables';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { xmlTextBlock } from '../../../prompts/xml';
@@ -827,8 +827,7 @@ test('Root checkpoint writes retain the public delivery and exclude private Work
   assert.ok(savedPublicDelivery);
 });
 
-// Recreate the stored fields of an older process without using a live session.
-test('Capability interrupt resumes the original Worker namespace after rebuilding the graph', async () => {
+test('Capability interrupt resumes the original Worker namespace after a directory change', async () => {
   const briefing = 'Check the relevant source without changing the worktree.';
   const saver = new MemorySaver();
   const { config, supervisor } = setup(saver, { briefing });
@@ -847,7 +846,7 @@ test('Capability interrupt resumes the original Worker namespace after rebuildin
   });
   const executor = new ScriptedModel([
     new AIMessage({ content: 'Checking the repository.', tool_calls: call('check_repository', {}, 'inner-check').tool_calls }),
-    new AIMessage({ content: 'Approved inspection evidence.' }),
+    new AIMessage({ content: 'Inspection could not proceed in the new directory.' }),
   ]);
   const graphConfig = { ...config, models: { ...config.models, subagent: executor } };
   const graph = createOrchestratorGraph(graphConfig);
@@ -869,7 +868,10 @@ test('Capability interrupt resumes the original Worker namespace after rebuildin
     new Command({ resume: { decisions: [{ reviewId: 'tool-review:check_repository:inner-check', selectedOptionId: 'approve' }] } }),
     { ...options, context: { workdir: '/work/reopened' } },
   );
-  assert.equal(effects, 1);
+  assert.equal(effects, 0);
+  const receipt = executor.inputs[1].find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'inner-check');
+  assert.ok(receipt && ToolMessage.isInstance(receipt));
+  assert.equal(JSON.parse(receipt.text).source, 'policy_block');
   assert.equal(supervisor.inputs.length, 2);
   const workerBriefing = materializeDelegation({ task: task.objective, briefing }).text;
   assert.deepEqual(executor.inputs.map(messages => messages.find(isDelegationBriefingMessage)?.text), [workerBriefing, workerBriefing]);
@@ -948,9 +950,11 @@ async function verifyReviewedWorkerRetry(retainExchange: boolean) {
   assert.ok(firstReview);
   assert.deepEqual(inspections, []);
   const [firstSpec] = firstReview.payload.reviews;
-  await graph.invoke(new Command({ resume: { [firstReview.interruptId]: { decisions: [
-    { reviewId: firstSpec.id, selectedOptionId: 'approve-and-authorize-thread' },
-  ] } } }), options);
+  await graph.invoke(buildReviewCommand(firstReview, {
+    interruptId: firstReview.interruptId, value: { decisions: [
+      { reviewId: firstSpec.id, selectedOptionId: 'approve-and-authorize-thread' },
+    ] },
+  }), options);
 
   const pending = await graph.getState(options);
   const secondReview = readPendingInterrupt(pending);
@@ -965,9 +969,9 @@ async function verifyReviewedWorkerRetry(retainExchange: boolean) {
   assert.equal(worker.inputs.at(-1)!.some(message => ToolMessage.isInstance(message) && message.text === 'Inspected published.md.'),
     retainExchange);
 
-  const result = await createOrchestratorGraph(graphConfig).invoke(new Command({ resume: {
-    [secondReview.interruptId]: { decisions: [{ reviewId: secondSpec.id, selectedOptionId: 'approve' }] },
-  } }), options);
+  const result = await createOrchestratorGraph(graphConfig).invoke(buildReviewCommand(secondReview, {
+    interruptId: secondReview.interruptId, value: { decisions: [{ reviewId: secondSpec.id, selectedOptionId: 'approve' }] },
+  }), options);
   assert.deepEqual(inspections, [{ path: 'published.md', priorReport: null, priorOutput: false },
     { path: 'review-only.md', priorReport: deliverable.uri, priorOutput: true }]);
   const [initial, retried] = readCapabilityExecutions(result.messages);

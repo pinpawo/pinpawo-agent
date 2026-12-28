@@ -1,5 +1,6 @@
 import { getAgentMessageDelegationId, getAgentMessageMetadata } from '../agent/messages/metadata';
 import { isWorkerHistoryNote } from '../agent/orchestrator/messageViews';
+import { toolProtocolMiddleware } from '../agent/orchestrator/modelInvocation';
 import { readLatestProviderInputTokens, readMessagesTokenUsage } from '../agent/tokenUsage';
 import { AIMessage, SystemMessage, type BaseMessage } from '@langchain/core/messages';
 import { getInteropZodObjectShape, isInteropZodObject } from '@langchain/core/utils/types';
@@ -21,7 +22,6 @@ import type {
 import { createAgent, type AnyAgentMiddleware } from 'langchain';
 import { readSubagentGuardStopReason } from './guardStop';
 import { StateSchema, type AnyStateSchema } from '@langchain/langgraph';
-import { readReviewStopDecision } from '../agent/orchestrator/interrupt/reviewStop';
 import { emitRuntimeEventToStreamWriter } from '../utils/streamWriterEvents';
 import { SUBAGENT_GOVERNING_PROMPT } from './prompts/templates/governing.prompt';
 import { createSubagentBudgetMiddleware, fitsContinuedHistory } from './budgetMiddleware';
@@ -147,7 +147,7 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   const middleware: AnyAgentMiddleware[] = [
     budget.guard,
     ...(input.middleware ?? []),
-    ...(continuation ? [continuation.toolProtocol] : []),
+    toolProtocolMiddleware,
     createSystemPromptMiddleware(executionSections, renderWorkerSection),
     budget.counter,
     budget.handoff,
@@ -200,13 +200,11 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   const firstResponse = invocationMessages.find(message => AIMessage.isInstance(message)
     && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget');
   const initialInputTokens = firstResponse ? readLatestProviderInputTokens([firstResponse]) : null;
-  const reviewDecision = readReviewStopDecision(invocationMessages.at(-1));
   return {
     state: result,
     messages: latestMessages, tokenUsage,
     ...(settlement && { continuation: settlement }),
     ...(initialInputTokens !== null ? { initialInputTokens } : {}),
-    output: reviewDecision ? null : readInvocationOutput(invocationMessages),
-    ...(reviewDecision ? { reviewDecision } : {}),
+    output: readInvocationOutput(invocationMessages),
   };
 }

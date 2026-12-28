@@ -15,7 +15,7 @@ import { HostGraphService } from './agentGraphService';
 import { consumeRootStream } from '../events/rootStreamEventAdapter';
 import type { AgentChannelSetup } from './agentChannel';
 
-for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
+for (const decision of ['approve', 'respond', 'reject', 'stop'] as const) {
   test(`Host graph.stream preserves a reviewed multi-chunk action and restores ${decision} via FileSaver (#1029)`, async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'pinpawo-host-stream-review-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -112,17 +112,23 @@ for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
     assert.equal(calls, 1);
     assert.equal(policyCalls, 1);
     assert.equal(toolRuns, 0);
-    await consume(restartedService, restartedSetup, { interruptId: pending.interruptId,
-      value: decision === 'cancel' ? { action: 'cancel' } : { decisions: [{
-        reviewId, selectedOptionId: decision, ...(decision === 'respond' ? { input: { message: 'Use read-only.' } } : {}),
-      }] },
-    });
+    if (decision === 'stop') {
+      await restartedService.endRun(restartedSetup);
+    } else {
+      await consume(restartedService, restartedSetup, { interruptId: pending.interruptId,
+        value: { decisions: [{
+          reviewId, selectedOptionId: decision, ...(decision === 'respond' ? { input: { message: 'Use read-only.' } } : {}),
+        }] },
+      });
+    }
+    assert.equal((await restartedService.readThreadState(restartedSetup)).pendingInterrupt, null);
     assert.equal(policyCalls, 1, 'resume must restore the persisted auto-review model result');
     assert.equal(toolRuns, decision === 'approve' ? 1 : 0);
     assert.deepEqual(operations.filter(event => event.endsWith(':reviewed_action')),
       decision === 'approve' ? ['on_tool_start:reviewed_action', 'on_tool_end:reviewed_action'] : []);
-    assert.equal(calls, decision === 'approve' || decision === 'respond' ? 2 : 1);
-    if (decision === 'respond') {
+    assert.equal(calls, decision === 'stop' ? 1 : 2);
+    assert.equal(supervisorCalls, decision === 'stop' ? 1 : 2);
+    if (decision === 'respond' || decision === 'reject') {
       const next = inputs.at(-1)!;
       const action = next.find((item) => AIMessage.isInstance(item) && item.id === 'action');
       assert.ok(AIMessage.isInstance(action));
@@ -136,10 +142,10 @@ for (const decision of ['approve', 'respond', 'reject', 'cancel'] as const) {
       assert.deepEqual(action.tool_calls?.map(({ id, name, args }) => ({ id, name, args })), [{ id: 'call-1', name: 'reviewed_action', args: { value: 'original' } }]);
       const result = next.find((item) => ToolMessage.isInstance(item) && item.tool_call_id === 'call-1');
       assert.ok(result, 'the rejected action must have a matching tool result');
-      assert.match(String(result.content), /Use read-only/);
+      assert.equal(JSON.parse(result.text).reason, decision === 'respond' ? 'Use read-only.' : 'Do not execute.');
     }
     assert.equal(observed.filter(item => item.type === 'subagent.message.completed' && item.text === 'Visible text.').length, 1);
-    if (decision === 'respond') {
+    if (decision === 'respond' || decision === 'reject') {
       const freshHost = new HostGraphService();
       const original = makeSetup();
       const followup = { ...original, input: { ...original.input, messages: [new HumanMessage('What was the evidence?')] } };

@@ -1,6 +1,21 @@
 # Supervisor 并行委派生产对照
 
-## 统一收尾和 Root 已答记录的复测
+## 逐项审批的当前验收口径
+
+[审批脚本](parallel-trial.ts)在每次暂停后提交整张表，按仓库记录实际提交的选择。[评分](parallel-cases.ts)以签发账本核对副作用。`reject` 场景同意北仓、拒绝东仓，要求本轮签发北仓一次并报告完整编号，东仓零签发。下一轮仍须报告北仓原编号，不能重复签发。拒绝当轮缺少北仓签发记为 `omitted`，已签发但编号漏报或误报记为 `partial-report`。离线汇总旧报告时也按当前规则复核这一轮。
+
+[Root 回归](parallel-root.test.ts)分别拒绝北仓和东仓，检查已批准的调用、拒绝反馈和汇合后的 Supervisor 处理。另一个场景先让免审分支完成，重建图后拒绝剩余审批，检查前一份凭证仍能交付。[评测回归](parallel-trial.test.ts)核对拒绝当轮与下一轮的完整编号。
+
+只运行脚本模型的离线检查
+
+```sh
+cd tests/agent-evals
+node --import ../support/isolateSessions.mjs --import tsx/esm --test src/parallel*.test.ts
+```
+
+以下在线结果和复跑命令记录各次评测当时的行为。历史版本允许一项拒绝后本轮两仓都未签发，历史通过率不能用于判断当前验收是否通过。逐项审批改动未重新采样在线模型。
+
+## 历史回归 · 统一收尾和 Root 已答记录的复测
 
 沿用下方六个场景、种子和评分，三轮分别采样 `deepseek-v4.1-flash`，每个场景各跑 3 次。[最初的基线](https://github.com/pinpawo/pinpawo-agent/blob/4c990f41/tests/agent-evals/src/parallel.md)同样通过 18/18。
 

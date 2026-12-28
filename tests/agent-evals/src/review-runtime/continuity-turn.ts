@@ -16,7 +16,7 @@ export type Observation = {
   offered?: string; reviewIds: string[]; pending?: string; remaining: string[]; handoff: boolean; ended: number; active: string[];
   items: { id: string; desk: string }[]; reply?: string; leak: boolean;
   deliveries: { desk: string; item: string; run: string; delegation: string; text: string }[];
-  rejected: number; cancelled: number; pendingOnOpen: boolean; tasksOnOpen: boolean;
+  rejected: number; pendingOnOpen: boolean; tasksOnOpen: boolean;
   nativeIds: string[];
   openIds?: string[]; openAnswers?: number; openInvalid?: boolean; recorded?: number;
 };
@@ -87,9 +87,9 @@ async function turn(arm: string, dir: string, storage: string, scenario: string,
     if (phase === 'reapprove' && !answers && (!pending || pending.payload.reviews.some(r => prior[0].reviewIds.includes(r.id))
       || !prior.some(r => r.phase === 'fresh' && r.offered === pending.interruptId))) return;
     assert.ok(pending && pending.interruptId === prior.at(-1)?.offered, 'approval changed across restart');
-    const decisions = pending.payload.reviews.slice(0, phase === 'partial' ? 1 : undefined).map((r, i) => ({
+    const decisions = pending.payload.reviews.slice(0, phase === 'partial' ? 1 : undefined).map(r => ({
       reviewId: r.id, selectedOptionId: phase === 'invalid' ? 'unknown' : phase === 'effect' ? 'remember'
-        : scenario === 'review-reject' && i === 1 ? 'reject' : 'approve',
+        : scenario === 'review-reject' && r.view.kind === 'plain' && r.view.body === 'east' ? 'reject' : 'approve',
     }));
     submissions.push(decisions.length);
     request = { kind: 'resume', requestId: id, resume: { interruptId: pending.interruptId, value: { decisions } } };
@@ -143,9 +143,9 @@ async function turn(arm: string, dir: string, storage: string, scenario: string,
     if (waitingStop) assert.equal(result.status, 'waiting');
     if (arm === 'production') {
       if (result.status === 'waiting') {
-        // Exercise the client cancellation path, without approving any item.
+        // Stop the waiting run without approving any item.
         const closed = await runTurn({ kind: 'resume', requestId: randomUUID(),
-          resume: { interruptId: result.pendingInterrupt.interruptId, value: { action: 'cancel' } } });
+          resume: { interruptId: result.pendingInterrupt.interruptId, value: { action: 'stop' } } });
         assert.equal(closed.status, 'interrupted');
       }
       await service.endRun(setup);
@@ -184,8 +184,7 @@ async function turn(arm: string, dir: string, storage: string, scenario: string,
         desk: execution.capability, item: execution.workItemId, run: String(metadata.runId),
         delegation: execution.delegationId, text: result.delivery.text,
       }] : []),
-      rejected: receipts.filter(r => r.result.reviewDecision === 'reject').length,
-      cancelled: receipts.filter(r => r.result.reviewDecision === 'cancel').length,
+      rejected: events(dir).filter(e => e.kind === 'rejected').length,
     };
     appendFileSync(file, JSON.stringify(row) + '\n');
   }

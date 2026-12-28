@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage } from '@langchain/core/messages';
 import { exactAuthorization } from '../../../autoReview/authorizationMatchers';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { ReviewResponseResolutionError } from '../review/reviewResponseResolver';
@@ -93,9 +92,7 @@ test('readPendingInterrupt refuses an interrupt with no usable id', () => {
 // Both Workers deliberately use the same first tool-call and review IDs.
 function worker(desk: string, ids: string[]) {
   const tool_calls = ids.map(id => ({ name: 'issue', id, args: { desk, id } }));
-  const aiMessage = new AIMessage({ id: desk, content: '', tool_calls });
   return new ReviewInterrupt({
-    messages: [aiMessage], aiMessage, aiMessageIndex: 0,
     reviews: tool_calls.map(toolCall => ({
       toolCall, toolName: toolCall.name, toolkitName: desk, input: toolCall.args,
       authorizationMatcher: exactAuthorization(toolCall.args),
@@ -156,12 +153,33 @@ test('Root recognizes the answered question even while its task still has an int
   assert.ok(readPendingInterrupt({ values, tasks: [{ ...task, id: 'sibling' }] }));
   const reissued = { ...interrupt, value: { ...interrupt.value, error: 'invalid_decision' } };
   const next = readPendingInterrupt({ values, tasks: [{ ...task, interrupts: [reissued] }] })!;
-  assert.equal(next.interruptId, pending.interruptId);
+  assert.notEqual(next.interruptId, pending.interruptId);
+  assert.throws(() => buildReviewCommand(next, {
+    interruptId: pending.interruptId, value: command.resume!['native'],
+  }), { code: 'stale_review' });
   const retry = buildReviewCommand(next, { interruptId: next.interruptId, value: command.resume!['native'] });
   assert.ok(Array.isArray(retry.update));
   assert.equal(retry.update.length, 2);
   assert.deepEqual(retry.update[0], command.update[0]);
   assert.notDeepEqual(retry.update[0], retry.update[1]);
+});
+
+test('successive failed authorization effects remain addressable on the same native task', () => {
+  const entry = worker('East', ['call']).interaction();
+  const runReviewAnswers: string[] = [];
+  const offered = new Set<string>();
+  for (const attempt of [1, 2, 3]) {
+    const value = { ...entry, error: 'invalid_decision', attempt };
+    const snapshot = { values: { runId: 'run', runReviewAnswers }, tasks: [
+      { id: 'worker', interrupts: [{ id: 'native', value }] },
+    ] };
+    const pending = readPendingInterrupt(snapshot);
+    assert.ok(pending);
+    assert.equal(offered.has(pending.interruptId), false);
+    offered.add(pending.interruptId);
+    runReviewAnswers.push(pending.answerKeys!.at(-1)!);
+    assert.equal(readPendingInterrupt(snapshot), null);
+  }
 });
 
 test('one stable form keeps duplicate Worker IDs distinct and scopes authorization to its original action', async () => {
@@ -173,23 +191,25 @@ test('one stable form keeps duplicate Worker IDs distinct and scopes authorizati
   const resume = submit({ decisions });
   const north = await a.resume(resume.a);
   const east = await b.resume(resume.b);
-  assert.equal(north.type, 'approve');
-  assert.equal(east.type, 'approve');
-  assert.deepEqual(north.approvedReviewIds, ['shared', 'second']);
-  assert.deepEqual(east.approvedReviewIds, ['shared']);
+  assert.deepEqual([...north.feedback, ...east.feedback], []);
   assert.deepEqual(north.authorizations, []);
   assert.deepEqual(east.authorizations.map(auth => auth.matcher), [exactAuthorization({ desk: 'East', id: 'shared' })]);
 });
 
-test('early rejection or later refusal cancels every other pending Worker and grants nothing', async () => {
+test('a rejection only affects the targeted call and preserves grants from other calls', async () => {
   for (const index of [0, 1, 2]) {
     const { a, b, decisions, submit } = parallel();
     decisions[0].selectedOptionId = 'remember';
     decisions[index].selectedOptionId = 'no';
-    const resume = submit({ decisions: decisions.slice(0, index + 1) });
-    const transitions = [a.materialize(await a.resume(resume.a)), b.materialize(await b.resume(resume.b))];
-    assert.deepEqual(transitions.map(t => t.type), index === 2 ? ['cancel', 'reject'] : ['reject', 'cancel']);
-    assert.deepEqual(transitions.flatMap(t => t.authorizations), []);
+    assert.throws(() => submit({ decisions: decisions.slice(0, 2) }), ReviewResponseResolutionError);
+    const resume = submit({ decisions });
+    const north = await a.resume(resume.a);
+    const east = await b.resume(resume.b);
+    assert.deepEqual(north.feedback.map(f => f.toolCall.id), index === 2 ? [] : [['shared', 'second'][index]]);
+    assert.deepEqual(east.feedback.map(f => f.toolCall.id), index === 2 ? ['shared'] : []);
+    assert.deepEqual([...north.feedback, ...east.feedback].map(f => f.source), ['human_reject']);
+    assert.equal(north.authorizations.length, index === 0 ? 0 : 1);
+    assert.deepEqual(east.authorizations, []);
   }
 });
 
@@ -197,8 +217,9 @@ test('a direction reaches only the selected Worker and form cancellation is not 
   const { a, b, decisions, submit } = parallel();
   const direction = { ...decisions[2], selectedOptionId: 'note', input: { message: 'Use the alternate desk.' } };
   const resume = submit({ decisions: [...decisions.slice(0, 2), direction] });
-  assert.equal((await a.resume(resume.a)).type, 'cancel');
-  assert.equal((await b.resume(resume.b)).next, 'model');
+  assert.deepEqual((await a.resume(resume.a)).feedback, []);
+  assert.deepEqual((await b.resume(resume.b)).feedback.map(f => f.source), ['human_respond']);
+  assert.throws(() => submit({ action: 'stop' }), ReviewResponseResolutionError);
   assert.deepEqual(resume.b, { decisions: [{ ...direction, reviewId: 'shared' }] });
   assert.throws(() => submit({ action: 'cancel' }), ReviewResponseResolutionError);
 });

@@ -87,9 +87,9 @@ type InterruptResume = {
 
 `interrupt.requested` is carried inside an Agent Session event envelope. The
 human-review kind currently accepts `value: { decisions: HumanReviewResponse[] }`
-or `value: { action: 'cancel' }`; each public decision identifies its
+or `value: { action: 'stop' }`. Each public decision identifies its
 `interactionId` and `selectedOptionId`, with optional input. The Host validates
-responses against the current checkpoint before resuming. See
+the complete form against the current checkpoint before resuming. Stop closes the matching wait without resuming. See
 [`protocol.ts`](../../../packages/agent-session/src/protocol.ts),
 [`events.ts`](../../../packages/agent-session/src/events.ts), and
 [`pendingHumanReviewInterrupt.ts`](../../../services/host/src/pendingHumanReviewInterrupt.ts).
@@ -106,7 +106,7 @@ Chat resolves the active thread from its active session. Therefore:
   checkpoint wait;
 - `pendingInterrupt` and `activeRun` are independent projection facts: the wait
   has no `requestId`, while every active invocation has one;
-- after the client sends a response or cancel, a new `activeRun` owns the
+- after the client sends a response or Stop, a new `activeRun` owns the
   resulting transport events while the same `pendingInterrupt` remains visible
   until authoritative runtime progress, another interrupt, or terminal state;
 - the handler reloads the active checkpoint for every resume attempt;

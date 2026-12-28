@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  isHumanReviewCancelResume,
+  isHumanReviewStopResume,
   resolveHumanReviewBatchResume,
   resolveHumanReviewBatchResponse,
   ReviewResponseResolutionError,
@@ -29,12 +29,12 @@ function reviewSpec(id: string): ReviewSpec {
   };
 }
 
-test('human review cancellation accepts only the canonical action', () => {
-  assert.equal(isHumanReviewCancelResume({ action: 'cancel' }), true);
-  assert.equal(isHumanReviewCancelResume({ action: 'interrupt_run' }), false);
-  assert.equal(isHumanReviewCancelResume({ action: 'cancel', decisions: [] }), false);
-  assert.equal(isHumanReviewCancelResume({ action: 'reject' }), false);
-  assert.equal(isHumanReviewCancelResume(null), false);
+test('human review stop accepts only the canonical action', () => {
+  assert.equal(isHumanReviewStopResume({ action: 'stop' }), true);
+  assert.equal(isHumanReviewStopResume({ action: 'interrupt_run' }), false);
+  assert.equal(isHumanReviewStopResume({ action: 'stop', decisions: [] }), false);
+  assert.equal(isHumanReviewStopResume({ action: 'reject' }), false);
+  assert.equal(isHumanReviewStopResume(null), false);
 });
 
 test('resolveHumanReviewBatchResponse maps decisions to matching pending reviews', () => {
@@ -86,7 +86,8 @@ test('review resume schemas reject malformed canonical responses and normalize i
     { decisions: [{ reviewId: 'review-1', selectedOptionId: 'approve', input: [] }] },
     { decisions: [{ reviewId: 'review-1', selectedOptionId: 'approve' }], extra: true },
     { action: 'reject' },
-    { action: 'cancel', decisions: [] },
+    { action: 'cancel' },
+    { action: 'stop', decisions: [] },
   ]) {
     assert.equal(isValidHumanReviewResume(response), false, JSON.stringify(response));
   }

@@ -36,7 +36,7 @@ matcher 是静态覆盖范围，不是批准结论。新增 matcher 类型时需
 
 1. middleware 调用 toolkit policy，得到 candidate matcher；失败时按 `null` 处理。
 2. 当前模式允许使用的 session grant 中，如存在相同 `toolName + matcher`，直接执行，不触发 review LLM。
-3. auto 模式下对仍需审核的调用分别执行 `canAutoApprove()`；只将未决调用交给 review LLM。全部确定性通过则跳过模型。整个批次仍一起放行或停止；人工回退展示完整待审核批次，原生 interrupt 恢复沿用原决策，不重新评分。
+3. auto 模式下对仍需审核的调用分别执行 `canAutoApprove()`；只将未决调用交给 review LLM。全部确定性通过则跳过模型。人工审批只展示仍未决的调用。完整提交后逐项生效，拒绝一项不会撤销其他批准。原生 interrupt 恢复时沿用原评分，工作目录、授权模式或自动授权复用设置变化会使原批次的自动放行失效。
 4. human 的 “approve and authorize” 保存已经计算的 matcher，source 为 `human`。
 5. `auto_authorization` 只对模型实际评估的调用，在 runtime 支持 session store、matcher 为 `exact` 且 policy 声明 `reuseAutoReview: true` 时保存，source 为 `auto_review`。读取 auto grant 时也检查该声明；人工 grant 不受该字段限制。
 6. 同 key 的 human grant 替换 auto grant；auto grant 不能覆盖 human grant。

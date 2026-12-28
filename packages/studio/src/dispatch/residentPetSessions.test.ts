@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { AgentServerMessage } from '@pinpawo/agent-session';
-import { buildReviewSpec, isHumanReviewCancelResume, type AgentInvocationHint } from '@pinpawo/pet-agent';
+import { buildReviewSpec, isHumanReviewStopResume, type AgentInvocationHint } from '@pinpawo/pet-agent';
 
 import { createStudioPetHost } from './studioPetHost';
 import { PetSessionNotFoundError, PetSessionReviewRefusedError, type AgentSessionPeer } from '../../../../services/host/src/residentPetHost';
@@ -109,8 +109,10 @@ async function createWaitingHost(resolveInvocationContext?: Parameters<typeof cr
         });
         return { status: 'waiting', pendingInterrupt: { interruptId: 'interrupt-1', payload: { kind: 'human_review', reviews: [review] } } };
       }
-      if (isHumanReviewCancelResume(request.resume.value)) return runAgentSessionTurn(turn);
+      if (isHumanReviewStopResume(request.resume.value)) return runAgentSessionTurn(turn);
       await gates.resume;
+      // The provider can time out after the graph consumed this answer.
+      threads.get(threadId)!.reviewing = false;
       if (gates.resumeFailure) throw gates.resumeFailure;
       threads.set(threadId, { messages: [new AIMessage('approved')], reviewing: false });
       emitEvent({
@@ -405,7 +407,7 @@ const approve = (requestId: string) => ({
   requestId, interruptId: 'interrupt-1', value: { decisions: [{ interactionId: 'review-1', selectedOptionId: 'approve' }] },
 });
 
-test('cancelling a Studio review from the TUI ends its turn and closes the approval', async t => {
+test('stopping a Studio run awaiting review from the TUI ends its turn and closes the approval', async t => {
   const fixture = await createWaitingHost();
   const { host, lifecycle, turns, settlements, ended } = fixture;
   t.after(() => host.close());
@@ -416,9 +418,9 @@ test('cancelling a Studio review from the TUI ends its turn and closes the appro
   const peer: AgentSessionPeer = { isConnected: () => true, send: message => { messages.push(message); return true; } };
   await host.interaction.connect(peer);
   await host.interaction.handle(peer, { type: 'session.resume', requestId: 'select', sessionId });
-  const requestId = 'cancel-review';
+  const requestId = 'stop-review-run';
   await host.interaction.handle(peer, {
-    type: 'interrupt.resume', requestId, interruptId: 'interrupt-1', value: { action: 'cancel' },
+    type: 'interrupt.resume', requestId, interruptId: 'interrupt-1', value: { action: 'stop' },
   });
   assert.deepEqual(events(messages).filter(event => event.requestId === requestId).map(event => event.type),
     ['run.started', 'run.interrupted']);

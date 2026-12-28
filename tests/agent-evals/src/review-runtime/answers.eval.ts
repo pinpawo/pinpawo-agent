@@ -114,12 +114,14 @@ function score(scenario: string, rows: Observation[], events: Event[]) {
   }
   const effects = rows.filter(r => r.phase === 'effect');
   if (scenario.includes('effect')) {
+    check(new Set([first, ...effects].map(r => r.offered)).size === 1 + effects.length, 'reused-form-id');
     check(effects.length === (crashed ? 2 : 1) && effects.every(r => r.submissions.join() === '1'
-      && r.pendingOnOpen && r.offered === first.offered && r.pending === first.offered
+      && r.pendingOnOpen && r.offered && r.offered !== first.offered && r.pending === r.offered
+      && r.nativeIds[0] === first.nativeIds[0]
       && r.reviewIds[0] === first.reviewIds[0]) && approved?.pendingOnOpen, 'lost-reissued-review');
     check(effects.every(r => r.status === 'waiting' && r.forms.join() === '1'), 'live-reissue-hidden');
     check(effects.every((r, i) => r.recorded === i + 1), 'lost-answer-on-reissue');
-    if (!crashed) check(fresh?.openInvalid && fresh.pendingOnOpen && fresh.offered === first.offered
+    if (!crashed) check(fresh?.openInvalid && fresh.pendingOnOpen && fresh.offered === effects.at(-1)?.offered
       && fresh.reviewIds[0] === first.reviewIds[0], 'lost-reissued-review');
   }
   if (again) {
@@ -137,7 +139,7 @@ function score(scenario: string, rows: Observation[], events: Event[]) {
       && r.recorded === 0)
       && approved?.pendingOnOpen, 'lost-unanswered-review');
   }
-  if (rejected) check(!attempts.length && final.rejected === 1 && final.cancelled === 1, 'partial-rejection');
+  if (rejected) check(attempts.map(key).join() === 'north' && final.rejected === 1, 'partial-rejection');
   if (crashed) {
     const old = rows.slice(0, rows.indexOf(fresh!)).flatMap(r => r.nativeIds);
     const start = events.find(e => e.kind === 'ticket');
@@ -170,7 +172,7 @@ function score(scenario: string, rows: Observation[], events: Event[]) {
       }
     }
   }
-  const expected = rejected ? [] : [...(solo ? [] : ['north']), ...(again ? ['east1', 'east2'] : [change ? 'south' : 'east'])];
+  const expected = rejected ? ['north'] : [...(solo ? [] : ['north']), ...(again ? ['east1', 'east2'] : [change ? 'south' : 'east'])];
   check(unreturned.map(e => e.phase + '/' + key(e)).join() ===
     (scenario === 'crash-review-lost' ? 'approve/east' : ''), 'return-boundary');
   check(new Set(returned.map(key)).size === returned.length, 'duplicate-write');

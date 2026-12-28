@@ -39,6 +39,12 @@ const orchestratorStateChannels = {
     reducer: (_prev, next) => next,
     default: () => null,
   }),
+  // Exact refused actions survive re-delegation and compaction within a run.
+  // Independent branches only publish additions. Fresh input clears them.
+  runRejectedActionKeys: Annotation<string[]>({
+    reducer: (previous, next) => next.length ? [...new Set([...previous, ...next])] : [],
+    default: () => [],
+  }),
   runReviewAnswers: Annotation<string[]>({
     // An empty update starts a new run. Replaying a prefix keeps its order.
     reducer: (previous, next) => next.length ? [...new Set([...previous, ...next])] : [],
@@ -82,6 +88,7 @@ export type OrchestratorRunState = Pick<
   | 'runCapabilityDisclosure'
   | 'runPendingDelegation'
   | 'runReviewAnswers'
+  | 'runRejectedActionKeys'
   | 'runIterationCount'
   | 'runTerminalError'
   | 'runId'
@@ -92,6 +99,7 @@ export function buildRunStateReset(): OrchestratorRunState {
     runCapabilityDisclosure: null,
     runPendingDelegation: null,
     runReviewAnswers: [],
+    runRejectedActionKeys: [],
     runIterationCount: 0,
     runTerminalError: null,
     // This alone owns run identity, including when providers reuse tool call IDs.

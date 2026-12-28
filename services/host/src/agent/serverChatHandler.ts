@@ -311,10 +311,7 @@ export class ServerChatHandler {
         + (source.decisionCount ? ` decisions=${source.decisionCount}` : ''),
       );
     } else {
-      console.log(
-        `[chat-host] review cancel requestId=${requestId} `
-        + `interactionId=${source.interactionId} action=cancel`,
-      );
+      console.log(`[chat-host] review stop requestId=${requestId}`);
     }
     const threadId = target?.threadId ?? this.tuiSessions.getChatThreadId(deps.petId);
     let submission: typeof this.submittingReview;
@@ -401,13 +398,13 @@ export class ServerChatHandler {
       return { outcome: failure.kind === 'fatal' ? 'fatal_failed' : 'failed', error: err, pendingInterrupt };
     };
 
-    // Only an explicit Stop or a validated form cancellation closes the graph.
+    // Stop can target the in-flight request or a validated pending form.
     // A disconnect or shutdown can leave a real review for the next client.
     const settleCancellation = async (expectedForm?: string): Promise<HostTurnOutcome> => {
       if (!turnSetup) return finishInterrupted();
       try {
         let pending: PendingInterrupt | null = null;
-        if (inflight.stopRequested || source.type === 'review_cancel') {
+        if (inflight.stopRequested || source.type === 'review_stop') {
           // Stop during context loading precedes the adapter's identity check.
           if (expectedForm) {
             const current = await this.graphService.settleAbortedRun(turnSetup);

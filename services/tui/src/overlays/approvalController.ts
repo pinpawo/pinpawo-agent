@@ -24,7 +24,7 @@ type TimerHandle = ReturnType<typeof setTimeout>;
 
 type ReviewSessionController = Pick<
   TuiSessionController,
-  'submitReviewResponse' | 'cancelReview'
+  'submitReviewResponse' | 'submitReviewAction'
 >;
 
 export type ApprovalControllerOptions = {
@@ -124,12 +124,14 @@ export class ApprovalController {
       ));
       return;
     }
-    if (action === 'cancel') {
-      const result = this.sessionController.cancelReview({
+    if (action === 'stop' || action === 'reject-all') {
+      const result = this.sessionController.submitReviewAction({
+        action,
         interruptId: this.state.pendingInterrupt.interruptId,
       });
       this.update(result.ok
-        ? this.beginSubmission(this.state)
+        ? this.beginSubmission(syncApprovalState(createApprovalState(), this.state.pendingInterrupt),
+          action === 'stop' ? 'Stopping run…' : 'Rejecting all actions…')
         : failApproval(this.state, reviewFailureText(result.reason)));
       return;
     }
@@ -159,9 +161,9 @@ export class ApprovalController {
     this.state = createApprovalState();
   }
 
-  private beginSubmission(state: ApprovalState) {
+  private beginSubmission(state: ApprovalState, message?: string) {
     this.clearSubmissionTimers();
-    const resolutionSent = beginApprovalSubmission(state);
+    const resolutionSent = beginApprovalSubmission(state, message);
     if (resolutionSent.phase === 'closed') return resolutionSent;
     const interruptId = resolutionSent.pendingInterrupt.interruptId;
     this.submissionTimer = this.setTimer(() => {

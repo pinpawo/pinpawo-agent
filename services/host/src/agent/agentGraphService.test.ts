@@ -173,15 +173,21 @@ test('local stream resume refreshes invocation metadata while preserving the che
   const resumed: AgentChannelSetup = { ...input,
     input: { ...input.input, context: { workdir: workdirs[1] } },
   };
-  // Read the original native review identity from the rebuilt checkpoint.
+  // A native address alone cannot identify the question being answered.
   const graph = createOrchestratorGraph(input.graphConfig);
   const snapshot = await graph.getState({
     configurable: buildAgentGraphConfigurable(input),
   });
-  const interruptId = snapshot.tasks.flatMap(
+  const nativeId = snapshot.tasks.flatMap(
     (task) => task.interrupts ?? [],
   )[0]?.id ?? '';
+  const interruptId = (await service.readThreadState(input)).pendingInterrupt?.interruptId;
   assert.ok(interruptId, 'the fixture must leave an interrupt to resume');
+  assert.ok(nativeId);
+  assert.notEqual(interruptId, nativeId);
+  await assert.rejects(service.stream(resumed, { interruptId: nativeId, value: { decisions: [
+    { reviewId: 'invocation-review', selectedOptionId: 'approve' },
+  ] } }), { code: 'stale_review' });
   await assert.rejects(service.compactThread(resumed), /human review is pending/);
   const disconnected = { ...input, input: { ...input.input, signal: AbortSignal.abort() } };
   assert.equal((await service.settleAbortedRun(disconnected))?.interruptId, interruptId);

@@ -10,16 +10,16 @@ export const humanReviewBatchResponseSchema = z.object({
   decisions: z.array(reviewResponseSchema).min(1),
 }).strict();
 
-export const humanReviewCancelResumeSchema = z.object({
-  action: z.literal('cancel'),
+export const humanReviewStopResumeSchema = z.object({
+  action: z.literal('stop'),
 }).strict();
 
-export type HumanReviewCancelResume = z.infer<typeof humanReviewCancelResumeSchema>;
+export type HumanReviewStopResume = z.infer<typeof humanReviewStopResumeSchema>;
 
 /** The transport shape only; review identities and effects remain runtime policy. */
 export const humanReviewResumeSchema = z.union([
   humanReviewBatchResponseSchema,
-  humanReviewCancelResumeSchema,
+  humanReviewStopResumeSchema,
 ]);
 
 /** Preflight before the Host sends a checkpointed, interrupt-addressed Command. */

@@ -9,9 +9,11 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { MemorySaver } from '@langchain/langgraph';
+import type { AgentRuntimeEvent } from '@pinpawo/agent-session';
 import { buildReviewSpec, compileAgentRegistry, createOrchestratorGraph, defineInstructionDocument, readCapabilityExecutions } from '@pinpawo/pet-agent';
 import { z } from 'zod';
 import { visibleItems } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { readTuiCheckpointMessages } from '../conversation/transcriptProjection';
 import { FileSaver } from '../fileSaver';
 import { InflightRequestController } from '../inflightRequestController';
 import { ServerChatHandler } from './serverChatHandler';
@@ -42,9 +44,12 @@ class Model extends BaseChatModel {
   }
 }
 
-function fixture(issue: (name: string, signal?: AbortSignal) => string | Promise<string>) {
+function fixture(issue: (name: string, signal?: AbortSignal) => string | Promise<string>, inspectEast?: () => string) {
   const proposed = new Set<string>();
   const iterations: number[] = [];
+  const inspection = inspectEast ? [{ tool: tool(inspectEast, {
+    name: 'inspect_east', description: 'Look up the draft permit.', schema: z.object({}),
+  }) }] : [];
   const registry = compileAgentRegistry({
     capabilities: desks.map(name => ({ name, description: name, uses: [name],
       instructions: defineInstructionDocument({ content: 'Issue a permit.' }) })),
@@ -53,16 +58,18 @@ function fixture(issue: (name: string, signal?: AbortSignal) => string | Promise
         iterations.push(runtime.state.runModelCallCount);
         return issue(name, runtime.signal ?? runtime.config?.signal);
       }, {
-        name: 'issue_' + name, description: 'Issue a permit.', schema: z.object({}),
+        name: 'issue_' + name, description: 'Issue a permit.', schema: z.object({ draft: z.string().optional() }),
       }),
       review: { request: () => {
         proposed.add(name);
         return buildReviewSpec({ view: { kind: 'plain', body: name }, options: [
           { id: 'approve', label: 'Approve', decision: { type: 'approve' } },
           { id: 'reject', label: 'Reject', decision: { type: 'reject' } },
+          { id: 'respond', label: 'Respond', input: { kind: 'text', key: 'message' },
+            decision: { type: 'respond', messageInputKey: 'message' } },
         ] });
       } },
-    }] })),
+    }, ...(name === 'east' ? inspection : [])] })),
   });
   const answer = new Model(() => new AIMessage({ content: '', tool_calls: [
     { id: 'entry', name: 'plan_request', args: { goal } },
@@ -74,21 +81,28 @@ function fixture(issue: (name: string, signal?: AbortSignal) => string | Promise
     }] });
     if (step === 2) return new AIMessage({ content: '', tool_calls: visibleItems(messages).map(item =>
       ({ id: 'delegate-' + item.id, name: 'delegate_capability', args: { item: item.id } })) });
-    return new AIMessage('Done.');
+    return new AIMessage(readCapabilityExecutions(messages).map(r => r.result.delivery?.text).join('\n'));
   });
   // Both Workers reuse the same provider tool-call ID.
-  const subagent = new Model((messages, action) => ToolMessage.isInstance(messages.at(-1))
-    ? new AIMessage(messages.at(-1)!.text)
-    : new AIMessage({ content: '', tool_calls: [{ id: 'same-call-id', name: action!, args: {} }] }));
-  return { registry, models: { answer, act, subagent }, proposed, iterations };
+  const results = new Map<string, ToolMessage>();
+  const subagent = new Model((messages, action) => {
+    const last = messages.at(-1);
+    if (ToolMessage.isInstance(last)) {
+      assert.equal(last.name, action);
+      results.set(action!, last);
+      return new AIMessage(last.status === 'error' ? JSON.parse(last.text).source : last.text);
+    }
+    return new AIMessage({ content: '', tool_calls: [{ id: 'same-call-id', name: action!, args: {} }] });
+  });
+  return { registry, models: { answer, act, subagent }, proposed, iterations, results };
 }
 
 for (const storage of ['file', 'memory']) {
-  for (const outcome of ['approve', 'reject-last', 'reject-first', 'cancel']) {
+  for (const outcome of ['approve', 'reject-last', 'reject-first', 'respond-first', 'respond-reject', 'stop']) {
     test(`parallel Worker reviews use one form through ${storage} (${outcome})`, async t => {
       const issued: string[] = [];
       const permits = new Map(desks.map(desk => [desk, randomUUID()]));
-      const { registry, models, proposed } = fixture(name => { issued.push(name); return permits.get(name)!; });
+      const { registry, models, proposed, results } = fixture(name => { issued.push(name); return permits.get(name)!; });
       const threadId = 'parallel-review';
       const memory = new MemorySaver();
       const dir = mkdtempSync(join(tmpdir(), 'pinpawo-parallel-review-'));
@@ -120,11 +134,22 @@ for (const storage of ['file', 'memory']) {
       const submit = (value: unknown, id = interruptId) => turn({
         kind: 'resume', requestId: randomUUID(), resume: { interruptId: id, value },
       });
-      const decisions = ids.map(reviewId => ({ reviewId, selectedOptionId: 'approve' }));
+      const feedback = randomUUID();
+      const decisions = ids.map((reviewId, index) => {
+        if (index === 0 && outcome.startsWith('respond')) {
+          return { reviewId, selectedOptionId: 'respond', input: { message: feedback } };
+        }
+        const reject = index === 0 ? outcome === 'reject-first' : outcome === 'reject-last' || outcome === 'respond-reject';
+        return { reviewId, selectedOptionId: reject ? 'reject' : 'approve' };
+      });
       if (outcome === 'approve') {
         // A malformed answer must not consume even the valid first approval.
         for (const [value, id] of [
           [{ decisions: decisions.slice(0, 1) }],
+          [{ decisions: [{ reviewId: ids[0], selectedOptionId: 'reject' }] }],
+          [{ decisions: [{ reviewId: ids[0], selectedOptionId: 'respond', input: { message: feedback } }] }],
+          [{ action: 'stop' }, 'stale-form'],
+          [{ action: 'stop', decisions }],
           [{ decisions }, 'stale-form'],
           [{ decisions: [decisions[0], { ...decisions[1], reviewId: 'stale-review' }] }],
           [{ decisions: [decisions[0], { ...decisions[1], selectedOptionId: 'unknown' }] }],
@@ -141,42 +166,159 @@ for (const storage of ['file', 'memory']) {
         }
       }
 
-      const rejected = outcome === 'reject-first' ? 0 : outcome === 'reject-last' ? 1 : -1;
-      if (rejected >= 0) {
-        decisions[rejected].selectedOptionId = 'reject';
-        decisions.length = rejected + 1;
-      }
       const before = forms.length;
-      const result = await submit(outcome === 'cancel' ? { action: 'cancel' } : { decisions });
+      const result = await submit(outcome === 'stop' ? { action: 'stop' } : { decisions });
       if (result.status === 'interrupted') await new HostGraphService().endRun(setup());
       assert.equal(forms.length, before, 'one valid submission must settle every pending Worker');
       const final = await read();
       assert.equal(final.pendingInterrupt, null);
       await assertNoScheduledWork(setup());
       const receipts = readCapabilityExecutions(final.messages);
-      if (outcome === 'cancel') {
+      if (outcome === 'stop') {
         assert.equal(result.status, 'interrupted');
         assert.deepEqual(receipts, []);
         assert.deepEqual(issued, []);
+        assert.equal(results.size, 0);
         return;
       }
       assert.equal(result.status, 'completed');
       assert.equal(receipts.length, 2);
-      assert.deepEqual(issued.sort(), outcome === 'approve' ? [...desks].sort() : []);
-      for (const { execution, result: receipt } of receipts) {
-        if (outcome === 'approve') {
-          assert.equal(receipt.delivery?.text, permits.get(execution.capability));
-        } else {
-          const view = reviews[rejected].view;
-          assert.equal(view.kind, 'plain');
-          assert.equal(receipt.reviewDecision, execution.capability === view.body ? 'reject' : 'cancel');
+      assert.equal(results.size, 2);
+      const approved: string[] = [];
+      for (const [index, { view }] of reviews.entries()) {
+        assert.equal(view.kind, 'plain');
+        const desk = view.body;
+        const toolResult = results.get('issue_' + desk);
+        assert.ok(toolResult);
+        assert.equal(toolResult.tool_call_id, 'same-call-id');
+        const decision = decisions[index].selectedOptionId;
+        const receipt = receipts.find(entry => entry.execution.capability === desk)?.result;
+        assert.equal(receipt?.status, 'returned');
+        if (decision === 'approve') {
+          approved.push(desk);
+          assert.equal(toolResult.text, permits.get(desk));
+          assert.equal(receipt.delivery?.text, permits.get(desk));
+          continue;
         }
+        const response = JSON.parse(toolResult.text);
+        assert.equal(response.source, 'human_' + decision);
+        assert.equal(response.toolName, 'issue_' + desk);
+        if (decision === 'respond') assert.equal(response.reason, feedback);
+        else assert.ok(!toolResult.text.includes(feedback));
+        assert.equal(receipt.delivery?.text, response.source);
       }
+      assert.deepEqual(issued.sort(), approved.sort());
+      assert.equal(result.reply, receipts.map(r => r.result.delivery?.text).join('\n'));
     });
   }
 }
 
-for (const boundary of ['approve', 'cancel', 'summary']) {
+test('after FileSaver restart a Worker can return its earlier draft when the next operation is rejected', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pinpawo-review-partial-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const north = randomUUID();
+  const draft = randomUUID();
+  const internal = randomUUID();
+  let reads = 0;
+  const { registry, models } = fixture(() => assert.fail('rejected permit was issued'), () => {
+    reads++;
+    return JSON.stringify({ draft, internal });
+  });
+  models.subagent = new Model((messages, action) => {
+    if (action === 'issue_north') return new AIMessage(north);
+    assert.equal(action, 'issue_east');
+    const results = messages.filter(ToolMessage.isInstance);
+    if (!results.length) return new AIMessage({ content: '', tool_calls: [
+      { id: 'lookup', name: 'inspect_east', args: {} },
+    ] });
+    const { draft: code } = JSON.parse(results[0].text);
+    if (results.length === 1) return new AIMessage({ content: '', tool_calls: [
+      { id: 'issue', name: action, args: {} },
+    ] });
+    assert.deepEqual(results.map(result => result.tool_call_id), ['lookup', 'issue']);
+    assert.equal(JSON.parse(results[1].text).source, 'human_reject');
+    return new AIMessage('Draft ' + code + ', issuance declined.');
+  });
+  const threadId = randomUUID();
+  const setup = (): AgentChannelSetup => ({
+    registry, graphConfig: { models, checkpoint: new FileSaver(join(dir, 'state.json')) },
+    input: { threadId, messages: [], globalReviewPolicy: { mode: 'require_authorization' } },
+    interfaceContext: { kind: 'tui', threadId, capabilities: { humanReview: true, sessionAuthorization: false } },
+  });
+  const events: AgentRuntimeEvent[] = [];
+  const turn = (request: AgentSessionTurnRequest) => runAgentSessionTurn({
+    request, setup: setup(), graphService: new HostGraphService(), isCurrent: () => true, emitEvent: event => events.push(event),
+  });
+  const start = await turn({ kind: 'user_message', requestId: 'start', message: goal });
+  assert.equal(start.status, 'waiting');
+  const { interruptId, payload: { reviews } } = start.pendingInterrupt;
+  assert.equal(reviews.length, 1);
+  assert.equal(reads, 1);
+  const paused = await new HostGraphService().readThreadState(setup());
+  assert.deepEqual(readCapabilityExecutions(paused.messages).map(r => r.result.delivery?.text), [north]);
+  const resumed = await turn({ kind: 'resume', requestId: 'reject', resume: { interruptId, value: {
+    decisions: [{ reviewId: reviews[0].id, selectedOptionId: 'reject' }],
+  } } });
+  assert.equal(reads, 1, 'the earlier successful operation must not be repeated');
+  assert.equal(resumed.status, 'completed');
+  const final = await new HostGraphService().readThreadState(setup());
+  assert.equal(final.pendingInterrupt, null);
+  await assertNoScheduledWork(setup());
+  const expected = [north, 'Draft ' + draft + ', issuance declined.'];
+  assert.deepEqual(readCapabilityExecutions(final.messages).map(r => r.result.delivery?.text), expected);
+  assert.equal(resumed.reply, expected.join('\n'));
+  const completed = events.filter(event => event.type === 'message.completed');
+  assert.equal(completed.length, 1);
+  assert.deepEqual(completed[0].resultReferences?.map(ref => ref.text), expected);
+  assert.ok(!JSON.stringify(completed).includes(internal));
+  const replayed = readTuiCheckpointMessages(final.messages).at(-1);
+  assert.equal(replayed?.text, resumed.reply);
+  assert.deepEqual(replayed?.resultReferences, completed[0].resultReferences);
+});
+
+test('a delayed Stop cannot close a new proposal from the same Worker', async () => {
+  const { registry, models } = fixture(() => assert.fail('unapproved permit was issued'));
+  let proposals = 0;
+  models.subagent = new Model((messages, action) => {
+    if (action === 'issue_north') return new AIMessage('North returned.');
+    const previous = messages.filter(ToolMessage.isInstance);
+    if (previous.length) assert.equal(JSON.parse(previous[0].text).reason, 'Use draft B.');
+    const draft = previous.length ? 'B' : 'A';
+    proposals++;
+    return new AIMessage({ content: '', tool_calls: [{ id: 'issue-' + draft, name: action!, args: { draft } }] });
+  });
+  const threadId = randomUUID();
+  const setup: AgentChannelSetup = {
+    registry, graphConfig: { models, checkpoint: new MemorySaver() },
+    input: { threadId, messages: [], globalReviewPolicy: { mode: 'require_authorization' } },
+    interfaceContext: { kind: 'tui', threadId, capabilities: { humanReview: true, sessionAuthorization: false } },
+  };
+  const service = new HostGraphService();
+  const turn = (request: AgentSessionTurnRequest) => runAgentSessionTurn({
+    request, setup, graphService: service, isCurrent: () => true, emitEvent: () => {},
+  });
+  const first = await turn({ kind: 'user_message', requestId: 'start', message: goal });
+  assert.equal(first.status, 'waiting');
+  const { interruptId, payload: { reviews } } = first.pendingInterrupt;
+  const revised = await turn({ kind: 'resume', requestId: 'revise', resume: { interruptId, value: {
+    decisions: [{ reviewId: reviews[0].id, selectedOptionId: 'respond', input: { message: 'Use draft B.' } }],
+  } } });
+  assert.equal(revised.status, 'waiting');
+  assert.notEqual(revised.pendingInterrupt.interruptId, interruptId);
+  const stop = (id: string) => turn({
+    kind: 'resume', requestId: randomUUID(), resume: { interruptId: id, value: { action: 'stop' } },
+  });
+  assert.equal((await stop(interruptId)).status, 'waiting');
+  assert.deepEqual((await service.readThreadState(setup)).pendingInterrupt, revised.pendingInterrupt);
+  assert.equal((await stop(revised.pendingInterrupt.interruptId)).status, 'interrupted');
+  await service.endRun(setup);
+  await assertNoScheduledWork(setup);
+  assert.equal(proposals, 2);
+  const final = await service.readThreadState(setup);
+  assert.deepEqual(readCapabilityExecutions(final.messages).map(r => r.result.delivery?.text), ['North returned.']);
+});
+
+for (const boundary of ['approve', 'stop', 'summary']) {
   test(`Host Stop at the parallel review boundary: ${boundary}`, { timeout: 10_000 }, async t => {
     const threadId = randomUUID();
     const issued: string[] = [];
@@ -229,7 +371,7 @@ for (const boundary of ['approve', 'cancel', 'summary']) {
     resuming = boundary !== 'summary';
     const run = resuming ? handler.handleInterruptResume(peer, {
       type: 'interrupt.resume', requestId: 'answer', interruptId,
-      value: boundary === 'approve' ? { decisions } : { action: 'cancel' },
+      value: boundary === 'approve' ? { decisions } : { action: 'stop' },
     }, deps) : start;
     await entered;
     const hit = await handler.handleRunInterrupt(peer, {
@@ -246,9 +388,9 @@ for (const boundary of ['approve', 'cancel', 'summary']) {
       assert.equal(events.at(-1), 'interrupt.requested');
       assert.equal(end.mock.callCount(), 0);
       await handler.handleInterruptResume(peer, {
-        type: 'interrupt.resume', requestId: 'cancel', interruptId, value: { action: 'cancel' },
+        type: 'interrupt.resume', requestId: 'stop', interruptId, value: { action: 'stop' },
       }, deps);
-      assert.equal(lookup.mock.callCount(), 0, 'form cancellation needs no additional state lookup');
+      assert.equal(lookup.mock.callCount(), 0, 'Stop on a validated form needs no additional state lookup');
     } else {
       assert.ok(hit);
     }

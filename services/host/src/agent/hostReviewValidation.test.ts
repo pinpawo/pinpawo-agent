@@ -21,7 +21,7 @@ import type { AgentChannelSetup } from './agentChannel';
 import { HostGraphService } from './agentGraphService';
 import { runAgentSessionTurn } from './chatSessionAdapter';
 
-for (const finalDecision of ['approve', 'cancel'] as const) {
+for (const finalDecision of ['approve', 'stop'] as const) {
   test(`Host review stays waiting after malformed resumes and restores ${finalDecision} through FileSaver`, async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'pinpawo-host-review-validation-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -100,8 +100,8 @@ for (const finalDecision of ['approve', 'cancel'] as const) {
       { decisions: [{ reviewId: ' ', selectedOptionId: 'approve' }] },
       { decisions: [{ reviewId, selectedOptionId: ' ' }] },
       { decisions: [{ reviewId, selectedOptionId: 'respond', input: [] }] },
-      { action: 'unsupported-native-review-cancel' },
-      { action: 'cancel', unexpected: true },
+      { action: 'cancel' },
+      { action: 'stop', unexpected: true },
     ];
     for (const [index, value] of invalidResponses.entries()) {
       const eventStart = events.length;
@@ -142,9 +142,9 @@ for (const finalDecision of ['approve', 'cancel'] as const) {
 
     const corrected = await consume({ kind: 'resume', requestId: 'corrected', resume: {
       interruptId: originalPending.interruptId,
-      value: finalDecision === 'cancel' ? { action: 'cancel' } : { decisions: [{ reviewId, selectedOptionId: 'approve' }] },
+      value: finalDecision === 'stop' ? { action: 'stop' } : { decisions: [{ reviewId, selectedOptionId: 'approve' }] },
     } });
-    assert.equal(corrected.status, finalDecision === 'cancel' ? 'interrupted' : 'completed');
+    assert.equal(corrected.status, finalDecision === 'stop' ? 'interrupted' : 'completed');
     // The session adapter validates the form. Host owns the one graph close.
     if (corrected.status === 'interrupted') await new HostGraphService().endRun(makeSetup());
     assert.equal((await new HostGraphService().readThreadState(makeSetup())).pendingInterrupt, null);

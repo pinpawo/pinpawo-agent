@@ -74,19 +74,19 @@ test('parseHostClientMessage accepts a review resume by interrupt id', () => {
       },
     },
   );
-  // Cancelling a review is a resume value too, not a message of its own.
+  // Stop addresses a pending form by its current interrupt id.
   assert.deepEqual(
     parseHostClientMessage(JSON.stringify({
       type: 'interrupt.resume',
       requestId: 'req-1',
       interruptId: 'interrupt-1',
-      value: { action: 'cancel' },
+      value: { action: 'stop' },
     })),
     {
       type: 'interrupt.resume',
       requestId: 'req-1',
       interruptId: 'interrupt-1',
-      value: { action: 'cancel' },
+      value: { action: 'stop' },
     },
   );
 });
@@ -480,7 +480,7 @@ test('parseHostServerMessage accepts public interrupt.requested interactions', (
             kind: 'human_review',
             interactions: [{
               interactionId: 'review-1',
-              schemaVersion: 2,
+              schemaVersion: 3,
               view: {
                 kind: 'plain',
                 title: 'Needs approval',
@@ -489,7 +489,6 @@ test('parseHostServerMessage accepts public interrupt.requested interactions', (
               options: [{
                 id: 'approve',
                 label: 'Approve',
-                batchSubmission: 'immediate',
               }],
             }],
           },
@@ -508,7 +507,7 @@ test('parseHostServerMessage accepts public interrupt.requested interactions', (
             kind: 'human_review',
             interactions: [{
               interactionId: 'review-1',
-              schemaVersion: 2,
+              schemaVersion: 3,
               view: {
                 kind: 'plain',
                 title: 'Needs approval',
@@ -517,7 +516,6 @@ test('parseHostServerMessage accepts public interrupt.requested interactions', (
               options: [{
                 id: 'approve',
                 label: 'Approve',
-                batchSubmission: 'immediate',
               }],
             }],
           },

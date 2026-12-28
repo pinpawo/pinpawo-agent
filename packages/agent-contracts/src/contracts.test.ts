@@ -32,7 +32,6 @@ test('human review boundary excludes runtime decisions and effects', () => {
       id: 'approve',
       label: 'Allow',
       variant: 'primary',
-      batchSubmission: 'defer',
     }],
   } as const;
   assert.deepEqual(parseHumanReviewRequest(request), request);
@@ -68,14 +67,14 @@ test('human review boundary excludes runtime decisions and effects', () => {
   }), null);
   assert.equal(parseHumanReviewRequest({
     ...request,
-    options: [{ id: 'approve', label: 'Allow' }],
+    options: [{ id: 'deny', label: 'Skip', rejectAll: true, input: { kind: 'text', key: 'message' } }],
   }), null);
   assert.equal(parseHumanReviewRequest({
     ...request,
     options: [{
       id: 'approve',
       label: 'Allow',
-      batchSubmission: 'later',
+      batchSubmission: 'immediate',
     }],
   }), null);
   assert.equal(parseHumanReviewRequest({

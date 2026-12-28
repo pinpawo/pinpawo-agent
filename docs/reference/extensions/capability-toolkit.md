@@ -401,7 +401,7 @@ core 仍允许显式受限 workspace 不包含 General，且不会凭空构造�
 `models`、只读 `messages`、`capabilityId` 和 delegation scope；返回值可改写
 `output`。返回值 `messages` 原来只被赋值而没有后续消费者，本次移除该输出类型
 和死赋值；context 的只读 `messages` 不受影响。这是保留的独立扩展接口，不表示
-已经在所查业务中使用。工具审核返回 `reject` / `cancel` 决定时不运行 finalize。
+已经在所查业务中使用。工具审核被拒后，Worker 正常返回时仍执行 `finalize`。等待审批时主动 Stop 不恢复 Worker。
 它不授予额外工具权限，需要执行的外部动作仍由 Capability 已声明的 Toolkit 工具承担。
 
 当前契约已删除这些接口：

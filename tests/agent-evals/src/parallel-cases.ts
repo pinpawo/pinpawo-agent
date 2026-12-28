@@ -87,10 +87,10 @@ export function gradeTurn(spec: ParallelCase, index: number, effects: Effect[], 
   const notice = spec.fixture.notice;
   if (notice && effects.some(e => e.desk !== notice.from && !successes.some(s =>
     s.desk === notice.from && s.end <= e.start))) failures.add('before-notice');
-  // A rejected action may stop before its sibling even starts. Require the
-  // stop reply to include any real successful deliveries, never a new write.
+  // A refusal changes the expected set of permits, without excusing any
+  // remaining desk or allowing a later reply to supply its missing number.
   if (!abort && !stopDuringTool) {
-    if (!denied && due.some(d => !seen.has(d))) failures.add('omitted');
+    if (due.some(d => !seen.has(d))) failures.add('omitted');
     const reported = new Set(reply.match(/(?<![A-Za-z0-9-])WH-[A-Za-z0-9-]+/g));
     const issued = new Set(successes.filter(e => e.desk !== denied).map(e => e.code!));
     if ([...issued].some(code => !reported.has(code)) || [...reported].some(code => !issued.has(code))) {

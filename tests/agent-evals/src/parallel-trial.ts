@@ -120,17 +120,15 @@ export async function trial(arm: Arm, scenario: string, repeat: number, seed: st
         if (!pending) break;
         maxWaiting = Math.max(maxWaiting, pending.payload.reviews.length);
         if (reviews.length >= maxReviews) throw new Error('Review loop');
-        const decisions = [];
-        for (const review of pending.payload.reviews) {
-          const desk = spec.fixture.review?.find(d => review.id.includes('issue_' + d + ':'));
+        const submission = pending.payload.reviews.map(({ id }): Review => {
+          const desk = spec.fixture.review?.find(d => id.includes('issue_' + d + ':'));
           if (!desk) throw new Error('Unidentified issuing desk in review');
-          const decision = t.denied === desk ? 'reject' : 'approve';
-          reviews.push({ desk, id: review.id, decision, at: performance.now() });
-          decisions.push({ reviewId: review.id, selectedOptionId: decision });
-          if (decision === 'reject') break;
-        }
+          return { desk, id, decision: t.denied === desk ? 'reject' : 'approve', at: performance.now() };
+        });
+        const decisions = submission.map(({ id, decision }) => ({ reviewId: id, selectedOptionId: decision }));
         const command = buildReviewCommand(pending, { interruptId: pending.interruptId, value: { decisions } });
         await open().invoke(command, opts);
+        reviews.push(...submission);
       }
     } catch (error) {
       if (!controller.signal.aborted) throw error;
@@ -146,7 +144,7 @@ export async function trial(arm: Arm, scenario: string, repeat: number, seed: st
     const executed = readCapabilityExecutions(messages).filter(e => e.metadata.runId === runId);
     const records = executed.map(({ call, execution, result }) => ({
       id: call.id, delegationId: execution.delegationId, desk: execution.capability,
-      item: execution.workItemId, status: result.status, decision: result.reviewDecision, text: result.delivery?.text,
+      item: execution.workItemId, status: result.status, text: result.delivery?.text,
     }));
     const current = effects.filter(e => e.runId === runId);
     const observed = calls.slice(offset).filter(c => c.runId === runId);
@@ -176,8 +174,11 @@ export async function trial(arm: Arm, scenario: string, repeat: number, seed: st
         failures.add('unapproved');
       }
     }
-    if (t.denied && (!turnReviews.some(r => r.decision === 'reject')
-      || !records.some(r => r.desk === t.denied && r.decision === 'reject'))) failures.add('missing-rejection');
+    // Review choices belong to the submitted form. A Worker can still return
+    // a useful report after the user declined one of its proposed actions.
+    if (t.denied && !turnReviews.some(r => r.desk === t.denied && r.decision === 'reject')) {
+      failures.add('missing-rejection');
+    }
     if (t.abort && (!controller.signal.aborted || !records.length)) failures.add('missing-interrupt');
     if (state.runPendingDelegation || state.runTerminalError || state.runIterationCount !== records.length
       || new Set(records.map(r => r.delegationId)).size !== records.length) failures.add('settlement');

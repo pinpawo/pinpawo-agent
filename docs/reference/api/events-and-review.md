@@ -63,8 +63,9 @@ A tool review can interrupt execution with a single review or ordered review
 batch. The Host exposes the pending interrupt from the checkpoint through the
 session projection. A client sends `interrupt.resume` with the pending interrupt
 and review decisions; the Host validates the response and resumes the checkpoint
-so the Runtime can apply the decision. Rejection or cancellation ends the current
-round.
+so the Runtime can apply the decision. A complete form can mix approvals, rejections and guidance.
+Each decision applies only to its own tool call. A form-addressed Stop ends
+the turn without resuming the Worker.
 See [Session projection](../runtime/session-projection.md#shape) for pending
 interrupts and continuation, and the [Studio API](studio.md#exact-pet-session-observation-and-review)
 for exact-session review over HTTP.

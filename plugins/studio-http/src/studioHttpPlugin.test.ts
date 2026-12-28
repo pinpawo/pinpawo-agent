@@ -920,6 +920,7 @@ test('HTTP Plugin accepts only a review answer for an exact Pet session', async 
     { ...answer, requestId: '' },
     { ...answer, type: 'chat_request', message: 'hi' },
     { ...answer, value: { action: 'cancel' } },
+    { ...answer, value: { action: 'stop' } },
     { ...answer, value: { decisions: [] } },
     { ...answer, value: { decisions: [{ interactionId: 'review-1' }] } },
     { petId: 'pet', sessionId: 'pet:0000000b', type: 'session.resume', requestId: 'x' },

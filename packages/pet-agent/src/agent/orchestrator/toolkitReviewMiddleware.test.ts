@@ -257,3 +257,20 @@ test('a different registry generation cannot use earlier grants or issue new one
   const errors = run.inputs[2].filter(ToolMessage.isInstance).filter(message => message.status === 'error');
   assert.deepEqual(errors.map(message => message.tool_call_id).sort(), ['three', 'two']);
 });
+
+test('only a matching one-time approval survives a change of authorization generation', async () => {
+  const review = ReviewPolicies.required();
+  const options = { review, generation: 'original' };
+  const run = fixture([[write('a', 'allowed'), write('b', 'changed'), write('c', 'denied')]], options);
+  await run.start();
+  const request = review.request;
+  options.generation = 'new';
+  review.request = ctx => (ctx.input as { url: string }).url.endsWith('/changed')
+    ? { type: 'block', reason: 'New restriction.' } : request(ctx);
+  await run.resume('approve', 'approve', 'reject');
+  assert.deepEqual(run.effects, ['https://desk.test/allowed']);
+  assert.deepEqual(run.grants, [[]]);
+  const errors = run.inputs[1].filter(ToolMessage.isInstance).filter(message => message.status === 'error');
+  assert.deepEqual(errors.map(message => [message.tool_call_id, JSON.parse(message.text).source]).sort(),
+    [['b', 'policy_block'], ['c', 'human_reject']]);
+});

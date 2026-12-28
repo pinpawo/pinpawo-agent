@@ -77,7 +77,7 @@ test('ReviewInterrupt only returns feedback for the calls that did not get appro
   const mixed = await review.resume({ decisions: [reject, approval(2)] });
   assert.deepEqual(mixed.feedback, both.feedback.slice(0, 1));
   assert.deepEqual(await review.resume({ decisions: [approval(1), approval(2)] }), {
-    feedback: [], authorizations: [],
+    approvedOnce: reviews(), feedback: [], authorizations: [],
   });
 });
 

@@ -30,6 +30,7 @@ export type ReviewInterruptReview = {
 };
 
 export type ReviewInterruptResolution = {
+  approvedOnce: ReviewInterruptReview[];
   authorizations: ToolAuthorizationRecord[];
   feedback: {
     toolCall: ToolCall;
@@ -88,11 +89,13 @@ export class ReviewInterrupt implements AgentInterrupt<
       })),
       value,
     );
+    const approvedOnce: ReviewInterruptReview[] = [];
     const authorizations: ToolAuthorizationRecord[] = [];
     const feedback: ReviewInterruptResolution['feedback'] = [];
     for (const [index, { decision, effects }] of resolutions.entries()) {
       const review = this.#reviews[index]!;
       if (decision.type === 'approve') {
+        if (!effects.length) approvedOnce.push(review);
         authorizations.push(...await applyReviewEffects({
           toolName: review.toolName,
           matcher: review.authorizationMatcher,
@@ -120,7 +123,7 @@ export class ReviewInterrupt implements AgentInterrupt<
         }),
       });
     }
-    return { authorizations, feedback };
+    return { approvedOnce, authorizations, feedback };
   }
 
   async run(): Promise<ReviewInterruptResolution> {

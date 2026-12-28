@@ -231,7 +231,9 @@ prepares tool-specific review requests and resolves the global policy in a
 checkpointed `task('toolkitReviewPolicy', ...)`. On native review resume, the
 recorded task result preserves the original proposals, options and matchers.
 This includes the results of Toolkit `request()` and `canAutoApprove()`.
-A change of authorization generation invalidates the earlier grants. If the
+A change of authorization generation invalidates the earlier grants. A one-time
+approval still applies if the current policy produces the same action and
+review form. Rejected calls remain blocked. If the
 set of tools bound to review or the session authorization capability changes
 during a pause, Root fails the resumed delegation before entering the rebuilt
 Worker. This includes switching to full access, which would otherwise remove

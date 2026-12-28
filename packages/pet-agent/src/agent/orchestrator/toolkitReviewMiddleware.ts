@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { AIMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
 import { task } from '@langchain/langgraph';
 import { createMiddleware, type AnyAgentMiddleware } from 'langchain';
@@ -612,9 +613,11 @@ export function createToolkitReviewMiddleware(
         runtime.signal?.throwIfAborted();
         const feedback = [...batch.feedback];
         let grants = batch.grants;
+        let approvedOnce: ReviewInterruptReview[] = [];
         if (batch.pending.length) {
           const result = await new ReviewInterrupt({ reviews: batch.pending }).run();
           grants = result.authorizations;
+          approvedOnce = result.approvedOnce;
           for (const { toolCall, content } of result.feedback) {
             feedback.push(toolFeedback(toolCall, content));
             const review = batch.pending.find(item => item.toolCall.id === toolCall.id)!;
@@ -622,11 +625,23 @@ export function createToolkitReviewMiddleware(
           }
         }
         if (batch.generation !== generation) {
-          // Neither prior grants nor this form can authorize a new registry.
+          // A grant cannot cross generations. Keep a fresh, explicit one-time
+          // approval only if the current policy presents the identical action.
           grants = [];
           const answered = new Set(feedback.map(message => message.tool_call_id));
           for (const { toolCall, binding } of calls) {
-            if (!answered.has(toolCall.id!)) feedback.push(blockedTool(toolCall, binding.toolkit.name,
+            if (answered.has(toolCall.id!)) continue;
+            const approved = approvedOnce.find(item => item.toolCall.id === toolCall.id);
+            if (approved && approved.toolkitName === binding.toolkit.name) {
+              runtime.signal?.throwIfAborted();
+              const current = await prepareToolkitToolReview({
+                binding, toolCall, ctx: { ...ctx, toolAuthorizations: [] },
+              });
+              runtime.signal?.throwIfAborted();
+              if (current && !ToolMessage.isInstance(current)
+                && isDeepStrictEqual(current.reviewPayload, approved.reviewPayload)) continue;
+            }
+            feedback.push(blockedTool(toolCall, binding.toolkit.name,
               'policy_block', 'Tool authorization changed while awaiting review.'));
           }
         }

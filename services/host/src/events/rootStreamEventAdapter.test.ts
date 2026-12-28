@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { Annotation, END, GraphInterrupt, MessagesAnnotation, START, StateGraph } from '@langchain/langgraph';
 import { FakeListChatModel } from '@langchain/core/utils/testing';
-import { setAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages';
+import { ENTRY_ROUTING_LANE, setAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages';
 import type { AgentRuntimeEvent } from '@pinpawo/agent-session';
 import type { StreamToolsPayload } from '../agent/agentStreamEvents';
+import { readTuiCheckpointMessages } from '../conversation/transcriptProjection';
 import { consumeRootStream, rootStreamModes, type RootGraphChunk, type RootStreamResult } from './rootStreamEventAdapter';
 
 async function observe(chunks: AsyncIterable<RootGraphChunk>) {
@@ -45,12 +46,14 @@ test('committed Supervisor reply publishes once with its identity while private 
 test('main tool calls reach the conversation as messages and settle, including calls open when a run resumes', async () => {
   const call = (id: string) => setAgentMessageMetadata(new AIMessage({ id, content: id === 'new' ? 'Looking it up.' : '',
     tool_calls: [{ name: 'lookup', id: `call:${id}`, type: 'tool_call', args: { q: id } }] }), { runId: 'current' });
-  const result = (id: string) => new ToolMessage({ tool_call_id: `call:${id}`, content: 'ok' });
+  const result = (id: string, error?: string) => setAgentMessageMetadata(new ToolMessage({
+    tool_call_id: `call:${id}`, content: error ?? 'ok', status: error ? 'error' : 'success',
+  }), { runId: 'current' });
   const state = Annotation.Root({ ...MessagesAnnotation.spec, runId: Annotation<string>() });
   const graph = new StateGraph(state)
     .addNode('runSupervisor', () => ({ messages: [result('open'), call('new')] }))
     // A failed result keeps what the tool said, which is the reason.
-    .addNode('capability', () => ({ messages: [new ToolMessage({ tool_call_id: 'call:new', content: 'No plan item to run.', status: 'error' })] }))
+    .addNode('capability', () => ({ messages: [result('new', 'No plan item to run.')] }))
     .addEdge(START, 'runSupervisor').addEdge('runSupervisor', 'capability').addEdge('capability', END).compile();
   const run = await graph.stream({ runId: 'current', messages: [
     new HumanMessage('Proceed'), call('done'), result('done'), call('open'),
@@ -63,9 +66,34 @@ test('main tool calls reach the conversation as messages and settle, including c
       toolCalls: [{ id: 'call:new', name: 'lookup', args: { q: 'new' } }] },
     { type: 'tool_call.settled', requestId: 'req', messageId: 'new', callId: 'call:new', status: 'failed', error: 'No plan item to run.' },
   ]);
-
 });
 
+test('live and reloaded calls ignore same-ID receipts from other runs, lanes and synthetic records', async () => {
+  const request = setAgentMessageMetadata(new AIMessage({ id: 'request', content: '',
+    tool_calls: [{ name: 'lookup', id: 'reused', args: {} }],
+  }), { runId: 'current' });
+  const unrelated = [
+    { runId: 'previous' }, { runId: 'current', lane: ENTRY_ROUTING_LANE },
+    { runId: 'current', lane: 'supervisor' }, { runId: 'current', lane: 'capability:lookup' },
+    { runId: 'current', lane: 'evidence' }, { runId: 'current', synthetic: true },
+  ].map(metadata => setAgentMessageMetadata(new ToolMessage({
+    tool_call_id: 'reused', status: 'error', content: 'unrelated',
+  }), metadata));
+  const receipt = setAgentMessageMetadata(new ToolMessage({
+    tool_call_id: 'reused', content: 'ok',
+  }), { runId: 'current' });
+  async function* chunks(): AsyncGenerator<RootGraphChunk> {
+    yield [[], 'values', { runId: 'current', messages: [] }];
+    yield [[], 'updates', { runSupervisor: { messages: [request] } }];
+    yield [[], 'updates', { capability: { messages: [...unrelated, receipt] } }];
+  }
+  const { events } = await observe(chunks());
+  assert.deepEqual(events.filter(e => e.type === 'tool_call.settled'), [{
+    type: 'tool_call.settled', requestId: 'req', messageId: 'request', callId: 'reused', status: 'completed',
+  }]);
+  const saved = readTuiCheckpointMessages([request, ...unrelated, receipt]);
+  assert.deepEqual(saved.map(m => [m.id, m.toolCalls?.[0].status]), [['request', 'completed']]);
+});
 
 test('Capability progress uses committed child messages and native tool events', async () => {
   const child = ['capability:invocation'];

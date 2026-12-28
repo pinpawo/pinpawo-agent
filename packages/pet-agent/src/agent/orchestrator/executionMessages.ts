@@ -1,10 +1,13 @@
 import { AIMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
 import { z } from 'zod';
 import { isDeliverable, type Deliverable } from '@pinpawo/agent-contracts';
-import { getAgentMessageMetadata, getAgentMessageRunId, setAgentMessageMetadata, type AgentMessageMetadata } from '../messages';
+import {
+  DELEGATE_CAPABILITY_TOOL_NAME, getAgentMessageMetadata, getAgentMessageRunId,
+  setAgentMessageMetadata, type AgentMessageMetadata,
+} from '../messages';
 import { capabilityExecutionSnapshotSchema, delegateCapabilitySchema, type CapabilityExecutionInput } from './runSupervisor/protocol';
 
-export const DELEGATE_CAPABILITY_TOOL_NAME = 'delegate_capability';
+export { DELEGATE_CAPABILITY_TOOL_NAME };
 
 /** A persisted delegation uses a shape this reader cannot interpret. */
 export class IncompatibleExecutionRecordError extends Error {}

@@ -1,20 +1,19 @@
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import {
   getAgentMessageLane,
+  getAgentMessageRunId,
   isCapabilityMessageLane,
   mainConversationMessages,
   readCapabilityExecutions,
   readAgentMessageCreatedAt,
   readLatestProviderInputTokens,
   readMessagesTokenUsage,
-  readMessageText,
   readReplyDeliverables,
   type TokenUsageSnapshot,
 } from '@pinpawo/pet-agent';
 import type { AgentInputModality, AgentMessageToolCall, AgentResultReference } from '@pinpawo/agent-session';
 import type { Deliverable } from '@pinpawo/agent-contracts';
-import { readLocalChatDisplayText } from './chatDisplayText';
-import { isDisplayConversationMessage, readMessageToolCalls, readToolResults } from '../agent/agentStreamEvents';
+import { isDisplayConversationMessage, OpenSessionCalls, readSessionMessage } from './sessionMessages';
 
 /**
  * Transcript projection for the interface.
@@ -39,32 +38,33 @@ export type TuiCheckpointMessage = {
   createdAt?: string;
 };
 
-type TuiCheckpointMessageSource = { role: 'user' | 'assistant' };
 /** Aggregate provider usage for one session's transcript. */
 export type TuiCheckpointTokenUsage = (TokenUsageSnapshot & { scope: 'session' }) | null;
 
 export function readTuiCheckpointMessages(messages: BaseMessage[]): TuiCheckpointMessage[] {
-  // Tool results remain execution evidence; never replay deliveries as chat messages.
-  const results = readToolResults(messages);
+  const openToolCalls = new OpenSessionCalls<AgentMessageToolCall>();
   return messages.flatMap<TuiCheckpointMessage>((message) => {
-    const source = readTuiCheckpointMessageSource(message);
+    const source = readSessionMessage(message);
     if (!source) return [];
-    const text = readLocalChatDisplayText(message) ?? readMessageText(message);
-    const toolCalls = readMessageToolCalls(message).map(call => ({ ...call, ...(results.get(call.id) ?? { status: 'running' as const }) }));
+    if (source.role === 'tool') {
+      const call = openToolCalls.take(message, source.callId);
+      if (call) Object.assign(call, source.settlement);
+      return [];
+    }
+    const { text } = source;
+    const toolCalls = source.toolCalls?.map(call => ({ ...call, status: 'running' as const })) ?? [];
+    for (const call of toolCalls) openToolCalls.open(message, call.id, call);
     if (!text && !toolCalls.length) {
       return [];
     }
     const createdAt = readAgentMessageCreatedAt(message);
-    const metadata = message.additional_kwargs?.pinpawo;
-    const runId = metadata && typeof metadata === 'object' && 'runId' in metadata && typeof metadata.runId === 'string'
-      ? metadata.runId : undefined;
-    const resultReferences = source.role === 'assistant' && AIMessage.isInstance(message) && !message.tool_calls?.length
-      ? readReplyResultReferences(messages, message) : [];
-    const deliverables = source.role === 'assistant' && AIMessage.isInstance(message) && !message.tool_calls?.length
-      ? readReplyDeliverables(message) : [];
+    const runId = getAgentMessageRunId(message);
+    const reply = AIMessage.isInstance(message) && !message.tool_calls?.length;
+    const resultReferences = reply ? readReplyResultReferences(messages, message) : [];
+    const deliverables = reply ? readReplyDeliverables(message) : [];
     return [{
       ...(message.id ? { id: message.id } : {}),
-      ...source,
+      role: source.role,
       text,
       ...(resultReferences.length ? { resultReferences } : {}),
       ...(deliverables.length ? { deliverables } : {}),
@@ -112,16 +112,6 @@ export function readTuiCheckpointTokenUsage(
     : null;
 }
 
-function readTuiCheckpointMessageSource(
-  message: BaseMessage,
-): TuiCheckpointMessageSource | null {
-  const type = message._getType();
-  if (type !== 'human' && type !== 'ai') return null;
-  if (!isDisplayConversationMessage(message)) return null;
-  if (type === 'human') return { role: 'user' };
-  return { role: 'assistant' };
-}
-
 export function summarizeTuiCheckpointMessages(
   messages: TuiCheckpointMessage[],
   updatedAt = new Date().toISOString(),
@@ -141,8 +131,7 @@ export function summarizeTuiCheckpointMessages(
 /** Associate only preceding, validated deliveries from the reply's own run. */
 export function readReplyResultReferences(messages: BaseMessage[], reply: BaseMessage | undefined): AgentResultReference[] {
   if (!reply) return [];
-  const metadata = reply.additional_kwargs?.pinpawo;
-  const runId = metadata && typeof metadata === 'object' && 'runId' in metadata ? metadata.runId : null;
+  const runId = getAgentMessageRunId(reply);
   if (!runId) return [];
   const index = messages.indexOf(reply);
   if (index < 0) return [];

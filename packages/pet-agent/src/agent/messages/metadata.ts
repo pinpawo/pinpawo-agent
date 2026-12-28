@@ -14,6 +14,7 @@ export const ENTRY_ROUTING_LANE = 'entry_routing';
 export const GOAL_LANE = 'goal';
 export const SUPERVISOR_LANE = 'supervisor';
 export const EVIDENCE_LANE = 'evidence';
+export const DELEGATE_CAPABILITY_TOOL_NAME = 'delegate_capability';
 
 export function getAgentMessageMetadata(message: BaseMessage): AgentMessageMetadata {
   const pinpawo = message.additional_kwargs?.pinpawo;

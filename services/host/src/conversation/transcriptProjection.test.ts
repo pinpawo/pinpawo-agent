@@ -83,6 +83,25 @@ test('checkpoint display shows the completed Entry route without duplicating the
   }]);
 });
 
+test('a snapshot between Supervisor handoff and fan-out omits the temporary batch', () => {
+  const batch = setAgentMessageMetadata(new AIMessage({ id: 'batch', content: 'Dispatching.',
+    tool_calls: ['a', 'b'].map(id => ({ id, name: 'delegate_capability', args: { item: id } })),
+  }), { runId: 'run', source: 'supervisor' });
+  assert.deepEqual(readTuiCheckpointMessages([batch]), []);
+});
+
+test('a later receipt with a reused call ID never rewrites a settled call', () => {
+  const call = (id: string) => new AIMessage({ id, content: '',
+    tool_calls: [{ id: 'lookup', name: 'read', args: {} }],
+  });
+  const messages = readTuiCheckpointMessages([
+    call('first'), new ToolMessage({ tool_call_id: 'lookup', content: 'ok' }),
+    call('second'), new ToolMessage({ tool_call_id: 'lookup', content: 'unavailable', status: 'error' }),
+  ]);
+  assert.deepEqual(messages.map(m => [m.id, m.toolCalls?.[0].status, m.toolCalls?.[0].error]),
+    [['first', 'completed', undefined], ['second', 'failed', 'unavailable']]);
+});
+
 test('readTuiCheckpointMessages hides internal Capability transcript messages', () => {
   const messages = readTuiCheckpointMessages([
     new HumanMessage('real user turn'),

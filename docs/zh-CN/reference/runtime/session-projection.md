@@ -7,7 +7,7 @@
 不要混用以下概念：
 
 - **Checkpoint** 是对话消息和待继续执行的持久权威。
-- **Snapshot** 是某一 checkpoint 时刻的物化值。
+- **Snapshot** 由 Host 根据最新图状态和当前运行信息生成。
 - **Timeline** 是 UI 呈现 session 的有序容器。
 - **Session projection** 是客户端消费的、与 transport 无关的当前视图；它不是第二份对话存储。
 
@@ -18,6 +18,8 @@ projection/wire adapter。它不是 Pet dispatch port，TUI 也不通过它连�
 TUI composer 只面向当前 host conversation，不存在 `studio` composer target，
 也不发送 Studio dispatch message。Studio Pet 选择与 dispatch 属于独立 control plane。
 
-客户端在启动、重连、审核刷新或消息完成后应用 snapshot。运行中的 tool / subagent 项目可以出现在 live timeline 中，但不必存在于持久 snapshot；不要试图用短暂事件流重建 durable state。
+Host 通过 `graph.stream()` 接收实时写入，通过 `graph.getState()` 读取最新状态。两条路径共用[会话消息投影](../../../../services/host/src/conversation/sessionMessages.ts)，按轮次、lane 和调用 ID 关联回执。Entry 的路由和回执可以展示，内部目标不另作用户消息。
 
-详细 snapshot version、review state、resume 与 transport 边界请阅读[完整 Session Projection 契约](../../../reference/runtime/session-projection.md)。
+并行委派按分支写回 Root 的记录展示。一项完成、另一项待审批时，实时和重载都保留已完成的调用与审批卡。快照无需重建 Worker 的临时进度或并行分支的到达顺序。单次委派仍在交接时显示。
+
+当前协议为 V5。版本、审批状态、恢复与传输边界见[完整 Session Projection 契约](../../../reference/runtime/session-projection.md)。

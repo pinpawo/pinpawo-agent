@@ -349,8 +349,8 @@ export async function runAgentSessionTurn(
   const finalReply = finalMessage && AIMessage.isInstance(finalMessage)
     && !finalMessage.tool_calls?.length && isPublicConversationMessage(finalMessage) && !isOldMessage
     ? readMessageText(finalMessage) : '';
-  // FileSaver reloads different objects. Resolve the same reply by stable ID
-  // inside the checkpoint collection before projecting its preceding deliveries.
+  // Stream and graph state can contain distinct objects for the same reply.
+  // Resolve its stable ID before projecting the deliveries preceding it.
   const checkpointReply = finalThreadState.messages.find(message =>
     message === finalMessage || (!!finalMessage?.id && message.id === finalMessage.id));
   emitEvent({

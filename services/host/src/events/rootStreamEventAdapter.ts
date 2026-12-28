@@ -1,4 +1,4 @@
-import { isPublicRunMessage, readMessageToolCalls, readToolResults } from '../agent/agentStreamEvents';
+import { OpenSessionCalls, readSessionMessage } from '../conversation/sessionMessages';
 import type { StreamToolsPayload } from '../agent/agentStreamEvents';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { isGraphInterrupt } from '@langchain/langgraph';
@@ -7,6 +7,7 @@ import { projectCurrentPlan } from '../conversation/currentPlanProjection';
 import {
   GLOBAL_REVIEW_POLICY_RUNTIME_EVENT,
   SUBAGENT_OPERATIONS_EVENT,
+  getAgentMessageRunId,
   isSyntheticAgentMessage,
   readMessageText,
   type SubagentToolOperationMetadata,
@@ -40,6 +41,10 @@ function readRecord(value: unknown): Record<string, unknown> | null {
 function readNodeMessages(value: unknown): BaseMessage[] {
   const messages = readRecord(value)?.messages;
   return Array.isArray(messages) ? messages : [];
+}
+
+function belongsToRun(message: BaseMessage, runId: unknown) {
+  return typeof runId === 'string' && getAgentMessageRunId(message) === runId;
 }
 
 function workerNamespaceDepth(namespace: readonly string[]) {
@@ -132,7 +137,7 @@ export async function consumeRootStream(
   result: RootStreamResult,
 ): Promise<void> {
   const { requestId, emitEvent } = observer;
-  const openToolCalls = new Map<string, string>();
+  const openToolCalls = new OpenSessionCalls<string>();
   let initialized = false;
   let planChanged = false;
   let runId: unknown;
@@ -174,8 +179,11 @@ export async function consumeRootStream(
       if (!initialized) {
         // On resume, the existing delegation is already visible and only needs settlement.
         const last = readNodeMessages(payload).at(-1);
-        if (last?.id && isPublicRunMessage(last, runId)) {
-          for (const call of readMessageToolCalls(last)) openToolCalls.set(call.id, last.id);
+        if (last?.id && belongsToRun(last, runId)) {
+          const source = readSessionMessage(last);
+          if (source?.role === 'assistant') {
+            for (const call of source.toolCalls) openToolCalls.open(last, call.id, last.id);
+          }
         }
       }
       initialized = true;
@@ -204,28 +212,29 @@ export async function consumeRootStream(
     for (const [node, state] of Object.entries(payload)) {
       if (node !== 'entryAnswer' && node !== 'runSupervisor' && node !== 'capability') continue;
       planChanged = true;
-      // A normally completed Entry subgraph may return its full state. Only its
-      // current-run suffix is relevant; a Command handoff is already incremental.
+      // Entry may return full state or just a handoff. Bound the write by run
+      // before checking visibility: a hidden goal can follow the routing pair.
       // Do not publish Entry model tokens: text can precede a routing call.
       let messages = readNodeMessages(state);
       if (node === 'entryAnswer') {
         let index = messages.length;
-        while (index > 0 && isPublicRunMessage(messages[index - 1], runId)) index--;
+        while (index > 0 && belongsToRun(messages[index - 1], runId)) index--;
         messages = messages.slice(index);
       }
       for (const message of messages) {
-        for (const [callId, settlement] of readToolResults([message])) {
-          const messageId = openToolCalls.get(callId);
+        const source = readSessionMessage(message);
+        if (source?.role === 'tool') {
+          const { callId, settlement } = source;
+          const messageId = openToolCalls.take(message, callId);
           if (!messageId) continue;
-          openToolCalls.delete(callId);
           emitEvent({ type: 'tool_call.settled', requestId, messageId, callId, ...settlement });
+          continue;
         }
-        if (!AIMessage.isInstance(message) || !message.id || !isPublicRunMessage(message, runId)) continue;
-        const toolCalls = readMessageToolCalls(message);
-        const text = readMessageText(message);
+        if (source?.role !== 'assistant' || !message.id || !belongsToRun(message, runId)) continue;
+        const { toolCalls, text } = source;
         if (toolCalls.length) {
           emitEvent({ type: 'message.tool_calls', requestId, messageId: message.id, text, toolCalls });
-          for (const call of toolCalls) openToolCalls.set(call.id, message.id);
+          for (const call of toolCalls) openToolCalls.open(message, call.id, message.id);
         } else if (text) {
           // Keep the live Session message identity for terminal settlement.
           result.visibleReply = { messageId: message.id, text: (result.visibleReply?.text ?? '') + text };

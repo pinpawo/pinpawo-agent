@@ -32,7 +32,7 @@ const review: HumanReviewPendingInterruptProjection = {
         interactionId: 'first', schemaVersion: 2, view: { kind: 'markdown', title: 'Write file', body: 'Write **a.txt**?' },
         options: [
           { id: 'approve', label: 'Approve', variant: 'primary', batchSubmission: 'defer' },
-          { id: 'reject', label: 'Reject', variant: 'danger', batchSubmission: 'immediate', input: { kind: 'text', key: 'message', label: 'Why?' } },
+          { id: 'reject', label: 'Reject', variant: 'danger', batchSubmission: 'defer', input: { kind: 'text', key: 'message', label: 'Why?' } },
         ],
       },
       {
@@ -110,7 +110,7 @@ test('an earlier-history read that returns late does not undo what was observed 
   assert.equal(state?.timelineWindow?.omitted, 800);
 });
 
-test('review answers follow the server options: defer collects, immediate sends, input is required', () => {
+test('each review choice including a rejection with text waits for the full form', () => {
   const first = choosePetSessionReviewOption({ target, review, draft: null, optionId: 'approve', requestId: 'req-1' });
   assert.equal(first.kind, 'collect');
   assert.ok(first.kind === 'collect');
@@ -127,12 +127,39 @@ test('review answers follow the server options: defer collects, immediate sends,
   });
   assert.equal(choosePetSessionReviewOption({ target, review, draft: null, optionId: 'reject', requestId: 'r' }).kind, 'input-required');
   const rejected = choosePetSessionReviewOption({ target, review, draft: null, optionId: 'reject', inputText: ' no ', requestId: 'r' });
-  assert.ok(rejected.kind === 'send');
-  assert.deepEqual(rejected.body.value.decisions, [{ interactionId: 'first', selectedOptionId: 'reject', input: { message: 'no' } }]);
+  assert.ok(rejected.kind === 'collect');
+  const mixed = choosePetSessionReviewOption({ target, review, draft: rejected.draft, optionId: 'approve', requestId: 'r' });
+  assert.ok(mixed.kind === 'send');
+  assert.deepEqual(mixed.body.value.decisions, [
+    { interactionId: 'first', selectedOptionId: 'reject', input: { message: 'no' } },
+    { interactionId: 'second', selectedOptionId: 'approve' },
+  ]);
   // Answers collected for an older interrupt never leak into a new one.
   const fresh = choosePetSessionReviewOption({ target, review: { ...review, interruptId: 'interrupt-2' }, draft: first.draft, optionId: 'approve', requestId: 'r' });
   assert.equal(fresh.kind, 'collect');
   assert.equal(choosePetSessionReviewOption({ target, review, draft: null, optionId: 'invented', requestId: 'r' }).kind, 'stale');
+});
+
+test('Reject All is available only on eligible forms and replaces earlier draft answers with ordinary decisions', () => {
+  const draft = { interruptId: review.interruptId, responses: [{ interactionId: 'first', selectedOptionId: 'approve' }] };
+  const render = (value: HumanReviewPendingInterruptProjection, enabled: boolean) =>
+    renderToStaticMarkup(<PetSessionReview review={value} draft={draft} enabled={enabled} submission={null} onChoose={() => null} />);
+  assert.doesNotMatch(render(review, true), /Reject All/);
+  assert.deepEqual(choosePetSessionReviewOption({ target, review, draft, rejectAll: true, requestId: 'answer' }), { kind: 'stale' });
+  const batch = structuredClone(review);
+  for (const { interactionId, options } of batch.payload.interactions) {
+    options.push({ id: `deny-${interactionId}`, label: 'Skip', batchSubmission: 'defer', rejectAll: true });
+  }
+  assert.match(render(batch, true), />Reject All<\/button>/);
+  assert.match(render(batch, false), /<button[^>]*disabled=""[^>]*>Reject All<\/button>/);
+  assert.deepEqual(choosePetSessionReviewOption({ target, review: batch, draft, rejectAll: true, requestId: 'answer' }), {
+    kind: 'send',
+    body: { kind: 'review', ...target, requestId: 'answer', interruptId: review.interruptId,
+      value: { decisions: [
+        { interactionId: 'first', selectedOptionId: 'deny-first' },
+        { interactionId: 'second', selectedOptionId: 'deny-second' },
+      ] } },
+  });
 });
 
 test('only events for the submitted request decide its outcome', () => {
@@ -198,7 +225,7 @@ test('the current review shows the server view and options, disabled while not l
     draft={{ interruptId: 'interrupt-1', responses: [{ interactionId: 'first', selectedOptionId: 'approve' }] }} />);
   assert.match(second, /Review 2 of 2/);
   assert.match(second, /class="added">\+added/);
-  assert.match(second, /1 earlier answer will be sent together/);
+  assert.match(second, /Answers stay local/);
   const offline = renderToStaticMarkup(<PetSessionReview review={review} draft={null} enabled={false} submission={null} onChoose={() => null} />);
   assert.match(offline, /disabled=""/);
   assert.match(offline, /only while the session is observed live/);

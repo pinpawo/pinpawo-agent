@@ -89,7 +89,7 @@ test('completion snapshot applies authoritative pending interrupt state', () => 
           options: [{
             id: 'approve',
             label: 'Approve',
-            batchSubmission: 'immediate',
+            batchSubmission: 'defer',
           }],
         }],
       },

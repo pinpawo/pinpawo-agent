@@ -39,10 +39,11 @@ resident Pet conversations:
   Session projection.
 - it restores canonical pending reviews from snapshots and provides an
   OpenTUI-owned approval overlay for single or batched approve, reject, respond,
-  and cancel flows.
-- review rejection or cancellation completes the current round with an
-  unexecuted-action explanation. A later explicit chat enters Entry and can
-  continue the retained plan; empty Enter does not resume work.
+  and Stop run actions.
+- Reject declines one operation. Other approved operations can proceed.
+  Stop run discards unsubmitted choices and ends the run without another
+  model or tool call. A later explicit chat enters Entry and can continue
+  the retained plan.
 - it provides a compact cursor-aware slash command palette above the visible
   composer, plus a separate pageable help overlay for the commands currently
   implemented by the v2 client.
@@ -169,10 +170,12 @@ Production client controls:
 - `↑`/`↓`, `PageUp`/`PageDown`, and Enter navigate and resume a session; Esc
   closes the picker without changing the composer draft;
 - while an approval is open, `↑`/`↓` selects a decision, PageUp/PageDown pages
-  the review details, Enter submits, and Esc cancels the pending review and
-  interrupts its active delegation;
+  the review details, and Enter records a choice. The last choice submits
+  the whole form. `Ctrl+G` (Reject All) replaces all draft choices and submits
+  a rejection for every item when each has a designated rejection option.
+  Esc or `Ctrl+C` selects Stop run;
 - a text-response option owns a separate multiline textarea; Shift+Enter inserts
-  a newline while Enter submits, and the normal composer draft remains intact;
+  a newline while Enter records the response, and the composer draft stays intact;
 - typing `/` at the end of an attachment-free composer opens a five-row command
   palette above the compact still-visible search composer; `↑`/`↓` selects, Tab
   completes, Enter executes, and Esc clears it;
@@ -219,15 +222,13 @@ Late completion snapshots from the previous session are ignored.
 Approval selection, paging, batch decisions, and text drafts are local overlay
 state rather than Session projection fields. The controller validates each
 response against the currently focused canonical review action before sending
-`interrupt.resume` with the pending interrupt ID and a response or cancel value.
-Once transport accepts a resolution,
-the local one-shot marker continues to gate duplicate decisions across timeout
-and reconnect; only a server-observed review or run transition clears it.
-Esc or Ctrl+C after that marker sends an ordered `run.interrupt`, while another
-Ctrl+C exits. Rejection and cancellation keep their distinct message transitions
-and end the current round. Interrupting an active run reports its authoritative
-terminal state; it creates no task-pause mode or synthetic interrupt. An existing
-human review stays pending and must be resolved before ordinary chat is admitted.
+`interrupt.resume` with the pending interrupt ID and the full set of decisions
+or `{ action: 'stop' }`.
+After submission, the client blocks duplicate decisions until a server event
+or snapshot confirms the state of the review. Esc and Ctrl+C wait for admission.
+Once the Host reports an active run, either shortcut sends `run.interrupt`
+and a second Ctrl+C exits. A pending review must be resolved or stopped before
+ordinary chat is admitted.
 With no pending review, explicit chat enters a fresh run through Entry, which can
 choose to continue retained plan facts. The TUI owns neither the plan nor the
 checkpoint and does not offer empty-input continuation.
@@ -281,7 +282,7 @@ npm run dev:review -w @pinpawo/tui
 ```
 
 The demo accepts real keyboard navigation, multiline paste/input, submit, and
-cancel, then restores focus to the composer.
+Stop run, then restores focus to the composer.
 
 Run the deterministic command/help demo with the palette already open:
 

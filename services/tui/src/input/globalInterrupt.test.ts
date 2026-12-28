@@ -3,11 +3,11 @@ import test from 'node:test';
 import type { ApprovalState } from '../overlays/approvalModel';
 import { resolveGlobalInterruptAction } from './globalInterrupt';
 
-test('global Ctrl+C cancels review, interrupts once, then exits', () => {
+test('global Ctrl+C stops a pending or active run and exits on a second interrupt', () => {
   assert.equal(resolveGlobalInterruptAction({
     approval: approvalState('ready'),
     activeRun: null,
-  }), 'cancel-review');
+  }), 'stop-review-run');
   assert.equal(resolveGlobalInterruptAction({
     approval: approvalState('resolution-sent'),
     activeRun: {

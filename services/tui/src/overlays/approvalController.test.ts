@@ -6,7 +6,7 @@ import type {
   ReviewSpec,
 } from '@pinpawo/agent-session';
 import type {
-  CancelReviewResult,
+  SubmitReviewActionResult,
   SubmitReviewResponseResult,
 } from '../session/sessionController';
 import { ApprovalController } from './approvalController';
@@ -121,7 +121,7 @@ test('approval controller preserves the one-shot resolution gate when connection
   assert.match(disconnected.message ?? '', /submission not yet confirmed/i);
 });
 
-test('approval controller sends canonical cancellation for the pending interrupt', () => {
+test('approval controller sends Stop for the pending interrupt', () => {
   const sessionController = new FakeReviewSessionController();
   const controller = new ApprovalController({
     sessionController,
@@ -130,9 +130,10 @@ test('approval controller sends canonical cancellation for the pending interrupt
     setTimer: () => ({}) as ReturnType<typeof setTimeout>,
   });
   controller.sync(waitingReview([review('review-1')]), 'ready');
-  controller.handle('cancel');
+  controller.handle('stop');
 
-  assert.deepEqual(sessionController.cancelCalls, [{
+  assert.deepEqual(sessionController.actionCalls, [{
+    action: 'stop',
     interruptId: 'pendingInterrupt-1',
   }]);
   assert.equal(controller.getState().phase, 'resolution-sent');
@@ -143,8 +144,8 @@ test('approval controller sends canonical cancellation for the pending interrupt
 class FakeReviewSessionController {
   submitResults: SubmitReviewResponseResult[] = [];
   submitCalls: unknown[] = [];
-  cancelCalls: unknown[] = [];
-  cancelResult: CancelReviewResult = { ok: true };
+  actionCalls: unknown[] = [];
+  actionResult: SubmitReviewActionResult = { ok: true };
 
   submitReviewResponse(params: unknown) {
     this.submitCalls.push(params);
@@ -154,9 +155,9 @@ class FakeReviewSessionController {
     };
   }
 
-  cancelReview(params: unknown) {
-    this.cancelCalls.push(params);
-    return this.cancelResult;
+  submitReviewAction(params: unknown) {
+    this.actionCalls.push(params);
+    return this.actionResult;
   }
 }
 

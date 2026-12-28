@@ -115,7 +115,7 @@ function review(): ReviewSpec {
         key: 'message',
         multiline: true,
       },
-      batchSubmission: 'immediate',
+      batchSubmission: 'defer',
     }],
   };
 }

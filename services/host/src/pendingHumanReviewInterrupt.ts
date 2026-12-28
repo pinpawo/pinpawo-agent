@@ -1,5 +1,6 @@
 import type { HumanReviewResponse } from '@pinpawo/agent-contracts';
 import {
+  isHumanReviewStopResume,
   ReviewResponseResolutionError,
   toInternalReviewResponse,
   validateHumanReviewSubmission,
@@ -8,21 +9,17 @@ import {
 } from '@pinpawo/pet-agent';
 
 /**
- * The review kind's resume values. `decisions` answers the reviews; `cancel`
- * withdraws the proposed action and stops the run. Both arrive through
- * interrupt.resume and are validated here against the authoritative
- * checkpoint before any of them reaches LangGraph.
+ * A form either answers every review or stops the entire run. Only a
+ * complete set of decisions can become a LangGraph resume command.
  */
 export type ReviewResumeValue =
   | { decisions: HumanReviewResponse[] }
-  | { action: 'cancel' };
+  | { action: 'stop' };
 
 export function readReviewResumeValue(value: unknown): ReviewResumeValue | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
-  if (record.action === 'cancel') {
-    return Object.keys(record).length === 1 ? { action: 'cancel' } : null;
-  }
+  if (isHumanReviewStopResume(record)) return { action: 'stop' };
   if (!Array.isArray(record.decisions) || Object.keys(record).length !== 1) {
     return null;
   }
@@ -36,7 +33,7 @@ export function validateHumanReviewResponses(
   return validateHumanReviewSubmission(reviews, { decisions: responses.map(toInternalReviewResponse) }).decisions;
 }
 
-type HumanReviewResumeValue = { decisions: ReviewResponse[] } | { action: 'cancel' };
+type HumanReviewResumeValue = { decisions: ReviewResponse[] } | { action: 'stop' };
 
 /** What the person decided, for logging. Not a message type. */
 export type HumanReviewResolutionSource =
@@ -47,8 +44,7 @@ export type HumanReviewResolutionSource =
       decisionCount: number;
     }
   | {
-      type: 'review_cancel';
-      interactionId: string;
+      type: 'review_stop';
       decisionCount: 0;
     };
 
@@ -82,13 +78,11 @@ export function resolveHumanReviewAnswer(
     };
   }
 
-  const firstReview = reviews[0];
-  if (!firstReview) return { code: 'interrupt_closed' };
+  if (!reviews.length) return { code: 'interrupt_closed' };
   return {
     resume: requested,
     source: {
-      type: 'review_cancel',
-      interactionId: firstReview.id,
+      type: 'review_stop',
       decisionCount: 0,
     },
   };

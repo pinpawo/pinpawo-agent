@@ -2,6 +2,7 @@ import {
   AGENT_TIMELINE_LIMIT_MAX,
   applySessionSnapshot,
   parseAgentServerMessage,
+  prepareRejectAll,
   prepareReviewDecision,
   readHumanReviewPendingInterrupt,
   reduceSession,
@@ -132,12 +133,10 @@ export function currentPetSessionReview(session: AgentSession | null): HumanRevi
   return readHumanReviewPendingInterrupt(session?.pendingInterrupt ?? null);
 }
 
-/**
- * Answers collected for the current review. Options decide whether the batch
- * waits for the next interaction (`defer`) or goes now (`immediate`, or the
- * last interaction); the Host validates everything again before it resumes.
- */
+/** Selections for this interrupt stay local until the form is complete. */
 export type PetSessionReviewDraft = { interruptId: string; responses: ReviewResponse[] };
+
+export type PetSessionReviewChoice = { optionId: string; inputText?: string } | { rejectAll: true };
 
 export type PetSessionReviewStep =
   | { kind: 'collect'; draft: PetSessionReviewDraft }
@@ -158,10 +157,23 @@ export function choosePetSessionReviewOption(params: {
   target: PetSessionTarget;
   review: HumanReviewPendingInterruptProjection;
   draft: PetSessionReviewDraft | null;
-  optionId: string;
-  inputText?: string;
   requestId: string;
-}): PetSessionReviewStep {
+} & PetSessionReviewChoice): PetSessionReviewStep {
+  const submit = (decisions: ReviewResponse[]): PetSessionReviewStep => ({
+    kind: 'send',
+    body: {
+      kind: 'review',
+      petId: params.target.petId,
+      sessionId: params.target.sessionId,
+      requestId: params.requestId,
+      interruptId: params.review.interruptId,
+      value: { decisions },
+    },
+  });
+  if ('rejectAll' in params) {
+    const decisions = prepareRejectAll(params.review);
+    return decisions ? submit(decisions) : { kind: 'stale' };
+  }
   const responses = params.draft?.interruptId === params.review.interruptId ? params.draft.responses : [];
   const prepared = prepareReviewDecision({
     pendingInterrupt: params.review,
@@ -173,17 +185,7 @@ export function choosePetSessionReviewOption(params: {
   if (!prepared.shouldSend) {
     return { kind: 'collect', draft: { interruptId: params.review.interruptId, responses: prepared.responses } };
   }
-  return {
-    kind: 'send',
-    body: {
-      kind: 'review',
-      petId: params.target.petId,
-      sessionId: params.target.sessionId,
-      requestId: params.requestId,
-      interruptId: params.review.interruptId,
-      value: { decisions: prepared.responses },
-    },
-  };
+  return submit(prepared.responses);
 }
 
 /**

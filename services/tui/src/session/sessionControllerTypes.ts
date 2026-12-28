@@ -66,7 +66,7 @@ export type SubmitReviewResponseResult =
         | 'send-failed';
     };
 
-export type CancelReviewResult =
+export type SubmitReviewActionResult =
   | { ok: true }
   | {
       ok: false;

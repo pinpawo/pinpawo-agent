@@ -46,7 +46,15 @@ test('approval navigation yields to free-text editing after the draft starts', (
   assert.equal(resolveApprovalKey(state, key('up')), null);
   assert.equal(resolveApprovalKey(state, key('return', false, true)), null);
   assert.equal(resolveApprovalKey(state, key('return')), 'submit');
-  assert.equal(resolveApprovalKey(state, key('escape')), 'cancel');
+  assert.equal(resolveApprovalKey(state, key('escape')), 'stop');
+});
+
+test('a danger label or option ID cannot enable the Reject All shortcut', () => {
+  const state = syncApprovalState(createApprovalState(), waitingReview([review('one'), review('two')]));
+  assert.equal(state.phase, 'ready');
+  assert.equal(resolveApprovalKey(state, key('g', true)), null);
+  assert.doesNotMatch(buildApprovalViewModel(state, 80).bottomTitle, /Reject All/);
+  assert.equal(resolveApprovalKey(state, key('escape')), 'stop');
 });
 
 test('approved batch responses advance locally before transport submission', () => {
@@ -127,7 +135,7 @@ test('approval diff details page within a bounded CJK footer view', () => {
       id: 'reject',
       label: '拒绝',
       variant: 'danger',
-      batchSubmission: 'immediate',
+      batchSubmission: 'defer',
     }],
   };
   let state = syncApprovalState(createApprovalState(), waitingReview([diffReview]));
@@ -432,12 +440,12 @@ function review(id: string): ReviewSpec {
         key: 'message',
         multiline: true,
       },
-      batchSubmission: 'immediate',
+      batchSubmission: 'defer',
     }, {
       id: 'reject',
       label: '拒绝',
       variant: 'danger',
-      batchSubmission: 'immediate',
+      batchSubmission: 'defer',
     }],
   };
 }

@@ -5,7 +5,7 @@ import type { Deliverable } from '@pinpawo/agent-contracts';
 import {
   createTokenUsageSnapshot,
   isGraphRecursionLimitError,
-  isHumanReviewCancelResume,
+  isHumanReviewStopResume,
   isValidHumanReviewResume,
   ReviewResponseResolutionError,
   isPublicConversationMessage,
@@ -223,8 +223,8 @@ export async function runAgentSessionTurn(
         pendingInterrupt: withInvalidReviewResponseNotice(pending), requestId, emitEvent,
       });
     }
-    if (isHumanReviewCancelResume(request.resume.value)) {
-      // The Host closes the turn through the same path as a running Stop.
+    if (isHumanReviewStopResume(request.resume.value)) {
+      // The Host closes the run without resuming any pending Worker.
       return { status: 'interrupted' };
     }
   }

@@ -338,7 +338,7 @@ test('a pending interrupt invalidates an older in-flight refresh snapshot', () =
         interactions: [reviewSpec('review-new', [{
           id: 'approve',
           label: 'Approve',
-          batchSubmission: 'immediate',
+          batchSubmission: 'defer',
         }])],
       },
     },
@@ -1333,8 +1333,8 @@ test('manual compaction binds the active session and uses its model-call timeout
   controller.stop();
 });
 
-test('review cancellation completes; the next explicit chat can carry attachments and empty input does not resume', () => {
-  const requestIds = ['startup', 'cancel', 'refresh', 'fresh'];
+test('after Stop the next explicit chat can carry attachments and empty input does not resume', () => {
+  const requestIds = ['startup', 'stop', 'refresh', 'fresh'];
   let connection!: FakeConnection;
   const controller = new TuiSessionController({
     connectionFactory: handlers => { connection = new FakeConnection(handlers); return connection; },
@@ -1343,12 +1343,11 @@ test('review cancellation completes; the next explicit chat can carry attachment
   controller.start();
   connection.open();
   connection.receive(reviewSnapshotResult('startup', [reviewSpec('review-1', [{
-    id: 'approve', label: 'Approve', batchSubmission: 'immediate',
+    id: 'approve', label: 'Approve', batchSubmission: 'defer',
   }])]));
-  assert.deepEqual(controller.cancelReview({ interruptId: 'review-action' }), { ok: true });
-  connection.receive(eventMessage({ type: 'message.completed', requestId: 'cancel', messageId: 'stop',
-    role: 'assistant', text: 'Action not executed. Round ended.',
-  }));
+  assert.deepEqual(controller.submitReviewAction({ action: 'stop', interruptId: 'review-action' }), { ok: true });
+  connection.receive(eventMessage({ type: 'run.started', requestId: 'stop', initiator: 'client' }));
+  connection.receive(eventMessage({ type: 'run.interrupted', requestId: 'stop', message: 'Run stopped.' }));
   connection.receive(snapshotResult('refresh', 'chat:one'));
   assert.equal(controller.getState().session.pendingInterrupt, null);
   assert.deepEqual(controller.submitChat(''), { ok: false, reason: 'empty' });

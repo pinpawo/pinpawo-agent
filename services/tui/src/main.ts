@@ -1100,8 +1100,8 @@ function handleGlobalInterrupt(
     approval,
     activeRun: controller.getState().session.activeRun,
   });
-  if (action === 'cancel-review') {
-    approvalController.handle('cancel');
+  if (action === 'stop-review-run') {
+    approvalController.handle('stop');
     return;
   }
   if (action === 'interrupt-run') {

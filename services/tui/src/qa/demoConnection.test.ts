@@ -159,7 +159,7 @@ test('QA demo interrupt cancels future stream events and settles the run', () =>
   connection.disconnect();
 });
 
-test('review demo settles the active run after cancellation', () => {
+test('review demo settles the active run after Stop', () => {
   const received: AgentServerMessage[] = [];
   const connection = createDemoConnectionFactory({
     review: true,
@@ -175,14 +175,14 @@ test('review demo settles the active run after cancellation', () => {
     type: 'interrupt.resume',
     requestId: 'smoke-run',
     interruptId: 'smoke-review-action',
-    value: { action: 'cancel' },
+    value: { action: 'stop' },
   }), true);
   assert.equal(connection.send({
     type: 'session.snapshot.get',
-    requestId: 'after-cancel',
+    requestId: 'after-stop',
   }), true);
 
-  assert.equal(readSnapshot(received, 'after-cancel').session.activeRun, null);
+  assert.equal(readSnapshot(received, 'after-stop').session.activeRun, null);
   connection.disconnect();
 });
 

@@ -73,7 +73,7 @@ export async function bindChannelReview(
     const approve = byId.get('approve');
     const reject = byId.get('reject');
     if (byId.size !== options.length || approve?.batchSubmission !== 'defer' || approve.input
-      || reject?.batchSubmission !== 'immediate' || reject.input
+      || reject?.batchSubmission !== 'defer' || !reject.rejectAll || reject.input
       || options.some(option => !['approve', 'reject', 'approve-and-authorize-thread', 'respond'].includes(option.id))) return;
     check();
     return pending;

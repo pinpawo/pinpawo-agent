@@ -66,7 +66,7 @@ function reviewAction(): HumanReviewPendingInterruptProjection {
         }, {
           id: 'comment',
           label: 'Comment',
-          batchSubmission: 'immediate',
+          batchSubmission: 'defer',
           input: {
             kind: 'text',
             key: 'message',

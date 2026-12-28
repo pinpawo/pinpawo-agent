@@ -74,19 +74,19 @@ test('parseHostClientMessage accepts a review resume by interrupt id', () => {
       },
     },
   );
-  // Cancelling a review is a resume value too, not a message of its own.
+  // Stop addresses a pending form by its current interrupt id.
   assert.deepEqual(
     parseHostClientMessage(JSON.stringify({
       type: 'interrupt.resume',
       requestId: 'req-1',
       interruptId: 'interrupt-1',
-      value: { action: 'cancel' },
+      value: { action: 'stop' },
     })),
     {
       type: 'interrupt.resume',
       requestId: 'req-1',
       interruptId: 'interrupt-1',
-      value: { action: 'cancel' },
+      value: { action: 'stop' },
     },
   );
 });

@@ -12,8 +12,9 @@ session authorization 只复用 toolkit 可信 policy 明确定义的同一调�
 
 - `ToolReviewPolicy.canAutoApprove()`：auto 模式下的直接放行规则；仅 `true` 批准当前调用，`false` 或抛错继续审核，不表示拒绝，也不建立复用授权。
 - `ToolAuthorizationPolicy.buildMatcher()`：从当前 tool input 计算唯一的 candidate matcher。
-- `ToolkitReviewMiddleware`：只计算一次 matcher，并依次负责命中检查、review 和持久化。
-- authorization store：只比较 `toolName + matcher`，不读取原始 args 或工具 schema。
+- [审批中间件](../../../packages/pet-agent/src/agent/orchestrator/toolkitReviewMiddleware.ts) 先检查本轮拒绝记录，再查询可复用授权。没有命中的调用继续走原有审核流程。
+- [会话授权](../../../packages/pet-agent/src/agent/orchestrator/runtime/authorization.ts) 为每次委派创建独立的记录器。查询时按工具策略构造一次 matcher，同时检查当前模式和复用范围。写入时先校验整批记录，按 `toolName + matcher` 合并，只为实际新增或升级的授权发送通知。
+- [合并规则](../../../packages/pet-agent/src/autoReview/reviewAuthorizations.ts) 由记录器与 Root 快照共用。Worker 恢复时静默载入本次委派已提交的授权，交付时返回独立快照。
 - LLM：只批准或拒绝当前 review batch，不能改变 matcher。
 
 ## Matcher

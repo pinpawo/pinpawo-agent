@@ -91,8 +91,12 @@ function normalizeToolAuthorizationRecord(
 
 export const readToolAuthorizationRecord = normalizeToolAuthorizationRecord;
 
+export function toolAuthorizationKey(toolName: string, matcher: ToolAuthorizationMatcher) {
+  return `${toolName}:${toolAuthorizationMatcherKey(matcher)}`;
+}
+
 export function toolAuthorizationRecordKey(rule: ToolAuthorizationRecord) {
-  return `${rule.toolName}:${toolAuthorizationMatcherKey(rule.matcher)}`;
+  return toolAuthorizationKey(rule.toolName, rule.matcher);
 }
 
 export function buildToolAuthorizationRecord(params: {
@@ -136,32 +140,29 @@ export function isToolActionAuthorized(params: {
   return Boolean(findToolAuthorization(params));
 }
 
+// Both checkpoint merges and live recording use the same precedence rule.
+// Keep the first grant unless an explicit human grant supersedes an automatic one.
+export function putToolAuthorization(
+  records: Map<string, ToolAuthorizationRecord>,
+  record: ToolAuthorizationRecord,
+) {
+  const key = toolAuthorizationRecordKey(record);
+  const previous = records.get(key);
+  if (previous && (previous.source === 'human' || record.source !== 'human')) return;
+  records.set(key, record);
+  return previous ? 'upgraded' : 'added';
+}
+
 export function mergeToolAuthorizations(
   current: ToolAuthorizationRecord[] | null | undefined,
   next: ToolAuthorizationRecord[],
 ) {
-  const merged: ToolAuthorizationRecord[] = [];
-  const indexes = new Map<string, number>();
-
+  const records = new Map<string, ToolAuthorizationRecord>();
   for (const rule of [...(current ?? []), ...next]) {
-    const normalized = normalizeToolAuthorizationRecord(rule);
-    if (!normalized) {
-      continue;
-    }
-    const key = toolAuthorizationRecordKey(normalized);
-    const existingIndex = indexes.get(key);
-    if (existingIndex !== undefined) {
-      const existing = merged[existingIndex]!;
-      if (existing.source === 'auto_review' && normalized.source === 'human') {
-        merged[existingIndex] = normalized;
-      }
-      continue;
-    }
-    indexes.set(key, merged.length);
-    merged.push(normalized);
+    const normalized = readToolAuthorizationRecord(rule);
+    if (normalized) putToolAuthorization(records, normalized);
   }
-
-  return merged;
+  return [...records.values()];
 }
 
 export async function applyReviewEffects(options: ApplyReviewEffectsOptions) {

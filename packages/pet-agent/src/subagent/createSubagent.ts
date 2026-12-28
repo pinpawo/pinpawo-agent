@@ -21,7 +21,6 @@ import type {
 import { createAgent, type AnyAgentMiddleware } from 'langchain';
 import { readSubagentGuardStopReason } from './guardStop';
 import { StateSchema, type AnyStateSchema } from '@langchain/langgraph';
-import { readReviewStopDecision } from '../agent/orchestrator/interrupt/reviewStop';
 import { emitRuntimeEventToStreamWriter } from '../utils/streamWriterEvents';
 import { SUBAGENT_GOVERNING_PROMPT } from './prompts/templates/governing.prompt';
 import { createSubagentBudgetMiddleware, fitsContinuedHistory } from './budgetMiddleware';
@@ -200,13 +199,11 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   const firstResponse = invocationMessages.find(message => AIMessage.isInstance(message)
     && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget');
   const initialInputTokens = firstResponse ? readLatestProviderInputTokens([firstResponse]) : null;
-  const reviewDecision = readReviewStopDecision(invocationMessages.at(-1));
   return {
     state: result,
     messages: latestMessages, tokenUsage,
     ...(settlement && { continuation: settlement }),
     ...(initialInputTokens !== null ? { initialInputTokens } : {}),
-    output: reviewDecision ? null : readInvocationOutput(invocationMessages),
-    ...(reviewDecision ? { reviewDecision } : {}),
+    output: readInvocationOutput(invocationMessages),
   };
 }

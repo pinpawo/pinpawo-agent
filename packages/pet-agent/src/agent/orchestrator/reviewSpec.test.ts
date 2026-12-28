@@ -112,7 +112,7 @@ test('review spec projects a presentation-only human interaction boundary', () =
     options: [
       { id: 'approve', label: 'Approve', batchSubmission: 'defer' },
       { id: 'approve-with-auth', label: 'Approve and authorize', batchSubmission: 'defer' },
-      { id: 'reject', label: 'Reject', batchSubmission: 'immediate' },
+      { id: 'reject', label: 'Reject', batchSubmission: 'defer', rejectAll: true },
       {
         id: 'respond',
         label: 'Respond',
@@ -122,7 +122,7 @@ test('review spec projects a presentation-only human interaction boundary', () =
           required: true,
           multiline: true,
         },
-        batchSubmission: 'immediate',
+        batchSubmission: 'defer',
       },
     ],
   });
@@ -137,6 +137,16 @@ test('review spec projects a presentation-only human interaction boundary', () =
     selectedOptionId: 'respond',
     input: { message: 'explain the change' },
   });
+});
+
+test('bulk rejection is derived from the decision, including for custom option IDs', () => {
+  const review = samplePendingReview().reviewSpec;
+  const { options } = projectHumanReviewRequest({ ...review, options: [
+    { id: 'reject', label: 'Reject', decision: { type: 'approve' } },
+    { id: 'skip', label: 'Skip this', decision: { type: 'reject' } },
+    { id: 'explain', label: 'Explain', decision: { type: 'reject' }, input: { kind: 'text', key: 'message' } },
+  ] });
+  assert.deepEqual(options.filter(option => option.rejectAll).map(option => option.id), ['skip']);
 });
 
 test('review spec guards accept an operation view and reject malformed ones', () => {

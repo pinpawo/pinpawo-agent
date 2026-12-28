@@ -1,5 +1,6 @@
-import { AIMessage, RemoveMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
-import { REMOVE_ALL_MESSAGES, task } from '@langchain/langgraph';
+import { randomUUID } from 'node:crypto';
+import { AIMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
+import { task } from '@langchain/langgraph';
 import { createMiddleware, type AnyAgentMiddleware } from 'langchain';
 import { z } from 'zod';
 import type {
@@ -15,10 +16,13 @@ import { subagentRuntimeContextSchema } from '../../subagent/runtimeContext';
 import { canReuseAutoReviewAuthorization } from '../../autoReview/authorizationReuse';
 import {
   buildToolAuthorizationRecord,
+  exactAuthorization,
   findToolAuthorization,
   mergeToolAuthorizations,
   readToolAuthorizationMatcher,
+  readToolAuthorizationRecord,
   ReviewEffectApplicationError,
+  toolAuthorizationMatcherKey,
   toolAuthorizationRecordKey,
   type ToolAuthorizationRecord,
 } from '../../autoReview/reviewAuthorizations';
@@ -40,11 +44,8 @@ import {
   type GlobalReviewPolicyBatchItem,
   type GlobalReviewPolicyResolution,
 } from './review/globalReviewPolicy';
-import {
-  ReviewInterrupt,
-  type ReviewInterruptTransition,
-  type ReviewInterruptReview,
-} from './interrupt';
+import { ReviewInterrupt, type ReviewInterruptReview } from './interrupt';
+import { assignToolCallIds } from './modelInvocation';
 
 export type ToolkitReviewRuntimeContext = {
   models: AgentModels;
@@ -58,33 +59,40 @@ export type ToolkitReviewRuntimeContext = {
   reviewCapabilities?: ToolkitReviewCapabilities;
   globalReviewPolicy?: GlobalReviewPolicy;
   toolAuthorizations?: ToolAuthorizationRecord[];
+  authorizationGeneration?: string;
+  /** Exact actions already refused during this run, including other delegations. */
+  rejectedActionKeys?: readonly string[];
   recordToolAuthorizations?: (
     authorizations: ToolAuthorizationRecord[],
   ) => void | Promise<void>;
   emitRuntimeEvent?: (event: SubagentRuntimeEvent) => void | Promise<void>;
 };
 
-function buildCancelledToolResult(params: {
-  toolName: string;
-  toolkitName: string;
-  reason: string;
-  input: unknown;
-  source: ToolkitReviewCancellationSource;
-}) {
-  const guidance = params.source === 'review_unavailable'
-    ? 'This action requires human authorization that is unavailable in this runtime. Do not retry it; choose an allowed alternative or explain the constraint.'
-    : 'This action is blocked by policy. Do not retry it; choose an allowed alternative or explain the constraint.';
-  return JSON.stringify({
+function actionKey(toolkitName: string, call: ToolCall) {
+  return toolAuthorizationMatcherKey(exactAuthorization([toolkitName, call.name, call.args]));
+}
+
+function toolFeedback(toolCall: ToolCall, content: string) {
+  return new ToolMessage({ name: toolCall.name, tool_call_id: toolCall.id!, status: 'error', content });
+}
+
+function blockedTool(
+  call: ToolCall, toolkitName: string, source: 'policy_block' | 'review_unavailable' | 'previously_declined',
+  reason: string,
+) {
+  return toolFeedback(call, JSON.stringify({
     ok: false,
     cancelled: true,
-    source: params.source,
-    toolName: params.toolName,
-    toolkitName: params.toolkitName,
-    reason: params.reason,
-    input: params.input,
+    source,
+    toolName: call.name,
+    toolkitName,
+    reason,
+    input: call.args,
     retryable: false,
-    guidance,
-  });
+    guidance: source === 'review_unavailable'
+      ? 'This action requires human authorization that is unavailable. Do not retry. Explain the constraint or use an allowed alternative.'
+      : 'Do not retry this action. Explain the constraint or use an allowed alternative.',
+  }));
 }
 
 function reviewCapabilitiesForGlobalPolicy(ctx: ToolkitReviewRuntimeContext) {
@@ -152,26 +160,6 @@ function isToolkitReviewBlock(value: unknown): value is { type: 'block'; reason:
   );
 }
 
-function readToolCallId(toolCall: ToolCall) {
-  const id = toolCall.id;
-  return typeof id === 'string' && id.trim() ? id.trim() : 'pending_action';
-}
-
-function replaceMessageInState(
-  messages: BaseMessage[],
-  index: number,
-  replacement: BaseMessage,
-  appended: BaseMessage[],
-) {
-  return [
-    new RemoveMessage({ id: REMOVE_ALL_MESSAGES }) as BaseMessage,
-    ...messages.slice(0, index),
-    replacement,
-    ...messages.slice(index + 1),
-    ...appended,
-  ];
-}
-
 function inputToActionArgs(input: unknown): Record<string, unknown> {
   return input && typeof input === 'object' && !Array.isArray(input)
     ? { ...(input as Record<string, unknown>) }
@@ -193,7 +181,7 @@ function buildPendingReviewAction(params: {
 }): PendingReviewAction {
   const prompt = formatReviewPrompt(params.review);
   return {
-    actionId: readToolCallId(params.toolCall),
+    actionId: params.toolCall.id!,
     toolName: params.toolName,
     args: inputToActionArgs(params.input),
     ...(prompt ? { description: prompt.split('\n')[0] } : {}),
@@ -202,10 +190,6 @@ function buildPendingReviewAction(params: {
 
 function buildToolReviewId(action: PendingReviewAction) {
   return `tool-review:${action.toolName}:${action.actionId}`;
-}
-
-function buildToolReviewIdForToolCall(toolName: string, toolCall: ToolCall) {
-  return `tool-review:${toolName}:${readToolCallId(toolCall)}`;
 }
 
 function materializeToolReviewSpec(review: ReviewSpec, action: PendingReviewAction): ReviewSpec {
@@ -324,83 +308,20 @@ type PreparedToolkitReview = GlobalReviewPolicyBatchItem & {
   authorizationMatcher: ToolAuthorizationMatcher | null;
 };
 
-type ToolkitReviewPreparation =
-  | { type: 'allow' }
-  | { type: 'review'; review: PreparedToolkitReview }
-  | {
-      type: 'cancel';
-      toolCall: ToolCall;
-      content: string;
-      reason: string;
-      source: ToolkitReviewCancellationSource;
-    };
-
-type ToolkitReviewCancellation = Extract<ToolkitReviewPreparation, { type: 'cancel' }>;
-
-type ToolkitReviewCancellationSource =
-  | 'policy_block'
-  | 'review_unavailable';
-
-type PreparedToolkitReviews = {
-  reviews: PreparedToolkitReview[];
-  cancellation: ToolkitReviewCancellation | null;
-};
-
-type ReviewedToolCallMessage = {
-  message: AIMessage;
-  messageIndex: number;
-  toolCalls: ToolCall[];
-};
-
-type ToolkitReviewResults = Omit<ReviewInterruptTransition, 'type'> & {
-  type: ReviewInterruptTransition['type'] | 'allow' | 'block';
-};
-
+const refusalsSchema = z.object({ runId: z.string(), keys: z.array(z.string()) });
 const ToolkitReviewStateSchema = z.object({
-  toolkitReviewApprovals: z.record(z.boolean()).default({}),
+  toolkitReviewRefusals: refusalsSchema.optional(),
+  toolkitReviewGrants: z.object({
+    runId: z.string(),
+    delegationId: z.string(),
+    generation: z.string(),
+    records: z.array(z.custom<ToolAuthorizationRecord>(value => !!readToolAuthorizationRecord(value))),
+  }).optional(),
 });
 
-type ToolkitReviewState = z.infer<typeof ToolkitReviewStateSchema>;
-
-function readApprovedReviewIds(state: Partial<ToolkitReviewState>, prefix: string) {
-  return new Set(Object.entries(state.toolkitReviewApprovals ?? {})
-    .filter(([key, approved]) => approved && key.startsWith(prefix))
-    .map(([key]) => key.slice(prefix.length)));
-}
-
-function mergeApprovedReviewIds(
-  state: Partial<ToolkitReviewState>,
-  reviewIds: Set<string>,
-  prefix: string,
-): ToolkitReviewState['toolkitReviewApprovals'] {
-  if (reviewIds.size === 0) {
-    return state.toolkitReviewApprovals ?? {};
-  }
-  return {
-    ...(state.toolkitReviewApprovals ?? {}),
-    ...Object.fromEntries([...reviewIds].map((reviewId) => [`${prefix}${reviewId}`, true])),
-  };
-}
-
-function buildSkippedAfterCancellationResult(toolCall: ToolCall) {
-  return JSON.stringify({
-    ok: false,
-    cancelled: true,
-    skipped: true,
-    toolName: toolCall.name,
-    reason: 'Skipped because another tool call in this review action was cancelled before any tools executed.',
-    input: toolCall.args,
-    retryable: false,
-    guidance: 'Do not retry this same review action. Replan from the cancellation feedback.',
-  });
-}
-
-function buildToolMessage(toolCall: ToolCall, content: string) {
-  return new ToolMessage({
-    content,
-    name: toolCall.name,
-    tool_call_id: readToolCallId(toolCall),
-  });
+export function readRejectedActionKeys(state: Readonly<Record<string, unknown>>, runId: string): string[] {
+  const refusals = refusalsSchema.optional().parse(state.toolkitReviewRefusals);
+  return refusals?.runId === runId ? refusals.keys : [];
 }
 
 async function buildCandidateAuthorizationMatcher(params: {
@@ -429,12 +350,8 @@ async function prepareToolkitToolReview(params: {
   binding: ToolkitReviewBinding;
   ctx: ToolkitReviewRuntimeContext;
   toolCall: ToolCall;
-  approvedReviewIds: Set<string>;
-}): Promise<ToolkitReviewPreparation> {
-  const { approvedReviewIds, binding, ctx, toolCall } = params;
-  if (approvedReviewIds.has(buildToolReviewIdForToolCall(binding.toolName, toolCall))) {
-    return { type: 'allow' };
-  }
+}): Promise<PreparedToolkitReview | ToolMessage | null> {
+  const { binding, ctx, toolCall } = params;
   const currentInput = toolCall.args;
   const reviewCapabilities = reviewCapabilitiesForGlobalPolicy(ctx);
   const authorizationMatcher = await buildCandidateAuthorizationMatcher({
@@ -462,7 +379,7 @@ async function prepareToolkitToolReview(params: {
         scope: 'thread',
       },
     });
-    return { type: 'allow' };
+    return null;
   }
   if (binding.reviewPolicy.authorization?.buildMatcher) {
     await ctx.emitRuntimeEvent?.({
@@ -485,23 +402,10 @@ async function prepareToolkitToolReview(params: {
   });
 
   if (!reviewSpec) {
-    return { type: 'allow' };
+    return null;
   }
   if (isToolkitReviewBlock(reviewSpec)) {
-    const source = 'policy_block' as const;
-    return {
-      type: 'cancel',
-      toolCall,
-      reason: reviewSpec.reason,
-      source,
-      content: buildCancelledToolResult({
-        toolName: binding.toolName,
-        toolkitName: binding.toolkit.name,
-        reason: reviewSpec.reason,
-        input: currentInput,
-        source,
-      }),
-    };
+    return blockedTool(toolCall, binding.toolkit.name, 'policy_block', reviewSpec.reason);
   }
 
   const reviewPayload = buildHumanReviewInterruptPayload({
@@ -510,71 +414,21 @@ async function prepareToolkitToolReview(params: {
     review: reviewSpec,
     toolCall,
   });
-  if (approvedReviewIds.has(reviewPayload.review.id)) {
-    return { type: 'allow' };
-  }
   return {
-    type: 'review',
-    review: {
-      toolCall,
-      toolkitName: binding.toolkit.name,
-      toolName: binding.toolName,
-      input: currentInput,
-      operation: binding.operation,
-      reviewPolicy: binding.reviewPolicy,
-      authorizationMatcher,
-      autoReviewContext: binding.toolkit.reviewGuidance,
-      ...(authorizationMatcher ? { authorization: {
-        matcherType: authorizationMatcher.type,
-        reuseAutoReview: canReuseAutoReviewAuthorization(binding.reviewPolicy.authorization, authorizationMatcher),
-      } } : {}),
-      review: reviewPayload.review,
-      reviewPayload,
-    },
-  };
-}
-
-function readLatestAIMessage(messages: BaseMessage[]): {
-  message: AIMessage;
-  index: number;
-} | null {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (AIMessage.isInstance(message)) {
-      return { message, index };
-    }
-  }
-  return null;
-}
-
-function toReviewInterruptReview(review: PreparedToolkitReview): ReviewInterruptReview {
-  return {
-    toolCall: review.toolCall,
-    toolkitName: review.toolkitName,
-    toolName: review.toolName,
-    input: review.input,
-    reviewPayload: review.reviewPayload,
-    authorizationMatcher: review.authorizationMatcher,
-  };
-}
-
-function buildCancelledOutcomeForReview(
-  review: PreparedToolkitReview,
-  reason: string,
-  source: ToolkitReviewCancellationSource,
-): Extract<ToolkitReviewPreparation, { type: 'cancel' }> {
-  return {
-    type: 'cancel',
-    toolCall: review.toolCall,
-    reason,
-    source,
-    content: buildCancelledToolResult({
-      toolName: review.toolName,
-      toolkitName: review.toolkitName,
-      reason,
-      input: review.input,
-      source,
-    }),
+    toolCall,
+    toolkitName: binding.toolkit.name,
+    toolName: binding.toolName,
+    input: currentInput,
+    operation: binding.operation,
+    reviewPolicy: binding.reviewPolicy,
+    authorizationMatcher,
+    autoReviewContext: binding.toolkit.reviewGuidance,
+    ...(authorizationMatcher ? { authorization: {
+      matcherType: authorizationMatcher.type,
+      reuseAutoReview: canReuseAutoReviewAuthorization(binding.reviewPolicy.authorization, authorizationMatcher),
+    } } : {}),
+    review: reviewPayload.review,
+    reviewPayload,
   };
 }
 
@@ -610,137 +464,64 @@ async function emitGlobalReviewAuthorizationEvent(params: {
   });
 }
 
-async function prepareToolkitReviews(params: {
-  toolCalls: ToolCall[];
-  bindingsByToolName: Map<string, ToolkitReviewBinding>;
-  ctx: ToolkitReviewRuntimeContext;
-  approvedReviewIds: Set<string>;
-}): Promise<PreparedToolkitReviews> {
-  const preparedReviews: PreparedToolkitReview[] = [];
-  let cancellation: ToolkitReviewCancellation | null = null;
-
-  for (const toolCall of params.toolCalls) {
-    const binding = params.bindingsByToolName.get(toolCall.name);
-    if (!binding) {
-      continue;
-    }
-    const preparation = await prepareToolkitToolReview({
-      binding,
-      ctx: params.ctx,
-      toolCall,
-      approvedReviewIds: params.approvedReviewIds,
-    });
-    if (preparation.type === 'allow') {
-      continue;
-    }
-    if (preparation.type === 'review') {
-      preparedReviews.push(preparation.review);
-      continue;
-    }
-    cancellation = preparation;
-    break;
-  }
-
-  return {
-    reviews: preparedReviews,
-    cancellation,
+async function prepareReviewBatch(
+  calls: { toolCall: ToolCall; binding: ToolkitReviewBinding }[],
+  ctx: ToolkitReviewRuntimeContext,
+  rejected: ReadonlySet<string>,
+  signal?: AbortSignal,
+) {
+  const batch = {
+    generation: ctx.authorizationGeneration,
+    pending: [] as ReviewInterruptReview[],
+    feedback: [] as ToolMessage[],
+    grants: [] as ToolAuthorizationRecord[],
   };
-}
-
-async function resolveHumanToolkitReviews(params: {
-  reviews: ReviewInterruptReview[];
-  messages: BaseMessage[];
-  reviewedMessage: ReviewedToolCallMessage;
-}): Promise<ReviewInterruptTransition> {
-  return new ReviewInterrupt({
-    reviews: params.reviews,
-    messages: params.messages,
-    aiMessage: params.reviewedMessage.message,
-    aiMessageIndex: params.reviewedMessage.messageIndex,
-  }).run();
-}
-
-async function reviewToolkitToolCalls(params: {
-  messages: BaseMessage[];
-  reviewedMessage: ReviewedToolCallMessage;
-  bindingsByToolName: Map<string, ToolkitReviewBinding>;
-  ctx: ToolkitReviewRuntimeContext;
-  approvedReviewIds: Set<string>;
-}): Promise<ToolkitReviewResults> {
-  const prepared = await prepareToolkitReviews({
-    toolCalls: params.reviewedMessage.toolCalls,
-    bindingsByToolName: params.bindingsByToolName,
-    ctx: params.ctx,
-    approvedReviewIds: params.approvedReviewIds,
-  });
-  if (prepared.cancellation) {
-    return buildPolicyCancellationResult({
-      messages: params.messages,
-      reviewedMessage: params.reviewedMessage,
-      cancellation: prepared.cancellation,
-    });
+  const reviews: PreparedToolkitReview[] = [];
+  for (const { toolCall, binding } of calls) {
+    signal?.throwIfAborted();
+    // A later one-time or broader grant cannot override this refusal.
+    if (rejected.size && rejected.has(actionKey(binding.toolkit.name, toolCall))) {
+      batch.feedback.push(blockedTool(toolCall, binding.toolkit.name, 'previously_declined',
+        'The user already declined this action in this run.'));
+      continue;
+    }
+    const review = await prepareToolkitToolReview({ binding, ctx, toolCall });
+    if (ToolMessage.isInstance(review)) batch.feedback.push(review);
+    else if (review) reviews.push(review);
   }
-
-  if (prepared.reviews.length === 0) {
-    return buildAllowedToolkitReviewResult();
+  if (!reviews.length) return batch;
+  signal?.throwIfAborted();
+  const unresolved = await selectUnresolvedReviews({ ctx, reviews });
+  signal?.throwIfAborted();
+  const resolution = unresolved.length === 0
+    ? {
+        type: GLOBAL_REVIEW_POLICY_RESOLUTION.AUTHORIZE,
+        reason: 'Every action passed its deterministic toolkit auto-authorization policy.',
+      } as const
+    : await resolveGlobalReviewBatchPolicy({
+        policy: ctx.globalReviewPolicy,
+        models: ctx.models,
+        messages: ctx.messages,
+        task: ctx.reviewContext?.task,
+        workdir: ctx.reviewContext?.workdir,
+        reviews: unresolved,
+      });
+  signal?.throwIfAborted();
+  if (resolution.type === GLOBAL_REVIEW_POLICY_RESOLUTION.AUTHORIZE) {
+    batch.grants = await buildAutoReviewSessionAuthorizations({ ctx, reviews: unresolved });
+    await emitGlobalReviewAuthorizationEvent({ ctx, resolution, reviews });
+  } else if (!runtimeCanCollectHumanReview(ctx)) {
+    const reason = buildHumanReviewUnavailableReason(resolution);
+    for (const { toolCall, toolkitName } of unresolved) {
+      batch.feedback.push(blockedTool(toolCall, toolkitName, 'review_unavailable', reason));
+    }
+  } else {
+    // The policy and operation can contain functions. Persist only the form
+    // presented to the user and the exact actions and matchers it governs.
+    batch.pending = unresolved.map(({ toolCall, toolkitName, toolName, input, reviewPayload, authorizationMatcher }) =>
+      ({ toolCall, toolkitName, toolName, input, reviewPayload, authorizationMatcher }));
   }
-
-  const unresolvedReviews = await selectUnresolvedReviews({
-    ctx: params.ctx,
-    reviews: prepared.reviews,
-  });
-  // Persist the non-deterministic policy decision before interrupting. Nested
-  // graph resume restores this task's result instead of calling the model again.
-  const policyResolution = await task('toolkitReviewPolicy', async () =>
-    unresolvedReviews.length === 0
-      ? {
-          type: GLOBAL_REVIEW_POLICY_RESOLUTION.AUTHORIZE,
-          reason: 'Every action passed its deterministic toolkit auto-authorization policy.',
-        } as const
-      : resolveGlobalReviewBatchPolicy({
-          policy: params.ctx.globalReviewPolicy,
-          models: params.ctx.models,
-          messages: params.ctx.messages,
-          task: params.ctx.reviewContext?.task,
-          workdir: params.ctx.reviewContext?.workdir,
-          reviews: unresolvedReviews,
-        }),
-  )();
-
-  if (policyResolution.type === GLOBAL_REVIEW_POLICY_RESOLUTION.AUTHORIZE) {
-    const sessionAuthorizations = await buildAutoReviewSessionAuthorizations({
-      ctx: params.ctx,
-      reviews: unresolvedReviews,
-    });
-    // AUTO_AUTHORIZED is already the user-facing event for this decision.
-    // The chat adapter treats auto_review record diagnostics as non-visible.
-    await recordToolAuthorizations(params.ctx, sessionAuthorizations);
-    await emitGlobalReviewAuthorizationEvent({
-      ctx: params.ctx,
-      resolution: policyResolution,
-      reviews: prepared.reviews,
-    });
-    return buildAllowedToolkitReviewResult();
-  }
-
-  if (!runtimeCanCollectHumanReview(params.ctx)) {
-    const [firstReview] = unresolvedReviews;
-    return buildPolicyCancellationResult({
-      messages: params.messages,
-      reviewedMessage: params.reviewedMessage,
-      cancellation: buildCancelledOutcomeForReview(
-        firstReview,
-        buildHumanReviewUnavailableReason(policyResolution),
-        'review_unavailable',
-      ),
-    });
-  }
-
-  return resolveHumanToolkitReviews({
-    reviews: prepared.reviews.map(toReviewInterruptReview),
-    messages: params.messages,
-    reviewedMessage: params.reviewedMessage,
-  });
+  return batch;
 }
 
 async function selectUnresolvedReviews(params: {
@@ -777,101 +558,92 @@ async function selectUnresolvedReviews(params: {
   return unresolved;
 }
 
-function buildAllowedToolkitReviewResult(): ToolkitReviewResults {
-  return {
-    type: 'allow',
-    authorizations: [],
-    approvedReviewIds: [],
-    stateUpdate: {},
-  };
-}
-
-function buildPolicyCancellationResult(params: {
-  messages: BaseMessage[];
-  reviewedMessage: ReviewedToolCallMessage;
-  cancellation: ToolkitReviewCancellation;
-}): ToolkitReviewResults {
-  const toolMessages: ToolMessage[] = [];
-  for (const toolCall of params.reviewedMessage.toolCalls) {
-    toolMessages.push(buildToolMessage(
-      toolCall,
-      readToolCallId(toolCall) === readToolCallId(params.cancellation.toolCall)
-        ? params.cancellation.content
-        : buildSkippedAfterCancellationResult(toolCall),
-    ));
-  }
-  return {
-    type: 'block',
-    authorizations: [],
-    approvedReviewIds: [],
-    stateUpdate: {
-      messages: replaceMessageInState(
-        params.messages,
-        params.reviewedMessage.messageIndex,
-        params.reviewedMessage.message,
-        [
-          ...toolMessages,
-          new AIMessage({
-            content: params.cancellation.source === 'policy_block'
-              ? `工具调用 ${params.cancellation.toolCall.name} 被策略阻止，未执行。原因：${params.cancellation.reason}`
-              : `工具调用 ${params.cancellation.toolCall.name} 需要人工确认，但当前运行环境无法收集确认，因此未执行。原因：${params.cancellation.reason}`,
-          }),
-        ],
-      ),
-      jumpTo: 'end',
-    },
-  };
-}
-
 export function createToolkitReviewMiddleware(
   bindings: ToolkitReviewBinding[],
   ctx: ToolkitReviewRuntimeContext,
 ): AnyAgentMiddleware | null {
-  if (bindings.length === 0) {
-    return null;
-  }
-  const bindingsByToolName = new Map(bindings.map((binding) => [binding.toolName, binding]));
+  if (bindings.length === 0) return null;
+  const byName = new Map(bindings.map((binding) => [binding.toolName, binding]));
 
   return createMiddleware({
     name: 'ToolkitReviewMiddleware',
     stateSchema: ToolkitReviewStateSchema,
     contextSchema: subagentRuntimeContextSchema.pick({ executionScope: true }),
+    // LangChain checks call IDs against every earlier tool receipt when routing
+    // a mixed batch. Normalize provider ID reuse before the review checkpoint.
+    wrapModelCall: async (request, handler) => {
+      const response = await handler(request);
+      if (!AIMessage.isInstance(response) || !response.tool_calls?.length) return response;
+      const history = request.state.messages;
+      // A repeated message ID would replace the prior call in place, putting
+      // a stale receipt at the end of the transcript before afterModel runs.
+      const action = response.id && history.some(message => message.id === response.id)
+        ? new AIMessage({ ...response, id: randomUUID() }) : response;
+      return assignToolCallIds(action, history);
+    },
     afterModel: {
+      canJumpTo: ['model'],
       hook: async (state, runtime) => {
-        const messages = Array.isArray(state.messages) ? state.messages : [];
-        const latestAIMessage = readLatestAIMessage(messages);
-        if (!latestAIMessage?.message.tool_calls?.length) {
-          return undefined;
-        }
-        const reviewedMessage = {
-          message: latestAIMessage.message,
-          messageIndex: latestAIMessage.index,
-          toolCalls: latestAIMessage.message.tool_calls,
-        };
-        const delegationId = runtime.context?.executionScope?.delegationId;
-        // Keep one-time approvals within the delegation even if a later tool call reuses an old ID.
-        const approvalPrefix = delegationId ? `delegation:${JSON.stringify(delegationId)}:` : '';
-        const reviewResults = await reviewToolkitToolCalls({
-          messages,
-          reviewedMessage,
-          bindingsByToolName,
-          ctx,
-          approvedReviewIds: readApprovedReviewIds(state, approvalPrefix),
+        const message = state.messages.at(-1);
+        if (!AIMessage.isInstance(message) || !message.tool_calls?.length) return;
+        const calls = message.tool_calls.flatMap(toolCall => {
+          const binding = byName.get(toolCall.name);
+          return binding ? [{ toolCall, binding }] : [];
         });
-        await recordToolAuthorizations(ctx, reviewResults.authorizations);
-        const approvedReviewIds = new Set(reviewResults.approvedReviewIds);
-        const approvalUpdate = approvedReviewIds.size > 0
-          ? { toolkitReviewApprovals: mergeApprovedReviewIds(state, approvedReviewIds, approvalPrefix) }
-          : {};
-        const update = {
-          ...approvalUpdate,
-          ...reviewResults.stateUpdate,
+        if (!calls.length) return;
+        const { runId = '', delegationId } = runtime.context?.executionScope ?? {};
+        const generation = ctx.authorizationGeneration;
+        // The parent recorder is rebuilt on every resume. Restore only this
+        // delegation's committed grants under the same registry generation.
+        const saved = state.toolkitReviewGrants;
+        const previous = saved && saved.runId === runId && saved.delegationId === delegationId
+          && saved.generation === generation && ctx.reviewCapabilities?.sessionAuthorization
+          ? saved.records : [];
+        if (previous.length) await ctx.recordToolAuthorizations?.(previous);
+
+        const rejected = new Set([
+          ...(ctx.rejectedActionKeys ?? []),
+          ...readRejectedActionKeys(state, runId),
+        ]);
+        // On resume the request policy or quick check may give a different
+        // answer. Only the original, checkpointed form can accept a decision.
+        const batch = await task('toolkitReviewPolicy', () =>
+          prepareReviewBatch(calls, ctx, rejected, runtime.signal))();
+        runtime.signal?.throwIfAborted();
+        const feedback = [...batch.feedback];
+        let grants = batch.grants;
+        if (batch.pending.length) {
+          const result = await new ReviewInterrupt({ reviews: batch.pending }).run();
+          grants = result.authorizations;
+          for (const { toolCall, content } of result.feedback) {
+            feedback.push(toolFeedback(toolCall, content));
+            const review = batch.pending.find(item => item.toolCall.id === toolCall.id)!;
+            rejected.add(actionKey(review.toolkitName, toolCall));
+          }
+        }
+        if (batch.generation !== generation) {
+          // Neither prior grants nor this form can authorize a new registry.
+          grants = [];
+          const answered = new Set(feedback.map(message => message.tool_call_id));
+          for (const { toolCall, binding } of calls) {
+            if (!answered.has(toolCall.id!)) feedback.push(blockedTool(toolCall, binding.toolkit.name,
+              'policy_block', 'Tool authorization changed while awaiting review.'));
+          }
+        }
+        await recordToolAuthorizations(ctx, grants);
+        const toolkitReviewGrants = grants.length && generation && delegationId
+          ? { runId, delegationId, generation, records: mergeToolAuthorizations(previous, grants) } : undefined;
+        if (!feedback.length) return toolkitReviewGrants ? { toolkitReviewGrants } : undefined;
+        // Supplying only non-executed receipts leaves approved and unreviewed
+        // calls pending for the native ToolNode. A fully answered batch needs
+        // no ToolNode and goes straight back to the same budgeted Worker.
+        return {
+          messages: feedback,
+          ...(toolkitReviewGrants && { toolkitReviewGrants }),
+          toolkitReviewRefusals: { runId, keys: [...rejected] },
+          ...(feedback.length === message.tool_calls.length && { jumpTo: 'model' as const }),
         };
-        // LangChain writes back the whole state (messages included) for any
-        // non-undefined hook result, so an empty update must stay undefined.
-        return Object.keys(update).length > 0 ? update : undefined;
       },
-      canJumpTo: ['model', 'end'],
     },
   });
 }

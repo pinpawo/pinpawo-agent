@@ -9,6 +9,7 @@ import { collectToolkitOperations, resolveToolkitExecution } from '../subagentDi
 import { emitRuntimeEventToStreamWriter } from '../../../utils/streamWriterEvents';
 import { createToolAuthorizationRecorder } from '../runtime/authorization';
 import { CAPABILITY_SUBAGENT_MAX_ITERATIONS } from '../runtime/constants';
+import { readRejectedActionKeys } from '../toolkitReviewMiddleware';
 import { readThreadId } from '../runtime/config';
 import type {
   CapabilityExecutionContext,
@@ -19,7 +20,7 @@ import type {
 
 /**
  * One Capability attempt: briefing -> isolated execution -> evidence handoff.
- * The caller owns scheduling, state application, acceptance and terminal review handling.
+ * The caller owns scheduling, state application, acceptance and run control.
  * No mutable execution state is retained between calls.
  */
 export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
@@ -64,6 +65,8 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       reviewCapabilities: review.hostCapabilities,
       globalReviewPolicy: review.policy,
       toolAuthorizations: authorizationRecorder.active,
+      authorizationGeneration: review.authorizationGeneration,
+      rejectedActionKeys: review.rejectedActionKeys,
       recordToolAuthorizations: authorizationRecorder.recordToolAuthorizations,
       // Runtime events (authorization notices) surface as `custom` protocol
       // events on the root stream (#322); review emits from afterModel
@@ -148,7 +151,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       .filter(({ uri }) => !priorDeliverableUris.has(uri));
     signal?.throwIfAborted();
 
-    if (!result.reviewDecision && capability.lifecycle?.finalize) {
+    if (capability.lifecycle?.finalize) {
       const finalized = await capability.lifecycle.finalize(result, {
         models: options.models,
         messages,
@@ -166,7 +169,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     }
     signal?.throwIfAborted();
 
-    const output = result.reviewDecision ? null : result.output;
+    const { output } = result;
     const delivery = output?.trim() ? {
       id: `delivery:${scope.runId}:${scope.delegationId}:${randomUUID()}`,
       scope,
@@ -175,7 +178,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     } : null;
     return {
       status: delivery ? 'returned' : 'missing_deliverable',
-      ...(result.reviewDecision ? { reviewDecision: result.reviewDecision } : {}),
+      rejectedActionKeys: readRejectedActionKeys(result.state, runId),
       delivery,
       ...(delivery && evidenceOwner && {
         evidence: collectWorkerEvidence(result.messages, scope, evidenceOwner),

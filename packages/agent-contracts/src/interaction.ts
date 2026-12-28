@@ -32,6 +32,8 @@ export type HumanReviewOption = {
   description?: string;
   variant?: 'primary' | 'normal' | 'danger';
   input?: HumanReviewOptionInput;
+  /** Eligible for the client’s bulk rejection shortcut. */
+  rejectAll?: true;
   /** Controls when the client submits decisions collected for this review batch. */
   batchSubmission: 'defer' | 'immediate';
 };
@@ -83,7 +85,7 @@ export function isHumanReviewOptionInput(value: unknown): value is HumanReviewOp
 
 function isHumanReviewOption(value: unknown): value is HumanReviewOption {
   return isJsonObject(value)
-    && hasOnlyKeys(value, ['id', 'label', 'description', 'variant', 'input', 'batchSubmission'])
+    && hasOnlyKeys(value, ['id', 'label', 'description', 'variant', 'input', 'batchSubmission', 'rejectAll'])
     && readNonEmptyString(value.id) !== null
     && typeof value.label === 'string'
     && (value.description === undefined || typeof value.description === 'string')
@@ -94,6 +96,7 @@ function isHumanReviewOption(value: unknown): value is HumanReviewOption {
       || value.variant === 'danger'
     )
     && (value.input === undefined || isHumanReviewOptionInput(value.input))
+    && (value.rejectAll === undefined || (value.rejectAll === true && value.input === undefined))
     && (value.batchSubmission === 'defer' || value.batchSubmission === 'immediate');
 }
 

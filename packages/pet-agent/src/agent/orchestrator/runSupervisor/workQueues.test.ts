@@ -3,14 +3,14 @@ import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { tool } from '@langchain/core/tools';
-import { Command, MemorySaver } from '@langchain/langgraph';
+import { MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { defineInstructionDocument } from '../../../types/capability';
 import { EVIDENCE_LANE, getAgentMessageLane } from '../../messages';
 import { isDelegationBriefingMessage, materializeDelegation } from '../delegation';
 import { readCapabilityExecutionRecord, readCapabilityExecutions } from '../executionMessages';
-import { readPendingInterrupt } from '../interrupt';
+import { buildReviewCommand, readPendingInterrupt } from '../interrupt';
 import { readReplyDeliverables } from '../replyDeliverables';
 import { compileAgentRegistry } from '../registry';
 import { ORCHESTRATOR_MAX_ITERATIONS } from '../runtime/constants';
@@ -88,7 +88,7 @@ test('the execution budget still allows checklist edits and a reply based on the
   assert.equal(output.messages.at(-1)?.text, 'Only the second verification was completed.');
 });
 
-for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: delegates the latest prepared work and settles approval with ${decision}`, async () => {
+for (const decision of ['approve', 'reject'] as const) test(`Once: delegates the latest prepared work and settles approval with ${decision}`, async () => {
   const approve = decision === 'approve';
   let executions = 0;
   let boundaries = 0;
@@ -101,7 +101,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   const registry = compileAgentRegistry({
     toolkits: [{
       name: 'reviewed', description: 'Reviewed work',
-      getResult: () => ({ deliverables }),
+      getResult: () => ({ deliverables: executions ? deliverables : [] }),
       tools: [{ tool: publish, review: { request: () => buildReviewSpec({
         view: { kind: 'plain', body: 'Verify this finding?' },
         options: [
@@ -118,7 +118,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   const earlierDraft = { ...work, objective: 'Verify the preliminary finding.' };
   const saved: RunSupervisorState = { ...initial, plan: [{ ...earlierDraft, id: 'q-1', status: 'pending' }] };
   const submittedId = 'q-2';
-  const delegationArgs = { item: submittedId, ...(decision !== 'cancel' && { briefing }) };
+  const delegationArgs = { item: submittedId, ...(approve && { briefing }) };
   const selected = { item: { id: submittedId, ...work }, briefing: delegationArgs.briefing ?? '' };
   const dispatch = call('delegate_capability', delegationArgs, 'native-once');
   const preparation = [
@@ -126,10 +126,10 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
     call('update_plan', { update: [{ id: submittedId, ...work }] }, 'revision'),
     dispatch,
   ];
-  const supervisor = new Model([...preparation, ...(approve ? [new AIMessage('Verified once.')] : [])]);
+  const supervisor = new Model([...preparation, new AIMessage(approve ? 'Verified once.' : 'Not verified.')]);
   const verify = call('verify_finding', {}, 'inner-check');
   verify.content = 'Checking the reported finding.';
-  const executor = new Model([verify, ...(approve ? [new AIMessage('Evidence verified.')] : [])]);
+  const executor = new Model([verify, new AIMessage(approve ? 'Evidence verified.' : 'Verification declined.')]);
   const entry = new Model([call('delegate_once', { objective: request }, 'route')]);
   const config = {
     models: { act: supervisor, answer: entry, subagent: executor },
@@ -163,12 +163,12 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
 
   const review = readPendingInterrupt(paused);
   assert.ok(review);
-  const output = await createOrchestratorGraph(config).invoke(new Command({
-    resume: { [review.interruptId]: decision === 'cancel' ? { action: 'cancel' }
-      : { decisions: [{ reviewId: 'tool-review:verify_finding:inner-check', selectedOptionId: decision }] } },
+  const output = await createOrchestratorGraph(config).invoke(buildReviewCommand(review, {
+    interruptId: review.interruptId,
+    value: { decisions: [{ reviewId: 'tool-review:verify_finding:inner-check', selectedOptionId: decision }] },
   }), opts);
   assert.equal(executions, approve ? 1 : 0);
-  assert.equal(boundaries, approve ? 1 : 0);
+  assert.equal(boundaries, 1);
   assert.deepEqual(output.runSupervisorState, paused.values.runSupervisorState);
   assert.equal(output.runPendingDelegation, null);
   assert.equal(output.runIterationCount, 1);
@@ -180,7 +180,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
   assert.equal(result.execution.task, pending.task);
   assert.equal(result.execution.briefing, selected.briefing);
   assert.deepEqual(result.call.args, delegationArgs);
-  assert.equal(result.result.reviewDecision, approve ? undefined : decision);
+  assert.equal(result.result.delivery?.text, approve ? 'Evidence verified.' : 'Verification declined.');
   const settledReceipt = output.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === pending.id);
   assert.ok(ToolMessage.isInstance(settledReceipt));
   const settled = readCapabilityExecutionRecord(settledReceipt);
@@ -192,7 +192,7 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
     assert.ok(HumanMessage.isInstance(m));
     return JSON.parse(m.text);
   });
-  assert.deepEqual(evidence.map(row => row.kind), approve ? ['progress', 'delivery'] : []);
+  assert.deepEqual(evidence.map(row => row.kind), ['progress', 'delivery']);
   if (approve) {
     const [progress, delivery] = evidence;
     assert.deepEqual(progress.scope, result.result.delivery?.scope);
@@ -228,7 +228,9 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) test(`Once: del
     assert.equal(output.messages.at(-1)?.text, 'Verified once.');
     assert.deepEqual(readReplyDeliverables(output.messages.at(-1)), deliverables);
   } else {
-    assert.equal(supervisor.seen.length, preparation.length);
+    assert.equal(supervisor.seen.length, preparation.length + 1);
+    assert.equal(JSON.parse(executor.seen[1].at(-1)!.text).source, 'human_reject');
+    assert.equal(output.messages.at(-1)?.text, 'Not verified.');
     assert.deepEqual(readReplyDeliverables(output.messages.at(-1)), []);
   }
 });

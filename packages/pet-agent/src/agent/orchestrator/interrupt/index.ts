@@ -14,6 +14,4 @@ export type {
   ReviewInterruptOptions,
   ReviewInterruptResolution,
   ReviewInterruptReview,
-  ReviewInterruptStateUpdate,
-  ReviewInterruptTransition,
 } from './reviewInterrupt';

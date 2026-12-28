@@ -9,8 +9,8 @@ import type {
 } from '../../../types/reviewSpec';
 import {
   humanReviewBatchResponseSchema,
-  humanReviewCancelResumeSchema,
-  type HumanReviewCancelResume,
+  humanReviewStopResumeSchema,
+  type HumanReviewStopResume,
 } from './reviewResponseSchema';
 
 export type ReviewResponseResolutionErrorCode =
@@ -89,10 +89,10 @@ function readRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-export function isHumanReviewCancelResume(
+export function isHumanReviewStopResume(
   value: unknown,
-): value is HumanReviewCancelResume {
-  return humanReviewCancelResumeSchema.safeParse(value).success;
+): value is HumanReviewStopResume {
+  return humanReviewStopResumeSchema.safeParse(value).success;
 }
 
 function hasCanonicalReviewBatchResponseFields(value: unknown) {
@@ -168,7 +168,7 @@ export function resolveHumanReviewBatchResponse(
       'Review batch response must include at least one decision.',
     );
   }
-  if (response.decisions.length > pendingReviews.length) {
+  if (response.decisions.length !== pendingReviews.length) {
     throw new ReviewResponseResolutionError(
       'invalid_response',
       `Review batch response included ${response.decisions.length} decisions for ${pendingReviews.length} pending reviews.`,
@@ -176,12 +176,6 @@ export function resolveHumanReviewBatchResponse(
   }
   return response.decisions.map((decision, index) => {
     const pendingReview = pendingReviews[index];
-    if (!pendingReview) {
-      throw new ReviewResponseResolutionError(
-        'invalid_response',
-        `Review batch decision "${decision.reviewId}" has no matching pending review.`,
-      );
-    }
     if (decision.reviewId !== pendingReview.reviewSpec.id) {
       throw new ReviewResponseResolutionError(
         'stale_review',
@@ -213,16 +207,9 @@ export function resolveHumanReviewBatchResume(
   return resolveHumanReviewBatchResponse(pendingReviews, parseHumanReviewBatchResume(resume));
 }
 
-/** A submitted form ends at the first rejection or new direction. Approvals require every item. */
+// Validate every decision before routing any part of a combined form.
 export function validateHumanReviewSubmission(reviews: readonly ReviewSpec[], value: unknown) {
   const response = parseHumanReviewBatchResume(value);
-  const answers = resolveHumanReviewBatchResponse(reviews.map(reviewSpec => ({ reviewSpec })), response);
-  const stopIndex = answers.findIndex(answer => answer.decision.type !== 'approve');
-  if (stopIndex >= 0 && stopIndex !== answers.length - 1) {
-    throw new ReviewResponseResolutionError('invalid_response', 'A rejection or new direction must be final.');
-  }
-  if (stopIndex === -1 && answers.length !== reviews.length) {
-    throw new ReviewResponseResolutionError('invalid_response', 'Approving a review requires all decisions.');
-  }
-  return { decisions: response.decisions, stopIndex };
+  resolveHumanReviewBatchResponse(reviews.map(reviewSpec => ({ reviewSpec })), response);
+  return response;
 }

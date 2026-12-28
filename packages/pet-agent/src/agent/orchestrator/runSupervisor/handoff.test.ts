@@ -14,7 +14,7 @@ import { z as z4 } from 'zod/v4';
 import { createOrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput } from '../state';
 import { compileAgentRegistry } from '../registry';
-import { readPendingInterrupt } from '../interrupt';
+import { buildReviewCommand, readPendingInterrupt } from '../interrupt';
 import { readReplyDeliverables } from '../replyDeliverables';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { xmlTextBlock } from '../../../prompts/xml';
@@ -948,9 +948,11 @@ async function verifyReviewedWorkerRetry(retainExchange: boolean) {
   assert.ok(firstReview);
   assert.deepEqual(inspections, []);
   const [firstSpec] = firstReview.payload.reviews;
-  await graph.invoke(new Command({ resume: { [firstReview.interruptId]: { decisions: [
-    { reviewId: firstSpec.id, selectedOptionId: 'approve-and-authorize-thread' },
-  ] } } }), options);
+  await graph.invoke(buildReviewCommand(firstReview, {
+    interruptId: firstReview.interruptId, value: { decisions: [
+      { reviewId: firstSpec.id, selectedOptionId: 'approve-and-authorize-thread' },
+    ] },
+  }), options);
 
   const pending = await graph.getState(options);
   const secondReview = readPendingInterrupt(pending);
@@ -965,9 +967,9 @@ async function verifyReviewedWorkerRetry(retainExchange: boolean) {
   assert.equal(worker.inputs.at(-1)!.some(message => ToolMessage.isInstance(message) && message.text === 'Inspected published.md.'),
     retainExchange);
 
-  const result = await createOrchestratorGraph(graphConfig).invoke(new Command({ resume: {
-    [secondReview.interruptId]: { decisions: [{ reviewId: secondSpec.id, selectedOptionId: 'approve' }] },
-  } }), options);
+  const result = await createOrchestratorGraph(graphConfig).invoke(buildReviewCommand(secondReview, {
+    interruptId: secondReview.interruptId, value: { decisions: [{ reviewId: secondSpec.id, selectedOptionId: 'approve' }] },
+  }), options);
   assert.deepEqual(inspections, [{ path: 'published.md', priorReport: null, priorOutput: false },
     { path: 'review-only.md', priorReport: deliverable.uri, priorOutput: true }]);
   const [initial, retried] = readCapabilityExecutions(result.messages);

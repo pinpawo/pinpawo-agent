@@ -102,8 +102,6 @@ export type SubagentRunInput = SubagentInputState & {
 export type SubagentResult = {
   /** The native agent.invoke result, including Toolkit execution state. */
   state: Readonly<Record<string, unknown>>;
-  /** Terminal review outcome for this invocation; no retained execution or resume state. */
-  reviewDecision?: 'reject' | 'cancel';
   /** Existing deliverables before this invocation started. */
   continuation?: { priorDeliverableUris: readonly string[] };
   /** Usage reported by this invocation, independent of transcript storage. */

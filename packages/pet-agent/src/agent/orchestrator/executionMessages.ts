@@ -11,7 +11,6 @@ export class IncompatibleExecutionRecordError extends Error {}
 
 const executionResultSchema = z.object({
   status: z.enum(['returned', 'missing_deliverable']),
-  reviewDecision: z.enum(['reject', 'cancel']).optional(),
   deliverables: z.array(z.custom<Deliverable>(isDeliverable)).optional(),
   delivery: z.object({
     id: z.string().min(1), task: z.string(), text: z.string().refine((text) => text.trim().length > 0),
@@ -20,9 +19,8 @@ const executionResultSchema = z.object({
       runId: z.string().min(1), delegationId: z.string().min(1),
     }).strict(),
   }).strict().nullable(),
-}).strict().refine(result => !result.reviewDecision
-  || (result.status === 'missing_deliverable' && result.delivery === null), {
-  message: 'A declined review cannot be a returned delivery.',
+}).strict().refine(result => (result.status === 'returned') === (result.delivery !== null), {
+  message: 'Only a returned result carries a delivery.',
 });
 
 /**

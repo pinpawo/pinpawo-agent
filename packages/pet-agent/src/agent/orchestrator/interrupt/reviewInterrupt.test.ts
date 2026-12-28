@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage, RemoveMessage, ToolMessage, type ToolCall } from '@langchain/core/messages';
+import type { ToolCall } from '@langchain/core/messages';
 import {
   Annotation,
   Command,
@@ -9,6 +9,7 @@ import {
   START,
   StateGraph,
 } from '@langchain/langgraph';
+import { ReviewResponseResolutionError } from '../review/reviewResponseResolver';
 import { ReviewInterrupt, type ReviewInterruptReview } from './reviewInterrupt';
 import { buildReviewSpec, type HumanReviewInterruptPayload } from '../../../types/reviewSpec';
 
@@ -58,71 +59,38 @@ function reviews(): ReviewInterruptReview[] {
 }
 
 function createReviewInterrupt() {
-  const aiMessage = new AIMessage({
-    id: 'ai-action',
-    content: '',
-    tool_calls: toolCalls,
-  });
-  return new ReviewInterrupt({
-    reviews: reviews(),
-    messages: [aiMessage],
-    aiMessage,
-    aiMessageIndex: 0,
-  });
+  return new ReviewInterrupt({ reviews: reviews() });
 }
 
-test('ReviewInterrupt encapsulates approve resolution', async () => {
-  const result = await createReviewInterrupt().resume({
-    decisions: toolCalls.map((toolCall) => ({
-      reviewId: `review-${toolCall.id}`,
-      selectedOptionId: 'approve',
-    })),
-  });
+const approval = (id: number) => ({ reviewId: `review-call-${id}`, selectedOptionId: 'approve' });
 
-  assert.equal(result.type, 'approve');
-  assert.equal(result.next, 'tools');
-  assert.deepEqual(result.type === 'approve' ? result.approvedReviewIds : [], [
-    'review-call-1',
-    'review-call-2',
+test('ReviewInterrupt only returns feedback for the calls that did not get approval', async () => {
+  const review = createReviewInterrupt();
+  const reject = { ...approval(1), selectedOptionId: 'reject' };
+  const respond = { ...approval(2), selectedOptionId: 'respond', input: { message: 'Use an alternative.' } };
+  const both = await review.resume({ decisions: [reject, respond] });
+  assert.deepEqual(both.authorizations, []);
+  assert.deepEqual(both.feedback.map(({ toolCall, source, content }) => [toolCall.id, source, JSON.parse(content).reason]), [
+    ['call-1', 'human_reject', 'Do not run this command.'],
+    ['call-2', 'human_respond', respond.input.message],
   ]);
-});
-
-test('ReviewInterrupt encapsulates respond resolution', async () => {
-  const result = await createReviewInterrupt().resume({
-    decisions: [{
-      reviewId: 'review-call-1',
-      selectedOptionId: 'respond',
-      input: { message: 'Use the read-only command instead.' },
-    }],
+  const mixed = await review.resume({ decisions: [reject, approval(2)] });
+  assert.deepEqual(mixed.feedback, both.feedback.slice(0, 1));
+  assert.deepEqual(await review.resume({ decisions: [approval(1), approval(2)] }), {
+    feedback: [], authorizations: [],
   });
-
-  assert.equal(result.type, 'respond');
-  assert.equal(result.next, 'model');
-  assert.equal(result.type === 'respond' && result.messages.length, 2);
-  assert.ok(result.type === 'respond' && result.messages.every(ToolMessage.isInstance));
 });
 
-test('ReviewInterrupt encapsulates reject resolution without removing the action', async () => {
-  const result = await createReviewInterrupt().resume({
-    decisions: [{
-      reviewId: 'review-call-1',
-      selectedOptionId: 'reject',
-    }],
-  });
-
-  assert.equal(result.type, 'reject');
-  assert.equal(result.next, 'end');
-  assert.ok(result.type === 'reject' && result.messages.every(ToolMessage.isInstance));
-  assert.match(String(result.type === 'reject' && result.messages[0]?.content), /Do not run/);
-});
-
-test('ReviewInterrupt encapsulates cancel resolution by removing the proposed action', async () => {
-  const result = await createReviewInterrupt().resume({ action: 'cancel' });
-
-  assert.equal(result.type, 'cancel');
-  assert.equal(result.next, 'end');
-  assert.equal(result.type === 'cancel' && result.messages.length, 1);
-  assert.ok(result.type === 'cancel' && result.messages[0] instanceof RemoveMessage);
+test('ReviewInterrupt requires the full batch and cannot accept a run Stop as a Worker decision', async () => {
+  for (const value of [
+    { decisions: [approval(1)] },
+    { decisions: [{ ...approval(1), selectedOptionId: 'reject' }] },
+    { decisions: [approval(1), approval(1)] },
+    { action: 'cancel' },
+    { action: 'stop' },
+  ]) {
+    await assert.rejects(createReviewInterrupt().resume(value), ReviewResponseResolutionError);
+  }
 });
 
 test('ReviewInterrupt re-interrupts after an invalid resume before accepting a valid decision', async () => {
@@ -135,7 +103,7 @@ test('ReviewInterrupt re-interrupts after an invalid resume before accepting a v
   const graph = new StateGraph(HarnessState)
     .addNode('review', async () => {
       const transition = await createReviewInterrupt().run();
-      return { outcome: transition.type };
+      return { outcome: transition.feedback.length ? 'feedback' : 'approve' };
     })
     .addEdge(START, 'review')
     .addEdge('review', END)

@@ -35,7 +35,7 @@ matcher 是静态覆盖范围，不是批准结论。新增 matcher 类型时需
 
 ## 生命周期
 
-1. middleware 调用 toolkit policy，得到 candidate matcher；失败时按 `null` 处理。
+1. 审批中间件先拦截本轮已拒绝的调用。其余调用由会话授权模块通过 toolkit policy 构造 candidate matcher，失败时按 `null` 处理。
 2. 当前模式允许使用的 session grant 中，如存在相同 `toolName + matcher`，直接执行，不触发 review LLM。
 3. auto 模式下对仍需审核的调用分别执行 `canAutoApprove()`；只将未决调用交给 review LLM。全部确定性通过则跳过模型。人工审批只展示仍未决的调用。完整提交后逐项生效，拒绝一项不会撤销其他批准。原生 interrupt 恢复时沿用原评分，工作目录、授权模式或自动授权复用设置变化会使原批次的自动放行失效。
 4. human 的 “approve and authorize” 保存已经计算的 matcher，source 为 `human`。
@@ -77,7 +77,7 @@ AutoReviewer 接收完整当前输入及候选 matcher 类型、自动复用条�
 ## Fail closed 和可观测性
 
 - builder 抛错、subject 无法确定性序列化、matcher 无效：不命中、不保存，继续 review。
-- recorder 不存在：当前调用仍可获批，但不建立 session grant。
+- 缺少授权记录器时，自动审核仍可批准当前调用，但不会保存授权。人工选择仅批准本次调用也无需记录器。若用户明确要求保存会话授权，写入会抛出 `missing_thread`。
 - 未知或旧 matcher：读取时忽略。
 - 工具执行失败：不撤销 grant，授权表达“允许尝试调用”。
 

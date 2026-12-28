@@ -4,7 +4,8 @@ import {
   exactAuthorization,
   type ToolAuthorizationRecord,
 } from '../../../autoReview/reviewAuthorizations';
-import { createToolAuthorizationRecorder, recordToolAuthorizations } from './authorization';
+import { ReviewPolicies } from '../../../autoReview/reviewPolicies';
+import { automaticGrants, createToolAuthorizationRecorder, recordToolAuthorizations } from './authorization';
 import { OrchestratorState } from '../state';
 
 test('parallel grants merge within one generation and explicit revocation still clears them', () => {
@@ -102,6 +103,22 @@ test('authorization recorder rejects an invalid batch without partial mutation',
     /only valid records/,
   );
   assert.deepEqual(recorder.snapshot(), [first]);
+});
+
+test('without a recorder, automatic grants are skipped but an explicit session grant fails', async () => {
+  const ctx = {
+    globalReviewPolicy: { mode: 'auto_authorization' as const },
+    reviewCapabilities: { humanReview: true, sessionAuthorization: true },
+  };
+  const human = authorization('human', '2026-07-29T00:00:00.000Z');
+  const assessed = [{
+    toolName: human.toolName,
+    authorizationMatcher: human.matcher,
+    reviewPolicy: ReviewPolicies.required({ authorization: 'exact' }),
+  }];
+  assert.deepEqual(automaticGrants(ctx, assessed), []);
+  await recordToolAuthorizations(ctx, []);
+  await assert.rejects(recordToolAuthorizations(ctx, [human]), { code: 'missing_thread' });
 });
 
 test('one committed batch reports each identity once and only upgrades a pre-existing automatic grant', async () => {

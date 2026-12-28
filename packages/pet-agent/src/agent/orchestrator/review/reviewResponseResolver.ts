@@ -1,3 +1,4 @@
+import { hasValidReviewOptionIds } from '@pinpawo/agent-contracts';
 import type {
   ReviewEffect,
   ReviewOption,
@@ -114,6 +115,9 @@ export function resolveHumanReviewResponse(
     );
   }
 
+  if (!hasValidReviewOptionIds(pendingReview.reviewSpec.options)) {
+    throw new ReviewResponseResolutionError('invalid_response', 'Review option IDs must be unique and trimmed.');
+  }
   const option = pendingReview.reviewSpec.options.find(
     (item) => item.id === response.selectedOptionId,
   );

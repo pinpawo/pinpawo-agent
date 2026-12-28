@@ -100,9 +100,9 @@ test('snapshot parser accepts only the current version and run states', () => {
         kind: 'human_review',
         interactions: [{
           interactionId: 'review-v4',
-          schemaVersion: 2,
+          schemaVersion: 3,
           view: { kind: 'plain', body: 'Approve?' },
-          options: [{ id: 'approve', label: 'Approve', batchSubmission: 'defer' }],
+          options: [{ id: 'approve', label: 'Approve' }],
         }],
       },
     },

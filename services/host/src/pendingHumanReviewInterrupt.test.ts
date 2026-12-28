@@ -46,6 +46,18 @@ test('a rejection still requires the remaining decisions in form order', () => {
   ]);
 });
 
+test('a malformed decision invalidates the entire mixed form before translation', () => {
+  const reviews = ['review-1', 'review-2'].map(reviewSpec);
+  const reject = { interactionId: 'review-1', selectedOptionId: 'reject' };
+  const approve = { interactionId: 'review-2', selectedOptionId: 'approve' };
+  for (const invalid of [{ input: false }, { input: null }, { action: 'stop' }, { effects: [] }]) {
+    for (const decisions of [[reject, { ...approve, ...invalid }], [{ ...reject, ...invalid }, approve]]) {
+      assert.throws(() => validateHumanReviewResponses(reviews, decisions), { code: 'invalid_response' });
+      assert.deepEqual(resolveHumanReviewAnswer(reviews, { decisions }), { code: 'interrupt_response_invalid' });
+    }
+  }
+});
+
 for (const count of [1, 2]) {
   test(`a complete form with ${count} decisions keeps its batch shape`, () => {
     const ids = ['review-1', 'review-2'].slice(0, count);

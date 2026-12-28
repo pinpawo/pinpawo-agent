@@ -8,7 +8,7 @@ import {
 import { isOperationSummary, type ReceivedOperationSummary } from './operation';
 
 /** Current schema emitted for the public human-review boundary. */
-export const HUMAN_REVIEW_REQUEST_SCHEMA_VERSION = 2 as const;
+export const HUMAN_REVIEW_REQUEST_SCHEMA_VERSION = 3 as const;
 
 export type HumanReviewView =
   | { kind: 'plain'; title?: string; body: string }
@@ -34,8 +34,6 @@ export type HumanReviewOption = {
   input?: HumanReviewOptionInput;
   /** Eligible for the client’s bulk rejection shortcut. */
   rejectAll?: true;
-  /** Controls when the client submits decisions collected for this review batch. */
-  batchSubmission: 'defer' | 'immediate';
 };
 
 /** A transport-neutral request for a human decision. */
@@ -83,9 +81,20 @@ export function isHumanReviewOptionInput(value: unknown): value is HumanReviewOp
     && (value.multiline === undefined || typeof value.multiline === 'boolean');
 }
 
+// Responses normalize surrounding whitespace. Two choices must never
+// resolve to the same ID after normalization.
+export function hasValidReviewOptionIds(options: readonly { id: string }[]): boolean {
+  const seen = new Set<string>();
+  for (const { id } of options) {
+    if (!id || id.trim() !== id || seen.has(id)) return false;
+    seen.add(id);
+  }
+  return true;
+}
+
 function isHumanReviewOption(value: unknown): value is HumanReviewOption {
   return isJsonObject(value)
-    && hasOnlyKeys(value, ['id', 'label', 'description', 'variant', 'input', 'batchSubmission', 'rejectAll'])
+    && hasOnlyKeys(value, ['id', 'label', 'description', 'variant', 'input', 'rejectAll'])
     && readNonEmptyString(value.id) !== null
     && typeof value.label === 'string'
     && (value.description === undefined || typeof value.description === 'string')
@@ -96,8 +105,7 @@ function isHumanReviewOption(value: unknown): value is HumanReviewOption {
       || value.variant === 'danger'
     )
     && (value.input === undefined || isHumanReviewOptionInput(value.input))
-    && (value.rejectAll === undefined || (value.rejectAll === true && value.input === undefined))
-    && (value.batchSubmission === 'defer' || value.batchSubmission === 'immediate');
+    && (value.rejectAll === undefined || (value.rejectAll === true && value.input === undefined));
 }
 
 export function parseHumanReviewRequest(value: unknown): HumanReviewRequest | null {
@@ -112,6 +120,7 @@ export function parseHumanReviewRequest(value: unknown): HumanReviewRequest | nu
     || !Array.isArray(value.options)
     || value.options.length === 0
     || !value.options.every(isHumanReviewOption)
+    || !hasValidReviewOptionIds(value.options)
   ) {
     return null;
   }

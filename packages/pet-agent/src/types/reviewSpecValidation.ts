@@ -1,5 +1,6 @@
 import {
   hasOnlyKeys,
+  hasValidReviewOptionIds,
   isHumanReviewOptionInput,
   isHumanReviewView,
   isJsonObject,
@@ -66,5 +67,6 @@ export function isReviewSpecValue(value: unknown): value is ReviewSpec {
     && isHumanReviewView(value.view)
     && Array.isArray(value.options)
     && value.options.length > 0
-    && value.options.every(isReviewOptionValue);
+    && value.options.every(isReviewOptionValue)
+    && hasValidReviewOptionIds(value.options);
 }

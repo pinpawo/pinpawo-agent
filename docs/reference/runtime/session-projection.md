@@ -122,9 +122,9 @@ session's `currentPlan` is a read-only projection of those facts, not another
 scheduling authority. Retained pending plan items alone do not create an active
 run or interrupt.
 
-A single form covers all actions awaiting review together. The Runtime
-projects `batchSubmission: 'defer'` for every Toolkit choice. Submit all
-decisions in order. Reject and Respond each skip only the selected call.
+A single form covers all actions awaiting review together. Review schema
+version 3 requires unique option IDs without surrounding whitespace. Clients
+submit all decisions together in order. Reject and Respond each skip only the selected call.
 Other approvals remain effective. A client can offer **Reject All** when
 each interaction has one unambiguous option marked `rejectAll: true`. Replace
 all draft choices with those options and submit the ordinary decisions.

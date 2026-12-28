@@ -1,4 +1,4 @@
-import type { HumanReviewResponse } from '@pinpawo/agent-contracts';
+import { hasOnlyKeys, isJsonObject, parseHumanReviewBatchResponse } from '@pinpawo/agent-contracts';
 import {
   isHumanReviewStopResume,
   ReviewResponseResolutionError,
@@ -8,29 +8,14 @@ import {
   type ReviewSpec,
 } from '@pinpawo/pet-agent';
 
-/**
- * A form either answers every review or stops the entire run. Only a
- * complete set of decisions can become a LangGraph resume command.
- */
-export type ReviewResumeValue =
-  | { decisions: HumanReviewResponse[] }
-  | { action: 'stop' };
-
-export function readReviewResumeValue(value: unknown): ReviewResumeValue | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  if (isHumanReviewStopResume(record)) return { action: 'stop' };
-  if (!Array.isArray(record.decisions) || Object.keys(record).length !== 1) {
-    return null;
-  }
-  return { decisions: record.decisions as HumanReviewResponse[] };
-}
-
+/** Validate public fields before translating a decision into the Runtime shape. */
 export function validateHumanReviewResponses(
   reviews: readonly ReviewSpec[],
-  responses: HumanReviewResponse[],
+  responses: unknown,
 ): ReviewResponse[] {
-  return validateHumanReviewSubmission(reviews, { decisions: responses.map(toInternalReviewResponse) }).decisions;
+  const batch = parseHumanReviewBatchResponse({ responses });
+  if (!batch) throw new ReviewResponseResolutionError('invalid_response', 'Invalid human review responses.');
+  return validateHumanReviewSubmission(reviews, { decisions: batch.responses.map(toInternalReviewResponse) }).decisions;
 }
 
 type HumanReviewResumeValue = { decisions: ReviewResponse[] } | { action: 'stop' };
@@ -54,36 +39,32 @@ export function resolveHumanReviewAnswer(
   value: unknown,
 ): { resume: HumanReviewResumeValue; source: HumanReviewResolutionSource }
   | { code: 'interrupt_response_invalid' | 'interrupt_stale' | 'interrupt_closed' } {
-  const requested = readReviewResumeValue(value);
-  if (!requested) return { code: 'interrupt_response_invalid' };
-
-  if ('decisions' in requested) {
-    let decisions: ReviewResponse[];
-    try {
-      decisions = validateHumanReviewResponses(reviews, requested.decisions);
-    } catch (error) {
-      console.warn('[human-review] response rejected:', error instanceof Error ? error.message : String(error));
-      const stale = error instanceof ReviewResponseResolutionError && error.code === 'stale_review';
-      return { code: stale ? 'interrupt_stale' : 'interrupt_response_invalid' };
-    }
-    const finalDecision = decisions.at(-1)!;
+  if (isHumanReviewStopResume(value)) {
+    if (!reviews.length) return { code: 'interrupt_closed' };
     return {
-      resume: { decisions },
-      source: {
-        type: 'review_decision',
-        interactionId: finalDecision.reviewId,
-        selectedOptionId: finalDecision.selectedOptionId,
-        decisionCount: decisions.length,
-      },
+      resume: { action: 'stop' },
+      source: { type: 'review_stop', decisionCount: 0 },
     };
   }
-
-  if (!reviews.length) return { code: 'interrupt_closed' };
+  if (!isJsonObject(value) || !hasOnlyKeys(value, ['decisions'])) {
+    return { code: 'interrupt_response_invalid' };
+  }
+  let decisions: ReviewResponse[];
+  try {
+    decisions = validateHumanReviewResponses(reviews, value.decisions);
+  } catch (error) {
+    console.warn('[human-review] response rejected:', error instanceof Error ? error.message : String(error));
+    const stale = error instanceof ReviewResponseResolutionError && error.code === 'stale_review';
+    return { code: stale ? 'interrupt_stale' : 'interrupt_response_invalid' };
+  }
+  const finalDecision = decisions.at(-1)!;
   return {
-    resume: requested,
+    resume: { decisions },
     source: {
-      type: 'review_stop',
-      decisionCount: 0,
+      type: 'review_decision',
+      interactionId: finalDecision.reviewId,
+      selectedOptionId: finalDecision.selectedOptionId,
+      decisionCount: decisions.length,
     },
   };
 }

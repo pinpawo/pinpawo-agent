@@ -338,7 +338,6 @@ test('a pending interrupt invalidates an older in-flight refresh snapshot', () =
         interactions: [reviewSpec('review-new', [{
           id: 'approve',
           label: 'Approve',
-          batchSubmission: 'defer',
         }])],
       },
     },
@@ -1343,7 +1342,7 @@ test('after Stop the next explicit chat can carry attachments and empty input do
   controller.start();
   connection.open();
   connection.receive(reviewSnapshotResult('startup', [reviewSpec('review-1', [{
-    id: 'approve', label: 'Approve', batchSubmission: 'defer',
+    id: 'approve', label: 'Approve',
   }])]));
   assert.deepEqual(controller.submitReviewAction({ action: 'stop', interruptId: 'review-action' }), { ok: true });
   connection.receive(eventMessage({ type: 'run.started', requestId: 'stop', initiator: 'client' }));

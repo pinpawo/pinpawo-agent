@@ -29,12 +29,10 @@ test('review responses advance approved batches and send the final canonical res
     reviewSpec('review-1', [{
       id: 'approve-1',
       label: 'Approve first',
-      batchSubmission: 'defer',
     }]),
     reviewSpec('review-2', [{
       id: 'approve-2',
       label: 'Approve second',
-      batchSubmission: 'defer',
     }]),
   ]));
 
@@ -92,7 +90,6 @@ test('review responses validate free text and reject stale local drafts', () => 
         required: true,
         multiline: true,
       },
-      batchSubmission: 'defer',
     }]),
   ]));
 
@@ -152,9 +149,9 @@ test('Reject All replaces earlier choices and the current draft with one complet
   try {
     connection.open();
     connection.receive(reviewSnapshotResult('startup', ['one', 'two', 'three'].map(id => reviewSpec(id, [
-      { id: 'approve', label: 'Approve', batchSubmission: 'defer' },
-      { id: 'respond', label: 'Respond', batchSubmission: 'defer', input: { kind: 'text', key: 'message' } },
-      { id: `deny-${id}`, label: 'Skip', batchSubmission: 'defer', rejectAll: true },
+      { id: 'approve', label: 'Approve' },
+      { id: 'respond', label: 'Respond', input: { kind: 'text', key: 'message' } },
+      { id: `deny-${id}`, label: 'Skip', rejectAll: true },
     ]))));
     overlay.sync(controller.getActionableReview(), 'ready');
     overlay.handle('submit');
@@ -207,7 +204,6 @@ test('Stop targets only the current pending interrupt', () => {
     reviewSpec('review-1', [{
       id: 'approve',
       label: 'Approve',
-      batchSubmission: 'defer',
     }]),
   ]));
 
@@ -254,7 +250,6 @@ test('authoritative completion snapshot closes a review rejected by the server',
     reviewSpec('review-1', [{
       id: 'approve',
       label: 'Approve',
-      batchSubmission: 'defer',
     }]),
   ]));
 
@@ -317,7 +312,6 @@ test('only a Host-started review can be interrupted', () => {
     reviewSpec('review-1', [{
       id: 'approve',
       label: 'Approve',
-      batchSubmission: 'defer',
     }]),
   ]));
 
@@ -347,7 +341,7 @@ for (const action of ['stop', 'approve', 'invalid'] as const) {
       connectionFactory: handlers => { connection = new FakeConnection(handlers); return connection; },
       requestIdFactory: () => requestIds.shift() ?? 'unexpected',
     });
-    const reviews = [reviewSpec('review-1', [{ id: 'approve', label: 'Approve', batchSubmission: 'defer' }])];
+    const reviews = [reviewSpec('review-1', [{ id: 'approve', label: 'Approve' }])];
     controller.start();
     try {
       connection.open();
@@ -415,7 +409,7 @@ for (const outcome of ['not-admitted', 'new-pending', 'admitted'] as const) {
       },
       clearTimer: handle => { timers.delete(handle as unknown as () => void); },
     });
-    const reviews = [reviewSpec('review-1', [{ id: 'approve', label: 'Approve', batchSubmission: 'defer' }])];
+    const reviews = [reviewSpec('review-1', [{ id: 'approve', label: 'Approve' }])];
     controller.start();
     try {
       connection.open();

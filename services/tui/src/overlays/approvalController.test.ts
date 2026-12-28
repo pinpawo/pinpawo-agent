@@ -173,7 +173,7 @@ function waitingReview(
 function review(id: string): ReviewSpec {
   return {
     interactionId: id,
-    schemaVersion: 2,
+    schemaVersion: 3,
     view: {
       kind: 'plain',
       body: `Review ${id}`,
@@ -182,7 +182,6 @@ function review(id: string): ReviewSpec {
       id: 'approve',
       label: 'Approve',
       variant: 'primary',
-      batchSubmission: 'defer',
     }],
   };
 }

@@ -480,7 +480,7 @@ test('parseHostServerMessage accepts public interrupt.requested interactions', (
             kind: 'human_review',
             interactions: [{
               interactionId: 'review-1',
-              schemaVersion: 2,
+              schemaVersion: 3,
               view: {
                 kind: 'plain',
                 title: 'Needs approval',
@@ -489,7 +489,6 @@ test('parseHostServerMessage accepts public interrupt.requested interactions', (
               options: [{
                 id: 'approve',
                 label: 'Approve',
-                batchSubmission: 'immediate',
               }],
             }],
           },
@@ -508,7 +507,7 @@ test('parseHostServerMessage accepts public interrupt.requested interactions', (
             kind: 'human_review',
             interactions: [{
               interactionId: 'review-1',
-              schemaVersion: 2,
+              schemaVersion: 3,
               view: {
                 kind: 'plain',
                 title: 'Needs approval',
@@ -517,7 +516,6 @@ test('parseHostServerMessage accepts public interrupt.requested interactions', (
               options: [{
                 id: 'approve',
                 label: 'Approve',
-                batchSubmission: 'immediate',
               }],
             }],
           },

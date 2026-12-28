@@ -110,9 +110,9 @@ test('review spec projects a presentation-only human interaction boundary', () =
     schemaVersion: HUMAN_REVIEW_REQUEST_SCHEMA_VERSION,
     view: internal.view,
     options: [
-      { id: 'approve', label: 'Approve', batchSubmission: 'defer' },
-      { id: 'approve-with-auth', label: 'Approve and authorize', batchSubmission: 'defer' },
-      { id: 'reject', label: 'Reject', batchSubmission: 'defer', rejectAll: true },
+      { id: 'approve', label: 'Approve' },
+      { id: 'approve-with-auth', label: 'Approve and authorize' },
+      { id: 'reject', label: 'Reject', rejectAll: true },
       {
         id: 'respond',
         label: 'Respond',
@@ -122,7 +122,6 @@ test('review spec projects a presentation-only human interaction boundary', () =
           required: true,
           multiline: true,
         },
-        batchSubmission: 'defer',
       },
     ],
   });
@@ -199,6 +198,17 @@ test('reviewViewToText renders an operation view through the default text and ap
   assert.match((appended as { body: string }).body, /\*\*\* Begin Patch/);
   assert.match((appended as { body: string }).body, /请确认$/);
   assert.equal(appended.title, '应用补丁');
+});
+
+test('reject IDs cannot alias approval through response normalization', () => {
+  for (const id of ['approve', ' approve ']) {
+    const pending = samplePendingReview();
+    pending.reviewSpec.options[2].id = id;
+    assert.equal(isReviewSpecValue(pending.reviewSpec), false);
+    assertResolutionError(() => resolveHumanReviewResponse(pending, {
+      reviewId: 'review-1', selectedOptionId: 'approve',
+    }), 'invalid_response');
+  }
 });
 
 test('resolveHumanReviewResponse resolves approve option and declared effects', () => {

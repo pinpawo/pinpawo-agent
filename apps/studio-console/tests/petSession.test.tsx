@@ -29,15 +29,15 @@ const review: HumanReviewPendingInterruptProjection = {
     kind: 'human_review',
     interactions: [
       {
-        interactionId: 'first', schemaVersion: 2, view: { kind: 'markdown', title: 'Write file', body: 'Write **a.txt**?' },
+        interactionId: 'first', schemaVersion: 3, view: { kind: 'markdown', title: 'Write file', body: 'Write **a.txt**?' },
         options: [
-          { id: 'approve', label: 'Approve', variant: 'primary', batchSubmission: 'defer' },
-          { id: 'reject', label: 'Reject', variant: 'danger', batchSubmission: 'defer', input: { kind: 'text', key: 'message', label: 'Why?' } },
+          { id: 'approve', label: 'Approve', variant: 'primary' },
+          { id: 'reject', label: 'Reject', variant: 'danger', input: { kind: 'text', key: 'message', label: 'Why?' } },
         ],
       },
       {
-        interactionId: 'second', schemaVersion: 2, view: { kind: 'operation', target: 'b.txt', blocks: [{ kind: 'diff', text: '+added\n-removed' }] },
-        options: [{ id: 'approve', label: 'Approve', batchSubmission: 'defer' }],
+        interactionId: 'second', schemaVersion: 3, view: { kind: 'operation', target: 'b.txt', blocks: [{ kind: 'diff', text: '+added\n-removed' }] },
+        options: [{ id: 'approve', label: 'Approve' }],
       },
     ],
   },
@@ -148,7 +148,7 @@ test('Reject All is available only on eligible forms and replaces earlier draft 
   assert.deepEqual(choosePetSessionReviewOption({ target, review, draft, rejectAll: true, requestId: 'answer' }), { kind: 'stale' });
   const batch = structuredClone(review);
   for (const { interactionId, options } of batch.payload.interactions) {
-    options.push({ id: `deny-${interactionId}`, label: 'Skip', batchSubmission: 'defer', rejectAll: true });
+    options.push({ id: `deny-${interactionId}`, label: 'Skip', rejectAll: true });
   }
   assert.match(render(batch, true), />Reject All<\/button>/);
   assert.match(render(batch, false), /<button[^>]*disabled=""[^>]*>Reject All<\/button>/);

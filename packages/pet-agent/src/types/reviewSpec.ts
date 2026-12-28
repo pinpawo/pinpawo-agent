@@ -38,10 +38,10 @@ export type ReviewEffect =
     };
 
 /**
- * A runtime review option: the public option without its client-side batch
- * hint, plus the decision and effects that stay inside the runtime.
+ * The runtime owns decisions and effects. It derives the Reject All shortcut
+ * only when projecting the form for a client.
  */
-export type ReviewOption = Omit<HumanReviewOption, 'batchSubmission' | 'rejectAll'> & {
+export type ReviewOption = Omit<HumanReviewOption, 'rejectAll'> & {
   decision: ReviewOptionDecision;
   effects?: ReviewEffect[];
 };
@@ -183,7 +183,6 @@ export function projectHumanReviewRequest(review: ReviewSpec): HumanReviewReques
       ...(option.description !== undefined ? { description: option.description } : {}),
       ...(option.variant !== undefined ? { variant: option.variant } : {}),
       ...(option.input ? { input: option.input } : {}),
-      batchSubmission: 'defer',
       ...(option.decision.type === 'reject' && !option.input && { rejectAll: true as const }),
     })),
   };

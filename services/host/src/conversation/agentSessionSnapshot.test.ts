@@ -48,12 +48,11 @@ test('buildHostSessionSnapshot returns a native HostSession snapshot', () => {
           kind: 'human_review',
           interactions: [{
             interactionId: 'review-1',
-            schemaVersion: 2,
+            schemaVersion: 3,
             view: { kind: 'plain', body: 'Approve?' },
             options: [{
               id: 'approve',
               label: 'Approve',
-              batchSubmission: 'immediate',
             }],
           }],
         },

@@ -81,7 +81,7 @@ test('completion snapshot applies authoritative pending interrupt state', () => 
         kind: 'human_review',
         interactions: [{
           interactionId: 'review-new',
-          schemaVersion: 2,
+          schemaVersion: 3,
           view: {
             kind: 'plain',
             body: 'Approve the operation?',
@@ -89,7 +89,6 @@ test('completion snapshot applies authoritative pending interrupt state', () => 
           options: [{
             id: 'approve',
             label: 'Approve',
-            batchSubmission: 'defer',
           }],
         }],
       },

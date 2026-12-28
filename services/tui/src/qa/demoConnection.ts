@@ -334,7 +334,7 @@ function createDemoSession(
             kind: 'human_review',
             interactions: [{
               interactionId: 'smoke-review',
-              schemaVersion: 2,
+              schemaVersion: 3,
               // A realistic multi-line command: the reviewed content must stay
               // readable even while the response input is focused.
               view: {
@@ -352,7 +352,6 @@ function createDemoSession(
                 id: 'approve',
                 label: 'Approve',
                 variant: 'primary',
-                batchSubmission: 'defer',
               }, {
                 id: 'respond',
                 label: 'Respond',
@@ -361,13 +360,11 @@ function createDemoSession(
                   key: 'message',
                   multiline: true,
                 },
-                batchSubmission: 'defer',
               }, {
                 id: 'reject',
                 label: 'Reject',
                 variant: 'danger',
                 rejectAll: true,
-                batchSubmission: 'defer',
               }],
             }],
           },

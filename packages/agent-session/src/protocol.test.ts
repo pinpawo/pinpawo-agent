@@ -173,9 +173,9 @@ test('an interrupt request carries the tokens its run spent before stopping', ()
           kind: 'human_review' as const,
           interactions: [{
             interactionId: 'review-1',
-            schemaVersion: 2 as const,
+            schemaVersion: 3 as const,
             view: { kind: 'plain' as const, body: 'Approve?' },
-            options: [{ id: 'approve', label: 'Approve', batchSubmission: 'defer' as const }],
+            options: [{ id: 'approve', label: 'Approve' }],
           }],
         },
       },

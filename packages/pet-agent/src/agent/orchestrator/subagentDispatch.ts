@@ -52,6 +52,17 @@ function supportsInputModalities(
   return required.every((modality) => available.includes(modality));
 }
 
+export function toolkitReviewBindings(
+  toolkits: readonly AgentToolkit[],
+  ctx: Pick<ToolkitReviewRuntimeContext, 'globalReviewPolicy' | 'modelInputModalities'>,
+): ToolkitReviewBinding[] {
+  if (ctx.globalReviewPolicy?.mode === GLOBAL_REVIEW_POLICY_MODE.FULL_ACCESS) return [];
+  return toolkits.flatMap(toolkit => toolkit.tools.flatMap(definition =>
+    definition.review && supportsInputModalities(definition.requiresInputModalities, ctx.modelInputModalities)
+      ? [{ toolkit, toolName: definition.tool.name, reviewPolicy: definition.review, operation: definition.operation }]
+      : []));
+}
+
 export async function resolveToolkitExecution(
   toolkits: AgentToolkit[],
   names: string[] | undefined,
@@ -68,7 +79,6 @@ export async function resolveToolkitExecution(
     });
 
   const tools: StructuredTool[] = [];
-  const reviewBindings: ToolkitReviewBinding[] = [];
   const stateFields: StateSchemaFields = Object.create(null);
   const stateOwners = new Map<string, string>();
   for (const toolkit of selectedToolkits) {
@@ -87,20 +97,8 @@ export async function resolveToolkitExecution(
     ));
     const toolkitTools = boundDefinitions.map((definition) => definition.tool);
     tools.push(...toolkitTools);
-    if (ctx.globalReviewPolicy?.mode !== GLOBAL_REVIEW_POLICY_MODE.FULL_ACCESS) {
-      for (const definition of boundDefinitions) {
-        if (!definition.review) {
-          continue;
-        }
-        reviewBindings.push({
-          toolkit,
-          toolName: definition.tool.name,
-          reviewPolicy: definition.review,
-          operation: definition.operation,
-        });
-      }
-    }
   }
+  const reviewBindings = toolkitReviewBindings(selectedToolkits, ctx);
   const reviewMiddleware = createToolkitReviewMiddleware(reviewBindings, ctx);
 
   return {

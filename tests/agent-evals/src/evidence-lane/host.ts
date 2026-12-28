@@ -36,22 +36,20 @@ export function checkHost(decision: 'approve' | 'reject') {
     const [start, resume, continuation] = steps;
     assert.equal(new Set(steps.map(step => step.pid)).size, steps.length);
     assert.ok(start.review && start.review === resume.review);
-    // East collected a read before pausing. Its value must survive approval
-    // without a second read and stay private on rejection.
+    // East's completed read survives either decision without a second read.
     assert.equal(start.reads.length, 1);
     assert.deepEqual(steps.flatMap(step => step.reads), start.reads);
     assert.deepEqual(start.manifestPublished, []);
-    const approved = decision === 'approve' ? start.reads : [];
-    assert.deepEqual(resume.manifestHits, approved);
-    assert.deepEqual(continuation.manifestHits, approved);
-    for (const step of [resume, continuation]) assert.deepEqual(step.manifestPublished, approved);
+    for (const step of [resume, continuation]) {
+      assert.deepEqual(step.manifestHits, start.reads);
+      assert.deepEqual(step.manifestPublished, start.reads);
+    }
     const issued = steps.flatMap(step => step.writes);
     assert.equal(new Set(issued).size, decision === 'approve' ? 2 : 1);
     assert.deepEqual(start.published, start.writes);
     assert.deepEqual(resume.published.sort(), [...issued].sort());
     assert.deepEqual(continuation.published.sort(), [...issued].sort());
-    // Reject closes the turn. Check the surviving sibling on the next user turn.
-    assert.deepEqual(resume.hits, decision === 'reject' ? [] : issued);
+    assert.deepEqual(resume.hits, issued);
     assert.deepEqual(continuation.hits, issued);
   } finally {
     rmSync(dir, { recursive: true, force: true });

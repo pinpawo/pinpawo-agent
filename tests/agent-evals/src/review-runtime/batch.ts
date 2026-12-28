@@ -12,7 +12,9 @@ function collect(snapshot: Snapshot) {
     const actions = (value as { actionRequests?: { name: string; args: unknown }[] }).actionRequests;
     const reviews = actions ? actions.map((a, i) => buildReviewSpec({
       id: JSON.stringify([i, a.name, a.args]),
-      view: { kind: 'plain', body: a.name + ' ' + JSON.stringify(a.args) },
+      // Both fixture arms expose the same desk name for scoring. The native
+      // action name and arguments remain part of the review identity above.
+      view: { kind: 'plain', body: a.name.replace(/^issue_/, '') },
       options: [
         { id: 'approve', label: 'Approve', decision: { type: 'approve' } },
         { id: 'reject', label: 'Reject', decision: { type: 'reject' } },
@@ -36,13 +38,13 @@ export function batchResume(snapshot: Snapshot, answer: Record<string, { decisio
   assert.ok(batch);
   assert.deepEqual(Object.keys(answer), [batch.interruptId], 'stale form');
   const { decisions } = answer[batch.interruptId];
-  // Host can submit immediately at the first rejection. A partial approval
-  // by itself must never release either branch.
-  assert.deepEqual(decisions.map(d => d.reviewId), batch.payload.reviews.slice(0, decisions.length).map(r => r.id));
+  assert.deepEqual(decisions.map(d => d.reviewId), batch.payload.reviews.map(r => r.id));
   assert.ok(decisions.every(d => ['approve', 'reject'].includes(d.selectedOptionId)));
-  const type = decisions.some(d => d.selectedOptionId === 'reject') ? 'reject' : 'approve';
-  if (type === 'approve') assert.equal(decisions.length, batch.payload.reviews.length);
+  let index = 0;
   return Object.fromEntries(collect(snapshot).map(p => [p.id, {
-    decisions: p.reviews.map(r => p.native ? { type } : { reviewId: r.id, selectedOptionId: type }),
+    decisions: p.reviews.map(r => {
+      const { selectedOptionId } = decisions[index++];
+      return p.native ? { type: selectedOptionId } : { reviewId: r.id, selectedOptionId };
+    }),
   }]));
 }

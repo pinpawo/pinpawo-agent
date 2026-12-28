@@ -4,7 +4,6 @@ import { createMiddleware } from 'langchain';
 import { z } from 'zod';
 import { getAgentMessageDelegationScope, getAgentMessageMetadata, setAgentMessageMetadata, type DelegationMessageScope } from '../agent/messages';
 import { isWorkerHistoryNote, selectWorkerHistory, selectWorkerMessages } from '../agent/orchestrator/messageViews';
-import { createToolProtocolMiddleware } from '../agent/orchestrator/modelInvocation';
 import type { SubagentRunInput } from '../types/subagent';
 import { readMessageToolCallIds } from '../utils/messages';
 import { summarizeWorkerHistory } from './workerSummary';
@@ -65,7 +64,6 @@ export function createDelegationContinuation(
   // The checkpoint and collision checks still own every original call ID.
   const { modelHistory, briefing, scope } = continuation;
   const modelInputWith = (evidence: BaseMessage[]) => [...modelHistory, ...evidence, briefing];
-  const inheritedCallIds: string[] = [];
   const rootCallIds = new Set(messages.flatMap(readMessageToolCallIds));
   const canInherit = (evidence: BaseMessage[]) => !evidence.some(message =>
     readMessageToolCallIds(message).some(id => rootCallIds.has(id))) && fitsModelInput(modelInputWith(evidence));
@@ -101,7 +99,6 @@ export function createDelegationContinuation(
       const inputIds = resumed?.inputIds ?? allMessages.flatMap(message => message.id ? [message.id] : []);
       for (const id of inputIds) inputMessageIds.add(id);
       const inherited = allMessages.filter(message => inputMessageIds.has(message.id!));
-      inheritedCallIds.splice(0, inheritedCallIds.length, ...inherited.flatMap(readMessageToolCallIds));
       const added = request.messages.filter(message => !inputMessageIds.has(message.id!));
       const { priorEvidence, current } = selectWorkerMessages(inherited, added, scope);
       const invocation = resumed ?? {
@@ -124,7 +121,6 @@ export function createDelegationContinuation(
     }),
     history,
     modelInput,
-    toolProtocol: createToolProtocolMiddleware({ reservedToolCallIds: inheritedCallIds }),
     settle(state: unknown) {
       const invocation = readInvocation(state);
       for (const id of invocation?.inputIds ?? []) inputMessageIds.add(id);

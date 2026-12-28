@@ -24,7 +24,7 @@ function deferred() {
 }
 
 for (const entry of ['peer', 'request', 'session'] as const) {
-  for (const decision of entry === 'session' ? ['approve'] as const : ['approve', 'cancel'] as const) {
+  for (const decision of entry === 'session' ? ['approve'] as const : ['approve', 'stop'] as const) {
     test(`Host close fences ${entry} ${decision} while the current review is being read`, { timeout: 10_000 }, async t => {
       const root = await mkdtemp(join(tmpdir(), 'pinpawo-resume-close-'));
       const config = buildHostRuntimeConfig(root);
@@ -71,7 +71,7 @@ for (const entry of ['peer', 'request', 'session'] as const) {
       armed = true;
       const value = { decisions: [{ interactionId: 'review', selectedOptionId: 'approve' }] };
       const message = { type: 'interrupt.resume' as const, requestId: 'resume', interruptId: 'pending',
-        value: decision === 'cancel' ? { action: 'cancel' } : value };
+        value: decision === 'stop' ? { action: 'stop' } : value };
       const resuming = entry === 'peer' ? interaction.handle(peer, message)
         : entry === 'request' ? interaction.request(message)
         : sessions.review(sessionId, { requestId: 'resume', interruptId: 'pending', value });

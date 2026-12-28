@@ -54,7 +54,7 @@ function reviewAction(): HumanReviewPendingInterruptProjection {
       kind: 'human_review',
       interactions: ['review-1', 'review-2'].map((id) => ({
         interactionId: id,
-        schemaVersion: 2 as const,
+        schemaVersion: 3 as const,
         view: {
           kind: 'plain',
           body: `Review ${id}`,
@@ -62,11 +62,9 @@ function reviewAction(): HumanReviewPendingInterruptProjection {
         options: [{
           id: 'approve',
           label: 'Approve',
-          batchSubmission: 'defer',
         }, {
           id: 'comment',
           label: 'Comment',
-          batchSubmission: 'immediate',
           input: {
             kind: 'text',
             key: 'message',

@@ -1,4 +1,4 @@
-import { formatSessionUsageMetrics, renderOperationBlock } from '@pinpawo/agent-session';
+import { formatSessionUsageMetrics, prepareRejectAll, renderOperationBlock } from '@pinpawo/agent-session';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -28,6 +28,7 @@ import {
   petSessionToolCallTitle,
   readPetSessionReviewOutcome,
   type PetSessionReviewBody,
+  type PetSessionReviewChoice,
   type PetSessionReviewDraft,
   type PetSessionTarget,
 } from './petSession';
@@ -137,7 +138,7 @@ type ReviewProps = {
   draft: PetSessionReviewDraft | null;
   enabled: boolean;
   submission: PetSessionSubmission | null;
-  onChoose: (optionId: string, inputText?: string) => string | null;
+  onChoose: (choice: PetSessionReviewChoice) => string | null;
 };
 
 /** The current review, with the server's own options; nothing else is writable here. */
@@ -151,11 +152,9 @@ export function PetSessionReview({ review, draft, enabled, submission, onChoose 
   useEffect(() => { setSelected(''); setText(''); setProblem(''); }, [review.interruptId, interaction.interactionId]);
   const busy = submission?.phase === 'sending' || submission?.phase === 'waiting';
   const disabled = !enabled || busy;
+  const canRejectAll = !!prepareRejectAll(review);
   const selectedOption = interaction.options.find(option => option.id === selected);
-  const choose = (optionId: string, inputText?: string) => {
-    const reason = onChoose(optionId, inputText);
-    setProblem(reason ?? '');
-  };
+  const choose = (choice: PetSessionReviewChoice) => setProblem(onChoose(choice) ?? '');
   const view = interaction.view;
   return <section className="pet-session-review" aria-label="Current review">
     <div className="pet-session-review-head"><strong>Review {responses.length + 1} of {interactions.length}</strong>
@@ -169,11 +168,14 @@ export function PetSessionReview({ review, draft, enabled, submission, onChoose 
       {interaction.options.map(option => <button type="button" key={option.id} disabled={disabled}
         className={(option.variant ?? 'normal') + (selected === option.id ? ' selected' : '')} title={option.description}
         aria-pressed={option.input ? selected === option.id : undefined}
-        onClick={() => { if (option.input) { setSelected(option.id); setProblem(''); } else choose(option.id); }}>
+        onClick={() => { if (option.input) { setSelected(option.id); setProblem(''); } else choose({ optionId: option.id }); }}>
         {option.label}
       </button>)}
+      {canRejectAll && <button type="button" className="danger reject-all" disabled={disabled}
+        title="Replace all unsent answers and reject every action in this form"
+        onClick={() => choose({ rejectAll: true })}>Reject All</button>}
     </div>
-    {selectedOption?.input && <form className="pet-session-review-input" onSubmit={event => { event.preventDefault(); choose(selectedOption.id, text); }}>
+    {selectedOption?.input && <form className="pet-session-review-input" onSubmit={event => { event.preventDefault(); choose({ optionId: selectedOption.id, inputText: text }); }}>
       <label><span>{selectedOption.input.label ?? selectedOption.label}</span>
         {selectedOption.input.multiline
           ? <textarea value={text} disabled={disabled} rows={4} placeholder={selectedOption.input.placeholder} onChange={event => setText(event.target.value)} />
@@ -181,7 +183,8 @@ export function PetSessionReview({ review, draft, enabled, submission, onChoose 
       </label>
       <button disabled={disabled}>Submit {selectedOption.label}</button>
     </form>}
-    {responses.length > 0 && <p className="pet-session-review-note">{responses.length} earlier answer{responses.length > 1 ? 's' : ''} will be sent together with this one.</p>}
+    {interactions.length > 1 && <p className="pet-session-review-note">Answers stay local until you finish the form.
+      {responses.length > 0 && canRejectAll && ' Reject All replaces your earlier choices.'}</p>}
     {!enabled && !busy && <p className="pet-session-review-note">Reviews can be answered only while the session is observed live.</p>}
     {busy && <p className="pet-session-review-note" role="status">{submission.phase === 'sending' ? 'Sending answer…' : 'Answer sent; waiting for the Pet to continue…'}</p>}
     {problem && <p className="channel-record-error" role="alert">{problem}</p>}
@@ -340,14 +343,15 @@ export function PetSessionView({ url, token, target, pets, petsReady = true, onC
     }
   };
 
-  const choose = (optionId: string, inputText?: string): string | null => {
+  const choose = (choice: PetSessionReviewChoice): string | null => {
     if (!review || connection !== 'live') return 'Reviews can be answered only while the session is observed live.';
     const step = choosePetSessionReviewOption({
-      target, review, draft, optionId, ...(inputText !== undefined ? { inputText } : {}), requestId: newRequestId(),
+      target, review, draft, ...choice, requestId: newRequestId(),
     });
     if (step.kind === 'input-required') return 'Enter the requested text first.';
     if (step.kind === 'stale') { setDraft(null); void refreshSnapshot(); return 'This review changed. The current state was reloaded.'; }
     if (step.kind === 'collect') { setDraft(step.draft); return null; }
+    if ('rejectAll' in choice) setDraft(null);
     void send(step.body);
     return null;
   };

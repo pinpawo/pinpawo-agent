@@ -16,7 +16,7 @@ A Supervisor `delegate_capability` call returns a paired `ToolMessage`. Its
 artifact records the actual execution snapshot and result. A non-empty delivery
 has `returned` status and includes the task, text and scope; no new delivery
 returns `missing_deliverable` with an error tool status. A rejected call has its
-own record, and a rejected or cancelled human review is represented separately.
+own record. Human review feedback stays with the corresponding Worker tool call.
 The result is evidence for Supervisor, not an automatic acceptance decision.
 See [execution records](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts),
 [Capability execution](../../../packages/pet-agent/src/agent/orchestrator/capabilityExecution/runner.ts)

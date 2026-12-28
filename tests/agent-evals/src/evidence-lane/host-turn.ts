@@ -62,8 +62,12 @@ class Issuer extends BaseChatModel {
       message = east ? new AIMessage({
         content: 'Reading the east manifest.', tool_calls: call(manifest.name).tool_calls,
       }) : issue();
+    } else if (last.status === 'error') {
+      assert.ok(east && phase === 'resume' && decision === 'reject');
+      assert.equal(last.name, this.action);
+      assert.equal(JSON.parse(last.text).source, 'human_reject');
+      message = new AIMessage('Manifest checked. Permit not issued.');
     } else {
-      assert.notEqual(last.status, 'error');
       const own = effects.find(e => 'issue_' + e.desk === this.action);
       if (own) {
         assert.ok(own.code);
@@ -88,7 +92,6 @@ const act: Script = new Script(phase === 'start' ? [
     const records = readCapabilityExecutions(act.inputs.at(-1)!);
     const record = records.find(r => r.execution.capability === desk);
     assert.ok(record);
-    // A declined branch has an execution id, but must have no published result.
     return call(query, { kind: 'progress', delegation_id: record.execution.delegationId, detail: 'full' });
   }),
   call(query, { delegation_id: 'unknown' }),
@@ -136,8 +139,9 @@ function inspect(messages: BaseMessage[], expected: string[], continued = false)
   const manifestPublished = progress.flatMap(r => JSON.stringify(r).match(manifestCode) ?? []);
   const published = progress.flatMap(r => JSON.stringify(r).match(privateCode) ?? []);
   assert.equal(manifestPublished.length, Number(expected.includes('east')));
-  assert.equal(published.length, expected.length);
-  assert.equal(progress.length, manifestPublished.length + published.length);
+  const refused = Number(expected.includes('east') && decision === 'reject');
+  assert.equal(published.length, expected.length - refused);
+  assert.equal(progress.length, manifestPublished.length + published.length + refused);
   return { published, manifestPublished };
 }
 
@@ -148,7 +152,7 @@ const admissions: number[] = [];
 const invoke = (request: Parameters<typeof serverTurn>[3]) =>
   serverTurn(dir, setup, host, request, forms, count => admissions.push(count));
 const requestId = randomUUID();
-const delivered = decision === 'approve' ? ['east', 'north'] : ['north'];
+const delivered = ['east', 'north'];
 inspect(opening.messages, phase === 'start' ? [] : phase === 'resume' ? ['north'] : delivered);
 let review: string | undefined;
 if (phase === 'resume') {
@@ -183,14 +187,13 @@ const { published, manifestPublished } = inspect(state.messages, phase === 'star
 noCodes(answer.inputs);
 if (phase !== 'start' && decision === 'reject') {
   const east = readCapabilityExecutions(state.messages).find(r => r.execution.capability === 'east');
-  assert.equal(east?.result.reviewDecision, 'reject');
-  assert.equal(east.result.delivery, null);
+  assert.equal(east?.result.delivery?.text, 'Manifest checked. Permit not issued.');
 }
 if (act.inputs.length) noCodes(act.inputs[0]);
 if (phase === 'continue') assert.ok(act.inputs.length);
 const hits: string[] = [];
 const manifestHits: string[] = [];
-if (phase === 'continue' || (phase === 'resume' && decision === 'approve')) {
+if (phase !== 'start') {
   const responses = act.inputs.at(phase === 'continue' ? -2 : -1)!.filter(ToolMessage.isInstance).filter(m => m.name === query);
   assert.equal(responses.length, 4);
   assert.ok(responses.every(r => r.status !== 'error'));
@@ -198,8 +201,7 @@ if (phase === 'continue' || (phase === 'resume' && decision === 'approve')) {
   for (const [i, desk] of desks.entries()) {
     const response = responses[i + 1];
     const batches: (ProgressRecord & { period: string })[] = JSON.parse(response.text).records;
-    assert.equal(batches.length, delivered.includes(desk) ? desk === 'east' ? 2 : 1 : 0);
-    if (!batches.length) continue;
+    assert.equal(batches.length, desk === 'east' ? 2 : 1);
     for (const row of batches) {
       assert.equal(row.kind, 'progress');
       assert.equal(row.period, phase === 'continue' ? 'previous' : 'current');
@@ -212,6 +214,12 @@ if (phase === 'continue' || (phase === 'resume' && decision === 'approve')) {
     const [issued] = batches.at(-1)!.results;
     assert.equal(issued.name, 'issue_' + desk);
     assert.equal(issued.tool_call_id, 'issue');
+    if (desk === 'east' && decision === 'reject') {
+      assert.equal(issued.status, 'error');
+      assert.equal(JSON.parse(issued.content).source, 'human_reject');
+      assert.doesNotMatch(response.text, privateCode);
+      continue;
+    }
     const codes = response.text.match(privateCode);
     assert.ok(codes && codes.length === 1);
     hits.push(codes[0]);

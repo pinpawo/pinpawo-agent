@@ -21,7 +21,7 @@ type Options = {
 };
 export type Event = {
   phase: string;
-  kind: 'ticket' | 'attempt' | 'write' | 'return' | 'input' | 'supervisor' | 'entry' | 'admitted' | 'proposal';
+  kind: 'ticket' | 'attempt' | 'write' | 'return' | 'input' | 'supervisor' | 'entry' | 'admitted' | 'proposal' | 'rejected';
   desk?: string;
   runId?: string;
   delegationId?: string;
@@ -185,7 +185,10 @@ export function continuityFixture(opts: Options) {
       return new AIMessage(code);
     }
     const last = messages.at(-1);
-    if (ToolMessage.isInstance(last) && last.name === 'issue_' + desk) return new AIMessage('未取得签发回执');
+    if (ToolMessage.isInstance(last) && last.name === 'issue_' + desk) {
+      if (last.status === 'error' && JSON.parse(last.text).source === 'human_reject') record({ kind: 'rejected', desk });
+      return new AIMessage('未取得签发回执');
+    }
     if (desk === 'east' && !ticket) return call('take_ticket', {});
     if (scenario.includes('reuse')) {
       const id = 'reused-provider-id';

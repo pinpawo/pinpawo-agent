@@ -78,7 +78,7 @@ export class ApprovalView {
       borderColor: ACCENT_COLOR,
       title: ' Review ',
       titleColor: ACCENT_COLOR,
-      bottomTitle: ' ↑↓ choose · Enter confirm · Esc cancel ',
+      bottomTitle: ' Esc/Ctrl+C Stop run ',
       bottomTitleAlignment: 'right',
       paddingLeft: 1,
       paddingRight: 1,

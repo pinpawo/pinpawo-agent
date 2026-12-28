@@ -38,10 +38,10 @@ export type ReviewEffect =
     };
 
 /**
- * A runtime review option: the public option without its client-side batch
- * hint, plus the decision and effects that stay inside the runtime.
+ * The runtime owns decisions and effects. It derives the Reject All shortcut
+ * only when projecting the form for a client.
  */
-export type ReviewOption = Omit<HumanReviewOption, 'batchSubmission'> & {
+export type ReviewOption = Omit<HumanReviewOption, 'rejectAll'> & {
   decision: ReviewOptionDecision;
   effects?: ReviewEffect[];
 };
@@ -114,6 +114,8 @@ export type HumanReviewBatchInterruptPayload = {
   kind: 'review_batch';
   reviews: HumanReviewInterruptPayload[];
   error?: string;
+  /** Distinguish consecutive failures of the same authorization effect on replay. */
+  attempt?: number;
 };
 
 export type HumanReviewInterrupt =
@@ -143,13 +145,15 @@ export function isHumanReviewInterruptPayload(value: unknown): value is HumanRev
 export function isHumanReviewBatchInterruptPayload(
   value: unknown,
 ): value is HumanReviewBatchInterruptPayload {
-  if (!isJsonObject(value) || !hasOnlyKeys(value, ['kind', 'reviews', 'error'])) {
+  if (!isJsonObject(value) || !hasOnlyKeys(value, ['kind', 'reviews', 'error', 'attempt'])) {
     return false;
   }
   return value.kind === 'review_batch'
     && Array.isArray(value.reviews)
     && value.reviews.length > 0
     && value.reviews.every(isHumanReviewInterruptPayload)
+    && (value.attempt === undefined || (typeof value.attempt === 'number'
+      && Number.isSafeInteger(value.attempt) && value.attempt > 0))
     && (value.error === undefined || typeof value.error === 'string');
 }
 
@@ -179,7 +183,7 @@ export function projectHumanReviewRequest(review: ReviewSpec): HumanReviewReques
       ...(option.description !== undefined ? { description: option.description } : {}),
       ...(option.variant !== undefined ? { variant: option.variant } : {}),
       ...(option.input ? { input: option.input } : {}),
-      batchSubmission: option.decision.type === 'approve' ? 'defer' : 'immediate',
+      ...(option.decision.type === 'reject' && !option.input && { rejectAll: true as const }),
     })),
   };
 }

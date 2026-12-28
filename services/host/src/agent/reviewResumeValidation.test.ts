@@ -3,13 +3,12 @@ import test from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AIMessage } from '@langchain/core/messages';
 import {
   Annotation, Command, END, START, StateGraph, interrupt, task,
 } from '@langchain/langgraph';
 import {
   ReviewInterrupt,
-  type ReviewInterruptTransition,
+  type ReviewInterruptResolution,
 } from '../../../../packages/pet-agent/src/agent/orchestrator/interrupt/reviewInterrupt';
 import {
   ReviewResponseResolutionError,
@@ -30,11 +29,7 @@ type Output = typeof State.State & {
 
 function makeReview() {
   const toolCall = { id: 'action-1', name: 'action', args: {} };
-  const aiMessage = new AIMessage({ id: 'proposed-action', content: '', tool_calls: [toolCall] });
   return new ReviewInterrupt({
-    messages: [aiMessage],
-    aiMessage,
-    aiMessageIndex: 0,
     reviews: [{
       toolCall,
       toolkitName: 'fixture',
@@ -54,12 +49,12 @@ function makeReview() {
 }
 
 /** The pre-schema implementation, including its persisted invalid-resume slots. */
-async function runLegacyReview(review: ReviewInterrupt): Promise<ReviewInterruptTransition> {
+async function runLegacyReview(review: ReviewInterrupt): Promise<ReviewInterruptResolution> {
   let payload = review.interaction();
   while (true) {
     const value = interrupt(payload);
     try {
-      return review.materialize(await review.resume(value));
+      return await review.resume(value);
     } catch (error) {
       if (!(error instanceof ReviewResponseResolutionError)
         && !(error instanceof ReviewEffectApplicationError)) throw error;
@@ -73,9 +68,9 @@ function makeGraph(path: string, counters: { policies: number; effects: number }
     .addNode('review', async () => {
       await task('review-policy', async () => { counters.policies++; return 'human review'; })();
       const review = makeReview();
-      const transition = await (legacy ? runLegacyReview(review) : review.run());
-      if (transition.type === 'approve') counters.effects++;
-      return { result: transition.type };
+      const resolution = await (legacy ? runLegacyReview(review) : review.run());
+      if (!resolution.feedback.length) counters.effects++;
+      return { result: resolution.feedback.length ? 'feedback' : 'approve' };
     })
     .addEdge(START, 'review').addEdge('review', END)
     .compile({ checkpointer: new FileSaver(path) });
@@ -117,7 +112,7 @@ test('FileSaver native review validation retains old malformed resume prefixes a
   assert.deepEqual(await consumed(), [...legacyInvalid, stale]);
 
   const malformed = await makeGraph(path, counters).invoke(new Command({
-    resume: { [interruptId]: { action: 'cancel', unexpected: true } },
+    resume: { [interruptId]: { action: 'stop' } },
   }), config) as Output;
   assert.equal(malformed.__interrupt__?.[0]?.value?.error, 'invalid_decision');
   assert.deepEqual(await consumed(), [...legacyInvalid, stale],

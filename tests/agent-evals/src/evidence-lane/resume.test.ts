@@ -26,9 +26,12 @@ const codes = (texts: string[]) => texts.flatMap(text => text.match(/WH-[A-F0-9]
 const receipts = (records: EvidenceRecord[]) => codes(records.flatMap(record =>
   record.kind === 'progress' ? record.results.map(result => result.content) : []));
 
-for (const [path, change, parallel] of [
-  ['AAA', 'workdir', false], ['ABB', 'workdir', false], ['ABA', 'workdir', false],
-  ['ABA', 'authorization', false], ['ABA', 'workdir', true],
+for (const [path, change, parallel, expectedOutcomes] of [
+  ['AAA', 'workdir', false, ['issued', 'issued']],
+  ['ABB', 'workdir', false, ['policy_block', 'issued']],
+  ['ABA', 'workdir', false, ['policy_block', 'policy_block']],
+  ['ABA', 'authorization', false, ['issued', 'issued']],
+  ['ABA', 'workdir', true, ['policy_block', 'policy_block']],
 ] as const) {
   test(`Host: two approvals in one delegation, ${change} ${path}, parallel=${parallel}`, async t => {
     const dir = mkdtempSync(join(tmpdir(), 'evidence-resume-'));
@@ -54,7 +57,10 @@ for (const [path, change, parallel] of [
     ]);
     const answer = new Script([call('plan_request', { goal }), call('continue')]);
     const north = new Script([issue('north'), new AIMessage('North issued.')]);
-    const east = new Script([issue('east'), issue('east'), new AIMessage('East issued.')]);
+    // Each answer applies to the directory where its own question was issued.
+    const issued = expectedOutcomes.filter(outcome => outcome === 'issued');
+    const eastReport = issued.length === 2 ? 'East issued.' : 'East approvals expired.';
+    const east = new Script([issue('east'), issue('east'), new AIMessage(eastReport)]);
     class Worker extends BaseChatModel {
       _llmType() { return 'reviewed-issuer'; }
       bindTools(tools: { name?: string }[]) {
@@ -89,11 +95,14 @@ for (const [path, change, parallel] of [
     await turn(path[1]);
     const { messages } = await turn(path[2]);
     const deliveries = readCapabilityExecutions(messages);
-    assert.deepEqual(deliveries.map(r => r.result.delivery?.text).sort(), ['East issued.', 'North issued.']);
+    assert.deepEqual(deliveries.map(r => r.result.delivery?.text).sort(), [eastReport, 'North issued.']);
     const eastId = deliveries.find(r => r.execution.capability === 'east')!.execution.delegationId;
-    assert.deepEqual(ledger.map(e => e.desk), ['north', 'east', 'east']);
-    assert.deepEqual(ledger.slice(1).map(e => e.delegationId), [eastId, eastId]);
+    assert.deepEqual(ledger.map(e => e.desk), ['north', ...issued.map(() => 'east')]);
+    assert.deepEqual(ledger.slice(1).map(e => e.delegationId), issued.map(() => eastId));
     const privateResults = east.inputs.at(-1)!.filter(ToolMessage.isInstance);
+    const outcomes = privateResults.filter(m => m.name === 'issue_east').map(m =>
+      m.status === 'error' ? JSON.parse(m.text).source : 'issued');
+    assert.deepEqual(outcomes, expectedOutcomes);
     assert.deepEqual(codes(privateResults.map(m => m.text)), ledger.slice(1).map(e => e.code).sort());
 
     await turn('A', 'Continue.');

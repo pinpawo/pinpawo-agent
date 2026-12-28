@@ -34,7 +34,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     input: CapabilityExecutionInput,
     context: CapabilityExecutionContext,
   ): Promise<CapabilityExecutionResult> {
-    const { runnableConfig, review, evidenceOwner } = context;
+    const { runnableConfig, review } = context;
     const { workdir } = getAgentRuntimeContext(runnableConfig);
     const threadId = readThreadId(runnableConfig);
     const { delegation } = input;
@@ -123,7 +123,6 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       messages,
       continuation: {
         scope,
-        evidenceOwner,
         modelHistory,
         briefing,
         readDeliverableUris: state => [...readDeliverables(state).keys()],
@@ -180,9 +179,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       status: delivery ? 'returned' : 'missing_deliverable',
       rejectedActionKeys: readRejectedActionKeys(result.state, runId),
       delivery,
-      ...(delivery && evidenceOwner && {
-        evidence: collectWorkerEvidence(result.messages, scope, evidenceOwner),
-      }),
+      ...(delivery && { evidence: collectWorkerEvidence(result.messages, scope) }),
       deliverables,
       tokenUsage: result.tokenUsage ?? null,
       ...(result.initialInputTokens !== undefined ? { initialInputTokens: result.initialInputTokens } : {}),

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { getAgentMessageLane } from '../../../../packages/pet-agent/src/agent/messages';
+import { readEvidenceRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { ORCHESTRATOR_RECURSION_LIMIT } from '../../../../packages/pet-agent/src/agent/orchestrator/controlPrimitives';
 import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput } from '../../../../packages/pet-agent/src/agent/orchestrator/state';
@@ -60,7 +61,7 @@ async function run(task: Scenario) {
   const history = state ?? (await graph.getState({ configurable })).values;
   const executions = readWorkerExecutions(history.messages);
   const published = (history.messages as BaseMessage[]).filter(m => getAgentMessageLane(m) === 'evidence')
-    .map(m => ({ message_id: m.id, ...JSON.parse(m.text) }));
+    .map(m => ({ message_id: m.id, ...readEvidenceRecord(m) }));
   return { published, executions, finalText: state?.messages.at(-1)?.text ?? '',
     interrupted: !state, outcome: outcome?.() };
 }

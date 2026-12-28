@@ -3,7 +3,9 @@ import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import type { AgentModels } from '../../../../packages/pet-agent/src/types/agent';
-import { getAgentMessageRunId, queryAgentMessages, setAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages';
+import {
+  getAgentMessageRunId, modelContextMessages, queryAgentMessages, setAgentMessageMetadata,
+} from '../../../../packages/pet-agent/src/agent/messages';
 import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
@@ -85,7 +87,7 @@ export async function runCase(spec: Turn[], variant: string, seed: string,
     const { messages, runId } = state;
     if (runId !== input.runId) throw new Error('Missing run');
     const summaries = messages.filter(isContextCompactionMessage);
-    const records = readCapabilityExecutions(messages);
+    const records = readCapabilityExecutions(modelContextMessages(messages));
     const nextId = summaries[0]?.id;
     if (summaries.length > 1 || (part >= 0
       ? !nextId || nextId === summaryId || records.some(r => r.metadata.runId !== runId)

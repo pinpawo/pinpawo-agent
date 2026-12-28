@@ -423,9 +423,9 @@ test('unfinished task resumes in a new run from Root evidence, not the old Super
 
 test('Entry continue restores private evidence for the adopted Plan item in a new delegation',
   () => verifyContinuedPlan());
-test('Entry continue in a different working directory reuses only the public delivery',
+test('Entry continue in a different working directory starts fresh Worker context but keeps Supervisor history',
   () => verifyContinuedPlan('workdir'));
-test('Entry continue after a change to tool authorization reuses only the public delivery',
+test('Entry continue after an authorization change starts fresh Worker context but keeps Supervisor history',
   () => verifyContinuedPlan('authorization'));
 test('a Root checkpoint copied to another thread preserves the public delivery and isolates private Worker evidence',
   () => verifyContinuedPlan('thread'));
@@ -451,14 +451,14 @@ async function verifyContinuedPlan(changed?: 'workdir' | 'authorization' | 'thre
   const before = readDelegationDeliveries(first.messages)[0].scope;
   const originalExchange = assertInspectionHistory(firstWorker.modelTurns.at(-1)!, inspection, true);
   const published = publishedEvidence(first.messages);
-  assert.deepEqual(published.map(m => m.body.kind), ['progress', 'delivery']);
+  assert.deepEqual(published.map(m => m.body.kind), ['progress']);
   assert.equal(published[0].body.results[0].content, inspection.marker);
-  assert.equal(published[1].body.delivery.text, firstReply);
+  assert.equal(readDelegationDeliveries(first.messages)[0].text, firstReply);
   assertInspectionHistory(outsideEvidence(first.messages), inspection, false);
   const details = call('capability_details', { names: [task.capability] }, 'continue-details');
   const nextSupervisor = new ScriptedModel([
     [details, call('delegate_capability', { item: 0 }, 'retry-next-run:execute')],
-    ...(changed ? [call('query_agent_messages', {}, 'query-new-owner')] : []),
+    ...(changed ? [call('query_agent_messages', {}, 'query-history')] : []),
     [call('update_plan', { complete: [0] }, 'accept-next-run'),
       new AIMessage('Done.')],
   ]);
@@ -479,14 +479,19 @@ async function verifyContinuedPlan(changed?: 'workdir' | 'authorization' | 'thre
     configurable: { thread_id: changed === 'thread' ? 'other-continue-thread' : options.configurable.thread_id, registry: resumedRegistry },
     context: { workdir: changed === 'workdir' ? '/work/other' : options.context.workdir },
   });
-  // A new owner can query their own delivery without gaining access to either earlier record.
-  assert.equal(nextSupervisor.lookupBindings[0], !changed);
+  // Public deliveries follow main. Private notes stay with the original thread,
+  // even when a test copies the entire Root into another thread.
+  assert.equal(nextSupervisor.lookupBindings[0], true);
   if (changed) {
-    const records = queryRecords(nextSupervisor, 'query-new-owner');
-    assert.equal(records.length, 1);
-    assert.equal(records[0].kind, 'delivery');
-    assert.equal(records[0].scope.runId, second.runId);
-    assert.equal(records[0].delivery.text, secondReply);
+    const records = queryRecords(nextSupervisor, 'query-history');
+    const deliveries = records.filter((r: { kind: string }) => r.kind === 'delivery');
+    assert.equal(deliveries.length, 2);
+    assert.equal(deliveries[0].scope.runId, second.runId);
+    assert.equal(deliveries[0].delivery.text, secondReply);
+    assert.equal(deliveries[1].delivery.text, firstReply);
+    const notes = records.filter((r: { kind: string }) => r.kind === 'progress');
+    assert.equal(notes.length, changed === 'thread' ? 0 : 1);
+    if (changed !== 'thread') assert.equal(notes[0].results[0].content, inspection.marker);
   }
   const [resumed, afterDetails] = nextSupervisor.modelTurns;
   const visibleGoalIds = (messages: BaseMessage[]) =>
@@ -554,7 +559,9 @@ async function verifyContinuedPlan(changed?: 'workdir' | 'authorization' | 'thre
   }
   assertInspectionHistory(outsideEvidence(second.messages), inspection, false);
   for (const messages of [...entry.modelTurns, ...firstSupervisor.modelTurns, ...nextSupervisor.modelTurns]) {
-    assertInspectionHistory(messages, inspection, false);
+    // Only the explicit lookup may include a previous note, never a live Worker tool pair.
+    assertInspectionHistory(messages.filter(m => !ToolMessage.isInstance(m) || m.tool_call_id !== 'query-history'),
+      inspection, false);
   }
   // The Worker sees Entry's clarification independently of the task briefing.
   const briefing = executor.inputs[0].find(isDelegationBriefingMessage);
@@ -809,10 +816,7 @@ test('Root checkpoint writes retain the public delivery and exclude private Work
   assertInspectionHistory(worker.inputs[1], inspection, true);
   assert.equal(inspection.count(), 1);
   assert.deepEqual(readCapabilityExecutions(output.messages).map(({ result }) => result.delivery?.text), [delivery]);
-  const [receipt] = readDelegationDeliveries(output.messages);
-  assert.deepEqual(publishedEvidence(output.messages), [{
-    id: receipt.id, body: { kind: 'delivery', scope: receipt.scope, status: 'returned', delivery: receipt },
-  }]);
+  assert.deepEqual(publishedEvidence(output.messages), []);
   assert.equal(config.models.act.lookupBindings[0], false);
   assert.equal(config.models.act.lookupBindings.at(-1), true);
 
@@ -877,8 +881,12 @@ test('Capability interrupt resumes the original Worker namespace after a directo
   assert.deepEqual(executor.inputs.map(messages => messages.find(isDelegationBriefingMessage)?.text), [workerBriefing, workerBriefing]);
   assert.equal(output.runPendingDelegation, null);
   assert.equal(output.runId, paused.values.runId);
-  // The call and its result straddle two work directories. Neither owns both.
-  assert.ok(!output.messages.some(message => getAgentMessageLane(message) === EVIDENCE_LANE));
+  const notes = publishedEvidence(output.messages);
+  assert.equal(notes.length, 1);
+  const [blocked] = notes[0].body.results;
+  assert.equal(blocked.status, 'error');
+  assert.equal(blocked.tool_call_id, receipt.tool_call_id);
+  assert.equal(JSON.parse(blocked.content).source, 'policy_block');
   assert.deepEqual(readCapabilityExecutions(output.messages).map(pair => [pair.call, pair.execution.briefing]), [[rawCall, briefing]]);
   assert.equal(readDelegationDeliveries(output.messages).length, 1);
   assert.equal(supervisor.inputs[1].filter((message) => ToolMessage.isInstance(message)
@@ -1564,12 +1572,13 @@ test('a delivered Once stays pending across a completed side request and Root co
   }
   assertVisibleGoal(resumedInput, goal);
   assert.deepEqual(visibleItems(resumedInput), [pending]);
-  assert.ok(!readCapabilityExecutions(resumed.messages).some(record => record.execution.workItemId === pending.id));
+  assert.equal(readCapabilityExecutions(resumed.messages).filter(record => record.execution.workItemId === pending.id).length, 1);
+  assert.ok(!readCapabilityExecutions(resumedInput).some(record => record.execution.workItemId === pending.id));
   assert.deepEqual(resumed.runSupervisorState.plan, [{ ...pending, status: 'completed' }]);
   assert.equal(resumed.messages.at(-1)?.text, revision);
 });
 
-test('a reused dispatch ID after Root compaction cannot relabel an earlier Worker receipt as current', async () => {
+test('Root compaction keeps the earlier dispatch ID reserved and its Worker receipt historical', async () => {
   const inspection = privateInspection();
   const others = [2, 3, 4, 5, 6];
   const act = new ScriptedModel([
@@ -1598,7 +1607,8 @@ test('a reused dispatch ID after Root compaction cannot relabel an earlier Worke
   assert.equal(observe.inputs.length, 1);
   const first = readCapabilityExecutions(act.modelTurns[2])[0];
   const last = readCapabilityExecutions(output.messages).at(-1)!;
-  assert.equal(first.call.id, last.call.id);
+  assert.notEqual(first.call.id, last.call.id);
+  assert.equal(readCapabilityExecutions(output.messages)[0].call.id, first.call.id);
   const records = queryRecords(act, 'lookup');
   assert.equal(records.length, 1);
   assert.equal(records[0].period, 'previous');

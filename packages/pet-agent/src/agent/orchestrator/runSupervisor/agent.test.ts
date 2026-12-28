@@ -78,8 +78,9 @@ function collectJsonSchemaReferences(value: unknown): string[] {
   });
 }
 
-function assertSupervisorTools(bindings: readonly string[][]) {
-  const tools = ['capability_details', 'delegate_capability', 'list_work', 'update_plan'];
+function assertSupervisorTools(bindings: readonly string[][], withHistory = false) {
+  const tools = ['capability_details', 'delegate_capability', 'list_work',
+    ...(withHistory ? ['query_agent_messages'] : []), 'update_plan'];
   assert.ok(bindings.length > 0);
   for (const names of bindings) assert.deepEqual([...names].sort(), tools);
 }
@@ -1594,7 +1595,7 @@ test('boundary Supervisor can complete an item and select the next by ID', async
     name: 'update_plan', args: { complete: ['fixture-1'] }
   });
   assert.equal(model.invocations.length, 1);
-  assertSupervisorTools(model.boundToolNameHistory);
+  assertSupervisorTools(model.boundToolNameHistory, true);
 });
 
 test('oversized discovery returns a tool error and the Supervisor continues from the manifest', async (t) => {

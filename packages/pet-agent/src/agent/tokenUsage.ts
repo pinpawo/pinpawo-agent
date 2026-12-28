@@ -1,3 +1,5 @@
+import { BaseMessage } from '@langchain/core/messages';
+import { isSummarizedMessage } from './messages/metadata';
 import {
   isTokenUsageSnapshot,
   parseTokenUsageSnapshot,
@@ -137,7 +139,10 @@ export function readMessageTokenUsage(message: unknown): ProviderTokenUsage | nu
 export function readLatestProviderInputTokens(messages: Iterable<unknown>): number | null {
   const items = Array.isArray(messages) ? messages : [...messages];
   for (let index = items.length - 1; index >= 0; index -= 1) {
-    const candidates = usageCandidates(items[index]);
+    const message = items[index];
+    // Archived requests still count toward totals, but their prompt size is stale.
+    if (BaseMessage.isInstance(message) && isSummarizedMessage(message)) continue;
+    const candidates = usageCandidates(message);
     const input = candidates.find(raw => knownCount(raw, INPUT_KEYS));
     if (input) return normalizeProviderUsage(input)?.inputTokens ?? null;
     // A newer usage report without input makes the latest context unknown;

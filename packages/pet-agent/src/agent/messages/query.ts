@@ -11,6 +11,7 @@ import {
   getAgentMessageMetadata,
   getAgentMessageRunId,
   isCapabilityMessageLane,
+  isSummarizedMessage,
   isSyntheticAgentMessage,
   type CapabilityMessageLane,
   type DelegationMessageScope,
@@ -217,6 +218,12 @@ export function queryAgentMessages(
     workerLanes: [],
     supervisorRunIds: [],
   });
+}
+
+// Raw history remains available to Session, receipt readers and call ID reservation.
+// Only the model context and its retention decisions skip summarized originals.
+export function modelContextMessages(messages: readonly BaseMessage[]) {
+  return messages.filter(message => !isSummarizedMessage(message));
 }
 
 export function mainConversationMessages(messages: readonly BaseMessage[]) {

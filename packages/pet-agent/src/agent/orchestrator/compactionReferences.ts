@@ -1,14 +1,10 @@
 import type { BaseMessage } from '@langchain/core/messages';
-import type { RunnableConfig } from '@langchain/core/runnables';
 import { z } from 'zod';
 import { deliveryIndex, visibleReferences, type DeliveryReference } from '../messages/evidence';
 import { MAX_PREVIEW_CHARS, TOTAL_PREVIEW_CHARS, preview } from '../messages/evidence/preview';
-import { getAgentMessageMetadata } from '../messages';
 import type { WorkItem } from '../workQueue/queue';
-import { readCapabilityExecutionPairs } from './executionMessages';
+import { readCapabilityExecutionPairs, readCapabilityExecutions } from './executionMessages';
 import { isContextCompactionMessage } from './messageViews/retention';
-import { createCapabilityCatalog } from './runSupervisor/capabilityCatalog';
-import { getInvokeOptions, workerOwner } from './runtime/config';
 
 const envelope = z.object({
   summary: z.string().trim().min(1), references: z.array(z.unknown()).default([]),
@@ -37,11 +33,9 @@ export const referenceInstructions = [
  * an opaque ID or generate a file address. Only retiring main receipts and
  * previously selected links participate, never the entire evidence archive. */
 export function compactionReferences(
-  messages: readonly BaseMessage[], retiring: readonly BaseMessage[], work: readonly WorkItem[], config?: RunnableConfig,
+  messages: readonly BaseMessage[], retiring: readonly BaseMessage[], work: readonly WorkItem[],
 ) {
-  const { registry, allowedCapabilityNames } = getInvokeOptions(config);
-  const index = registry ? deliveryIndex(messages, workerOwner(config),
-    createCapabilityCatalog({ registry, allowedCapabilityNames }).capabilityNames) : new Map<string, BaseMessage>();
+  const index = deliveryIndex(readCapabilityExecutions(messages));
   const sources = new Map<string, Source>();
   let deliveries = 0, files = 0;
   function label(source: Source) {
@@ -52,8 +46,8 @@ export function compactionReferences(
 
   const previous = retiring.filter(isContextCompactionMessage).flatMap(summary =>
     visibleReferences(summary, index).map(({ message_id, uri, purpose, work_item_id }) => {
-      const meta = getAgentMessageMetadata(index.get(message_id)!);
-      return { source: label({ message_id, ...(uri && { uri }) }), capability: meta.capability, task: meta.task,
+      const { execution } = index.get(message_id)!;
+      return { source: label({ message_id, ...(uri && { uri }) }), capability: execution.capability, task: execution.task,
         purpose, previous_work_item_id: work_item_id };
     }));
   const replacements = new Map<BaseMessage, string>();
@@ -63,9 +57,6 @@ export function compactionReferences(
     if (record.kind !== 'executed' || !record.result.delivery || record.result.status !== 'returned') continue;
     const { delivery, deliverables } = record.result;
     const message_id = delivery.id;
-    const published = index.get(message_id);
-    // If no readable copy exists, the original main result is the only source.
-    if (!published || getAgentMessageMetadata(published).workItemId !== record.execution.workItemId) continue;
     replacements.set(resultMessage, JSON.stringify({
       source: label({ message_id }), status: record.result.status,
       capability: record.execution.capability, original_work_item_id: record.execution.workItemId,

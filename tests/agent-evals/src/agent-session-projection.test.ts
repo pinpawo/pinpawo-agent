@@ -214,7 +214,8 @@ for (const decision of ['approve', 'reject'] as const) {
     assert.deepEqual(branches.find(c => c.args.item === east.id), issued);
     const reviewed = branches.find(c => c.args.item === north.id);
     assert.ok(reviewed);
-    assert.equal(reviewed.status, decision === 'approve' ? 'completed' : 'failed');
+    // The reviewed tool can be refused while its Worker still returns a report.
+    assert.equal(reviewed.status, 'completed');
     const reopened = done.events.flatMap(e => e.type === 'message.tool_calls' ? e.toolCalls : []);
     assert.deepEqual(reopened.map(c => c.id), [reviewed.id]);
     assert.notEqual(reviewed.id, issued.id);

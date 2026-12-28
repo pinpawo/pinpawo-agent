@@ -112,7 +112,7 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   }
   assert.equal(requests.length, turns.length);
   assert.equal(supervisorRequests.length, 6);
-  // The reader is bound only once the first Worker has published visible evidence.
+  // The first native delivery enables lookup even without a Worker note.
   const lookupBindings = supervisorRequests.map(request =>
     request.tools!.some(tool => tool.function.name === 'query_agent_messages'));
   assert.deepEqual(lookupBindings, [false, false, true, true, true, true]);

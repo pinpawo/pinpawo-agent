@@ -32,7 +32,10 @@ and the [state and handoff design](../../design/agent-runtime/run-scoped-supervi
 ### History selected for each role
 
 [Agent Messages](../../../packages/pet-agent/src/agent/messages/index.ts) selects
-records by lane and scope in canonical order. [Message views](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)
+records by lane and scope in canonical order. For model input,
+[`modelContextMessages`](../../../packages/pet-agent/src/agent/messages/query.ts)
+first skips originals marked `compaction: "summarized"`.
+[Message views](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)
 apply each role's replay rules to that selection.
 Each view emits one `agent_message_selection` event per invocation, including
 invocations with more than one model turn.
@@ -49,7 +52,8 @@ report the Root history after role filtering, execution rendering and tool
 protocol ordering. `selectedMessageIds` lists visible IDs in order. Each
 `excluded` entry gives an ID and a reason. For a dispatch rendered as data,
 `projected` links the excluded call to its visible result ID. The two ID
-counts, selected and excluded, add up to `canonicalMessageCount`.
+counts, selected and excluded, add up to `canonicalMessageCount` for the
+history passed to the selector.
 The event omits message bodies, temporary context, live tool-loop messages
 and the Worker's private checkpoint. The executor still receives the complete
 selected main history, including the pending dispatch used for ID reservations.
@@ -139,28 +143,26 @@ Each request includes the latest [visible items](../../../packages/pet-agent/src
 with stable IDs. Queue tools return the items without an extra goal. Supervisor
 can select any pending ID. The original tool arguments stay intact.
 
-The [Agent Messages evidence module](../../../packages/pet-agent/src/agent/messages/evidence/index.ts)
-publishes separate synthetic messages to the private Root `evidence` lane alongside
-the native delegation receipt. Ordinary model views exclude this lane. The SDK
-result also excludes the Supervisor working lane because query arguments can
-repeat private text. Native dispatches and their receipts remain on the main line.
-
-- Each [progress note](../../../packages/pet-agent/src/agent/messages/evidence/workerProgress.ts)
-  keeps the Worker's text, calls in that turn and complete batch of text results,
-  including errors. A note may describe a plan. Calls without a note, provider
-  reasoning, tool artifacts and attachment bodies are excluded.
-- A [delivery](../../../packages/pet-agent/src/agent/messages/evidence/records.ts)
-  keeps the original delivery ID, task, text and deliverable references, even
-  when the Worker made no notes. A missing delivery publishes neither kind.
-  After an approval resume, every row of the delegation must match the original
-  owner to publish a delivery copy. Notes are checked batch by batch.
-
 Supervisor can use [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)
-when visible history exists. The [query](../../../packages/pet-agent/src/agent/messages/evidence/query.ts)
-checks thread, work directory, authorization generation and allowed capabilities.
-Deliveries remain discoverable after the item leaves the queue. Progress requires
-the same item, capability and objective on the live queue, excluding removed items.
-Queries never replay calls, republish files or change acceptance.
+when visible history exists. The [reader](../../../packages/pet-agent/src/agent/messages/evidence/query.ts)
+groups records by delegation and identifies the original work item.
+
+- **Delivery** comes from the [paired main receipt](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts).
+  Its `delivery.id` serves as the query's `message_id`. The original task, text
+  and deliverable references remain available after the item leaves the queue
+  or the capability leaves the catalog. A delivery can have no notes.
+- **Progress** comes from the private Root `evidence` lane. When the Worker
+  returns a delivery, Root publishes each [note](../../../packages/pet-agent/src/agent/messages/evidence/workerProgress.ts)
+  with that turn's calls and complete batch of text results, including errors.
+  A note may describe a plan. Calls without a note, provider reasoning, tool
+  artifacts and attachment bodies are excluded. Progress queries require the
+  same thread, a capability in the current catalog and a matching item,
+  capability and objective on the live queue. Removed items are excluded.
+
+Changes to the working directory or authorization generation do not filter
+either source. Queries never replay calls, republish files or change acceptance.
+Ordinary model views exclude the `evidence` lane. The SDK result also excludes
+Supervisor working messages because query arguments can repeat private text.
 
 Filters combine `kind` (`delivery` or `progress`), `capability`, `work_item_id`,
 `run_id`, `delegation_id` and `message_id`. The newest delegation comes first,
@@ -203,7 +205,10 @@ uses the same order for budget checks and the initial model input. After the
 rendered main history and goals come any eligible private messages from the same work
 item's checkpoint, then the current briefing once. New tool exchanges follow
 the briefing. Private messages stay in the child.
-The [Worker view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)
+The [Worker task](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts)
+uses the work item, capability, thread, working directory and authorization
+generation to select a child namespace. Approval resumes continue the original
+task. The [Worker view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)
 uses `workerHistory(lane)` only inside the isolated work-item checkpoint and
 `delegation(scope)` for new messages. Replies, tool exchanges and attachments
 retain their original lane, run and delegation. On fresh delegation,
@@ -250,8 +255,12 @@ public conversation, Toolkit history and the Worker's private evidence.
 
 ## 9. Compaction
 
+Root keeps original main messages in order, including native delegation pairs.
+It marks messages covered by the summary. Later model requests and compaction
+skip those originals. Session projection and delivery queries can still read them.
+
 Root evaluates the watermark before Entry and after delegation. The
-[retention rules](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts) keep
+[model view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts) keeps
 recent main messages, the latest dispatch pair for this run and the pairs
 that may supply reply attachments. Older receipts can enter the summary even
 while the original work remains pending. When a current run ID is supplied,
@@ -264,9 +273,9 @@ Automatic and [manual](../../../services/host/src/agent/agentGraphService.ts) co
 give the model the current visible checklist, the previous summary and the
 retiring main messages. The model writes a cumulative text summary and can
 [select references](../../../packages/pet-agent/src/agent/orchestrator/compactionReferences.ts)
-from the prior selection and newly retired deliveries with readable copies.
+from the prior selection and deliveries entering the summary.
 Each such delivery contributes at most 1,024 UTF-16 code units of preview,
-with a shared budget of 16,384. The original remains in the evidence lane.
+with a shared budget of 16,384.
 Worker progress and private tool history stay out of the summary request.
 
 The model selects temporary labels for deliveries and files. The prompt encourages
@@ -276,7 +285,8 @@ in summary metadata without fixed limits on count, total size or purpose length.
 Each summary replaces the prior selection. The shared model, Toolkit and SDK views omit reference metadata,
 including after checkpoint reload. Supervisor receives a
 [separate read-only block](../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent.ts)
-after a fresh permission check. A related item can differ from the source item.
+after the runtime checks delivery IDs and file URIs against the main receipts.
+A related item can differ from the source item.
 A link neither republishes a file nor changes checklist status. A summary can
 still omit details, and retained evidence continues to occupy checkpoint space.
 

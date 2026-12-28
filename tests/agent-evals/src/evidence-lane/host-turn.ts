@@ -7,7 +7,7 @@ import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/o
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { getAgentMessageLane, isSyntheticAgentMessage, queryAgentMessages } from '../../../../packages/pet-agent/src/agent/messages';
-import type { EvidenceRecord, ProgressRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
+import { readEvidenceRecord, type ProgressRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import type { AgentChannelSetup } from '../../../../services/host/src/agent/agentChannel';
 import { HostGraphService } from '../../../../services/host/src/agent/agentGraphService';
@@ -115,7 +115,6 @@ const setup: AgentChannelSetup = {
 
 function inspect(messages: BaseMessage[], expected: string[], continued = false) {
   const executions = readCapabilityExecutions(messages);
-  const allDeliveries = executions.flatMap(r => r.result.delivery ? [r.result.delivery] : []);
   if (continued) {
     const last = executions.pop()!;
     const previous = executions.find(e => e.execution.capability === 'east')!;
@@ -128,14 +127,11 @@ function inspect(messages: BaseMessage[], expected: string[], continued = false)
   const evidence = messages.filter(m => getAgentMessageLane(m) === 'evidence');
   assert.equal(new Set(evidence.map(m => m.id)).size, evidence.length);
   assert.ok(evidence.every(isSyntheticAgentMessage));
-  const records: EvidenceRecord[] = evidence.map(m => JSON.parse(m.text));
-  const archived = records.filter(r => r.kind === 'delivery');
-  assert.deepEqual(archived.map(r => r.delivery), allDeliveries);
-  noCodes(archived);
   noCodes(messages.filter(m => getAgentMessageLane(m) !== 'evidence'));
   noCodes(queryAgentMessages(messages).main().select().messages);
   noCodes(readTuiCheckpointMessages(messages));
-  const progress = records.filter(r => r.kind === 'progress');
+  const progress = evidence.map(readEvidenceRecord);
+  assert.ok(progress.every(r => r.kind === 'progress'));
   const manifestPublished = progress.flatMap(r => JSON.stringify(r).match(manifestCode) ?? []);
   const published = progress.flatMap(r => JSON.stringify(r).match(privateCode) ?? []);
   assert.equal(manifestPublished.length, Number(expected.includes('east')));

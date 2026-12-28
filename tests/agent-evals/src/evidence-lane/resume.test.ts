@@ -2,14 +2,17 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import test from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
+import { tool, type ToolRuntime } from '@langchain/core/tools';
+import { z } from 'zod';
 import { getAgentMessageLane } from '../../../../packages/pet-agent/src/agent/messages';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import type { EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/orchestrator/registry';
+import type { SubagentRuntimeContext } from '../../../../packages/pet-agent/src/types/subagent';
 import type { AgentChannelSetup } from '../../../../services/host/src/agent/agentChannel';
 import { HostGraphService } from '../../../../services/host/src/agent/agentGraphService';
 import { FileSaver } from '../../../../services/host/src/fileSaver';
@@ -23,8 +26,11 @@ const issue = (desk: string) => new AIMessage({
   content: 'Issuing a permit.', tool_calls: call('issue_' + desk).tool_calls,
 });
 const codes = (texts: string[]) => texts.flatMap(text => text.match(/WH-[A-F0-9]{8}/g) ?? []).sort();
-const receipts = (records: EvidenceRecord[]) => codes(records.flatMap(record =>
-  record.kind === 'progress' ? record.results.map(result => result.content) : []));
+// A fresh read between the two approvals can run in B even when both writes are blocked.
+const location = tool((_, runtime: ToolRuntime<unknown, SubagentRuntimeContext>) =>
+  'Read in ' + basename(runtime.context.workdir!), {
+  name: 'lookup_east', description: 'Read the current location.', schema: z.object({}),
+});
 
 for (const [path, change, parallel, expectedOutcomes] of [
   ['AAA', 'workdir', false, ['issued', 'issued']],
@@ -38,7 +44,11 @@ for (const [path, change, parallel, expectedOutcomes] of [
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const threadId = randomUUID();
     const ledger: Effect[] = [];
-    const registry = parallelFixture(threadId, ledger, { desks: ['north', 'east'], review: ['east'], delayMs: 1 });
+    const fixture = parallelFixture(threadId, ledger, { desks: ['north', 'east'], review: ['east'], delayMs: 1 });
+    const registry = compileAgentRegistry({
+      capabilities: fixture.capabilities.map(c => c.capability),
+      toolkits: fixture.toolkits.map(k => k.name === 'east' ? { ...k, tools: [...k.tools, { tool: location }] } : k),
+    });
     const revised = compileAgentRegistry({
       capabilities: registry.capabilities.map(c => c.capability),
       toolkits: registry.toolkits.map(k => ({ ...k, tools: k.tools.map(d =>
@@ -46,21 +56,23 @@ for (const [path, change, parallel, expectedOutcomes] of [
     });
     assert.notEqual(registry.authorizationGeneration, revised.authorizationGeneration);
 
-    // North keeps the lookup available even when East cannot publish anything.
     const add = ['north', 'east'].map(capability => ({ capability, objective: 'Issue ' + capability }));
     const act = new Script([
       call('update_plan', { add }),
       ...(parallel ? [(ids: Record<string, string>) => new AIMessage({
         content: '', tool_calls: add.flatMap(item => dispatch(item.capability)(ids).tool_calls!),
       })] : [dispatch('north'), dispatch('east')]),
-      new AIMessage('Issued.'), call(query, { detail: 'full' }), new AIMessage('Checked.'),
+      new AIMessage('Reported.'), call(query, { detail: 'full' }), dispatch('east'), new AIMessage('Checked.'),
     ]);
     const answer = new Script([call('plan_request', { goal }), call('continue')]);
     const north = new Script([issue('north'), new AIMessage('North issued.')]);
     // Each answer applies to the directory where its own question was issued.
     const issued = expectedOutcomes.filter(outcome => outcome === 'issued');
     const eastReport = issued.length === 2 ? 'East issued.' : 'East approvals expired.';
-    const east = new Script([issue('east'), issue('east'), new AIMessage(eastReport)]);
+    const east = new Script([
+      issue('east'), new AIMessage({ content: 'Checking location.', tool_calls: call(location.name).tool_calls }),
+      issue('east'), new AIMessage(eastReport), new AIMessage('No further writes.'),
+    ]);
     class Worker extends BaseChatModel {
       _llmType() { return 'reviewed-issuer'; }
       bindTools(tools: { name?: string }[]) {
@@ -69,12 +81,12 @@ for (const [path, change, parallel, expectedOutcomes] of [
       async _generate(): Promise<never> { throw new Error('Expected bound tools'); }
     }
 
-    async function turn(owner: string, message?: string) {
+    async function turn(environment: string, message?: string) {
       const host = new HostGraphService();
       const setup: AgentChannelSetup = {
-        registry: change === 'authorization' && owner === 'B' ? revised : registry,
+        registry: change === 'authorization' && environment === 'B' ? revised : registry,
         graphConfig: { models: { act, answer, subagent: new Worker({}) }, checkpoint: new FileSaver(join(dir, 'state.json')) },
-        input: { threadId, messages: [], context: { workdir: join(dir, change === 'workdir' ? owner : 'A') },
+        input: { threadId, messages: [], context: { workdir: join(dir, change === 'workdir' ? environment : 'A') },
           globalReviewPolicy: { mode: 'require_authorization' } },
         interfaceContext: { kind: 'tui', threadId, capabilities: { humanReview: true, sessionAuthorization: false } },
       };
@@ -96,30 +108,43 @@ for (const [path, change, parallel, expectedOutcomes] of [
     const { messages } = await turn(path[2]);
     const deliveries = readCapabilityExecutions(messages);
     assert.deepEqual(deliveries.map(r => r.result.delivery?.text).sort(), [eastReport, 'North issued.']);
-    const eastId = deliveries.find(r => r.execution.capability === 'east')!.execution.delegationId;
+    const original = deliveries.find(r => r.execution.capability === 'east')!.execution;
+    const eastId = original.delegationId;
     assert.deepEqual(ledger.map(e => e.desk), ['north', ...issued.map(() => 'east')]);
     assert.deepEqual(ledger.slice(1).map(e => e.delegationId), issued.map(() => eastId));
-    const privateResults = east.inputs.at(-1)!.filter(ToolMessage.isInstance);
+    const privateResults = east.inputs.at(-1)!.filter(ToolMessage.isInstance)
+      .filter(m => getAgentMessageLane(m) === 'capability:east');
     const outcomes = privateResults.filter(m => m.name === 'issue_east').map(m =>
       m.status === 'error' ? JSON.parse(m.text).source : 'issued');
     assert.deepEqual(outcomes, expectedOutcomes);
     assert.deepEqual(codes(privateResults.map(m => m.text)), ledger.slice(1).map(e => e.code).sort());
 
-    await turn('A', 'Continue.');
-    const response = act.inputs.at(-1)!.find(m => ToolMessage.isInstance(m) && m.name === query);
+    const read = 'Read in ' + (change === 'workdir' ? path[1] : 'A');
+    assert.equal(privateResults.find(m => m.name === location.name)?.text, read);
+
+    const continued = await turn('A', 'Continue.');
+    const followUp = readCapabilityExecutions(continued.messages).at(-1)!.execution;
+    assert.equal(followUp.workItemId, original.workItemId);
+    assert.notEqual(followUp.delegationId, eastId);
+    assert.equal(east.inputs.at(-1)!.find(m => ToolMessage.isInstance(m) && m.name === location.name)?.text, read);
+    const response = act.inputs.at(-2)!.find(m => ToolMessage.isInstance(m) && m.name === query);
     assert.ok(response && ToolMessage.isInstance(response) && response.status !== 'error');
     const published: EvidenceRecord[] = messages.filter(m => getAgentMessageLane(m) === 'evidence').map(m => JSON.parse(m.text));
-    const queried: (EvidenceRecord & { period: string })[] = JSON.parse(response.text).records;
+    assert.ok(published.every(r => r.kind === 'progress'));
+    const queried: (EvidenceRecord & { period: string; message_id: string })[] = JSON.parse(response.text).records;
     assert.ok(queried.every(record => record.period === 'previous'));
-    const expected = (path === 'AAA' ? ledger : ledger.slice(0, 1)).map(e => e.code).sort();
-    assert.deepEqual({ published: receipts(published), queried: receipts(queried) },
-      { published: expected, queried: expected });
-    // Even if the final approval returned to A, mixed ownership must not
-    // authorize an archived copy of East's public delivery.
+    const reports = queried.filter(r => r.kind === 'delivery');
+    assert.equal(reports.length, deliveries.length);
+    for (const { result } of deliveries) {
+      assert.deepEqual(reports.find(r => r.message_id === result.delivery!.id)?.delivery, result.delivery);
+    }
     for (const records of [published, queried]) {
-      assert.deepEqual(records.flatMap(record => record.kind === 'delivery' ? [record.delivery.text] : []).sort(),
-        path === 'AAA' ? ['East issued.', 'North issued.'] : ['North issued.']);
-      assert.equal(records.filter(record => record.kind === 'progress').length, expected.length);
+      const notes = records.filter(r => r.kind === 'progress');
+      assert.equal(notes.length, 4);
+      const receipts = notes.filter(r => r.scope.delegationId === eastId).flatMap(r => r.results);
+      assert.deepEqual(receipts.map(r => [r.name, r.tool_call_id, r.status, r.content]),
+        privateResults.map(m => [m.name, m.tool_call_id, m.status, m.text]));
+      assert.deepEqual(codes(notes.flatMap(r => r.results.map(t => t.content))), ledger.map(e => e.code).sort());
     }
   });
 }

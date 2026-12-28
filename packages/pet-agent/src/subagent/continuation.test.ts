@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage, HumanMessage, RemoveMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, RemoveMessage, ToolMessage } from '@langchain/core/messages';
 import { FakeToolCallingModel } from 'langchain';
-import { getAgentMessageDelegationScope, getAgentMessageMetadata, setAgentMessageDelegationScope } from '../agent/messages';
+import { getAgentMessageDelegationScope, setAgentMessageDelegationScope } from '../agent/messages';
+import { collectWorkerEvidence } from '../agent/messages/evidence';
 import { selectWorkerMessages } from '../agent/orchestrator/messageViews';
 import { createDelegationContinuation } from './continuation';
 
-test('Worker ownership follows native replacements, removals and new Root input with a reused ID', () => {
+test('Worker delegation follows native replacements, removals and new Root input with a reused ID', () => {
   const scope = { lane: 'capability:general' as const, runId: 'run', delegationId: 'current' };
   const prior = { ...scope, delegationId: 'previous' };
   const root = new HumanMessage({ id: 'shared', content: 'New request' });
@@ -33,19 +34,23 @@ test('Worker ownership follows native replacements, removals and new Root input 
   assert.equal(getAgentMessageDelegationScope(output), null);
 });
 
-test('returning to the original owner cannot reclaim a message replaced during a foreign resume', () => {
+test('a resumed Worker publishes a replaced receipt only with its original delegation', () => {
   const scope = { lane: 'capability:general' as const, runId: 'run', delegationId: 'current' };
   const briefing = new HumanMessage({ id: 'briefing', content: 'Check both permits.' });
-  const reducer = (evidenceOwner?: string) => createDelegationContinuation({
+  const reducer = (delegationId: string) => createDelegationContinuation({
     model: new FakeToolCallingModel({ toolCalls: [] }), tools: [], promptSections: [], messages: [briefing],
-    continuation: { scope, evidenceOwner, modelHistory: [], briefing, readDeliverableUris: () => [] },
+    continuation: { scope: { ...scope, delegationId }, modelHistory: [], briefing, readDeliverableUris: () => [] },
   }, new Set([briefing.id!]), () => true)!.stateSchema.fields.messages.reducer;
-  const local = reducer('A');
-  const foreign = reducer();
-  const note = (id: string, content: string) => new AIMessage({ id, content });
-  const original = local([], [note('one', 'First'), note('two', 'Second')]);
-  const changed = foreign(original, [note('two', 'Changed')]);
-  const resumed: BaseMessage[] = local(changed, [note('two', 'Changed again'), note('three', 'Third')]);
-  assert.deepEqual(resumed.map(m => getAgentMessageMetadata(m).owner), ['A', null, 'A']);
-  assert.deepEqual(getAgentMessageDelegationScope(resumed[1]), scope);
+  const note = (id: string) => new AIMessage({
+    id, content: 'Checking ' + id, tool_calls: [{ id: 'reused', name: 'inspect', args: {} }],
+  });
+  const receipt = (id: string, content: string) =>
+    new ToolMessage({ id, name: 'inspect', tool_call_id: 'reused', content });
+  const original = reducer('previous')([], [note('first'), receipt('one', 'First')]);
+  const pending = reducer('current')(original, [note('second')]);
+  const resumed = reducer('current')(pending, [receipt('one', 'Corrected'), receipt('two', 'Second')]);
+  const results = (delegationId: string) => collectWorkerEvidence(resumed, { ...scope, delegationId })
+    .map(record => record.results[0].content);
+  assert.deepEqual(results('previous'), ['Corrected']);
+  assert.deepEqual(results('current'), ['Second']);
 });

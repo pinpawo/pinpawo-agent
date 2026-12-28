@@ -192,13 +192,15 @@ for (const decision of ['approve', 'reject'] as const) test(`Once: delegates the
     assert.ok(HumanMessage.isInstance(m));
     return JSON.parse(m.text);
   });
-  assert.deepEqual(evidence.map(row => row.kind), ['progress', 'delivery']);
+  assert.deepEqual(evidence.map(row => row.kind), ['progress']);
+  const [progress] = evidence;
+  assert.deepEqual(progress.scope, result.result.delivery?.scope);
   if (approve) {
-    const [progress, delivery] = evidence;
-    assert.deepEqual(progress.scope, result.result.delivery?.scope);
     assert.equal(progress.results[0].content, privateEvidence);
-    assert.deepEqual(delivery, { kind: 'delivery', scope: result.result.delivery?.scope,
-      status: 'returned', delivery: result.result.delivery, deliverables });
+    assert.deepEqual(result.result.deliverables, deliverables);
+  } else {
+    assert.equal(progress.results[0].status, 'error');
+    assert.equal(JSON.parse(progress.results[0].content).source, 'human_reject');
   }
   for (const messages of [output.messages.filter(m => getAgentMessageLane(m) !== EVIDENCE_LANE), ...supervisor.seen]) {
     assert.equal(messages.some(message => message.text.includes(privateEvidence)

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
+import { setAgentMessageMetadata } from './messages';
 import {
   streamOrchestratorGraph,
   type OrchestratorGraph,
@@ -155,6 +156,15 @@ test('readLatestProviderInputTokens reads the latest provider prompt footprint',
 
   assert.equal(readLatestProviderInputTokens(messages), 30);
   assert.equal(readLatestProviderInputTokens([new AIMessage('no usage')]), null);
+});
+
+test('summarized requests contribute to session totals without inflating the current prompt', () => {
+  const archived = setAgentMessageMetadata(new AIMessage({
+    content: 'Old reply', usage_metadata: { input_tokens: 89_000, output_tokens: 8, total_tokens: 89_008 },
+  }), { compaction: 'summarized' });
+  const messages = [archived, new AIMessage('No new measurement')];
+  assert.equal(readLatestProviderInputTokens(messages), null);
+  assert.equal(readMessagesTokenUsage(messages)?.inputTokens, 89_000);
 });
 
 test('readLatestProviderInputTokens accepts provider usage stored in response metadata', () => {

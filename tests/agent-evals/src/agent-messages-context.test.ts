@@ -5,6 +5,7 @@ import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langcha
 import { MemorySaver } from '@langchain/langgraph';
 import { getAgentMessageLane, getAgentMessageRunId } from '../../../packages/pet-agent/src/agent/messages';
 import { isDelegationBriefingMessage } from '../../../packages/pet-agent/src/agent/orchestrator/delegation';
+import { readDelegationDeliveries } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { visibleItems } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
@@ -65,7 +66,9 @@ test('a Worker note reaches the Supervisor through a lookup, never through anoth
   const [{ code }] = ledger;
   assert.ok(code && ToolMessage.isInstance(receipt) && receipt.text.includes(code));
   assert.ok(!rootIds.has(action.id) && !rootIds.has(receipt.id));
-  const progress = history.filter(lane('evidence')).find(m => JSON.parse(m.text).kind === 'progress')!;
+  const evidence = history.filter(lane('evidence'));
+  assert.equal(evidence.length, 1);
+  const [progress] = evidence;
   const read = lookedUp.find(m => ToolMessage.isInstance(m) && m.name === 'query_agent_messages');
   assert.ok(ToolMessage.isInstance(read) && ToolMessage.isInstance(savedLookup));
   const { records } = JSON.parse(read.text);
@@ -146,7 +149,7 @@ test('compacted delivery stays queryable when a delegation ends the decision tha
   });
   const config = { configurable: { thread_id: randomUUID(), registry: fixture(randomUUID(), []) } };
   const first = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Start with north.')]), config);
-  const [original] = first.messages.filter(lane('evidence'));
+  const [original] = readDelegationDeliveries(first.messages);
   const last = await graph.invoke(buildOrchestratorRunInput([
     ...compactionHistory(), new HumanMessage('Continue. Report both.'),
   ]), config);
@@ -165,7 +168,7 @@ test('compacted delivery stays queryable when a delegation ends the decision tha
     assert.equal(records[0].delivery.text, code);
   }
   assert.equal(receipt(returned).tool_call_id, receipt(lookedUp).tool_call_id);
-  const outside = [before, subagent.inputs.at(-1), returned, last.messages.filter(m => getAgentMessageLane(m) !== 'evidence')];
-  assert.ok(!JSON.stringify(outside).includes(code));
-  assert.equal(last.messages.find(m => m.id === original.id)?.text, original.text);
+  assert.ok(!JSON.stringify([before, subagent.inputs.at(-1), returned, last.messages.filter(lane('supervisor'))]).includes(code));
+  assert.ok(!last.messages.some(lane('evidence')));
+  assert.deepEqual(readDelegationDeliveries(last.messages).filter(d => d.id === original.id), [original]);
 });

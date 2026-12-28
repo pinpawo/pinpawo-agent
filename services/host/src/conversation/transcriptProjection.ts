@@ -43,7 +43,16 @@ export type TuiCheckpointTokenUsage = (TokenUsageSnapshot & { scope: 'session' }
 
 export function readTuiCheckpointMessages(messages: BaseMessage[]): TuiCheckpointMessage[] {
   const openToolCalls = new OpenSessionCalls<AgentMessageToolCall>();
+  // Main keeps original receipts after compaction. Restrict validation to the
+  // reply's own run to avoid scanning the entire session for each reply.
+  const byRun = new Map<string, BaseMessage[]>();
   return messages.flatMap<TuiCheckpointMessage>((message) => {
+    const runId = getAgentMessageRunId(message);
+    if (runId) {
+      const run = byRun.get(runId);
+      if (run) run.push(message);
+      else byRun.set(runId, [message]);
+    }
     const source = readSessionMessage(message);
     if (!source) return [];
     if (source.role === 'tool') {
@@ -58,9 +67,8 @@ export function readTuiCheckpointMessages(messages: BaseMessage[]): TuiCheckpoin
       return [];
     }
     const createdAt = readAgentMessageCreatedAt(message);
-    const runId = getAgentMessageRunId(message);
     const reply = AIMessage.isInstance(message) && !message.tool_calls?.length;
-    const resultReferences = reply ? readReplyResultReferences(messages, message) : [];
+    const resultReferences = reply && runId ? readReplyResultReferences(byRun.get(runId)!, message) : [];
     const deliverables = reply ? readReplyDeliverables(message) : [];
     return [{
       ...(message.id ? { id: message.id } : {}),

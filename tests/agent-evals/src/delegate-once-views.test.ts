@@ -92,7 +92,10 @@ test('production views keep routing and control history with the owning model', 
   assert.equal((await evaluateDelegateOnce(clean, 'clean', { code })).passed, true);
   const systems = (model: Script) => model.inputs.map(messages => messages.filter(SystemMessage.isInstance).map(m => m.content));
   assert.deepEqual(systems(script), systems(clean));
-  assert.deepEqual(script.bindings, clean.bindings);
+  // Only the imported history already has a delivery before the first local execution.
+  assert.deepEqual(script.bindings, clean.bindings.map(names =>
+    names.includes('delegate_capability') && !names.includes('query_agent_messages')
+      ? [...names, 'query_agent_messages'].sort() : names));
 });
 
 test('selection events match the history delivered to each model in a single delegation', async () => {

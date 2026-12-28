@@ -2,7 +2,7 @@ import { HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { isSubagentGuardStopMessage } from '../../../subagent/guardStop';
 import {
-  getAgentMessageMetadata, isMainConversationMessage, queryAgentMessages, setAgentMessageMetadata,
+  getAgentMessageMetadata, isMainConversationMessage, modelContextMessages, queryAgentMessages, setAgentMessageMetadata,
   withoutDeliveryReferences, type DelegationMessageScope,
 } from '../../messages';
 import type { CapabilityExecutionInput } from '../capabilityExecution/types';
@@ -15,7 +15,7 @@ export function selectCapabilityMessages(
 ) {
   const briefing = materializeDelegation(delegation, `briefing:${delegation.id}`);
   setAgentMessageMetadata(briefing, { runId: delegation.runId, delegationId: delegation.id });
-  const selection = queryAgentMessages(history).main().goals('all').select();
+  const selection = queryAgentMessages(modelContextMessages(history)).main().goals('all').select();
   if (selection.messages.some(message => !message.id?.trim())) {
     throw new Error('Capability history messages must have stable IDs before execution.');
   }

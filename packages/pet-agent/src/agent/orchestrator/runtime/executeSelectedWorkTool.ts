@@ -6,7 +6,7 @@ import { identity } from '../runSupervisor/controlContext';
 import { delegateCapabilitySchema } from '../runSupervisor/protocol';
 import { parallelReturn, type CapabilityTask } from './parallelDelegations';
 import { createCapabilityExecutor, type CapabilityExecutionOptions } from '../capabilityExecution';
-import { getInvokeOptions, getInvokeRegistry, workerOwner } from './config';
+import { getInvokeOptions, getInvokeRegistry, readThreadId, workerOwner } from './config';
 import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME } from '../executionMessages';
 import { createCapabilityCatalog } from '../runSupervisor/capabilityCatalog';
 import { CapabilityUnavailableError } from './capabilityError';
@@ -17,7 +17,7 @@ import { restoreRunError, serializeRunError } from './runTermination';
 const selectWorkerTask = task('selectWorkerTask', async (id: string, capability: string, owner: string, reviewScope: string) => {
   // Host recognizes Worker stream events by the 24-hex task namespace.
   const digest = identity('worker', id, capability, owner).split(':')[1].slice(0, 24);
-  return { name: `worker-${digest}`, owner, reviewScope };
+  return { name: `worker-${digest}`, reviewScope };
 });
 
 /** Root executes the work already selected by Supervisor. */
@@ -38,7 +38,6 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     if (!compiledCapability || !catalog.capabilityNames.includes(input.capability)) {
       throw new CapabilityUnavailableError(work.item.id);
     }
-    const currentOwner = workerOwner(runtime.config);
     // A rebuilt graph can omit the review middleware altogether, e.g. after
     // switching to full access. Never resume a paused action in that graph.
     const bindings = toolkitReviewBindings(compiledCapability.toolkits, {
@@ -47,15 +46,12 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     });
     const reviewScope = identity('review', String(!!invokeOptions.reviewCapabilities?.sessionAuthorization),
       ...bindings.map(({ toolkit, toolName }) => JSON.stringify([toolkit.name, toolName])).sort());
-    const selected = await selectWorkerTask(input.workItemId, input.capability, currentOwner, reviewScope);
+    const selected = await selectWorkerTask(input.workItemId, input.capability, workerOwner(runtime.config), reviewScope);
     if (selected.reviewScope !== reviewScope) {
       throw new Error('Tool review settings changed while the delegation was paused. Start a new run.');
     }
-    const { name, owner } = selected;
-    // The task keeps its original namespace. Recheck ownership on every resume.
-    const evidenceOwner = owner === currentOwner ? owner : undefined;
     let executionError: Error | undefined;
-    const outcome = await task(name, async () => {
+    const outcome = await task(selected.name, async () => {
       const runnableConfig = getConfig();
       try {
         const execution = await executeCapability({
@@ -64,7 +60,6 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
             task: input.task, briefing: input.briefing },
           history: state.messages,
         }, {
-          evidenceOwner,
           review: {
             authorizationGeneration: registry.authorizationGeneration,
             rejectedActionKeys: state.runRejectedActionKeys,
@@ -96,7 +91,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
         ...(execution.initialInputTokens !== undefined
           ? { capabilityInitialInputTokens: execution.initialInputTokens } : {}) },
     });
-    const evidence = evidenceOwner ? evidenceMessages(input, evidenceOwner, execution) : [];
+    const evidence = evidenceMessages(input, readThreadId(runtime.config), execution);
     const sessionToolAuthorizations = { generation: registry.authorizationGeneration, records: execution.toolAuthorizations };
     const reviewUpdate = {
       sessionToolAuthorizations,

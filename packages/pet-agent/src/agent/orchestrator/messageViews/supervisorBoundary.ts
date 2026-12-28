@@ -1,5 +1,5 @@
 import type { RunnableConfig } from '@langchain/core/runnables';
-import { getAgentMessageRunId, queryAgentMessages } from '../../messages';
+import { getAgentMessageRunId, modelContextMessages, queryAgentMessages } from '../../messages';
 import { readCapabilityExecutionPairs } from '../executionMessages';
 import type { RunSupervisorInput } from '../runSupervisor/runner';
 import { selectMessageView } from './selection';
@@ -8,7 +8,7 @@ export function selectSupervisorBoundaryMessages(input: RunSupervisorInput, conf
   // Keep current controls with their delivery. Show native pairs still in
   // history for adopted work, leaving older summaries intact.
   const { runId } = input;
-  const selection = queryAgentMessages(input.messages).main().supervisor(runId).goals({ runId }).select();
+  const selection = queryAgentMessages(modelContextMessages(input.messages)).main().supervisor(runId).goals({ runId }).select();
   const nativeRunIds = new Set([runId]);
   const items = new Set(input.state.plan.filter(item => item.status !== 'superseded').map(item => item.id));
   for (const { callMessage, record } of readCapabilityExecutionPairs(selection.messages)) {

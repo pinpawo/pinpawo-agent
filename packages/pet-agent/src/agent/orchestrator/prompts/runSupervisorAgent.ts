@@ -10,12 +10,13 @@ import { buildCapabilityRoutingManifest } from './capabilityRoutingManifest';
 import { escapeXmlAttribute, indentXmlBlock, xmlTextBlock } from '../../../prompts/xml';
 import { buildInvocationHintContext } from '../../../prompts/invocationHint';
 import { deliveryIndex, visibleReferences } from '../../messages/evidence';
+import { readCapabilityExecutions } from '../executionMessages';
 import { isContextCompactionMessage } from '../messageViews/retention';
 
 function referenceContext(input: RunSupervisorInput) {
   const summary = input.messages.find(isContextCompactionMessage);
-  if (!summary || !input.workerOwner) return [];
-  const index = deliveryIndex(input.messages, input.workerOwner, input.catalog.capabilityNames);
+  if (!summary) return [];
+  const index = deliveryIndex(readCapabilityExecutions(input.messages));
   // The item that may need a result can differ from the one that produced it.
   // Do not present its ID as a query filter for the historical source.
   const references = visibleReferences(summary, index).map(({ work_item_id, ...ref }) => ({

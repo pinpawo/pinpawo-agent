@@ -282,10 +282,11 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
       source === 'once' ? onceBriefing : '', [expected[index]]]));
 });
 
-test('manual compaction links a delivery to pending work and rechecks access on the next summary', async () => {
+test('repeated manual compaction preserves the main delivery and live result reference after a catalog change', async () => {
   const service = new HostGraphService();
   const report = { capability: 'report', objective: 'Read the report.' };
   const followup = { capability: 'report', objective: 'Check the totals.' };
+  const request = 'Start with the report.';
   const setup: AgentChannelSetup = {
     registry: compileAgentRegistry({ toolkits: [], capabilities: [{
       name: report.capability, description: 'Verify reports.', uses: [],
@@ -302,40 +303,59 @@ test('manual compaction links a delivery to pending work and rechecks access on 
         subagent: new ScriptedModel([new AIMessage('Reported total is 37.')]),
       },
     },
-    input: { threadId: 'manual-compact', messages: [new HumanMessage('Start with the report.')],
+    input: { threadId: 'manual-compact', messages: [new HumanMessage(request)],
       context: { workdir: '/workspace/manual', systemPromptSections: [{ id: 'host:pet', content: 'private-host-12' }] } },
   };
-  for await (const _event of await service.stream(setup)) { /* Commit the native delivery and checklist. */ }
+  const events: AgentRuntimeEvent[] = [];
+  await runAgentSessionTurn({
+    request: { kind: 'user_message', requestId: 'read-report', message: request },
+    setup, graphService: service, isCurrent: () => true, emitEvent: event => events.push(event),
+  });
+  const completion = events.find(event => event.type === 'message.completed');
+  assert.ok(completion);
   const before = await service.readThreadState(setup);
   const target = before.currentPlan?.items.find(item => item.status === 'pending');
   const delivery = readCapabilityExecutions(before.messages)[0]?.result.delivery;
   assert.ok(target && delivery);
+  assert.deepEqual(completion.resultReferences, [{ id: delivery.id, title: delivery.task, text: delivery.text }]);
+  // This Worker returned text without a progress batch. There is no Evidence copy to fall back to.
+  assert.equal(before.messages.some(message => getAgentMessageMetadata(message).lane === 'evidence'), false);
   const purpose = 'Report totals for verification';
+  const reference = { source: 'D1', purpose, work_item_id: target.id };
   setup.graphConfig.models.observe = new ScriptedModel([
     messages => {
       const input = messages.map(message => message.text).join('\n');
       assert.ok(input.includes(target.id) && input.includes(target.task));
       assert.ok(!input.includes('private-host-12'));
-      return new AIMessage(JSON.stringify({ summary: 'Verification pending.',
-        references: [{ source: 'D1', purpose, work_item_id: target.id }] }));
+      assert.ok(input.includes(delivery.text));
+      return new AIMessage(JSON.stringify({ summary: 'Verification pending.', references: [reference] }));
     },
     messages => {
-      assert.ok(!messages.some(message => message.text.includes(purpose)));
-      return new AIMessage('Verification pending.');
+      assert.ok(messages.some(message => message.text.includes(purpose)));
+      assert.ok(!messages.some(message => message.text.includes(delivery.text)));
+      return new AIMessage(JSON.stringify({ summary: 'Still pending.', references: [reference] }));
     },
   ]);
-  async function compact(extra: number) {
+  const compact = async (extra: number) => {
     await service.updateState(setup, { messages: Array.from({ length: extra }, (_, i) => new HumanMessage(`Later ${i}`)) });
     assert.equal(await service.compactThread(setup), true);
-    const state = await service.readThreadState(setup);
+    const state = await new HostGraphService().readThreadState(setup);
     assert.deepEqual(state.currentPlan, before.currentPlan);
+    assert.deepEqual(readCapabilityExecutions(state.messages).map(record => record.result.delivery), [delivery]);
+    const transcript = readTuiCheckpointMessages(state.messages);
+    const replies = transcript.filter(message => message.id === completion.messageId);
+    assert.deepEqual(replies.map(reply => reply.resultReferences), [completion.resultReferences]);
+    assert.deepEqual(transcript.flatMap(message => message.toolCalls ?? []).filter(call => call.id === 'read')
+      .map(call => call.status), ['completed']);
     const summary = state.messages.find(isContextCompactionMessage);
     assert.ok(summary);
-    return getAgentMessageMetadata(summary).deliveryReferences;
-  }
-  assert.deepEqual(await compact(12), [{ message_id: delivery.id, work_item_id: target.id, purpose }]);
+    assert.deepEqual(getAgentMessageMetadata(summary).deliveryReferences,
+      [{ message_id: delivery.id, work_item_id: target.id, purpose }]);
+  };
+  await compact(12);
   setup.input.allowedCapabilityNames = [];
-  assert.equal(await compact(1), undefined);
+  setup.input.context = { ...setup.input.context, workdir: '/workspace/other' };
+  await compact(1);
 });
 
 test('Host continue after reopening FileSaver restores Worker evidence without exposing it in the session', async (t) => {

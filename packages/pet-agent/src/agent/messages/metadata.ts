@@ -23,7 +23,7 @@ export function getAgentMessageMetadata(message: BaseMessage): AgentMessageMetad
     : {};
 }
 
-/** Only the permission-checked Supervisor context may expose saved references.
+/** Only the Supervisor context renders saved references.
  * A restored AIMessage also stores its original arguments in lc_kwargs. */
 export function withoutDeliveryReferences(message: BaseMessage): BaseMessage {
   if (!AIMessage.isInstance(message)) return message;
@@ -75,6 +75,10 @@ export function isEntryRoutingMessage(message: BaseMessage): boolean {
  */
 export function isSyntheticAgentMessage(message: BaseMessage): boolean {
   return getAgentMessageMetadata(message).synthetic === true;
+}
+
+export function isSummarizedMessage(message: BaseMessage): boolean {
+  return getAgentMessageMetadata(message).compaction === 'summarized';
 }
 
 export function isCapabilityMessageLane(

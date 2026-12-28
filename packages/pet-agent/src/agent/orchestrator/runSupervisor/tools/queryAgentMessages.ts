@@ -7,18 +7,16 @@ import type { RunSupervisorInput } from '../runner';
 export const QUERY_AGENT_MESSAGES = 'query_agent_messages';
 
 export function createHistoryTools(
-  input: Pick<RunSupervisorInput, 'messages' | 'runId' | 'workerOwner' | 'catalog'>, queue: Pick<WorkQueue, 'get'>,
+  input: Pick<RunSupervisorInput, 'messages' | 'runId' | 'threadId' | 'catalog'>, queue: Pick<WorkQueue, 'get'>,
 ) {
-  if (!input.workerOwner) return {};
   const reader = createEvidenceReader({
-    messages: input.messages, runId: input.runId, owner: input.workerOwner,
+    messages: input.messages, runId: input.runId, threadId: input.threadId,
+    executions: readCapabilityExecutions(input.messages),
     capabilityNames: input.catalog.capabilityNames,
     visibleWork(id) {
       const item = queue.get(id);
       return item?.status === 'superseded' ? undefined : item;
     },
-    latestDelegations: () => new Map(readCapabilityExecutions(input.messages)
-      .map(({ execution }) => [execution.workItemId, execution.delegationId])),
   });
   if (!reader) return {};
   return { queryAgentMessages: tool(filter => JSON.stringify(reader.query(filter)), {

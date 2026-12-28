@@ -4,7 +4,8 @@ import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messa
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { messagesStateReducer } from '@langchain/langgraph';
 import {
-  createEntryGoal, getAgentMessageRunId, mainConversationMessages, queryAgentMessages, setAgentMessageMetadata,
+  createEntryGoal, getAgentMessageRunId, mainConversationMessages, modelContextMessages, queryAgentMessages,
+  setAgentMessageMetadata,
 } from '../../../../../packages/pet-agent/src/agent/messages';
 import { compactOrchestratorMessages, isContextCompactionMessage } from '../../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { Script } from '../../queue-root-fixture';
@@ -62,7 +63,8 @@ export async function prepare(spec: Scenario, schedule: Schedule, source: BaseCh
   }
   messages.push(...turns.slice(from).flat());
   assert.deepEqual(goalMessages(messages).map(m => m.text), spec.history.flatMap(([, goal]) => goal ? [goal] : []));
-  return { messages, summaries };
+  // The replay varies goals in the Worker's actual input, excluding summarized main exchanges.
+  return { messages: modelContextMessages(messages), summaries };
 }
 
 export const arms = ['all', 'linked', 'three', 'latest'] as const;

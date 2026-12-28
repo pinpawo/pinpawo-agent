@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { exactAuthorization } from '../../autoReview/reviewAuthorizations';
 import { ReviewPolicies } from '../../autoReview/reviewPolicies';
 import { defineInstructionDocument } from '../../types/capability';
-import { setAgentMessageMetadata } from '../messages';
+import { modelContextMessages, setAgentMessageMetadata } from '../messages';
 import { isContextCompactionMessage } from './contextCompaction';
 import { readCapabilityExecutionPairs, readCapabilityExecutionRecord, readCapabilityExecutions } from './executionMessages';
 import { compileAgentRegistry } from './registry';
@@ -227,7 +227,8 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
       assert.equal(readCapabilityExecutions(afterBoundary.values.messages).at(-1)?.call.id, delegationId);
       assert.equal(afterBoundary.values.messages.some(isContextCompactionMessage), approved);
       if (approved) {
-        assert.ok(!afterBoundary.values.messages.some((m: BaseMessage) => m.id === 'old-0'));
+        assert.ok(afterBoundary.values.messages.some((m: BaseMessage) => m.id === 'old-0'));
+        assert.ok(!modelContextMessages(afterBoundary.values.messages).some(m => m.id === 'old-0'));
         assert.equal(afterBoundary.values.messages.some(isWorkerVerification), false);
       }
     }

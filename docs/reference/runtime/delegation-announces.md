@@ -22,7 +22,8 @@ See [execution records](../../../packages/pet-agent/src/agent/orchestrator/execu
 [Capability execution](../../../packages/pet-agent/src/agent/orchestrator/capabilityExecution/runner.ts)
 and the [state and handoff design](../../design/agent-runtime/run-scoped-supervisor-session.md).
 
-Child messages remain in the subgraph namespace (and its checkpoint when
-configured) instead of being copied into Root as a transcript. Root compaction retains the recent suffix and
-actual call/result records needed for unfinished plan items; it does not use
-Announce identity. See [context compaction](../../../packages/pet-agent/src/agent/orchestrator/contextCompaction.ts).
+The child keeps its own transcript. On delivery, Root publishes progress notes
+with their matching tool results in the `evidence` lane. The paired main receipt
+holds the delivery. Supervisor can [query it](context-injection-map.md#5-node-runsupervisor)
+by `delivery.id` even after [compaction](context-injection-map.md#9-compaction)
+has replaced its text in the model input with a summary.

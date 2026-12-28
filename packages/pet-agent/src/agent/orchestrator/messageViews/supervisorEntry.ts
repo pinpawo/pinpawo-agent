@@ -1,12 +1,12 @@
 import type { RunnableConfig } from '@langchain/core/runnables';
-import { SUPERVISOR_LANE, getAgentMessageLane, getAgentMessageRunId, queryAgentMessages } from '../../messages';
+import { SUPERVISOR_LANE, getAgentMessageLane, getAgentMessageRunId, modelContextMessages, queryAgentMessages } from '../../messages';
 import type { RunSupervisorInput } from '../runSupervisor/runner';
 import { previousSupervisorWork } from './retention';
 import { selectMessageView } from './selection';
 
 export function selectSupervisorEntryMessages({ messages, runId }: RunSupervisorInput, config?: RunnableConfig) {
   const history = previousSupervisorWork(messages, runId);
-  let query = queryAgentMessages(messages).main().supervisor(runId).goals({ runId });
+  let query = queryAgentMessages(modelContextMessages(messages)).main().supervisor(runId).goals({ runId });
   for (const prior of history.runIds) query = query.supervisor(prior);
   return selectMessageView(query.select(), {
     location: 'supervisor.entry',

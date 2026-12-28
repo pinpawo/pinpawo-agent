@@ -22,7 +22,7 @@ export function readDelegationHandoff(state: {
   return { item, briefing };
 }
 
-// Compaction can retire a dispatch before a provider reuses its call ID.
+// A provider can repeat a call ID even after its dispatch has left model context.
 // The pre-dispatch iteration is stable across approval resume and shared
 // by parallel branches, whose individual call IDs distinguish them.
 export function capabilityExecutionInput(

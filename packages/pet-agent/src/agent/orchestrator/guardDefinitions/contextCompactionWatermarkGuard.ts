@@ -7,7 +7,7 @@ import {
   checkProviderInputWatermark,
   readLatestProviderInputTokens,
 } from '../../tokenUsage';
-import { mainConversationMessages } from '../../messages';
+import { mainConversationMessages, modelContextMessages } from '../../messages';
 import type { OrchestratorStateType } from '../state';
 import {
   ORCHESTRATOR_GUARD_NAME,
@@ -34,7 +34,7 @@ export const contextCompactionWatermarkGuard = defineGuard<
   positions: [ORCHESTRATOR_GUARD_POSITION.CONTEXT_COMPACTION],
   check: ({ config, state }) => {
     const keepMessages = config.keepMessages ?? DEFAULT_KEEP_MESSAGES;
-    const triggerMessages = mainConversationMessages(state.messages);
+    const triggerMessages = mainConversationMessages(modelContextMessages(state.messages));
     const watermark = checkProviderInputWatermark(
       state.initialInputTokens ?? readLatestProviderInputTokens(triggerMessages),
       config.contextWindowTokens,

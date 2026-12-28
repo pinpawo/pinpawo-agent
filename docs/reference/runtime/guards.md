@@ -226,19 +226,15 @@ Unchanged from the previous design, restated in the new vocabulary:
 
 ## Token Signals
 
-The orchestrator token-triggered `maintain` decision reads the latest
-main-conversation AI message provider usage and compares it through
-`checkProviderInputWatermark(latestInputTokens, contextWindowTokens)`
-(threshold ratio 0.75). When there is no provider usage or no context window,
-the rule proceeds.
-
-Root evaluates this maintenance rule only at new-run entry; the execution loop
-does not return to compaction. The 0.75 ratio applies after generation reserves,
-leaving about 25% of usable input capacity for new context. The compaction effect
-retains recent messages and actual call/result records for unfinished plan items;
-other eligible old messages can be summarized. See
-[prepare](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/prepare.ts)
-and [context compaction](../../../packages/pet-agent/src/agent/orchestrator/contextCompaction.ts).
+Root checks the context watermark [before Entry](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/prepare.ts)
+and [after delegation](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/delegationBoundary.ts).
+The guard uses the latest provider input count from the main context. At a
+delegation boundary it prefers the settled Worker's first input count when
+available. The 0.75 ratio applies after generation reserves, leaving about 25%
+of usable input capacity for new context. Without usage or a context window,
+the rule proceeds. [Compaction](context-injection-map.md#9-compaction) can
+summarize older deliveries for pending work while retaining the original
+messages for later queries.
 
 Subagents check context at the `wrapModelCall` boundary, including Review
 Respond paths that skip `beforeModel`. The handoff watermark is 85% of the total
@@ -264,12 +260,10 @@ and resource references. The writing guidance applies to the executor's own
 prose, not to quoted source text. Completed results remain separate from
 unfinished work and its next necessary action.
 
-Toolkits still own single-result size limits, and Root
-still owns main-history compaction. A fresh delegation excludes the earlier
-child's private tool history, but still inherits the main history and deliveries.
-If that inherited input is too large, repeatedly delegating does not make it
-smaller. Root's retention of unfinished plan-item evidence can also accumulate
-handoffs for the same item.
+Toolkits own single-result size limits. Root compacts the main context.
+A fresh delegation can also inherit the same work item's private history.
+The [Worker](context-injection-map.md#6-node-capability-subagent-execution)
+can summarize that history for its own model input.
 
 ## Stop Semantics
 

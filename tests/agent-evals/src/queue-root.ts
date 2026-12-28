@@ -3,7 +3,9 @@ import { isDeepStrictEqual } from 'node:util';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
-import { getAgentMessageRunId, queryAgentMessages, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
+import {
+  getAgentMessageRunId, modelContextMessages, queryAgentMessages, setAgentMessageMetadata,
+} from '../../../packages/pet-agent/src/agent/messages';
 import { isContextCompactionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
@@ -103,7 +105,7 @@ export async function runQueueRoot({ scenario, model, seed, observe }: {
     const state = await read();
     if (state?.runId !== input.runId || (!!interrupt !== stop.signal.aborted)) throw new Error('Unexpected Root run state');
     if (t.compact && (!state.messages.some(isContextCompactionMessage)
-      || readCapabilityExecutions(state.messages).some(r => r.metadata.runId !== input.runId))) {
+      || readCapabilityExecutions(modelContextMessages(state.messages)).some(r => r.metadata.runId !== input.runId))) {
       throw new Error('Expected Root to summarize the earlier delegation');
     }
     const routed = state.messages.filter(ToolMessage.isInstance).find(m =>

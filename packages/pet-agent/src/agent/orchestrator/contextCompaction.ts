@@ -1,8 +1,10 @@
-import { AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import {
+  AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage, mapStoredMessageToChatMessage, type BaseMessage,
+} from '@langchain/core/messages';
 import { REMOVE_ALL_MESSAGES } from '@langchain/langgraph';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { RunnableConfig } from '@langchain/core/runnables';
-import { mainConversationMessages, setAgentMessageMetadata } from '../messages';
+import { isMainConversationMessage, mainConversationMessages, modelContextMessages, setAgentMessageMetadata } from '../messages';
 import type { DeliveryReference } from '../messages/evidence';
 import type { WorkItem } from '../workQueue/queue';
 import { compactionReferences, referenceInstructions } from './compactionReferences';
@@ -78,7 +80,7 @@ async function summarizeMessages(params: {
   runnableConfig?: RunnableConfig;
 }) {
   const work = params.workItems?.filter(item => item.status !== 'superseded') ?? [];
-  const sources = compactionReferences(params.history, params.messages, work, params.runnableConfig);
+  const sources = compactionReferences(params.history, params.messages, work);
   const renderedMessages = renderMessagesForSummary(params.messages, sources.replacements);
   // Nothing readable to carry forward: record no summary rather than a placeholder.
   if (!renderedMessages.trim()) return null;
@@ -127,7 +129,8 @@ export async function compactOrchestratorMessages(params: {
   workItems?: readonly WorkItem[];
   runnableConfig?: RunnableConfig;
 }): Promise<ContextCompactionResult> {
-  const { messages, model } = params;
+  const { model } = params;
+  const messages = modelContextMessages(params.messages);
   const triggerMessages = mainConversationMessages(messages);
   const mainMessageCount = triggerMessages.length;
   const keptMessages = selectMessagesToKeep(messages, params.options);
@@ -145,7 +148,7 @@ export async function compactOrchestratorMessages(params: {
   const summary = await summarizeMessages({
     model,
     messages: messagesToSummarize,
-    history: messages,
+    history: params.messages,
     workItems: params.workItems,
     runnableConfig: params.runnableConfig,
   });
@@ -154,11 +157,22 @@ export async function compactOrchestratorMessages(params: {
       summary.references),
   ];
 
+  // Preserve main in its original order, including non-contiguous pinned pairs.
+  // Never mark a row in place: other projections may still hold the input snapshot.
+  const retiring = new Set(messagesToSummarize);
+  const history = params.messages.flatMap(message => {
+    if (!retiring.has(message)) return [message];
+    if (isContextCompactionMessage(message) || !isMainConversationMessage(message)) return [];
+    // Some adapters attach the canonical ID after constructing the message.
+    const stored = message.toDict();
+    const original = mapStoredMessageToChatMessage({ ...stored, data: { ...stored.data, id: message.id } });
+    return [setAgentMessageMetadata(original, { compaction: 'summarized' })];
+  });
   return {
     messages: [
       new RemoveMessage({ id: REMOVE_ALL_MESSAGES }),
       ...summaries,
-      ...keptMessages,
+      ...history,
     ] as BaseMessage[],
     compacted: true,
     mainMessageCount,

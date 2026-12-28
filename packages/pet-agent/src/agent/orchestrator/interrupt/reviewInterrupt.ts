@@ -23,8 +23,6 @@ import type { PendingInterrupt } from './readPendingInterrupt';
 export type ReviewInterruptReview = {
   toolCall: ToolCall;
   toolkitName: string;
-  toolName: string;
-  input: unknown;
   reviewPayload: HumanReviewInterruptPayload;
   authorizationMatcher: ToolAuthorizationMatcher | null;
 };
@@ -98,7 +96,7 @@ export class ReviewInterrupt implements AgentInterrupt<
       if (decision.type === 'approve') {
         if (!effects.length) approvedOnce.push(review);
         authorizations.push(...await applyReviewEffects({
-          toolName: review.toolName,
+          toolName: review.toolCall.name,
           matcher: review.authorizationMatcher,
           effects,
         }));

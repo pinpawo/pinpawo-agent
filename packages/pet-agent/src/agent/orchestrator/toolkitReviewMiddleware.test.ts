@@ -57,6 +57,7 @@ function fixture(batches: ToolCall[][], options: {
   const inputs: BaseMessage[][] = [];
   const results: SubagentResult[] = [];
   const grants: string[][] = [];
+  const events: string[] = [];
   const checkpoint = new MemorySaver();
   class Script extends BaseChatModel {
     _llmType() { return 'per-call-review'; }
@@ -88,8 +89,8 @@ function fixture(batches: ToolCall[][], options: {
         globalReviewPolicy: options.decision && { mode: 'auto_authorization' },
         rejectedActionKeys: options.rejectedActionKeys,
         reviewCapabilities: { humanReview: true, sessionAuthorization: true },
-        toolAuthorizations: authorizations.active, authorizationGeneration: options.generation ?? 'registry-generation',
-        recordToolAuthorizations: authorizations.recordToolAuthorizations,
+        emitRuntimeEvent: event => { events.push(event.name); },
+        authorization: authorizations, authorizationGeneration: options.generation ?? 'registry-generation',
       });
       const result = await createSubagent({
         model, tools, middleware, messages: state.messages, runnableConfig, promptSections: [],
@@ -97,7 +98,7 @@ function fixture(batches: ToolCall[][], options: {
         runtimeContext: { executionScope: { runId, delegationId: 'delegate', threadId: 'worker' } },
       });
       results.push(result);
-      grants.push(authorizations.active.map(item => toolAuthorizationMatcherKey(item.matcher)));
+      grants.push(authorizations.snapshot().map(item => toolAuthorizationMatcherKey(item.matcher)));
       return { messages: result.messages };
     }).addEdge(START, 'worker').addEdge('worker', END).compile({ checkpointer: checkpoint });
   const start = () => makeGraph().invoke({ messages: [new HumanMessage('Process the requests.')] }, config);
@@ -111,7 +112,7 @@ function fixture(batches: ToolCall[][], options: {
     }));
     return makeGraph().invoke(new Command({ resume: { [review.interruptId]: { decisions } } }), config);
   };
-  return { start, pending, resume, effects, inputs, results, grants };
+  return { start, pending, resume, effects, inputs, results, grants, events };
 }
 
 test('one Worker executes each approved and exempt call once and feeds every decision to its next model call', async () => {
@@ -200,6 +201,7 @@ test('thread grants from a mixed response survive the same Worker pausing for an
   await run.resume('approve');
   assert.equal((await run.pending())?.interruptId, undefined);
   assert.deepEqual(run.effects, ['https://desk.test/approved', different.args.url, 'https://desk.test/next']);
+  assert.equal(run.events.filter(name => name === 'tool_authorization_recorded').length, 1);
   assert.deepEqual(run.grants, [['url_origin:https://desk.test']]);
 });
 

@@ -94,7 +94,7 @@ function worker(desk: string, ids: string[]) {
   const tool_calls = ids.map(id => ({ name: 'issue', id, args: { desk, id } }));
   return new ReviewInterrupt({
     reviews: tool_calls.map(toolCall => ({
-      toolCall, toolName: toolCall.name, toolkitName: desk, input: toolCall.args,
+      toolCall, toolkitName: desk,
       authorizationMatcher: exactAuthorization(toolCall.args),
       reviewPayload: {
         kind: 'review',

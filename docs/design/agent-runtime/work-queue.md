@@ -72,6 +72,7 @@ node --import tsx/esm --test packages/pet-agent/src/agent/workQueue/*.test.ts
 
 - `update_plan` 成功时，在同一个 LangGraph `Command` 中提交新快照和成功回执。无效修订沿用原清单。
 - [批次校验](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlMiddleware.ts)将拒绝原因与模型响应一起写入 State。若在工具执行前中断，续跑仍会拒绝整批。下一次模型响应重新判定。
+- 续跑时，已经披露的能力文档仍计入读取预算。如果可用能力或文档发生变化，导致目录摘要不同，Supervisor 会停止这次决策，避免复用旧的查询结果和能力说明。新请求按当前目录开始。
 - 委派、最终答复和 Supervisor 自身步数耗尽时，Root 接收最后生效的清单。调用方更严格的步数上限仍向上抛出。
 
 同一次决策中断后可以从子图恢复查询正文。委派返回后是一次新的 Supervisor 调用，仍从主会话和本轮 `supervisor` lane 选取消息。上一次查询的回执沿用[原有占位规则](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages.ts)。子图 checkpoint 可能额外保存查询正文。

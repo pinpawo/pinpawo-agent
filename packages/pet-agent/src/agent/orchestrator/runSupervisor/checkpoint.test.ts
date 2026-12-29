@@ -10,7 +10,8 @@ import { ORCHESTRATOR_RECURSION_LIMIT } from '../controlPrimitives';
 import { compileAgentRegistry } from '../registry';
 import { createOrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput } from '../state';
-import { RUN_SUPERVISOR_RECURSION_LIMIT, RUN_SUPERVISOR_STEP_LIMIT_NOTICE } from './agent';
+import { createRunSupervisorAgent, RUN_SUPERVISOR_RECURSION_LIMIT, RUN_SUPERVISOR_STEP_LIMIT_NOTICE } from './agent';
+import { createCapabilityCatalog } from './capabilityCatalog';
 import { planWorkForFixture, visibleItems } from './testing';
 
 type Turn = AIMessage | ((messages: BaseMessage[]) => AIMessage);
@@ -50,6 +51,17 @@ function fixture(checkpoint: MemorySaver, workerTurns: Turn[] = [new AIMessage('
   const subagent = new Script(workerTurns);
   const open = (act: Script) => createOrchestratorGraph({ checkpoint, models: { answer, act, subagent } });
   return { open, subagent };
+}
+
+function stopAfterMessage(stop: AbortController, messageId: string) {
+  return new class extends MemorySaver {
+    override async put(...args: Parameters<MemorySaver['put']>) {
+      const saved = await super.put(...args);
+      const messages = args[1].channel_values.messages as BaseMessage[] | undefined;
+      if (messages?.at(-1)?.id === messageId) stop.abort();
+      return saved;
+    }
+  }();
 }
 
 for (const afterDelivery of [false, true]) {
@@ -120,17 +132,64 @@ test('a resumed history lookup uses the edited objective while the original deli
   assert.equal(subagent.inputs.length, 2);
 });
 
+test('resuming a decision charges documents read before the interruption against the same budget', async () => {
+  const registry = compileAgentRegistry({ toolkits: [], capabilities: ['general', 'writer'].map(name => ({
+    name, description: name, uses: [], instructions: defineInstructionDocument({ content: name }),
+  })) });
+  const config = { ...options, configurable: { ...options.configurable, registry } };
+  const maxDocumentReadBytes = Math.max(...createCapabilityCatalog({ registry }).entries.map(e => Buffer.byteLength(e.content)));
+  const checkpoint = new MemorySaver();
+  const answer = new Script([call('plan_request', { goal: task.objective }, 'entry')]);
+  const subagent = new Script([new AIMessage('Inspected.')]);
+  const open = (act: Script) => createOrchestratorGraph({ checkpoint, models: { answer, act, subagent },
+    runSupervisorRunner: createRunSupervisorAgent({ model: act, maxDocumentReadBytes }) });
+  const stop = new AbortController();
+  const first = new Script([
+    call('update_plan', { add: [task] }, 'add'),
+    messages => call('delegate_capability', planWorkForFixture(messages, task), 'dispatch'),
+    call('capability_details', { names: ['general'] }, 'first'),
+    () => { stop.abort(); throw stop.signal.reason; },
+  ]);
+  await assert.rejects(open(first).invoke(input(), { ...config, signal: stop.signal }), () => stop.signal.aborted);
+  const resumed = new Script([call('capability_details', { names: ['writer'] }, 'second'), new AIMessage('Done.')]);
+  const result = await open(resumed).invoke(null, config);
+  const details = resumed.inputs[1].filter(m => ToolMessage.isInstance(m) && m.name === 'capability_details');
+  assert.equal(details.length, 2);
+  assert.equal(JSON.parse(details[0].text).documents[0].capabilityName, 'general');
+  assert.ok(ToolMessage.isInstance(details[1]) && details[1].status === 'error');
+  assert.deepEqual(JSON.parse(details[1].text).notDisclosed, ['writer']);
+  assert.deepEqual(result.runCapabilityDisclosure?.disclosedCapabilityNames, ['general']);
+});
+
+for (const resumeAt of ['model', 'tool', 'reply']) {
+  test(`a catalog change stops a saved decision before its next ${resumeAt}`, async () => {
+    const stop = new AbortController();
+    const { open, subagent } = fixture(stopAfterMessage(stop, 'pause'));
+    const first = new Script([
+      call('update_plan', { add: [task] }, 'add'),
+      messages => call('delegate_capability', planWorkForFixture(messages, task), 'dispatch'),
+      call('query_agent_messages', { kind: 'delivery' }, 'history'),
+      call('capability_details', { names: ['general'] }, 'details'),
+      messages => {
+        if (resumeAt === 'model') { stop.abort(); throw stop.signal.reason; }
+        if (resumeAt === 'reply') return new AIMessage({ id: 'pause', content: 'Done.' });
+        return new AIMessage({ id: 'pause', content: '', tool_calls: [
+          { name: 'delegate_capability', args: planWorkForFixture(messages, task), id: 'repeat' },
+        ] });
+      },
+    ]);
+    await assert.rejects(open(first).invoke(input(), { ...options, signal: stop.signal }), () => stop.signal.aborted);
+    const resumed = new Script([new AIMessage('Unexpected.')]);
+    const restricted = { ...options, configurable: { ...options.configurable, allowedCapabilityNames: [] } };
+    await assert.rejects(open(resumed).invoke(null, restricted), /capability catalog changed/i);
+    assert.equal(resumed.inputs.length, 0);
+    assert.equal(subagent.inputs.length, 1);
+  });
+}
+
 test('restart after the model batch is saved still rejects every mixed call before any edit', async () => {
   const stop = new AbortController();
-  const checkpoint = new class extends MemorySaver {
-    override async put(...args: Parameters<MemorySaver['put']>) {
-      const saved = await super.put(...args);
-      const messages = args[1].channel_values.messages as BaseMessage[] | undefined;
-      if (messages?.at(-1)?.id === 'mixed') stop.abort();
-      return saved;
-    }
-  }();
-  const { open } = fixture(checkpoint);
+  const { open } = fixture(stopAfterMessage(stop, 'mixed'));
   const first = new Script([new AIMessage({ id: 'mixed', content: '', tool_calls: [
     { name: 'update_plan', args: { add: [task] }, id: 'add' },
     { name: 'list_work', args: {}, id: 'list' },

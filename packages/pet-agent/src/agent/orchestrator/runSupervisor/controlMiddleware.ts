@@ -6,6 +6,7 @@ import { createWorkQueue, type WorkQueue } from '../../workQueue/queue';
 import { supervisorAgentStateSchema } from './state';
 import { delegateCapabilitySchema, isSupervisorControlTool } from './protocol';
 import type { RunSupervisorInput } from './runner';
+import type { CapabilityDisclosureState } from './capabilityDisclosure';
 import { delegationHandoff } from './tools/delegateCapabilityTool';
 
 function batchError(calls: NonNullable<AIMessage['tool_calls']>, input: RunSupervisorInput, queue: WorkQueue) {
@@ -28,13 +29,16 @@ function batchError(calls: NonNullable<AIMessage['tool_calls']>, input: RunSuper
   }
 }
 
-export function createSupervisorControlValidationMiddleware(input: RunSupervisorInput, messageCount: number) {
+export function createSupervisorControlValidationMiddleware(
+  input: RunSupervisorInput, messageCount: number, checkDisclosure: (state: CapabilityDisclosureState) => void,
+) {
   return createMiddleware({
     name: 'SupervisorControlValidation',
     stateSchema: supervisorAgentStateSchema,
     // Intercept the complete, ID-normalized response before LangChain fans out
     // tool calls. One parent command owns the queue snapshot and native request.
     wrapModelCall: async (request, handler) => {
+      checkDisclosure(request.state);
       const response = await handler(request);
       const calls = response.tool_calls ?? [];
       let rejection: string | undefined;
@@ -51,6 +55,7 @@ export function createSupervisorControlValidationMiddleware(input: RunSupervisor
       return response;
     },
     wrapToolCall: async (request, handler) => {
+      checkDisclosure(request.state);
       if (request.state.batchRejection) {
         return new ToolMessage({ name: request.toolCall.name, tool_call_id: request.toolCall.id!, status: 'error',
           content: `None of this batch was executed. ${request.state.batchRejection}` });

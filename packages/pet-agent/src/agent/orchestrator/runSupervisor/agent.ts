@@ -12,7 +12,7 @@ import { getAgentMessageMetadata, getAgentMessageRunId, stampAgentMessageCreated
 import { readMessageToolCallIds } from '../../../utils/messages';
 import { createToolProtocolMiddleware } from '../modelInvocation';
 import { systemPromptMiddleware } from '../../../prompts/systemPrompt';
-import { mergeCapabilityDisclosure } from './capabilityDisclosure';
+import { mergeCapabilityDisclosure, type CapabilityDisclosureState } from './capabilityDisclosure';
 import { createSupervisorCapabilityDetailsTool } from './tools/detailsTool';
 import { createCapabilityRoutingManifest } from './routingManifest';
 import { fitQueryResults, supervisorWorkMessages } from './workMessages';
@@ -45,7 +45,20 @@ export function createRunSupervisorAgent(params: {
         catalog: input.catalog,
         defaultCapabilityName: params.defaultCapabilityName,
       });
-      const disclosedDocuments = documents.readCapabilities(input.capabilityDisclosure.disclosedCapabilityNames, signal);
+      const initialNames = input.capabilityDisclosure.disclosedCapabilityNames;
+      const disclosedDocuments = documents.readCapabilities(initialNames, signal);
+      // A resumed decision can start at the model, at tools, or with a saved reply.
+      // Its messages and disclosures belong to the original catalog.
+      let budgetRestored = false;
+      function checkDisclosure(state: CapabilityDisclosureState) {
+        if (state.registryDigest !== input.catalog.registryDigest) {
+          throw new Error('Supervisor capability catalog changed. Start a new request to use the current catalog.');
+        }
+        if (!budgetRestored) {
+          documents.readCapabilities(state.disclosedCapabilityNames.filter(name => !initialNames.includes(name)), signal);
+          budgetRestored = true;
+        }
+      }
       const { messages: selected } = selectSupervisorMessages(input, runnableConfig);
       // Calls land in Root. Even IDs hidden by this phase's view remain in use.
       const reservedToolCallIds = input.messages.flatMap(readMessageToolCallIds);
@@ -68,7 +81,7 @@ export function createRunSupervisorAgent(params: {
         ],
         systemPrompt: buildRunSupervisorAgentSystemPrompt(),
         middleware: [
-          createSupervisorControlValidationMiddleware(input, agentMessages.length),
+          createSupervisorControlValidationMiddleware(input, agentMessages.length, checkDisclosure),
           systemPromptMiddleware,
           createToolProtocolMiddleware(reservedToolCallIds),
           createMiddleware({
@@ -95,7 +108,8 @@ export function createRunSupervisorAgent(params: {
       let result = {
         messages: agentMessages,
         workQueue: createSupervisorQueue(input.state, input.runId).snapshot(),
-        disclosedCapabilityNames: [...input.capabilityDisclosure.disclosedCapabilityNames],
+        registryDigest: input.catalog.registryDigest,
+        disclosedCapabilityNames: [...initialNames],
       };
       try {
         const options = {
@@ -119,7 +133,7 @@ export function createRunSupervisorAgent(params: {
         if (!(error instanceof GraphRecursionError) || !ownsRecursionLimit) throw error;
         // Retain successful queue edits even when this tool loop exhausts its budget.
         result = {
-          workQueue: result.workQueue,
+          ...result,
           disclosedCapabilityNames: [],
           messages: [...agentMessages, new AIMessage({
             id: `supervisor-step-limit:${input.runId}:${input.inputId}`,
@@ -133,6 +147,7 @@ export function createRunSupervisorAgent(params: {
 
       // createAgent returns its input too. Persist only this invocation's new work;
       // never persist temporary context or retag canonical main messages.
+      checkDisclosure(result);
       const work = result.messages.slice(agentMessages.length);
       const capabilityDisclosure = mergeCapabilityDisclosure(input.capabilityDisclosure, result.disclosedCapabilityNames ?? []);
       const records = supervisorWorkMessages(input.runId, work);

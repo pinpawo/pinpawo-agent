@@ -33,8 +33,6 @@ function makeReview() {
     reviews: [{
       toolCall,
       toolkitName: 'fixture',
-      toolName: toolCall.name,
-      input: toolCall.args,
       authorizationMatcher: null,
       reviewPayload: {
         kind: 'review',

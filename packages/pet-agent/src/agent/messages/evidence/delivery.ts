@@ -1,8 +1,7 @@
 import type { DelegationMessageScope } from '../metadata';
 
-/** Execution evidence, independent of provider messages and task acceptance. */
+/** Final Worker output. Its main ToolMessage owns the address for lookup. */
 export type DelegationDelivery = {
-  readonly id: string;
   readonly scope: DelegationMessageScope;
   readonly task: string;
   readonly text: string;

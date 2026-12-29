@@ -5,10 +5,11 @@ import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langcha
 import { MemorySaver } from '@langchain/langgraph';
 import { getAgentMessageLane, getAgentMessageRunId } from '../../../packages/pet-agent/src/agent/messages';
 import { isDelegationBriefingMessage } from '../../../packages/pet-agent/src/agent/orchestrator/delegation';
-import { readDelegationDeliveries } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { visibleItems } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
+import { projectedReceiptText } from './delegation-receipt';
 import { call, compactionHistory, complete, dispatch, fixture, Script, type Effect } from './queue-root-fixture';
 
 const lane = (name: string | null) => (message: BaseMessage) => getAgentMessageLane(message) === name;
@@ -92,7 +93,7 @@ test('implicit and explicit continuation share the item but expose different goa
     dispatch('north'), new AIMessage('Paused.'), dispatch('north'), new AIMessage('Paused again.'),
     dispatch('north'), complete('north'), new AIMessage('Done.'),
   ]);
-  const subagent = new Script([new AIMessage(randomUUID()), new AIMessage(randomUUID()), new AIMessage(randomUUID())]);
+  const subagent = new Script([new AIMessage(randomUUID() + ']]>'), new AIMessage(randomUUID()), new AIMessage(randomUUID())]);
   const graph = createOrchestratorGraph({ checkpoint: new MemorySaver(), models: { answer, act, subagent } });
   const config = { configurable: { thread_id: randomUUID(), registry: fixture(randomUUID(), []) } };
   const turn = (text: string) => graph.invoke(buildOrchestratorRunInput([new HumanMessage(text)]), config);
@@ -117,7 +118,15 @@ test('implicit and explicit continuation share the item but expose different goa
     assert.equal(prior.length, index + 1);
     assert.deepEqual(ids(input.filter(ToolMessage.isInstance)), ids(prior));
     for (const receipt of prior) {
-      for (const view of [entry, worker]) assert.ok(AIMessage.isInstance(view.find(m => m.id === receipt.id)));
+      const payload = JSON.parse(receipt.text);
+      assert.equal(payload.message_id, receipt.id);
+      assert.ok(!Object.hasOwn(payload.delivery, 'id'));
+      assert.equal(input.find(m => m.id === receipt.id)?.text, receipt.text);
+      for (const view of [entry, worker]) {
+        const data = view.find(m => m.id === receipt.id);
+        assert.ok(AIMessage.isInstance(data));
+        assert.equal(projectedReceiptText(data.text), receipt.text);
+      }
     }
     assert.deepEqual(visibleItems(input), [item]);
     assert.deepEqual(ids(input.filter(lane('goal'))), ids(goals.filter(m => getAgentMessageRunId(m) === runId)));
@@ -149,7 +158,8 @@ test('compacted delivery stays queryable when a delegation ends the decision tha
   });
   const config = { configurable: { thread_id: randomUUID(), registry: fixture(randomUUID(), []) } };
   const first = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Start with north.')]), config);
-  const [original] = readDelegationDeliveries(first.messages);
+  const [original] = readCapabilityExecutions(first.messages);
+  assert.ok(original.messageId);
   const last = await graph.invoke(buildOrchestratorRunInput([
     ...compactionHistory(), new HumanMessage('Continue. Report both.'),
   ]), config);
@@ -164,11 +174,13 @@ test('compacted delivery stays queryable when a delegation ends the decision tha
   for (const input of [lookedUp, reread]) {
     const { records } = JSON.parse(receipt(input).text);
     assert.equal(records.length, 1);
-    assert.equal(records[0].message_id, original.id);
+    assert.equal(records[0].message_id, original.messageId);
+    assert.ok(!('id' in records[0].delivery));
     assert.equal(records[0].delivery.text, code);
   }
   assert.equal(receipt(returned).tool_call_id, receipt(lookedUp).tool_call_id);
   assert.ok(!JSON.stringify([before, subagent.inputs.at(-1), returned, last.messages.filter(lane('supervisor'))]).includes(code));
   assert.ok(!last.messages.some(lane('evidence')));
-  assert.deepEqual(readDelegationDeliveries(last.messages).filter(d => d.id === original.id), [original]);
+  const saved = readCapabilityExecutions(last.messages).filter(row => row.messageId === original.messageId);
+  assert.deepEqual(saved.map(row => row.result), [original.result]);
 });

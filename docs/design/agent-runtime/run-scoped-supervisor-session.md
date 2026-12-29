@@ -108,7 +108,7 @@ Worker 接近预算临界点时，用仍然完整的执行上下文交付。Supe
 
 有可查记录时，Supervisor 绑定 [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)。[查询器](../../../packages/pet-agent/src/agent/messages/evidence/query.ts)按工单和委派关联两类记录。
 
-- **Delivery** 从主会话中已配对的 [`delegate_capability` 回执](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts)读取。查询的 `message_id` 使用 `delivery.id`，可以找回当时的任务、交付正文和产出物引用。即使没有 Note、原工单已退出清单或本轮已不提供该能力，仍可回查交付。
+- **Delivery** 从主会话中已配对的 [`delegate_capability` 回执](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts)读取。Root 在构造回执时确定 `ToolMessage.id`，并行返回时保留该 ID。模型看到的执行回执和查询记录都用顶层 `message_id` 表示这个消息 ID。Supervisor 可以据此找回当时的任务、交付正文和产出物引用。即使没有 Note、原工单已退出清单或本轮已不提供该能力，仍可回查交付。
 - **Note** 在 Worker 返回交付时[发布](../../../packages/pet-agent/src/agent/messages/evidence/records.ts)到 `evidence`，每条对应一条 `progress` 消息。[同批提取](../../../packages/pet-agent/src/agent/messages/evidence/workerProgress.ts)保留有正文的 AIMessage、当批调用和配齐的文本回执，包括错误状态。无正文的调用不补录。查询限于本会话中本轮仍可用的能力。每次读取时，工单须仍在清单中、未被移除，能力和目标都与当时一致。
 
 工作目录和授权版本的变化不影响这两类记录的回查。查询不会重新执行工具、恢复工单、签发附件或登记完成。Note 可能只是 Worker 的打算，执行结果以工具回执为准。
@@ -182,7 +182,7 @@ Root 按原顺序保留主会话原件，包括委派调用和回执。压缩标
 
 摘要模型读取交付正文的首尾预览，每条最多 1,024，单次合计最多 16,384 个 UTF-16 代码单元。返回空内容、输出截断或摘要 JSON 无法解析时，带候选引用的压缩最多重试一次。若再次失败，原历史保持不变。
 
-[Supervisor 上下文](../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent.ts)展示引用前，通过 `delivery.id` 核对主会话中的交付和文件引用。引用中的 `related_work_item_id` 表示可能使用这份交付的工单，查询时用 `message_id` 定位原交付。Entry、Worker、Toolkit 和 SDK 的消息视图都移除引用元数据，检查点重载时同样处理。引用本身不改变清单，不重发历史附件。查询正文只在当次决策中可见，Worker 返回后 Supervisor 可按同一引用再次读取。
+[Supervisor 上下文](../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent.ts)展示引用前，通过回执的 `ToolMessage.id` 核对主会话中的交付和文件引用。引用中的 `related_work_item_id` 表示可能使用这份交付的工单，查询时用 `message_id` 定位原交付。Entry、Worker、Toolkit 和 SDK 的消息视图都移除引用元数据，检查点重载时同样处理。引用本身不改变清单，不重发历史附件。查询正文只在当次决策中可见，Worker 返回后 Supervisor 可按同一引用再次读取。
 
 预览和分页限制单次读取的正文量。引用过多仍会占用模型的上下文窗口。保留原件会增加检查点体积。摘要模型仍可能遗漏约定。参见[连续压缩与长交付验证](../../../tests/agent-evals/src/evidence-lane/README.md#主会话压缩后的交付回查)。
 

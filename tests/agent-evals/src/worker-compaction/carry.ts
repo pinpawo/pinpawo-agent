@@ -74,7 +74,7 @@ export function createDelegationContinuation(...args: Parameters<typeof native>)
   // Keep the Root receipt, tool status and history selection intact.
   const history = neutralResultId ? modelHistory.map(m => m.id === neutralResultId && AIMessage.isInstance(m)
     ? new AIMessage({ id: m.id, additional_kwargs: m.additional_kwargs,
-      content: xmlTextBlock('previous_execution', JSON.stringify({ delivery: null }), ' role="data"') })
+      content: xmlTextBlock('previous_execution', JSON.stringify({ delivery: null, message_id: m.id }), ' role="data"') })
     : m) : modelHistory;
   let fallback: BaseMessage[] | undefined;
   continuation.modelInput.wrapModelCall = async (request, handler) => {

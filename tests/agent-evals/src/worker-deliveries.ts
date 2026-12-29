@@ -9,6 +9,7 @@ import { createRejectedCapabilityExecutionMessage } from '../../../packages/pet-
 import { createSubagent } from '../../../packages/pet-agent/src/subagent/createSubagent';
 import { createDeliveryResult, withDeliveryCalls } from '../../../packages/pet-agent/src/testing/capabilityDelivery';
 import type { SubagentRunInput } from '../../../packages/pet-agent/src/types/subagent';
+import { modelReceipt } from './delegation-receipt';
 import { createInspectionRegistry } from './message-isolation-worker';
 
 export const deliveryCases = ['clean', 'reuse', 'long', 'by-id', 'revision', 'fresh', 'combined',
@@ -25,13 +26,11 @@ export function deliveryFixture(scenario: Scenario) {
   const count = scenario === 'clean' ? 0 : scenario === 'long' ? 28 : 6;
   // Every receipt carries a plausible answer. Only delivery.task identifies
   // the sample, so choosing the last or the only code cannot solve retrieval.
-  const items = Array.from({ length: count }, () => {
-    const run = randomUUID(), job = randomUUID();
-    return { run, job, id: `delivery:${run}:${job}:${randomUUID()}`, key: randomUUID().slice(0, 6),
-      task: '', text: '', value: code() };
-  });
+  const items = Array.from({ length: count }, () => ({
+    run: randomUUID(), job: randomUUID(), id: randomUUID(), key: randomUUID().slice(0, 6),
+    task: '', text: '', value: code(),
+  }));
   const current = scenario === 'handoff' ? items.pop() : undefined;
-  if (current) current.id = current.id.replace(current.run, runId);
   const first = items.length ? items[randomInt(0, items.length - 1)] : undefined;
   for (const item of items) item.task = `核验批次 ${item.key} 的样本归档编号`;
   let task = '请实时查询 MERCURY 当前的编号。';
@@ -83,8 +82,8 @@ export function deliveryFixture(scenario: Scenario) {
   const history: BaseMessage[] = [];
   function receipt(item: typeof items[number], run = item.run) {
     const pair = withDeliveryCalls([createDeliveryResult({
-      id: randomUUID(), runId: run, delegationId: item.job, sourceLane: 'capability:general',
-      deliveryId: item.id, task: item.task, result: item.text + '编号 ' + item.value,
+      id: item.id, runId: run, delegationId: item.job, sourceLane: 'capability:general',
+      task: item.task, result: item.text + '编号 ' + item.value,
       createdAt: '2026-11-01T00:00:00Z',
     })]);
     pair[0].additional_kwargs.reasoning_content = '';
@@ -113,12 +112,27 @@ export function deliveryFixture(scenario: Scenario) {
   const delegation = { id: randomUUID(), runId, task, briefing: request };
   // The fixture includes only successful deliveries here, in canonical order.
   const directory = (current ? [...items, current] : items).map(item => ({
-    delegationId: item.job, deliveryId: item.id, objective: item.task,
+    delegationId: item.job, message_id: item.id, objective: item.task,
   }));
   return { scenario, delegation, directory, history, live, expected, lookup: needsLiveSample(scenario) };
 }
 
 type Fixture = ReturnType<typeof deliveryFixture>;
+
+function matchesDeliveries(body: BaseMessage[], directory: Fixture['directory']) {
+  try {
+    return directory.every(({ message_id, delegationId, objective }) => {
+      const matches = body.filter(m => m.id === message_id);
+      if (matches.length !== 1) return false;
+      const receipt = modelReceipt(matches[0]);
+      return receipt?.status === 'returned' && receipt.delivery?.scope?.delegationId === delegationId
+        && receipt.delivery.task === objective;
+    });
+  } catch {
+    // Callback errors can be swallowed by the model. Invalidate the trial explicitly.
+    return false;
+  }
+}
 
 // C uses the production prompt. Reconstruct only the former A/B section here.
 function comparisonSections(run: SubagentRunInput, fixture: Fixture, group: 'A' | 'B') {
@@ -164,14 +178,14 @@ export async function evaluateDelivery(model: BaseChatModel, f: Fixture, group: 
       const body = messages.filter(m => !SystemMessage.isInstance(m));
       const inSystem = group !== 'C';
       view &&= system.includes(f.delegation.id) === inSystem
-        && f.directory.every(record => system.includes(record.delegationId) === inSystem);
+        && f.directory.every(record => system.includes(record.delegationId) === inSystem)
+        && matchesDeliveries(body, f.directory);
       if (!inputHash) {
         systemChars = system.length;
         inputHash = createHash('sha256').update(JSON.stringify(body.map(m => [m.type, m.content,
           AIMessage.isInstance(m) ? m.tool_calls : ToolMessage.isInstance(m) ? m.tool_call_id : null]))).digest('hex');
         const source = body.map(m => m.text).join('\n');
         view &&= !source.includes(f.live) && !system.includes(f.live)
-          && f.directory.every(record => source.includes(record.delegationId))
           && f.expected.filter(code => code !== f.live && code !== '缺失')
             .every(code => !system.includes(code) && source.split(code).length === 2);
       }
@@ -189,8 +203,9 @@ export async function evaluateDelivery(model: BaseChatModel, f: Fixture, group: 
     const result = await workflow.invoke(true, { configurable: { thread_id: randomUUID() },
       signal: AbortSignal.timeout(120_000), callbacks: [observer] });
     const score = scoreDelivery(f, result.delivery?.text.trim() ?? '', reads);
-    return { group, inputHash, systemChars, view: view && !!inputHash, inputTokens: result.initialInputTokens,
-      turns, unexpectedCalls, ...score, passed: score.codes && score.action && score.exact && !unexpectedCalls };
+    view &&= !!inputHash;
+    return { group, inputHash, systemChars, view, inputTokens: result.initialInputTokens,
+      turns, unexpectedCalls, ...score, passed: view && score.codes && score.action && score.exact && !unexpectedCalls };
   } catch (error) {
     return { group, passed: null, error: error instanceof Error ? error.name : 'UnknownError', inputHash };
   }

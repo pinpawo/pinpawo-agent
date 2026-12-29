@@ -136,14 +136,14 @@ export function summarizeTuiCheckpointMessages(
   };
 }
 
-/** Associate only preceding, validated deliveries from the reply's own run. */
+/** Reference the main receipts that returned a delivery before this reply in the same run. */
 export function readReplyResultReferences(messages: BaseMessage[], reply: BaseMessage | undefined): AgentResultReference[] {
   if (!reply) return [];
   const runId = getAgentMessageRunId(reply);
   if (!runId) return [];
   const index = messages.indexOf(reply);
   if (index < 0) return [];
-  return readCapabilityExecutions(messages.slice(0, index)).flatMap(({ metadata, result }) =>
-    metadata.runId === runId && result?.status === 'returned' && result.delivery
-      ? [{ id: result.delivery.id, title: result.delivery.task, text: result.delivery.text }] : []);
+  return readCapabilityExecutions(messages.slice(0, index)).flatMap(({ messageId, metadata, result }) =>
+    metadata.runId === runId && result.status === 'returned' && result.delivery
+      ? [{ id: messageId, title: result.delivery.task, text: result.delivery.text }] : []);
 }

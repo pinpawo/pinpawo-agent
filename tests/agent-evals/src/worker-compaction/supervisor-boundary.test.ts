@@ -9,7 +9,7 @@ import { fixture } from './fixture';
 import { follow } from './handoff-supervisor';
 import { replaceDelivery } from './handoff-wording';
 import { prompts } from './recheck-prompts';
-import { arms, digest, runBoundary } from './supervisor-boundary';
+import { arms, digest, runBoundary, snapshot } from './supervisor-boundary';
 import { cut } from './supervisor-cut';
 import { traceSample } from './trace';
 import { runViewRoot } from './worker-view-root';
@@ -37,6 +37,16 @@ async function recorded(t: TestContext) {
   }
   return { replay, rows, current: () => cut(key, 'complete', dir) };
 }
+
+test('a replay cannot relabel a delivery through its model-visible content', async t => {
+  const { current } = await recorded(t);
+  const { messages } = await current();
+  const row = messages.find(m => m.type === 'tool' && m.name === 'delegate_capability')!;
+  const content = JSON.parse(row.content);
+  assert.equal(content.message_id, row.id);
+  row.content = JSON.stringify({ ...content, message_id: 'different-receipt' });
+  assert.throws(() => snapshot(messages), assert.AssertionError);
+});
 
 test('handoff replay observes the decision after queue edits without executing another Worker', async t => {
   const { current } = await recorded(t);

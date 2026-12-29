@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage } from '@langchain/core/messages';
 import type { Snapshot } from './paired';
+import { comparisonText } from '../delegation-receipt';
 
 const { Script, call } = await import('../queue-root-fixture');
 const { probeCarry } = await import('./carry-replay');
@@ -41,7 +42,7 @@ test('crossed treatments keep the same ledger, delegation and raw history, with 
       assert.deepEqual(data, inputs.get(group));
     };
     stable('worker-' + factors.brief, [worker[0].text]);
-    stable('history', worker.slice(1).filter(m => !notes.has(m)).map(m => m.text));
+    stable('history', worker.slice(1).filter(m => !notes.has(m)).map(comparisonText));
     stable('recaps-' + factors.verified, [first[0].text, second[0].text]);
   }
   assert.equal(snapshots[0].digest, snapshots[1].digest);

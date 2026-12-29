@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { AIMessage } from '@langchain/core/messages';
+import type { Event } from './recheck-audit';
 import './recheck-hooks';
 
 const { runRecheck } = await import('./recheck');
@@ -56,7 +57,15 @@ test('production comparison keeps identical deliveries without the experimental 
       runRecheck(productionArms[arm], 'plain', seed, supervisor));
     assert.equal(result.executions.length, 2);
     const events = readFileSync(join(dir, trace!), 'utf8').trim().split('\n').map(s => JSON.parse(s));
-    return auditInput(events, arm, result.lastSeal, 'plain', true).digest;
+    const audit = () => auditInput(events, arm, result.lastSeal, 'plain', true);
+    const { firstSeq, digest } = audit();
+    const request: Event = events.find(e => e.seq === firstSeq);
+    const receipt = request.messages!.find(m => m.name === 'delegate_capability')!;
+    const payload = JSON.parse(receipt.content);
+    payload.delivery.id = payload.message_id;
+    receipt.content = JSON.stringify(payload);
+    assert.throws(audit, /Unexpected delivery.id/);
+    return digest;
   }));
   assert.equal(new Set(digests).size, 1);
 });

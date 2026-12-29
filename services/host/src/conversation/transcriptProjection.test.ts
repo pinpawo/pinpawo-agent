@@ -1,4 +1,6 @@
-import { createCapabilityExecutionMessage, createDeliveryResult, withDeliveryCalls } from '@pinpawo/pet-agent/testing';
+import {
+  createCapabilityExecutionMessage, createDeliveryResult, createRejectedCapabilityExecutionMessage, withDeliveryCalls,
+} from '@pinpawo/pet-agent/testing';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from '@langchain/core/messages';
@@ -30,13 +32,13 @@ test('readTuiCheckpointMessages keeps visible conversation and delegations witho
       additional_kwargs: { pinpawo: { lane: 'subagent' } },
     }),
     ...withDeliveryCalls([createDeliveryResult({ sourceLane: 'capability:general', delegationId: 'delegation-1',
-      runId: 'run-1', deliveryId: 'delivery-1', task: 'Close issue', result: 'internal delivery result', createdAt: '2026-06-01T01:00:00.000Z' })]),
+      runId: 'run-1', id: 'receipt-1', task: 'Close issue', result: 'internal delivery result', createdAt: '2026-06-01T01:00:00.000Z' })]),
     assistantMessage,
   ]);
 
   assert.deepEqual(messages, [
     { role: 'user', text: 'hello', createdAt: '2026-06-01T01:00:00.000Z' },
-    { id: 'request:call:delivery-1', role: 'assistant', text: '', createdAt: '2026-06-01T01:00:00.000Z', runId: 'run-1', toolCalls: [{ id: 'call:delivery-1',
+    { id: 'request:receipt-1', role: 'assistant', text: '', createdAt: '2026-06-01T01:00:00.000Z', runId: 'run-1', toolCalls: [{ id: 'call:receipt-1',
       name: 'delegate_capability', args: { item: 'delegation-1', briefing: 'Fixture plan' }, status: 'completed' }] },
     { role: 'assistant', text: 'assistant reply', createdAt: '2026-06-01T01:00:01.000Z' },
   ]);
@@ -51,7 +53,7 @@ test('readTuiCheckpointMessages hides paired, private and unmatched Capability d
     id: 'dispatch-1', name: 'delegate_capability', args,
   }] }), { ...metadata, source: 'supervisor' });
   const result = createCapabilityExecutionMessage({ callId: 'dispatch-1', execution, metadata,
-    result: { status: 'returned', delivery: { id: 'delivery-1', task: execution.task,
+    result: { status: 'returned', delivery: { task: execution.task,
       text: 'Verified delivery', scope: { ...metadata, delegationId: execution.delegationId, lane: 'capability:general' } } } });
   // The delegation is the call itself; its delivery never replays as text.
   const delegation = (status: 'running' | 'completed') => ({ role: 'assistant', text: '', runId: 'run-1', toolCalls: [{
@@ -227,12 +229,19 @@ test('summarizeTuiCheckpointMessages derives title from first user message', () 
 test('reply references contain only preceding paired deliveries from its own run, and survive replay', () => {
   const delivery = (runId: string, id: string) => withDeliveryCalls([createDeliveryResult({
     sourceLane: 'capability:general', delegationId: `delegation-${id}`, runId,
-    deliveryId: id, task: `Task ${id}`, result: `Evidence ${id}`, createdAt: '2026-09-27T00:00:00Z',
+    id, task: `Task ${id}`, result: `Evidence ${id}`, createdAt: '2026-09-27T00:00:00Z',
   })]);
-  const reply = setAgentMessageMetadata(new AIMessage('final reply'), { runId: 'current' });
+  const metadata = { runId: 'current' };
+  const reply = setAgentMessageMetadata(new AIMessage('final reply'), metadata);
   const messages = [
     ...delivery('old', 'old'), ...delivery('current', 'one'), ...delivery('current', 'two'),
-    reply, ...delivery('future', 'future'),
+    ...withDeliveryCalls([
+      createCapabilityExecutionMessage({ callId: 'no-output', metadata,
+        execution: { workItemId: 'item', delegationId: 'attempt', capability: 'general', task: 'Inspect', briefing: '' },
+        result: { status: 'missing_deliverable', delivery: null } }),
+      createRejectedCapabilityExecutionMessage({ callId: 'unavailable', metadata, workItemId: 'item', content: 'Unavailable.' }),
+    ]),
+    reply, ...delivery('current', 'future'),
   ];
   const projected = readTuiCheckpointMessages(messages);
   const final = projected.find(message => message.text === 'final reply');

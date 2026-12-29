@@ -37,7 +37,7 @@ type Publication = {
 };
 
 /** The orchestrator supplies validated native pairs, including attempts with no delivery. */
-export type MainExecution = { execution: EvidenceSource; result: Publication };
+export type MainExecution = { messageId: string; execution: EvidenceSource; result: Publication };
 
 export function readEvidenceRecord(message: BaseMessage): ProgressRecord {
   const meta = getAgentMessageMetadata(message);

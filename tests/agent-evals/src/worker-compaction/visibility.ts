@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { ORCHESTRATOR_RECURSION_LIMIT } from '../../../../packages/pet-agent/src/agent/orchestrator/controlPrimitives';
-import { readCapabilityExecutionPairs, readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput } from '../../../../packages/pet-agent/src/agent/orchestrator/state';
@@ -127,7 +127,7 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
   const run = turn(first, task.objective);
   const start = abort ? await assert.rejects(run, () => abort.signal.aborted) : await run;
   const prior = start && readCapabilityExecutions(start.messages)[0];
-  const publicId = start ? readCapabilityExecutionPairs(start.messages)[0].resultMessage.id : undefined;
+  const publicId = prior?.messageId;
   const { effects, reads: priorReads } = task.score('');
   const initial = effects.slice();
   assert.equal(initial.length, writes === 'partial' || writes === 'current' ? 2 : 3);

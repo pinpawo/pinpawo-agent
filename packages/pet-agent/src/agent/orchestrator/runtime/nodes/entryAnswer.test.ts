@@ -454,7 +454,6 @@ test('Entry sees prior execution data in conversation order without earlier rout
     sourceLane: 'capability:general',
     delegationId: 'delegation-1',
     runId: 'run-1',
-    deliveryId: 'announce-1',
     task: '检查仓库状态',
     result: 'EXECUTED_RESULT_MARKER',
     createdAt: '2026-08-23T00:00:00.000Z',

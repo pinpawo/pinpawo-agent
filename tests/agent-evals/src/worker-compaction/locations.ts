@@ -15,6 +15,7 @@ import { Script, call } from '../queue-root-fixture';
 import { isPrivateSummary, shorten, trial, type Trial } from './budget';
 import { source, workspace } from './locations-fixture';
 import { factPrompts, summaryPrompts } from './prompts';
+import { comparisonText } from '../delegation-receipt';
 
 const preserve = 'When useful, preserve existing precise citations such as file paths and line ranges, and what they support.';
 const infer = 'You may also identify the relevant lines directly from numbered source excerpts. Use only locations supported by the evidence.';
@@ -131,7 +132,7 @@ export async function locate(index: number, policy: keyof typeof prompts, revisi
   assert.ok(firstInput);
   const carried = firstInput.filter(isPrivateSummary);
   assert.deepEqual(carried.map(m => m.text), [chain[2].summary]);
-  const other = firstInput.filter(m => !isPrivateSummary(m)).map(m => m.text).join('\n');
+  const other = firstInput.filter(m => !isPrivateSummary(m)).map(comparisonText).join('\n');
   assert.ok(source(seed, 'stable').targets.every(t => !other.includes(t.value)), 'raw evidence leaked');
   return { seed, policy, revision, version, inputHash: digest(other), cited: index % 2,
     finalText: next?.result.delivery?.text ?? '', status: next?.result.status ?? 'interrupted',

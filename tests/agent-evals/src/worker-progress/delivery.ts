@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 
 export function readWorkerExecutions(messages: readonly unknown[]) {
-  return readCapabilityExecutions(messages).map(({ execution, result }) => ({ ...execution, ...result }));
+  return readCapabilityExecutions(messages).map(({ messageId, execution, result }) => ({ messageId, ...execution, ...result }));
 }
 
 // Only the assignment and its own handoff. A later correction, a progress

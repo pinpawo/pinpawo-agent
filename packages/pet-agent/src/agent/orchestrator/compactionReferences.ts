@@ -56,7 +56,7 @@ export function compactionReferences(
   for (const { record, resultMessage } of pairs) {
     if (record.kind !== 'executed' || !record.result.delivery || record.result.status !== 'returned') continue;
     const { delivery, deliverables } = record.result;
-    const message_id = delivery.id;
+    const message_id = resultMessage.id!;
     replacements.set(resultMessage, JSON.stringify({
       source: label({ message_id }), status: record.result.status,
       capability: record.execution.capability, original_work_item_id: record.execution.workItemId,

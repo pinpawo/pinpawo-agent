@@ -126,12 +126,11 @@ export function observeDelegationInput(
   const priorRecord = previous ? readCapabilityExecutions(messages)
     .find(item => item.execution.delegationId === previous.delegationId) : undefined;
   const prior = priorRecord?.result;
-  const priorMessage = priorRecord ? [...messages].reverse().find(message => ToolMessage.isInstance(message)
-    && message.name === 'delegate_capability' && message.tool_call_id === priorRecord.call.id
-    && getAgentMessageMetadata(message).runId === priorRecord.metadata.runId) : undefined;
+  const priorMessage = priorRecord && messages.find(message => ToolMessage.isInstance(message)
+    && message.id === priorRecord.messageId);
   let visibleResultMatches = false;
   if (priorMessage) {
-    try { visibleResultMatches = isDeepStrictEqual(JSON.parse(priorMessage.text), prior); }
+    try { visibleResultMatches = isDeepStrictEqual(JSON.parse(priorMessage.text), { ...prior, message_id: priorMessage.id }); }
     catch { /* A private artifact does not establish model-visible evidence. */ }
   }
   const hasPriorResult = Boolean(previous && prior && prior.status === previous.status

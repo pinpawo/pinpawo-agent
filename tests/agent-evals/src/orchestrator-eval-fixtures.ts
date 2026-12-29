@@ -33,8 +33,7 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
       callId,
       execution: { workItemId: item.id, delegationId: id, capability: item.capability,
         task: item.objective, briefing },
-      result: { status: 'returned', delivery: { id: `delivery:${id}`,
-        task: item.objective, text, scope } },
+      result: { status: 'returned', delivery: { task: item.objective, text, scope } },
       metadata,
     }));
   }

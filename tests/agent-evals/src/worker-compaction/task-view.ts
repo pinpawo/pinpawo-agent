@@ -4,6 +4,7 @@ import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messag
 import { convertToOpenAITool } from '@langchain/core/utils/function_calling';
 import { isDelegationBriefingMessage, materializeDelegation } from '../../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing';
 import { Script } from '../queue-root-fixture';
+import { comparisonText } from '../delegation-receipt';
 
 export const taskGoals = {
   A: '核对并登记本批冷链货单，报告登记明细',
@@ -37,7 +38,8 @@ export function taskView(arm: TaskArm, briefing: string, recaps: Recap[]) {
       }
       const current = messages.filter(isDelegationBriefingMessage);
       assert.ok(current.length === 1 && current[0].text === materializeDelegation(spec).text);
-      const view = messages.map(m => [m.type, m.name, m === current[0] ? original.text : m.content,
+      const view = messages.map(m => [m.type, m.name,
+        m === current[0] ? original.text : typeof m.content === 'string' ? comparisonText(m) : m.content,
         AIMessage.isInstance(m) ? m.tool_calls : undefined, ToolMessage.isInstance(m) ? m.tool_call_id : undefined,
         m.additional_kwargs.reasoning_content]);
       input = digest(JSON.stringify([system.content, tools.map(tool => convertToOpenAITool(tool)), view]));

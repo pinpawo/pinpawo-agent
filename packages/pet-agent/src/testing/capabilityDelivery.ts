@@ -4,27 +4,25 @@ import { createCapabilityExecutionMessage, readCapabilityExecutionRecord } from 
 
 /** Native Capability result fixture; pair it with a call before using as main history. */
 export function createDeliveryResult(data: {
-  id?: string; workItemId?: string; sourceLane: `capability:${string}`; delegationId: string; runId: string;
-  deliveryId: string; task: string | null; result: string; createdAt: string;
+  id: string; workItemId?: string; sourceLane: `capability:${string}`; delegationId: string; runId: string;
+  task: string | null; result: string; createdAt: string;
 }) {
   const task = data.task ?? 'Fixture task';
   const scope = { lane: data.sourceLane, delegationId: data.delegationId, runId: data.runId };
-  const message = createCapabilityExecutionMessage({
-    callId: `call:${data.deliveryId}`,
+  return createCapabilityExecutionMessage({
+    messageId: data.id, callId: `call:${data.id}`,
     execution: { workItemId: data.workItemId ?? data.delegationId, delegationId: data.delegationId,
       capability: data.sourceLane.slice(11), task, briefing: 'Fixture plan' },
-    result: { status: 'returned', delivery: { id: data.deliveryId, task, text: data.result, scope } },
+    result: { status: 'returned', delivery: { task, text: data.result, scope } },
     metadata: { runId: data.runId, createdAt: data.createdAt },
   });
-  if (data.id) message.id = data.id;
-  return message;
 }
 
 export function readFixtureDelivery(message: BaseMessage) {
   if (!ToolMessage.isInstance(message)) return null;
   const record = readCapabilityExecutionRecord(message);
   const delivery = record?.kind === 'executed' ? record.result.delivery : null;
-  return delivery ? { result: delivery.text, task: delivery.task, deliveryId: delivery.id,
+  return delivery ? { result: delivery.text, task: delivery.task, messageId: message.id,
     sourceLane: delivery.scope.lane, runId: delivery.scope.runId, delegationId: delivery.scope.delegationId } : null;
 }
 

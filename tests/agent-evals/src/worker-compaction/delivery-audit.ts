@@ -4,6 +4,7 @@ import { buildRunSupervisorAgentSystemPrompt } from '../../../../packages/pet-ag
 import type { Arm } from './budget';
 import { deliveryFixture, type DeliveryCase } from './delivery-fixture';
 import type { Event } from './recheck-audit';
+import { comparisonText } from '../delegation-receipt';
 
 // Stop at the first live decision. Later reads, writes and choices are outcomes.
 export async function auditDelivery(events: Event[], arm: Arm, scenario: DeliveryCase, seed: string) {
@@ -53,7 +54,7 @@ export async function auditDelivery(events: Event[], arm: Arm, scenario: Deliver
   // summary request. Only the checked second delivery text may differ by arm.
   const inputs = [...setup, first].filter(e => e.event === 'model.start').map(e => [e.role, e.messages!.map(m => {
     if (m.type !== 'tool' || m.name !== 'delegate_capability') return m;
-    const content = JSON.parse(m.content);
+    const content = JSON.parse(comparisonText(m));
     if (m === deliveries[1]) content.delivery.text = '<delivery>';
     return { ...m, content };
   })]);

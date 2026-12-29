@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import './eval';
+import { comparisonText } from '../delegation-receipt';
 const { Script, call } = await import('../queue-root-fixture');
 const { briefCase } = await import('./brief');
 const { probeCarry } = await import('./carry-replay');
@@ -45,7 +46,7 @@ for (const branch of ['done', 'late', 'after'] as const) {
     assert.ok(trace);
     const first = source.inputs.at(-1)!;
     const original = first.find(handoff)!.text;
-    const view = (input: BaseMessage[]) => input.map(m => handoff(m) ? null : [m.type, m.text]);
+    const view = (input: BaseMessage[]) => input.map(m => handoff(m) ? null : [m.type, comparisonText(m)]);
     for (const voice of ['A', 'B', 'C'] as const) {
       const setupSummary: ReturnType<typeof replaySetup> = replaySetup(join(dir, trace), seed,
         branch === 'after' ? 3 : twoCuts ? 4 : 2, branch === 'after' ? 'after' : 'voice');

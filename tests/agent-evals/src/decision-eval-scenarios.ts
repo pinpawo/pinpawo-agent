@@ -224,7 +224,7 @@ function renderChannelDelegation(mode: NonNullable<EntryAnswerEvalCase['channelD
   const hint = new HumanMessage(buildInvocationHintContext(channelInvocationHint(), 'entry'));
   const history = withDeliveryCalls([createDeliveryResult({
     sourceLane: 'capability:channel_context',
-    delegationId: 'context-job', runId: 'previous', deliveryId: 'prior',
+    delegationId: 'context-job', runId: 'previous', id: 'prior',
     task: 'Summarize yesterday’s Channel activity',
     result: 'Last recorded checkpoint: the latest approved baseline is PR #42. No direct Git permission check was performed.',
     createdAt: '2026-12-01T13:00:00Z',

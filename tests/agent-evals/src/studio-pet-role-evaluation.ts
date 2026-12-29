@@ -132,7 +132,7 @@ export function buildStudioPetBoundaryInput(testCase: StudioPetRoleCase, catalog
       createCapabilityExecutionMessage({ callId, metadata,
         execution,
         result: { status: 'returned', delivery: {
-          id: `delivery:${runId}:${delegationId}:${opaque('delivery')}`, task: boundary.task, text: boundary.delivery,
+          task: boundary.task, text: boundary.delivery,
           scope: { ...metadata, lane: `capability:${boundary.capability}`, delegationId },
         } },
       }),

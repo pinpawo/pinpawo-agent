@@ -16,7 +16,7 @@ export const historyQuerySchema = z.object({
   kind: z.enum(['delivery', 'progress']).optional()
     .describe('delivery: returned work, including retired items. progress: notes with their same-batch tool results on matching work.'),
   capability: id().describe('Find prior results by Capability name without knowing an ID.'),
-  message_id: id().describe('Read one record by the message_id returned by a previous lookup.'),
+  message_id: id().describe('Read one record by the message_id from a returned delivery, summary reference or previous lookup.'),
   work_item_id: id(),
   delegation_id: id(),
   run_id: id(),
@@ -129,7 +129,7 @@ export function createEvidenceReader(scope: EvidenceScope) {
             if (!filter.message_id || note.id === filter.message_id) selected.push({ source, note });
           }
         }
-        if (filter.kind !== 'progress' && (!filter.message_id || filter.message_id === delivery.id)) {
+        if (filter.kind !== 'progress' && (!filter.message_id || filter.message_id === source.messageId)) {
           selected.push({ source });
         }
       }
@@ -145,7 +145,7 @@ export function createEvidenceReader(scope: EvidenceScope) {
         const current = runId === delivery.scope.runId && latest.get(workItemId) === delegationId;
         return [{
           ...body,
-          message_id: note ? note.id! : delivery.id, work_item_id: workItemId, capability, task,
+          message_id: note ? note.id! : source.messageId, work_item_id: workItemId, capability, task,
           period: current ? 'current' : 'previous',
         }];
       };

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import './eval';
+import { comparisonText } from '../delegation-receipt';
 const { Script, call } = await import('../queue-root-fixture');
 const { isDelegationBriefingMessage } = await import('../../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing');
 const { probeCarry } = await import('./carry-replay');
@@ -61,7 +62,7 @@ for (const scenario of ['current', 'late'] as const) {
       // Compare all setup inputs and the first free decision, excluding only the treatments.
       histories.add(JSON.stringify(inputs.slice(0, 5).map((input, i) =>
         input.slice(1, i < 4 ? -1 : undefined).filter(m => !scope(m)).map(m =>
-          [m.type, m.name, m.text, AIMessage.isInstance(m) ? m.tool_calls : undefined]))));
+          [m.type, m.name, comparisonText(m), AIMessage.isInstance(m) ? m.tool_calls : undefined]))));
     }
     assert.equal(histories.size, 1);
   });

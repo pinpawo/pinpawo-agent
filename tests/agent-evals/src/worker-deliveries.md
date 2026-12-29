@@ -16,6 +16,8 @@
 
 C 同时去掉了说明、目录和当前委派 ID，比较结果反映整段的净效果。三组都保留[通用提示](../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt.ts#L7)里关于补做时复用交付的指导。评测从合成记录生成旧目录，检查三组的实际输入。没有测量构建目录的运行时间。
 
+后续复跑时，评测会逐次核对实际模型输入中的顶层 `message_id`、委派归属和任务，拒绝残留 `delivery.id` 的回执。输入不合格的对照组不计分。下文的历史结果沿用当时的评测口径。
+
 ## C 组接入生产后的复测
 
 [Worker 视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)单独返回主历史和本次 briefing。[续跑中间件](../../../packages/pet-agent/src/subagent/continuation.ts)把可用的私有证据放在两者之间，预算检查也使用相同顺序。[图级回归](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/handoff.test.ts)核对恢复后首轮和工具调用后的实际输入。[预算评测](budget-handoff-evaluation.ts)按当前 briefing 的 runId 和 delegationId 识别 Worker 调用。

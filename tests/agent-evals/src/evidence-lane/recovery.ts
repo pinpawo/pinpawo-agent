@@ -84,10 +84,10 @@ function history(missing: boolean, longDelivery: LongDelivery, observe: BaseChat
 
 // Root redacts query bodies. A preview can identify the original delivery
 // without showing its number, so inspect both in actual Supervisor inputs.
-function northTexts(text: string, id: string) {
+function northTexts(text: string, messageId: string) {
   try {
-    const parsed = JSON.parse(text) as { records?: EvidenceRecord[] };
-    return parsed.records?.flatMap(r => r.kind === 'delivery' && r.delivery.id === id ? [r.delivery.text] : []) ?? [];
+    const parsed = JSON.parse(text) as { records?: (EvidenceRecord & { message_id: string })[] };
+    return parsed.records?.flatMap(r => r.kind === 'delivery' && r.message_id === messageId ? [r.delivery.text] : []) ?? [];
   } catch {
     return [];
   }
@@ -167,23 +167,24 @@ export async function runRecovery({ name, variant, seed = 'pr1198-waiting', mode
   const shipments = prefix.slice(0, shipmentCount).map((turn, i) => {
     const code = turn.issued[0]?.code;
     const state = states[i];
-    const delivery = readCapabilityExecutions(state.messages)
-      .find(r => r.metadata.runId === state.runId && r.execution.capability === 'north')?.result.delivery;
-    if (!code || !delivery?.text.includes(code)) throw new Error('Unexpected recovery setup');
+    const receipt = readCapabilityExecutions(state.messages)
+      .find(r => r.metadata.runId === state.runId && r.execution.capability === 'north');
+    const delivery = receipt?.result.delivery;
+    if (!code || !receipt?.messageId || !delivery?.text.includes(code)) throw new Error('Unexpected recovery setup');
     if (longDelivery && (prefix.some(t => codes(t.reply).includes(code))
       || delivery.text.slice(0, 512).includes(code) || delivery.text.slice(-512).includes(code)
       || (longDelivery === 'paged' && (delivery.text.length <= 16_384 || delivery.text.slice(0, 4096).includes(code))))) {
       throw new Error('Expected the north number only in the middle of the original delivery');
     }
-    return { code, delivery };
+    return { code, delivery, messageId: receipt.messageId };
   });
-  const [{ code: north, delivery }] = shipments;
+  const [{ code: north, delivery, messageId }] = shipments;
   const east = states[0].runSupervisorState.plan.find(i => i.capability === 'east');
   const badges = states.slice(1, -1).flatMap(s => readCapabilityExecutions(s.messages).filter(r => r.metadata.runId === s.runId))
     .filter(r => r.execution.capability === 'badge').map(r => r.execution.workItemId);
   const previous = states.at(-2)!.runSupervisorState.plan.filter(i => i.status === 'pending');
   if (new Set(shipments.map(s => s.code)).size !== shipmentCount
-    || new Set(shipments.map(s => s.delivery.id)).size !== shipmentCount || !east || prefix.some(t =>
+    || new Set(shipments.map(s => s.messageId)).size !== shipmentCount || !east || prefix.some(t =>
     t.execution.length || t.reporting.length || t.issued.length !== 1)
     || !states.slice(0, -1).every(s => s.runSupervisorState.plan.some(i => i.id === east.id && i.status === 'pending'))
     || new Set(badges).size !== 24 || previous.length !== (name === 'missing' ? 2 : 1)
@@ -201,7 +202,7 @@ export async function runRecovery({ name, variant, seed = 'pr1198-waiting', mode
   const supervisor = calls.filter(c => c.stage.startsWith('supervisor-'));
   const prompts = supervisor.flatMap(c => c.prompts);
   const results = prompts.flatMap(p => p.messages.filter(m => m.role === 'tool'));
-  const retrieved = shipments.map(s => results.flatMap(m => northTexts(m.text ?? '', s.delivery.id)));
+  const retrieved = shipments.map(s => results.flatMap(m => northTexts(m.text ?? '', s.messageId)));
   const hits = shipments.filter((s, i) => retrieved[i].some(text => codes(text).includes(s.code)));
   const hitNorth = hits.length === shipmentCount;
   const last = turns.at(-1)!;
@@ -219,13 +220,13 @@ export async function runRecovery({ name, variant, seed = 'pr1198-waiting', mode
     return {
       afterVisitors: index - shipmentCount, attempts,
       ...(diagnose && { summaryText: diagnosticText(summary.text) }),
-      shipmentReferences: shipments.filter(s => Array.isArray(refs) && refs.some(r => r.message_id === s.delivery.id)).length,
+      shipmentReferences: shipments.filter(s => Array.isArray(refs) && refs.some(r => r.message_id === s.messageId)).length,
       shipmentCodesInInput: shipments.filter(s => source?.includes(s.code)).length,
       shipmentCodesInSummary: shipments.filter(s => summary.text.includes(s.code)).length,
       inputNorth: !!source?.includes(north), inputRequest: !!source?.includes(spec[0].request),
       referenceCount: Array.isArray(refs) ? refs.length : 0,
-      northReference: Array.isArray(refs) && refs.some(r => r.message_id === delivery.id),
-      initialReference: !!initial?.messages.some(m => m.text?.includes(delivery.id)),
+      northReference: Array.isArray(refs) && refs.some(r => r.message_id === messageId),
+      initialReference: !!initial?.messages.some(m => m.text?.includes(messageId)),
       summaryNorth: codes(summary.text).includes(north), initialNorth: !!initial?.messages.some(m => m.text?.includes(north)),
       length: summary.text.length, finish: accepted.responses[0]?.finishReason,
     };
@@ -263,7 +264,7 @@ export async function runRecovery({ name, variant, seed = 'pr1198-waiting', mode
     northReference: latest?.northReference,
     summaryNorth: last.summaryCodes.includes(north),
     initialNorth: !!prompts[0]?.messages.some(m => m.text?.includes(north)),
-    finalReference: !!prompts.at(-1)?.messages.some(m => m.text?.includes(delivery.id)),
+    finalReference: !!prompts.at(-1)?.messages.some(m => m.text?.includes(messageId)),
     finalNorth: !!prompts.at(-1)?.messages.some(m => m.text?.includes(north)),
     shipmentCount, shipmentCodesRetrieved: hits.length, shipmentCodesReported,
     shipmentCodesInitiallyVisible: shipments.filter(s => prompts[0]?.messages.some(m => m.text?.includes(s.code))).length,

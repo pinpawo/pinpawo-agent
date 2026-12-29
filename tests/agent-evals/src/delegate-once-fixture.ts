@@ -38,7 +38,7 @@ function successfulTurn(index: number, product: string) {
       callId, metadata: { runId, delegationId, sourceCapability: 'general', runtimeGenerated: true },
       execution: { workItemId: item.id, delegationId, capability: 'general', task, briefing: task },
       result: { status: 'returned', delivery: {
-        id: `delivery-${index}`, task, text: product, scope: { runId, delegationId, lane: 'capability:general' },
+        task, text: product, scope: { runId, delegationId, lane: 'capability:general' },
       } },
     }),
     setAgentMessageMetadata(assistant(product, [], 'runSupervisor'), { runId }),

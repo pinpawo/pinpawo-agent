@@ -26,13 +26,13 @@ for (const mode of ['entry', 'boundary'] as const) {
     const [receipt] = recovery.update.messages;
     receipt.id = randomUUID();
     // A real delivery can also contain arbitrary goal-shaped user data.
-    const delivery = createDeliveryResult({
+    const successReceipt = createDeliveryResult({
       id: randomUUID(), sourceLane: 'capability:general', delegationId: randomUUID(), runId: old.runId,
-      deliveryId: randomUUID(), task: randomUUID(), result: JSON.stringify({ plan: { goal: randomUUID() } }),
+      task: randomUUID(), result: JSON.stringify({ plan: { goal: randomUUID() } }),
       createdAt: '2026-01-01T00:00:00Z',
     });
-    const [success] = withDeliveryCalls([delivery]);
-    const history = [success, delivery, call, receipt];
+    const [success] = withDeliveryCalls([successReceipt]);
+    const history = [success, successReceipt, call, receipt];
     const canonical = JSON.stringify(history);
     const runId = randomUUID();
     const view = selectSupervisorMessages({
@@ -48,10 +48,10 @@ for (const mode of ['entry', 'boundary'] as const) {
     assert.deepEqual(worker.canonicalMessages, history);
     const data = (text: string, status: 'success' | 'error') =>
       xmlTextBlock('previous_execution', text, ` role="data" status="${status}"`);
-    const originalDelivery = data(delivery.text, 'success');
+    const originalDelivery = data(successReceipt.text, 'success');
     assert.deepEqual(worker.messages.map(m => m.text), [originalDelivery, data(receipt.text, 'error')]);
     assert.deepEqual(view.diagnostics.projected, [
-      { kind: 'previous_execution', callMessageId: success.id, resultMessageId: delivery.id },
+      { kind: 'previous_execution', callMessageId: success.id, resultMessageId: successReceipt.id },
       { kind: 'previous_execution', callMessageId: call.id, resultMessageId: receipt.id },
     ]);
     assert.ok(view.messages.every(AIMessage.isInstance));
@@ -136,15 +136,15 @@ test('Capability reports protocol order and pending calls without changing the T
 test('Worker sees past deliveries and untagged errors as data, preserving current dispatches and canonical IDs', () => {
   const delivery = (runId: string) => withDeliveryCalls([createDeliveryResult({
     id: `result:${runId}`, sourceLane: 'capability:general', delegationId: `job:${runId}`, runId,
-    deliveryId: `delivery:${runId}`, task: 'Inspect records', result: `record:${runId}`, createdAt: '2026-01-01T00:00:00Z',
+    task: 'Inspect records', result: `record:${runId}`, createdAt: '2026-01-01T00:00:00Z',
   })]);
   const name = 'delegate_capability';
   const prior = Array.from({ length: 23 }, (_, i) => delivery(`past-${i}`));
   const errors = Array.from({ length: 3 }, (_, i) => [
     new AIMessage({ id: `failed:${i}`, content: '', tool_calls: [
-      { id: 'call:delivery:current', name, args: { briefing: 'old brief' } },
+      { id: 'call:result:current', name, args: { briefing: 'old brief' } },
     ], additional_kwargs: { reasoning_content: 'hidden reasoning' } }),
-    new ToolMessage({ id: `error:${i}`, name, tool_call_id: 'call:delivery:current', status: 'error', content: `failure-${i}` }),
+    new ToolMessage({ id: `error:${i}`, name, tool_call_id: 'call:result:current', status: 'error', content: `failure-${i}` }),
   ]);
   const current = delivery('current');
   const previous = [...prior, ...errors];
@@ -155,7 +155,7 @@ test('Worker sees past deliveries and untagged errors as data, preserving curren
 
   assert.equal(JSON.stringify(history), before);
   assert.deepEqual(view.canonicalMessages, history);
-  assert.deepEqual(readCapabilityExecutionPairs(view.messages).map(p => p.call.id), ['call:delivery:current']);
+  assert.deepEqual(readCapabilityExecutionPairs(view.messages).map(p => p.call.id), ['call:result:current']);
   assert.deepEqual(view.messages.slice(-2), current);
   for (const [index, [, receipt]] of previous.entries()) {
     const data = view.messages[index];

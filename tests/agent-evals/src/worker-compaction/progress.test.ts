@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import type { Snapshot } from './paired';
+import { comparisonText } from '../delegation-receipt';
 import './eval';
 const { Script, call } = await import('../queue-root-fixture');
 const { fixture } = await import('./fixture');
@@ -9,6 +11,33 @@ const { probeCarry } = await import('./carry-replay');
 const { factPrompts } = await import('./prompts');
 const { xmlTextBlock } = await import('../../../../packages/pet-agent/src/prompts/xml');
 const { isDelegationBriefingMessage } = await import('../../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing');
+
+test('paired comparisons validate the receipt ID and preserve other references and delivery text', () => {
+  const name = 'delegate_capability';
+  const a = 'delegation-receipt:a', b = randomUUID();
+  const payload = (message_id?: string) => JSON.stringify({
+    message_id, status: 'returned', delivery: { text: a + ']]>end', reference: { message_id: a } },
+  }, null, 2);
+  const receipt = (id: string, content = payload(id)) => ({ id, type: 'tool', name, content });
+  const project = (id: string, content = payload(id)) =>
+    new AIMessage({ id, content: xmlTextBlock('previous_execution', content, ' role="data"') });
+  for (const make of [receipt, project]) {
+    const original = make(a);
+    const compared = comparisonText(original);
+    assert.equal(compared, comparisonText(make(b)));
+    assert.ok(compared.includes(a));
+    assert.ok(compared.includes(JSON.stringify({ message_id: a })));
+    assert.notEqual(compared, comparisonText(make(a, payload(a).replace('end', 'changed'))));
+    assert.throws(() => comparisonText(make(a, payload(b))), /Mismatched delegation receipt/);
+    assert.throws(() => comparisonText(make(a, payload())), /Mismatched delegation receipt/);
+    assert.throws(() => comparisonText(make(b, payload())), /Mismatched delegation receipt/);
+    assert.deepEqual(original, make(a));
+  }
+  for (const other of [receipt('refused', 'Unavailable.'), receipt('refused', '{"error":true}'),
+    { ...receipt(a), name: 'query_agent_messages' }, project('ordinary', 'not an execution')]) {
+    assert.equal(comparisonText(other), other.content);
+  }
+});
 
 test('delivery projection and inherited recap inputs vary independently across two continuation cuts', async () => {
   const seed = 'progress';
@@ -39,9 +68,11 @@ test('delivery projection and inherited recap inputs vary independently across t
 
     const neutral = arm === 'B' || arm === 'D';
     const status = neutral ? { delivery: null } : { status: result.firstStatus, delivery: null };
-    const previous = xmlTextBlock('previous_execution', JSON.stringify(status),
-      neutral ? ' role="data"' : ' role="data" status="error"');
     const workers = model.inputs.filter(ms => ms[0].type === 'system');
+    const receipt = workers[0].find(m => m.text.startsWith('<previous_execution '));
+    assert.ok(receipt?.id);
+    const previous = xmlTextBlock('previous_execution', JSON.stringify({ ...status, message_id: receipt.id }),
+      neutral ? ' role="data"' : ' role="data" status="error"');
     const recaps = model.inputs.filter(ms => ms[0].type === 'human').slice(-2);
     assert.equal(recaps.length, 2);
     const tail = workers[0].find(m => ToolMessage.isInstance(m) && m.name === 'register_shipment');
@@ -110,7 +141,7 @@ test('the same receipt can fall on either side of a boundary shared by the summa
       assert.equal(text.indexOf(receipt) < text.indexOf(briefing.text), scenario === 'late');
       assert.equal(second[0].text.includes(receipt), scenario === 'late');
       assert.ok(second[0].text.includes('first-recap'));
-      const view = worker.map(m => m.text);
+      const view = worker.map(comparisonText);
       if (arm === 'D') plain = view;
       if (arm === 'E') {
         assert.deepEqual(view, plain);

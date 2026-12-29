@@ -322,10 +322,10 @@ function supervisorInput(
       id: callId, name: 'delegate_capability', type: 'tool_call',
       args: { item: 'fixture-1', briefing: 'Execute the confirmed task.' },
     }] }), { ...metadata, source: 'supervisor' }));
-    messages.push(createCapabilityExecutionMessage({ callId, metadata,
+    messages.push(createCapabilityExecutionMessage({ callId, metadata, messageId: report.messageId,
       execution: { workItemId: 'fixture-1', delegationId: current!.delegationId,
         capability: current!.capability, task: current!.task, briefing: 'Execute the confirmed task.' },
-      result: { status: 'returned', delivery: { id: `delivery:${callId}`, task: current!.task, text: report.result, scope: {
+      result: { status: 'returned', delivery: { task: current!.task, text: report.result, scope: {
         runId: report.runId, delegationId: report.delegationId, lane: report.sourceLane,
       } } },
     }));
@@ -424,7 +424,7 @@ test('completed graph checkpoints retain the decision without replaying the Supe
       messageId: 'announce-a',
       result: 'Trace A execution is complete.',
     }].map((attempt) => createDeliveryResult({
-      id: 'announce:' + attempt.messageId, sourceLane: 'capability:general' as const, delegationId: 'delegation-a', runId: 'run-a', task: 'Complete trace A.', deliveryId: attempt.messageId, result: attempt.result, createdAt: '2026-09-05T00:00:00Z'
+      id: 'announce:' + attempt.messageId, sourceLane: 'capability:general' as const, delegationId: 'delegation-a', runId: 'run-a', task: 'Complete trace A.', result: attempt.result, createdAt: '2026-09-05T00:00:00Z'
     }))],
   });
 
@@ -829,7 +829,7 @@ test('boundary projects the current lane announce into the standard model-visibl
         privateLaneMessage,
         currentAnnounce,
       ], ...[{ messageId: 'announce-current', result: currentAnnounce.text }].map((attempt) => createDeliveryResult({
-        id: 'announce:' + attempt.messageId, sourceLane: 'capability:explore' as const, delegationId: 'delegation-current', runId: 'run-current', task: 'Inspect repository dependencies.', deliveryId: attempt.messageId, result: attempt.result, createdAt: '2026-09-05T00:00:00Z'
+        id: 'announce:' + attempt.messageId, sourceLane: 'capability:explore' as const, delegationId: 'delegation-current', runId: 'run-current', task: 'Inspect repository dependencies.', result: attempt.result, createdAt: '2026-09-05T00:00:00Z'
       }))],
       remainingPlan: [{
         capability: 'general',
@@ -1418,7 +1418,7 @@ test('a malformed edit fails without changing any item or dispatching work', asy
       },
 
       messages: [...[new AIMessage(fullHandoff)], ...[{ messageId: 'announce-1', result: 'Current execution evidence.' }].map((attempt) => createDeliveryResult({
-        id: 'announce:' + attempt.messageId, sourceLane: 'capability:explore' as const, delegationId: 'delegation-1', runId: 'run-1', task: 'Research the repository.', deliveryId: attempt.messageId, result: attempt.result, createdAt: '2026-09-05T00:00:00Z'
+        id: 'announce:' + attempt.messageId, sourceLane: 'capability:explore' as const, delegationId: 'delegation-1', runId: 'run-1', task: 'Research the repository.', result: attempt.result, createdAt: '2026-09-05T00:00:00Z'
       }))],
       remainingPlan: [{
         capability: 'general',
@@ -1481,7 +1481,7 @@ test('boundary Supervisor continues without replacing the active task', async (t
       },
 
       messages: [...[new AIMessage('The dependency evidence is still incomplete.')], ...[{ messageId: 'announce-1', result: 'Current execution evidence.' }].map((attempt) => createDeliveryResult({
-        id: 'announce:' + attempt.messageId, sourceLane: 'capability:explore' as const, delegationId: 'delegation-1', runId: 'run-1', task: 'Inspect the repository.', deliveryId: attempt.messageId, result: attempt.result, createdAt: '2026-09-05T00:00:00Z'
+        id: 'announce:' + attempt.messageId, sourceLane: 'capability:explore' as const, delegationId: 'delegation-1', runId: 'run-1', task: 'Inspect the repository.', result: attempt.result, createdAt: '2026-09-05T00:00:00Z'
       }))],
     }),
   );
@@ -1537,7 +1537,7 @@ test('boundary Supervisor can stop for user confirmation with a structured quest
       messages: [...[new AIMessage(
         'PR #662 does not exist. PR #663 may be related but is not the requested target.',
       )], ...[{ messageId: 'announce-review-662', result: 'Current execution evidence.' }].map((attempt) => createDeliveryResult({
-        id: 'announce:' + attempt.messageId, sourceLane: 'capability:general' as const, delegationId: 'delegation-review-662', runId: 'run-review-662', task: 'Review PR #662.', deliveryId: attempt.messageId, result: attempt.result, createdAt: '2026-09-05T00:00:00Z'
+        id: 'announce:' + attempt.messageId, sourceLane: 'capability:general' as const, delegationId: 'delegation-review-662', runId: 'run-review-662', task: 'Review PR #662.', result: attempt.result, createdAt: '2026-09-05T00:00:00Z'
       }))],
     }),
   );
@@ -1586,7 +1586,7 @@ test('boundary Supervisor can complete an item and select the next by ID', async
       messages: [...[new AIMessage(
         'The investigation is complete and identifies the required change.',
       )], ...[{ messageId: 'announce-1', result: 'Current execution evidence.' }].map((attempt) => createDeliveryResult({
-        id: 'announce:' + attempt.messageId, sourceLane: 'capability:explore' as const, delegationId: 'delegation-1', runId: 'run-1', task: 'Inspect the repository.', deliveryId: attempt.messageId, result: attempt.result, createdAt: '2026-09-05T00:00:00Z'
+        id: 'announce:' + attempt.messageId, sourceLane: 'capability:explore' as const, delegationId: 'delegation-1', runId: 'run-1', task: 'Inspect the repository.', result: attempt.result, createdAt: '2026-09-05T00:00:00Z'
       }))],
     }),
   );
@@ -1783,7 +1783,7 @@ test('one Supervisor runner reads each invocation context in entry and boundary 
     mode: 'boundary', inputId: 'boundary-context-test',
     currentTask: { delegationId: 'context-child', runId: 'run-test', capability: 'explore', task: 'Continue.' },
     messages: [...[], ...[{ messageId: 'context-announce', result: 'Current execution evidence.' }].map((attempt) => createDeliveryResult({
-      id: 'announce:' + attempt.messageId, sourceLane: 'capability:explore' as const, delegationId: 'context-child', runId: 'run-test', task: 'Continue.', deliveryId: attempt.messageId, result: attempt.result, createdAt: '2026-09-05T00:00:00Z'
+      id: 'announce:' + attempt.messageId, sourceLane: 'capability:explore' as const, delegationId: 'context-child', runId: 'run-test', task: 'Continue.', result: attempt.result, createdAt: '2026-09-05T00:00:00Z'
     }))],
 
   }), config);

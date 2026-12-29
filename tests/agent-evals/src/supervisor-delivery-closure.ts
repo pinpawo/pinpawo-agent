@@ -45,7 +45,7 @@ export function closureInput(example: ClosureExample, id: string, idPrefix = 'fi
     const delegationId = `${callId}:delegation`;
     const result = createCapabilityExecutionMessage({ callId, metadata,
       execution: { workItemId: accepted.id, delegationId, capability: accepted.capability, task: accepted.objective, briefing: '' },
-      result: { status: 'returned', delivery: { id: `delivery:${callId}`, task: accepted.objective,
+      result: { status: 'returned', delivery: { task: accepted.objective,
         text: example.acceptedReview.delivery, scope: { ...metadata, delegationId, lane: 'capability:studio_review' } } } });
     messages = [...input.messages.slice(0, 2), ...withDeliveryCalls([result]), ...input.messages.slice(2)];
   }

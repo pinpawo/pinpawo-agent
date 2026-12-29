@@ -40,6 +40,30 @@ for (const scenario of deliveryCases) test('only the delivery section changes fo
   assert.equal(hashes.size, 1);
 });
 
+for (const scenario of ['by-id', 'handoff'] as const) {
+  test(`correct answers cannot hide broken ${scenario} receipt identities in any arm`, async () => {
+    const f = deliveryFixture(scenario);
+    // The final receipt is read-only history in by-id and a native tool result in handoff.
+    const receipt = f.history.filter(ToolMessage.isInstance).at(-1)!;
+    const { message_id, delivery, ...rest } = JSON.parse(receipt.text);
+    assert.equal(message_id, receipt.id);
+    for (const payload of [
+      { ...rest, delivery: { ...delivery, id: message_id } },
+      { ...rest, delivery: { ...delivery, id: message_id }, message_id },
+      { ...rest, delivery: { ...delivery, text: delivery.text + message_id }, message_id: receipt.tool_call_id },
+      { ...rest, delivery: { ...delivery, scope: { ...delivery.scope, delegationId: receipt.tool_call_id } }, message_id },
+    ]) {
+      receipt.content = JSON.stringify(payload);
+      for (const group of deliveryGroups) {
+        const row = await evaluateDelivery(new Script(f), f, group);
+        assert.equal(row.passed, false);
+        assert.equal(row.exact, true);
+        assert.equal(row.view, false);
+      }
+    }
+  });
+}
+
 test('unnecessary reads, reversed codes, extra candidates and a stale code cannot earn full credit', () => {
   const f = deliveryFixture('combined');
   const [fresh, old] = f.expected;

@@ -8,7 +8,6 @@ import { delegateCapabilitySchema } from './protocol';
 import { capabilityExecutionInput } from '../runtime/delegationHandoff';
 
 import type { RunSupervisorState } from './state';
-import { identity } from './controlContext';
 import { supervisorWorkMessages } from './workMessages';
 import { previousSupervisorWork } from '../messageViews/retention';
 import { createCapabilityExecutionMessage, readCapabilityExecutions, type CapabilityExecutionRecord } from '../executionMessages';
@@ -158,6 +157,7 @@ test('Root handoff preserves native arguments, call identity and reasoning metad
   const canonical = original.toJSON();
   const [handoff] = delegationMessages(input.runId, [original], 'native-call');
   assert.ok(AIMessage.isInstance(handoff));
+  assert.equal(handoff.id, original.id);
   assert.deepEqual(handoff.tool_calls, [call]);
   assert.deepEqual(handoff.contentBlocks, [reasoning, call]);
   assert.deepEqual(handoff.response_metadata, original.response_metadata);
@@ -222,7 +222,7 @@ test('final publication preserves structured model content and usage without a p
   const message = result.messages[0] as AIMessage;
   assert.deepEqual(message.content, content);
   assert.deepEqual(message.usage_metadata, usage);
-  assert.equal(message.id, identity('supervisor-message', context().runId, 'final-model'));
+  assert.equal(message.id, 'final-model');
   assert.equal(queryAgentMessages(result.messages).main().select().messages[0], message);
   assert.equal(queryAgentMessages(result.messages).supervisor(context().runId).select().messages.length, 0);
 });

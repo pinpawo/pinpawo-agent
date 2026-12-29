@@ -742,12 +742,21 @@ test('Supervisor can query a published batch across invoke, stream and a change 
     new AIMessage('Verified.'), new AIMessage('Other task done.')]);
   const supervisor = new ScriptedModel([
     call('update_plan', { add: [task, { ...task, objective: 'Check the changelog.' }] }, 'plan'),
-    call('delegate_capability', { item: 0 }, 'inspect'),
+    new AIMessage({ ...call('delegate_capability', { item: 0 }, 'inspect'), id: 'inspect-request' }),
     call('query_agent_messages', { kind: 'progress', detail: 'full' }, 'query-current'),
-    new AIMessage('Waiting for input.'),
+    new AIMessage({ id: 'inspection-reply', content: 'Waiting for input.' }),
   ]);
   const open = (act: ScriptedModel) => createOrchestratorGraph({ checkpoint, models: { answer: entry, act, subagent: worker } });
   const first = await open(supervisor).invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
+  const lookup = (messages: BaseMessage[]) => messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'query-current');
+  const original = lookup(supervisor.modelTurns.at(-1)!);
+  assert.ok(original?.id);
+  const reloaded = await open(supervisor).getState(options);
+  for (const messages of [first.messages, reloaded.values.messages]) {
+    assert.equal(readCapabilityExecutionPairs(messages)[0].callMessage.id, 'inspect-request');
+    assert.equal(lookup(messages)?.id, original.id);
+    assert.equal(messages.at(-1)?.id, 'inspection-reply');
+  }
   const workId = first.runSupervisorState.plan[0].id;
   const resumed = new ScriptedModel([
     call('delegate_capability', { item: 0 }, 'verify'),

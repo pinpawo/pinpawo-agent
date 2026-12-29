@@ -3,6 +3,7 @@ import {
   ENTRY_ROUTING_LANE,
   EVIDENCE_LANE,
   GOAL_LANE,
+  SUPERVISOR_LANE,
   delegationMessageScopesEqual,
   getAgentMessageDelegationScope,
   getAgentMessageLane,
@@ -154,7 +155,7 @@ function createQuery(
           selectedMessageIds.push(messageId);
           return;
         }
-        if (lane === 'supervisor') {
+        if (lane === SUPERVISOR_LANE) {
           const runId = getAgentMessageRunId(message);
           if (!runId) throw new Error(`Supervisor message ${messageId} is missing its run id.`);
           if (state.supervisorRunIds.includes(runId)) {

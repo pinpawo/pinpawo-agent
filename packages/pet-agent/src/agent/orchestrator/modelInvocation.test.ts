@@ -14,8 +14,10 @@ import { Command } from '@langchain/langgraph';
 import { createAgent, createMiddleware } from 'langchain';
 import { z } from 'zod';
 import { createSubagent } from '../../subagent/createSubagent';
-import { markToolResultAttachment } from '../messages';
+import { createEntryGoal, markToolResultAttachment, setAgentMessageMetadata } from '../messages';
 import { readCapabilityExecutionRecord } from './executionMessages';
+import { createRunSupervisorAgent } from './runSupervisor/agent';
+import { selectSupervisorMessages } from './messageViews';
 
 import {
   assignToolCallIds,
@@ -79,6 +81,56 @@ test('direct invocation keeps system ownership separate and projects Agent messa
   assert.partialDeepStrictEqual(record.execution, { workItemId: 'inspect-history', capability: 'explore', task: '检查历史实现' });
   assert.equal(JSON.parse(projected.text).delivery.text, '历史实现已检查。');
 
+});
+
+test('Supervisor keeps the replay scope and protocol order at the model boundary without rewriting Root', async () => {
+  const runId = 'now';
+  const goal = createEntryGoal(runId, 'Compare both findings.');
+  const items = [1, 2].map(i => ({
+    id: `q-${i}`, capability: 'general', objective: `Check ${i}`, status: 'pending' as const,
+  }));
+  const prior = withDeliveryCalls(items.map(item => createDeliveryResult({
+    id: item.id, workItemId: item.id, sourceLane: 'capability:general', delegationId: `d-${item.id}`,
+    runId: 'old', deliveryId: `result-${item.id}`, task: item.objective, result: `Finding ${item.id}`,
+    createdAt: '2026-01-01T00:00:00Z',
+  })));
+  const messages = [
+    ...prior,
+    setAgentMessageMetadata(new HumanMessage({ id: 'user', content: 'Continue' }), { runId }),
+    goal,
+    new AIMessage({ id: 'reads', content: '', tool_calls: ['a', 'b'].map(id => ({ id, name: 'read', args: {} })) }),
+    new ToolMessage({ id: 'first', tool_call_id: 'a', content: 'one' }),
+    markToolResultAttachment(new HumanMessage({ id: 'attachment', content: 'linked data' }), 'a'),
+    new ToolMessage({ id: 'second', tool_call_id: 'b', content: 'two' }),
+    new AIMessage({ id: 'pending', content: '', tool_calls: [{ id: 'c', name: 'read', args: {} }] }),
+  ];
+  const before = JSON.stringify(messages);
+  for (const adopted of [true, false]) {
+    const input = {
+      mode: 'boundary' as const, inputId: 'step', runId, messages,
+      state: { runId, idPrefix: 'q', plan: adopted ? [items[0]] : [] },
+      catalog: { registryDigest: 'fixture', capabilityNames: ['general'], entries: [] },
+      capabilityDisclosure: { registryDigest: 'fixture', disclosedCapabilityNames: [] },
+    };
+    const view = selectSupervisorMessages(input);
+    const model = new RecordingModel({});
+    await createRunSupervisorAgent({ model }).invoke(input);
+    const [system, ...actual] = model.invocations[0];
+    assert.ok(SystemMessage.isInstance(system));
+    // Adoption of one item currently keeps both native pairs from its run.
+    const oldIds = adopted ? ['request:q-1', 'q-1', 'request:q-2', 'q-2'] : ['q-1', 'q-2'];
+    const currentIds = ['user', goal.id, 'reads', 'first', 'second', 'attachment'];
+    assert.deepEqual(view.diagnostics.selectedMessageIds, [...oldIds, ...currentIds]);
+    assert.deepEqual(actual.map(m => m.id), [
+      ...oldIds, 'supervisor-context:now', ...currentIds, 'supervisor-progress:step',
+    ]);
+    for (const item of items) {
+      const visible = actual.find(m => m.id === item.id)!;
+      assert.equal(ToolMessage.isInstance(visible), adopted);
+      assert.ok(visible.text.includes(`Finding ${item.id}`));
+    }
+    assert.equal(JSON.stringify(messages), before);
+  }
 });
 
 test('direct invocation repairs invalid tool protocol before the model call', async () => {

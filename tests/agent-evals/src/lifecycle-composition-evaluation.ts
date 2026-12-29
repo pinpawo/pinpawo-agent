@@ -1,7 +1,7 @@
 import { HumanMessage, SystemMessage, type BaseMessage } from '@langchain/core/messages';
 import { toJsonSchema } from '@langchain/core/utils/json_schema';
 import { z } from 'zod';
-import { readEvidenceRecord } from '../../../packages/pet-agent/src/agent/messageHistory';
+import { readEvidenceRecord } from '../../../packages/pet-agent/src/agent/messages/evidence';
 import {
   ENTRY_ROUTING_LANE,
   EVIDENCE_LANE,

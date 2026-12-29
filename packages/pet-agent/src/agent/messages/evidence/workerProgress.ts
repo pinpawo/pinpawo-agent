@@ -1,9 +1,8 @@
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
-import { readMessageToolCalls } from '../../utils/messages';
-import {
-  getAgentMessageMetadata, isSyntheticAgentMessage, queryAgentMessages,
-  toolProtocolSafeMessages, type DelegationMessageScope,
-} from '../messages';
+import { readMessageToolCalls } from '../../../utils/messages';
+import { getAgentMessageMetadata, isSyntheticAgentMessage, type DelegationMessageScope } from '../metadata';
+import { toolProtocolSafeMessages } from '../protocol';
+import { queryAgentMessages } from '../query';
 
 function publishable(message: BaseMessage, owner: string) {
   const meta = getAgentMessageMetadata(message);

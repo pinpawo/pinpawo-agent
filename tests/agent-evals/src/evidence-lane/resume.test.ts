@@ -8,7 +8,7 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { getAgentMessageLane } from '../../../../packages/pet-agent/src/agent/messages';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import type { EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messageHistory';
+import type { EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/orchestrator/registry';
 import type { AgentChannelSetup } from '../../../../services/host/src/agent/agentChannel';
 import { HostGraphService } from '../../../../services/host/src/agent/agentGraphService';

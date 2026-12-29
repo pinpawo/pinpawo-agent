@@ -3,7 +3,7 @@ import { REMOVE_ALL_MESSAGES } from '@langchain/langgraph';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { mainConversationMessages, setAgentMessageMetadata } from '../messages';
-import type { DeliveryReference } from '../messageHistory';
+import type { DeliveryReference } from '../messages/evidence';
 import type { WorkItem } from '../workQueue/queue';
 import { compactionReferences, referenceInstructions } from './compactionReferences';
 import {

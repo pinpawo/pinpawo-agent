@@ -1,4 +1,4 @@
-import type { DelegationMessageScope } from '../../messages';
+import type { DelegationMessageScope } from '../metadata';
 
 /** Execution evidence, independent of provider messages and task acceptance. */
 export type DelegationDelivery = {

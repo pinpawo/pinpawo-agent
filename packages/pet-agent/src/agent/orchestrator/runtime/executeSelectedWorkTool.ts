@@ -1,6 +1,6 @@
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { Command, getConfig, isGraphBubbleUp, task } from '@langchain/langgraph';
-import { evidenceMessages } from '../../messageHistory';
+import { evidenceMessages } from '../../messages/evidence';
 import { toolkitReviewBindings } from '../subagentDispatch';
 import { identity } from '../runSupervisor/controlContext';
 import { delegateCapabilitySchema } from '../runSupervisor/protocol';

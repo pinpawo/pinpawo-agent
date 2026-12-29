@@ -1,8 +1,7 @@
 import type { BaseMessage } from '@langchain/core/messages';
 import { z } from 'zod';
-import { getAgentMessageMetadata, queryAgentMessages } from '../messages';
-import type { WorkQueue } from '../workQueue/queue';
-import { readCapabilityExecutions } from '../orchestrator/executionMessages';
+import { getAgentMessageMetadata } from '../metadata';
+import { queryAgentMessages } from '../query';
 import { preview } from './preview';
 import { readEvidenceRecord, type EvidenceRecord } from './records';
 
@@ -33,11 +32,15 @@ export const historyQuerySchema = z.object({
 
 export type HistoryQuery = z.infer<typeof historyQuerySchema>;
 
-type HistoryScope = {
+type EvidenceScope = {
   messages: readonly BaseMessage[];
   runId: string;
   owner: string;
   capabilityNames: readonly string[];
+  /** Read on every lookup, including after edits within this invocation. */
+  visibleWork(workItemId: string): { capability: string; objective: string } | undefined;
+  /** Last actual delegation ID per work item in this Root snapshot. */
+  latestDelegations(): ReadonlyMap<string, string>;
 };
 
 // JS indexes strings in UTF-16. Walk only code point boundaries for a literal match.
@@ -84,12 +87,12 @@ function project(record: EvidenceRecord, filter: HistoryQuery) {
 
 // Only previously shared deliveries can outlive an item. Private tool inputs and
 // results stay scoped to the exact work, even after an edit in the same turn.
-function visible(message: BaseMessage, queue: Pick<WorkQueue, 'get'>) {
+function visible(message: BaseMessage, scope: EvidenceScope) {
   const meta = getAgentMessageMetadata(message);
   if (typeof meta.workItemId !== 'string') return false;
   if (meta.evidenceKind === 'delivery') return true;
-  const item = queue.get(meta.workItemId);
-  return meta.evidenceKind === 'progress' && !!item && item.status !== 'superseded'
+  const item = scope.visibleWork(meta.workItemId);
+  return meta.evidenceKind === 'progress' && !!item
     && item.capability === meta.capability && item.objective === meta.task;
 }
 
@@ -115,20 +118,19 @@ export function visibleEvidence(messages: readonly BaseMessage[], owner: string,
 }
 
 /** A read-only view over Root records. No checkpoint reads or model calls. */
-export function createMessageHistory(scope: HistoryScope, queue: Pick<WorkQueue, 'get'>) {
+export function createEvidenceReader(scope: EvidenceScope) {
   const { messages, runId, owner, capabilityNames } = scope;
   const published = visibleEvidence(messages, owner, capabilityNames);
-  if (!published.some(m => visible(m, queue))) return;
+  if (!published.some(m => visible(m, scope))) return;
 
-  const latest = new Map(readCapabilityExecutions(messages)
-    .map(({ execution }) => [execution.workItemId, execution.delegationId]));
+  const latest = scope.latestDelegations();
   return {
     query(filter: HistoryQuery) {
       // Newest delegations first, original note order within a delegation.
       // Recheck the live queue on each read and decode only the requested page.
       const groups = new Map<string, BaseMessage[]>();
       for (const message of published) {
-        if (!matches(message, filter) || !visible(message, queue)) continue;
+        if (!matches(message, filter) || !visible(message, scope)) continue;
         const { delegationId } = getAgentMessageMetadata(message);
         if (typeof delegationId !== 'string') continue;
         const group = groups.get(delegationId);

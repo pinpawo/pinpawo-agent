@@ -31,8 +31,9 @@ and the [state and handoff design](../../design/agent-runtime/run-scoped-supervi
 
 ### History selected for each role
 
-[Message views](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)
-use `queryAgentMessages` for ownership and apply the role's replay rules.
+[Agent Messages](../../../packages/pet-agent/src/agent/messages/index.ts) selects
+records by lane and scope in canonical order. [Message views](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)
+apply each role's replay rules to that selection.
 Each view emits one `agent_message_selection` event per invocation, including
 invocations with more than one model turn.
 
@@ -43,7 +44,7 @@ invocations with more than one model turn.
 | `supervisor.boundary` | [Supervisor at a boundary](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorBoundary.ts) |
 | `capability.input_messages` | [Capability](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts) |
 
-The [shared diagnostics](../../../packages/pet-agent/src/agent/orchestrator/messageViews/selection.ts)
+The [shared diagnostics](../../../packages/pet-agent/src/agent/messages/projection.ts)
 report the Root history after role filtering, execution rendering and tool
 protocol ordering. `selectedMessageIds` lists visible IDs in order. Each
 `excluded` entry gives an ID and a reason. For a dispatch rendered as data,
@@ -52,6 +53,10 @@ counts, selected and excluded, add up to `canonicalMessageCount`.
 The event omits message bodies, temporary context, live tool-loop messages
 and the Worker's private checkpoint. The executor still receives the complete
 selected main history, including the pending dispatch used for ID reservations.
+The [role input tests](../../../tests/agent-evals/src/agent-messages-context.test.ts)
+compare the messages received by each scripted model with the Root records.
+See the [observed differences](../../design/agent-runtime/run-scoped-supervisor-session.md#p1-行为基线)
+for live events, replay, compaction and query handoff.
 
 ## 2. Graph shape
 
@@ -134,24 +139,24 @@ Each request includes the latest [visible items](../../../packages/pet-agent/src
 with stable IDs. Queue tools return the items without an extra goal. Supervisor
 can select any pending ID. The original tool arguments stay intact.
 
-The [message history module](../../../packages/pet-agent/src/agent/messageHistory/index.ts)
+The [Agent Messages evidence module](../../../packages/pet-agent/src/agent/messages/evidence/index.ts)
 publishes separate synthetic messages to the private Root `evidence` lane alongside
 the native delegation receipt. Ordinary model views exclude this lane. The SDK
 result also excludes the Supervisor working lane because query arguments can
 repeat private text. Native dispatches and their receipts remain on the main line.
 
-- Each [progress note](../../../packages/pet-agent/src/agent/messageHistory/workerProgress.ts)
+- Each [progress note](../../../packages/pet-agent/src/agent/messages/evidence/workerProgress.ts)
   keeps the Worker's text, calls in that turn and complete batch of text results,
   including errors. A note may describe a plan. Calls without a note, provider
   reasoning, tool artifacts and attachment bodies are excluded.
-- A [delivery](../../../packages/pet-agent/src/agent/messageHistory/records.ts)
+- A [delivery](../../../packages/pet-agent/src/agent/messages/evidence/records.ts)
   keeps the original delivery ID, task, text and deliverable references, even
   when the Worker made no notes. A missing delivery publishes neither kind.
   After an approval resume, every row of the delegation must match the original
   owner to publish a delivery copy. Notes are checked batch by batch.
 
 Supervisor can use [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)
-when visible history exists. The [query](../../../packages/pet-agent/src/agent/messageHistory/query.ts)
+when visible history exists. The [query](../../../packages/pet-agent/src/agent/messages/evidence/query.ts)
 checks thread, work directory, authorization generation and allowed capabilities.
 Deliveries remain discoverable after the item leaves the queue. Progress requires
 the same item, capability and objective on the live queue, excluding removed items.
@@ -249,9 +254,11 @@ Root evaluates the watermark before Entry and after delegation. The
 [retention rules](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts) keep
 recent main messages, the latest dispatch pair for this run and the pairs
 that may supply reply attachments. Older receipts can enter the summary even
-while the original work remains pending. Retiring one execution retires the
-historical Supervisor example for that run. Goal messages stay outside the
-summary and contribute to the Worker input budget.
+while the original work remains pending. When a current run ID is supplied,
+retiring an execution from an older run also retires its Supervisor controls.
+Manual compaction omits the run ID and can leave controls alongside a partial
+example. Goal messages stay outside the summary and contribute to the Worker
+input budget.
 
 Automatic and [manual](../../../services/host/src/agent/agentGraphService.ts) compaction
 give the model the current visible checklist, the previous summary and the

@@ -1,5 +1,6 @@
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import {
+  SUPERVISOR_LANE,
   getAgentMessageLane,
   getAgentMessageMetadata,
   getAgentMessageRunId,
@@ -34,10 +35,10 @@ export function previousSupervisorWork(messages: readonly BaseMessage[], current
       if (record.kind !== 'executed' || !run.edited) run.complete = false;
       continue;
     }
-    if (getAgentMessageLane(message) !== 'supervisor' || message.tool_calls?.length !== 1) continue;
+    if (getAgentMessageLane(message) !== SUPERVISOR_LANE || message.tool_calls?.length !== 1) continue;
     const [call] = message.tool_calls;
     const receipt = messages[i + 1];
-    if (!call.id || !ToolMessage.isInstance(receipt) || getAgentMessageLane(receipt) !== 'supervisor'
+    if (!call.id || !ToolMessage.isInstance(receipt) || getAgentMessageLane(receipt) !== SUPERVISOR_LANE
       || getAgentMessageRunId(receipt) !== runId || receipt.tool_call_id !== call.id
       || receipt.name !== call.name || receipt.status === 'error') continue;
     if (call.name !== 'update_plan') continue;
@@ -55,7 +56,7 @@ export function previousSupervisorWork(messages: readonly BaseMessage[], current
 export function staleSupervisorMessageIds(messages: readonly BaseMessage[], currentRunId: string) {
   const { controls } = previousSupervisorWork(messages, currentRunId);
   return messages.flatMap(message => message.id
-    && getAgentMessageLane(message) === 'supervisor' && getAgentMessageRunId(message) !== currentRunId
+    && getAgentMessageLane(message) === SUPERVISOR_LANE && getAgentMessageRunId(message) !== currentRunId
     && !controls.has(message) ? [message.id] : []);
 }
 
@@ -101,7 +102,7 @@ export function selectMessagesToKeep(
     !main.has(callMessage) || !main.has(resultMessage)).map(({ callMessage }) => getAgentMessageRunId(callMessage)));
   return candidates.filter(message => {
     const lane = getAgentMessageMetadata(message).lane;
-    if (lane === 'supervisor' && currentRunId && getAgentMessageRunId(message) !== currentRunId) {
+    if (lane === SUPERVISOR_LANE && currentRunId && getAgentMessageRunId(message) !== currentRunId) {
       return !retired.has(getAgentMessageRunId(message));
     }
     return lane || main.has(message);

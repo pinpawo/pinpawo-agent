@@ -142,6 +142,12 @@ test('compacting part of a prior run retires its private controls together and l
   const model = fakeSummaryModel('summary', request => assert.ok(!JSON.stringify(request).includes('PRIVATE_PLAN')));
   const partial = await compactOrchestratorMessages({ messages, model, options: { currentRunId: 'live', keepMessages: 2 } });
   assert.deepEqual(partial.messages.slice(2), [...recent, current]);
+  // The manual path supplies no current run. Document the observed replay difference
+  // while the retention policy for partially compacted examples is under review.
+  const manual = await compactOrchestratorMessages({ messages, model, options: { keepMessages: 2 } });
+  assert.deepEqual(manual.messages.slice(2), [...controls, ...recent, current]);
+  assert.deepEqual(previousSupervisorWork(manual.messages, 'next').runIds, ['run']);
+  assert.deepEqual(previousSupervisorWork(partial.messages, 'next').runIds, []);
   const complete = await compactOrchestratorMessages({ messages, model, options: { currentRunId: 'live', keepMessages: 4 } });
   assert.deepEqual(complete.messages.slice(2), [...controls, ...earlier, ...recent, current]);
 });

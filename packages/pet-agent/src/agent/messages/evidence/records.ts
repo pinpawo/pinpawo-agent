@@ -3,9 +3,8 @@ import type { Deliverable } from '@pinpawo/agent-contracts';
 import {
   EVIDENCE_LANE, delegationMessageScopesEqual, getAgentMessageMetadata,
   setAgentMessageMetadata, type DelegationMessageScope,
-} from '../messages';
-import type { DelegationDelivery } from '../orchestrator/delegation/delivery';
-import type { CapabilityExecutionInput } from '../orchestrator/runSupervisor/protocol';
+} from '../metadata';
+import type { DelegationDelivery } from './delivery';
 import type { WorkerEvidence } from './workerProgress';
 
 export type ProgressRecord = WorkerEvidence['notes'][number] & {
@@ -22,6 +21,13 @@ export type DeliveryRecord = {
 };
 
 export type EvidenceRecord = ProgressRecord | DeliveryRecord;
+
+type EvidenceSource = {
+  readonly workItemId: string;
+  readonly delegationId: string;
+  readonly capability: string;
+  readonly task: string;
+};
 
 type Publication = {
   status: 'returned' | 'missing_deliverable';
@@ -51,7 +57,7 @@ export function readEvidenceRecord(message: BaseMessage): EvidenceRecord {
 }
 
 /** Persist alongside the native receipt. Never replay these as live tool results. */
-export function evidenceMessages(input: CapabilityExecutionInput, owner: string, result: Publication) {
+export function evidenceMessages(input: EvidenceSource, owner: string, result: Publication) {
   const { delivery, evidence, deliverables } = result;
   if (result.status !== 'returned' || !delivery || !evidence) return [];
   const { scope } = delivery;

@@ -8,7 +8,7 @@ import { tool } from '@langchain/core/tools';
 import { MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import { getAgentMessageLane } from '../../../../packages/pet-agent/src/agent/messages';
-import type { EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messageHistory';
+import type { EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';

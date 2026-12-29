@@ -4,7 +4,7 @@ import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messag
 import {
   setAgentMessageDelegationScope, setAgentMessageMetadata, type DelegationMessageScope,
 } from '../../../../packages/pet-agent/src/agent/messages';
-import { collectWorkerEvidence } from '../../../../packages/pet-agent/src/agent/messageHistory';
+import { collectWorkerEvidence } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 
 const scope: DelegationMessageScope = { lane: 'capability:inspect', runId: 'run', delegationId: 'work' };
 const own = (row: BaseMessage) => setAgentMessageMetadata(row, { ...scope, owner: 'A' });

@@ -1,6 +1,6 @@
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { getAgentRuntimeContext, type AgentRuntimeContext } from '../runtime/context';
-import { EVIDENCE_LANE, getAgentMessageLane, withoutDeliveryReferences } from './messages/metadata';
+import { EVIDENCE_LANE, SUPERVISOR_LANE, getAgentMessageLane, withoutDeliveryReferences } from './messages/metadata';
 import { readMessageText } from '../utils/messages';
 import type { AgentCapability } from '../types/capability';
 import {
@@ -78,7 +78,7 @@ export async function runAgent(
   const messages = ((result as { messages?: BaseMessage[] }).messages ?? [])
     .filter(message => {
       const lane = getAgentMessageLane(message);
-      return lane !== EVIDENCE_LANE && lane !== 'supervisor';
+      return lane !== EVIDENCE_LANE && lane !== SUPERVISOR_LANE;
     })
     .map(withoutDeliveryReferences);
 

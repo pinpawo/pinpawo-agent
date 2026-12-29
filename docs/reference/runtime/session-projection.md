@@ -53,8 +53,9 @@ It includes public main messages and non-synthetic `entry_routing` records. Entr
 return its full state, so the adapter first limits the write to the current run.
 An internal `goal` after the routing receipt adds no timeline entry. The routing
 call retains its arguments. Supervisor controls, private Worker history and the
-`evidence` lane stay out of the transcript. The plan and reply references have
-their own projections.
+`evidence` lane stay out of the transcript. After [model context compaction](context-injection-map.md#9-compaction),
+the transcript still uses the original main messages and delegation pairs.
+The plan and reply references have their own projections.
 
 An assistant message carries `toolCalls` with `id`, `name`, `args` and `status`.
 `message.tool_calls` publishes the message once. Both paths match each receipt

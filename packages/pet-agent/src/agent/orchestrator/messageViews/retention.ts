@@ -5,6 +5,7 @@ import {
   getAgentMessageMetadata,
   getAgentMessageRunId,
   mainConversationMessages,
+  modelContextMessages,
   toolProtocolSafeMessages,
 } from '../../messages';
 import { readCapabilityExecutionPairs } from '../executionMessages';
@@ -16,7 +17,8 @@ const HISTORY_RUN_LIMIT = 4;
 
 /** Closed control pairs only. Discovery receipts refer to run-local disclosure,
  * and rejected attempts or private model text are not examples to replay. */
-export function previousSupervisorWork(messages: readonly BaseMessage[], currentRunId: string) {
+export function previousSupervisorWork(history: readonly BaseMessage[], currentRunId: string) {
+  const messages = modelContextMessages(history);
   const runs = new Map<string, { controls: BaseMessage[]; edited: boolean; complete: boolean }>();
   const executions = new Map(readCapabilityExecutionPairs(messages)
     .map(pair => [pair.callMessage, pair.record] as const));

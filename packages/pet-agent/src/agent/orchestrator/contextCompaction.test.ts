@@ -18,6 +18,7 @@ import {
 import {
   ENTRY_ROUTING_LANE,
   getAgentMessageMetadata,
+  modelContextMessages,
   setAgentMessageDelegationScope,
   setAgentMessageMetadata,
 } from '../messages';
@@ -77,7 +78,8 @@ test('old execution enters the summary while private work and Entry routing stay
   for (const message of [routeCall, routeReceipt, workMessage, latest]) {
     assert.ok(compacted.messages.includes(message));
   }
-  assert.ok(!compacted.messages.includes(call) && !compacted.messages.includes(result));
+  assert.equal(readCapabilityExecutionPairs(compacted.messages).length, 1);
+  assert.equal(readCapabilityExecutionPairs(modelContextMessages(compacted.messages)).length, 0);
   assert.ok(summarized.includes('unaccepted evidence'));
   assert.ok(!summarized.includes('private supervisor context'));
   assert.ok(summarized.includes('old request'));
@@ -96,8 +98,8 @@ test('declared references follow ordinary compaction of completed execution grou
     options: { keepMessages: 1 },
   });
   assert.ok(compacted.compacted);
-  assert.ok(!compacted.messages.includes(call));
-  assert.ok(!compacted.messages.includes(result));
+  assert.equal(readCapabilityExecutionPairs(compacted.messages).length, 1);
+  assert.equal(readCapabilityExecutionPairs(modelContextMessages(compacted.messages)).length, 0);
   assert.ok(summarized.includes('artifact://thread/report'));
 });
 
@@ -123,7 +125,7 @@ test('fresh runs retain four complete examples, then compaction retires controls
   const compacted = await compactOrchestratorMessages({
     messages: kept, model: fakeSummaryModel(), options: { currentRunId: 'live', keepMessages: 6 },
   });
-  assert.deepEqual(compacted.messages.slice(2), runs.slice(2, 5).flat());
+  assert.deepEqual(modelContextMessages(compacted.messages).slice(2), runs.slice(2, 5).flat());
   assert.deepEqual(previousSupervisorWork(compacted.messages, 'live').runIds, ['prior-2', 'prior-3', 'prior-4']);
 });
 
@@ -141,15 +143,15 @@ test('compacting part of a prior run retires its private controls together and l
   const messages = [new HumanMessage('Old goal'), ...controls, ...earlier, ...recent, current];
   const model = fakeSummaryModel('summary', request => assert.ok(!JSON.stringify(request).includes('PRIVATE_PLAN')));
   const partial = await compactOrchestratorMessages({ messages, model, options: { currentRunId: 'live', keepMessages: 2 } });
-  assert.deepEqual(partial.messages.slice(2), [...recent, current]);
+  assert.deepEqual(modelContextMessages(partial.messages).slice(2), [...recent, current]);
   // The manual path supplies no current run. Document the observed replay difference
   // while the retention policy for partially compacted examples is under review.
   const manual = await compactOrchestratorMessages({ messages, model, options: { keepMessages: 2 } });
-  assert.deepEqual(manual.messages.slice(2), [...controls, ...recent, current]);
+  assert.deepEqual(modelContextMessages(manual.messages).slice(2), [...controls, ...recent, current]);
   assert.deepEqual(previousSupervisorWork(manual.messages, 'next').runIds, ['run']);
   assert.deepEqual(previousSupervisorWork(partial.messages, 'next').runIds, []);
   const complete = await compactOrchestratorMessages({ messages, model, options: { currentRunId: 'live', keepMessages: 4 } });
-  assert.deepEqual(complete.messages.slice(2), [...controls, ...earlier, ...recent, current]);
+  assert.deepEqual(modelContextMessages(complete.messages).slice(2), [...controls, ...earlier, ...recent, current]);
 });
 
 test('boundary compaction summarizes earlier results and keeps the latest return for the current item', async () => {
@@ -193,7 +195,7 @@ test('boundary compaction summarizes earlier results and keeps the latest return
   assert.ok(messages.some(isContextCompactionMessage));
   assert.ok(summarized.includes('Prior Plan evidence.'));
   assert.deepEqual(messages.filter(message => pairs.includes(message)), current.slice(-2));
-  const [pair] = readCapabilityExecutionPairs(messages);
+  const [pair] = readCapabilityExecutionPairs(modelContextMessages(messages));
   assert.equal(pair.call.args.item, 'queue-2');
   assert.deepEqual(selectReplyDeliverables(messages, state.runSupervisorState, state.runId), [
     { uri: 'artifact://thread/returned-attempt' },
@@ -218,7 +220,7 @@ test('same-run attachment selection survives compaction before completion, inclu
     model: fakeSummaryModel('Updated report.', input => { summarized = JSON.stringify(input); }),
   });
   assert.ok(summarized.includes('No files'));
-  assert.deepEqual(messages.slice(2, -1), [...currentFile, ...latest]);
+  assert.deepEqual(modelContextMessages(messages).slice(2, -1), [...currentFile, ...latest]);
   const plan = { runId: 'run', plan: ['report', 'retry'].map(id =>
     ({ id, capability: 'general', objective: `Work on ${id}`, status: 'completed' as const })) };
   assert.deepEqual(selectReplyDeliverables(messages, plan, 'run'), [{ uri: 'artifact://thread/current' }]);
@@ -235,8 +237,8 @@ test('compaction includes completed main tool results in the summary input', asy
     options: { keepMessages: 1 },
   });
   assert.ok(summarized.includes('deployed revision abc123'));
-  assert.ok(!compacted.messages.includes(call));
-  assert.ok(!compacted.messages.includes(result));
+  assert.equal(readCapabilityExecutionPairs(compacted.messages).length, 1);
+  assert.equal(readCapabilityExecutionPairs(modelContextMessages(compacted.messages)).length, 0);
 });
 
 test('compaction retains standard message text without reasoning in input or output', async () => {
@@ -316,14 +318,16 @@ test('orchestrator context compaction summarizes old messages and keeps recent s
 
   assert.equal(result.compacted, true);
   assert.equal(result.mainMessageCount, 15);
-  assert.equal(result.messages.length, 6);
+  assert.equal(modelContextMessages(result.messages).length, 6);
+  assert.deepEqual(result.messages.slice(2).map(m => m.text), messages.map(m => m.text));
+  assert.ok(messages.every(m => getAgentMessageMetadata(m).compaction === undefined));
   assert.ok(result.messages[1] instanceof AIMessage);
   assert.equal(isContextCompactionMessage(result.messages[1]), true);
   assert.match(String(result.messages[1].content), /^<context_summary role="context" source="compaction">/);
   assert.match(String(result.messages[1].content), /保留用户目标、已完成修改、未完成测试。/);
   assert.equal(getAgentMessageMetadata(result.messages[1]).authority, 'none');
   assert.deepEqual(
-    result.messages.slice(2).map((message) => message.content),
+    modelContextMessages(result.messages).slice(2).map((message) => message.content),
     messages.slice(-4).map((message) => message.content),
   );
 });
@@ -397,7 +401,7 @@ test('orchestrator context compaction passes the complete old history to the sum
   assert.match(summaryInput, /new-context-marker/);
 });
 
-test('orchestrator context compaction summarizes a complete accepted main announce', async () => {
+test('compaction previews a long delivery and keeps its complete native receipt on main', async () => {
   let summaryInput = '';
   const resultTail = 'DELEGATION_RESULT_TAIL_MARKER';
   const acceptedAnnounce = createDeliveryResult({
@@ -425,12 +429,10 @@ test('orchestrator context compaction summarizes a complete accepted main announ
   });
 
   assert.match(summaryInput, /用户目标：保留完整的委派结果并总结。/);
-  assert.ok(summaryInput.includes(acceptedAnnounce.text), 'native result remains complete');
-  assert.match(summaryInput, new RegExp(resultTail));
-  assert.equal(
-    result.messages.some((message) => message.id === acceptedAnnounce.id),
-    false,
-  );
+  assert.ok(!summaryInput.includes(acceptedAnnounce.text));
+  assert.ok(summaryInput.includes(resultTail));
+  assert.equal(result.messages.find(message => message.id === acceptedAnnounce.id)?.text, acceptedAnnounce.text);
+  assert.ok(!modelContextMessages(result.messages).some(message => message.id === acceptedAnnounce.id));
 });
 
 test('orchestrator context compaction pins every unaccepted lane announce outside the suffix', async () => {
@@ -574,7 +576,7 @@ test('aggressive compaction keeps the current return and summarizes previous att
     model: fakeSummaryModel('Summary of other work.', (messages) => { summaryInput = String((messages.at(-1) as BaseMessage | undefined)?.content); }),
     options: { keepMessages: 1, currentRunId: 'run' },
   });
-  assert.deepEqual(result.messages.slice(2), [...second, recent]);
+  assert.deepEqual(modelContextMessages(result.messages).slice(2), [...second, recent]);
   assert.equal(summaryInput.includes('Evidence first'), true);
   assert.equal(summaryInput.includes('Evidence second'), false);
   assert.equal(summaryInput.includes('Evidence other'), true);

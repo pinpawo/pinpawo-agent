@@ -28,11 +28,11 @@ function history(current: BaseMessage[], text = 'Done.') {
     callId: 'dispatch', metadata: { runId }, execution,
     result: { status: 'returned', delivery },
   });
-  const rows = current.map(m => setAgentMessageMetadata(m, { ...scope, owner: 'owner' }));
+  const rows = current.map(m => setAgentMessageMetadata(m, scope));
   const evidence = collectWorkerEvidence([...rows, setAgentMessageMetadata(new AIMessage(text),
-    { ...scope, owner: 'owner' })], scope, 'owner');
-  const published = evidenceMessages(execution, 'owner', { status: 'returned', delivery, deliverables: [], evidence });
-  const input = { runId, workerOwner: 'owner', messages: [request, receipt, ...published],
+    scope)], scope);
+  const published = evidenceMessages(execution, 'thread', { status: 'returned', delivery, deliverables: [], evidence });
+  const input = { runId, threadId: 'thread', messages: [request, receipt, ...published],
     catalog: { capabilityNames: ['review'], entries: [], registryDigest: 'registry' } };
   const { queryAgentMessages: query } = createHistoryTools(input, queue);
   assert.ok(query);
@@ -152,8 +152,10 @@ test('publication is opt-in and the bound lookup follows edits to the current wo
   const selection = queryAgentMessages(published).main().goals('all').supervisor(scope.runId).select();
   assert.deepEqual(selection.messages, []);
   assert.equal(selection.diagnostics.excluded[0].reason, 'evidence_not_selected');
-  assert.deepEqual(createHistoryTools({ ...input, workerOwner: undefined }, queue), {});
-  assert.deepEqual(createHistoryTools({ ...input, catalog: { ...input.catalog, capabilityNames: [] } }, queue), {});
+  for (const other of [{ ...input, threadId: 'other' }, { ...input, catalog: { ...input.catalog, capabilityNames: [] } }]) {
+    const lookup = createHistoryTools(other, queue).queryAgentMessages!;
+    assert.deepEqual(JSON.parse(await lookup.invoke({})).records.map((r: { kind: string }) => r.kind), ['delivery']);
+  }
   queue.apply({ update: [{ id: item.id, objective: 'New task' }] });
   assert.deepEqual(JSON.parse(await query.invoke({ kind: 'progress' })).records, []);
   const { records } = JSON.parse(await query.invoke({}));
@@ -220,7 +222,7 @@ test('exclude other delegations, synthetic notices and mismatched receipts', () 
   const rows = [setAgentMessageMetadata(call(), { synthetic: true }), body('A', '1'),
     call(), setAgentMessageMetadata(body('A', '1'), { runtimeNotice: 'subagent_budget' }),
     call(), new ToolMessage({ name: 'other', content: 'Wrong', tool_call_id: '1' }),
-  ].map(m => setAgentMessageMetadata(m, { ...scope, owner: 'owner' }));
-  rows.push(...[call(), body('A', '1')].map(m => setAgentMessageMetadata(m, { ...scope, owner: 'owner', delegationId: 'old' })));
-  assert.deepEqual(collectWorkerEvidence(rows, scope, 'owner').notes, []);
+  ].map(m => setAgentMessageMetadata(m, scope));
+  rows.push(...[call(), body('A', '1')].map(m => setAgentMessageMetadata(m, { ...scope, delegationId: 'old' })));
+  assert.deepEqual(collectWorkerEvidence(rows, scope), []);
 });

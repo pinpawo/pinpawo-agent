@@ -126,7 +126,7 @@ function validateReceipt(call: ToolCall, metadata: AgentMessageMetadata, resultM
   if (record.kind === 'executed') {
     const { result, execution } = record;
     const scope = result.delivery?.scope;
-    if (scope && (scope.runId !== metadata.runId
+    if (scope && (result.delivery?.task !== execution.task || scope.runId !== metadata.runId
       || scope.delegationId !== execution.delegationId || scope.lane !== `capability:${execution.capability}`)) {
       corrupted(resultMessage, 'delivery scope does not match its delegation');
     }

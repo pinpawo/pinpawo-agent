@@ -37,12 +37,13 @@ test('Root: a note covers its full parallel tool batch, never the next silent de
   });
   assert.equal(ledger.length, 3);
   const published = result.messages.filter(m => getAgentMessageLane(m) === 'evidence');
-  assert.equal(published.length, 3);
-  assert.equal(new Set(published.map(m => m.id)).size, 3);
+  assert.equal(published.length, 1);
+  assert.equal(JSON.parse(published[0].text).kind, 'progress');
   const records = act.inputs.at(-1)!.filter(m => ToolMessage.isInstance(m) && m.name === query)
-    .map(m => JSON.parse(m.text).records as Array<EvidenceRecord & { period: string }>);
+    .map(m => JSON.parse(m.text).records as Array<EvidenceRecord & { period: string; message_id: string }>);
   assert.deepEqual(records[0], []);
   assert.equal(records[1].length, 3);
+  assert.equal(new Set(records[1].map(r => r.message_id)).size, 3);
   const [latest, ...earlier] = records[1];
   assert.equal(latest.kind, 'delivery');
   assert.equal(latest.period, 'current');
@@ -51,6 +52,7 @@ test('Root: a note covers its full parallel tool batch, never the next silent de
   assert.deepEqual(earlier.map(r => r.kind).sort(), ['delivery', 'progress']);
   const previous = earlier.find(r => r.kind === 'progress');
   assert.ok(previous);
+  assert.equal(previous.message_id, published[0].id);
   assert.equal(previous.period, 'previous');
   assert.equal(previous.scope.delegationId, ledger[0].delegationId);
   const { message, results } = previous;

@@ -1,38 +1,51 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage, ToolMessage } from '@langchain/core/messages';
-import { getAgentMessageMetadata, setAgentMessageMetadata } from '../metadata';
+import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { createCapabilityExecutionMessage, readCapabilityExecutions } from '../../orchestrator/executionMessages';
+import { setAgentMessageMetadata } from '../metadata';
 import { queryAgentMessages } from '../query';
 import { collectWorkerEvidence, createEvidenceReader, evidenceMessages, historyQuerySchema } from './index';
 
-const owner = 'owner';
+const threadId = 'thread';
 const selection = {
-  owner, runId: 'next', capabilityNames: ['verify'],
-  visibleWork: () => undefined, latestDelegations: () => new Map<string, string>(),
+  threadId, runId: 'next', capabilityNames: ['verify'],
+  visibleWork: () => undefined,
 };
 const visibleWork = (id: string) => id === 'work-1' ? { capability: 'verify', objective: 'Check' } : undefined;
 
+function lookup(messages: BaseMessage[], work: Parameters<typeof createEvidenceReader>[0]['visibleWork'] = selection.visibleWork) {
+  return createEvidenceReader({ ...selection, messages, executions: readCapabilityExecutions(messages), visibleWork: work })!;
+}
+
 function example(n: number, steps: string[] = [], text = 'Delivered') {
   const scope = { runId: 'run-' + n, delegationId: 'batch-' + n, lane: 'capability:verify' as const };
-  const input = { workItemId: 'work-1', task: 'Check', capability: 'verify', delegationId: scope.delegationId };
+  const input = { briefing: '', workItemId: 'work-1', task: 'Check', capability: 'verify', delegationId: scope.delegationId };
   const delivery = { id: 'delivery-' + n, scope, task: input.task, text };
   // The provider can reuse the same call ID in a later tool round.
   const rows = [...steps.flatMap(step => [
     new AIMessage({ content: step, tool_calls: [{ name: 'inspect', args: {}, id: 'same' }] }),
     new ToolMessage({ name: 'inspect', tool_call_id: 'same', content: 'result for ' + step }),
-  ]), new AIMessage(text)].map(row => setAgentMessageMetadata(row, { ...scope, owner }));
+  ]), new AIMessage(text)].map(row => setAgentMessageMetadata(row, scope));
   const result = { status: 'returned' as const, delivery, deliverables: [{ uri: 'artifact://demo/result' }],
-    evidence: collectWorkerEvidence(rows, scope, owner) };
-  return { messages: evidenceMessages(input, owner, result), input, rows, result };
+    evidence: collectWorkerEvidence(rows, scope) };
+  const metadata = { runId: scope.runId, source: 'supervisor' };
+  const callId = 'delegate-' + n;
+  const request = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [
+    { id: callId, name: 'delegate_capability', args: { item: input.workItemId } },
+  ] }), metadata);
+  const receipt = createCapabilityExecutionMessage({ callId, metadata, execution: input,
+    result: { status: result.status, delivery, deliverables: result.deliverables } });
+  const notes = evidenceMessages(input, threadId, result);
+  return { messages: [request, receipt, ...notes], input, rows, result, notes };
 }
 
 test('notes are independently addressable without severing their receipts or publishing them on main', () => {
   let removed = false;
-  const { messages, result } = example(1, ['inspect', 'change', 'verify']);
-  assert.equal(messages.length, 4);
-  assert.equal(new Set(messages.map(m => m.id)).size, 4);
-  assert.deepEqual(queryAgentMessages(messages).main().select().messages, []);
-  const history = createEvidenceReader({ ...selection, messages, visibleWork: id => removed ? undefined : visibleWork(id) })!;
+  const { messages, result, notes: published } = example(1, ['inspect', 'change', 'verify']);
+  assert.equal(published.length, 3);
+  assert.equal(new Set(published.map(m => m.id)).size, 3);
+  assert.deepEqual(queryAgentMessages(messages).main().select().messages, messages.slice(0, 2));
+  const history = lookup(messages, id => removed ? undefined : visibleWork(id));
   const notes = history.query({ kind: 'progress', delegation_id: 'batch-1', work_item_id: 'work-1' });
   assert.equal(notes.total, 3);
   assert.deepEqual(notes.records.map(r => r.kind === 'progress' && r.message.content), ['inspect', 'change', 'verify']);
@@ -59,7 +72,7 @@ test('a delivery with no notes can be discovered, paged and read in full after i
   const text = 'a'.repeat(600) + 'recover this identifier' + 'b'.repeat(600);
   const { messages } = example(0, [], text);
   for (let n = 1; n <= 8; n++) messages.push(...example(n).messages);
-  const history = createEvidenceReader({ ...selection, messages })!;
+  const history = lookup(messages);
   const head = history.query({ capability: 'verify' });
   assert.equal(head.total, 9);
   assert.equal(head.records.length, 8);
@@ -75,9 +88,10 @@ test('a delivery with no notes can be discovered, paged and read in full after i
   assert.equal(record.delivery.text, text);
   assert.equal(record.period, 'previous');
   assert.equal(history.query({ kind: 'progress' }).total, 0);
-  const latestDelegations = () => assert.fail('Unexpected execution index read with no visible evidence');
-  assert.equal(createEvidenceReader({ ...selection, messages, owner: 'different', latestDelegations }), undefined);
-  assert.equal(createEvidenceReader({ ...selection, messages, capabilityNames: [], latestDelegations }), undefined);
+  const unrestricted = createEvidenceReader({ ...selection, messages, executions: readCapabilityExecutions(messages),
+    threadId: 'different', capabilityNames: [] })!;
+  assert.deepEqual(unrestricted.query({}), head);
+  assert.equal(createEvidenceReader({ ...selection, messages: [], executions: [] }), undefined);
   for (const invalid of [{ offset: -1 }, { limit: 0 }, { limit: 33 }, { kind: 'private' }]) {
     assert.equal(historyQuerySchema.safeParse(invalid).success, false);
   }
@@ -86,7 +100,7 @@ test('a delivery with no notes can be discovered, paged and read in full after i
 test('a batch of deliveries shares a text budget and resumes at the first unread record', () => {
   const text = '🪐'.repeat(8_192);
   const messages = [1, 2, 3].flatMap(i => example(i, [], text).messages);
-  const history = createEvidenceReader({ ...selection, messages })!;
+  const history = lookup(messages);
   const first = history.query({ detail: 'full' });
   assert.equal(first.total, 3);
   assert.deepEqual(first.records.map(r => r.message_id), ['delivery-3', 'delivery-2']);
@@ -112,7 +126,7 @@ test('text pages reconstruct one delivery exactly and never advance the record c
   const chars = Array.from(text);
   const { messages, result } = example(1, [], text);
   messages.unshift(...example(0).messages);
-  const history = createEvidenceReader({ ...selection, messages })!;
+  const history = lookup(messages);
   const compact = history.query({ limit: 1 });
   const [preview] = compact.records;
   assert.ok(preview.kind === 'delivery');
@@ -145,12 +159,12 @@ test('text pages reconstruct one delivery exactly and never advance the record c
   }
 });
 
-test('text_offset selects one authorized delivery only and normal full reads stay unpaged', () => {
+test('text_offset selects one main delivery only and normal full reads stay unpaged', () => {
   const text = '🌍'.repeat(16_384);
   const { messages } = example(1, ['first'], text);
-  const [foreign] = example(2).messages;
-  setAgentMessageMetadata(foreign, { owner: 'other' });
-  const history = createEvidenceReader({ ...selection, messages: [...messages, foreign], visibleWork })!;
+  const [foreign] = example(2, ['Other']).notes;
+  setAgentMessageMetadata(foreign, { threadId: 'other' });
+  const history = lookup([...messages, foreign], visibleWork);
   const [normal] = history.query({ kind: 'delivery', detail: 'full' }).records;
   assert.ok(normal.kind === 'delivery');
   assert.equal(normal.delivery.text, text);
@@ -159,7 +173,7 @@ test('text_offset selects one authorized delivery only and normal full reads sta
   const [tail] = history.query(at).records;
   assert.ok(tail.kind === 'delivery');
   assert.equal(tail.delivery.text, '🌍🌍');
-  for (const filter of [{ ...at, message_id: foreign.id }, { ...at, message_id: messages[0].id },
+  for (const filter of [{ ...at, message_id: foreign.id }, { ...at, message_id: messages[2].id },
     { ...at, capability: 'other' }, { ...at, work_item_id: 'other' }, { ...at, run_id: 'other' }]) {
     const page = history.query(filter);
     assert.equal(page.total, 0);
@@ -181,7 +195,7 @@ test('text_search finds the first literal match after a Unicode offset and resum
   const text = '🌍'.repeat(10_000) + term + 'one' + '🛟'.repeat(8000) + term + 'two';
   const chars = Array.from(text);
   const { messages, result } = example(1, [], text);
-  const history = createEvidenceReader({ ...selection, messages })!;
+  const history = lookup(messages);
   const target = { message_id: result.delivery.id, text_search: term };
   const first = history.query(target);
   assert.equal(first.total, 1);
@@ -204,17 +218,17 @@ test('text_search finds the first literal match after a Unicode offset and resum
   assert.ok(exact.kind === 'delivery' && exact.delivery.text.startsWith(term));
 });
 
-test('an unsuccessful text_search reveals no hidden deliveries or progress', () => {
+test('text_search matches only the requested main delivery', () => {
   const { messages } = example(1, ['Fact'], 'Fact');
-  const [foreign] = example(2, [], 'Fact').messages;
-  setAgentMessageMetadata(foreign, { owner: 'other' });
-  const history = createEvidenceReader({ ...selection, messages: [...messages, foreign], visibleWork })!;
+  const [foreign] = example(2, ['Other']).notes;
+  setAgentMessageMetadata(foreign, { threadId: 'other' });
+  const history = lookup([...messages, foreign], visibleWork);
   const target = { message_id: 'delivery-1', text_search: 'Fact' };
   assert.equal(history.query(target).total, 1);
   const miss = history.query({ ...target, message_id: 'unknown' });
   assert.deepEqual(miss.records, []);
   assert.equal(miss.total, 0);
-  for (const query of [{ ...target, message_id: foreign.id }, { ...target, message_id: messages[0].id },
+  for (const query of [{ ...target, message_id: foreign.id }, { ...target, message_id: messages[2].id },
     { ...target, capability: 'other' }, { ...target, text_offset: 1 }, { ...target, text_search: 'fact' },
     { ...target, text_search: 'F.*t' }, { ...target, text_search: 'artifact://demo/result' }]) {
     assert.deepEqual(history.query(query), miss);
@@ -230,23 +244,25 @@ test('text_search requires a short nonblank literal and one delivery ID', () => 
   }
 });
 
-test('mixed approval owners cannot publish a delivery copy, even if the final owner matches again', () => {
-  const { rows, input, result } = example(0, ['first', 'second']);
-  setAgentMessageMetadata(rows[3], { owner: undefined });
-  const evidence = collectWorkerEvidence(rows, result.delivery.scope, owner);
-  const published = evidenceMessages(input, owner, { ...result, evidence });
-  assert.deepEqual(published.map(m => getAgentMessageMetadata(m).evidenceKind), ['progress']);
-  assert.equal(JSON.parse(published[0].text).message.content, 'first');
-  assert.deepEqual(evidenceMessages(input, owner, { ...result, delivery: null, status: 'missing_deliverable' }), []);
+test('only progress is published and notes cannot cross a thread or be reassigned to another item', () => {
+  const { messages, input, result, notes } = example(0, ['first', 'second']);
+  assert.equal(notes.length, 2);
+  assert.deepEqual(notes.map(m => JSON.parse(m.text).kind), ['progress', 'progress']);
+  assert.deepEqual(evidenceMessages(input, threadId, { ...result, delivery: null, status: 'missing_deliverable' }), []);
+  const executions = readCapabilityExecutions(messages);
+  const reader = (id: string) => createEvidenceReader({ ...selection, messages, executions, threadId: id, visibleWork })!;
+  assert.deepEqual(reader('other').query({}).records.map(r => r.kind), ['delivery']);
+  setAgentMessageMetadata(notes[0], { workItemId: 'different' });
+  assert.deepEqual(reader(threadId).query({}).records.map(r => r.message_id), [notes[1].id, result.delivery.id]);
 });
 
 test('publication and lookup reject mismatched scopes without reading unrelated pages', () => {
-  const { input, result, messages } = example(0);
-  assert.throws(() => evidenceMessages({ ...input, delegationId: 'other' }, owner, result));
-  setAgentMessageMetadata(messages[0], { delegationId: 'other' });
+  const { input, result, messages, notes } = example(0, ['first']);
+  assert.throws(() => evidenceMessages({ ...input, delegationId: 'other' }, threadId, result));
+  notes[0].content = JSON.stringify({ ...JSON.parse(notes[0].text), scope: { ...result.delivery.scope, runId: 'other' } });
   messages.push(...example(1).messages);
-  const history = createEvidenceReader({ ...selection, messages })!;
+  const history = lookup(messages, visibleWork);
   assert.equal(history.query({ limit: 1 }).records[0].message_id, 'delivery-1');
-  assert.throws(() => history.query({ message_id: 'delivery-0' }));
-  assert.deepEqual(history.query({ delegation_id: 'batch-0' }).records, []);
+  assert.throws(() => history.query({ message_id: notes[0].id }), /Mismatched Worker progress/);
+  assert.deepEqual(history.query({ delegation_id: 'other' }).records, []);
 });

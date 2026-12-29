@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { getAgentMessageMetadata } from '../metadata';
 import { queryAgentMessages } from '../query';
 import { preview } from './preview';
-import { readEvidenceRecord, type EvidenceRecord } from './records';
+import { readEvidenceRecord, type EvidenceRecord, type MainExecution } from './records';
+import { deliveryIndex } from './references';
 
 const FULL_DELIVERY_LIMIT = 16_384;
 const TEXT_PAGE_SIZE = 4096;
@@ -35,12 +36,11 @@ export type HistoryQuery = z.infer<typeof historyQuerySchema>;
 type EvidenceScope = {
   messages: readonly BaseMessage[];
   runId: string;
-  owner: string;
+  threadId?: string | null;
+  executions: readonly MainExecution[];
   capabilityNames: readonly string[];
   /** Read on every lookup, including after edits within this invocation. */
   visibleWork(workItemId: string): { capability: string; objective: string } | undefined;
-  /** Last actual delegation ID per work item in this Root snapshot. */
-  latestDelegations(): ReadonlyMap<string, string>;
 };
 
 // JS indexes strings in UTF-16. Walk only code point boundaries for a literal match.
@@ -85,72 +85,71 @@ function project(record: EvidenceRecord, filter: HistoryQuery) {
   };
 }
 
-// Only previously shared deliveries can outlive an item. Private tool inputs and
-// results stay scoped to the exact work, even after an edit in the same turn.
-function visible(message: BaseMessage, scope: EvidenceScope) {
-  const meta = getAgentMessageMetadata(message);
-  if (typeof meta.workItemId !== 'string') return false;
-  if (meta.evidenceKind === 'delivery') return true;
-  const item = scope.visibleWork(meta.workItemId);
-  return meta.evidenceKind === 'progress' && !!item
-    && item.capability === meta.capability && item.objective === meta.task;
-}
-
-function matches(message: BaseMessage, query: HistoryQuery) {
-  const meta = getAgentMessageMetadata(message);
-  if ((query.text_offset !== undefined || query.text_search !== undefined)
-    && (!query.message_id || meta.evidenceKind !== 'delivery')) return false;
-  return (!query.kind || meta.evidenceKind === query.kind)
-    && (!query.message_id || message.id === query.message_id)
-    && (!query.capability || meta.capability === query.capability)
-    && (!query.run_id || meta.runId === query.run_id)
-    && (!query.work_item_id || meta.workItemId === query.work_item_id)
-    && (!query.delegation_id || meta.delegationId === query.delegation_id);
-}
-
-/** Apply invocation permissions. Progress also requires a match against the live queue. */
-export function visibleEvidence(messages: readonly BaseMessage[], owner: string, capabilityNames: readonly string[]) {
-  return queryAgentMessages(messages).evidence(message => {
-    const meta = getAgentMessageMetadata(message);
-    return !!owner && meta.owner === owner && typeof meta.capability === 'string'
-      && capabilityNames.includes(meta.capability);
-  }).select().messages;
-}
-
-/** A read-only view over Root records. No checkpoint reads or model calls. */
+/** Join private notes to their original main receipt. Keep the receipt readable
+ * when the work is retired, edited or no longer in the capability catalog. */
 export function createEvidenceReader(scope: EvidenceScope) {
-  const { messages, runId, owner, capabilityNames } = scope;
-  const published = visibleEvidence(messages, owner, capabilityNames);
-  if (!published.some(m => visible(m, scope))) return;
+  const { messages, runId, threadId, executions, capabilityNames } = scope;
+  const deliveries = [...deliveryIndex(executions).values()].reverse();
+  if (!deliveries.length) return;
+  const latest = new Map(executions.map(({ execution }) => [execution.workItemId, execution.delegationId]));
+  const grouped = new Map(deliveries.map(source =>
+    [source.execution.delegationId, { source, notes: [] as BaseMessage[] }]));
+  const progress = queryAgentMessages(messages).evidence(message => {
+    const meta = getAgentMessageMetadata(message);
+    return threadId !== undefined && meta.threadId === threadId
+      && typeof meta.capability === 'string' && capabilityNames.includes(meta.capability);
+  }).select().messages;
+  for (const note of progress) {
+    const meta = getAgentMessageMetadata(note);
+    const group = typeof meta.delegationId === 'string' && grouped.get(meta.delegationId);
+    if (!group) continue;
+    const { execution, delivery } = group.source;
+    if (meta.workItemId === execution.workItemId && meta.runId === delivery.scope.runId
+      && meta.capability === execution.capability && meta.task === execution.task) group.notes.push(note);
+  }
 
-  const latest = scope.latestDelegations();
+  type Entry = { source: typeof deliveries[number]; note?: BaseMessage };
   return {
     query(filter: HistoryQuery) {
-      // Newest delegations first, original note order within a delegation.
-      // Recheck the live queue on each read and decode only the requested page.
-      const groups = new Map<string, BaseMessage[]>();
-      for (const message of published) {
-        if (!matches(message, filter) || !visible(message, scope)) continue;
-        const { delegationId } = getAgentMessageMetadata(message);
-        if (typeof delegationId !== 'string') continue;
-        const group = groups.get(delegationId);
-        if (group) group.push(message);
-        else groups.set(delegationId, [message]);
+      // Newest delegation first. Recheck the live plan on every read and
+      // preserve batch order without decoding notes outside the requested page.
+      const selected: Entry[] = [];
+      const includeNotes = filter.kind !== 'delivery' && filter.text_offset === undefined && filter.text_search === undefined;
+      for (const { source, notes } of grouped.values()) {
+        const { workItemId, capability, task, delegationId } = source.execution;
+        const { delivery } = source;
+        if ((filter.capability && filter.capability !== capability)
+          || (filter.run_id && filter.run_id !== delivery.scope.runId)
+          || (filter.work_item_id && filter.work_item_id !== workItemId)
+          || (filter.delegation_id && filter.delegation_id !== delegationId)) continue;
+
+        const item = includeNotes && notes.length ? scope.visibleWork(workItemId) : undefined;
+        if (item?.capability === capability && item.objective === task) {
+          for (const note of notes) {
+            if (!filter.message_id || note.id === filter.message_id) selected.push({ source, note });
+          }
+        }
+        if (filter.kind !== 'progress' && (!filter.message_id || filter.message_id === delivery.id)) {
+          selected.push({ source });
+        }
       }
-      const selected = [...groups.values()].reverse().flat();
       const { offset = 0, limit = 8 } = filter;
-      const read = (message: BaseMessage) => {
-        const meta = getAgentMessageMetadata(message);
-        const body = project(readEvidenceRecord(message), filter);
+      const read = ({ source, note }: Entry) => {
+        const { execution, delivery, deliverables } = source;
+        const body = project(note ? readEvidenceRecord(note) : {
+          kind: 'delivery', status: 'returned', scope: delivery.scope, delivery,
+          ...(deliverables?.length && { deliverables }),
+        }, filter);
         if (!body) return [];
-        const current = runId === meta.runId && latest.get(String(meta.workItemId)) === meta.delegationId;
+        const { workItemId, capability, task, delegationId } = execution;
+        const current = runId === delivery.scope.runId && latest.get(workItemId) === delegationId;
         return [{
           ...body,
-          message_id: message.id, work_item_id: meta.workItemId, capability: meta.capability, task: meta.task,
+          message_id: note ? note.id! : delivery.id, work_item_id: workItemId, capability, task,
           period: current ? 'current' : 'previous',
         }];
       };
-      // A text search targets at most one authorized message. Count it only on a match.
+      // A text search targets at most one delivery. Count it only on a match.
       const hits = filter.text_search === undefined ? undefined : selected.flatMap(read);
       const total = hits?.length ?? selected.length;
       // Several individually small deliveries can still overflow a single model

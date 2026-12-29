@@ -37,7 +37,7 @@ for (const repair of [false, true]) {
     const act: Script = new Script([
       call('update_plan', { add: [{ capability: 'west', objective: goal }] }),
       dispatch('west'), ...(repair ? [followUp] : []),
-      () => new AIMessage(readWorkerExecutions(act.inputs.at(-1)!).at(-1)!.delivery!),
+      () => new AIMessage(readWorkerExecutions(act.inputs.at(-1)!).at(-1)!.delivery!.text),
     ]);
     class Worker extends Script {
       override async _generate(messages: BaseMessage[]) {
@@ -63,7 +63,7 @@ for (const repair of [false, true]) {
     const records: BaseMessage[] = values.messages.filter(evidence);
     const cards = deliveryCards(goal, readWorkerExecutions(values.messages));
     assert.equal(cards.length, repair ? 2 : 1);
-    assert.deepEqual(records.map(m => JSON.parse(m.text).kind), cards.map(() => 'delivery'));
+    assert.equal(records.length, 0);
     assert.deepEqual(cards[0].card.deliverables, [{ uri: 'artifact://test/west/1' }]);
     assert.ok(!JSON.stringify(cards).includes(privateText));
     assert.equal(cards.at(-1)!.card.delivery, ledger[0].code);
@@ -95,9 +95,10 @@ test('Supervisor sees progress on demand and the public reply excludes the evide
   assert.ok(lookup && lookup.text.includes(ledger[0].code!));
   const { values } = await graph.getState({ configurable: { thread_id: threadId, registry } });
   const records: BaseMessage[] = values.messages.filter(evidence);
-  assert.equal(records.length, 3);
-  const progress = records.find(m => JSON.parse(m.text).kind === 'progress')!;
+  assert.equal(records.length, 1);
+  const [progress] = records;
   const record = JSON.parse(progress.text);
+  assert.equal(record.kind, 'progress');
   const cards = deliveryCards(goal, readWorkerExecutions(values.messages));
   assert.equal(cards.length, 2);
   assert.ok(!JSON.stringify(cards).includes(natural));
@@ -125,9 +126,9 @@ test('Only complete, non-synthetic batches with visible text in this delegation 
     ...pair(action), new AIMessage('Final reply.'), ...pair(call('issue_west')),
     ...pair(step(), { runtimeNotice: 'subagent_budget' }),
     ...pair(step(), { synthetic: true }), step(),
-  ].map(m => setAgentMessageMetadata(m, { ...scope, owner: 'A' }));
-  messages.push(...pair(step()).map(m => setAgentMessageMetadata(m, { ...scope, owner: 'A', delegationId: 'previous' })));
-  const notes = collectWorkerEvidence(messages, scope, 'A').notes;
+  ].map(m => setAgentMessageMetadata(m, scope));
+  messages.push(...pair(step()).map(m => setAgentMessageMetadata(m, { ...scope, delegationId: 'previous' })));
+  const notes = collectWorkerEvidence(messages, scope);
   assert.equal(notes.length, 1);
   assert.equal(notes[0].message.content, natural);
   assert.equal(notes[0].results[0].tool_call_id, action.tool_calls![0].id);

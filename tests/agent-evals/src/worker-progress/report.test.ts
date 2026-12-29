@@ -18,17 +18,18 @@ test('report counts interrupted work once and scores each handoff independently 
     '--import', import.meta.resolve('tsx/esm'), fileURLToPath(new URL('./report.ts', import.meta.url)),
     'test', ...files.map(f => join(dir, f)),
   ], { cwd, stdio: 'pipe' });
-  const assignment = { capability: 'west', task: 'Return the receipt code', briefing: '', deliverables: [] };
-  const executions = [
-    { ...assignment, delegationId: 'first', status: 'returned', delivery: 'Issued.' },
-    { ...assignment, delegationId: 'second', status: 'returned', delivery: 'WH-1234' },
-    { ...assignment, delegationId: 'missing', status: 'missing_deliverable' },
-  ];
-  const published = executions.filter(e => 'delivery' in e).map(e => {
-    const scope = { lane: 'capability:west', runId: 'test', delegationId: e.delegationId };
-    return { message_id: e.delegationId, scope, status: e.status, kind: 'delivery',
-      delivery: { id: e.delegationId, task: e.task, scope, text: e.delivery } };
+  const assignment = { capability: 'west', task: 'Return the receipt code', briefing: '' };
+  const delivered = (delegationId: string, text: string) => ({
+    ...assignment, delegationId, status: 'returned',
+    delivery: { id: 'delivery-' + delegationId, text, task: assignment.task,
+      scope: { lane: 'capability:west', runId: 'test', delegationId } },
   });
+  const second = delivered('second', 'WH-1234');
+  const executions = [
+    delivered('first', 'Issued.'), second,
+    { ...assignment, delegationId: 'missing', status: 'missing_deliverable', delivery: null },
+  ];
+  const query = { name: 'query_agent_messages', id: 'query', args: { kind: 'delivery' } };
   // Two concurrent silent calls reuse the same ID and return in reverse order.
   const action = { type: 'ai', content: '', tool_calls: [{ id: 'shared', name: 'inspect', args: {} }] };
   function start(id: string, delegationId: string, receipt?: string) {
@@ -41,6 +42,12 @@ test('report counts interrupted work once and scores each handoff independently 
     start('a', 'first'), start('b', 'second'),
     { id: 'a', event: 'model.end', responses: [action] }, { id: 'b', event: 'model.end', responses: [action] },
     start('c', 'second', 'second private receipt'), start('d', 'first', 'first private receipt'),
+    { id: 'lookup', event: 'model.start', messages: [
+      { id: 'supervisor-context:run' }, { type: 'ai', tool_calls: [query] },
+      { type: 'tool', name: query.name, tool_call_id: query.id, content: JSON.stringify({ records: [{
+        kind: 'delivery', scope: second.delivery.scope, message_id: second.delivery.id, delivery: second.delivery,
+      }] }) },
+    ] },
     start('e', 'pending'), start('f', 'pending'),
   ];
   for (const [i, { id: task }] of suites.extended.entries()) {
@@ -48,7 +55,7 @@ test('report counts interrupted work once and scores each handoff independently 
     writeFileSync(join(dir, trace), (i ? [{ event: 'sample.start' }] : log)
       .map((e, seq) => JSON.stringify({ seq, ...e })).join('\n'));
     save(key + '.json', { spec: { task, key, i: 0, suite: 'extended', repeats: 1 }, trace, ms: 1,
-      result: { executions: i ? [] : executions, published: i ? [] : published, interrupted: !i, finalText: 'Final only' } });
+      result: { executions: i ? [] : executions, published: [], interrupted: !i, finalText: 'Final only' } });
   }
   report();
   const cards = read('delivery-cards.json');
@@ -67,6 +74,7 @@ test('report counts interrupted work once and scores each handoff independently 
   const rows = read('scores.json');
   const row = rows.find((r: { delegations: number }) => r.delegations);
   assert.deepEqual([row.delegations, row.returnedDeliveries, row.completeDeliveries], [4, 2, 1]);
+  assert.equal(row.shownDeliveries, 1);
   assert.equal(row.resolved, true);
   assert.equal(row.correct, false);
   assert.ok(rows.some((r: { delegations: number }) => r.delegations === 0));

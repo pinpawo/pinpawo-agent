@@ -90,11 +90,10 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
     const lastInput = first.inputs.at(-1)!;
     for (const value of [hidden, receipt, reasoning]) assert.ok(JSON.stringify(lastInput).includes(value));
     const published: BaseMessage[] = before.values.messages.filter(evidence);
-    assert.equal(published.length, 2);
-    const note = published.find(m => JSON.parse(m.text).kind === 'progress')!;
-    const outcome = published.find(m => JSON.parse(m.text).kind === 'delivery')!;
-    assert.deepEqual(JSON.parse(outcome.text).delivery, original.result.delivery);
+    assert.equal(published.length, 1);
+    const [note] = published;
     const batch = JSON.parse(note.text);
+    assert.equal(batch.kind, 'progress');
     assert.equal(batch.message.content, progress);
     assert.equal(batch.results[0].content, lastInput.at(-1)!.text);
 
@@ -103,7 +102,7 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
     const compact = mode.includes('private');
     const last = new AIMessage('Report prepared.');
     if (retire) last.usage_metadata = { input_tokens: 11_000, output_tokens: 10, total_tokens: 11_010 };
-    // Five subsequent exchanges displace the original delivery from Root's retained suffix.
+    // Five subsequent exchanges displace the original delivery from the model's retained suffix.
     const intermediate = Array.from({ length: retire ? 4 : 0 }, (_, i) => new AIMessage('Section ' + i));
     const worker = new Worker([...intermediate, last]);
     const act = new Script([
@@ -122,7 +121,7 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
     assert.equal(latest.execution.workItemId, original.execution.workItemId);
     assert.equal(latest.metadata.runId, original.metadata.runId);
     assert.notEqual(latest.execution.delegationId, id);
-    assert.equal(executions.some(e => e.execution.delegationId === id), !retire);
+    assert.deepEqual(executions.filter(e => e.execution.delegationId === id).map(e => e.result), [original.result]);
     assert.equal(ledger.length, 1);
     assert.equal(ledger[0].delegationId, id);
     assert.ok(ledger[0].code);
@@ -134,7 +133,7 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
     assert.equal(atDecision.some(m => m.text.includes(id)), !retire);
     assert.equal(observe.inputs.length, Number(retire));
     const retained = result.messages.filter(evidence);
-    assert.equal(retained.length, published.length + intermediate.length + 1);
+    assert.equal(retained.length, published.length);
     for (const source of published) assert.equal(retained.find(m => m.id === source.id)?.text, source.text);
     const main = queryAgentMessages(result.messages).main().select().messages;
     for (const value of [summary, hidden, reasoning, receipt, progress, ledger[0].code]) {
@@ -150,9 +149,9 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
         assert.deepEqual(record.scope, original.result.delivery.scope);
       }
       if (i === 1) {
-        const archived = records.find((r: { kind: string }) => r.kind === 'delivery');
-        assert.equal(archived.message_id, outcome.id);
-        assert.deepEqual(archived.delivery, original.result.delivery);
+        const delivery = records.find((r: { kind: string }) => r.kind === 'delivery');
+        assert.equal(delivery.message_id, original.result.delivery.id);
+        assert.deepEqual(delivery.delivery, original.result.delivery);
       }
       const progress = records.find((r: { kind: string }) => r.kind === 'progress');
       assert.equal(progress.message_id, note.id);
@@ -228,7 +227,7 @@ test('FileSaver: a silent delivery remains searchable after completion without e
   const result = await graph.invoke(input(goal), options);
   assert.equal(ledger.length, 1);
   const [original] = readCapabilityExecutions(result.messages);
-  assert.equal(result.messages.filter(evidence).length, 1);
+  assert.equal(result.messages.filter(evidence).length, 0);
   assert.equal(act.canQuery, true);
   const check = new Supervisor([
     call(query, { kind: 'progress', detail: 'full' }),

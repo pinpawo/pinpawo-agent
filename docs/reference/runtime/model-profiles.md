@@ -147,7 +147,7 @@ from the session's selected profile.
 Each TUI session persists a monotonic `requiredInputModalities` ledger. New and
 pre-ledger sessions start with `["text"]`. Once a real image content block is
 admitted, the ledger becomes `["text", "image"]` and never downgrades, even if
-later context compaction removes or summarizes the original image.
+later context compaction excludes the original image from model input.
 
 A model profile is compatible only when it supports every modality already
 required by the session. This subset check runs both when selecting a profile

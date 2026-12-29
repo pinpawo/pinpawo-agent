@@ -103,7 +103,7 @@ function readGlobalReviewPolicy(value: unknown): GlobalReviewPolicy {
   } as GlobalReviewPolicy;
 }
 
-// A Root record can outlive the invocation and the original work directory.
+// Select the private Worker checkpoint for a new delegation. Root history is independent.
 export function workerOwner(config?: RunnableConfig) {
   return identity('worker', readThreadId(config) ?? '', getAgentRuntimeContext(config).workdir ?? '',
     getInvokeRegistry(config).authorizationGeneration);

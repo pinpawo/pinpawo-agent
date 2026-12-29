@@ -8,7 +8,7 @@ import { resolveCapabilityDisclosureState } from '../../runSupervisor/capability
 import { buildRunSupervisorInput } from '../../runSupervisor/input';
 import type { OrchestratorStateType } from '../../state';
 import type { OrchestratorConfig } from '../../types';
-import { getInvokeOptions, getInvokeRegistry, workerOwner } from '../config';
+import { getInvokeOptions, getInvokeRegistry, readThreadId } from '../config';
 import { runIterationBudgetReached } from '../guards/runIterationBudget';
 import { ORCHESTRATOR_MAX_ITERATIONS } from '../constants';
 import { getAgentRuntimeContext } from '../../../../runtime/context';
@@ -34,7 +34,7 @@ export function createRunSupervisorNode(
       hint: getAgentRuntimeContext(runnableConfig).hint,
     });
     const result = await runner.invoke({
-      ...input, workerOwner: workerOwner(runnableConfig),
+      ...input, threadId: readThreadId(runnableConfig),
       remainingDelegations: Math.max(0, ORCHESTRATOR_MAX_ITERATIONS - root.runIterationCount),
       ...(budgetReached && { delegationBudgetReached: true }),
     }, runnableConfig);

@@ -48,7 +48,7 @@ for (const deliver of [true, false]) {
     assert.equal(entry.result.status, deliver ? 'returned' : 'missing_deliverable');
     assert.equal(entry.result.deliverables?.length, 1);
     const published: BaseMessage[] = values.messages.filter(evidence);
-    assert.equal(published.length, deliver ? 2 : 0);
+    assert.equal(published.length, deliver ? 1 : 0);
     if (!deliver) return;
     const issued = subagent.inputs.at(-1)!.filter(AIMessage.isInstance)
       .flatMap(message => message.tool_calls ?? []).filter(call => call.name === 'issue_west');
@@ -56,15 +56,13 @@ for (const deliver of [true, false]) {
     assert.equal(issued[0].id, 'reused');
     assert.ok(issued[1].id);
     assert.equal(new Set(issued.map(call => call.id)).size, 3);
-    assert.ok(published.every(HumanMessage.isInstance));
-    const note = published.find(m => JSON.parse(m.text).kind === 'progress')!;
-    const delivery = published.find(m => JSON.parse(m.text).kind === 'delivery')!;
+    const [note] = published;
+    assert.ok(HumanMessage.isInstance(note));
+    assert.equal(JSON.parse(note.text).kind, 'progress');
+    const { delivery } = entry.result;
+    assert.ok(delivery);
     assert.notEqual(note.id, delivery.id);
     assert.deepEqual(note.text.match(/WH-[A-F0-9]{8}/g), [ledger[1].code]);
-    assert.deepEqual(JSON.parse(delivery.text), {
-      kind: 'delivery', scope: entry.result.delivery!.scope, status: 'returned',
-      delivery: entry.result.delivery, deliverables: entry.result.deliverables,
-    });
     assert.ok(values.messages.some((m: BaseMessage) => AIMessage.isInstance(m)
       && m.tool_calls?.some(c => c.name === lookup && c.args.text_search === ledger[1].code)));
     const results = act.inputs.at(-2)!.filter(m => ToolMessage.isInstance(m) && m.name === lookup);
@@ -80,7 +78,10 @@ for (const deliver of [true, false]) {
       const record = records.find((r: { message_id: string }) => r.message_id === note.id);
       assert.equal(record.kind, 'progress');
       const outcome = records.find((r: { message_id: string }) => r.message_id === delivery.id);
-      assert.deepEqual(outcome.delivery, entry.result.delivery);
+      assert.equal(outcome.kind, 'delivery');
+      assert.equal(outcome.status, 'returned');
+      assert.deepEqual(outcome.scope, delivery.scope);
+      assert.deepEqual(outcome.delivery, delivery);
       assert.deepEqual(outcome.deliverables, entry.result.deliverables);
       assert.deepEqual(m.text.match(/WH-[A-F0-9]{8}/g), [ledger[1].code]);
       const { message, results } = record;
@@ -112,10 +113,6 @@ test('Root: a new delivery cannot publish a note inherited from an unfinished de
   assert.notEqual(first.execution.delegationId, next.execution.delegationId);
   const inherited = subagent.inputs.at(-1)!;
   assert.ok(inherited.some(m => ToolMessage.isInstance(m) && m.text.includes(ledger[0].code!)));
-  const published: BaseMessage[] = values.messages.filter(evidence);
-  assert.equal(published.length, 1);
-  const body = JSON.parse(published[0].text);
-  assert.equal(body.kind, 'delivery');
-  assert.deepEqual(body.delivery, next.result.delivery);
-  assert.ok(!published[0].text.includes(ledger[0].code!));
+  assert.ok(!values.messages.some(evidence));
+  assert.equal(next.result.delivery?.text, 'Issued.');
 });

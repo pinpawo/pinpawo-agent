@@ -13,8 +13,8 @@ import { suites } from './suite';
 
 type Event = ReturnType<typeof events>[number];
 type WorkerBatch = Pick<ProgressRecord, 'message' | 'results'>;
-type Publication = EvidenceRecord & { message_id: string };
-type Lookup = Publication & { text_offset?: number; text_length?: number; next_text_offset?: number };
+type Publication = ProgressRecord & { message_id: string };
+type Lookup = EvidenceRecord & { message_id: string; text_offset?: number; text_length?: number; next_text_offset?: number };
 const count = z.number().int().nonnegative();
 const labelSchema = z.object({
   correct: z.boolean(), resolved: z.boolean(), findings: count, unsupported: count,
@@ -101,19 +101,14 @@ function review(file: string) {
   const shownDeliveries = new Set<string>();
   const expected = new Map<string, WorkerBatch[]>();
   const published = new Map<string, WorkerBatch[]>();
-  const copies = new Map<string, { delivery: string; deliverables: unknown[] }>();
+  const byDeliveryId = new Map(executions.flatMap(({ delivery, deliverables }) =>
+    delivery ? [[delivery.id, { delivery, deliverables }] as const] : []));
   const byId = new Map<string, Publication>();
   for (const row of result.published as Publication[]) {
+    assert.equal(row.kind, 'progress');
     assert.ok(row.message_id && !byId.has(row.message_id));
     byId.set(row.message_id, row);
     const id = row.scope.delegationId;
-    if (row.kind === 'delivery') {
-      assert.ok(!copies.has(id));
-      assert.equal(row.delivery.id, row.message_id);
-      assert.deepEqual(row.delivery.scope, row.scope);
-      copies.set(id, { delivery: row.delivery.text, deliverables: row.deliverables ?? [] });
-      continue;
-    }
     published.set(id, [...(published.get(id) ?? []), { message: row.message, results: row.results }]);
   }
   let input = 0, total = 0, missing = 0, turns = 0, opening = 0, notes = 0, queries = 0, full = 0;
@@ -146,18 +141,19 @@ function review(file: string) {
       const fullRead: boolean = query.args.detail === 'full';
       assert.equal(new Set(records.map(r => r.message_id)).size, records.length);
       for (const record of records) {
-        const source = byId.get(record.message_id);
-        assert.ok(source);
-        assert.deepEqual(record.scope, source.scope);
         if (record.kind === 'delivery') {
-          assert.equal(source.kind, 'delivery');
+          const source = byDeliveryId.get(record.message_id);
+          assert.ok(source);
+          assert.deepEqual(record.scope, source.delivery.scope);
           const text = deliveryText(source.delivery.text, record, query.args);
           assert.deepEqual(record.delivery, { ...source.delivery, text });
           assert.deepEqual(record.deliverables, source.deliverables);
           shownDeliveries.add(record.message_id);
           continue;
         }
-        assert.equal(source.kind, 'progress');
+        const source = byId.get(record.message_id);
+        assert.ok(source);
+        assert.deepEqual(record.scope, source.scope);
         const note = { message: source.message, results: source.results };
         assert.deepEqual({ message: record.message, results: record.results }, projection(note, fullRead));
         visible.set(record.message_id, note);
@@ -205,10 +201,6 @@ function review(file: string) {
     }
   }
   assert.deepEqual(published, expected);
-  // These fixtures use a single owner. Verify the copy even when there is no
-  // Note and no lookup. Only native receipts enter the delivery review.
-  assert.deepEqual(copies, new Map(executions.flatMap(({ delegationId, delivery, deliverables }) =>
-    delivery ? [[delegationId, { delivery, deliverables }] as const] : [])));
   const delivered = [...published.values()].flat();
   const shown = [...visible.values()];
   const pairs = (batches: WorkerBatch[]) => batches.reduce((n, batch) => n + batch.results.length, 0);

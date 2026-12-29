@@ -9,20 +9,19 @@ import { createEvidenceReader, evidenceMessages, type DeliveryReference } from '
 import { getAgentMessageMetadata, setAgentMessageMetadata } from '../messages';
 import { runAgent } from '../runAgent';
 import { compactOrchestratorMessages, isContextCompactionMessage } from './contextCompaction';
-import { createCapabilityExecutionMessage } from './executionMessages';
+import { createCapabilityExecutionMessage, readCapabilityExecutions, readDelegationDeliveries } from './executionMessages';
 import { selectCapabilityMessages, selectEntryAnswerMessages } from './messageViews';
 import { buildRunSupervisorContextInput } from './prompts/runSupervisorAgent';
 import { compileAgentRegistry } from './registry';
 import { createCapabilityCatalog } from './runSupervisor/capabilityCatalog';
 import { createCapabilityDisclosureState } from './runSupervisor/capabilityDisclosure';
 import { createCapabilityRoutingManifest } from './runSupervisor/routingManifest';
-import { workerOwner } from './runtime/config';
 
 const registry = compileAgentRegistry({ toolkits: [], capabilities: ['north', 'east'].map(name => ({
   name, description: name, uses: [], instructions: defineInstructionDocument({ content: 'Issue once.' }),
 })) });
 const config = { configurable: { thread_id: 'demo', registry } };
-const owner = workerOwner(config);
+const threadId = config.configurable.thread_id;
 const east = { id: 'item-east', capability: 'east', objective: 'Finish shipment after approval', status: 'pending' as const };
 const removed = { id: 'retired', capability: 'north', objective: 'Withdrawn work', status: 'superseded' as const };
 const workItems = [east, removed];
@@ -40,11 +39,11 @@ function history(n = 1, text = 'North issued.') {
     { id: callId, name: 'delegate_capability', args: { item: execution.workItemId } },
   ] }), metadata);
   const receipt = createCapabilityExecutionMessage({ callId, execution, result, metadata });
-  const published = evidenceMessages(execution, owner, {
-    ...result, evidence: { publishDelivery: true, notes: [{
+  const published = evidenceMessages(execution, threadId, {
+    ...result, evidence: [{
       message: { type: 'ai', content: 'Private progress', tool_calls: [{ id: 'check', name: 'read', args: {} }] },
       results: [{ type: 'tool', tool_call_id: 'check', name: 'read', content: 'Private result', status: 'success' }],
-    }] },
+    }],
   });
   return [call, receipt, ...published];
 }
@@ -87,7 +86,7 @@ test('retired sources can support a different pending item, then be reselected i
     { message_id: 'delivery-1', purpose: file.purpose, uri },
   ]);
   assert.ok(!first.summary.text.includes(uri));
-  assert.ok(!first.kept.includes(original[1]));
+  assert.deepEqual(readDelegationDeliveries(first.kept), readDelegationDeliveries(original));
   const second = await compact(first.kept, [output(file)]);
   assert.ok(second.inputs[0].includes(north.purpose));
   assert.ok(!second.inputs[0].includes('North issued.'));
@@ -95,29 +94,29 @@ test('retired sources can support a different pending item, then be reselected i
   const third = await compact(second.kept, [output()]);
   assert.deepEqual(third.refs, []);
   assert.ok(!third.inputs[0].includes(north.purpose));
-  assert.ok(third.kept.includes(original[3]));
+  assert.ok(third.kept.includes(original[2]));
+  assert.deepEqual(readDelegationDeliveries(third.kept), readDelegationDeliveries(original));
   assert.equal(east.status, 'pending');
 });
 
-function project(messages: BaseMessage[], workerOwner: string, allowedCapabilityNames?: string[]) {
+function project(messages: BaseMessage[], allowedCapabilityNames?: string[]) {
   const catalog = createCapabilityCatalog({ registry, allowedCapabilityNames });
   return buildRunSupervisorContextInput({
-    workerOwner, catalog, messages, inputId: 'input', runId: 'new', mode: 'entry',
+    catalog, messages, inputId: 'input', runId: 'new', mode: 'entry',
     state: { runId: 'first', plan: [east] }, capabilityDisclosure: createCapabilityDisclosureState({ catalog }),
   }, [], createCapabilityRoutingManifest({ catalog }));
 }
 
-test('references follow evidence permissions on re-compaction and when Supervisor reads the summary', async () => {
-  const { kept } = await compact(history(), [output(north, file)]);
+test('main references survive catalog changes and disappear when the original receipt is absent', async () => {
+  const { kept, summary } = await compact(history(), [output(north, file)]);
   const entry = selectEntryAnswerMessages({ messages: kept, runId: 'new' }).messages;
   assert.ok(!JSON.stringify(entry).includes(uri));
-  assert.ok(project(kept, owner).includes(uri));
-  for (const other of [project(kept, 'other'), project(kept, owner, ['east'])]) {
-    assert.ok(!other.includes(uri) && !other.includes(north.purpose));
-  }
-  const next = await compact(kept, ['Only the text remains.'], { configurable: { registry, thread_id: 'new-thread' } });
-  assert.ok(!next.inputs[0].includes(north.purpose));
-  assert.deepEqual(next.refs, []);
+  assert.ok(project(kept).includes(uri));
+  assert.ok(project(kept, ['east']).includes(uri));
+  assert.ok(!project([summary]).includes(uri));
+  const next = await compact(kept, [output(north)], { configurable: { registry, thread_id: 'new-thread' } });
+  assert.ok(next.inputs[0].includes(north.purpose));
+  assert.equal(next.refs[0].message_id, 'delivery-1');
 });
 
 test('restored summary references stay out of serialized model, Toolkit and SDK messages', async () => {
@@ -160,13 +159,13 @@ test('delivery previews stay bounded while the model can keep all useful referen
     message_id: 'delivery-' + (i + 1), work_item_id: east.id, purpose,
   })));
   assert.ok(JSON.stringify(result.refs).length > 4096);
-  assert.ok(project(result.kept, owner).includes(longPurpose));
+  assert.ok(project(result.kept).includes(longPurpose));
   const next = await compact(result.kept, [output(links[30])]);
   assert.ok(next.inputs[0].includes(longPurpose));
   assert.deepEqual(next.refs, [result.refs[30]]);
   const view = createEvidenceReader({
-    messages: result.kept, runId: 'new', owner, capabilityNames: ['north'],
-    visibleWork: () => undefined, latestDelegations: () => new Map(),
+    messages: result.kept, runId: 'new', threadId, capabilityNames: ['north'],
+    visibleWork: () => undefined, executions: readCapabilityExecutions(result.kept),
   })!;
   const [record] = view.query({ message_id: result.refs[0].message_id, detail: 'full' }).records;
   assert.ok(record.kind === 'delivery');

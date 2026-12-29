@@ -2,7 +2,7 @@ import type { BaseMessage } from '@langchain/core/messages';
 import { Command, MessagesValue, ReducedValue, StateSchema } from '@langchain/langgraph';
 import { createMiddleware } from 'langchain';
 import { z } from 'zod';
-import { getAgentMessageDelegationScope, getAgentMessageMetadata, setAgentMessageMetadata, type DelegationMessageScope } from '../agent/messages';
+import { getAgentMessageDelegationScope, setAgentMessageDelegationScope, type DelegationMessageScope } from '../agent/messages';
 import { isWorkerHistoryNote, selectWorkerHistory, selectWorkerMessages } from '../agent/orchestrator/messageViews';
 import type { SubagentRunInput } from '../types/subagent';
 import { readMessageToolCallIds } from '../utils/messages';
@@ -19,9 +19,8 @@ const delegationInputSchema = z.object({
 
 // Use the native merge for chunks, replacements and removals. Stamp new child
 // writes here so tool errors, attachments and interrupted reviews share one rule.
-function workerMessages(scope: DelegationMessageScope, inputs: readonly BaseMessage[], evidenceOwner?: string) {
-  // Only this invocation's Root input and briefing enter from outside the
-  // Worker. They replace any older record with the same ID without its owner.
+function workerMessages(scope: DelegationMessageScope, inputs: readonly BaseMessage[]) {
+  // Root input and briefing never inherit a Worker scope, even on ID reuse.
   const injectedIds = new Set(inputs.map(message => message.id));
   return new ReducedValue(MessagesValue.valueSchema, {
     inputSchema: MessagesValue.inputSchema,
@@ -32,13 +31,12 @@ function workerMessages(scope: DelegationMessageScope, inputs: readonly BaseMess
       for (const [index, message] of merged.entries()) {
         const prior = original.get(message.id);
         if (prior === message || injectedIds.has(message.id)) continue;
-        // Replacements keep their delegation, but cannot reclaim mixed or unknown provenance.
+        // Replacements stay in the delegation that first wrote the message.
         const delegation = prior ? getAgentMessageDelegationScope(prior) : scope;
         if (!delegation) continue;
-        const owner = prior && getAgentMessageMetadata(prior).owner !== evidenceOwner ? null : evidenceOwner;
         // Keep the provider/tool's original instance free of checkpoint metadata.
         const copy: BaseMessage = Object.assign(Object.create(Object.getPrototypeOf(message)), message);
-        merged[index] = setAgentMessageMetadata(copy, { ...delegation, owner });
+        merged[index] = setAgentMessageDelegationScope(copy, delegation);
       }
       return merged;
     },
@@ -117,7 +115,7 @@ export function createDelegationContinuation(
 
   return {
     stateSchema: new StateSchema({
-      ...input.stateSchema?.fields, messages: workerMessages(scope, messages, continuation.evidenceOwner),
+      ...input.stateSchema?.fields, messages: workerMessages(scope, messages),
     }),
     history,
     modelInput,

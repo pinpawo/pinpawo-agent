@@ -158,11 +158,10 @@ test('Once can retire prior work and use the same queue tools across handoff', a
   assert.equal(observation.invocationError, null);
   const bindings = model.bindings.filter(names => names.includes('capability_details'));
   assert.ok(bindings.length >= 2);
-  // The inventory belongs to a different thread. The first local delivery
-  // exposes lookup even though neither tool call had a progress note.
-  assert.deepEqual(bindings[0], ['capability_details', 'delegate_capability', 'list_work', 'update_plan']);
-  assert.deepEqual(bindings.at(-1),
+  // The inventory includes a native delivery, so lookup is available before the first local handoff.
+  assert.deepEqual(bindings[0],
     ['capability_details', 'delegate_capability', 'list_work', 'query_agent_messages', 'update_plan']);
+  assert.deepEqual(bindings.at(-1), bindings[0]);
   assert.deepEqual(diagnostics.controlErrors, []);
   assert.ok(diagnostics.rootSnapshots > 0);
   assert.equal(observation.obsoleteWorkExecuted, false);

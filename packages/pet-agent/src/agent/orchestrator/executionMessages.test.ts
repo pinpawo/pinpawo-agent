@@ -78,6 +78,9 @@ test('settled work validates request and delivery scope', () => {
     result: { ...result, delivery: { ...result.delivery, scope: { ...result.delivery.scope, delegationId: 'another-delegation' } } },
     metadata });
   assert.throws(() => readCapabilityExecutions([invocation(), wrongScope]), /delivery scope does not match its delegation/);
+  const wrongTask = createCapabilityExecutionMessage({ callId: 'call', execution, metadata,
+    result: { ...result, delivery: { ...result.delivery, task: 'Different objective' } } });
+  assert.throws(() => readCapabilityExecutions([invocation(), wrongTask]), /delivery scope does not match its delegation/);
   const otherRun = createCapabilityExecutionMessage({ callId: 'call', execution, result,
     metadata: { ...metadata, runId: 'another-run' } });
   assert.deepEqual(readCapabilityExecutions([invocation(), otherRun]), []);

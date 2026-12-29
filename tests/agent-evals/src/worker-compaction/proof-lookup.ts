@@ -38,7 +38,8 @@ export function historyTool(sample: Sample) {
 // The native LangChain agent still validates tool batches, runs these calls,
 // and decides whether to answer, inspect further, edit the queue or delegate.
 export function createSupervisorWorkTools(...args: Parameters<typeof nativeTools>) {
-  const tools = nativeTools(...args);
+  // The historical experiment controls this tool in every arm, including the no-lookup baseline.
+  const { queryAgentMessages: _nativeLookup, ...tools } = nativeTools(...args);
   const study = lookup.getStore();
   if (!study) return tools;
   const extra = study.arm === 'A' ? { queryAgentMessages: historyTool(study.sample) }

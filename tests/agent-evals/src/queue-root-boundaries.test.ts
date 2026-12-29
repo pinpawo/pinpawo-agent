@@ -239,7 +239,7 @@ test('a new order at the same desk cannot claim a previous attachment after reje
 });
 
 test('budget stop can resume from a summary without replaying work or an old attachment', async () => {
-  const { open, config, ledger } = thread([
+  const { open, config, ledger, act } = thread([
     dispatch('north'), dispatch('east'), new AIMessage('Reached the limit.'),
     complete('north'), new AIMessage('Recorded.'),
   ]);
@@ -256,7 +256,8 @@ test('budget stop can resume from a summary without replaying work or an old att
   ]), config);
   assert.notEqual(next.runId, stopped.runId);
   assert.ok(next.messages.some(isContextCompactionMessage));
-  assert.deepEqual(readCapabilityExecutions(next.messages), []);
+  assert.deepEqual(readCapabilityExecutions(next.messages).map(r => r.result), [receipts[0].result]);
+  assert.deepEqual(readCapabilityExecutions(act.inputs.at(-1)!), []);
   assert.deepEqual(next.runSupervisorState.plan.map(item => item.status), ['completed', 'pending']);
   assert.deepEqual(ledger.map(e => e.desk), ['north']);
   assert.deepEqual(readReplyDeliverables(next.messages.at(-1)), []);

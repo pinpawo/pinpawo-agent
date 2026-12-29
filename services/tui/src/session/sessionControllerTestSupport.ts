@@ -109,7 +109,7 @@ export function reviewSpec(
 ) {
   return {
     interactionId: id,
-    schemaVersion: 2 as const,
+    schemaVersion: 3 as const,
     view: {
       kind: 'plain' as const,
       body: `Review ${id}`,

@@ -5,7 +5,8 @@ import {
   readHumanReviewPendingInterrupt,
 } from '@pinpawo/agent-session';
 import { TuiSessionController } from './sessionController';
-import { resolveApprovalKey, createApprovalState, syncApprovalState, beginApprovalSubmission } from '../overlays/approvalModel';
+import { ApprovalController } from '../overlays/approvalController';
+import { resolveApprovalKey, createApprovalState, syncApprovalState, beginApprovalSubmission, buildApprovalViewModel } from '../overlays/approvalModel';
 import {
   eventMessage,
   FakeConnection,
@@ -28,12 +29,10 @@ test('review responses advance approved batches and send the final canonical res
     reviewSpec('review-1', [{
       id: 'approve-1',
       label: 'Approve first',
-      batchSubmission: 'defer',
     }]),
     reviewSpec('review-2', [{
       id: 'approve-2',
       label: 'Approve second',
-      batchSubmission: 'defer',
     }]),
   ]));
 
@@ -91,7 +90,6 @@ test('review responses validate free text and reject stale local drafts', () => 
         required: true,
         multiline: true,
       },
-      batchSubmission: 'immediate',
     }]),
   ]));
 
@@ -139,7 +137,59 @@ test('review responses validate free text and reject stale local drafts', () => 
   controller.stop();
 });
 
-test('review cancellation targets only the current pending interrupt', () => {
+test('Reject All replaces earlier choices and the current draft with one complete submission', () => {
+  const ids = ['startup', 'submit'];
+  let connection!: FakeConnection;
+  const controller = new TuiSessionController({
+    connectionFactory: handlers => { connection = new FakeConnection(handlers); return connection; },
+    requestIdFactory: () => ids.shift() ?? 'unexpected',
+  });
+  const overlay = new ApprovalController({ sessionController: controller, getWidth: () => 80, onChange: () => {} });
+  controller.start();
+  try {
+    connection.open();
+    connection.receive(reviewSnapshotResult('startup', ['one', 'two', 'three'].map(id => reviewSpec(id, [
+      { id: 'approve', label: 'Approve' },
+      { id: 'respond', label: 'Respond', input: { kind: 'text', key: 'message' } },
+      { id: `deny-${id}`, label: 'Skip', rejectAll: true },
+    ]))));
+    overlay.sync(controller.getActionableReview(), 'ready');
+    overlay.handle('submit');
+    overlay.handle('next-option');
+    overlay.setDraft('unsubmitted');
+    const state = overlay.getState();
+    assert.equal(state.phase, 'ready');
+    assert.equal(state.reviewIndex, 1);
+    assert.equal(state.responses[0].selectedOptionId, 'approve');
+    assert.equal(state.draft, 'unsubmitted');
+    assert.equal(connection.sent.length, 1);
+    const hint = buildApprovalViewModel(state, 80).bottomTitle;
+    assert.match(hint, /Ctrl\+G Reject All/);
+    assert.match(hint, /Esc\/Ctrl\+C Stop run/);
+    const shortcut = { name: 'g', ctrl: true, shift: false };
+    const action = resolveApprovalKey(state, shortcut);
+    assert.equal(action, 'reject-all');
+    overlay.handle(action);
+    overlay.handle(action);
+    const submitted = overlay.getState();
+    assert.equal(submitted.phase, 'resolution-sent');
+    assert.deepEqual(submitted.responses, []);
+    assert.equal(submitted.draft, '');
+    assert.equal(resolveApprovalKey(submitted, shortcut), null);
+    assert.equal(connection.sent.length, 2);
+    assert.deepEqual(connection.sent.at(-1), {
+      type: 'interrupt.resume', requestId: 'submit', interruptId: 'review-action',
+      value: { decisions: ['one', 'two', 'three'].map(interactionId => ({
+        interactionId, selectedOptionId: `deny-${interactionId}`,
+      })) },
+    });
+  } finally {
+    overlay.destroy();
+    controller.stop();
+  }
+});
+
+test('Stop targets only the current pending interrupt', () => {
   let connection!: FakeConnection;
   const controller = new TuiSessionController({
     connectionFactory: (handlers) => {
@@ -154,17 +204,23 @@ test('review cancellation targets only the current pending interrupt', () => {
     reviewSpec('review-1', [{
       id: 'approve',
       label: 'Approve',
-      batchSubmission: 'immediate',
     }]),
   ]));
 
-  assert.deepEqual(controller.cancelReview({
+  assert.deepEqual(controller.submitReviewAction({
+    action: 'reject-all',
+    interruptId: 'review-action',
+  }), { ok: false, reason: 'stale' });
+  assert.deepEqual(controller.submitReviewAction({
+    action: 'stop',
     interruptId: 'other-interrupt',
   }), {
     ok: false,
     reason: 'stale',
   });
-  assert.deepEqual(controller.cancelReview({
+  assert.equal(connection.sent.length, 1);
+  assert.deepEqual(controller.submitReviewAction({
+    action: 'stop',
     interruptId: 'review-action',
   }), {
     ok: true,
@@ -173,7 +229,7 @@ test('review cancellation targets only the current pending interrupt', () => {
     type: 'interrupt.resume',
     requestId: 'startup',
     interruptId: 'review-action',
-    value: { action: 'cancel' },
+    value: { action: 'stop' },
   });
   controller.stop();
 });
@@ -194,7 +250,6 @@ test('authoritative completion snapshot closes a review rejected by the server',
     reviewSpec('review-1', [{
       id: 'approve',
       label: 'Approve',
-      batchSubmission: 'immediate',
     }]),
   ]));
 
@@ -257,7 +312,6 @@ test('only a Host-started review can be interrupted', () => {
     reviewSpec('review-1', [{
       id: 'approve',
       label: 'Approve',
-      batchSubmission: 'immediate',
     }]),
   ]));
 
@@ -279,7 +333,7 @@ test('only a Host-started review can be interrupted', () => {
   controller.stop();
 });
 
-for (const action of ['cancel', 'approve', 'invalid'] as const) {
+for (const action of ['stop', 'approve', 'invalid'] as const) {
   test(`review ${action} ends at Host admission, not at the execution outcome`, () => {
     const requestIds = ['startup', 'submit', 'refresh', 'new-review'];
     let connection!: FakeConnection;
@@ -287,7 +341,7 @@ for (const action of ['cancel', 'approve', 'invalid'] as const) {
       connectionFactory: handlers => { connection = new FakeConnection(handlers); return connection; },
       requestIdFactory: () => requestIds.shift() ?? 'unexpected',
     });
-    const reviews = [reviewSpec('review-1', [{ id: 'approve', label: 'Approve', batchSubmission: 'immediate' }])];
+    const reviews = [reviewSpec('review-1', [{ id: 'approve', label: 'Approve' }])];
     controller.start();
     try {
       connection.open();
@@ -297,8 +351,8 @@ for (const action of ['cancel', 'approve', 'invalid'] as const) {
       const { interruptId } = pending;
       const approval = syncApprovalState(createApprovalState(), pending);
       const escape = { name: 'escape', ctrl: false, shift: false };
-      assert.equal(resolveApprovalKey(approval, escape), 'cancel');
-      if (action === 'cancel') assert.deepEqual(controller.cancelReview({ interruptId }), { ok: true });
+      assert.equal(resolveApprovalKey(approval, escape), 'stop');
+      if (action === 'stop') assert.deepEqual(controller.submitReviewAction({ action: 'stop', interruptId }), { ok: true });
       else assert.equal(controller.submitReviewResponse({ interruptId, responses: [], optionId: 'approve' }).ok, true);
       assert.equal(resolveApprovalKey(beginApprovalSubmission(approval), escape), null);
       assert.equal(controller.getState().session.activeRun, null);
@@ -324,7 +378,7 @@ for (const action of ['cancel', 'approve', 'invalid'] as const) {
       connection.receive(refreshed);
       assert.equal(controller.getActionableReview()?.interruptId, action === 'invalid' ? interruptId : undefined);
       if (action !== 'invalid') {
-        assert.deepEqual(controller.cancelReview({ interruptId }), { ok: false, reason: 'closed' });
+        assert.deepEqual(controller.submitReviewAction({ action: 'stop', interruptId }), { ok: false, reason: 'closed' });
         assert.deepEqual(controller.refreshSession(), { ok: true });
         const next = reviewSnapshotResult('new-review', reviews);
         if (next.type !== 'session.snapshot.result') assert.fail('expected a snapshot');
@@ -355,12 +409,12 @@ for (const outcome of ['not-admitted', 'new-pending', 'admitted'] as const) {
       },
       clearTimer: handle => { timers.delete(handle as unknown as () => void); },
     });
-    const reviews = [reviewSpec('review-1', [{ id: 'approve', label: 'Approve', batchSubmission: 'immediate' }])];
+    const reviews = [reviewSpec('review-1', [{ id: 'approve', label: 'Approve' }])];
     controller.start();
     try {
       connection.open();
       connection.receive(reviewSnapshotResult('startup', reviews));
-      assert.deepEqual(controller.cancelReview({ interruptId: 'review-action' }), { ok: true });
+      assert.deepEqual(controller.submitReviewAction({ action: 'stop', interruptId: 'review-action' }), { ok: true });
       connection.close();
       assert.equal(timers.size, 1);
       const reconnect = timers.values().next().value!;

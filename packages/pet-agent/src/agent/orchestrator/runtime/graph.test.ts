@@ -8,6 +8,8 @@ import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import type { AgentModels } from '../../../types/agent';
+import { buildToolAuthorizationRecord, exactAuthorization } from '../../../autoReview/reviewAuthorizations';
+import { ReviewPolicies } from '../../../autoReview/reviewPolicies';
 import { defineInstructionDocument } from '../../../types/capability';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { createRunSupervisorAgent } from '../runSupervisor/agent';
@@ -376,7 +378,7 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
   }
 });
 
-for (const decision of ['approve', 'reject', 'cancel'] as const) {
+for (const decision of ['approve', 'reject', 'stop'] as const) {
   test(`Entry Once approval: ${decision} preserves truthful status and never repeats work`, async () => {
     let executions = 0;
     const { verify, calls } = verificationProbe();
@@ -394,16 +396,23 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) {
     });
     const objective = 'Check the fixture.';
     const phases: string[] = [];
+    const approved = decision === 'approve';
     const act = new Scripted([
       call('add', 'update_plan', { add: [{ capability: 'general', objective }] }),
       messages => call('delegate', 'delegate_capability', planWorkForFixture(messages, { capability: 'general', objective })),
-      messages => call('finish', 'update_plan', { complete: [planWorkForFixture(messages, { capability: 'general', objective }).item] }),
+      messages => approved
+        ? call('finish', 'update_plan', { complete: [planWorkForFixture(messages, { capability: 'general', objective }).item] })
+        : new AIMessage('Skipped by request.'),
       new AIMessage('Checked.'),
     ]);
     const supervisor = createRunSupervisorAgent({ model: act });
     const wiring = {
       models: { act, answer: new Scripted([call('once', 'delegate_once', { objective })]),
-        subagent: new Scripted([call('verify', 'check_fixture', {}), call('follow-up', 'verify', {}), new AIMessage('Checked.')]) },
+        subagent: new Scripted([call('verify', 'check_fixture', {}), messages => {
+          if (approved) return call('follow-up', 'verify', {});
+          assert.equal(JSON.parse(messages.at(-1)!.text).source, 'human_reject');
+          return new AIMessage('Review declined.');
+        }, new AIMessage('Checked.')]) },
       checkpoint: new MemorySaver(),
       runSupervisorRunner: { invoke(input: RunSupervisorInput, config?: Parameters<typeof supervisor.invoke>[1]) {
         phases.push(input.mode);
@@ -422,24 +431,198 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) {
     assert.equal(selected.id, paused.values.runPendingDelegation.item.id);
     assert.equal(selected.status, 'pending');
     assert.equal(executions, 0);
-    const response = decision === 'cancel' ? { action: 'cancel' }
-      : { decisions: [{ reviewId: 'tool-review:check_fixture:verify', selectedOptionId: decision }] };
-    // Direct Worker cancellation exercises the native path. Host cancellation ends the turn.
+    if (decision === 'stop') {
+      await graph.endRun(config);
+      assert.equal(readPendingInterrupt(await graph.getState(config)), null);
+      assert.equal(executions, 0);
+      assert.deepEqual(phases, ['entry']);
+      assert.deepEqual(calls, []);
+      return;
+    }
+    const response = { decisions: [{ reviewId: 'tool-review:check_fixture:verify', selectedOptionId: decision }] };
     const command = buildReviewCommand(pending, { interruptId: pending.interruptId, value: response });
     const out = await createOrchestratorGraph(wiring).invoke(command, config);
     assert.equal(out.runReviewAnswers.length, 1);
-    const approved = decision === 'approve';
     assert.equal(executions, approved ? 1 : 0);
     assert.deepEqual(calls, approved ? [{ run: 2, thread: 2 }] : []);
-    assert.deepEqual(phases, approved ? ['entry', 'boundary'] : ['entry']);
+    assert.deepEqual(phases, ['entry', 'boundary']);
     assert.deepEqual(out.runSupervisorState.plan, [{ ...selected, status: approved ? 'completed' : 'pending' }]);
     assert.equal(out.runPendingDelegation, null);
     const records = readCapabilityExecutions(out.messages);
     assert.equal(records.length, 1);
     assert.equal(records[0].execution.workItemId, paused.values.runPendingDelegation.item.id);
-    if (!approved) {
-      assert.equal(records[0].result?.reviewDecision, decision);
-      assert.match(out.messages.at(-1)?.text ?? '', /操作未执行，本轮已结束/);
-    }
+    assert.equal(records[0].result.delivery?.text, approved ? 'Checked.' : 'Review declined.');
+    assert.equal(out.messages.at(-1)?.text, approved ? 'Checked.' : 'Skipped by request.');
+  });
+}
+
+test('Root carries refusals to another work item and clears them on fresh input', async () => {
+  const items = ['Draft', 'Publish'].map(objective => ({ capability: 'general', objective }));
+  const registry = compileAgentRegistry({
+    capabilities: [{ name: 'general', description: 'Prepare a report.', uses: ['desk'],
+      instructions: defineInstructionDocument({ content: 'Prepare a report.' }) }],
+    toolkits: [{ name: 'desk', description: 'Desk tools.', tools: [{
+      tool: tool(() => assert.fail('declined write ran'), {
+        name: 'publish', description: 'Publish.', schema: z.object({ file: z.string() }),
+      }),
+      review: ReviewPolicies.required(),
+    }] }],
+  });
+  const config = { configurable: { thread_id: randomUUID(), registry,
+    reviewCapabilities: { humanReview: true, sessionAuthorization: false },
+    globalReviewPolicy: { mode: 'require_authorization' as const } } };
+  const propose = (id: string) => call(id, 'publish', { file: 'report.txt' });
+  const checkpoint = new MemorySaver();
+  const models = {
+    answer: new Scripted([call('start', 'plan_request', { goal: 'Prepare a report.' }), call('next', 'continue', {})]),
+    act: new Scripted([
+      call('add', 'update_plan', { add: items }),
+      messages => call('first', 'delegate_capability', planWorkForFixture(messages, items[0])),
+      messages => call('another', 'delegate_capability', planWorkForFixture(messages, items[1])),
+      new AIMessage('Publication skipped.'),
+      messages => call('retry', 'delegate_capability', planWorkForFixture(messages, items[1])),
+    ]),
+    subagent: new Scripted([
+      propose('proposal'), new AIMessage('Draft only.'),
+      propose('new-id'), messages => {
+        const receipt = messages.at(-1)!;
+        assert.ok(ToolMessage.isInstance(receipt));
+        assert.equal(receipt.tool_call_id, 'new-id');
+        assert.equal(JSON.parse(receipt.text).source, 'previously_declined');
+        return new AIMessage('No publication.');
+      },
+      propose('fresh-id'),
+    ]),
+  };
+  const graph = createOrchestratorGraph({ checkpoint, models });
+  await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Prepare a report.')]), config);
+  const pending = readPendingInterrupt(await graph.getState(config))!;
+  const restored = createOrchestratorGraph({ checkpoint, models });
+  const out = await restored.invoke(buildReviewCommand(pending, {
+    interruptId: pending.interruptId,
+    value: { decisions: [{ reviewId: pending.payload.reviews[0].id, selectedOptionId: 'reject' }] },
+  }), config);
+  assert.equal(out.runRejectedActionKeys.length, 1);
+  assert.deepEqual(readCapabilityExecutions(out.messages).map(record => record.result.delivery?.text),
+    ['Draft only.', 'No publication.']);
+  await restored.invoke(buildOrchestratorRunInput([new HumanMessage('Please publish the report now.')]), config);
+  const fresh = await restored.getState(config);
+  assert.deepEqual(fresh.values.runRejectedActionKeys, []);
+  assert.notEqual(fresh.values.runId, out.runId);
+  assert.equal(readPendingInterrupt(fresh)?.payload.reviews[0].id, 'tool-review:publish:fresh-id');
+  await restored.endRun(config);
+});
+
+for (const change of ['mode', 'workdir', 'reuseAutoAuthorizations'] as const) {
+  test(`a ${change} change invalidates stale approvals in a mixed batch without terminating the Run`, async () => {
+    const changedDirectory = change === 'workdir';
+    const delivery = changedDirectory ? 'No files published.' : 'Report published.';
+    const writes: string[] = [];
+    const registry = compileAgentRegistry({
+      capabilities: [{ name: 'general', description: 'Publish.', uses: ['desk'],
+        instructions: defineInstructionDocument({ content: 'Publish.' }) }],
+      toolkits: [{ name: 'desk', description: 'Desk tools.', tools: [{
+        tool: tool(({ file }) => { writes.push(file); return file; }, {
+          name: 'publish', description: 'Publish.', schema: z.object({ file: z.string() }),
+        }),
+        review: ReviewPolicies.required({
+          authorization: 'exact',
+          canAutoApprove: ({ input, workdir }) => (input as { file: string }).file === 'draft' && workdir === '/work',
+        }),
+      }] }],
+    });
+    const threadId = randomUUID();
+    const config = (resume: boolean) => ({
+      context: { workdir: resume && changedDirectory ? '/other' : '/work' },
+      configurable: { thread_id: threadId, registry,
+        reviewCapabilities: { humanReview: true, sessionAuthorization: true },
+        globalReviewPolicy: change === 'reuseAutoAuthorizations'
+          ? { mode: 'custom', reuseAutoAuthorizations: !resume, resolve: () => ({ type: 'require_authorization' }) }
+          : { mode: resume && change === 'mode' ? 'require_authorization' : 'auto_authorization' },
+      },
+    });
+    const records = change === 'reuseAutoAuthorizations' ? [buildToolAuthorizationRecord({
+      toolName: 'publish', matcher: exactAuthorization({ file: 'draft' }), source: 'auto_review',
+    })] : [];
+    const item = { capability: 'general', objective: 'Publish.' };
+    const wiring = { checkpoint: new MemorySaver(), models: {
+      answer: new Scripted([call('entry', 'plan_request', { goal: item.objective })]),
+      act: new Scripted([
+        call('plan', 'update_plan', { add: [item] }),
+        messages => call('dispatch', 'delegate_capability', planWorkForFixture(messages, item)),
+        new AIMessage(delivery),
+      ]),
+      decision: {
+        withStructuredOutput: () => ({ invoke: async () => ({ riskScore: 10, reason: 'Review.' }) }),
+      } as unknown as AgentModels['act'],
+      subagent: new Scripted([
+        new AIMessage({ content: '', tool_calls: [
+          { id: 'auto', name: 'publish', args: { file: 'draft' } },
+          { id: 'manual', name: 'publish', args: { file: 'report' } },
+        ] }),
+        messages => {
+          const results = messages.filter(ToolMessage.isInstance);
+          for (const id of changedDirectory ? ['auto', 'manual'] : ['auto']) {
+            const blocked = results.find(message => message.tool_call_id === id);
+            assert.equal(blocked?.status, 'error');
+            assert.equal(JSON.parse(blocked.text).source, 'policy_block');
+          }
+          if (!changedDirectory) assert.equal(results.find(message => message.tool_call_id === 'manual')?.text, 'report');
+          return new AIMessage(delivery);
+        },
+      ]),
+    } };
+    const graph = createOrchestratorGraph(wiring);
+    await graph.invoke({
+      ...buildOrchestratorRunInput([new HumanMessage(item.objective)]),
+      sessionToolAuthorizations: { generation: registry.authorizationGeneration, records },
+    }, config(false));
+    const pending = readPendingInterrupt(await graph.getState(config(false)))!;
+    assert.deepEqual(pending.payload.reviews.map(review => review.id), ['tool-review:publish:manual']);
+    assert.deepEqual(writes, []);
+    const out = await createOrchestratorGraph(wiring).invoke(buildReviewCommand(pending, {
+      interruptId: pending.interruptId,
+      value: { decisions: [{ reviewId: pending.payload.reviews[0].id, selectedOptionId: 'approve' }] },
+    }), config(true));
+    assert.deepEqual(writes, changedDirectory ? [] : ['report']);
+    assert.equal(readCapabilityExecutions(out.messages)[0].result.delivery?.text, delivery);
+    assert.equal(out.messages.at(-1)?.text, delivery);
+  });
+}
+
+for (const change of ['full_access', 'unbound', 'session_authorization'] as const) {
+  test(`a ${change} change cannot bypass a pending review after rebuilding Root`, async () => {
+    let writes = 0;
+    const publish = tool(() => { writes++; return 'published'; }, {
+      name: 'publish', description: 'Publish.', schema: z.object({}),
+    });
+    const registry = (reviewed: boolean) => compileAgentRegistry({
+      capabilities: [{ name: 'general', description: 'Publish.', uses: ['desk'],
+        instructions: defineInstructionDocument({ content: 'Publish.' }) }],
+      toolkits: [{ name: 'desk', description: 'Desk tools.', tools: [{
+        tool: publish, ...(reviewed && { review: ReviewPolicies.required() }),
+      }] }],
+    });
+    const config = { configurable: { thread_id: randomUUID(), registry: registry(true),
+      reviewCapabilities: { humanReview: true, sessionAuthorization: true },
+      globalReviewPolicy: { mode: 'require_authorization' } } };
+    const checkpoint = new MemorySaver();
+    const items = [{ capability: 'general', objective: 'Publish.' }];
+    const graph = dispatchGraph(items, new Scripted([call('proposal', 'publish', {})]), checkpoint);
+    await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Publish.')]), config);
+    const pending = readPendingInterrupt(await graph.getState(config))!;
+    const command = buildReviewCommand(pending, {
+      interruptId: pending.interruptId,
+      value: { decisions: [{ reviewId: pending.payload.reviews[0].id, selectedOptionId: 'reject' }] },
+    });
+    const rebuilt = dispatchGraph(items, new Scripted([]), checkpoint);
+    await assert.rejects(rebuilt.invoke(command, { configurable: {
+      ...config.configurable,
+      ...(change === 'full_access' && { globalReviewPolicy: { mode: 'full_access' } }),
+      ...(change === 'unbound' && { registry: registry(false) }),
+      ...(change === 'session_authorization' && { reviewCapabilities: { humanReview: true, sessionAuthorization: false } }),
+    } }), /Tool review settings changed/);
+    assert.equal(writes, 0);
+    assert.deepEqual((await rebuilt.getState(config)).values.sessionToolAuthorizations.records, []);
   });
 }

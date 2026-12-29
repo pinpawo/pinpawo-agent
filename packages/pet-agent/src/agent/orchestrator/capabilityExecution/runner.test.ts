@@ -122,8 +122,8 @@ test('executor returns explicit output without copying subagent messages', async
   assert.notEqual(first.delivery?.id, second.delivery?.id);
 });
 
-for (const reviewDecision of [undefined, 'reject', 'cancel'] as const) {
-  test(`executor reads Toolkit results without scanning historical or current tool artifacts (${reviewDecision ?? 'returned'})`, async () => {
+for (const output of ['Finished', null]) {
+  test(`executor reads Toolkit results without scanning historical or current tool artifacts (${output ?? 'no text'})`, async () => {
     const previous = new ToolMessage({ id: 'previous-result', name: 'prior_tool', tool_call_id: 'prior-call',
       content: 'Earlier file', artifact: { deliverables: [{ uri: 'artifact://old/report.txt' }] } });
     const toolkit = resultToolkit('reports', state => ({ deliverables: state.publishedReports as Deliverable[] }));
@@ -138,13 +138,11 @@ for (const reviewDecision of [undefined, 'reject', 'cancel'] as const) {
         new ToolMessage({ id: 'other', name: 'another_tool', tool_call_id: 'another', content: 'Other tool data',
           artifact: { deliverables: null } }),
         new AIMessage({ content: 'An ordinary link https://example.com/ignored' })];
-      return { state: { messages, publishedReports: refs, deliverables: null }, messages, output: 'Finished',
-        ...(reviewDecision ? { reviewDecision } : {}) };
+      return { state: { messages, publishedReports: refs, deliverables: null }, messages, output };
     } });
     const result = await execute(request, hostContext());
     assert.deepEqual(result.deliverables, refs);
-    assert.equal(result.reviewDecision, reviewDecision);
-    assert.equal(result.status, reviewDecision ? 'missing_deliverable' : 'returned');
+    assert.equal(result.status, output ? 'returned' : 'missing_deliverable');
   });
 }
 
@@ -275,7 +273,7 @@ test('finalize can replace delivery with read-only history and execution scope',
   assert.equal(Object.hasOwn(result, 'artifacts'), false);
 });
 
-for (const outcome of ['reject', 'cancel', 'missing_deliverable', 'error', 'aborted'] as const) {
+for (const outcome of ['missing_deliverable', 'error', 'aborted'] as const) {
   test(`${outcome} preserves the outcome`, async () => {
     const toolkit = staticToolkit();
     let finalized = false;
@@ -289,16 +287,13 @@ for (const outcome of ['reject', 'cancel', 'missing_deliverable', 'error', 'abor
         run.signal?.throwIfAborted();
       }
       const messages = [...run.messages, new AIMessage({ id: 'partial', content: 'Partial work' })];
-      return { state: { messages }, messages, output: null,
-        ...(outcome === 'reject' || outcome === 'cancel' ? { reviewDecision: outcome } : {}),
-      };
+      return { state: { messages }, messages, output: null };
     } });
     if (outcome === 'error' || outcome === 'aborted') {
       await assert.rejects(execute(request, { ...hostContext(), runnableConfig: { signal: controller.signal } }), (error) => error === failure);
     } else {
       const result = await execute(request, hostContext());
       assert.equal(result.status, 'missing_deliverable');
-      assert.equal(result.reviewDecision, outcome === 'reject' || outcome === 'cancel' ? outcome : undefined);
       assert.equal(result.delivery, null);
     }
     assert.equal(finalized, outcome === 'missing_deliverable');

@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
-import { Command, MemorySaver } from '@langchain/langgraph';
+import { MemorySaver } from '@langchain/langgraph';
 import { getAgentMessageRunId, queryAgentMessages } from '../../../packages/pet-agent/src/agent/messages';
 import { isContextCompactionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import { readPendingInterrupt } from '../../../packages/pet-agent/src/agent/orchestrator/interrupt';
+import { buildReviewCommand, readPendingInterrupt } from '../../../packages/pet-agent/src/agent/orchestrator/interrupt';
 import { readReplyDeliverables } from '../../../packages/pet-agent/src/agent/orchestrator/replyDeliverables';
 import { ORCHESTRATOR_MAX_ITERATIONS } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/constants';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
@@ -35,7 +35,7 @@ function thread(replies: Step[], review = false) {
     checkpoint, contextWindowTokens: 12_000,
     models: { act, answer, subagent: new Issuer(), observe: new Script([new AIMessage('Old conversation.')]) },
   });
-  return { open, config, checkpoint, ledger };
+  return { open, config, checkpoint, ledger, act };
 }
 
 test('one checklist survives a related request and a change of goal without reissuing receipts', async () => {
@@ -152,10 +152,10 @@ test('parallel receipts cannot prove ownership if one item is missing from the R
   assert.deepEqual(errors, ['ownership']);
 });
 
-for (const decision of ['approve', 'reject', 'cancel'] as const) {
+for (const decision of ['approve', 'reject', 'respond', 'stop'] as const) {
   test(`${decision} resolves the selected item across a graph restart`, async () => {
     const approved = decision === 'approve';
-    const { open, config, ledger } = thread([
+    const { open, config, ledger, act } = thread([
       dispatch('east'), ...(approved ? [complete('east')] : []), new AIMessage('Stop here.'),
     ], true);
     await open().invoke(input(), config);
@@ -166,20 +166,77 @@ for (const decision of ['approve', 'reject', 'cancel'] as const) {
     const handoff = paused.values.runPendingDelegation;
     assert.equal(handoff.item.id, east.id);
     assert.equal(ledger.length, 0);
-    const response = decision === 'cancel' ? { action: 'cancel' }
-      : { decisions: [{ reviewId: pending.payload.reviews[0].id, selectedOptionId: decision }] };
-    const out = await open().invoke(new Command({ resume: { [pending.interruptId]: response } }), config);
+    if (decision === 'stop') {
+      await open().endRun(config);
+      const closed = await open().getState(config);
+      assert.equal(readPendingInterrupt(closed), null);
+      assert.deepEqual(closed.next, []);
+      assert.equal(closed.values.runPendingDelegation, null);
+      assert.deepEqual(closed.values.runSupervisorState.plan, paused.values.runSupervisorState.plan);
+      assert.deepEqual(readCapabilityExecutions(closed.values.messages), []);
+      assert.deepEqual(ledger, []);
+      assert.equal(act.inputs.length, 2);
+      return;
+    }
+    const direction = randomUUID();
+    const out = await open().invoke(buildReviewCommand(pending, {
+      interruptId: pending.interruptId, value: { decisions: [{
+        reviewId: pending.payload.reviews[0].id, selectedOptionId: decision,
+        ...(decision === 'respond' && { input: { message: direction } }),
+      }] },
+    }), config);
     assert.equal(readPendingInterrupt(await open().getState(config)), null);
     assert.equal(out.runPendingDelegation, null);
     const receipts = readCapabilityExecutions(out.messages);
     assert.deepEqual(receipts.map(r => r.execution.workItemId), [east.id]);
     assert.equal(receipts[0].call.id, handoff.toolCallId);
     assert.deepEqual(ledger.map(e => e.desk), approved ? ['east'] : []);
+    assert.equal(out.runSupervisorState.plan[1].status, approved ? 'completed' : 'pending');
+    assert.equal(receipts[0].result.status, 'returned');
+    assert.equal(act.inputs.length, approved ? 4 : 3);
     assert.deepEqual(readReplyDeliverables(out.messages.at(-1)),
       approved ? [{ uri: 'artifact://test/east/1' }] : []);
-    if (!approved) assert.equal(receipts[0].result.reviewDecision, decision);
+    if (approved) {
+      assert.ok(receipts[0].result.delivery?.text.includes(ledger[0].code!));
+    } else {
+      // The scripted Issuer reports the feedback from its own tool call.
+      const feedback = JSON.parse(receipts[0].result.delivery!.text);
+      assert.equal(feedback.source, 'human_' + decision);
+      if (decision === 'respond') assert.equal(feedback.reason, direction);
+      assert.deepEqual(receipts[0].result.deliverables ?? [], []);
+    }
   });
 }
+
+test('a new order at the same desk cannot claim a previous attachment after rejection', async () => {
+  const { open, config, ledger, checkpoint } = thread([
+    dispatch('east'), complete('east'), new AIMessage('First receipt issued.'),
+  ], true);
+  await open().invoke(input(), config);
+  const answer = async (selectedOptionId: string, graph = open()) => {
+    const pending = readPendingInterrupt(await graph.getState(config));
+    assert.ok(pending);
+    return graph.invoke(buildReviewCommand(pending, { interruptId: pending.interruptId,
+      value: { decisions: [{ reviewId: pending.payload.reviews[0].id, selectedOptionId }] },
+    }), config);
+  };
+  const first = await answer('approve');
+  assert.deepEqual(readReplyDeliverables(first.messages.at(-1)), [{ uri: 'artifact://test/east/1' }]);
+  const order = 'Issue a separate east receipt.';
+  const second = createOrchestratorGraph({
+    checkpoint,
+    models: { subagent: new Issuer(), answer: new Script([call('plan_request', { goal: order })]),
+      act: new Script([call('update_plan', { add: [{ capability: 'east', objective: order }] }),
+        dispatch('east'), new AIMessage('Second order declined.')]) },
+  });
+  await second.invoke(buildOrchestratorRunInput([new HumanMessage(order)]), config);
+  const declined = await answer('reject', second);
+  assert.equal(ledger.length, 1);
+  const receipt = readCapabilityExecutions(declined.messages).at(-1)!;
+  assert.equal(receipt.metadata.runId, declined.runId);
+  assert.deepEqual(receipt.result.deliverables ?? [], []);
+  assert.deepEqual(readReplyDeliverables(declined.messages.at(-1)), []);
+});
 
 test('budget stop can resume from a summary without replaying work or an old attachment', async () => {
   const { open, config, ledger } = thread([

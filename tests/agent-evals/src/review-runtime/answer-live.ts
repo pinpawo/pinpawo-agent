@@ -118,13 +118,12 @@ export async function run() {
       }
       check(details.replay === 'review_closed' && admitted === 1, 'accepted-replay');
     } else {
-      // Applying the East authorization fails twice. The second question
-      // reuses even the public form ID after a parallel batch shrinks to one.
+      // Re-asking after a failed authorization can reuse the native address.
+      // The UI must see the current public form, never the original one.
       const east = first.payload.reviews.find(r => r.options.some(o => o.id === 'remember'));
       assert.ok(east);
-      const group = first.groups?.find(g => east.id.startsWith(g.interruptId + '/'));
-      assert.ok(solo || group);
-      const eastId = group?.interruptId ?? first.interruptId;
+      const group = first.groups?.find(g => solo || east.id.startsWith(g.interruptId + '/'));
+      assert.ok(group);
       let form = first;
       let visible = 0;
       for (let i = 0; i < 2; i++) {
@@ -133,10 +132,12 @@ export async function run() {
         const pending = (await read()).pendingInterrupt;
         const card = (await snapshot()).pendingInterrupt;
         check(writes().map(w => w.desk).join() === (solo ? '' : 'north'), 'wrong-intermediate-write');
-        check(pending?.interruptId === eastId && pending.payload.reviews.length === 1
-          && pending.payload.reviews[0].id === (group?.reviewIds[0] ?? east.id), 'wrong-pending');
-        if (!pending || card?.interruptId !== eastId || card.payload.interactions.length !== 1
-          || forms.length !== count + 1 || forms.at(-1)?.id !== eastId || forms.at(-1)?.size !== 1
+        check(pending && !forms.slice(0, count).some(f => f.id === pending.interruptId)
+          && pending.payload.reviews.length === 1
+          && pending.groups?.[0]?.interruptId === group.interruptId
+          && pending.payload.reviews[0].id === group.reviewIds[0], 'wrong-pending');
+        if (!pending || card?.interruptId !== pending.interruptId || card.payload.interactions.length !== 1
+          || forms.length !== count + 1 || forms.at(-1)?.id !== pending.interruptId || forms.at(-1)?.size !== 1
           || outcomes.at(-1) !== 'waiting') {
           failures.add('live-reissue-hidden');
           break;

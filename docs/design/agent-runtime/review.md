@@ -11,9 +11,9 @@ policy decides whether to proceed, block, or request review; the interrupt and
 resume path handles a pending human decision. Review is not a second state
 machine beside the runtime checkpoint.
 
-Only human review is a resumable interrupt in the current runtime. Reject or
-cancel ends the current round and preserves the plan; a later explicit input
-starts a fresh run. There is no `PauseTaskInterrupt`, pause gate, empty-input
+Only human review is a resumable interrupt in the current runtime. Reject and
+Respond resolve individual actions. Stop ends the turn and preserves the
+plan. A later explicit input starts a fresh run. There is no `PauseTaskInterrupt`, pause gate, empty-input
 resume, or retained paused Capability execution. See [Interrupt Domain](interrupt.md)
 and [Root, Supervisor and Capability](run-scoped-supervisor-session.md).
 
@@ -44,7 +44,7 @@ Host 显式提供 `reviewCapabilities`，调用方可通过 `unavailable: 'allow
 只有配置了授权 matcher 且 Host 支持 session authorization 时才提供授权复用选项。
 `exact` / `url_origin` 的匹配及 generation 约束见
 [授权契约](../../reference/runtime/authorization-matcher.md)。
-全局审核策略与具体批准、拒绝、取消和恢复语义见下文及 [Interrupt Domain](interrupt.md)。
+全局审核策略与具体批准、拒绝、反馈和停止语义见下文及 [Interrupt Domain](interrupt.md)。
 
 ### 风险控制原则
 
@@ -92,7 +92,9 @@ checkout、`--` 后的 refspec、`gh pr checkout --force` 都属此类）。所�
 [autoReview](../../../packages/pet-agent/src/autoReview/index.ts) 承载静态 policy、
 preset、matcher 和动态 AutoReviewer，不依赖 orchestrator 或 interrupt。
 Toolkit 提供具体工具规则；AutoReviewer 只评估当前动作，不读 session、不创建授权。
-orchestrator 负责模式选择、授权持久化与执行/人工交互；ReviewSpec 属于共享 types。
+[审批中间件](../../../packages/pet-agent/src/agent/orchestrator/toolkitReviewMiddleware.ts) 协调策略判断、人工交互与工具回执。
+[会话授权](../../../packages/pet-agent/src/agent/orchestrator/runtime/authorization.ts) 负责可复用授权的查询和写入。
+每次委派持有独立记录器，Root 在接收委派结果时合并并行分支的快照。ReviewSpec 属于共享 types。
 
 授权范围、自动复用条件和混合批次筛选只在
 [授权契约](../../reference/runtime/authorization-matcher.md) 定义，不在本文重复。
@@ -123,14 +125,10 @@ R=1、Host 默认 T=2，最多六个（只有每个逻辑调用都用完 transpo
 
 ## Resume input validation
 
-Toolkit Review uses one strict Zod schema for the canonical ordered
-`{ decisions: [...] }` response and `{ action: 'cancel' }`.
-A form cancellation ends the turn at the Host. Within a batch, the Runtime
-uses `cancel` for the other Workers when one decision rejects or redirects work.
-Identifiers retain their existing whitespace normalization. The schema validates
-the transport shape; matching the current review and option, validating inputs
-and authorization effects, and requiring every approval before executing a batch
-remain Runtime policy.
+Toolkit Review uses a strict Zod schema for the ordered `{ decisions: [...] }`
+response. Each item must match its review ID, declared option, input and
+authorization effects. The Host handles a separately validated, form-addressed
+`{ action: 'stop' }` through `endRun` and never sends it to the Worker.
 
 `ReviewInterrupt` passes this schema to LangGraph's
 `interrupt(payload, { responseSchema })`. Native validation rejects malformed
@@ -156,8 +154,7 @@ boundary matters. Native validation still prevents consuming it as a valid slot.
 Direct graph clients receive the native `response_schema` metadata. Agent
 Session and UI contracts continue to render `ReviewSpec`, which already owns
 the view, options and form input; they do not gain a second JSON-schema form
-contract. Approve, Respond, Reject, Cancel, whole-batch stopping and thread grants
-retain their existing semantics.
+contract. The public projection marks options eligible for bulk rejection.
 
 ## LangGraph 1.5.1 saver and message compatibility
 
@@ -204,9 +201,8 @@ This fix is not a general synchronization rule for every message representation:
 v3 also has canonical `content` tool-call blocks. With the unchanged core 1.2.13,
 clearing only `tool_calls` while leaving those blocks can reconstruct calls on
 reload; deleting a call must update both representations. The regression fixture
-does so explicitly. Current Toolkit Review Reject retains calls with terminal
-ToolMessages, while Cancel removes the whole message; neither relies on clearing
-only that array. This separately reproduced fixture risk is not a claim of a
+does so explicitly. Toolkit Review retains the proposed calls and pairs each
+declined call with an error ToolMessage. This separately reproduced fixture risk is not a claim of a
 production failure and does not change `reasoningPassback`.
 
 The Host v3 projection also consumes initial text in `content-block-start`,
@@ -235,8 +231,19 @@ particular production provider has exhibited this failure.
 [ToolkitReviewMiddleware](../../../packages/pet-agent/src/agent/orchestrator/toolkitReviewMiddleware.ts)
 prepares tool-specific review requests and resolves the global policy in a
 checkpointed `task('toolkitReviewPolicy', ...)`. On native review resume, the
-recorded task result prevents repeating that policy work. Toolkit `request()`
-and `canAutoApprove()` preparation can replay and must remain deterministic.
+recorded task result preserves the original proposals, options and matchers.
+This includes the results of Toolkit `request()` and `canAutoApprove()`.
+A new authorization generation invalidates earlier grants. A change in
+generation, policy mode or automatic grant reuse invalidates cached approvals
+for the paused batch. An explicit one-time approval can still apply if the
+current policy produces the same action and form in the same working directory.
+Changing directories invalidates every approval in that batch because the same
+arguments can refer to a different target. Rejected calls remain blocked. If the
+set of tools bound to review or the session authorization capability changes
+during a pause, Root fails the resumed delegation before entering the rebuilt
+Worker. This includes switching to full access, which would otherwise remove
+the middleware responsible for consuming the decision.
+Preparation can repeat before a checkpoint commits and must stay idempotent.
 The nested-task replay fix is included in LangGraph 1.5.1; the earlier private
 Pregel resume-field compatibility helper was removed. See
 [issue #749](https://github.com/pinpawo/pinpawo-agent/issues/749). This prevents
@@ -245,30 +252,23 @@ an exactly-once guarantee for external tool side effects across crashes.
 
 ## Review semantics
 
-A single model message can propose multiple tool calls. Required review is
-resolved for the batch before any reviewed call executes. The
-[ReviewInterrupt implementation](../../../packages/pet-agent/src/agent/orchestrator/interrupt/reviewInterrupt.ts)
-owns response resolution and the resulting message transition.
+A single model message can propose multiple tool calls. The
+[review interrupt](../../../packages/pet-agent/src/agent/orchestrator/interrupt/reviewInterrupt.ts)
+resolves all decisions before the middleware applies grants or executes calls.
 
-- **Approve:** after the batch validates, reviewed tools execute under their
-  authorization rules.
-- **Respond:** the provided information becomes guidance for the reviewed child;
-  all tool calls in that model action are skipped and receive paired results.
-- **Reject:** all tool calls in that model action are skipped. The runtime
-  preserves the action and appends paired cancellation tool results before
-  ending the current round.
-- **Cancel:** the unexecuted proposed action is removed and the current round
-  ends; no rejection result is fabricated.
-- **Invalid or stale response:** the Host checks the pending interrupt identity;
-  the Runtime checks the option and input. A recoverable invalid response can
-  present the review again without executing tools.
+- **Approve** allows the selected call and its declared authorization effects.
+- **Reject** returns `human_reject` to the Worker for that call.
+- **Respond** returns `human_respond` with the user's guidance for that call.
+- **Reject All** replaces local choices with individual rejections. It is
+  available when every interaction has one unambiguous rejection shortcut.
+- **Stop** ends a running or waiting turn without a synthetic delivery.
 
-Across Workers, one rejection prevents execution of all actions on the pending
-form. The rejecting Worker records the rejection, the others record cancellation,
-and Root reports any prior deliveries. Explicitly cancelling the form ends the
-turn without replaying the Workers or producing a synthetic reply.
-A later explicit user message enters Entry and may continue the preserved plan.
-See [Native human review interrupts](interrupt.md) for the current behavior.
+A policy block or unavailable human review also gives the Worker a tool
+failure. The Worker may explain the limitation or report partial work.
+`returned` describes the presence of a Worker delivery. Supervisor evaluates
+what the delivery establishes before marking any work complete.
+See [Native human review interrupts](interrupt.md) for multi-Worker routing,
+retry prevention and the budget boundary.
 
 ## Running cancellation
 

@@ -66,8 +66,8 @@ export type ToolReviewPolicy = {
   /**
    * Produce the review requirement for one tool call.
    *
-   * The policy must be idempotent and side-effect free. Review middleware can
-   * invoke it again when a suspended review resumes.
+   * Keep this idempotent and side-effect free. Review resumes reuse the
+   * checkpointed form, but preparation can repeat before a checkpoint commits.
    */
   request: (
     ctx: ToolReviewContext,

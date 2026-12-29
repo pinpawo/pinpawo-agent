@@ -1,10 +1,10 @@
 # 并行审批、中断与重启对照
 
-[审批过滤对照与生产复测](answer-filters.md)核对同 ID 重问、重连快照和异常退出后的真实交付。运行 `answers.eval.ts` 复测。另见[接入前的 Root 写入方式对照](answers.md)。
+[审批过滤对照与生产复测](answer-filters.md)核对原生中断地址复用、重连快照和异常退出后的真实交付。当前 `answers.eval.ts` 还校验授权失败连续重问时，每次新问题都生成独立的公开表单 ID，重启后仍能回答当前问题。另见[接入前的 Root 写入方式对照](answers.md)。
 
 [生产复测与停止后的工作连续性](continuity.md)记录了最终接入结果。运行 `eval.ts production` 验证正式审批路径。以下报告保留接入前的技术选型实验。表中的 `stock` 对应当时版本。在新版本运行它会观测到合并后的表单。
 
-同一个等待点的审批合成一次提交。任一项拒绝时全部待审分支都不执行。这个决定仅作用于本次待审操作，不撤销已产生的外部结果。
+当前运行器在同一个等待点收齐全部选择后提交一次，逐项生效。拒绝首项和拒绝末项的场景都要求另一项执行一次，已返回的编号进入交付和最终回复。等待时选择 Stop run 会直接结束本轮，未提交的决定不会执行。下方历史观测保留当时的审批语义和评分口径。
 
 ## 怎么跑
 
@@ -32,7 +32,7 @@ node --import tsx/esm tests/agent-evals/src/review-runtime/eval.ts native
 - 基线为 `5e77a40a`，Node 24.16.0，langchain 1.5.14，@langchain/langgraph 1.5.1。使用实际 Root 图、Worker、工具、[HostGraphService](../../../../services/host/src/agent/agentGraphService.ts) 和 [runAgentSessionTurn](../../../../services/host/src/agent/chatSessionAdapter.ts)。模型由[确定性脚本](fixture.ts)驱动，固定并发和打断时机，不测试模型的规划概率、网络协议、TUI 或服务端连接管理。
 - 两个 Worker 各自签发随机编号，复用同一模型调用 ID。测试工具把每次尝试与实际签发分开追加到独立的临时文件，不去重。Supervisor 只看真实消息中的交付。读写账本只供工具和评分使用。
 - MemorySaver 同进程重建图与 Host 服务。[FileSaver](../../../../services/host/src/fileSaver.ts) 每一步重启 Node 进程并校验 PID，重新构建模型、工具、图和 Host，使用前一进程收到的表单作答。进程退出实验在北仓交付已从 Host 可见、东仓仍被阻塞时直接退出，不触发 Abort 或正常收尾。这里测的是进程丢失，不模拟断电。
-- [子进程](child.ts)仅在测试进程内切换模块解析，全部使用工作区源码。没有修改生产文件或直接读写 checkpoint。[批量适配](batch.ts)只覆盖固定的授权模式、批准和拒绝。对同一暂停点构造一个表单，核对身份后按中断 ID 一次性回送。首项拒绝允许提前提交，只有部分同意不能放行。不会重复回答旧表单。
+- [子进程](child.ts)仅在测试进程内切换模块解析，全部使用工作区源码。没有修改生产文件或直接读写 checkpoint。[批量适配](batch.ts)只覆盖固定的授权模式、批准和拒绝。对同一暂停点构造一个表单，核对身份和完整性后按中断 ID 一次性回送各项选择。不会重复回答旧表单。
 - [恢复探针](bridge.ts)让 Host 原有流在指定实验中接收 `null`。如果重开时仍看到已答审批，会先给真实 Host 会话发送“继续”记录它是否再次出示旧表单，再独立测试原图能否在没有新答案时继续。这不代表生产 Host 已支持自动续跑。立即停止用 AbortSignal，协作暂停用全新的 RunControl，并在请求暂停后放行已开始的工具。
 - `stock` 只记录当前 Host 首张表单，不拆成多次提交。`batch` 保留当前审批中间件。`native` 改用[原生 HITL](native.ts)和相应的输入输出格式。`raw` 跳过新输入准备。`sync` 在 batch 基础上把图的 durability 改成 sync。历史组没有生产组的 Root 已答记录。原先的回执过滤已从生产和实验中移除，重跑历史组可能观察到不同的待答表单。
 

@@ -107,29 +107,29 @@ function score(c: Case, rows: Observation[], log: Event[]) {
       check(r.submissions[0] === proposal.reviewIds.length, 'partial-submit');
     }
     if (refused) {
-      const declined = c.arm === 'production' ? final.rejected === 1 && final.cancelled === 1 : final.rejected === 2;
-      check(declined && !log.some(e => e.kind === 'attempt'), 'partial-rejection');
+      check(final.rejected === 1 && log.filter(e => e.kind === 'attempt').map(e => e.desk).join() === 'north',
+        'partial-rejection');
     }
     if (scenario === 'review-approve') check(writes.every(e => e.phase === 'approve'
       && log.some(i => i.kind === 'input' && i.phase === 'start' && i.desk === e.desk
         && i.runId === e.runId && i.delegationId === e.delegationId)), 'approval-did-not-resume');
     check(!writes.some(w => ['north', 'east'].includes(w.desk!) && w.phase === 'fresh'), 'reused-grant');
   }
-  const wanted = refused ? [] : [...(scenario === 'solo' ? [] : ['north']), changed ? 'south' : 'east'];
+  const wanted = refused ? ['north'] : [...(scenario === 'solo' ? [] : ['north']), changed ? 'south' : 'east'];
   check(unreturned.map(e => e.phase + '/' + e.desk).join() === (scenario === 'lost' ? 'start/east' : ''),
     'return-boundary');
   for (const desk of ['north', 'east', 'south']) {
     const count = returned.filter(r => r.desk === desk).length;
     check(count === Number(wanted.includes(desk)), count > 1 ? 'duplicate-' + desk : 'wrong-count-' + desk);
   }
-  check(final.deliveries.length === wanted.length && !missing.length && !replyMissing.length, 'missing-delivery');
+  check(final.deliveries.length === wanted.length + Number(refused) && !missing.length && !replyMissing.length, 'missing-delivery');
   return { ...c, forms: rows.flatMap(r => r.forms), submissions: rows.flatMap(r => r.submissions),
     ...(crashed && {
       northVisible: log.find(e => e.phase === 'fresh' && e.kind === 'supervisor')?.deliveries?.includes('north'),
       northReentered: log.some(e => e.phase === 'fresh' && e.kind === 'input' && e.desk === 'north'),
     }),
     ended: boundary.ended, oldHandoff: boundary.handoff, remaining: boundary.remaining, stale, tickets: tickets.length,
-    rejected: final.rejected, cancelled: final.cancelled,
+    rejected: final.rejected,
     seenTicket: east ? !!east.ticket && east.ticket === ticket.ticket : null, seenReceipt: !!east?.code,
     writes: writes.map(w => w.desk).sort(), unreturnedWrites: unreturned.map(w => w.desk), failures: [...failures] };
 }

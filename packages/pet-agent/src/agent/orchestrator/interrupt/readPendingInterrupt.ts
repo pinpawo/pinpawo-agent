@@ -8,7 +8,6 @@ import {
   type ReviewSpec,
 } from '../../../types/reviewSpec';
 import {
-  isHumanReviewCancelResume,
   ReviewResponseResolutionError,
   validateHumanReviewSubmission,
 } from '../review/reviewResponseResolver';
@@ -87,35 +86,31 @@ export function readPendingInterrupt(snapshot: unknown): PendingInterrupt | null
   const entries = [...byId].sort(([a], [b]) => a.localeCompare(b));
   const answerKeys = [...answered, ...questions.sort()];
   const kind = HUMAN_REVIEW_INTERRUPT_KIND;
-  if (entries.length === 1) {
+  if (entries.length === 1 && !questions.length) {
     const [interruptId, batch] = entries[0];
     return { interruptId, payload: { kind, reviews: batch.map(item => item.review) }, answerKeys };
   }
-  const interruptId = digest(entries);
+  // A native address can outlive a single form. Bind Stop and answers to this question.
+  const interruptId = digest([questions, entries]);
   const groups = entries.map(([id, batch]) => ({ interruptId: id, reviewIds: batch.map(item => item.review.id) }));
   // Different Workers may use the same provider tool-call ID.
-  const reviews = entries.flatMap(([id, batch]) => batch.map(({ review }, index) => ({
-    ...review, id: `${id}/${index}/${review.id}`,
-  })));
+  const reviews = entries.length === 1 ? entries[0][1].map(item => item.review)
+    : entries.flatMap(([id, batch]) => batch.map(({ review }, index) => ({
+      ...review, id: `${id}/${index}/${review.id}`,
+    })));
   return { interruptId, payload: { kind, reviews }, groups, answerKeys };
 }
 
 function reviewResponses(pending: PendingInterrupt, value: unknown): Record<string, unknown> {
   const { groups, payload } = pending;
-  if (!groups) {
-    // A direct native caller may cancel one Worker. Host Stop uses endRun.
-    if (!isHumanReviewCancelResume(value)) validateHumanReviewSubmission(payload.reviews, value);
-    return { [pending.interruptId]: value };
-  }
-  const { decisions: submitted, stopIndex } = validateHumanReviewSubmission(payload.reviews, value);
+  const { decisions: submitted } = validateHumanReviewSubmission(payload.reviews, value);
+  if (!groups) return { [pending.interruptId]: value };
 
-  // A rejection or new direction belongs only to its Worker. Cancel all
-  // other pending calls, including previously approved ones in this form.
+  // Restore each Worker's native IDs, preserving every per-call decision.
   let offset = 0;
   return Object.fromEntries(groups.map(({ interruptId, reviewIds }) => {
     const start = offset;
     offset += reviewIds.length;
-    if (stopIndex !== -1 && (stopIndex < start || stopIndex >= offset)) return [interruptId, { action: 'cancel' }];
     const decisions = submitted.slice(start, offset)
       .map((decision, index) => ({ ...decision, reviewId: reviewIds[index] }));
     return [interruptId, { decisions }];

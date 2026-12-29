@@ -5,7 +5,7 @@ import { AIMessage, AIMessageChunk, HumanMessage, ToolMessage, type BaseMessage 
 import { countTokensApproximately } from 'langchain';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { RunnableConfig } from '@langchain/core/runnables';
-import { Command, MemorySaver } from '@langchain/langgraph';
+import { MemorySaver } from '@langchain/langgraph';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { defineInstructionDocument } from '../../../types/capability';
@@ -15,7 +15,7 @@ import { SUBAGENT_BUDGET_HANDOFF_EVENT } from '../../../subagent/createSubagent'
 import { getAgentMessageDelegationScope, queryAgentMessages } from '../../messages';
 import { readMessagesTokenUsage } from '../../tokenUsage';
 import { readCapabilityExecutions } from '../executionMessages';
-import { readPendingInterrupt } from '../interrupt';
+import { buildReviewCommand, readPendingInterrupt } from '../interrupt';
 import { compileAgentRegistry } from '../registry';
 import { createOrchestratorGraph, type OrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput } from '../state';
@@ -433,9 +433,9 @@ test('a single oversized tool result survives a missed handoff and stays private
   assert.ok(executor.summaries.every(input => countTokensApproximately(input) < 10_000));
 
   const restored = createOrchestratorGraph(config);
-  await restored.invoke(new Command({ resume: {
-    [review.interruptId]: { decisions: [{ reviewId: review.payload.reviews[0].id, selectedOptionId: 'approve' }] },
-  } }), options);
+  await restored.invoke(buildReviewCommand(review, {
+    interruptId: review.interruptId, value: { decisions: [{ reviewId: review.payload.reviews[0].id, selectedOptionId: 'approve' }] },
+  }), options);
   const output = await restored.invoke(buildOrchestratorRunInput([new HumanMessage('Continue.')]), options);
   const [a, b] = output.runSupervisorState.plan;
   assert.deepEqual(readCapabilityExecutions(output.messages).map(e => e.execution.workItemId), [a.id, a.id, b.id, a.id]);

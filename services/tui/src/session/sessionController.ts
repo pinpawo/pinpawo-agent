@@ -5,6 +5,7 @@ import {
   type ChatRequestMessage,
   type AgentSession,
   type AgentSessionSnapshot,
+  prepareRejectAll,
   readHumanReviewPendingInterrupt,
   readNotice,
   type ReviewResponse,
@@ -36,7 +37,7 @@ import {
   type ListModelProfilesResult,
 } from './modelProfileCoordinator';
 import type {
-  CancelReviewResult,
+  SubmitReviewActionResult,
   InterruptRunResult,
   SubmitChatResult,
   SubmitReviewResponseResult,
@@ -60,7 +61,7 @@ export type {
   ListModelProfilesResult,
 } from './modelProfileCoordinator';
 export type {
-  CancelReviewResult,
+  SubmitReviewActionResult,
   InterruptRunResult,
   SubmitChatResult,
   SubmitReviewResponseResult,
@@ -417,9 +418,17 @@ export class TuiSessionController {
     return readHumanReviewPendingInterrupt(this.state.session.pendingInterrupt);
   }
 
-  private beginReviewSubmission(requestId: string) {
+  private sendReview(
+    interruptId: string,
+    value: { decisions: ReviewResponse[] } | { action: 'stop' },
+  ): SubmitReviewActionResult {
+    const requestId = this.requestIdFactory();
+    if (!this.transport.send({ type: 'interrupt.resume', requestId, interruptId, value })) {
+      return { ok: false, reason: 'send-failed' };
+    }
     this.reviewSubmissionId = requestId;
     this.transport.invalidateCompletionSnapshotState();
+    return { ok: true };
   }
 
   submitReviewResponse(params: {
@@ -455,16 +464,8 @@ export class TuiSessionController {
         responses: prepared.responses,
       };
     }
-    const requestId = this.requestIdFactory();
-    if (!this.transport.send({
-      type: 'interrupt.resume',
-      requestId,
-      interruptId: pendingInterrupt.interruptId,
-      value: { decisions: [...prepared.responses] },
-    })) {
-      return { ok: false, reason: 'send-failed' };
-    }
-    this.beginReviewSubmission(requestId);
+    const sent = this.sendReview(pendingInterrupt.interruptId, { decisions: prepared.responses });
+    if (!sent.ok) return sent;
     return {
       ok: true,
       status: 'sent',
@@ -473,9 +474,10 @@ export class TuiSessionController {
     };
   }
 
-  cancelReview(params: {
+  submitReviewAction(params: {
+    action: 'stop' | 'reject-all';
     interruptId: string;
-  }): CancelReviewResult {
+  }): SubmitReviewActionResult {
     if (!this.reviewTransportReady()) {
       return { ok: false, reason: 'not-ready' };
     }
@@ -486,17 +488,10 @@ export class TuiSessionController {
     if (pendingInterrupt.interruptId !== params.interruptId) {
       return { ok: false, reason: 'stale' };
     }
-    const requestId = this.requestIdFactory();
-    if (!this.transport.send({
-      type: 'interrupt.resume',
-      requestId,
-      interruptId: pendingInterrupt.interruptId,
-      value: { action: 'cancel' },
-    })) {
-      return { ok: false, reason: 'send-failed' };
-    }
-    this.beginReviewSubmission(requestId);
-    return { ok: true };
+    if (params.action === 'stop') return this.sendReview(params.interruptId, { action: 'stop' });
+    const decisions = prepareRejectAll(pendingInterrupt);
+    if (!decisions) return { ok: false, reason: 'stale' };
+    return this.sendReview(params.interruptId, { decisions });
   }
 
   private handleMessage(message: SessionApplicationServerMessage) {

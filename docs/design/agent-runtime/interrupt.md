@@ -7,7 +7,8 @@ Only human review is a resumable Runtime interrupt. The graph checkpoints a
 and the Host projects `{ interruptId, payload: { kind: 'human_review', interactions } }`.
 The public projection contains presentation and response choices, never internal
 review decisions or authorization effects. `interrupt.resume` names the pending
-form. Its ID identifies one native interrupt or the full set waiting together.
+form. Its ID binds the pending questions to their run, task, native
+address and full payload, even for a single Worker.
 When several Workers wait, the Runtime orders their native addresses and
 namespaces their review IDs so identical provider call IDs stay distinct.
 Only the Runtime needs this mapping.
@@ -21,7 +22,7 @@ can replace the waiting tasks or a completed sibling's delivery.
 
 The Host validates a submitted answer before admitting the resumed turn. TUI
 closes the form on the Host's normal `run.started`; Studio HTTP returns
-`202` at the same boundary. A refusal is a submission error. Once admitted,
+`202` at the same boundary. A Host admission failure leaves the submission unaccepted. Once admitted,
 the outcome is a conversation/Dispatch outcome, not a form result. Losing the
 submitting connection does not stop an admitted review; an explicit Stop or
 Host shutdown still can. A reconnect reads the latest Session snapshot.
@@ -36,27 +37,34 @@ admission, event delivery or deciding the outcome.
 The [Runtime](../../../packages/pet-agent/src/agent/orchestrator/interrupt/readPendingInterrupt.ts)
 validates the entire ordered form. `buildReviewCommand` sends the decisions
 keyed by native interrupt ID and the Root state update in one LangGraph
-`Command({ resume, update })`. A rejection can end
-the submission early. The rejecting Worker records the refusal, and the
-other pending Workers receive cancellation. None of the pending actions run
-or receive authorization, including earlier approvals on the form. A response
-with new guidance is routed to its Worker and skips the other pending actions.
-Previously completed work remains available.
+`Command({ resume, update })`. Every item requires a decision. No Worker resumes
+on a partial, stale or invalid submission. The Runtime restores the original
+review IDs within each Worker, including when several Workers share a tool
+call ID.
 
-On rejection, Root reports the skipped operations and any deliveries that
-already exist, then ends the round. A later legitimate request can raise a new
-form.
+Approved calls run independently. Rejection and new guidance each produce
+an error `ToolMessage` paired with the selected call. The same Worker can use
+its existing budget to report earlier results or choose another permitted
+action. For example, after B1 succeeds and B2 is declined, B's Worker can
+report B1 in its ordinary `delegate_capability` result. Supervisor receives
+that result alongside completed siblings. No extra summary call is scheduled.
+
+The [review middleware](../../../packages/pet-agent/src/agent/orchestrator/toolkitReviewMiddleware.ts)
+checks an exact digest of the Toolkit, tool and arguments before consulting
+grants or automatic review. A refused or redirected operation cannot be retried
+by changing only its call ID. The Worker keeps refusals across pauses. On
+return, Root merges them into `runRejectedActionKeys` for later delegations.
+A fresh run clears this set. Authorization still comes only from approved calls.
 
 ## Which questions still need an answer
 
 Root keeps an ordered list of question digests in `runReviewAnswers`. Each
 digest covers the run, Root task, native interrupt ID and complete question
 payload. The Runtime omits matching questions before combining the remaining
-ones into a form. A Worker that asks again after a failed authorization adds
-an error to the question, so the new form stays visible even with the same
-ID. An identical payload from the same task, run and ID would still match
-the prior answer. A valid answer covers the whole submitted form, including
-cancelled siblings.
+ones into a form. A failed authorization effect adds an error and the replay attempt
+number to the question. Even consecutive failures with the same native ID
+produce distinct forms. An identical payload from the same task, run and ID would still match
+the prior answer. A valid submission covers the whole form.
 Invalid or partial approvals leave the original questions pending. A fresh
 run clears the list. Workers retain ownership of authorization and execution.
 
@@ -69,7 +77,8 @@ play no role in deciding which questions are pending.
 ## Stopping a turn
 
 When the user stops the active run, Host waits for its stream to exit.
-Cancelling a pending form also stops the turn. Both use
+While waiting for review, `interrupt.resume` with `{ action: 'stop' }` must
+address the current form. Both paths use
 [`endRun`](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)
 without resuming any delegation. One graph state update incorporates completed
 branch writes, clears the outstanding handoff and removes any unpaired
@@ -79,7 +88,7 @@ owns this operation and reports `run.interrupted` once. If Stop arrives after a
 review is accepted but before execution begins, Host checks the form ID before
 closing it. Once a run hands off to a waiting form, Host drops its running
 request before refreshing the session summary. A late Stop for the old request
-can re-announce that form. Only a response addressed to the form can cancel it.
+can re-announce that form. Only a Stop addressed to the current form can end that wait.
 
 A later message enters Entry as a new run. Supervisor can use the current
 checklist and actual deliveries, change the work, or delegate again. The same
@@ -97,8 +106,8 @@ the answer survives restart even if a completed sibling still has a native
 interrupt. The Host never replays a decision automatically. See the
 [FileSaver restart evaluations](../../../tests/agent-evals/src/review-runtime/answer-filters.md).
 
-The Channel queue waits only for genuine pending human review. Review decline
-settles as completed and releases the queue. Channel stores historical review
+The Channel queue waits only for genuine pending human review. After a decision,
+the queue follows the resumed run until it finishes or asks again. Channel stores historical review
 notifications separately from message context; the existing TUI approval surface
 resumes human review. A TUI-origin restored run has no Channel publication scope.
 
@@ -110,7 +119,7 @@ payloads fail explicitly rather than being treated as idle. Session/protocol
 parsers likewise reject unsupported projections. Stored data is not deleted or
 rewritten.
 
-See [review stops](../../../packages/pet-agent/src/agent/orchestrator/interrupt/reviewStop.ts),
+See [review resolution](../../../packages/pet-agent/src/agent/orchestrator/interrupt/reviewInterrupt.ts),
 [storage validation](../../../packages/pet-agent/src/runtime/validateCheckpointInterrupts.ts)
 and [parallel returns](../../../packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts).
 The former pause design remains

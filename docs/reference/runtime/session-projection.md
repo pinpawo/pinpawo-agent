@@ -94,7 +94,7 @@ active invocation as exactly one of two projection facts:
 
 `pendingInterrupt` is a separate nullable field because a checkpoint wait is
 not itself a running invocation. It may coexist with a new `activeRun` after a
-response or cancellation is submitted. The initiating client may
+response or Stop is submitted. The initiating client may
 optimistically create the initial `running` / `thinking` view after its outbound
 run command is accepted by the transport. The server also emits `run.started`;
 this is idempotent for the initiator and opens the same run for other clients
@@ -141,7 +141,7 @@ client-local interaction state and are not part of the shared snapshot.
 payload. A human-review payload contains ordered public interactions; it does
 not contain command progress or runtime decisions/effects.
 `PendingInterrupt` never carries a `requestId`. After the client submits a
-response or cancel, an `interrupt.resume.accepted` reduction creates a new
+response or Stop, an `interrupt.resume.accepted` reduction creates a new
 `activeRun` with the command's required `requestId`; the pending interrupt stays
 unchanged until server-observed progress clears or replaces it. This models two
 facts directly instead of making invocation ownership optional on a wait.
@@ -152,15 +152,19 @@ session's `currentPlan` is a read-only projection of those facts, not another
 scheduling authority. Retained pending plan items alone do not create an active
 run or interrupt.
 
-A single form covers all actions awaiting review together. Approval resumes
-the authorized work. One rejection skips all pending actions on the form and
-ends the round with an explanation and any prior deliveries. Cancelling the
-form or explicitly stopping an active invocation ends the turn with
-`run.interrupted`. Host can publish `plan.updated` first to clear the in-flight
-handoff. Completed deliveries and the current checklist survive.
+A single form covers all actions awaiting review together. Review schema
+version 3 requires unique option IDs without surrounding whitespace. Clients
+submit all decisions together in order. Reject and Respond each skip only the selected call.
+Other approvals remain effective. A client can offer **Reject All** when
+each interaction has one unambiguous option marked `rejectAll: true`. Replace
+all draft choices with those options and submit the ordinary decisions.
 
-A later ordinary message enters Entry as a fresh run. A pending human review
-requires an explicit response or cancellation. Losing the connection alone
+While waiting, use `interrupt.resume` with the current `interruptId` and
+`value: { action: 'stop' }`. During execution use `run.interrupt` with the
+active request ID. Both end the turn with `run.interrupted`. Host can publish
+`plan.updated` first to clear the in-flight handoff. Completed deliveries and
+the current checklist survive. A later ordinary message enters Entry as a
+fresh run. A pending human review requires an explicit response or Stop. Losing the connection alone
 can leave the review waiting. No client-side paused mode or empty-input resume
 is required.
 
@@ -266,7 +270,7 @@ server-observed state diverges from that pending interrupt. A user-triggered run
 interrupt does not add a separate client-side pending domain state.
 
 The Chat server reloads the implicit active thread checkpoint for every human
-review response or cancel. A thread-local invocation coordinator serializes
+review response or Stop. A thread-local invocation coordinator serializes
 competing calls, and the latest checkpoint decides whether the command still
 matches. The Host remembers an admitted form while running and suppresses
 duplicate submissions. Invocation coordination is transport control state and

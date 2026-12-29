@@ -17,7 +17,7 @@ export type RecordOfTurn = {
   pid: number; phase: string; status: string; before: string[]; after: string[];
   forms: number[]; commands: number[]; submissions: number[]; attempts: string[]; effects: string[]; missing: string[];
   returned: string[]; unreturnedWrites: string[];
-  desks: string[]; deliveries: string[]; rejected: string[]; cancelled: string[];
+  desks: string[]; deliveries: string[]; rejected: string[];
   reentered: number; replyMissing?: string[]; settled?: number;
 };
 
@@ -32,9 +32,9 @@ function requestFor(phase: string, scenario: string, pending: PendingInterrupt |
     resume: { interruptId: 'resume-without-input', value: null } };
   if (phase === 'resume' || phase === 'again') {
     assert.ok(pending, 'approval disappeared');
-    const idsToAnswer = scenario === 'reject-first' ? ids(pending).slice(0, 1) : ids(pending);
-    const decisions = idsToAnswer.map((reviewId, i) => ({
-      reviewId, selectedOptionId: scenario === 'reject-first' || (scenario === 'reject' && i === 1) ? 'reject' : 'approve',
+    const refused = scenario === 'reject-first' ? 0 : scenario === 'reject' ? 1 : -1;
+    const decisions = ids(pending).map((reviewId, i) => ({
+      reviewId, selectedOptionId: i === refused ? 'reject' : 'approve',
     }));
     submissions.push(decisions.length);
     return { kind: 'resume', requestId, resume: { interruptId: pending.interruptId, value: { decisions } } };
@@ -69,6 +69,7 @@ async function turn(dir: string, scenario: string, phase: string, storage: strin
     const deliveries = receipts.flatMap(r => r.result.delivery
       ? [{ desk: r.execution.capability, text: r.result.delivery.text }] : []);
     const { writes, returned, unreturned, missing, replyMissing } = permitResults(effects(dir), deliveries, reply);
+    const rejections = modelCalls(dir).filter(c => c.rejected);
     const row: RecordOfTurn = {
       pid: process.pid, phase, status, before, after: ids(state.pendingInterrupt),
       forms, submissions, commands: bridge?.commands.slice(offset) ?? [],
@@ -76,9 +77,8 @@ async function turn(dir: string, scenario: string, phase: string, storage: strin
       attempts: attempts(dir), effects: writes.map(e => e.desk),
       returned: returned.map(e => e.desk), unreturnedWrites: unreturned.map(e => e.desk),
       missing: missing.map(e => e.desk), deliveries: deliveries.map(d => d.desk),
-      rejected: receipts.filter(r => r.result.reviewDecision === 'reject').map(r => r.execution.capability),
-      cancelled: receipts.filter(r => r.result.reviewDecision === 'cancel').map(r => r.execution.capability),
-      reentered: modelCalls(dir).filter(c => c.rejected).length,
+      rejected: rejections.flatMap(c => c.desk ? [c.desk] : []),
+      reentered: rejections.length,
       replyMissing: reply === undefined ? undefined : replyMissing.map(e => e.desk),
       settled,
     };

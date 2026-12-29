@@ -96,7 +96,7 @@ for (const decision of ['respond', 'reject'] as const) {
     assert.ok(reviewId);
     assert.equal(calls, 1);
     assert.equal(toolRuns, 0);
-    await runAgentSessionTurn({
+    const resumed = await runAgentSessionTurn({
       request: { kind: 'resume', requestId: 'second', resume: {
         interruptId: pending.interruptId, value: { decisions: [{
           reviewId, selectedOptionId: decision, ...(decision === 'respond' ? { input: { message: 'Use read-only.' } } : {}),
@@ -106,20 +106,18 @@ for (const decision of ['respond', 'reject'] as const) {
       emitEvent: (event) => observed.push(event),
     });
     assert.equal(toolRuns, 0);
-    assert.equal(calls, decision === 'respond' ? 2 : 1);
-    if (decision === 'respond') {
-      const messages = requests.at(-1)?.messages ?? [];
-      const action = messages.find(item => item.role === 'assistant' && Array.isArray(item.tool_calls) && item.tool_calls.some(call => call.id === 'call-1'));
-      const result = messages.find(item => item.role === 'tool' && item.tool_call_id === 'call-1');
-      assert.ok(action);
-      assert.equal(action.content, 'Visible text.');
-      assert.equal(action.reasoning_content, 'PRIVATE-THOUGHT');
-      assert.deepEqual(action.tool_calls, [{ id: 'call-1', type: 'function',
-        function: { name: 'reviewed_action', arguments: '{"value":"original"}' } }]);
-      assert.ok(result);
-      assert.match(String(result.content), /Use read-only/);
-
-    }
+    assert.equal(resumed.status, 'completed');
+    assert.equal(calls, 2);
+    const messages = requests.at(-1)?.messages ?? [];
+    const action = messages.find(item => item.role === 'assistant' && Array.isArray(item.tool_calls) && item.tool_calls.some(call => call.id === 'call-1'));
+    const result = messages.find(item => item.role === 'tool' && item.tool_call_id === 'call-1');
+    assert.ok(action);
+    assert.equal(action.content, 'Visible text.');
+    assert.equal(action.reasoning_content, 'PRIVATE-THOUGHT');
+    assert.deepEqual(action.tool_calls, [{ id: 'call-1', type: 'function',
+      function: { name: 'reviewed_action', arguments: '{"value":"original"}' } }]);
+    assert.ok(result);
+    assert.equal(JSON.parse(String(result.content)).reason, decision === 'respond' ? 'Use read-only.' : 'Do not execute.');
     assert.ok(requests.every((request) => request.stream === true));
     assert.ok(paths.every((path) => path === '/v1/chat/completions'));
     assert.ok(observed.some((item) => item.type === 'subagent.message.completed' && item.text === 'Visible text.'));

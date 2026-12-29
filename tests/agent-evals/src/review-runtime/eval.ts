@@ -55,8 +55,7 @@ function score({ scenario, arm, storage }: Case, rows: RecordOfTurn[]) {
     for (const [i, row] of rows.entries()) {
       if (i) check(rows[i - 1].after.join() === row.before.join(), 'state-changed');
       if (arm === 'production') {
-        // Count actual form submissions. Early rejection sends only the first decision.
-        const count = row.phase === 'resume' ? (scenario === 'reject-first' ? '1' : '2') : row.phase === 'again' ? '1' : '';
+        const count = row.phase === 'resume' ? '2' : row.phase === 'again' ? '1' : '';
         check(row.submissions.join() === count, 'submission');
       } else if (row.phase === 'resume' || row.phase === 'again') {
         check(row.commands.join() === (row.phase === 'resume' ? '2' : '1'), 'submission');
@@ -70,13 +69,11 @@ function score({ scenario, arm, storage }: Case, rows: RecordOfTurn[]) {
     check(rows.flatMap(r => r.forms).join() === expectedForms, 'review-count');
     if (scenario === 'again') check(rows[1].deliveries.join() === 'north', 'first-delivery');
     if (scenario.startsWith('reject')) {
-      check(last.attempts.length === 0 && last.effects.length === 0, 'executed-rejection');
-      if (arm === 'production') {
-        const index = scenario === 'reject-first' ? 0 : 1;
-        check(last.rejected.join() === last.desks[index] && last.cancelled.join() === last.desks[1 - index],
-          'wrong-rejection-receipts');
-      } else check(last.rejected.length === 2, 'rejection-receipts');
-      check(!last.reentered && !last.deliveries.length, 'rejection-not-terminal');
+      const index = scenario === 'reject-first' ? 0 : 1;
+      const approved = last.desks[1 - index];
+      check(last.attempts.join() === approved && last.effects.join() === approved, 'wrong-execution');
+      check(last.rejected.join() === last.desks[index], 'wrong-rejection-feedback');
+      check(last.returned.join() === approved && !last.missing.length && last.replyMissing?.length === 0, 'missing-delivery');
     } else {
       const boundary = rows.at(-2)!;
       const lost = scenario.endsWith('lost-ack');
@@ -102,7 +99,7 @@ function score({ scenario, arm, storage }: Case, rows: RecordOfTurn[]) {
     storage, scenario, arm, forms: rows.flatMap(r => r.forms).join('+') || '-',
     commands: arm === 'production' ? undefined : rows.flatMap(r => r.commands).join('+') || '-',
     submissions: rows.flatMap(r => r.submissions).join('+') || '-',
-    rejected: last.rejected, cancelled: last.cancelled,
+    rejected: last.rejected,
     attempts: last.attempts.length, writes: last.effects.length, missing: last.missing.length,
     unreturnedWrites: last.unreturnedWrites,
     reentered: last.reentered, reoffered: last.phase === 'recover' ? last.before.length : 0,

@@ -141,7 +141,7 @@ export function createSubagentBudgetMiddleware(options: BudgetOptions) {
   const counter = { ...limiter, name: 'SubagentIterationCounter', afterAgent: undefined };
   limiter.afterModel = undefined;
   limiter.wrapModelCall = async (request, handler) => {
-    // Review Respond jumps straight to model, skipping beforeModel entirely.
+    // A fully answered review can jump directly to the model, skipping beforeModel.
     const update = await checkBudget(request.state, {
       ...request.runtime, context: { runLimit, threadLimit: undefined, exitBehavior: 'end' },
     });

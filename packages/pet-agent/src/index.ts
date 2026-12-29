@@ -220,7 +220,7 @@ export type {
   OrchestratorStateType,
 } from './agent/createAgentRuntime';
 export {
-  isHumanReviewCancelResume,
+  isHumanReviewStopResume,
   resolveHumanReviewBatchResponse,
   resolveHumanReviewBatchResume,
   resolveHumanReviewResponse,

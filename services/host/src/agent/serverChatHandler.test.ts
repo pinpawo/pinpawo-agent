@@ -51,7 +51,7 @@ function humanReviewResponse(
   };
 }
 
-function reviewCancel(
+function reviewStop(
   interruptId = 'interrupt-1',
   requestId = 'req-1',
 ): InterruptResumeMessage {
@@ -59,7 +59,7 @@ function reviewCancel(
     type: 'interrupt.resume',
     requestId,
     interruptId,
-    value: { action: 'cancel' },
+    value: { action: 'stop' },
   };
 }
 
@@ -425,7 +425,6 @@ test('run interrupt re-announces a review that became pending before the client 
     loadContext: async () => ({} as never),
     runAgentTurn: async (options) => {
       requests.push(options.request);
-      // A review cancellation settles into a task pause; the handler finalizes it.
       return { status: 'waiting', pendingInterrupt: { interruptId: 'next-interrupt', payload: { kind: 'human_review' as const, reviews: [] } } };
     },
   });
@@ -462,16 +461,16 @@ test('a pending review read failure ends the wire request without attempting to 
   });
   const deps = { petId: 'pet-1' } as never;
   const peer = createFakePeer(sent);
-  const message = reviewCancel('interrupt-1', 'cancel-request');
+  const message = reviewStop('interrupt-1', 'stop-request');
   await dispatchAgentSessionMessage(peer, JSON.stringify(message), {
     onInterruptResume: (source, input) => handler.handleInterruptResume(source, input, deps),
   });
   assert.deepEqual(sent, [{
     type: 'event',
-    requestId: 'cancel-request',
+    requestId: 'stop-request',
     event: {
       type: 'error',
-      requestId: 'cancel-request',
+      requestId: 'stop-request',
       message: 'Could not read the pending review. Your decision was not applied.',
     },
   }]);
@@ -603,7 +602,7 @@ test('a review decision resume consumes the matching current review once', async
 
   await handler.handleInterruptResume(
     fakePeer,
-    reviewCancel('interrupt-1', 'req-1'),
+    reviewStop('interrupt-1', 'req-1'),
     { petId: 'pet-1' } as never,
   );
   assert.equal((sentEvents.at(-1) as { event?: { code?: string } }).event?.code, 'interrupt_closed');
@@ -864,20 +863,20 @@ for (const reissue of ['worker', 'abort settlement']) {
   });
 }
 
-test('a review cancellation forwards the matching form once', async () => {
+test('Stop forwards the matching pending form once', async () => {
   const handleChatCalls: unknown[] = [];
   const sentEvents: unknown[] = [];
   const fakePeer = createFakePeer(sentEvents);
-  // Mirrors the checkpoint: once a resume is applied, LangGraph stops
+  // Mirrors the checkpoint: once Stop is applied, LangGraph stops
   // reporting that interrupt, so recovery finds nothing pending afterwards.
-  let reviewResumed = false;
+  let stopped = false;
   const handler = new ServerChatHandler({
     graphService: {} as never,
     tuiSessions: {
       getActiveSession: () => ({ id: 'sess-active', threadId: 'thread-x' }),
       peekActiveSessionId: () => 'sess-active',
       getChatThreadId: () => 'thread-x',
-      readSessionPendingInterrupt: async () => (reviewResumed ? null : {
+      readSessionPendingInterrupt: async () => (stopped ? null : {
         sessionId: 'sess-active',
         interruptId: 'interrupt-1',
         payload: { kind: 'human_review', reviews: [{
@@ -899,12 +898,12 @@ test('a review cancellation forwards the matching form once', async () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   (handler as any).runChatRequest = async (...args: unknown[]) => {
     handleChatCalls.push(args);
-    reviewResumed = true;
-    return 'completed';
+    stopped = true;
+    return 'interrupted';
   };
   await handler.handleInterruptResume(
     fakePeer,
-    reviewCancel('interrupt-1', 'req-1'),
+    reviewStop('interrupt-1', 'req-1'),
     { petId: 'pet-1' } as never,
   );
 
@@ -922,13 +921,12 @@ test('a review cancellation forwards the matching form once', async () => {
     resume: {
       interruptId: 'interrupt-1',
       value: {
-        action: 'cancel',
+        action: 'stop',
       },
     },
   });
   assert.deepEqual(forwardedSource, {
-    type: 'review_cancel',
-    interactionId: 'review-current',
+    type: 'review_stop',
     decisionCount: 0,
   });
 
@@ -941,7 +939,7 @@ test('a review cancellation forwards the matching form once', async () => {
   assert.equal(
     handleChatCalls.length,
     1,
-    'the cancelled review is gone from the checkpoint, so a late decision resolves nothing',
+    'a late decision cannot resume the stopped run',
   );
   assert.equal(sentEvents.length, 1);
   const event = sentEvents[0] as { type: string; event?: { type: string; message: string; code?: string } };
@@ -950,7 +948,7 @@ test('a review cancellation forwards the matching form once', async () => {
   assert.equal(event.event?.code, 'interrupt_closed');
 });
 
-test('a review cancel resume uses the current review from the active Session', async () => {
+test('Stop targets the current review in the active Session', async () => {
   const handleChatCalls: unknown[] = [];
   const sentEvents: unknown[] = [];
   const fakePeer = createFakePeer(sentEvents);
@@ -986,7 +984,7 @@ test('a review cancel resume uses the current review from the active Session', a
 
   await handler.handleInterruptResume(
     fakePeer,
-    reviewCancel('interrupt-1', 'req-1'),
+    reviewStop('interrupt-1', 'req-1'),
     { petId: 'pet-1' } as never,
   );
 
@@ -1004,18 +1002,17 @@ test('a review cancel resume uses the current review from the active Session', a
     resume: {
       interruptId: 'interrupt-1',
       value: {
-        action: 'cancel',
+        action: 'stop',
       },
     },
   });
   assert.deepEqual(forwardedSource, {
-    type: 'review_cancel',
-    interactionId: 'review-current',
+    type: 'review_stop',
     decisionCount: 0,
   });
 });
 
-test('a review cancel resume interrupts an approve-only pending review', async () => {
+test('Stop closes an approve-only pending review', async () => {
   const handleChatCalls: unknown[] = [];
   const sentEvents: unknown[] = [];
   const fakePeer = createFakePeer(sentEvents);
@@ -1051,7 +1048,7 @@ test('a review cancel resume interrupts an approve-only pending review', async (
 
   await handler.handleInterruptResume(
     fakePeer,
-    reviewCancel('interrupt-1', 'req-1'),
+    reviewStop('interrupt-1', 'req-1'),
     { petId: 'pet-1' } as never,
   );
 
@@ -1064,7 +1061,7 @@ test('a review cancel resume interrupts an approve-only pending review', async (
     resume: {
       interruptId: 'interrupt-1',
       value: {
-        action: 'cancel',
+        action: 'stop',
       },
     },
   });
@@ -1075,7 +1072,7 @@ test('a review cancel resume interrupts an approve-only pending review', async (
     { petId: 'pet-1' } as never,
   );
 
-  assert.equal(handleChatCalls.length, 1, 'cancelled review route should be consumed');
+  assert.equal(handleChatCalls.length, 1, 'a stopped review cannot be answered');
 });
 
 test('a review decision resume forwards canonical selected option without resolving it', async () => {
@@ -1558,7 +1555,7 @@ test('a review resolution that settles into a task pause finalizes as waiting, n
     runAgentTurn: async () => ({ status: 'waiting', pendingInterrupt: { interruptId: 'next-interrupt', payload: { kind: 'human_review' as const, reviews: [] } } }),
   });
 
-  await handler.handleInterruptResume(fakePeer, reviewCancel('interrupt-1', 'req-1'), { petId: 'pet-1' } as never);
+  await handler.handleInterruptResume(fakePeer, humanReviewResponse('review-1', 'reject'), { petId: 'pet-1' } as never);
 
   // The pause has an outcome of its own now: the adapter announced it by id
   // through interrupt.requested, so the run does not report an interruption

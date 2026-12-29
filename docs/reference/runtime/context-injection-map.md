@@ -67,7 +67,7 @@ prepare -> compactContext -> entryAnswer
   runSupervisor -> parallel -> capability (one Send per call) -> joinParallel -> delegationBoundary -> runSupervisor
 ```
 
-A rejected or cancelled review can terminate after Capability execution. Native
+Review decisions return to the Worker. Explicit Stop closes the turn. Native
 review resume follows its checkpoint rather than starting a fresh Entry run.
 See the [graph](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)
 and [parallel dispatch and settlement](../../../packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts).

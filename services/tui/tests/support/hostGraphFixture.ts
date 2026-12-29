@@ -17,7 +17,7 @@ export const ASSISTANT_MESSAGE = '# Result\n\nThe **host transport** is aligned.
 export const INTERRUPT_MESSAGE = 'Start a long host task.';
 export const INTERRUPT_PARTIAL = 'Partial host output.';
 export const REVIEW_APPROVE_MESSAGE = 'Request an approved host action.';
-export const REVIEW_CANCEL_MESSAGE = 'Request a cancelled host action.';
+export const REVIEW_STOP_MESSAGE = 'Stop a pending host action.';
 export const REVIEW_APPROVED_REPLY = 'Approved host action.';
 export const REVIEW_REJECTED_REPLY = 'Rejected host action.';
 export const REVIEW_CONTINUE_GUIDANCE =
@@ -53,7 +53,7 @@ export function createHostGraphFixture() {
     review: ReviewSpec;
   }>();
   const reviewResumes: unknown[] = [];
-  const cancelledReviews: string[] = [];
+  const stoppedReviews: string[] = [];
   let inputMessages: BaseMessage[] = [];
   let observedInterrupt = false;
   let streams = 0;
@@ -79,7 +79,7 @@ export function createHostGraphFixture() {
       const threadKey = readThreadKey(setup);
       const pending = pendingInterrupts.get(threadKey);
       if (pending) {
-        cancelledReviews.push(pending.interruptId);
+        stoppedReviews.push(pending.interruptId);
         pendingInterrupts.delete(threadKey);
         return null;
       }
@@ -132,12 +132,12 @@ export function createHostGraphFixture() {
         typeof inputText === 'string'
         && (
           inputText.includes(REVIEW_APPROVE_MESSAGE)
-          || inputText.includes(REVIEW_CANCEL_MESSAGE)
+          || inputText.includes(REVIEW_STOP_MESSAGE)
         )
       ) {
         const interruptId = inputText.includes(REVIEW_APPROVE_MESSAGE)
           ? 'review-interrupt-approve'
-          : 'review-interrupt-cancel';
+          : 'review-interrupt-stop';
         messagesByThread.set(threadKey, accumulatedInput);
         pendingInterrupts.set(threadKey, {
           interruptId,
@@ -204,7 +204,7 @@ export function createHostGraphFixture() {
     inputMessages: () => inputMessages,
     interruptObserved: () => observedInterrupt,
     reviewResumes: () => reviewResumes,
-    cancelledReviews: () => cancelledReviews,
+    stoppedReviews: () => stoppedReviews,
     streamCount: () => streams,
   };
 }

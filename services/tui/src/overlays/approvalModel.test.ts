@@ -46,7 +46,15 @@ test('approval navigation yields to free-text editing after the draft starts', (
   assert.equal(resolveApprovalKey(state, key('up')), null);
   assert.equal(resolveApprovalKey(state, key('return', false, true)), null);
   assert.equal(resolveApprovalKey(state, key('return')), 'submit');
-  assert.equal(resolveApprovalKey(state, key('escape')), 'cancel');
+  assert.equal(resolveApprovalKey(state, key('escape')), 'stop');
+});
+
+test('a danger label or option ID cannot enable the Reject All shortcut', () => {
+  const state = syncApprovalState(createApprovalState(), waitingReview([review('one'), review('two')]));
+  assert.equal(state.phase, 'ready');
+  assert.equal(resolveApprovalKey(state, key('g', true)), null);
+  assert.doesNotMatch(buildApprovalViewModel(state, 80).bottomTitle, /Reject All/);
+  assert.equal(resolveApprovalKey(state, key('escape')), 'stop');
 });
 
 test('approved batch responses advance locally before transport submission', () => {
@@ -104,7 +112,7 @@ test('a failed resume reopens the same pending interrupt for retry', () => {
 test('approval diff details page within a bounded CJK footer view', () => {
   const diffReview: ReviewSpec = {
     interactionId: 'review-diff',
-    schemaVersion: 2,
+    schemaVersion: 3,
     view: {
       kind: 'operation',
       title: '修改配置',
@@ -122,12 +130,10 @@ test('approval diff details page within a bounded CJK footer view', () => {
     options: [{
       id: 'approve',
       label: '批准',
-      batchSubmission: 'defer',
     }, {
       id: 'reject',
       label: '拒绝',
       variant: 'danger',
-      batchSubmission: 'immediate',
     }],
   };
   let state = syncApprovalState(createApprovalState(), waitingReview([diffReview]));
@@ -155,7 +161,6 @@ test('approval shares fixed footer rows dynamically between content and options'
     {
       id: 'authorize',
       label: '批准并授权',
-      batchSubmission: 'defer',
     },
     ...base.options.slice(1),
   ];
@@ -349,7 +354,6 @@ test('approval options carry selection and variant, with the description apart',
         id: 'authorize',
         label: '批准并授权',
         description: '本线程内相同操作不再询问',
-        batchSubmission: 'defer',
       },
       ...base.options.slice(1),
     ],
@@ -413,7 +417,7 @@ function waitingReview(reviews: ReviewSpec[]): PendingInterruptProjection {
 function review(id: string): ReviewSpec {
   return {
     interactionId: id,
-    schemaVersion: 2,
+    schemaVersion: 3,
     view: {
       kind: 'plain',
       title: '需要确认',
@@ -423,7 +427,6 @@ function review(id: string): ReviewSpec {
       id: 'approve',
       label: '批准',
       variant: 'primary',
-      batchSubmission: 'defer',
     }, {
       id: 'respond',
       label: '回复',
@@ -432,12 +435,10 @@ function review(id: string): ReviewSpec {
         key: 'message',
         multiline: true,
       },
-      batchSubmission: 'immediate',
     }, {
       id: 'reject',
       label: '拒绝',
       variant: 'danger',
-      batchSubmission: 'immediate',
     }],
   };
 }

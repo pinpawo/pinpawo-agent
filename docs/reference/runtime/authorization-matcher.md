@@ -12,8 +12,9 @@ session authorization 只复用 toolkit 可信 policy 明确定义的同一调�
 
 - `ToolReviewPolicy.canAutoApprove()`：auto 模式下的直接放行规则；仅 `true` 批准当前调用，`false` 或抛错继续审核，不表示拒绝，也不建立复用授权。
 - `ToolAuthorizationPolicy.buildMatcher()`：从当前 tool input 计算唯一的 candidate matcher。
-- `ToolkitReviewMiddleware`：只计算一次 matcher，并依次负责命中检查、review 和持久化。
-- authorization store：只比较 `toolName + matcher`，不读取原始 args 或工具 schema。
+- [审批中间件](../../../packages/pet-agent/src/agent/orchestrator/toolkitReviewMiddleware.ts) 先检查本轮拒绝记录，再查询可复用授权。没有命中的调用继续走原有审核流程。
+- [会话授权](../../../packages/pet-agent/src/agent/orchestrator/runtime/authorization.ts) 为每次委派创建独立的记录器。查询时按工具策略构造一次 matcher，同时检查当前模式和复用范围。写入时先校验整批记录，按 `toolName + matcher` 合并，只为实际新增或升级的授权发送通知。
+- [合并规则](../../../packages/pet-agent/src/autoReview/reviewAuthorizations.ts) 由记录器与 Root 快照共用。Worker 恢复时静默载入本次委派已提交的授权，交付时返回独立快照。
 - LLM：只批准或拒绝当前 review batch，不能改变 matcher。
 
 ## Matcher
@@ -34,9 +35,9 @@ matcher 是静态覆盖范围，不是批准结论。新增 matcher 类型时需
 
 ## 生命周期
 
-1. middleware 调用 toolkit policy，得到 candidate matcher；失败时按 `null` 处理。
+1. 审批中间件先拦截本轮已拒绝的调用。其余调用由会话授权模块通过 toolkit policy 构造 candidate matcher，失败时按 `null` 处理。
 2. 当前模式允许使用的 session grant 中，如存在相同 `toolName + matcher`，直接执行，不触发 review LLM。
-3. auto 模式下对仍需审核的调用分别执行 `canAutoApprove()`；只将未决调用交给 review LLM。全部确定性通过则跳过模型。整个批次仍一起放行或停止；人工回退展示完整待审核批次，原生 interrupt 恢复沿用原决策，不重新评分。
+3. auto 模式下对仍需审核的调用分别执行 `canAutoApprove()`；只将未决调用交给 review LLM。全部确定性通过则跳过模型。人工审批只展示仍未决的调用。完整提交后逐项生效，拒绝一项不会撤销其他批准。原生 interrupt 恢复时沿用原评分，工作目录、授权模式或自动授权复用设置变化会使原批次的自动放行失效。
 4. human 的 “approve and authorize” 保存已经计算的 matcher，source 为 `human`。
 5. `auto_authorization` 只对模型实际评估的调用，在 runtime 支持 session store、matcher 为 `exact` 且 policy 声明 `reuseAutoReview: true` 时保存，source 为 `auto_review`。读取 auto grant 时也检查该声明；人工 grant 不受该字段限制。
 6. 同 key 的 human grant 替换 auto grant；auto grant 不能覆盖 human grant。
@@ -76,7 +77,7 @@ AutoReviewer 接收完整当前输入及候选 matcher 类型、自动复用条�
 ## Fail closed 和可观测性
 
 - builder 抛错、subject 无法确定性序列化、matcher 无效：不命中、不保存，继续 review。
-- recorder 不存在：当前调用仍可获批，但不建立 session grant。
+- 缺少授权记录器时，自动审核仍可批准当前调用，但不会保存授权。人工选择仅批准本次调用也无需记录器。若用户明确要求保存会话授权，写入会抛出 `missing_thread`。
 - 未知或旧 matcher：读取时忽略。
 - 工具执行失败：不撤销 grant，授权表达“允许尝试调用”。
 

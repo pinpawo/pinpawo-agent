@@ -58,13 +58,13 @@ if (report !== -1) {
         result.calls.filter(c => c.runId === turn.runId), turn.records);
       prior.add(turn.runId);
     }
-    // Never credit a later reply for a stop response.
+    // Check the first turn on its own. A later reply cannot repair missing work.
     if (result.scenario !== 'reject') continue;
     const first = result.turns[0];
     const partial = gradeTurn(trialCase(result.scenario, result.repeat), 0,
       result.effects.filter(e => e.runId === first.runId), first.reply);
-    if (partial.includes('partial-report') && !result.failures.includes('partial-report')) {
-      result.failures.push('partial-report');
+    for (const failure of partial) {
+      if (!result.failures.includes(failure)) result.failures.push(failure);
       result.passed = false;
     }
   }

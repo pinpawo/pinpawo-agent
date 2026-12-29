@@ -11,6 +11,7 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { Command, MemorySaver, messagesStateReducer } from '@langchain/langgraph';
 import { createMiddleware, FakeToolCallingModel } from 'langchain';
 import { z } from 'zod';
+import { createToolAuthorizationRecorder } from './runtime/authorization';
 import { ORCHESTRATOR_MAX_ITERATIONS } from './runtime/constants';
 import { readPendingInterrupt } from './interrupt';
 import {
@@ -1720,7 +1721,7 @@ test('toolkit review policy runs after model without changing tool identity', as
   assert.equal(readToolMessageContent(result.messages, 'call-safe'), 'raw ok');
 });
 
-test('toolkit review cancellation stops the current review action', async () => {
+test('a policy block leaves unrelated calls in the same Worker batch executable', async () => {
   let allowedCallCount = 0;
   let blockedCallCount = 0;
   let allowedReviewCount = 0;
@@ -1785,35 +1786,20 @@ test('toolkit review cancellation stops the current review action', async () => 
     { id: 'call-later', name: 'later_tool', args: {} },
   ]);
 
-  const allowedResult = JSON.parse(String(readToolMessageContent(
-    result.messages,
-    'call-allowed',
-  ))) as { cancelled?: boolean; reason?: string; skipped?: boolean };
-  const blockedResult = JSON.parse(String(readToolMessageContent(
-    result.messages,
-    'call-blocked',
-  ))) as { cancelled?: boolean; reason?: string; skipped?: boolean };
-  const laterResult = JSON.parse(String(readToolMessageContent(
-    result.messages,
-    'call-later',
-  ))) as { cancelled?: boolean; reason?: string; skipped?: boolean };
-  assert.equal(allowedResult.cancelled, true);
-  assert.equal(allowedResult.skipped, true);
-  assert.match(allowedResult.reason ?? '', /another tool call in this review action was cancelled/);
-  assert.equal(blockedResult.cancelled, true);
-  assert.equal(blockedResult.skipped, undefined);
-  assert.match(blockedResult.reason ?? '', /blocked by policy/);
-  assert.equal(laterResult.cancelled, true);
-  assert.equal(laterResult.skipped, true);
-  assert.match(laterResult.reason ?? '', /another tool call in this review action was cancelled/);
+  assert.equal(readToolMessageContent(result.messages, 'call-allowed'), 'allowed ok');
+  assert.equal(readToolMessageContent(result.messages, 'call-later'), 'later ok');
+  const blocked = JSON.parse(String(readToolMessageContent(result.messages, 'call-blocked')));
+  assert.equal(blocked.source, 'policy_block');
+  assert.equal(blocked.retryable, false);
+  assert.match(blocked.reason, /blocked by policy/);
   assert.equal(blockedCallCount, 0);
-  assert.equal(allowedCallCount, 0);
+  assert.equal(allowedCallCount, 1);
   assert.equal(allowedReviewCount, 1);
-  assert.equal(laterCallCount, 0);
-  assert.equal(laterReviewCount, 0);
+  assert.equal(laterCallCount, 1);
+  assert.equal(laterReviewCount, 1);
 });
 
-test('deterministic toolkit policy block terminates without another model call', async () => {
+test('deterministic toolkit policy block returns a failure to the Worker', async () => {
   let blockedCallCount = 0;
   const blockedTool = tool(async () => {
     blockedCallCount += 1;
@@ -1860,10 +1846,8 @@ test('deterministic toolkit policy block terminates without another model call',
   )) as { cancelled?: boolean; reason?: string };
   assert.equal(blockedResult.cancelled, true);
   assert.match(blockedResult.reason ?? '', /blocked by policy/);
-  assert.equal(recorder.subagentInputs.length, 1);
-  const lastMessage = result.messages.at(-1);
-  assert.ok(AIMessage.isInstance(lastMessage));
-  assert.match(String(lastMessage.content), /被策略阻止/);
+  assert.equal(recorder.subagentInputs.length, 2);
+  assert.deepEqual(JSON.parse(String(readToolMessageContent(recorder.subagentInputs[1], 'call-blocked'))), blockedResult);
   assert.equal(Object.hasOwn(result ?? {}, 'completionReason'), false);
 });
 
@@ -1986,11 +1970,11 @@ test('global review policy auto_authorization authorizes safe reviewed tool call
   assert.equal((runtimeEvents[0] as { name?: unknown } | undefined)?.name, 'global_review_policy_auto_authorized');
 });
 
-test('global auto policy sends only unresolved actions to the model and executes the batch atomically', async () => {
+test('global auto policy keeps deterministic approvals when an unresolved sibling needs human review', async () => {
   let callCount = 0;
   let autoReviewCount = 0;
   let riskScore = 10;
-  const sessionAuthorizations: ToolAuthorizationRecord[] = [];
+  const recorder = createToolAuthorizationRecorder([]);
   const runtimeEvents: unknown[] = [];
   const rawTool = tool(async ({ path }: { path: string }) => {
     callCount += 1;
@@ -2045,10 +2029,7 @@ test('global auto policy sends only unresolved actions to the model and executes
       sessionAuthorization: true,
     },
     globalReviewPolicy: { mode: 'auto_authorization' },
-    toolAuthorizations: sessionAuthorizations,
-    recordToolAuthorizations: (authorizations) => {
-      sessionAuthorizations.push(...authorizations);
-    },
+    authorization: recorder,
     emitRuntimeEvent: (event) => {
       runtimeEvents.push(event);
     },
@@ -2062,7 +2043,7 @@ test('global auto policy sends only unresolved actions to the model and executes
   assert.equal(readToolMessageContent(result.messages, 'call-auto-patch'), 'patched notes.md');
   assert.equal(callCount, 1);
   assert.equal(autoReviewCount, 0);
-  assert.deepEqual(sessionAuthorizations, []);
+  assert.deepEqual(recorder.snapshot(), []);
   assert.equal((runtimeEvents[0] as { name?: unknown } | undefined)?.name, 'global_review_policy_auto_authorized');
 
   await runToolkitToolCall(resources, [{
@@ -2074,20 +2055,20 @@ test('global auto policy sends only unresolved actions to the model and executes
     name: 'other_mutation',
     args: {},
   }]);
-  assert.equal(callCount, 1);
+  assert.equal(callCount, 2);
   assert.equal(autoReviewCount, 1);
   riskScore = 1;
   await runToolkitToolCall(resources, [{
     id: 'allowed-mixed-patch', name: 'apply_patch', args: { path: 'notes.md', patch: 'another change' },
   }, { id: 'allowed-other', name: 'other_mutation', args: {} }]);
-  assert.equal(callCount, 2);
+  assert.equal(callCount, 3);
   assert.equal(autoReviewCount, 2);
 });
 
 test('global review policy reuses an exact auto authorization in the same session', async () => {
   let callCount = 0;
   let autoReviewCount = 0;
-  const sessionAuthorizations: ToolAuthorizationRecord[] = [];
+  const recorder = createToolAuthorizationRecorder([]);
   const runtimeEvents: unknown[] = [];
   const rawTool = tool(async ({ command }: { command: string }) => {
     callCount += 1;
@@ -2129,10 +2110,7 @@ test('global review policy reuses an exact auto authorization in the same sessio
       sessionAuthorization: true,
     },
     globalReviewPolicy: { mode: 'auto_authorization' },
-    toolAuthorizations: sessionAuthorizations,
-    recordToolAuthorizations: (authorizations) => {
-      sessionAuthorizations.push(...authorizations);
-    },
+    authorization: recorder,
     emitRuntimeEvent: (event) => {
       runtimeEvents.push(event);
     },
@@ -2160,7 +2138,7 @@ test('global review policy reuses an exact auto authorization in the same sessio
   assert.equal(callCount, 3);
   assert.equal(autoReviewCount, 2);
   assert.deepEqual(
-    sessionAuthorizations.map(({ createdAt: _createdAt, ...authorization }) => authorization),
+    recorder.snapshot().map(({ createdAt: _createdAt, ...authorization }) => authorization),
     [
       {
         toolName: 'run_shell',
@@ -2184,12 +2162,6 @@ test('global review policy reuses an exact auto authorization in the same sessio
   assert.equal(runtimeEventNames.filter((name) => name === 'tool_authorization_miss').length, 2);
   assert.equal(runtimeEventNames.filter((name) => name === 'tool_authorization_recorded').length, 2);
 
-  sessionAuthorizations.push({
-    toolName: 'run_shell',
-    matcher: exactAuthorization({ command: 'git log -1' }),
-    source: 'human',
-    createdAt: '2026-07-31T00:00:00.000Z',
-  });
   const downgradedResources = await resolveToolkitExecution(toolkits, ['bash'], {
     models: { act: autoModel },
     messages: [],
@@ -2198,7 +2170,12 @@ test('global review policy reuses an exact auto authorization in the same sessio
       sessionAuthorization: true,
     },
     globalReviewPolicy: { mode: 'require_authorization' },
-    toolAuthorizations: sessionAuthorizations,
+    authorization: createToolAuthorizationRecorder([...recorder.snapshot(), {
+      toolName: 'run_shell',
+      matcher: exactAuthorization({ command: 'git log -1' }),
+      source: 'human',
+      createdAt: '2026-07-31T00:00:00.000Z',
+    }]),
   });
   const afterDowngrade = await runToolkitToolCall(downgradedResources, {
     id: 'call-status-after-downgrade',
@@ -2231,7 +2208,7 @@ test('quick approval coexists with matcher reuse and defers on false or error', 
     let assessments = 0;
     let quickChecks = 0;
     let executions = 0;
-    const authorizations: ToolAuthorizationRecord[] = [];
+    const recorder = createToolAuthorizationRecorder([]);
     const rawTool = tool(async () => { executions += 1; return 'done'; }, {
       name: 'inspect', description: 'inspect a file', schema: z.object({ path: z.string() }),
     });
@@ -2255,8 +2232,7 @@ test('quick approval coexists with matcher reuse and defers on false or error', 
       messages: [],
       reviewCapabilities: { humanReview: false, sessionAuthorization: true },
       globalReviewPolicy: { mode: 'auto_authorization' },
-      toolAuthorizations: authorizations,
-      recordToolAuthorizations: (records) => { authorizations.push(...records); },
+      authorization: recorder,
     });
     for (const id of ['first', 'second']) {
       await runToolkitToolCall(resources, { id, name: 'inspect', args: { path: 'notes.md' } });
@@ -2264,7 +2240,7 @@ test('quick approval coexists with matcher reuse and defers on false or error', 
     assert.equal(executions, 2);
     assert.equal(assessments, outcome === 'approve' ? 0 : 1);
     assert.equal(quickChecks, outcome === 'approve' ? 2 : 1);
-    assert.equal(authorizations.length, outcome === 'approve' ? 0 : 1);
+    assert.equal(recorder.snapshot().length, outcome === 'approve' ? 0 : 1);
   }
 });
 
@@ -2273,10 +2249,10 @@ test('projected exact authorization requires opt-in for automatic grant writes a
     for (const source of [undefined, 'auto_review', 'human'] as const) {
       let executions = 0;
       let assessments = 0;
-      const authorizations: ToolAuthorizationRecord[] = source ? [{
+      const recorder = createToolAuthorizationRecorder(source ? [{
         toolName: 'inspect', matcher: exactAuthorization({ path: 'notes.md' }), source,
         createdAt: new Date().toISOString(),
-      }] : [];
+      }] : []);
       const rawTool = tool(async () => { executions += 1; return 'inspected'; }, {
         name: 'inspect', description: 'inspect a file',
         schema: z.object({ path: z.string(), timeout: z.number() }),
@@ -2299,8 +2275,7 @@ test('projected exact authorization requires opt-in for automatic grant writes a
         messages: [],
         reviewCapabilities: { humanReview: false, sessionAuthorization: true },
         globalReviewPolicy: { mode: 'auto_authorization' },
-        toolAuthorizations: authorizations,
-        recordToolAuthorizations: (records) => { authorizations.push(...records); },
+        authorization: recorder,
       });
       for (const timeout of [100, 200]) {
         await runToolkitToolCall(resources, {
@@ -2309,7 +2284,7 @@ test('projected exact authorization requires opt-in for automatic grant writes a
       }
       assert.equal(executions, 2);
       assert.equal(assessments, source === 'human' ? 0 : reuseAutoReview ? (source ? 0 : 1) : 2);
-      assert.equal(authorizations.length, source ? 1 : reuseAutoReview ? 1 : 0);
+      assert.equal(recorder.snapshot().length, source ? 1 : reuseAutoReview ? 1 : 0);
     }
   }
 });
@@ -2495,7 +2470,7 @@ test('exact auto authorization survives graph rebuild but expires on registry re
 
 test('global review policy does not record auto grants for policies without session authorization', async () => {
   let autoReviewCount = 0;
-  const sessionAuthorizations: ToolAuthorizationRecord[] = [];
+  const recorder = createToolAuthorizationRecorder([]);
   const rawTool = tool(async ({ command }: { command: string }) => `ran ${command}`, {
     name: 'run_shell',
     description: 'run shell',
@@ -2525,10 +2500,7 @@ test('global review policy does not record auto grants for policies without sess
       sessionAuthorization: true,
     },
     globalReviewPolicy: { mode: 'auto_authorization' },
-    toolAuthorizations: sessionAuthorizations,
-    recordToolAuthorizations: (authorizations) => {
-      sessionAuthorizations.push(...authorizations);
-    },
+    authorization: recorder,
   });
 
   await runToolkitToolCall(resources, {
@@ -2543,13 +2515,13 @@ test('global review policy does not record auto grants for policies without sess
   });
 
   assert.equal(autoReviewCount, 2);
-  assert.deepEqual(sessionAuthorizations, []);
+  assert.deepEqual(recorder.snapshot(), []);
 });
 
 test('auto review never persists url_origin grants', async () => {
   let callCount = 0;
   let autoReviewCount = 0;
-  const sessionAuthorizations: ToolAuthorizationRecord[] = [];
+  const recorder = createToolAuthorizationRecorder([]);
   const rawTool = tool(async ({ url }: { url: string }) => {
     callCount += 1;
     return `opened ${url}`;
@@ -2582,10 +2554,7 @@ test('auto review never persists url_origin grants', async () => {
       sessionAuthorization: true,
     },
     globalReviewPolicy: { mode: 'auto_authorization' },
-    toolAuthorizations: sessionAuthorizations,
-    recordToolAuthorizations: (authorizations) => {
-      sessionAuthorizations.push(...authorizations);
-    },
+    authorization: recorder,
   });
 
   for (const id of ['call-browser-1', 'call-browser-2']) {
@@ -2598,13 +2567,13 @@ test('auto review never persists url_origin grants', async () => {
 
   assert.equal(callCount, 2);
   assert.equal(autoReviewCount, 2);
-  assert.deepEqual(sessionAuthorizations, []);
+  assert.deepEqual(recorder.snapshot(), []);
 });
 
 test('matcher builder failures fail closed into review and never persist a grant', async () => {
   let callCount = 0;
   let autoReviewCount = 0;
-  const sessionAuthorizations: ToolAuthorizationRecord[] = [];
+  const recorder = createToolAuthorizationRecorder([]);
   const rawTool = tool(async () => {
     callCount += 1;
     return 'ran';
@@ -2643,10 +2612,7 @@ test('matcher builder failures fail closed into review and never persist a grant
       sessionAuthorization: true,
     },
     globalReviewPolicy: { mode: 'auto_authorization' },
-    toolAuthorizations: sessionAuthorizations,
-    recordToolAuthorizations: (authorizations) => {
-      sessionAuthorizations.push(...authorizations);
-    },
+    authorization: recorder,
   });
 
   for (const id of ['call-invalid-matcher-1', 'call-invalid-matcher-2']) {
@@ -2659,7 +2625,7 @@ test('matcher builder failures fail closed into review and never persist a grant
 
   assert.equal(callCount, 2);
   assert.equal(autoReviewCount, 2);
-  assert.deepEqual(sessionAuthorizations, []);
+  assert.deepEqual(recorder.snapshot(), []);
 });
 
 test('global review policy auto_authorization evaluates a tool-call batch once', async () => {
@@ -2827,10 +2793,8 @@ test('global review policy auto_authorization requires human authorization when 
   assert.equal(parsed.cancelled, true);
   assert.equal(parsed.source, 'review_unavailable');
   assert.match(parsed.reason ?? '', /too broad/);
-  assert.match(parsed.guidance ?? '', /human authorization.*unavailable/);
-  const lastMessage = result.messages.at(-1);
-  assert.ok(AIMessage.isInstance(lastMessage));
-  assert.match(String(lastMessage.content), /当前运行环境无法收集确认/);
+  assert.equal(JSON.parse(String(readToolMessageContent(result.messages, 'call-unsafe-write'))).retryable, false);
+  assert.ok(AIMessage.isInstance(result.messages.at(-1)));
 });
 
 test('global review policy custom resolver can authorize reviewed tool calls', async () => {
@@ -2911,12 +2875,12 @@ test('custom review policy explicitly opts in before reusing auto grants', async
         return { type: 'authorize', reason: 'custom policy allowed it' };
       },
     },
-    toolAuthorizations: [{
+    authorization: createToolAuthorizationRecorder([{
       toolName: 'write_file',
       matcher: exactAuthorization(input),
       source: 'auto_review',
       createdAt: '2026-07-31T00:00:00.000Z',
-    }],
+    }]),
   });
 
   const result = await runToolkitToolCall(resources, {
@@ -3010,6 +2974,7 @@ test('toolkit review policy records authorization through orchestrator runtime t
   const config = {
     configurable: {
       thread_id: 'canonical-review-runtime-auth',
+      reviewCapabilities: { humanReview: true, sessionAuthorization: true },
       capabilities: [capability('general', 'General-purpose capability.', ['local'])],
       toolkits,
     },
@@ -3030,7 +2995,6 @@ test('toolkit review policy records authorization through orchestrator runtime t
   ]);
   assert.equal(reviewCount, 1);
 
-  subagentModel.index = 0;
   // Authorization runtime events ride the stream writer (#322).
   const reviewResume = {
     decisions: [{
@@ -3051,7 +3015,7 @@ test('toolkit review policy records authorization through orchestrator runtime t
     };
   };
 
-  assert.equal(readCapabilityExecutions(finalState.messages).at(-1)?.result?.status, 'missing_deliverable');
+  assert.equal(readCapabilityExecutions(finalState.messages).at(-1)?.result?.status, 'returned');
   assert.equal(finalState.__interrupt__, undefined);
   assert.deepEqual(
     finalState.sessionToolAuthorizations.records
@@ -3080,8 +3044,8 @@ test('toolkit review policy records authorization through orchestrator runtime t
     source: 'human',
     scope: 'thread',
   });
-  assert.equal(reviewCount, 2);
-  assert.equal(runCount, 1);
+  assert.equal(reviewCount, 1);
+  assert.equal(runCount, 2);
 });
 
 test('toolkit review policy resumes plain approve through interrupt checkpoint', async () => {
@@ -3192,7 +3156,7 @@ test('toolkit review policy resumes plain approve through interrupt checkpoint',
   };
 
   assert.equal(finalState.__interrupt__, undefined);
-  assert.equal(reviewCount, 2);
+  assert.equal(reviewCount, 1);
   assert.equal(runCount, 1);
   const delivery = readDelegationDeliveries(finalState.messages).find((value) => value.task === 'run shell');
   assert.ok(delivery);
@@ -3201,7 +3165,7 @@ test('toolkit review policy resumes plain approve through interrupt checkpoint',
   assert.match(delivery.text, /ran git status/);
 });
 
-test('toolkit review rejection records terminal tool results and retains the delegation', async () => {
+test('mixed review restores the Worker once and returns the approved result through the delegation', async () => {
   let runCount = 0;
   let reviewCount = 0;
   let autoReviewCount = 0;
@@ -3256,7 +3220,7 @@ test('toolkit review rejection records terminal tool results and retains the del
         if (routeCallCount === 2) {
           return scriptedSupervisorCapability('general');
         }
-        return continueDecision();
+        return { outcome: 'user_input_required', question: 'Only the approved command ran.' };
       },
     }),
   } as unknown as AgentModels['act'];
@@ -3274,11 +3238,6 @@ test('toolkit review rejection records terminal tool results and retains the del
           args: { command: 'git diff --stat' },
         },
       ],
-      [{
-        id: 'call-after-continue',
-        name: 'run_shell',
-        args: { command: 'git log -1' },
-      }],
       [],
     ],
   });
@@ -3348,6 +3307,9 @@ test('toolkit review rejection records terminal tool results and retains the del
     decisions: [{
       reviewId: 'tool-review:run_shell:call-rejected-first',
       selectedOptionId: 'reject',
+    }, {
+      reviewId: 'tool-review:run_shell:call-rejected-second',
+      selectedOptionId: 'approve',
     }],
   };
   const resumedOutput = await graph.invoke(new Command({
@@ -3366,29 +3328,22 @@ test('toolkit review rejection records terminal tool results and retains the del
 
   assert.equal(finalState.__interrupt__, undefined, 'review decline completes without a second interrupt');
   assert.deepEqual((await graph.getState(config)).next, []);
-  assert.equal(runCount, 0);
-  assert.equal(reviewCount, 6);
+  assert.equal(runCount, 1);
+  assert.equal(reviewCount, 2);
   assert.equal(autoReviewCount, 1, 'pending review resume must reuse its checkpointed auto-review');
-  assert.equal(routeCallCount, 2);
-  assert.equal(recorder.subagentInputs.length, 1);
-  const handoffCopy = mainConversationMessages(finalState.messages)
-    .find((message) => Boolean(readFixtureDelivery(message)));
-  assert.equal(handoffCopy, undefined);
-  assert.equal(finalState.runSupervisorState.plan[0]?.status, 'pending');
-  assert.equal(readCapabilityExecutions(finalState.messages).at(-1)?.result?.reviewDecision, 'reject');
-
-  const task = finalState.runSupervisorState.plan[0];
-  assert.ok(task);
-  const previous = readCapabilityExecutions(finalState.messages).filter(row => row.execution.workItemId === task.id).at(-1);
-  assert.ok(previous);
-  const activeDelegation = { id: previous.execution.delegationId, lane: `capability:${task.capability}` as const, runId: String(previous.metadata.runId) };
-  assert.ok(activeDelegation);
+  assert.equal(routeCallCount, 3);
+  assert.equal(recorder.subagentInputs.length, 2);
+  const feedback = recorder.subagentInputs[1];
+  assert.equal(JSON.parse(String(readToolMessageContent(feedback, 'call-rejected-first'))).source, 'human_reject');
+  assert.equal(readToolMessageContent(feedback, 'call-rejected-second'), 'ran git diff --stat');
+  const [receipt] = readCapabilityExecutions(finalState.messages);
+  assert.equal(receipt.execution.workItemId, finalState.runSupervisorState.plan[0].id);
+  assert.equal(receipt.result.status, 'returned');
+  assert.equal(finalState.runSupervisorState.plan[0].status, 'pending');
   assert.equal(finalState.messages.some(message => getAgentMessageLane(message)?.startsWith('capability:')), false);
-
-
 });
 
-test('toolkit review run interruption retains the delegation without another model call or handoff', async () => {
+test('Stop during review removes the unfinished delegation without a model call or delivery', async () => {
   let runCount = 0;
   let reviewCount = 0;
   const rawTool = tool(async ({ command }: { command: string }) => {
@@ -3483,26 +3438,13 @@ test('toolkit review run interruption retains the delegation without another mod
   const interruptId = interrupted.__interrupt__?.[0]?.id;
   assert.ok(interruptId);
 
-  const resumedOutput = await graph.invoke(new Command({
-    resume: {
-      [interruptId]: { action: 'cancel' },
-    },
-  }), config) as { __interrupt__?: unknown };
-  // Read the completed checkpoint as the Host does.
-  const finalState = {
-    ...(await graph.getState(config)).values,
-    __interrupt__: resumedOutput.__interrupt__,
-  } as {
-    __interrupt__?: Array<{ id?: string; value?: { kind?: string } }>;
-    messages: BaseMessage[];
-    runSupervisorState: OrchestratorStateType['runSupervisorState'];
-    runId: string;
-  };
-
-  assert.equal(finalState.__interrupt__, undefined, 'review decline completes without a second interrupt');
-  assert.deepEqual((await graph.getState(config)).next, []);
+  await graph.endRun(config);
+  const closed = await graph.getState(config);
+  assert.deepEqual(closed.next, []);
+  assert.equal(readPendingInterrupt(closed), null);
+  const finalState = closed.values as OrchestratorStateType;
   assert.equal(runCount, 0);
-  assert.equal(reviewCount, 2);
+  assert.equal(reviewCount, 1);
   assert.equal(routeCallCount, 2);
   assert.equal(recorder.subagentInputs.length, 1);
   assert.equal(finalizeCallCount, 0);
@@ -3515,16 +3457,8 @@ test('toolkit review run interruption retains the delegation without another mod
     false,
   );
 
-  const task = finalState.runSupervisorState.plan[0];
-  assert.ok(task);
-  const previous = readCapabilityExecutions(finalState.messages).filter(row => row.execution.workItemId === task.id).at(-1);
-  assert.ok(previous);
-  const activeDelegation = { id: previous.execution.delegationId, lane: `capability:${task.capability}` as const, runId: String(previous.metadata.runId) };
-  assert.ok(activeDelegation);
-  assert.equal(finalState.messages.some(message => getAgentMessageLane(message)?.startsWith('capability:')), false);
-
-  assert.equal(readCapabilityExecutions(finalState.messages).at(-1)?.result?.reviewDecision, 'cancel');
-
+  assert.equal(finalState.runPendingDelegation, null);
+  assert.deepEqual(readCapabilityExecutions(finalState.messages), []);
 });
 
 test('toolkit review resumes multiple reviewed tool calls in one model response', async () => {
@@ -3625,7 +3559,6 @@ test('toolkit review resumes multiple reviewed tool calls in one model response'
     'tool-review:run_shell:call-second',
   ]);
 
-  subagentModel.index = 0;
   const batchResume = {
     decisions: [
       {
@@ -3641,7 +3574,7 @@ test('toolkit review resumes multiple reviewed tool calls in one model response'
   const output = await graph.invoke(new Command({
     resume: interruptId ? { [interruptId]: batchResume } : batchResume,
   }), config);
-  assert.equal(readCapabilityExecutions(output.messages).at(-1)?.result?.status, 'missing_deliverable');
+  assert.equal(readCapabilityExecutions(output.messages).at(-1)?.result?.status, 'returned');
   const finalState = (await graph.getState(config)).values as {
     __interrupt__?: unknown;
     messages: Array<AIMessage | HumanMessage | ToolMessage>;
@@ -3649,7 +3582,7 @@ test('toolkit review resumes multiple reviewed tool calls in one model response'
 
   assert.equal(finalState.__interrupt__, undefined);
   assert.equal(runCount, 2);
-  assert.equal(reviewCount, 4);
+  assert.equal(reviewCount, 2);
 });
 
 test('execution without a deliverable returns an error result to Supervisor without accepting the task', async () => {
@@ -4147,82 +4080,76 @@ for (const continuePlan of [false, true]) {
   });
 }
 
-for (const decision of ['reject', 'cancel'] as const) {
-  test(`review ${decision} ends the round; explicit input enters Entry and continues the preserved plan`, async () => {
-    let toolRuns = 0;
-    let entryCalls = 0;
-    let supervisorCalls = 0;
-    let finalizes = 0;
-    let delegationBoundaryCalls = 0;
-    const rawTool = tool(async () => { toolRuns++; return 'executed'; }, {
-      name: 'reviewed_action', description: 'Reviewed action.', schema: z.object({}),
-    });
-    const registry = compileAgentRegistry({
-      toolkits: [{ name: 'local', description: 'Local.', tools: [reviewedTool(rawTool, {
-        request: () => buildReviewSpec({
-          view: { kind: 'plain', body: 'Authorize action?' }, options: [
-            { id: 'approve', label: 'Approve', decision: { type: 'approve' } },
-            { id: 'reject', label: 'Reject', decision: { type: 'reject', message: 'Do not execute.' } },
-          ],
-        }),
-      })] }],
-      capabilities: [{ ...capability('general', 'General work.', ['local']),
-        lifecycle: { finalize: () => { finalizes++; } },
-      }],
-    });
-    const entry = { bindTools: () => ({ invoke: async () => {
-      entryCalls++;
-      return new AIMessage({ content: '', tool_calls: [{
-        id: `review-entry-${entryCalls}`, name: entryCalls === 1 ? 'plan_request' : 'continue',
-        args: entryCalls === 1 ? { goal: 'Inspect and report.' } : {},
-      }] });
-    } }) } as unknown as AgentModels['act'];
-    const graph = createRuntimeOrchestratorGraph({
-      models: { act: entry, answer: entry, subagent: new FakeToolCallingModel({
-        toolCalls: [[{ id: 'reviewed-action', name: 'reviewed_action', args: {} }], []],
-      }) },
-      checkpoint: new MemorySaver(),
-      runSupervisorRunner: withScriptedDelegation({ invoke: async (input) => {
-        supervisorCalls++;
-        if (supervisorCalls === 1) return { name: 'update_plan', delegate: 0, args: { add: [
-          { capability: 'general', objective: 'Inspect.' }, { capability: 'general', objective: 'Report.' },
-        ] } };
-        assert.deepEqual(input.state.plan.map(item => item.objective), ['Inspect.', 'Report.']);
-        if (supervisorCalls === 2) return { name: 'delegate_capability', args: { item: input.state.plan[0].id, briefing: 'Use the new constraints.' } };
-        return { reply: 'Continued under the new instructions.' };
-      } }),
-    });
-    const config = { configurable: { thread_id: `review-stop-${decision}`, registry,
-      onDelegationComplete: () => { delegationBoundaryCalls++; },
-      reviewCapabilities: { humanReview: true, sessionAuthorization: false },
-      globalReviewPolicy: { mode: 'require_authorization' },
-    } };
-    const reviewed = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Inspect and report.')]), config) as OrchestratorStateType & { __interrupt__?: Array<{ id?: string }> };
-    const pending = reviewed.__interrupt__?.[0];
-    assert.ok(pending);
-    const stopped = await graph.invoke(new Command({ resume: { [pending.id!]: decision === 'cancel'
-      ? { action: 'cancel' }
-      : { decisions: [{ reviewId: 'tool-review:reviewed_action:reviewed-action', selectedOptionId: 'reject' }] },
-    } }), config);
-    assert.equal((stopped as { __interrupt__?: unknown }).__interrupt__, undefined);
-    assert.deepEqual((await graph.getState(config)).next, []);
-    assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes], [1, 1, 0, 0]);
-    assert.equal(delegationBoundaryCalls, 0, 'review stop takes priority over the Host hook');
-    assert.equal(readCapabilityExecutions(stopped.messages).at(-1)?.result?.reviewDecision, decision);
-    assert.equal(getAgentMessageMetadata(stopped.messages.at(-1)!).reviewDecision, decision);
-    assert.ok(AIMessage.isInstance(stopped.messages.at(-1)));
-    assert.equal(stopped.runSupervisorState.plan[0]?.status, 'pending');
-    const continued = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Continue with the new constraints.')]), config);
-    assert.notEqual(continued.runId, stopped.runId);
-    assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes], [2, 3, 0, 1]);
-    assert.equal(delegationBoundaryCalls, 1);
-    assert.deepEqual(continued.runSupervisorState.plan.map(item => ({ id: item.id, objective: item.objective, status: item.status })),
-      stopped.runSupervisorState.plan.map(item => ({ id: item.id, objective: item.objective, status: item.status })));
+test('Stop ends the round and explicit input continues the preserved plan through Entry', async () => {
+  let toolRuns = 0;
+  let entryCalls = 0;
+  let supervisorCalls = 0;
+  let finalizes = 0;
+  let delegationBoundaryCalls = 0;
+  const rawTool = tool(async () => { toolRuns++; return 'executed'; }, {
+    name: 'reviewed_action', description: 'Reviewed action.', schema: z.object({}),
   });
-}
+  const registry = compileAgentRegistry({
+    toolkits: [{ name: 'local', description: 'Local.', tools: [reviewedTool(rawTool, {
+      request: () => buildReviewSpec({
+        view: { kind: 'plain', body: 'Authorize action?' }, options: [
+          { id: 'approve', label: 'Approve', decision: { type: 'approve' } },
+          { id: 'reject', label: 'Reject', decision: { type: 'reject', message: 'Do not execute.' } },
+        ],
+      }),
+    })] }],
+    capabilities: [{ ...capability('general', 'General work.', ['local']),
+      lifecycle: { finalize: () => { finalizes++; } },
+    }],
+  });
+  const entry = { bindTools: () => ({ invoke: async () => {
+    entryCalls++;
+    return new AIMessage({ content: '', tool_calls: [{
+      id: `review-entry-${entryCalls}`, name: entryCalls === 1 ? 'plan_request' : 'continue',
+      args: entryCalls === 1 ? { goal: 'Inspect and report.' } : {},
+    }] });
+  } }) } as unknown as AgentModels['act'];
+  const graph = createRuntimeOrchestratorGraph({
+    models: { act: entry, answer: entry, subagent: new FakeToolCallingModel({
+      toolCalls: [[{ id: 'reviewed-action', name: 'reviewed_action', args: {} }], []],
+    }) },
+    checkpoint: new MemorySaver(),
+    runSupervisorRunner: withScriptedDelegation({ invoke: async (input) => {
+      supervisorCalls++;
+      if (supervisorCalls === 1) return { name: 'update_plan', delegate: 0, args: { add: [
+        { capability: 'general', objective: 'Inspect.' }, { capability: 'general', objective: 'Report.' },
+      ] } };
+      assert.deepEqual(input.state.plan.map(item => item.objective), ['Inspect.', 'Report.']);
+      if (supervisorCalls === 2) return { name: 'delegate_capability', args: { item: input.state.plan[0].id, briefing: 'Use the new constraints.' } };
+      return { reply: 'Continued under the new instructions.' };
+    } }),
+  });
+  const config = { configurable: { thread_id: 'review-stop', registry,
+    onDelegationComplete: () => { delegationBoundaryCalls++; },
+    reviewCapabilities: { humanReview: true, sessionAuthorization: false },
+    globalReviewPolicy: { mode: 'require_authorization' },
+  } };
+  const reviewed = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Inspect and report.')]), config) as OrchestratorStateType & { __interrupt__?: Array<{ id?: string }> };
+  const pending = reviewed.__interrupt__?.[0];
+  assert.ok(pending);
+  await graph.endRun(config);
+  const closed = await graph.getState(config);
+  const stopped = closed.values as OrchestratorStateType;
+  assert.deepEqual(closed.next, []);
+  assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes], [1, 1, 0, 0]);
+  assert.equal(delegationBoundaryCalls, 0);
+  assert.deepEqual(readCapabilityExecutions(stopped.messages), []);
+  assert.equal(stopped.runSupervisorState.plan[0]?.status, 'pending');
+  const continued = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Continue with the new constraints.')]), config);
+  assert.notEqual(continued.runId, stopped.runId);
+  assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes], [2, 3, 0, 1]);
+  assert.equal(delegationBoundaryCalls, 1);
+  assert.deepEqual(continued.runSupervisorState.plan.map(item => ({ id: item.id, objective: item.objective, status: item.status })),
+    stopped.runSupervisorState.plan.map(item => ({ id: item.id, objective: item.objective, status: item.status })));
+});
 
 for (const { decision, resumeAtHead } of [false, true].flatMap((resumeAtHead) =>
-  (['approve', 'respond', 'reject', 'cancel'] as const).map((decision) => ({ decision, resumeAtHead })),
+  (['approve', 'respond', 'reject'] as const).map((decision) => ({ decision, resumeAtHead })),
 )) {
   test(`nested toolkit review checkpoints the policy model across ${decision} resume (${resumeAtHead ? 'explicit head' : 'thread head'}, #749)`, async () => {
     let policyCalls = 0;
@@ -4298,7 +4225,7 @@ for (const { decision, resumeAtHead } of [false, true].flatMap((resumeAtHead) =>
     const interruptId = invalid.__interrupt__?.[0]?.id;
     assert.ok(interruptId);
     const result = await graph.invoke(new Command({ resume: {
-      [interruptId]: decision === 'cancel' ? { action: 'cancel' } : { decisions: [{
+      [interruptId]: { decisions: [{
         reviewId: 'tool-review:reviewed_action:reviewed-action', selectedOptionId: decision,
         ...(decision === 'respond' ? { input: { message: 'Use the read-only alternative.' } } : {}),
       }] },
@@ -4307,10 +4234,9 @@ for (const { decision, resumeAtHead } of [false, true].flatMap((resumeAtHead) =>
     assert.deepEqual((await graph.getState(config)).next, []);
     assert.equal(policyCalls, 1, 'nested resume must restore the checkpointed model result');
     assert.equal(toolRuns, decision === 'approve' ? 1 : 0);
-    if (decision === 'reject' || decision === 'cancel') {
-      assert.equal(readCapabilityExecutions(result.messages).at(-1)?.result?.reviewDecision, decision);
-      assert.equal(supervisorCalls, 1, 'declining must retain the delegation without another planning call');
-      assert.equal(result.runSupervisorState.plan[0]?.status, 'pending');
-    }
+    assert.equal(supervisorCalls, 2);
+    assert.equal(result.runSupervisorState.plan[0]?.status, 'pending');
+    assert.equal(readCapabilityExecutions(result.messages).length, 1);
+    assert.equal(result.runRejectedActionKeys.length, decision === 'approve' ? 0 : 1);
   });
 }

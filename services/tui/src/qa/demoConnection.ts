@@ -232,12 +232,12 @@ export function createDemoConnectionFactory(
           });
         }
         if (options.review && message.type === 'interrupt.resume') {
-          const cancelled = (message.value as { action?: unknown }).action === 'cancel';
-          if (cancelled) {
+          const stopped = (message.value as { action?: unknown }).action === 'stop';
+          if (stopped) {
             dispatchRuntimeEvent({
               type: 'run.interrupted',
               requestId: 'smoke-run',
-              message: 'Review demo cancelled.',
+              message: 'Review demo stopped.',
             });
           } else {
             dispatchRuntimeEvent({
@@ -334,7 +334,7 @@ function createDemoSession(
             kind: 'human_review',
             interactions: [{
               interactionId: 'smoke-review',
-              schemaVersion: 2,
+              schemaVersion: 3,
               // A realistic multi-line command: the reviewed content must stay
               // readable even while the response input is focused.
               view: {
@@ -352,7 +352,6 @@ function createDemoSession(
                 id: 'approve',
                 label: 'Approve',
                 variant: 'primary',
-                batchSubmission: 'immediate',
               }, {
                 id: 'respond',
                 label: 'Respond',
@@ -361,12 +360,11 @@ function createDemoSession(
                   key: 'message',
                   multiline: true,
                 },
-                batchSubmission: 'immediate',
               }, {
                 id: 'reject',
                 label: 'Reject',
                 variant: 'danger',
-                batchSubmission: 'immediate',
+                rejectAll: true,
               }],
             }],
           },

@@ -34,6 +34,8 @@ export type CapabilityExecutionContext = {
     readonly policy?: GlobalReviewPolicy;
     /** Already filtered to the caller's current authorization generation. */
     readonly authorizations: readonly ToolAuthorizationRecord[];
+    readonly authorizationGeneration?: string;
+    readonly rejectedActionKeys?: readonly string[];
   };
   /**
    * Single source of thread identity and workdir (configurable.thread_id / context.workdir).
@@ -53,7 +55,7 @@ export type CapabilityExecutionOptions = {
 
 export type CapabilityExecutionResult = {
   readonly status: 'returned' | 'missing_deliverable';
-  readonly reviewDecision?: 'reject' | 'cancel';
+  readonly rejectedActionKeys: string[];
   readonly delivery: DelegationDelivery | null;
   readonly evidence?: WorkerEvidence;
   readonly deliverables: Deliverable[];

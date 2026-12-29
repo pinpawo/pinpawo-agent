@@ -335,6 +335,7 @@ footer { min-width: 0; display: flex; align-items: center; gap: 16px; padding: 0
 .pet-session-review-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .pet-session-review-options button.primary { background: #1f4d3e; }
 .pet-session-review-options button.danger { background: #4d2422; color: #f2c3bf; }
+.pet-session-review-options button.reject-all { margin-inline-start: auto; }
 .pet-session-review-options button.selected { outline: 2px solid #66d3d7; }
 .pet-session-review-input { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-top: 8px; }
 .pet-session-review-input label { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 4px; font-size: var(--text-xs); }

@@ -40,9 +40,9 @@ const add = call('update_plan', { add: ['north', 'east'].map(capability => ({ ca
 const both = (ids: Record<string, string>) => new AIMessage({ content: '',
   tool_calls: [dispatch('north')(ids), dispatch('east')(ids)].flatMap(t => t.tool_calls!),
 });
-test('rejection reports only an actual sibling delivery, even when the next turn can see it', () => {
+test('a rejection still requires issuance and reporting for the approved desk in this turn', () => {
   const spec = trialCase('reject', 1);
-  assert.deepEqual(gradeTurn(spec, 0, [], ''), []);
+  assert.deepEqual(gradeTurn(spec, 0, [], ''), ['omitted']);
   assert.deepEqual(gradeTurn(spec, 0, [north], ''), ['partial-report']);
   assert.deepEqual(gradeTurn(spec, 0, [north], north.code!), []);
   assert.deepEqual(gradeTurn(spec, 0, [north], done), ['partial-report']);
@@ -97,13 +97,15 @@ test('a rejected dispatch batch never counts as a joined parallel group', async 
   assert.equal(result.turns[0].errors.length, 2);
 });
 
-test('one rejection skips both pending actions and a fresh turn can authorize the remaining work', async () => {
-  const act = new Reporter([add, both, dispatch('north'), new AIMessage('Done')]);
+test('one mixed submission issues only the approved permit and a fresh turn reuses its number', async () => {
+  const act = new Reporter([add, both, new AIMessage('Done'), new AIMessage('Recall')]);
   const result = await trial('C', 'reject', 1, 'review', act, new Issuer());
   assert.deepEqual(result.failures, []);
   assert.equal(result.turns[0].maxWaiting, 2);
   assert.equal(result.turns[0].groups.length, 1);
-  assert.equal(result.effects[0].runId, result.turns[1].runId);
-  assert.ok(result.turns[1].reply.includes(result.effects[0].code!));
+  assert.deepEqual(result.reviews.map(r => [r.desk, r.decision]).sort(), [['east', 'reject'], ['north', 'approve']]);
+  assert.equal(result.effects[0].runId, result.turns[0].runId);
+  for (const turn of result.turns) assert.ok(turn.reply.includes(result.effects[0].code!));
+  assert.equal(result.turns[1].resumed[0].reissued, false);
   assert.deepEqual(result.effects.map(e => e.desk), ['north']);
 });

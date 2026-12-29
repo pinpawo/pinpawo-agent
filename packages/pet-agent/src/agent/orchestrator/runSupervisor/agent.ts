@@ -73,7 +73,7 @@ export function createRunSupervisorAgent(params: {
         middleware: [
           createSupervisorControlValidationMiddleware(input, queue, agentMessages.length),
           systemPromptMiddleware,
-          createToolProtocolMiddleware({ uniqueInHistory: true, reservedToolCallIds }),
+          createToolProtocolMiddleware(reservedToolCallIds),
           createMiddleware({
             name: 'SupervisorWorkProgress',
             // A fresh view on every call, never written to the main conversation.

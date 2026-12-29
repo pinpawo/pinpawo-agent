@@ -1,5 +1,6 @@
-import type { HumanReviewResponse } from '@pinpawo/agent-contracts';
+import { hasOnlyKeys, isJsonObject, parseHumanReviewBatchResponse } from '@pinpawo/agent-contracts';
 import {
+  isHumanReviewStopResume,
   ReviewResponseResolutionError,
   toInternalReviewResponse,
   validateHumanReviewSubmission,
@@ -7,36 +8,17 @@ import {
   type ReviewSpec,
 } from '@pinpawo/pet-agent';
 
-/**
- * The review kind's resume values. `decisions` answers the reviews; `cancel`
- * withdraws the proposed action and stops the run. Both arrive through
- * interrupt.resume and are validated here against the authoritative
- * checkpoint before any of them reaches LangGraph.
- */
-export type ReviewResumeValue =
-  | { decisions: HumanReviewResponse[] }
-  | { action: 'cancel' };
-
-export function readReviewResumeValue(value: unknown): ReviewResumeValue | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  if (record.action === 'cancel') {
-    return Object.keys(record).length === 1 ? { action: 'cancel' } : null;
-  }
-  if (!Array.isArray(record.decisions) || Object.keys(record).length !== 1) {
-    return null;
-  }
-  return { decisions: record.decisions as HumanReviewResponse[] };
-}
-
+/** Validate public fields before translating a decision into the Runtime shape. */
 export function validateHumanReviewResponses(
   reviews: readonly ReviewSpec[],
-  responses: HumanReviewResponse[],
+  responses: unknown,
 ): ReviewResponse[] {
-  return validateHumanReviewSubmission(reviews, { decisions: responses.map(toInternalReviewResponse) }).decisions;
+  const batch = parseHumanReviewBatchResponse({ responses });
+  if (!batch) throw new ReviewResponseResolutionError('invalid_response', 'Invalid human review responses.');
+  return validateHumanReviewSubmission(reviews, { decisions: batch.responses.map(toInternalReviewResponse) }).decisions;
 }
 
-type HumanReviewResumeValue = { decisions: ReviewResponse[] } | { action: 'cancel' };
+type HumanReviewResumeValue = { decisions: ReviewResponse[] } | { action: 'stop' };
 
 /** What the person decided, for logging. Not a message type. */
 export type HumanReviewResolutionSource =
@@ -47,8 +29,7 @@ export type HumanReviewResolutionSource =
       decisionCount: number;
     }
   | {
-      type: 'review_cancel';
-      interactionId: string;
+      type: 'review_stop';
       decisionCount: 0;
     };
 
@@ -58,38 +39,32 @@ export function resolveHumanReviewAnswer(
   value: unknown,
 ): { resume: HumanReviewResumeValue; source: HumanReviewResolutionSource }
   | { code: 'interrupt_response_invalid' | 'interrupt_stale' | 'interrupt_closed' } {
-  const requested = readReviewResumeValue(value);
-  if (!requested) return { code: 'interrupt_response_invalid' };
-
-  if ('decisions' in requested) {
-    let decisions: ReviewResponse[];
-    try {
-      decisions = validateHumanReviewResponses(reviews, requested.decisions);
-    } catch (error) {
-      console.warn('[human-review] response rejected:', error instanceof Error ? error.message : String(error));
-      const stale = error instanceof ReviewResponseResolutionError && error.code === 'stale_review';
-      return { code: stale ? 'interrupt_stale' : 'interrupt_response_invalid' };
-    }
-    const finalDecision = decisions.at(-1)!;
+  if (isHumanReviewStopResume(value)) {
+    if (!reviews.length) return { code: 'interrupt_closed' };
     return {
-      resume: { decisions },
-      source: {
-        type: 'review_decision',
-        interactionId: finalDecision.reviewId,
-        selectedOptionId: finalDecision.selectedOptionId,
-        decisionCount: decisions.length,
-      },
+      resume: { action: 'stop' },
+      source: { type: 'review_stop', decisionCount: 0 },
     };
   }
-
-  const firstReview = reviews[0];
-  if (!firstReview) return { code: 'interrupt_closed' };
+  if (!isJsonObject(value) || !hasOnlyKeys(value, ['decisions'])) {
+    return { code: 'interrupt_response_invalid' };
+  }
+  let decisions: ReviewResponse[];
+  try {
+    decisions = validateHumanReviewResponses(reviews, value.decisions);
+  } catch (error) {
+    console.warn('[human-review] response rejected:', error instanceof Error ? error.message : String(error));
+    const stale = error instanceof ReviewResponseResolutionError && error.code === 'stale_review';
+    return { code: stale ? 'interrupt_stale' : 'interrupt_response_invalid' };
+  }
+  const finalDecision = decisions.at(-1)!;
   return {
-    resume: requested,
+    resume: { decisions },
     source: {
-      type: 'review_cancel',
-      interactionId: firstReview.id,
-      decisionCount: 0,
+      type: 'review_decision',
+      interactionId: finalDecision.reviewId,
+      selectedOptionId: finalDecision.selectedOptionId,
+      decisionCount: decisions.length,
     },
   };
 }

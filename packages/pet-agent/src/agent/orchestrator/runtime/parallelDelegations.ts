@@ -2,12 +2,11 @@ import { AIMessage, RemoveMessage, ToolMessage, type BaseMessage } from '@langch
 import { Command, END, Send, type LangGraphRunnableConfig } from '@langchain/langgraph';
 import { getAgentMessageMetadata, setAgentMessageMetadata } from '../../messages';
 import { DELEGATE_CAPABILITY_TOOL_NAME, readCapabilityExecutionPairs } from '../executionMessages';
-import { buildDelegationStop } from '../interrupt/reviewStop';
 import { identity } from '../runSupervisor/controlContext';
 import { delegateCapabilitySchema } from '../runSupervisor/protocol';
 import { createSupervisorQueue } from '../runSupervisor/state';
 import { selectDelegation } from '../runSupervisor/tools/delegateCapabilityTool';
-import type { OrchestratorStateType, SessionToolAuthorizationState } from '../state';
+import type { OrchestratorStateType } from '../state';
 import { ORCHESTRATOR_MAX_ITERATIONS } from './constants';
 
 /** Each Send gets the same pre-dispatch history and only its own selection.
@@ -52,7 +51,8 @@ export function dispatchParallel(state: OrchestratorStateType) {
 export type CapabilityTask = OrchestratorStateType & { parallel?: true };
 
 export function parallelReturn(state: CapabilityTask, receipt: ToolMessage, config: LangGraphRunnableConfig,
-  grants?: SessionToolAuthorizationState, evidence: BaseMessage[] = []) {
+  review?: Pick<OrchestratorStateType, 'sessionToolAuthorizations'> & { runRejectedActionKeys?: string[] },
+  evidence: BaseMessage[] = []) {
   const taskId = config.executionInfo?.taskId;
   if (!taskId) throw new Error('Parallel delegation requires a LangGraph task ID.');
   const request = state.messages.at(-1)!;
@@ -60,13 +60,10 @@ export function parallelReturn(state: CapabilityTask, receipt: ToolMessage, conf
   const result = new ToolMessage({ ...receipt, id: identity('parallel-receipt', state.runId, taskId) });
   return new Command({ goto: 'joinParallel', update: {
     messages: [request, result, ...evidence],
-    ...(grants && { sessionToolAuthorizations: { ...grants, merge: true } }),
+    ...(review && { ...review, sessionToolAuthorizations: { ...review.sessionToolAuthorizations, merge: true } }),
   } });
 }
 
 export function joinParallel(state: OrchestratorStateType) {
-  if (state.runTerminalError) return new Command({ goto: END });
-  const stop = buildDelegationStop(state, state.messages);
-  return stop ? new Command({ goto: END, update: { messages: [stop] } })
-    : new Command({ goto: 'delegationBoundary' });
+  return new Command({ goto: state.runTerminalError ? END : 'delegationBoundary' });
 }

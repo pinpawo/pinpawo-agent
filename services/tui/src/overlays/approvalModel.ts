@@ -1,4 +1,5 @@
 import {
+  prepareRejectAll,
   readHumanReviewPendingInterrupt,
   type HumanReviewPendingInterruptProjection,
   type PendingInterruptProjection,
@@ -30,7 +31,8 @@ export type ApprovalState =
     };
 
 export type ApprovalAction =
-  | 'cancel'
+  | 'stop'
+  | 'reject-all'
   | 'submit'
   | 'previous-option'
   | 'next-option'
@@ -290,6 +292,7 @@ export function advanceApproval(
 
 export function beginApprovalSubmission(
   state: ApprovalState,
+  message?: string,
 ): ApprovalState {
   return state.phase === 'closed'
     ? state
@@ -297,7 +300,7 @@ export function beginApprovalSubmission(
         ...state,
         phase: 'resolution-sent',
         submissionFrame: 0,
-        message: undefined,
+        message,
       };
 }
 
@@ -345,7 +348,8 @@ export function resolveApprovalKey(
 ): ApprovalAction {
   if (state.phase === 'closed' || (key.ctrl && key.name === 'c')) return null;
   if (state.phase === 'resolution-sent') return null;
-  if (key.name === 'escape') return 'cancel';
+  if (key.name === 'escape') return 'stop';
+  if (key.ctrl && !key.shift && key.name === 'g' && prepareRejectAll(state.pendingInterrupt)) return 'reject-all';
   if (key.name === 'pageup') return 'page-up';
   if (key.name === 'pagedown') return 'page-down';
   if (
@@ -444,7 +448,7 @@ export function buildApprovalViewModel(
     : '';
   return {
     title: ` ${title} `,
-    bottomTitle: approvalHelp(width, overflowing),
+    bottomTitle: approvalHelp(width, overflowing, !!prepareRejectAll(state.pendingInterrupt), state.reviewIndex + 1 === reviewCount),
     heading: rows.headingRows && heading
       ? truncateTerminalLine(heading, innerWidth)
       : null,
@@ -567,18 +571,17 @@ function buildApprovalOptionLines(
     }));
 }
 
-function approvalHelp(width: number, pageable: boolean) {
-  if (width >= 64) {
-    return pageable
-      ? ' ↑↓ choose · Enter confirm · PgUp/PgDn scroll · Esc cancel '
-      : ' ↑↓ choose · Enter confirm · Esc cancel ';
-  }
-  if (width >= 36) {
-    return pageable
-      ? ' ↑↓ · Enter · Pg scroll · Esc '
-      : ' ↑↓ choose · Enter · Esc ';
-  }
-  return pageable ? ' ↑↓ · Enter · Pg · Esc ' : ' ↑↓ · Enter · Esc ';
+function approvalHelp(width: number, pageable: boolean, rejectAll: boolean, last: boolean) {
+  const enter = last ? 'Enter submit' : 'Enter next';
+  const actions = rejectAll ? 'Ctrl+G Reject All · Esc/Ctrl+C Stop run' : 'Esc/Ctrl+C Stop run';
+  const compact = rejectAll ? '^G Reject All · Esc/^C Stop run' : 'Esc/^C Stop run';
+  const hints = [
+    ` ↑↓ choose · ${enter}${pageable ? ' · PgUp/PgDn scroll' : ''} · ${actions} `,
+    ` ↑↓ · ${enter}${pageable ? ' · Pg' : ''} · ${actions} `,
+    ` ${actions} `,
+    ` ${compact} `,
+  ];
+  return hints.find(hint => hint.length <= width - 4) ?? truncateTerminalLine(' Esc/^C Stop run ', Math.max(1, width - 4));
 }
 
 function buildReviewContentLines(review: ReviewSpec, width: number) {

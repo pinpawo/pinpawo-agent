@@ -10,7 +10,6 @@ import { countTokensApproximately, createMiddleware } from 'langchain';
 import { z } from 'zod';
 import { createSubagent, SUBAGENT_BUDGET_HANDOFF_EVENT } from './createSubagent';
 import { readSubagentGuardStopReason } from './guardStop';
-import { toolProtocolMiddleware } from '../agent/orchestrator/modelInvocation';
 
 class RecordingModel extends BaseChatModel {
   calls: Array<{ tools: number; system: string; toolChoice?: unknown; messages: ReturnType<BaseMessage['toDict']>[] }> = [];
@@ -296,7 +295,7 @@ for (const format of ['standard', 'image_url'] as const) {
     const original = image.toDict();
     const model = new RecordingModel(() => new AIMessage('Image inspected.'));
     const result = await createSubagent({
-      model, tools: [], middleware: [toolProtocolMiddleware], promptSections: [],
+      model, tools: [], promptSections: [],
       contextWindowTokens: 128_000, generationReserveTokens: 4_000, messages: [image],
     });
 
@@ -326,7 +325,7 @@ test('a 1 MiB screenshot tool result reaches the next model call after provider-
     return message;
   });
   const result = await createSubagent({
-    model, tools: [takeScreenshot], middleware: [toolProtocolMiddleware], promptSections: [],
+    model, tools: [takeScreenshot], promptSections: [],
     contextWindowTokens: 128_000, generationReserveTokens: 4_000,
     messages: [new HumanMessage('Inspect the browser.')],
   });

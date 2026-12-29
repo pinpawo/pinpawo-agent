@@ -7,12 +7,11 @@ import type { AgentServerMessage } from '@pinpawo/agent-session';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Command } from '@langchain/langgraph';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { FakeToolCallingModel } from 'langchain';
 import { z } from 'zod';
-import { buildOrchestratorRunInput, buildReviewSpec, compileAgentRegistry, createOrchestratorGraph,
+import { buildOrchestratorRunInput, buildReviewCommand, buildReviewSpec, compileAgentRegistry, createOrchestratorGraph,
   defineInstructionDocument, readPendingInterrupt, type AgentModels } from '@pinpawo/pet-agent';
 import { queryAgentMessages } from '../../../packages/pet-agent/src/agent/messages';
 import { withScriptedDelegation } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
@@ -143,7 +142,7 @@ for (const outcome of ['interrupted', 'failed'] as const) {
   });
 }
 
-for (const decision of ['approve', 'approve twice', 'reject', 'cancel', 'disconnect after acceptance'] as const) {
+for (const decision of ['approve', 'approve twice', 'reject', 'stop', 'disconnect after acceptance'] as const) {
   test(`Channel review ${decision} releases queued messages and replyTo on the same binding`, async () => {
     const root = await mkdtemp(join(tmpdir(), 'channel-review-stop-'));
     const runtimeConfig = buildHostRuntimeConfig(join(root, 'one'));
@@ -212,8 +211,9 @@ for (const decision of ['approve', 'approve twice', 'reject', 'cancel', 'disconn
       async stream(setup: AgentChannelSetup, resume?: InterruptResume) {
         const input = resume ? undefined : buildOrchestratorRunInput(setup.input.messages);
         if (input) started.push(input.runId);
-        if (resume) resumed.push({ interruptId: resume.interruptId, runId: (await graph.getState(config(setup))).values.runId });
-        return graph.stream(resume ? new Command({ resume: { [resume.interruptId]: resume.value } })
+        const snapshot = resume && await graph.getState(config(setup));
+        if (snapshot) resumed.push({ interruptId: resume.interruptId, runId: snapshot.values.runId });
+        return graph.stream(snapshot ? buildReviewCommand(readPendingInterrupt(snapshot), resume)
           : input!, { ...config(setup), streamMode: ['updates', 'values', 'tools', 'custom', 'messages'], subgraphs: true });
       },
     };
@@ -416,17 +416,18 @@ for (const decision of ['approve', 'approve twice', 'reject', 'cancel', 'disconn
         }
       } else {
         await host.interaction.request({ type: 'interrupt.resume', requestId: 'decline', interruptId: pending.interruptId,
-          value: { action: 'cancel' },
+          value: { action: 'stop' },
         });
       }
-      const cancelled = decision === 'cancel';
-      await waitFor(async () => (await outputs(id)).length === (cancelled ? 3 : 4)
+      const stopped = decision === 'stop';
+      await waitFor(async () => (await outputs(id)).length === (stopped ? 3 : 4)
         && host.resident.dispatch.getQueueSnapshot().queuedDispatches === 0);
-      assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes], repeated ? [4, 4, 2, 1] : decision === 'approve' ? [4, 4, 1, 1] : [4, 3, 0, 0]);
+      assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes],
+        stopped ? [4, 3, 0, 0] : [4, 4, repeated ? 2 : decision === 'approve' ? 1 : 0, 1]);
       assert.equal((await channel.service.getSession(id, 'one'))?.sessionId, binding.sessionId);
       // The review answer reports through its own lifecycle before queued work runs.
       const answerEvents = events.filter(event => event.payload?.resumesInvocationId === parentId);
-      const answer = answerEvents.find(event => event.type === (cancelled ? 'dispatch.interrupted' : 'dispatch.message'))?.payload;
+      const answer = answerEvents.find(event => event.type === (stopped ? 'dispatch.interrupted' : 'dispatch.message'))?.payload;
       assert.ok(answer?.invocationId && answer.invocationId !== waiting!.invocationId);
       assert.equal(answer.resumesInvocationId, parentId);
       assert.notEqual(answer.invocationId, parentId);
@@ -440,7 +441,7 @@ for (const decision of ['approve', 'approve twice', 'reject', 'cancel', 'disconn
         ]);
       }
       const published = await outputs(id);
-      if (cancelled) {
+      if (stopped) {
         assert.deepEqual(resumed, []);
         assert.deepEqual(answerEvents.map(event => event.type), ['dispatch.running', 'dispatch.interrupted']);
       } else {

@@ -72,8 +72,7 @@ export async function bindChannelReview(
     const byId = new Map(options.map(option => [option.id, option]));
     const approve = byId.get('approve');
     const reject = byId.get('reject');
-    if (byId.size !== options.length || approve?.batchSubmission !== 'defer' || approve.input
-      || reject?.batchSubmission !== 'immediate' || reject.input
+    if (!approve || approve.input || approve.rejectAll || !reject?.rejectAll
       || options.some(option => !['approve', 'reject', 'approve-and-authorize-thread', 'respond'].includes(option.id))) return;
     check();
     return pending;

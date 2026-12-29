@@ -50,6 +50,12 @@ for (const deliver of [true, false]) {
     const published: BaseMessage[] = values.messages.filter(evidence);
     assert.equal(published.length, deliver ? 2 : 0);
     if (!deliver) return;
+    const issued = subagent.inputs.at(-1)!.filter(AIMessage.isInstance)
+      .flatMap(message => message.tool_calls ?? []).filter(call => call.name === 'issue_west');
+    assert.equal(issued.length, 3);
+    assert.equal(issued[0].id, 'reused');
+    assert.ok(issued[1].id);
+    assert.equal(new Set(issued.map(call => call.id)).size, 3);
     assert.ok(published.every(HumanMessage.isInstance));
     const note = published.find(m => JSON.parse(m.text).kind === 'progress')!;
     const delivery = published.find(m => JSON.parse(m.text).kind === 'delivery')!;
@@ -79,9 +85,10 @@ for (const deliver of [true, false]) {
       assert.deepEqual(m.text.match(/WH-[A-F0-9]{8}/g), [ledger[1].code]);
       const { message, results } = record;
       assert.equal(message.content, progress);
+      assert.equal(message.tool_calls[0].id, issued[1].id);
       assert.equal(results.length, 1);
       assert.equal(results[0].content.length > 2_000, i === 1);
-      assert.equal(results[0].tool_call_id, 'reused');
+      assert.equal(results[0].tool_call_id, issued[1].id);
     }
   });
 }

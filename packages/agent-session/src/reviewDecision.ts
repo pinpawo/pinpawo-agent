@@ -1,3 +1,4 @@
+import { hasValidReviewOptionIds } from '@pinpawo/agent-contracts';
 import type {
   HumanReviewPendingInterruptProjection,
   ReviewResponse,
@@ -15,12 +16,25 @@ export type PreparedReviewDecision =
       reason: 'stale' | 'input-required';
     };
 
-/**
- * Add one answer to a review batch, the way every interface does: the
- * server's options decide whether the batch is sent now (`immediate`, or the
- * last interaction) or collected (`defer`). Answers already collected must
- * still match the current interrupt, or the batch is stale.
- */
+/** Replace the whole draft with ordinary per-interaction answers, only when
+ * the runtime explicitly offers an unambiguous rejection for every item. */
+export function prepareRejectAll(
+  pending: HumanReviewPendingInterruptProjection,
+): ReviewResponse[] | null {
+  const { interactions } = pending.payload;
+  if (interactions.length < 2) return null;
+  const responses: ReviewResponse[] = [];
+  const seen = new Set<string>();
+  for (const { interactionId, options } of interactions) {
+    const [reject, other] = options.filter(option => option.rejectAll);
+    if (!reject || other || reject.input || !hasValidReviewOptionIds(options) || seen.has(interactionId)) return null;
+    seen.add(interactionId);
+    responses.push({ interactionId, selectedOptionId: reject.id });
+  }
+  return responses;
+}
+
+/** Collect the ordered answers locally until the entire form is ready. */
 export function prepareReviewDecision(params: {
   pendingInterrupt: HumanReviewPendingInterruptProjection;
   responses: readonly ReviewResponse[];
@@ -57,8 +71,7 @@ export function prepareReviewDecision(params: {
     ok: true,
     decision,
     responses,
-    shouldSend: option.batchSubmission === 'immediate'
-      || responses.length >= interactions.length,
+    shouldSend: responses.length === interactions.length,
   };
 }
 
@@ -73,7 +86,10 @@ export function reviewResponsesRemainValid(
     const option = review?.options.find((candidate) => (
       candidate.id === decision.selectedOptionId
     ));
-    return review?.interactionId === decision.interactionId
-      && option?.batchSubmission === 'defer';
+    if (review?.interactionId !== decision.interactionId || !option) return false;
+    if (!option.input) return decision.input === undefined;
+    if (!decision.input || Object.keys(decision.input).length !== 1) return false;
+    const text = decision.input[option.input.key];
+    return typeof text === 'string' && !!text.trim();
   });
 }

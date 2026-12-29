@@ -155,12 +155,22 @@ Worker 的系统提示省去当前委派 ID、历史交付目录及查找说明�
 
 [角色输入测试](../../../tests/agent-evals/src/agent-messages-context.test.ts)在脚本模型收到请求时对比各角色的消息 ID、类型、正文和顺序。[模型调用测试](../../../packages/pet-agent/src/agent/orchestrator/modelInvocation.test.ts)另行对照选择诊断、并行工具回执、附件和 Root 原件。[本地 HTTP 回放](../../../tests/agent-evals/src/supervisor-provider-replay.test.ts)检查发给模型服务的消息和工具定义。在空会话连续委派两次的用例中，Supervisor 前两次请求均未绑定查询工具，首份可见交付发布后的四次请求都绑定了该工具。
 
-以下是 [#1207](https://github.com/pinpawo/pinpawo-agent/issues/1207) 整合前复核的差异，后续再决定策略。
+以下是 [#1207](https://github.com/pinpawo/pinpawo-agent/issues/1207) 整合前复核的差异。路由显示已在 P2 第一步处理，其余三项保留现有模型策略。
 
-- **路由显示**。显式交接在路由对后追加隐藏的 `goal`。[实时事件](../../../services/host/src/events/rootStreamEventAdapter.ts)只取末尾连续可展示的消息，因此漏掉这一对。[重载](../../../services/host/src/conversation/transcriptProjection.ts)逐条筛选，可展示已完成的路由。裸 `continue({})` 没有此差异。
+- **路由显示**。显式交接在路由对后追加隐藏的 `goal`。原实时路径只取末尾连续可展示的消息，漏掉了这对记录，重载可见。裸 `continue({})` 没有此差异。
 - **旧委派回放**。同一旧轮执行了 A、B 两项，当前清单只继承 A 时，Supervisor 边界仍原生回放该轮保留下来的 A、B 两对。未继承时两份结果都呈现为只读数据。
 - **部分压缩**。[同一快照只留下 B 的执行对](../../../packages/pet-agent/src/agent/orchestrator/contextCompaction.test.ts)时，自动压缩传入新轮 ID，会移除旧轮清单控制对。手动压缩没有传入当前轮 ID，会保留旧控制对，下一轮仍可能把它和 B 一同当作示例。自动压缩在原轮内也会保护本轮控制对。
 - **查询交接**。发起查询的 Supervisor 在该次决策中能看到查询正文。委派后只回放带原工具调用 ID 的简短查询回执，原生委派交付和已发布的记录各自保留。[#1206](https://github.com/pinpawo/pinpawo-agent/issues/1206) 跟踪由此产生的漏报和重复查询风险。
+
+### P2 第一步 · Agent Session 投影
+
+[实时事件](../../../services/host/src/events/rootStreamEventAdapter.ts)先按本轮归属截取 Entry 写入，再与[重载](../../../services/host/src/conversation/transcriptProjection.ts)共用[会话消息投影](../../../services/host/src/conversation/sessionMessages.ts)。主线公开消息和非合成的 `entry_routing` 进入会话，内部 `goal` 不另作用户输入。清单、审批、Worker 进度和回复引用保留各自的通道。
+
+单次委派仍在交接时显示。并行委派原先同时发布临时批次和各分支，批次没有对应回执，结束时会多出中断记录。[主线公开消息判断](../../../packages/pet-agent/src/agent/messages/query.ts)排除拆分时会删除的临时批次。分支写回 Root 时才显示自己的调用和结果。若一项完成、另一项待审，会话保留已完成的调用和审批卡。恢复后不重发已完成分支。
+
+[Host](../../../services/host/src/agent/agentGraphService.ts) 通过 `graph.stream()` 和 `graph.getState()` 读取事实。两条路径都按写入顺序将回执匹配到同轮、同 lane、同调用 ID 的未结算调用。V5 仍以原消息 ID 和调用 ID 结算，恢复时允许请求 ID 变化。
+
+[离线对照](../../../tests/agent-evals/src/agent-session-projection.test.ts)经 V5 协议分别检查连续事件、重连后的事件和重新读取的快照。暂停时核对已完成的工单和审批数量，批准后核对两份交付引用及实际执行次数。快照允许省略临时进度，分支顺序也可不同。[CLI](../../../services/host/src/commands/exec.ts) 的 `mainToolCalls` 随公开调用计数，补发路由和去除临时批次都会改变这个指标。
 
 ### 主会话压缩与交付引用
 

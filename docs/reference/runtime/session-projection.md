@@ -25,27 +25,61 @@ does not connect the TUI to Studio. See
 The four terms below describe different things and must not be used interchangeably:
 
 - **Checkpoint** is the durable authority. LangGraph owns durable conversation messages and pending continuation state in checkpoints.
-- **Snapshot** is a materialized value of a defined scope at one checkpoint point. A snapshot does not imply recovery, reconciliation, startup, or any other use by itself.
+- **Snapshot** is the Host's view of the latest graph state plus current runtime facts.
 - **Timeline** is the ordered UI container used to present a session.
 - **Timeline state** is the current mutable instance of that container. Runtime and control events may update it between checkpoint points.
 
-The current host snapshot endpoint selects a session/thread and materializes its latest checkpoint point together with current local runtime facts. Its checkpoint coordinate is implicit in that endpoint today. Historical point lookup may expose an explicit checkpoint coordinate later, but that is not part of this contract.
+The [Host graph service](../../../services/host/src/agent/agentGraphService.ts) uses
+`graph.stream()` for live updates and `graph.getState()` for the selected thread's
+latest state. The latter can include a completed branch's writes while a sibling
+is paused. Session readers use this state without inspecting saver records.
 
 ## Lifecycle
 
 ```text
-checkpoint Cn
-    -> snapshot(Cn)
-    -> timeline state
-    -> run.started opens the run for every connected observer
-    -> live runtime/control events mutate timeline state
-    -> message.completed commits checkpoint Cn+1
-    -> snapshot(Cn+1) replaces timeline state
+graph.getState() -> Host snapshot -> timeline
+graph.stream()   -> Host events   -> incremental timeline updates
+graph.getState() -> Host snapshot -> refreshed timeline
 ```
 
-Using the latest snapshot to replace timeline state after `message.completed` is intentional. Operation and subagent entries that exist only in the live timeline state may disappear at that point because they are not part of the checkpoint snapshot. They are session-scoped presentation state, not durable history. Reconstructing execution detail from checkpoint history is a separate future capability.
+After a review pause or completion, a fresh snapshot preserves the public calls,
+their outcomes, the current plan, pending review and any published reply with
+its references. Live Worker progress and operations can disappear on refresh.
 
-Tool calls the main agent itself makes (today, each Supervisor `delegate_capability` handoff and Entry's routing call) are conversation, not execution detail. Root commits them to the main transcript, so they are message entries in the same shape the model wrote them: an assistant message carries `toolCalls` (`id`, `name`, `args`, `status`). `message.tool_calls` adds that message without ending the run, and `tool_call.settled` records whether the call's `ToolMessage` came back `completed` or `failed`, also for a call opened before a review resumed the run. A run that ends otherwise leaves its open calls `interrupted`. Because they come from the checkpoint, snapshots rebuild these messages and their outcomes. How a call reads on screen (a delegation by its briefing, for example) is the client's choice. Tools that a Capability's subagent runs remain operations, and the Root tool node's own lifecycle events are not projected as operations.
+The [live adapter](../../../services/host/src/events/rootStreamEventAdapter.ts) and
+[checkpoint reader](../../../services/host/src/conversation/transcriptProjection.ts) use
+[one projection](../../../services/host/src/conversation/sessionMessages.ts) for Root messages.
+It includes public main messages and non-synthetic `entry_routing` records. Entry may
+return its full state, so the adapter first limits the write to the current run.
+An internal `goal` after the routing receipt adds no timeline entry. The routing
+call retains its arguments. Supervisor controls, private Worker history and the
+`evidence` lane stay out of the transcript. The plan and reply references have
+their own projections.
+
+An assistant message carries `toolCalls` with `id`, `name`, `args` and `status`.
+`message.tool_calls` publishes the message once. Both paths match each receipt
+to an open call with the same run, lane and call ID in write order. A reused
+call ID cannot overwrite an earlier settlement. The V5 `tool_call.settled`
+event targets the original message ID and call ID, even when the review resumes
+under a different request ID. An open call at run termination becomes
+`interrupted` unless the run is awaiting review.
+
+- A single delegation enters the conversation at handoff and can remain open during review.
+- For parallel work, [Root](../../../packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts)
+  removes the temporary batch when it dispatches the branches. Each branch publishes
+  its own request and receipt together when it writes them to Root. During review,
+  the completed siblings remain visible alongside the pending review. Worker progress
+  and tool operations continue to stream independently.
+- Parallel returns can arrive in a different order from the checkpoint. The
+  [projection tests](../../../tests/agent-evals/src/agent-session-projection.test.ts)
+  compare call identities and outcomes before applying a fresh snapshot. The
+  snapshot supplies the saved order.
+
+V5 can carry multiple calls and review interactions. It has no durable link
+from each parallel branch to the original batch or its review interaction.
+While a branch is awaiting review its request may exist only in a graph task.
+Clients cannot reconstruct a list of in-flight delegations from the plan,
+the order of approvals or the run's current activity.
 
 Startup, reconnect, resume, completion, and review-state refresh are reasons a client may apply a snapshot. They are not different kinds of snapshot and do not change what a snapshot means.
 
@@ -80,12 +114,8 @@ thread selector. `run.interrupted` closes a run that has no message, review, or
 error terminal boundary. Both are transient projection events; checkpoint state
 remains the durable authority.
 
-Local snapshot readers emit only the current versioned `AgentSessionSnapshot`.
-The parser accepts the former V3 `waiting_review/reviewAction` and V4
-`activeRun.state === 'pending_interrupt'` shapes as inbound compatibility
-boundaries and normalizes them to V5. Snapshot versions 1
-and 2, the previous `runs[] + activeRunId`, and message-only restore shapes
-remain unsupported.
+The [snapshot parser](../../../packages/agent-session/src/parser.ts) accepts only
+the current `AgentSessionSnapshot` version (V5).
 
 ## Shared package and transport boundary
 
@@ -195,7 +225,7 @@ Background reads and manual refreshes never create sessions.
 - `/snapshot` returns the current versioned snapshot for the active session.
 - `/sessions/resume` switches the active thread and returns its current versioned snapshot.
 - There is no `/history` restore endpoint or message-only fallback.
-- The server reads one LangGraph checkpoint point and derives both checkpoint messages and pending review state from it before building the snapshot.
+- The server derives messages, the current plan and pending review from the same `graph.getState()` result before building the snapshot.
 - The snapshot contains current runtime facts, including the serving Host's `hostVersion`; the client validates them at this boundary and does not compose them from a second `/runtime` request.
 
 ## Shared reduction

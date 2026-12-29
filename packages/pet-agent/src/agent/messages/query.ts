@@ -1,5 +1,6 @@
-import type { BaseMessage } from '@langchain/core/messages';
+import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import {
+  DELEGATE_CAPABILITY_TOOL_NAME,
   ENTRY_ROUTING_LANE,
   EVIDENCE_LANE,
   GOAL_LANE,
@@ -7,6 +8,7 @@ import {
   delegationMessageScopesEqual,
   getAgentMessageDelegationScope,
   getAgentMessageLane,
+  getAgentMessageMetadata,
   getAgentMessageRunId,
   isCapabilityMessageLane,
   isSyntheticAgentMessage,
@@ -226,11 +228,13 @@ export function isMainConversationMessage(message: BaseMessage): boolean {
   return getAgentMessageLane(message) === null;
 }
 
-/**
- * A main-conversation message people see: private lanes and synthetic
- * bookkeeping are excluded. Every projection of the conversation, live or
- * from a checkpoint, uses this one rule.
- */
+/** A main-lane record that belongs in the public conversation. */
 export function isPublicConversationMessage(message: BaseMessage): boolean {
-  return isMainConversationMessage(message) && !isSyntheticAgentMessage(message);
+  if (!isMainConversationMessage(message) || isSyntheticAgentMessage(message)) return false;
+  // Root removes the Supervisor batch on fan-out. Only the individual native
+  // requests returned by the branches own receipts and stable message IDs.
+  const batch = AIMessage.isInstance(message) && getAgentMessageMetadata(message).source === 'supervisor'
+    && message.tool_calls && message.tool_calls.length > 1
+    && message.tool_calls.every(call => call.name === DELEGATE_CAPABILITY_TOOL_NAME);
+  return !batch;
 }

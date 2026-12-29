@@ -11,6 +11,17 @@ const scope = {
   delegationId: 'delegation-1',
 };
 
+test('the temporary Supervisor batch stays in main without becoming a public call', () => {
+  const request = (...names: string[]) => setAgentMessageMetadata(new AIMessage({
+    content: '', tool_calls: names.map((name, i) => ({ name, id: String(i), args: {} })),
+  }), { runId: 'current', source: 'supervisor' });
+  const batch = request('delegate_capability', 'delegate_capability');
+  assert.deepEqual(queryAgentMessages([batch]).main().select().messages, [batch]);
+  assert.equal(isPublicConversationMessage(batch), false);
+  assert.equal(isPublicConversationMessage(request('delegate_capability')), true);
+  assert.equal(isPublicConversationMessage(request('read', 'lookup')), true);
+});
+
 test('goals are opt-in and latest follows message order across a run without a new goal', () => {
   const first = createEntryGoal('z', 'First');
   const last = createEntryGoal('a', 'Revised');

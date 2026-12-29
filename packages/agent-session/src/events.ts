@@ -84,8 +84,8 @@ export type AgentMessageCompletedEvent = {
 };
 
 /**
- * The main agent committed a message that calls tools. Unlike
- * `message.completed` it does not end the run: the calls are about to execute.
+ * A committed message carries tool calls without ending the run. A parallel
+ * branch can publish its call and settlement together when it returns.
  */
 export type AgentToolCallMessageEvent = {
   type: 'message.tool_calls';

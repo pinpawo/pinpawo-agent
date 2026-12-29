@@ -32,7 +32,7 @@ export function createSupervisorCapabilityDetailsTool(params: {
   capabilityNames: readonly string[];
 }) {
   return tool(async ({ names }, runtime: ToolRuntime<{ disclosedCapabilityNames: string[] }>) => {
-    const disclosedNames = runtime.state.disclosedCapabilityNames ?? [];
+    const disclosedNames = params.documents.includeDisclosed(runtime.state.disclosedCapabilityNames ?? [], runtime.signal);
     const requested = [...new Set(names)];
     const alreadyDisclosed = requested.filter((name) => disclosedNames.includes(name));
     const unknownNames = requested.filter((name) => !params.capabilityNames.includes(name));
@@ -40,7 +40,7 @@ export function createSupervisorCapabilityDetailsTool(params: {
       && !disclosedNames.includes(name));
     let documents;
     try {
-      documents = params.documents.readDetails(pending, disclosedNames, runtime.signal);
+      documents = params.documents.readCapabilities(pending, runtime.signal);
     } catch (error) {
       if (!(error instanceof SupervisorDocumentError) || error.code !== 'supervisor_discovery_limit_reached') throw error;
       // A resource limit on a valid request, not a failed run: nothing is

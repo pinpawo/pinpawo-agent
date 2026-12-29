@@ -155,13 +155,20 @@ for (const resumeAt of ['model', 'tools']) {
       call('capability_details', { names: ['general'] }, 'initial'),
       call('update_plan', { add: [task] }, 'add'),
       messages => call('delegate_capability', planWorkForFixture(messages, task), 'dispatch'),
-      call('capability_details', { names: ['editor'] }, 'local'),
+      new AIMessage({ content: '', tool_calls: ['local-a', 'local-b'].map(id => ({
+        name: 'capability_details', args: { names: ['editor'] }, id,
+      })) }),
       resumeAt === 'tools' ? parallel : () => { stop.abort(); throw stop.signal.reason; },
     ]);
     await assert.rejects(open(first).invoke(input(), { ...config, signal: stop.signal }), () => stop.signal.aborted);
     const resumed = new Script([...(resumeAt === 'model' ? [parallel] : []), new AIMessage('Done.')]);
     const result = await open(resumed).invoke(null, config);
     const receipts = resumed.inputs.at(-1)!.filter(ToolMessage.isInstance);
+    // Same-step calls see the same graph state. Only one should have returned the body.
+    const local = receipts.filter(m => m.tool_call_id.startsWith('local-')).map(m => JSON.parse(m.text));
+    assert.equal(local.length, 2);
+    assert.deepEqual(local.flatMap(m => m.documents.map((d: { capabilityName: string }) => d.capabilityName)), ['editor']);
+    assert.deepEqual(local.flatMap(m => m.alreadyDisclosed), ['editor']);
     const reads = receipts.filter(m => m.tool_call_id === 'writer' || m.tool_call_id === 'reader');
     assert.equal(reads.length, 2);
     const accepted = reads.find(m => m.status !== 'error');

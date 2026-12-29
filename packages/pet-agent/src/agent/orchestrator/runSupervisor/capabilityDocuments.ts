@@ -42,12 +42,12 @@ export function createSupervisorDocumentReader(catalog: CapabilityCatalog, maxBy
 
   return {
     readCapabilities,
-    readDetails(pending: readonly string[], disclosed: readonly string[], signal?: AbortSignal) {
+    includeDisclosed(disclosed: readonly string[], signal?: AbortSignal) {
       // A resumed decision may already contain details beyond the initial context.
       // Parallel calls share this reader even before their disclosures merge.
       const missing = disclosed.filter(name => !chargedNames.has(name));
       if (missing.length) readCapabilities(missing, signal);
-      return readCapabilities(pending, signal);
+      return [...chargedNames];
     },
   };
 }

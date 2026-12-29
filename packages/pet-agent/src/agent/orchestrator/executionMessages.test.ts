@@ -14,7 +14,7 @@ import {
 const execution = { workItemId: 'item', delegationId: 'delegation', capability: 'general',
   task: 'Prepare a report.', briefing: 'Prepare the requested report.' };
 const metadata = { runId: 'run', delegationId: execution.delegationId };
-const result = { status: 'returned' as const, delivery: { id: 'delivery', task: execution.task, text: 'Report prepared.',
+const result = { status: 'returned' as const, delivery: { task: execution.task, text: 'Report prepared.',
   scope: { lane: 'capability:general' as const, ...metadata } } };
 const legacyWorkArgs = {
   item: { id: execution.workItemId, capability: execution.capability, objective: execution.task },
@@ -31,7 +31,9 @@ function invocation(args: Record<string, unknown> = { item: execution.workItemId
 
 test('delegation records round-trip the current result and native call identity', () => {
   const message = createCapabilityExecutionMessage({ callId: 'call', execution, result, metadata });
-  assert.deepEqual(JSON.parse(message.content as string), result);
+  assert.ok(message.id);
+  assert.notEqual(message.id, message.tool_call_id);
+  assert.deepEqual(JSON.parse(message.text), { ...result, message_id: message.id });
   assert.deepEqual(message.artifact, { kind: 'executed', execution, result });
   assert.deepEqual(readCapabilityExecutionRecord(message), message.artifact);
   const request = invocation({ item: execution.workItemId, briefing: execution.briefing });
@@ -39,11 +41,22 @@ test('delegation records round-trip the current result and native call identity'
   assert.deepEqual(readCapabilityExecutions([request, otherCall]), []);
   const [settled] = readCapabilityExecutions([request, message]);
   assert.equal(settled.call.id, 'call');
+  assert.equal(settled.messageId, message.id);
   assert.deepEqual(settled.call.args, { item: execution.workItemId, briefing: execution.briefing });
   assert.ok(AIMessage.isInstance(request));
   assert.deepEqual(request.tool_calls?.[0]?.args, { item: execution.workItemId, briefing: execution.briefing });
   assert.deepEqual(settled.execution, execution);
   assert.equal(settled.result.delivery?.text, 'Report prepared.');
+});
+
+test('rebuilding a delegation receipt preserves its address and readers use the actual message ID', () => {
+  const params = { callId: 'call', execution, result, metadata };
+  const message = createCapabilityExecutionMessage(params);
+  assert.equal(createCapabilityExecutionMessage(params).id, message.id);
+  message.content = JSON.stringify({ ...result, message_id: 'untrusted' });
+  assert.equal(readCapabilityExecutions([invocation(), message])[0].messageId, message.id);
+  message.id = undefined;
+  assert.throws(() => readCapabilityExecutions([invocation(), message]), /missing execution message ID/);
 });
 
 test('a delivery with unknown scope identifiers is not a valid execution record', () => {
@@ -62,6 +75,7 @@ test('the same provider call ID in two runs never crosses execution receipts', (
     result: { ...result, delivery: { ...result.delivery, text: 'New result',
       scope: { lane: 'capability:general', ...nextMetadata } } }, metadata: nextMetadata });
   const messages = [invocation(), first, invocation(undefined, { ...nextMetadata, source: 'supervisor' }), next];
+  assert.notEqual(first.id, next.id);
   assert.deepEqual(readCapabilityExecutions(messages).map(({ result }) => result.delivery?.text),
     ['Report prepared.', 'New result']);
 });
@@ -129,6 +143,7 @@ test('rejected work settles its item without becoming execution evidence', () =>
 
 test('execution records reject malformed fields and unknown result properties', () => {
   for (const invalid of [{ ...result, status: 'unknown' },
+    { ...result, delivery: { ...result.delivery, id: 'obsolete' } },
     { ...result, delivery: { ...result.delivery, text: ' ' } },
     { ...result, unexpected: true }]) {
     const message = new ToolMessage({ name: 'delegate_capability', tool_call_id: 'call', status: 'success',
@@ -141,6 +156,8 @@ test('an error receipt for missing delivery still pairs with the execution', () 
   const missing = { status: 'missing_deliverable' as const, delivery: null };
   const message = createCapabilityExecutionMessage({ callId: 'call', execution, result: missing, metadata });
   assert.equal(message.status, 'error');
+  assert.ok(message.id);
+  assert.deepEqual(JSON.parse(message.text), { ...missing, message_id: message.id });
   const [settled] = readCapabilityExecutions([invocation(), message]);
   assert.deepEqual(settled.result, missing);
 });

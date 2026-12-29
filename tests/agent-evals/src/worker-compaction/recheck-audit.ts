@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { modelReceipt } from '../delegation-receipt';
 import { productionPrompts, prompts } from './recheck-prompts';
 import { recheckFixture, type RecheckCase } from './recheck-fixture';
 import type { DeliveryCase } from './delivery-fixture';
 import type { Arm } from './budget';
 
 type Message = {
-  type: string; name?: string; content: string; delegationId?: string; status?: string;
+  type: string; id?: string; name?: string; content: string; delegationId?: string; status?: string;
   tool_calls?: { name: string; args: object }[]; invalid_tool_calls?: unknown[];
 };
 export type Event = {
@@ -35,8 +36,9 @@ export function auditInput(events: Event[], arm: Arm, lastSeal: string, scenario
   const messages = history.map(m => {
     let content = m.content;
     if (m.name === 'delegate_capability' && m.type === 'tool') {
-      const { status, delivery } = JSON.parse(content);
-      content = JSON.stringify([status, delivery.task, delivery.text]);
+      const receipt = modelReceipt(m);
+      assert.ok(receipt?.delivery);
+      content = JSON.stringify([receipt.status, receipt.delivery.task, receipt.delivery.text]);
     }
     return [m.type, m.name, m.status, content, m.tool_calls?.map(c => [c.name, c.args])];
   });
@@ -64,8 +66,9 @@ export async function failedResponse(events: Event[], scenario: RecheckCase | De
     if (!output) continue;
     for (const m of output.messages ?? []) {
       if (m.name === 'delegate_capability' && m.delegationId) {
-        const { status, delivery } = JSON.parse(m.content);
-        executions.push({ id: m.delegationId, status, delivery: delivery?.text });
+        const receipt = modelReceipt(m);
+        assert.ok(receipt);
+        executions.push({ id: m.delegationId, status: receipt.status, delivery: receipt.delivery?.text });
       }
     }
     const start = starts.get(event.id);

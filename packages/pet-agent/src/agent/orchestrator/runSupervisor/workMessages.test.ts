@@ -43,7 +43,7 @@ function resultFor(input: Fixture, dispatch: AIMessage) {
   const metadata = getAgentMessageMetadata(dispatch);
   return createCapabilityExecutionMessage({ callId: call.id!, execution, metadata,
     result: { status: 'returned', delivery: {
-      id: 'delivery', task: execution.task, text: 'Verified execution evidence.', scope: {
+      task: execution.task, text: 'Verified execution evidence.', scope: {
         runId: metadata.runId as string, delegationId: execution.delegationId, lane: `capability:${execution.capability}`,
       },
     } } });

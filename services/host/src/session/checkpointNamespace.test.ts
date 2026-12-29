@@ -75,9 +75,9 @@ async function verifyNamespace(t: TestContext, host: 'Chat' | 'TUI') {
   await writeMessages(currentSaver, current.threadId, [
     new HumanMessage('Current request.'),
     setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{ id: 'v7-call', name: 'delegate_capability', args }] }), { ...metadata, source: 'supervisor' }),
-    createCapabilityExecutionMessage({ callId: 'v7-call', metadata,
+    createCapabilityExecutionMessage({ callId: 'v7-call', messageId: 'v7-receipt', metadata,
       execution: { workItemId: item.id, delegationId: 'v7-delegation', task: item.objective, capability: item.capability, briefing: args.briefing },
-      result: { status: 'returned', delivery: { id: 'v7-delivery', task: item.objective, text: 'Current delivery.',
+      result: { status: 'returned', delivery: { task: item.objective, text: 'Current delivery.',
         scope: { ...metadata, delegationId: 'v7-delegation', lane: 'capability:general' } } } }),
     setAgentMessageMetadata(new AIMessage('Current reply.'), metadata),
   ]);
@@ -94,7 +94,7 @@ async function verifyNamespace(t: TestContext, host: 'Chat' | 'TUI') {
     'Current request.', '', 'Current reply.',
   ]);
   assert.deepEqual(messages[1].toolCalls, [{ id: 'v7-call', name: 'delegate_capability', args, status: 'completed' }]);
-  assert.deepEqual(messages[2].resultReferences?.map(ref => ref.id), ['v7-delivery']);
+  assert.deepEqual(messages[2].resultReferences?.map(ref => ref.id), ['v7-receipt']);
   assert.deepEqual(await fs.readFile(priorRegistryPath), priorRegistry);
   assert.deepEqual(await priorSaver.getTuple({ configurable: { thread_id: priorSession.threadId } }), priorTuple);
 }

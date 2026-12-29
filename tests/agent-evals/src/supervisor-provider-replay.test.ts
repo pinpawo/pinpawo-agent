@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer } from 'node:http';
-import { HumanMessage } from '@langchain/core/messages';
+import { HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { buildModel } from '../../../services/host/src/agent/agentModels';
 import { supervisorPlanViewSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
@@ -12,6 +12,7 @@ import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/o
 import { materializeDelegation } from '../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing';
 import { queryAgentMessages } from '../../../packages/pet-agent/src/agent/messages';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { projectedReceiptText } from './delegation-receipt';
 
 type ProviderCall = { id: string; type: 'function'; function: { name: string; arguments: string } };
 type ProviderMessage = {
@@ -54,7 +55,14 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     },
     reply(receiptB),
     (request: ProviderRequest) => toolTurn('complete-b', 'update_plan', { complete: [assigned(request, 1)] }),
+    (request: ProviderRequest) => {
+      const receipt = request.messages.find(message => message.tool_call_id === 'delegate-b');
+      const { message_id } = JSON.parse(String(receipt?.content));
+      assert.ok(message_id);
+      return toolTurn('read-b', 'query_agent_messages', { message_id, detail: 'full' });
+    },
     reply(receiptB),
+    reply('Both receipts confirmed.'),
   ];
   const requests: ProviderRequest[] = [];
   const modelName = 'deepseek-v4-pro';
@@ -86,9 +94,11 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   })) });
   const graph = createOrchestratorGraph({ models: { act: model, answer: model, subagent: model }, checkpoint: new MemorySaver() });
   const requestText = 'Find the receipt and publish it.';
-  const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(requestText)]), {
+  const run = (text: string) => graph.invoke(buildOrchestratorRunInput([new HumanMessage(text)]), {
     configurable: { thread_id: 'supervisor-provider-replay', registry }, signal: AbortSignal.timeout(15_000),
   });
+  const result = await run(requestText);
+  await run('What was confirmed?');
   const supervisorRequests = requests.filter(request => request.tools?.some(tool => tool.function.name === 'delegate_capability'));
   for (const request of supervisorRequests) {
     assert.equal(request.messages.filter(m => m.role === 'user' && m.content === requestText).length, 1);
@@ -111,11 +121,11 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     }
   }
   assert.equal(requests.length, turns.length);
-  assert.equal(supervisorRequests.length, 6);
+  assert.equal(supervisorRequests.length, 7);
   // The first native delivery enables lookup even without a Worker note.
   const lookupBindings = supervisorRequests.map(request =>
     request.tools!.some(tool => tool.function.name === 'query_agent_messages'));
-  assert.deepEqual(lookupBindings, [false, false, true, true, true, true]);
+  assert.deepEqual(lookupBindings, [false, false, true, true, true, true, true]);
   const replayedDelegations = (messages: ProviderMessage[]) => messages.flatMap(message => message.tool_calls ?? [])
     .filter(call => call.function.name === 'delegate_capability').map(call => call.id);
   const beforeB = supervisorRequests[3].messages;
@@ -127,18 +137,13 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   const aIndex = indexOf('delegate-a');
   const completeIndex = indexOf('complete-a');
   assert.ok(aIndex >= 0 && completeIndex > aIndex);
-  assert.equal(beforeB[aIndex + 1].tool_call_id, 'delegate-a');
-  assert.ok(JSON.stringify(beforeB[aIndex + 1].content).includes(receiptA));
   assert.equal(beforeB[completeIndex + 1].tool_call_id, 'complete-a');
   const afterA = supervisorPlanViewSchema.parse(JSON.parse(String(beforeB[completeIndex + 1].content)));
   assert.deepEqual(afterA.items, [{ ...initialPlan.items[0], status: 'completed' }, initialPlan.items[1]]);
 
   const afterB = supervisorRequests[4].messages;
   assert.deepEqual(replayedDelegations(afterB), ['delegate-a', 'delegate-b']);
-  const bIndex = afterB.findIndex(message => message.tool_calls?.some(call => call.id === 'delegate-b'));
-  assert.ok(bIndex >= 0);
-  assert.equal(afterB[bIndex + 1].tool_call_id, 'delegate-b');
-  assert.ok(JSON.stringify(afterB[bIndex + 1].content).includes(receiptB));
+  assert.deepEqual(replayedDelegations(requests[6].messages), ['delegate-a']);
 
   for (const [request, task, briefing] of [[requests[3], a.objective, briefA], [requests[6], b.objective, briefB]] as const) {
     const handoff = materializeDelegation({ task, briefing });
@@ -162,7 +167,32 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     assert.equal(record.execution.briefing, briefing);
     assert.equal(record.metadata.runId, result.runId);
     assert.equal(record.execution.workItemId, id);
+    const receipt = result.messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === record.call.id);
+    assert.ok(receipt?.id);
+    assert.equal(record.messageId, receipt.id);
+    assert.ok(record.result.delivery && !('id' in record.result.delivery));
+    for (const { messages } of requests) {
+      const call = messages.findIndex(m => m.tool_calls?.some(c => c.id === record.call.id));
+      if (call < 0) continue;
+      const paired = messages[call + 1];
+      assert.equal(paired.role, 'tool');
+      assert.equal(paired.tool_call_id, record.call.id);
+      assert.deepEqual(JSON.parse(String(paired.content)), { ...record.result, message_id: receipt.id });
+    }
   }
+  // The next Entry receives the same payloads as read-only history, without native calls.
+  const nextEntry = requests.at(-1)!.messages;
+  assert.deepEqual(replayedDelegations(nextEntry), []);
+  const projected = nextEntry.flatMap(m => {
+    const text = m.role === 'assistant' && typeof m.content === 'string' ? projectedReceiptText(m.content) : undefined;
+    return text === undefined ? [] : [JSON.parse(text)];
+  });
+  assert.deepEqual(projected, executions.map(r => ({ ...r.result, message_id: r.messageId })));
+  const lookup = supervisorRequests.at(-1)!.messages.find(message => message.tool_call_id === 'read-b');
+  const { records } = JSON.parse(String(lookup?.content));
+  assert.equal(records.length, 1);
+  assert.equal(records[0].message_id, executions[1].messageId);
+  assert.deepEqual(records[0].delivery, executions[1].result.delivery);
   assert.deepEqual(result.runSupervisorState.plan, initialPlan.items.map(item => ({ ...item, status: 'completed' })));
   assert.equal(result.messages.at(-1)?.text, receiptB);
 });

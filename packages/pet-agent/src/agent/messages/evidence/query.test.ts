@@ -20,7 +20,7 @@ function lookup(messages: BaseMessage[], work: Parameters<typeof createEvidenceR
 function example(n: number, steps: string[] = [], text = 'Delivered') {
   const scope = { runId: 'run-' + n, delegationId: 'batch-' + n, lane: 'capability:verify' as const };
   const input = { briefing: '', workItemId: 'work-1', task: 'Check', capability: 'verify', delegationId: scope.delegationId };
-  const delivery = { id: 'delivery-' + n, scope, task: input.task, text };
+  const delivery = { scope, task: input.task, text };
   // The provider can reuse the same call ID in a later tool round.
   const rows = [...steps.flatMap(step => [
     new AIMessage({ content: step, tool_calls: [{ name: 'inspect', args: {}, id: 'same' }] }),
@@ -33,15 +33,15 @@ function example(n: number, steps: string[] = [], text = 'Delivered') {
   const request = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [
     { id: callId, name: 'delegate_capability', args: { item: input.workItemId } },
   ] }), metadata);
-  const receipt = createCapabilityExecutionMessage({ callId, metadata, execution: input,
+  const receipt = createCapabilityExecutionMessage({ callId, metadata, execution: input, messageId: 'receipt-' + n,
     result: { status: result.status, delivery, deliverables: result.deliverables } });
   const notes = evidenceMessages(input, threadId, result);
-  return { messages: [request, receipt, ...notes], input, rows, result, notes };
+  return { messages: [request, receipt, ...notes], input, rows, result, notes, receipt };
 }
 
 test('notes are independently addressable without severing their receipts or publishing them on main', () => {
   let removed = false;
-  const { messages, result, notes: published } = example(1, ['inspect', 'change', 'verify']);
+  const { messages, result, receipt, notes: published } = example(1, ['inspect', 'change', 'verify']);
   assert.equal(published.length, 3);
   assert.equal(new Set(published.map(m => m.id)).size, 3);
   assert.deepEqual(queryAgentMessages(messages).main().select().messages, messages.slice(0, 2));
@@ -61,7 +61,10 @@ test('notes are independently addressable without severing their receipts or pub
   assert.ok(delivery.kind === 'delivery');
   assert.deepEqual(delivery.delivery, result.delivery);
   assert.deepEqual(delivery.deliverables, result.deliverables);
-  assert.equal(delivery.message_id, result.delivery.id);
+  assert.equal(delivery.message_id, receipt.id);
+  const { message_id } = JSON.parse(receipt.text);
+  assert.deepEqual(history.query({ message_id }).records, [delivery]);
+  assert.equal(history.query({ message_id: receipt.tool_call_id }).total, 0);
 
   removed = true;
   assert.equal(history.query({ message_id: id }).total, 0);
@@ -76,7 +79,7 @@ test('a delivery with no notes can be discovered, paged and read in full after i
   const head = history.query({ capability: 'verify' });
   assert.equal(head.total, 9);
   assert.equal(head.records.length, 8);
-  assert.equal(head.records[0].message_id, 'delivery-8');
+  assert.equal(head.records[0].message_id, 'receipt-8');
   assert.equal(head.next_offset, 8);
   const tail = history.query({ capability: 'verify', offset: head.next_offset });
   assert.equal(tail.next_offset, undefined);
@@ -103,10 +106,10 @@ test('a batch of deliveries shares a text budget and resumes at the first unread
   const history = lookup(messages);
   const first = history.query({ detail: 'full' });
   assert.equal(first.total, 3);
-  assert.deepEqual(first.records.map(r => r.message_id), ['delivery-3', 'delivery-2']);
+  assert.deepEqual(first.records.map(r => r.message_id), ['receipt-3', 'receipt-2']);
   assert.equal(first.next_offset, 2);
   const next = history.query({ detail: 'full', offset: first.next_offset });
-  assert.deepEqual(next.records.map(r => r.message_id), ['delivery-1']);
+  assert.deepEqual(next.records.map(r => r.message_id), ['receipt-1']);
   assert.equal(next.next_offset, undefined);
   for (const record of [...first.records, ...next.records]) {
     assert.ok(record.kind === 'delivery');
@@ -124,7 +127,7 @@ test('a batch of deliveries shares a text budget and resumes at the first unread
 test('text pages reconstruct one delivery exactly and never advance the record cursor', () => {
   const text = ('a'.repeat(4095) + '🪐').repeat(4) + '最后一行';
   const chars = Array.from(text);
-  const { messages, result } = example(1, [], text);
+  const { messages, result, receipt } = example(1, [], text);
   messages.unshift(...example(0).messages);
   const history = lookup(messages);
   const compact = history.query({ limit: 1 });
@@ -140,7 +143,7 @@ test('text pages reconstruct one delivery exactly and never advance the record c
   for (let offset = 0; offset < chars.length; offset += 4096) {
     const [record] = offset === 0 ? first.records : history.query({ message_id, text_offset: offset }).records;
     assert.ok(record.kind === 'delivery' && 'text_offset' in record);
-    assert.equal(record.message_id, result.delivery.id);
+    assert.equal(record.message_id, receipt.id);
     assert.deepEqual(record.deliverables, result.deliverables);
     assert.equal(record.text_offset, offset);
     assert.equal(record.text_length, chars.length);
@@ -182,7 +185,7 @@ test('text_offset selects one main delivery only and normal full reads stay unpa
 });
 
 test('text_offset accepts only non-negative safe integer positions for a single delivery', () => {
-  const target = { message_id: 'delivery-0', text_offset: 0 };
+  const target = { message_id: 'receipt-0', text_offset: 0 };
   assert.ok(historyQuerySchema.safeParse(target).success);
   for (const invalid of [{ text_offset: 0 }, { ...target, kind: 'progress' }, { ...target, message_id: ' ' },
     ...[-1, 0.5, Number.MAX_SAFE_INTEGER + 1, '1'].map(text_offset => ({ ...target, text_offset }))]) {
@@ -194,9 +197,9 @@ test('text_search finds the first literal match after a Unicode offset and resum
   const term = '🔎 Fee [A.+]';
   const text = '🌍'.repeat(10_000) + term + 'one' + '🛟'.repeat(8000) + term + 'two';
   const chars = Array.from(text);
-  const { messages, result } = example(1, [], text);
+  const { messages, receipt } = example(1, [], text);
   const history = lookup(messages);
-  const target = { message_id: result.delivery.id, text_search: term };
+  const target = { message_id: receipt.id, text_search: term };
   const first = history.query(target);
   assert.equal(first.total, 1);
   assert.equal(first.records.length, 1);
@@ -223,7 +226,7 @@ test('text_search matches only the requested main delivery', () => {
   const [foreign] = example(2, ['Other']).notes;
   setAgentMessageMetadata(foreign, { threadId: 'other' });
   const history = lookup([...messages, foreign], visibleWork);
-  const target = { message_id: 'delivery-1', text_search: 'Fact' };
+  const target = { message_id: 'receipt-1', text_search: 'Fact' };
   assert.equal(history.query(target).total, 1);
   const miss = history.query({ ...target, message_id: 'unknown' });
   assert.deepEqual(miss.records, []);
@@ -235,8 +238,8 @@ test('text_search matches only the requested main delivery', () => {
   }
 });
 
-test('text_search requires a short nonblank literal and one delivery ID', () => {
-  const input = { message_id: 'delivery-1', text_search: ' [x] ' };
+test('text_search requires a short nonblank literal and one receipt message ID', () => {
+  const input = { message_id: 'receipt-1', text_search: ' [x] ' };
   assert.deepEqual(historyQuerySchema.parse(input), input);
   for (const query of [{ text_search: 'x' }, { ...input, kind: 'progress' },
     ...['', '  ', 'x'.repeat(257), 1].map(text_search => ({ ...input, text_search }))]) {
@@ -245,7 +248,7 @@ test('text_search requires a short nonblank literal and one delivery ID', () => 
 });
 
 test('only progress is published and notes cannot cross a thread or be reassigned to another item', () => {
-  const { messages, input, result, notes } = example(0, ['first', 'second']);
+  const { messages, input, result, notes, receipt } = example(0, ['first', 'second']);
   assert.equal(notes.length, 2);
   assert.deepEqual(notes.map(m => JSON.parse(m.text).kind), ['progress', 'progress']);
   assert.deepEqual(evidenceMessages(input, threadId, { ...result, delivery: null, status: 'missing_deliverable' }), []);
@@ -253,7 +256,7 @@ test('only progress is published and notes cannot cross a thread or be reassigne
   const reader = (id: string) => createEvidenceReader({ ...selection, messages, executions, threadId: id, visibleWork })!;
   assert.deepEqual(reader('other').query({}).records.map(r => r.kind), ['delivery']);
   setAgentMessageMetadata(notes[0], { workItemId: 'different' });
-  assert.deepEqual(reader(threadId).query({}).records.map(r => r.message_id), [notes[1].id, result.delivery.id]);
+  assert.deepEqual(reader(threadId).query({}).records.map(r => r.message_id), [notes[1].id, receipt.id]);
 });
 
 test('publication and lookup reject mismatched scopes without reading unrelated pages', () => {
@@ -262,7 +265,7 @@ test('publication and lookup reject mismatched scopes without reading unrelated 
   notes[0].content = JSON.stringify({ ...JSON.parse(notes[0].text), scope: { ...result.delivery.scope, runId: 'other' } });
   messages.push(...example(1).messages);
   const history = lookup(messages, visibleWork);
-  assert.equal(history.query({ limit: 1 }).records[0].message_id, 'delivery-1');
+  assert.equal(history.query({ limit: 1 }).records[0].message_id, 'receipt-1');
   assert.throws(() => history.query({ message_id: notes[0].id }), /Mismatched Worker progress/);
   assert.deepEqual(history.query({ delegation_id: 'other' }).records, []);
 });

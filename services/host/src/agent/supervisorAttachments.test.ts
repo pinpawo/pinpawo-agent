@@ -315,9 +315,10 @@ test('repeated manual compaction preserves the main delivery and live result ref
   assert.ok(completion);
   const before = await service.readThreadState(setup);
   const target = before.currentPlan?.items.find(item => item.status === 'pending');
+  const receipt = before.messages.find(message => ToolMessage.isInstance(message) && message.tool_call_id === 'read');
   const delivery = readCapabilityExecutions(before.messages)[0]?.result.delivery;
-  assert.ok(target && delivery);
-  assert.deepEqual(completion.resultReferences, [{ id: delivery.id, title: delivery.task, text: delivery.text }]);
+  assert.ok(target && delivery && receipt?.id);
+  assert.deepEqual(completion.resultReferences, [{ id: receipt.id, title: delivery.task, text: delivery.text }]);
   // This Worker returned text without a progress batch. There is no Evidence copy to fall back to.
   assert.equal(before.messages.some(message => getAgentMessageMetadata(message).lane === 'evidence'), false);
   const purpose = 'Report totals for verification';
@@ -350,7 +351,7 @@ test('repeated manual compaction preserves the main delivery and live result ref
     const summary = state.messages.find(isContextCompactionMessage);
     assert.ok(summary);
     assert.deepEqual(getAgentMessageMetadata(summary).deliveryReferences,
-      [{ message_id: delivery.id, work_item_id: target.id, purpose }]);
+      [{ message_id: receipt.id, work_item_id: target.id, purpose }]);
   };
   await compact(12);
   setup.input.allowedCapabilityNames = [];
@@ -509,6 +510,8 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
     ['inspect-report', pendingItem.id], ['verify-report', pendingItem.id],
   ]);
   assert.notEqual(executions[0].metadata.runId, executions[1].metadata.runId);
+  assert.equal(executions[0].messageId, firstExecution.messageId);
+  assert.notEqual(executions[0].messageId, executions[1].messageId);
   const turns = [[first.events, publicDelivery], [second.events, 'Verified the report.']] as const;
   const workerNamespaces = turns.map(([events, expected]) => {
     const texts = events.filter(event => event.type === 'subagent.message.completed');

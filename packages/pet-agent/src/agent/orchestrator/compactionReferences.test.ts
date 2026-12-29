@@ -32,13 +32,13 @@ function history(n = 1, text = 'North issued.') {
   const task = 'Issue north ' + n;
   const execution = { capability: 'north', workItemId: 'north-' + n, task, delegationId: scope.delegationId, briefing: '' };
   const callId = 'call-' + n;
-  const result = { status: 'returned' as const, delivery: { id: 'delivery-' + n, scope, task, text },
+  const result = { status: 'returned' as const, delivery: { scope, task, text },
     deliverables: [{ uri, title: 'Shipment' }] };
   const metadata = { runId: scope.runId, source: 'supervisor' };
   const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [
     { id: callId, name: 'delegate_capability', args: { item: execution.workItemId } },
   ] }), metadata);
-  const receipt = createCapabilityExecutionMessage({ callId, execution, result, metadata });
+  const receipt = createCapabilityExecutionMessage({ callId, execution, result, metadata, messageId: 'receipt-' + n });
   const published = evidenceMessages(execution, threadId, {
     ...result, evidence: [{
       message: { type: 'ai', content: 'Private progress', tool_calls: [{ id: 'check', name: 'read', args: {} }] },
@@ -82,9 +82,11 @@ test('retired sources can support a different pending item, then be reselected i
     assert.ok(!first.inputs[0].includes(hidden));
   }
   assert.deepEqual(first.refs, [
-    { message_id: 'delivery-1', purpose: north.purpose, work_item_id: east.id },
-    { message_id: 'delivery-1', purpose: file.purpose, uri },
+    { message_id: 'receipt-1', purpose: north.purpose, work_item_id: east.id },
+    { message_id: 'receipt-1', purpose: file.purpose, uri },
   ]);
+  assert.equal(first.refs[0].message_id, original[1].id);
+  assert.equal(readCapabilityExecutions(first.kept)[0].messageId, original[1].id);
   assert.ok(!first.summary.text.includes(uri));
   assert.deepEqual(readDelegationDeliveries(first.kept), readDelegationDeliveries(original));
   const second = await compact(first.kept, [output(file)]);
@@ -116,7 +118,7 @@ test('main references survive catalog changes and disappear when the original re
   assert.ok(!project([summary]).includes(uri));
   const next = await compact(kept, [output(north)], { configurable: { registry, thread_id: 'new-thread' } });
   assert.ok(next.inputs[0].includes(north.purpose));
-  assert.equal(next.refs[0].message_id, 'delivery-1');
+  assert.equal(next.refs[0].message_id, 'receipt-1');
 });
 
 test('restored summary references stay out of serialized model, Toolkit and SDK messages', async () => {
@@ -156,7 +158,7 @@ test('delivery previews stay bounded while the model can keep all useful referen
   assert.ok(input.includes('😀') && input.includes('𐐀'));
   assert.ok(input.length < text.length * 10);
   assert.deepEqual(result.refs, links.map(({ purpose }, i) => ({
-    message_id: 'delivery-' + (i + 1), work_item_id: east.id, purpose,
+    message_id: 'receipt-' + (i + 1), work_item_id: east.id, purpose,
   })));
   assert.ok(JSON.stringify(result.refs).length > 4096);
   assert.ok(project(result.kept).includes(longPurpose));
@@ -178,7 +180,7 @@ test('an invalid or empty summary gets one repair request and cannot overwrite h
   for (const invalid of ['{"summary":', ' ']) {
     const repaired = await compact(original, [invalid, output(north)]);
     assert.equal(repaired.inputs.length, 2);
-    assert.equal(repaired.refs[0].message_id, 'delivery-1');
+    assert.equal(repaired.refs[0].message_id, 'receipt-1');
   }
   await assert.rejects(compact(original, ['{}', '{"summary":']), /invalid summary/);
   assert.equal(JSON.stringify(original), copy);

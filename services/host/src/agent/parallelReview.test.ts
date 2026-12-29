@@ -255,7 +255,8 @@ test('after FileSaver restart a Worker can return its earlier draft when the nex
   assert.equal(reviews.length, 1);
   assert.equal(reads, 1);
   const paused = await new HostGraphService().readThreadState(setup());
-  assert.deepEqual(readCapabilityExecutions(paused.messages).map(r => r.result.delivery?.text), [north]);
+  const settled = readCapabilityExecutions(paused.messages);
+  assert.deepEqual(settled.map(r => r.result.delivery?.text), [north]);
   const resumed = await turn({ kind: 'resume', requestId: 'reject', resume: { interruptId, value: {
     decisions: [{ reviewId: reviews[0].id, selectedOptionId: 'reject' }],
   } } });
@@ -266,10 +267,14 @@ test('after FileSaver restart a Worker can return its earlier draft when the nex
   await assertNoScheduledWork(setup());
   const expected = [north, 'Draft ' + draft + ', issuance declined.'];
   assert.deepEqual(readCapabilityExecutions(final.messages).map(r => r.result.delivery?.text), expected);
+  const receipts = final.messages.filter(m => ToolMessage.isInstance(m) && m.name === 'delegate_capability');
+  assert.equal(receipts[0].id, settled[0].messageId);
+  assert.notEqual(receipts[0].id, receipts[1].id);
   assert.equal(resumed.reply, expected.join('\n'));
   const completed = events.filter(event => event.type === 'message.completed');
   assert.equal(completed.length, 1);
   assert.deepEqual(completed[0].resultReferences?.map(ref => ref.text), expected);
+  assert.deepEqual(completed[0].resultReferences?.map(ref => ref.id), receipts.map(m => m.id));
   assert.ok(!JSON.stringify(completed).includes(internal));
   const replayed = readTuiCheckpointMessages(final.messages).at(-1);
   assert.equal(replayed?.text, resumed.reply);

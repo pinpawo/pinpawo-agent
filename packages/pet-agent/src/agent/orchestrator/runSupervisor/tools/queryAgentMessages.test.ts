@@ -23,7 +23,7 @@ function history(current: BaseMessage[], text = 'Done.') {
     { name: 'delegate_capability', id: 'dispatch', args: { item: item.id } },
   ] }), { runId, source: 'supervisor' });
   const execution = { workItemId: item.id, delegationId, capability: item.capability, task: item.objective, briefing: '' };
-  const delivery = { id: 'delivery', task: 'Review', text, scope };
+  const delivery = { task: 'Review', text, scope };
   const receipt = createCapabilityExecutionMessage({
     callId: 'dispatch', metadata: { runId }, execution,
     result: { status: 'returned', delivery },
@@ -209,6 +209,11 @@ test('a missing delivery supersedes prior evidence for period classification, a 
     const messages = [...input.messages, request, receipt];
     const { queryAgentMessages } = createHistoryTools({ ...input, runId, messages }, queue);
     assert.ok(queryAgentMessages);
+    if (receipt === missing) {
+      const { message_id } = JSON.parse(receipt.text);
+      assert.ok(message_id);
+      assert.equal(JSON.parse(await queryAgentMessages.invoke({ message_id })).total, 0);
+    }
     const { records } = JSON.parse(await queryAgentMessages.invoke({ work_item_id: item.id }));
     return records.map((r: { period: string }) => r.period);
   }

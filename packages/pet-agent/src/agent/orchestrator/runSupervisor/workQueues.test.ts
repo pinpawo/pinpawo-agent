@@ -187,7 +187,8 @@ for (const decision of ['approve', 'reject'] as const) test(`Once: delegates the
   assert.equal(settled?.kind, 'executed');
   const settledRecord = { kind: 'executed', execution: result.execution, result: result.result };
   assert.deepEqual(settled, settledRecord);
-  assert.deepEqual(JSON.parse(settledReceipt.text), result.result);
+  assert.equal(settledReceipt.id, result.messageId);
+  assert.deepEqual(JSON.parse(settledReceipt.text), { ...result.result, message_id: result.messageId });
   const evidence = output.messages.filter(m => getAgentMessageLane(m) === EVIDENCE_LANE).map(m => {
     assert.ok(HumanMessage.isInstance(m));
     return JSON.parse(m.text);

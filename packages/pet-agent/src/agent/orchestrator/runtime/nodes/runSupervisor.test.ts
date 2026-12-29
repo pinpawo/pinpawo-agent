@@ -55,7 +55,7 @@ async function delivered() {
   const initial = state();
   const planned = apply(initial, await node({ name: 'update_plan', args: { add: tasks }, delegate: 0 })(initial, options));
   const call = readCapabilityCall(planned);
-  const delivery = { id: 'delivery', task: call.task, text: 'Draft saved; publication has not run.', scope: {
+  const delivery = { task: call.task, text: 'Draft saved; publication has not run.', scope: {
     lane: 'capability:general' as const, runId: planned.runId, delegationId: call.delegationId,
   } };
   return { ...planned, messages: [...planned.messages, capabilityResultMessage(planned, call, { status: 'returned', delivery })] };

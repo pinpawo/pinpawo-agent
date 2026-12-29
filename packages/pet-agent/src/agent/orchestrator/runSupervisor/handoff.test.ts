@@ -110,7 +110,8 @@ function assertFirstExecutionEvidence(messages: readonly BaseMessage[], history:
   assert.deepEqual(calls.filter(call => call.id === execution.call.id), [execution.call]);
   const receipts = messages.filter(message => ToolMessage.isInstance(message) && message.tool_call_id === execution.call.id);
   assert.equal(receipts.length, 1);
-  assert.deepEqual(JSON.parse(receipts[0].text), execution.result);
+  assert.equal(receipts[0].id, execution.messageId);
+  assert.deepEqual(JSON.parse(receipts[0].text), { ...execution.result, message_id: execution.messageId });
   const text = execution.result.delivery?.text;
   assert.ok(text);
   assert.equal(messages.filter(message => message.text.includes(text)).length, 1);
@@ -364,7 +365,7 @@ test('a fresh Once for the same objective sees the prior delivery without reopen
   assert.equal(retired.length, 1);
   assert.equal(retired[0].kind, 'delivery');
   assert.equal(retired[0].work_item_id, previous.execution.workItemId);
-  assert.equal(retired[0].message_id, previous.result.delivery?.id);
+  assert.equal(retired[0].message_id, previous.messageId);
   assert.equal(retired[0].delivery.text, delivery);
   assert.equal(retired[0].period, 'previous');
   assertInspectionHistory(next.supervisor.modelTurns[1], inspection, false);
@@ -683,7 +684,7 @@ test('replanning replaces obsolete work and preserves only the retained item’s
   assert.equal(result.tool_call_id, 'verify-resumed');
   assert.equal(result.text, verification);
   const hidden = [retry.execution.delegationId, independent.objective,
-    ...readDelegationDeliveries(revised.messages).flatMap(d => [d.scope.delegationId, d.id])];
+    ...readCapabilityExecutions(revised.messages).flatMap(({ execution, messageId }) => [execution.delegationId, messageId])];
   for (const turn of resumedWorker.modelTurns) {
     assert.deepEqual(turn.filter(isDelegationBriefingMessage).map(m => m.id), [briefing.id]);
     const system = turn.filter(SystemMessage.isInstance).map(m => m.text).join('\n');

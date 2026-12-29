@@ -259,7 +259,7 @@ test('runAgentSessionTurn falls back to checkpoint reply and its structured refe
   const finalMessages = [
     new HumanMessage('hello'),
     ...withDeliveryCalls([createDeliveryResult({ sourceLane: 'capability:general', delegationId: 'd1',
-      runId: 'r1', deliveryId: 'delivery', task: 'Inspect', result: 'Evidence', createdAt: '2026-09-27T00:00:00Z' })]),
+      runId: 'r1', id: 'receipt', task: 'Inspect', result: 'Evidence', createdAt: '2026-09-27T00:00:00Z' })]),
     new AIMessage({ id: 'persisted-reply', content: 'checkpoint answer', additional_kwargs: { pinpawo: { runId: 'r1' },
       deliverables: [{ uri: 'artifact://workspace/session/report.txt', title: 'Report' }] } }),
   ];
@@ -307,7 +307,7 @@ test('runAgentSessionTurn falls back to checkpoint reply and its structured refe
   assert.equal(completed?.text, 'checkpoint answer');
   assert.equal(completed?.messageId, finalMessages.at(-1)?.id);
   assert.equal(completed?.requestId, 'req-1');
-  assert.deepEqual(completed?.resultReferences, [{ id: 'delivery', title: 'Inspect', text: 'Evidence' }]);
+  assert.deepEqual(completed?.resultReferences, [{ id: 'receipt', title: 'Inspect', text: 'Evidence' }]);
   assert.deepEqual(completed?.deliverables, [{ uri: 'artifact://workspace/session/report.txt', title: 'Report' }]);
 });
 
@@ -1338,7 +1338,7 @@ test('live reply references survive FileSaver deserialization in the production 
     }) });
     const buildGraph = (saver: FileSaver) => new StateGraph(State).addNode('reply', () => ({ messages: [
       ...withDeliveryCalls([createDeliveryResult({ sourceLane: 'capability:general', delegationId: 'delegation',
-        runId: 'reference-run', deliveryId: 'delivery', task: 'Inspect', result: 'Evidence', createdAt: '2026-10-03T00:00:00Z' })]),
+        runId: 'reference-run', id: 'receipt', task: 'Inspect', result: 'Evidence', createdAt: '2026-10-03T00:00:00Z' })]),
       reply,
     ] })).addEdge(START, 'reply').addEdge('reply', END).compile({ checkpointer: saver });
     const graph = buildGraph(new FileSaver(checkpointPath));
@@ -1364,7 +1364,7 @@ test('live reply references survive FileSaver deserialization in the production 
     assert.deepEqual(result, { status: 'completed', reply: 'Inspection complete.' });
     const completed = events.find(event => event.type === 'message.completed');
     assert.deepEqual(completed?.type === 'message.completed' ? completed.resultReferences : undefined,
-      [{ id: 'delivery', title: 'Inspect', text: 'Evidence' }]);
+      [{ id: 'receipt', title: 'Inspect', text: 'Evidence' }]);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

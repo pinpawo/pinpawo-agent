@@ -6,11 +6,13 @@ import { createCapabilityExecutionMessage, createDeliveryResult, createRejectedC
 
 test('delivery fixtures use the supplied work identity or default to their delegation identity', () => {
   const data = { sourceLane: 'capability:general' as const, delegationId: 'delegation', runId: 'run',
-    deliveryId: 'delivery', task: 'Inspect.', result: 'Done.', createdAt: '2026-06-01T00:00:00Z' };
+    id: 'receipt', task: 'Inspect.', result: 'Done.', createdAt: '2026-06-01T00:00:00Z' };
   for (const [message, id] of [[createDeliveryResult(data), 'delegation'],
     [createDeliveryResult({ ...data, workItemId: 'explicit' }), 'explicit']] as const) {
     const [pair] = readCapabilityExecutionPairs(withDeliveryCalls([message]));
     assert.ok(pair.record.kind === 'executed');
+    assert.equal(pair.resultMessage.id, data.id);
+    assert.equal(JSON.parse(pair.resultMessage.text).message_id, data.id);
     assert.equal(pair.record.execution.workItemId, id);
     assert.deepEqual(pair.call.args, { item: id, briefing: pair.record.execution.briefing });
     assert.equal(pair.metadata.source, 'supervisor');

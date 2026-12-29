@@ -8,10 +8,11 @@ import { originalTaskContext, plainOptions } from './plain-arms';
 import { briefCase, handoffMessage, rollingCase } from './brief';
 import { scopeMarker, timingCase, timingPrefix } from './timing';
 import { decisionIndex } from './continuity';
+import { comparisonText } from '../delegation-receipt';
 
 type Result = Awaited<ReturnType<typeof probeCarry>>;
 type Message = {
-  type: string; source?: string; content: string; name?: string;
+  type: string; id?: string; source?: string; content: string; name?: string;
   tool_calls?: { name: string; id: string; args: { cursor?: string } }[]; tool_call_id?: string;
 };
 type Event = {
@@ -117,7 +118,7 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     // writing instruction. The second delegation's goal/task are checked below.
     const writer = brief.selfSummary ? summaries[0] : handoffs[0];
     match('writer-' + i + '-' + scenario, writer.messages.slice(0, -1).map(m =>
-      [m.type, m.source, m.content, m.tool_calls?.map(c => [c.name, c.args])]));
+      [m.type, m.source, comparisonText(m), m.tool_calls?.map(c => [c.name, c.args])]));
   }
   if (!brief.selfSummary && (conclusions || paired || withBrief)) {
     // Verify the actual template at every cut, including the cross-delegation
@@ -129,7 +130,7 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     match('inputs-' + i + '-' + scenario, [
       withBrief ? r.digest : input(summaries[0]).slice(prefix.length, -suffix.length),
       normalized(first).map(m => [m.type, m.source, m.name,
-        m.source === 'worker_summary' || m.source === 'summarization' ? null : m.content]),
+        m.source === 'worker_summary' || m.source === 'summarization' ? null : comparisonText(m)]),
     ]);
   }
   const summaryTexts = summaries.map((e, n) => withBrief && brief.fault === n + 1
@@ -158,7 +159,7 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     // Preserve the position and role of generated text, ignoring its value.
     match('timing-' + i + '-' + scenario, [...prepared, first].map(e =>
       e.messages.slice(1, e === first ? undefined : -1).filter(m => !labelled(m)).map(m =>
-        [m.type, m.source, m.name, m.source === 'worker_summary' || m.source === 'summarization' ? null : m.content,
+        [m.type, m.source, m.name, m.source === 'worker_summary' || m.source === 'summarization' ? null : comparisonText(m),
           m.tool_calls?.map(c => [c.name, c.args])])));
   }
   if (brief.selfSummary) {
@@ -203,7 +204,7 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     assert.equal(rendered.type, arm === 'A' ? 'human' : 'ai', key);
     assert.equal(rendered.content === originalNote.content, arm !== 'C', key);
     const view = (w: Event) => w.messages.map((m, n) => {
-      if (n !== index) return [m.type, m.source, m.name, m.content, m.tool_calls ?? []];
+      if (n !== index) return [m.type, m.source, m.name, comparisonText(m), m.tool_calls ?? []];
       return [m.source, m.name, m.content.slice(m.content.indexOf('\n') + 1), m.tool_calls ?? []];
     });
     assert.deepEqual(view(first), view(initial), key);
@@ -216,7 +217,7 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
       match('prior-' + i + '-' + prompt, [prepared.map(input), summaryTexts.slice(0, 2)]);
     } else match('source-' + pair, saved.reusedFrom ?? key);
     match('frozen-' + pair, [prepared.map(input), summaryTexts.slice(0, prepared.length),
-      normalized(first).map(m => [m.type, m.source, m.name, m.content])]);
+      normalized(first).map(m => [m.type, m.source, m.name, comparisonText(m)])]);
   }
   if (paired || withBrief) {
     assert.ok(summaries.every(s => !input(s).includes(originalTaskContext)), key);
@@ -364,7 +365,7 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     assert.equal(handoffs.filter(h => h.seq < first.seq).length, brief.arm === 'A' ? 0 : prepared.length - 1, key);
     if (brief.arm === 'A') assert.equal(handoffs.length, 0);
     else match('handoff-' + pair, handoffs[0].messages.map(m =>
-      [m.type, m.source, m.content, m.tool_calls?.map(c => [c.name, c.args])]));
+      [m.type, m.source, comparisonText(m), m.tool_calls?.map(c => [c.name, c.args])]));
     for (const [n, s] of summaries.entries()) {
       // Refresh runs without a live Worker. Only B feeds a note to the summarizer.
       if (n === 1 || brief.arm === 'A') continue;

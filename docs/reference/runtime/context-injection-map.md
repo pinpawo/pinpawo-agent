@@ -148,7 +148,8 @@ when visible history exists. The [reader](../../../packages/pet-agent/src/agent/
 groups records by delegation and identifies the original work item.
 
 - **Delivery** comes from the [paired main receipt](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts).
-  Its `delivery.id` serves as the query's `message_id`. The original task, text
+  Root exposes the receipt's `ToolMessage.id` as `message_id` in both the
+  model-visible receipt and the query result. The original task, text
   and deliverable references remain available after the item leaves the queue
   or the capability leaves the catalog. A delivery can have no notes.
 - **Progress** comes from the private Root `evidence` lane. When the Worker
@@ -285,7 +286,7 @@ in summary metadata without fixed limits on count, total size or purpose length.
 Each summary replaces the prior selection. The shared model, Toolkit and SDK views omit reference metadata,
 including after checkpoint reload. Supervisor receives a
 [separate read-only block](../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent.ts)
-after the runtime checks delivery IDs and file URIs against the main receipts.
+after the runtime checks message IDs and file URIs against the main receipts.
 A related item can differ from the source item.
 A link neither republishes a file nor changes checklist status. A summary can
 still omit details, and retained evidence continues to occupy checkpoint space.

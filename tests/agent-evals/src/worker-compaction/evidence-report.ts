@@ -8,6 +8,7 @@ import { fixture, gradeDelivery } from './fixture';
 import type { probeCarry } from './carry-replay';
 import { evidenceArms, evidenceCases, tailPages, type EvidenceArm, type EvidenceCase } from './evidence-prompts';
 import { taskGoals, type TaskArm } from './task-view';
+import { comparisonText } from '../delegation-receipt';
 
 type Result = Awaited<ReturnType<typeof probeCarry>>;
 type Message = {
@@ -88,7 +89,7 @@ function inspect(i: number, arm: Arm, scenario: EvidenceCase) {
     assert.equal(briefing.length, 1, key);
     assert.ok(briefing[0].content.includes(block), key);
     match(pair + '-view', view.map(({ id, delegationId, ...m }) => {
-      if (m.source === 'delegation_briefing') m.content = m.content.replace(block, '');
+      m.content = m.source === 'delegation_briefing' ? m.content.replace(block, '') : comparisonText({ id, ...m });
       return m;
     }));
   } else if (scripted) assert.equal(recaps.filter(e => e.seq < first).length, 2, key);
@@ -103,7 +104,7 @@ function inspect(i: number, arm: Arm, scenario: EvidenceCase) {
     const lastRead = view.map(m => m.type === 'tool' && m.name).lastIndexOf('read_manifest');
     assert.ok(lastRead > 0);
     match(history + '-view-' + arm, view.filter((_, j) => j !== lastRead && j !== lastRead - 1)
-      .map(m => [m.type, m.name, m.content, m.tool_calls]));
+      .map(m => [m.type, m.name, comparisonText(m), m.tool_calls]));
   }
   const hasEvidence = (s: string) => !!r.evidence?.required.every(value => s.includes(value));
   // Presence of the exact values says nothing about their interpretation.

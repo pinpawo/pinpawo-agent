@@ -133,7 +133,11 @@ export function snapshot(records: Recorded[]) {
       const request = messages.find(m => AIMessage.isInstance(m)
         && m.tool_calls?.some(c => c.id === message.tool_call_id)) as AIMessage;
       const args = request.tool_calls!.find(c => c.id === message.tool_call_id)!.args;
-      const result = JSON.parse(row.content);
+      // The model sees the receipt address alongside the result. It belongs
+      // on the ToolMessage alone when reconstructing the execution artifact.
+      const { message_id, ...result } = JSON.parse(row.content);
+      assert.ok(message.id);
+      assert.equal(message_id, message.id);
       const artifact = { kind: 'executed', result, execution: {
         capability: result.delivery?.scope.lane.slice('capability:'.length)
           ?? plan.find(p => p.id === args.item)?.capability ?? 'general',

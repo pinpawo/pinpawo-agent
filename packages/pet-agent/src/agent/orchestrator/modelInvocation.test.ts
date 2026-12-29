@@ -50,7 +50,6 @@ function acceptedAnnounce() {
     sourceLane: 'capability:explore',
     delegationId: 'delegation-accepted',
     runId: 'run-old',
-    deliveryId: 'announce-old',
     task: '检查历史实现',
     result: '历史实现已检查。',
     createdAt: '2026-01-01T00:00:00.000Z',
@@ -91,7 +90,7 @@ test('Supervisor keeps the replay scope and protocol order at the model boundary
   }));
   const prior = withDeliveryCalls(items.map(item => createDeliveryResult({
     id: item.id, workItemId: item.id, sourceLane: 'capability:general', delegationId: `d-${item.id}`,
-    runId: 'old', deliveryId: `result-${item.id}`, task: item.objective, result: `Finding ${item.id}`,
+    runId: 'old', task: item.objective, result: `Finding ${item.id}`,
     createdAt: '2026-01-01T00:00:00Z',
   })));
   const messages = [
@@ -166,7 +165,7 @@ test('Agent invocation applies after earlier middleware without mutating state',
     tool_calls: [{ name: 'delegate_capability', id: 'execution', args: {
       item: 'queue-1', briefing: 'Inspect the change and return evidence.',
     } }] });
-  const delivery = new ToolMessage({ id: 'delivery', name: 'delegate_capability',
+  const receipt = new ToolMessage({ id: 'receipt', name: 'delegate_capability',
     tool_call_id: 'execution', content: 'Execution evidence' });
   const orphan = new ToolMessage({ id: 'orphan', tool_call_id: 'missing', content: 'orphan' });
   const invocationInput = new HumanMessage({
@@ -191,16 +190,16 @@ test('Agent invocation applies after earlier middleware without mutating state',
   });
 
   const result = await agent.invoke({
-    messages: [new HumanMessage('继续。'), call, delivery],
+    messages: [new HumanMessage('继续。'), call, receipt],
   });
 
   const invoked = model.invocations[0] ?? [];
   assert.equal(invoked.find((message) => message.id === call.id), call);
-  assert.equal(invoked.find((message) => message.id === delivery.id), delivery);
+  assert.equal(invoked.find((message) => message.id === receipt.id), receipt);
   assert.equal(invoked.includes(orphan), false);
   assert.equal(invoked.at(-1), invocationInput);
   assert.equal(result.messages.includes(call), true);
-  assert.equal(result.messages.includes(delivery), true);
+  assert.equal(result.messages.includes(receipt), true);
   assert.equal(result.messages.includes(invocationInput), false);
 });
 

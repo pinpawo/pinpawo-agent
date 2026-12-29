@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { AIMessage } from '@langchain/core/messages';
 import './eval';
+import { comparisonText } from '../delegation-receipt';
 const { Script, call } = await import('../queue-root-fixture');
 const { fixture, sourceCoverage } = await import('./fixture');
 const { probeCarry } = await import('./carry-replay');
@@ -118,7 +119,8 @@ for (const revision of ['implicit', 'correction'] as const) {
     assert.equal(result.answer, 'own answer');
     assert.equal(before.length, source.inputs[4].length + 1);
     const withoutNote = before.filter(m => m.text !== framed.context);
-    assert.deepEqual(withoutNote.map(m => [m.type, m.text]), source.inputs[4].map(m => [m.type, m.text]));
+    assert.deepEqual(withoutNote.map(m => [m.type, comparisonText(m)]),
+      source.inputs[4].map(m => [m.type, comparisonText(m)]));
     assert.deepEqual(after.slice(0, -1).map(m => m.text), before.slice(0, -1).map(m => m.text));
     for (const token of required) {
       assert.ok(![...replay.inputs.flat(), ...before].some(m => m.text.includes(token)));

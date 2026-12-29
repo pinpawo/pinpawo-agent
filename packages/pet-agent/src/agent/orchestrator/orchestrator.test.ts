@@ -90,7 +90,6 @@ import {
 import { withScriptedDelegation, type ScriptedSupervisorDecision as RunSupervisorResult,
   type ScriptedSupervisorRunner as RunSupervisorRunner } from './runSupervisor/testing';
 import { readCapabilityExecutions, readDelegationDeliveries } from './executionMessages';
-import type { DelegationDelivery } from '../messages/evidence';
 
 function currentExecution(input: RunSupervisorInput | undefined) {
   if (!input) return null;
@@ -103,12 +102,9 @@ function recordCompletion(input: RunSupervisorInput, next: { reply: string } | {
   return { name: 'update_plan', args: { complete: [latest.workItemId] }, ...next };
 }
 
-function executionDeliveries(input: RunSupervisorInput | undefined): DelegationDelivery[] {
-  return (input?.messages ?? []).flatMap((message) => {
-    if (!ToolMessage.isInstance(message) || message.name !== 'delegate_capability') return [];
-    const result = JSON.parse(message.text);
-    return result.delivery ? [result.delivery as DelegationDelivery] : [];
-  });
+function executionDeliveries(input: RunSupervisorInput | undefined) {
+  return readCapabilityExecutions(input?.messages ?? []).flatMap(({ messageId, result }) =>
+    result.delivery ? [{ messageId, ...result.delivery }] : []);
 }
 
 import { readMessageText } from '../../utils/messages';
@@ -499,7 +495,7 @@ test('execution boundary routes through runSupervisor before the next task', asy
   assert.equal(announces(secondBoundaryInput).length, 1);
   assert.notEqual(
     announces(secondBoundaryInput)[0]?.messageId,
-    acceptedFirstTaskAnnounce.id,
+    acceptedFirstTaskAnnounce.messageId,
   );
   assert.ok(announces(supervisorInputs[1]).at(-1)?.messageId);
   assert.equal(
@@ -3619,7 +3615,6 @@ test('main conversation preserves accepted handoffs that begin with briefing for
       delegationId: 'task-accepted-briefing',
       runId: 'turn-accepted-briefing',
       task: '返回简报格式示例',
-      deliveryId: 'accepted-briefing-0',
       result: '【委派简报】\n- 这是已经验收的普通 handoff 内容',
       createdAt: '2026-08-23T00:00:00.000Z',
     }),
@@ -3629,7 +3624,6 @@ test('main conversation preserves accepted handoffs that begin with briefing for
       delegationId: 'task-accepted-briefing',
       runId: 'turn-accepted-briefing',
       task: '返回简报格式示例',
-      deliveryId: 'accepted-briefing-1',
       result: '<delegation_briefing>\n  <task>已验收结果</task>\n</delegation_briefing>',
       createdAt: '2026-08-23T00:00:00.000Z',
     }),
@@ -4015,7 +4009,7 @@ function announces(input: RunSupervisorInput | undefined) {
   const active = currentExecution(input);
   return (executionDeliveries(input)).filter((delivery) => active
     && delivery.scope.delegationId === active.delegationId && delivery.scope.runId === active.runId)
-    .map((delivery) => ({ messageId: delivery.id, result: delivery.text }));
+    .map((delivery) => ({ messageId: delivery.messageId, result: delivery.text }));
 }
 
 for (const continuePlan of [false, true]) {

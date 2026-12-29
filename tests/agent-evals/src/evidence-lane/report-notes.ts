@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
+import { modelReceipt } from '../delegation-receipt';
 import { events } from '../worker-compaction/worker-crossing';
 import { jobs, sampleKey, type cross } from './cross-notes';
 
@@ -38,7 +39,12 @@ function analyze(key: string) {
     assert.ok(usage, key);
     total += usage.totalTokens;
     input += usage.inputTokens;
-    assert.ok(!e.messages!.some(m => m.id?.startsWith('evidence:') || m.id?.startsWith('delivery:')), key);
+    for (const m of e.messages!) {
+      assert.ok(!m.id?.startsWith('evidence:'), key);
+      if (m.type === 'tool' && m.name === delegate && m.delegationId) {
+        assert.ok(modelReceipt(m), key);
+      }
+    }
   }
   const next = decisions.find(e => e.role === 'worker');
   const initial = decisions.filter(e => e.role === 'root' && (!next || e.seq < next.seq));

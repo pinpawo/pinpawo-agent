@@ -57,7 +57,9 @@ export function parallelReturn(state: CapabilityTask, receipt: ToolMessage, conf
   if (!taskId) throw new Error('Parallel delegation requires a LangGraph task ID.');
   const request = state.messages.at(-1)!;
   if (!readCapabilityExecutionPairs([request, receipt]).length) throw new Error('Unpaired parallel delegation result.');
-  const result = new ToolMessage({ ...receipt, id: identity('parallel-receipt', state.runId, taskId) });
+  // Executed receipts already expose their final ID to the model. Only a
+  // rejection before execution still needs a stable ID for this branch.
+  const result = receipt.id ? receipt : new ToolMessage({ ...receipt, id: identity('parallel-receipt', state.runId, taskId) });
   return new Command({ goto: 'joinParallel', update: {
     messages: [request, result, ...evidence],
     ...(review && { ...review, sessionToolAuthorizations: { ...review.sessionToolAuthorizations, merge: true } }),

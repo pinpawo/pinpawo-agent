@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { hasOnlyKeys, isJsonObject, parseDeliverables, type Deliverable } from '@pinpawo/agent-contracts';
 import { createSubagent } from '../../../subagent/createSubagent';
 import { getAgentRuntimeContext } from '../../../runtime/context';
@@ -167,7 +166,6 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
 
     const { output } = result;
     const delivery = output?.trim() ? {
-      id: `delivery:${scope.runId}:${scope.delegationId}:${randomUUID()}`,
       scope,
       task: delegation.task,
       text: output,

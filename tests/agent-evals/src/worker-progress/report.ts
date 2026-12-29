@@ -101,8 +101,10 @@ function review(file: string) {
   const shownDeliveries = new Set<string>();
   const expected = new Map<string, WorkerBatch[]>();
   const published = new Map<string, WorkerBatch[]>();
-  const byDeliveryId = new Map(executions.flatMap(({ delivery, deliverables }) =>
-    delivery ? [[delivery.id, { delivery, deliverables }] as const] : []));
+  const deliveriesByMessage = new Map(executions.flatMap(({ messageId, delivery, deliverables }) =>
+    delivery ? [[messageId, { delivery, deliverables }] as const] : []));
+  assert.ok(executions.every(e => e.messageId));
+  assert.equal(deliveriesByMessage.size, executions.filter(e => e.delivery).length);
   const byId = new Map<string, Publication>();
   for (const row of result.published as Publication[]) {
     assert.equal(row.kind, 'progress');
@@ -142,7 +144,7 @@ function review(file: string) {
       assert.equal(new Set(records.map(r => r.message_id)).size, records.length);
       for (const record of records) {
         if (record.kind === 'delivery') {
-          const source = byDeliveryId.get(record.message_id);
+          const source = deliveriesByMessage.get(record.message_id);
           assert.ok(source);
           assert.deepEqual(record.scope, source.delivery.scope);
           const text = deliveryText(source.delivery.text, record, query.args);

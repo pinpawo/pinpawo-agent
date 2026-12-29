@@ -11,7 +11,7 @@ function execution(workItemId: string, capability: string, task = 'Inspect', lan
     tool_calls: [{ id: `call:${workItemId}`, name: 'delegate_capability', args }] }),
   createCapabilityExecutionMessage({ callId: `call:${workItemId}`, metadata,
     execution: { workItemId, capability, task, delegationId: 'delegation', briefing: 'Plan' },
-    result: { status: 'returned', delivery: { id: `delivery:${workItemId}`, task, text: 'Delivery',
+    result: { status: 'returned', delivery: { task, text: 'Delivery',
       scope: { lane: `capability:${capability}`, runId: 'run', delegationId: 'delegation' } } } })];
 }
 

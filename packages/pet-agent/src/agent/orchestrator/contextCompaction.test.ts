@@ -42,12 +42,12 @@ function executionCall(id: string, item: string, runId = 'run') {
     id, name: 'delegate_capability', args: { item, briefing: 'Execute the confirmed task.' },
   }] }), { runId, source: 'supervisor' });
 }
-function executionResult(id: string, planItemId: string, text: string, runId = 'run') {
-  const delegationId = `delegation:${planItemId}`;
+function executionResult(id: string, planItemId: string, text: string, runId = 'run', uri?: string) {
+  const delegationId = `delegation:${runId}:${id}`;
   const task = `Work on ${planItemId}`;
   return createCapabilityExecutionMessage({ callId: id,
     execution: { workItemId: planItemId, delegationId, capability: 'general', task, briefing: 'Execute the confirmed task.' },
-    result: { status: 'returned', delivery: { id: `delivery:${id}`, task, text,
+    result: { status: 'returned', ...(uri && { deliverables: [{ uri }] }), delivery: { task, text,
       scope: { lane: 'capability:general', runId, delegationId } } },
     metadata: { runId } });
 }
@@ -88,9 +88,7 @@ test('old execution enters the summary while private work and Entry routing stay
 
 test('declared references follow ordinary compaction of completed execution groups', async () => {
   const call = executionCall('published', 'completed');
-  const result = executionResult('published', 'completed', 'Published report');
-  result.artifact.result.deliverables = [{ uri: 'artifact://thread/report' }];
-  result.content = JSON.stringify(result.artifact.result);
+  const result = executionResult('published', 'completed', 'Published report', 'run', 'artifact://thread/report');
   let summarized = '';
   const compacted = await compactOrchestratorMessages({
     messages: [new HumanMessage('Earlier context'), call, result, new HumanMessage('Latest context')],
@@ -167,7 +165,7 @@ test('boundary compaction summarizes earlier results and keeps the latest return
       execution: { workItemId, delegationId: callId, capability: 'general',
         task: 'Write report', briefing },
       result: { status: 'returned',
-        delivery: { id: callId, task: 'Write report', text: 'Report ready',
+        delivery: { task: 'Write report', text: 'Report ready',
           scope: { ...metadata, lane: 'capability:general', delegationId: callId },
         },
         deliverables: [{ uri: `artifact://thread/${callId}` }],
@@ -204,9 +202,7 @@ test('boundary compaction summarizes earlier results and keeps the latest return
 
 test('same-run attachment selection survives compaction before completion, including a later retry', async () => {
   const uploaded = (id: string, item: string) => {
-    const result = executionResult(id, item, 'File ready');
-    result.artifact.result.deliverables = [{ uri: 'artifact://thread/' + id }];
-    result.content = JSON.stringify(result.artifact.result);
+    const result = executionResult(id, item, 'File ready', 'run', 'artifact://thread/' + id);
     return [executionCall(id, item), result];
   };
   const currentFile = uploaded('current', 'report');
@@ -409,7 +405,6 @@ test('compaction previews a long delivery and keeps its complete native receipt 
     sourceLane: 'capability:general',
     delegationId: 'delegation-1',
     runId: 'run-1',
-    deliveryId: 'announce-1',
     task: '生成完整报告',
     result: `${'大结果内容 '.repeat(6000)}${resultTail}`,
     createdAt: '2026-08-24T00:00:00.000Z',
@@ -441,7 +436,6 @@ test('orchestrator context compaction pins every unaccepted lane announce outsid
     sourceLane: 'capability:general',
     runId: 'run-1',
     delegationId: 'delegation-1',
-    deliveryId: 'announce-1',
     task: null,
     result: 'FIRST_ATTEMPT',
     createdAt: '2026-08-31T00:00:00.000Z',
@@ -455,7 +449,6 @@ test('orchestrator context compaction pins every unaccepted lane announce outsid
     sourceLane: 'capability:general',
     runId: 'run-1',
     delegationId: 'delegation-1',
-    deliveryId: 'announce-2',
     task: null,
     result: 'SECOND_ATTEMPT',
     createdAt: '2026-08-31T00:00:00.000Z',
@@ -525,7 +518,6 @@ test('orchestrator context compaction uses handoff copies and excludes every lan
     sourceLane: 'capability:general',
     runId: 'turn-1',
     delegationId: 'task-1',
-    deliveryId: 'task-1-announce',
     task: '整理素材',
     result: '素材已经整理完成，输出了 result.md。',
     createdAt: '2026-08-31T00:00:00.000Z',

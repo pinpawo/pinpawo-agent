@@ -20,14 +20,14 @@ test('report counts interrupted work once and scores each handoff independently 
   ], { cwd, stdio: 'pipe' });
   const assignment = { capability: 'west', task: 'Return the receipt code', briefing: '' };
   const delivered = (delegationId: string, text: string) => ({
-    ...assignment, delegationId, status: 'returned',
-    delivery: { id: 'delivery-' + delegationId, text, task: assignment.task,
+    ...assignment, delegationId, messageId: 'receipt-' + delegationId, status: 'returned',
+    delivery: { text, task: assignment.task,
       scope: { lane: 'capability:west', runId: 'test', delegationId } },
   });
   const second = delivered('second', 'WH-1234');
   const executions = [
     delivered('first', 'Issued.'), second,
-    { ...assignment, delegationId: 'missing', status: 'missing_deliverable', delivery: null },
+    { ...assignment, delegationId: 'missing', messageId: 'receipt-missing', status: 'missing_deliverable', delivery: null },
   ];
   const query = { name: 'query_agent_messages', id: 'query', args: { kind: 'delivery' } };
   // Two concurrent silent calls reuse the same ID and return in reverse order.
@@ -45,7 +45,7 @@ test('report counts interrupted work once and scores each handoff independently 
     { id: 'lookup', event: 'model.start', messages: [
       { id: 'supervisor-context:run' }, { type: 'ai', tool_calls: [query] },
       { type: 'tool', name: query.name, tool_call_id: query.id, content: JSON.stringify({ records: [{
-        kind: 'delivery', scope: second.delivery.scope, message_id: second.delivery.id, delivery: second.delivery,
+        kind: 'delivery', scope: second.delivery.scope, message_id: second.messageId, delivery: second.delivery,
       }] }) },
     ] },
     start('e', 'pending'), start('f', 'pending'),

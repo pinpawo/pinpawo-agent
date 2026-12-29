@@ -36,7 +36,7 @@ function execution(id: string, workItemId: string, uri: string, options: {
     createCapabilityExecutionMessage({ callId: id, metadata,
       execution: { workItemId, delegationId: id, capability: 'general', task: 'Write report', briefing },
       result: { status, deliverables: [{ uri }], delivery: status === 'returned'
-        ? { id: `delivery:${id}`, task: 'Write report', text: 'Ready',
+        ? { task: 'Write report', text: 'Ready',
           scope: { lane: 'capability:general', runId, delegationId: id } }
         : null },
     })];

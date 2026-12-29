@@ -15,9 +15,9 @@ export type DeliveryReference = z.infer<typeof referenceSchema>;
 
 /** Resolve only validated main receipts. IDs are stable across summary rewrites. */
 export function deliveryIndex(executions: readonly MainExecution[]) {
-  return new Map(executions.flatMap(({ execution, result }) => {
+  return new Map(executions.flatMap(({ messageId, execution, result }) => {
     const { delivery, deliverables } = result;
-    return delivery ? [[delivery.id, { execution, delivery, deliverables }] as const] : [];
+    return delivery ? [[messageId, { messageId, execution, delivery, deliverables }] as const] : [];
   }));
 }
 

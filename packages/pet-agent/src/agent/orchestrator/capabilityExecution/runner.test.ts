@@ -119,7 +119,8 @@ test('executor returns explicit output without copying subagent messages', async
   const second = await execute(input(), hostContext());
   assert.equal(first.status, 'returned');
   assert.equal(first.delivery?.text, 'Final output independent of private history.');
-  assert.notEqual(first.delivery?.id, second.delivery?.id);
+  assert.ok(first.delivery && !('id' in first.delivery));
+  assert.deepEqual(second.delivery, first.delivery);
 });
 
 for (const output of ['Finished', null]) {
@@ -416,10 +417,10 @@ test('passes the complete formatted briefing to the model', async () => {
 
 test('Worker receives prior results in model history and a separate current briefing', async () => {
   const prior = createDeliveryResult({ id: 'prior-result', sourceLane: 'capability:general',
-    delegationId: 'previous-delegation', runId: 'previous-run', deliveryId: 'previous-delivery',
+    delegationId: 'previous-delegation', runId: 'previous-run',
     task: 'Verify the source data', result: 'Verified evidence remains in the tool result.', createdAt: '2026-09-15T00:00:00Z' });
   const orphan = createDeliveryResult({ id: 'orphan-result', sourceLane: 'capability:general',
-    delegationId: 'orphan-delegation', runId: 'previous-run', deliveryId: 'orphan-delivery',
+    delegationId: 'orphan-delegation', runId: 'previous-run',
     task: 'Unpaired result', result: 'Not validated.', createdAt: '2026-09-15T00:00:00Z' });
   const request = input();
   const execute = createCapabilityExecutor({ models, runSubagent: async run => {
@@ -439,7 +440,7 @@ test('Worker receives prior results in model history and a separate current brie
 
 test('projected dispatch IDs remain reserved for Worker tools and native history survives finalization', async () => {
   const prior = createDeliveryResult({ id: 'prior', sourceLane: 'capability:general', delegationId: 'previous',
-    runId: 'past', deliveryId: 'evidence', task: 'Read', result: 'First result', createdAt: '2026-09-15T00:00:00Z' });
+    runId: 'past', task: 'Read', result: 'First result', createdAt: '2026-09-15T00:00:00Z' });
   const request = input('d1', [staticToolkit()], { finalize: (result, context) => {
     assert.ok(context.messages.includes(prior));
     const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.name === 'check');

@@ -103,11 +103,22 @@ for (const [path, change, parallel, expectedOutcomes] of [
       return state;
     }
 
-    await turn('A', goal);
-    await turn(path[1]);
+    const waiting = readCapabilityExecutions((await turn('A', goal)).messages);
+    assert.deepEqual(waiting.map(r => r.execution.capability), ['north']);
+    const northId = waiting[0].messageId;
+    assert.ok(northId);
+    assert.deepEqual(readCapabilityExecutions((await turn(path[1])).messages).map(r => r.messageId), [northId]);
     const { messages } = await turn(path[2]);
     const deliveries = readCapabilityExecutions(messages);
     assert.deepEqual(deliveries.map(r => r.result.delivery?.text).sort(), [eastReport, 'North issued.']);
+    assert.equal(deliveries.find(r => r.execution.capability === 'north')?.messageId, northId);
+    assert.equal(new Set(deliveries.map(r => r.messageId)).size, 2);
+    for (const { messageId, call } of deliveries) {
+      const receipt = act.inputs.at(-1)!.find(m => ToolMessage.isInstance(m) && m.tool_call_id === call.id);
+      assert.ok(receipt?.id);
+      assert.equal(receipt.id, messageId);
+      assert.equal(JSON.parse(receipt.text).message_id, messageId);
+    }
     const original = deliveries.find(r => r.execution.capability === 'east')!.execution;
     const eastId = original.delegationId;
     assert.deepEqual(ledger.map(e => e.desk), ['north', ...issued.map(() => 'east')]);
@@ -135,8 +146,8 @@ for (const [path, change, parallel, expectedOutcomes] of [
     assert.ok(queried.every(record => record.period === 'previous'));
     const reports = queried.filter(r => r.kind === 'delivery');
     assert.equal(reports.length, deliveries.length);
-    for (const { result } of deliveries) {
-      assert.deepEqual(reports.find(r => r.message_id === result.delivery!.id)?.delivery, result.delivery);
+    for (const { messageId, result } of deliveries) {
+      assert.deepEqual(reports.find(r => r.message_id === messageId)?.delivery, result.delivery);
     }
     for (const records of [published, queried]) {
       const notes = records.filter(r => r.kind === 'progress');

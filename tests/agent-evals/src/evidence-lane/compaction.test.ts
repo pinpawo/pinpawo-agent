@@ -121,7 +121,9 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
     assert.equal(latest.execution.workItemId, original.execution.workItemId);
     assert.equal(latest.metadata.runId, original.metadata.runId);
     assert.notEqual(latest.execution.delegationId, id);
-    assert.deepEqual(executions.filter(e => e.execution.delegationId === id).map(e => e.result), [original.result]);
+    const retainedExecution = executions.filter(e => e.execution.delegationId === id);
+    assert.deepEqual(retainedExecution.map(e => e.result), [original.result]);
+    assert.equal(retainedExecution[0].messageId, original.messageId);
     assert.equal(ledger.length, 1);
     assert.equal(ledger[0].delegationId, id);
     assert.ok(ledger[0].code);
@@ -150,7 +152,7 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
       }
       if (i === 1) {
         const delivery = records.find((r: { kind: string }) => r.kind === 'delivery');
-        assert.equal(delivery.message_id, original.result.delivery.id);
+        assert.equal(delivery.message_id, original.messageId);
         assert.deepEqual(delivery.delivery, original.result.delivery);
       }
       const progress = records.find((r: { kind: string }) => r.kind === 'progress');
@@ -229,8 +231,13 @@ test('FileSaver: a silent delivery remains searchable after completion without e
   const [original] = readCapabilityExecutions(result.messages);
   assert.equal(result.messages.filter(evidence).length, 0);
   assert.equal(act.canQuery, true);
+  const receipt = act.inputs.at(-1)!.find(m => ToolMessage.isInstance(m) && m.name === 'delegate_capability');
+  assert.ok(receipt?.id);
+  const { message_id } = JSON.parse(receipt.text);
+  assert.equal(message_id, receipt.id);
   const check = new Supervisor([
     call(query, { kind: 'progress', detail: 'full' }),
+    call(query, { message_id, detail: 'full' }),
     call(query, { work_item_id: original.execution.workItemId, detail: 'full' }),
     new AIMessage('Inspected.'),
   ]);
@@ -241,10 +248,12 @@ test('FileSaver: a silent delivery remains searchable after completion without e
   const recovered = await fresh.invoke(input(request), options);
   assert.deepEqual(recovered.runSupervisorState.plan, []);
   assert.equal(check.canQuery, true);
-  const [progress, delivery] = answers(check);
+  const [progress, byMessage, delivery] = answers(check);
   assert.deepEqual(JSON.parse(progress.text).records, []);
   const { records } = JSON.parse(delivery.text);
+  assert.deepEqual(JSON.parse(byMessage.text).records, records);
   assert.equal(records.length, 1);
+  assert.equal(records[0].message_id, message_id);
   assert.equal(records[0].kind, 'delivery');
   assert.equal(records[0].period, 'previous');
   assert.deepEqual(records[0].delivery, original.result.delivery);

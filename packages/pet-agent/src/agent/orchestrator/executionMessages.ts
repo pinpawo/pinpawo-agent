@@ -6,6 +6,7 @@ import {
   setAgentMessageMetadata, type AgentMessageMetadata,
 } from '../messages';
 import { capabilityExecutionSnapshotSchema, delegateCapabilitySchema, type CapabilityExecutionInput } from './runSupervisor/protocol';
+import { identity } from './runSupervisor/controlContext';
 
 export { DELEGATE_CAPABILITY_TOOL_NAME };
 
@@ -16,7 +17,7 @@ const executionResultSchema = z.object({
   status: z.enum(['returned', 'missing_deliverable']),
   deliverables: z.array(z.custom<Deliverable>(isDeliverable)).optional(),
   delivery: z.object({
-    id: z.string().min(1), task: z.string(), text: z.string().refine((text) => text.trim().length > 0),
+    task: z.string(), text: z.string().refine((text) => text.trim().length > 0),
     scope: z.object({
       lane: z.string().refine((lane): lane is `capability:${string}` => lane.startsWith('capability:')),
       runId: z.string().min(1), delegationId: z.string().min(1),
@@ -43,6 +44,7 @@ export type CapabilityExecutionRecord = z.infer<typeof executionRecordSchema>;
 /** The one writer of an executed delegation result, shared by the tool and fixtures. */
 export function createCapabilityExecutionMessage(params: {
   callId: string;
+  messageId?: string;
   execution: CapabilityExecutionInput;
   result: CapabilityExecutionResultRecord;
   metadata: AgentMessageMetadata;
@@ -50,10 +52,13 @@ export function createCapabilityExecutionMessage(params: {
   const record: CapabilityExecutionRecord = {
     kind: 'executed', execution: params.execution, result: params.result,
   };
+  // Assign the final ID before rendering. Providers carry tool_call_id for
+  // pairing but may omit the ToolMessage ID needed for a later lookup.
+  const id = params.messageId ?? identity('delegation-receipt', params.execution.delegationId);
   const message = new ToolMessage({
-    name: DELEGATE_CAPABILITY_TOOL_NAME, tool_call_id: params.callId,
+    id, name: DELEGATE_CAPABILITY_TOOL_NAME, tool_call_id: params.callId,
     status: params.result.status === 'missing_deliverable' ? 'error' : 'success',
-    content: JSON.stringify(params.result),
+    content: JSON.stringify({ ...params.result, message_id: id }),
     artifact: record,
   });
   setAgentMessageMetadata(message, params.metadata);
@@ -124,6 +129,7 @@ function validateReceipt(call: ToolCall, metadata: AgentMessageMetadata, resultM
     corrupted(resultMessage, `message status ${resultMessage.status ?? 'success'} contradicts ${status}`);
   }
   if (record.kind === 'executed') {
+    if (!resultMessage.id?.trim()) corrupted(resultMessage, 'missing execution message ID');
     const { result, execution } = record;
     const scope = result.delivery?.scope;
     if (scope && (result.delivery?.task !== execution.task || scope.runId !== metadata.runId
@@ -163,10 +169,10 @@ export function readCapabilityExecutionPairs(messages: readonly unknown[]) {
 
 /** Execution evidence excludes calls refused before execution. */
 export function readCapabilityExecutions(messages: readonly unknown[]) {
-  return readCapabilityExecutionPairs(messages).flatMap(({ call, metadata, record }) => {
+  return readCapabilityExecutionPairs(messages).flatMap(({ call, metadata, resultMessage, record }) => {
     if (record.kind !== 'executed') return [];
     const { execution, result } = record;
-    return [{ call, metadata, execution, result }];
+    return [{ call, metadata, messageId: resultMessage.id!, execution, result }];
   });
 }
 

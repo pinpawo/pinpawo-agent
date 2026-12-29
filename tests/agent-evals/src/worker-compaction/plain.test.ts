@@ -4,6 +4,7 @@ import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { factPrompts } from './prompts';
 import { plainArms } from './plain-arms';
+import { comparisonText } from '../delegation-receipt';
 
 const { Script, call } = await import('../queue-root-fixture');
 const { shorten } = await import('./budget');
@@ -33,7 +34,7 @@ test('conclusion variants share the same evidence and score a correct delivery w
     assert.ok(plain(worker) && worker.some(m => m.text.includes(answer)));
     assert.ok(run.passed);
     assert.equal(run.nextWrites, 0);
-    pairs.add(JSON.stringify([run.digest, worker.map(m => [m.type, m.text])]));
+    pairs.add(JSON.stringify([run.digest, worker.map(m => [m.type, comparisonText(m)])]));
     reads.add(run.nextReads);
   }
   assert.equal(pairs.size, 1);

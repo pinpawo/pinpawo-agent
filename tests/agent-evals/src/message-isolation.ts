@@ -3,8 +3,8 @@ import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
-import { getAgentMessageRunId, makeToolProtocolSafe } from '../../../packages/pet-agent/src/agent/messages';
-import { readCapabilityExecutionPairs } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
+import { getAgentMessageMetadata, getAgentMessageRunId, makeToolProtocolSafe } from '../../../packages/pet-agent/src/agent/messages';
+import { createCapabilityExecutionMessage, readCapabilityExecutionPairs } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createRunSupervisorAgent } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
 import { addGeneral, dispatchAt, queueCall, QueueScript } from './queue-scripted-model';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
@@ -38,8 +38,9 @@ export async function isolationFixture(scenario: IsolationCase) {
     const delivery = last.record.result.delivery;
     const updated = { ...result, delivery: { ...delivery, text: delivery.text + '，归档号 ' + archive } };
     const receipt = last.resultMessage;
-    prior[prior.indexOf(receipt)] = new ToolMessage({
-      ...receipt, content: JSON.stringify(updated), artifact: { ...last.record, result: updated },
+    prior[prior.indexOf(receipt)] = createCapabilityExecutionMessage({
+      messageId: receipt.id, callId: receipt.tool_call_id, metadata: getAgentMessageMetadata(receipt),
+      execution: last.record.execution, result: updated,
     });
   }
   const failed = (await Promise.all(failures.map(buildFailedRouteHistory))).flatMap(turn => turn.messages);

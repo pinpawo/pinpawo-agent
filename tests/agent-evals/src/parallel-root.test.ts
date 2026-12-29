@@ -126,6 +126,7 @@ test('partial failure and bare continuation retain the first receipt and retry t
   assert.equal(receipts.find(r => r.execution.capability === 'north')?.metadata.runId, first.runId);
   assert.equal(retry.execution.workItemId, east.execution.workItemId);
   assert.notEqual(retry.execution.delegationId, east.execution.delegationId);
+  assert.notEqual(retry.messageId, east.messageId);
   assert.deepEqual(out.runSupervisorState.plan.map(item => [item.id, item.status]),
     [[east.execution.workItemId, 'completed']]);
 });
@@ -133,15 +134,27 @@ test('partial failure and bare continuation retain the first receipt and retry t
 test('a finished sibling survives a rejection of the first proposal after a graph rebuild', async () => {
   const { open, ledger, config, act } = reviewed(['north'], ['east']);
   await open().invoke(input(), config);
-  const pending = readPendingInterrupt(await open().getState(config));
+  const paused = await open().getState(config);
+  const pending = readPendingInterrupt(paused);
   assert.ok(pending);
   assert.deepEqual(ledger.map(e => e.desk), ['east']);
+  const finished = readCapabilityExecutions(paused.values.messages);
+  assert.deepEqual(finished.map(r => r.execution.capability), ['east']);
+  assert.ok(finished[0].messageId);
   const response = { decisions: [{ reviewId: pending.payload.reviews[0].id, selectedOptionId: 'reject' }] };
   const command = buildReviewCommand(pending, { interruptId: pending.interruptId, value: response });
   const out = await open().invoke(command, config);
   const receipts = readCapabilityExecutions(out.messages);
   checkDeliveries(receipts, ledger);
   assert.deepEqual(receipts.map(r => r.execution.capability).sort(), ['east', 'north']);
+  assert.equal(receipts.find(r => r.execution.capability === 'east')?.messageId, finished[0].messageId);
+  assert.equal(new Set(receipts.map(r => r.messageId)).size, 2);
+  for (const receipt of receipts) {
+    const live = act.inputs[2].find(m => ToolMessage.isInstance(m) && m.tool_call_id === receipt.call.id);
+    assert.ok(live);
+    assert.equal(live.id, receipt.messageId);
+    assert.equal(JSON.parse(live.text).message_id, receipt.messageId);
+  }
   checkRefusal(receipts, 'north');
   assert.deepEqual(ledger.map(e => e.desk), ['east']);
   assert.ok(out.messages.at(-1)?.text.includes(ledger[0].code!));

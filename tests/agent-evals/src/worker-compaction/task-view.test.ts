@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, SystemMessage } from '@langchain/core/messages';
 import type { Snapshot } from './paired';
+import { comparisonText } from '../delegation-receipt';
 import type { Recap, TaskArm } from './task-view';
 
 const { call, Script } = await import('../queue-root-fixture');
@@ -43,7 +44,7 @@ test('only the Worker task changes across frozen cuts and a later live cut retai
     const delegation = start.find(isDelegationBriefingMessage)!;
     delegations.add(delegation.text);
     assert.equal(end.find(isDelegationBriefingMessage)?.text, delegation.text);
-    const other = (ms: typeof start) => ms.filter(m => !isDelegationBriefingMessage(m)).map(m => m.text);
+    const other = (ms: typeof start) => ms.filter(m => !isDelegationBriefingMessage(m)).map(comparisonText);
     assert.deepEqual(other(start), other(source.inputs.at(-1)!));
     assert.ok(recap[0].text.includes(earlier.tool_calls![0].id!));
     assert.ok(!recap[0].text.includes(read.tool_calls![0].id!));

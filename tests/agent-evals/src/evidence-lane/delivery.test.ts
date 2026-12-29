@@ -44,6 +44,10 @@ for (const deliver of [true, false]) {
     assert.doesNotMatch(JSON.stringify(result.messages), /WH-[A-F0-9]{8}/);
     const { values } = await graph.getState({ configurable: { thread_id: threadId, registry } });
     const [entry] = readCapabilityExecutions(values.messages);
+    const receipt = act.inputs[2].find(m => ToolMessage.isInstance(m) && m.name === 'delegate_capability');
+    assert.ok(receipt?.id);
+    assert.equal(entry.messageId, receipt.id);
+    assert.deepEqual(JSON.parse(receipt.text), { ...entry.result, message_id: receipt.id });
     assert.equal(ledger.length, 3);
     assert.equal(entry.result.status, deliver ? 'returned' : 'missing_deliverable');
     assert.equal(entry.result.deliverables?.length, 1);
@@ -61,7 +65,8 @@ for (const deliver of [true, false]) {
     assert.equal(JSON.parse(note.text).kind, 'progress');
     const { delivery } = entry.result;
     assert.ok(delivery);
-    assert.notEqual(note.id, delivery.id);
+    assert.ok(!('id' in delivery));
+    assert.notEqual(note.id, entry.messageId);
     assert.deepEqual(note.text.match(/WH-[A-F0-9]{8}/g), [ledger[1].code]);
     assert.ok(values.messages.some((m: BaseMessage) => AIMessage.isInstance(m)
       && m.tool_calls?.some(c => c.name === lookup && c.args.text_search === ledger[1].code)));
@@ -77,7 +82,7 @@ for (const deliver of [true, false]) {
       }
       const record = records.find((r: { message_id: string }) => r.message_id === note.id);
       assert.equal(record.kind, 'progress');
-      const outcome = records.find((r: { message_id: string }) => r.message_id === delivery.id);
+      const outcome = records.find((r: { message_id: string }) => r.message_id === entry.messageId);
       assert.equal(outcome.kind, 'delivery');
       assert.equal(outcome.status, 'returned');
       assert.deepEqual(outcome.scope, delivery.scope);
@@ -111,6 +116,7 @@ test('Root: a new delivery cannot publish a note inherited from an unfinished de
   assert.equal(next.result.status, 'returned');
   assert.equal(first.execution.workItemId, next.execution.workItemId);
   assert.notEqual(first.execution.delegationId, next.execution.delegationId);
+  assert.notEqual(first.messageId, next.messageId);
   const inherited = subagent.inputs.at(-1)!;
   assert.ok(inherited.some(m => ToolMessage.isInstance(m) && m.text.includes(ledger[0].code!)));
   assert.ok(!values.messages.some(evidence));

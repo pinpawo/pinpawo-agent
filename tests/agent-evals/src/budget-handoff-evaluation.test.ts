@@ -49,7 +49,7 @@ function priorExecution(status: 'returned' | 'missing_deliverable' = 'returned',
     execution: { workItemId: 'plan-1', delegationId: previousExpectation.delegationId,
       capability: 'general', task: inputExpectation.task, briefing: 'Previous execution instructions.' },
     result: { status, delivery: delivery === null ? null : {
-      id: 'delivery-1', task: inputExpectation.task, text: delivery,
+      task: inputExpectation.task, text: delivery,
       scope: { ...metadata, lane: 'capability:general' },
     } },
     metadata,
@@ -247,6 +247,15 @@ test('model-visible delivery attribution must identify the preceding delegation'
   visible.delivery.scope.delegationId = 'another-attempt';
   result.content = JSON.stringify(visible);
   const observed = observeDelegationInput([...messages, currentBriefing()], inputExpectation, previousExpectation);
+  assert.equal(observed.hasPriorDelivery, false);
+});
+
+test('an incorrect message_id cannot establish a readable prior delivery', () => {
+  const messages = priorExecution();
+  const result = messages[1] as ToolMessage;
+  result.content = JSON.stringify({ ...JSON.parse(result.text), message_id: result.tool_call_id });
+  const observed = observeDelegationInput([...messages, currentBriefing()], inputExpectation, previousExpectation);
+  assert.equal(observed.hasPriorResult, false);
   assert.equal(observed.hasPriorDelivery, false);
 });
 

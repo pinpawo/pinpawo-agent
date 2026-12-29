@@ -98,7 +98,7 @@ export function scriptedSupervisorSequence(input: RunSupervisorInput,
   const queue = createSupervisorQueue(input.state, input.runId);
   let handoff: PendingDelegation | null = null;
   for (const step of decisions) {
-    const control = typeof step === 'function' ? step(supervisorSnapshot(input.runId, queue)) : step;
+    const control = typeof step === 'function' ? step(supervisorSnapshot(input.runId, queue.snapshot())) : step;
     if (!('name' in control)) {
       messages.push(new AIMessage({ id: `${id}:reply`, content: control.reply }));
       continue;
@@ -114,7 +114,7 @@ export function scriptedSupervisorSequence(input: RunSupervisorInput,
       messages.push(new ToolMessage({ name: control.name, tool_call_id: callId, content: JSON.stringify({ items }) }));
     }
   }
-  return { runSupervisorState: supervisorSnapshot(input.runId, queue), capabilityDisclosure: input.capabilityDisclosure,
+  return { runSupervisorState: supervisorSnapshot(input.runId, queue.snapshot()), capabilityDisclosure: input.capabilityDisclosure,
     runPendingDelegation: handoff,
     messages: handoff
       ? delegationMessages(input.runId, messages, handoff.toolCallId)

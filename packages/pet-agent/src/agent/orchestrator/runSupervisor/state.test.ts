@@ -22,7 +22,7 @@ test('fresh requests keep only pending work and never reuse a finished side requ
   const request = { capability: 'general', objective: 'Inspect' };
   const queue = createSupervisorQueue(emptySupervisorState(), 'initial');
   const [pending] = queue.apply({ add: [request] });
-  let saved = supervisorSnapshot('initial', queue);
+  let saved = supervisorSnapshot('initial', queue.snapshot());
   const issued = new Set([pending.id]);
   for (const runId of ['one', 'two', 'three']) {
     const fresh = prepareSupervisorState(runSupervisorStateSchema.parse(saved));
@@ -33,12 +33,12 @@ test('fresh requests keep only pending work and never reuse a finished side requ
     assert.ok(!issued.has(side.id));
     issued.add(side.id);
     current.apply({ complete: [side.id] });
-    saved = supervisorSnapshot(runId, current);
+    saved = supervisorSnapshot(runId, current.snapshot());
     assert.deepEqual(saved.plan, [pending, { ...side, status: 'completed' }]);
   }
   const last = createSupervisorQueue(prepareSupervisorState(saved), 'last');
   last.apply({ remove: [pending.id] });
-  const fresh = prepareSupervisorState(supervisorSnapshot('last', last));
+  const fresh = prepareSupervisorState(supervisorSnapshot('last', last.snapshot()));
   assert.deepEqual(fresh, emptySupervisorState());
   const [independent] = createSupervisorQueue(fresh, 'independent').apply({ add: [request] });
   assert.ok(!issued.has(independent.id));

@@ -1,5 +1,5 @@
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
-import { Command, getCurrentTaskInput } from '@langchain/langgraph';
+import { Command } from '@langchain/langgraph';
 import { createWorkQueue, WorkQueueError, type WorkItem, type WorkQueueSnapshot } from '../../../workQueue/queue';
 import { createWorkQueueTools } from '../../../workQueue/tools';
 import { mergeCapabilityDisclosure } from '../capabilityDisclosure';
@@ -54,9 +54,5 @@ export function createSupervisorWorkTools(input: RunSupervisorInput, messageCoun
   }, input.catalog.capabilityNames);
   tools.updatePlan.description += ' Call update_plan alone. One call can include multiple changes.';
   tools.delegateCapability.description += ' To run work in parallel, group only delegate_capability calls for distinct, independent items whose actions cannot interfere.';
-  // Index the published records once, but check each query against its tool step's plan.
-  const history = createHistoryTools(input, {
-    get: id => getCurrentTaskInput<DelegationState>().workQueue.items.find(item => item.id === id),
-  });
-  return { ...tools, ...history };
+  return { ...tools, ...createHistoryTools(input) };
 }

@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { z as z4 } from 'zod/v4';
-import { ReducedValue, StateSchema } from '@langchain/langgraph';
+import { registry } from '@langchain/langgraph/zod';
 import {
-  createWorkQueue, storedItem, workItemSerialSchema, workQueueSnapshotSchema, type WorkQueue, type WorkQueueSnapshot,
+  createWorkQueue, storedItem, workItemSerialSchema, workQueueSnapshotSchema, type WorkQueueSnapshot,
 } from '../../workQueue/queue';
 import { identity } from './controlContext';
 
@@ -31,8 +31,7 @@ export function createSupervisorQueue(state: RunSupervisorState, runId: string) 
   return createWorkQueue({ idPrefix, items: state.plan, nextSerial: state.nextSerial });
 }
 
-export function supervisorSnapshot(runId: string, queue: WorkQueue | WorkQueueSnapshot): RunSupervisorState {
-  const { items, ...ids } = 'snapshot' in queue ? queue.snapshot() : queue;
+export function supervisorSnapshot(runId: string, { items, ...ids }: WorkQueueSnapshot): RunSupervisorState {
   return { runId, ...ids, plan: items };
 }
 
@@ -46,15 +45,10 @@ export function prepareSupervisorState(state: RunSupervisorState): RunSupervisor
 }
 
 // A single update_plan owns each edit. Only parallel document reads merge.
-export const supervisorAgentStateSchema = new StateSchema({
-  workQueue: new ReducedValue<WorkQueueSnapshot>(
-    z4.custom<WorkQueueSnapshot>(value => workQueueSnapshotSchema.safeParse(value).success) as never,
-    { reducer: (_, next) => next },
-  ),
-  batchRejection: new ReducedValue<string | null>(z4.string().nullable().default(null) as never, {
-    reducer: (_, next) => next,
-  }),
-  disclosedCapabilityNames: new ReducedValue<string[], string[]>(z4.array(z4.string()).default([]) as never, {
-    inputSchema: z4.array(z4.string()) as never, reducer: (current, next) => [...new Set([...current, ...next])],
+export const supervisorAgentStateSchema = z4.object({
+  workQueue: z4.custom<WorkQueueSnapshot>(value => workQueueSnapshotSchema.safeParse(value).success),
+  batchRejection: z4.string().nullable().default(null),
+  disclosedCapabilityNames: z4.array(z4.string()).default([]).register(registry, {
+    reducer: { fn: (current: string[], next: string[]) => [...new Set([...current, ...next])] },
   }),
 });

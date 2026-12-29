@@ -167,7 +167,7 @@ test('delivery previews stay bounded while the model can keep all useful referen
   assert.deepEqual(next.refs, [result.refs[30]]);
   const view = createEvidenceReader({
     messages: result.kept, runId: 'new', threadId, capabilityNames: ['north'],
-    visibleWork: () => undefined, executions: readCapabilityExecutions(result.kept),
+    executions: readCapabilityExecutions(result.kept),
   })!;
   const [record] = view.query({ message_id: result.refs[0].message_id, detail: 'full' }).records;
   assert.ok(record.kind === 'delivery');

@@ -40,7 +40,7 @@ export function createSupervisorCapabilityDetailsTool(params: {
       && !disclosedNames.includes(name));
     let documents;
     try {
-      documents = params.documents.readCapabilities(pending, runtime.signal);
+      documents = params.documents.readDetails(pending, disclosedNames, runtime.signal);
     } catch (error) {
       if (!(error instanceof SupervisorDocumentError) || error.code !== 'supervisor_discovery_limit_reached') throw error;
       // A resource limit on a valid request, not a failed run: nothing is

@@ -132,57 +132,44 @@ test('a resumed history lookup uses the edited objective while the original deli
   assert.equal(subagent.inputs.length, 2);
 });
 
-test('resuming a decision charges documents read before the interruption against the same budget', async () => {
-  const registry = compileAgentRegistry({ toolkits: [], capabilities: ['general', 'writer'].map(name => ({
-    name, description: name, uses: [], instructions: defineInstructionDocument({ content: name }),
-  })) });
-  const config = { ...options, configurable: { ...options.configurable, registry } };
-  const maxDocumentReadBytes = Math.max(...createCapabilityCatalog({ registry }).entries.map(e => Buffer.byteLength(e.content)));
-  const checkpoint = new MemorySaver();
-  const answer = new Script([call('plan_request', { goal: task.objective }, 'entry')]);
-  const subagent = new Script([new AIMessage('Inspected.')]);
-  const open = (act: Script) => createOrchestratorGraph({ checkpoint, models: { answer, act, subagent },
-    runSupervisorRunner: createRunSupervisorAgent({ model: act, maxDocumentReadBytes }) });
-  const stop = new AbortController();
-  const first = new Script([
-    call('update_plan', { add: [task] }, 'add'),
-    messages => call('delegate_capability', planWorkForFixture(messages, task), 'dispatch'),
-    call('capability_details', { names: ['general'] }, 'first'),
-    () => { stop.abort(); throw stop.signal.reason; },
-  ]);
-  await assert.rejects(open(first).invoke(input(), { ...config, signal: stop.signal }), () => stop.signal.aborted);
-  const resumed = new Script([call('capability_details', { names: ['writer'] }, 'second'), new AIMessage('Done.')]);
-  const result = await open(resumed).invoke(null, config);
-  const details = resumed.inputs[1].filter(m => ToolMessage.isInstance(m) && m.name === 'capability_details');
-  assert.equal(details.length, 2);
-  assert.equal(JSON.parse(details[0].text).documents[0].capabilityName, 'general');
-  assert.ok(ToolMessage.isInstance(details[1]) && details[1].status === 'error');
-  assert.deepEqual(JSON.parse(details[1].text).notDisclosed, ['writer']);
-  assert.deepEqual(result.runCapabilityDisclosure?.disclosedCapabilityNames, ['general']);
-});
-
-for (const resumeAt of ['model', 'tool', 'reply']) {
-  test(`a catalog change stops a saved decision before its next ${resumeAt}`, async () => {
+for (const resumeAt of ['model', 'tools']) {
+  test(`parallel document reads share the remaining budget when resuming at ${resumeAt}`, async () => {
+    const registry = compileAgentRegistry({ toolkits: [], capabilities: ['general', 'editor', 'writer', 'reader'].map(name => ({
+      name, description: name, uses: [], instructions: defineInstructionDocument({ content: name }),
+    })) });
+    const config = { ...options, configurable: { ...options.configurable, registry } };
+    // Root has general, the interrupted decision has editor. Either new document fits, both do not.
+    const maxDocumentReadBytes = createCapabilityCatalog({ registry }).entries
+      .filter(entry => entry.capabilityName !== 'reader')
+      .reduce((sum, entry) => sum + Buffer.byteLength(entry.content), 0);
     const stop = new AbortController();
-    const { open, subagent } = fixture(stopAfterMessage(stop, 'pause'));
+    const checkpoint = stopAfterMessage(stop, 'parallel-details');
+    const answer = new Script([call('plan_request', { goal: task.objective }, 'entry')]);
+    const subagent = new Script([new AIMessage('Inspected.')]);
+    const open = (act: Script) => createOrchestratorGraph({ checkpoint, models: { answer, act, subagent },
+      runSupervisorRunner: createRunSupervisorAgent({ model: act, maxDocumentReadBytes }) });
+    const parallel = new AIMessage({ content: '', id: resumeAt === 'tools' ? 'parallel-details' : 'retry',
+      tool_calls: ['writer', 'reader'].map(name => ({ name: 'capability_details', args: { names: [name] }, id: name })),
+    });
     const first = new Script([
+      call('capability_details', { names: ['general'] }, 'initial'),
       call('update_plan', { add: [task] }, 'add'),
       messages => call('delegate_capability', planWorkForFixture(messages, task), 'dispatch'),
-      call('query_agent_messages', { kind: 'delivery' }, 'history'),
-      call('capability_details', { names: ['general'] }, 'details'),
-      messages => {
-        if (resumeAt === 'model') { stop.abort(); throw stop.signal.reason; }
-        if (resumeAt === 'reply') return new AIMessage({ id: 'pause', content: 'Done.' });
-        return new AIMessage({ id: 'pause', content: '', tool_calls: [
-          { name: 'delegate_capability', args: planWorkForFixture(messages, task), id: 'repeat' },
-        ] });
-      },
+      call('capability_details', { names: ['editor'] }, 'local'),
+      resumeAt === 'tools' ? parallel : () => { stop.abort(); throw stop.signal.reason; },
     ]);
-    await assert.rejects(open(first).invoke(input(), { ...options, signal: stop.signal }), () => stop.signal.aborted);
-    const resumed = new Script([new AIMessage('Unexpected.')]);
-    const restricted = { ...options, configurable: { ...options.configurable, allowedCapabilityNames: [] } };
-    await assert.rejects(open(resumed).invoke(null, restricted), /capability catalog changed/i);
-    assert.equal(resumed.inputs.length, 0);
+    await assert.rejects(open(first).invoke(input(), { ...config, signal: stop.signal }), () => stop.signal.aborted);
+    const resumed = new Script([...(resumeAt === 'model' ? [parallel] : []), new AIMessage('Done.')]);
+    const result = await open(resumed).invoke(null, config);
+    const receipts = resumed.inputs.at(-1)!.filter(ToolMessage.isInstance);
+    const reads = receipts.filter(m => m.tool_call_id === 'writer' || m.tool_call_id === 'reader');
+    assert.equal(reads.length, 2);
+    const accepted = reads.find(m => m.status !== 'error');
+    const refused = reads.find(m => m.status === 'error');
+    assert.ok(accepted && refused);
+    assert.equal(JSON.parse(accepted.text).documents[0].capabilityName, accepted.tool_call_id);
+    assert.deepEqual(JSON.parse(refused.text).notDisclosed, [refused.tool_call_id]);
+    assert.deepEqual(result.runCapabilityDisclosure?.disclosedCapabilityNames, ['general', 'editor', accepted.tool_call_id]);
     assert.equal(subagent.inputs.length, 1);
   });
 }

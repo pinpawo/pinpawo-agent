@@ -47,7 +47,6 @@ export function prepareSupervisorState(state: RunSupervisorState): RunSupervisor
 
 // A single update_plan owns each edit. Only parallel document reads merge.
 export const supervisorAgentStateSchema = new StateSchema({
-  registryDigest: new ReducedValue<string>(z4.string() as never, { reducer: (_, next) => next }),
   workQueue: new ReducedValue<WorkQueueSnapshot>(
     z4.custom<WorkQueueSnapshot>(value => workQueueSnapshotSchema.safeParse(value).success) as never,
     { reducer: (_, next) => next },

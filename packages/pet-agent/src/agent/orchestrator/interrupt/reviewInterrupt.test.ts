@@ -51,8 +51,6 @@ function reviews(): ReviewInterruptReview[] {
   return toolCalls.map((toolCall) => ({
     toolCall,
     toolkitName: 'local',
-    toolName: toolCall.name,
-    input: toolCall.args,
     reviewPayload: reviewPayload(toolCall),
     authorizationMatcher: null,
   }));

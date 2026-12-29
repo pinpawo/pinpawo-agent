@@ -51,9 +51,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     const { runId } = scope;
     const { canonicalMessages, messages: modelHistory, briefing } = selectCapabilityMessages(input, runnableConfig);
     const messages = [...canonicalMessages, briefing];
-    const authorizationRecorder = createToolAuthorizationRecorder(
-      [...review.authorizations],
-    );
+    const authorization = createToolAuthorizationRecorder(review.authorizations);
     const toolkitContext = {
       models: options.models,
       modelInputModalities: options.modelInputModalities,
@@ -64,10 +62,9 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       },
       reviewCapabilities: review.hostCapabilities,
       globalReviewPolicy: review.policy,
-      toolAuthorizations: authorizationRecorder.active,
+      authorization,
       authorizationGeneration: review.authorizationGeneration,
       rejectedActionKeys: review.rejectedActionKeys,
-      recordToolAuthorizations: authorizationRecorder.recordToolAuthorizations,
       // Runtime events (authorization notices) surface as `custom` protocol
       // events on the root stream (#322); review emits from afterModel
       // middleware, where the writer is reachable at call time.
@@ -183,7 +180,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       deliverables,
       tokenUsage: result.tokenUsage ?? null,
       ...(result.initialInputTokens !== undefined ? { initialInputTokens: result.initialInputTokens } : {}),
-      toolAuthorizations: [...authorizationRecorder.active],
+      toolAuthorizations: authorization.snapshot(),
     };
   };
 }

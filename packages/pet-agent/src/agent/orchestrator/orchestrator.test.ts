@@ -11,6 +11,7 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { Command, MemorySaver, messagesStateReducer } from '@langchain/langgraph';
 import { createMiddleware, FakeToolCallingModel } from 'langchain';
 import { z } from 'zod';
+import { createToolAuthorizationRecorder } from './runtime/authorization';
 import { ORCHESTRATOR_MAX_ITERATIONS } from './runtime/constants';
 import { readPendingInterrupt } from './interrupt';
 import {
@@ -1973,7 +1974,7 @@ test('global auto policy keeps deterministic approvals when an unresolved siblin
   let callCount = 0;
   let autoReviewCount = 0;
   let riskScore = 10;
-  const sessionAuthorizations: ToolAuthorizationRecord[] = [];
+  const recorder = createToolAuthorizationRecorder([]);
   const runtimeEvents: unknown[] = [];
   const rawTool = tool(async ({ path }: { path: string }) => {
     callCount += 1;
@@ -2028,10 +2029,7 @@ test('global auto policy keeps deterministic approvals when an unresolved siblin
       sessionAuthorization: true,
     },
     globalReviewPolicy: { mode: 'auto_authorization' },
-    toolAuthorizations: sessionAuthorizations,
-    recordToolAuthorizations: (authorizations) => {
-      sessionAuthorizations.push(...authorizations);
-    },
+    authorization: recorder,
     emitRuntimeEvent: (event) => {
       runtimeEvents.push(event);
     },
@@ -2045,7 +2043,7 @@ test('global auto policy keeps deterministic approvals when an unresolved siblin
   assert.equal(readToolMessageContent(result.messages, 'call-auto-patch'), 'patched notes.md');
   assert.equal(callCount, 1);
   assert.equal(autoReviewCount, 0);
-  assert.deepEqual(sessionAuthorizations, []);
+  assert.deepEqual(recorder.snapshot(), []);
   assert.equal((runtimeEvents[0] as { name?: unknown } | undefined)?.name, 'global_review_policy_auto_authorized');
 
   await runToolkitToolCall(resources, [{
@@ -2070,7 +2068,7 @@ test('global auto policy keeps deterministic approvals when an unresolved siblin
 test('global review policy reuses an exact auto authorization in the same session', async () => {
   let callCount = 0;
   let autoReviewCount = 0;
-  const sessionAuthorizations: ToolAuthorizationRecord[] = [];
+  const recorder = createToolAuthorizationRecorder([]);
   const runtimeEvents: unknown[] = [];
   const rawTool = tool(async ({ command }: { command: string }) => {
     callCount += 1;
@@ -2112,10 +2110,7 @@ test('global review policy reuses an exact auto authorization in the same sessio
       sessionAuthorization: true,
     },
     globalReviewPolicy: { mode: 'auto_authorization' },
-    toolAuthorizations: sessionAuthorizations,
-    recordToolAuthorizations: (authorizations) => {
-      sessionAuthorizations.push(...authorizations);
-    },
+    authorization: recorder,
     emitRuntimeEvent: (event) => {
       runtimeEvents.push(event);
     },
@@ -2143,7 +2138,7 @@ test('global review policy reuses an exact auto authorization in the same sessio
   assert.equal(callCount, 3);
   assert.equal(autoReviewCount, 2);
   assert.deepEqual(
-    sessionAuthorizations.map(({ createdAt: _createdAt, ...authorization }) => authorization),
+    recorder.snapshot().map(({ createdAt: _createdAt, ...authorization }) => authorization),
     [
       {
         toolName: 'run_shell',
@@ -2167,12 +2162,6 @@ test('global review policy reuses an exact auto authorization in the same sessio
   assert.equal(runtimeEventNames.filter((name) => name === 'tool_authorization_miss').length, 2);
   assert.equal(runtimeEventNames.filter((name) => name === 'tool_authorization_recorded').length, 2);
 
-  sessionAuthorizations.push({
-    toolName: 'run_shell',
-    matcher: exactAuthorization({ command: 'git log -1' }),
-    source: 'human',
-    createdAt: '2026-07-31T00:00:00.000Z',
-  });
   const downgradedResources = await resolveToolkitExecution(toolkits, ['bash'], {
     models: { act: autoModel },
     messages: [],
@@ -2181,7 +2170,12 @@ test('global review policy reuses an exact auto authorization in the same sessio
       sessionAuthorization: true,
     },
     globalReviewPolicy: { mode: 'require_authorization' },
-    toolAuthorizations: sessionAuthorizations,
+    authorization: createToolAuthorizationRecorder([...recorder.snapshot(), {
+      toolName: 'run_shell',
+      matcher: exactAuthorization({ command: 'git log -1' }),
+      source: 'human',
+      createdAt: '2026-07-31T00:00:00.000Z',
+    }]),
   });
   const afterDowngrade = await runToolkitToolCall(downgradedResources, {
     id: 'call-status-after-downgrade',
@@ -2214,7 +2208,7 @@ test('quick approval coexists with matcher reuse and defers on false or error', 
     let assessments = 0;
     let quickChecks = 0;
     let executions = 0;
-    const authorizations: ToolAuthorizationRecord[] = [];
+    const recorder = createToolAuthorizationRecorder([]);
     const rawTool = tool(async () => { executions += 1; return 'done'; }, {
       name: 'inspect', description: 'inspect a file', schema: z.object({ path: z.string() }),
     });
@@ -2238,8 +2232,7 @@ test('quick approval coexists with matcher reuse and defers on false or error', 
       messages: [],
       reviewCapabilities: { humanReview: false, sessionAuthorization: true },
       globalReviewPolicy: { mode: 'auto_authorization' },
-      toolAuthorizations: authorizations,
-      recordToolAuthorizations: (records) => { authorizations.push(...records); },
+      authorization: recorder,
     });
     for (const id of ['first', 'second']) {
       await runToolkitToolCall(resources, { id, name: 'inspect', args: { path: 'notes.md' } });
@@ -2247,7 +2240,7 @@ test('quick approval coexists with matcher reuse and defers on false or error', 
     assert.equal(executions, 2);
     assert.equal(assessments, outcome === 'approve' ? 0 : 1);
     assert.equal(quickChecks, outcome === 'approve' ? 2 : 1);
-    assert.equal(authorizations.length, outcome === 'approve' ? 0 : 1);
+    assert.equal(recorder.snapshot().length, outcome === 'approve' ? 0 : 1);
   }
 });
 
@@ -2256,10 +2249,10 @@ test('projected exact authorization requires opt-in for automatic grant writes a
     for (const source of [undefined, 'auto_review', 'human'] as const) {
       let executions = 0;
       let assessments = 0;
-      const authorizations: ToolAuthorizationRecord[] = source ? [{
+      const recorder = createToolAuthorizationRecorder(source ? [{
         toolName: 'inspect', matcher: exactAuthorization({ path: 'notes.md' }), source,
         createdAt: new Date().toISOString(),
-      }] : [];
+      }] : []);
       const rawTool = tool(async () => { executions += 1; return 'inspected'; }, {
         name: 'inspect', description: 'inspect a file',
         schema: z.object({ path: z.string(), timeout: z.number() }),
@@ -2282,8 +2275,7 @@ test('projected exact authorization requires opt-in for automatic grant writes a
         messages: [],
         reviewCapabilities: { humanReview: false, sessionAuthorization: true },
         globalReviewPolicy: { mode: 'auto_authorization' },
-        toolAuthorizations: authorizations,
-        recordToolAuthorizations: (records) => { authorizations.push(...records); },
+        authorization: recorder,
       });
       for (const timeout of [100, 200]) {
         await runToolkitToolCall(resources, {
@@ -2292,7 +2284,7 @@ test('projected exact authorization requires opt-in for automatic grant writes a
       }
       assert.equal(executions, 2);
       assert.equal(assessments, source === 'human' ? 0 : reuseAutoReview ? (source ? 0 : 1) : 2);
-      assert.equal(authorizations.length, source ? 1 : reuseAutoReview ? 1 : 0);
+      assert.equal(recorder.snapshot().length, source ? 1 : reuseAutoReview ? 1 : 0);
     }
   }
 });
@@ -2478,7 +2470,7 @@ test('exact auto authorization survives graph rebuild but expires on registry re
 
 test('global review policy does not record auto grants for policies without session authorization', async () => {
   let autoReviewCount = 0;
-  const sessionAuthorizations: ToolAuthorizationRecord[] = [];
+  const recorder = createToolAuthorizationRecorder([]);
   const rawTool = tool(async ({ command }: { command: string }) => `ran ${command}`, {
     name: 'run_shell',
     description: 'run shell',
@@ -2508,10 +2500,7 @@ test('global review policy does not record auto grants for policies without sess
       sessionAuthorization: true,
     },
     globalReviewPolicy: { mode: 'auto_authorization' },
-    toolAuthorizations: sessionAuthorizations,
-    recordToolAuthorizations: (authorizations) => {
-      sessionAuthorizations.push(...authorizations);
-    },
+    authorization: recorder,
   });
 
   await runToolkitToolCall(resources, {
@@ -2526,13 +2515,13 @@ test('global review policy does not record auto grants for policies without sess
   });
 
   assert.equal(autoReviewCount, 2);
-  assert.deepEqual(sessionAuthorizations, []);
+  assert.deepEqual(recorder.snapshot(), []);
 });
 
 test('auto review never persists url_origin grants', async () => {
   let callCount = 0;
   let autoReviewCount = 0;
-  const sessionAuthorizations: ToolAuthorizationRecord[] = [];
+  const recorder = createToolAuthorizationRecorder([]);
   const rawTool = tool(async ({ url }: { url: string }) => {
     callCount += 1;
     return `opened ${url}`;
@@ -2565,10 +2554,7 @@ test('auto review never persists url_origin grants', async () => {
       sessionAuthorization: true,
     },
     globalReviewPolicy: { mode: 'auto_authorization' },
-    toolAuthorizations: sessionAuthorizations,
-    recordToolAuthorizations: (authorizations) => {
-      sessionAuthorizations.push(...authorizations);
-    },
+    authorization: recorder,
   });
 
   for (const id of ['call-browser-1', 'call-browser-2']) {
@@ -2581,13 +2567,13 @@ test('auto review never persists url_origin grants', async () => {
 
   assert.equal(callCount, 2);
   assert.equal(autoReviewCount, 2);
-  assert.deepEqual(sessionAuthorizations, []);
+  assert.deepEqual(recorder.snapshot(), []);
 });
 
 test('matcher builder failures fail closed into review and never persist a grant', async () => {
   let callCount = 0;
   let autoReviewCount = 0;
-  const sessionAuthorizations: ToolAuthorizationRecord[] = [];
+  const recorder = createToolAuthorizationRecorder([]);
   const rawTool = tool(async () => {
     callCount += 1;
     return 'ran';
@@ -2626,10 +2612,7 @@ test('matcher builder failures fail closed into review and never persist a grant
       sessionAuthorization: true,
     },
     globalReviewPolicy: { mode: 'auto_authorization' },
-    toolAuthorizations: sessionAuthorizations,
-    recordToolAuthorizations: (authorizations) => {
-      sessionAuthorizations.push(...authorizations);
-    },
+    authorization: recorder,
   });
 
   for (const id of ['call-invalid-matcher-1', 'call-invalid-matcher-2']) {
@@ -2642,7 +2625,7 @@ test('matcher builder failures fail closed into review and never persist a grant
 
   assert.equal(callCount, 2);
   assert.equal(autoReviewCount, 2);
-  assert.deepEqual(sessionAuthorizations, []);
+  assert.deepEqual(recorder.snapshot(), []);
 });
 
 test('global review policy auto_authorization evaluates a tool-call batch once', async () => {
@@ -2892,12 +2875,12 @@ test('custom review policy explicitly opts in before reusing auto grants', async
         return { type: 'authorize', reason: 'custom policy allowed it' };
       },
     },
-    toolAuthorizations: [{
+    authorization: createToolAuthorizationRecorder([{
       toolName: 'write_file',
       matcher: exactAuthorization(input),
       source: 'auto_review',
       createdAt: '2026-07-31T00:00:00.000Z',
-    }],
+    }]),
   });
 
   const result = await runToolkitToolCall(resources, {

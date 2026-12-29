@@ -92,7 +92,9 @@ checkout、`--` 后的 refspec、`gh pr checkout --force` 都属此类）。所�
 [autoReview](../../../packages/pet-agent/src/autoReview/index.ts) 承载静态 policy、
 preset、matcher 和动态 AutoReviewer，不依赖 orchestrator 或 interrupt。
 Toolkit 提供具体工具规则；AutoReviewer 只评估当前动作，不读 session、不创建授权。
-orchestrator 负责模式选择、授权持久化与执行/人工交互；ReviewSpec 属于共享 types。
+[审批中间件](../../../packages/pet-agent/src/agent/orchestrator/toolkitReviewMiddleware.ts) 协调策略判断、人工交互与工具回执。
+[会话授权](../../../packages/pet-agent/src/agent/orchestrator/runtime/authorization.ts) 负责可复用授权的查询和写入。
+每次委派持有独立记录器，Root 在接收委派结果时合并并行分支的快照。ReviewSpec 属于共享 types。
 
 授权范围、自动复用条件和混合批次筛选只在
 [授权契约](../../reference/runtime/authorization-matcher.md) 定义，不在本文重复。

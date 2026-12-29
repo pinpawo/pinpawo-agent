@@ -1,7 +1,6 @@
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
-import type { ToolRuntime } from '@langchain/core/tools';
-import { Command } from '@langchain/langgraph';
-import { WorkQueueError, type WorkItem, type WorkQueue } from '../../../workQueue/queue';
+import { Command, getCurrentTaskInput } from '@langchain/langgraph';
+import { createWorkQueue, WorkQueueError, type WorkItem, type WorkQueueSnapshot } from '../../../workQueue/queue';
 import { createWorkQueueTools } from '../../../workQueue/tools';
 import { mergeCapabilityDisclosure } from '../capabilityDisclosure';
 import type { PendingDelegation } from '../protocol';
@@ -26,11 +25,11 @@ export function selectDelegation(
   return { runId, toolCallId, item: { id, capability, objective }, briefing: briefing ?? '' };
 }
 
-type DelegationRuntime = ToolRuntime<{ messages: BaseMessage[]; disclosedCapabilityNames: string[] }>;
+type DelegationState = { messages: BaseMessage[]; disclosedCapabilityNames: string[]; workQueue: WorkQueueSnapshot };
 
 /** The native request and queue share one checkpoint. Parallel workers each
  * get their own selection when Root fans out the batch. */
-export function delegationHandoff(input: RunSupervisorInput, queue: WorkQueue, messages: BaseMessage[],
+export function delegationHandoff(input: RunSupervisorInput, queue: WorkQueueSnapshot, messages: BaseMessage[],
   disclosed: readonly string[], pending: PendingDelegation | null) {
   return new Command({ graph: Command.PARENT, goto: pending ? 'capability' : 'parallel', update: {
     runPendingDelegation: pending,
@@ -41,16 +40,23 @@ export function delegationHandoff(input: RunSupervisorInput, queue: WorkQueue, m
   } });
 }
 
-export function createSupervisorWorkTools(input: RunSupervisorInput, queue: WorkQueue, messageCount: number) {
-  const tools = createWorkQueueTools(queue, (item, briefing, runtime: DelegationRuntime) => {
+export function createSupervisorWorkTools(input: RunSupervisorInput, messageCount: number) {
+  const tools = createWorkQueueTools<DelegationState, Command>({
+    read: ({ state }) => createWorkQueue(state.workQueue),
+    commit: (queue, receipt) => new Command({ update: { workQueue: queue.snapshot(), messages: [receipt] } }),
+  }, (item, briefing, runtime) => {
     if (input.delegationBudgetReached || input.remainingDelegations === 0) {
       throw new WorkQueueError('The run has reached its execution limit. Answer using the available results.');
     }
     const { state, toolCallId } = runtime;
-    return delegationHandoff(input, queue, state.messages.slice(messageCount), state.disclosedCapabilityNames,
+    return delegationHandoff(input, state.workQueue, state.messages.slice(messageCount), state.disclosedCapabilityNames,
       selectDelegation(item, briefing, input.runId, toolCallId));
   }, input.catalog.capabilityNames);
   tools.updatePlan.description += ' Call update_plan alone. One call can include multiple changes.';
   tools.delegateCapability.description += ' To run work in parallel, group only delegate_capability calls for distinct, independent items whose actions cannot interfere.';
-  return { ...tools, ...createHistoryTools(input, queue) };
+  // Index the published records once, but check each query against its tool step's plan.
+  const history = createHistoryTools(input, {
+    get: id => getCurrentTaskInput<DelegationState>().workQueue.items.find(item => item.id === id),
+  });
+  return { ...tools, ...history };
 }

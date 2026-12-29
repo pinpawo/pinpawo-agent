@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { z as z4 } from 'zod/v4';
 import { ReducedValue, StateSchema } from '@langchain/langgraph';
-import { createWorkQueue, storedItem, workItemSerialSchema, type WorkQueue } from '../../workQueue/queue';
+import {
+  createWorkQueue, storedItem, workItemSerialSchema, workQueueSnapshotSchema, type WorkQueue, type WorkQueueSnapshot,
+} from '../../workQueue/queue';
 import { identity } from './controlContext';
 
 /** Root persists a single queue. Its ID namespace survives changes of run owner. */
@@ -29,8 +31,8 @@ export function createSupervisorQueue(state: RunSupervisorState, runId: string) 
   return createWorkQueue({ idPrefix, items: state.plan, nextSerial: state.nextSerial });
 }
 
-export function supervisorSnapshot(runId: string, queue: WorkQueue): RunSupervisorState {
-  const { items, ...ids } = queue.snapshot();
+export function supervisorSnapshot(runId: string, queue: WorkQueue | WorkQueueSnapshot): RunSupervisorState {
+  const { items, ...ids } = 'snapshot' in queue ? queue.snapshot() : queue;
   return { runId, ...ids, plan: items };
 }
 
@@ -43,8 +45,15 @@ export function prepareSupervisorState(state: RunSupervisorState): RunSupervisor
   return { runId: state.runId, ...ids, plan: items };
 }
 
-// The queue belongs to the invocation. Only parallel document reads need a reducer.
+// A single update_plan owns each edit. Only parallel document reads merge.
 export const supervisorAgentStateSchema = new StateSchema({
+  workQueue: new ReducedValue<WorkQueueSnapshot>(
+    z4.custom<WorkQueueSnapshot>(value => workQueueSnapshotSchema.safeParse(value).success) as never,
+    { reducer: (_, next) => next },
+  ),
+  batchRejection: new ReducedValue<string | null>(z4.string().nullable().default(null) as never, {
+    reducer: (_, next) => next,
+  }),
   disclosedCapabilityNames: new ReducedValue<string[], string[]>(z4.array(z4.string()).default([]) as never, {
     inputSchema: z4.array(z4.string()) as never, reducer: (current, next) => [...new Set([...current, ...next])],
   }),

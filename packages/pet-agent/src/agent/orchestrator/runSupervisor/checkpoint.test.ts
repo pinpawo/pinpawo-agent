@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { tool } from '@langchain/core/tools';
+import { MemorySaver } from '@langchain/langgraph';
+import { z } from 'zod';
+import { defineInstructionDocument } from '../../../types/capability';
+import { ORCHESTRATOR_RECURSION_LIMIT } from '../controlPrimitives';
+import { compileAgentRegistry } from '../registry';
+import { createOrchestratorGraph } from '../runtime/graph';
+import { buildOrchestratorRunInput } from '../state';
+import { RUN_SUPERVISOR_RECURSION_LIMIT, RUN_SUPERVISOR_STEP_LIMIT_NOTICE } from './agent';
+import { planWorkForFixture, visibleItems } from './testing';
+
+type Turn = AIMessage | ((messages: BaseMessage[]) => AIMessage);
+class Script extends BaseChatModel {
+  readonly inputs: BaseMessage[][] = [];
+  constructor(private readonly turns: Turn[]) { super({}); }
+  _llmType() { return 'supervisor-checkpoint'; }
+  bindTools() { return this; }
+  async _generate(messages: BaseMessage[]) {
+    this.inputs.push(messages);
+    const turn = this.turns.shift();
+    assert.ok(turn, 'unexpected model call');
+    const message = typeof turn === 'function' ? turn(messages) : turn;
+    return { generations: [{ message, text: message.text }] };
+  }
+}
+
+const task = { capability: 'general', objective: 'Inspect the repository.' };
+const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
+  name: 'general', description: 'Inspect', uses: [],
+  instructions: defineInstructionDocument({ content: 'Inspect and report.' }),
+}] });
+const options = { configurable: { thread_id: 'restart', registry }, durability: 'sync' as const };
+const call = (name: string, args: Record<string, unknown>, id: string) =>
+  new AIMessage({ content: '', tool_calls: [{ name, args, id }] });
+const input = () => buildOrchestratorRunInput([new HumanMessage(task.objective)]);
+
+function success(messages: BaseMessage[], callId: string) {
+  const receipt = messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === callId);
+  assert.ok(ToolMessage.isInstance(receipt));
+  assert.equal(receipt.status, 'success');
+  return receipt;
+}
+
+function fixture(checkpoint: MemorySaver, workerTurns: Turn[] = [new AIMessage('Inspected.')]) {
+  const answer = new Script([call('plan_request', { goal: task.objective }, 'entry')]);
+  const subagent = new Script(workerTurns);
+  const open = (act: Script) => createOrchestratorGraph({ checkpoint, models: { answer, act, subagent } });
+  return { open, subagent };
+}
+
+for (const afterDelivery of [false, true]) {
+  test(`restart preserves the plan and receipts ${afterDelivery ? 'after a history query' : 'before delegation'}`, async () => {
+    const { open, subagent } = fixture(new MemorySaver());
+    const stop = new AbortController();
+    const turns: Turn[] = [call('update_plan', { add: [task] }, 'add')];
+    if (afterDelivery) turns.push(
+      messages => call('delegate_capability', planWorkForFixture(messages, task), 'inspect'),
+      call('query_agent_messages', { kind: 'delivery' }, 'query'),
+      messages => call('update_plan', { complete: [visibleItems(messages)[0].id] }, 'complete'),
+    );
+    const first = new Script([...turns, () => { stop.abort(); throw stop.signal.reason; }]);
+    await assert.rejects(open(first).invoke(input(), { ...options, signal: stop.signal }), () => stop.signal.aborted);
+    const before = first.inputs.at(-1)!;
+    const receipts = before.filter(ToolMessage.isInstance);
+    const edit = success(before, afterDelivery ? 'complete' : 'add');
+    assert.ok(edit.id);
+    assert.equal(edit.name, 'update_plan');
+    const expected = visibleItems([edit]);
+    assert.equal(expected[0].status, afterDelivery ? 'completed' : 'pending');
+    assert.deepEqual(visibleItems(before), expected);
+    if (afterDelivery) assert.ok(receipts.some(m => m.tool_call_id === 'query' && JSON.parse(m.text).records.length === 1));
+
+    const resumed = new Script([call('list_work', {}, 'list'), new AIMessage('Done.')]);
+    const result = await open(resumed).invoke(null, options);
+    assert.deepEqual(visibleItems(resumed.inputs[0]), expected);
+    const identity = (m: ToolMessage) => [m.id, m.tool_call_id, m.text];
+    assert.deepEqual(resumed.inputs[0].filter(ToolMessage.isInstance).map(identity), receipts.map(identity));
+    assert.deepEqual(visibleItems([success(resumed.inputs[1], 'list')]), expected);
+    assert.deepEqual(result.runSupervisorState.plan, expected);
+    assert.equal(subagent.inputs.length, afterDelivery ? 1 : 0);
+  });
+}
+
+test('a resumed history lookup uses the edited objective while the original delivery stays readable', async () => {
+  const inspect = tool(() => 'One file changed.', {
+    name: 'inspect', description: 'Inspect files.', schema: z.object({}),
+  });
+  const registry = compileAgentRegistry({
+    toolkits: [{ name: 'files', description: 'Files', tools: [{ tool: inspect }] }],
+    capabilities: [{ name: 'general', description: 'Inspect', uses: ['files'],
+      instructions: defineInstructionDocument({ content: 'Inspect and report.' }) }],
+  });
+  const config = { ...options, configurable: { ...options.configurable, registry } };
+  const { open, subagent } = fixture(new MemorySaver(), [
+    new AIMessage({ content: 'Checking files.', tool_calls: [{ name: 'inspect', args: {}, id: 'files' }] }),
+    new AIMessage('Inspected.'),
+  ]);
+  const stop = new AbortController();
+  const first = new Script([
+    call('update_plan', { add: [task] }, 'add'),
+    messages => call('delegate_capability', planWorkForFixture(messages, task), 'dispatch'),
+    call('query_agent_messages', {}, 'before'),
+    messages => call('update_plan', { update: [{ id: visibleItems(messages)[0].id, objective: 'Review tests.' }] }, 'edit'),
+    () => { stop.abort(); throw stop.signal.reason; },
+  ]);
+  await assert.rejects(open(first).invoke(input(), { ...config, signal: stop.signal }), () => stop.signal.aborted);
+  const before = JSON.parse(success(first.inputs.at(-1)!, 'before').text).records;
+  assert.equal(before.length, 2);
+  assert.ok(before.some((row: { kind: string }) => row.kind === 'progress'));
+  const resumed = new Script([call('query_agent_messages', {}, 'after'), new AIMessage('Done.')]);
+  const result = await open(resumed).invoke(null, config);
+  const after = JSON.parse(success(resumed.inputs[1], 'after').text).records;
+  assert.deepEqual(after, before.filter((row: { kind: string }) => row.kind === 'delivery'));
+  assert.equal(after.length, 1);
+  assert.equal(result.runSupervisorState.plan[0].objective, 'Review tests.');
+  assert.equal(subagent.inputs.length, 2);
+});
+
+test('restart after the model batch is saved still rejects every mixed call before any edit', async () => {
+  const stop = new AbortController();
+  const checkpoint = new class extends MemorySaver {
+    override async put(...args: Parameters<MemorySaver['put']>) {
+      const saved = await super.put(...args);
+      const messages = args[1].channel_values.messages as BaseMessage[] | undefined;
+      if (messages?.at(-1)?.id === 'mixed') stop.abort();
+      return saved;
+    }
+  }();
+  const { open } = fixture(checkpoint);
+  const first = new Script([new AIMessage({ id: 'mixed', content: '', tool_calls: [
+    { name: 'update_plan', args: { add: [task] }, id: 'add' },
+    { name: 'list_work', args: {}, id: 'list' },
+  ] })]);
+  await assert.rejects(open(first).invoke(input(), { ...options, signal: stop.signal }), () => stop.signal.aborted);
+  const resumed = new Script([call('list_work', {}, 'retry'), new AIMessage('Stopped.')]);
+  const result = await open(resumed).invoke(null, options);
+  const receipts = resumed.inputs[0].filter(ToolMessage.isInstance);
+  assert.deepEqual(receipts.map(m => [m.tool_call_id, m.status]).sort(), [['add', 'error'], ['list', 'error']]);
+  assert.deepEqual(visibleItems(resumed.inputs[0]), []);
+  assert.deepEqual(visibleItems([success(resumed.inputs[1], 'retry')]), []);
+  assert.deepEqual(result.runSupervisorState.plan, []);
+});
+
+test('the Supervisor step limit retains the final tool edit even without another model call', async () => {
+  const { open, subagent } = fixture(new MemorySaver());
+  const edits = Array.from({ length: RUN_SUPERVISOR_RECURSION_LIMIT }, (_, i) =>
+    call('update_plan', { add: [{ ...task, objective: `Item ${i}` }] }, `add-${i}`));
+  const act = new Script(edits);
+  const result = await open(act).invoke(input(), { ...options, recursionLimit: ORCHESTRATOR_RECURSION_LIMIT });
+  assert.equal(result.messages.at(-1)?.text, RUN_SUPERVISOR_STEP_LIMIT_NOTICE);
+  // Alternating model and tool steps end on a tool. The last prompt is one edit behind.
+  const lastView = visibleItems(act.inputs.at(-1)!);
+  const { plan } = result.runSupervisorState;
+  assert.deepEqual(plan.slice(0, -1), lastView);
+  assert.equal(plan.length, act.inputs.length);
+  assert.equal(plan.at(-1)?.objective, `Item ${act.inputs.length - 1}`);
+  const reloaded = await open(new Script([])).getState(options);
+  assert.deepEqual(reloaded.values.runSupervisorState, result.runSupervisorState);
+  assert.equal(subagent.inputs.length, 0);
+});
+
+test('exhaustion after restart preserves the edits on both sides of the checkpoint', async () => {
+  const { open } = fixture(new MemorySaver());
+  const config = { ...options, recursionLimit: ORCHESTRATOR_RECURSION_LIMIT };
+  const stop = new AbortController();
+  const split = Math.floor(RUN_SUPERVISOR_RECURSION_LIMIT / 2) - 1;
+  const edit = (i: number) => call('update_plan', { add: [{ ...task, objective: `Item ${i}` }] }, `add-${i}`);
+  const first = new Script([
+    ...Array.from({ length: split }, (_, i) => edit(i)),
+    () => { stop.abort(); throw stop.signal.reason; },
+  ]);
+  await assert.rejects(open(first).invoke(input(), { ...config, signal: stop.signal }), () => stop.signal.aborted);
+  const resumed = new Script(Array.from({ length: RUN_SUPERVISOR_RECURSION_LIMIT }, (_, i) => edit(i + split)));
+  const result = await open(resumed).invoke(null, config);
+  assert.equal(result.messages.at(-1)?.text, RUN_SUPERVISOR_STEP_LIMIT_NOTICE);
+  const before = visibleItems(first.inputs.at(-1)!);
+  assert.equal(before.length, split);
+  assert.deepEqual(visibleItems(resumed.inputs[0]), before);
+  const { plan } = result.runSupervisorState;
+  assert.deepEqual(plan.slice(0, split), before);
+  assert.deepEqual(plan.slice(split).map(item => item.objective),
+    resumed.inputs.map((_, i) => `Item ${i + split}`));
+  assert.equal(new Set(plan.map(item => item.id)).size, plan.length);
+});
+
+test('a lower caller recursion limit still propagates to the caller', async () => {
+  const { open } = fixture(new MemorySaver());
+  const act = new Script(Array.from({ length: 12 }, (_, i) => call('list_work', {}, `list-${i}`)));
+  await assert.rejects(open(act).invoke(input(), { ...options, recursionLimit: 11 }), { name: 'GraphRecursionError' });
+  assert.ok(act.inputs.length > 0);
+});

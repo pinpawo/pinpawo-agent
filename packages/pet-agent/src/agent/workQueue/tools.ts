@@ -1,5 +1,6 @@
 import { ToolMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
+import type { Command } from '@langchain/langgraph';
 import { z } from 'zod';
 import { WorkQueueError, workQueueChangeSchema, type WorkItem, type WorkQueue } from './queue';
 
@@ -8,13 +9,19 @@ export const delegateCapabilitySchema = z.object({
   briefing: z.string().optional(),
 }).strict();
 
-/** Bind to one caller-owned queue. The caller owns execution and its receipts. */
+/** A graph-backed edit publishes its snapshot and receipt in the same update. */
+type QueueBinding<State> = {
+  read(runtime: ToolRuntime<State>): WorkQueue;
+  commit(queue: WorkQueue, receipt: ToolMessage): Command;
+};
+
 export function createWorkQueueTools<State = unknown, Output = string>(
-  queue: WorkQueue,
+  source: WorkQueue | QueueBinding<State>,
   delegate: (item: WorkItem, briefing: string | undefined, runtime: ToolRuntime<State>) => Output | Promise<Output>,
   capabilityNames?: readonly string[],
 ) {
-  function failure(name: string, runtime: ToolRuntime, error: unknown) {
+  const read = (runtime: ToolRuntime<State>) => 'read' in source ? source.read(runtime) : source;
+  function failure(name: string, runtime: ToolRuntime, queue: WorkQueue, error: unknown) {
     if (!(error instanceof WorkQueueError)) throw error;
     return new ToolMessage({
       name, tool_call_id: runtime.toolCallId ?? runtime.toolCall?.id, status: 'error',
@@ -22,21 +29,26 @@ export function createWorkQueueTools<State = unknown, Output = string>(
     });
   }
 
-  const listWork = tool(() => JSON.stringify({ items: queue.list() }), {
+  const listWork = tool((_, runtime: ToolRuntime<State>) => JSON.stringify({ items: read(runtime).list() }), {
     name: 'list_work',
     description: 'List current work items with their IDs, capabilities, objectives and status.',
     schema: z.object({}).strict(),
   });
 
-  const updatePlan = tool((change, runtime: ToolRuntime) => {
+  const updatePlan = tool((change, runtime: ToolRuntime<State>) => {
+    const queue = read(runtime);
     try {
       const edits = [...(change.add ?? []), ...(change.update ?? [])];
       if (capabilityNames && edits.some(edit => edit.capability && !capabilityNames.includes(edit.capability))) {
         throw new WorkQueueError('Work selects a capability outside the current catalog.');
       }
-      return JSON.stringify({ items: queue.apply(change) });
+      const content = JSON.stringify({ items: queue.apply(change) });
+      if (!('commit' in source)) return content;
+      return source.commit(queue, new ToolMessage({
+        name: 'update_plan', tool_call_id: runtime.toolCallId, status: 'success', content,
+      }));
     } catch (error) {
-      return failure('update_plan', runtime, error);
+      return failure('update_plan', runtime, queue, error);
     }
   }, {
     name: 'update_plan', verboseParsingErrors: true,
@@ -45,10 +57,11 @@ export function createWorkQueueTools<State = unknown, Output = string>(
   });
 
   const delegateCapability = tool(async ({ item, briefing }, runtime: ToolRuntime<State>) => {
+    const queue = read(runtime);
     try {
       return await queue.dispatch(item, target => delegate(target, briefing, runtime));
     } catch (error) {
-      return failure('delegate_capability', runtime, error);
+      return failure('delegate_capability', runtime, queue, error);
     }
   }, {
     name: 'delegate_capability', verboseParsingErrors: true,

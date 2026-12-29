@@ -1,7 +1,8 @@
 import { ToolMessage, type AIMessage } from '@langchain/core/messages';
 import { ToolInputParsingException } from '@langchain/core/tools';
+import { Command } from '@langchain/langgraph';
 import { createMiddleware, ToolInvocationError } from 'langchain';
-import type { WorkQueue } from '../../workQueue/queue';
+import { createWorkQueue, type WorkQueue } from '../../workQueue/queue';
 import { supervisorAgentStateSchema } from './state';
 import { delegateCapabilitySchema, isSupervisorControlTool } from './protocol';
 import type { RunSupervisorInput } from './runner';
@@ -27,10 +28,7 @@ function batchError(calls: NonNullable<AIMessage['tool_calls']>, input: RunSuper
   }
 }
 
-export function createSupervisorControlValidationMiddleware(input: RunSupervisorInput, queue: WorkQueue, messageCount: number) {
-  // This middleware belongs to one agent invocation. Each model response
-  // replaces the verdict before its tool calls run, including on a retry.
-  let rejection: string | undefined;
+export function createSupervisorControlValidationMiddleware(input: RunSupervisorInput, messageCount: number) {
   return createMiddleware({
     name: 'SupervisorControlValidation',
     stateSchema: supervisorAgentStateSchema,
@@ -38,20 +36,24 @@ export function createSupervisorControlValidationMiddleware(input: RunSupervisor
     // tool calls. One parent command owns the queue snapshot and native request.
     wrapModelCall: async (request, handler) => {
       const response = await handler(request);
-      rejection = undefined;
       const calls = response.tool_calls ?? [];
-      if (!calls.some(call => isSupervisorControlTool(call.name))) return response;
-      if (response.invalid_tool_calls?.length) rejection = 'Correct the malformed tool calls and retry.';
-      else if (calls.length < 2) return response;
-      else rejection = batchError(calls, input, queue);
-      if (rejection) return response;
-      return delegationHandoff(input, queue, [...request.state.messages.slice(messageCount), response],
-        request.state.disclosedCapabilityNames, null);
+      let rejection: string | undefined;
+      if (calls.some(call => isSupervisorControlTool(call.name))) {
+        if (response.invalid_tool_calls?.length) rejection = 'Correct the malformed tool calls and retry.';
+        else if (calls.length > 1) {
+          rejection = batchError(calls, input, createWorkQueue(request.state.workQueue));
+          if (!rejection) return delegationHandoff(input, request.state.workQueue,
+            [...request.state.messages.slice(messageCount), response], request.state.disclosedCapabilityNames, null);
+        }
+      }
+      // LangChain saves this update with the response, before tools run or resume.
+      if (rejection || request.state.batchRejection) return new Command({ update: { batchRejection: rejection ?? null } });
+      return response;
     },
     wrapToolCall: async (request, handler) => {
-      if (rejection) {
+      if (request.state.batchRejection) {
         return new ToolMessage({ name: request.toolCall.name, tool_call_id: request.toolCall.id!, status: 'error',
-          content: `None of this batch was executed. ${rejection}` });
+          content: `None of this batch was executed. ${request.state.batchRejection}` });
       }
       try {
         return await handler(request);

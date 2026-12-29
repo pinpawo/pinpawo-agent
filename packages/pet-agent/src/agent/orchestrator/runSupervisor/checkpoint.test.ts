@@ -198,6 +198,40 @@ test('restart after the model batch is saved still rejects every mixed call befo
   assert.deepEqual(result.runSupervisorState.plan, []);
 });
 
+test('parallel calls share one budget check per batch and one more on restart', async () => {
+  const stop = new AbortController();
+  const checkpoint = stopAfterMessage(stop, 'interrupted');
+  const answer = new Script([call('plan_request', { goal: task.objective }, 'entry')]);
+  const subagent = new Script([]);
+  let checks = 0;
+  const open = (act: Script) => createOrchestratorGraph({
+    checkpoint, models: { answer, act, subagent },
+    runSupervisorRunner: {
+      invoke: (params, config) => createRunSupervisorAgent({ model: act }).invoke({
+        ...params, get remainingDelegations() { checks++; return 1; },
+      }, config),
+    },
+  });
+  const batch = (id: string) => (messages: BaseMessage[]) => new AIMessage({
+    id, content: '', tool_calls: visibleItems(messages).map((item, index) => ({
+      name: 'delegate_capability', args: { item: item.id }, id: `${id}-${index}`,
+    })),
+  });
+  const add = ['A', 'B', 'C'].map(objective => ({ ...task, objective }));
+  const first = new Script([call('update_plan', { add }, 'add'), batch('first'), batch('interrupted')]);
+  await assert.rejects(open(first).invoke(input(), { ...options, signal: stop.signal }), () => stop.signal.aborted);
+  assert.equal(checks, 2);
+
+  const resumed = new Script([call('list_work', {}, 'retry'), new AIMessage('Done.')]);
+  await open(resumed).invoke(null, options);
+  assert.equal(checks, 3);
+  const errors = resumed.inputs[0].filter(ToolMessage.isInstance).filter(m => m.status === 'error');
+  assert.deepEqual(errors.map(m => m.tool_call_id).sort(),
+    ['first-0', 'first-1', 'first-2', 'interrupted-0', 'interrupted-1', 'interrupted-2']);
+  assert.deepEqual(visibleItems([success(resumed.inputs[1], 'retry')]), visibleItems(first.inputs[1]));
+  assert.equal(subagent.inputs.length, 0);
+});
+
 test('the Supervisor step limit retains the final tool edit even without another model call', async () => {
   const { open, subagent } = fixture(new MemorySaver());
   const edits = Array.from({ length: RUN_SUPERVISOR_RECURSION_LIMIT }, (_, i) =>

@@ -71,7 +71,7 @@ node --import tsx/esm --test packages/pet-agent/src/agent/workQueue/*.test.ts
 [Supervisor 子图](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts)始终继承 Root 的 checkpointer，包括可调用 `query_agent_messages` 时。每次决策从 Root 已提交的清单开始。子图 State 保存可序列化的 WorkQueue 快照，清单工具、进度视图、历史查询和委派都读取当前步骤的快照。
 
 - `update_plan` 成功时，在同一个 LangGraph `Command` 中提交新快照和成功回执。无效修订沿用原清单。
-- [批次校验](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlMiddleware.ts)将拒绝原因与模型响应一起写入 State。若在工具执行前中断，续跑仍会拒绝整批。下一次模型响应重新判定。
+- [批次校验](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlMiddleware.ts)对每次模型响应校验一次，同批工具共享结果。若续跑直接进入工具节点，首个调用根据已保存的模型响应和清单快照重新校验一次。校验结果只在本次调用期间保留，拒绝回执仍按工具调用 ID 写入消息。
 - 同一次决策使用固定的能力目录。续跑后调用 `capability_details` 时，[DocumentReader](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDocuments.ts) 根据已披露名单补计文档用量。并行读取共享剩余预算，同一份文档只返回一次正文，重复请求通过 `alreadyDisclosed` 得知该文档已提供。
 - 委派、最终答复和 Supervisor 自身步数耗尽时，Root 接收最后生效的清单。调用方更严格的步数上限仍向上抛出。
 

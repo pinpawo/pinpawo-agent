@@ -47,7 +47,6 @@ export function prepareSupervisorState(state: RunSupervisorState): RunSupervisor
 // A single update_plan owns each edit. Only parallel document reads merge.
 export const supervisorAgentStateSchema = z4.object({
   workQueue: z4.custom<WorkQueueSnapshot>(value => workQueueSnapshotSchema.safeParse(value).success),
-  batchRejection: z4.string().nullable().default(null),
   disclosedCapabilityNames: z4.array(z4.string()).default([]).register(registry, {
     reducer: { fn: (current: string[], next: string[]) => [...new Set([...current, ...next])] },
   }),

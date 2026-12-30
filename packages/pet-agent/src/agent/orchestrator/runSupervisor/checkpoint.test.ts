@@ -7,6 +7,7 @@ import { MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import { defineInstructionDocument } from '../../../types/capability';
 import { ORCHESTRATOR_RECURSION_LIMIT } from '../controlPrimitives';
+import { readCapabilityExecutions } from '../executionMessages';
 import { compileAgentRegistry } from '../registry';
 import { createOrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput } from '../state';
@@ -62,6 +63,76 @@ function stopAfterMessage(stop: AbortController, messageId: string) {
       return saved;
     }
   }();
+}
+
+class HandoffSaver extends MemorySaver {
+  before?: HandoffSaver;
+  after?: HandoffSaver;
+
+  // Fork the durable data without interrupting the control run or recording a cancellation.
+  private snapshot() {
+    const copy = new HandoffSaver();
+    copy.storage = structuredClone(this.storage);
+    copy.writes = structuredClone(this.writes);
+    return copy;
+  }
+
+  override async putWrites(...args: Parameters<MemorySaver['putWrites']>) {
+    const [config, writes] = args;
+    const handoff = !config.configurable?.checkpoint_ns && writes.some(([key, value]) =>
+      key === 'messages' && Array.isArray(value) && value.at(-1)?.tool_calls?.length === 2);
+    if (handoff) this.before = this.snapshot();
+    await super.putWrites(...args);
+    if (handoff) this.after = this.snapshot();
+  }
+}
+
+for (const afterDelivery of [false, true]) {
+  test(`parallel handoff resumes on either side of Root's write, prior delivery=${afterDelivery}`, async () => {
+    const checkpoint = new HandoffSaver();
+    const workers = () => [new AIMessage('A done.'), new AIMessage('B done.')];
+    const turns: Turn[] = [];
+    if (afterDelivery) turns.push(
+      call('update_plan', { add: [task] }, 'seed'),
+      messages => call('delegate_capability', planWorkForFixture(messages, task), 'inspect'),
+      call('query_agent_messages', { kind: 'delivery' }, 'query'),
+      new AIMessage({ content: '', tool_calls: [
+        { name: 'list_work', args: {}, id: 'read' },
+        { name: 'update_plan', args: { add: [task] }, id: 'invalid' },
+      ] }),
+    );
+    turns.push(
+      call('update_plan', { add: ['A', 'B'].map(objective => ({ ...task, objective })) }, 'pair'),
+      messages => new AIMessage({ content: '', tool_calls: visibleItems(messages).slice(-2).map(item => ({
+        name: 'delegate_capability', args: { item: item.id }, id: item.objective,
+      })) }),
+      new AIMessage('Done.'),
+    );
+    const { open } = fixture(checkpoint, [...(afterDelivery ? [new AIMessage('Inspected.')] : []), ...workers()]);
+    const original = await open(new Script(turns)).invoke(input(), options);
+    const expected = readCapabilityExecutions(original.messages)
+      .map(r => [r.call.id, r.execution.workItemId, r.messageId]).sort();
+    assert.deepEqual(expected.map(([id]) => id), afterDelivery ? ['A', 'B', 'inspect'] : ['A', 'B']);
+    assert.ok(checkpoint.before && checkpoint.after);
+    async function resume(saved: HandoffSaver) {
+      const resumed = fixture(saved, workers());
+      const act = new Script([new AIMessage('Done.')]);
+      const result = await resumed.open(act).invoke(null, options);
+      assert.equal(resumed.subagent.inputs.length, 2);
+      assert.equal(act.inputs.length, 1);
+      assert.equal(result.runIterationCount, original.runIterationCount);
+      assert.deepEqual(result.runSupervisorState, original.runSupervisorState);
+      assert.deepEqual(readCapabilityExecutions(result.messages)
+        .map(r => [r.call.id, r.execution.workItemId, r.messageId]).sort(), expected);
+      for (const id of ['A', 'B']) success(act.inputs[0], id);
+    }
+    await resume(checkpoint.before);
+    await resume(checkpoint.after);
+    assert.equal(checkpoint.after.before, undefined);
+    // A second interruption at the same boundary must still recover the original decision.
+    assert.ok(checkpoint.before.before);
+    await resume(checkpoint.before.before);
+  });
 }
 
 for (const afterDelivery of [false, true]) {

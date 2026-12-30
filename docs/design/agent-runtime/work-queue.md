@@ -75,9 +75,11 @@ node --import tsx/esm --test packages/pet-agent/src/agent/workQueue/*.test.ts
 - 同一次决策使用固定的能力目录。续跑后调用 `capability_details` 时，[DocumentReader](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDocuments.ts) 根据已披露名单补计文档用量。并行读取共享剩余预算，同一份文档只返回一次正文，重复请求通过 `alreadyDisclosed` 得知该文档已提供。
 - 委派、最终答复和 Supervisor 自身步数耗尽时，Root 接收最后生效的清单。调用方更严格的步数上限仍向上抛出。
 
+并行委派通常由 `Command.PARENT` 将原始请求和清单一起交给 Root。若子图已写入模型响应、Root 尚未写入交接结果，此时显式续跑可能跳过已完成的模型节点。[Supervisor](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts) 只检查本次决策新增的最后一条消息。通过同一套并行委派校验后，[Root](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/runSupervisor.ts) 沿用原调用 ID 和清单进入原有的并行分派节点。Root 已写入交接结果时，LangGraph 直接沿用该次写入。用户发起新一轮时仍由 Entry 路由。
+
 同一次决策中断后可以从子图恢复查询正文。委派返回后是一次新的 Supervisor 调用，仍从主会话和本轮 `supervisor` lane 选取消息。上一次查询的回执沿用[原有占位规则](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages.ts)。子图 checkpoint 可能额外保存查询正文。
 
-[恢复测试](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/checkpoint.test.ts)在同一线程重建运行图并显式续跑，核对模型输入、清单、工具回执和 Root 结果。覆盖范围为 Supervisor 决策期间，未覆盖并行委派从子图交给 Root 的瞬间。
+[恢复测试](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/checkpoint.test.ts)在同一线程重建运行图并显式续跑，核对模型输入、清单、工具回执和 Root 结果。并行交接测试分别从 Root 写入前、写入后以及连续两次在写入前中断的保存点恢复，核对每次调用对应的工单、回执消息 ID 和 Worker 执行次数。
 
 ```sh
 node --import tsx/esm --test packages/pet-agent/src/agent/orchestrator/runSupervisor/checkpoint.test.ts

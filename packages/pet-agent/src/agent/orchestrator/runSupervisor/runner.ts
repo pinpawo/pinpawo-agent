@@ -26,7 +26,9 @@ export type RunSupervisorInput = {
 };
 
 export type RunSupervisorResult = {
-  /** New work records and the final reply. Delegation uses Command.PARENT. */
+  /** The child finished from a saved parallel request before Root recorded its handoff. */
+  readonly parallel?: true;
+  /** New work records and the final reply or recovered parallel request. */
   readonly messages: readonly BaseMessage[];
   readonly capabilityDisclosure: CapabilityDisclosureState;
   readonly runSupervisorState: RunSupervisorState;

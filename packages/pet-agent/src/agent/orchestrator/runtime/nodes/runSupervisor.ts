@@ -45,14 +45,15 @@ export function createRunSupervisorNode(
       messages[messages.length - 1] = withReplyDeliverables(reply, [...root.messages, ...messages],
         plan, root.runId);
     }
-    // Execution leaves through native Command.PARENT; normal return is the final reply.
+    // A recovered parallel request takes the same Root edge as Command.PARENT.
     return new Command({
       update: {
+        ...(result.parallel && { runPendingDelegation: null }),
         runCapabilityDisclosure: result.capabilityDisclosure,
         runSupervisorState: plan,
         messages,
       },
-      goto: END,
+      goto: result.parallel ? 'parallel' : END,
     });
   };
 }

@@ -6,7 +6,7 @@
 
 [WorkQueue](../../../packages/pet-agent/src/agent/workQueue/queue.ts) 按创建顺序保存工作项。通过 `createWorkQueue(idPrefix)` 创建清单，调用 `queue.apply(change)` 修改它。`idPrefix` 只用于生成和校验工作项 ID。队列不读取消息或执行证据，核心模块不依赖 LangChain。
 
-[工具适配器](../../../packages/pet-agent/src/agent/workQueue/tools.ts) 中的 `createWorkQueueTools(queue, delegate, capabilityNames)` 按[工具对照实验](../../../tests/agent-evals/src/work-queue.md)的 B 组设计，返回三个 LangChain 工具。
+[工具适配器](../../../packages/pet-agent/src/agent/workQueue/tools.ts) 中的 `createWorkQueueTools(delegate, capabilityNames)` 按[工具对照实验](../../../tests/agent-evals/src/work-queue.md)的 B 组设计，返回三个 LangChain 工具。每次调用都从 `runtime.state.workQueue` 读取当前步骤的快照。清单修改单独调用，成功时用一个 `Command` 提交快照和回执。相互独立的工单仍可并行委派。
 
 | 返回字段 | 模型可调用的工具 | 队列操作 |
 | --- | --- | --- |
@@ -65,3 +65,20 @@ node --import tsx/esm --test packages/pet-agent/src/agent/workQueue/*.test.ts
 [Supervisor](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts) 从 Root 快照恢复队列，通过同一套工具读写当前工作。模型请求末尾展示最新清单，包含稳定的 ID 和状态。已知 ID 时可以直接派工。工具回执和临时视图都不追加旧的整体目标。
 
 [Root 对照评测](../../../tests/agent-evals/src/queue-root.md)基于实际执行和回复核对跨轮继续、压缩与目标变更。[多轮回归](../../../tests/agent-evals/src/queue-root.test.ts)用 `independentOnce` 检查三次独立请求。另用 `pausedOnce` 和 `pausedOnceCompressed` 在东仓待办期间连续签发访客证，最后只说“继续”，核对实际签发与编号、持久化清单、模型可见项和工单身份。生产中的能力目录、审批、持久化和附件归属由运行图处理。
+
+### Supervisor 决策期间的恢复
+
+[Supervisor 子图](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts)始终继承 Root 的 checkpointer，包括可调用 `query_agent_messages` 时。两个图的 State 都用 `workQueue` 保存 `WorkQueueSnapshot`，各自按图的执行步骤提交。每次决策从 Root 已提交的快照开始。Root 尚无清单时，Supervisor 从本轮的空清单开始。清单工具、进度视图、历史查询和委派都读取子图当前步骤的快照。交接前，Root 仍保留上次提交的版本。
+
+- `update_plan` 成功时，在同一个 LangGraph `Command` 中提交新快照和成功回执。无效修订沿用原清单。
+- [批次校验](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlMiddleware.ts)对每次模型响应校验一次，同批工具共享结果。若续跑直接进入工具节点，首个调用根据已保存的模型响应和清单快照重新校验一次。校验结果只在本次调用期间保留，拒绝回执仍按工具调用 ID 写入消息。
+- 同一次决策使用固定的能力目录。续跑后调用 `capability_details` 时，[DocumentReader](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDocuments.ts) 根据已披露名单补计文档用量。并行读取共享剩余预算，同一份文档只返回一次正文，重复请求通过 `alreadyDisclosed` 得知该文档已提供。
+- 委派、最终答复和 Supervisor 自身步数耗尽时，Root 接收最后生效的清单。调用方更严格的步数上限仍向上抛出。
+
+同一次决策中断后可以从子图恢复查询正文。委派返回后是一次新的 Supervisor 调用，仍从主会话和本轮 `supervisor` lane 选取消息。上一次查询的回执沿用[原有占位规则](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages.ts)。子图 checkpoint 可能额外保存查询正文。
+
+[恢复测试](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/checkpoint.test.ts)在同一线程重建运行图并显式续跑，核对模型输入、清单、工具回执和 Root 结果。覆盖范围为 Supervisor 决策期间，未覆盖并行委派从子图交给 Root 的瞬间。
+
+```sh
+node --import tsx/esm --test packages/pet-agent/src/agent/orchestrator/runSupervisor/checkpoint.test.ts
+```

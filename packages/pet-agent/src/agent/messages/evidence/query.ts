@@ -39,9 +39,9 @@ type EvidenceScope = {
   threadId?: string | null;
   executions: readonly MainExecution[];
   capabilityNames: readonly string[];
-  /** Read on every lookup, including after edits within this invocation. */
-  visibleWork(workItemId: string): { capability: string; objective: string } | undefined;
 };
+
+type VisibleWork = (workItemId: string) => { capability: string; objective: string } | undefined;
 
 // JS indexes strings in UTF-16. Walk only code point boundaries for a literal match.
 function searchStart(text: string, term: string, from: number) {
@@ -110,7 +110,7 @@ export function createEvidenceReader(scope: EvidenceScope) {
 
   type Entry = { source: typeof deliveries[number]; note?: BaseMessage };
   return {
-    query(filter: HistoryQuery) {
+    query(filter: HistoryQuery, visibleWork?: VisibleWork) {
       // Newest delegation first. Recheck the live plan on every read and
       // preserve batch order without decoding notes outside the requested page.
       const selected: Entry[] = [];
@@ -123,7 +123,7 @@ export function createEvidenceReader(scope: EvidenceScope) {
           || (filter.work_item_id && filter.work_item_id !== workItemId)
           || (filter.delegation_id && filter.delegation_id !== delegationId)) continue;
 
-        const item = includeNotes && notes.length ? scope.visibleWork(workItemId) : undefined;
+        const item = includeNotes && notes.length ? visibleWork?.(workItemId) : undefined;
         if (item?.capability === capability && item.objective === task) {
           for (const note of notes) {
             if (!filter.message_id || note.id === filter.message_id) selected.push({ source, note });

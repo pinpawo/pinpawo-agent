@@ -201,7 +201,7 @@ test('FileSaver: replacement hides private progress immediately but keeps the ea
   ]);
   const subagent = new Script([issue(), new AIMessage('New permit issued.')]);
   const changed = await turn(replacement, act, subagent);
-  assert.equal(changed.runSupervisorState.plan[0].status, 'superseded');
+  assert.equal(changed.workQueue?.items[0].status, 'superseded');
   const response = act.inputs.flat().find(m => ToolMessage.isInstance(m) && m.tool_call_id === stale.tool_calls![0].id);
   assert.ok(response);
   assert.deepEqual(JSON.parse(response.text).records, [], 'removed item in same Supervisor invocation');
@@ -246,7 +246,7 @@ test('FileSaver: a silent delivery remains searchable after completion without e
     answer: new Script([call('delegate_once', { objective: request })]), act: check, subagent: new Script([]),
   } });
   const recovered = await fresh.invoke(input(request), options);
-  assert.deepEqual(recovered.runSupervisorState.plan, []);
+  assert.deepEqual(recovered.workQueue?.items, []);
   assert.equal(check.canQuery, true);
   const [progress, byMessage, delivery] = answers(check);
   assert.deepEqual(JSON.parse(progress.text).records, []);

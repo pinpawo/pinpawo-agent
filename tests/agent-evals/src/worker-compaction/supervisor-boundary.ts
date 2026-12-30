@@ -152,7 +152,7 @@ export function snapshot(records: Recorded[]) {
   const count = readCapabilityExecutions(messages).filter(e => e.metadata.runId === runId).length;
   const disclosed = records[context].content.split('<capability_context ')[1] ?? '';
   const disclosedCapabilityNames = Array.from(disclosed.matchAll(/<capability name="([^"]+)">/g), m => m[1]);
-  return { runId, messages, runIterationCount: count, runSupervisorState: { runId, idPrefix, plan }, disclosedCapabilityNames };
+  return { runId, messages, runIterationCount: count, workQueueRunId: runId, workQueue: { idPrefix, items: plan }, disclosedCapabilityNames };
 }
 
 export function freightRegistry(task: Sample['task']) {

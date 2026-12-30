@@ -53,10 +53,10 @@ export async function buildFailedRouteHistory(name: Route) {
     checkpoint: new MemorySaver(), models: { act: new FailedRouteModel(name) },
   });
   const input = buildOrchestratorRunInput([new HumanMessage(requests[name])]);
-  const { messages, runSupervisorState } = await graph.invoke(input, {
+  const { messages, workQueue, workQueueRunId } = await graph.invoke(input, {
     configurable: { thread_id: input.runId, registry },
   });
-  return { messages, runSupervisorState };
+  return { messages, workQueue, workQueueRunId };
 }
 
 /** Restore the old main-lane pair only for the scripted failed route controls. */

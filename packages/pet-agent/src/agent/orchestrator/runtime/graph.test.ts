@@ -71,7 +71,7 @@ function fixture() {
       if (input.mode === 'entry') return { name: 'update_plan', delegate: 0, args: { add: [
         { capability: 'general', objective }, { capability: 'general', objective: secondObjective },
       ] } };
-      const [first, second] = input.state.plan.filter(item => item.status === 'pending');
+      const [first, second] = input.workQueue.items.filter(item => item.status === 'pending');
       return second
         ? { name: 'update_plan', args: { complete: [first.id] }, delegate: second.id }
         : { name: 'update_plan', args: { complete: [first.id] }, reply: randomUUID() };
@@ -100,7 +100,8 @@ test('a boundary abort preserves returned delivery for the next fresh Entry cont
   assert.equal(boundaryCalls, 2);
   assert.equal(run.supervisorInputs.length, 2, 'no Supervisor call runs after the abort');
   assert.equal(interrupted.runIterationCount, 2);
-  assert.deepEqual(interrupted.runSupervisorState.plan.map(task => task.status), ['completed', 'pending']);
+  assert.ok(interrupted.workQueue);
+  assert.deepEqual(interrupted.workQueue.items.map(task => task.status), ['completed', 'pending']);
   const executions = readCapabilityExecutions(interrupted.messages);
   assert.deepEqual(executions.map(execution => execution.result?.delivery?.text), run.delivery);
   assert.ok(executions.every(execution => execution.result?.status === 'returned'));
@@ -113,16 +114,16 @@ test('a boundary abort preserves returned delivery for the next fresh Entry cont
   assert.equal(run.entryInputs.length, 2);
   assert.ok(run.entryInputs[1].some(message => message.id === incoming.id && message.text === incoming.text));
   assert.notEqual(next.runId, interrupted.runId);
-  assert.equal(next.runSupervisorState.runId, next.runId);
+  assert.equal(next.workQueueRunId, next.runId);
   assert.deepEqual(queryAgentMessages(next.messages).goals('all').select().messages.map(m => m.text), [run.objective]);
-  assert.deepEqual(next.runSupervisorState.plan, [{ ...interrupted.runSupervisorState.plan[1], status: 'completed' }]);
+  assert.deepEqual(next.workQueue?.items, [{ ...interrupted.workQueue.items[1], status: 'completed' }]);
   assert.deepEqual(readCapabilityExecutions(next.messages), executions);
   assert.deepEqual(run.toolRuns, run.delivery);
   assert.equal(run.supervisorInputs.length, 3);
   const resumed = run.supervisorInputs[2];
   assert.equal(resumed.mode, 'boundary');
   assert.deepEqual(queryAgentMessages(resumed.messages).goals({ runId: resumed.runId }).select().messages, []);
-  assert.deepEqual(resumed.state.plan, [interrupted.runSupervisorState.plan[1]]);
+  assert.deepEqual(resumed.workQueue.items, [interrupted.workQueue.items[1]]);
   assert.ok(resumed.messages.some(message => message.id === incoming.id));
   assert.equal(boundaryCalls, 2, 'the previous invocation hook does not leak into the new invocation');
 });
@@ -135,7 +136,7 @@ for (const withHook of [false, true]) {
       ...(withHook ? { onDelegationComplete: () => { boundaryCalls++; } } : {}),
     } };
     const result = await run.graph.invoke(buildOrchestratorRunInput([new HumanMessage(run.objective)]), config);
-    assert.deepEqual(result.runSupervisorState.plan.map(task => task.status), ['completed', 'completed']);
+    assert.deepEqual(result.workQueue?.items.map(task => task.status), ['completed', 'completed']);
     assert.deepEqual(run.toolRuns, run.delivery);
     assert.equal(run.entryInputs.length, 1);
     assert.equal(run.supervisorInputs.length, 3);
@@ -224,13 +225,16 @@ for (const node of ['capability', 'parallel'] as const) {
     const paused = await graph.getState(config);
     assert.deepEqual(paused.next, [node]);
     assert.equal(paused.values.messages.at(-1).tool_calls.length, items.length);
+    assert.equal(paused.values.workQueueRunId, paused.values.runId);
+    assert.equal(paused.values.workQueue?.items.length, items.length);
     await graph.endRun(config);
     const ended = await graph.getState(config);
     assert.deepEqual(ended.next, []);
     assert.deepEqual(ended.tasks, []);
     assert.equal(ended.values.runPendingDelegation, null);
     assert.deepEqual(ended.values.messages, paused.values.messages.slice(0, -1));
-    assert.deepEqual(ended.values.runSupervisorState, paused.values.runSupervisorState);
+    assert.deepEqual(ended.values.workQueue, paused.values.workQueue);
+    assert.equal(ended.values.workQueueRunId, paused.values.workQueueRunId);
   });
 }
 
@@ -352,10 +356,12 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
   const config = buildAgentRunnableConfig({ messages: [], threadId: randomUUID() }, { registry });
   const turn = (message: string) => graph.invoke(buildOrchestratorRunInput([new HumanMessage(message)]), config);
   const first = await turn('Please start the report.');
-  const initial = first.runSupervisorState.plan;
+  assert.ok(first.workQueue);
+  const initial = first.workQueue.items;
   assert.deepEqual(initial.map(item => item.status), ['completed', 'pending', 'pending']);
   const second = await turn('Cancel publication. Check the branch now. Proofread later.');
-  const revised = second.runSupervisorState.plan;
+  assert.ok(second.workQueue);
+  const revised = second.workQueue.items;
   assert.deepEqual(revised.slice(0, 2).map(item => item.id), initial.slice(1).map(item => item.id));
   assert.deepEqual(revised.map(item => item.status), ['superseded', 'pending', 'completed']);
   assert.equal(queryAgentMessages(second.messages).goals('latest').select().messages[0].text, inspect.objective);
@@ -365,7 +371,7 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
   assert.equal(briefings[2], materializeDelegation({ task: proofread.objective, briefing: '' }).text);
   assert.deepEqual(queryAgentMessages(resumed.messages).goals('all').select().messages.map(m => m.text),
     ['Draft, publish and proofread.', inspect.objective, ...(explicit ? [proofread.objective] : [])]);
-  assert.deepEqual(resumed.runSupervisorState.plan, [{ ...initial[2], status: 'completed' }]);
+  assert.deepEqual(resumed.workQueue?.items, [{ ...initial[2], status: 'completed' }]);
   const records = readCapabilityExecutions(resumed.messages);
   assert.deepEqual(records.map(record => record.result.delivery?.text), workerOutputs);
   assert.deepEqual(records.map(record => record.execution.workItemId), [initial[0].id, revised[2].id, initial[2].id]);
@@ -427,7 +433,8 @@ for (const decision of ['approve', 'reject', 'stop'] as const) {
     const paused = await graph.getState(config);
     const pending = readPendingInterrupt(paused);
     assert.ok(pending);
-    const [selected] = paused.values.runSupervisorState.plan;
+    assert.ok(paused.values.workQueue);
+    const [selected] = paused.values.workQueue.items;
     assert.equal(selected.id, paused.values.runPendingDelegation.item.id);
     assert.equal(selected.status, 'pending');
     assert.equal(executions, 0);
@@ -446,7 +453,7 @@ for (const decision of ['approve', 'reject', 'stop'] as const) {
     assert.equal(executions, approved ? 1 : 0);
     assert.deepEqual(calls, approved ? [{ run: 2, thread: 2 }] : []);
     assert.deepEqual(phases, ['entry', 'boundary']);
-    assert.deepEqual(out.runSupervisorState.plan, [{ ...selected, status: approved ? 'completed' : 'pending' }]);
+    assert.deepEqual(out.workQueue?.items, [{ ...selected, status: approved ? 'completed' : 'pending' }]);
     assert.equal(out.runPendingDelegation, null);
     const records = readCapabilityExecutions(out.messages);
     assert.equal(records.length, 1);

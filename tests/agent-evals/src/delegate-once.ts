@@ -80,7 +80,8 @@ export async function evaluateDelegateOnce(
   const fresh = delegateOnceInput(onceHistory(scenario));
   const prior = scenario === 'plan-history' ? options.planHistory ?? await buildDelegateOnceHistory() : undefined;
   const input = prior ? {
-    ...fresh, messages: [...prior.messages, ...fresh.messages], runSupervisorState: structuredClone(prior.runSupervisorState),
+    ...fresh, messages: [...prior.messages, ...fresh.messages],
+    workQueue: structuredClone(prior.workQueue), workQueueRunId: prior.workQueueRunId,
   } : fresh;
   const worker = new BatchWorker(options.code ?? `LOT-${randomUUID().slice(0, 8).toUpperCase()}`);
   const observer = createStudioPetModelObserver({ petRole: 'general' });
@@ -127,7 +128,7 @@ export async function evaluateDelegateOnce(
     // Earlier inventory work can outlive its checklist. Include prior
     // executions as well as tasks that were planned but never dispatched.
     const inventory = prior ? [
-      ...prior.runSupervisorState.plan,
+      ...prior.workQueue.items,
       ...readCapabilityExecutions(prior.messages).map(({ execution }) =>
         ({ objective: execution.task, capability: execution.capability })),
     ] : [];

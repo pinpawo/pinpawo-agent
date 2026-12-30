@@ -5,15 +5,22 @@ import { convertToOpenAITool } from '@langchain/core/utils/function_calling';
 import {
   queryAgentMessages, setAgentMessageMetadata, type DelegationMessageScope,
 } from '../../../messages';
-import { createWorkQueue } from '../../../workQueue/queue';
+import { createWorkQueue, type WorkQueue } from '../../../workQueue/queue';
 import { createCapabilityExecutionMessage, createRejectedCapabilityExecutionMessage } from '../../executionMessages';
-import { collectWorkerEvidence, evidenceMessages, type ProgressRecord } from '../../../messages/evidence';
+import { collectWorkerEvidence, evidenceMessages, type HistoryQuery, type ProgressRecord } from '../../../messages/evidence';
 import { fitQueryResults } from '../workMessages';
 import { createHistoryTools } from './queryAgentMessages';
 
 const scope: DelegationMessageScope = { lane: 'capability:review', runId: 'run', delegationId: 'inspect' };
 const inspect = (file: string, id: string) => ({ name: 'inspect', args: { file }, id });
 const body = (file: string, id: string) => new ToolMessage({ name: 'inspect', tool_call_id: id, content: file });
+
+function bindHistory(input: Parameters<typeof createHistoryTools>[0], queue: WorkQueue) {
+  const { queryAgentMessages: tool } = createHistoryTools(input);
+  assert.ok(tool);
+  const query = (filter: HistoryQuery) => tool.invoke(filter, { configurable: {}, state: { workQueue: queue.snapshot() } });
+  return { tool, query };
+}
 
 function history(current: BaseMessage[], text = 'Done.') {
   const { runId, delegationId } = scope;
@@ -34,9 +41,7 @@ function history(current: BaseMessage[], text = 'Done.') {
   const published = evidenceMessages(execution, 'thread', { status: 'returned', delivery, deliverables: [], evidence });
   const input = { runId, threadId: 'thread', messages: [request, receipt, ...published],
     catalog: { capabilityNames: ['review'], entries: [], registryDigest: 'registry' } };
-  const { queryAgentMessages: query } = createHistoryTools(input, queue);
-  assert.ok(query);
-  return { query, input, queue, item, published };
+  return { ...bindHistory(input, queue), input, queue, item, published };
 }
 
 function notes(records: ProgressRecord[]) {
@@ -44,8 +49,8 @@ function notes(records: ProgressRecord[]) {
 }
 
 test('each history filter exposes its own type in the provider tool schema', () => {
-  const { query } = history([]);
-  const schema = convertToOpenAITool(query).function.parameters;
+  const { tool } = history([]);
+  const schema = convertToOpenAITool(tool).function.parameters;
   assert.ok(schema && 'properties' in schema);
   const fields = schema.properties as Record<string, { type: string; minimum?: number }>;
   for (const key of ['message_id', 'work_item_id', 'delegation_id', 'run_id', 'capability', 'text_search']) {
@@ -58,24 +63,24 @@ test('each history filter exposes its own type in the provider tool schema', () 
 test('an oversized delivery can be read by message_id within the Supervisor lookup budget', async () => {
   const prefix = 'a'.repeat(32_000);
   const text = prefix + 'receipt K-145' + 'b'.repeat(32_000);
-  const { query } = history([], text);
-  const first = await query.invoke({ detail: 'full', kind: 'delivery' });
+  const { tool, query } = history([], text);
+  const first = await query({ detail: 'full', kind: 'delivery' });
   const [{ message_id, next_text_offset, text_length }] = JSON.parse(first).records;
   assert.equal(next_text_offset, 4096);
   assert.equal(text_length, text.length);
-  const middle = await query.invoke({ message_id, text_offset: prefix.length });
+  const middle = await query({ message_id, text_offset: prefix.length });
   const [record] = JSON.parse(middle).records;
   assert.equal(record.delivery.text, text.slice(prefix.length, record.next_text_offset));
   assert.equal(record.text_offset, prefix.length);
-  const hit = await query.invoke({ message_id, text_search: 'receipt' });
+  const hit = await query({ message_id, text_search: 'receipt' });
   const [found] = JSON.parse(hit).records;
   assert.ok(found.delivery.text.includes('receipt K-145'));
   assert.equal(found.delivery.text, text.slice(found.text_offset, found.next_text_offset));
-  const miss = await query.invoke({ message_id, text_search: 'receipt', text_offset: found.next_text_offset });
+  const miss = await query({ message_id, text_search: 'receipt', text_offset: found.next_text_offset });
   assert.equal(JSON.parse(miss).total, 0);
   const request = { systemMessage: new SystemMessage('Inspect a receipt.'), tools: [] };
   for (const content of [text, first, middle, hit]) {
-    const messages = [new ToolMessage({ content, tool_call_id: 'read', name: query.name })];
+    const messages = [new ToolMessage({ content, tool_call_id: 'read', name: tool.name })];
     fitQueryResults(messages, request, 4096);
     assert.equal(messages[0].status === 'error', content === text);
   }
@@ -87,7 +92,7 @@ test('progress keeps same-batch order with reversed returns and later re-use of 
     body('B', '2'), body('A', '1'),
     new AIMessage({ content: 'Next', tool_calls: [inspect('C', '1')] }), body('C', '1'),
   ]);
-  const { records } = JSON.parse(await query.invoke({ kind: 'progress', detail: 'full' }));
+  const { records } = JSON.parse(await query({ kind: 'progress', detail: 'full' }));
   assert.ok(records.every((record: { period: string }) => record.period === 'current'));
   assert.deepEqual(notes(records), [
     { message: { type: 'ai', content: 'Parallel', tool_calls: [inspect('A', '1'), inspect('B', '2')] }, results: [
@@ -108,12 +113,12 @@ test('an incomplete batch cannot borrow a later receipt, and no note means no pr
     new AIMessage({ content: '', tool_calls: [inspect('D', '3')] }), body('D', '3'),
     new AIMessage('Delivered'),
   ]);
-  assert.deepEqual(notes(JSON.parse(await query.invoke({ kind: 'progress' })).records), [
+  assert.deepEqual(notes(JSON.parse(await query({ kind: 'progress' })).records), [
     { message: { type: 'ai', content: 'Here', tool_calls: [inspect('C', '2')] }, results: [
       { type: 'tool', name: 'inspect', tool_call_id: '2', content: 'C' },
     ] },
   ]);
-  assert.deepEqual(JSON.parse(await query.invoke({ delegation_id: 'other' })).records, []);
+  assert.deepEqual(JSON.parse(await query({ delegation_id: 'other' })).records, []);
 });
 
 test('compact bounds long results and full still omits private reasoning and artifacts', async () => {
@@ -123,9 +128,9 @@ test('compact bounds long results and full still omits private reasoning and art
     new ToolMessage({ name: 'inspect', tool_call_id: '1', content: text, artifact: { secret: true } }),
   ]);
   assert.ok(!JSON.stringify(published).includes('secret'));
-  const compact = JSON.parse(await query.invoke({ kind: 'progress' })).records[0].results[0].content;
+  const compact = JSON.parse(await query({ kind: 'progress' })).records[0].results[0].content;
   assert.ok(compact.startsWith('start') && compact.endsWith('end') && !compact.includes('middle'));
-  const full = JSON.parse(await query.invoke({ detail: 'full', delegation_id: 'inspect' }));
+  const full = JSON.parse(await query({ detail: 'full', delegation_id: 'inspect' }));
   assert.equal(full.records[0].results[0].content, text);
 });
 
@@ -138,7 +143,7 @@ test('lookup includes a provider call with invalid arguments and its actual erro
     }),
     new ToolMessage({ tool_call_id: 'bad', status: 'error', content: 'Invalid JSON' }),
   ]);
-  assert.deepEqual(notes(JSON.parse(await query.invoke({ kind: 'progress' })).records), [
+  assert.deepEqual(notes(JSON.parse(await query({ kind: 'progress' })).records), [
     { message: { type: 'ai', content: 'Checking', tool_calls: [{ name: 'inspect', args, id: 'bad' }] }, results: [
       { type: 'tool', tool_call_id: 'bad', status: 'error', content: 'Invalid JSON' },
     ] },
@@ -153,25 +158,25 @@ test('publication is opt-in and the bound lookup follows edits to the current wo
   assert.deepEqual(selection.messages, []);
   assert.equal(selection.diagnostics.excluded[0].reason, 'evidence_not_selected');
   for (const other of [{ ...input, threadId: 'other' }, { ...input, catalog: { ...input.catalog, capabilityNames: [] } }]) {
-    const lookup = createHistoryTools(other, queue).queryAgentMessages!;
-    assert.deepEqual(JSON.parse(await lookup.invoke({})).records.map((r: { kind: string }) => r.kind), ['delivery']);
+    const { query: lookup } = bindHistory(other, queue);
+    assert.deepEqual(JSON.parse(await lookup({})).records.map((r: { kind: string }) => r.kind), ['delivery']);
   }
   queue.apply({ update: [{ id: item.id, objective: 'New task' }] });
-  assert.deepEqual(JSON.parse(await query.invoke({ kind: 'progress' })).records, []);
-  const { records } = JSON.parse(await query.invoke({}));
+  assert.deepEqual(JSON.parse(await query({ kind: 'progress' })).records, []);
+  const { records } = JSON.parse(await query({}));
   assert.deepEqual(records.map((r: { kind: string }) => r.kind), ['delivery']);
   assert.equal(records[0].task, 'Review');
   queue.apply({ update: [{ id: item.id, objective: item.objective }] });
-  assert.equal(JSON.parse(await query.invoke({})).total, 2);
+  assert.equal(JSON.parse(await query({})).total, 2);
   queue.apply({ remove: [item.id] });
-  assert.deepEqual(JSON.parse(await query.invoke({})).records, records);
+  assert.deepEqual(JSON.parse(await query({})).records, records);
 });
 
 test('the same lookup recomputes visible pages after reassignment and keeps matching completed work', async () => {
   const { input, queue, item, query, published } = history([
     new AIMessage({ content: 'Checking', tool_calls: [inspect('A', '1')] }), body('A', '1'),
   ]);
-  const first = async () => JSON.parse(await query.invoke({ limit: 1 }));
+  const first = async () => JSON.parse(await query({ limit: 1 }));
   const page = await first();
   assert.equal(page.total, 2);
   assert.equal(page.records[0].kind, 'progress');
@@ -181,7 +186,7 @@ test('the same lookup recomputes visible pages after reassignment and keeps matc
   assert.equal(changed.total, 1);
   assert.equal(changed.records[0].kind, 'delivery');
   assert.equal(changed.next_offset, undefined);
-  assert.deepEqual(createHistoryTools({ ...input, messages: [published[0]] }, queue), {});
+  assert.deepEqual(createHistoryTools({ ...input, messages: [published[0]] }), {});
   queue.apply({ update: [{ id: item.id, capability: item.capability }] });
   queue.apply({ complete: [item.id] });
   assert.deepEqual(await first(), page);
@@ -207,14 +212,13 @@ test('a missing delivery supersedes prior evidence for period classification, a 
   });
   async function periods(receipt: ToolMessage, runId = input.runId) {
     const messages = [...input.messages, request, receipt];
-    const { queryAgentMessages } = createHistoryTools({ ...input, runId, messages }, queue);
-    assert.ok(queryAgentMessages);
+    const { query } = bindHistory({ ...input, runId, messages }, queue);
     if (receipt === missing) {
       const { message_id } = JSON.parse(receipt.text);
       assert.ok(message_id);
-      assert.equal(JSON.parse(await queryAgentMessages.invoke({ message_id })).total, 0);
+      assert.equal(JSON.parse(await query({ message_id })).total, 0);
     }
-    const { records } = JSON.parse(await queryAgentMessages.invoke({ work_item_id: item.id }));
+    const { records } = JSON.parse(await query({ work_item_id: item.id }));
     return records.map((r: { period: string }) => r.period);
   }
   assert.deepEqual(await periods(rejected), ['current', 'current']);

@@ -56,7 +56,7 @@ test('bare continuation keeps prior goals in Worker history and out of the curre
   const goals = queryAgentMessages(next.messages).goals('all').select().messages;
   assert.deepEqual(goals.map(m => [m.id, m.text]), [['goal:' + first.runId, goal]]);
   assert.deepEqual(readCapabilityExecutions(next.messages).map(r => r.execution.workItemId),
-    [first.runSupervisorState.plan[0].id, first.runSupervisorState.plan[0].id]);
+    [first.workQueue?.items[0].id, first.workQueue?.items[0].id]);
   assert.equal(subagent.inputs.length, 2);
   for (const input of subagent.inputs) {
     const rendered = queryAgentMessages(input).goals('all').select().messages;

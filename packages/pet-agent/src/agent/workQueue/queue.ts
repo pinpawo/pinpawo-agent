@@ -11,7 +11,7 @@ const fields = () => z.object({
 export const workItemInputSchema = fields();
 export const storedItem = fields().extend({ id: id(), status: z.enum(['pending', 'completed', 'superseded']) });
 export const workItemSerialSchema = z.number().int().positive().safe();
-const snapshotSchema = z.object({
+export const workQueueSnapshotSchema = z.object({
   idPrefix: text(),
   items: z.array(storedItem),
   // Dense snapshots imply items.length + 1. A pruned tail cannot be inferred from the remaining IDs.
@@ -27,7 +27,7 @@ export const workQueueChangeSchema = z.object({
 
 export type WorkItem = Readonly<z.infer<typeof storedItem>>;
 export type WorkQueueChange = z.infer<typeof workQueueChangeSchema>;
-export type WorkQueueSnapshot = z.infer<typeof snapshotSchema>;
+export type WorkQueueSnapshot = z.infer<typeof workQueueSnapshotSchema>;
 
 export interface WorkQueue {
   list(): readonly WorkItem[];
@@ -42,7 +42,7 @@ export class WorkQueueError extends Error {}
 
 /** The prefix identifies items across snapshots. The caller decides what work to keep. */
 export function createWorkQueue(source: string | WorkQueueSnapshot): WorkQueue {
-  const { idPrefix, items: initial, nextSerial: savedSerial } = snapshotSchema.parse(
+  const { idPrefix, items: initial, nextSerial: savedSerial } = workQueueSnapshotSchema.parse(
     typeof source === 'string' ? { idPrefix: source, items: [] } : source,
   );
   const itemId = (serial: number) => `${idPrefix}-${serial}`;

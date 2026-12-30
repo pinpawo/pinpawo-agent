@@ -96,7 +96,7 @@ await Promise.all(Array.from({ length: 2 }, async () => {
     const allowed = new Set(['update_plan', 'list_work', 'delegate_capability', 'capability_details']);
     const illegal = calls.filter(call => !allowed.has(call.name));
     const outcome = evaluationError
-      ? { evaluationError, messages: result?.messages, plan: result?.runSupervisorState, handoff: result?.runPendingDelegation }
+      ? { evaluationError, messages: result?.messages, plan: result?.workQueue, handoff: result?.runPendingDelegation }
       : { passed: !error && score?.passed === true, score, error };
     const row = { id, judgeProfileId, judgeFingerprint: judgeModel.metadata.fingerprint, ...outcome, protocol: 'supervisor-work-queue', ...spec, model: subject.metadata.model, profileFingerprint: subject.metadata.fingerprint, elapsedMs: Date.now() - started,
       firstCalls: turns[0]?.calls, illegalCalls: illegal,

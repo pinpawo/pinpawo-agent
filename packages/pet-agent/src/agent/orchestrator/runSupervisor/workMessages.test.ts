@@ -7,7 +7,7 @@ import { delegationMessages } from './tools/delegateCapabilityTool';
 import { delegateCapabilitySchema } from './protocol';
 import { capabilityExecutionInput } from '../runtime/delegationHandoff';
 
-import type { RunSupervisorState } from './state';
+import type { WorkQueueSnapshot } from '../../workQueue/queue';
 import { supervisorWorkMessages } from './workMessages';
 import { previousSupervisorWork } from '../messageViews/retention';
 import { createCapabilityExecutionMessage, readCapabilityExecutions, type CapabilityExecutionRecord } from '../executionMessages';
@@ -18,23 +18,23 @@ import { compileAgentRegistry } from '../registry';
 import { defineInstructionDocument } from '../../../types/capability';
 
 const taskA = { capability: 'general', objective: 'Inspect A.' };
-type Fixture = { state: RunSupervisorState; messages: BaseMessage[]; runId: string; mode: 'entry' | 'boundary' };
+type Fixture = { workQueue: WorkQueueSnapshot; messages: BaseMessage[]; runId: string; mode: 'entry' | 'boundary' };
 function buildFixtureExecution(input: Fixture, briefing: string, id: string) {
-  const task = input.state.plan[0];
+  const task = input.workQueue.items[0];
   assert.ok(task);
   const { id: workItemId, capability, objective } = task;
   return capabilityExecutionInput({ item: { id: workItemId, capability, objective }, briefing }, input.runId, 0, id);
 }
 function context(overrides: Partial<Fixture> = {}): Fixture {
-  return { state: { runId: null, plan: [] }, runId: 'r1',
+  return { workQueue: { idPrefix: 'q', items: [] }, runId: 'r1',
     mode: 'entry', messages: [], ...overrides };
 }
 function control(name: string, args: Record<string, unknown>, id: string) {
   return new AIMessage({ id: `request:${id}`, content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
 }
 function dispatchResult(input: Fixture, id = 'execute-first') {
-  const work = currentPlanWorkForFixture(input.state, 'Execute the current objective.');
-  return { runSupervisorState: input.state, messages: delegationMessages(input.runId, [control('delegate_capability', work, id)], id) };
+  const work = currentPlanWorkForFixture(input.workQueue, 'Execute the current objective.');
+  return { workQueue: input.workQueue, messages: delegationMessages(input.runId, [control('delegate_capability', work, id)], id) };
 }
 function resultFor(input: Fixture, dispatch: AIMessage) {
   const [call] = dispatch.tool_calls!;
@@ -48,9 +48,8 @@ function resultFor(input: Fixture, dispatch: AIMessage) {
     } } });
 }
 function returned() {
-  const initial = context();
-  const input = context({ state: { runId: initial.runId, idPrefix: 'q',
-    plan: [{ ...taskA, id: 'q-1', status: 'pending' }] } });
+  const input = context({ workQueue: { idPrefix: 'q',
+    items: [{ ...taskA, id: 'q-1', status: 'pending' }] } });
   const dispatch = dispatchResult(input).messages[0] as AIMessage;
   return { ...input, mode: 'boundary' as const, messages: [dispatch, resultFor(input, dispatch)] };
 }
@@ -113,7 +112,7 @@ test('a failed retry remains in execution history independently of plan review',
   const input = { ...first, messages: [...first.messages, ...retry.messages, failure] };
   const facts = readCapabilityExecutions(input.messages);
   assert.deepEqual(facts.map(item => item.result.status), ['returned', 'missing_deliverable']);
-  assert.equal(input.state.plan[0].status, 'pending');
+  assert.equal(input.workQueue.items[0].status, 'pending');
   assert.deepEqual(readCapabilityExecutions(input.messages), facts);
 });
 
@@ -133,7 +132,7 @@ test('each tool call has its own execution identity and preserves the model brie
 
 test('work projection keeps the delegation call as the model produced it', () => {
   const input = returned();
-  const request = control('delegate_capability', currentPlanWorkForFixture(input.state, 'Execute the current objective.'), 'native-call');
+  const request = control('delegate_capability', currentPlanWorkForFixture(input.workQueue, 'Execute the current objective.'), 'native-call');
   const projected = supervisorWorkMessages(input.runId, [request], true);
   const projectedCall = (projected[0] as AIMessage).tool_calls![0];
   assert.equal(projectedCall.id, 'native-call');
@@ -145,7 +144,7 @@ test('work projection keeps the delegation call as the model produced it', () =>
 
 test('Root handoff preserves native arguments, call identity and reasoning metadata', () => {
   const input = returned();
-  const args = currentPlanWorkForFixture(input.state, '  Verify A.\n');
+  const args = currentPlanWorkForFixture(input.workQueue, '  Verify A.\n');
   const raw = { id: 'native-call', type: 'function' as const, function: { name: 'delegate_capability', arguments: JSON.stringify(args) } };
   const request = control('delegate_capability', args, 'native-call');
   const call = { ...request.tool_calls![0], type: 'tool_call' as const };
@@ -173,7 +172,7 @@ test('Root handoff preserves native arguments, call identity and reasoning metad
 
 test('Root handoff preserves the provider tool block and its streamed arguments', () => {
   const input = returned();
-  const args = currentPlanWorkForFixture(input.state, 'Verify A.');
+  const args = currentPlanWorkForFixture(input.workQueue, 'Verify A.');
   const request = control('delegate_capability', args, 'native-call');
   const thinking = { type: 'thinking', thinking: 'Keep this thinking.', signature: 'signature', index: 0 };
   const original = new AIMessage({ ...request, response_metadata: { model_provider: 'anthropic' }, content: [
@@ -229,7 +228,7 @@ test('final publication preserves structured model content and usage without a p
 
 test('dispatch keeps a streamed call as one call', () => {
   const input = returned();
-  const call = { name: 'delegate_capability', args: currentPlanWorkForFixture(input.state, 'Execute the current objective.'),
+  const call = { name: 'delegate_capability', args: currentPlanWorkForFixture(input.workQueue, 'Execute the current objective.'),
     id: 'call-A', type: 'tool_call' as const };
   const streamed = new AIMessage({
     id: 'request:call-A', content: [{ type: 'reasoning', reasoning: 'think' }, { ...call }], tool_calls: [call],

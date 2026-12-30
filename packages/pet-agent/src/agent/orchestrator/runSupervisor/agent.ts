@@ -17,7 +17,8 @@ import { createSupervisorCapabilityDetailsTool } from './tools/detailsTool';
 import { createCapabilityRoutingManifest } from './routingManifest';
 import { fitQueryResults, supervisorWorkMessages } from './workMessages';
 import { selectSupervisorMessages } from '../messageViews';
-import { createSupervisorQueue, supervisorSnapshot } from './state';
+import { createWorkQueue } from '../../workQueue/queue';
+import { supervisorAgentStateSchema } from './state';
 
 /**
  * Graph steps, roughly 20 model turns. A healthy invocation uses 2-6 turns; this
@@ -56,14 +57,10 @@ export function createRunSupervisorAgent(params: {
         id: `supervisor-context:${input.runId}`,
         content: buildRunSupervisorContextInput(input, disclosedDocuments, routing),
       });
-      const queue = createSupervisorQueue(input.state, input.runId);
       const agentMessages = [...selected.slice(0, at), runContext, ...selected.slice(at)];
-      const workTools = createSupervisorWorkTools(input, queue, agentMessages.length);
+      const workTools = createSupervisorWorkTools(input, agentMessages.length);
       const agent = createAgent({
         name: 'runSupervisor',
-        // Root persists the decision. Do not checkpoint a transient tool loop
-        // that can see private execution records.
-        ...(workTools.queryAgentMessages && { checkpointer: false }),
         model: params.model,
         tools: [
           createSupervisorCapabilityDetailsTool({ documents, capabilityNames: input.catalog.capabilityNames }),
@@ -71,16 +68,17 @@ export function createRunSupervisorAgent(params: {
         ],
         systemPrompt: buildRunSupervisorAgentSystemPrompt(),
         middleware: [
-          createSupervisorControlValidationMiddleware(input, queue, agentMessages.length),
+          createSupervisorControlValidationMiddleware(input, agentMessages.length),
           systemPromptMiddleware,
           createToolProtocolMiddleware(reservedToolCallIds),
           createMiddleware({
             name: 'SupervisorWorkProgress',
+            stateSchema: supervisorAgentStateSchema,
             // A fresh view on every call, never written to the main conversation.
             wrapModelCall: (request, handler) => {
               const messages = [...request.messages, new HumanMessage({
                 id: `supervisor-progress:${input.inputId}`,
-                content: 'Work items: ' + JSON.stringify({ items: queue.list() }),
+                content: 'Work items: ' + JSON.stringify({ items: createWorkQueue(request.state.workQueue).list() }),
               })];
               if (workTools.queryAgentMessages && params.inputBudgetTokens) {
                 fitQueryResults(messages, request, params.inputBudgetTokens);
@@ -94,12 +92,13 @@ export function createRunSupervisorAgent(params: {
       // invocation's own limit is a runtime stop with a notice.
       const callerRecursionLimit = runnableConfig?.recursionLimit;
       const ownsRecursionLimit = callerRecursionLimit === undefined || RUN_SUPERVISOR_RECURSION_LIMIT < callerRecursionLimit;
-      let result;
+      let result = {
+        messages: agentMessages,
+        workQueue: input.workQueue,
+        disclosedCapabilityNames: [...input.capabilityDisclosure.disclosedCapabilityNames],
+      };
       try {
-        result = await agent.invoke({
-          messages: agentMessages,
-          disclosedCapabilityNames: [...input.capabilityDisclosure.disclosedCapabilityNames],
-        }, {
+        const options = {
           ...runnableConfig,
           recursionLimit: ownsRecursionLimit ? RUN_SUPERVISOR_RECURSION_LIMIT : callerRecursionLimit,
           runName: 'framework.run_supervisor',
@@ -112,21 +111,24 @@ export function createRunSupervisorAgent(params: {
             registryDigest: input.catalog.registryDigest,
             supervisorMode: input.mode,
           },
-        }).finally(() => {
-          // Preserve cancellation even when LangChain wraps a tool failure in a
-          // middleware error.
-          signal?.throwIfAborted();
-        });
+        };
+        // Keep the last applied state even if the next step exceeds our limit.
+        const stream = await agent.stream(result, { ...options, streamMode: 'values', subgraphs: false });
+        for await (const state of stream) result = state;
       } catch (error) {
         if (!(error instanceof GraphRecursionError) || !ownsRecursionLimit) throw error;
         // Retain successful queue edits even when this tool loop exhausts its budget.
         result = {
+          workQueue: result.workQueue,
           disclosedCapabilityNames: [],
           messages: [...agentMessages, new AIMessage({
             id: `supervisor-step-limit:${input.runId}:${input.inputId}`,
             content: RUN_SUPERVISOR_STEP_LIMIT_NOTICE,
           })],
         };
+      } finally {
+        // LangChain can wrap cancellation in a middleware error.
+        signal?.throwIfAborted();
       }
 
       // createAgent returns its input too. Persist only this invocation's new work;
@@ -139,7 +141,7 @@ export function createRunSupervisorAgent(params: {
         // Publish the final message itself; private tool-loop work stays in its lane.
         delete getAgentMessageMetadata(last).lane;
         stampAgentMessageCreatedAt(last);
-        return { capabilityDisclosure, messages: records, runSupervisorState: supervisorSnapshot(input.runId, queue) };
+        return { capabilityDisclosure, messages: records, workQueue: result.workQueue };
       }
       throw new Error('Supervisor must reply or explicitly request execution.');
     },

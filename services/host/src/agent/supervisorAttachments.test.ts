@@ -173,9 +173,11 @@ test('Plan and Once publish separate files through the same reply and tool event
   const graph = createOrchestratorGraph(planConfig);
   const options = { configurable: { thread_id: threadId, registry } };
   const planState = (await graph.getState(options)).values as OrchestratorStateType;
-  const oldPlan = structuredClone(planState.runSupervisorState);
+  const oldQueue = structuredClone(planState.workQueue);
+  assert.ok(oldQueue);
+  assert.equal(planState.workQueueRunId, planState.runId);
   assert.equal(planState.messages.some(isContextCompactionMessage), false);
-  assert.deepEqual(oldPlan.plan.map(({ id: _id, status, ...item }) => ({ ...item, status })),
+  assert.deepEqual(oldQueue.items.map(({ id: _id, status, ...item }) => ({ ...item, status })),
     [{ ...planTasks[0], status: 'completed' }, { ...planTasks[1], status: 'pending' }]);
 
   const onceReply = await run('once', 'Publish only my independent report.', {
@@ -183,10 +185,12 @@ test('Plan and Once publish separate files through the same reply and tool event
   });
 
   const onceState = (await graph.getState(options)).values as OrchestratorStateType;
-  assert.equal(onceState.runSupervisorState.idPrefix, oldPlan.idPrefix);
-  const [followUp, independent] = onceState.runSupervisorState.plan;
-  assert.deepEqual(onceState.runSupervisorState.plan, [oldPlan.plan[1], { ...onceTask, id: independent.id, status: 'completed' }]);
-  assert.ok(![oldPlan.plan[0].id, followUp.id].includes(independent.id));
+  assert.ok(onceState.workQueue);
+  assert.equal(onceState.workQueueRunId, onceState.runId);
+  assert.equal(onceState.workQueue.idPrefix, oldQueue.idPrefix);
+  const [followUp, independent] = onceState.workQueue.items;
+  assert.deepEqual(onceState.workQueue.items, [oldQueue.items[1], { ...onceTask, id: independent.id, status: 'completed' }]);
+  assert.ok(![oldQueue.items[0].id, followUp.id].includes(independent.id));
   assert.ok(onceState.messages.some(isContextCompactionMessage));
   const [planFile, onceFile] = await readFiles();
   assert.deepEqual(planReply.deliverables, [planFile]);
@@ -195,7 +199,7 @@ test('Plan and Once publish separate files through the same reply and tool event
   const settled = readCapabilityExecutions(onceState.messages);
   assert.deepEqual(settled.map(record => [record.call.id, record.result.deliverables]),
     [['plan-delegate', [planFile]], ['once-delegate', [onceFile]]]);
-  assert.equal(settled[0].execution.workItemId, oldPlan.plan[0].id);
+  assert.equal(settled[0].execution.workItemId, oldQueue.items[0].id);
   assert.deepEqual(settled.map(record => record.execution.briefing), ['Publish plan.txt.', onceBriefing]);
   assert.equal(settled[1].execution.workItemId, independent.id);
 });
@@ -264,7 +268,8 @@ for (const first of ['plan', 'once'] as const) test(`one Host reply delivers Pla
   const state = (await createOrchestratorGraph(graphConfig).getState({ configurable: {
     thread_id: threadId, registry,
   } })).values as OrchestratorStateType;
-  const queue = state.runSupervisorState.plan;
+  assert.ok(state.workQueue);
+  const queue = state.workQueue.items;
   assert.equal(queue.length, checks.length + 2);
   assert.equal(queue[0].objective, first === 'plan' ? planTask.objective : onceTask.objective);
   assert.ok(state.messages.some(isContextCompactionMessage));

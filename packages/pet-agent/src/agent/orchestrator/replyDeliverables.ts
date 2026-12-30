@@ -1,7 +1,9 @@
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { parseDeliverables, type Deliverable } from '@pinpawo/agent-contracts';
 import { readCapabilityExecutionPairs } from './executionMessages';
-import type { RunSupervisorState } from './runSupervisor/state';
+import type { OrchestratorStateType } from './state';
+
+type ReplyState = Pick<OrchestratorStateType, 'workQueue' | 'workQueueRunId' | 'runId'>;
 
 // Keep the last actual attempt per item, in publication order. Compaction
 // can preserve the file sources before the final reply selects its attachments.
@@ -16,12 +18,12 @@ export function latestDeliverablePairs(pairs: ReturnType<typeof readCapabilityEx
 
 export function selectReplyDeliverables(
   messages: readonly BaseMessage[],
-  plan: RunSupervisorState,
-  runId: string,
+  state: ReplyState,
 ): Deliverable[] {
-  if (plan.runId !== runId) return [];
+  const { workQueue, workQueueRunId, runId } = state;
+  if (!workQueue || workQueueRunId !== runId) return [];
   // A real delivery is usable even before the Supervisor checks the item off.
-  const active = new Map(plan.plan.filter(item => item.status !== 'superseded').map(item => [item.id, item]));
+  const active = new Map(workQueue.items.filter(item => item.status !== 'superseded').map(item => [item.id, item]));
   return latestDeliverablePairs(readCapabilityExecutionPairs(messages), runId)
     .filter(({ execution }) => {
       // An in-place edit keeps the ID but can assign an entirely different task.
@@ -42,10 +44,9 @@ export function readReplyDeliverables(reply: BaseMessage | null | undefined): De
 export function withReplyDeliverables(
   reply: AIMessage,
   messages: readonly BaseMessage[],
-  plan: RunSupervisorState,
-  runId: string,
+  state: ReplyState,
 ): AIMessage {
-  const deliverables = selectReplyDeliverables(messages, plan, runId);
+  const deliverables = selectReplyDeliverables(messages, state);
   const { deliverables: _modelDeclarations, ...additionalKwargs } = reply.additional_kwargs;
   return new AIMessage({ ...reply,
     additional_kwargs: { ...additionalKwargs, ...(deliverables.length ? { deliverables } : {}) },

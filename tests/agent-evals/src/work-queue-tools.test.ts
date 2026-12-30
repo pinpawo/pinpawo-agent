@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ToolMessage } from '@langchain/core/messages';
 import { ToolInputParsingException, type StructuredToolInterface } from '@langchain/core/tools';
+import { Command } from '@langchain/langgraph';
 import { createWorkQueue } from '../../../packages/pet-agent/src/agent/workQueue/queue';
 import { experimentTools } from './work-queue-tools';
 
@@ -14,8 +15,8 @@ const arms = {
 for (const arm of ['A', 'B', 'C'] as const) {
   test(`queue tools ${arm} separate explicit dispatch from task status`, async () => {
     const deliveries: string[] = [];
-    const queue = createWorkQueue('q');
-    const tools = experimentTools(arm, queue, (item, briefing) => {
+    let queue = createWorkQueue('q');
+    const tools = experimentTools(arm, (item, briefing) => {
       deliveries.push(item.id);
       return JSON.stringify({ id: item.id, briefing });
     });
@@ -27,7 +28,12 @@ for (const arm of ['A', 'B', 'C'] as const) {
     async function call(name: string, args: Record<string, unknown>, status = 'success') {
       const tool: StructuredToolInterface = tools.find(t => t.name === name)!;
       const id = crypto.randomUUID();
-      const message = await tool.invoke({ type: 'tool_call', name, args, id });
+      const state = { workQueue: queue.snapshot() };
+      let message = await tool.invoke({ type: 'tool_call', name, args, id }, { configurable: {}, state, toolCallId: id });
+      if (message instanceof Command) {
+        queue = createWorkQueue(message.update.workQueue);
+        message = message.update.messages[0];
+      }
       assert.ok(ToolMessage.isInstance(message));
       assert.deepEqual([message.name, message.tool_call_id, message.status], [name, id, status]);
       return JSON.parse(message.text);

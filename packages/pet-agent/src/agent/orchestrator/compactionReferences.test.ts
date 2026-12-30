@@ -22,7 +22,7 @@ const registry = compileAgentRegistry({ toolkits: [], capabilities: ['north', 'e
 })) });
 const config = { configurable: { thread_id: 'demo', registry } };
 const threadId = config.configurable.thread_id;
-const east = { id: 'item-east', capability: 'east', objective: 'Finish shipment after approval', status: 'pending' as const };
+const east = { id: 'item-1', capability: 'east', objective: 'Finish shipment after approval', status: 'pending' as const };
 const removed = { id: 'retired', capability: 'north', objective: 'Withdrawn work', status: 'superseded' as const };
 const workItems = [east, removed];
 const uri = 'artifact://demo/shipment.pdf';
@@ -105,7 +105,7 @@ function project(messages: BaseMessage[], allowedCapabilityNames?: string[]) {
   const catalog = createCapabilityCatalog({ registry, allowedCapabilityNames });
   return buildRunSupervisorContextInput({
     catalog, messages, inputId: 'input', runId: 'new', mode: 'entry',
-    state: { runId: 'first', plan: [east] }, capabilityDisclosure: createCapabilityDisclosureState({ catalog }),
+    workQueue: { idPrefix: 'item', items: [east] }, capabilityDisclosure: createCapabilityDisclosureState({ catalog }),
   }, [], createCapabilityRoutingManifest({ catalog }));
 }
 
@@ -167,7 +167,7 @@ test('delivery previews stay bounded while the model can keep all useful referen
   assert.deepEqual(next.refs, [result.refs[30]]);
   const view = createEvidenceReader({
     messages: result.kept, runId: 'new', threadId, capabilityNames: ['north'],
-    visibleWork: () => undefined, executions: readCapabilityExecutions(result.kept),
+    executions: readCapabilityExecutions(result.kept),
   })!;
   const [record] = view.query({ message_id: result.refs[0].message_id, detail: 'full' }).records;
   assert.ok(record.kind === 'delivery');

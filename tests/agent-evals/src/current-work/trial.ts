@@ -119,7 +119,7 @@ export async function runCase(spec: Turn[], variant: string, seed: string,
       work: receipts.map(r => ({ desk: r.execution.capability, task: r.execution.task })),
       issued: current.map(({ desk, code }) => ({ desk, code })),
       summaryCodes: summaries.flatMap(m => codes(m.text)), summaries: summaries.map(m => m.text),
-      pending: state.runSupervisorState.plan.filter(i => i.status === 'pending').map(i => i.capability),
+      pending: state.workQueue?.items.filter(i => i.status === 'pending').map(i => i.capability) ?? [],
       calls: calls.map(c => project(c, errors)),
     });
     previous.push(current);

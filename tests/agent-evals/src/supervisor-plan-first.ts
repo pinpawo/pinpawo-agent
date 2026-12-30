@@ -6,7 +6,8 @@ import { createCapabilityExecutionMessage } from '../../../packages/pet-agent/sr
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure';
-import type { RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import { initialWorkQueue } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import type { WorkQueueSnapshot } from '../../../packages/pet-agent/src/agent/workQueue/queue';
 import type { RunSupervisorInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import { PLAN_REQUEST_TOOL_NAME } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
@@ -111,7 +112,7 @@ export function planFirstInput(scenario: PlanFirstScenario, runId: string): RunS
     mode: 'entry', inputId: `entry:${runId}:0`, runId,
     catalog: planFirstCatalog,
     capabilityDisclosure: { ...createCapabilityDisclosureState({ catalog: planFirstCatalog }), disclosedCapabilityNames: ['general'] },
-    state: { runId: null, plan: [] },
+    workQueue: initialWorkQueue(runId),
     messages: [
       ...scenario.prior.flatMap(priorRunMessages),
       setAgentMessageMetadata(new HumanMessage(scenario.request), metadata),
@@ -126,8 +127,8 @@ export function planFirstInput(scenario: PlanFirstScenario, runId: string): RunS
 }
 
 // Each user explicitly asks for separate work items. Tool ordering is diagnostic.
-export function scorePlanFirst(scenario: PlanFirstScenario, plan: RunSupervisorState | undefined) {
-  const items = plan?.plan.filter(item => item.status === 'pending') ?? [];
+export function scorePlanFirst(scenario: PlanFirstScenario, plan: WorkQueueSnapshot | undefined) {
+  const items = plan?.items.filter(item => item.status === 'pending') ?? [];
   const expected = scenario.name === 'confirm-proposed-work' ? [/cache|缓存|locale/i, /retr(?:y|ies)|重试/i, /log|日志|token/i]
     : scenario.name === 'retry-after-blocked' ? [/install|依赖|npm ci|pnpm install/i, /test|测试|单测/i]
       : [/\bC\b/i, /\bD\b/i];

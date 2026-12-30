@@ -147,11 +147,11 @@ response or Stop, an `interrupt.resume.accepted` reduction creates a new
 unchanged until server-observed progress clears or replaces it. This models two
 facts directly instead of making invocation ownership optional on a wait.
 
-Plan continuation is checkpoint-owned. `runSupervisorState` retains the goal and
-plan facts; completed Capability results live in actual Root ToolMessages. The
-session's `currentPlan` is a read-only projection of those facts, not another
-scheduling authority. Retained pending plan items alone do not create an active
-run or interrupt.
+Root checkpoints store work items in `workQueue.items` and identify the owning
+run with `workQueueRunId`. A new request can see an earlier run's pending work
+before adopting it. Completed Capability results live in Root ToolMessages.
+The session projects `currentPlan` from the committed Root state. Pending
+items alone do not create an active run or interrupt.
 
 A single form covers all actions awaiting review together. Review schema
 version 3 requires unique option IDs without surrounding whitespace. Clients

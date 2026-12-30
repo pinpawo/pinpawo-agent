@@ -246,7 +246,7 @@ async function target(input: ToolReviewRejectRuntimeInput): Promise<EvalOutput> 
         return supervisorInput.mode === 'boundary'
           ? {
             name: 'update_plan',
-            args: { complete: [supervisorInput.state.plan[0].id] },
+            args: { complete: [supervisorInput.workQueue.items[0].id] },
             reply: input.subagentFinalResponse,
           }
           : {

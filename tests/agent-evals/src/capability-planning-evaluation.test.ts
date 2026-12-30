@@ -116,7 +116,7 @@ test('planning eval reads the reply and the resulting checklist after completion
     runId: 'planning', goal: 'Run the tests', task: 'Run the tests', evidence: 'All passed.',
   });
   const output = projectCapabilityPlanningOutput(scriptedSupervisorSequence(input, [
-    { name: 'update_plan', args: { complete: [input.state.plan[0].id] } },
+    { name: 'update_plan', args: { complete: [input.workQueue.items[0].id] } },
     { reply: 'All passed.' },
   ]));
   assert.equal(output.result, 'reply');

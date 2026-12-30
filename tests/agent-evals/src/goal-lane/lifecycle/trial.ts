@@ -86,10 +86,10 @@ export async function trialWithDrive(spec: Scenario, history: BaseMessage[], wor
   const { callback, views } = monitor(input.runId);
   const state = await graph.invoke({
     ...input, messages: [...history, ...input.messages],
-    ...(continuing && { runSupervisorState: {
-      runId: getAgentMessageRunId(goalMessages(history).at(-1)!), idPrefix: 'work',
-      plan: [{ ...item, id: 'work-1', status: 'pending' as const }],
-    } }),
+    ...(continuing && {
+      workQueueRunId: getAgentMessageRunId(goalMessages(history).at(-1)!),
+      workQueue: { idPrefix: 'work', items: [{ ...item, id: 'work-1', status: 'pending' as const }] },
+    }),
   }, { configurable: { thread_id: randomUUID(), registry }, recursionLimit: 140, callbacks: [callback],
     signal: AbortSignal.timeout(300_000) });
   const executions = readCapabilityExecutions(state.messages);

@@ -46,9 +46,10 @@ test('route fixtures pair current plan IDs with real public call/result evidence
     progress_results: ['Verification partly done.', 'Verification needs one more check.'] });
   const records = readCapabilityExecutions(input.messages);
   assert.equal(records.length, 3);
-  assert.deepEqual(input.runSupervisorState.plan.map(item => item.status), ['completed', 'pending']);
+  assert.ok(input.workQueue);
+  assert.deepEqual(input.workQueue.items.map(item => item.status), ['completed', 'pending']);
   for (const record of records) {
-    assert.ok(input.runSupervisorState.plan.some(item => item.id === record.execution.workItemId));
+    assert.ok(input.workQueue.items.some(item => item.id === record.execution.workItemId));
     assert.equal(record.metadata.runId, input.runId);
     assert.equal(record.result.delivery?.scope.runId, input.runId);
   }
@@ -84,8 +85,8 @@ test('explicit prior-run continuation reaches Entry continue and retains the exp
     resume_progress_lane: 'capability:explore', resume_progress_task: 'Investigate registration.',
     resume_progress_result: 'Partial registration evidence.', capability_pack: 'explore' };
   const input = buildRouteEvalInput(fixture);
-  assert.notEqual(input.runSupervisorState.runId, input.runId);
-  assert.equal(input.runSupervisorState.plan[0].status, 'pending');
+  assert.notEqual(input.workQueueRunId, input.runId);
+  assert.equal(input.workQueue?.items[0].status, 'pending');
   const result = await routeTarget(fixture, { answer: new ScriptedModel([call('continue', {})]),
     act: new ScriptedModel([delegate({ capability: 'explore', objective: fixture.resume_progress_task }, 'Complete registration evidence.')]),
   });

@@ -8,7 +8,7 @@ import {
   mergeToolAuthorizations,
   type ToolAuthorizationRecord,
 } from '../../autoReview/reviewAuthorizations';
-import { emptySupervisorState, type RunSupervisorState } from './runSupervisor/state';
+import type { WorkQueueSnapshot } from '../workQueue/queue';
 import type { CapabilityDisclosureState } from './runSupervisor/capabilityDisclosure';
 import type { PendingDelegation } from './runSupervisor/protocol';
 
@@ -27,9 +27,14 @@ export type OrchestratorTerminalErrorState = {
 };
 
 const orchestratorStateChannels = {
-  runSupervisorState: Annotation<RunSupervisorState>({
+  workQueue: Annotation<WorkQueueSnapshot | null>({
     reducer: (_prev, next) => next,
-    default: emptySupervisorState,
+    default: () => null,
+  }),
+  // The current request may still be looking at an earlier run's pending items.
+  workQueueRunId: Annotation<string | null>({
+    reducer: (_prev, next) => next,
+    default: () => null,
   }),
   runCapabilityDisclosure: Annotation<CapabilityDisclosureState | null>({
     reducer: (_prev, next) => next,

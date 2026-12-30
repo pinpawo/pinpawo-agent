@@ -331,6 +331,12 @@ test('runAgentSessionTurn replaces the current plan from root values and clears 
     stream() {
       return (async function* () {
         yield graphChunk('updates', { runSupervisor: {} });
+        // Supervisor and Root share the field name. Only Root publishes the plan.
+        yield graphChunk('values', {
+          workQueue: { idPrefix: 'task', items: [
+            { id: 'task-1', capability: 'explore', objective: 'Inspect code', status: 'pending' },
+          ] },
+        }, ['runSupervisor:decision']);
         yield graphChunk('values', {
           messages: [new AIMessage({ content: '', additional_kwargs: { pinpawo: { runId: 'run',
             source: 'supervisor',
@@ -340,8 +346,10 @@ test('runAgentSessionTurn replaces the current plan from root values and clears 
             runId: 'run', toolCallId: 'execution-call',
             item: { id: 'task-1', capability: 'explore', objective: 'Inspect code' }, briefing: '',
           },
-          runSupervisorState: {
-            plan: [
+          workQueueRunId: 'run',
+          workQueue: {
+            idPrefix: 'task',
+            items: [
               { id: 'task-1', capability: 'explore', objective: 'Inspect code', status: 'pending' },
               { id: 'task-2', capability: 'browser', objective: 'Verify result', status: 'pending' },
             ],

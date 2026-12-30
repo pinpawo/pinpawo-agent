@@ -143,8 +143,8 @@ test('the graph counts Worker requests for each attempt, including a tool-less c
 
 test('Once can retire prior work and use the same queue tools across handoff', async () => {
   const prior = await buildDelegateOnceHistory('plan');
-  const before = structuredClone(prior.runSupervisorState);
-  assert.ok(before.plan.some(item => item.status === 'pending'));
+  const before = structuredClone(prior.workQueue);
+  assert.ok(before.items.some(item => item.status === 'pending'));
   const { input, expected } = budgetHandoffDataset.cases.find(c => c.name === 'below-watermark-control')!;
   const task = { capability: 'general', objective: 'Read and verify one report.' };
   const ticket = 'synthetic-ticket';
@@ -165,7 +165,7 @@ test('Once can retire prior work and use the same queue tools across handoff', a
   assert.deepEqual(diagnostics.controlErrors, []);
   assert.ok(diagnostics.rootSnapshots > 0);
   assert.equal(observation.obsoleteWorkExecuted, false);
-  assert.deepEqual(prior.runSupervisorState, before);
+  assert.deepEqual(prior.workQueue, before);
   assert.equal(passes(observation, expected), true);
 });
 

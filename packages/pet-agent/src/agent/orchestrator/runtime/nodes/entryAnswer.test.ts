@@ -292,21 +292,23 @@ for (const route of ['plan_request', 'delegate_once'] as const) test(`${route} h
     models: { act: scripted.model, answer: scripted.model },
     runSupervisorRunner: { async invoke(input) { supervisorInputs.push(input); return { reply: '已收到。' }; } },
   });
-  const saved = { runId: 'earlier-run', idPrefix: 'trip', plan: [
+  const saved = { idPrefix: 'trip', items: [
     { id: 'trip-1', capability: 'general', objective: 'Book the flight.', status: 'completed' as const },
     { id: 'trip-2', capability: 'general', objective: 'Book the hotel.', status: 'pending' as const },
     { id: 'trip-3', capability: 'general', objective: 'Rent a car.', status: 'superseded' as const },
   ] };
-  const output = await graph.invoke({ ...buildOrchestratorRunInput([new HumanMessage(request)]), runSupervisorState: saved }, invokeConfig());
-  const { capability, objective, status } = saved.plan[1];
+  const output = await graph.invoke({ ...buildOrchestratorRunInput([new HumanMessage(request)]),
+    workQueue: saved, workQueueRunId: 'earlier-run' }, invokeConfig());
+  const { capability, objective, status } = saved.items[1];
   assert.deepEqual(readSnapshot(scripted.invocations[0].messages[1].text), {
     origin: 'previous_run', goal: null, plan: [{ capability, objective, status }],
   });
   assert.equal(supervisorInputs[0]?.mode, 'entry');
   assert.equal(supervisorInputs[0].replan, route === 'plan_request' ? true : undefined);
   assert.equal(latestGoal(supervisorInputs[0]), request);
-  assert.deepEqual(supervisorInputs[0].state.plan, [saved.plan[1]]);
-  assert.deepEqual(output.runSupervisorState.plan, [saved.plan[1]]);
+  assert.deepEqual(supervisorInputs[0].workQueue.items, [saved.items[1]]);
+  assert.deepEqual(output.workQueue, supervisorInputs[0].workQueue);
+  assert.equal(output.workQueueRunId, output.runId);
 });
 
 for (const { scenario, hasExternalContext } of (['keep', 'widen'] as const)
@@ -319,24 +321,24 @@ for (const { scenario, hasExternalContext } of (['keep', 'widen'] as const)
     }] }) }) } as unknown as BaseChatModel;
     const graph = createOrchestratorGraph({ models: { act: model, answer: model },
       runSupervisorRunner: { async invoke(input) { supervisorInputs.push(input); return { reply: '继续。' }; } } });
-    const saved = { runId: 'earlier-run', idPrefix: 'trip', plan: [
+    const saved = { idPrefix: 'trip', items: [
       { id: 'trip-1', capability: 'general', objective: 'Book the hotel.', status: 'pending' as const },
     ] };
-    const prior = createEntryGoal(saved.runId, 'Plan the trip.');
+    const previousRunId = 'earlier-run';
+    const prior = createEntryGoal(previousRunId, 'Plan the trip.');
     const fresh = buildOrchestratorRunInput([new HumanMessage(scenario === 'keep' ? '继续。' : '接着做，顺便订餐厅。')]);
     const output = await graph.invoke({ ...fresh, messages: [prior, ...fresh.messages],
-      runSupervisorState: saved }, {
+      workQueue: saved, workQueueRunId: previousRunId }, {
       ...invokeConfig(),
       ...(hasExternalContext ? { context: { workdir: null, systemPromptSections: [{ id: randomUUID(), content: randomUUID() }] } } : {}),
     });
-    const state = supervisorInputs[0]!.state;
     assert.equal(supervisorInputs[0]?.mode, 'boundary');
     assert.equal(supervisorInputs[0].replan, undefined);
-    assert.equal(state.runId, output.runId);
-    assert.deepEqual(state.plan, saved.plan);
+    assert.equal(output.workQueueRunId, output.runId);
+    assert.deepEqual(supervisorInputs[0].workQueue, saved);
     const goals = queryAgentMessages(supervisorInputs[0].messages).goals('all').select().messages;
     assert.deepEqual(goals.map(m => m.text), scenario === 'keep' ? [prior.text] : [prior.text, widened]);
-    assert.deepEqual(goals.map(getAgentMessageRunId), scenario === 'keep' ? [saved.runId] : [saved.runId, output.runId]);
+    assert.deepEqual(goals.map(getAgentMessageRunId), scenario === 'keep' ? [previousRunId] : [previousRunId, output.runId]);
   });
 }
 
@@ -995,7 +997,7 @@ test('Entry refreshes the capability summary and applies the current allowlist o
 for (const { status, hasExternalContext } of (['empty', 'completed', 'superseded'] as const)
   .flatMap(status => [false, true].map(hasExternalContext => ({ status, hasExternalContext })))) {
   test(`Entry retires the ${status} plan and rejects continue with external context ${hasExternalContext}`, async () => {
-    const plan = { runId: 'previous', idPrefix: 'trip', plan: status === 'empty' ? [] : [
+    const workQueue = { idPrefix: 'trip', items: status === 'empty' ? [] : [
       { id: 'trip-1', capability: 'general', objective: 'Plan the trip.', status },
     ] };
     let turns = 0;
@@ -1011,27 +1013,27 @@ for (const { status, hasExternalContext } of (['empty', 'completed', 'superseded
     const graph = createOrchestratorGraph({ models: { act: model, answer: model }, runSupervisorRunner: {
       invoke: async () => { throw new Error('Invalid continue must not hand off to Supervisor.'); },
     } });
-    const output = await graph.invoke({ ...buildOrchestratorRunInput([new HumanMessage('继续。')]), runSupervisorState: plan }, {
+    const output = await graph.invoke({ ...buildOrchestratorRunInput([new HumanMessage('继续。')]),
+      workQueue, workQueueRunId: 'previous' }, {
       ...invokeConfig(),
       ...(hasExternalContext ? { context: { workdir: null, systemPromptSections: [{ id: randomUUID(), content: randomUUID() }] } } : {}),
     });
     assert.equal(turns, 2);
-    assert.deepEqual(output.runSupervisorState, { runId: null, plan: [] });
+    assert.equal(output.workQueue, null);
+    assert.equal(output.workQueueRunId, null);
     assert.equal(output.runIterationCount, 0);
   });
 }
 
 test('snapshot origin separates no plan from a run that owns one and a run that inherited it', () => {
-  const plan = [{ id: 'task:hash', capability: 'general', objective: 'Inspect.', status: 'pending' as const }];
-  const origin = (state: Parameters<typeof entryPlanMessage>[0]) =>
-    readSnapshot(entryPlanMessage(state, 'r1').text).origin;
+  const workQueue = { idPrefix: 'trip', items: [
+    { id: 'trip-1', capability: 'general', objective: 'Inspect.', status: 'pending' as const },
+  ] };
+  const snapshot = (workQueueRunId: string | null) =>
+    entryPlanMessage({ runId: 'r1', workQueueRunId, workQueue: workQueueRunId ? workQueue : null }).text;
 
-  // A fresh conversation has no earlier run to inherit from, so "none" is its
-  // own answer rather than a previous run that happens to be empty.
-  assert.equal(origin({ runId: null, plan: [] }), 'none');
-  assert.equal(origin({ runId: 'r1', plan }), 'current_run');
-  assert.equal(origin({ runId: 'r0', plan }), 'previous_run');
-
-  // Plan item ids are content hashes the model never cites, so they stay out.
-  assert.doesNotMatch(entryPlanMessage({ runId: 'r0', plan }, 'r1').text, /task:hash/);
+  assert.equal(readSnapshot(snapshot(null)).origin, 'none');
+  assert.equal(readSnapshot(snapshot('r1')).origin, 'current_run');
+  assert.equal(readSnapshot(snapshot('r0')).origin, 'previous_run');
+  assert.doesNotMatch(snapshot('r0'), /trip-1/);
 });

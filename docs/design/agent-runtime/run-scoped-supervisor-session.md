@@ -18,7 +18,9 @@
 
 ## 状态和工具
 
-[Root 状态](../../../packages/pet-agent/src/agent/orchestrator/state.ts)中的 `runSupervisorState` 持有当前清单。`runId` 记录采用清单的轮次。`plan` 是唯一的工作项数组，工作项持有 ID、能力、简短目标和状态。沿用清单时保留 `idPrefix`，裁剪过的清单通过 `nextSerial` 保留下一可分配序号。新清单[根据本轮 ID 生成前缀](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state.ts)，避免同一能力的新工单读取旧 Worker 的私有历史。被移除项只留在本轮快照中，模型和 Host 的清单都不展示它们。
+[Root](../../../packages/pet-agent/src/agent/orchestrator/state.ts) 和 Supervisor 都用 `workQueue` 保存同一种清单快照。`workQueue.items` 中每项包含 ID、能力、简短目标和状态。Root 用 `runId` 表示当前请求所属轮次，用 `workQueueRunId` 记录最近采用清单的轮次。新请求可以看到上轮待办。Entry 选择 `continue` 时只更新归属，其他路由在 Supervisor 向 Root 提交清单时更新归属。Entry 直接答复时，待办仍归原轮次。
+
+沿用清单时保留 `idPrefix`，裁剪过的清单通过 `nextSerial` 保留下一可分配序号。新清单[根据本轮 ID 生成前缀](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state.ts)，避免同一能力的新工单读取旧 Worker 的私有历史。被移除项只留在本轮快照中，模型和 Host 的清单都不展示它们。
 
 每次 [Supervisor 调用](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts)从这份快照恢复 [WorkQueue](work-queue.md)。模型结合对话、压缩摘要、本轮输入与本轮可选的目标消息理解当前请求。临时上下文提供调用提示、能力路由和已披露的文档，每次请求末尾带最新可见清单。清单和工具回执不额外注入整体目标。临时视图不会写回主消息。
 

@@ -4,7 +4,7 @@ import { getAgentMessageLane, getAgentMessageRunId } from '../../../messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { evaluateGuard } from '../../../../guards';
 import { staleSupervisorMessageIds } from '../../messageViews/retention';
-import { prepareSupervisorState } from '../../runSupervisor/state';
+import { prepareWorkQueue } from '../../runSupervisor/state';
 import { compactOrchestratorMessages } from '../../contextCompaction';
 import {
   contextCompactionWatermarkGuard,
@@ -26,7 +26,7 @@ export function createPrepareNode() {
     return new Command({
       update: {
         messages: staleIds.map(id => new RemoveMessage({ id })),
-        runSupervisorState: prepareSupervisorState(state.runSupervisorState),
+        ...prepareWorkQueue(state),
       },
       goto: 'compactContext',
     });
@@ -52,7 +52,7 @@ export function createCompactContextNode(params: {
     }
     const compacted = await compactOrchestratorMessages({
       messages: state.messages,
-      workItems: state.runSupervisorState.plan,
+      workItems: state.workQueue?.items ?? [],
       model: params.config.models.observe ?? params.config.models.act,
       options: { currentRunId: state.runId },
       runnableConfig,

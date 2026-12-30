@@ -19,7 +19,7 @@ export function toolHistoryInput(mode: HistoryMode, count: number, id: string) {
   }
   if (mode === 'resume') {
     return { input: { ...input, mode: 'boundary' as const,
-      state: { ...input.state, plan: [
+      workQueue: { ...input.workQueue, items: [
         { id: 'fixture-1', capability: 'studio_review', objective: '独立核验三个配置文件并返回审阅结论。', status: 'pending' as const },
         { id: 'fixture-2', capability: 'studio_reporting', objective: '提交 T-NEW 的完整审阅结论。', status: 'pending' as const },
       ] },

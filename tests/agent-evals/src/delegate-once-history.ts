@@ -51,12 +51,13 @@ export async function buildDelegateOnceHistory(stopAfter?: 'plan') {
     const output = await graph.invoke({ ...buildOrchestratorRunInput([]), runId, messages: [human] }, config);
     // Each snapshot also contains earlier runs. Append only this turn, including its controls.
     messages.push(...output.messages.filter(message => getAgentMessageRunId(message) === runId));
-    return output.runSupervisorState;
+    if (!output.workQueue) throw new Error('Expected a saved inventory queue.');
+    return { workQueue: output.workQueue, workQueueRunId: output.workQueueRunId };
   }
-  let runSupervisorState = await turn('inventory-plan', goal);
+  let saved = await turn('inventory-plan', goal);
   if (!stopAfter) {
     await turn('inventory-continue', resume);
-    runSupervisorState = await turn('inventory-once', once);
+    saved = await turn('inventory-once', once);
   }
-  return { messages, runSupervisorState };
+  return { messages, ...saved };
 }

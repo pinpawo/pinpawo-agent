@@ -17,7 +17,8 @@ import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts';
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog.ts';
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure.ts';
-import { createSupervisorQueue } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state.ts';
+import { createWorkQueue } from '../../../packages/pet-agent/src/agent/workQueue/queue.ts';
+import { initialWorkQueue } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state.ts';
 import { capabilityExecutionInput } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/delegationHandoff.ts';
 import { isSupervisorControlTool } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol.ts';
 import { createRunSupervisorProbe, parseSupervisorControl, scriptedSupervisorResult, supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing.ts';
@@ -31,6 +32,7 @@ import { assembleStudioPetInvocation } from './studio-pet-invocation-fixture.ts'
 import { buildStudioPetChannelRequest } from './studio-pet-channel-input.ts';
 import { createStudioPetModelObserver } from './studio-pet-model-observer.ts';
 import { readSupervisorHandoff } from './supervisor-fixtures';
+import { reportPlan, type ReportedPlan } from './orchestratorStateReaders.ts';
 import { runStudioPetFlow } from './studio-pet-flow.ts';
 
 export const defaultStudioPetTemplateRoot = fileURLToPath(new URL('../../../packages/studio/templates/default/', import.meta.url));
@@ -111,20 +113,19 @@ export function buildStudioPetBoundaryInput(testCase: StudioPetRoleCase, catalog
   // Valid native call/result pair; this delivery is supplied evidence, never a
   // claim that this harness executed the described tools or changed a project.
   const briefing = boundary.task;
-  const queue = createSupervisorQueue({ runId, plan: [] }, runId);
+  const queue = createWorkQueue(initialWorkQueue(runId));
   queue.apply({ add: [
     { objective: boundary.task, capability: boundary.capability }, ...(boundary.remaining ?? []),
   ] });
-  const { idPrefix, items } = queue.snapshot();
-  const state = { runId, idPrefix, plan: items };
-  const work = { item: { id: items[0].id, capability: boundary.capability, objective: boundary.task }, briefing };
+  const workQueue = queue.snapshot();
+  const work = { item: { id: workQueue.items[0].id, capability: boundary.capability, objective: boundary.task }, briefing };
   const execution = capabilityExecutionInput(work, runId, 0, callId);
   const delegationId = execution.delegationId;
   return {
     mode: 'boundary', inputId: opaque('boundary'), ...metadata,
     catalog,
     capabilityDisclosure: createCapabilityDisclosureState({ catalog, seedCapabilityNames: boundary.disclosedCapabilities ?? [] }),
-    state,
+    workQueue,
     messages: [...messages, createEntryGoal(runId, boundary.goal),
       setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
         id: callId, type: 'tool_call', name: 'delegate_capability', args: { item: work.item.id, briefing },
@@ -231,7 +232,9 @@ export async function runStudioPetRoleCase(params: {
   const contextHash = createHash('sha256').update(JSON.stringify({ evidence, config: context.config, flow: testCase.flow })).digest('hex');
   let input: RunSupervisorInput | undefined;
   let entryMessages: BaseMessage[] = [];
-  let result: (RunSupervisorResult & Pick<OrchestratorStateType, 'runPendingDelegation'>) | undefined;
+  let result: (Pick<RunSupervisorResult, 'messages' | 'capabilityDisclosure'>
+    & Pick<OrchestratorStateType, 'runPendingDelegation'>) | undefined;
+  let plan: ReportedPlan | null = null;
   let executions: ReturnType<typeof readCapabilityExecutions> = [];
   try {
     if (testCase.phase === 'entry') {
@@ -262,14 +265,19 @@ export async function runStudioPetRoleCase(params: {
       const flow = await runStudioPetFlow({ model: params.model, registry: context.registry, session: context.session,
         defaultCapabilityName: context.config.defaultCapabilityName, context: runtimeContext,
         messages: context.messages, ...testCase.flow, config });
-      result = { messages: flow.messages, runSupervisorState: flow.runSupervisorState, runPendingDelegation: flow.runPendingDelegation,
+      plan = reportPlan(flow.workQueue, flow.workQueueRunId);
+      result = { messages: flow.messages, runPendingDelegation: flow.runPendingDelegation,
         capabilityDisclosure: flow.runCapabilityDisclosure ?? createCapabilityDisclosureState({ catalog: context.catalog }) };
       executions = readCapabilityExecutions(flow.messages);
     }
 
-    if (input) result = await createRunSupervisorProbe({ model: params.model,
-      defaultCapabilityName: context.config.defaultCapabilityName,
-    }).invoke(input, { ...config, context: runtimeContext } as RunnableConfig);
+    if (input) {
+      const probe = await createRunSupervisorProbe({ model: params.model,
+        defaultCapabilityName: context.config.defaultCapabilityName,
+      }).invoke(input, { ...config, context: runtimeContext } as RunnableConfig);
+      result = probe;
+      plan = reportPlan(probe.workQueue, input.runId);
+    }
   } catch (error) {
     throw new StudioPetRoleInvocationError(error, { output: {
       phase: testCase.phase, role: testCase.role, modelCalls: observer.read(),
@@ -306,7 +314,7 @@ export async function runStudioPetRoleCase(params: {
   const output = {
     phase: testCase.phase, role: testCase.role, kind,
     goal: queryAgentMessages(input?.messages ?? result?.messages ?? []).goals('latest').select().messages[0]?.text ?? null,
-    plan: result?.runSupervisorState ?? null, reply: reply ?? null,
+    plan, reply: reply ?? null,
     entry: projectMessages(entryMessages.filter(message => message._getType() !== 'human')),
     supervisor: projectMessages(result?.messages ?? []),
     delegations: [...executions.map(({ execution }) => ({

@@ -107,7 +107,7 @@ test('Supervisor keeps the replay scope and protocol order at the model boundary
   for (const adopted of [true, false]) {
     const input = {
       mode: 'boundary' as const, inputId: 'step', runId, messages,
-      state: { runId, idPrefix: 'q', plan: adopted ? [items[0]] : [] },
+      workQueue: { idPrefix: 'q', items: adopted ? [items[0]] : [] },
       catalog: { registryDigest: 'fixture', capabilityNames: ['general'], entries: [] },
       capabilityDisclosure: { registryDigest: 'fixture', disclosedCapabilityNames: [] },
     };

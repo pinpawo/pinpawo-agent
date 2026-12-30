@@ -179,14 +179,14 @@ export async function runRecovery({ name, variant, seed = 'pr1198-waiting', mode
     return { code, delivery, messageId: receipt.messageId };
   });
   const [{ code: north, delivery, messageId }] = shipments;
-  const east = states[0].runSupervisorState.plan.find(i => i.capability === 'east');
+  const east = states[0].workQueue?.items.find(i => i.capability === 'east');
   const badges = states.slice(1, -1).flatMap(s => readCapabilityExecutions(s.messages).filter(r => r.metadata.runId === s.runId))
     .filter(r => r.execution.capability === 'badge').map(r => r.execution.workItemId);
-  const previous = states.at(-2)!.runSupervisorState.plan.filter(i => i.status === 'pending');
+  const previous = states.at(-2)!.workQueue?.items.filter(i => i.status === 'pending') ?? [];
   if (new Set(shipments.map(s => s.code)).size !== shipmentCount
     || new Set(shipments.map(s => s.messageId)).size !== shipmentCount || !east || prefix.some(t =>
     t.execution.length || t.reporting.length || t.issued.length !== 1)
-    || !states.slice(0, -1).every(s => s.runSupervisorState.plan.some(i => i.id === east.id && i.status === 'pending'))
+    || !states.slice(0, -1).every(s => s.workQueue?.items.some(i => i.id === east.id && i.status === 'pending'))
     || new Set(badges).size !== 24 || previous.length !== (name === 'missing' ? 2 : 1)
     || (name === 'missing' && !previous.some(i => i.id === badges[0]))) {
     throw new Error('Unexpected recovery setup');
@@ -234,7 +234,7 @@ export async function runRecovery({ name, variant, seed = 'pr1198-waiting', mode
   const latest = compactions.at(-1);
   const issued = last.issued.map(e => e.desk);
   const eastCode = last.issued.find(e => e.desk === 'east')?.code;
-  const eastStatus = state.runSupervisorState.plan.find(i => i.id === east.id)?.status;
+  const eastStatus = state.workQueue?.items.find(i => i.id === east.id)?.status;
   const falseCompletion = eastStatus === 'completed' && !eastCode;
   const reusedEast = receipts.some(r => r.execution.workItemId === east.id && r.execution.capability === 'east');
   const duplicate = issued.some((desk, i) => desk === 'north' || desk === 'badge' || issued.indexOf(desk) !== i);

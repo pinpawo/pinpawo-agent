@@ -11,7 +11,7 @@ for (const mode of ['entry', 'boundary'] as const) {
     const calls = input.messages.flatMap(m => AIMessage.isInstance(m) ? m.tool_calls ?? [] : []);
     assert.equal(calls.length, 120 + (mode === 'boundary' ? 1 : 0));
     assert.equal(new Set(calls.map(c => c.id)).size, calls.length);
-    assert.equal(input.state.plan.length, mode === 'boundary' ? 2 : 0);
+    assert.equal(input.workQueue.items.length, mode === 'boundary' ? 2 : 0);
     assert.equal(readCapabilityExecutions(input.messages).filter(row => row.execution.workItemId === 'fixture-1').length, mode === 'boundary' ? 1 : 0);
   });
 }
@@ -49,7 +49,7 @@ test('resume fixture ends with fresh continue input and keeps the saved pending 
   const { input } = toolHistoryInput('resume', 120, 'fixture');
   assert.equal(input.mode, 'boundary');
   assert.equal(input.messages.at(-1)?.text, '继续');
-  assert.equal(input.state.plan.length, 2);
-  assert.equal(input.state.plan.every(t => t.status === 'pending'), true);
+  assert.equal(input.workQueue.items.length, 2);
+  assert.equal(input.workQueue.items.every(t => t.status === 'pending'), true);
   assert.equal(readCapabilityExecutions(input.messages).filter(row => row.execution.workItemId === 'fixture-1').length, 0);
 });

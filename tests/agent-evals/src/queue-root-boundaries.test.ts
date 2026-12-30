@@ -41,7 +41,8 @@ function thread(replies: Step[], review = false) {
 test('one checklist survives a related request and a change of goal without reissuing receipts', async () => {
   const { open, config, checkpoint, ledger } = thread([dispatch('north'), new AIMessage('East on hold.')]);
   const initial = await open().invoke(input(), config);
-  const [north, east] = initial.runSupervisorState.plan;
+  assert.ok(initial.workQueue);
+  const [north, east] = initial.workQueue.items;
   assert.notEqual(north.id, east.id);
   // Each new turn starts with fresh models and runner. Only Root restores the list.
   const turn = (request: string, route: AIMessage, act: Script) => createOrchestratorGraph({
@@ -55,8 +56,9 @@ test('one checklist survives a related request and a change of goal without reis
     call('update_plan', { add: [west] }), dispatch('west'),
     complete('west'), new AIMessage('West issued.'),
   ]));
-  const issued = { ...west, id: added.runSupervisorState.plan[2].id, status: 'completed' };
-  assert.deepEqual(added.runSupervisorState.plan, [north, east, issued]);
+  assert.ok(added.workQueue);
+  const issued = { ...west, id: added.workQueue.items[2].id, status: 'completed' };
+  assert.deepEqual(added.workQueue.items, [north, east, issued]);
   assert.deepEqual(readReplyDeliverables(added.messages.at(-1)), [{ uri: 'artifact://test/west/1' }]);
 
   // The reply can quote only codes present in the actual Supervisor input.
@@ -74,11 +76,12 @@ test('one checklist survives a related request and a change of goal without reis
     call('update_plan', { complete: [north.id], remove: [east.id], add: [south] }),
     dispatch('south'), complete('south'), new AIMessage(''),
   ]));
-  const replacement = done.runSupervisorState.plan[2].id;
+  assert.ok(done.workQueue);
+  const replacement = done.workQueue.items[2].id;
   assert.notEqual(replacement, issued.id);
-  assert.equal(done.runSupervisorState.idPrefix, initial.runSupervisorState.idPrefix);
-  assert.equal(done.runSupervisorState.runId, done.runId);
-  assert.deepEqual(done.runSupervisorState.plan, [
+  assert.equal(done.workQueue.idPrefix, initial.workQueue.idPrefix);
+  assert.equal(done.workQueueRunId, done.runId);
+  assert.deepEqual(done.workQueue.items, [
     { ...north, status: 'completed' }, { ...east, status: 'superseded' },
     { ...south, id: replacement, status: 'completed' },
   ]);
@@ -122,7 +125,7 @@ for (const update of [false, true]) {
     }
     assert.deepEqual(readReplyDeliverables(out.messages.at(-1)).map(d => d.uri).sort(),
       update ? [] : ['artifact://test/east/1', 'artifact://test/north/1']);
-    assert.deepEqual(out.runSupervisorState.plan.map(i => i.status), ['pending', 'pending']);
+    assert.deepEqual(out.workQueue?.items.map(i => i.status), ['pending', 'pending']);
     const errors = out.messages.filter(ToolMessage.isInstance).filter(m => m.status === 'error');
     assert.deepEqual(errors.map(m => m.tool_call_id).sort(), update ? calls.sort() : []);
     assert.equal(out.runPendingDelegation, null);
@@ -142,8 +145,8 @@ test('parallel receipts cannot prove ownership if one item is missing from the R
   checkpoint.list = async function* (...args) {
     for await (const tuple of list(...args)) {
       const root = tuple.checkpoint.channel_values as Partial<OrchestratorStateType>;
-      const state = root.runSupervisorState;
-      if (state) state.plan = state.plan.filter(i => i.capability !== 'east');
+      const state = root.workQueue;
+      if (state) state.items = state.items.filter(i => i.capability !== 'east');
       yield tuple;
     }
   };
@@ -162,7 +165,7 @@ for (const decision of ['approve', 'reject', 'respond', 'stop'] as const) {
     const paused = await open().getState(config);
     const pending = readPendingInterrupt(paused);
     assert.ok(pending);
-    const east = paused.values.runSupervisorState.plan[1];
+    const east = paused.values.workQueue.items[1];
     const handoff = paused.values.runPendingDelegation;
     assert.equal(handoff.item.id, east.id);
     assert.equal(ledger.length, 0);
@@ -172,7 +175,7 @@ for (const decision of ['approve', 'reject', 'respond', 'stop'] as const) {
       assert.equal(readPendingInterrupt(closed), null);
       assert.deepEqual(closed.next, []);
       assert.equal(closed.values.runPendingDelegation, null);
-      assert.deepEqual(closed.values.runSupervisorState.plan, paused.values.runSupervisorState.plan);
+      assert.deepEqual(closed.values.workQueue.items, paused.values.workQueue.items);
       assert.deepEqual(readCapabilityExecutions(closed.values.messages), []);
       assert.deepEqual(ledger, []);
       assert.equal(act.inputs.length, 2);
@@ -191,7 +194,7 @@ for (const decision of ['approve', 'reject', 'respond', 'stop'] as const) {
     assert.deepEqual(receipts.map(r => r.execution.workItemId), [east.id]);
     assert.equal(receipts[0].call.id, handoff.toolCallId);
     assert.deepEqual(ledger.map(e => e.desk), approved ? ['east'] : []);
-    assert.equal(out.runSupervisorState.plan[1].status, approved ? 'completed' : 'pending');
+    assert.equal(out.workQueue?.items[1].status, approved ? 'completed' : 'pending');
     assert.equal(receipts[0].result.status, 'returned');
     assert.equal(act.inputs.length, approved ? 4 : 3);
     assert.deepEqual(readReplyDeliverables(out.messages.at(-1)),
@@ -246,7 +249,7 @@ test('budget stop can resume from a summary without replaying work or an old att
   const stopped = await open().invoke({ ...input(), runIterationCount: ORCHESTRATOR_MAX_ITERATIONS - 1 }, config);
   assert.equal(stopped.runIterationCount, ORCHESTRATOR_MAX_ITERATIONS);
   assert.equal(stopped.runPendingDelegation, null);
-  assert.deepEqual(stopped.runSupervisorState.plan.map(item => item.status), ['pending', 'pending']);
+  assert.deepEqual(stopped.workQueue?.items.map(item => item.status), ['pending', 'pending']);
   const saved = await open().getState(config);
   const receipts = readCapabilityExecutions(saved.values.messages);
   assert.equal(receipts.length, 1);
@@ -258,7 +261,7 @@ test('budget stop can resume from a summary without replaying work or an old att
   assert.ok(next.messages.some(isContextCompactionMessage));
   assert.deepEqual(readCapabilityExecutions(next.messages).map(r => r.result), [receipts[0].result]);
   assert.deepEqual(readCapabilityExecutions(act.inputs.at(-1)!), []);
-  assert.deepEqual(next.runSupervisorState.plan.map(item => item.status), ['completed', 'pending']);
+  assert.deepEqual(next.workQueue?.items.map(item => item.status), ['completed', 'pending']);
   assert.deepEqual(ledger.map(e => e.desk), ['north']);
   assert.deepEqual(readReplyDeliverables(next.messages.at(-1)), []);
 });

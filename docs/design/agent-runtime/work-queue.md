@@ -68,7 +68,7 @@ node --import tsx/esm --test packages/pet-agent/src/agent/workQueue/*.test.ts
 
 ### Supervisor 决策期间的恢复
 
-[Supervisor 子图](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts)始终继承 Root 的 checkpointer，包括可调用 `query_agent_messages` 时。每次决策从 Root 已提交的清单开始。子图 State 保存可序列化的 WorkQueue 快照，清单工具、进度视图、历史查询和委派都读取当前步骤的快照。
+[Supervisor 子图](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts)始终继承 Root 的 checkpointer，包括可调用 `query_agent_messages` 时。两个图的 State 都用 `workQueue` 保存 `WorkQueueSnapshot`，各自按图的执行步骤提交。每次决策从 Root 已提交的快照开始。Root 尚无清单时，Supervisor 从本轮的空清单开始。清单工具、进度视图、历史查询和委派都读取子图当前步骤的快照。交接前，Root 仍保留上次提交的版本。
 
 - `update_plan` 成功时，在同一个 LangGraph `Command` 中提交新快照和成功回执。无效修订沿用原清单。
 - [批次校验](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlMiddleware.ts)对每次模型响应校验一次，同批工具共享结果。若续跑直接进入工具节点，首个调用根据已保存的模型响应和清单快照重新校验一次。校验结果只在本次调用期间保留，拒绝回执仍按工具调用 ID 写入消息。

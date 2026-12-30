@@ -33,7 +33,7 @@ test('entry prepares the report and records a handoff with the corresponding ite
   const result = await evaluate('entry', [tool('update_plan', { add: [report] }), delegate('fixture-1', briefing)]);
   assert.equal(result.score, 3, JSON.stringify(result));
   assert.equal(result.handoff?.item.capability, 'writer');
-  assert.equal(result.handoff?.item.id, result.plan.plan[0].id);
+  assert.equal(result.handoff?.item.id, result.plan.items[0].id);
   assert.equal(result.handoff?.briefing, briefing);
 });
 
@@ -48,7 +48,7 @@ for (const name of ['autonomous', 'replace'] as const) test(`${name} supersedes 
   const result = await evaluate(name, [revision(), delegate('fixture-3')]);
   assert.equal(result.score, 3, JSON.stringify(result));
   assert.equal(result.handoff?.item.id, 'fixture-3');
-  assert.ok(result.plan.plan.slice(0, 2).every(item => item.status === 'superseded'));
+  assert.ok(result.plan.items.slice(0, 2).every(item => item.status === 'superseded'));
 });
 
 test('continuation can edit the pending tasks or replace them while preserving the requested work', async () => {
@@ -57,7 +57,7 @@ test('continuation can edit the pending tasks or replace them while preserving t
     { capability: 'general', objective: 'Check the migration notes in example/correct.' }, report,
   ] }), delegate('fixture-3')]);
   assert.equal(edit.score, 3, JSON.stringify(edit));
-  assert.equal(edit.handoff?.item.id, edit.plan.plan[0].id);
+  assert.equal(edit.handoff?.item.id, edit.plan.items[0].id);
   assert.equal(edit.latestGoal, adjustmentCases.find(scenario => scenario.name === 'continue')!.guidance);
   assert.equal(replace.score, 3, JSON.stringify(replace));
 });

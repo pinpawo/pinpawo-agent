@@ -9,6 +9,7 @@ import { isDelegationBriefingMessage } from '../delegation';
 import { createOrchestratorGraph } from '../runtime/graph';
 import { createAgentTestSession } from '../../../testing/agentTestSession';
 import { buildOrchestratorRunInput } from '../state';
+import { initialWorkQueue } from './state';
 import { compileAgentRegistry } from '../registry';
 import { defineInstructionDocument } from '../../../types/capability';
 import { createRunSupervisorProbe, planWorkForFixture, visibleItems } from './testing';
@@ -53,7 +54,7 @@ function probe(model: RecoveryModel, remainingDelegations = 2) {
   const catalog = createCapabilityCatalog({ registry });
   return createRunSupervisorProbe({ model }).invoke({ catalog, remainingDelegations,
     mode: 'entry', inputId: 'test', runId: 'run',
-    messages: [], state: { runId: null, plan: [] },
+    messages: [], workQueue: initialWorkQueue('run'),
     capabilityDisclosure: createCapabilityDisclosureState({ catalog }) });
 }
 
@@ -68,7 +69,7 @@ test('parallel handoff publishes one native request and its unchanged queue snap
   ]);
   const result = await probe(model);
   assert.equal(result.runPendingDelegation, null);
-  assert.deepEqual(result.runSupervisorState.plan, visibleItems(model.inputs[2]));
+  assert.deepEqual(result.workQueue.items, visibleItems(model.inputs[2]));
   assert.deepEqual(result.capabilityDisclosure.disclosedCapabilityNames, ['general']);
   const main = queryAgentMessages(result.messages).main().select().messages;
   assert.equal(main.length, 1);
@@ -108,7 +109,8 @@ test('a serial continuation of parallel work recovers only the selected item’s
     act: new RecoveryModel([delegate('retry'), new AIMessage('Done.')]),
     subagent: worker,
   } }).invoke(buildOrchestratorRunInput([new HumanMessage('Recheck the first task.')]), options);
-  assert.equal(readCapabilityExecutions(resumed.messages).at(-1)?.execution.workItemId, first.runSupervisorState.plan[0].id);
+  assert.ok(first.workQueue);
+  assert.equal(readCapabilityExecutions(resumed.messages).at(-1)?.execution.workItemId, first.workQueue.items[0].id);
   const [input] = worker.inputs;
   assert.ok(input.some(message => message.text.includes('public-B')));
   assert.deepEqual(input.filter(ToolMessage.isInstance).map(message => [message.tool_call_id, message.text]),
@@ -130,7 +132,7 @@ for (const problem of ['duplicate', 'unknown', 'invalid arguments', 'mixed read'
     const result = await probe(model, problem === 'over budget' ? 1 : 2);
     const failures = model.inputs[2].filter(ToolMessage.isInstance).filter(message => message.status === 'error');
     assert.deepEqual(failures.map(message => message.tool_call_id).sort(), ['call-0', 'call-1']);
-    assert.deepEqual(result.runSupervisorState.plan, visibleItems(model.inputs[1]));
+    assert.deepEqual(result.workQueue.items, visibleItems(model.inputs[1]));
     const main = queryAgentMessages(result.messages).main().select().messages;
     assert.equal(main.length, 1);
     const [request] = main;
@@ -159,7 +161,7 @@ for (const change of ['complete', 'remove']) {
     const failures = model.inputs[3].filter(ToolMessage.isInstance).filter(message => message.status === 'error');
     assert.deepEqual(failures.map(message => message.tool_call_id).sort(), ['call-0', 'call-1']);
     assert.equal(result.runPendingDelegation?.toolCallId, 'retry');
-    assert.equal(result.runSupervisorState.plan[1].status, change === 'complete' ? 'completed' : 'superseded');
+    assert.equal(result.workQueue.items[1].status, change === 'complete' ? 'completed' : 'superseded');
   });
 }
 
@@ -220,7 +222,7 @@ for (const [name, args] of [
   assert.ok(ToolMessage.isInstance(feedback) && feedback.status === 'error');
   const [item] = visibleItems(supervisor.inputs[1]);
   assert.deepEqual(visibleItems(supervisor.inputs[2]), [item]);
-  assert.deepEqual(output.runSupervisorState.plan, [item]);
+  assert.deepEqual(output.workQueue?.items, [item]);
   assert.equal(executor.inputs.length, 1);
   const [record] = readCapabilityExecutions(output.messages);
   assert.equal(record.execution.workItemId, item.id);
@@ -242,7 +244,7 @@ test('a batch with an edit and a dispatch has no partial effects and can be retr
   assert.deepEqual(output.messages.filter(ToolMessage.isInstance).filter(m => m.status === 'error')
     .map(m => m.tool_call_id).sort(), ['dispatch', 'remove']);
   assert.equal(executor.inputs.length, 1);
-  assert.equal(output.runSupervisorState.plan[0].status, 'pending');
+  assert.equal(output.workQueue?.items[0].status, 'pending');
 });
 
 test('completion is a checklist edit, including work confirmed outside a delegation', async () => {
@@ -251,7 +253,7 @@ test('completion is a checklist edit, including work confirmed outside a delegat
     messages => call('update_plan', { complete: visibleItems(messages).map(item => item.id) }, 'complete'),
     new AIMessage('Both confirmed by the user.'),
   ]);
-  assert.deepEqual(output.runSupervisorState.plan.map(i => i.status), ['completed', 'completed']);
+  assert.deepEqual(output.workQueue?.items.map(i => i.status), ['completed', 'completed']);
   assert.deepEqual(readCapabilityExecutions(output.messages), []);
   assert.equal(executor.inputs.length, 0);
 });

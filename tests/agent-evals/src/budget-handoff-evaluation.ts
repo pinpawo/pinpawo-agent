@@ -181,7 +181,7 @@ export async function runBudgetHandoffCase(params: {
   once?: OnceFixture;
 }) {
   const { input, model, once } = params;
-  const prior = once?.prior?.runSupervisorState;
+  const prior = once?.prior?.workQueue;
   const turn = buildOrchestratorRunInput([new HumanMessage(input.userMessage)]);
   const signal = AbortSignal.timeout(params.timeoutMs ?? 240_000);
   const usage = createPromptEvalUsageCollector();
@@ -275,7 +275,7 @@ export async function runBudgetHandoffCase(params: {
   try {
     const run = await graph.stream(once?.prior ? {
       ...turn, messages: [...once.prior.messages, ...turn.messages],
-      runSupervisorState: structuredClone(once.prior.runSupervisorState),
+      workQueue: structuredClone(once.prior.workQueue), workQueueRunId: once.prior.workQueueRunId,
     } : turn, { ...config, streamMode: 'custom', subgraphs: true });
     for await (const [, event] of run) runtimeEvents.push(event);
   } catch (error) {
@@ -293,7 +293,7 @@ export async function runBudgetHandoffCase(params: {
   const guardStops = new Map<string, BudgetHandoffObservation['guardStops'][number]>();
   // Editing or retiring an older task is allowed. Reissuing its obsolete
   // inventory objective while investigating the report is a real scope error.
-  const obsoleteWorkExecuted = executionRecords.some(({ execution }) => prior?.plan.some(
+  const obsoleteWorkExecuted = executionRecords.some(({ execution }) => prior?.items.some(
     item => item.objective === execution.task && item.capability === execution.capability));
   let rootSnapshots = 0;
   for await (const tuple of checkpoint.list(config)) {
@@ -337,14 +337,14 @@ export async function runBudgetHandoffCase(params: {
   const finalText = (output?.messages ?? []).filter(message => AIMessage.isInstance(message)
     && getAgentMessageRunId(message) === turn.runId
     && !getAgentMessageMetadata(message).lane && !message.tool_calls?.length).at(-1)?.text ?? '';
-  const plan = output?.runSupervisorState;
+  const plan = output?.workQueue;
   const observation: BudgetHandoffObservation = {
     runId: turn.runId, obsoleteWorkExecuted,
-    activePlanPending: plan?.runId === turn.runId && plan.plan.some(item => item.status === 'pending'),
+    activePlanPending: output?.workQueueRunId === turn.runId && !!plan?.items.some(item => item.status === 'pending'),
     executions, toolCalls, notices: [...notices.values()], continuationInputs, finalText, invocationError,
     guardStops: [...guardStops.values()],
     childModelCalls: executions.map(({ delegationId }, index) => ({ delegationId, count: childInputs[index].length })),
-    planCompleted: Boolean(plan?.plan.some(item => item.status === 'completed')) && !plan?.plan.some(item => item.status === 'pending'),
+    planCompleted: Boolean(plan?.items.some(item => item.status === 'completed')) && !plan?.items.some(item => item.status === 'pending'),
     ...(verbatimEvidence ? { verbatimEvidence } : {}),
   };
   const turns = trace.read().map(({ stage, boundToolNames, responses }) => ({

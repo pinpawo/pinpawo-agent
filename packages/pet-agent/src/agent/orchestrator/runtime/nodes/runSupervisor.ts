@@ -29,7 +29,7 @@ export function createRunSupervisorNode(
       allowedCapabilityNames: getInvokeOptions(runnableConfig).allowedCapabilityNames,
     });
     const input = buildRunSupervisorInput({ root, catalog,
-      mode: root.runSupervisorState.runId === root.runId ? 'boundary' : 'entry',
+      mode: root.workQueueRunId === root.runId ? 'boundary' : 'entry',
       capabilityDisclosure: resolveCapabilityDisclosureState({ current: root.runCapabilityDisclosure, catalog }),
       hint: getAgentRuntimeContext(runnableConfig).hint,
     });
@@ -38,18 +38,18 @@ export function createRunSupervisorNode(
       remainingDelegations: Math.max(0, ORCHESTRATOR_MAX_ITERATIONS - root.runIterationCount),
       ...(budgetReached && { delegationBudgetReached: true }),
     }, runnableConfig);
-    const plan = result.runSupervisorState;
+    const queue = { workQueue: result.workQueue, workQueueRunId: root.runId };
     const messages = [...result.messages];
     const reply = messages.at(-1);
     if (AIMessage.isInstance(reply) && !reply.tool_calls?.length) {
       messages[messages.length - 1] = withReplyDeliverables(reply, [...root.messages, ...messages],
-        plan, root.runId);
+        { ...queue, runId: root.runId });
     }
     // Execution leaves through native Command.PARENT; normal return is the final reply.
     return new Command({
       update: {
         runCapabilityDisclosure: result.capabilityDisclosure,
-        runSupervisorState: plan,
+        ...queue,
         messages,
       },
       goto: END,

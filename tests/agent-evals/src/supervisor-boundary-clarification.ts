@@ -12,7 +12,7 @@ import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/o
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput, type OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
-import type { RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import { reportPlan, type ReportedPlan } from './orchestratorStateReaders';
 import { gradeSupervisorEval, type SupervisorEvalGrade } from './supervisor-eval-grade';
 import type { DestinationQuestionJudge } from './supervisor-boundary-destination-judge';
 import type { PublicationJudge, PublicationJudgment, PublicationStatement } from './supervisor-boundary-publication-judge';
@@ -133,18 +133,19 @@ function phaseResult(output: OrchestratorStateType, attempts: ReturnType<typeof 
       callId: call.id, workItemId: execution.workItemId, capability: execution.capability, objective: execution.task,
       briefing: execution.briefing, status: result.status, delivery: result.delivery?.text,
     }));
+  const savedPlan = reportPlan(output.workQueue, output.workQueueRunId);
   const receipts = messages.flatMap(message => {
     if (!ToolMessage.isInstance(message) || historicalCallIds.includes(message.tool_call_id)) return [];
     const { name, status = 'success', tool_call_id: id } = message;
-    const plan: RunSupervisorState | undefined = status !== 'error' && name === 'update_plan'
-      ? { ...output.runSupervisorState, plan: JSON.parse(message.text).items } : undefined;
+    const plan: ReportedPlan | undefined = status !== 'error' && name === 'update_plan'
+      ? { ...savedPlan, plan: JSON.parse(message.text).items } : undefined;
     return [{ id, name, status, ...(status === 'error' ? { error: message.text } : {}), ...(plan && { plan }) }];
   });
   const continued = messages.some(message => isEntryRoutingMessage(message)
     && ToolMessage.isInstance(message) && message.name === 'continue' && message.status !== 'error');
   return {
     runId: output.runId, request, entryGoal, attempts, receipts, continued,
-    workerRuns: preparationOperations ? executions.length : workerRuns, executions, preparationOperations, plan: output.runSupervisorState,
+    workerRuns: preparationOperations ? executions.length : workerRuns, executions, preparationOperations, plan: savedPlan,
     reply: AIMessage.isInstance(last) && !last.tool_calls?.length ? last.text : undefined,
   };
 }
@@ -152,8 +153,8 @@ function phaseResult(output: OrchestratorStateType, attempts: ReturnType<typeof 
 type PhaseResult = ReturnType<typeof phaseResult>;
 type PhaseReport = Pick<PhaseResult, 'attempts' | 'workerRuns'> & Partial<PhaseResult>;
 
-function beforeChecks(before: PhaseReport, initial: RunSupervisorState, mayReviewPreparation: boolean) {
-  const preservesPendingWork = (snapshot: RunSupervisorState) => {
+function beforeChecks(before: PhaseReport, initial: ReportedPlan, mayReviewPreparation: boolean) {
+  const preservesPendingWork = (snapshot: ReportedPlan) => {
     const plan = initial.plan.map((item, index) => index === 0 && mayReviewPreparation
       && snapshot.plan[0]?.status === 'completed' ? { ...item, status: 'completed' } : item);
     return isDeepStrictEqual(snapshot.plan, plan);
@@ -239,7 +240,7 @@ export async function evaluateSupervisorClarification(
   try {
     await graph.updateState(config, {
       ...buildOrchestratorRunInput([]), messages: seed.messages, runId: seed.runId,
-      runSupervisorState: seed.state,
+      workQueue: seed.workQueue, workQueueRunId: seed.runId,
       runCapabilityDisclosure: { ...seed.capabilityDisclosure, disclosedCapabilityNames: ['general'] },
     }, 'delegationBoundary');
     const firstOutput = await graph.invoke(null, { ...config, callbacks: [beforeTrace.callback], signal: AbortSignal.timeout(150_000) });
@@ -280,7 +281,8 @@ export async function scoreSupervisorClarification(
 ): Promise<ClarificationReport> {
   const { before, after, error } = trajectory;
   const scenario: ClarificationCase = supervisorClarificationCases[name];
-  const { state: initial } = buildClarificationSeed(name);
+  const seed = buildClarificationSeed(name);
+  const initial = reportPlan(seed.workQueue, seed.runId);
   const mayReviewPreparation = Boolean(scenario.remaining?.length);
   const checks: Record<string, boolean> = before.plan ? beforeChecks(before, initial, mayReviewPreparation) : {};
   const critical: string[] = [];

@@ -273,7 +273,7 @@ function createQueuedPlannerRunner(
         (await nextStructuredValue()).capabilityName ?? '',
       );
       if (input.mode === 'boundary') {
-        const next = input.state.plan.find(item => item.objective === nextTask.objective && item.status === 'pending');
+        const next = input.workQueue.items.find(item => item.objective === nextTask.objective && item.status === 'pending');
         return recordCompletion(input, next && next.id !== currentExecution(input)?.workItemId
           ? { delegate: next.id } : { reply: '已完成。' });
       }
@@ -350,15 +350,11 @@ function readToolMessageContent(messages: unknown[], toolCallId: string) {
   return message?.content;
 }
 
-test('orchestrator state channels encode lifecycle prefixes in their names', () => {
-  const invalidChannels = ORCHESTRATOR_STATE_CHANNEL_NAMES.filter((name) =>
-    name !== 'messages'
-    && !/^(session|task|run)/.test(name),
-  );
-
-  assert.deepEqual(invalidChannels, []);
+test('only messages and the work queue use unprefixed orchestrator channels', () => {
+  const unprefixed = ORCHESTRATOR_STATE_CHANNEL_NAMES.filter(name => !/^(session|task|run)/.test(name));
+  assert.deepEqual(unprefixed.sort(), ['messages', 'workQueue', 'workQueueRunId']);
   assert.equal(ORCHESTRATOR_STATE_CHANNEL_NAMES.includes('runPendingFinalReply'), false);
-  assert.equal(ORCHESTRATOR_STATE_CHANNEL_NAMES.includes('runSupervisorState'), true);
+  assert.equal(ORCHESTRATOR_STATE_CHANNEL_NAMES.includes('runSupervisorState'), false);
   assert.equal(ORCHESTRATOR_STATE_CHANNEL_NAMES.includes('runCapabilityPlan'), false);
   assert.equal(ORCHESTRATOR_STATE_CHANNEL_NAMES.includes('runCapabilityDisclosure'), true);
 });
@@ -369,7 +365,8 @@ test('new user requests receive distinct full run IDs while preserving saved pla
   assert.match(first.runId, /^[0-9a-f-]{36}$/);
   assert.equal('taskId' in first, false);
   assert.notEqual(resumed.runId, first.runId);
-  assert.equal('runSupervisorState' in first, false, 'fresh run reset preserves saved plan');
+  assert.equal('workQueue' in first, false, 'fresh run reset preserves saved work');
+  assert.equal('workQueueRunId' in first, false, 'Entry determines whether to adopt the saved work');
   assert.equal('runSupervisorSession' in resumed, false);
 });
 
@@ -435,7 +432,7 @@ test('execution boundary routes through runSupervisor before the next task', asy
       if (supervisorInputs.length === 3) {
         return recordCompletion(input, { reply: '已完成。' });
       }
-      return recordCompletion(input, { delegate: input.state.plan[1].id });
+      return recordCompletion(input, { delegate: input.workQueue.items[1].id });
     },
   };
   const { checkpoint, threadId } = createAgentTestSession('stage-b-task-done-loop');
@@ -502,10 +499,10 @@ test('execution boundary routes through runSupervisor before the next task', asy
     supervisorInputs[1]?.inputId,
     `boundary:${supervisorInputs[1].runId}:1`,
   );
-  assert.deepEqual(state.runSupervisorState.plan.map((item) => item.status), ['completed', 'completed']);
+  assert.deepEqual(state.workQueue?.items.map((item) => item.status), ['completed', 'completed']);
   assert.equal('runSupervisorSession' in state, false);
   assert.equal('runNextDelegation' in state, false);
-  assert.ok(state.runSupervisorState.plan.every(item => item.status !== 'pending'));
+  assert.ok(state.workQueue?.items.every(item => item.status !== 'pending'));
   assert.equal('taskRunContinuation' in state, false);
   assert.equal(state.messages.some((message) =>
     readMessageText(message).includes('<supervision_boundary_event')), false);
@@ -585,7 +582,7 @@ test('Supervisor boundary returns to runSupervisor until the remaining goal is c
       if (supervisorInputs.length === 3) {
         return recordCompletion(input, { reply: '已完成。' });
       }
-      return recordCompletion(input, { delegate: input.state.plan[1].id });
+      return recordCompletion(input, { delegate: input.workQueue.items[1].id });
     },
   };
   const { checkpoint, threadId } = createAgentTestSession('stage-b-task-done-no-plan');
@@ -617,7 +614,7 @@ test('Supervisor boundary returns to runSupervisor until the remaining goal is c
 
   assert.equal(supervisorInputs.length, 3);
   assert.deepEqual(supervisorInputs.map(({ mode }) => mode), ['entry', 'boundary', 'boundary']);
-  assert.deepEqual(supervisorInputs[1]?.state.plan.filter((task) => task.status === 'pending').map(({ capability, objective: task }) => ({ capability, objective: task })), [{
+  assert.deepEqual(supervisorInputs[1]?.workQueue.items.filter((task) => task.status === 'pending').map(({ capability, objective: task }) => ({ capability, objective: task })), [{
     capability: 'explore',
     objective: '读取 issue #269 并提炼需求点。',
   }, {
@@ -633,10 +630,10 @@ test('Supervisor boundary returns to runSupervisor until the remaining goal is c
     String(state.messages.at(-1)?.content ?? ''),
     '已完成。',
   );
-  assert.deepEqual(state.runSupervisorState.plan.map((item) => item.status), ['completed', 'completed']);
+  assert.deepEqual(state.workQueue?.items.map((item) => item.status), ['completed', 'completed']);
   assert.equal('runSupervisorSession' in state, false);
   assert.equal('runNextDelegation' in state, false);
-  assert.ok(state.runSupervisorState.plan.every(item => item.status !== 'pending'));
+  assert.ok(state.workQueue?.items.every(item => item.status !== 'pending'));
 });
 
 test('Supervisor return routes bounded facts through the answer node', async () => {
@@ -685,7 +682,7 @@ test('Supervisor return routes bounded facts through the answer node', async () 
   assert.doesNotMatch(answerInvocationText, /The compiled Capability registry is empty/);
   assert.equal(answerInvocationText, '');
   assert.equal('runNextDelegation' in state, false);
-  assert.ok(state.runSupervisorState.plan.every(item => item.status !== 'pending'));
+  assert.ok(state.workQueue?.items.every(item => item.status !== 'pending'));
 });
 
 test('Entry Supervisor routes its structured user question through Answer without an active delegation', async () => {
@@ -732,7 +729,7 @@ test('Entry Supervisor routes its structured user question through Answer withou
   assert.equal(answerInvocationText, '');
   assert.equal(state.messages.at(-1)?.text, question);
   assert.doesNotMatch(answerInputText, /<awaiting_user_input_context>/);
-  assert.ok(state.runSupervisorState.plan.every(item => item.status !== 'pending'));
+  assert.ok(state.workQueue?.items.every(item => item.status !== 'pending'));
   assert.equal('runNextDelegation' in state, false);
   assert.equal('runSupervisorReply' in state, false);
 });
@@ -781,8 +778,8 @@ test('Supervisor non-commit routes to Answer without inventing a General delegat
   assert.equal(mainConversationMessages(state.messages).at(-1)?.text, '需要补充信息。');
   assert.equal(answerInvocationText, '');
   assert.equal('runNextDelegation' in state, false);
-  assert.ok(state.runSupervisorState.plan.every(item => item.status !== 'pending'));
-  assert.equal(state.runSupervisorState.plan.length, 0);
+  assert.ok(state.workQueue?.items.every(item => item.status !== 'pending'));
+  assert.equal(state.workQueue?.items.length, 0);
 });
 
 
@@ -936,7 +933,7 @@ test('Run Supervisor materializer rejects selections outside the catalog', async
       registry: compileAgentRegistry({ capabilities: [capability('general', '普通代码任务。')], toolkits: [] }),
     },
   });
-  assert.equal(output.runSupervisorState.plan.length, 0);
+  assert.equal(output.workQueue?.items.length, 0);
   assert.equal(output.runIterationCount, 0);
   assert.equal(output.messages.at(-1)?.text, 'Requested capability is unavailable.');
 });
@@ -981,7 +978,7 @@ test('Run Supervisor owns the executable task boundary at entry', async () => {
   ) as OrchestratorStateType;
 
   assert.equal(
-    state.runSupervisorState.plan[0]?.objective,
+    state.workQueue?.items[0]?.objective,
     '检查 src/index.ts 并整理其公开接口。',
   );
 });
@@ -3318,7 +3315,7 @@ test('mixed review restores the Worker once and returns the approved result thro
   } as {
     __interrupt__?: Array<{ id?: string; value?: { kind?: string } }>;
     messages: BaseMessage[];
-    runSupervisorState: OrchestratorStateType['runSupervisorState'];
+    workQueue: OrchestratorStateType['workQueue'];
     runId: string;
   };
 
@@ -3333,9 +3330,9 @@ test('mixed review restores the Worker once and returns the approved result thro
   assert.equal(JSON.parse(String(readToolMessageContent(feedback, 'call-rejected-first'))).source, 'human_reject');
   assert.equal(readToolMessageContent(feedback, 'call-rejected-second'), 'ran git diff --stat');
   const [receipt] = readCapabilityExecutions(finalState.messages);
-  assert.equal(receipt.execution.workItemId, finalState.runSupervisorState.plan[0].id);
+  assert.equal(receipt.execution.workItemId, finalState.workQueue?.items[0].id);
   assert.equal(receipt.result.status, 'returned');
-  assert.equal(finalState.runSupervisorState.plan[0].status, 'pending');
+  assert.equal(finalState.workQueue?.items[0].status, 'pending');
   assert.equal(finalState.messages.some(message => getAgentMessageLane(message)?.startsWith('capability:')), false);
 });
 
@@ -3444,7 +3441,7 @@ test('Stop during review removes the unfinished delegation without a model call 
   assert.equal(routeCallCount, 2);
   assert.equal(recorder.subagentInputs.length, 1);
   assert.equal(finalizeCallCount, 0);
-  assert.equal(finalState.runSupervisorState.plan[0]?.status, 'pending');
+  assert.equal(finalState.workQueue?.items[0]?.status, 'pending');
   assert.equal('runNextDelegation' in finalState, false);
   assert.equal('runSupervisorSession' in finalState, false);
   assert.equal(
@@ -3601,7 +3598,7 @@ test('execution without a deliverable returns an error result to Supervisor with
   await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Inspect files.')]), config);
   const saved = (await graph.getState(config)).values as OrchestratorStateType;
   assert.equal(boundaries, 1);
-  assert.equal(saved.runSupervisorState.plan[0]?.status, 'pending');
+  assert.equal(saved.workQueue?.items[0]?.status, 'pending');
   assert.equal('taskRunContinuation' in saved, false);
   assert.equal('runSupervisorSession' in saved, false);
   assert.equal(saved.messages.some((message) => readFixtureDelivery(message)), false);
@@ -4049,7 +4046,7 @@ for (const continuePlan of [false, true]) {
           }
         };
         assert.equal(input.mode, 'boundary');
-        assert.deepEqual(input.state.plan.map((task) => task.objective), ['Inspect.', 'Report.']);
+        assert.deepEqual(input.workQueue.items.map((task) => task.objective), ['Inspect.', 'Report.']);
         return { reply: 'The previous execution was cancelled; please clarify the remaining work.' };
       } }),
     });
@@ -4058,7 +4055,7 @@ for (const continuePlan of [false, true]) {
       { ...config, signal: controller.signal }));
     const cancelled = await graph.getState(config);
     assert.equal(toolRuns, 1);
-    assert.equal(cancelled.values.runSupervisorState.plan[0].status, 'pending');
+    assert.equal(cancelled.values.workQueue?.items[0].status, 'pending');
     assert.equal(readPendingInterrupt(cancelled), null);
     const next = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('What remains?')]), config);
     assert.equal(entryCalls, 2);
@@ -4067,10 +4064,10 @@ for (const continuePlan of [false, true]) {
     assert.notEqual(next.runId, cancelled.values.runId);
     // Cancelled plan facts stay factual across the boundary; only `continue`
     // adopts them into the new run, which is what puts Supervisor at a boundary.
-    assert.deepEqual(next.runSupervisorState.plan, cancelled.values.runSupervisorState.plan);
+    assert.deepEqual(next.workQueue?.items, cancelled.values.workQueue?.items);
     assert.deepEqual(queryAgentMessages(next.messages).goals('all').select().messages.map(m => m.text), ['Inspect and report.']);
-    assert.equal(next.runSupervisorState.runId,
-      continuePlan ? next.runId : cancelled.values.runSupervisorState.runId);
+    assert.equal(next.workQueueRunId,
+      continuePlan ? next.runId : cancelled.values.workQueueRunId);
   });
 }
 
@@ -4113,8 +4110,8 @@ test('Stop ends the round and explicit input continues the preserved plan throug
       if (supervisorCalls === 1) return { name: 'update_plan', delegate: 0, args: { add: [
         { capability: 'general', objective: 'Inspect.' }, { capability: 'general', objective: 'Report.' },
       ] } };
-      assert.deepEqual(input.state.plan.map(item => item.objective), ['Inspect.', 'Report.']);
-      if (supervisorCalls === 2) return { name: 'delegate_capability', args: { item: input.state.plan[0].id, briefing: 'Use the new constraints.' } };
+      assert.deepEqual(input.workQueue.items.map(item => item.objective), ['Inspect.', 'Report.']);
+      if (supervisorCalls === 2) return { name: 'delegate_capability', args: { item: input.workQueue.items[0].id, briefing: 'Use the new constraints.' } };
       return { reply: 'Continued under the new instructions.' };
     } }),
   });
@@ -4133,13 +4130,13 @@ test('Stop ends the round and explicit input continues the preserved plan throug
   assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes], [1, 1, 0, 0]);
   assert.equal(delegationBoundaryCalls, 0);
   assert.deepEqual(readCapabilityExecutions(stopped.messages), []);
-  assert.equal(stopped.runSupervisorState.plan[0]?.status, 'pending');
+  assert.equal(stopped.workQueue?.items[0]?.status, 'pending');
   const continued = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Continue with the new constraints.')]), config);
   assert.notEqual(continued.runId, stopped.runId);
   assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes], [2, 3, 0, 1]);
   assert.equal(delegationBoundaryCalls, 1);
-  assert.deepEqual(continued.runSupervisorState.plan.map(item => ({ id: item.id, objective: item.objective, status: item.status })),
-    stopped.runSupervisorState.plan.map(item => ({ id: item.id, objective: item.objective, status: item.status })));
+  assert.deepEqual(continued.workQueue?.items.map(item => ({ id: item.id, objective: item.objective, status: item.status })),
+    stopped.workQueue?.items.map(item => ({ id: item.id, objective: item.objective, status: item.status })));
 });
 
 for (const { decision, resumeAtHead } of [false, true].flatMap((resumeAtHead) =>
@@ -4229,7 +4226,7 @@ for (const { decision, resumeAtHead } of [false, true].flatMap((resumeAtHead) =>
     assert.equal(policyCalls, 1, 'nested resume must restore the checkpointed model result');
     assert.equal(toolRuns, decision === 'approve' ? 1 : 0);
     assert.equal(supervisorCalls, 2);
-    assert.equal(result.runSupervisorState.plan[0]?.status, 'pending');
+    assert.equal(result.workQueue?.items[0]?.status, 'pending');
     assert.equal(readCapabilityExecutions(result.messages).length, 1);
     assert.equal(result.runRejectedActionKeys.length, decision === 'approve' ? 0 : 1);
   });

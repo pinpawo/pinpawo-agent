@@ -18,7 +18,7 @@ import { createCapabilityRoutingManifest } from './routingManifest';
 import { fitQueryResults, supervisorWorkMessages } from './workMessages';
 import { selectSupervisorMessages } from '../messageViews';
 import { createWorkQueue } from '../../workQueue/queue';
-import { createSupervisorQueue, supervisorAgentStateSchema, supervisorSnapshot } from './state';
+import { supervisorAgentStateSchema } from './state';
 
 /**
  * Graph steps, roughly 20 model turns. A healthy invocation uses 2-6 turns; this
@@ -94,7 +94,7 @@ export function createRunSupervisorAgent(params: {
       const ownsRecursionLimit = callerRecursionLimit === undefined || RUN_SUPERVISOR_RECURSION_LIMIT < callerRecursionLimit;
       let result = {
         messages: agentMessages,
-        workQueue: createSupervisorQueue(input.state, input.runId).snapshot(),
+        workQueue: input.workQueue,
         disclosedCapabilityNames: [...input.capabilityDisclosure.disclosedCapabilityNames],
       };
       try {
@@ -141,7 +141,7 @@ export function createRunSupervisorAgent(params: {
         // Publish the final message itself; private tool-loop work stays in its lane.
         delete getAgentMessageMetadata(last).lane;
         stampAgentMessageCreatedAt(last);
-        return { capabilityDisclosure, messages: records, runSupervisorState: supervisorSnapshot(input.runId, result.workQueue) };
+        return { capabilityDisclosure, messages: records, workQueue: result.workQueue };
       }
       throw new Error('Supervisor must reply or explicitly request execution.');
     },

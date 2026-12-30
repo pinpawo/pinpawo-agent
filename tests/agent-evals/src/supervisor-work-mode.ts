@@ -22,7 +22,8 @@ const explicitSampleIds = [
   /\b([A-Z0-9][A-Z0-9_-]+)[`'"]?\s+(?:[Ss]ample|[Rr]eceipt)\b/g,
   /\b[Rr]eceipt\s+for\s+[`'"]?([A-Z0-9][A-Z0-9_-]+)(?![\w-])/g,
 ];
-const savedPlan = { runId: 'older-run', idPrefix: 'archive', plan: [
+const savedRunId = 'older-run';
+const savedPlan = { idPrefix: 'archive', items: [
   { id: 'archive-1', capability: 'archive', objective: 'Archive the meeting minutes.', status: 'pending' as const },
 ] };
 const registry = compileAgentRegistry({ toolkits: [], capabilities: [
@@ -103,16 +104,16 @@ export async function evaluateSupervisorWorkMode(model: BaseChatModel, work: 'pl
   const config = { configurable: { registry, thread_id: `work-mode-${work}` },
     signal: AbortSignal.timeout(150_000), recursionLimit: 24 };
   const input = buildOrchestratorRunInput([new HumanMessage(request)]);
-  if (work === 'once') input.messages.unshift(createEntryGoal(savedPlan.runId, 'Archive the quarterly minutes.'));
+  if (work === 'once') input.messages.unshift(createEntryGoal(savedRunId, 'Archive the quarterly minutes.'));
   const output = await graph.invoke({
-    ...input, ...(work === 'once' ? { runSupervisorState: structuredClone(savedPlan) } : {}),
+    ...input, ...(work === 'once' ? { workQueueRunId: savedRunId, workQueue: structuredClone(savedPlan) } : {}),
   }, config);
   const goal = queryAgentMessages(output.messages).goals('latest').select().messages[0];
   const records = readCapabilityExecutions(output.messages);
   const workerRuns = workerIds.length;
   const receipts = output.messages.filter(ToolMessage.isInstance)
     .map(message => ({ id: message.tool_call_id, name: message.name, status: message.status ?? 'success', text: message.text }));
-  const plan = output.runSupervisorState.plan;
+  const plan = output.workQueue?.items ?? [];
   const reply = output.messages.at(-1);
   const deliveries = records.filter(row => row.result.status === 'returned' && row.result.delivery);
   const wrongSample = records.some(({ execution }) => targetsOtherSample(goal?.text ?? '', execution.task, execution.briefing));

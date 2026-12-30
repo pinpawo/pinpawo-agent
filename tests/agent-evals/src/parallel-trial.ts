@@ -55,7 +55,7 @@ export async function trial(arm: Arm, scenario: string, repeat: number, seed: st
   const started = performance.now();
   for (const [index, t] of spec.turns.entries()) {
     const controller = new AbortController();
-    const route = index && previous?.runSupervisorState.plan.some(i => i.status === 'pending')
+    const route = index && previous?.workQueue?.items.some(i => i.status === 'pending')
       ? 'continue' : 'plan_request';
     const entry = call(route, route === 'continue' ? {} : { goal: t.request });
     const open = () => createOrchestratorGraph({

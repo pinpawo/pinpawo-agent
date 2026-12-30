@@ -81,7 +81,7 @@ export async function evaluateEntryPublication(
         .filter(({ metadata }) => metadata.runId === out.runId)
         .map(({ execution, result }) => ({ id: execution.workItemId, status: result.status })),
       attempts: trace.attempts.map(({ name }) => name),
-      plan: out.runSupervisorState?.plan.map(({ id, status }) => ({ id, status })) ?? [],
+      plan: out.workQueue?.items.map(({ id, status }) => ({ id, status })) ?? [],
       leakedPrivateRef: privateDraft && JSON.stringify(out.messages).includes(draftReference),
     };
   };

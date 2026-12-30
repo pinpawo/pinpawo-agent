@@ -12,9 +12,8 @@ import type { RunSupervisorInput, RunSupervisorResult, RunSupervisorRunner } fro
 import { supervisorWorkMessages } from './workMessages';
 import { z } from 'zod';
 import { createCapabilityExecutionMessage, type CapabilityExecutionResultRecord } from '../executionMessages';
-import { workQueueChangeSchema } from '../../workQueue/queue';
+import { createWorkQueue, workQueueChangeSchema, workQueueSnapshotSchema, type WorkQueueSnapshot } from '../../workQueue/queue';
 import { delegateCapabilitySchema, type DelegateCapabilityArgs, type PendingDelegation, type WorkItemInput } from './protocol';
-import { createSupervisorQueue, supervisorSnapshot, runSupervisorStateSchema, type RunSupervisorState } from './state';
 import { delegationMessages, selectDelegation } from './tools/delegateCapabilityTool';
 
 /** Test/eval projection only; production tools own and validate their own schemas. */
@@ -38,10 +37,10 @@ export type ScriptedSupervisorRunner = {
   invoke(input: RunSupervisorInput, config?: RunnableConfig): Promise<ScriptedSupervisorDecision>;
 };
 
-export const supervisorPlanViewSchema = z.object({ items: runSupervisorStateSchema.shape.plan });
+export const supervisorPlanViewSchema = z.object({ items: workQueueSnapshotSchema.shape.items });
 
-export function currentPlanWorkForFixture(plan: Pick<RunSupervisorState, 'plan'>, briefing?: string): DelegateCapabilityArgs {
-  const pending = plan.plan.filter(item => item.status === 'pending');
+export function currentPlanWorkForFixture({ items }: Pick<WorkQueueSnapshot, 'items'>, briefing?: string): DelegateCapabilityArgs {
+  const pending = items.filter(item => item.status === 'pending');
   if (pending.length !== 1) throw new Error('Scripted delegation requires an unambiguous pending item.');
   return { item: pending[0].id, ...(briefing !== undefined && { briefing }) };
 }
@@ -62,20 +61,20 @@ export function visibleItems(messages: readonly BaseMessage[]) {
 }
 
 export function planWorkForFixture(messages: readonly BaseMessage[], task: WorkItemInput, briefing?: string): DelegateCapabilityArgs {
-  const plan = visibleItems(messages).filter(item => item.capability === task.capability && item.objective === task.objective);
-  return currentPlanWorkForFixture({ plan }, briefing);
+  const items = visibleItems(messages).filter(item => item.capability === task.capability && item.objective === task.objective);
+  return currentPlanWorkForFixture({ items }, briefing);
 }
 
 type ScriptedStep = ScriptedSupervisorControl | { reply: string }
-  | ((state: Pick<RunSupervisorState, 'plan'>) => ScriptedSupervisorControl);
+  | ((state: Pick<WorkQueueSnapshot, 'items'>) => ScriptedSupervisorControl);
 
 function scriptedSupervisorDecisions(decision: ScriptedSupervisorDecision) {
   const decisions: ScriptedStep[] = [];
   if ('name' in decision) decisions.push(decision);
   const { delegate, reply } = decision;
   if (delegate !== undefined) {
-    decisions.push(({ plan }) => {
-      const item = typeof delegate === 'string' ? delegate : plan.filter(task => task.status !== 'superseded')[delegate]?.id;
+    decisions.push(({ items }) => {
+      const item = typeof delegate === 'string' ? delegate : items.filter(task => task.status !== 'superseded')[delegate]?.id;
       if (!item) throw new Error('Scripted item is missing from the checklist.');
       return { name: 'delegate_capability', args: { item, briefing: 'Execute the selected objective.' } };
     });
@@ -95,10 +94,10 @@ export function scriptedSupervisorSequence(input: RunSupervisorInput,
   decisions: readonly ScriptedStep[]): ScriptedPlanResult {
   const id = `scripted:${randomUUID()}`;
   const messages: BaseMessage[] = [];
-  const queue = createSupervisorQueue(input.state, input.runId);
+  const queue = createWorkQueue(input.workQueue);
   let handoff: PendingDelegation | null = null;
   for (const step of decisions) {
-    const control = typeof step === 'function' ? step(supervisorSnapshot(input.runId, queue.snapshot())) : step;
+    const control = typeof step === 'function' ? step(queue.snapshot()) : step;
     if (!('name' in control)) {
       messages.push(new AIMessage({ id: `${id}:reply`, content: control.reply }));
       continue;
@@ -114,7 +113,7 @@ export function scriptedSupervisorSequence(input: RunSupervisorInput,
       messages.push(new ToolMessage({ name: control.name, tool_call_id: callId, content: JSON.stringify({ items }) }));
     }
   }
-  return { runSupervisorState: supervisorSnapshot(input.runId, queue.snapshot()), capabilityDisclosure: input.capabilityDisclosure,
+  return { workQueue: queue.snapshot(), capabilityDisclosure: input.capabilityDisclosure,
     runPendingDelegation: handoff,
     messages: handoff
       ? delegationMessages(input.runId, messages, handoff.toolCallId)
@@ -135,7 +134,7 @@ export function withScriptedDelegation(runner: ScriptedSupervisorRunner): RunSup
         if (!response) throw new Error('Unexpected Supervisor model turn.');
         if (typeof response === 'function') {
           const messages = ScriptedModel._convertInputToPromptValue(modelInput).toChatMessages();
-          response = response({ plan: visibleItems(messages) });
+          response = response({ items: visibleItems(messages) });
         }
         return !('name' in response) ? new AIMessageChunk(response.reply)
           : new AIMessageChunk({ content: '', tool_calls: [{ id: `scripted:${randomUUID()}`, name: response.name, args: response.args }] });
@@ -157,10 +156,11 @@ export function createRunSupervisorProbe(params: Parameters<typeof createRunSupe
     });
     const graph = new StateGraph(OrchestratorState)
       .addNode('runSupervisor', async (_state, runtime) => {
-        const result = await runner.invoke({ ...input, state: _state.runSupervisorState,
+        if (!_state.workQueue) throw new Error('Supervisor probe requires an initialized work queue.');
+        const result = await runner.invoke({ ...input, workQueue: _state.workQueue,
           messages: [...input.messages, ..._state.messages] }, runtime);
-        return new Command({ update: { messages: result.messages, runSupervisorState: result.runSupervisorState,
-          runCapabilityDisclosure: result.capabilityDisclosure }, goto: END });
+        return new Command({ update: { messages: result.messages, workQueue: result.workQueue,
+          workQueueRunId: input.runId, runCapabilityDisclosure: result.capabilityDisclosure }, goto: END });
       }, { ends: ['capability', 'parallel', END] })
       .addNode('parallel', () => ({}))
       .addEdge('parallel', END)
@@ -175,8 +175,9 @@ export function createRunSupervisorProbe(params: Parameters<typeof createRunSupe
       .addEdge(START, 'runSupervisor').addConditionalEdges('capability', state =>
         ToolMessage.isInstance(state.messages.at(-1)) ? 'runSupervisor' : END, ['runSupervisor', END]).compile();
     const result = await graph.invoke({ runId: input.runId,
-      runSupervisorState: input.state, runCapabilityDisclosure: input.capabilityDisclosure }, config);
-    return { messages: result.messages, runSupervisorState: result.runSupervisorState, runPendingDelegation: result.runPendingDelegation,
+      workQueue: input.workQueue, runCapabilityDisclosure: input.capabilityDisclosure }, config);
+    if (!result.workQueue) throw new Error('Supervisor probe returned without a work queue.');
+    return { messages: result.messages, workQueue: result.workQueue, runPendingDelegation: result.runPendingDelegation,
       capabilityDisclosure: result.runCapabilityDisclosure! };
   } };
 }

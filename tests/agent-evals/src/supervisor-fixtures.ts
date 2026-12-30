@@ -73,7 +73,7 @@ export function supervisorFixture(params: {
     inputId: `${params.task ? 'boundary' : 'entry'}:${params.runId}`,
     runId: params.runId, messages,
     catalog: params.catalog, capabilityDisclosure: createCapabilityDisclosureState({ catalog: params.catalog }),
-    state: { runId: params.task ? params.runId : null, idPrefix, plan: [
+    workQueue: { idPrefix, items: [
       ...completed.map((task, i) => ({ ...task, id: `${idPrefix}-${i + 1}`, status: 'completed' as const })),
       ...(params.task ? [{ id: itemId, objective: params.task, capability, status: 'pending' as const }] : []),
       ...(params.remaining ?? []).map((task, i) => ({ ...task, id: `${idPrefix}-${priorCount + 1 + i}`, status: 'pending' as const })),

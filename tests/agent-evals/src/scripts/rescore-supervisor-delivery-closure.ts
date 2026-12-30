@@ -6,7 +6,7 @@ import { AIMessage, ToolMessage, type ContentBlock } from '@langchain/core/messa
 import { z } from 'zod';
 import { readCapabilityExecutionCall, readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { pendingDelegationSchema, selectedWorkSchema, type PendingDelegation } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
-import { runSupervisorStateSchema } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import { workQueueSnapshotSchema } from '../../../../packages/pet-agent/src/agent/workQueue/queue';
 import { supervisorDeliveryClosureDataset } from '../datasets/supervisor-delivery-closure';
 import { PromptEvalJudgeError } from '../prompt-goal-evaluator';
 import { createClosureTextJudge, type ClosureTextJudge } from '../supervisor-delivery-closure-judge';
@@ -49,7 +49,7 @@ const archiveSchema = z.object({
     max: z.literal(3),
     reasons: z.array(z.string()),
     assessment: z.unknown().optional(),
-    plan: runSupervisorStateSchema.shape.plan,
+    plan: workQueueSnapshotSchema.shape.items,
     dispatch: z.union([z.record(z.string(), z.unknown()), z.null()]),
     handoffCallId: nonempty.nullable(),
     activity: z.object({
@@ -86,7 +86,7 @@ function archivedTrial(bytes: Buffer) {
   } else if (dispatch !== null || handoffCallId !== null || native) {
     throw new Error('Archived handoff and final native call do not agree.');
   }
-  const result = { messages, runSupervisorState: { plan }, runPendingDelegation };
+  const result = { messages, workQueue: { items: plan }, runPendingDelegation };
   if (runPendingDelegation && !readSupervisorHandoff(result)) {
     throw new Error('Archived native call does not match the selected work and fixture scope.');
   }

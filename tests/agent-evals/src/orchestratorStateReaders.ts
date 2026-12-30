@@ -1,9 +1,25 @@
+import { z } from 'zod';
 import type { OrchestratorStateType } from '../../../packages/pet-agent/src/agent/orchestrator/state';
-import { runSupervisorStateSchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import { workQueueSnapshotSchema, type WorkQueueSnapshot } from '../../../packages/pet-agent/src/agent/workQueue/queue';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { readCapabilityCall } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testingExecution';
 
 export type EvalOrchestratorStateSnapshot = Partial<OrchestratorStateType> & Record<string, unknown>;
+
+// The Studio judge and saved Boundary trajectories consume this report format.
+export const reportedPlanSchema = z.object({
+  runId: z.string().nullable(),
+  idPrefix: workQueueSnapshotSchema.shape.idPrefix.optional(),
+  nextSerial: workQueueSnapshotSchema.shape.nextSerial,
+  plan: workQueueSnapshotSchema.shape.items,
+}).strict();
+export type ReportedPlan = z.infer<typeof reportedPlanSchema>;
+
+export function reportPlan(workQueue: WorkQueueSnapshot | null, runId: string | null): ReportedPlan {
+  if (!workQueue) return { runId: null, plan: [] };
+  const { items, ...ids } = workQueue;
+  return { runId, ...ids, plan: items };
+}
 
 export function readPendingDelegation(result: EvalOrchestratorStateSnapshot) {
   if (!result.messages || !result.runId || result.runIterationCount === undefined) return null;
@@ -23,9 +39,9 @@ export function activeCapabilityFromResult(result: EvalOrchestratorStateSnapshot
 
 /** Derived reporting views only; never checkpoint these as additional scheduling state. */
 export function readRunDelegationSummaries(result: EvalOrchestratorStateSnapshot) {
-  const parsed = runSupervisorStateSchema.safeParse(result.runSupervisorState);
+  const parsed = workQueueSnapshotSchema.safeParse(result.workQueue);
   if (!parsed.success) return [];
-  const tasks = new Map(parsed.data.plan.map(task => [task.id, task]));
+  const tasks = new Map(parsed.data.items.map(task => [task.id, task]));
   const executions = readCapabilityExecutions(result.messages ?? []).filter(row => row.metadata.runId === result.runId);
   const last = new Map(executions.map(row => [row.execution.workItemId, row]));
   return executions.flatMap(latest => {
@@ -39,9 +55,9 @@ export function readRunDelegationSummaries(result: EvalOrchestratorStateSnapshot
   });
 }
 export function readTaskActiveDelegation(result: EvalOrchestratorStateSnapshot) {
-  const parsed = runSupervisorStateSchema.safeParse(result.runSupervisorState);
+  const parsed = workQueueSnapshotSchema.safeParse(result.workQueue);
   if (!parsed.success) return null;
-  const pending = new Set(parsed.data.plan.filter(task => task.status === 'pending').map(task => task.id));
+  const pending = new Set(parsed.data.items.filter(task => task.status === 'pending').map(task => task.id));
   const latest = readCapabilityExecutions(result.messages ?? [])
     .filter(row => row.metadata.runId === result.runId && pending.has(row.execution.workItemId)).at(-1);
   if (!latest) return null;

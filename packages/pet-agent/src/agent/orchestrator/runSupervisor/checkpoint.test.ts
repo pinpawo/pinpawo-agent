@@ -87,12 +87,19 @@ for (const afterDelivery of [false, true]) {
     if (afterDelivery) assert.ok(receipts.some(m => m.tool_call_id === 'query' && JSON.parse(m.text).records.length === 1));
 
     const resumed = new Script([call('list_work', {}, 'list'), new AIMessage('Done.')]);
-    const result = await open(resumed).invoke(null, options);
+    const graph = open(resumed);
+    // Root still owns the last handoff, even with the same field name and checkpointer.
+    const { values: root } = await graph.getState(options);
+    assert.equal(root.workQueueRunId, afterDelivery ? root.runId : null);
+    if (afterDelivery) assert.deepEqual(root.workQueue.items, [{ ...expected[0], status: 'pending' }]);
+    else assert.equal(root.workQueue, null);
+    const result = await graph.invoke(null, options);
     assert.deepEqual(visibleItems(resumed.inputs[0]), expected);
     const identity = (m: ToolMessage) => [m.id, m.tool_call_id, m.text];
     assert.deepEqual(resumed.inputs[0].filter(ToolMessage.isInstance).map(identity), receipts.map(identity));
     assert.deepEqual(visibleItems([success(resumed.inputs[1], 'list')]), expected);
-    assert.deepEqual(result.runSupervisorState.plan, expected);
+    assert.equal(result.workQueueRunId, result.runId);
+    assert.deepEqual(result.workQueue?.items, expected);
     assert.equal(subagent.inputs.length, afterDelivery ? 1 : 0);
   });
 }
@@ -128,7 +135,7 @@ test('a resumed history lookup uses the edited objective while the original deli
   const after = JSON.parse(success(resumed.inputs[1], 'after').text).records;
   assert.deepEqual(after, before.filter((row: { kind: string }) => row.kind === 'delivery'));
   assert.equal(after.length, 1);
-  assert.equal(result.runSupervisorState.plan[0].objective, 'Review tests.');
+  assert.equal(result.workQueue?.items[0].objective, 'Review tests.');
   assert.equal(subagent.inputs.length, 2);
 });
 
@@ -195,7 +202,7 @@ test('restart after the model batch is saved still rejects every mixed call befo
   assert.deepEqual(receipts.map(m => [m.tool_call_id, m.status]).sort(), [['add', 'error'], ['list', 'error']]);
   assert.deepEqual(visibleItems(resumed.inputs[0]), []);
   assert.deepEqual(visibleItems([success(resumed.inputs[1], 'retry')]), []);
-  assert.deepEqual(result.runSupervisorState.plan, []);
+  assert.deepEqual(result.workQueue?.items, []);
 });
 
 test('parallel calls share one budget check per batch and one more on restart', async () => {
@@ -241,12 +248,14 @@ test('the Supervisor step limit retains the final tool edit even without another
   assert.equal(result.messages.at(-1)?.text, RUN_SUPERVISOR_STEP_LIMIT_NOTICE);
   // Alternating model and tool steps end on a tool. The last prompt is one edit behind.
   const lastView = visibleItems(act.inputs.at(-1)!);
-  const { plan } = result.runSupervisorState;
-  assert.deepEqual(plan.slice(0, -1), lastView);
-  assert.equal(plan.length, act.inputs.length);
-  assert.equal(plan.at(-1)?.objective, `Item ${act.inputs.length - 1}`);
+  assert.ok(result.workQueue);
+  const { items } = result.workQueue;
+  assert.deepEqual(items.slice(0, -1), lastView);
+  assert.equal(items.length, act.inputs.length);
+  assert.equal(items.at(-1)?.objective, `Item ${act.inputs.length - 1}`);
   const reloaded = await open(new Script([])).getState(options);
-  assert.deepEqual(reloaded.values.runSupervisorState, result.runSupervisorState);
+  assert.deepEqual(reloaded.values.workQueue, result.workQueue);
+  assert.equal(reloaded.values.workQueueRunId, result.workQueueRunId);
   assert.equal(subagent.inputs.length, 0);
 });
 
@@ -267,11 +276,12 @@ test('exhaustion after restart preserves the edits on both sides of the checkpoi
   const before = visibleItems(first.inputs.at(-1)!);
   assert.equal(before.length, split);
   assert.deepEqual(visibleItems(resumed.inputs[0]), before);
-  const { plan } = result.runSupervisorState;
-  assert.deepEqual(plan.slice(0, split), before);
-  assert.deepEqual(plan.slice(split).map(item => item.objective),
+  assert.ok(result.workQueue);
+  const { items } = result.workQueue;
+  assert.deepEqual(items.slice(0, split), before);
+  assert.deepEqual(items.slice(split).map(item => item.objective),
     resumed.inputs.map((_, i) => `Item ${i + split}`));
-  assert.equal(new Set(plan.map(item => item.id)).size, plan.length);
+  assert.equal(new Set(items.map(item => item.id)).size, items.length);
 });
 
 test('a lower caller recursion limit still propagates to the caller', async () => {

@@ -17,7 +17,7 @@ import { ORCHESTRATOR_MAX_ITERATIONS } from '../runtime/constants';
 import { createOrchestratorGraph } from '../runtime/graph';
 import { buildOrchestratorRunInput } from '../state';
 import { visibleItems } from './testing';
-import type { RunSupervisorState } from './state';
+import type { WorkQueueSnapshot } from '../../workQueue/queue';
 import { readCapabilityCall } from './testingExecution';
 
 function call(name: string, args: Record<string, unknown>, id: string) {
@@ -55,7 +55,7 @@ const work = {
 const briefing = '  # Evidence to verify\n\nKeep the source format.\nReturn a single verified attachment.  ';
 const request = 'Verify only the current finding.';
 const supervisorTools = ['capability_details', 'delegate_capability', 'list_work', 'update_plan'];
-const initial: RunSupervisorState = { runId: 'prior', idPrefix: 'q', plan: [] };
+const initial: WorkQueueSnapshot = { idPrefix: 'q', items: [] };
 
 test('the execution budget still allows checklist edits and a reply based on the last receipt', async () => {
   const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
@@ -76,14 +76,14 @@ test('the execution budget still allows checklist edits and a reply based on the
   const options = { configurable: { thread_id: 'shared-work-budget', registry } };
   await graph.updateState(options, { ...buildOrchestratorRunInput([new HumanMessage(request)]),
     runIterationCount: ORCHESTRATOR_MAX_ITERATIONS - 1,
-    runSupervisorState: initial }, 'delegationBoundary');
+    workQueue: initial, workQueueRunId: 'prior' }, 'delegationBoundary');
   const output = await graph.invoke(null, options);
   assert.equal(output.runPendingDelegation, null);
   assert.equal(output.runIterationCount, ORCHESTRATOR_MAX_ITERATIONS);
   assert.equal(executor.seen.length, 1);
   assert.deepEqual(readCapabilityExecutions(output.messages).map(row => row.execution.workItemId), ['q-2']);
   assert.deepEqual(visibleItems(supervisor.seen[2]).map(item => item.status), ['pending', 'pending']);
-  assert.deepEqual(output.runSupervisorState.plan.map(item => item.status), ['pending', 'completed']);
+  assert.deepEqual(output.workQueue?.items.map(item => item.status), ['pending', 'completed']);
   assert.ok(supervisor.seen.at(-1)!.some(m => ToolMessage.isInstance(m) && m.tool_call_id === 'over-budget' && m.status === 'error'));
   assert.equal(output.messages.at(-1)?.text, 'Only the second verification was completed.');
 });
@@ -116,7 +116,7 @@ for (const decision of ['approve', 'reject'] as const) test(`Once: delegates the
     ],
   });
   const earlierDraft = { ...work, objective: 'Verify the preliminary finding.' };
-  const saved: RunSupervisorState = { ...initial, plan: [{ ...earlierDraft, id: 'q-1', status: 'pending' }] };
+  const saved: WorkQueueSnapshot = { ...initial, items: [{ ...earlierDraft, id: 'q-1', status: 'pending' }] };
   const submittedId = 'q-2';
   const delegationArgs = { item: submittedId, ...(approve && { briefing }) };
   const selected = { item: { id: submittedId, ...work }, briefing: delegationArgs.briefing ?? '' };
@@ -139,15 +139,15 @@ for (const decision of ['approve', 'reject'] as const) test(`Once: delegates the
   const opts = { configurable: { thread_id: `once-${decision}`, registry, onDelegationComplete: () => { boundaries++; },
     reviewCapabilities: { humanReview: true, sessionAuthorization: false },
     globalReviewPolicy: { mode: 'require_authorization' } } };
-  await graph.invoke({ ...buildOrchestratorRunInput([new HumanMessage(request)]), runSupervisorState: saved }, opts);
+  await graph.invoke({ ...buildOrchestratorRunInput([new HumanMessage(request)]), workQueue: saved, workQueueRunId: 'prior' }, opts);
   const paused = await graph.getState(opts);
   assert.equal(executions, 0);
   assert.equal(boundaries, 0);
-  assert.deepEqual(visibleItems(supervisor.seen[0]), saved.plan);
+  assert.deepEqual(visibleItems(supervisor.seen[0]), saved.items);
   assert.equal(supervisor.seen.length, preparation.length);
   assert.deepEqual([...supervisor.toolNames[0]].sort(), supervisorTools);
   assert.ok(!paused.values.messages.some((m: BaseMessage) => getAgentMessageLane(m) === EVIDENCE_LANE));
-  assert.deepEqual(visibleItems(supervisor.seen.at(-1)!), paused.values.runSupervisorState.plan);
+  assert.deepEqual(visibleItems(supervisor.seen.at(-1)!), paused.values.workQueue?.items);
   const pending = readCapabilityCall(paused.values);
   const [native] = dispatch.tool_calls!;
   assert.equal(pending.id, native.id);
@@ -169,7 +169,8 @@ for (const decision of ['approve', 'reject'] as const) test(`Once: delegates the
   }), opts);
   assert.equal(executions, approve ? 1 : 0);
   assert.equal(boundaries, 1);
-  assert.deepEqual(output.runSupervisorState, paused.values.runSupervisorState);
+  assert.deepEqual(output.workQueue, paused.values.workQueue);
+  assert.equal(output.workQueueRunId, paused.values.workQueueRunId);
   assert.equal(output.runPendingDelegation, null);
   assert.equal(output.runIterationCount, 1);
   assert.equal(entry.seen.length, 1);
@@ -272,10 +273,10 @@ for (const resume of ['missing-delivery', 'capability-unavailable'] as const) te
   let boundaries = 0;
   const options = { configurable: { thread_id: resume, registry, onDelegationComplete: () => { boundaries++; } } };
   await graph.updateState(options, { ...input,
-    runSupervisorState: initial }, 'delegationBoundary');
+    workQueue: initial, workQueueRunId: 'prior' }, 'delegationBoundary');
   await graph.invoke(null, { ...options, interruptBefore: ['capability'] });
   const dispatched = await graph.getState(options);
-  assert.deepEqual(dispatched.values.runSupervisorState.plan, [{ ...selected.item, status: 'pending' }]);
+  assert.deepEqual(dispatched.values.workQueue?.items, [{ ...selected.item, status: 'pending' }]);
   assert.deepEqual(dispatched.values.runPendingDelegation, {
     ...selected, runId: input.runId, toolCallId: 'once-failure',
   });
@@ -285,7 +286,8 @@ for (const resume of ['missing-delivery', 'capability-unavailable'] as const) te
     ? { configurable: { ...options.configurable, allowedCapabilityNames: [] } }
     : options);
 
-  assert.deepEqual(output.runSupervisorState, dispatched.values.runSupervisorState);
+  assert.deepEqual(output.workQueue, dispatched.values.workQueue);
+  assert.equal(output.workQueueRunId, dispatched.values.workQueueRunId);
   assert.equal(output.runPendingDelegation, null);
   assert.equal(output.runIterationCount, 1);
   assert.equal(output.runTerminalError, null);

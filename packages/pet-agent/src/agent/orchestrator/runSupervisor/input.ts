@@ -2,7 +2,7 @@ import { ToolMessage } from '@langchain/core/messages';
 import { queryAgentMessages } from '../../messages';
 import type { OrchestratorStateType } from '../state';
 import type { RunSupervisorInput } from './runner';
-import { hasPendingWork } from './state';
+import { hasPendingWork, initialWorkQueue } from './state';
 
 export function buildRunSupervisorInput(params: {
   root: OrchestratorStateType;
@@ -14,7 +14,7 @@ export function buildRunSupervisorInput(params: {
   const { root, catalog, capabilityDisclosure, mode } = params;
   // Only the accepted handoff of this run can request a new plan. Never
   // replay that instruction at a Worker return or after a failed route.
-  const receipt = mode === 'entry' && hasPendingWork(root.runSupervisorState)
+  const receipt = mode === 'entry' && hasPendingWork(root.workQueue)
     ? queryAgentMessages(root.messages).entryRouting(root.runId).select().messages.at(-1)
     : undefined;
   return {
@@ -24,6 +24,7 @@ export function buildRunSupervisorInput(params: {
     inputId: `${mode}:${root.runId}:${root.runIterationCount}`,
     runId: root.runId,
     ...(params.hint === undefined ? {} : { hint: params.hint }),
-    state: root.runSupervisorState, messages: root.messages, catalog, capabilityDisclosure,
+    workQueue: root.workQueue ?? initialWorkQueue(root.runId),
+    messages: root.messages, catalog, capabilityDisclosure,
   };
 }

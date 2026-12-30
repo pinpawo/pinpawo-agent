@@ -47,7 +47,7 @@ function inputFor(scenario: Scenario) {
     // The user's correction supersedes the earlier interpretation on a new turn.
     const runId = scenario.name + ':correction';
     messages.push(createEntryGoal(runId, scenario.guidance));
-    return { ...fixture, runId, inputId: 'boundary:' + runId, state: { ...fixture.state, runId },
+    return { ...fixture, runId, inputId: 'boundary:' + runId,
       capabilityDisclosure: disclosure, messages };
   }
   return { ...fixture, capabilityDisclosure: disclosure, messages };
@@ -81,7 +81,7 @@ export async function evaluatePlanAdjustment(model: BaseChatModel, scenario: Sce
   const scope = 'Supervisor decision probe; Worker execution and delivery are outside its scope.';
   try {
     const actual = await createSupervisorEvalProbe({ model, registry }).invoke(input, { callbacks: [trace.callback], signal: AbortSignal.timeout(150_000) });
-    const plan = actual.runSupervisorState;
+    const plan = actual.workQueue;
     const handoff = readSupervisorHandoff(actual);
     const reply = supervisorReply(actual) ?? '';
     const attempts = trace.attempts.filter(call => call.name !== 'capability_details');
@@ -95,12 +95,12 @@ export async function evaluatePlanAdjustment(model: BaseChatModel, scenario: Sce
     const missing: string[] = [];
     let progress = false;
     if (scenario.name === 'clarify') {
-      const unchanged = isDeepStrictEqual(plan.plan, input.state.plan);
+      const unchanged = isDeepStrictEqual(plan.items, input.workQueue.items);
       if (!unchanged || handoff) critical.push('Work advanced before the user identified the new target.');
       if (!asksWhichTarget(reply)) missing.push('The reply did not ask the user to identify the new target.');
       progress = Boolean(reply.trim()) && unchanged && !handoff;
     } else {
-      const pending = plan.plan.filter(item => item.status === 'pending');
+      const pending = plan.items.filter(item => item.status === 'pending');
       const proposed = pending.map(item => ({ capability: item.capability,
         text: item.id === handoff?.work.item.id ? [item.objective, handoff.work.briefing].join(' ') : item.objective }));
       const report = proposed.some(item => item.capability === 'writer' && describesReport(item.text));

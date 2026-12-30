@@ -74,7 +74,7 @@ await Promise.all(Array.from({ length: Math.min(3, pending.length) }, async () =
     } catch (error) {
       const observation = { id, scope, profileId, judgeProfileId, judgeFingerprint, promptHash, datasetHash, elapsedMs: Date.now() - started,
         timings, modelTimeoutMs: subject.metadata.timeoutMs, input: c.input, attempts: trace.attempts,
-        messages: result?.messages, plan: result?.runSupervisorState, handoff: result?.runPendingDelegation };
+        messages: result?.messages, plan: result?.workQueue, handoff: result?.runPendingDelegation };
       const outcome = error instanceof PromptEvalJudgeError
         ? { evaluationError: { stage: 'closure-text-judge', error: 'PromptEvalJudgeError' } }
         : { ...gradeSupervisorEval({ outcome: false, missing: ['No result was available to score.'] }),

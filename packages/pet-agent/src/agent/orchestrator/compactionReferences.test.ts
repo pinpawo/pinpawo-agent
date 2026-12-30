@@ -22,7 +22,7 @@ const registry = compileAgentRegistry({ toolkits: [], capabilities: ['north', 'e
 })) });
 const config = { configurable: { thread_id: 'demo', registry } };
 const threadId = config.configurable.thread_id;
-const east = { id: 'item-east', capability: 'east', objective: 'Finish shipment after approval', status: 'pending' as const };
+const east = { id: 'item-1', capability: 'east', objective: 'Finish shipment after approval', status: 'pending' as const };
 const removed = { id: 'retired', capability: 'north', objective: 'Withdrawn work', status: 'superseded' as const };
 const workItems = [east, removed];
 const uri = 'artifact://demo/shipment.pdf';
@@ -105,7 +105,7 @@ function project(messages: BaseMessage[], allowedCapabilityNames?: string[]) {
   const catalog = createCapabilityCatalog({ registry, allowedCapabilityNames });
   return buildRunSupervisorContextInput({
     catalog, messages, inputId: 'input', runId: 'new', mode: 'entry',
-    state: { runId: 'first', plan: [east] }, capabilityDisclosure: createCapabilityDisclosureState({ catalog }),
+    workQueue: { idPrefix: 'item', items: [east] }, capabilityDisclosure: createCapabilityDisclosureState({ catalog }),
   }, [], createCapabilityRoutingManifest({ catalog }));
 }
 

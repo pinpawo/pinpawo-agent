@@ -298,10 +298,9 @@ function supervisorInput(
     remainingPlan?: CapabilityPlanTask[];
   } = {},
 ): RunSupervisorInput {
-  const input: RunSupervisorInput = {
-    mode: 'entry', inputId: 'trace_started:trace-test', runId: 'run-test',
-    messages: [],
-    state: { runId: null, plan: [] }, catalog,
+  const input = {
+    mode: 'entry' as const, inputId: 'trace_started:trace-test', runId: 'run-test',
+    messages: [], catalog,
     capabilityDisclosure: createCapabilityDisclosureState({ catalog }), ...overrides,
   };
   const current = overrides.currentTask;
@@ -332,8 +331,7 @@ function supervisorInput(
   }
   const boundaryNames = plan.map((task) => task.capability).filter((name) => catalog.capabilityNames.includes(name));
   return { ...input, messages,
-    state: overrides.state ?? { runId: input.mode === 'boundary' && plan.length ? input.runId : null,
-      idPrefix: 'fixture', plan },
+    workQueue: overrides.workQueue ?? { idPrefix: 'fixture', items: plan },
     capabilityDisclosure: overrides.capabilityDisclosure ?? { ...input.capabilityDisclosure,
       disclosedCapabilityNames: [...new Set([...input.capabilityDisclosure.disclosedCapabilityNames, ...boundaryNames])] },
   };
@@ -659,7 +657,7 @@ test('an oversized objective returns feedback and a concise plan can be committe
   const result = await createRunSupervisorAgent({ model })
     .invoke(supervisorInput(catalog));
   assert.ok(result.messages.some(m => ToolMessage.isInstance(m) && m.status === 'error'));
-  assert.equal(result.runSupervisorState.plan[0].objective, 'Review the repository.');
+  assert.equal(result.workQueue.items[0].objective, 'Review the repository.');
   assert.equal(model.invocations.length, 2);
 });
 
@@ -1331,7 +1329,7 @@ test('an unknown Capability returns feedback and a corrected plan can be committ
     supervisorInput(catalog),
   );
   assert.ok(result.messages.some(m => ToolMessage.isInstance(m) && m.status === 'error'));
-  assert.equal(result.runSupervisorState.plan[0].capability, 'general');
+  assert.equal(result.workQueue.items[0].capability, 'general');
   assert.equal(model.invocations.length, 2);
 });
 
@@ -1428,7 +1426,7 @@ test('a malformed edit fails without changing any item or dispatching work', asy
   );
   const error = result.messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'invalid-review') as ToolMessage;
   assert.equal(error.status, 'error');
-  assert.ok(result.runSupervisorState.plan.every(task => task.status === 'pending'));
+  assert.ok(result.workQueue.items.every(task => task.status === 'pending'));
   assert.equal(result.messages.some(m => AIMessage.isInstance(m) && m.tool_calls?.some(call => call.name === 'delegate_capability')), false);
 });
 
@@ -1439,9 +1437,9 @@ test('a plan completed in this run can be revised to add work', async () => {
   const args = { add: [followUp] };
   const model = new ScriptedSupervisorModel([{ toolCalls: [{ id: 'revise', name: 'update_plan', args }] }]);
   const result = await createRunSupervisorAgent({ model }).invoke(supervisorInput(catalog, {
-    mode: 'boundary', state: { runId: 'run-test', idPrefix: 'issue', plan: [previous] },
+    mode: 'boundary', workQueue: { idPrefix: 'issue', items: [previous] },
   }));
-  const [completed, pending] = result.runSupervisorState.plan;
+  const [completed, pending] = result.workQueue.items;
   assert.deepEqual(completed, previous);
   assert.deepEqual(pending, { ...followUp, id: 'issue-2', status: 'pending' });
   const call = readCapabilityExecutionCall(result.messages.at(-1)!);
@@ -1842,8 +1840,8 @@ test('conflicting controls return tool errors without changing state and allow c
     const errors = model.invocations[1].filter(m => ToolMessage.isInstance(m) && toolCalls.some(call => call.id === m.tool_call_id));
     assert.equal(errors.length, toolCalls.length);
     assert.ok(errors.every(m => ToolMessage.isInstance(m) && m.status === 'error'));
-    assert.equal(result.runSupervisorState.plan.length, 1);
-    assert.equal(result.runSupervisorState.plan[0].objective, 'Execute work.');
+    assert.equal(result.workQueue.items.length, 1);
+    assert.equal(result.workQueue.items[0].objective, 'Execute work.');
     assert.deepEqual(result.capabilityDisclosure.disclosedCapabilityNames, []);
   }
 });
@@ -1868,7 +1866,7 @@ test('a runaway Supervisor tool loop stops with a notice and keeps the invocatio
   assert.equal(supervisorReply(result), RUN_SUPERVISOR_STEP_LIMIT_NOTICE);
   assert.ok(model.invocations.length >= 10, `expected a usable turn budget, got ${model.invocations.length}`);
   assert.ok(model.invocations.length < RUN_SUPERVISOR_RECURSION_LIMIT);
-  assert.deepEqual(result.runSupervisorState.plan, input.state.plan);
+  assert.deepEqual(result.workQueue.items, input.workQueue.items);
   assert.deepEqual(result.capabilityDisclosure, input.capabilityDisclosure);
   assert.equal(result.messages.length, 1);
 });
@@ -1969,7 +1967,7 @@ test('empty Entry and active Plan share the same system, tools and run context',
   const runner = createRunSupervisorAgent({ model });
   const entry = supervisorInput(catalog, { messages: [prior, current] });
   const boundary = { ...entry, inputId: 'boundary:run-test:1', mode: 'boundary' as const,
-    state: { runId: entry.runId, idPrefix: 'fixture', plan: [
+    workQueue: { idPrefix: 'fixture', items: [
       { id: 'fixture-1', capability: 'general', objective: 'Inspect the latest evidence.', status: 'pending' as const },
     ] } };
   await runner.invoke(entry);
@@ -1987,7 +1985,7 @@ test('empty Entry and active Plan share the same system, tools and run context',
   assert.equal(readMessageText(first[1]), readMessageText(second[1]));
   assert.deepEqual(second.map(message => message.id), [...first.slice(0, -1).map(message => message.id),
     `supervisor-progress:${boundary.inputId}`]);
-  const [item] = boundary.state.plan;
+  const [item] = boundary.workQueue.items;
   assert.ok(second.at(-1)!.text.includes(item.objective));
   assert.ok(second.at(-1)!.text.includes(item.id));
 });

@@ -5,7 +5,6 @@ import { createWorkQueueTools } from '../../../workQueue/tools';
 import { mergeCapabilityDisclosure } from '../capabilityDisclosure';
 import type { PendingDelegation } from '../protocol';
 import type { RunSupervisorInput } from '../runner';
-import { supervisorSnapshot } from '../state';
 import { createHistoryTools } from './queryAgentMessages';
 import { supervisorWorkMessages } from '../workMessages';
 
@@ -29,11 +28,11 @@ type DelegationState = { messages: BaseMessage[]; disclosedCapabilityNames: stri
 
 /** The native request and queue share one checkpoint. Parallel workers each
  * get their own selection when Root fans out the batch. */
-export function delegationHandoff(input: RunSupervisorInput, queue: WorkQueueSnapshot, messages: BaseMessage[],
+export function delegationHandoff(input: RunSupervisorInput, workQueue: WorkQueueSnapshot, messages: BaseMessage[],
   disclosed: readonly string[], pending: PendingDelegation | null) {
   return new Command({ graph: Command.PARENT, goto: pending ? 'capability' : 'parallel', update: {
     runPendingDelegation: pending,
-    runSupervisorState: supervisorSnapshot(input.runId, queue),
+    workQueue, workQueueRunId: input.runId,
     runCapabilityDisclosure: mergeCapabilityDisclosure(input.capabilityDisclosure, disclosed),
     messages: pending ? delegationMessages(input.runId, messages, pending.toolCallId)
       : supervisorWorkMessages(input.runId, messages, true),

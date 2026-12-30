@@ -458,8 +458,8 @@ export async function target(
       throw new Error('A follow-up chat cannot bypass an active round or pending review.');
     }
     const previousRunId = result.runId;
-    const previousPlanIds = stopped.values.runSupervisorState.plan.map(item => item.id);
-    if (!stopped.values.runSupervisorState.plan.some(item => item.status === 'pending')) {
+    const previousPlanIds = stopped.values.workQueue.items.map(item => item.id);
+    if (!stopped.values.workQueue.items.some(item => item.status === 'pending')) {
       throw new Error('The continuation fixture requires an unfinished plan.');
     }
     subagentModel.isPriorDelivery = matchPriorWorkerDelivery(result.messages);
@@ -468,7 +468,7 @@ export async function target(
     followUp = {
       previousIterations: stopped.values.runIterationCount,
       freshRun: result.runId !== previousRunId,
-      planPreserved: previousPlanIds.every(id => result.runSupervisorState.plan.some(item => item.id === id)),
+      planPreserved: previousPlanIds.every(id => result.workQueue.items.some(item => item.id === id)),
       priorDeliverySeen: subagentModel.invocationStats.slice(priorInvocations).some(stat => stat.priorDeliverySeen),
     };
   }

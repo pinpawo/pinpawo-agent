@@ -180,7 +180,7 @@ test('boundary compaction summarizes earlier results and keeps the latest return
   const pairs = [...pending, ...previous, ...current];
   const state: OrchestratorStateType = { ...buildRunStateReset(), runId: 'this-run',
     messages: [...pairs, ...Array.from({ length: 11 }, (_, i) => new HumanMessage(`Recent note ${i}`))],
-    runSupervisorState: { idPrefix: 'queue', runId: 'this-run', plan: [
+    workQueueRunId: 'this-run', workQueue: { idPrefix: 'queue', items: [
       { id: 'queue-1', capability: 'general', objective: 'Work on queue-1', status: 'pending' },
       { id: 'queue-2', capability: 'general', objective: 'Write report', status: 'pending' },
     ] }, sessionToolAuthorizations: { generation: '', records: [] } };
@@ -195,7 +195,7 @@ test('boundary compaction summarizes earlier results and keeps the latest return
   assert.deepEqual(messages.filter(message => pairs.includes(message)), current.slice(-2));
   const [pair] = readCapabilityExecutionPairs(modelContextMessages(messages));
   assert.equal(pair.call.args.item, 'queue-2');
-  assert.deepEqual(selectReplyDeliverables(messages, state.runSupervisorState, state.runId), [
+  assert.deepEqual(selectReplyDeliverables(messages, state), [
     { uri: 'artifact://thread/returned-attempt' },
   ]);
 });
@@ -205,22 +205,23 @@ test('same-run attachment selection survives compaction before completion, inclu
     const result = executionResult(id, item, 'File ready', 'run', 'artifact://thread/' + id);
     return [executionCall(id, item), result];
   };
-  const currentFile = uploaded('current', 'report');
+  const currentFile = uploaded('current', 'queue-1');
   const latest = [executionCall('last', 'next'), executionResult('last', 'next', 'Next result')];
   let summarized = '';
   const { messages } = await compactOrchestratorMessages({
-    messages: [...uploaded('prior', 'report'), ...currentFile, ...uploaded('obsolete', 'retry'),
-      executionCall('retry', 'retry'), executionResult('retry', 'retry', 'No files'), ...latest, new HumanMessage('Next')],
+    messages: [...uploaded('prior', 'queue-1'), ...currentFile, ...uploaded('obsolete', 'queue-2'),
+      executionCall('retry', 'queue-2'), executionResult('retry', 'queue-2', 'No files'), ...latest, new HumanMessage('Next')],
     // The recent suffix starts at the retry result, after its call.
     options: { keepMessages: 4, currentRunId: 'run' },
     model: fakeSummaryModel('Updated report.', input => { summarized = JSON.stringify(input); }),
   });
   assert.ok(summarized.includes('No files'));
   assert.deepEqual(modelContextMessages(messages).slice(2, -1), [...currentFile, ...latest]);
-  const plan = { runId: 'run', plan: ['report', 'retry'].map(id =>
+  const workQueue = { idPrefix: 'queue', items: ['queue-1', 'queue-2'].map(id =>
     ({ id, capability: 'general', objective: `Work on ${id}`, status: 'completed' as const })) };
-  assert.deepEqual(selectReplyDeliverables(messages, plan, 'run'), [{ uri: 'artifact://thread/current' }]);
-  assert.deepEqual(selectReplyDeliverables(messages, plan, 'other-run'), []);
+  const state = { workQueue, workQueueRunId: 'run', runId: 'run' };
+  assert.deepEqual(selectReplyDeliverables(messages, state), [{ uri: 'artifact://thread/current' }]);
+  assert.deepEqual(selectReplyDeliverables(messages, { ...state, runId: 'other-run' }), []);
 });
 
 test('compaction includes completed main tool results in the summary input', async () => {

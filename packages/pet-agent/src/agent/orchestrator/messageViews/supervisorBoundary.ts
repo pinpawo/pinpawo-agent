@@ -10,7 +10,7 @@ export function selectSupervisorBoundaryMessages(input: RunSupervisorInput, conf
   const { runId } = input;
   const selection = queryAgentMessages(modelContextMessages(input.messages)).main().supervisor(runId).goals({ runId }).select();
   const nativeRunIds = new Set([runId]);
-  const items = new Set(input.state.plan.filter(item => item.status !== 'superseded').map(item => item.id));
+  const items = new Set(input.workQueue.items.filter(item => item.status !== 'superseded').map(item => item.id));
   for (const { callMessage, record } of readCapabilityExecutionPairs(selection.messages)) {
     if (record.kind === 'executed' && items.has(record.execution.workItemId)) {
       nativeRunIds.add(getAgentMessageRunId(callMessage)!);

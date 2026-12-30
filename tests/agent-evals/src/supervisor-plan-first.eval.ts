@@ -66,7 +66,7 @@ await Promise.all(Array.from({ length: concurrency }, async () => {
       plan = (await createRunSupervisorProbe({ model: new ObservedModel() }).invoke(
         planFirstInput(spec.scenario, `plan-first-${id}`),
         { recursionLimit: 16, signal: AbortSignal.timeout(150_000) },
-      )).runSupervisorState;
+      )).workQueue;
     } catch (failure) { error = failure instanceof Error ? failure.message : String(failure); }
     const calls = turns.flatMap((turn) => turn.calls);
     const passed = scorePlanFirst(spec.scenario, plan);

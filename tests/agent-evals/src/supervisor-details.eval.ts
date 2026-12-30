@@ -96,7 +96,7 @@ for (const scenario of selected) for (let repeat = 1; repeat <= repeats; repeat+
   }
   catch (caught) { error = { name: caught instanceof Error ? caught.name : 'UnknownError' }; }
   const diagnostics = trace.read();
-  const items = result?.runSupervisorState.plan.filter(item => item.status !== 'superseded') ?? [];
+  const items = result?.workQueue.items.filter(item => item.status !== 'superseded') ?? [];
   const delegated = result?.runPendingDelegation;
   const reply = !delegated && !!result?.messages.at(-1)?.text.trim();
   const behaviorPassed = scenario.expected === 'plan'

@@ -35,7 +35,6 @@ defaultEnabled: true
 
 - `CAPABILITY.md` 正文只描述该 Capability 自己的业务执行流程。
 - `description` 是 Supervisor 的检索与路由入口，应包含用户会实际使用的意图词，但不夸大范围。
-- 只有需要确定性整理已有执行结果时才声明 `entry`；entry 只能导出 `lifecycle.finalize`。
 - 所有模型调用的动作和外部业务副作用一律放入 Toolkit。
 - 如果 Capability 需要 API、浏览器、文件或 shell 能力，在正文中明确首选工具和禁用 / 兜底条件，并在 `uses` 中声明对应 Toolkit。
 - 优先从模板出发做局部改写，避免无意义重写整份文件。

@@ -1495,9 +1495,8 @@ test('executor operations are collected from toolkits', () => {
   });
 });
 
-test('ordinary finalize replaces the delivery without writing legacy artifact refs', async () => {
+test('delegation returns the Worker text unchanged without legacy artifact refs', async () => {
   let routeCallCount = 0;
-  let finalized = false;
   const routeModel = {
     invoke: async () => new AIMessage('answered'),
     bindTools: () => ({ invoke: async () => new AIMessage('') }),
@@ -1511,26 +1510,17 @@ test('ordinary finalize replaces the delivery without writing legacy artifact re
   const fixtureCapability: AgentCapability = {
     name: 'report_writer', description: 'Prepare a report.', uses: [],
     instructions: defineInstructionDocument({ content: 'Prepare the report.' }),
-    lifecycle: { finalize: (result, context) => {
-      finalized = true;
-      assert.ok(result.output?.trim());
-      assert.equal(context.threadId, 'finalize-thread');
-      assert.equal(context.capabilityId, 'report_writer');
-      assert.ok(context.runId);
-      assert.ok(context.delegationId);
-      return { output: 'Finalized report' };
-    } },
   };
-  const { checkpoint, threadId } = createAgentTestSession('finalize-thread');
+  const { checkpoint, threadId } = createAgentTestSession();
+  const report = 'Report ready.\n\nTwo checks passed.';
   const graph = createOrchestratorGraph({ checkpoint, models: {
-    act: routeModel, observe: routeModel, subagent: new FakeToolCallingModel({ toolCalls: [[]] }),
+    act: routeModel, observe: routeModel, subagent: new FakeListChatModel({ responses: [report] }),
   } });
   const state = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Prepare a report.')]), {
     configurable: { thread_id: threadId, capabilities: [fixtureCapability], toolkits: [] },
   }) as OrchestratorStateType;
-  assert.equal(finalized, true);
   const result = readCapabilityExecutions(state.messages).at(-1)?.result;
-  assert.equal(result?.delivery?.text, 'Finalized report');
+  assert.equal(result?.delivery?.text, report);
   assert.ok(result);
   assert.equal(Object.hasOwn(result, 'artifacts'), false);
 });
@@ -3404,15 +3394,7 @@ test('Stop during review removes the unfinished delegation without a model call 
     checkpoint: new MemorySaver(),
   });
   const recorder = createSubagentInputRecorder();
-  let finalizeCallCount = 0;
-  const reviewedCapability = {
-    ...capability('general', 'General-purpose capability.', ['local']),
-    lifecycle: {
-      finalize: () => {
-        finalizeCallCount += 1;
-      },
-    },
-  };
+  const reviewedCapability = capability('general', 'General-purpose capability.', ['local']);
   const config = {
     callbacks: recorder.callbacks,
     configurable: {
@@ -3440,7 +3422,6 @@ test('Stop during review removes the unfinished delegation without a model call 
   assert.equal(reviewCount, 1);
   assert.equal(routeCallCount, 2);
   assert.equal(recorder.subagentInputs.length, 1);
-  assert.equal(finalizeCallCount, 0);
   assert.equal(finalState.workQueue?.items[0]?.status, 'pending');
   assert.equal('runNextDelegation' in finalState, false);
   assert.equal('runSupervisorSession' in finalState, false);
@@ -3929,7 +3910,6 @@ test('one compiled graph preserves execution scopes without actor metadata', asy
   const scopes: Array<{ threadId: string | null; workdir?: string | null }> = [];
   const toolsSeen = new Map<string, string | null | undefined>();
   const reviews = new Set<string>();
-  const finalized = new Set<string>();
   class Executor extends BaseChatModel {
     _llmType() { return 'execution-context-test'; }
     bindTools() { return this; }
@@ -3952,13 +3932,7 @@ test('one compiled graph preserves execution scopes without actor metadata', asy
     name: 'inspection', description: 'Inspect context',
     tools: [reviewedTool(inspect, ReviewPolicies.required())],
   };
-  const item = {
-    ...capability('inspect', 'Inspect context', ['inspection']),
-    lifecycle: { finalize: (_result: unknown, ctx: { threadId?: string | null }) => {
-      assert.equal('actor' in ctx, false);
-      finalized.add(ctx.threadId!);
-    } },
-  };
+  const item = capability('inspect', 'Inspect context', ['inspection']);
   const answer = { invoke: async () => new AIMessage('done') } as unknown as AgentModels['act'];
   const graph = createOrchestratorGraph({
     checkpoint: new MemorySaver(),
@@ -3986,10 +3960,9 @@ test('one compiled graph preserves execution scopes without actor metadata', asy
   };
   await Promise.all(cases.slice(0, 2).map(invoke));
   await invoke(cases[2]);
-  assert.equal(finalized.size, 3);
+  assert.equal(toolsSeen.size, 3);
   assert.equal(reviews.size, 3);
   for (const entry of cases) {
-    assert.ok(finalized.has(entry.threadId));
     assert.ok(reviews.has(entry.workdir));
     assert.equal(toolsSeen.get(entry.threadId), entry.workdir);
     assert.equal(scopes.find(scope => scope.threadId === entry.threadId)?.workdir, entry.workdir);
@@ -4075,7 +4048,6 @@ test('Stop ends the round and explicit input continues the preserved plan throug
   let toolRuns = 0;
   let entryCalls = 0;
   let supervisorCalls = 0;
-  let finalizes = 0;
   let delegationBoundaryCalls = 0;
   const rawTool = tool(async () => { toolRuns++; return 'executed'; }, {
     name: 'reviewed_action', description: 'Reviewed action.', schema: z.object({}),
@@ -4089,9 +4061,7 @@ test('Stop ends the round and explicit input continues the preserved plan throug
         ],
       }),
     })] }],
-    capabilities: [{ ...capability('general', 'General work.', ['local']),
-      lifecycle: { finalize: () => { finalizes++; } },
-    }],
+    capabilities: [capability('general', 'General work.', ['local'])],
   });
   const entry = { bindTools: () => ({ invoke: async () => {
     entryCalls++;
@@ -4127,13 +4097,14 @@ test('Stop ends the round and explicit input continues the preserved plan throug
   const closed = await graph.getState(config);
   const stopped = closed.values as OrchestratorStateType;
   assert.deepEqual(closed.next, []);
-  assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes], [1, 1, 0, 0]);
+  assert.deepEqual([entryCalls, supervisorCalls, toolRuns], [1, 1, 0]);
   assert.equal(delegationBoundaryCalls, 0);
   assert.deepEqual(readCapabilityExecutions(stopped.messages), []);
   assert.equal(stopped.workQueue?.items[0]?.status, 'pending');
   const continued = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Continue with the new constraints.')]), config);
   assert.notEqual(continued.runId, stopped.runId);
-  assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes], [2, 3, 0, 1]);
+  assert.deepEqual([entryCalls, supervisorCalls, toolRuns], [2, 3, 0]);
+  assert.equal(readCapabilityExecutions(continued.messages).length, 1);
   assert.equal(delegationBoundaryCalls, 1);
   assert.deepEqual(continued.workQueue?.items.map(item => ({ id: item.id, objective: item.objective, status: item.status })),
     stopped.workQueue?.items.map(item => ({ id: item.id, objective: item.objective, status: item.status })));

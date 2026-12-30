@@ -8,7 +8,6 @@ test('explore capability declares immutable instructions and host Toolkits stati
     defaultCapability.uses,
     ['files', 'shell', 'web', 'git', 'github'],
   );
-  assert.equal(defaultCapability.lifecycle, undefined);
 
   const capability = createExploreCapability({
     uses: ['bash', 'git', 'browser'],
@@ -22,5 +21,4 @@ test('explore capability declares immutable instructions and host Toolkits stati
   assert.match(instructions, /较早执行上下文总结为摘要/);
   assert.match(instructions, /已查看文件列表/);
   assert.match(capability.instructions.digest, /^[a-f0-9]{64}$/);
-  assert.equal(capability.lifecycle, undefined);
 });

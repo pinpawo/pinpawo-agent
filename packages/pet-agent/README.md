@@ -27,7 +27,7 @@ options for Hosts that use the graph's streaming API directly.
 
 Use the exported `createSubagent` for a standalone execution without a Root session.
 
-`AgentActor` and actor fields on invocation, review and finalize contracts have
+`AgentActor` and actor fields on invocation and review contracts have
 been removed. Display names and tracing user attribution stay in the Host;
 PET.md supplies authored persona context.
 The legacy top-level `workdir`, `runtimeEnvironment` and `execution` invocation

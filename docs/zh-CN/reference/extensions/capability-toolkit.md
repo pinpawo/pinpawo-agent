@@ -10,11 +10,11 @@ Capability 是可委派的业务任务单元：它声明 instructions 与完整 
 
 1. Capability 不声明或继承任意工具；它只通过 `uses` 引用 Toolkit。
 2. `uses` 是完整权限边界，缺失已声明 Toolkit 时 Capability 不可用。
-3. `CAPABILITY.md` 承载 task metadata 与 Markdown instructions；可选 `entry` 只能实现确定性的 `lifecycle.finalize`。
+3. 目录 Capability 只加载 `CAPABILITY.md`，其中声明任务元数据、Toolkit 依赖和执行指令。
 4. Toolkit 的工具和策略在装配时确定；依赖 RS 的 Toolkit 通过 `requires` 声明依赖，由 Host 注入符合契约的实例。详见 [RS 依赖](../../../reference/extensions/toolkit-rs.md)。
 
 旧 Artifact Pipeline 的 store/discovery、旧 state 索引与 Channel 消息附件接口已退役。
-普通 finalize 仅保留 `output` 输出改写和只读 context `messages`；执行记录只支持现行契约。
+执行器直接使用 Worker 返回的有效文本作为交付正文。
 扩展更新、历史 JSON 和 checkpoint 回收边界见
 [退役说明](../../../reference/extensions/capability-toolkit.md#7-旧-artifact-pipeline-退役)。
 

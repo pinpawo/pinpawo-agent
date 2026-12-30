@@ -2,21 +2,17 @@
  * Loads directory-authored capabilities from CAPABILITY.md.
  *
  * The Markdown frontmatter owns routing metadata and required Toolkit
- * dependencies. The body is the immutable instruction document. JavaScript is
- * optional and, when declared through `entry`, may only export
- * `lifecycle.finalize`.
+ * dependencies. The body is the immutable instruction document.
  */
 
 import {
   existsSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   statSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, isAbsolute, relative, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { delimiter, resolve } from 'node:path';
 import {
   CAPABILITY_DOCUMENT_FILE_NAME,
   CAPABILITY_DOCUMENT_MAX_BYTES as CORE_CAPABILITY_DOCUMENT_MAX_BYTES,
@@ -26,7 +22,6 @@ import {
   parseCapabilityDocument,
   type AgentCapability,
   type CapabilityDocumentFrontmatter,
-  type CapabilityLifecycle,
 } from '@pinpawo/pet-agent';
 import type { CapabilityMeta } from './capabilityRegistry';
 import { loadStoredConfig } from './storage';
@@ -52,7 +47,6 @@ export type CapabilityPluginValidationResult = {
   ok: boolean;
   rootDir: string;
   capabilityPath: string;
-  entryPath: string | null;
   meta: CapabilityMeta | null;
   capability: AgentCapability | null;
   errors: string[];
@@ -85,49 +79,6 @@ export function resolveCapabilityDirs(): string[] {
 
 export const parseFrontmatterDocument = parseCapabilityDocument;
 
-function resolveContainedEntry(rootDir: string, entry: string): string {
-  if (isAbsolute(entry)) {
-    throw new Error('frontmatter "entry" must be relative to the Capability directory');
-  }
-  const entryPath = resolve(rootDir, entry);
-  const relativePath = relative(rootDir, entryPath);
-  if (relativePath === '..' || relativePath.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`)) {
-    throw new Error('frontmatter "entry" must stay inside the Capability directory');
-  }
-  if (!existsSync(entryPath)) {
-    throw new Error(`Capability entry does not exist: ${entryPath}`);
-  }
-  const realRoot = realpathSync(rootDir);
-  const realEntry = realpathSync(entryPath);
-  const realRelative = relative(realRoot, realEntry);
-  if (realRelative === '..' || realRelative.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`)) {
-    throw new Error('frontmatter "entry" must not escape through a symlink');
-  }
-  return entryPath;
-}
-
-async function loadFinalizeLifecycle(entryPath: string): Promise<CapabilityLifecycle> {
-  const url = pathToFileURL(entryPath);
-  url.searchParams.set('v', String(statSync(entryPath).mtimeMs));
-  const module = await import(url.href) as Record<string, unknown>;
-  const exportedKeys = Object.keys(module);
-  if (exportedKeys.some((key) => key !== 'lifecycle')) {
-    throw new Error(`${entryPath}: entry may only export lifecycle`);
-  }
-  const lifecycle = module.lifecycle as Record<string, unknown> | undefined;
-  if (!lifecycle || typeof lifecycle !== 'object' || Array.isArray(lifecycle)) {
-    throw new Error(`${entryPath}: entry must export a lifecycle object`);
-  }
-  const lifecycleKeys = Object.keys(lifecycle);
-  if (lifecycleKeys.some((key) => key !== 'finalize')) {
-    throw new Error(`${entryPath}: lifecycle may only contain finalize`);
-  }
-  if (typeof lifecycle.finalize !== 'function') {
-    throw new Error(`${entryPath}: lifecycle.finalize must be a function`);
-  }
-  return { finalize: lifecycle.finalize as CapabilityLifecycle['finalize'] };
-}
-
 function toMeta(frontmatter: CapabilityFrontmatter): CapabilityMeta {
   return {
     id: frontmatter.name,
@@ -149,7 +100,6 @@ export async function validateCapabilityPlugin(
     ok: false,
     rootDir: dir,
     capabilityPath,
-    entryPath: null,
     meta: null,
     capability: null,
     errors: [],
@@ -163,11 +113,6 @@ export async function validateCapabilityPlugin(
   try {
     const source = readFileSync(capabilityPath, 'utf8');
     const { frontmatter, body } = parseFrontmatterDocument(source, capabilityPath);
-    const lifecycle = frontmatter.entry
-      ? await loadFinalizeLifecycle(
-        result.entryPath = resolveContainedEntry(dir, frontmatter.entry),
-      )
-      : undefined;
     result.meta = toMeta(frontmatter);
     result.capability = defineCapability({
       name: frontmatter.name,
@@ -180,7 +125,6 @@ export async function validateCapabilityPlugin(
         filePath: capabilityPath,
         content: source,
       }),
-      ...(lifecycle ? { lifecycle } : {}),
     });
   } catch (error) {
     result.errors.push(error instanceof Error ? error.message : String(error));

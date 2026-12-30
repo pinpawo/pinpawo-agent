@@ -26,7 +26,7 @@ Chat 与 Studio 不共享一个运行时 catalog 实例，也不共享来源目�
 
 ```text
 capabilityLoader
-  - 纯 CAPABILITY.md 文件协议：路径、frontmatter、entry、strict/tolerant scan
+  - 纯 CAPABILITY.md 文件协议：路径、frontmatter、strict/tolerant scan
 
 HostCapabilityCatalog
   - Host baseline + configured / directory sources

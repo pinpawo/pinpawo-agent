@@ -14,7 +14,6 @@ export type CapabilityDocumentFrontmatter = {
   icon?: string;
   color?: string;
   defaultEnabled?: boolean;
-  entry?: string;
 };
 
 function parseFrontmatterYaml(
@@ -112,7 +111,6 @@ export function parseCapabilityDocument(
     'icon',
     'color',
     'defaultEnabled',
-    'entry',
   ]);
   const unknown = Object.keys(raw).filter((key) => !supported.has(key));
   if (unknown.length > 0) {
@@ -145,7 +143,7 @@ export function parseCapabilityDocument(
     );
   }
 
-  for (const field of ['icon', 'color', 'entry'] as const) {
+  for (const field of ['icon', 'color'] as const) {
     if (
       raw[field] !== undefined
       && (typeof raw[field] !== 'string' || !raw[field].trim())

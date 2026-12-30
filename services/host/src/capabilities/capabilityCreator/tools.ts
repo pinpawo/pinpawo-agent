@@ -178,7 +178,6 @@ ${params.description}
 
 ## Files
 - \`CAPABILITY.md\`: routing metadata, Toolkit dependencies, and immutable instructions
-- \`index.js\`: optional finalize-only lifecycle entry, only when declared by frontmatter
 - \`index.test.mjs\`: dependency-free document smoke test
 
 ## Install location
@@ -191,7 +190,7 @@ npm test
 
 ## Notes
 - This template is intentionally dependency-free so it can be loaded from \`~/.pinpawo/capabilities\` without a local \`node_modules\`.
-- If you later need custom tools or typed source files, either add local dependencies inside this plugin directory, or place the plugin inside a repo path and append that path to \`capability_dirs\`.
+- The Host reads only \`CAPABILITY.md\` from this directory. Register custom tools through a Toolkit.
 - Capability executability is derived by compiling the Toolkits required by \`uses\`.
 - Model-invoked actions and external business effects must be implemented by Toolkit tools.
 
@@ -352,10 +351,7 @@ export function createValidateCapabilityPluginTool(): StructuredTool {
             status: 'failed',
             capabilityId: null,
             rootDir: dir,
-            files: [
-              validation.capabilityPath,
-              ...(validation.entryPath ? [validation.entryPath] : []),
-            ].filter((path) => existsSync(path)),
+            files: existsSync(validation.capabilityPath) ? [validation.capabilityPath] : [],
             note: validation.errors.join('; '),
           });
         }
@@ -365,10 +361,7 @@ export function createValidateCapabilityPluginTool(): StructuredTool {
           status: 'validated',
           capabilityId: capability.name,
           rootDir: dir,
-          files: [
-            validation.capabilityPath,
-            ...(validation.entryPath ? [validation.entryPath] : []),
-          ],
+          files: [validation.capabilityPath],
           note: `验证完成：${basename(dir)}`,
           warnings: validation.warnings,
         });
@@ -384,7 +377,7 @@ export function createValidateCapabilityPluginTool(): StructuredTool {
     },
     {
       name: 'validate_capability_plugin',
-      description: '验证某个 capability 目录是否包含有效的 CAPABILITY.md；如声明 entry，同时检查它只导出 lifecycle.finalize。',
+      description: '验证指定 Capability 目录中的 CAPABILITY.md 格式和必填字段。',
       schema: validateCapabilityPluginInputSchema,
       responseFormat: 'content_and_artifact',
     },

@@ -139,29 +139,11 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       runnableConfig,
       signal: runnableConfig?.signal,
     };
-    let result = await runSubagent(subagentInput);
+    const result = await runSubagent(subagentInput);
     signal?.throwIfAborted();
     const priorDeliverableUris = new Set(result.continuation?.priorDeliverableUris);
     const deliverables = [...readDeliverables(result.state).values()]
       .filter(({ uri }) => !priorDeliverableUris.has(uri));
-    signal?.throwIfAborted();
-
-    if (capability.lifecycle?.finalize) {
-      const finalized = await capability.lifecycle.finalize(result, {
-        models: options.models,
-        messages,
-        threadId,
-        capabilityId: capability.name,
-        delegationId: scope.delegationId,
-        runId,
-      });
-      result = {
-        ...result,
-        ...(finalized?.output !== undefined
-          ? { output: finalized.output }
-          : {}),
-      };
-    }
     signal?.throwIfAborted();
 
     const { output } = result;

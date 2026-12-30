@@ -100,11 +100,11 @@ parameterless: they no longer receive an AgentActor or inject its display name.
 Pet identity and authored behavior come from PET.md. The legacy decision-config
 helper and its unused workdir/runtimeEnvironment arguments have been removed.
 Host identity/configuration remains separate. `AgentActor` and its
-invocation/review/finalize fields are removed. Display name and optional tracing
+invocation and review fields are removed. Display name and optional tracing
 user attribution belong to the Host.
 `CreateResidentPetRuntimeOptions.petId` supplies Host identity explicitly to
 resident session initialization. Session ownership reads that Host Pet id;
-Host metadata does not enter Agent configuration or review/finalize callbacks.
+Host metadata does not enter Agent configuration or review callbacks.
 The default Pet Profile Toolkit and its cloud profile/memory/history fields have
 been removed. PET.md is the authored persona source.
 
@@ -172,7 +172,7 @@ Low-level graph callers migrate `configurable.workdir` to `context.workdir`;
 `runAgent` callers use `input.context.workdir`. This slice preserves the existing
 system-level workdir semantics; broader fact-placement governance remains #519.
 
-`AgentActor` and the actor input/configurable/review/finalize chain are removed.
+`AgentActor` and the actor input/configurable/review chain are removed.
 `CreateResidentPetRuntimeOptions` takes explicit `petId`/`petName`; optional
 `traceUserId` stays in local Host setup and supplies tracing callbacks directly.
 Host Pet identity still owns routing and durable session isolation. The default

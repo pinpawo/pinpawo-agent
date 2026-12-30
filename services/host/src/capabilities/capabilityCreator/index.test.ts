@@ -35,11 +35,10 @@ test('capability_creator loads its static document once per Host process', () =>
   assert.equal(createCapabilityCreatorCapability(), createCapabilityCreatorCapability());
 });
 
-test('capability_creator declares its Toolkit dependencies without a finalize hook', () => {
+test('capability_creator declares its Toolkit dependencies', () => {
   const capability = createCapabilityCreatorCapability();
 
   assert.deepEqual(capability.uses, ['files', 'shell', 'web', 'capability_creator']);
-  assert.equal(capability.lifecycle?.finalize, undefined);
 });
 
 test('capability_creator scaffolds a loadable document with an explicit Toolkit boundary', async (t) => {

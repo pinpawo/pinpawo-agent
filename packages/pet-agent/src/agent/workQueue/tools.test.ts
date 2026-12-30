@@ -3,6 +3,7 @@ import test from 'node:test';
 import { ToolMessage } from '@langchain/core/messages';
 import { ToolInputParsingException, type StructuredToolInterface } from '@langchain/core/tools';
 import { toJsonSchema } from '@langchain/core/utils/json_schema';
+import { Command } from '@langchain/langgraph';
 import { createWorkQueue } from './queue';
 import { createWorkQueueTools } from './tools';
 
@@ -11,8 +12,7 @@ const east = { capability: 'issue', objective: 'East' };
 const south = { capability: 'issue', objective: 'South' };
 
 test('the queue tools expose separate inline schemas for reading, editing and explicit delegation', () => {
-  const queue = createWorkQueue('q');
-  const { listWork, updatePlan, delegateCapability } = createWorkQueueTools(queue, () => '');
+  const { listWork, updatePlan, delegateCapability } = createWorkQueueTools(() => '');
   assert.deepEqual([listWork.name, updatePlan.name, delegateCapability.name],
     ['list_work', 'update_plan', 'delegate_capability']);
   const read = toJsonSchema(listWork.schema);
@@ -30,22 +30,33 @@ test('the queue tools expose separate inline schemas for reading, editing and ex
   }
 });
 
-async function invoke(tool: StructuredToolInterface, args: Record<string, unknown>, status = 'success') {
-  const id = crypto.randomUUID();
-  const result = await tool.invoke({ type: 'tool_call', name: tool.name, id, args });
-  assert.ok(ToolMessage.isInstance(result));
-  assert.equal(result.name, tool.name);
-  assert.equal(result.tool_call_id, id);
-  assert.equal(result.status, status);
-  return result.text;
+function queueSession(prefix: string) {
+  const state = { workQueue: createWorkQueue(prefix).snapshot() };
+  async function invoke(tool: StructuredToolInterface, args: Record<string, unknown>, status = 'success') {
+    const id = crypto.randomUUID();
+    let result = await tool.invoke({ type: 'tool_call', name: tool.name, id, args },
+      { configurable: {}, state, toolCallId: id });
+    assert.equal(result instanceof Command, tool.name === 'update_plan' && status === 'success');
+    if (result instanceof Command) {
+      assert.equal(result.update.messages.length, 1);
+      state.workQueue = result.update.workQueue;
+      result = result.update.messages[0];
+    }
+    assert.ok(ToolMessage.isInstance(result));
+    assert.equal(result.name, tool.name);
+    assert.equal(result.tool_call_id, id);
+    assert.equal(result.status, status);
+    return result.text;
+  }
+  return { invoke, list: () => createWorkQueue(state.workQueue).list() };
 }
 
 test('list_work reflects atomic updates including completion without dispatch', async () => {
-  const queue = createWorkQueue('q');
-  const { listWork, updatePlan } = createWorkQueueTools(queue, () => assert.fail('Unexpected dispatch'));
+  const { invoke, list } = queueSession('q');
+  const { listWork, updatePlan } = createWorkQueueTools(() => assert.fail('Unexpected dispatch'));
   const read = async () => JSON.parse(await invoke(listWork, {})).items;
   const initial = await invoke(updatePlan, { add: [north, east, south] });
-  const added = queue.list();
+  const added = list();
   assert.deepEqual(JSON.parse(initial).items, added);
   const [a, b, c] = added;
   const batch = {
@@ -61,31 +72,32 @@ test('list_work reflects atomic updates including completion without dispatch', 
   assert.deepEqual(revised, [
     { ...b, objective: 'East annex' },
     { ...c, status: 'completed' },
-    { ...north, id: queue.list()[2].id, status: 'pending' },
+    { ...north, id: 'q-4', status: 'pending' },
   ]);
   assert.deepEqual(await read(), revised);
 });
 
 test('delegating the last item first and retrying another preserves queue order', async () => {
-  const queue = createWorkQueue('p');
+  const { invoke, list } = queueSession('p');
   const effects: [string, string | undefined][] = [];
-  const { updatePlan, delegateCapability } = createWorkQueueTools(queue, async (item, briefing) => {
+  const { updatePlan, delegateCapability } = createWorkQueueTools(async (item, briefing) => {
     effects.push([item.id, briefing]);
     return item.objective === 'East' && !briefing ? 'try again' : 'success';
   });
-  const [a, b, c] = queue.apply({ add: [north, east, south] });
+  await invoke(updatePlan, { add: [north, east, south] });
+  const [a, b, c] = list();
   await invoke(delegateCapability, { item: c.id });
-  assert.deepEqual(queue.list().map(item => item.id), [a.id, b.id, c.id]);
+  assert.deepEqual(list().map(item => item.id), [a.id, b.id, c.id]);
   await assert.rejects(invoke(delegateCapability, { briefing: 'East' }));
   await invoke(delegateCapability, { item: 'other-1' }, 'error');
   assert.deepEqual(effects, [[c.id, undefined]]);
 
   assert.equal(await invoke(delegateCapability, { item: b.id }), 'try again');
-  assert.deepEqual(queue.list(), [a, b, c]);
+  assert.deepEqual(list(), [a, b, c]);
   assert.equal(await invoke(delegateCapability, { item: b.id, briefing: 'Retry East' }), 'success');
   await invoke(updatePlan, { complete: [b.id, c.id] });
   await invoke(delegateCapability, { item: c.id }, 'error');
   assert.deepEqual(effects, [[c.id, undefined], [b.id, undefined], [b.id, 'Retry East']]);
-  assert.deepEqual(queue.list().map(item => item.id), [a.id, b.id, c.id]);
-  assert.deepEqual(queue.list().filter(item => item.status === 'pending'), [a]);
+  assert.deepEqual(list().map(item => item.id), [a.id, b.id, c.id]);
+  assert.deepEqual(list().filter(item => item.status === 'pending'), [a]);
 });

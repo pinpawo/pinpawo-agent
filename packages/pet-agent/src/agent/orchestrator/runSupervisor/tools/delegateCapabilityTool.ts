@@ -1,6 +1,6 @@
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { Command } from '@langchain/langgraph';
-import { createWorkQueue, WorkQueueError, type WorkItem, type WorkQueueSnapshot } from '../../../workQueue/queue';
+import { WorkQueueError, type WorkItem, type WorkQueueSnapshot } from '../../../workQueue/queue';
 import { createWorkQueueTools } from '../../../workQueue/tools';
 import { mergeCapabilityDisclosure } from '../capabilityDisclosure';
 import type { PendingDelegation } from '../protocol';
@@ -41,10 +41,7 @@ export function delegationHandoff(input: RunSupervisorInput, queue: WorkQueueSna
 }
 
 export function createSupervisorWorkTools(input: RunSupervisorInput, messageCount: number) {
-  const tools = createWorkQueueTools<DelegationState, Command>({
-    read: ({ state }) => createWorkQueue(state.workQueue),
-    commit: (queue, receipt) => new Command({ update: { workQueue: queue.snapshot(), messages: [receipt] } }),
-  }, (item, briefing, runtime) => {
+  const tools = createWorkQueueTools<DelegationState, Command>((item, briefing, runtime) => {
     if (input.delegationBudgetReached || input.remainingDelegations === 0) {
       throw new WorkQueueError('The run has reached its execution limit. Answer using the available results.');
     }

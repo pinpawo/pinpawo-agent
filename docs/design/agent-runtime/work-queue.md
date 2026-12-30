@@ -6,7 +6,7 @@
 
 [WorkQueue](../../../packages/pet-agent/src/agent/workQueue/queue.ts) 按创建顺序保存工作项。通过 `createWorkQueue(idPrefix)` 创建清单，调用 `queue.apply(change)` 修改它。`idPrefix` 只用于生成和校验工作项 ID。队列不读取消息或执行证据，核心模块不依赖 LangChain。
 
-[工具适配器](../../../packages/pet-agent/src/agent/workQueue/tools.ts) 中的 `createWorkQueueTools(queue, delegate, capabilityNames)` 按[工具对照实验](../../../tests/agent-evals/src/work-queue.md)的 B 组设计，返回三个 LangChain 工具。
+[工具适配器](../../../packages/pet-agent/src/agent/workQueue/tools.ts) 中的 `createWorkQueueTools(delegate, capabilityNames)` 按[工具对照实验](../../../tests/agent-evals/src/work-queue.md)的 B 组设计，返回三个 LangChain 工具。每次调用都从 `runtime.state.workQueue` 读取当前步骤的快照。清单修改单独调用，成功时用一个 `Command` 提交快照和回执。相互独立的工单仍可并行委派。
 
 | 返回字段 | 模型可调用的工具 | 队列操作 |
 | --- | --- | --- |

@@ -2,8 +2,9 @@ import { z } from 'zod';
 import { z as z4 } from 'zod/v4';
 import { registry } from '@langchain/langgraph/zod';
 import {
-  createWorkQueue, storedItem, workItemSerialSchema, workQueueSnapshotSchema, type WorkQueueSnapshot,
+  createWorkQueue, storedItem, workItemSerialSchema, type WorkQueueSnapshot,
 } from '../../workQueue/queue';
+import { workQueueStateSchema } from '../../workQueue/tools';
 import { identity } from './controlContext';
 
 /** Root persists a single queue. Its ID namespace survives changes of run owner. */
@@ -45,8 +46,7 @@ export function prepareSupervisorState(state: RunSupervisorState): RunSupervisor
 }
 
 // A single update_plan owns each edit. Only parallel document reads merge.
-export const supervisorAgentStateSchema = z4.object({
-  workQueue: z4.custom<WorkQueueSnapshot>(value => workQueueSnapshotSchema.safeParse(value).success),
+export const supervisorAgentStateSchema = workQueueStateSchema.extend({
   disclosedCapabilityNames: z4.array(z4.string()).default([]).register(registry, {
     reducer: { fn: (current: string[], next: string[]) => [...new Set([...current, ...next])] },
   }),

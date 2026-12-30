@@ -184,7 +184,7 @@ for (const decision of ['approve', 'approve twice', 'reject', 'stop', 'disconnec
         if (supervisorCalls === 1) return { name: 'update_plan', delegate: 0, args: { add: [
           { capability: 'general', objective: 'Inspect.' }, { capability: 'general', objective: 'Report.' },
         ] } };
-        assert.deepEqual(input.state.plan.map(item => item.objective), ['Inspect.', 'Report.']);
+        assert.deepEqual(input.workQueue.items.map(item => item.objective), ['Inspect.', 'Report.']);
         const query = queryAgentMessages(input.messages);
         assert.equal(query.goals('latest').select().messages[0].text, 'Inspect and report.');
         const request = query.main().select().messages.filter(HumanMessage.isInstance).at(-1)!;

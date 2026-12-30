@@ -111,6 +111,43 @@ test('subagent output preserves text spacing without exposing reasoning or tool 
   assert.equal(result.output, ' public answer ');
 });
 
+test('subagent cannot deliver input history when the invocation adds no messages', async () => {
+  const result = await createSubagent({
+    model: new FakeListChatModel({ responses: ['unused'], sleep: 0 }),
+    tools: [],
+    middleware: [createMiddleware({
+      name: 'EndBeforeModel',
+      beforeModel: { canJumpTo: ['end'], hook: () => ({ jumpTo: 'end' as const }) },
+    })],
+    promptSections: [],
+    messages: [new HumanMessage('Earlier request.'), new AIMessage('Earlier response.')],
+  });
+  assert.equal(result.messages.length, 2);
+  assert.equal(result.output, null);
+});
+
+for (const [description, tail] of [
+  ['blank AI text', new AIMessage('  ')],
+  ['a tool result', new ToolMessage({ content: 'tool output', tool_call_id: 'lookup' })],
+  ['an AI tool call with text', new AIMessage({
+    content: 'Checking the report.',
+    tool_calls: [{ id: 'lookup', name: 'lookup', args: {} }],
+  })],
+] as const) {
+  test(`subagent cannot reuse earlier text when the invocation ends with ${description}`, async () => {
+    const result = await createSubagent({
+      model: new FakeListChatModel({ responses: ['Earlier response.'], sleep: 0 }),
+      tools: [],
+      middleware: [createMiddleware({ name: 'AppendTail', afterAgent: () => ({ messages: [tail] }) })],
+      promptSections: [],
+      messages: [new HumanMessage('Check the report.')],
+    });
+    assert.equal(result.messages.at(-2)?.text, 'Earlier response.');
+    assert.equal(result.messages.at(-1)?.id, tail.id);
+    assert.equal(result.output, null);
+  });
+}
+
 test('createSubagent rejects duplicate prompt section ids before invoking the model', async () => {
   await assert.rejects(
     createSubagent({
@@ -494,7 +531,9 @@ test('createSubagent default iteration budget is a soft model-call guard', async
   });
 
   assert.equal(Object.hasOwn(result ?? {}, 'completionReason'), false);
-  assert.equal(result.output, progress.text);
+  assert.ok(result.messages.some(message => message.id === progress.id));
+  assert.equal(readSubagentGuardStopReason(result.messages.at(-1)!), 'subagent_iteration_limit_reached');
+  assert.equal(result.output, null);
   assert.ok(
     model.callCount > 20,
     `expected the raised default budget to allow many model calls, got ${model.callCount}`,

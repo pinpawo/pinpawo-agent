@@ -73,7 +73,7 @@ if (list) {
           return { ...executed, invariants: evaluateModelCallExhaustionInvariants(executed.observation),
             briefingEvidence: [],
             attemptCount: executed.observation.attempts.length,
-            contract: 'Real-model production createSubagent budget exhaustion with synthetic evidence tools and eval-only afterModel re-entry requesting one call beyond a two-call limit. A manually driven fresh invocation receives only the valid handoff. This case does not test Supervisor scheduling.' };
+            contract: 'Real-model production createSubagent budget exhaustion with synthetic evidence tools and eval-only afterModel re-entry requesting one call beyond a two-call limit. The hard stop leaves the earlier reply private. A manually driven fresh invocation receives only the original request. This case does not test Supervisor scheduling.' };
         }
         const executed = await runBudgetHandoffCase({ input: testCase.input, model: subject.model, once: fixture });
         return { ...executed, invariants: evaluateBudgetHandoffInvariants(executed.observation, testCase.expected),

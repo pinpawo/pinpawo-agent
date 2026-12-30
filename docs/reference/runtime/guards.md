@@ -269,10 +269,11 @@ can summarize that history for its own model input.
 
 A `stop` outcome is applied by its position:
 
-- Subagent `subagent_iteration_limit`: the model-call budget marks the framework's stop
-  message. Output extraction skips marked stop messages; a prior new valid reply
-  can still be returned. When no delivery is produced, the Capability result is
-  `missing_deliverable`. See [subagent output extraction](../../../packages/pet-agent/src/subagent/createSubagent.ts)
+- The last permitted model call can still produce a [delivery](delegation-announces.md).
+  If `subagent_iteration_limit` blocks another call, the framework appends a
+  marked stop message. That message ends the invocation with
+  `missing_deliverable`. Earlier replies stay in the Worker transcript.
+  See [subagent output extraction](../../../packages/pet-agent/src/subagent/createSubagent.ts)
   and [Capability execution](../../../packages/pet-agent/src/agent/orchestrator/capabilityExecution/runner.ts).
 - Orchestrator `run_iteration_limit`: the Supervisor node returns a notice that
   the task has not been accepted and ends the run, preserving plan state for a

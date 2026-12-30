@@ -107,6 +107,6 @@ export type SubagentResult = {
   /** Measured first model request, before this invocation adds its own tool history. */
   initialInputTokens?: number;
   messages: BaseMessage[];
-  /** This invocation's textual output for the parent tool result, not a history-message reference. */
+  /** Public text from the last message added by this invocation, or null if it cannot deliver. */
   output: string | null;
 };

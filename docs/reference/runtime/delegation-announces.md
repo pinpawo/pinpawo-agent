@@ -17,6 +17,12 @@ A Supervisor `delegate_capability` call pairs with a main `ToolMessage` through
 `ToolMessage.id` before rendering it and includes that ID as `message_id` in
 the model-visible JSON. Parallel returns keep the same ID.
 
+The [Worker](../../../packages/pet-agent/src/subagent/createSubagent.ts) checks
+only the last message added during this delegation. An AI message with nonblank
+public text, no tool calls and no guard stop marker supplies the delivery.
+If the delegation adds no message or its last message fails this check, the
+result is `missing_deliverable`. Earlier replies remain in the Worker transcript.
+
 The artifact records the execution snapshot and result. A `returned` result
 contains one delivery with its task, text and scope. A `missing_deliverable`
 result has error status and no delivery to look up. A call rejected before

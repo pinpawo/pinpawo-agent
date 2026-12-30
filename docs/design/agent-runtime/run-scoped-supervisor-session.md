@@ -85,7 +85,9 @@ Worker 在[子图写入消息时](../../../packages/pet-agent/src/subagent/conti
 
 ### 阶段性交付与同单续办
 
-Worker 接近预算临界点时，用仍然完整的执行上下文交付。Supervisor 根据主线中的实际结果决定是否再委派、调整目标或答复用户。若单次工具返回直接超过可用预算，这次委派可能只有 `missing_deliverable`，已经写入子图的工具结果仍可供同单续办。
+[Worker](../../../packages/pet-agent/src/subagent/createSubagent.ts) 只检查本次委派新增的最后一条消息。若末条是含非空公开文本、无工具调用且无停止标记的 AI 消息，就以该文本交付。没有新增消息或末条不符合条件时，结果为 `missing_deliverable`，不回退到更早的回复。
+
+Worker 在预算允许的最后一次模型调用仍可阶段性交付。若再次调用被硬限制拦截，停止消息会成为末条，已写入子图的执行记录仍可供同单续办。Supervisor 根据主线中的实际结果决定是否再委派、调整目标或答复用户。
 
 同一工单收到新委派时，LangChain 的 `beforeAgent` 检查私有历史能否与主线、当前 briefing、系统提示和工具定义一起放入新请求。能放下且工具调用 ID 无冲突时直接使用。否则在输入仍有余量时，Worker 用[私有摘要](../../../packages/pet-agent/src/subagent/workerSummary.ts)保留此前委派的工作事实、判断依据、未决事项和已有产出物引用。超大返回按顺序分段处理。当前任务由最新 briefing 给出。
 

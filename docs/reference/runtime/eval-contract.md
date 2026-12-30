@@ -145,14 +145,14 @@ report and completes verification. Private findings from the stopped attempt
 are not replayed or promoted into a delivery.
 
 `model-call-budget-exhausted` runs real `createSubagent` with a scaled two-call
-limit. After the real final handoff response, an eval-only `afterModel` hook
-requests an additional model step. The native hard guard must block that third
-provider request and all further tool effects, while preserving the valid
-handoff already generated. A manually driven fresh invocation receives only
-that delivery and finishes the actual verification. This controlled re-entry
-case checks the child lifecycle, not Supervisor scheduling. The context cases
-cover the real Supervisor continuation separately. No production budget or
-Supervisor prompt is changed for these fixtures.
+limit. After the second response records the report fact and ticket, an eval-only
+`afterModel` hook requests another model step. The native guard must block that
+third provider request and further tool effects. The stop marker ends the
+invocation without a delivery. The earlier response stays in the private transcript.
+A manually started, isolated invocation receives only the original request.
+It must read the report again and verify it with the returned ticket. It may
+deliver on its last permitted call. The context cases cover Supervisor decisions
+and same-task continuation separately.
 
 This is separate from the existing `major-missing-work-retry` Supervisor case
 and `briefing-discloses-existing-progress` subagent case: those supply partial

@@ -59,17 +59,12 @@ function ensureSubagentMessageIds(messages: BaseMessage[]) {
   }
 }
 
-function readInvocationOutput(messages: BaseMessage[]): string | null {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message._getType() !== 'ai') continue;
-    if (readSubagentGuardStopReason(message)) continue;
-    if (messageHasToolCalls(message)) continue;
-    const text = message.text;
-    if (!text.trim()) continue;
-    return text;
+function readInvocationOutput(message: BaseMessage | undefined): string | null {
+  if (!AIMessage.isInstance(message) || readSubagentGuardStopReason(message) || messageHasToolCalls(message)) {
+    return null;
   }
-  return null;
+  const text = message.text;
+  return text.trim() ? text : null;
 }
 
 function writeSubagentRuntimeEvent(name: string, data: unknown) {
@@ -205,6 +200,6 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     messages: latestMessages, tokenUsage,
     ...(settlement && { continuation: settlement }),
     ...(initialInputTokens !== null ? { initialInputTokens } : {}),
-    output: readInvocationOutput(invocationMessages),
+    output: readInvocationOutput(invocationMessages.at(-1)),
   };
 }

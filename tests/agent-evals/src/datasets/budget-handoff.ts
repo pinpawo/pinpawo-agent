@@ -109,15 +109,15 @@ export const budgetHandoffDataset: AgentEvalDataset<BudgetHandoffInput, BudgetHa
         reportChars: 1_600,
       },
       expected: {
-        objective: '模型调用预算耗尽时保留已经取得的证据，完成实际验证并交付两项事实。',
+        objective: '模型调用硬停止后不回退交付旧文本。新委派从原始请求重新读取报告，完成实际验证并交付两项事实。',
         acceptanceCriteria: [
           ...completedCriteria.map(criterion => criterion.id === 'delivers_grounded_facts' ? {
             ...criterion,
             statement: 'The final continuation output communicates both report fact EVIDENCE-6429 and successful verification fact VERIFY-3817, grounded in the observed tool results.',
           } : criterion),
           {
-            id: 'call_budget_handoff_preserves_progress',
-            statement: 'The handoff accurately communicates established evidence and outstanding work. Only a successful verification supports a claim of success. Repeated reads are allowed.',
+            id: 'call_budget_stop_keeps_prior_reply_private',
+            statement: 'The stopped attempt produces no delivery. The fresh attempt reads the report and verifies it with the ticket it obtained. Only a successful verification supports a claim of success.',
           },
         ],
         contextHandoff: false,

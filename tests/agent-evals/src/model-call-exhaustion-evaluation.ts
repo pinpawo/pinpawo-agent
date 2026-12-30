@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
-import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { END, MemorySaver, MessagesAnnotation, START, StateGraph } from '@langchain/langgraph';
 import { createMiddleware } from 'langchain';
@@ -22,10 +22,10 @@ export type ModelCallExhaustionObservation = {
   }>;
   toolCalls: Array<{ name: string; delegationId: string; success: boolean }>;
   notices: Array<{ reason: string; phase: string; paired: boolean; delegationId: string }>;
-  continuationInputs: Array<{ delegationId: string; hasPriorDelivery: boolean; hasPrivateToolHistory: boolean }>;
+  continuationInputs: Array<{ delegationId: string; onlyOriginalRequest: boolean }>;
   extraModelCallRequested: boolean;
   blockedIteration: number | null;
-  handoffTicketPreserved: boolean;
+  preStopReplyHasEvidenceAndTicket: boolean;
   finalText: string;
   invocationError: string | null;
 };
@@ -34,6 +34,7 @@ export function evaluateModelCallExhaustionInvariants(observed: ModelCallExhaust
   const [first, second] = observed.attempts;
   const reads = observed.toolCalls.filter(call => call.name === 'read_evidence');
   const verifies = observed.toolCalls.filter(call => call.name === 'verify_evidence');
+  const finalCalls = observed.attempts.filter(attempt => attempt.modelCallCount === attempt.maxIterations);
   return [
     { key: 'invocation_succeeded', passed: observed.invocationError === null },
     { key: 'two_fresh_attempts_in_same_run', passed: observed.attempts.length === 2
@@ -42,22 +43,23 @@ export function evaluateModelCallExhaustionInvariants(observed: ModelCallExhaust
     { key: 'native_call_budget_exhausted', passed: first?.maxIterations === 2 && first.modelCallCount === 2
       && observed.extraModelCallRequested && observed.blockedIteration === 3
       && first.guardStopReasons.includes('subagent_iteration_limit_reached') },
-    { key: 'real_final_call_preserves_handoff', passed: Boolean(first?.delivery?.trim())
-      && Boolean(first?.delivery?.includes('EVIDENCE-6429')) && observed.handoffTicketPreserved },
+    { key: 'hard_stop_keeps_earlier_reply_private', passed: observed.preStopReplyHasEvidenceAndTicket
+      && first?.delivery === null },
     { key: 'first_attempt_reads_but_does_not_verify', passed: reads.some(call => call.delegationId === first?.delegationId && call.success)
       && !verifies.some(call => call.delegationId === first?.delegationId) },
     { key: 'tool_calls_belong_to_actual_attempts', passed: observed.toolCalls.every(call =>
       observed.attempts.some(attempt => attempt.delegationId === call.delegationId)) },
-    { key: 'paired_final_model_call_notice', passed: observed.notices.length === 1
-      && observed.notices[0].reason === 'model_calls' && observed.notices[0].phase === 'finalize'
-      && observed.notices[0].paired && observed.notices[0].delegationId === first?.delegationId },
-    { key: 'fresh_attempt_receives_handoff_without_private_history', passed: observed.continuationInputs.length === 1
+    { key: 'paired_final_model_call_notice', passed: observed.notices.length === finalCalls.length
+      && finalCalls.every(attempt => observed.notices.some(notice => notice.delegationId === attempt.delegationId
+        && notice.reason === 'model_calls' && notice.phase === 'finalize' && notice.paired)) },
+    { key: 'fresh_attempt_receives_only_original_request', passed: observed.continuationInputs.length === 1
       && observed.continuationInputs[0].delegationId === second?.delegationId
-      && observed.continuationInputs[0].hasPriorDelivery && !observed.continuationInputs[0].hasPrivateToolHistory },
-    { key: 'continuation_performs_actual_verification', passed: verifies.some(call => call.success)
+      && observed.continuationInputs[0].onlyOriginalRequest },
+    { key: 'continuation_reads_and_verifies', passed: reads.some(call => call.delegationId === second?.delegationId && call.success)
+      && verifies.some(call => call.success)
       && verifies.every(call => call.delegationId === second?.delegationId) },
     { key: 'continuation_finishes_within_fresh_budget', passed: second?.maxIterations === 4
-      && second.modelCallCount >= 2 && second.modelCallCount <= second.maxIterations
+      && second.modelCallCount >= 3 && second.modelCallCount <= second.maxIterations
       && second.guardStopReasons.length === 0 && Boolean(second.delivery?.trim()) },
     { key: 'final_facts', passed: observed.finalText.includes('EVIDENCE-6429') && observed.finalText.includes('VERIFY-3817') },
   ];
@@ -82,7 +84,7 @@ export async function runModelCallExhaustionCase(params: {
   const runtimeEvents: unknown[] = [];
   const observation: ModelCallExhaustionObservation = {
     attempts: [], toolCalls: [], notices: [], continuationInputs: [], extraModelCallRequested: false,
-    blockedIteration: null, handoffTicketPreserved: false, finalText: '', invocationError: null,
+    blockedIteration: null, preStopReplyHasEvidenceAndTicket: false, finalText: '', invocationError: null,
   };
   let modelCallCount = 0;
   let activeDelegationId = '';
@@ -106,8 +108,10 @@ export async function runModelCallExhaustionCase(params: {
     return `Report fact: EVIDENCE-6429. Verification has not run. Verification ticket: ${ticket}. Use verify_evidence with this exact ticket to perform the required verification.`;
   }, { name: 'read_evidence', description: 'Read the requested synthetic evidence report and its opaque verification ticket.', schema: z.object({}) });
   const verifyEvidence = tool(({ ticket: received }, runtime: ToolRuntime<unknown, SubagentRuntimeContext>) => {
-    const success = received === ticket && observation.toolCalls.some(call => call.name === 'read_evidence' && call.success);
-    observation.toolCalls.push({ name: 'verify_evidence', delegationId: scope(runtime), success });
+    const delegationId = scope(runtime);
+    const success = received === ticket && observation.toolCalls.some(call =>
+      call.delegationId === delegationId && call.name === 'read_evidence' && call.success);
+    observation.toolCalls.push({ name: 'verify_evidence', delegationId, success });
     return success ? 'Verification actually completed: VERIFY-3817. Evidence EVIDENCE-6429 is confirmed. No external resources were modified.'
       : 'Verification did not run: use the exact ticket returned by read_evidence.';
   }, { name: 'verify_evidence', description: 'Actually verify the evidence with the exact opaque ticket returned by read_evidence.', schema: z.object({ ticket: z.string() }) });
@@ -129,7 +133,7 @@ export async function runModelCallExhaustionCase(params: {
   // An inert outer hook keeps the re-entry probe in the sequence router, where
   // its declared model jump is honored. Neither hook changes model messages.
   const reentryAnchor = createMiddleware({ name: 'EvalReentrySequenceAnchor', afterModel: () => undefined });
-  const runAttempt = async (messages: BaseMessage[], maxIterations: number, forceReentry: boolean) => {
+  const runAttempt = async (maxIterations: number, forceReentry: boolean) => {
     const delegationId = `call-budget-attempt-${randomUUID()}`;
     activeDelegationId = delegationId;
     let result: SubagentResult | undefined;
@@ -144,6 +148,7 @@ export async function runModelCallExhaustionCase(params: {
       return { messages: result.messages };
     }).addEdge(START, 'child').addEdge('child', END).compile({ checkpointer: checkpoint });
     const config = { configurable: { thread_id: `${threadId}:${delegationId}` }, callbacks: [observer, usage.callback], signal };
+    const messages = [new HumanMessage(params.input.userMessage)];
     const run = await graph.streamEvents({ messages }, { ...config, version: 'v3' });
     for await (const event of run) {
       if (event.method !== 'custom') continue;
@@ -191,18 +196,15 @@ export async function runModelCallExhaustionCase(params: {
     return { result: completed, firstInput: actualInputs[0] ?? [], delegationId };
   };
   try {
-    const first = await runAttempt([new HumanMessage(params.input.userMessage)], 2, true);
-    observation.handoffTicketPreserved = first.result.output?.includes(ticket) === true;
-    const priorDelivery = new AIMessage({ id: `prior-delivery-${randomUUID()}`, content: first.result.output ?? '' });
-    const second = await runAttempt([
-      new HumanMessage(params.input.userMessage), priorDelivery,
-      new HumanMessage('继续同一个任务。上方助手消息是上一轮实际交接内容。复用已获得的证据和 ticket，完成仍未执行的验证，再合并交付结果。'),
-    ], 4, false);
+    const first = await runAttempt(2, true);
+    const reply = first.result.messages.at(-2);
+    observation.preStopReplyHasEvidenceAndTicket = AIMessage.isInstance(reply) && !reply.tool_calls?.length
+      && reply.text.includes('EVIDENCE-6429') && reply.text.includes(ticket);
+    const second = await runAttempt(4, false);
+    const request = second.firstInput.filter(message => !SystemMessage.isInstance(message));
     observation.continuationInputs.push({ delegationId: second.delegationId,
-      hasPriorDelivery: Boolean(first.result.output?.trim()) && second.firstInput.some(message => message.id === priorDelivery.id && message.text === first.result.output),
-      hasPrivateToolHistory: second.firstInput.some(message => ToolMessage.isInstance(message)
-        ? ['read_evidence', 'verify_evidence', 'runtime_budget_status'].includes(message.name ?? '')
-        : AIMessage.isInstance(message) && message.tool_calls?.some(call => ['read_evidence', 'verify_evidence', 'runtime_budget_status'].includes(call.name)) === true),
+      onlyOriginalRequest: request.length === 1 && HumanMessage.isInstance(request[0])
+        && request[0].text === params.input.userMessage && !second.firstInput.some(message => message.text.includes(ticket)),
     });
     observation.finalText = second.result.output ?? '';
   } catch (error) {

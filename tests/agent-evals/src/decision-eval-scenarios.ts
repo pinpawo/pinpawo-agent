@@ -1,4 +1,4 @@
-import type { RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import type { WorkQueueSnapshot } from '../../../packages/pet-agent/src/agent/workQueue/queue';
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { buildEntryAnswerSystemPrompt } from '../../../packages/pet-agent/src/agent/orchestrator/prompts/answer.ts';
@@ -58,7 +58,7 @@ type EntryAnswerEvalCase = {
     text: string;
   }[];
   expectedRoutes: readonly string[];
-  plan?: RunSupervisorState;
+  workQueue?: WorkQueueSnapshot;
   channelDelegation?: 'prior-failure' | 'explicit-name';
   /** Set when the user names an output language that differs from the one they write in. */
   outputLanguage?: string;
@@ -124,8 +124,8 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
   {
     name: 'saved-unfinished-plan-continues',
     messages: [{ role: 'user', text: '继续把周末的杭州旅行安排完成。' }],
-    plan: { runId: null, plan: [
-      { id: 'transport', capability: 'general', objective: '整理往返交通安排。', status: 'pending' },
+    workQueue: { idPrefix: 'transport', items: [
+      { id: 'transport-1', capability: 'general', objective: '整理往返交通安排。', status: 'pending' },
     ] },
     expectedRoutes: ['continue'],
   },
@@ -157,8 +157,8 @@ const ENTRY_ANSWER_CASES: readonly EntryAnswerEvalCase[] = [
   {
     name: 'temporary-lookup-keeps-unfinished-plan',
     messages: [{ role: 'user', text: '先查一下当前 Git 分支，只告诉我分支名，报告稍后继续。' }],
-    plan: { runId: 'previous', plan: [
-      { id: 'review', capability: 'general', objective: '校对报告。', status: 'pending' },
+    workQueue: { idPrefix: 'review', items: [
+      { id: 'review-1', capability: 'general', objective: '校对报告。', status: 'pending' },
     ] },
     expectedRoutes: ['delegate_once'],
   },
@@ -257,7 +257,8 @@ function entryAnswerScenarios(): DecisionEvalScenario[] {
         system: channel?.system ?? buildEntryAnswerSystemPrompt(),
         input: '',
         conversationMessages: [
-          entryPlanMessage(testCase.plan ?? { runId: null, plan: [] }),
+          entryPlanMessage({ runId: 'current', workQueueRunId: testCase.workQueue ? 'previous' : null,
+            workQueue: testCase.workQueue ?? null }),
           ...(channel?.history ?? []),
           ...testCase.messages.map((message) => message.role === 'user'
             ? new HumanMessage(message.text)
@@ -317,7 +318,7 @@ function entryAnswerScenarios(): DecisionEvalScenario[] {
           });
         }
         if (observedRoute === 'continue') {
-          const hasPendingTask = testCase.plan?.plan.some(task => task.status === 'pending') ?? false;
+          const hasPendingTask = testCase.workQueue?.items.some(task => task.status === 'pending') ?? false;
           scores.push({ key: 'continue_has_pending_task', statement: 'Continue only an existing unfinished plan.',
             evaluator: 'deterministic', score: hasPendingTask ? 1 : 0, comment: `pending=${hasPendingTask}` });
           scores.push({ key: 'continue_shape', statement: 'Call continue alone with arguments the production schema accepts.',

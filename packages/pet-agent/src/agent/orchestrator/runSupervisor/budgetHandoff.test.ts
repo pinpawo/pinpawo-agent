@@ -131,15 +131,16 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
     ...options, interruptBefore: ['capability'],
   });
   const before = await graph.getState(options);
-  const item = { ...task, id: before.values.runSupervisorState.plan[0].id };
+  assert.ok(before.values.workQueue);
+  const item = { ...task, id: before.values.workQueue.items[0].id };
   assert.deepEqual(before.values.runPendingDelegation, {
     runId: input.runId, toolCallId: 'first', item, briefing: first.briefing,
   });
   const handoffEvents = await streamHandoffEvents(graph, options);
   const partial = await graph.getState(options);
   assert.equal(partial.values.runPendingDelegation, null);
-  assert.equal(partial.values.runSupervisorState.plan[0].status, 'pending');
-  assert.equal(partial.values.runSupervisorState.plan[0].id, before.values.runSupervisorState.plan[0].id);
+  assert.equal(partial.values.workQueue?.items[0].status, 'pending');
+  assert.equal(partial.values.workQueue?.items[0].id, item.id);
   const firstResult = readCapabilityExecutions(partial.values.messages);
   assert.equal(firstResult.length, 1);
   assert.equal(firstResult[0].result.status, 'returned');
@@ -173,11 +174,11 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
   const executions = readCapabilityExecutions(output.messages);
   assert.equal(executions.length, 2);
   assert.deepEqual(executions.map(({ result }) => result.status), ['returned', 'returned']);
-  assert.equal(executions[0].execution.workItemId, output.runSupervisorState.plan[0].id);
+  assert.equal(executions[0].execution.workItemId, output.workQueue?.items[0].id);
   assert.equal(executions[1].execution.workItemId, executions[0].execution.workItemId);
   assert.deepEqual(executions.map(({ call }) => [call.id, call.args]), [['first', { ...first, item: item.id }], ['second', { ...second, item: item.id }]]);
   assert.notEqual(executions[0].execution.delegationId, executions[1].execution.delegationId);
-  assert.equal(output.runSupervisorState.plan[0].status, 'completed');
+  assert.equal(output.workQueue?.items[0].status, 'completed');
   assert.equal(executor.inputs.length, 101);
   const prior = executor.inputs[100].find(message => ToolMessage.isInstance(message) && message.name === 'delegate_capability') as ToolMessage | undefined;
   assert.ok(prior);
@@ -277,8 +278,8 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   const handoffEvents = await streamHandoffEvents(graph, options);
   const partial = await graph.getState(options);
   const firstResult = readCapabilityExecutions(partial.values.messages);
-  assert.equal(partial.values.runSupervisorState.plan[0].status, 'pending');
-  assert.equal(partial.values.runSupervisorState.plan[0].id, before.values.runSupervisorState.plan[0].id);
+  assert.equal(partial.values.workQueue?.items[0].status, 'pending');
+  assert.equal(partial.values.workQueue?.items[0].id, before.values.workQueue?.items[0].id);
   assert.equal(firstResult.length, 1);
   assert.equal(firstResult[0].result.status, 'returned');
   assert.equal(firstResult[0].result.delivery?.text, 'Inspection partially complete; verification remains.');
@@ -315,10 +316,10 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   const executions = readCapabilityExecutions(output.messages);
   assert.equal(executions.length, 2);
   assert.deepEqual(executions.map(({ result }) => result.status), ['returned', 'returned']);
-  assert.equal(executions[0].execution.workItemId, output.runSupervisorState.plan[0].id);
+  assert.equal(executions[0].execution.workItemId, output.workQueue?.items[0].id);
   assert.equal(executions[1].execution.workItemId, executions[0].execution.workItemId);
   assert.notEqual(executions[0].execution.delegationId, executions[1].execution.delegationId);
-  assert.equal(output.runSupervisorState.plan[0].status, 'completed');
+  assert.equal(output.workQueue?.items[0].status, 'completed');
   assert.equal(executor.inputs.length, 3);
   assert.equal(probes, 1);
   const retryInput = executor.inputs[2];
@@ -437,7 +438,8 @@ test('a single oversized tool result survives a missed handoff and stays private
     interruptId: review.interruptId, value: { decisions: [{ reviewId: review.payload.reviews[0].id, selectedOptionId: 'approve' }] },
   }), options);
   const output = await restored.invoke(buildOrchestratorRunInput([new HumanMessage('Continue.')]), options);
-  const [a, b] = output.runSupervisorState.plan;
+  assert.ok(output.workQueue);
+  const [a, b] = output.workQueue.items;
   assert.deepEqual(readCapabilityExecutions(output.messages).map(e => e.execution.workItemId), [a.id, a.id, b.id, a.id]);
   assert.deepEqual(executed, ['probe', 'verify']);
   assert.equal(executor.inputs.length, 5);

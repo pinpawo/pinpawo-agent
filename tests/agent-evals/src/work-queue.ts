@@ -3,7 +3,8 @@ import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { createAgent } from 'langchain';
 import { createWorkQueue, type WorkItem } from '../../../packages/pet-agent/src/agent/workQueue/queue';
-import { experimentTools, type Arm } from './work-queue-tools';
+import { workQueueStateSchema } from '../../../packages/pet-agent/src/agent/workQueue/tools';
+import { experimentTools, queueEditGuard, type Arm } from './work-queue-tools';
 import { createPromptEvalUsageCollector } from './prompt-eval-usage';
 
 const desks: Record<string, string> = {
@@ -132,16 +133,18 @@ export async function runQueueTrial(arm: Arm, scenario: string, seed: string, mo
   const priorGoals = new Set(previous);
   const observations = [];
   for (const { request, target, deferred = [] } of turns) {
-    queue = createWorkQueue(queue.snapshot());
     const before = queue.list();
     const prior = ledger.slice();
-    const tools = experimentTools(arm, queue, item => issue(item));
-    const agent = createAgent({ model, tools, systemPrompt });
+    const tools = experimentTools(arm, item => issue(item));
+    const agent = createAgent({
+      model, tools, systemPrompt, stateSchema: workQueueStateSchema, middleware: [queueEditGuard],
+    });
     const input = [...history, new HumanMessage(request)];
-    const result = await agent.invoke({ messages: input }, {
+    const result = await agent.invoke({ messages: input, workQueue: queue.snapshot() }, {
       recursionLimit: 40, signal: AbortSignal.timeout(180_000), callbacks: [usage.callback],
     });
     history = result.messages;
+    queue = createWorkQueue(result.workQueue);
     const generated = history.slice(input.length);
     const decisions = generated.filter(AIMessage.isInstance);
     const reply = decisions.at(-1)?.text ?? '';

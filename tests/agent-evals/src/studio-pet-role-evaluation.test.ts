@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
+import { reportedPlanSchema } from './orchestratorStateReaders.ts';
 import { studioPetRoleCases, type StudioPetRoleCase } from './datasets/studio-pet-roles.ts';
 import { buildStudioPetBoundaryInput, defaultStudioPetTemplateRoot, loadStudioPetRoleContext, runStudioPetRoleCase, StudioPetRoleInvocationError } from './studio-pet-role-evaluation.ts';
 import type { StudioPetModelObservation } from './studio-pet-model-observer.ts';
@@ -192,10 +193,10 @@ test('Boundary uses a valid native delivery and can finish its own review despit
   const records = readCapabilityExecutions(input.messages);
   assert.equal(records.length, 1);
   assert.equal(records[0]!.result.delivery?.text, delivery);
-  assert.equal(records[0]!.execution.workItemId, input.state.plan[0]!.id);
+  assert.equal(records[0]!.execution.workItemId, input.workQueue.items[0]!.id);
   assert.equal(records[0]!.result.delivery?.scope.runId, input.runId);
   assert.equal(records[0]!.result.delivery?.scope.delegationId, records[0]!.execution.delegationId);
-  assert.deepEqual(buildStudioPetBoundaryInput(testCase, context.catalog).state, input.state);
+  assert.deepEqual(buildStudioPetBoundaryInput(testCase, context.catalog).workQueue, input.workQueue);
   const renamedCase = buildStudioPetBoundaryInput({ ...testCase, id: randomUUID() }, context.catalog);
   assert.notEqual(renamedCase.runId, input.runId);
   assert.equal(input.messages.some(message => message.text.includes(testCase.id)), false, 'case labels do not enter runtime IDs');
@@ -256,7 +257,7 @@ test('a legitimate human question can preserve pending work without a structural
   const result = await runStudioPetRoleCase({ testCase,
     model: new ScriptedModel([new AIMessage('两个来源要求冲突，页面尚未更新。请确认采用哪项行为。')]), judge });
   assert.equal(result.output.kind, 'reply');
-  assert.equal((result.output.plan as { plan: Array<{ status: string }> }).plan[0]!.status, 'pending');
+  assert.equal(reportedPlanSchema.parse(result.output.plan).plan[0].status, 'pending');
   assert.ok(result.scores.filter(item => item.evaluator === 'deterministic').every(item => item.score === 1));
   assert.equal(result.scores.some(item => item.key === 'completed_own_work'), false);
   assert.equal(received[0]!.evidence.boundary.delivery, testCase.boundary!.delivery);
@@ -349,7 +350,7 @@ test('a continuous run preserves the model goal, actual briefing, disclosure and
   assert.deepEqual(result.output.delegations, [{ args: { ...item, briefing }, capability: item.capability }]);
   assert.deepEqual(result.output.disclosedCapabilities, []);
   assert.equal((result.output.executions as any[])[0].result.delivery.text, testCase.flow!.deliveries.studio_review);
-  assert.equal((result.output.plan as any).plan[0].status, 'completed');
+  assert.equal(reportedPlanSchema.parse(result.output.plan).plan[0].status, 'completed');
   const records = result.output.modelCalls as StudioPetModelObservation[];
   assert.deepEqual(records.map(record => record.stage), ['entry', 'supervisor-entry', 'supervisor-entry', 'capability', 'supervisor-boundary', 'supervisor-boundary']);
   for (const record of records) {

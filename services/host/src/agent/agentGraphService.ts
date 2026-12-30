@@ -202,7 +202,7 @@ export class HostGraphService {
     };
     const result = await compactOrchestratorMessages({
       messages: readSnapshotMessages(snapshot),
-      workItems: state.runSupervisorState?.plan,
+      workItems: state.workQueue?.items,
       model: models.observe ?? models.act,
       runnableConfig,
     });

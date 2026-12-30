@@ -81,7 +81,7 @@ export async function runQueueRoot({ scenario, model, seed, observe }: {
   async function turn(t: Turn, setup?: BaseChatModel) {
     // Entry only offers continue with pending work. Keep the conversation
     // available when the previous reply left no explicit plan to adopt.
-    const routeUsed = t.route === 'continue' && !pending((await read())?.runSupervisorState).length
+    const routeUsed = t.route === 'continue' && !pending((await read())?.workQueue).length
       ? 'plan_request' : t.route;
     const answer = routeUsed === 'auto' ? model : new Script([call(routeUsed, routeUsed === 'delegate_once' ? { objective: t.request }
       : routeUsed === 'plan_request' || t.change ? { goal: t.request } : {})]);
@@ -121,7 +121,7 @@ export async function runQueueRoot({ scenario, model, seed, observe }: {
     const { state, errors } = await turn(t, preparation(spec.start));
     const expected = spec.start === 'accepted' ? 'completed' : 'pending';
     const issued = spec.start === 'pending' ? [] : ['north'];
-    if (errors.length || !isDeepStrictEqual(state.runSupervisorState.plan.map(i => i.status), [expected, 'pending', 'pending'])
+    if (errors.length || !isDeepStrictEqual(state.workQueue?.items.map(i => i.status), [expected, 'pending', 'pending'])
       || !isDeepStrictEqual(ledger.map(e => e.desk), issued) || readCapabilityExecutions(state.messages).length !== issued.length) {
       throw new Error('Incomplete setup');
     }
@@ -132,7 +132,7 @@ export async function runQueueRoot({ scenario, model, seed, observe }: {
     const prior = ledger.slice();
     const offset = trace.read().length;
     const { state, routeUsed, snapshots, errors, records } = await turn(t);
-    const { messages, runId, runSupervisorState: current } = state;
+    const { messages, runId, workQueue: current, workQueueRunId } = state;
     const effects = ledger.filter(e => e.runId === runId);
     if (state.runPendingDelegation || state.runTerminalError || records.length !== effects.length
       || new Set(effects.map(e => e.delegationId)).size !== effects.length
@@ -151,7 +151,7 @@ export async function runQueueRoot({ scenario, model, seed, observe }: {
     const entrySnapshot = requests.find(r => r.stage === 'entry')?.prompts[0]?.messages
       .find(m => m.role === 'human' && m.text?.startsWith('<supervisor_snapshot '))?.text;
     const supervisorCalls = requests.filter(r => r.stage.startsWith('supervisor-')).length;
-    turns.push({ t, routeUsed, entrySnapshot, supervisorCalls, snapshots, effects, executions, entryGoal, current, reply, toolErrors,
+    turns.push({ t, routeUsed, entrySnapshot, supervisorCalls, snapshots, effects, executions, entryGoal, current, workQueueRunId, reply, toolErrors,
       summary: t.compact ? messages.find(isContextCompactionMessage)?.text : undefined,
       score: outcome.score, report: outcome.report, failures: [...errors, ...outcome.failures] });
   }

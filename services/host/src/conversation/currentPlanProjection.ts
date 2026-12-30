@@ -4,15 +4,15 @@ import { readCapabilityExecutions, readDelegationHandoff } from '@pinpawo/pet-ag
 /** Project business progress directly; execution messages are not another plan. */
 export function projectCurrentPlan(state: unknown): AgentPlan | null {
   const root = asRecord(state);
-  const supervisor = asRecord(root?.runSupervisorState);
-  if (!Array.isArray(supervisor?.plan)) return null;
+  const queue = asRecord(root?.workQueue);
+  if (!Array.isArray(queue?.items)) return null;
   const messages = Array.isArray(root?.messages) ? root.messages : [];
   const executions = readCapabilityExecutions(messages);
   const pendingItem = readDelegationHandoff({
     messages, runId: root?.runId, runPendingDelegation: root?.runPendingDelegation,
   })?.item;
 
-  const items = supervisor.plan.flatMap((value) => {
+  const items = queue.items.flatMap((value) => {
     const item = asRecord(value);
     const id = readIdentifier(item?.id);
     const capability = readDisplayText(item?.capability);

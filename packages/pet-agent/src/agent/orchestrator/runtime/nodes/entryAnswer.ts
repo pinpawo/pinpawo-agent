@@ -12,7 +12,7 @@ import {
   stampAgentMessageCreatedAt,
   setAgentMessageMetadata,
 } from '../../../messages';
-import { hasPendingWork, type RunSupervisorState } from '../../runSupervisor/state';
+import { hasPendingWork } from '../../runSupervisor/state';
 import { escapeXmlAttribute, indentXmlBlock, xmlTextBlock } from '../../../../prompts/xml';
 import { isToolCallContentBlock } from '../../../../utils/messages';
 import { invokeOrchestratorModel } from '../../modelInvocation';
@@ -60,7 +60,7 @@ class EntryRoutingToolNode extends ToolNode<OrchestratorStateType> {
 function entryHandoff(
   runtime: ToolRuntime<OrchestratorStateType>,
   goal: string | undefined,
-  update: Partial<Pick<OrchestratorStateType, 'runSupervisorState'>> = {},
+  update: Partial<Pick<OrchestratorStateType, 'workQueueRunId'>> = {},
 ) {
   const last = runtime.state.messages.at(-1);
   if (!AIMessage.isInstance(last) || last.tool_calls?.length !== 1 || last.tool_calls[0].id !== runtime.toolCallId) {
@@ -85,15 +85,11 @@ function entryHandoff(
 
 export function createContinueTool() {
   return tool(async ({ goal }: { goal?: string }, runtime: ToolRuntime<OrchestratorStateType>) => {
-    const saved = runtime.state.runSupervisorState;
-    if (!hasPendingWork(saved)) {
+    if (!hasPendingWork(runtime.state.workQueue)) {
       throw new Error('No unfinished plan is available to continue.');
     }
-    // Choosing to continue adopts the saved plan into this run, so Supervisor
-    // enters at a boundary over facts it now owns rather than re-entering.
-    return entryHandoff(runtime, goal, {
-      runSupervisorState: { ...saved, runId: runtime.state.runId },
-    });
+    // Continue adopts the existing queue without changing any items.
+    return entryHandoff(runtime, goal, { workQueueRunId: runtime.state.runId });
   }, {
     name: 'continue',
     description: 'Continue the unfinished tasks in the current plan. Use it only when the user is resuming unfinished work in the saved plan.',
@@ -140,11 +136,10 @@ export function createEntryRoutingTools() {
 }
 
 // Entry routes by the work visible to the user. Only Supervisor needs item IDs.
-export function entryPlanMessage(state: RunSupervisorState, runId?: string) {
-  const origin = !state.runId && state.plan.length === 0 ? 'none'
-    : state.runId && state.runId === runId ? 'current_run'
-    : 'previous_run';
-  const items = state.plan.filter(item => item.status !== 'superseded');
+export function entryPlanMessage({ workQueue, workQueueRunId, runId }:
+  Pick<OrchestratorStateType, 'workQueue' | 'workQueueRunId' | 'runId'>) {
+  const origin = !workQueue ? 'none' : workQueueRunId === runId ? 'current_run' : 'previous_run';
+  const items = workQueue?.items.filter(item => item.status !== 'superseded') ?? [];
   const body = items.length > 0
     ? [
         '  <plan>',
@@ -241,7 +236,7 @@ export function createEntryAnswerSubgraph(
     }
     const systemMessage = new SystemMessage(prompt.join('\n\n'));
     const messages = [
-      entryPlanMessage(state.runSupervisorState, state.runId),
+      entryPlanMessage(state),
       ...(runtimeContext.hint ? [new HumanMessage(buildInvocationHintContext(runtimeContext.hint, 'entry'))] : []),
       ...history.messages,
     ];
@@ -272,7 +267,7 @@ export function createEntryAnswerSubgraph(
     if (!committed.tool_calls?.length) {
       // Capture acceptance while this run's plan is available; later projections
       // read the reply itself rather than reinterpreting a future plan snapshot.
-      committed = withReplyDeliverables(committed, state.messages, state.runSupervisorState, state.runId);
+      committed = withReplyDeliverables(committed, state.messages, state);
     }
     const metadata = committed.tool_calls?.length ? entryRoutingMetadata(state.runId) : { runId: state.runId };
     return { messages: [setAgentMessageMetadata(stampAgentMessageCreatedAt(committed), metadata)] };

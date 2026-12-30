@@ -12,7 +12,7 @@ import { z as stateZod } from 'zod/v4';
 import { setAgentMessageMetadata } from '../messages';
 import { createCapabilityExecutionMessage } from './executionMessages';
 import { readReplyDeliverables, selectReplyDeliverables } from './replyDeliverables';
-import type { RunSupervisorState } from './runSupervisor/state';
+import type { WorkQueueSnapshot } from '../workQueue/queue';
 import { createEntryAnswerSubgraph } from './runtime/nodes/entryAnswer';
 import { createRunSupervisorNode } from './runtime/nodes/runSupervisor';
 import { createOrchestratorGraph } from './runtime/graph';
@@ -43,7 +43,7 @@ function execution(id: string, workItemId: string, uri: string, options: {
 }
 
 test('reply includes current pending and completed deliveries once and ignores superseded or unrelated work', () => {
-  const plan: RunSupervisorState = { runId: 'run', idPrefix: 'report', plan: [
+  const workQueue: WorkQueueSnapshot = { idPrefix: 'report', items: [
     { id: 'report-1', capability: 'general', objective: 'Write report', status: 'completed' },
     { id: 'report-2', capability: 'general', objective: 'Write report', status: 'pending' },
     { id: 'report-3', capability: 'general', objective: 'Write report', status: 'superseded' },
@@ -61,9 +61,11 @@ test('reply includes current pending and completed deliveries once and ignores s
     ...execution('no-delivery', 'report-5', 'artifact://failed/report', { status: 'missing_deliverable' }),
   ];
   const expected = [{ uri: 'artifact://accepted/report' }, { uri: 'artifact://pending/report' }];
-  assert.deepEqual(selectReplyDeliverables(messages, plan, 'run'), expected);
-  assert.deepEqual(selectReplyDeliverables(messages, plan, 'new-run'), []);
-  const reply = new AIMessage({ content: 'Done', additional_kwargs: { deliverables: selectReplyDeliverables(messages, plan, 'run') } });
+  const state = { runId: 'run', workQueueRunId: 'run', workQueue };
+  assert.deepEqual(selectReplyDeliverables(messages, state), expected);
+  assert.deepEqual(selectReplyDeliverables(messages, { ...state, runId: 'new-run' }), []);
+  assert.deepEqual(selectReplyDeliverables(messages, { ...state, workQueueRunId: 'previous' }), []);
+  const reply = new AIMessage({ content: 'Done', additional_kwargs: { deliverables: selectReplyDeliverables(messages, state) } });
   assert.deepEqual(readReplyDeliverables(reply), expected);
   assert.deepEqual(readReplyDeliverables(undefined), []);
   assert.deepEqual(readReplyDeliverables(new AIMessage('https://example.com/undeclared')), []);
@@ -73,11 +75,11 @@ test('reply includes current pending and completed deliveries once and ignores s
 test('changing an item in place cannot attach a file produced for its previous task or capability', () => {
   const item = { id: 'q-1', capability: 'general', objective: 'Write report', status: 'pending' as const };
   const messages = execution('old', item.id, 'artifact://old/report');
-  const plan = { runId: 'run', idPrefix: 'q', plan: [item] };
-  assert.deepEqual(selectReplyDeliverables(messages, plan, 'run'), [{ uri: 'artifact://old/report' }]);
+  const state = { runId: 'run', workQueueRunId: 'run', workQueue: { idPrefix: 'q', items: [item] } };
+  assert.deepEqual(selectReplyDeliverables(messages, state), [{ uri: 'artifact://old/report' }]);
   for (const change of [{ objective: 'Other report' }, { capability: 'other' }]) {
-    const revised = { ...plan, plan: [{ ...item, ...change }] };
-    assert.deepEqual(selectReplyDeliverables(messages, revised, 'run'), []);
+    const workQueue = { ...state.workQueue, items: [{ ...item, ...change }] };
+    assert.deepEqual(selectReplyDeliverables(messages, { ...state, workQueue }), []);
   }
 });
 
@@ -86,12 +88,12 @@ test('Entry commits selected references on the final reply and ignores model-aut
     additional_kwargs: { deliverables: [{ uri: 'https://example.com/model-invention' }], provider: 'retained' },
   }) }) } as unknown as BaseChatModel;
   const graph = createEntryAnswerSubgraph({ models: { act: model } });
-  const plan: RunSupervisorState = { runId: 'run', idPrefix: 'report', plan: [
+  const workQueue: WorkQueueSnapshot = { idPrefix: 'report', items: [
     { id: 'report-1', capability: 'general', objective: 'Write report', status: 'completed' },
   ] };
   for (const runId of ['run', 'next-run']) {
     const result = await graph.invoke({ runId, messages: [new HumanMessage('Report'), ...execution('accepted', 'report-1', 'artifact://thread/report')],
-      runSupervisorState: plan });
+      workQueue, workQueueRunId: 'run' });
     const reply = result.messages.at(-1)!;
     assert.equal(reply.additional_kwargs.provider, 'retained');
     assert.deepEqual(readReplyDeliverables(reply), runId === 'run' ? [{ uri: 'artifact://thread/report' }] : []);
@@ -131,8 +133,8 @@ test('delegated execution delivers accepted references through the Supervisor fi
     runSupervisorRunner: withScriptedDelegation({ invoke: async input => input.mode === 'entry'
       ? { name: 'update_plan', args: { add: [{ capability: 'general', objective: 'Prepare report' }] }, delegate: 0 }
       : ++attempts === 1
-        ? { name: 'delegate_capability', args: { item: input.state.plan[0].id, briefing: 'Revise the first report.' } }
-        : { name: 'update_plan', args: { complete: [input.state.plan[0].id] }, reply: 'Report complete.' },
+        ? { name: 'delegate_capability', args: { item: input.workQueue.items[0].id, briefing: 'Revise the first report.' } }
+        : { name: 'update_plan', args: { complete: [input.workQueue.items[0].id] }, reply: 'Report complete.' },
     }),
   });
   const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Prepare report')]), { configurable: { thread_id: threadId, registry } });
@@ -145,7 +147,7 @@ test('delegated execution delivers accepted references through the Supervisor fi
   const limitNode = createRunSupervisorNode({ models: { act: entryModel }, runSupervisorRunner: {
     invoke: async input => {
       assert.equal(input.delegationBudgetReached, true);
-      return { messages: [new AIMessage('Final report.')], runSupervisorState: input.state,
+      return { messages: [new AIMessage('Final report.')], workQueue: input.workQueue,
         capabilityDisclosure: input.capabilityDisclosure };
     },
   } });

@@ -14,13 +14,13 @@ for (const mode of ['entry', 'boundary'] as const) {
   test(`Supervisor ${mode} projects a prior rejected delegation without replaying plan goals`, () => {
     const old = buildRunStateReset();
     const task = { id: 'queue-1', capability: 'general', objective: randomUUID(), status: 'pending' as const };
-    const plan = { runId: old.runId, idPrefix: 'queue', plan: [task] };
+    const workQueue = { idPrefix: 'queue', items: [task] };
     const call = setAgentMessageMetadata(new AIMessage({ id: randomUUID(), content: '',
       tool_calls: [{ id: randomUUID(), name: 'delegate_capability', args: { item: task.id } }],
     }), { runId: old.runId, source: 'supervisor' });
     const error = new CapabilityUnavailableError(task.id);
     const recovery = recoverCapabilityError({
-      ...old, messages: [call], runSupervisorState: plan, sessionToolAuthorizations: { generation: '', records: [] },
+      ...old, messages: [call], workQueue, workQueueRunId: old.runId, sessionToolAuthorizations: { generation: '', records: [] },
     }, { node: 'capability', error });
     assert.ok(recovery?.update && 'messages' in recovery.update);
     const [receipt] = recovery.update.messages;
@@ -37,7 +37,7 @@ for (const mode of ['entry', 'boundary'] as const) {
     const runId = randomUUID();
     const view = selectSupervisorMessages({
       mode, runId, inputId: randomUUID(), messages: history,
-      state: { ...plan, runId }, catalog: { registryDigest: 'test', capabilityNames: [], entries: [] },
+      workQueue, catalog: { registryDigest: 'test', capabilityNames: [], entries: [] },
       capabilityDisclosure: { registryDigest: 'test', disclosedCapabilityNames: [] },
     });
     const worker = selectCapabilityMessages({ history,

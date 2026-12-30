@@ -122,7 +122,7 @@ function buildScriptedSupervisorRunner() {
           delegate: 0,
         };
       }
-      const [investigation, implementation] = input.state.plan;
+      const [investigation, implementation] = input.workQueue.items;
       if (supervisorDecisionCount > 2) {
         return {
           name: 'update_plan',

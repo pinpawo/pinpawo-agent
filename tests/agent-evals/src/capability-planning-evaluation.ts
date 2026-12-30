@@ -42,7 +42,7 @@ export function projectCapabilityPlanningOutput(
     ...(reply && { reply }),
     nextTask: work?.item.objective ?? null,
     capabilityName: work?.item.capability ?? null,
-    remainingPlan: result.runSupervisorState.plan
+    remainingPlan: result.workQueue.items
       .filter(item => item.status === 'pending' && item.id !== work?.item.id)
       .map(({ capability, objective }) => ({ capability, objective })),
   };

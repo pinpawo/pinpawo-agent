@@ -1,14 +1,14 @@
 import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
 import { createCapabilityExecutionMessage } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import { runSupervisorStateSchema, type SupervisorPlanItem } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import { workQueueSnapshotSchema, type WorkItem } from '../../../packages/pet-agent/src/agent/workQueue/queue';
 import { createEntryGoal, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
 
 /** Seed factual plans and native call/result pairs, never obsolete scheduling fields. */
 export function buildRouteEvalInput(inputs: Record<string, unknown>) {
   const userMessage = String(inputs.user_message ?? '');
   const input = buildOrchestratorRunInput([new HumanMessage(userMessage)]);
-  const plan: SupervisorPlanItem[] = [];
+  const plan: WorkItem[] = [];
   const lane = typeof inputs.resume_progress_lane === 'string' ? inputs.resume_progress_lane.trim() : '';
   if (lane && (!lane.startsWith('capability:') || !lane.slice('capability:'.length))) {
     throw new Error('resume_progress_lane must identify a Capability.');
@@ -19,7 +19,7 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
   const evidence: BaseMessage[] = [];
 
   let evidenceCount = 0;
-  function addEvidence(item: SupervisorPlanItem, text: string) {
+  function addEvidence(item: WorkItem, text: string) {
     const id = `fixture-execution:${++evidenceCount}`;
     const scope = { runId: evidenceRunId, delegationId: id,
       lane: `capability:${item.capability}` as const };
@@ -42,7 +42,7 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
   const completedTasks = Array.isArray(inputs.completed_tasks) ? inputs.completed_tasks : [];
   completed.forEach((text, index) => {
     if (typeof text !== 'string' || !text.trim()) return;
-    const item: SupervisorPlanItem = { id: `fixture-${plan.length + 1}`, capability: 'general',
+    const item: WorkItem = { id: `fixture-${plan.length + 1}`, capability: 'general',
       objective: typeof completedTasks[index] === 'string' && completedTasks[index].trim()
         ? completedTasks[index] : userMessage, status: 'completed' };
     plan.push(item);
@@ -52,14 +52,14 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
   const progress = (Array.isArray(inputs.progress_results) ? inputs.progress_results : [])
     .filter((text): text is string => typeof text === 'string' && !!text.trim());
   if (previousRun) {
-    const item: SupervisorPlanItem = { id: `fixture-${plan.length + 1}`, capability: lane.slice('capability:'.length),
+    const item: WorkItem = { id: `fixture-${plan.length + 1}`, capability: lane.slice('capability:'.length),
       objective: String(inputs.resume_progress_task ?? goal), status: 'pending' };
     plan.push(item);
     const text = inputs.resume_progress_result;
     if (typeof text === 'string' && text.trim()) addEvidence(item, text);
   }
   if (progress.length) {
-    const item: SupervisorPlanItem = { id: `fixture-${plan.length + 1}`, capability: 'general',
+    const item: WorkItem = { id: `fixture-${plan.length + 1}`, capability: 'general',
       objective: userMessage, status: 'pending' };
     plan.push(item);
     for (const text of progress) addEvidence(item, text);
@@ -70,7 +70,6 @@ export function buildRouteEvalInput(inputs: Record<string, unknown>) {
       setAgentMessageMetadata(new HumanMessage(goal), { runId: evidenceRunId }), ...evidence);
     else input.messages.push(...evidence);
   }
-  return { ...input, runSupervisorState: runSupervisorStateSchema.parse({
-    runId: plan.length ? evidenceRunId : null, idPrefix: 'fixture', plan,
-  }) };
+  return { ...input, workQueueRunId: plan.length ? evidenceRunId : null,
+    workQueue: plan.length ? workQueueSnapshotSchema.parse({ idPrefix: 'fixture', items: plan }) : null };
 }

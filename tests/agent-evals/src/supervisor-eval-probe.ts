@@ -19,11 +19,13 @@ export function createSupervisorEvalProbe({ model, registry }: { model: BaseChat
     const config = { ...options, configurable: { ...options?.configurable, registry, thread_id: input.runId } };
     await graph.updateState(config, {
       ...buildOrchestratorRunInput([]), messages: [...input.messages], runId: input.runId,
-      runSupervisorState: input.state, runCapabilityDisclosure: input.capabilityDisclosure,
+      workQueue: input.workQueue, workQueueRunId: input.mode === 'boundary' ? input.runId : null,
+      runCapabilityDisclosure: input.capabilityDisclosure,
     }, 'delegationBoundary');
     const root = await graph.invoke(null, { ...config, interruptBefore: ['capability'] });
     // Expose the final checklist and the selected item, if any.
-    return { runSupervisorState: root.runSupervisorState, runPendingDelegation: root.runPendingDelegation,
+    if (!root.workQueue) throw new Error('Supervisor did not return a work queue.');
+    return { workQueue: root.workQueue, runPendingDelegation: root.runPendingDelegation,
       messages: root.messages.slice(input.messages.length) };
   } };
 }

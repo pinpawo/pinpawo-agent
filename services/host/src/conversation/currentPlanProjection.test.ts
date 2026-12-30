@@ -16,19 +16,19 @@ function execution(workItemId: string, capability: string, task = 'Inspect', lan
 }
 
 test('projects business progress and derives active execution from Root messages', () => {
-  const plan = projectCurrentPlan({ runSupervisorState: { plan: [
+  const plan = projectCurrentPlan({ workQueue: { items: [
     { id: '1', capability: 'general', objective: 'Understand', status: 'completed' },
     { id: '2', capability: 'explore', objective: 'Inspect', status: 'pending' },
     { id: '3', capability: 'browser', objective: 'Verify', status: 'pending' },
   ] }, messages: [...execution('2', 'explore')] });
   assert.deepEqual(plan?.items.map((task) => [task.id, task.status]), [['1', 'completed'], ['2', 'active'], ['3', 'pending']]);
-  assert.equal(projectCurrentPlan({ runSupervisorState: { plan: [
+  assert.equal(projectCurrentPlan({ workQueue: { items: [
     { id: '1', capability: 'general', objective: 'Review delivery', status: 'pending' },
   ] }, messages: [...execution('1', 'general', 'Review delivery')] })?.items[0].status, 'active');
 });
 
 test('completed A and pending B survive the gap and remain displayable from the saved snapshot', () => {
-  const state = { runSupervisorState: { plan: [
+  const state = { workQueueRunId: 'previous-run', workQueue: { items: [
     { id: '1', capability: 'general', objective: 'Prepare', status: 'completed' },
     { id: '2', capability: 'general', objective: 'Publish', status: 'pending' },
   ] } };
@@ -37,20 +37,20 @@ test('completed A and pending B survive the gap and remain displayable from the 
 });
 
 test('a pending plan renders without an active execution and empty states clear the panel', () => {
-  assert.equal(projectCurrentPlan({ runSupervisorState: { plan: [
+  assert.equal(projectCurrentPlan({ workQueue: { items: [
     { id: '1', capability: 'general', objective: 'Draft', status: 'pending' },
   ] } })?.items.length, 1);
-  for (const state of [{}, null, { runSupervisorState: { plan: [] } }]) assert.equal(projectCurrentPlan(state), null);
+  for (const state of [{}, null, { workQueue: null }, { workQueue: { items: [] } }]) assert.equal(projectCurrentPlan(state), null);
 });
 
 test('keeps identifiers exact and normalizes display text', () => {
-  assert.deepEqual(projectCurrentPlan({ runSupervisorState: { plan: [
+  assert.deepEqual(projectCurrentPlan({ workQueue: { items: [
     { id: ' id ', capability: ' explore ', objective: ' Inspect ', status: 'pending' },
   ] }, messages: [...execution(' id ', 'explore')] })?.items, [{ id: ' id ', capability: 'explore', task: 'Inspect', status: 'active' }]);
 });
 
 test('excludes superseded and malformed tasks and ignores private execution messages', () => {
-  const plan = projectCurrentPlan({ runSupervisorState: { plan: [
+  const plan = projectCurrentPlan({ workQueue: { items: [
     { id: 'old', capability: 'general', objective: 'Old task', status: 'superseded' },
     { id: 'new', capability: 'writer', objective: 'New task', status: 'pending' },
     { id: 'invalid', task: 'Missing capability', status: 'pending' },
@@ -69,7 +69,7 @@ test('native pending handoff marks only its matching plan item active, including
   const identity = { runId: 'run', toolCallId: 'call:a' };
   const item = { id: 'a', capability: 'general', objective: 'Inspect' };
   const runPendingDelegation = { ...identity, item, briefing: 'Plan' };
-  const state = { runId: 'run', runPendingDelegation, runSupervisorState: { plan: [
+  const state = { runId: 'run', runPendingDelegation, workQueue: { items: [
     { id: 'a', capability: 'general', objective: 'Inspect', status: 'pending' },
     { id: 'b', capability: 'general', objective: 'Report', status: 'pending' },
   ] }, messages: [execution('a', 'general')[0]] };
@@ -80,7 +80,7 @@ test('native pending handoff marks only its matching plan item active, including
     { ...state, runPendingDelegation: { ...runPendingDelegation, toolCallId: 'other' } },
     { ...state, runPendingDelegation: { ...runPendingDelegation, item: { ...item, id: 'other-item' } } },
   ]) assert.deepEqual(projectCurrentPlan(mismatched)?.items.map(item => item.status), ['pending', 'pending']);
-  const edited = { ...state, runSupervisorState: { plan: [
+  const edited = { ...state, workQueue: { items: [
     { ...item, status: 'pending', objective: 'Replacement work' },
   ] } };
   // Editing an objective preserves its ID. A handoff or result for the old task

@@ -4,7 +4,7 @@ import { getAgentMessageMetadata, setAgentMessageMetadata } from '../../messages
 import { DELEGATE_CAPABILITY_TOOL_NAME, readCapabilityExecutionPairs } from '../executionMessages';
 import { identity } from '../runSupervisor/controlContext';
 import { delegateCapabilitySchema } from '../runSupervisor/protocol';
-import { createSupervisorQueue } from '../runSupervisor/state';
+import { createWorkQueue } from '../../workQueue/queue';
 import { selectDelegation } from '../runSupervisor/tools/delegateCapabilityTool';
 import type { OrchestratorStateType } from '../state';
 import { ORCHESTRATOR_MAX_ITERATIONS } from './constants';
@@ -15,12 +15,12 @@ import { ORCHESTRATOR_MAX_ITERATIONS } from './constants';
 export function dispatchParallel(state: OrchestratorStateType) {
   const batch = state.messages.at(-1);
   if (!AIMessage.isInstance(batch) || !batch.id || getAgentMessageMetadata(batch).source !== 'supervisor'
-    || getAgentMessageMetadata(batch).runId !== state.runId || state.runSupervisorState.runId !== state.runId
+    || getAgentMessageMetadata(batch).runId !== state.runId || !state.workQueue || state.workQueueRunId !== state.runId
     || !batch.tool_calls || batch.tool_calls.length < 2
     || state.runIterationCount + batch.tool_calls.length > ORCHESTRATOR_MAX_ITERATIONS) {
     throw new Error('Invalid parallel Supervisor handoff.');
   }
-  const queue = createSupervisorQueue(state.runSupervisorState, state.runId);
+  const queue = createWorkQueue(state.workQueue);
   const history = state.messages.slice(0, -1);
   const seen = new Set<string>();
   const ids = new Set<string>();

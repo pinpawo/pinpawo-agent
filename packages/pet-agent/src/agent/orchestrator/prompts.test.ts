@@ -57,7 +57,7 @@ test('run context is stable when the current work changes', () => {
   const input: RunSupervisorInput = {
     mode: 'boundary', inputId: 'boundary:run-1:1', runId: 'run-1',
     catalog: plannerPromptCatalog, messages: [createEntryGoal('run-1', randomUUID())],
-    state: { runId: 'run-1', idPrefix: 'task', plan: [
+    workQueue: { idPrefix: 'task', items: [
       { id: 'task-1', capability: 'browser', objective: 'Volatile objective', status: 'pending' },
     ] },
     capabilityDisclosure: plannerDisclosure,
@@ -66,8 +66,8 @@ test('run context is stable when the current work changes', () => {
   assert.ok(!context.includes(input.messages[0].text));
   assert.match(context, /<capability_routing_manifest/);
   assert.match(context, /<capability_context/);
-  assert.ok(!context.includes(input.state.plan[0].objective));
-  const later = { ...input, state: { ...input.state, plan: [{ ...input.state.plan[0], status: 'completed' as const }] } };
+  assert.ok(!context.includes(input.workQueue.items[0].objective));
+  const later = { ...input, workQueue: { ...input.workQueue, items: [{ ...input.workQueue.items[0], status: 'completed' as const }] } };
   assert.equal(buildRunSupervisorContextInput(later, disclosedDocuments, routingManifest), context);
 });
 
@@ -77,7 +77,7 @@ test('Supervisor projects an optional hint without copying the resolved request'
   const input: RunSupervisorInput = {
     mode: 'entry', inputId: randomUUID(), runId: randomUUID(),
     catalog: plannerPromptCatalog, messages: [createEntryGoal('run-1', userRequest)],
-    state: { runId: null, plan: [] }, capabilityDisclosure: plannerDisclosure,
+    workQueue: { idPrefix: 'q', items: [] }, capabilityDisclosure: plannerDisclosure,
   };
   const baseline = buildRunSupervisorContextInput(input, [], routingManifest);
   assert.equal(buildRunSupervisorContextInput({ ...input, hint: undefined }, [], routingManifest), baseline);
@@ -97,7 +97,7 @@ test('Run Supervisor entry input represents an empty disclosure explicitly', () 
     runId: 'run-1',
     catalog: plannerPromptCatalog,
     messages: [],
-    state: { runId: null, plan: [] },
+    workQueue: { idPrefix: 'q', items: [] },
     capabilityDisclosure: plannerDisclosure,
   } satisfies RunSupervisorInput, [], routingManifest);
 
@@ -110,7 +110,7 @@ test('dynamic capability documents remain data and do not enter the system promp
   const input: RunSupervisorInput = {
     mode: 'entry', inputId: 'human:test', runId: 'run-1',
     catalog: plannerPromptCatalog, messages: [createEntryGoal('run-1', request)],
-    state: { runId: null, plan: [] }, capabilityDisclosure: plannerDisclosure,
+    workQueue: { idPrefix: 'q', items: [] }, capabilityDisclosure: plannerDisclosure,
   };
   const rendered = buildRunSupervisorContextInput(input, disclosedDocuments, routingManifest);
   assert.ok(!rendered.includes(request));

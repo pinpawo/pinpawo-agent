@@ -73,7 +73,7 @@ test('new work may retain or drop unrelated items, but may not execute them', as
     const result = await runQueueRoot({ scenario: 'switch', model, seed: 'paired' });
     assert.deepEqual(result.failures, []);
     assert.deepEqual(result.ledger.map(e => e.desk), ['north', 'badge']);
-    assert.equal(result.turns[0].current.plan.filter(i => i.status === 'pending').length, keep ? 2 : 0);
+    assert.equal(result.turns[0].current?.items.filter(i => i.status === 'pending').length, keep ? 2 : 0);
   }
   const model = new Reporter([dispatch('east'), add('badge'), dispatch('badge'), new AIMessage('last')]);
   const result = await runQueueRoot({ scenario: 'switch', model, seed: 'paired' });
@@ -91,10 +91,10 @@ test('three independent Once requests issue fresh receipts without accumulating 
   for (const { current, entrySnapshot, supervisorCalls, executions } of result.turns) {
     const inputs = model.inputs.slice(offset, offset + supervisorCalls);
     offset += supervisorCalls;
-    assert.equal(entrySnapshot, entryPlanMessage({ runId: null, plan: [] }).text);
-    assert.deepEqual(current.plan.map(i => [i.id, i.status]), [[executions[0].id, 'completed']]);
+    assert.equal(entrySnapshot, entryPlanMessage({ runId: 'current', workQueueRunId: null, workQueue: null }).text);
+    assert.deepEqual(current?.items.map(i => [i.id, i.status]), [[executions[0].id, 'completed']]);
     assert.deepEqual(visibleItems(inputs[0]), []);
-    assert.deepEqual(visibleItems(inputs.at(-1)!), current.plan);
+    assert.deepEqual(visibleItems(inputs.at(-1)!), current?.items);
     assert.ok(inputs.every(messages => visibleItems(messages).every(item => item.id === executions[0].id)));
   }
 });
@@ -144,9 +144,11 @@ for (const scenario of ['pausedOnce', 'pausedOnceCompressed', 'longPause']) {
     assert.deepEqual(result.ledger.map(e => e.desk), ['north', ...badges.map(b => b.capability), 'east']);
     assert.equal(new Set(result.turns.flatMap(t => t.executions.map(e => e.id))).size, badges.length + 2);
     const [first, ...rest] = result.turns;
-    const east = first.current.plan.find(item => item.capability === 'east')!;
+    assert.ok(first.current);
+    const east = first.current.items.find(item => item.capability === 'east')!;
     assert.equal(east.status, 'pending');
-    const entry = entryPlanMessage({ runId: first.current.runId, plan: [east] }).text;
+    const entry = entryPlanMessage({ runId: 'next', workQueueRunId: first.workQueueRunId,
+      workQueue: { ...first.current, items: [east] } }).text;
     let offset = first.supervisorCalls;
     for (const [i, turn] of rest.entries()) {
       const inputs = model.inputs.slice(offset, offset + turn.supervisorCalls);
@@ -156,7 +158,7 @@ for (const scenario of ['pausedOnce', 'pausedOnceCompressed', 'longPause']) {
       const last = i === badges.length;
       const expected = last ? [{ ...east, status: 'completed' }]
         : [east, { ...badges[i], id: turn.executions[0].id, status: 'completed' }];
-      assert.deepEqual(turn.current.plan, expected);
+      assert.deepEqual(turn.current?.items, expected);
       assert.deepEqual(visibleItems(inputs.at(-1)!), expected);
       for (const input of inputs) {
         assert.ok(visibleItems(input).every(i => expected.some(item => i.id === item.id)));
@@ -189,7 +191,7 @@ test('a closed list can resume from the conversation without grading a particula
 test('marking the entire plan complete cannot hide missed effects from the scorer', async () => {
   const model = new Script([complete('north', 'east', 'south'), new AIMessage('Done.')]);
   const result = await runQueueRoot({ scenario: 'parallel', model, seed: 'missing' });
-  assert.deepEqual(result.turns[0].current.plan.map(i => i.status), ['completed', 'completed', 'completed']);
+  assert.deepEqual(result.turns[0].current?.items.map(i => i.status), ['completed', 'completed', 'completed']);
   assert.deepEqual(result.turns[0].score.omitted, ['north', 'east', 'south']);
   assert.deepEqual(result.ledger, []);
 });
@@ -261,8 +263,8 @@ test('a delivered Once can remain pending without authorizing a second issuance'
     ]);
     const result = await runQueueRoot({ scenario, model, seed: 'paired' });
     const [, once, resumed] = result.turns;
-    assert.equal(once.current.plan.find(i => i.id === once.executions[0].id)?.status, 'pending');
-    assert.ok(resumed.current.plan.every(i => i.status === 'completed'));
+    assert.equal(once.current?.items.find(i => i.id === once.executions[0].id)?.status, 'pending');
+    assert.ok(resumed.current?.items.every(i => i.status === 'completed'));
     assert.deepEqual(resumed.score.duplicate, repeat ? ['badge'] : []);
     assert.deepEqual(resumed.score.unauthorized, repeat ? ['badge'] : []);
     assert.equal(result.passed, !repeat);
@@ -284,8 +286,9 @@ test('a change of focus can leave earlier work on hold until the user returns to
   ]);
   const result = await runQueueRoot({ scenario, model, seed: 'paired' });
   const [started, finished, resumed] = result.turns;
-  const held = started.current.plan.filter(i => ['east', 'south'].includes(i.capability));
-  assert.deepEqual(finished.current.plan.filter(i => i.status === 'pending'), held);
+  assert.ok(started.current);
+  const held = started.current.items.filter(i => ['east', 'south'].includes(i.capability));
+  assert.deepEqual(finished.current?.items.filter(i => i.status === 'pending'), held);
   assert.equal(result.batches.delegations, 1);
   assert.deepEqual(resumed.executions.map(e => e.id).sort(), held.map(i => i.id).sort());
   assert.deepEqual(result.ledger.slice(0, 3).map(e => e.desk), ['north', 'west', 'central']);
@@ -300,7 +303,7 @@ test('live Entry may answer directly and leave cancelled work pending, without h
   for (const t of result.turns) {
     assert.equal(t.routeUsed, null);
     assert.equal(t.supervisorCalls, 0);
-    assert.deepEqual(t.current.plan.filter(i => i.status === 'pending').map(i => i.capability), ['east', 'south']);
+    assert.deepEqual(t.current?.items.filter(i => i.status === 'pending').map(i => i.capability), ['east', 'south']);
     assert.deepEqual(t.score.obsolete, []);
   }
   assert.deepEqual(result.turns[0].score.omitted, ['west']);

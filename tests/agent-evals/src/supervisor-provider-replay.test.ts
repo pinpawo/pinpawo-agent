@@ -193,6 +193,6 @@ test('Host provider and Root share the confirmed delegation and its paired recei
   assert.equal(records.length, 1);
   assert.equal(records[0].message_id, executions[1].messageId);
   assert.deepEqual(records[0].delivery, executions[1].result.delivery);
-  assert.deepEqual(result.runSupervisorState.plan, initialPlan.items.map(item => ({ ...item, status: 'completed' })));
+  assert.deepEqual(result.workQueue?.items, initialPlan.items.map(item => ({ ...item, status: 'completed' })));
   assert.equal(result.messages.at(-1)?.text, receiptB);
 });

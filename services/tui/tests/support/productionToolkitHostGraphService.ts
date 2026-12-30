@@ -208,7 +208,7 @@ function buildFixture(setup: AgentChannelSetup): ProductionToolkitFixture {
       if (input.mode === 'boundary') {
         return {
           name: 'update_plan',
-          args: { complete: [input.state.plan[0].id] },
+          args: { complete: [input.workQueue.items[0].id] },
           reply: readsAttachment ? ATTACHMENT_TOOL_REPLY : GUARDED_HOST_REPLY,
         };
       }

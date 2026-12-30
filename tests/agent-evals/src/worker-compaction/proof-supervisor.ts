@@ -81,12 +81,12 @@ export async function followDelivery(model: BaseChatModel, records: Recorded[], 
     delete body.worker_progress;
     canonical[records.length - 2] = { ...target, content: JSON.stringify(body) };
   }
-  const { runId, messages, runSupervisorState, disclosedCapabilityNames } = snapshot(canonical);
+  const { runId, messages, workQueue, disclosedCapabilityNames } = snapshot(canonical);
   const progress = records.at(-1)?.id;
   assert.ok(progress?.startsWith('supervisor-progress:'));
   const replay = new Replay(model, records, projected ? target : undefined);
   const result = await createRunSupervisorProbe({ model: replay, inputBudgetTokens }).invoke({
-    mode: 'boundary', runId, messages, state: runSupervisorState, catalog,
+    mode: 'boundary', runId, messages, workQueue, catalog,
     inputId: progress!.slice('supervisor-progress:'.length),
     capabilityDisclosure: { registryDigest: catalog.registryDigest, disclosedCapabilityNames },
   }, { signal: AbortSignal.timeout(180_000) }).catch(error => {
@@ -100,5 +100,5 @@ export async function followDelivery(model: BaseChatModel, records: Recorded[], 
   const last = result.messages.at(-1);
   assert.ok(last && AIMessage.isInstance(last) && replay.tools);
   return { text: last.text, selected: last.tool_calls?.filter(c => c.name === 'delegate_capability') ?? [],
-    plan: result.runSupervisorState.plan, ...binding };
+    plan: result.workQueue.items, ...binding };
 }

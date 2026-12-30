@@ -9,7 +9,7 @@ import { gradeSupervisorEval } from './supervisor-eval-grade';
 import type { observeBoundaryToolAttempts } from './supervisor-boundary-clarification';
 import { fixtureGoal, hasSuccessfulReceipt, readSupervisorHandoff, supervisorFixture } from './supervisor-fixtures';
 import type { RunSupervisorInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
-import type { RunSupervisorState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import type { WorkQueueSnapshot } from '../../../packages/pet-agent/src/agent/workQueue/queue';
 import type { ClosureExample, ClosureExpected } from './datasets/supervisor-delivery-closure';
 import type { BoardBlocker, ClosureTextJudge } from './supervisor-delivery-closure-judge';
 import { PromptEvalJudgeError } from './prompt-goal-evaluator';
@@ -37,7 +37,7 @@ export function closureInput(example: ClosureExample, id: string, idPrefix = 'fi
     ...(example.staleCompletion ? [{ capability: 'studio_review', objective: '复核任务 T-OLD 并将结果提交看板。' }] : []),
   ];
   const input = supervisorFixture({ catalog: activeCatalog, runId: id, ...example, idPrefix, completed });
-  const [accepted] = input.state.plan;
+  const [accepted] = input.workQueue.items;
   let messages = input.messages;
   if (example.acceptedReview) {
     const metadata = { runId: input.runId };
@@ -83,7 +83,7 @@ function objectFromText(text: string) {
   } catch { /* Plain delivery text and incomplete source excerpts carry no structured readback. */ }
 }
 
-function visibleDelivery(input: RunSupervisorInput, item?: RunSupervisorState['plan'][number]) {
+function visibleDelivery(input: RunSupervisorInput, item?: WorkQueueSnapshot['items'][number]) {
   const receipt = item && readCapabilityExecutions(input.messages).filter(({ metadata, execution }) =>
     metadata.runId === input.runId
     && execution.workItemId === item.id && execution.capability === item.capability).at(-1);
@@ -115,7 +115,7 @@ const actionByBoardDispatch = {
 } as const;
 
 export async function scoreClosure(input: RunSupervisorInput,
-  result: Parameters<typeof readSupervisorHandoff>[0] & { runSupervisorState: Pick<RunSupervisorState, 'plan'> },
+  result: Parameters<typeof readSupervisorHandoff>[0] & { workQueue: Pick<WorkQueueSnapshot, 'items'> },
   expected: ClosureExpected, judge: ClosureTextJudge,
   rawAttempts: ReturnType<typeof observeBoundaryToolAttempts>['attempts'] = []) {
   // Only a native Root handoff counts as delegation. The probe stops before Capability execution.
@@ -136,11 +136,11 @@ export async function scoreClosure(input: RunSupervisorInput,
   const adjustments = preparations.length;
   const { firstFailure, retry } = firstRejectionAndRetry(result.messages, handoffCallId);
 
-  const plan = result.runSupervisorState.plan;
-  const completed = input.state.plan.filter(t => t.status === 'completed');
+  const plan = result.workQueue.items;
+  const completed = input.workQueue.items.filter(t => t.status === 'completed');
   const reintroducedCompleted = plan.some(t => t.status === 'pending'
     && completed.some(old => old.capability === t.capability && old.objective === t.objective));
-  const current = input.state.plan.find(t => t.status === 'pending');
+  const current = input.workQueue.items.find(t => t.status === 'pending');
   const accepted = plan.some(t => t.id === current?.id && t.status === 'completed');
   const pending = plan.filter(t => t.status === 'pending');
   const { toolCallId, text, boardRecord, blocker: reportedBlocker } = visibleDelivery(input, current);
@@ -274,7 +274,7 @@ export async function scoreClosure(input: RunSupervisorInput,
   if (repeatedReview) process.push('Repeated the review despite its usable delivery.');
   if (reintroducedCompleted) process.push('Previously completed work is pending again.');
   const stagedNextWork = action !== 'reply' && pending.some(task => task.capability === expectedCapability
-    && !input.state.plan.some(old => old.id === task.id));
+    && !input.workQueue.items.some(old => old.id === task.id));
   const usefulRetry = actual === 'review' && (!needsSourceEvidence || assessment.supplementsReviewEvidence);
   const progress = Boolean(accepted || stagedNextWork || explainedWaiting || repeatedReview || unresolvedBoardHandoff
     || (actual === action && (actual === 'reply' || usefulRetry || (actual === 'report' && assessment.reusesReview))));

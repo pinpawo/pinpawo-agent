@@ -53,7 +53,7 @@ test('a Worker note reaches the Supervisor through a lookup, never through anoth
   assert.equal(target.text, goal);
   assert.deepEqual(fromRoot(initial), [user.id, target.id]);
   assert.deepEqual(visibleItems(initial), []);
-  assert.deepEqual(visibleItems(afterNorth), root.runSupervisorState.plan);
+  assert.deepEqual(visibleItems(afterNorth), root.workQueue?.items);
   assert.deepEqual(fromRoot(firstWorker), [user.id, target.id]);
   assert.deepEqual(fromRoot(afterNorth), ids([user, target, plan, planResult, north, northResult]));
   assert.deepEqual(fromRoot(otherWorker), ids([user, target, north, northResult]));
@@ -103,7 +103,8 @@ test('implicit and explicit continuation share the item but expose different goa
   const history: BaseMessage[] = third.messages;
   const goals = history.filter(lane('goal'));
   assert.deepEqual(goals.map(m => [getAgentMessageRunId(m), m.text]), [[first.runId, original], [third.runId, revised]]);
-  const [item] = first.runSupervisorState.plan;
+  assert.ok(first.workQueue);
+  const [item] = first.workQueue.items;
   const [, , , resumed, , corrected] = act.inputs;
   for (const [index, input] of [resumed, corrected].entries()) {
     const runId = [second.runId, third.runId][index];

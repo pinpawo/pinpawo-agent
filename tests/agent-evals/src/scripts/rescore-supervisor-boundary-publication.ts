@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
-import { runSupervisorStateSchema } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
+import { reportedPlanSchema } from '../orchestratorStateReaders';
 import { scoreSupervisorClarification } from '../supervisor-boundary-clarification';
 import { createDestinationQuestionJudge } from '../supervisor-boundary-destination-judge';
 import { createPublicationJudge, type PublicationJudgment } from '../supervisor-boundary-publication-judge';
@@ -31,7 +31,7 @@ const capturedPhase = z.object({
     name: z.string().optional(),
     status: z.enum(['success', 'error']),
     error: z.string().optional(),
-    plan: runSupervisorStateSchema.optional(),
+    plan: reportedPlanSchema.optional(),
   }).transform(receipt => ({ ...receipt, name: receipt.name }))),
   continued: z.boolean(),
   executions: z.array(z.object({
@@ -43,7 +43,7 @@ const capturedPhase = z.object({
     status: z.enum(['returned', 'missing_deliverable']),
     delivery: z.string().optional(),
   }).transform(execution => ({ ...execution, delivery: execution.delivery }))),
-  plan: runSupervisorStateSchema,
+  plan: reportedPlanSchema,
   reply: z.string().optional(),
 });
 // A failing graph may leave only the callback attempts and Worker count.

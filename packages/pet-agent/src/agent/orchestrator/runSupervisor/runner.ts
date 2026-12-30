@@ -2,7 +2,7 @@ import type { BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import type { CapabilityCatalog } from './capabilityCatalog';
 import type { CapabilityDisclosureState } from './capabilityDisclosure';
-import type { RunSupervisorState } from './state';
+import type { WorkQueueSnapshot } from '../../workQueue/queue';
 import type { AgentInvocationHint } from '../../../types/invocationHint';
 
 export type RunSupervisorMode = 'entry' | 'boundary';
@@ -18,7 +18,7 @@ export type RunSupervisorInput = {
   readonly inputId: string;
   readonly runId: string;
   readonly hint?: AgentInvocationHint;
-  readonly state: RunSupervisorState;
+  readonly workQueue: WorkQueueSnapshot;
   /** Canonical records. The adapter selects the history for this invocation's phase. */
   readonly messages: readonly BaseMessage[];
   readonly catalog: CapabilityCatalog;
@@ -29,7 +29,7 @@ export type RunSupervisorResult = {
   /** New work records and the final reply. Delegation uses Command.PARENT. */
   readonly messages: readonly BaseMessage[];
   readonly capabilityDisclosure: CapabilityDisclosureState;
-  readonly runSupervisorState: RunSupervisorState;
+  readonly workQueue: WorkQueueSnapshot;
 };
 
 export interface RunSupervisorRunner {

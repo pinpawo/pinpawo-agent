@@ -103,7 +103,7 @@ for (const denied of [undefined, 'north', 'east'] as const) {
     for (const effect of ledger) assert.ok(out.messages.at(-1)?.text.includes(effect.code!));
     assert.equal(act.inputs.length, 4);
     if (denied) checkRefusal(receipts, denied);
-    assert.deepEqual(out.runSupervisorState.plan.filter(i => i.status === 'completed').map(i => i.capability), approved);
+    assert.deepEqual(out.workQueue?.items.filter(i => i.status === 'completed').map(i => i.capability), approved);
   });
 }
 
@@ -113,7 +113,8 @@ test('partial failure and bare continuation retain the first receipt and retry t
     dispatch('east'), complete('east'), new AIMessage('Done.'),
   ]);
   const first = await open().invoke(input(), config);
-  assert.deepEqual(Object.fromEntries(first.runSupervisorState.plan.map(item => [item.capability, item.status])),
+  assert.ok(first.workQueue);
+  assert.deepEqual(Object.fromEntries(first.workQueue.items.map(item => [item.capability, item.status])),
     { north: 'completed', east: 'pending' });
   assert.equal(ledger.find(e => e.desk === 'east')?.status, 'failed');
   const out = await open().invoke(buildOrchestratorRunInput([new HumanMessage('继续')]), config);
@@ -127,7 +128,7 @@ test('partial failure and bare continuation retain the first receipt and retry t
   assert.equal(retry.execution.workItemId, east.execution.workItemId);
   assert.notEqual(retry.execution.delegationId, east.execution.delegationId);
   assert.notEqual(retry.messageId, east.messageId);
-  assert.deepEqual(out.runSupervisorState.plan.map(item => [item.id, item.status]),
+  assert.deepEqual(out.workQueue?.items.map(item => [item.id, item.status]),
     [[east.execution.workItemId, 'completed']]);
 });
 

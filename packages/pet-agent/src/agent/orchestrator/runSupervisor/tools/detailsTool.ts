@@ -32,7 +32,7 @@ export function createSupervisorCapabilityDetailsTool(params: {
   capabilityNames: readonly string[];
 }) {
   return tool(async ({ names }, runtime: ToolRuntime<{ disclosedCapabilityNames: string[] }>) => {
-    const disclosedNames = runtime.state.disclosedCapabilityNames ?? [];
+    const disclosedNames = params.documents.includeDisclosed(runtime.state.disclosedCapabilityNames ?? [], runtime.signal);
     const requested = [...new Set(names)];
     const alreadyDisclosed = requested.filter((name) => disclosedNames.includes(name));
     const unknownNames = requested.filter((name) => !params.capabilityNames.includes(name));

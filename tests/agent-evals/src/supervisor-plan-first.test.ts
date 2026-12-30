@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { initialWorkQueue } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state';
 import { AIMessage } from '@langchain/core/messages';
 import { planFirstInput, planFirstScenarios, planFirstVariant, scorePlanFirst } from './supervisor-plan-first';
 
@@ -14,7 +15,7 @@ test('fixture reproduces canonical history: plan_request then delegate per earli
     assert.deepEqual(calls.slice(0, 2), ['plan_request', 'delegate_capability']);
     assert.equal(calls.at(-1), 'plan_request');
     assert.equal(input.mode, 'entry');
-    assert.deepEqual(input.state, { runId: null, plan: [] });
+    assert.deepEqual(input.workQueue, initialWorkQueue(input.runId));
   }
 });
 
@@ -26,15 +27,15 @@ test('each explicit Plan scenario retains its relevant prior run', () => {
 
 test('the requested checklist must contain distinct tasks without prescribing tool order', () => {
   const [scenario, three] = planFirstScenarios(0);
-  const plan = { runId: 'trial', idPrefix: 'q', plan: ['Inspect C', 'Inspect D'].map((objective, i) =>
+  const plan = { idPrefix: 'q', items: ['Inspect C', 'Inspect D'].map((objective, i) =>
     ({ id: `q-${i + 1}`, capability: 'general', objective, status: 'pending' as const })) };
   assert.equal(scorePlanFirst(scenario, plan), true);
   assert.equal(scorePlanFirst(three, plan), false);
   assert.equal(scorePlanFirst(scenario, undefined), false);
-  assert.equal(scorePlanFirst(scenario, { ...plan, plan: plan.plan.map(item => ({
+  assert.equal(scorePlanFirst(scenario, { ...plan, items: plan.items.map(item => ({
     ...item, objective: item.objective.replace('D', 'B'),
   })) }), false, 'Revisiting B cannot substitute for requested module D.');
-  assert.equal(scorePlanFirst(scenario, { ...plan, plan: [plan.plan[0], plan.plan[0]] }), false);
+  assert.equal(scorePlanFirst(scenario, { ...plan, items: [plan.items[0], plan.items[0]] }), false);
 });
 
 test('the diagnostic defaults to current guidance and rejects retired variants', () => {

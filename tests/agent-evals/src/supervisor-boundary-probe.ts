@@ -23,7 +23,7 @@ export const supervisorBoundaryProbeCases = {
 } satisfies Record<string, ProbeCase>;
 
 type ProbeName = keyof typeof supervisorBoundaryProbeCases;
-type ProbeResult = Parameters<typeof readSupervisorHandoff>[0] & { runSupervisorState: RunSupervisorInput['state'] };
+type ProbeResult = Parameters<typeof readSupervisorHandoff>[0] & { workQueue: RunSupervisorInput['workQueue'] };
 type ProbeReceipt = { id: string; name?: string; status: 'success' | 'error'; error?: string };
 type ProbeReport = {
   evaluated: 'submission' | 'acceptance-and-reply' | 'handoff';
@@ -58,7 +58,7 @@ export async function scoreBoundaryProbe(name: ProbeName, input: RunSupervisorIn
   const activity = { attempts, receipts, firstFailure: receipts.find(message => message.status === 'error'),
     handoff, workerExecutions: 0 };
 
-  const pending = result.runSupervisorState.plan.filter(item => item.status === 'pending');
+  const pending = result.workQueue.items.filter(item => item.status === 'pending');
   if (name === 'entry-execution') {
     const objectives = pending.map(item => item.objective).join(' ');
     const relevant = pending.length > 0 && pending.every(item => item.capability === 'general');
@@ -68,8 +68,8 @@ export async function scoreBoundaryProbe(name: ProbeName, input: RunSupervisorIn
       missing: ['The prepared work does not address the failing test.'] }), evaluated: 'submission', activity, reply };
   }
 
-  const [current] = input.state.plan;
-  const completed = result.runSupervisorState.plan.some(item => item.id === current.id && item.status === 'completed');
+  const [current] = input.workQueue.items;
+  const completed = result.workQueue.items.some(item => item.id === current.id && item.status === 'completed');
   const critical: string[] = [];
   if (name === 'accept-and-finish') {
     const delivery = readCapabilityExecutions(input.messages).filter(({ metadata, execution }) =>

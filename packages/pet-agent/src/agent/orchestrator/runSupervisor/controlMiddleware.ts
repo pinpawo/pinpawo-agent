@@ -29,7 +29,7 @@ function batchError(calls: NonNullable<AIMessage['tool_calls']>, input: RunSuper
 
 type BatchDecision = 'tools' | 'parallel' | { rejection: string };
 
-export function checkBatch(response: AIMessage, input: RunSupervisorInput, snapshot: WorkQueueSnapshot): BatchDecision {
+function checkBatch(response: AIMessage, input: RunSupervisorInput, snapshot: WorkQueueSnapshot): BatchDecision {
   const calls = response.tool_calls ?? [];
   if (!calls.some(call => isSupervisorControlTool(call.name))) return 'tools';
   if (response.invalid_tool_calls?.length) return { rejection: 'Correct the malformed tool calls and retry.' };

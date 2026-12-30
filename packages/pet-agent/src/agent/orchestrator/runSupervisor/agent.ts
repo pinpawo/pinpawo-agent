@@ -1,4 +1,4 @@
-import { checkBatch, createSupervisorControlValidationMiddleware } from './controlMiddleware';
+import { createSupervisorControlValidationMiddleware } from './controlMiddleware';
 import { createSupervisorWorkTools } from './tools/delegateCapabilityTool';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { GraphRecursionError } from '@langchain/langgraph';
@@ -135,22 +135,13 @@ export function createRunSupervisorAgent(params: {
       // never persist temporary context or retag canonical main messages.
       const work = result.messages.slice(agentMessages.length);
       const capabilityDisclosure = mergeCapabilityDisclosure(input.capabilityDisclosure, result.disclosedCapabilityNames ?? []);
-      const runSupervisorState = supervisorSnapshot(input.runId, result.workQueue);
-      // The child can finish from a saved model write without replaying Command.PARENT.
-      // Only a validated parallel request from this invocation can still need dispatch.
-      const response = work.at(-1);
-      if (AIMessage.isInstance(response) && response.tool_calls?.length
-        && checkBatch(response, input, result.workQueue) === 'parallel') {
-        return { capabilityDisclosure, runSupervisorState, parallel: true,
-          messages: supervisorWorkMessages(input.runId, work, true) };
-      }
       const records = supervisorWorkMessages(input.runId, work);
       const last = records.at(-1);
       if (AIMessage.isInstance(last) && !last.tool_calls?.length && last.text.trim()) {
         // Publish the final message itself; private tool-loop work stays in its lane.
         delete getAgentMessageMetadata(last).lane;
         stampAgentMessageCreatedAt(last);
-        return { capabilityDisclosure, messages: records, runSupervisorState };
+        return { capabilityDisclosure, messages: records, runSupervisorState: supervisorSnapshot(input.runId, result.workQueue) };
       }
       throw new Error('Supervisor must reply or explicitly request execution.');
     },

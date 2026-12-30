@@ -1,7 +1,6 @@
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { countTokensApproximately, type ModelRequest } from 'langchain';
 import { SUPERVISOR_LANE, setAgentMessageMetadata } from '../../messages';
-import { identity } from './controlContext';
 import { QUERY_AGENT_MESSAGES } from './tools/queryAgentMessages';
 import { capabilityDetailsWorkRecord } from './tools/detailsTool';
 
@@ -45,13 +44,12 @@ export function supervisorWorkMessages(
   return messages.map((message, index) => {
     // Never clone a private result into the serializable work record.
     const copy = isQueryResult(message)
-      ? new ToolMessage({ name: message.name, tool_call_id: message.tool_call_id, status: message.status,
+      ? new ToolMessage({ id: message.id, name: message.name, tool_call_id: message.tool_call_id, status: message.status,
         content: 'This history query was local to the previous decision.' })
       : AIMessage.isInstance(message) ? new AIMessage({ ...message })
       : ToolMessage.isInstance(message) ? capabilityDetailsWorkRecord(new ToolMessage({ ...message })) : message;
     const dispatch = dispatching && index === messages.length - 1
       && AIMessage.isInstance(copy) && Boolean(copy.tool_calls?.length);
-    copy.id = identity('supervisor-message', runId, message.id ?? (ToolMessage.isInstance(message) ? message.tool_call_id : String(index)));
     return setAgentMessageMetadata(copy, { lane: dispatch ? undefined : SUPERVISOR_LANE,
       runId, ...(dispatch ? { source: 'supervisor' } : {}) });
   });

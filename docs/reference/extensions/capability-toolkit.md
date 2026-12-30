@@ -1,7 +1,7 @@
 # Capability / Toolkit V2 契约
 
 > 状态：Current
-> 更新：2026-07-27
+> 更新：2026-12-31
 >
 > 读者：Capability 与 Toolkit 作者、host 集成者。如果这是你第一次使用
 > PinPawo Agent，请先阅读[Core Concepts](../../concepts/core-concepts.md)和
@@ -46,9 +46,7 @@ type AgentCapability = {
   readonly description: string;
   readonly uses: readonly string[];
   readonly instructions: InstructionDocument;
-  readonly lifecycle?: {
-    finalize?: CapabilityFinalizeHook;
-  };
+  readonly document?: CapabilityDocumentSource;
 };
 
 type InstructionDocument = {
@@ -64,8 +62,7 @@ type InstructionDocument = {
 - `uses`：required Toolkit 列表，也是该 Capability 的完整工具权限边界。
 - `instructions`：一个非空 Markdown 文档；digest 由
   `defineInstructionDocument()` 生成并校验。
-- `lifecycle.finalize`：可选的确定性收尾 hook，用于整理已有执行结果、
-  调整本次 `output`；context 的 `messages` 是只读输入。
+- `document` 记录可选的原始 `CAPABILITY.md` 文件路径、全文和摘要值。
 
 `uses` 可以是空数组，此时 Capability 是 instructions-only，但仍然通过同一
 subagent 执行路径运行。V2 没有 optional Toolkit 依赖：声明在 `uses` 中就表示
@@ -84,16 +81,15 @@ const inspect = defineCapability({
 });
 ```
 
-代码形式适合内建 Capability、需要注入确定性 `finalize` 的 Capability，以及
-由 host 在启动时组装的定义。Capability 本身不能声明 tools；需要编码实现的动作
-必须进入 Toolkit。
+代码形式适合内建 Capability 和 Host 在启动时组装的定义。需要编码实现的动作由
+Toolkit 提供。Worker 返回后，执行器直接使用本次 `output` 作为交付正文。缺少有效文本
+时返回 `missing_deliverable`。
 
 ### 2.3 目录定义
 
 ```text
 inspect/
-├── CAPABILITY.md
-└── index.js        # 可选；只能导出 lifecycle.finalize
+└── CAPABILITY.md
 ```
 
 ```md
@@ -113,8 +109,7 @@ version: 1
 ```
 
 `CAPABILITY.md` 同时承载路由 metadata、Toolkit 权限声明和 Markdown
-instructions。纯 Markdown 与带 `finalize` 的目录 Capability 使用同一个
-`AgentCapability` 契约；它们不是两类 runtime。
+instructions。目录定义和代码定义使用同一个 `AgentCapability` 契约。
 
 `description` 应使用 YAML 双引号字符串；内容包含 `:`、`#`、引号或前后空白时，
 需要按 YAML 字符串规则正确引用和转义。解析器继续接受早期 v1 loader 生成或
@@ -161,7 +156,7 @@ type ToolDefinition = {
   字段重名或占用框架字段时装配报错，详见 [Toolkit 执行状态](../../design/toolkits/execution-state.md)。
 - `getResult`：可选的同步结果提取函数，负责将 Toolkit 自身 state 转为公共结果。
   pet-agent 按 `uses` 顺序校验、汇总引用并按 URI 保留首次；缺省函数贡献为空，
-  显式返回空数组表示本次没有交付物。结果提取先于 Capability 的文字 `finalize`。
+  显式返回空数组表示本次没有交付物。执行器在 Worker 返回后从 Toolkit 状态提取结果。
 - `availability`：host 组装本次 registry generation 前执行的可用性检查。
 - `reviewGuidance`：Toolkit 提供给全局 review 判断的允许/询问边界。
 - `requires`：可选的执行环境（RS）依赖声明，只供 Host 装配使用；见
@@ -392,24 +387,19 @@ core 仍允许显式受限 workspace 不包含 General，且不会凭空构造�
 ## 7. 旧 Artifact Pipeline 退役
 
 旧 `CapabilityArtifactStore`、Host 本地 adapter 和 `artifact_discovery` Toolkit
-已移除。运行时不再注入 `artifact_list` / `artifact_read`，也不再通过 finalize
-保存或返回产物引用。旧实现保留为[历史资料](../../history/artifacts/pipeline/index.md)。
+已移除。运行时不再注入 `artifact_list` / `artifact_read`。
+旧实现保留为[历史资料](../../history/artifacts/pipeline/index.md)。
 显式发布与下载属于 [Session Artifacts 草稿](../../design/agent-runtime/session-artifacts.md)，
 本次清理尚未实现该替代能力。
 
-普通 `lifecycle.finalize` 与目录 `entry` 继续保留：context 提供
-`models`、只读 `messages`、`capabilityId` 和 delegation scope；返回值可改写
-`output`。返回值 `messages` 原来只被赋值而没有后续消费者，本次移除该输出类型
-和死赋值；context 的只读 `messages` 不受影响。这是保留的独立扩展接口，不表示
-已经在所查业务中使用。工具审核被拒后，Worker 正常返回时仍执行 `finalize`。等待审批时主动 Stop 不恢复 Worker。
-它不授予额外工具权限，需要执行的外部动作仍由 Capability 已声明的 Toolkit 工具承担。
+代码定义不接受 `lifecycle`，目录定义不接受 `entry`。原有的 `lifecycle.finalize` 已移除。
+目录加载和校验规则见[目录协议](capability-directory.md#3-加载与执行)。
 
 当前契约已删除这些接口：
 
 - 从 Capability 的 `uses` 删除 `artifact_discovery`，并调整依赖旧工具的 instructions。
   未更新的声明仍走现有缺失 Toolkit 的不可用诊断，不会被静默取消依赖。
-- finalize context 不再提供 `artifactStore` / `recordCapabilityArtifact`，返回值
-  不再支持 `artifactRefs` 或 `messages`；`SubagentResult` 不再携带产物数组。
+- `SubagentResult` 不再携带旧产物数组。
 - Host/Studio 装配不再接收或暴露 `capabilityArtifactStore`，
   `HostRuntimeConfig.capabilityArtifactRoot` 和旧 store getter 也已移除。
 - `sessionCapabilityArtifacts` state channel、旧 Ref 类型和合并 reducer 及其公开导出

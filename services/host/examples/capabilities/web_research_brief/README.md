@@ -50,4 +50,3 @@ When creating a new capability:
 3. Rewrite the Markdown body around the target task's reusable execution workflow.
 4. Name preferred tools explicitly, and state when generic tools such as `run_shell` are only a fallback.
 5. Keep `uses` to the smallest set of registered Toolkits needed by that workflow.
-6. Add `entry: ./index.js` only when deterministic finalize-only result processing is required.

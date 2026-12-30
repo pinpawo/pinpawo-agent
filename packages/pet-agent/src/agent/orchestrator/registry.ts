@@ -238,9 +238,6 @@ function snapshotCapability(capability: AgentCapability): AgentCapability {
     ...(capability.document
       ? { document: Object.freeze({ ...capability.document }) }
       : {}),
-    ...(capability.lifecycle
-      ? { lifecycle: Object.freeze({ ...capability.lifecycle }) }
-      : {}),
   });
 }
 

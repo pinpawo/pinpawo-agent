@@ -60,7 +60,6 @@ async function validateCommand(rootDir: string): Promise<void> {
     name: result.meta?.name,
     rootDir: result.rootDir,
     capabilityPath: result.capabilityPath,
-    entryPath: result.entryPath,
     warnings: result.warnings,
   }, null, 2) + '\n');
 }
@@ -151,8 +150,7 @@ export function registerCapabilityCommand(program: Command): void {
     .description('Install a capability plugin into the local capabilities directory')
     .option('--overwrite', 'replace an existing installed capability with the same id')
     .option('--link', 'install a symlink instead of copying the source directory')
-    .action(async (sourceDir: string, command: Command) => {
-      const options = command.opts() as Partial<CapabilityCommandOptions>;
+    .action(async (sourceDir: string, options: Partial<CapabilityCommandOptions>) => {
       await installCommand(sourceDir, {
         overwrite: options.overwrite ?? false,
         link: options.link ?? false,

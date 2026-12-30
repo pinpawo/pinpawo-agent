@@ -150,7 +150,7 @@ for (const decision of ['approve', 'approve twice', 'reject', 'stop', 'disconnec
     const repeated = decision === 'approve twice';
     const resumed: Array<{ interruptId: string; runId: string }> = [];
     const started: string[] = [];
-    let entryCalls = 0, supervisorCalls = 0, toolRuns = 0, finalizes = 0;
+    let entryCalls = 0, supervisorCalls = 0, toolRuns = 0, completedDelegations = 0;
     const rawTool = tool(async () => { toolRuns++; return 'executed'; }, {
       name: 'reviewed_action', description: 'Review action.', schema: z.object({}),
     });
@@ -163,7 +163,6 @@ for (const decision of ['approve', 'approve twice', 'reject', 'stop', 'disconnec
       } }] }],
       capabilities: [{ name: 'general', description: 'General.', uses: ['local'],
         instructions: defineInstructionDocument({ content: 'Inspect and report.' }),
-        lifecycle: { finalize: () => { finalizes++; } },
       }],
     });
     const entry = { bindTools: () => ({ invoke: async () => {
@@ -192,6 +191,7 @@ for (const decision of ['approve', 'approve twice', 'reject', 'stop', 'disconnec
       } }),
     });
     const config = (setup: AgentChannelSetup) => ({ configurable: { thread_id: setup.input.threadId, registry,
+      onDelegationComplete: () => { completedDelegations++; },
       reviewCapabilities: { humanReview: true, sessionAuthorization: false },
       globalReviewPolicy: { mode: 'require_authorization' },
     } });
@@ -301,7 +301,7 @@ for (const decision of ['approve', 'approve twice', 'reject', 'stop', 'disconnec
       await ask('Continue with different constraints.');
       await ask('Use staging.', question.messageId);
       await waitFor(() => host.resident.dispatch.getQueueSnapshot().queuedDispatches === 2);
-      assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes], [2, 1, 0, 0]);
+      assert.deepEqual([entryCalls, supervisorCalls, toolRuns, completedDelegations], [2, 1, 0, 0]);
       if (!http) {
         await host.interaction.request({ type: 'session.resume', requestId: 'select', sessionId: binding.sessionId });
       }
@@ -422,7 +422,7 @@ for (const decision of ['approve', 'approve twice', 'reject', 'stop', 'disconnec
       const stopped = decision === 'stop';
       await waitFor(async () => (await outputs(id)).length === (stopped ? 3 : 4)
         && host.resident.dispatch.getQueueSnapshot().queuedDispatches === 0);
-      assert.deepEqual([entryCalls, supervisorCalls, toolRuns, finalizes],
+      assert.deepEqual([entryCalls, supervisorCalls, toolRuns, completedDelegations],
         stopped ? [4, 3, 0, 0] : [4, 4, repeated ? 2 : decision === 'approve' ? 1 : 0, 1]);
       assert.equal((await channel.service.getSession(id, 'one'))?.sessionId, binding.sessionId);
       // The review answer reports through its own lifecycle before queued work runs.

@@ -124,8 +124,9 @@ The project has two complementary extension concerns:
 - Add a **Toolkit** when the extension supplies reusable tools, availability
   checks, execution-environment dependencies, operation metadata, or review policy.
 
-A Capability can be authored as `CAPABILITY.md` with optional narrowly scoped
-code for `lifecycle.finalize`, or defined in code. A Toolkit is typed code. See the
+The Host reads directory Capabilities from `CAPABILITY.md` without loading code
+from those directories. Built-in Capabilities can also be defined in code.
+Toolkits provide the executable tools. See the
 [Capability / Toolkit V2 contract](../reference/extensions/capability-toolkit.md) and
 [Capability directory protocol](../reference/extensions/capability-directory.md).
 See [Studio](../studio/index.md) for Plugin composition and boundaries.

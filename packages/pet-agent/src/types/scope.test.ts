@@ -3,7 +3,6 @@ import { test } from 'node:test';
 
 import type { DelegationScope, RunScope, SessionScope } from './scope';
 import type { SubagentExecutionScope, SubagentRuntimeContext } from './subagent';
-import type { CapabilityFinalizeContext } from './capability';
 import { subagentRuntimeContextSchema } from '../subagent/runtimeContext';
 
 /** Each layer must be usable wherever a shallower one is expected. */
@@ -22,20 +21,13 @@ test('scope layers nest from session through delegation', () => {
   void widened;
 });
 
-/**
- * These carry an execution identity, so they extend the scope types rather than
- * redeclaring the fields — adding a layer stays one edit.
- */
-test('execution structures derive their identity from DelegationScope', () => {
+test('subagent execution derives its identity from DelegationScope', () => {
   const base: DelegationScope = {
     threadId: null, runId: 'run-1', delegationId: 'delegation-1',
   };
   const subagent: SubagentExecutionScope = { ...base, workdir: null };
-  const finalize: CapabilityFinalizeContext = {
-    ...base, capabilityId: 'general', models: {} as CapabilityFinalizeContext['models'], messages: [],
-  };
   assert.equal(subagent.runId, 'run-1');
-  assert.equal(finalize.delegationId, 'delegation-1');
+  assert.equal(subagent.delegationId, 'delegation-1');
 });
 
 /** The runtime schema is validated at the boundary, so it must not drift. */

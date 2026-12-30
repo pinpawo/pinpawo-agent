@@ -139,11 +139,15 @@ test('Capability uses controls state assembly and registry snapshots its field d
     capabilities: [{
       name: 'general', description: 'Read selected Toolkit state.', uses: ['selected'],
       instructions: defineInstructionDocument({ content: 'Complete the task.' }),
-      lifecycle: { finalize: result => { returnedState = result.state; } },
     }],
   });
   fields.marker = z.string().default('changed after compilation');
   const execute = createCapabilityExecutor({
+    runSubagent: async input => {
+      const result = await createSubagent(input);
+      returnedState = result.state;
+      return result;
+    },
     models: { act: new FakeToolCallingModel({ toolCalls: [[]] }) },
   });
   const { checkpoint, threadId } = createAgentTestSession();

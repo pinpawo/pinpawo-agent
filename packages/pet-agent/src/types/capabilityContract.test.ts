@@ -20,6 +20,15 @@ test('defineInstructionDocument normalizes content and computes a stable digest'
   assert.equal(Object.isFrozen(first), true);
 });
 
+test('defineCapability rejects lifecycle hooks supplied by untyped callers', () => {
+  const definition = {
+    name: 'inspect', description: 'Inspect a repository.', uses: [],
+    instructions: defineInstructionDocument({ content: 'Inspect the repository.' }),
+    lifecycle: { finalize: () => ({ output: 'Overridden' }) },
+  };
+  assert.throws(() => defineCapability(definition), /lifecycle/);
+});
+
 test('defineCapability rejects duplicate required Toolkit dependencies', () => {
   assert.throws(
     () => defineCapability({

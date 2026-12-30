@@ -81,8 +81,9 @@ Capability 是面向业务目标的可委派行为单元，只拥有：
 
 - 稳定名称和路由描述；
 - Markdown instructions；
-- required `uses`；
-- 可选的确定性 finalize lifecycle。
+- required `uses`。
+
+原设计还包含可选的 `finalize`，现行[扩展契约](../reference/extensions/capability-toolkit.md#2-capability)已移除该回调。
 
 Capability 不拥有 tools、backend、availability、workdir、Runtime 或 Host 配置。
 需要执行编码动作时，必须通过 `uses` 引用 Toolkit。

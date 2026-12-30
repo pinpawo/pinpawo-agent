@@ -103,7 +103,7 @@ type GetResult = (state: Readonly<Record<string, unknown>>) => ToolkitResult;
 
 pet-agent 按本次 Capability 的 `uses` 顺序调用已选 Toolkit 的 `getResult`，校验结果对象与引用，按 URI 保留首次出现的完整引用。未提供 `getResult` 的 Toolkit 贡献为空；提供函数时须返回合法结果，空数组表示本次没有交付物。结果函数同步读取已有 state。
 
-结果提取在子代理返回后、Capability `finalize` 之前执行。`finalize` 沿用文字 `output` 收尾语义。拒绝单项操作后，Worker 正常返回时已产生的结果进入执行记录，最终公开引用仍由既有验收选择决定。主动停止时保留已提交的结果。
+子代理返回后，执行器从 Toolkit 状态提取交付物，文字正文直接取自子代理的 `output`。拒绝单项操作后，Worker 正常返回时已产生的结果进入执行记录，最终公开引用仍由既有验收选择决定。主动停止时保留已提交的结果。
 
 ## 验证
 

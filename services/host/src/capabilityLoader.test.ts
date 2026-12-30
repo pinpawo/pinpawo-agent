@@ -4,8 +4,6 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { delimiter } from 'node:path';
-import { HumanMessage } from '@langchain/core/messages';
-import { FakeListChatModel } from '@langchain/core/utils/testing';
 import {
   CAPABILITY_DOCUMENT_MAX_BYTES,
   loadCapabilityDirectory,
@@ -40,12 +38,13 @@ ${options.body ?? `# ${id}\n\nExecute the requested task.`}
   return dir;
 }
 
-test('loadUserCapabilities loads a code-free CAPABILITY.md', async () => {
+test('loadUserCapabilities reads CAPABILITY.md without executing sibling scripts', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pinpawo-caps-'));
   const previousDirs = process.env.PINPAWO_CAPABILITY_DIRS;
   process.env.PINPAWO_CAPABILITY_DIRS = root;
   try {
     const capabilityDir = await mkCapability(root, 'unit_test_capability');
+    await fs.writeFile(path.join(capabilityDir, 'index.js'), 'throw new Error("unexpected import");');
 
     const { loadUserCapabilities, readUserCapabilityManifests } = await import('./capabilityLoader');
     const loaded = await loadUserCapabilities();
@@ -62,7 +61,6 @@ test('loadUserCapabilities loads a code-free CAPABILITY.md', async () => {
       path.join(capabilityDir, 'CAPABILITY.md'),
     );
     assert.match(item.capability.document?.digest ?? '', /^[a-f0-9]{64}$/);
-    assert.equal(item.capability.lifecycle, undefined);
     assert.ok(manifests.some((meta) => meta.id === 'unit_test_capability'));
   } finally {
     if (previousDirs === undefined) {
@@ -205,55 +203,17 @@ test('loadCapabilityDirectory rejects broken directory symlinks', async () => {
   );
 });
 
-test('validateCapabilityPlugin accepts an entry that only exports lifecycle.finalize', async () => {
+test('directory validation rejects entry before importing any code', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pinpawo-caps-entry-'));
-  const capabilityDir = await mkCapability(root, 'finalized_capability', { entry: './index.js' });
-  await fs.writeFile(path.join(capabilityDir, 'index.js'), `
-export const lifecycle = {
-  finalize(result, context) {
-    return { output: context.capabilityId + ': ' + result.output + '; history=' + context.messages.length };
-  },
-};
-`, 'utf8');
-
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const dir = await mkCapability(root, 'with_entry', { entry: './index.js' });
+  await fs.writeFile(path.join(dir, 'index.js'), 'throw new Error("unexpected import");');
   const { validateCapabilityPlugin } = await import('./capabilityLoader');
-  const result = await validateCapabilityPlugin(capabilityDir);
-
-  assert.equal(result.ok, true, result.errors.join('\n'));
-  assert.equal(typeof result.capability?.lifecycle?.finalize, 'function');
-  const message = new HumanMessage('earlier work');
-  const finalized = await result.capability!.lifecycle!.finalize!({ state: { messages: [] }, messages: [], output: 'delivery' }, {
-    capabilityId: 'finalized_capability', threadId: 'thread', runId: 'run', delegationId: 'delegation',
-    messages: [message], models: { act: new FakeListChatModel({ responses: ['unused'] }) },
-  });
-  assert.deepEqual(finalized, { output: 'finalized_capability: delivery; history=1' });
-});
-
-test('validateCapabilityPlugin rejects entry paths outside the capability root', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pinpawo-caps-escape-'));
-  const capabilityDir = await mkCapability(root, 'escaped_capability', { entry: '../outside.js' });
-  await fs.writeFile(path.join(root, 'outside.js'), 'export const lifecycle = { finalize() {} };\n', 'utf8');
-
-  const { validateCapabilityPlugin } = await import('./capabilityLoader');
-  const result = await validateCapabilityPlugin(capabilityDir);
-
+  const result = await validateCapabilityPlugin(dir);
   assert.equal(result.ok, false);
-  assert.match(result.errors.join('\n'), /must stay inside/);
-});
-
-test('validateCapabilityPlugin rejects broad code exports', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pinpawo-caps-broad-entry-'));
-  const capabilityDir = await mkCapability(root, 'broad_capability', { entry: './index.js' });
-  await fs.writeFile(path.join(capabilityDir, 'index.js'), `
-export const lifecycle = { finalize() {} };
-export function createRuntime() {}
-`, 'utf8');
-
-  const { validateCapabilityPlugin } = await import('./capabilityLoader');
-  const result = await validateCapabilityPlugin(capabilityDir);
-
-  assert.equal(result.ok, false);
-  assert.match(result.errors.join('\n'), /may only export lifecycle/);
+  assert.equal(result.capability, null);
+  assert.match(result.errors.join('\n'), /unsupported frontmatter field\(s\): entry/);
+  await assert.rejects(loadCapabilityDirectory(root), /with_entry.*unsupported frontmatter field\(s\): entry/);
 });
 
 test('resolveCapabilityDirs parses environment entries with the platform delimiter', async () => {

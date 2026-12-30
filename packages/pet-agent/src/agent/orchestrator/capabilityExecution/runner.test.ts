@@ -8,8 +8,9 @@ import { entrypoint, getConfig, StateSchema } from '@langchain/langgraph';
 import type { Deliverable } from '@pinpawo/agent-contracts';
 import { z } from 'zod';
 import { z as stateZod } from 'zod/v4';
+import { createSubagent } from '../../../subagent/createSubagent';
 import type { AgentModels } from '../../../types/agent';
-import { defineInstructionDocument, type CapabilityLifecycle } from '../../../types/capability';
+import { defineInstructionDocument } from '../../../types/capability';
 import { defineToolkit, type AgentToolkit } from '../../../types/toolkit';
 import type { SubagentRunInput, SubagentRuntimeContext } from '../../../types/subagent';
 import { getAgentMessageDelegationScope, queryAgentMessages, setAgentMessageMetadata } from '../../messages';
@@ -22,12 +23,12 @@ import { createAgentTestSession } from '../../../testing/agentTestSession';
 
 const models = { act: { invoke: () => { throw new Error('Unexpected model call'); } } } as unknown as AgentModels;
 
-function input(id = 'd1', toolkits: AgentToolkit[] = [], lifecycle?: CapabilityLifecycle): CapabilityExecutionInput {
+function input(id = 'd1', toolkits: AgentToolkit[] = []): CapabilityExecutionInput {
   const registry = compileAgentRegistry({
     toolkits,
     capabilities: [{
       name: 'general', description: 'Execute a task.', uses: toolkits.map(({ name }) => name),
-      instructions: defineInstructionDocument({ content: 'Execute the delegated task.' }), lifecycle,
+      instructions: defineInstructionDocument({ content: 'Execute the delegated task.' }),
     }],
   });
   return {
@@ -160,7 +161,7 @@ test('executor ignores state deliverables without a Toolkit result getter', asyn
   }
 });
 
-test('executor projects selected Toolkit private fields in uses order before finalize and keeps the first URI value', async () => {
+test('executor projects selected Toolkit private fields in uses order and keeps the first URI value', async () => {
   const reports = [{ uri: 'artifact://first/report' }, { uri: 'artifact://shared/report', title: 'First title' }];
   const links = [{ uri: reports[0].uri, title: 'Later title' }, { uri: reports[1].uri, title: 'Replacement title' },
     { uri: 'artifact://second/report', title: 'Second report' }];
@@ -174,20 +175,16 @@ test('executor projects selected Toolkit private fields in uses order before fin
     return { deliverables: state.savedLinks as Deliverable[] };
   }, new StateSchema({ savedLinks: stateZod.array(stateZod.object({ uri: stateZod.string() })).default([]) as never }));
   const unselected = resultToolkit('unused', () => { throw new Error('An unused Toolkit must not project results'); });
-  const request = input('d1', [first, second], { finalize: result => {
-    calls.push('finalize');
-    assert.equal(result.output, 'Delivered');
-    return { output: 'Final wording' };
-  } });
+  const request = input('d1', [first, second]);
   const registry = compileAgentRegistry({ toolkits: [unselected, second, first], capabilities: [request.capability.capability] });
   const execute = createCapabilityExecutor({ models, runSubagent: async run => {
     assert.deepEqual(Object.keys(run.stateSchema!.fields), ['reportReceipts', 'savedLinks']);
     return { ...deliver(run), state: { reportReceipts: reports, savedLinks: links } };
   } });
   const result = await execute({ ...request, capability: registry.capabilities[0] }, hostContext());
-  assert.deepEqual(calls, ['reports', 'links', 'finalize']);
+  assert.deepEqual(calls, ['reports', 'links']);
   assert.deepEqual(result.deliverables, [...reports, links[2]]);
-  assert.equal(result.delivery?.text, 'Final wording');
+  assert.equal(result.delivery?.text, 'Delivered');
 });
 
 test('an explicit empty Toolkit result contributes no deliverables', async () => {
@@ -207,19 +204,19 @@ test('executor rejects malformed Toolkit results with the owning Toolkit name', 
   }
 });
 
-test('a Toolkit getter failure stops collection and finalize without replacing the error', async () => {
+test('a Toolkit getter failure stops collection without replacing the error', async () => {
   for (const failure of [new Error('Result projection failed'), new DOMException('Aborted', 'AbortError')]) {
     let continued = false;
     const toolkit = resultToolkit('failed', () => { throw failure; });
     const next = resultToolkit('next', () => { continued = true; return { deliverables: [] }; });
     const execute = createCapabilityExecutor({ models, runSubagent: async run => deliver(run) });
-    await assert.rejects(execute(input('d1', [toolkit, next], { finalize: () => { continued = true; } }), hostContext()),
+    await assert.rejects(execute(input('d1', [toolkit, next]), hostContext()),
       error => error === failure);
     assert.equal(continued, false);
   }
 });
 
-for (const cancellation of ['before_collection', 'during_getter', 'during_finalize'] as const) {
+for (const cancellation of ['before_collection', 'during_getter'] as const) {
   test(`executor preserves cancellation ${cancellation} without continuing result delivery`, async () => {
     const controller = new AbortController();
     const reason = new Error('Cancelled');
@@ -234,51 +231,25 @@ for (const cancellation of ['before_collection', 'during_getter', 'during_finali
       if (cancellation === 'before_collection') controller.abort(reason);
       return deliver(run);
     } });
-    const request = input('d1', [toolkit, next], { finalize: async () => {
-      calls.push('finalize');
-      await Promise.resolve();
-      controller.abort(reason);
-      return { output: 'Too late' };
-    } });
+    const request = input('d1', [toolkit, next]);
     await assert.rejects(execute(request, { ...hostContext(), runnableConfig: { signal: controller.signal } }), error => error === reason);
-    assert.deepEqual(calls, cancellation === 'before_collection' ? []
-      : cancellation === 'during_getter' ? ['getter'] : ['getter', 'next', 'finalize']);
+    assert.deepEqual(calls, cancellation === 'before_collection' ? [] : ['getter']);
   });
 }
 
-for (const output of [null, '', '  ']) {
-  test(`finalize can clear a delivery (${JSON.stringify(output)}) without changing child execution`, async () => {
-    const result = await createCapabilityExecutor({ models, runSubagent: async (run) => deliver(run) })(
-      input('d1', [], { finalize: () => ({ output }) }), hostContext(),
-    );
+for (const output of ['', '  ']) {
+  test(`blank Worker output (${JSON.stringify(output)}) yields no delivery`, async () => {
+    const execute = createCapabilityExecutor({ models, runSubagent: async run => deliver(run, output) });
+    const result = await execute(input(), hostContext());
     assert.equal(result.status, 'missing_deliverable');
     assert.equal(result.delivery, null);
   });
 }
 
-test('finalize can replace delivery with read-only history and execution scope', async () => {
-  const toolkit = staticToolkit();
-  const request = input('d1', [toolkit], { finalize: (result, context) => {
-    assert.strictEqual(context.models, models);
-    assert.equal(context.threadId, 'thread1');
-    assert.equal(context.runId, 'r1');
-    assert.equal(context.capabilityId, 'general');
-    assert.equal(context.delegationId, 'd1');
-    assert.ok(context.messages.some(message => message.id === 'user'));
-    assert.equal(result.output, 'Delivered');
-    assert.equal(result.messages.at(-1)?.text, 'Delivered');
-    return { output: 'Finalized delivery' };
-  } });
-  const result = await createCapabilityExecutor({ models, runSubagent: async run => deliver(run) })(request, hostContext());
-  assert.equal(result.delivery?.text, 'Finalized delivery');
-  assert.equal(Object.hasOwn(result, 'artifacts'), false);
-});
-
 for (const outcome of ['missing_deliverable', 'error', 'aborted'] as const) {
   test(`${outcome} preserves the outcome`, async () => {
     const toolkit = staticToolkit();
-    let finalized = false;
-    const request = input('d1', [toolkit], { finalize: () => { finalized = true; } });
+    const request = input('d1', [toolkit]);
     const failure = new Error(outcome);
     const controller = new AbortController();
     const execute = createCapabilityExecutor({ models, runSubagent: async (run) => {
@@ -297,7 +268,6 @@ for (const outcome of ['missing_deliverable', 'error', 'aborted'] as const) {
       assert.equal(result.status, 'missing_deliverable');
       assert.equal(result.delivery, null);
     }
-    assert.equal(finalized, outcome === 'missing_deliverable');
   });
 }
 
@@ -349,9 +319,8 @@ test('default executor still invokes the existing createAgent-based subagent wra
   assert.ok(result.delivery?.text);
 });
 
-test('static tools and finalize share the host config identity', async () => {
+test('static tools receive the host execution scope', async () => {
   let called = false;
-  let finalized = false;
   const probe = tool((_args, runtime) => {
     called = true;
     assert.equal(runtime.context?.workdir, '/workspace');
@@ -369,13 +338,9 @@ test('static tools and finalize share the host config identity', async () => {
       [{ id: 'probe-call', name: 'probe', args: {} }], [],
     ] }) },
   });
-  const result = await executeInTestSession(execute, input('d1', [toolkit], { finalize: (_result, context) => {
-    finalized = true;
-    assert.equal(context.threadId, 'thread1');
-  } }));
+  const result = await executeInTestSession(execute, input('d1', [toolkit]));
   assert.equal(result.status, 'returned');
   assert.equal(called, true);
-  assert.equal(finalized, true);
 });
 
 test('real subagent execution accepts frozen history with stable IDs without changing it', async () => {
@@ -438,23 +403,28 @@ test('Worker receives prior results in model history and a separate current brie
   await execute({ ...request, history: [...request.history, ...withDeliveryCalls([prior]), orphan] }, hostContext());
 });
 
-test('projected dispatch IDs remain reserved for Worker tools and native history survives finalization', async () => {
+test('projected dispatch IDs remain reserved for Worker tools and native history remains intact', async () => {
   const prior = createDeliveryResult({ id: 'prior', sourceLane: 'capability:general', delegationId: 'previous',
     runId: 'past', task: 'Read', result: 'First result', createdAt: '2026-09-15T00:00:00Z' });
-  const request = input('d1', [staticToolkit()], { finalize: (result, context) => {
-    assert.ok(context.messages.includes(prior));
-    const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.name === 'check');
-    assert.ok(ToolMessage.isInstance(receipt) && receipt.tool_call_id);
-    assert.notEqual(receipt.tool_call_id, prior.tool_call_id);
-    assert.ok(result.messages.some(message => ToolMessage.isInstance(message) && message.id === prior.id
-      && message.tool_call_id === prior.tool_call_id));
-    return { output: receipt.text };
-  } });
-  const execute = createCapabilityExecutor({ models: { act: new FakeToolCallingModel({ toolCalls: [
-    [{ id: prior.tool_call_id, name: 'check', args: {} }], [],
-  ] }) } });
+  const request = input('d1', [staticToolkit()]);
+  const execute = createCapabilityExecutor({
+    models: { act: new FakeToolCallingModel({ toolCalls: [
+      [{ id: prior.tool_call_id, name: 'check', args: {} }], [],
+    ] }) },
+    runSubagent: async run => {
+      assert.ok(run.messages.includes(prior));
+      const result = await createSubagent(run);
+      const receipt = result.messages.find(message => ToolMessage.isInstance(message) && message.name === 'check');
+      assert.ok(ToolMessage.isInstance(receipt) && receipt.tool_call_id);
+      assert.notEqual(receipt.tool_call_id, prior.tool_call_id);
+      assert.equal(receipt.text, 'ok');
+      assert.ok(result.messages.some(message => ToolMessage.isInstance(message) && message.id === prior.id
+        && message.tool_call_id === prior.tool_call_id));
+      return result;
+    },
+  });
   const result = await executeInTestSession(execute, { ...request, history: [...withDeliveryCalls([prior]), ...request.history] });
-  assert.equal(result.delivery?.text, 'ok');
+  assert.equal(result.status, 'returned');
 });
 
 test('executor forwards invocation usage without reconstructing a transcript', async () => {
@@ -468,20 +438,24 @@ test('executor forwards invocation usage without reconstructing a transcript', a
 });
 
 test('Worker owns framework tool errors without tagging Root or the briefing', async () => {
-  const request = input('retry', [staticToolkit()], { finalize: result => {
-    const scope = messageScope(request);
-    const selected = queryAgentMessages(result.messages).delegation(scope).select().messages;
-    assert.deepEqual(selected.map(message => message.type), ['ai', 'tool', 'ai']);
-    const [call, receipt] = selected;
-    assert.ok(AIMessage.isInstance(call) && ToolMessage.isInstance(receipt));
-    assert.equal(receipt.tool_call_id, call.tool_calls?.[0].id);
-    assert.equal(receipt.status, 'error');
-    const external = result.messages.filter(message => !getAgentMessageDelegationScope(message));
-    assert.deepEqual(external.map(message => message.id), ['user', 'briefing:retry']);
-  } });
-  const execute = createCapabilityExecutor({ models: { act: new FakeToolCallingModel({ toolCalls: [
-    [{ id: 'invalid', name: 'missing_check', args: {} }], [],
-  ] }) } });
+  const request = input('retry', [staticToolkit()]);
+  const execute = createCapabilityExecutor({
+    models: { act: new FakeToolCallingModel({ toolCalls: [
+      [{ id: 'invalid', name: 'missing_check', args: {} }], [],
+    ] }) },
+    runSubagent: async run => {
+      const result = await createSubagent(run);
+      const selected = queryAgentMessages(result.messages).delegation(messageScope(request)).select().messages;
+      assert.deepEqual(selected.map(message => message.type), ['ai', 'tool', 'ai']);
+      const [call, receipt] = selected;
+      assert.ok(AIMessage.isInstance(call) && ToolMessage.isInstance(receipt));
+      assert.equal(receipt.tool_call_id, call.tool_calls?.[0].id);
+      assert.equal(receipt.status, 'error');
+      const external = result.messages.filter(message => !getAgentMessageDelegationScope(message));
+      assert.deepEqual(external.map(message => message.id), ['user', 'briefing:retry']);
+      return result;
+    },
+  });
   await executeInTestSession(execute, request);
 });
 

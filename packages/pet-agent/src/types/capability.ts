@@ -1,10 +1,6 @@
-import type { BaseMessage } from '@langchain/core/messages';
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { assertCapabilityDocumentMatches } from './capabilityDocument';
-import type { AgentModels } from './agent';
-import type { SubagentResult } from './subagent';
-import type { DelegationScope } from './scope';
 
 export type CapabilityDocumentSource = {
   readonly kind: 'file';
@@ -18,27 +14,6 @@ export type CapabilityDocumentSource = {
 export type InstructionDocument = {
   readonly content: string;
   readonly digest: string;
-};
-
-export type CapabilityFinalizeContext = {
-  models: AgentModels;
-  /** Read-only capability-lane history captured before this subagent run. */
-  messages: readonly BaseMessage[];
-  capabilityId: string;
-} & DelegationScope;
-
-export type CapabilityFinalizeResult = {
-  /** Replace the tool output directly; null explicitly means no deliverable. */
-  output?: string | null;
-};
-
-export type CapabilityFinalizeHook = (
-  result: Readonly<SubagentResult>,
-  context: CapabilityFinalizeContext,
-) => CapabilityFinalizeResult | void | Promise<CapabilityFinalizeResult | void>;
-
-export type CapabilityLifecycle = {
-  finalize?: CapabilityFinalizeHook;
 };
 
 export type AgentCapability = {
@@ -57,7 +32,6 @@ export type AgentCapability = {
    * document when the Supervisor Capability catalog is built.
    */
   readonly document?: CapabilityDocumentSource;
-  readonly lifecycle?: CapabilityLifecycle;
 };
 
 /**
@@ -165,8 +139,8 @@ export function defineCapability(capability: AgentCapability): AgentCapability {
       capability.document.filePath,
     );
   }
-  if (capability.lifecycle?.finalize && typeof capability.lifecycle.finalize !== 'function') {
-    throw new Error(`Capability "${capability.name}" lifecycle.finalize must be a function`);
+  if ('lifecycle' in capability) {
+    throw new Error(`Capability "${capability.name}" does not support lifecycle hooks`);
   }
   return capability;
 }

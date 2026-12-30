@@ -9,10 +9,6 @@ export type {
 export type {
   AgentCapability,
   CapabilityDocumentSource,
-  CapabilityFinalizeContext,
-  CapabilityFinalizeHook,
-  CapabilityFinalizeResult,
-  CapabilityLifecycle,
   InstructionDocument,
 } from './types/capability';
 export {

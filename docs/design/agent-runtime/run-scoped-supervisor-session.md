@@ -158,6 +158,8 @@ Supervisor 分为[入口](../../../packages/pet-agent/src/agent/orchestrator/mes
 
 两阶段都按 `directReadRunIds` [直接读取证据](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEvidence.ts)。同一会话、能力仍可用的 `evidence` 消息按原顺序全文进入模型输入，无需再逐条匹配清单或主线回执。Supervisor 不另做预览或移除整批证据。多次委派的全文叠加后仍可能超出共享输入窗口。
 
+[Supervisor 的职责](../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/runSupervisorAgent.prompt.ts)包括理解用户当前要的结果、组织委派并验收、向用户交付答复。Worker 的末次文本在模型输入中可以呈现为助手消息，不能据此认定用户已经收到。要求汇总时，最终答复应覆盖用户索要的各部分，包括此前完成的部分。只问单项时，答复聚焦该项。
+
 若已选中同次委派的相同最终文本，Supervisor 模型看到的原生委派回执省去重复的 `delivery`，没有文本时也省去空值。回执仍保留 `message_id`、执行状态、停止原因和文件引用。主线原件不变，Entry 和 Worker 仍可从回执读取有效的文本交付。
 
 [Capability](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts) 的模型视图选择主会话视图和全部保留的目标，单独传递本次 briefing。

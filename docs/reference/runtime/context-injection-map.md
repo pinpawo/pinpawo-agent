@@ -151,6 +151,9 @@ delegation's final text, the model-facing receipt omits the duplicate
 `delivery` field. It also omits `delivery` when null.
 The receipt keeps its status, `message_id` and
 any `stopReason` or `deliverables`. The stored main receipt stays intact.
+Worker reports are internal evidence, even when rendered as assistant messages.
+Supervisor evaluates the work against the current request and includes each
+requested part in the user-facing answer, including earlier results when requested.
 
 Supervisor neither shortens selected evidence nor drops batches to fit the
 shared input window. The combined output of several delegations can exceed

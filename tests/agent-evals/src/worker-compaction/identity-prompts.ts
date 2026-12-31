@@ -9,7 +9,7 @@ import { SUBAGENT_GOVERNING_PROMPT as worker }
 import { composeSystemPrompt as compose, createSystemPromptMiddleware as middleware }
   from '../../../../packages/pet-agent/src/prompts/systemPrompt';
 import type { events } from './worker-crossing';
-import { petPrompt, study as petStudy, workerDuty, workerRole } from './pet-prompts';
+import { petPrompt, study as petStudy, supervisorDuty, workerDuty, workerRole } from './pet-prompts';
 
 export { ENTRY_ANSWER_DEFAULT_GUIDANCE, ENTRY_ANSWER_CONTEXT_GUIDANCE }
   from '../../../../packages/pet-agent/src/agent/orchestrator/prompts/templates/entryAnswer.prompt';
@@ -32,8 +32,7 @@ const first = 'I am a single agent working toward the user’s goals. I use diff
 const introductions = {
   entry: [ENTRY_ANSWER_DEFAULT_GUIDANCE.introduction,
     'Your current responsibility is to handle the last user request in the main conversation and decide how to respond this turn.'],
-  supervisor: ['You are the Supervisor. Coordinate and delegate work for the user’s request.',
-    'Your current responsibility is to coordinate and delegate work for the user’s request.'],
+  supervisor: supervisorDuty,
   worker: workerDuty,
 };
 

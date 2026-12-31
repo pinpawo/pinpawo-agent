@@ -17,6 +17,11 @@ export const study = new AsyncLocalStorage<Arm>();
 
 const originals = { entry: entry.render(ENTRY_ANSWER_CONTEXT_GUIDANCE), supervisor: supervisor.render({}), worker };
 type Role = keyof typeof originals;
+// Vary the role label alone. Keep all three Supervisor duties in every arm.
+export const supervisorDuty: [string, string] = [
+  'You are the Supervisor.',
+  'Your current responsibility is to supervise the work.',
+];
 export const workerDuty: [string, string] = [
   '完成最新 <delegation_briefing> 中属于本次委派的工作。',
   '你当前的职责是完成最新 <delegation_briefing> 中属于本次委派的工作。',
@@ -24,8 +29,7 @@ export const workerDuty: [string, string] = [
 const duties: Record<Role, [string, string]> = {
   entry: ['You handle the last user request as the current Agent and decide how to respond this turn.',
     'Your current responsibility is to handle the last user request and decide how to respond this turn.'],
-  supervisor: ['You are the Supervisor. Coordinate and delegate work for the user’s request.',
-    'Your current responsibility is to coordinate and delegate work for the user’s request.'],
+  supervisor: supervisorDuty,
   worker: workerDuty,
 };
 

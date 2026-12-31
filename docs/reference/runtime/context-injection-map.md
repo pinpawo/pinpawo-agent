@@ -198,8 +198,10 @@ groups records by delegation and identifies the original work item.
   progress without a delivery. A standalone final response adds no progress record.
   A note may describe a plan. Calls without a note, provider reasoning, tool
   artifacts and attachment bodies are excluded. Progress queries require the
-  same thread, a capability in the current catalog and a matching item,
-  capability and objective on the live queue. Removed items are excluded.
+  same thread, a capability in the current catalog and a pending or completed
+  item with the same work item ID and capability on the live queue. Editing
+  the objective preserves access to the original note and tool results.
+  The record retains the task as delegated.
 
 If a capability leaves the catalog, its evidence is filtered out even for
 selected runs. Those runs remain outside the query tool's scope. If the

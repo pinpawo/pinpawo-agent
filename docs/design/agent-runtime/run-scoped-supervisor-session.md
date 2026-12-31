@@ -56,7 +56,9 @@ Supervisor 自行判断哪些工作独立、哪些需要等待上游结果或避
 
 外部工具已经产生副作用而 Worker 回执尚未保存时，检查点无法证明交付。重要写操作仍需工具侧提供幂等或查证能力。已交付也不等于自动勾选完成。
 
-[Host](../../../services/host/src/conversation/currentPlanProjection.ts)从清单展示待办和已完成项。与在途或已执行工单的 ID、能力、目标相符的待办可显示为活动项。[回复附件](../../../packages/pet-agent/src/agent/orchestrator/replyDeliverables.ts)只取本轮每个工作项最后一次实际执行的文件引用，且本轮采用的清单中仍有 ID、能力和目标都匹配的有效项目。正常返回时，即使没有最终文本也可带回文件。若最后一次执行因保护机制停止，或只做复核、未再发布文件，都不会回退到更早的附件。原地改派不会带上旧任务的文件，跨轮确认完成也不会重发旧附件。
+[Host](../../../services/host/src/conversation/currentPlanProjection.ts)展示清单中的最新目标。待办的工单 ID 和能力与在途委派或已有执行记录一致时，界面显示为活动项。修改目标描述不重置活动状态。
+
+[回复附件](../../../packages/pet-agent/src/agent/orchestrator/replyDeliverables.ts)只取本轮每个工单最后一次实际执行的文件引用。本轮采用的清单中须仍有相同 ID 和能力的待办或已完成项。仅修改目标描述不影响附件选择。正常返回时，即使没有最终文本也可带回文件。若最后一次执行因保护机制停止，或只做复核、未再发布文件，都不会回退到更早的附件。跨轮确认完成也不会重发旧附件。
 
 <a id="worker-work-item-context"></a>
 
@@ -117,7 +119,7 @@ Root [写入](../../../packages/pet-agent/src/agent/messages/evidence/records.ts
 Supervisor 优先使用[当前视图](#角色视图)中已提供的证据。只有本次视图的 `directReadRunIds` 之外还有历史交付或笔录候选时，才绑定 [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)。指定 `message_id` 也无法通过该工具重读范围内的执行。[查询器](../../../packages/pet-agent/src/agent/messages/evidence/query.ts)按工单和委派关联两类历史记录。
 
 - **Delivery** 从主会话中已配对的 [`delegate_capability` 回执](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts)读取。Root 在构造回执时确定 `ToolMessage.id`，并行返回时保留该 ID。模型看到的执行回执和查询记录都用顶层 `message_id` 表示这个消息 ID。Supervisor 可以据此找回当时的任务、交付正文和产出物引用。对直读范围外的执行，即使没有 Note、原工单已退出清单或本轮已不提供该能力，仍可回查交付。
-- **Note** 从 `evidence` 中的原生调用对还原为 `progress` 查询记录，`message_id` 取 Note 的消息 ID。独立的最终文本不重复计入 `progress`。查询限于本会话中本轮仍可用的能力。每次主动查询时，工单须仍在清单中、未被移除，能力和目标都与当时一致。
+- **Note** 从 `evidence` 中的原生调用对还原为 `progress` 查询记录，`message_id` 取 Note 的消息 ID。独立的最终文本不重复计入 `progress`。查询限于本会话中本轮仍可用的能力。每次主动查询时，清单中须仍有相同 ID 和能力的待办或已完成项。修改目标描述后仍能回查原笔录和同批工具回执，记录中的 `task` 保留委派时的目标。
 
 工作目录和授权版本的变化不影响这两类记录的回查。查询不会重新执行工具、恢复工单、签发附件或登记完成。Note 可能只是 Worker 的打算，执行结果以工具回执为准。
 

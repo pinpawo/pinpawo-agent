@@ -22,9 +22,10 @@ test('projects business progress and derives active execution from Root messages
     { id: '3', capability: 'browser', objective: 'Verify', status: 'pending' },
   ] }, messages: [...execution('2', 'explore')] });
   assert.deepEqual(plan?.items.map((task) => [task.id, task.status]), [['1', 'completed'], ['2', 'active'], ['3', 'pending']]);
-  assert.equal(projectCurrentPlan({ workQueue: { items: [
+  const edited = projectCurrentPlan({ workQueue: { items: [
     { id: '1', capability: 'general', objective: 'Review delivery', status: 'pending' },
-  ] }, messages: [...execution('1', 'general', 'Review delivery')] })?.items[0].status, 'active');
+  ] }, messages: execution('1', 'general', 'Prepare delivery') });
+  assert.deepEqual(edited?.items, [{ id: '1', capability: 'general', task: 'Review delivery', status: 'active' }]);
 });
 
 test('completed A and pending B survive the gap and remain displayable from the saved snapshot', () => {
@@ -70,8 +71,8 @@ test('native pending handoff marks only its matching plan item active, including
   const item = { id: 'a', capability: 'general', objective: 'Inspect' };
   const runPendingDelegation = { ...identity, item, briefing: 'Plan' };
   const state = { runId: 'run', runPendingDelegation, workQueue: { items: [
-    { id: 'a', capability: 'general', objective: 'Inspect', status: 'pending' },
-    { id: 'b', capability: 'general', objective: 'Report', status: 'pending' },
+    { id: 'a', capability: 'general', objective: 'Finish inspection', status: 'pending' },
+    { id: 'b', capability: 'general', objective: 'Finish inspection', status: 'pending' },
   ] }, messages: [execution('a', 'general')[0]] };
   assert.deepEqual(projectCurrentPlan(state)?.items.map(item => item.status), ['active', 'pending']);
   for (const mismatched of [
@@ -79,15 +80,8 @@ test('native pending handoff marks only its matching plan item active, including
     { ...state, runPendingDelegation: null },
     { ...state, runPendingDelegation: { ...runPendingDelegation, toolCallId: 'other' } },
     { ...state, runPendingDelegation: { ...runPendingDelegation, item: { ...item, id: 'other-item' } } },
+    { ...state, runPendingDelegation: { ...runPendingDelegation, item: { ...item, capability: 'other' } } },
   ]) assert.deepEqual(projectCurrentPlan(mismatched)?.items.map(item => item.status), ['pending', 'pending']);
-  const edited = { ...state, workQueue: { items: [
-    { ...item, status: 'pending', objective: 'Replacement work' },
-  ] } };
-  // Editing an objective preserves its ID. A handoff or result for the old task
-  // must not make that replacement look as though it already ran.
-  for (const messages of [state.messages, execution('a', 'general')]) {
-    assert.equal(projectCurrentPlan({ ...edited, messages })?.items[0]?.status, 'pending');
-  }
   const untrusted = new AIMessage({ content: '', additional_kwargs: { pinpawo: { runId: 'run' } },
     tool_calls: [{ id: 'call:a', name: 'delegate_capability', args: { item: 'a', briefing: 'Plan' } }] });
   assert.deepEqual(projectCurrentPlan({ ...state, messages: [untrusted] })?.items.map(item => item.status), ['pending', 'pending']);

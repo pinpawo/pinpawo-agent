@@ -21,9 +21,8 @@ export function projectCurrentPlan(state: unknown): AgentPlan | null {
     if (!id || !capability || !task || !['pending', 'completed'].includes(String(status))) return [];
     return [{ id, capability, task,
       status: status === 'completed' ? 'completed' as const
-        : (pendingItem?.id === id && pendingItem.capability === capability && pendingItem.objective === task)
-          || executions.some(({ execution }) => execution.workItemId === id
-            && execution.capability === capability && execution.task === task)
+        : (pendingItem?.id === id && pendingItem.capability === capability)
+          || executions.some(({ execution }) => execution.workItemId === id && execution.capability === capability)
           ? 'active' as const : 'pending' as const }];
   });
   return items.length ? { items } : null;

@@ -82,12 +82,12 @@ test('published files do not require final text and a later fileless review stil
   assert.deepEqual(selectReplyDeliverables([...messages, ...execution('review', item.id, '')], state), []);
 });
 
-test('changing an item in place cannot attach a file produced for its previous task or capability', () => {
-  const item = { id: 'q-1', capability: 'general', objective: 'Write report', status: 'pending' as const };
-  const messages = execution('old', item.id, 'artifact://old/report');
+test('reply keeps files after an objective edit only for the same item and capability', () => {
+  const item = { id: 'q-1', capability: 'general', objective: 'Review the written report', status: 'pending' as const };
+  const messages = execution('write', item.id, 'artifact://published/report');
   const state = { runId: 'run', workQueueRunId: 'run', workQueue: { idPrefix: 'q', items: [item] } };
-  assert.deepEqual(selectReplyDeliverables(messages, state), [{ uri: 'artifact://old/report' }]);
-  for (const change of [{ objective: 'Other report' }, { capability: 'other' }]) {
+  assert.deepEqual(selectReplyDeliverables(messages, state), [{ uri: 'artifact://published/report' }]);
+  for (const change of [{ id: 'q-2' }, { capability: 'other' }]) {
     const workQueue = { ...state.workQueue, items: [{ ...item, ...change }] };
     assert.deepEqual(selectReplyDeliverables(messages, { ...state, workQueue }), []);
   }

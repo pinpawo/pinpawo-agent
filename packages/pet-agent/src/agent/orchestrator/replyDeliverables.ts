@@ -23,13 +23,9 @@ export function selectReplyDeliverables(
   const { workQueue, workQueueRunId, runId } = state;
   if (!workQueue || workQueueRunId !== runId) return [];
   // A real delivery is usable even before the Supervisor checks the item off.
-  const active = new Map(workQueue.items.filter(item => item.status !== 'superseded').map(item => [item.id, item]));
+  const active = new Map(workQueue.items.filter(item => item.status !== 'superseded').map(item => [item.id, item.capability]));
   return latestDeliverablePairs(readCapabilityExecutionPairs(messages), runId)
-    .filter(({ execution }) => {
-      // An in-place edit keeps the ID but can assign an entirely different task.
-      const item = active.get(execution.workItemId);
-      return item?.capability === execution.capability && item.objective === execution.task;
-    })
+    .filter(({ execution }) => active.get(execution.workItemId) === execution.capability)
     .flatMap(({ result }) => result.deliverables ?? [])
     .filter((reference, index, references) => references.findIndex(other => other.uri === reference.uri) === index);
 }

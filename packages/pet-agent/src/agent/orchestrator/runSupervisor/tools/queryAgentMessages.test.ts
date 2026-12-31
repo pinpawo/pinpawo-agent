@@ -173,15 +173,13 @@ test('publication is opt-in and the bound lookup follows edits to the current wo
     const { query: lookup } = bindHistory(other, queue);
     assert.deepEqual(JSON.parse(await lookup({})).records.map((r: { kind: string }) => r.kind), ['delivery']);
   }
-  queue.apply({ update: [{ id: item.id, objective: 'New task' }] });
-  assert.deepEqual(JSON.parse(await query({ kind: 'progress' })).records, []);
+  queue.apply({ update: [{ id: item.id, objective: 'Finish the review' }] });
   const { records } = JSON.parse(await query({}));
-  assert.deepEqual(records.map((r: { kind: string }) => r.kind), ['delivery']);
-  assert.equal(records[0].task, 'Review');
-  queue.apply({ update: [{ id: item.id, objective: item.objective }] });
-  assert.equal(JSON.parse(await query({})).total, 2);
+  assert.deepEqual(records.map((r: { kind: string }) => r.kind), ['progress', 'delivery']);
+  assert.equal(records[0].task, item.objective);
+  assert.equal(records[1].task, item.objective);
   queue.apply({ remove: [item.id] });
-  assert.deepEqual(JSON.parse(await query({})).records, records);
+  assert.deepEqual(JSON.parse(await query({})).records, [records[1]]);
 });
 
 test('the same lookup recomputes visible pages after reassignment and keeps matching completed work', async () => {

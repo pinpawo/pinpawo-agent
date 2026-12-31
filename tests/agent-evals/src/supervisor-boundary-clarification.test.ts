@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { getAgentMessageDelegationId, getAgentMessageLane } from '../../../packages/pet-agent/src/agent/messages';
 import { planWorkForFixture, visibleItems } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { delegateCapabilitySchema } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/protocol';
 import { evaluateSupervisorClarification as evaluate, scoreSupervisorClarification, supervisorClarificationCases } from './supervisor-boundary-clarification';
@@ -121,10 +122,14 @@ for (const [label, name, before, after] of [
     const sent = delegateCapabilitySchema.parse(dispatch?.args);
     assert.deepEqual(sent, { item: original.id, briefing });
     assert.deepEqual(report.after.executions.map(record => [record.workItemId, record.briefing]), [[original.id, briefing]]);
-    const returned = actors.supervisor.inputs.at(-2)?.find(message =>
+    const decision = actors.supervisor.inputs.at(-2)!;
+    const returned = decision.find(message =>
       ToolMessage.isInstance(message) && message.tool_call_id === 'publish');
     assert.ok(ToolMessage.isInstance(returned));
-    const delivery: unknown = JSON.parse(returned.text).delivery?.text;
+    assert.equal(JSON.parse(returned.text).message_id, returned.id);
+    assert.ok(!Object.hasOwn(JSON.parse(returned.text), 'delivery'));
+    const delivery = decision.find(m => AIMessage.isInstance(m) && !m.tool_calls?.length
+      && getAgentMessageLane(m) === 'evidence' && getAgentMessageDelegationId(m) === getAgentMessageDelegationId(returned))?.text;
     assert.ok(typeof delivery === 'string');
     assert.equal(delivery, report.after.executions[0].delivery);
     assert.match(delivery, /https:\/\/github\.com\/pinpawo\/example\/releases\/tag\/v1\.2\.3\b/);

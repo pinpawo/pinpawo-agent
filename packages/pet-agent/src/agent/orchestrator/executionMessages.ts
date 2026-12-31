@@ -1,6 +1,7 @@
 import { AIMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
 import { z } from 'zod';
 import { isDeliverable, type Deliverable } from '@pinpawo/agent-contracts';
+import { SUBAGENT_GUARD_STOP_REASONS } from '../../subagent/guardStop';
 import {
   DELEGATE_CAPABILITY_TOOL_NAME, getAgentMessageMetadata, getAgentMessageRunId,
   setAgentMessageMetadata, type AgentMessageMetadata,
@@ -14,7 +15,8 @@ export { DELEGATE_CAPABILITY_TOOL_NAME };
 export class IncompatibleExecutionRecordError extends Error {}
 
 const executionResultSchema = z.object({
-  status: z.enum(['returned', 'missing_deliverable']),
+  status: z.enum(['returned', 'stopped']),
+  stopReason: z.enum(SUBAGENT_GUARD_STOP_REASONS).optional(),
   deliverables: z.array(z.custom<Deliverable>(isDeliverable)).optional(),
   delivery: z.object({
     task: z.string(), text: z.string().refine((text) => text.trim().length > 0),
@@ -23,8 +25,8 @@ const executionResultSchema = z.object({
       runId: z.string().min(1), delegationId: z.string().min(1),
     }).strict(),
   }).strict().nullable(),
-}).strict().refine(result => (result.status === 'returned') === (result.delivery !== null), {
-  message: 'Only a returned result carries a delivery.',
+}).strict().refine(result => result.status === 'stopped' ? result.delivery === null : result.stopReason === undefined, {
+  message: 'A stopped Worker cannot deliver final text and a returned Worker cannot have a guard stop.',
 });
 
 /**
@@ -57,7 +59,7 @@ export function createCapabilityExecutionMessage(params: {
   const id = params.messageId ?? identity('delegation-receipt', params.execution.delegationId);
   const message = new ToolMessage({
     id, name: DELEGATE_CAPABILITY_TOOL_NAME, tool_call_id: params.callId,
-    status: params.result.status === 'missing_deliverable' ? 'error' : 'success',
+    status: params.result.status === 'stopped' ? 'error' : 'success',
     content: JSON.stringify({ ...params.result, message_id: id }),
     artifact: record,
   });

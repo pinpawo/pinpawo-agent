@@ -62,13 +62,13 @@ test('run context is stable when the current work changes', () => {
     ] },
     capabilityDisclosure: plannerDisclosure,
   };
-  const context = buildRunSupervisorContextInput(input, disclosedDocuments, routingManifest);
+  const context = buildRunSupervisorContextInput(input, disclosedDocuments, routingManifest, []);
   assert.ok(!context.includes(input.messages[0].text));
   assert.match(context, /<capability_routing_manifest/);
   assert.match(context, /<capability_context/);
   assert.ok(!context.includes(input.workQueue.items[0].objective));
   const later = { ...input, workQueue: { ...input.workQueue, items: [{ ...input.workQueue.items[0], status: 'completed' as const }] } };
-  assert.equal(buildRunSupervisorContextInput(later, disclosedDocuments, routingManifest), context);
+  assert.equal(buildRunSupervisorContextInput(later, disclosedDocuments, routingManifest, []), context);
 });
 
 test('Supervisor projects an optional hint without copying the resolved request', () => {
@@ -79,9 +79,9 @@ test('Supervisor projects an optional hint without copying the resolved request'
     catalog: plannerPromptCatalog, messages: [createEntryGoal('run-1', userRequest)],
     workQueue: { idPrefix: 'q', items: [] }, capabilityDisclosure: plannerDisclosure,
   };
-  const baseline = buildRunSupervisorContextInput(input, [], routingManifest);
-  assert.equal(buildRunSupervisorContextInput({ ...input, hint: undefined }, [], routingManifest), baseline);
-  const projected = buildRunSupervisorContextInput({ ...input, hint }, [], routingManifest);
+  const baseline = buildRunSupervisorContextInput(input, [], routingManifest, []);
+  assert.equal(buildRunSupervisorContextInput({ ...input, hint: undefined }, [], routingManifest, []), baseline);
+  const projected = buildRunSupervisorContextInput({ ...input, hint }, [], routingManifest, []);
   assert.ok(!projected.includes(userRequest));
   assert.ok(projected.endsWith(baseline));
   for (const value of Object.values(hint)) {
@@ -99,7 +99,7 @@ test('Run Supervisor entry input represents an empty disclosure explicitly', () 
     messages: [],
     workQueue: { idPrefix: 'q', items: [] },
     capabilityDisclosure: plannerDisclosure,
-  } satisfies RunSupervisorInput, [], routingManifest);
+  } satisfies RunSupervisorInput, [], routingManifest, []);
 
   assert.ok(input.includes(routingManifest.capabilities[0].purpose));
   assert.match(input, /<capability_context[^>]*>\n  <none \/>\n<\/capability_context>/);
@@ -112,7 +112,7 @@ test('dynamic capability documents remain data and do not enter the system promp
     catalog: plannerPromptCatalog, messages: [createEntryGoal('run-1', request)],
     workQueue: { idPrefix: 'q', items: [] }, capabilityDisclosure: plannerDisclosure,
   };
-  const rendered = buildRunSupervisorContextInput(input, disclosedDocuments, routingManifest);
+  const rendered = buildRunSupervisorContextInput(input, disclosedDocuments, routingManifest, []);
   assert.ok(!rendered.includes(request));
   assert.ok(rendered.includes(']]]]><![CDATA[>'));
   assert.ok(rendered.includes(routingManifest.capabilities[1].purpose));
@@ -122,7 +122,7 @@ test('dynamic capability documents remain data and do not enter the system promp
   }
   const escaped = buildRunSupervisorContextInput(input, [{
     capabilityName: 'name\"<>&', content: 'unique capability data',
-  }], routingManifest);
+  }], routingManifest, []);
   assert.ok(escaped.includes('name&quot;&lt;&gt;&amp;'));
   assert.ok(escaped.includes('unique capability data'));
 });

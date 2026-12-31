@@ -15,7 +15,7 @@ import { systemPromptMiddleware } from '../../../prompts/systemPrompt';
 import { mergeCapabilityDisclosure } from './capabilityDisclosure';
 import { createSupervisorCapabilityDetailsTool } from './tools/detailsTool';
 import { createCapabilityRoutingManifest } from './routingManifest';
-import { fitQueryResults, supervisorWorkMessages } from './workMessages';
+import { fitHistoryResults, supervisorWorkMessages } from './workMessages';
 import { selectSupervisorMessages } from '../messageViews';
 import { createWorkQueue } from '../../workQueue/queue';
 import { supervisorAgentStateSchema } from './state';
@@ -46,7 +46,7 @@ export function createRunSupervisorAgent(params: {
         defaultCapabilityName: params.defaultCapabilityName,
       });
       const disclosedDocuments = documents.readCapabilities(input.capabilityDisclosure.disclosedCapabilityNames, signal);
-      const { messages: selected } = selectSupervisorMessages(input, runnableConfig);
+      const { messages: selected, history } = selectSupervisorMessages(input, runnableConfig);
       // Calls land in Root. Even IDs hidden by this phase's view remain in use.
       const reservedToolCallIds = input.messages.flatMap(readMessageToolCallIds);
       // Run-stable facts sit right before this run's messages: earlier history
@@ -55,10 +55,10 @@ export function createRunSupervisorAgent(params: {
       const at = runStart < 0 ? selected.length : runStart;
       const runContext = new HumanMessage({
         id: `supervisor-context:${input.runId}`,
-        content: buildRunSupervisorContextInput(input, disclosedDocuments, routing),
+        content: buildRunSupervisorContextInput(input, disclosedDocuments, routing, history),
       });
       const agentMessages = [...selected.slice(0, at), runContext, ...selected.slice(at)];
-      const workTools = createSupervisorWorkTools(input, agentMessages.length);
+      const workTools = createSupervisorWorkTools(input, agentMessages.length, history);
       const agent = createAgent({
         name: 'runSupervisor',
         model: params.model,
@@ -80,8 +80,8 @@ export function createRunSupervisorAgent(params: {
                 id: `supervisor-progress:${input.inputId}`,
                 content: 'Work items: ' + JSON.stringify({ items: createWorkQueue(request.state.workQueue).list() }),
               })];
-              if (workTools.queryAgentMessages && params.inputBudgetTokens) {
-                fitQueryResults(messages, request, params.inputBudgetTokens);
+              if (params.inputBudgetTokens) {
+                fitHistoryResults(messages, request, params.inputBudgetTokens);
               }
               return handler({ ...request, messages });
             },

@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { defineInstructionDocument } from '../../types/capability';
 import type { OrchestratorGraph } from '../createAgentRuntime';
-import { createEvidenceReader, evidenceMessages, type DeliveryReference } from '../messages/evidence';
+import { collectWorkerEvidence, createEvidenceReader, evidenceMessages, type DeliveryReference } from '../messages/evidence';
 import { getAgentMessageMetadata, setAgentMessageMetadata } from '../messages';
 import { runAgent } from '../runAgent';
 import { compactOrchestratorMessages, isContextCompactionMessage } from './contextCompaction';
 import { createCapabilityExecutionMessage, readCapabilityExecutions, readDelegationDeliveries } from './executionMessages';
 import { selectCapabilityMessages, selectEntryAnswerMessages } from './messageViews';
+import { supervisorHistory } from './messageViews/supervisorEvidence';
 import { buildRunSupervisorContextInput } from './prompts/runSupervisorAgent';
 import { compileAgentRegistry } from './registry';
 import { createCapabilityCatalog } from './runSupervisor/capabilityCatalog';
@@ -40,10 +41,10 @@ function history(n = 1, text = 'North issued.') {
   ] }), metadata);
   const receipt = createCapabilityExecutionMessage({ callId, execution, result, metadata, messageId: 'receipt-' + n });
   const published = evidenceMessages(execution, threadId, {
-    ...result, evidence: [{
-      message: { type: 'ai', content: 'Private progress', tool_calls: [{ id: 'check', name: 'read', args: {} }] },
-      results: [{ type: 'tool', tool_call_id: 'check', name: 'read', content: 'Private result', status: 'success' }],
-    }],
+    ...result, evidence: collectWorkerEvidence([
+      new AIMessage({ id: 'note-' + n, content: 'Private progress', tool_calls: [{ id: 'check', name: 'read', args: {} }] }),
+      new ToolMessage({ id: 'tool-' + n, tool_call_id: 'check', name: 'read', content: 'Private result', status: 'success' }),
+    ].map(message => setAgentMessageMetadata(message, scope)), scope),
   });
   return [call, receipt, ...published];
 }
@@ -101,12 +102,12 @@ test('retired sources can support a different pending item, then be reselected i
   assert.equal(east.status, 'pending');
 });
 
-function project(messages: BaseMessage[], allowedCapabilityNames?: string[]) {
+function project(messages: BaseMessage[], allowedCapabilityNames?: string[], directReadRunIds = new Set(['new'])) {
   const catalog = createCapabilityCatalog({ registry, allowedCapabilityNames });
   return buildRunSupervisorContextInput({
     catalog, messages, inputId: 'input', runId: 'new', mode: 'entry',
     workQueue: { idPrefix: 'item', items: [east] }, capabilityDisclosure: createCapabilityDisclosureState({ catalog }),
-  }, [], createCapabilityRoutingManifest({ catalog }));
+  }, [], createCapabilityRoutingManifest({ catalog }), supervisorHistory(readCapabilityExecutions(messages), directReadRunIds));
 }
 
 test('main references survive catalog changes and disappear when the original receipt is absent', async () => {
@@ -114,6 +115,8 @@ test('main references survive catalog changes and disappear when the original re
   const entry = selectEntryAnswerMessages({ messages: kept, runId: 'new' }).messages;
   assert.ok(!JSON.stringify(entry).includes(uri));
   assert.ok(project(kept).includes(uri));
+  const direct = project(kept, undefined, new Set(['new', 'first']));
+  assert.ok(!direct.includes(uri) && !direct.includes('receipt-1'));
   assert.ok(project(kept, ['east']).includes(uri));
   assert.ok(!project([summary]).includes(uri));
   const next = await compact(kept, [output(north)], { configurable: { registry, thread_id: 'new-thread' } });

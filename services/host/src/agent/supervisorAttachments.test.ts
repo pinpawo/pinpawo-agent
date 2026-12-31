@@ -324,8 +324,10 @@ test('repeated manual compaction preserves the main delivery and live result ref
   const delivery = readCapabilityExecutions(before.messages)[0]?.result.delivery;
   assert.ok(target && delivery && receipt?.id);
   assert.deepEqual(completion.resultReferences, [{ id: receipt.id, title: delivery.task, text: delivery.text }]);
-  // This Worker returned text without a progress batch. There is no Evidence copy to fall back to.
-  assert.equal(before.messages.some(message => getAgentMessageMetadata(message).lane === 'evidence'), false);
+  // A text-only Worker publishes its own final turn. Public references still address the main receipt.
+  const evidence = before.messages.filter(message => getAgentMessageMetadata(message).lane === 'evidence');
+  assert.deepEqual(evidence.map(message => message.text), [delivery.text]);
+  assert.ok(AIMessage.isInstance(evidence[0]) && evidence[0].id && evidence[0].id !== receipt.id);
   const purpose = 'Report totals for verification';
   const reference = { source: 'D1', purpose, work_item_id: target.id };
   setup.graphConfig.models.observe = new ScriptedModel([
@@ -348,6 +350,8 @@ test('repeated manual compaction preserves the main delivery and live result ref
     const state = await new HostGraphService().readThreadState(setup);
     assert.deepEqual(state.currentPlan, before.currentPlan);
     assert.deepEqual(readCapabilityExecutions(state.messages).map(record => record.result.delivery), [delivery]);
+    assert.deepEqual(state.messages.filter(message => getAgentMessageMetadata(message).lane === 'evidence')
+      .map(message => message.id), [evidence[0].id]);
     const transcript = readTuiCheckpointMessages(state.messages);
     const replies = transcript.filter(message => message.id === completion.messageId);
     assert.deepEqual(replies.map(reply => reply.resultReferences), [completion.resultReferences]);

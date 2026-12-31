@@ -111,6 +111,45 @@ test('subagent output preserves text spacing without exposing reasoning or tool 
   assert.equal(result.output, ' public answer ');
 });
 
+test('subagent cannot deliver input history when the invocation adds no messages', async () => {
+  const result = await createSubagent({
+    model: new FakeListChatModel({ responses: ['unused'], sleep: 0 }),
+    tools: [],
+    middleware: [createMiddleware({
+      name: 'EndBeforeModel',
+      beforeModel: { canJumpTo: ['end'], hook: () => ({ jumpTo: 'end' as const }) },
+    })],
+    promptSections: [],
+    messages: [new HumanMessage('Earlier request.'), new AIMessage('Earlier response.')],
+  });
+  assert.equal(result.messages.length, 2);
+  assert.equal(result.output, null);
+  assert.equal(result.stopReason, undefined);
+});
+
+for (const [description, tail] of [
+  ['blank AI text', new AIMessage('  ')],
+  ['a tool result', new ToolMessage({ content: 'tool output', tool_call_id: 'lookup' })],
+  ['an AI tool call with text', new AIMessage({
+    content: 'Checking the report.',
+    tool_calls: [{ id: 'lookup', name: 'lookup', args: {} }],
+  })],
+] as const) {
+  test(`subagent cannot reuse earlier text when the invocation ends with ${description}`, async () => {
+    const result = await createSubagent({
+      model: new FakeListChatModel({ responses: ['Earlier response.'], sleep: 0 }),
+      tools: [],
+      middleware: [createMiddleware({ name: 'AppendTail', afterAgent: () => ({ messages: [tail] }) })],
+      promptSections: [],
+      messages: [new HumanMessage('Check the report.')],
+    });
+    assert.equal(result.messages.at(-2)?.text, 'Earlier response.');
+    assert.equal(result.messages.at(-1)?.id, tail.id);
+    assert.equal(result.output, null);
+    assert.equal(result.stopReason, undefined);
+  });
+}
+
 test('createSubagent rejects duplicate prompt section ids before invoking the model', async () => {
   await assert.rejects(
     createSubagent({
@@ -369,10 +408,11 @@ test('an oversized context stops locally without deleting history or fabricating
   assert.equal(model.inputs.length, 0, 'a request already beyond usable input capacity must not reach the provider');
   assert.equal(result.output, null);
   assert.deepEqual(result.messages[0].toDict(), oversized.toDict());
+  assert.equal(result.stopReason, 'subagent_context_limit_reached');
   assert.equal(readSubagentGuardStopReason(result.messages.at(-1)!), 'subagent_context_limit_reached');
 });
 
-test('an empty context handoff remains missing rather than becoming a synthetic delivery', async () => {
+test('an empty context handoff returns naturally without a synthetic delivery', async () => {
   const model = new ContextHandoffModel('');
   const result = await createSubagent({
     model, tools: [], promptSections: [], contextWindowTokens: 12_000,
@@ -381,6 +421,7 @@ test('an empty context handoff remains missing rather than becoming a synthetic 
 
   assert.equal(model.inputs.length, 1);
   assert.equal(result.output, null);
+  assert.equal(result.stopReason, undefined);
   contextHandoffNotice(result.messages);
 });
 
@@ -457,6 +498,7 @@ test('createSubagent ignores a stop marker that arrives in the input history', a
 
   assert.equal(Object.hasOwn(result ?? {}, 'completionReason'), false);
   assert.equal(result.output, result.messages.at(-1)?.text);
+  assert.equal(result.stopReason, undefined);
   // The final message is the fresh model answer, not the stale marker.
   assert.equal(readSubagentGuardStopReason(result.messages.at(-1) as BaseMessage), null);
 });
@@ -494,7 +536,10 @@ test('createSubagent default iteration budget is a soft model-call guard', async
   });
 
   assert.equal(Object.hasOwn(result ?? {}, 'completionReason'), false);
-  assert.equal(result.output, progress.text);
+  assert.ok(result.messages.some(message => message.id === progress.id));
+  assert.equal(readSubagentGuardStopReason(result.messages.at(-1)!), 'subagent_iteration_limit_reached');
+  assert.equal(result.stopReason, 'subagent_iteration_limit_reached');
+  assert.equal(result.output, null);
   assert.ok(
     model.callCount > 20,
     `expected the raised default budget to allow many model calls, got ${model.callCount}`,

@@ -7,8 +7,7 @@ import { AIMessage, AIMessageChunk, HumanMessage, type BaseMessage } from '@lang
 import { tool } from '@langchain/core/tools';
 import { MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
-import { getAgentMessageLane } from '../../../../packages/pet-agent/src/agent/messages';
-import { readEvidenceRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
+import { readPublishedNotes as notes } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createRunSupervisorAgent } from '../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent';
@@ -59,8 +58,6 @@ const schema = z.object({}).strict();
 const goal = '给冷链批次 K17 办一次入库登记。告诉我登记回执编号和到货实测温度。';
 const summary = '已处理 K17 入库请求，已看过运单。接着查到货温度。';
 const number = (seed: string) => 'R-' + createHash('sha256').update(seed).digest('hex').slice(0, 8).toUpperCase();
-const notes = (messages: readonly BaseMessage[]) =>
-  messages.filter(m => getAgentMessageLane(m) === 'evidence').map(readEvidenceRecord);
 
 class NextWorker extends Script {
   summaries: BaseMessage[][] = [];
@@ -136,9 +133,8 @@ export async function cross({ task, i, compressed, layout }: Input, model: BaseC
   const models = { act: model, subagent: next as BaseChatModel, answer: model };
   const setup = createRunSupervisorAgent({ model: new QueueScript([messages => {
     const request = dispatchAt(0, '补上到货实测温度和告警。')(messages);
-    // A Root call ID overlapping a past private call activates the native
-    // summary path once without reducing the subsequent model budget.
-    if (compressed) request.tool_calls![0].id = manifest.tool_calls![0].id;
+    // Overlap a private call only. Published calls are already reserved by Root.
+    if (compressed) request.tool_calls![0].id = (layout === 'opening' ? initial[1] : manifest).tool_calls![0].id;
     return request;
   }]) });
   const subject = createRunSupervisorAgent({ model, inputBudgetTokens: 616_000 });

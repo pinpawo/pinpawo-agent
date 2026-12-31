@@ -48,20 +48,24 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     reply(receiptA),
     (request: ProviderRequest) => toolTurn('complete-a', 'update_plan', { complete: [assigned(request, 0)] }),
     (request: ProviderRequest) => {
-      const prior = request.messages.find(message => message.role === 'tool' && message.tool_call_id === 'delegate-a');
-      assert.ok(prior);
-      const delivery = JSON.parse(String(prior.content)).delivery.text;
+      const prior = request.messages.findIndex(message => message.role === 'tool' && message.tool_call_id === 'delegate-a');
+      assert.ok(prior >= 0);
+      const report = request.messages[prior + 1];
+      assert.equal(report.role, 'assistant');
+      const delivery = report.content;
+      assert.equal(delivery, receiptA);
       return toolTurn('delegate-b', 'delegate_capability', { item: assigned(request, 1), briefing: `Publish the receipt confirmed by the inspection. ${delivery}` });
     },
     reply(receiptB),
     (request: ProviderRequest) => toolTurn('complete-b', 'update_plan', { complete: [assigned(request, 1)] }),
     (request: ProviderRequest) => {
-      const receipt = request.messages.find(message => message.tool_call_id === 'delegate-b');
-      const { message_id } = JSON.parse(String(receipt?.content));
-      assert.ok(message_id);
-      return toolTurn('read-b', 'query_agent_messages', { message_id, detail: 'full' });
+      const index = request.messages.findIndex(message => message.tool_call_id === 'delegate-b');
+      assert.ok(index >= 0);
+      const report = request.messages[index + 1];
+      assert.equal(report.role, 'assistant');
+      assert.equal(report.content, receiptB);
+      return reply(report.content);
     },
-    reply(receiptB),
     reply('Both receipts confirmed.'),
   ];
   const requests: ProviderRequest[] = [];
@@ -121,11 +125,9 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     }
   }
   assert.equal(requests.length, turns.length);
-  assert.equal(supervisorRequests.length, 7);
-  // The first native delivery enables lookup even without a Worker note.
-  const lookupBindings = supervisorRequests.map(request =>
-    request.tools!.some(tool => tool.function.name === 'query_agent_messages'));
-  assert.deepEqual(lookupBindings, [false, false, true, true, true, true, true]);
+  assert.equal(supervisorRequests.length, 6);
+  assert.ok(supervisorRequests.every(request =>
+    !request.tools!.some(tool => tool.function.name === 'query_agent_messages')));
   const replayedDelegations = (messages: ProviderMessage[]) => messages.flatMap(message => message.tool_calls ?? [])
     .filter(call => call.function.name === 'delegate_capability').map(call => call.id);
   const beforeB = supervisorRequests[3].messages;
@@ -171,13 +173,22 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     assert.ok(receipt?.id);
     assert.equal(record.messageId, receipt.id);
     assert.ok(record.result.delivery && !('id' in record.result.delivery));
-    for (const { messages } of requests) {
+    for (const request of requests) {
+      const { messages } = request;
       const call = messages.findIndex(m => m.tool_calls?.some(c => c.id === record.call.id));
       if (call < 0) continue;
       const paired = messages[call + 1];
       assert.equal(paired.role, 'tool');
       assert.equal(paired.tool_call_id, record.call.id);
-      assert.deepEqual(JSON.parse(String(paired.content)), { ...record.result, message_id: receipt.id });
+      if (supervisorRequests.includes(request)) {
+        const { delivery, ...ack } = record.result;
+        assert.deepEqual(JSON.parse(String(paired.content)), { ...ack, message_id: receipt.id });
+        assert.equal(messages[call + 2].role, 'assistant');
+        assert.equal(messages[call + 2].content, delivery.text);
+        assert.equal(messages.filter(m => m.role === 'assistant' && m.content === delivery.text).length, 1);
+      } else {
+        assert.deepEqual(JSON.parse(String(paired.content)), { ...record.result, message_id: receipt.id });
+      }
     }
   }
   // The next Entry receives the same payloads as read-only history, without native calls.
@@ -188,11 +199,6 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     return text === undefined ? [] : [JSON.parse(text)];
   });
   assert.deepEqual(projected, executions.map(r => ({ ...r.result, message_id: r.messageId })));
-  const lookup = supervisorRequests.at(-1)!.messages.find(message => message.tool_call_id === 'read-b');
-  const { records } = JSON.parse(String(lookup?.content));
-  assert.equal(records.length, 1);
-  assert.equal(records[0].message_id, executions[1].messageId);
-  assert.deepEqual(records[0].delivery, executions[1].result.delivery);
   assert.deepEqual(result.workQueue?.items, initialPlan.items.map(item => ({ ...item, status: 'completed' })));
   assert.equal(result.messages.at(-1)?.text, receiptB);
 });

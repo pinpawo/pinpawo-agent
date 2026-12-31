@@ -4,9 +4,9 @@ import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import {
-  EVIDENCE_LANE, getAgentMessageLane, getAgentMessageMetadata, setAgentMessageMetadata,
+  EVIDENCE_LANE, getAgentMessageLane, setAgentMessageMetadata,
 } from '../../../../packages/pet-agent/src/agent/messages';
-import { collectWorkerEvidence } from '../../../../packages/pet-agent/src/agent/messages/evidence';
+import { collectWorkerEvidence, readPublishedNotes } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { runAgent } from '../../../../packages/pet-agent/src/agent/runAgent';
 import { codes } from '../current-work/cases';
@@ -63,7 +63,7 @@ for (const repair of [false, true]) {
     const records: BaseMessage[] = values.messages.filter(evidence);
     const cards = deliveryCards(goal, readWorkerExecutions(values.messages));
     assert.equal(cards.length, repair ? 2 : 1);
-    assert.equal(records.length, 0);
+    assert.deepEqual(records.map(m => m.text), cards.map(c => c.card.delivery));
     assert.deepEqual(cards[0].card.deliverables, [{ uri: 'artifact://test/west/1' }]);
     assert.ok(!JSON.stringify(cards).includes(privateText));
     assert.equal(cards.at(-1)!.card.delivery, ledger[0].code);
@@ -74,14 +74,14 @@ for (const repair of [false, true]) {
   });
 }
 
-test('Supervisor sees progress on demand and the public reply excludes the evidence lane', async () => {
+test('Supervisor sees progress across both delegations while the public reply excludes the evidence lane', async () => {
   const threadId = randomUUID();
   const ledger: Effect[] = [];
   const registry = fixture('progress', ledger);
   const goal = 'Issue a receipt and prepare the report.';
   const act = new Script([
     call('update_plan', { add: [{ capability: 'west', objective: goal }] }),
-    dispatch('west'), call(query, { kind: 'progress' }), dispatch('west'), new AIMessage('Reported.'),
+    dispatch('west'), dispatch('west'), new AIMessage('Reported.'),
   ]);
   const subagent = new Script([step(), new AIMessage('Issued.'), new AIMessage('Prepared.')]);
   const answer = new Script([call('plan_request', { goal }), new AIMessage('Finished.')]);
@@ -90,14 +90,12 @@ test('Supervisor sees progress on demand and the public reply excludes the evide
   const result = await invoke(goal);
   assert.equal(result.reply, 'Reported.');
   assert.equal(ledger.length, 1);
-  assert.ok(!act.inputs[2].some(m => m.text.includes(natural)));
-  const lookup = act.inputs[3].find(m => ToolMessage.isInstance(m) && m.name === query);
-  assert.ok(lookup && lookup.text.includes(ledger[0].code!));
+  assert.ok(act.inputs[2].some(m => evidence(m) && m.text === natural));
+  assert.ok(!act.inputs.flat().some(m => m.name === query));
   const { values } = await graph.getState({ configurable: { thread_id: threadId, registry } });
   const records: BaseMessage[] = values.messages.filter(evidence);
-  assert.equal(records.length, 1);
-  const [progress] = records;
-  const record = JSON.parse(progress.text);
+  assert.deepEqual(records.map(m => m.type), ['ai', 'tool', 'ai', 'ai']);
+  const [record] = readPublishedNotes(records);
   assert.equal(record.kind, 'progress');
   const cards = deliveryCards(goal, readWorkerExecutions(values.messages));
   assert.equal(cards.length, 2);
@@ -105,14 +103,12 @@ test('Supervisor sees progress on demand and the public reply excludes the evide
   assert.ok(!JSON.stringify(cards).includes(ledger[0].code!));
   assert.equal(record.scope.delegationId, ledger[0].delegationId);
   assert.equal(record.message.content, natural);
-  assert.deepEqual(JSON.parse(lookup.text).records, [{
-    ...record, period: 'current', task: goal, capability: 'west',
-    message_id: progress.id, work_item_id: getAgentMessageMetadata(progress).workItemId,
-  }]);
+  assert.ok(record.results[0].content.includes(ledger[0].code!));
+  for (const input of act.inputs.slice(2)) assert.deepEqual(readPublishedNotes(input), [record]);
   assert.ok(!JSON.stringify([records, act.inputs]).includes('private thoughts'));
   await invoke('Thanks.');
-  assert.ok(![...result.messages, ...answer.inputs.flat(), ...subagent.inputs.flat(), ...act.inputs.flat()].some(evidence));
-  for (const row of records) assert.ok(![...answer.inputs.flat(), ...subagent.inputs.flat()].some(m => m.text === row.text));
+  assert.ok(![...result.messages, ...answer.inputs.flat(), ...subagent.inputs.flat()].some(evidence));
+  assert.ok(!answer.inputs.flat().some(m => m.text.includes(natural) || m.text.includes(ledger[0].code!)));
 });
 
 test('Only complete, non-synthetic batches with visible text in this delegation are published', () => {
@@ -129,9 +125,10 @@ test('Only complete, non-synthetic batches with visible text in this delegation 
   ].map(m => setAgentMessageMetadata(m, scope));
   messages.push(...pair(step()).map(m => setAgentMessageMetadata(m, { ...scope, delegationId: 'previous' })));
   const notes = collectWorkerEvidence(messages, scope);
-  assert.equal(notes.length, 1);
-  assert.equal(notes[0].message.content, natural);
-  assert.equal(notes[0].results[0].tool_call_id, action.tool_calls![0].id);
+  assert.equal(notes.length, 2);
+  assert.equal(notes[0].text, natural);
+  assert.ok(ToolMessage.isInstance(notes[1]));
+  assert.equal(notes[1].tool_call_id, action.tool_calls![0].id);
   assert.ok(!JSON.stringify(notes).includes('private'));
   assert.ok(!JSON.stringify(notes).includes('internal'));
 });

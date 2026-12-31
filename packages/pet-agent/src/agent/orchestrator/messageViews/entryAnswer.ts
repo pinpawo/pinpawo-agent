@@ -11,6 +11,6 @@ export function selectEntryAnswerMessages(
   // would expose past goals even when the goal lane itself is excluded.
   const selection = queryAgentMessages(modelContextMessages(messages)).main().entryRouting(runId).select();
   return selectMessageView(selection, {
-    location: 'entry_answer.history', runId, nativeRunIds: new Set([runId]),
+    location: 'entry_answer.history', runId, nativeDispatchRunIds: new Set([runId]),
   }, config);
 }

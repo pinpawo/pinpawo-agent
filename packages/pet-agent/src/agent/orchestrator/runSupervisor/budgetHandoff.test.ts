@@ -419,7 +419,7 @@ test('a single oversized tool result survives a missed handoff and stays private
   assert.deepEqual(await streamHandoffEvents(graph, options), []);
   const partial = await graph.getState(options);
   const [first] = readCapabilityExecutions(partial.values.messages);
-  assert.equal(first.result.status, 'missing_deliverable');
+  assert.equal(first.result.status, 'stopped');
   assert.equal(first.result.delivery, null);
   assert.deepEqual(executed, ['probe']);
   assert.equal(executor.inputs.length, 1);

@@ -32,13 +32,13 @@ export function selectMessageView(
     runId: string;
     exclude?: (message: BaseMessage) => RoleExclusion | undefined;
     /** Each role explicitly selects which runs can replay native dispatches. */
-    nativeRunIds: ReadonlySet<string>;
+    nativeDispatchRunIds: ReadonlySet<string>;
   },
   config?: RunnableConfig,
 ) {
   const { messages, diagnostics } = projectMessageSelection(selection, {
     exclude: options.exclude,
-    render: selected => renderExecutionHistory(selected, options.nativeRunIds),
+    render: selected => renderExecutionHistory(selected, options.nativeDispatchRunIds),
     kind: 'previous_execution',
     unpairedReason: 'unpaired_execution',
     projectedReason: 'execution_projected',

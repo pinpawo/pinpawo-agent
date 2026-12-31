@@ -11,9 +11,9 @@ import { readLlmResultTokenUsage } from '../prompt-eval-usage';
 
 // Snapshot model-visible content, never the graph state, provider options, headers or tool artifacts.
 function message(m: BaseMessage) {
-  const { source, delegationId } = getAgentMessageMetadata(m);
+  const { source, delegationId, lane } = getAgentMessageMetadata(m);
   return {
-    type: m.type, id: m.id, name: m.name, content: m.content, source: source ?? m.additional_kwargs?.lc_source, delegationId,
+    type: m.type, id: m.id, lane, name: m.name, content: m.content, source: source ?? m.additional_kwargs?.lc_source, delegationId,
     ...(AIMessage.isInstance(m) && { tool_calls: m.tool_calls, invalid_tool_calls: m.invalid_tool_calls }),
     ...(ToolMessage.isInstance(m) && { tool_call_id: m.tool_call_id, status: m.status }),
   };

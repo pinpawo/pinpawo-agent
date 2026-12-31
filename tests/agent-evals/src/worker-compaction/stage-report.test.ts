@@ -62,7 +62,7 @@ test('distinguish duplicate writes, missing citations and interruption after com
   const omitted = stageReport('sources', { ...result, finalText: noRefs, linked: 0, passed: false }, []);
   assert.deepEqual([omitted.metrics.detailsCorrect, omitted.metrics.allLinked, omitted.metrics.passed], [1, 0, 0]);
   const stopped = stageReport('multi', { ...result, ...task.score(''), interrupted: true, finalText: '', executions: [
-    { id: 'a', item: 'work', task: 'whole', briefing: 'initial', status: 'missing_deliverable' },
+    { id: 'a', item: 'work', task: 'whole', briefing: 'initial', status: 'stopped' },
   ] }, [{ seq: 1, event: 'model.start', role: 'worker', id: 'unfinished' }]);
   assert.deepEqual([stopped.metrics.stages, stopped.metrics.unmetered, stopped.metrics.missingFinalAfterWrites], [0, 1, 1]);
   assert.deepEqual([stopped.metrics.hardStops, stopped.metrics.missingDeliverables], [0, 1]);

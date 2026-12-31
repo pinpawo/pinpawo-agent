@@ -265,8 +265,9 @@ resolves all decisions before the middleware applies grants or executes calls.
 
 A policy block or unavailable human review also gives the Worker a tool
 failure. The Worker may explain the limitation or report partial work.
-`returned` describes the presence of a Worker delivery. Supervisor evaluates
-what the delivery establishes before marking any work complete.
+`returned` records a natural Worker return, including one without final text.
+Supervisor evaluates the [available results](../../reference/runtime/delegation-announces.md)
+before marking any work complete.
 See [Native human review interrupts](interrupt.md) for multi-Worker routing,
 retry prevention and the budget boundary.
 

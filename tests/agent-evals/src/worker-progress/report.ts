@@ -97,6 +97,8 @@ function review(file: string) {
   const evidence: string[] = [];
   const timeline: object[] = [];
   const seen = new Set<string>();
+  const direct = new Set<string>();
+  const directDeliveries = new Set<string>();
   const visible = new Map<string, WorkerBatch>();
   const shownDeliveries = new Set<string>();
   const expected = new Map<string, WorkerBatch[]>();
@@ -130,8 +132,28 @@ function review(file: string) {
       total += end.usage.totalTokens;
     } else missing++;
     const supervisor = start.messages?.some(m => m.id?.startsWith('supervisor-context:'));
-    for (const m of start.messages ?? []) {
-      assert.ok(!m.id || !byId.has(m.id));
+    for (const [index, m] of (start.messages ?? []).entries()) {
+      if (m.lane === 'evidence') {
+        assert.ok(supervisor && m.id);
+        const note = byId.get(m.id);
+        if (note) {
+          assert.equal(m.delegationId, note.scope.delegationId);
+          assert.equal(m.content, note.message.content);
+          assert.deepEqual(m.tool_calls?.map(({ name, args, id }) => ({ name, args, id })), note.message.tool_calls);
+          const receipts = start.messages!.slice(index + 1, index + 1 + note.results.length);
+          assert.ok(receipts.every(r => r.lane === 'evidence' && r.delegationId === m.delegationId));
+          assert.deepEqual(receipts.map(r => [r.type, r.name, r.tool_call_id, r.status]),
+            note.results.map(r => [r.type, r.name, r.tool_call_id, r.status]));
+          receipts.forEach((r, i) => assert.equal(r.content, note.results[i].content));
+          direct.add(m.id);
+        } else if (m.type === 'ai') {
+          assert.ok(!m.tool_calls?.length && m.delegationId);
+          const execution = executions[branches.get(m.delegationId)!];
+          assert.ok(execution?.delivery);
+          assert.equal(m.content, execution.delivery.text);
+          directDeliveries.add(execution.messageId);
+        }
+      }
       if (m.type !== 'tool' || m.name !== 'query_agent_messages' || m.status === 'error') continue;
       // Later decisions replace this query result with a plain text notice.
       if (!m.content.trimStart().startsWith('{')) continue;
@@ -176,7 +198,7 @@ function review(file: string) {
       if (text) {
         notes++;
         if (!seen.has(id)) opening++;
-        if (executions[branch]?.delivery) {
+        if (executions[branch]) {
           assert.ok(batch);
           expected.set(id, [...(expected.get(id) ?? []), batch]);
         }
@@ -219,8 +241,9 @@ function review(file: string) {
   const deliveries = deliveryCards(task.request, executions);
   return { id, card, deliveries, spec, kind: task.kind, stats: {
     turns, notes, opening, middle: notes - opening, queries, full,
-    published: delivered.length, pairs: pairs(delivered), shown: shown.length, shownPairs: pairs(shown),
-    delegations: branches.size, returnedDeliveries: deliveries.length, shownDeliveries: shownDeliveries.size,
+    published: delivered.length, pairs: pairs(delivered), direct: direct.size, shown: shown.length, shownPairs: pairs(shown),
+    delegations: branches.size, returnedDeliveries: deliveries.length,
+    directDeliveries: directDeliveries.size, shownDeliveries: shownDeliveries.size,
     ...(deliveryLabels && { completeDeliveries: deliveries.filter(d => deliveryLabels[d.id]).length }),
     input, total, missing, ms, ...label,
   } };

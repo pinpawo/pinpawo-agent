@@ -1,4 +1,4 @@
-import { queryAgentMessages } from '../../messages';
+import { queryAgentMessages, setAgentMessageMetadata } from '../../messages';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
@@ -144,6 +144,19 @@ for (const withHook of [false, true]) {
     assert.deepEqual((await run.graph.getState(config)).next, []);
   });
 }
+
+test('a same-named Worker tool cannot mask the main delegation input usage', async () => {
+  const receipt = (id: string) => new ToolMessage({ name: 'delegate_capability', tool_call_id: id, content: 'Done' });
+  const messages = [
+    setAgentMessageMetadata(receipt('main'), { runId: 'r', capabilityInitialInputTokens: 123 }),
+    setAgentMessageMetadata(receipt('worker'), { runId: 'r', lane: 'evidence' }),
+  ];
+  const boundary = createDelegationBoundary(async (_state, _config, initial) => {
+    assert.equal(initial, 123);
+    return {};
+  });
+  await boundary({ runId: 'r', messages } as OrchestratorStateType);
+});
 
 test('delegation boundary checks cancellation before invoking and after awaiting its Host hook', async () => {
   const state = {} as OrchestratorStateType;
@@ -316,8 +329,10 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
   const proofread = { capability: 'general', objective: 'Proofread the report.' };
   const inspect = { capability: 'general', objective: 'Check the report’s branch.' };
   const workerOutputs = ['Report draft.', 'Current branch: fixture-main.', 'Proofread report.'];
+  const evidence = (messages: BaseMessage[]) =>
+    queryAgentMessages(messages).evidence(() => true).select().messages.map(m => m.text);
   const briefings: string[] = [];
-  const observedTools: { names: string[]; hasDelivery: boolean }[] = [];
+  const observedTools: string[][] = [];
   const entry = new Scripted([
     call('entry-1', 'plan_request', { goal: 'Draft, publish and proofread.' }),
     call('entry-2', 'delegate_once', { objective: inspect.objective }),
@@ -336,11 +351,15 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
       const goals = queryAgentMessages(messages).goals('all').select().messages;
       assert.equal(goals.length, explicit ? 1 : 0);
       if (explicit) assert.ok(goals[0].text.includes(proofread.objective));
+      assert.deepEqual(evidence(messages), workerOutputs.slice(0, 2));
       return call('proofread', 'delegate_capability', planWorkForFixture(messages, proofread));
     },
     messages => call('finished-proofreading', 'update_plan', { complete: [planWorkForFixture(messages, proofread).item] }),
-    new AIMessage(workerOutputs[2]),
-  ], names => observedTools.push({ names, hasDelivery: briefings.length > 0 }));
+    messages => {
+      assert.deepEqual(evidence(messages), workerOutputs);
+      return new AIMessage(workerOutputs[2]);
+    },
+  ], names => observedTools.push(names));
   const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
     name: 'general', description: 'Carry out the current objective.', uses: [],
     instructions: defineInstructionDocument({ content: 'Carry out the current objective.' }),
@@ -359,6 +378,9 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
   assert.ok(first.workQueue);
   const initial = first.workQueue.items;
   assert.deepEqual(initial.map(item => item.status), ['completed', 'pending', 'pending']);
+  const tools = ['capability_details', 'delegate_capability', 'list_work', 'update_plan'];
+  assert.ok(observedTools.length > 0);
+  for (const names of observedTools) assert.deepEqual([...names].sort(), tools);
   const second = await turn('Cancel publication. Check the branch now. Proofread later.');
   assert.ok(second.workQueue);
   const revised = second.workQueue.items;
@@ -376,12 +398,8 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
   assert.deepEqual(records.map(record => record.result.delivery?.text), workerOutputs);
   assert.deepEqual(records.map(record => record.execution.workItemId), [initial[0].id, revised[2].id, initial[2].id]);
   assert.ok(observedTools.length >= 3);
-  // A text-only delivery enables lookup even after its completed item leaves the checklist.
-  const tools = ['capability_details', 'delegate_capability', 'list_work', 'update_plan'];
-  assert.ok(observedTools.some(binding => binding.hasDelivery));
-  for (const { names, hasDelivery } of observedTools) {
-    assert.deepEqual([...names].sort(), hasDelivery ? [...tools, 'query_agent_messages'].sort() : tools);
-  }
+  // The two completed items left the pending snapshot, but their reports are still in view.
+  assert.deepEqual([...observedTools.at(-1)!].sort(), tools);
 });
 
 for (const decision of ['approve', 'reject', 'stop'] as const) {

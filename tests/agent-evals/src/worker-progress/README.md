@@ -2,7 +2,9 @@
 
 ## 当前生产回归
 
-[运行入口](./live.ts)直接运行生产 Root 图。八道任务沿用下方的场景和评分定义。Worker 交付时，每条带正文的调用及其同批结果、每份交付分别写入 evidence lane。交付回查另见[主会话压缩回归](../evidence-lane/README.md#主会话压缩后的交付回查)。[离线报告](./report.ts)会从 Worker 的实际输入还原同批配对，再检查 Supervisor 查询到的内容。没有阶段性记录或没有查询都可以通过。
+[运行入口](./live.ts)直接运行生产 Root 图。八道任务沿用下方的场景和评分定义。Worker 的 Note、同批完整工具结果和有效的末条文本保留在 Root 的 evidence lane。没有末条文本时仍可发布 Note 和附件。交付回查另见[主会话压缩回归](../evidence-lane/README.md#主会话压缩后的交付回查)。
+
+[离线报告](./report.ts)从 Worker 实际输入还原同批配对，核对 Supervisor 的模型输入。按记录去重后，`direct` 和 `directDeliveries` 分别统计直接可见的 Note 和末条答复，`shown` 和 `shownDeliveries` 统计经查询返回的记录。Supervisor 在当前阶段的 `directReadRunIds` 内全文直读，报告逐条校验正文与工具配对。记录退出这个范围后，后续决策才可能通过历史查询再次看到它。`queries` 单独计算主动查询调用次数。没有 Note 或没有查询都可以通过。
 
 ### 评阅边界
 

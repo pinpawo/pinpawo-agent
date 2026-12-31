@@ -3,6 +3,7 @@ import { ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { getConfig } from '@langchain/langgraph';
 import { createAgent as native, createMiddleware, type AnyAgentMiddleware } from 'langchain';
 import { getAgentMessageDelegationId } from '../../../../packages/pet-agent/src/agent/messages/metadata';
+import { readCapabilityExecutionRecord } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { isDelegationBriefingMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing';
 export { createMiddleware };
 
@@ -48,11 +49,14 @@ function project({ pending, publish }: Study) {
         const view = batch.get(id);
         if (!view) return copies.get(id) ?? message;
         batch.delete(id);
-        const body = JSON.parse(message.text);
-        if (!body.delivery) return message;
-        const evidence = await publish(view, body.delivery.text, id, body.delivery.scope.lane);
+        const record = readCapabilityExecutionRecord(message);
+        if (record?.kind !== 'executed' || !record.result.delivery) return message;
+        const { text, scope } = record.result.delivery;
+        const evidence = await publish(view, text, id, scope.lane);
         if (!evidence.length) return message;
-        body.delivery.evidence = evidence;
+        // The production view can carry the report as a separate AI turn.
+        // Add only the study supplement, without duplicating that report.
+        const body = { ...JSON.parse(message.text), worker_progress: evidence };
         const projected = new ToolMessage({ ...message, content: JSON.stringify(body) });
         copies.set(id, projected);
         return projected;

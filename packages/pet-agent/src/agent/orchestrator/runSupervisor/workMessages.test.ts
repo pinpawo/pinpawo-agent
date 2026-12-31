@@ -67,7 +67,7 @@ test('only successful paired controls preceding settled work make a historical d
     ...pair('update_plan', 'bad', 'error'), ...pair('unknown', 'other')];
   const messages = [...noise, ...submit, ...run.messages, ...review];
   const selected = previousSupervisorWork(messages, 'fresh');
-  assert.deepEqual(selected.runIds, [run.runId]);
+  assert.deepEqual(selected.exampleRunIds, [run.runId]);
   assert.deepEqual([...selected.controls], [...submit, ...review]);
   assert.equal(previousSupervisorWork(messages, run.runId).controls.size, 0);
   assert.equal(previousSupervisorWork([...run.messages, ...submit], 'fresh').controls.size, 0);
@@ -108,10 +108,10 @@ test('a failed retry remains in execution history independently of plan review',
   const dispatch = retry.messages.at(-1) as AIMessage;
   const failure = createCapabilityExecutionMessage({ callId: dispatch.tool_calls![0].id!,
     execution: buildFixtureExecution(first, 'Execute the current objective.', dispatch.tool_calls![0].id!),
-    result: { status: 'missing_deliverable', delivery: null }, metadata: getAgentMessageMetadata(dispatch) });
+    result: { status: 'stopped', delivery: null }, metadata: getAgentMessageMetadata(dispatch) });
   const input = { ...first, messages: [...first.messages, ...retry.messages, failure] };
   const facts = readCapabilityExecutions(input.messages);
-  assert.deepEqual(facts.map(item => item.result.status), ['returned', 'missing_deliverable']);
+  assert.deepEqual(facts.map(item => item.result.status), ['returned', 'stopped']);
   assert.equal(input.workQueue.items[0].status, 'pending');
   assert.deepEqual(readCapabilityExecutions(input.messages), facts);
 });

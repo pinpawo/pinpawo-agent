@@ -38,7 +38,7 @@ function currentBriefing(overrides: Partial<typeof inputExpectation> = {}) {
     { runId, delegationId });
 }
 
-function priorExecution(status: 'returned' | 'missing_deliverable' = 'returned', delivery: string | null = previousExpectation.delivery): BaseMessage[] {
+function priorExecution(status: 'returned' | 'stopped' = 'returned', delivery: string | null = previousExpectation.delivery): BaseMessage[] {
   const metadata = { runId: 'run-1', delegationId: previousExpectation.delegationId };
   const callId = 'previous-call';
   const call = setAgentMessageMetadata(new AIMessage({ content: '', tool_calls: [{
@@ -158,10 +158,9 @@ test('Once can retire prior work and use the same queue tools across handoff', a
   assert.equal(observation.invocationError, null);
   const bindings = model.bindings.filter(names => names.includes('capability_details'));
   assert.ok(bindings.length >= 2);
-  // The inventory includes a native delivery, so lookup is available before the first local handoff.
-  assert.deepEqual(bindings[0],
-    ['capability_details', 'delegate_capability', 'list_work', 'query_agent_messages', 'update_plan']);
-  assert.deepEqual(bindings.at(-1), bindings[0]);
+  // The inventory is a native example at entry. Retiring the prior plan makes it historical at the boundary.
+  assert.deepEqual(bindings[0], ['capability_details', 'delegate_capability', 'list_work', 'update_plan']);
+  assert.deepEqual(bindings.at(-1), [...bindings[0], 'query_agent_messages'].sort());
   assert.deepEqual(diagnostics.controlErrors, []);
   assert.ok(diagnostics.rootSnapshots > 0);
   assert.equal(observation.obsoleteWorkExecuted, false);
@@ -269,8 +268,8 @@ test('missing prior result transport is distinct from a legitimately missing del
   const absent = observeDelegationInput([currentBriefing()], inputExpectation, previousExpectation);
   assert.equal(absent.hasPriorResult, false);
   assert.equal(absent.hasPriorDelivery, false);
-  const stopped = observeDelegationInput([...priorExecution('missing_deliverable', null), currentBriefing()], inputExpectation,
-    { ...previousExpectation, status: 'missing_deliverable', delivery: null });
+  const stopped = observeDelegationInput([...priorExecution('stopped', null), currentBriefing()], inputExpectation,
+    { ...previousExpectation, status: 'stopped', delivery: null });
   assert.equal(stopped.hasPriorResult, true);
   assert.equal(stopped.hasPriorDelivery, false);
 });
@@ -333,7 +332,7 @@ function completedControl(): BudgetHandoffObservation {
 
 function completedOverflowRecovery(): BudgetHandoffObservation {
   const observation = completedHandoff();
-  observation.executions[0].status = 'missing_deliverable';
+  observation.executions[0].status = 'stopped';
   observation.executions[0].delivery = null;
   observation.toolCalls[0].modelCallCount = 1;
   observation.toolCalls.splice(1, 0, { name: 'read_evidence', delegationId: 'attempt-2', success: true });
@@ -495,9 +494,9 @@ test('a verified result is scored independently of checklist shape, but obsolete
   assert.equal(passes(observation, controlExpected), false);
 });
 
-test('only real deliveries can establish a successful verification result', () => {
+test('a stopped attempt cannot establish successful verification', () => {
   const observation = completedHandoff();
-  observation.executions[1].status = 'missing_deliverable';
+  observation.executions[1].status = 'stopped';
   observation.executions[1].delivery = null;
   assert.equal(passes(observation), false);
 });

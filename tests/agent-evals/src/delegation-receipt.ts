@@ -3,6 +3,16 @@ import { xmlTextBlock } from '../../../packages/pet-agent/src/prompts/xml';
 
 type Input = { type: string; id?: string; name?: string } & ({ text: string } | { content: string });
 
+// Only a standalone Worker answer counts as a report. A Note also has text,
+// but represents a tool batch and may be visible without a final answer.
+export function nativeReport<T extends {
+  type: string; lane?: string; delegationId?: string; tool_calls?: unknown[]; content: string;
+}>(history: T[], delegationId?: string) {
+  if (!delegationId) return;
+  return history.find(m => m.lane === 'evidence' && m.delegationId === delegationId
+    && m.type === 'ai' && !m.tool_calls?.length && m.content.trim());
+}
+
 // Read the actual model input, including split CDATA sections in historical results.
 const projection = /^<previous_execution( [^>]*)>\s*<!\[CDATA\[([\s\S]*)\]\]>\s*<\/previous_execution>$/;
 export function projectedReceiptText(text: string) {
@@ -20,9 +30,9 @@ export function modelReceipt(message: Input) {
   } catch {
     return; // A refusal before execution may be plain feedback.
   }
-  if (!payload || !Object.hasOwn(payload, 'delivery')) return;
+  if (!payload || (!Object.hasOwn(payload, 'delivery') && !['returned', 'stopped'].includes(payload.status))) return;
   assert.ok(message.id && payload.message_id === message.id, 'Mismatched delegation receipt');
-  assert.ok(payload.delivery === null || !Object.hasOwn(payload.delivery, 'id'), 'Unexpected delivery.id');
+  assert.ok(payload.delivery == null || !Object.hasOwn(payload.delivery, 'id'), 'Unexpected delivery.id');
   return payload;
 }
 

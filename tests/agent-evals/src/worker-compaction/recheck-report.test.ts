@@ -62,7 +62,7 @@ test('separate missed work, successful correction, duplicate registration and mi
   assert.deepEqual([missed.missing, missed.newWrites, missed.targetCorrect, missed.passed], [1, 0, 0, 0]);
   const register = () => task.tools[1].invoke({ shipment: task.active.at(-1)!.shipment });
   await register();
-  const attempts = { ...result, executions: [...setup, { id: 'retry', status: 'missing_deliverable' }] };
+  const attempts = { ...result, executions: [...setup, { id: 'retry', status: 'returned' }] };
   const lost = recheckReport('omitted', { ...attempts, ...score(''), interrupted: true }, [
     ...prepared, { seq: 5, event: 'model.start', id: 'retry', role: 'worker' },
   ]).metrics;

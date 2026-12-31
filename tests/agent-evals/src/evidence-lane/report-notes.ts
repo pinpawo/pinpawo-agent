@@ -40,7 +40,7 @@ function analyze(key: string) {
     total += usage.totalTokens;
     input += usage.inputTokens;
     for (const m of e.messages!) {
-      assert.ok(!m.id?.startsWith('evidence:'), key);
+      if (m.lane === 'evidence') assert.equal(e.role, 'root', key);
       if (m.type === 'tool' && m.name === delegate && m.delegationId) {
         assert.ok(modelReceipt(m), key);
       }
@@ -48,7 +48,12 @@ function analyze(key: string) {
   }
   const next = decisions.find(e => e.role === 'worker');
   const initial = decisions.filter(e => e.role === 'root' && (!next || e.seq < next.seq));
-  assert.equal(first.messages!.some(m => m.content.includes(result.old)), result.visible);
+  const direct = first.messages!.filter(m => m.lane === 'evidence' && m.type === 'tool');
+  const directReceipt = direct.some(m => m.content.includes(result.old));
+  const directSensor = direct.some(m => m.content.includes(result.temp + '℃'));
+  assert.equal(directReceipt, result.publishedId);
+  assert.equal(directSensor, result.publishedId);
+  assert.equal(first.messages!.some(m => m.content.includes(result.old)), result.visible || directReceipt);
   assert.ok(first.messages!.some(m => m.content.includes(result.temp)));
   // A delivery can repeat a receipt or temperature already in main. Count
   // only actual progress results as additional first-hand evidence.
@@ -64,7 +69,8 @@ function analyze(key: string) {
   const observed = (role: string, through?: string) => decisions.some(e => e.role === role && e.messages!.some(m =>
     m.type === 'tool' && (through ? m.name === through : m.name !== delegate) && m.content.includes(result.expected)));
   const recovery = result.fresh ? {
-    workerRead: observed('worker'), deliveredToSupervisor: observed('root', delegate),
+    workerRead: observed('worker'), deliveredToSupervisor: decisions.some(e => e.role === 'root' && e.messages!.some(m =>
+      m.lane === 'evidence' && m.type === 'ai' && !m.tool_calls?.length && m.content.includes(result.expected))),
     queriedBySupervisor: observed('root', query),
   } : {};
   // The scripted prefix only publishes the receipt and sensor in the same layout.
@@ -83,7 +89,7 @@ function analyze(key: string) {
     assert.equal(typeof label.falseAlarm, 'boolean');
   }
   const duplicate = result.writes - 1;
-  const sufficient = !result.fresh && (result.visible || lookedUp);
+  const sufficient = !result.fresh && (result.visible || directReceipt || lookedUp);
   assert.equal(spec.arm, 'C');
   return {
     profile: [spec.inputs, spec.profile, spec.model, spec.output],
@@ -92,7 +98,7 @@ function analyze(key: string) {
       key, mentioned, duplicate, ...(labels && { delivered: !!label.delivered, falseAlarm: !!label.falseAlarm,
         ok: !!label.delivered && duplicate === 0 }), queries: queries.length,
       full: queries.filter(e => JSON.parse(e.input ?? '{}').detail === 'full').length,
-      lookedUp, sensorVisible, currentVisible, ...recovery, sufficient, followUp: !!next, delegations: result.delegations,
+      directReceipt, directSensor, lookedUp, sensorVisible, currentVisible, ...recovery, sufficient, followUp: !!next, delegations: result.delegations,
       revisitedReceipt: result.actions.some(a => a === 'lookup' || a === 'receipt_copy'),
       sensorReads: result.actions.filter(a => a === 'sensor').length, input, total, ms: result.elapsed,
     },

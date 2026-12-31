@@ -143,6 +143,9 @@ test('rejected work settles its item without becoming execution evidence', () =>
 
 test('execution records reject malformed fields and unknown result properties', () => {
   for (const invalid of [{ ...result, status: 'unknown' },
+    { ...result, status: 'stopped', stopReason: 'subagent_iteration_limit_reached' },
+    { ...result, stopReason: 'subagent_context_limit_reached' },
+    { status: 'stopped', delivery: null, stopReason: 'invalid' },
     { ...result, delivery: { ...result.delivery, id: 'obsolete' } },
     { ...result, delivery: { ...result.delivery, text: ' ' } },
     { ...result, unexpected: true }]) {
@@ -152,12 +155,17 @@ test('execution records reject malformed fields and unknown result properties', 
   }
 });
 
-test('an error receipt for missing delivery still pairs with the execution', () => {
-  const missing = { status: 'missing_deliverable' as const, delivery: null };
-  const message = createCapabilityExecutionMessage({ callId: 'call', execution, result: missing, metadata });
-  assert.equal(message.status, 'error');
-  assert.ok(message.id);
-  assert.deepEqual(JSON.parse(message.text), { ...missing, message_id: message.id });
-  const [settled] = readCapabilityExecutions([invocation(), message]);
-  assert.deepEqual(settled.result, missing);
+test('a receipt without final text distinguishes a natural return from a guard stop', () => {
+  for (const outcome of [
+    { status: 'returned', delivery: null },
+    { status: 'stopped', delivery: null, stopReason: 'subagent_iteration_limit_reached' },
+    { status: 'stopped', delivery: null, stopReason: 'subagent_context_limit_reached' },
+  ] as const) {
+    const message = createCapabilityExecutionMessage({ callId: 'call', execution, result: outcome, metadata });
+    assert.equal(message.status, outcome.status === 'returned' ? 'success' : 'error');
+    assert.ok(message.id);
+    assert.deepEqual(JSON.parse(message.text), { ...outcome, message_id: message.id });
+    const [settled] = readCapabilityExecutions([invocation(), message]);
+    assert.deepEqual(settled.result, outcome);
+  }
 });

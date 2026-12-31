@@ -1,14 +1,15 @@
-import type { AIMessage, BaseMessage } from '@langchain/core/messages';
+import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { setAgentMessageMetadata } from '../agent/messages/metadata';
+import { messageHasToolCalls } from '../utils/messages';
 
 export const SUBAGENT_GUARD_STOP_MARKER_KEY = 'subagentGuardStop' as const;
 
-export type SubagentGuardStopReason = 'subagent_iteration_limit_reached' | 'subagent_context_limit_reached';
-
-const SUBAGENT_GUARD_STOP_REASONS: readonly SubagentGuardStopReason[] = [
+export const SUBAGENT_GUARD_STOP_REASONS = [
   'subagent_iteration_limit_reached',
   'subagent_context_limit_reached',
-];
+] as const;
+
+export type SubagentGuardStopReason = typeof SUBAGENT_GUARD_STOP_REASONS[number];
 
 /** Keep the framework's stopping message distinct from a task deliverable. */
 export function markSubagentGuardStop(
@@ -35,4 +36,13 @@ export function readSubagentGuardStopReason(message: BaseMessage): SubagentGuard
 
 export function isSubagentGuardStopMessage(message: BaseMessage): boolean {
   return readSubagentGuardStopReason(message) !== null;
+}
+
+/** Both the Worker and its published evidence use only this invocation's original tail. */
+export function readInvocationOutput(message: BaseMessage | undefined): string | null {
+  if (!AIMessage.isInstance(message) || readSubagentGuardStopReason(message) || messageHasToolCalls(message)) {
+    return null;
+  }
+  const text = message.text;
+  return text.trim() ? text : null;
 }

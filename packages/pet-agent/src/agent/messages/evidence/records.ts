@@ -1,17 +1,22 @@
-import { HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import type { Deliverable } from '@pinpawo/agent-contracts';
+import type { MessageToolCallInfo } from '../../../utils/messages';
 import {
-  EVIDENCE_LANE, getAgentMessageMetadata, setAgentMessageMetadata, type DelegationMessageScope,
+  EVIDENCE_LANE, delegationMessageScopesEqual, getAgentMessageDelegationScope, getAgentMessageMetadata, setAgentMessageMetadata,
+  type AgentMessageMetadata, type DelegationMessageScope,
 } from '../metadata';
+import { queryAgentMessages } from '../query';
 import type { DelegationDelivery } from './delivery';
-import type { WorkerEvidence } from './workerProgress';
+import { noteBatches, type WorkerEvidence } from './workerProgress';
 
-export type ProgressRecord = WorkerEvidence[number] & {
+export type ProgressRecord = {
   kind: 'progress';
   scope: DelegationMessageScope;
+  message: { type: 'ai'; content: string; tool_calls: MessageToolCallInfo[] };
+  results: { type: 'tool'; name?: string; tool_call_id: string; content: string; status?: 'success' | 'error' }[];
 };
 
-/** The query result for a main receipt. Only progress is persisted in evidence. */
+/** The query result for a main receipt. Its text is also the Worker's final AI turn. */
 export type DeliveryRecord = {
   kind: 'delivery';
   scope: DelegationMessageScope;
@@ -30,45 +35,68 @@ type EvidenceSource = {
 };
 
 type Publication = {
-  status: 'returned' | 'missing_deliverable';
+  status: 'returned' | 'stopped';
   delivery: DelegationDelivery | null;
   deliverables?: Deliverable[];
   evidence?: WorkerEvidence;
 };
 
 /** The orchestrator supplies validated native pairs, including attempts with no delivery. */
-export type MainExecution = { messageId: string; execution: EvidenceSource; result: Publication };
+export type MainExecution = {
+  messageId: string;
+  metadata: AgentMessageMetadata;
+  execution: EvidenceSource;
+  result: Publication;
+};
 
-export function readEvidenceRecord(message: BaseMessage): ProgressRecord {
-  const meta = getAgentMessageMetadata(message);
-  const body = JSON.parse(message.text) as ProgressRecord;
-  if (!HumanMessage.isInstance(message) || !message.id || meta.synthetic !== true || meta.lane !== EVIDENCE_LANE
-    || [meta.workItemId, meta.capability, meta.task, meta.runId, meta.delegationId]
-      .some(value => typeof value !== 'string' || !value.trim())
-    || body.kind !== 'progress' || body.scope.delegationId !== meta.delegationId
-    || body.scope.runId !== meta.runId || body.scope.lane !== `capability:${meta.capability}`
-    || !message.id.startsWith(`evidence:${body.scope.delegationId}:progress:`)
-    || body.message.type !== 'ai' || !body.message.tool_calls.length
-    || body.message.tool_calls.length !== body.results.length) {
-    throw new Error('Mismatched Worker progress record.');
-  }
-  return body;
+export type PublishedNote = ProgressRecord & {
+  message_id: string;
+  work_item_id: string;
+  capability: string;
+  task: string;
+};
+
+/** Reconstruct query records from native pairs. A standalone final AI message
+ * never becomes a second progress record for the same text. */
+export function readPublishedNotes(messages: readonly BaseMessage[], accept: (row: BaseMessage) => boolean = () => true) {
+  const rows = queryAgentMessages(messages).evidence(accept).select().messages;
+  return noteBatches(rows).flatMap(({ row, calls, results }): PublishedNote[] => {
+    const meta = getAgentMessageMetadata(row);
+    const { workItemId, capability, task, runId, delegationId } = meta;
+    if (!row.id || typeof workItemId !== 'string' || typeof capability !== 'string' || typeof task !== 'string'
+      || typeof runId !== 'string' || typeof delegationId !== 'string') return [];
+    if (results.some(result => {
+      const other = getAgentMessageMetadata(result);
+      return ['threadId', 'workItemId', 'capability', 'task', 'runId', 'delegationId'].some(key => other[key] !== meta[key]);
+    })) return [];
+    return [{
+      kind: 'progress', scope: { lane: `capability:${capability}`, runId, delegationId },
+      message_id: row.id, work_item_id: workItemId, capability, task,
+      message: { type: 'ai', content: row.text, tool_calls: calls },
+      results: results.map(result => ({
+        type: 'tool', name: result.name, tool_call_id: result.tool_call_id, content: result.text, status: result.status,
+      })),
+    }];
+  });
 }
 
-/** Persist just the notes and matching batches alongside a returned delegation. */
+/** Publish complete batches independently of whether the Worker wrote a final report. */
 export function evidenceMessages(input: EvidenceSource, threadId: string | null, result: Publication) {
-  const { delivery, evidence } = result;
-  if (result.status !== 'returned' || !delivery || !evidence?.length) return [];
-  const { scope } = delivery;
-  if (scope.delegationId !== input.delegationId || scope.lane !== `capability:${input.capability}`
-    || delivery.task !== input.task) throw new Error('Delivery does not belong to this delegation.');
-
-  // Call IDs may repeat between batches. The position is within this delegation only.
-  return evidence.map((note, index) => {
-    const id = `evidence:${scope.delegationId}:progress:${index}`;
-    const body: ProgressRecord = { kind: 'progress', scope, ...note };
-    return setAgentMessageMetadata(new HumanMessage({ id, content: JSON.stringify(body) }), {
-      lane: EVIDENCE_LANE, synthetic: true, threadId, workItemId: input.workItemId,
+  const { evidence, delivery } = result;
+  if (!evidence?.length) return [];
+  const scope = getAgentMessageDelegationScope(evidence[0]);
+  if (!scope || scope.delegationId !== input.delegationId || scope.lane !== `capability:${input.capability}`
+    || (delivery && (delivery.task !== input.task || !delegationMessageScopesEqual(scope, delivery.scope)))) {
+    throw new Error('Worker evidence does not belong to this delegation.');
+  }
+  return evidence.map(row => {
+    const other = getAgentMessageDelegationScope(row);
+    if (!row.id?.trim() || !other || !delegationMessageScopesEqual(scope, other)) {
+      throw new Error('Missing message identity or mismatched Worker evidence scope.');
+    }
+    const copy = AIMessage.isInstance(row) ? new AIMessage({ ...row }) : new ToolMessage({ ...row });
+    return setAgentMessageMetadata(copy, {
+      lane: EVIDENCE_LANE, threadId, workItemId: input.workItemId,
       capability: input.capability, task: input.task, runId: scope.runId, delegationId: scope.delegationId,
     });
   });

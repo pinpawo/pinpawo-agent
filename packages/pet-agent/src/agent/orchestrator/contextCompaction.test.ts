@@ -124,7 +124,7 @@ test('fresh runs retain four complete examples, then compaction retires controls
     messages: kept, model: fakeSummaryModel(), options: { currentRunId: 'live', keepMessages: 6 },
   });
   assert.deepEqual(modelContextMessages(compacted.messages).slice(2), runs.slice(2, 5).flat());
-  assert.deepEqual(previousSupervisorWork(compacted.messages, 'live').runIds, ['prior-2', 'prior-3', 'prior-4']);
+  assert.deepEqual(previousSupervisorWork(compacted.messages, 'live').exampleRunIds, ['prior-2', 'prior-3', 'prior-4']);
 });
 
 test('compacting part of a prior run retires its private controls together and leaves live work intact', async () => {
@@ -146,8 +146,8 @@ test('compacting part of a prior run retires its private controls together and l
   // while the retention policy for partially compacted examples is under review.
   const manual = await compactOrchestratorMessages({ messages, model, options: { keepMessages: 2 } });
   assert.deepEqual(modelContextMessages(manual.messages).slice(2), [...controls, ...recent, current]);
-  assert.deepEqual(previousSupervisorWork(manual.messages, 'next').runIds, ['run']);
-  assert.deepEqual(previousSupervisorWork(partial.messages, 'next').runIds, []);
+  assert.deepEqual(previousSupervisorWork(manual.messages, 'next').exampleRunIds, ['run']);
+  assert.deepEqual(previousSupervisorWork(partial.messages, 'next').exampleRunIds, []);
   const complete = await compactOrchestratorMessages({ messages, model, options: { currentRunId: 'live', keepMessages: 4 } });
   assert.deepEqual(modelContextMessages(complete.messages).slice(2), [...controls, ...earlier, ...recent, current]);
 });

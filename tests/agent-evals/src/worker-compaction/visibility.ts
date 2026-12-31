@@ -138,12 +138,12 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
   } else {
     assert.equal(prior?.execution.workItemId, item);
     assert.equal(prior?.execution.delegationId, experiment.workers[0]);
-    assert.equal(prior?.result.status, disposition === 'stopped' ? 'missing_deliverable' : 'returned');
+    assert.equal(prior?.result.status, disposition === 'stopped' ? 'stopped' : 'returned');
     if (disposition === 'stopped') assert.deepEqual(experiment.stops, ['subagent_context_limit_reached']);
   }
   const arm = continuation?.progress?.arm;
   if (arm) {
-    assert.ok(abort || (publicId && prior?.result.status === 'missing_deliverable'));
+    assert.ok(abort || (publicId && prior?.result.status === 'stopped'));
     experiment.neutralResultId = arm === 'A' || arm === 'C' ? undefined : publicId;
     const histories = { A: undefined, B: undefined, C: 'plain', D: 'plain', E: 'marked', F: 'both' } as const;
     experiment.includeInherited = histories[arm];
@@ -193,7 +193,7 @@ export async function probe(seed: string, disposition: typeof dispositions[numbe
   const last = executions?.at(-1);
   // An oversized summary can stop the second delegation during setup.
   // Count this real missing delivery instead of dropping the sample.
-  if (!input && experiment.brief && last?.result.status === 'missing_deliverable') input = [];
+  if (!input && experiment.brief && last?.result.status === 'stopped') input = [];
   assert.ok(input && (publicId || abort));
   if (last) {
     assert.equal(last.execution.workItemId, item);

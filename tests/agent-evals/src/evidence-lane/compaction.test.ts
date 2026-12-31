@@ -8,6 +8,7 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, AIMessageChunk, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
+import { readPublishedNotes } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { getAgentMessageLane, queryAgentMessages } from '../../../../packages/pet-agent/src/agent/messages';
 import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
@@ -15,7 +16,7 @@ import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/o
 import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { buildOrchestratorRunInput } from '../../../../packages/pet-agent/src/agent/orchestrator/state';
 import { FileSaver } from '../../../../services/host/src/fileSaver';
-import { call, dispatch, fixture, Script, type Effect } from '../queue-root-fixture';
+import { call, compactionHistory, dispatch, fixture, Script, type Effect } from '../queue-root-fixture';
 
 const query = 'query_agent_messages';
 const goal = 'Issue one west receipt, then prepare the report.';
@@ -29,6 +30,8 @@ const issue = () => new AIMessage({
 });
 const input = (request: string) => buildOrchestratorRunInput([new HumanMessage(request)]);
 const evidence = (m: BaseMessage) => getAgentMessageLane(m) === 'evidence';
+const historicalInput = (request: string) =>
+  buildOrchestratorRunInput([...compactionHistory(), new HumanMessage(request)]);
 const answers = (script: Script) => script.inputs.at(-1)!.filter(m => ToolMessage.isInstance(m) && m.name === query);
 
 function thread(t: TestContext, notice = receipt) {
@@ -70,7 +73,7 @@ class Supervisor extends Script {
 }
 
 for (const mode of ['raw', 'main', 'private', 'private+main']) {
-  test('FileSaver: lookup of a delivered batch across ' + mode + ' history', async t => {
+  test('FileSaver: direct reading of a delivered batch across ' + mode + ' history', async t => {
     const { dir, checkpoint, options, ledger, answer, plan } = thread(t, receipt + ' warehouse line'.repeat(4_000));
     const first = new Worker([call('inspect_manifest'), issue(), new AIMessage('Issued. Report pending.')]);
     const start = createOrchestratorGraph({
@@ -90,9 +93,8 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
     const lastInput = first.inputs.at(-1)!;
     for (const value of [hidden, receipt, reasoning]) assert.ok(JSON.stringify(lastInput).includes(value));
     const published: BaseMessage[] = before.values.messages.filter(evidence);
-    assert.equal(published.length, 1);
-    const [note] = published;
-    const batch = JSON.parse(note.text);
+    assert.deepEqual(published.map(m => m.type), ['ai', 'tool', 'ai']);
+    const [batch] = readPublishedNotes(published);
     assert.equal(batch.kind, 'progress');
     assert.equal(batch.message.content, progress);
     assert.equal(batch.results[0].content, lastInput.at(-1)!.text);
@@ -105,9 +107,9 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
     // Five subsequent exchanges displace the original delivery from the model's retained suffix.
     const intermediate = Array.from({ length: retire ? 4 : 0 }, (_, i) => new AIMessage('Section ' + i));
     const worker = new Worker([...intermediate, last]);
-    const act = new Script([
+    const act = new Supervisor([
       ...Array.from({ length: intermediate.length + 1 }, () => dispatch('west')),
-      call(query, { kind: 'progress' }), call(query, { delegation_id: id }), new AIMessage('Done.'),
+      new AIMessage('Done.'),
     ]);
     const observe = new Script([new AIMessage('West issuance reported.')]);
     const next = createOrchestratorGraph({
@@ -130,46 +132,65 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
     assert.equal(worker.summaries.flat().some(m => m.text.includes(receipt)), compact);
     assert.equal(worker.inputs.at(-1)!.some(m => m.text.includes(summary)), compact);
     assert.equal(worker.inputs.at(-1)!.some(m => m.text.includes(receipt)), !compact);
-    const atDecision = act.inputs.at(-3)!;
+    const atDecision = act.inputs.at(-1)!;
     assert.equal(atDecision.some(isContextCompactionMessage), retire);
-    assert.equal(atDecision.some(m => m.text.includes(id)), !retire);
+    assert.equal(atDecision.some(m => m.id === original.messageId), !retire);
     assert.equal(observe.inputs.length, Number(retire));
     const retained = result.messages.filter(evidence);
-    assert.equal(retained.length, published.length);
+    assert.equal(retained.length, published.length + intermediate.length + 1);
     for (const source of published) assert.equal(retained.find(m => m.id === source.id)?.text, source.text);
     const main = queryAgentMessages(result.messages).main().select().messages;
     for (const value of [summary, hidden, reasoning, receipt, progress, ledger[0].code]) {
-      assert.ok(!JSON.stringify([main, observe.inputs, act.inputs.slice(0, -2)]).includes(value));
+      assert.ok(!JSON.stringify([main, observe.inputs]).includes(value));
     }
-    const results = answers(act);
-    assert.equal(results.length, 2);
-    for (const [i, response] of results.entries()) {
-      const { records } = JSON.parse(response.text);
-      assert.equal(records.length, i + 1);
-      for (const record of records) {
-        assert.equal(record.period, 'previous');
-        assert.deepEqual(record.scope, original.result.delivery.scope);
-      }
-      if (i === 1) {
-        const delivery = records.find((r: { kind: string }) => r.kind === 'delivery');
-        assert.equal(delivery.message_id, original.messageId);
-        assert.deepEqual(delivery.delivery, original.result.delivery);
-      }
-      const progress = records.find((r: { kind: string }) => r.kind === 'progress');
-      assert.equal(progress.message_id, note.id);
-      assert.deepEqual(progress.message, batch.message);
-      const [result] = progress.results;
-      assert.equal(result.tool_call_id, batch.message.tool_calls[0].id);
-      assert.ok(result.content.includes(ledger[0].code));
-      assert.ok(result.content.includes(receipt));
+    assert.equal(act.canQuery, false);
+    for (const decision of act.inputs) {
+      // The main receipt may have left the retained suffix, but this run is still native.
+      assert.deepEqual(decision.filter(evidence).slice(0, published.length).map(m => [m.id, m.text]),
+        published.map(m => [m.id, m.text]));
+      assert.deepEqual(readPublishedNotes(decision), [batch]);
     }
     for (const value of [summary, reasoning, hidden]) {
-      assert.ok(!JSON.stringify([before.values, result, results]).includes(value));
+      assert.ok(!JSON.stringify([before.values, result, act.inputs]).includes(value));
     }
   });
 }
 
-test('FileSaver: replacement hides private progress immediately but keeps the earlier delivery searchable', async t => {
+test('FileSaver: continue retains a superseded item’s Note across compaction without giving it to its replacement', async t => {
+  const { checkpoint, options, ledger, answer, plan } = thread(t, receipt.repeat(500));
+  const start = createOrchestratorGraph({ checkpoint: checkpoint(), models: {
+    answer, act: new Script([plan, dispatch('west'), new AIMessage('Paused.')]),
+    subagent: new Script([issue(), new AIMessage('')]),
+  } });
+  const before = await start.invoke(input(goal), options);
+  const [original] = readCapabilityExecutions(before.messages);
+  assert.equal(original.result.delivery, null);
+  const [batch] = readPublishedNotes(before.messages);
+  assert.ok(batch.results[0].content.includes(ledger[0].code!));
+
+  const replacement = 'Continue with a new shipment. Drop the report.';
+  const act = new Supervisor([
+    call('update_plan', { remove: [original.execution.workItemId], add: [{ capability: 'west', objective: replacement }] }),
+    dispatch('west'), new AIMessage('Issued.'),
+  ]);
+  const subagent = new Script([issue(), new AIMessage('New permit issued.')]);
+  const changed = await createOrchestratorGraph({ checkpoint: checkpoint(), contextWindowTokens: 12_000,
+    models: { answer: new Script([call('continue', { goal: replacement })]), act, subagent,
+      observe: new Script([new AIMessage('West permit issued.')]) },
+  }).invoke(historicalInput(replacement), options);
+  assert.notEqual(changed.runId, before.runId);
+  assert.equal(changed.workQueue?.items[0].status, 'superseded');
+  assert.equal(ledger.length, 2);
+  assert.equal(act.canQuery, false);
+  assert.equal(act.inputs.length, 3);
+  for (const decision of act.inputs) {
+    assert.ok(!decision.some(m => m.id === original.messageId));
+    assert.deepEqual(readPublishedNotes(decision).filter(n => n.scope.delegationId === original.execution.delegationId), [batch]);
+  }
+  assert.ok(!JSON.stringify(subagent.inputs).includes(ledger[0].code!));
+});
+
+test('FileSaver: a new request hides superseded progress but keeps the earlier delivery searchable', async t => {
   const { checkpoint, options, ledger, answer, plan } = thread(t);
   const start = createOrchestratorGraph({ checkpoint: checkpoint(), models: {
     answer, act: new Script([plan, dispatch('west'), new AIMessage('Paused.')]),
@@ -178,12 +199,14 @@ test('FileSaver: replacement hides private progress immediately but keeps the ea
   const before = await start.invoke(input(goal), options);
   const [original] = readCapabilityExecutions(before.messages);
   const id = original.execution.delegationId;
-  const turn = (goal: string, act: Script, subagent = new Script([])) => createOrchestratorGraph({
-    checkpoint: checkpoint(), models: { answer: new Script([call('continue', { goal })]), act, subagent },
-  }).invoke(input(goal), options);
-
+  // Move the first run outside the retained suffix before checking the live work filter.
   const check = new Script([call(query, { kind: 'progress', detail: 'full' }), new AIMessage('Found.')]);
-  const resumed = await turn('Check the earlier issuance.', check);
+  const resumed = await createOrchestratorGraph({ checkpoint: checkpoint(), contextWindowTokens: 12_000,
+    models: { answer: new Script([call('plan_request', { goal: 'Check the earlier issuance.' })]),
+      act: check, subagent: new Script([]),
+      observe: new Script([new AIMessage('West permit issued.')]) },
+  }).invoke(historicalInput('Check the earlier issuance.'), options);
+  assert.ok(!check.inputs[0].some(evidence));
   assert.notEqual(resumed.runId, before.runId);
   assert.equal(ledger.length, 1);
   const [record] = JSON.parse(answers(check)[0].text).records;
@@ -200,7 +223,9 @@ test('FileSaver: replacement hides private progress immediately but keeps the ea
     stale, dispatch('west'), call(query, { delegation_id: id }), call(query), new AIMessage('Issued.'),
   ]);
   const subagent = new Script([issue(), new AIMessage('New permit issued.')]);
-  const changed = await turn(replacement, act, subagent);
+  const changed = await createOrchestratorGraph({ checkpoint: checkpoint(),
+    models: { answer: new Script([call('plan_request', { goal: replacement })]), act, subagent },
+  }).invoke(input(replacement), options);
   assert.equal(changed.workQueue?.items[0].status, 'superseded');
   const response = act.inputs.flat().find(m => ToolMessage.isInstance(m) && m.tool_call_id === stale.tool_calls![0].id);
   assert.ok(response);
@@ -215,22 +240,23 @@ test('FileSaver: replacement hides private progress immediately but keeps the ea
   assert.equal(old[0].period, 'previous');
   assert.deepEqual(old[0].delivery, original.result.delivery);
   assert.equal(old[0].work_item_id, original.execution.workItemId);
-  assert.deepEqual(JSON.parse(results.at(-1)!.text).records.at(-1), old[0]);
-  assert.deepEqual(results.at(-1)!.text.match(/WH-[A-F0-9]{8}/g), [ledger[1].code]);
+  assert.deepEqual(JSON.parse(results.at(-1)!.text).records, old);
+  const [direct] = readPublishedNotes(act.inputs.at(-1)!);
+  assert.ok(direct.results[0].content.includes(ledger[1].code!));
   assert.ok(!JSON.stringify(subagent.inputs).includes(ledger[0].code!));
 });
 
 test('FileSaver: a silent delivery remains searchable after completion without exposing unannotated results', async t => {
   const { checkpoint, options, ledger, answer, plan } = thread(t);
-  const act: Supervisor = new Supervisor([plan, dispatch('west'),
+  const act = new Supervisor([plan, dispatch('west'),
     ids => call('update_plan', { complete: [ids.west] }), new AIMessage('Delivered.')]);
   const graph = createOrchestratorGraph({ checkpoint: checkpoint(),
     models: { answer, act, subagent: new Script([call('issue_west'), new AIMessage('Issued.')]) } });
   const result = await graph.invoke(input(goal), options);
   assert.equal(ledger.length, 1);
   const [original] = readCapabilityExecutions(result.messages);
-  assert.equal(result.messages.filter(evidence).length, 0);
-  assert.equal(act.canQuery, true);
+  assert.deepEqual(result.messages.filter(evidence).map(m => m.text), ['Issued.']);
+  assert.equal(act.canQuery, false);
   const receipt = act.inputs.at(-1)!.find(m => ToolMessage.isInstance(m) && m.name === 'delegate_capability');
   assert.ok(receipt?.id);
   const { message_id } = JSON.parse(receipt.text);
@@ -242,10 +268,11 @@ test('FileSaver: a silent delivery remains searchable after completion without e
     new AIMessage('Inspected.'),
   ]);
   const request = 'What did the previous Worker report?';
-  const fresh = createOrchestratorGraph({ checkpoint: checkpoint(), models: {
+  const fresh = createOrchestratorGraph({ checkpoint: checkpoint(), contextWindowTokens: 12_000, models: {
     answer: new Script([call('delegate_once', { objective: request })]), act: check, subagent: new Script([]),
+    observe: new Script([new AIMessage('Completed.')]),
   } });
-  const recovered = await fresh.invoke(input(request), options);
+  const recovered = await fresh.invoke(historicalInput(request), options);
   assert.deepEqual(recovered.workQueue?.items, []);
   assert.equal(check.canQuery, true);
   const [progress, byMessage, delivery] = answers(check);

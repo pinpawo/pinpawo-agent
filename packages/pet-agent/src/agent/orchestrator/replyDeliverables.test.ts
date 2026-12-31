@@ -25,7 +25,8 @@ import { readCapabilityExecutions } from './executionMessages';
 
 function execution(id: string, workItemId: string, uri: string, options: {
   runId?: string;
-  status?: 'returned' | 'missing_deliverable';
+  status?: 'returned' | 'stopped';
+  noText?: boolean;
 } = {}): BaseMessage[] {
   const { runId = 'run', status = 'returned' } = options;
   const metadata = { runId };
@@ -35,7 +36,7 @@ function execution(id: string, workItemId: string, uri: string, options: {
   }] }), { ...metadata, source: 'supervisor' }),
     createCapabilityExecutionMessage({ callId: id, metadata,
       execution: { workItemId, delegationId: id, capability: 'general', task: 'Write report', briefing },
-      result: { status, deliverables: [{ uri }], delivery: status === 'returned'
+      result: { status, deliverables: uri ? [{ uri }] : [], delivery: status === 'returned' && !options.noText
         ? { task: 'Write report', text: 'Ready',
           scope: { lane: 'capability:general', runId, delegationId: id } }
         : null },
@@ -58,7 +59,7 @@ test('reply includes current pending and completed deliveries once and ignores s
     ...execution('superseded', 'report-3', 'artifact://superseded/report'),
     ...execution('duplicate', 'report-4', 'artifact://accepted/report'),
     ...execution('other', 'unrelated-work', 'artifact://other/report'),
-    ...execution('no-delivery', 'report-5', 'artifact://failed/report', { status: 'missing_deliverable' }),
+    ...execution('no-delivery', 'report-5', 'artifact://failed/report', { status: 'stopped' }),
   ];
   const expected = [{ uri: 'artifact://accepted/report' }, { uri: 'artifact://pending/report' }];
   const state = { runId: 'run', workQueueRunId: 'run', workQueue };
@@ -70,6 +71,15 @@ test('reply includes current pending and completed deliveries once and ignores s
   assert.deepEqual(readReplyDeliverables(undefined), []);
   assert.deepEqual(readReplyDeliverables(new AIMessage('https://example.com/undeclared')), []);
   assert.throws(() => readReplyDeliverables(new AIMessage({ content: 'Invalid', additional_kwargs: { deliverables: [{}] } })), /Invalid deliverables/);
+});
+
+test('published files do not require final text and a later fileless review still replaces the attempt', () => {
+  const item = { id: 'q-1', capability: 'general', objective: 'Write report', status: 'pending' as const };
+  const state = { runId: 'run', workQueueRunId: 'run', workQueue: { idPrefix: 'q', items: [item] } };
+  const uri = 'artifact://published/report';
+  const messages = execution('publish', item.id, uri, { noText: true });
+  assert.deepEqual(selectReplyDeliverables(messages, state), [{ uri }]);
+  assert.deepEqual(selectReplyDeliverables([...messages, ...execution('review', item.id, '')], state), []);
 });
 
 test('changing an item in place cannot attach a file produced for its previous task or capability', () => {

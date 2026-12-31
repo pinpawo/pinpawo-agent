@@ -146,17 +146,18 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       .filter(({ uri }) => !priorDeliverableUris.has(uri));
     signal?.throwIfAborted();
 
-    const { output } = result;
-    const delivery = output?.trim() ? {
+    const { output, stopReason } = result;
+    const delivery = !stopReason && output?.trim() ? {
       scope,
       task: delegation.task,
       text: output,
     } : null;
     return {
-      status: delivery ? 'returned' : 'missing_deliverable',
+      status: stopReason ? 'stopped' : 'returned',
+      ...(stopReason && { stopReason }),
       rejectedActionKeys: readRejectedActionKeys(result.state, runId),
       delivery,
-      ...(delivery && { evidence: collectWorkerEvidence(result.messages, scope) }),
+      evidence: collectWorkerEvidence(result.messages, scope),
       deliverables,
       tokenUsage: result.tokenUsage ?? null,
       ...(result.initialInputTokens !== undefined ? { initialInputTokens: result.initialInputTokens } : {}),

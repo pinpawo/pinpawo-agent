@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { nativeReport } from '../delegation-receipt';
 import { fixture } from './fixture';
 import type { events } from './worker-crossing';
 import type { runViewRoot } from './worker-view-root';
@@ -38,8 +39,9 @@ export function observeIdentity(scenario: string, result: Result, log: Event[]) 
     if (e.role === 'root' && e.messages?.some(m => m.id?.startsWith('supervisor-context:'))) {
       // A rejected mixed batch also returns a tool message with this name,
       // but has no delegation identity or delivery and may contain plain text.
-      const text = e.messages.filter(m => m.name === 'delegate_capability' && m.type === 'tool' && m.delegationId)
-        .map(m => JSON.parse(m.content).delivery?.text ?? '').join('\n');
+      const history = e.messages;
+      const text = history.filter(m => m.name === 'delegate_capability' && m.type === 'tool' && m.delegationId)
+        .map(m => nativeReport(history, m.delegationId)?.content ?? JSON.parse(m.content).delivery?.text ?? '').join('\n');
       visible = task.active.every(({ shipment, seal }) => text.includes(shipment) && text.includes(seal)
         && result.effects.some(r => r.shipment === shipment && receipts.has(r.receipt) && text.includes(r.receipt)))
         && (revision?.required ?? []).every(id => text.includes(id));

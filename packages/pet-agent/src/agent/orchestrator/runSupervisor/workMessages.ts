@@ -1,25 +1,31 @@
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { countTokensApproximately, type ModelRequest } from 'langchain';
-import { SUPERVISOR_LANE, setAgentMessageMetadata } from '../../messages';
+import { EVIDENCE_LANE, SUPERVISOR_LANE, getAgentMessageLane, setAgentMessageMetadata } from '../../messages';
 import { QUERY_AGENT_MESSAGES } from './tools/queryAgentMessages';
 import { capabilityDetailsWorkRecord } from './tools/detailsTool';
 
 function isQueryResult(message: BaseMessage): message is ToolMessage {
-  return ToolMessage.isInstance(message) && message.name === QUERY_AGENT_MESSAGES && message.status !== 'error';
+  return ToolMessage.isInstance(message) && getAgentMessageLane(message) !== EVIDENCE_LANE
+    && message.name === QUERY_AGENT_MESSAGES && message.status !== 'error';
 }
 
-// Parallel Workers can each fit their own window while their combined results
-// overflow Supervisor's. Only replace lookup bodies in this fresh projection,
-// oldest first, leaving deliveries, tool IDs and Worker history intact.
-export function fitQueryResults(
+// Only history results may shrink to fit the shared budget. Native Evidence stays intact.
+export function fitHistoryResults(
   messages: BaseMessage[], request: Pick<ModelRequest, 'systemMessage' | 'tools'>, budget: number,
 ) {
   if (!messages.some(isQueryResult)) return;
-  let excess = countTokensApproximately([request.systemMessage, ...messages], request.tools) - budget;
+  // LangChain counts parsed calls only. A provider can also send raw-only
+  // calls, for example malformed JSON followed by a tool error.
+  const estimate = (rows: BaseMessage[]) => countTokensApproximately(rows) + rows.reduce((total, row) => {
+    if (!AIMessage.isInstance(row) || row.tool_calls?.length || !row.additional_kwargs.tool_calls?.length) return total;
+    return total + countTokensApproximately([new AIMessage(JSON.stringify(row.additional_kwargs.tool_calls))]);
+  }, 0);
+  let excess = estimate(messages) + countTokensApproximately([request.systemMessage], request.tools) - budget;
+  if (excess <= 0) return;
   for (const [index, message] of messages.entries()) {
     if (excess <= 0) break;
     if (!isQueryResult(message)) continue;
-    const notice = new ToolMessage({ name: message.name, tool_call_id: message.tool_call_id, status: 'error',
+    const notice = new ToolMessage({ id: message.id, name: message.name, tool_call_id: message.tool_call_id, status: 'error',
       content: 'Lookup omitted to fit the context window. Try compact detail, a smaller limit, or a single message_id.' });
     const saved = countTokensApproximately([message]) - countTokensApproximately([notice]);
     if (saved <= 0) continue;

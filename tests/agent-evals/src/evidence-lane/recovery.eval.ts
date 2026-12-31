@@ -2,7 +2,6 @@
 // --worker live uses the subject for the final Worker as well as Entry and Supervisor.
 // --ten-deliveries puts ten distinct north receipts before the 24 visitors.
 import { parseArgs } from 'node:util';
-import { runRecovery, scenarios, variants } from './recovery';
 
 process.env.LANGSMITH_TRACING = process.env.LANGCHAIN_TRACING_V2 = 'false';
 const { values } = parseArgs({ options: {
@@ -13,6 +12,8 @@ const { values } = parseArgs({ options: {
   diagnose: { type: 'boolean', default: false },
   worker: { type: 'string', default: 'issuer' }, seed: { type: 'string', default: 'pr1198-waiting' },
 } });
+
+const { runRecovery, scenarios, variants } = await import('./recovery');
 
 function select<T extends string>(all: readonly T[], names?: string) {
   if (!names) return all;

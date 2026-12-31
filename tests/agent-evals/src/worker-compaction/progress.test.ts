@@ -63,11 +63,11 @@ test('delivery projection and inherited recap inputs vary independently across t
     assert.deepEqual(result.effects, effects);
     assert.equal(result.passed, true);
     assert.equal(result.summary, await snapshot.summary);
-    assert.equal(result.firstStatus, 'missing_deliverable');
+    assert.equal(result.firstStatus, 'stopped');
     assert.equal(result.cuts, 3);
 
     const neutral = arm === 'B' || arm === 'D';
-    const status = neutral ? { delivery: null } : { status: result.firstStatus, delivery: null };
+    const status = neutral ? { delivery: null } : { status: result.firstStatus, delivery: null, stopReason: 'subagent_context_limit_reached' };
     const workers = model.inputs.filter(ms => ms[0].type === 'system');
     const receipt = workers[0].find(m => m.text.startsWith('<previous_execution '));
     assert.ok(receipt?.id);

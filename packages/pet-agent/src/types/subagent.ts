@@ -7,6 +7,7 @@ import type { StructuredTool } from '@langchain/core/tools';
 import type { AnyAgentMiddleware } from 'langchain';
 import type { SystemPromptSection } from './systemPrompt';
 import type { AgentRuntimeContext } from '../runtime/context';
+import type { SubagentGuardStopReason } from '../subagent/guardStop';
 import type { ModelInputModality, ToolOperationMetadata } from './toolkit';
 import type { DelegationScope } from './scope';
 
@@ -107,6 +108,8 @@ export type SubagentResult = {
   /** Measured first model request, before this invocation adds its own tool history. */
   initialInputTokens?: number;
   messages: BaseMessage[];
-  /** This invocation's textual output for the parent tool result, not a history-message reference. */
+  /** A framework stop is independent of whether the Worker wrote any public text. */
+  stopReason?: SubagentGuardStopReason;
+  /** Public text from the last message added by this invocation, if any. */
   output: string | null;
 };

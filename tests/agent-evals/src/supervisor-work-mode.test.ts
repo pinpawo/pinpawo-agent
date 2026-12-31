@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { getAgentMessageLane } from '../../../packages/pet-agent/src/agent/messages';
 import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { evaluateSupervisorWorkMode } from './supervisor-work-mode';
 
@@ -24,7 +25,7 @@ class ModeModel extends BaseChatModel {
   constructor(private readonly turns: Array<AIMessage | typeof delegateConfirmed>) { super({}); }
   _llmType() { return 'work-mode-test'; }
   bindTools(bound: { name?: string }[]) {
-    assert.deepEqual(bound.map(tool => tool.name).filter(name => name !== 'query_agent_messages').sort(), tools);
+    assert.deepEqual(bound.map(tool => tool.name).sort(), tools);
     return this;
   }
   async _generate(messages: BaseMessage[]) {
@@ -36,17 +37,13 @@ class ModeModel extends BaseChatModel {
 }
 
 for (const work of ['plan', 'once'] as const) {
-  test(`${work} can retrieve a silent delivery without repeating the inspection`, async () => {
+  test(`${work} can read a silent delivery directly without repeating the inspection`, async () => {
     const model = new ModeModel([
-      add(), delegateConfirmed, call('query_agent_messages', { kind: 'delivery', capability: 'inspection' }),
-      messages => {
-        const response = messages.find(m => ToolMessage.isInstance(m) && m.name === 'query_agent_messages');
-        assert.ok(response);
-        const { records } = JSON.parse(response.text);
-        assert.equal(records.length, 1);
-        assert.equal(records[0].kind, 'delivery');
-        assert.equal(records[0].period, 'current');
-        return new AIMessage(records[0].delivery.text);
+      add(), delegateConfirmed, messages => {
+        const reports = messages.filter(m => getAgentMessageLane(m) === 'evidence');
+        assert.equal(reports.length, 1);
+        assert.ok(AIMessage.isInstance(reports[0]));
+        return new AIMessage(reports[0].text);
       },
     ]);
     const result = await evaluateSupervisorWorkMode(model, work);

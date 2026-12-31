@@ -1,4 +1,4 @@
-import { AIMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import {
   DELEGATE_CAPABILITY_TOOL_NAME,
   ENTRY_ROUTING_LANE,
@@ -228,6 +228,15 @@ export function modelContextMessages(messages: readonly BaseMessage[]) {
 
 export function mainConversationMessages(messages: readonly BaseMessage[]) {
   return queryAgentMessages(messages).main().select().messages;
+}
+
+/** The accepted handoff stays in Entry's lane across Supervisor and Worker steps. */
+export function acceptedEntryRoute(messages: readonly BaseMessage[], runId: string) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (getAgentMessageLane(message) !== ENTRY_ROUTING_LANE || getAgentMessageRunId(message) !== runId) continue;
+    return ToolMessage.isInstance(message) && message.status !== 'error' ? message.name : undefined;
+  }
 }
 
 /** The untagged main conversation, exactly what `main()` selects. */

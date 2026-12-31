@@ -23,7 +23,7 @@ function containsDispatch(message: AIMessage) {
  */
 export function renderExecutionHistory(
   messages: readonly BaseMessage[],
-  nativeRunIds?: ReadonlySet<string>,
+  nativeDispatchRunIds?: ReadonlySet<string>,
 ) {
   const projected: { call: AIMessage; receipt: ToolMessage; data: AIMessage }[] = [];
   const unpaired: BaseMessage[] = [];
@@ -31,7 +31,7 @@ export function renderExecutionHistory(
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
     const runId = getAgentMessageRunId(message);
-    if (runId && nativeRunIds?.has(runId)) {
+    if (runId && nativeDispatchRunIds?.has(runId)) {
       rendered.push(message);
       continue;
     }

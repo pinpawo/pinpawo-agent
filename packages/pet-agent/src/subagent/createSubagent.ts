@@ -20,12 +20,11 @@ import type {
   SubagentRuntimeContext,
 } from '../types/subagent';
 import { createAgent, type AnyAgentMiddleware } from 'langchain';
-import { readSubagentGuardStopReason } from './guardStop';
+import { readInvocationOutput, readSubagentGuardStopReason } from './guardStop';
 import { StateSchema, type AnyStateSchema } from '@langchain/langgraph';
 import { emitRuntimeEventToStreamWriter } from '../utils/streamWriterEvents';
 import { SUBAGENT_GOVERNING_PROMPT } from './prompts/templates/governing.prompt';
 import { createSubagentBudgetMiddleware, fitsContinuedHistory } from './budgetMiddleware';
-import { messageHasToolCalls } from '../utils/messages';
 import { createDelegationContinuation, readSubagentMessages } from './continuation';
 import {
   subagentRuntimeContextSchema,
@@ -57,19 +56,6 @@ function ensureSubagentMessageIds(messages: BaseMessage[]) {
   for (const message of messages) {
     if (!message.id) message.id = randomUUID();
   }
-}
-
-function readInvocationOutput(messages: BaseMessage[]): string | null {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message._getType() !== 'ai') continue;
-    if (readSubagentGuardStopReason(message)) continue;
-    if (messageHasToolCalls(message)) continue;
-    const text = message.text;
-    if (!text.trim()) continue;
-    return text;
-  }
-  return null;
 }
 
 function writeSubagentRuntimeEvent(name: string, data: unknown) {
@@ -200,11 +186,14 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   const firstResponse = invocationMessages.find(message => AIMessage.isInstance(message)
     && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget');
   const initialInputTokens = firstResponse ? readLatestProviderInputTokens([firstResponse]) : null;
+  const tail = invocationMessages.at(-1);
+  const stopReason = tail && readSubagentGuardStopReason(tail);
   return {
     state: result,
     messages: latestMessages, tokenUsage,
     ...(settlement && { continuation: settlement }),
     ...(initialInputTokens !== null ? { initialInputTokens } : {}),
-    output: readInvocationOutput(invocationMessages),
+    ...(stopReason && { stopReason }),
+    output: readInvocationOutput(tail),
   };
 }

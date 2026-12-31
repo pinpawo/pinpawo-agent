@@ -22,11 +22,14 @@ test('publication reaches only the current Supervisor decision and preserves ind
     subagentContextWindowTokens: 1_000_000, subagentGenerationReserveTokens: 384_000 };
   const seed = 'publication-view';
   const { task } = petCase('gap', seed);
-  const [proof] = task.reviseEvidence('gap').required;
+  const { request, required: [proof] } = task.reviseEvidence('gap');
   await Promise.all((['A', 'B', 'C', 'D'] as const).map(async arm => {
     const action = call('read_manifest', { cursor: task.cursors[5] });
     action.content = 'Checking the revised manifest page.';
-    const model = new Probe([call('continue'), dispatch('manifest'), action,
+    const model = new Probe([call('plan_request', { goal: request }), ids => call('update_plan', {
+      remove: [ids.manifest, ids.registry],
+      add: ['manifest', 'registry'].map(capability => ({ capability, objective: 'Recheck ' + capability })),
+    }), dispatch('manifest'), action,
       new AIMessage(proof), ...(arm === 'B' ? [] : [call('query_agent_messages')]),
       dispatch('registry'), new AIMessage('Done.'), new AIMessage('OK')]);
     const selected: string[] = [];
@@ -43,7 +46,7 @@ test('publication reaches only the current Supervisor decision and preserves ind
     assert.equal(selected.length, arm === 'A' ? 0 : 2);
     assert.equal(model.lookup, arm !== 'B');
     const views = model.inputs.map(input => input.filter(m => m.name === 'delegate_capability')
-      .flatMap(m => JSON.parse(m.text).delivery.evidence ?? []));
+      .flatMap(m => JSON.parse(m.text).worker_progress ?? []));
     assert.deepEqual(views.flat(), arm === 'A' ? [] : arm === 'B' ? [arm] : [arm, arm]);
     assert.deepEqual(views.slice(-2), [[], []]);
   }));

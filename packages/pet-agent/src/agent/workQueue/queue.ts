@@ -40,17 +40,26 @@ export interface WorkQueue {
 
 export class WorkQueueError extends Error {}
 
+/** An issued ID belongs to this queue even after its item leaves a pending-only snapshot. */
+export function allocatedWorkItemSerial({ idPrefix, items, nextSerial = items.length + 1 }: WorkQueueSnapshot, id: string) {
+  const serial = Number(id.slice(idPrefix.length + 1));
+  if (Number.isSafeInteger(serial) && serial > 0 && serial < nextSerial && id === `${idPrefix}-${serial}`) {
+    return serial;
+  }
+}
+
 /** The prefix identifies items across snapshots. The caller decides what work to keep. */
 export function createWorkQueue(source: string | WorkQueueSnapshot): WorkQueue {
-  const { idPrefix, items: initial, nextSerial: savedSerial } = workQueueSnapshotSchema.parse(
+  const snapshot = workQueueSnapshotSchema.parse(
     typeof source === 'string' ? { idPrefix: source, items: [] } : source,
   );
+  const { idPrefix, items: initial, nextSerial: savedSerial } = snapshot;
   const itemId = (serial: number) => `${idPrefix}-${serial}`;
   let nextSerial = savedSerial ?? initial.length + 1;
   let previous = 0;
   for (const item of initial) {
-    const serial = Number(item.id.slice(idPrefix.length + 1));
-    if (!Number.isSafeInteger(serial) || serial <= previous || serial >= nextSerial || item.id !== itemId(serial)) {
+    const serial = allocatedWorkItemSerial(snapshot, item.id);
+    if (serial === undefined || serial <= previous) {
       throw new WorkQueueError(`Invalid item ID ${item.id}.`);
     }
     previous = serial;

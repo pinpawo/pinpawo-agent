@@ -9,14 +9,13 @@ import {
 import { buildCapabilityRoutingManifest } from './capabilityRoutingManifest';
 import { escapeXmlAttribute, indentXmlBlock, xmlTextBlock } from '../../../prompts/xml';
 import { buildInvocationHintContext } from '../../../prompts/invocationHint';
-import { deliveryIndex, visibleReferences } from '../../messages/evidence';
-import { readCapabilityExecutions } from '../executionMessages';
+import { deliveryIndex, visibleReferences, type MainExecution } from '../../messages/evidence';
 import { isContextCompactionMessage } from '../messageViews/retention';
 
-function referenceContext(input: RunSupervisorInput) {
+function referenceContext(input: RunSupervisorInput, history: readonly MainExecution[]) {
   const summary = input.messages.find(isContextCompactionMessage);
   if (!summary) return [];
-  const index = deliveryIndex(readCapabilityExecutions(input.messages));
+  const index = deliveryIndex(history);
   // The item that may need a result can differ from the one that produced it.
   // Do not present its ID as a query filter for the historical source.
   const references = visibleReferences(summary, index).map(({ work_item_id, ...ref }) => ({
@@ -52,6 +51,7 @@ export function buildRunSupervisorContextInput(
   input: RunSupervisorInput,
   disclosedCapabilities: readonly RunSupervisorCapabilityDocument[],
   routingManifest: CapabilityRoutingManifest,
+  history: readonly MainExecution[],
 ) {
   const capabilities = RUN_SUPERVISOR_CONTEXT_PROMPT.render({
     routingContext: buildCapabilityRoutingManifest(routingManifest),
@@ -60,7 +60,7 @@ export function buildRunSupervisorContextInput(
   return [
     ...(input.hint ? [buildInvocationHintContext(input.hint, 'supervisor')] : []),
     capabilities,
-    ...referenceContext(input),
+    ...referenceContext(input, history),
     ...(input.replan ? [REPLAN_CONTEXT] : []),
   ].join('\n\n');
 }

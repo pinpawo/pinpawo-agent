@@ -1,16 +1,37 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { xmlTextBlock } from '../../../prompts/xml';
 import { createDeliveryResult, withDeliveryCalls } from '../../../testing/capabilityDelivery';
 import { createEntryGoal, ENTRY_ROUTING_LANE, markToolResultAttachment, setAgentMessageMetadata } from '../../messages';
+import { createWorkQueue } from '../../workQueue/queue';
 import { readCapabilityExecutionPairs } from '../executionMessages';
 import { CapabilityUnavailableError, recoverCapabilityError } from '../runtime/capabilityError';
 import { buildRunStateReset } from '../state';
 import { selectCapabilityMessages, selectEntryAnswerMessages, selectSupervisorMessages } from './index';
 
 for (const mode of ['entry', 'boundary'] as const) {
+  test(`Supervisor ${mode} reads native Worker turns in range without a main receipt or work item`, () => {
+    const scope = { lane: 'evidence', threadId: 'thread', runId: 'current', capability: 'general',
+      workItemId: 'old-1', delegationId: 'worker' };
+    const messages = [
+      setAgentMessageMetadata(new AIMessage({ id: 'past', content: 'Old' }), { ...scope, runId: 'past' }),
+      setAgentMessageMetadata(new AIMessage({ id: 'note', content: 'Verify',
+        tool_calls: [{ name: 'read', id: 'call', args: {} }] }), scope),
+      setAgentMessageMetadata(new ToolMessage({ id: 'result', name: 'read', tool_call_id: 'call', content: '37' }), scope),
+      setAgentMessageMetadata(new AIMessage({ id: 'report', content: 'Verified 37' }), scope),
+    ];
+    const view = selectSupervisorMessages({
+      mode, runId: 'current', threadId: 'thread', inputId: randomUUID(), messages,
+      workQueue: { idPrefix: 'new', items: [] },
+      catalog: { registryDigest: 'test', capabilityNames: ['general'], entries: [] },
+      capabilityDisclosure: { registryDigest: 'test', disclosedCapabilityNames: [] },
+    });
+    assert.deepEqual(view.messages.map(message => message.id), ['note', 'result', 'report']);
+    assert.equal((view.messages[1] as ToolMessage).tool_call_id, 'call');
+  });
+
   test(`Supervisor ${mode} projects a prior rejected delegation without replaying plan goals`, () => {
     const old = buildRunStateReset();
     const task = { id: 'queue-1', capability: 'general', objective: randomUUID(), status: 'pending' as const };
@@ -172,4 +193,104 @@ test('Worker sees past deliveries and untagged errors as data, preserving curren
     })),
     excluded: previous.map(([call]) => ({ messageId: call.id, reason: 'execution_projected' })),
   });
+});
+
+function workerExecution(runId: string, workItemId: string, summarized = false) {
+  const delegationId = 'job-' + runId;
+  const pair = withDeliveryCalls([createDeliveryResult({
+    id: 'receipt-' + runId, workItemId, sourceLane: 'capability:general', delegationId, runId,
+    task: 'Inspect', result: runId, createdAt: '2026-01-01T00:00:00Z',
+  })]);
+  if (summarized) for (const message of pair) setAgentMessageMetadata(message, { compaction: 'summarized' });
+  const report = setAgentMessageMetadata(new AIMessage({ id: 'report-' + runId, content: runId }), {
+    lane: 'evidence', threadId: 'thread', capability: 'general', runId, workItemId, delegationId,
+  });
+  return [...pair, report];
+}
+
+test('Supervisor selects examples at entry and only retained work on an ordinary Worker return', () => {
+  const example = { lane: 'supervisor', runId: 'example' };
+  const messages = [
+    ...workerExecution('retired', 'q-1', true),
+    ...workerExecution('first', 'q-1'), ...workerExecution('second', 'q-1'),
+    ...workerExecution('finished', 'q-2'), ...workerExecution('cancelled', 'q-3'),
+    setAgentMessageMetadata(new AIMessage({ id: 'plan', content: '',
+      tool_calls: [{ name: 'update_plan', id: 'edit', args: {} }] }), example),
+    setAgentMessageMetadata(new ToolMessage({ id: 'saved', name: 'update_plan', tool_call_id: 'edit', content: 'ok' }), example),
+    ...workerExecution('example', 'q-4'), ...workerExecution('current', 'q-1'),
+  ];
+  const input = {
+    runId: 'current', threadId: 'thread', inputId: randomUUID(), messages,
+    workQueue: { idPrefix: 'q', nextSerial: 5,
+      items: (['pending', 'completed', 'superseded'] as const).map((status, i) =>
+        ({ id: 'q-' + (i + 1), status, capability: 'general', objective: 'Inspect' })) },
+    catalog: { registryDigest: 'test', capabilityNames: ['general'], entries: [] },
+    capabilityDisclosure: { registryDigest: 'test', disclosedCapabilityNames: [] },
+  };
+  function check(mode: 'entry' | 'boundary', replay: string[], history: string[]) {
+    const view = selectSupervisorMessages({ ...input, mode });
+    assert.deepEqual(view.directReadRunIds, new Set(replay));
+    assert.deepEqual(readCapabilityExecutionPairs(view.messages).map(p => p.metadata.runId), replay);
+    assert.deepEqual(view.messages.filter(m => m.id?.startsWith('report-')).map(m => m.text), replay);
+    assert.deepEqual(view.history.map(r => r.metadata.runId), history);
+    assert.equal(view.messages.some(m => m.id === 'plan'), mode === 'entry');
+  }
+  check('entry', ['example', 'current'], ['retired', 'first', 'second', 'finished', 'cancelled']);
+  check('boundary', ['first', 'second', 'finished', 'current'], ['retired', 'cancelled', 'example']);
+});
+
+test('continue reads Evidence for the entire adopted queue without restoring summarized calls or past controls', () => {
+  const queue = createWorkQueue('work-list');
+  const [done, pending, cancelled] = queue.apply({
+    add: ['First', 'Second', 'Third'].map(objective => ({ capability: 'general', objective })),
+  });
+  queue.apply({ complete: [done.id], remove: [cancelled.id] });
+  const workQueue = queue.snapshot({ pendingOnly: true });
+  const messages = [
+    ...workerExecution('older', 'other-1', true),
+    ...workerExecution('done', done.id, true),
+    ...workerExecution('before', pending.id, true),
+    ...workerExecution('cancelled', cancelled.id),
+    setAgentMessageMetadata(new AIMessage({ id: 'past-control', content: 'Previous step' }),
+      { lane: 'supervisor', runId: 'done' }),
+    setAgentMessageMetadata(new ToolMessage({ name: 'continue', tool_call_id: 'route', content: 'ok' }),
+      { runId: 'current', lane: ENTRY_ROUTING_LANE }),
+    ...workerExecution('current', pending.id),
+  ];
+  const input = {
+    mode: 'boundary' as const, runId: 'current', threadId: 'thread', inputId: randomUUID(), messages, workQueue,
+    catalog: { registryDigest: 'test', capabilityNames: ['general'], entries: [] },
+    capabilityDisclosure: { registryDigest: 'test', disclosedCapabilityNames: [] },
+  };
+  const view = selectSupervisorMessages(input);
+  const runs = ['done', 'before', 'cancelled', 'current'];
+  assert.deepEqual(view.directReadRunIds, new Set(runs));
+  assert.deepEqual(view.messages.filter(m => m.id?.startsWith('report-')).map(m => m.text), runs);
+  assert.deepEqual(readCapabilityExecutionPairs(view.messages).map(pair => pair.metadata.runId), ['cancelled', 'current']);
+  assert.equal(view.messages.some(m => m.id === 'past-control'), false);
+  assert.deepEqual(view.history.map(row => row.metadata.runId), ['older']);
+  assert.deepEqual(createWorkQueue(workQueue).list(), [pending]);
+});
+
+test('only an accepted continue for this run expands the range to previously allocated item IDs', () => {
+  const past = ['work-list-1', 'work-list-02', 'work-list-4', 'work-list-5', 'work-list-old-1']
+    .flatMap(id => workerExecution(id, id, true));
+  const route = (name: string, runId = 'now', status: 'success' | 'error' = 'success') =>
+    setAgentMessageMetadata(new ToolMessage({ name, status, tool_call_id: 'route', content: 'handoff' }),
+      { runId, lane: ENTRY_ROUTING_LANE });
+  function scope(...receipts: BaseMessage[]) {
+    return selectSupervisorMessages({
+      mode: 'boundary', runId: 'now', inputId: 'step', messages: [...past, ...receipts],
+      workQueue: { idPrefix: 'work-list', nextSerial: 5, items: [
+        { id: 'work-list-3', capability: 'general', objective: 'Inspect', status: 'pending' },
+      ] },
+      catalog: { registryDigest: 'test', capabilityNames: ['general'], entries: [] },
+      capabilityDisclosure: { registryDigest: 'test', disclosedCapabilityNames: [] },
+    }).directReadRunIds;
+  }
+  assert.deepEqual(scope(route('continue')), new Set(['now', 'work-list-1', 'work-list-4']));
+  assert.deepEqual(scope(route('continue', 'now', 'error')), new Set(['now']));
+  assert.deepEqual(scope(route('continue', 'past')), new Set(['now']));
+  assert.deepEqual(scope(route('continue'), route('plan_request')), new Set(['now']));
+  assert.deepEqual(scope(route('delegate_once')), new Set(['now']));
 });

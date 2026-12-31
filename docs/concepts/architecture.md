@@ -100,7 +100,7 @@ state from a transient tool-event stream.
 | Conversation messages and pending continuation | LangGraph checkpoint, when configured | Durable authority for resume and review. |
 | Current client view | Session projection | A materialized view; never a second conversation store. |
 | Capability scratch work | Subagent lane | Private to the selected unit of work. |
-| Delegated result evidence | Checkpoint messages | Typed execution records preserve the delivery; private tool transcripts stay in the child graph. |
+| Delegated result evidence | Checkpoint messages | Root keeps paired delivery receipts and published Worker messages in separate lanes. On `continue`, [Supervisor](../reference/runtime/context-injection-map.md#5-node-runsupervisor) reads evidence from the adopted checklist’s execution history. Private Worker transcripts stay in the child graph. |
 | Local configuration | Local host and workdir | Resolved before a runtime is created. |
 | Studio dispatch delivery | Per-Pet invocation queue | Queue is process-local; active thread and checkpoint continuity belong to the resident Pet's Agent Session. |
 

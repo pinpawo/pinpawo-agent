@@ -112,7 +112,7 @@ export async function locate(index: number, policy: keyof typeof prompts, revisi
     return state && readCapabilityExecutions(state.messages).at(-1)!;
   }
   const first = await turn(objective, new Script(investigation(seed, index % 2)));
-  assert.ok(first && first.result.status === 'missing_deliverable');
+  assert.ok(first && first.result.status === 'stopped');
   assert.deepEqual(experiment.stops, ['subagent_context_limit_reached']);
   assert.equal(experiment.cuts.length, 3);
   assert.equal(chain.length, 3);

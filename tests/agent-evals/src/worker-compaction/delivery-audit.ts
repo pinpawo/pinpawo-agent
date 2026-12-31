@@ -4,7 +4,7 @@ import { buildRunSupervisorAgentSystemPrompt } from '../../../../packages/pet-ag
 import type { Arm } from './budget';
 import { deliveryFixture, type DeliveryCase } from './delivery-fixture';
 import type { Event } from './recheck-audit';
-import { comparisonText } from '../delegation-receipt';
+import { comparisonText, modelReceipt, nativeReport } from '../delegation-receipt';
 
 // Stop at the first live decision. Later reads, writes and choices are outcomes.
 export async function auditDelivery(events: Event[], arm: Arm, scenario: DeliveryCase, seed: string) {
@@ -47,15 +47,21 @@ export async function auditDelivery(events: Event[], arm: Arm, scenario: Deliver
   const returns = setup.flatMap(e => e.output?.messages ?? []).filter(m => m.name === 'delegate_capability');
   assert.equal(returns.length, 2);
   const deliveries = first.messages.filter(m => m.name === 'delegate_capability' && m.type === 'tool');
-  assert.deepEqual(deliveries.map(m => m.content), returns.map(m => m.content));
-  assert.deepEqual(deliveries.map(m => JSON.parse(m.content).delivery.text), expected);
+  const reports = deliveries.map(m => nativeReport(first.messages!, m.delegationId));
+  assert.equal(deliveries.length, 2);
+  for (const [i, receipt] of deliveries.entries()) {
+    const { delivery, ...ack } = modelReceipt(returns[i]);
+    assert.equal(delivery.text, expected[i]);
+    assert.equal(reports[i]?.content, delivery.text);
+    assert.deepEqual(modelReceipt(receipt), ack);
+  }
 
   // Keep every model input through this decision, including the private
   // summary request. Only the checked second delivery text may differ by arm.
   const inputs = [...setup, first].filter(e => e.event === 'model.start').map(e => [e.role, e.messages!.map(m => {
+    if (m === reports[1]) return { ...m, content: '<delivery>' };
     if (m.type !== 'tool' || m.name !== 'delegate_capability') return m;
     const content = JSON.parse(comparisonText(m));
-    if (m === deliveries[1]) content.delivery.text = '<delivery>';
     return { ...m, content };
   })]);
   const item = JSON.parse(first.messages.find(m => m.name === 'update_plan' && m.type === 'tool')!.content).items[0].id;

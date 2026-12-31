@@ -25,11 +25,10 @@ export function buildRunSupervisorAgentSystemPrompt() {
 }
 
 export function buildRunSupervisorContextInput(...args: Parameters<typeof native.buildRunSupervisorContextInput>) {
-  const [input, documents, manifest] = args;
+  const [input, ...rest] = args;
   if (recheckArm.getStore() !== 'D' || input.hint?.source !== 'stage-eval') {
     return native.buildRunSupervisorContextInput(...args);
   }
   // Retain the same advice in the same position, without the preparation framing.
-  return [input.hint.instruction, native.buildRunSupervisorContextInput({ ...input, hint: undefined },
-    documents, manifest)].join('\n\n');
+  return [input.hint.instruction, native.buildRunSupervisorContextInput({ ...input, hint: undefined }, ...rest)].join('\n\n');
 }

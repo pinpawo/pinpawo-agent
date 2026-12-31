@@ -92,7 +92,7 @@ test('a receipt issued after the cut is visible to refresh but cannot leak into 
 test('an oversized summary stopping the second delegation counts as a missing delivery', async () => {
   const { run } = sample('B', 'current', [partial, partial, partial, complete, 'record '.repeat(12000)]);
   const result = await run();
-  assert.equal(result.secondStatus, 'missing_deliverable');
+  assert.equal(result.secondStatus, 'stopped');
   assert.ok(!result.passed);
   assert.equal(result.effects.length, 3);
   assert.equal(result.nextReads, 5);

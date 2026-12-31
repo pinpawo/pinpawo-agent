@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { buildReviewSpec } from '../../../types/reviewSpec';
 import { defineInstructionDocument } from '../../../types/capability';
 import { EVIDENCE_LANE, getAgentMessageLane } from '../../messages';
+import { readPublishedNotes } from '../../messages/evidence';
 import { isDelegationBriefingMessage, materializeDelegation } from '../delegation';
 import { readCapabilityExecutionRecord, readCapabilityExecutions } from '../executionMessages';
 import { buildReviewCommand, readPendingInterrupt } from '../interrupt';
@@ -190,10 +191,12 @@ for (const decision of ['approve', 'reject'] as const) test(`Once: delegates the
   assert.deepEqual(settled, settledRecord);
   assert.equal(settledReceipt.id, result.messageId);
   assert.deepEqual(JSON.parse(settledReceipt.text), { ...result.result, message_id: result.messageId });
-  const evidence = output.messages.filter(m => getAgentMessageLane(m) === EVIDENCE_LANE).map(m => {
-    assert.ok(HumanMessage.isInstance(m));
-    return JSON.parse(m.text);
-  });
+  const evidence = readPublishedNotes(output.messages);
+  const published = output.messages.filter(m => getAgentMessageLane(m) === EVIDENCE_LANE);
+  assert.deepEqual(published.map(m => m.type), ['ai', 'tool', 'ai']);
+  assert.equal(published[2].text, result.result.delivery?.text);
+  assert.deepEqual(supervisor.seen.at(-1)!.filter(m => getAgentMessageLane(m) === EVIDENCE_LANE).map(m => m.id),
+    published.map(m => m.id));
   assert.deepEqual(evidence.map(row => row.kind), ['progress']);
   const [progress] = evidence;
   assert.deepEqual(progress.scope, result.result.delivery?.scope);
@@ -204,7 +207,7 @@ for (const decision of ['approve', 'reject'] as const) test(`Once: delegates the
     assert.equal(progress.results[0].status, 'error');
     assert.equal(JSON.parse(progress.results[0].content).source, 'human_reject');
   }
-  for (const messages of [output.messages.filter(m => getAgentMessageLane(m) !== EVIDENCE_LANE), ...supervisor.seen]) {
+  for (const messages of [output.messages.filter(m => getAgentMessageLane(m) !== EVIDENCE_LANE), ...supervisor.seen.slice(0, -1)]) {
     assert.equal(messages.some(message => message.text.includes(privateEvidence)
       || (AIMessage.isInstance(message) && message.tool_calls?.some(call => call.id === 'inner-check'))
       || (ToolMessage.isInstance(message) && message.tool_call_id === 'inner-check')), false);
@@ -219,7 +222,7 @@ for (const decision of ['approve', 'reject'] as const) test(`Once: delegates the
     assert.deepEqual([privateReceipt.name, privateReceipt.tool_call_id, privateReceipt.text], ['verify_finding', 'inner-check', privateEvidence]);
     assert.equal(executor.seen[1].find(isDelegationBriefingMessage)?.text, workerBriefing);
     assert.equal(supervisor.seen.length, preparation.length + 1);
-    assert.deepEqual([...supervisor.toolNames.at(-1)!].sort(), [...supervisorTools, 'query_agent_messages'].sort());
+    assert.deepEqual([...supervisor.toolNames.at(-1)!].sort(), supervisorTools);
     const replyInput = supervisor.seen.at(-1)!;
     const replayed = delegationRequest(replyInput, pending.id);
     assert.equal(replayed.id, delegationRequest(output.messages, pending.id).id);
@@ -239,7 +242,7 @@ for (const decision of ['approve', 'reject'] as const) test(`Once: delegates the
   }
 });
 
-for (const resume of ['missing-delivery', 'capability-unavailable'] as const) test(`Once: ${resume} preserves the selected item and returns a paired failure`, async () => {
+for (const resume of ['missing-delivery', 'capability-unavailable'] as const) test(`Once: ${resume} preserves the selected item and returns a paired receipt`, async () => {
   const registry = compileAgentRegistry({
     toolkits: [],
     capabilities: [{
@@ -312,15 +315,16 @@ for (const resume of ['missing-delivery', 'capability-unavailable'] as const) te
   const canonicalResponse = output.messages.find((message: BaseMessage) => ToolMessage.isInstance(message)
     && message.tool_call_id === response.tool_call_id);
   assert.ok(ToolMessage.isInstance(canonicalResponse));
-  assert.deepEqual(response.toDict(), canonicalResponse.toDict());
-  assert.equal(response.status, 'error');
+  assert.equal(response.id, canonicalResponse.id);
+  assert.deepEqual(response.artifact, canonicalResponse.artifact);
+  assert.equal(response.status, resume === 'missing-delivery' ? 'success' : 'error');
   const record = readCapabilityExecutionRecord(response);
   assert.ok(record);
   assert.equal(record.kind, resume === 'missing-delivery' ? 'executed' : 'rejected');
   if (record.kind === 'executed') {
     assert.equal(record.execution.workItemId, submittedId);
     assert.equal(record.execution.briefing, selected.briefing);
-    assert.deepEqual(record.result, { status: 'missing_deliverable', delivery: null });
+    assert.deepEqual(record.result, { status: 'returned', delivery: null });
   } else {
     assert.deepEqual(record, { kind: 'rejected', workItemId: submittedId });
   }

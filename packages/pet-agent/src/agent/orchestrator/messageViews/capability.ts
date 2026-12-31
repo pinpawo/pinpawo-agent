@@ -24,7 +24,7 @@ export function selectCapabilityMessages(
   const view = selectMessageView(selection, {
     location: 'capability.input_messages',
     runId: delegation.runId,
-    nativeRunIds: new Set([delegation.runId]),
+    nativeDispatchRunIds: new Set([delegation.runId]),
   }, config);
   const canonicalMessages = selection.messages.filter(isMainConversationMessage).map(withoutDeliveryReferences);
   return { ...view, canonicalMessages, briefing };

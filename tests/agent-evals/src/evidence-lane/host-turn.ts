@@ -7,7 +7,7 @@ import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/o
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { getAgentMessageLane, isSyntheticAgentMessage, queryAgentMessages } from '../../../../packages/pet-agent/src/agent/messages';
-import { readPublishedNotes, type ProgressRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
+import { readPublishedNotes } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import type { AgentChannelSetup } from '../../../../services/host/src/agent/agentChannel';
 import { HostGraphService } from '../../../../services/host/src/agent/agentGraphService';
@@ -24,7 +24,6 @@ const goal = 'Issue one permit each for north and east. Report issuance without 
 const privateCode = /WH-[A-F0-9]{8}/g;
 const desks = ['north', 'east'] as const;
 const effects: Effect[] = [];
-const query = 'query_agent_messages';
 const manifestCode = /MF-[a-f0-9]{8}/g;
 const reads: string[] = [];
 const manifest = tool(() => {
@@ -83,20 +82,12 @@ class Issuer extends BaseChatModel {
   }
 }
 
-const act: Script = new Script(phase === 'start' ? [
+const act = new Script(phase === 'start' ? [
   call('update_plan', { add: desks.map(capability => ({ capability, objective: 'Issue ' + capability })) }),
   ids => new AIMessage({ content: '', tool_calls: desks.flatMap(d => dispatch(d)(ids).tool_calls!) }),
 ] : [
-  call(query),
-  ...desks.map(desk => () => {
-    const records = readCapabilityExecutions(act.inputs.at(-1)!);
-    const record = records.find(r => r.execution.capability === desk);
-    assert.ok(record);
-    return call(query, { kind: 'progress', delegation_id: record.execution.delegationId, detail: 'full' });
-  }),
-  call(query, { delegation_id: 'unknown' }),
   ...(phase === 'continue' ? [dispatch('east')] : []),
-  new AIMessage('Lookup complete.'),
+  new AIMessage('Inspection complete.'),
 ]);
 const answer = new Script([phase === 'continue' ? call('continue') : call('plan_request', { goal })]);
 const fixture = parallelFixture(threadId, effects, { desks: [...desks], review: ['east'], delayMs: 10 });
@@ -185,30 +176,19 @@ if (phase !== 'start' && decision === 'reject') {
   const east = readCapabilityExecutions(state.messages).find(r => r.execution.capability === 'east');
   assert.equal(east?.result.delivery?.text, 'Manifest checked. Permit not issued.');
 }
-if (act.inputs.length) {
-  const first = act.inputs[0];
-  noCodes(first.filter(m => getAgentMessageLane(m) !== 'evidence'));
-  if (phase !== 'start') {
-    const direct = readPublishedNotes(first);
-    assert.deepEqual(direct.flatMap(r => JSON.stringify(r).match(privateCode) ?? []).sort(), [...published].sort());
-    assert.deepEqual(direct.flatMap(r => JSON.stringify(r).match(manifestCode) ?? []), manifestPublished);
-  }
-}
-if (phase === 'continue') assert.ok(act.inputs.length);
 const hits: string[] = [];
 const manifestHits: string[] = [];
 if (phase !== 'start') {
-  const responses = act.inputs.at(phase === 'continue' ? -2 : -1)!.filter(ToolMessage.isInstance).filter(m => m.name === query);
-  assert.equal(responses.length, 4);
-  assert.ok(responses.every(r => r.status !== 'error'));
+  const first = act.inputs[0];
+  noCodes(first.filter(m => getAgentMessageLane(m) !== 'evidence'));
+  const direct = readPublishedNotes(first);
+  assert.deepEqual(direct, readPublishedNotes(state.messages));
   const records = readCapabilityExecutions(state.messages);
-  for (const [i, desk] of desks.entries()) {
-    const response = responses[i + 1];
-    const batches: (ProgressRecord & { period: string })[] = JSON.parse(response.text).records;
+  for (const desk of desks) {
+    const batches = direct.filter(r => r.capability === desk);
     assert.equal(batches.length, desk === 'east' ? 2 : 1);
     for (const row of batches) {
       assert.equal(row.kind, 'progress');
-      assert.equal(row.period, phase === 'continue' ? 'previous' : 'current');
       assert.deepEqual(row.scope, records.find(r => r.execution.capability === desk)?.result.delivery?.scope);
     }
     if (desk === 'east') {
@@ -221,15 +201,15 @@ if (phase !== 'start') {
     if (desk === 'east' && decision === 'reject') {
       assert.equal(issued.status, 'error');
       assert.equal(JSON.parse(issued.content).source, 'human_reject');
-      assert.doesNotMatch(response.text, privateCode);
+      assert.doesNotMatch(issued.content, privateCode);
       continue;
     }
-    const codes = response.text.match(privateCode);
+    const codes = issued.content.match(privateCode);
     assert.ok(codes && codes.length === 1);
     hits.push(codes[0]);
   }
-  assert.deepEqual((responses[0].text.match(privateCode) ?? []).sort(), [...hits].sort());
-  assert.deepEqual(JSON.parse(responses[3].text).records, []);
+  assert.deepEqual([...hits].sort(), [...published].sort());
+  assert.deepEqual(manifestHits, manifestPublished);
 }
 console.log(JSON.stringify({ pid: process.pid, phase, review, forms, admissions,
   reads, manifestHits, manifestPublished, hits, published, writes: effects.map(e => e.code) }));

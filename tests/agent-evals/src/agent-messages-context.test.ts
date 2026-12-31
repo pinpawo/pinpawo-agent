@@ -15,14 +15,14 @@ import { call, compactionHistory, complete, dispatch, fixture, Script, type Effe
 const lane = (name: string | null) => (message: BaseMessage) => getAgentMessageLane(message) === name;
 const ids = (messages: BaseMessage[]) => messages.map(m => m.id);
 
-test('the Supervisor reads native Worker batches across handoffs and can query them without leaking to other Workers', async () => {
+test('the Supervisor reads native Worker batches across handoffs without leaking to other Workers', async () => {
   const goal = randomUUID();
   const note = randomUUID();
   const ledger: Effect[] = [];
   const answer = new Script([call('continue'), call('plan_request', { goal })]);
   const act = new Script([
     call('update_plan', { add: ['north', 'east'].map(capability => ({ capability, objective: randomUUID() })) }),
-    dispatch('north'), call('query_agent_messages', { kind: 'progress', capability: 'north', detail: 'full' }),
+    dispatch('north'),
     dispatch('east'), new AIMessage('Both desks checked.'),
   ]);
   const subagent = new Script([
@@ -38,9 +38,9 @@ test('the Supervisor reads native Worker batches across handoffs and can query t
   const fromRoot = (input: BaseMessage[]) => ids(input.filter(m => rootIds.has(m.id)));
   const [user, north, northResult, east, eastResult] = history.filter(lane(null));
   const [target] = history.filter(lane('goal'));
-  const [plan, planResult, lookup, savedLookup] = history.filter(lane('supervisor'));
+  const [plan, planResult] = history.filter(lane('supervisor'));
   const [entry, retry] = answer.inputs;
-  const [initial, , afterNorth, lookedUp, afterEast] = act.inputs;
+  const [initial, , afterNorth, afterEast] = act.inputs;
   const [firstWorker, issued, otherWorker] = subagent.inputs;
 
   // A failed continue is visible to Entry for correction. Only the accepted route reaches Root.
@@ -61,7 +61,7 @@ test('the Supervisor reads native Worker batches across handoffs and can query t
   assert.deepEqual(fromRoot(afterNorth), ids([user, target, plan, planResult, north, northResult, progress, result, northTail]));
   assert.deepEqual(fromRoot(otherWorker), ids([user, target, north, northResult]));
   assert.deepEqual(fromRoot(afterEast), ids([user, target, plan, planResult, north, northResult,
-    progress, result, northTail, lookup, savedLookup, east, eastResult, eastTail]));
+    progress, result, northTail, east, eastResult, eastTail]));
 
   // Match actual model inputs to both the private Worker exchange and its published record.
   const [action, receipt] = issued.filter(lane('capability:north'));
@@ -72,14 +72,10 @@ test('the Supervisor reads native Worker batches across handoffs and can query t
   assert.deepEqual(ids([progress, result]), ids([action, receipt]));
   assert.equal(progress.text, note);
   assert.equal(result.text, receipt.text);
-  const read = lookedUp.find(m => ToolMessage.isInstance(m) && m.name === 'query_agent_messages');
-  assert.ok(ToolMessage.isInstance(read) && ToolMessage.isInstance(savedLookup));
-  const { records } = JSON.parse(read.text);
-  assert.equal(records.length, 1);
-  assert.equal(records[0].message_id, progress.id);
-  assert.equal(records[0].message.content, note);
-  assert.equal(records[0].results[0].content, receipt.text);
-  assert.equal(savedLookup.tool_call_id, read.tool_call_id);
+  for (const input of [afterNorth, afterEast]) {
+    assert.deepEqual(input.filter(lane('evidence')).slice(0, 2).map(m => [m.id, m.text]),
+      [action, receipt].map(m => [m.id, m.text]));
+  }
   const outside = JSON.stringify([otherWorker, history.filter(m => getAgentMessageLane(m) !== 'evidence')]);
   assert.ok(!outside.includes(note) && !outside.includes(code));
 });

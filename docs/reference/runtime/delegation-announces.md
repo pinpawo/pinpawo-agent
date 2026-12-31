@@ -40,8 +40,9 @@ if present. The messages keep their original IDs and tool pairings. Completed
 batches remain available even if a later guard stops the Worker.
 
 The [Supervisor view](context-injection-map.md#5-node-runsupervisor) reads
-recent evidence directly. The original main receipt retains its `delivery`
-for Entry, Worker history and lookup by `message_id` after
+evidence from its selected runs in full. The original main receipt retains
+its `delivery` for Entry and Worker history. Supervisor can look up deliveries
+outside those runs by `message_id`, including after
 [compaction](context-injection-map.md#9-compaction).
 
 [Capability execution](../../../packages/pet-agent/src/agent/orchestrator/capabilityExecution/runner.ts)

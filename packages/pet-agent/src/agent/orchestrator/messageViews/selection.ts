@@ -47,5 +47,6 @@ export function selectMessageView(
   return {
     messages: messages.map(message => presentMessage(message, options.runId, options.location === 'capability.input_messages')),
     diagnostics,
+    nativeRunIds: options.nativeRunIds,
   };
 }

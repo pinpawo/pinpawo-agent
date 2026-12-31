@@ -58,11 +58,6 @@ function projection(note: WorkerBatch, full: boolean): WorkerBatch {
   return { message: note.message, results: note.results.map(r => ({ ...r, content: preview(r.content) })) };
 }
 
-// The Supervisor can shorten individual messages to fit the input budget.
-function assertVisibleText(actual: string, original: string) {
-  if (actual !== original) assert.equal(actual, preview(original));
-}
-
 function deliveryText(original: string, record: Lookup, args: Record<string, unknown>) {
   const offset = record.text_offset;
   if (offset === undefined) {
@@ -143,19 +138,19 @@ function review(file: string) {
         const note = byId.get(m.id);
         if (note) {
           assert.equal(m.delegationId, note.scope.delegationId);
-          assertVisibleText(m.content, note.message.content);
+          assert.equal(m.content, note.message.content);
           assert.deepEqual(m.tool_calls?.map(({ name, args, id }) => ({ name, args, id })), note.message.tool_calls);
           const receipts = start.messages!.slice(index + 1, index + 1 + note.results.length);
           assert.ok(receipts.every(r => r.lane === 'evidence' && r.delegationId === m.delegationId));
           assert.deepEqual(receipts.map(r => [r.type, r.name, r.tool_call_id, r.status]),
             note.results.map(r => [r.type, r.name, r.tool_call_id, r.status]));
-          receipts.forEach((r, i) => assertVisibleText(r.content, note.results[i].content));
+          receipts.forEach((r, i) => assert.equal(r.content, note.results[i].content));
           direct.add(m.id);
         } else if (m.type === 'ai') {
           assert.ok(!m.tool_calls?.length && m.delegationId);
           const execution = executions[branches.get(m.delegationId)!];
           assert.ok(execution?.delivery);
-          assertVisibleText(m.content, execution.delivery.text);
+          assert.equal(m.content, execution.delivery.text);
           directDeliveries.add(execution.messageId);
         }
       }

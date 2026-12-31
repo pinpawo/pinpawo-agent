@@ -110,9 +110,11 @@ PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash EVAL_OUTPUT_TOKENS=4096 PROMPT_EVAL_REP
 
 [批次提取](./batches.test.ts)、[SDK 与交付](./delivery.test.ts)、[压缩与跨轮](./compaction.test.ts)和[并行与审批](./note-delivery.test.ts)直接使用现行实现。脚本固定模型决策，调用真实工具与 Root 图。Host 从工作区包加载，分别启动三个进程完成首次执行、重启后回答审批、再次重启后继续。
 
-Root 的 `evidence` lane 保留 Worker 写有 Note 的原生 AIMessage、同批 ToolMessage 和有效的末条答复。即使 Worker 没有写最后的答复，完整的 Note 批次仍可发布。main 里的委派调用和回执继续配对，附件随回执保留。Supervisor 在当前选定的轮次和输入预算内直接读这些消息。可见的末条答复在收据里省去重复正文，主动查询仍可通过原 `message_id` 回查。
+Root 的 `evidence` lane 保留 Worker 写有 Note 的原生 AIMessage、同批 ToolMessage 和有效的末条答复。即使 Worker 没有写最后的答复，完整的 Note 批次仍可发布。main 里的委派调用和回执继续配对，附件随回执保留。Supervisor 按当前阶段的 `nativeRunIds` 全文读取这些消息。末条答复已在视图内时，委派回执省去重复正文，保留原 `message_id`。同一工单跨轮续做时，仍在原生范围内的旧轮也直接读取。
 
-[评阅脚本](./report-notes.ts)把直读登记编号和温度（`directReceipt`、`directSensor`）与查询返回这两项（`lookedUp`、`sensorVisible`）分开统计。两组可同时命中，不能直接把重复看见同一内容判为无效查询。
+只有范围外的历史记录才进入 `query_agent_messages`。没有历史候选时不绑定工具。历史交付可按原回执 ID 读取，历史 Note 仍按当前工单匹配。[并行大回执测试](../parallel-root.test.ts)检查本轮两份回执同时超过输入预算时仍保持全文，以及这些记录退出原生范围后，历史查询过大时可缩小请求。该测试使用脚本模型，不代表服务商会接受超窗输入。
+
+[评阅脚本](./report-notes.ts)把直读登记编号和温度（`directReceipt`、`directSensor`）与查询返回这两项（`lookedUp`、`sensorVisible`）分开统计。此处统计的是实际看到的业务值。查询外部登记系统核对最新状态和调用历史工具回查旧记录分别统计。
 
 ### 引入直接读取前的基线
 

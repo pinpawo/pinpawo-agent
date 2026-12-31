@@ -5,6 +5,8 @@ import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langcha
 import { tool } from '@langchain/core/tools';
 import { MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
+import { createDeliveryResult, withDeliveryCalls } from '../../../testing/capabilityDelivery';
+import { EVIDENCE_LANE, getAgentMessageLane } from '../../messages';
 import { defineInstructionDocument } from '../../../types/capability';
 import { ORCHESTRATOR_RECURSION_LIMIT } from '../controlPrimitives';
 import { compileAgentRegistry } from '../registry';
@@ -75,7 +77,11 @@ for (const afterDelivery of [false, true]) {
       messages => call('update_plan', { complete: [visibleItems(messages)[0].id] }, 'complete'),
     );
     const first = new Script([...turns, () => { stop.abort(); throw stop.signal.reason; }]);
-    await assert.rejects(open(first).invoke(input(), { ...options, signal: stop.signal }), () => stop.signal.aborted);
+    const prior = createDeliveryResult({ id: 'older', sourceLane: 'capability:general', runId: 'earlier',
+      delegationId: 'previous', result: 'Earlier inspection.', task: 'Earlier', createdAt: '2026-01-01T00:00:00Z' });
+    const start = afterDelivery
+      ? buildOrchestratorRunInput([...withDeliveryCalls([prior]), new HumanMessage(task.objective)]) : input();
+    await assert.rejects(open(first).invoke(start, { ...options, signal: stop.signal }), () => stop.signal.aborted);
     const before = first.inputs.at(-1)!;
     const receipts = before.filter(ToolMessage.isInstance);
     const edit = success(before, afterDelivery ? 'complete' : 'add');
@@ -84,7 +90,11 @@ for (const afterDelivery of [false, true]) {
     const expected = visibleItems([edit]);
     assert.equal(expected[0].status, afterDelivery ? 'completed' : 'pending');
     assert.deepEqual(visibleItems(before), expected);
-    if (afterDelivery) assert.ok(receipts.some(m => m.tool_call_id === 'query' && JSON.parse(m.text).records.length === 1));
+    if (afterDelivery) {
+      const { records } = JSON.parse(success(before, 'query').text);
+      assert.deepEqual(records.map((row: { message_id: string }) => row.message_id), [prior.id]);
+      assert.ok(before.some(m => getAgentMessageLane(m) === EVIDENCE_LANE && m.text === 'Inspected.'));
+    }
 
     const resumed = new Script([call('list_work', {}, 'list'), new AIMessage('Done.')]);
     const graph = open(resumed);
@@ -104,7 +114,7 @@ for (const afterDelivery of [false, true]) {
   });
 }
 
-test('a resumed history lookup uses the edited objective while the original delivery stays readable', async () => {
+test('a resumed Supervisor keeps the native batch and report across an edit to the objective', async () => {
   const inspect = tool(() => 'One file changed.', {
     name: 'inspect', description: 'Inspect files.', schema: z.object({}),
   });
@@ -122,19 +132,18 @@ test('a resumed history lookup uses the edited objective while the original deli
   const first = new Script([
     call('update_plan', { add: [task] }, 'add'),
     messages => call('delegate_capability', planWorkForFixture(messages, task), 'dispatch'),
-    call('query_agent_messages', {}, 'before'),
     messages => call('update_plan', { update: [{ id: visibleItems(messages)[0].id, objective: 'Review tests.' }] }, 'edit'),
     () => { stop.abort(); throw stop.signal.reason; },
   ]);
   await assert.rejects(open(first).invoke(input(), { ...config, signal: stop.signal }), () => stop.signal.aborted);
-  const before = JSON.parse(success(first.inputs.at(-1)!, 'before').text).records;
-  assert.equal(before.length, 2);
-  assert.ok(before.some((row: { kind: string }) => row.kind === 'progress'));
-  const resumed = new Script([call('query_agent_messages', {}, 'after'), new AIMessage('Done.')]);
+  const evidence = (messages: BaseMessage[]) => messages.filter(m => getAgentMessageLane(m) === EVIDENCE_LANE);
+  const before = evidence(first.inputs.at(-1)!);
+  assert.deepEqual(before.map(m => m.text), ['Checking files.', 'One file changed.', 'Inspected.']);
+  const resumed = new Script([new AIMessage('Done.')]);
   const result = await open(resumed).invoke(null, config);
-  const after = JSON.parse(success(resumed.inputs[1], 'after').text).records;
-  assert.deepEqual(after, before.filter((row: { kind: string }) => row.kind === 'delivery'));
-  assert.equal(after.length, 1);
+  const identity = (m: BaseMessage) => [m.id, m.text, ToolMessage.isInstance(m) ? m.tool_call_id : undefined];
+  assert.deepEqual(evidence(resumed.inputs[0]).map(identity), before.map(identity));
+  assert.deepEqual(evidence(result.messages).map(identity), before.map(identity));
   assert.equal(result.workQueue?.items[0].objective, 'Review tests.');
   assert.equal(subagent.inputs.length, 2);
 });

@@ -7,7 +7,7 @@ import { getAgentMessageLane, getAgentMessageDelegationId } from '../../../../pa
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { runAgent } from '../../../../packages/pet-agent/src/agent/runAgent';
-import { call, dispatch, fixture, Script, type Effect } from '../queue-root-fixture';
+import { call, compactionHistory, dispatch, fixture, Script, type Effect } from '../queue-root-fixture';
 
 const lookup = 'query_agent_messages';
 const goal = 'Issue three independent receipts.';
@@ -23,19 +23,20 @@ for (const deliver of [true, false]) {
     const ledger: Effect[] = [];
     const registry = fixture('selection', ledger, false, true, 'x'.repeat(2_000));
     const act: Script = new Script([
-      plan(), dispatch('west'), ...(deliver ? [call(lookup), call(lookup, { detail: 'full' }), () => {
+      plan(), dispatch('west'), new AIMessage('Reported.'),
+      call(lookup), call(lookup, { detail: 'full' }), () => {
         // A search term can itself disclose a fact from a private Note.
         const page = act.inputs.at(-1)!.find(m => ToolMessage.isInstance(m) && m.name === lookup)!;
         const { records } = JSON.parse(page.text);
         const delivery = records.find((r: { kind: string }) => r.kind === 'delivery');
         return call(lookup, { message_id: delivery.message_id, text_search: ledger[1].code });
-      }] : []),
-      new AIMessage('Reported.'),
+      }, new AIMessage('Checked.'),
     ]);
     const progress = 'Issuing the second receipt.';
     const subagent = new Script([issue(), issue(progress), issue(), new AIMessage(deliver ? 'Issued.' : '')]);
-    const graph = createOrchestratorGraph({ checkpoint: new MemorySaver(), models: {
-      act, subagent, answer: new Script([call('plan_request', { goal })]),
+    const graph = createOrchestratorGraph({ checkpoint: new MemorySaver(), contextWindowTokens: 12_000, models: {
+      act, subagent, answer: new Script([call('plan_request', { goal }), call('continue')]),
+      observe: new Script([new AIMessage('Three issued.')]),
     } });
     const result = await runAgent(graph, { threadId, messages: [new HumanMessage(goal)] }, { registry });
     assert.equal(result.reply, 'Reported.');
@@ -76,7 +77,15 @@ for (const deliver of [true, false]) {
     assert.equal(tail.text, delivery.text);
     assert.ok(!('id' in delivery));
     assert.notEqual(note.id, entry.messageId);
-    assert.ok(values.messages.some((m: BaseMessage) => AIMessage.isInstance(m)
+    // A later turn may search the retired batch, including its public artifact reference.
+    const checked = await runAgent(graph, {
+      threadId, messages: [...compactionHistory(), new HumanMessage('Check the earlier issuance.')],
+    }, { registry });
+    assert.equal(checked.reply, 'Checked.');
+    assert.doesNotMatch(JSON.stringify(checked.messages), /WH-[A-F0-9]{8}/);
+    assert.equal(ledger.length, 3);
+    const after = await graph.getState({ configurable: { thread_id: threadId, registry } });
+    assert.ok(after.values.messages.some((m: BaseMessage) => AIMessage.isInstance(m)
       && m.tool_calls?.some(c => c.name === lookup && c.args.text_search === ledger[1].code)));
     const results = act.inputs.at(-2)!.filter(m => ToolMessage.isInstance(m) && m.name === lookup);
     assert.equal(results.length, 2);
@@ -84,7 +93,7 @@ for (const deliver of [true, false]) {
       const { records } = JSON.parse(m.text);
       assert.equal(records.length, 2);
       for (const row of records) {
-        assert.equal(row.period, 'current');
+        assert.equal(row.period, 'previous');
         assert.equal(row.scope.delegationId, entry.execution.delegationId);
         assert.equal(row.work_item_id, entry.execution.workItemId);
       }

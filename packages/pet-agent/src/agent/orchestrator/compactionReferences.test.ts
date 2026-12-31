@@ -11,6 +11,7 @@ import { runAgent } from '../runAgent';
 import { compactOrchestratorMessages, isContextCompactionMessage } from './contextCompaction';
 import { createCapabilityExecutionMessage, readCapabilityExecutions, readDelegationDeliveries } from './executionMessages';
 import { selectCapabilityMessages, selectEntryAnswerMessages } from './messageViews';
+import { supervisorHistory } from './messageViews/supervisorEvidence';
 import { buildRunSupervisorContextInput } from './prompts/runSupervisorAgent';
 import { compileAgentRegistry } from './registry';
 import { createCapabilityCatalog } from './runSupervisor/capabilityCatalog';
@@ -101,12 +102,12 @@ test('retired sources can support a different pending item, then be reselected i
   assert.equal(east.status, 'pending');
 });
 
-function project(messages: BaseMessage[], allowedCapabilityNames?: string[]) {
+function project(messages: BaseMessage[], allowedCapabilityNames?: string[], nativeRunIds = new Set(['new'])) {
   const catalog = createCapabilityCatalog({ registry, allowedCapabilityNames });
   return buildRunSupervisorContextInput({
     catalog, messages, inputId: 'input', runId: 'new', mode: 'entry',
     workQueue: { idPrefix: 'item', items: [east] }, capabilityDisclosure: createCapabilityDisclosureState({ catalog }),
-  }, [], createCapabilityRoutingManifest({ catalog }));
+  }, [], createCapabilityRoutingManifest({ catalog }), supervisorHistory(messages, nativeRunIds));
 }
 
 test('main references survive catalog changes and disappear when the original receipt is absent', async () => {
@@ -114,6 +115,8 @@ test('main references survive catalog changes and disappear when the original re
   const entry = selectEntryAnswerMessages({ messages: kept, runId: 'new' }).messages;
   assert.ok(!JSON.stringify(entry).includes(uri));
   assert.ok(project(kept).includes(uri));
+  const direct = project(kept, undefined, new Set(['new', 'first']));
+  assert.ok(!direct.includes(uri) && !direct.includes('receipt-1'));
   assert.ok(project(kept, ['east']).includes(uri));
   assert.ok(!project([summary]).includes(uri));
   const next = await compact(kept, [output(north)], { configurable: { registry, thread_id: 'new-thread' } });

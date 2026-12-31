@@ -139,16 +139,17 @@ depends on the phase.
 Both phases [select evidence](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEvidence.ts)
 by the same `nativeRunIds` used for native dispatches, within the current thread
 and capability catalog. This selection needs neither a delivery nor an item-by-item
-match against the live checklist. It preserves the order of Worker notes, paired
-tool results and final text. When the view includes the same delegation's final
-text, the model-facing receipt omits the duplicate `delivery` field. It also
-omits `delivery` when null. The receipt keeps its status, `message_id` and
+match against the live checklist. The set always includes the current run.
+Supervisor reads selected Worker notes, tool calls, paired results and final
+text in full, in their original order. When the view includes the same
+delegation's final text, the model-facing receipt omits the duplicate
+`delivery` field. It also omits `delivery` when null.
+The receipt keeps its status, `message_id` and
 any `stopReason` or `deliverables`. The stored main receipt stays intact.
 
-If the selected messages exceed the [input budget](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages.ts),
-the current request uses previews of long Worker text. If necessary it omits
-older call batches as a unit, then older standalone reports. The checkpoint
-and query sources retain the full messages. This step makes no new summary.
+Supervisor neither shortens selected evidence nor drops batches to fit the
+shared input window. The combined output of several delegations can exceed
+that window.
 
 Supervisor reads the request from the main conversation, including any
 retained summary and the latest user message. The temporary context contains
@@ -157,8 +158,12 @@ Each request includes the latest [visible items](../../../packages/pet-agent/src
 with stable IDs. Queue tools return the items without an extra goal. Supervisor
 can select any pending ID. The original tool arguments stay intact.
 
-Supervisor can use [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)
-when visible history exists. The [reader](../../../packages/pet-agent/src/agent/messages/evidence/query.ts)
+For facts missing from this view, Supervisor can use
+[`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)
+to search runs outside this phase's `nativeRunIds`. Even an exact `message_id`
+cannot retrieve an execution inside that set. The tool is available only
+when at least one historical delivery or note qualifies as a candidate.
+The [reader](../../../packages/pet-agent/src/agent/messages/evidence/query.ts)
 groups records by delegation and identifies the original work item.
 
 - **Delivery** comes from the [paired main receipt](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts).
@@ -182,8 +187,9 @@ Entry and Worker views exclude Root's `evidence` lane. The SDK result excludes
 that lane and Supervisor working messages because query arguments can repeat private text.
 
 Filters combine `kind` (`delivery` or `progress`), `capability`, `work_item_id`,
-`run_id`, `delegation_id` and `message_id`. The newest delegation comes first,
-with original order within each delegation. Pages default to 8 records and allow
+`run_id`, `delegation_id` and `message_id`. Each record has `period: "previous"`.
+The newest delegation comes first, with original order within each delegation.
+Pages default to 8 records and allow
 up to 32. Pass `next_offset` as `offset` with the same filters for the next page.
 A response allows up to 16,384 Unicode code points across delivery bodies.
 If the next record would exceed that limit, the record cursor points to it.
@@ -194,8 +200,9 @@ a page, or `text_search` to locate a case-sensitive literal in that delivery.
 Continue from `next_text_offset` without the search term. A missing record is
 inconclusive.
 
-When a configured input budget would be exceeded, the model projection
-replaces older query results first with a size warning and the same call ID.
+If the request would exceed the [input budget](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages.ts),
+Supervisor replaces historical query results with size warnings, oldest
+first, preserving their call IDs. This step affects only query results.
 Supervisor history keeps only a short query receipt. Published records survive
 main compaction and checkpoint reload. Tool arguments and text can contain
 sensitive data in Root state and traces.
@@ -305,9 +312,10 @@ a short, prioritized list with concise reasons. The runtime validates the choice
 deduplicates labels and resolves original IDs and file URIs. It saves valid references
 in summary metadata without fixed limits on count, total size or purpose length.
 Each summary replaces the prior selection. The shared model, Toolkit and SDK views omit reference metadata,
-including after checkpoint reload. Supervisor receives a
-[separate read-only block](../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent.ts)
-after the runtime checks message IDs and file URIs against the main receipts.
+including after checkpoint reload. Supervisor receives references to runs
+outside the current `nativeRunIds` in a
+[separate read-only block](../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent.ts).
+The runtime checks message IDs and file URIs against the main receipts.
 A related item can differ from the source item.
 A link neither republishes a file nor changes checklist status. A summary can
 still omit details, and retained evidence continues to occupy checkpoint space.

@@ -4,7 +4,7 @@ import {
   EVIDENCE_LANE, getAgentMessageDelegationId, getAgentMessageLane,
   getAgentMessageMetadata, getAgentMessageRunId,
 } from '../../messages';
-import { readCapabilityExecutionRecord } from '../executionMessages';
+import { readCapabilityExecutionRecord, readCapabilityExecutions } from '../executionMessages';
 import type { RunSupervisorInput } from '../runSupervisor/runner';
 
 // The phase already chose the runs to replay. A Worker can publish a complete
@@ -18,7 +18,13 @@ export function supervisorEvidence(input: RunSupervisorInput, nativeRunIds: Read
   };
 }
 
-// Keep the native main pair and its lookup address. Elide the report only
+// Use the same phase boundary for summary references and the history tool.
+export function supervisorHistory(messages: readonly BaseMessage[], nativeRunIds: ReadonlySet<string>) {
+  return readCapabilityExecutions(messages).filter(({ metadata }) =>
+    typeof metadata.runId === 'string' && !nativeRunIds.has(metadata.runId));
+}
+
+// Keep the native main pair and its message identity. Elide the report only
 // from this view, and only when the original Worker text is also in the view.
 export function supervisorReceipts(messages: BaseMessage[]) {
   const reports = new Map<string, string>();

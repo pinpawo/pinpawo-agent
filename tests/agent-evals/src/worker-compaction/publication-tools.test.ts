@@ -26,7 +26,10 @@ test('publication reaches only the current Supervisor decision and preserves ind
   await Promise.all((['A', 'B', 'C', 'D'] as const).map(async arm => {
     const action = call('read_manifest', { cursor: task.cursors[5] });
     action.content = 'Checking the revised manifest page.';
-    const model = new Probe([call('continue'), dispatch('manifest'), action,
+    const model = new Probe([call('continue'), ids => call('update_plan', {
+      remove: [ids.manifest, ids.registry],
+      add: ['manifest', 'registry'].map(capability => ({ capability, objective: 'Recheck ' + capability })),
+    }), dispatch('manifest'), action,
       new AIMessage(proof), ...(arm === 'B' ? [] : [call('query_agent_messages')]),
       dispatch('registry'), new AIMessage('Done.'), new AIMessage('OK')]);
     const selected: string[] = [];

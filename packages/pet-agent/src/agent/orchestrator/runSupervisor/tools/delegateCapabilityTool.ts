@@ -1,5 +1,6 @@
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
 import { Command } from '@langchain/langgraph';
+import type { MainExecution } from '../../../messages/evidence';
 import { WorkQueueError, type WorkItem, type WorkQueueSnapshot } from '../../../workQueue/queue';
 import { createWorkQueueTools } from '../../../workQueue/tools';
 import { mergeCapabilityDisclosure } from '../capabilityDisclosure';
@@ -39,7 +40,9 @@ export function delegationHandoff(input: RunSupervisorInput, workQueue: WorkQueu
   } });
 }
 
-export function createSupervisorWorkTools(input: RunSupervisorInput, messageCount: number) {
+export function createSupervisorWorkTools(
+  input: RunSupervisorInput, messageCount: number, history: readonly MainExecution[],
+) {
   const tools = createWorkQueueTools<DelegationState, Command>((item, briefing, runtime) => {
     if (input.delegationBudgetReached || input.remainingDelegations === 0) {
       throw new WorkQueueError('The run has reached its execution limit. Answer using the available results.');
@@ -50,5 +53,5 @@ export function createSupervisorWorkTools(input: RunSupervisorInput, messageCoun
   }, input.catalog.capabilityNames);
   tools.updatePlan.description += ' Call update_plan alone. One call can include multiple changes.';
   tools.delegateCapability.description += ' To run work in parallel, group only delegate_capability calls for distinct, independent items whose actions cannot interfere.';
-  return { ...tools, ...createHistoryTools(input) };
+  return { ...tools, ...createHistoryTools(input, history) };
 }

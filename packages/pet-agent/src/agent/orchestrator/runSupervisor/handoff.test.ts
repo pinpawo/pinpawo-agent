@@ -234,11 +234,11 @@ function firstWorkerInput(worker: ScriptedModel, settled: ReturnType<typeof read
   return input;
 }
 
-function inspectionSupervisor(delegationArgs: { briefing?: string } = {}, ...before: AIMessage[]) {
+function inspectionSupervisor(delegationArgs: { briefing?: string } = {}, ...afterDispatch: AIMessage[]) {
   return new ScriptedModel([
-    ...before,
     [call('update_plan', { add: [task] }, 'plan-call'),
       call('delegate_capability', { item: 0, ...delegationArgs }, 'plan-call:execute')],
+    ...afterDispatch,
     [call('update_plan', { complete: [0] }, 'review-call'),
       new AIMessage('Inspection complete.')],
   ]);
@@ -367,14 +367,16 @@ test('a fresh Once for the same objective sees the prior delivery without reopen
   const firstWorker = new ScriptedModel([inspection.call, new AIMessage(delivery)]);
   const first = await inspect(firstWorker);
   assertInspectionHistory(firstWorker.inputs.at(-1)!, inspection, true);
-  assert.ok(first.supervisor.lookupBindings.includes(true));
+  assert.ok(!first.supervisor.lookupBindings.includes(true));
 
   const nextWorker = new ScriptedModel([new AIMessage('Checked again.')]);
   const next = await inspect(nextWorker, inspectionSupervisor({}, call('query_agent_messages', {}, 'lookup-retired')));
   const [previous, current] = readCapabilityExecutions(next.output.messages);
   assert.notEqual(current.execution.workItemId, previous.execution.workItemId);
   assert.deepEqual(next.output.workQueue?.items.map(i => i.id), [current.execution.workItemId]);
-  assert.ok(next.supervisor.lookupBindings[0]);
+  // The earlier run is native at entry, then leaves scope when the new item returns.
+  assert.equal(next.supervisor.lookupBindings[0], false);
+  assert.equal(next.supervisor.lookupBindings.at(-1), true);
   assertSupervisorInspection(next.supervisor.inputs[0], inspection);
   assert.equal(next.supervisor.inputs[0].filter(m => m.text === delivery).length, 1);
   const retired = queryRecords(next.supervisor, 'lookup-retired');
@@ -385,6 +387,14 @@ test('a fresh Once for the same objective sees the prior delivery without reopen
   assert.equal(retired[0].delivery.text, delivery);
   assert.equal(retired[0].period, 'previous');
   assertSupervisorInspection(next.supervisor.modelTurns[1], inspection);
+  const last = next.supervisor.modelTurns.at(-1)!;
+  assertInspectionHistory(last, inspection, false);
+  assert.ok(last.some(m => m.text === 'Checked again.' && getAgentMessageLane(m) === EVIDENCE_LANE));
+  const lookup = (messages: BaseMessage[]) => messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'lookup-retired');
+  const original = lookup(last);
+  const saved = lookup(next.output.messages);
+  assert.ok(original?.id && saved?.id === original.id);
+  assert.notEqual(saved.text, original.text);
   for (const input of [next.answer.inputs[0], nextWorker.inputs[0]]) {
     assert.ok(input.some(message => message.text.includes(delivery)));
     assertInspectionHistory(input, inspection, false);
@@ -475,7 +485,6 @@ async function verifyContinuedPlan(changed?: 'workdir' | 'authorization' | 'thre
   const details = call('capability_details', { names: [task.capability] }, 'continue-details');
   const nextSupervisor = new ScriptedModel([
     [details, call('delegate_capability', { item: 0 }, 'retry-next-run:execute')],
-    ...(changed ? [call('query_agent_messages', {}, 'query-history')] : []),
     [call('update_plan', { complete: [0] }, 'accept-next-run'),
       new AIMessage('Done.')],
   ]);
@@ -498,18 +507,12 @@ async function verifyContinuedPlan(changed?: 'workdir' | 'authorization' | 'thre
   });
   // Public deliveries follow main. Private notes stay with the original thread,
   // even when a test copies the entire Root into another thread.
-  assert.equal(nextSupervisor.lookupBindings[0], true);
-  if (changed) {
-    const records = queryRecords(nextSupervisor, 'query-history');
-    const deliveries = records.filter((r: { kind: string }) => r.kind === 'delivery');
-    assert.equal(deliveries.length, 2);
-    assert.equal(deliveries[0].scope.runId, second.runId);
-    assert.equal(deliveries[0].delivery.text, secondReply);
-    assert.equal(deliveries[1].delivery.text, firstReply);
-    const notes = records.filter((r: { kind: string }) => r.kind === 'progress');
-    assert.equal(notes.length, changed === 'thread' ? 0 : 1);
-    if (changed !== 'thread') assert.equal(notes[0].results[0].content, inspection.marker);
-  }
+  assert.ok(!nextSupervisor.lookupBindings.includes(true));
+  const finalView = nextSupervisor.modelTurns.at(-1)!;
+  assert.ok(finalView.some(m => m.text.includes(firstReply)));
+  assert.ok(finalView.some(m => m.text === secondReply && getAgentMessageLane(m) === EVIDENCE_LANE));
+  if (changed === 'thread') assertInspectionHistory(finalView, inspection, false);
+  else assertSupervisorInspection(finalView, inspection);
   const [resumed, afterDetails] = nextSupervisor.modelTurns;
   const visibleGoalIds = (messages: BaseMessage[]) =>
     queryAgentMessages(messages).goals('all').select().messages.map(message => message.id);
@@ -753,7 +756,7 @@ test('committed result survives restart without repeating Capability execution',
   assert.equal(supervisor.inputs.length, 2);
 });
 
-test('Supervisor can query a published batch across invoke, stream and a change of item', async () => {
+test('Supervisor reads a published batch directly across invoke, stream and a change of item', async () => {
   const checkpoint = new MemorySaver();
   const inspection = privateInspection();
   inspection.call.content = 'Inspecting the parser patch.';
@@ -765,29 +768,26 @@ test('Supervisor can query a published batch across invoke, stream and a change 
   const supervisor = new ScriptedModel([
     call('update_plan', { add: [task, { ...task, objective: 'Check the changelog.' }] }, 'plan'),
     new AIMessage({ ...call('delegate_capability', { item: 0 }, 'inspect'), id: 'inspect-request' }),
-    call('query_agent_messages', { kind: 'progress', detail: 'full' }, 'query-current'),
     new AIMessage({ id: 'inspection-reply', content: 'Waiting for input.' }),
   ]);
   const open = (act: ScriptedModel) => createOrchestratorGraph({ checkpoint, models: { answer: entry, act, subagent: worker } });
   const first = await open(supervisor).invoke(buildOrchestratorRunInput([new HumanMessage(task.objective)]), options);
-  const lookup = (messages: BaseMessage[]) => messages.find(m => ToolMessage.isInstance(m) && m.tool_call_id === 'query-current');
-  const original = lookup(supervisor.modelTurns.at(-1)!);
-  assert.ok(original?.id);
+  const batchIds = (messages: BaseMessage[]) => messages.filter(m => getAgentMessageLane(m) === EVIDENCE_LANE).map(m => m.id);
+  const original = batchIds(supervisor.modelTurns.at(-1)!);
+  assert.equal(original.length, 3);
+  assert.ok(original.every(Boolean));
   const reloaded = await open(supervisor).getState(options);
   for (const messages of [first.messages, reloaded.values.messages]) {
     assert.equal(readCapabilityExecutionPairs(messages)[0].callMessage.id, 'inspect-request');
-    assert.equal(lookup(messages)?.id, original.id);
+    assert.deepEqual(batchIds(messages), original);
     assert.equal(messages.at(-1)?.id, 'inspection-reply');
   }
   assert.ok(first.workQueue);
   const workId = first.workQueue.items[0].id;
   const resumed = new ScriptedModel([
     call('delegate_capability', { item: 0 }, 'verify'),
-    call('query_agent_messages', { kind: 'progress' }, 'query-inherited'),
     call('update_plan', { update: [{ id: workId, objective: 'Summarize verification.' }] }, 'revise'),
-    call('query_agent_messages', { work_item_id: workId }, 'query-edited'),
     call('delegate_capability', { item: 1 }, 'other'),
-    call('query_agent_messages', { delegation_id: 'unpublished' }, 'query-other'),
     new AIMessage('Done.'),
   ]);
   const stream = await open(resumed).stream(buildOrchestratorRunInput([new HumanMessage('Continue.')]), {
@@ -806,21 +806,16 @@ test('Supervisor can query a published batch across invoke, stream and a change 
     results: [{ type: 'tool', name: 'inspect_patch', tool_call_id: 'inspect-hunk', content: inspection.marker }],
   };
   assert.deepEqual(JSON.parse(JSON.stringify(progress.body)), body);
-  const record = { ...body, message_id: progress.id, work_item_id: workId,
-    capability: task.capability, task: task.objective };
-  assert.deepEqual(queryRecords(supervisor, 'query-current'), [{ ...record, period: 'current' }]);
-  assert.deepEqual(queryRecords(resumed, 'query-inherited'), [{ ...record, period: 'previous' }]);
-  // A task edit during this tool loop hides earlier progress but keeps each delivery under its original task.
-  const edited = queryRecords(resumed, 'query-edited');
-  assert.equal(edited.length, 2);
-  for (const row of edited) {
-    assert.equal(row.kind, 'delivery');
-    assert.equal(row.work_item_id, workId);
-    assert.equal(row.task, task.objective);
+  assert.equal(progress.id, original[0]);
+  assert.ok(!supervisor.lookupBindings.includes(true));
+  assert.ok(!resumed.lookupBindings.includes(true));
+  // The view belongs to this invocation. Editing the task does not rewrite earlier batches.
+  for (const turn of resumed.modelTurns) {
+    assert.deepEqual(batchIds(turn).slice(0, 3), original);
+    assertSupervisorInspection(turn, inspection);
   }
-  assert.equal(edited[0].delivery.text, 'Verified.');
-  assert.equal(edited[1].delivery.text, 'Inspected.');
-  assert.deepEqual(queryRecords(resumed, 'query-other'), []);
+  assert.deepEqual(resumed.modelTurns.at(-1)!.filter(m => getAgentMessageLane(m) === EVIDENCE_LANE)
+    .slice(3).map(m => m.text), ['Verified.', 'Other task done.']);
   assert.equal(inspection.count(), 1);
   assertInspectionHistory(outsideEvidence(first.messages), inspection, false);
   assertInspectionHistory(entry.modelTurns[1], inspection, false);
@@ -851,7 +846,7 @@ test('Root checkpoint writes retain the public delivery and exclude private Work
   assert.deepEqual(readCapabilityExecutions(output.messages).map(({ result }) => result.delivery?.text), [delivery]);
   assert.deepEqual(publishedEvidence(output.messages), []);
   assert.equal(config.models.act.lookupBindings[0], false);
-  assert.equal(config.models.act.lookupBindings.at(-1), true);
+  assert.equal(config.models.act.lookupBindings.at(-1), false);
 
   // Completed nested tasks also leave writes on their parent, outside Root.messages.
   let savedPublicDelivery = false;
@@ -1622,7 +1617,7 @@ test('a delivered Once stays pending across a completed side request and Root co
   assert.equal(resumed.messages.at(-1)?.text, revision);
 });
 
-test('Root compaction keeps the earlier dispatch ID reserved and its Worker receipt historical', async () => {
+test('Root compaction reserves the earlier dispatch ID and keeps same-run Evidence native', async () => {
   const inspection = privateInspection();
   const others = [2, 3, 4, 5, 6];
   const act = new ScriptedModel([
@@ -1630,7 +1625,7 @@ test('Root compaction keeps the earlier dispatch ID reserved and its Worker rece
     call('delegate_capability', { item: 0 }, 'repeat'),
     ...others.map(i => call('delegate_capability', { item: 1 }, 'other-' + i)),
     call('delegate_capability', { item: 0 }, 'repeat'),
-    call('query_agent_messages', { kind: 'progress' }, 'lookup'), new AIMessage('Done.'),
+    new AIMessage('Done.'),
   ]);
   // Evict the first dispatch from the main tail, keeping its published batch.
   inspection.call.content = 'Inspecting the original patch.';
@@ -1653,10 +1648,10 @@ test('Root compaction keeps the earlier dispatch ID reserved and its Worker rece
   const last = readCapabilityExecutions(output.messages).at(-1)!;
   assert.notEqual(first.call.id, last.call.id);
   assert.equal(readCapabilityExecutions(output.messages)[0].call.id, first.call.id);
-  const records = queryRecords(act, 'lookup');
-  assert.equal(records.length, 1);
-  assert.equal(records[0].period, 'previous');
-  assert.equal(records[0].scope.delegationId, first.execution.delegationId);
+  const lastInput = act.modelTurns.at(-1)!;
+  assert.ok(!act.lookupBindings.includes(true));
+  assertSupervisorInspection(lastInput, inspection);
+  assert.equal(publishedEvidence(lastInput)[0].body.scope.delegationId, first.execution.delegationId);
   assert.notEqual(first.execution.delegationId, last.execution.delegationId);
   assert.equal(inspection.count(), 1);
 });

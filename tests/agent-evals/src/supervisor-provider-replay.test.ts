@@ -59,12 +59,13 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     reply(receiptB),
     (request: ProviderRequest) => toolTurn('complete-b', 'update_plan', { complete: [assigned(request, 1)] }),
     (request: ProviderRequest) => {
-      const receipt = request.messages.find(message => message.tool_call_id === 'delegate-b');
-      const { message_id } = JSON.parse(String(receipt?.content));
-      assert.ok(message_id);
-      return toolTurn('read-b', 'query_agent_messages', { message_id, detail: 'full' });
+      const index = request.messages.findIndex(message => message.tool_call_id === 'delegate-b');
+      assert.ok(index >= 0);
+      const report = request.messages[index + 1];
+      assert.equal(report.role, 'assistant');
+      assert.equal(report.content, receiptB);
+      return reply(report.content);
     },
-    reply(receiptB),
     reply('Both receipts confirmed.'),
   ];
   const requests: ProviderRequest[] = [];
@@ -124,11 +125,9 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     }
   }
   assert.equal(requests.length, turns.length);
-  assert.equal(supervisorRequests.length, 7);
-  // The first native delivery enables lookup even without a Worker note.
-  const lookupBindings = supervisorRequests.map(request =>
-    request.tools!.some(tool => tool.function.name === 'query_agent_messages'));
-  assert.deepEqual(lookupBindings, [false, false, true, true, true, true, true]);
+  assert.equal(supervisorRequests.length, 6);
+  assert.ok(supervisorRequests.every(request =>
+    !request.tools!.some(tool => tool.function.name === 'query_agent_messages')));
   const replayedDelegations = (messages: ProviderMessage[]) => messages.flatMap(message => message.tool_calls ?? [])
     .filter(call => call.function.name === 'delegate_capability').map(call => call.id);
   const beforeB = supervisorRequests[3].messages;
@@ -200,11 +199,6 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     return text === undefined ? [] : [JSON.parse(text)];
   });
   assert.deepEqual(projected, executions.map(r => ({ ...r.result, message_id: r.messageId })));
-  const lookup = supervisorRequests.at(-1)!.messages.find(message => message.tool_call_id === 'read-b');
-  const { records } = JSON.parse(String(lookup?.content));
-  assert.equal(records.length, 1);
-  assert.equal(records[0].message_id, executions[1].messageId);
-  assert.deepEqual(records[0].delivery, executions[1].result.delivery);
   assert.deepEqual(result.workQueue?.items, initialPlan.items.map(item => ({ ...item, status: 'completed' })));
   assert.equal(result.messages.at(-1)?.text, receiptB);
 });

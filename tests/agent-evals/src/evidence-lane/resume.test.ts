@@ -10,7 +10,7 @@ import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { z } from 'zod';
 import { getAgentMessageLane } from '../../../../packages/pet-agent/src/agent/messages';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import { readPublishedNotes, type EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
+import { readPublishedNotes } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/orchestrator/registry';
 import type { SubagentRuntimeContext } from '../../../../packages/pet-agent/src/types/subagent';
 import type { AgentChannelSetup } from '../../../../services/host/src/agent/agentChannel';
@@ -20,7 +20,6 @@ import { parallelFixture, type Effect } from '../parallel-fixture';
 import { call, dispatch, Script } from '../queue-root-fixture';
 import { serverTurn } from '../review-runtime/answer-host';
 
-const query = 'query_agent_messages';
 const goal = 'Issue one north and two east permits.';
 const issue = (desk: string) => new AIMessage({
   content: 'Issuing a permit.', tool_calls: call('issue_' + desk).tool_calls,
@@ -62,7 +61,7 @@ for (const [path, change, parallel, expectedOutcomes] of [
       ...(parallel ? [(ids: Record<string, string>) => new AIMessage({
         content: '', tool_calls: add.flatMap(item => dispatch(item.capability)(ids).tool_calls!),
       })] : [dispatch('north'), dispatch('east')]),
-      new AIMessage('Reported.'), call(query, { detail: 'full' }), dispatch('east'), new AIMessage('Checked.'),
+      new AIMessage('Reported.'), dispatch('east'), new AIMessage('Checked.'),
     ]);
     const answer = new Script([call('plan_request', { goal }), call('continue')]);
     const north = new Script([issue('north'), new AIMessage('North issued.')]);
@@ -138,24 +137,19 @@ for (const [path, change, parallel, expectedOutcomes] of [
     assert.equal(followUp.workItemId, original.workItemId);
     assert.notEqual(followUp.delegationId, eastId);
     assert.equal(east.inputs.at(-1)!.find(m => ToolMessage.isInstance(m) && m.name === location.name)?.text, read);
-    const response = act.inputs.at(-2)!.find(m => ToolMessage.isInstance(m) && m.name === query);
-    assert.ok(response && ToolMessage.isInstance(response) && response.status !== 'error');
-    const published: EvidenceRecord[] = readPublishedNotes(messages);
-    assert.ok(published.every(r => r.kind === 'progress'));
-    const queried: (EvidenceRecord & { period: string; message_id: string })[] = JSON.parse(response.text).records;
-    assert.ok(queried.every(record => record.period === 'previous'));
-    const reports = queried.filter(r => r.kind === 'delivery');
-    assert.equal(reports.length, deliveries.length);
-    for (const { messageId, result } of deliveries) {
-      assert.deepEqual(reports.find(r => r.message_id === messageId)?.delivery, result.delivery);
-    }
-    for (const records of [published, queried]) {
-      const notes = records.filter(r => r.kind === 'progress');
-      assert.equal(notes.length, 4);
-      const receipts = notes.filter(r => r.scope.delegationId === eastId).flatMap(r => r.results);
-      assert.deepEqual(receipts.map(r => [r.name, r.tool_call_id, r.status, r.content]),
-        privateResults.map(m => [m.name, m.tool_call_id, m.status, m.text]));
-      assert.deepEqual(codes(notes.flatMap(r => r.results.map(t => t.content))), ledger.map(e => e.code).sort());
+    const published = readPublishedNotes(messages);
+    assert.equal(published.length, 4);
+    const receipts = published.filter(r => r.scope.delegationId === eastId).flatMap(r => r.results);
+    assert.deepEqual(receipts.map(r => [r.name, r.tool_call_id, r.status, r.content]),
+      privateResults.map(m => [m.name, m.tool_call_id, m.status, m.text]));
+    assert.deepEqual(codes(published.flatMap(r => r.results.map(t => t.content))), ledger.map(e => e.code).sort());
+    // Both previous Workers remain native at entry and at the continued delegation boundary.
+    for (const input of act.inputs.slice(-2)) {
+      assert.deepEqual(readPublishedNotes(input), published);
+      for (const { messageId, result } of deliveries) {
+        assert.equal(input.filter(m => m.id === messageId).length, 1);
+        assert.ok(input.some(m => getAgentMessageLane(m) === 'evidence' && m.text === result.delivery?.text));
+      }
     }
   });
 }

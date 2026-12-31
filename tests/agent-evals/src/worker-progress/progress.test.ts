@@ -4,7 +4,7 @@ import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import {
-  EVIDENCE_LANE, getAgentMessageLane, getAgentMessageMetadata, setAgentMessageMetadata,
+  EVIDENCE_LANE, getAgentMessageLane, setAgentMessageMetadata,
 } from '../../../../packages/pet-agent/src/agent/messages';
 import { collectWorkerEvidence, readPublishedNotes } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
@@ -74,14 +74,14 @@ for (const repair of [false, true]) {
   });
 }
 
-test('Supervisor sees progress directly and via query while the public reply excludes the evidence lane', async () => {
+test('Supervisor sees progress across both delegations while the public reply excludes the evidence lane', async () => {
   const threadId = randomUUID();
   const ledger: Effect[] = [];
   const registry = fixture('progress', ledger);
   const goal = 'Issue a receipt and prepare the report.';
   const act = new Script([
     call('update_plan', { add: [{ capability: 'west', objective: goal }] }),
-    dispatch('west'), call(query, { kind: 'progress' }), dispatch('west'), new AIMessage('Reported.'),
+    dispatch('west'), dispatch('west'), new AIMessage('Reported.'),
   ]);
   const subagent = new Script([step(), new AIMessage('Issued.'), new AIMessage('Prepared.')]);
   const answer = new Script([call('plan_request', { goal }), new AIMessage('Finished.')]);
@@ -91,12 +91,10 @@ test('Supervisor sees progress directly and via query while the public reply exc
   assert.equal(result.reply, 'Reported.');
   assert.equal(ledger.length, 1);
   assert.ok(act.inputs[2].some(m => evidence(m) && m.text === natural));
-  const lookup = act.inputs[3].find(m => ToolMessage.isInstance(m) && m.name === query);
-  assert.ok(lookup && lookup.text.includes(ledger[0].code!));
+  assert.ok(!act.inputs.flat().some(m => m.name === query));
   const { values } = await graph.getState({ configurable: { thread_id: threadId, registry } });
   const records: BaseMessage[] = values.messages.filter(evidence);
   assert.deepEqual(records.map(m => m.type), ['ai', 'tool', 'ai', 'ai']);
-  const [progress] = records;
   const [record] = readPublishedNotes(records);
   assert.equal(record.kind, 'progress');
   const cards = deliveryCards(goal, readWorkerExecutions(values.messages));
@@ -105,10 +103,8 @@ test('Supervisor sees progress directly and via query while the public reply exc
   assert.ok(!JSON.stringify(cards).includes(ledger[0].code!));
   assert.equal(record.scope.delegationId, ledger[0].delegationId);
   assert.equal(record.message.content, natural);
-  assert.deepEqual(JSON.parse(lookup.text).records, [{
-    ...record, period: 'current', task: goal, capability: 'west',
-    message_id: progress.id, work_item_id: getAgentMessageMetadata(progress).workItemId,
-  }]);
+  assert.ok(record.results[0].content.includes(ledger[0].code!));
+  for (const input of act.inputs.slice(2)) assert.deepEqual(readPublishedNotes(input), [record]);
   assert.ok(!JSON.stringify([records, act.inputs]).includes('private thoughts'));
   await invoke('Thanks.');
   assert.ok(![...result.messages, ...answer.inputs.flat(), ...subagent.inputs.flat()].some(evidence));

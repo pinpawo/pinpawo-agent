@@ -3,13 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { countTokensApproximately } from 'langchain';
+import { readPublishedNotes } from '../../../packages/pet-agent/src/agent/messages/evidence';
 import { visibleItems } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { buildReviewCommand, readPendingInterrupt } from '../../../packages/pet-agent/src/agent/orchestrator/interrupt';
 import { buildOrchestratorRunInput } from '../../../packages/pet-agent/src/agent/orchestrator/state';
-import { call, complete, dispatch, fixture, Issuer, Script, type Effect as Issuance, type Step } from './queue-root-fixture';
+import { call, compactionHistory, complete, dispatch, fixture, Issuer, Script, type Effect as Issuance, type Step } from './queue-root-fixture';
 import { parallelFixture, type Desk, type Effect, type FixtureOptions } from './parallel-fixture';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 
@@ -231,7 +232,7 @@ for (const mode of ['invoke', 'stream'] as const) {
   });
 }
 
-test('a large parallel lookup leaves room to query a smaller view without repeating either write', async () => {
+test('parallel receipts stay complete in the current run and a smaller historical query can recover them later', async () => {
   const ledger: Issuance[] = [];
   const registry = fixture('lookup', ledger, false, false, ' normal.'.repeat(2000));
   // Each branch can read its own receipt in full. Both together exceed the window.
@@ -243,21 +244,32 @@ test('a large parallel lookup leaves room to query a smaller view without repeat
       return { generations: [{ message, text: message.text }] };
     }
   }
-  const answer = new Script([call('plan_request', { goal: 'Issue two west tickets.' })]);
+  const answer = new Script([call('plan_request', { goal: 'Issue two west tickets.' }), call('continue')]);
   const add = ['First ticket', 'Second ticket'].map(objective => ({ capability: 'west', objective }));
   const act: Script = new Script([
     call('update_plan', { add }),
     () => new AIMessage({ content: '', tool_calls: visibleItems(act.inputs.at(-1)!).map(({ id }, i) =>
       ({ name: 'delegate_capability', id: 'dispatch-' + i, args: { item: id } })) }),
+    new AIMessage('Issued.'),
     call('query_agent_messages', { kind: 'progress', detail: 'full' }),
     call('query_agent_messages', { kind: 'progress' }), new AIMessage('Done.'),
   ]);
-  const graph = createOrchestratorGraph({ checkpoint: new MemorySaver(), models: { act, answer, subagent: new Worker() },
-    contextWindowTokens: 8192, generationReserveTokens: 1024 });
-  await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Issue two west tickets.')]),
-    { configurable: { thread_id: randomUUID(), registry } });
+  const graph = createOrchestratorGraph({ checkpoint: new MemorySaver(), models: {
+    act, answer, subagent: new Worker(), observe: new Script([new AIMessage('Two west tickets issued.')]),
+  }, contextWindowTokens: 8192, generationReserveTokens: 1024 });
+  const config = { configurable: { thread_id: randomUUID(), registry } };
+  const first = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Issue two west tickets.')]), config);
   assert.equal(ledger.length, 2);
-  assert.ok(act.inputs.every(messages => countTokensApproximately(messages) < 8192 - 1024));
+  const direct = act.inputs.at(-1)!;
+  const notes = readPublishedNotes(direct);
+  assert.equal(notes.length, 2);
+  assert.deepEqual(notes, readPublishedNotes(first.messages));
+  assert.ok(countTokensApproximately(direct) > 8192 - 1024);
+  const offset = act.inputs.length;
+  await graph.invoke(buildOrchestratorRunInput([...compactionHistory(), new HumanMessage('Check both.')]), config);
+  assert.equal(ledger.length, 2);
+  assert.deepEqual(readPublishedNotes(act.inputs[offset]), []);
+  assert.ok(act.inputs.slice(offset).every(messages => countTokensApproximately(messages) < 8192 - 1024));
   const replies = act.inputs.at(-1)!.filter(m => ToolMessage.isInstance(m) && m.name === 'query_agent_messages');
   assert.equal(replies.length, 2);
   assert.ok(ToolMessage.isInstance(replies[0]) && replies[0].status === 'error');

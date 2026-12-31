@@ -56,11 +56,12 @@ test('report counts interrupted work once and scores each handoff independently 
     { id: 'c', event: 'model.end', responses: [note] },
     { ...start('check', 'second'), messages: [...start('check', 'second').messages,
       { ...note, delegationId: 'second' }, { ...result, delegationId: 'second' }] },
-    // A model can request the same Note and report after seeing both directly.
+    // The same direct batch can become historical in a later run.
     { id: 'decision', event: 'model.start', messages: direct },
-    { id: 'decision', event: 'model.end', responses: [{ type: 'ai', tool_calls: [query] }] },
+    { id: 'history', event: 'model.start', messages: [{ id: 'supervisor-context:later' }] },
+    { id: 'history', event: 'model.end', responses: [{ type: 'ai', tool_calls: [query] }] },
     { id: 'lookup', event: 'model.start', messages: [
-      ...direct.map(m => m.content ? { ...m, content: preview(m.content) } : m), { type: 'ai', tool_calls: [query] },
+      { id: 'supervisor-context:later' }, { type: 'ai', tool_calls: [query] },
       { type: 'tool', name: query.name, tool_call_id: query.id, content: JSON.stringify({ records: [published, {
         kind: 'delivery', scope: second.delivery.scope, message_id: second.messageId, delivery: second.delivery,
       }] }) },
@@ -98,4 +99,10 @@ test('report counts interrupted work once and scores each handoff independently 
   assert.ok(rows.some((r: { delegations: number }) => r.delegations === 0));
   save('labels.json', {});
   assert.throws(() => report('tasks.json', 'labels.json'), /AssertionError/);
+
+  // A preview is valid for a compact history query only. Reject it in a direct batch.
+  const trace = join(dir, suites.extended[0].id + '-0.jsonl');
+  direct[2].content = preview(result.content);
+  writeFileSync(trace, log.map((e, seq) => JSON.stringify({ seq, ...e })).join('\n'));
+  assert.throws(() => report(), /AssertionError/);
 });

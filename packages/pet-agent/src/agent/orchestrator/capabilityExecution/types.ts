@@ -3,6 +3,7 @@ import type { Deliverable } from '@pinpawo/agent-contracts';
 import type { BaseMessage } from '@langchain/core/messages';
 import type { LangGraphRunnableConfig } from '@langchain/langgraph';
 import type { createSubagent } from '../../../subagent/createSubagent';
+import type { SubagentGuardStopReason } from '../../../subagent/guardStop';
 import type { AgentModels } from '../../../types/agent';
 import type { ModelInputModality, ToolkitReviewCapabilities } from '../../../types/toolkit';
 import type { DelegationDelivery, WorkerEvidence } from '../../messages/evidence';
@@ -52,10 +53,11 @@ export type CapabilityExecutionOptions = {
 };
 
 export type CapabilityExecutionResult = {
-  readonly status: 'returned' | 'missing_deliverable';
+  readonly status: 'returned' | 'stopped';
+  readonly stopReason?: SubagentGuardStopReason;
   readonly rejectedActionKeys: string[];
   readonly delivery: DelegationDelivery | null;
-  readonly evidence?: WorkerEvidence;
+  readonly evidence: WorkerEvidence;
   readonly deliverables: Deliverable[];
   /** Provider usage reported by this invocation. */
   readonly tokenUsage: ProviderTokenUsage | null;

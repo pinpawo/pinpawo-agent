@@ -37,8 +37,12 @@ test('Root: a note covers its full parallel tool batch, never the next silent de
   });
   assert.equal(ledger.length, 3);
   const published = result.messages.filter(m => getAgentMessageLane(m) === 'evidence');
-  assert.equal(published.length, 1);
-  assert.equal(JSON.parse(published[0].text).kind, 'progress');
+  assert.deepEqual(published.map(m => m.type), ['ai', 'tool', 'tool', 'ai', 'ai']);
+  assert.equal(published[0].text, batch.text);
+  assert.deepEqual(published.slice(-2).map(m => m.text), ['Two issued.', 'Last issued.']);
+  assert.deepEqual(act.inputs[3].filter(m => getAgentMessageLane(m) === 'evidence').map(m => m.id),
+    published.map(m => m.id));
+  assert.ok(!published.some(m => m.text.includes(ledger[2].code!)));
   const records = act.inputs.at(-1)!.filter(m => ToolMessage.isInstance(m) && m.name === query)
     .map(m => JSON.parse(m.text).records as Array<EvidenceRecord & { period: string; message_id: string }>);
   assert.deepEqual(records[0], []);

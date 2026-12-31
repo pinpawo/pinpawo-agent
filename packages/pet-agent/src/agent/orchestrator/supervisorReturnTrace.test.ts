@@ -214,7 +214,7 @@ for (const scenario of ['approve and compact', 'no delivery', 'unavailable', 're
     } else {
       assert.ok(result?.kind === 'executed');
       assert.equal(result.execution.workItemId, pending.items[0].id);
-      assert.equal(result.result.status, noDelivery ? 'missing_deliverable' : 'returned');
+      assert.equal(result.result.status, 'returned');
       assert.equal(result.result.delivery?.text, approved ? 'Finding confirmed.' : rejected ? 'Verification declined.' : undefined);
       assert.equal(afterReturn.values.runRejectedActionKeys.length, rejected ? 1 : 0);
     }

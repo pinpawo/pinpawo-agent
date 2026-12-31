@@ -8,6 +8,7 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, AIMessageChunk, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
+import { readPublishedNotes } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { getAgentMessageLane, queryAgentMessages } from '../../../../packages/pet-agent/src/agent/messages';
 import { isContextCompactionMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
@@ -90,9 +91,9 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
     const lastInput = first.inputs.at(-1)!;
     for (const value of [hidden, receipt, reasoning]) assert.ok(JSON.stringify(lastInput).includes(value));
     const published: BaseMessage[] = before.values.messages.filter(evidence);
-    assert.equal(published.length, 1);
+    assert.deepEqual(published.map(m => m.type), ['ai', 'tool', 'ai']);
     const [note] = published;
-    const batch = JSON.parse(note.text);
+    const [batch] = readPublishedNotes(published);
     assert.equal(batch.kind, 'progress');
     assert.equal(batch.message.content, progress);
     assert.equal(batch.results[0].content, lastInput.at(-1)!.text);
@@ -132,15 +133,23 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
     assert.equal(worker.inputs.at(-1)!.some(m => m.text.includes(receipt)), !compact);
     const atDecision = act.inputs.at(-3)!;
     assert.equal(atDecision.some(isContextCompactionMessage), retire);
-    assert.equal(atDecision.some(m => m.text.includes(id)), !retire);
+    assert.equal(atDecision.some(m => m.id === original.messageId), !retire);
     assert.equal(observe.inputs.length, Number(retire));
     const retained = result.messages.filter(evidence);
-    assert.equal(retained.length, published.length);
+    assert.equal(retained.length, published.length + intermediate.length + 1);
     for (const source of published) assert.equal(retained.find(m => m.id === source.id)?.text, source.text);
     const main = queryAgentMessages(result.messages).main().select().messages;
     for (const value of [summary, hidden, reasoning, receipt, progress, ledger[0].code]) {
-      assert.ok(!JSON.stringify([main, observe.inputs, act.inputs.slice(0, -2)]).includes(value));
+      assert.ok(!JSON.stringify([main, observe.inputs]).includes(value));
     }
+    for (const value of [summary, hidden, reasoning]) {
+      assert.ok(!JSON.stringify(act.inputs.slice(0, -2)).includes(value));
+    }
+    const direct = act.inputs[0].filter(evidence);
+    assert.deepEqual(direct.map(m => m.id), published.map(m => m.id));
+    assert.equal(direct[0].text, progress);
+    assert.equal(direct[1].text.includes(receipt), true);
+    assert.equal(direct[1].text === published[1].text, !retire);
     const results = answers(act);
     assert.equal(results.length, 2);
     for (const [i, response] of results.entries()) {
@@ -229,7 +238,7 @@ test('FileSaver: a silent delivery remains searchable after completion without e
   const result = await graph.invoke(input(goal), options);
   assert.equal(ledger.length, 1);
   const [original] = readCapabilityExecutions(result.messages);
-  assert.equal(result.messages.filter(evidence).length, 0);
+  assert.deepEqual(result.messages.filter(evidence).map(m => m.text), ['Issued.']);
   assert.equal(act.canQuery, true);
   const receipt = act.inputs.at(-1)!.find(m => ToolMessage.isInstance(m) && m.name === 'delegate_capability');
   assert.ok(receipt?.id);

@@ -47,7 +47,7 @@ for (const mode of ['normal', 'stress'] as const) {
         console.log('inspect', sample.key);
       }
       return { scenario, arm, i, fact, audit, interrupted: r.interrupted, read: r.targetRead,
-        undelivered: r.executions.filter(e => e.status === 'missing_deliverable').length };
+        undelivered: r.executions.filter(e => !e.delivery?.trim()).length };
     });
   }));
   function totals(group: typeof rows) {

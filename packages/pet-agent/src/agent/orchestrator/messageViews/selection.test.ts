@@ -11,6 +11,26 @@ import { buildRunStateReset } from '../state';
 import { selectCapabilityMessages, selectEntryAnswerMessages, selectSupervisorMessages } from './index';
 
 for (const mode of ['entry', 'boundary'] as const) {
+  test(`Supervisor ${mode} reads native Worker turns in range without a main receipt or work item`, () => {
+    const scope = { lane: 'evidence', threadId: 'thread', runId: 'current', capability: 'general',
+      workItemId: 'old-1', delegationId: 'worker' };
+    const messages = [
+      setAgentMessageMetadata(new AIMessage({ id: 'past', content: 'Old' }), { ...scope, runId: 'past' }),
+      setAgentMessageMetadata(new AIMessage({ id: 'note', content: 'Verify',
+        tool_calls: [{ name: 'read', id: 'call', args: {} }] }), scope),
+      setAgentMessageMetadata(new ToolMessage({ id: 'result', name: 'read', tool_call_id: 'call', content: '37' }), scope),
+      setAgentMessageMetadata(new AIMessage({ id: 'report', content: 'Verified 37' }), scope),
+    ];
+    const view = selectSupervisorMessages({
+      mode, runId: 'current', threadId: 'thread', inputId: randomUUID(), messages,
+      workQueue: { idPrefix: 'new', items: [] },
+      catalog: { registryDigest: 'test', capabilityNames: ['general'], entries: [] },
+      capabilityDisclosure: { registryDigest: 'test', disclosedCapabilityNames: [] },
+    });
+    assert.deepEqual(view.messages.map(message => message.id), ['note', 'result', 'report']);
+    assert.equal((view.messages[1] as ToolMessage).tool_call_id, 'call');
+  });
+
   test(`Supervisor ${mode} projects a prior rejected delegation without replaying plan goals`, () => {
     const old = buildRunStateReset();
     const task = { id: 'queue-1', capability: 'general', objective: randomUUID(), status: 'pending' as const };

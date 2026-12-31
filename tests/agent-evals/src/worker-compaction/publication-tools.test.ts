@@ -43,7 +43,7 @@ test('publication reaches only the current Supervisor decision and preserves ind
     assert.equal(selected.length, arm === 'A' ? 0 : 2);
     assert.equal(model.lookup, arm !== 'B');
     const views = model.inputs.map(input => input.filter(m => m.name === 'delegate_capability')
-      .flatMap(m => JSON.parse(m.text).delivery.evidence ?? []));
+      .flatMap(m => JSON.parse(m.text).worker_progress ?? []));
     assert.deepEqual(views.flat(), arm === 'A' ? [] : arm === 'B' ? [arm] : [arm, arm]);
     assert.deepEqual(views.slice(-2), [[], []]);
   }));

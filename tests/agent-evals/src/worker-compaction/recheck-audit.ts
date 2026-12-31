@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { modelReceipt } from '../delegation-receipt';
+import { modelReceipt, nativeReport } from '../delegation-receipt';
 import { productionPrompts, prompts } from './recheck-prompts';
 import { recheckFixture, type RecheckCase } from './recheck-fixture';
 import type { DeliveryCase } from './delivery-fixture';
 import type { Arm } from './budget';
 
 type Message = {
-  type: string; id?: string; name?: string; content: string; delegationId?: string; status?: string;
+  type: string; id?: string; name?: string; content: string; delegationId?: string; lane?: string; status?: string;
   tool_calls?: { name: string; args: object }[]; invalid_tool_calls?: unknown[];
 };
 export type Event = {
@@ -37,8 +37,11 @@ export function auditInput(events: Event[], arm: Arm, lastSeal: string, scenario
     let content = m.content;
     if (m.name === 'delegate_capability' && m.type === 'tool') {
       const receipt = modelReceipt(m);
-      assert.ok(receipt?.delivery);
-      content = JSON.stringify([receipt.status, receipt.delivery.task, receipt.delivery.text]);
+      assert.ok(receipt);
+      const report = nativeReport(history, m.delegationId);
+      assert.ok(receipt.delivery || report);
+      if (report) assert.ok(!Object.hasOwn(receipt, 'delivery'));
+      content = JSON.stringify([receipt.status, receipt.delivery?.task, receipt.delivery?.text]);
     }
     return [m.type, m.name, m.status, content, m.tool_calls?.map(c => [c.name, c.args])];
   });

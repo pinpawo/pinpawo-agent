@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
-import { getAgentMessageLane } from '../../../../packages/pet-agent/src/agent/messages';
+import { getAgentMessageLane, getAgentMessageDelegationId } from '../../../../packages/pet-agent/src/agent/messages';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
 import { runAgent } from '../../../../packages/pet-agent/src/agent/runAgent';
@@ -18,7 +18,7 @@ const issue = (content = '') => new AIMessage({
 });
 
 for (const deliver of [true, false]) {
-  test('SDK: publish only the annotated batch to private history, delivery=' + deliver, async () => {
+  test('SDK: publish the annotated batch independently of final text, delivery=' + deliver, async () => {
     const threadId = randomUUID();
     const ledger: Effect[] = [];
     const registry = fixture('selection', ledger, false, true, 'x'.repeat(2_000));
@@ -47,27 +47,35 @@ for (const deliver of [true, false]) {
     const receipt = act.inputs[2].find(m => ToolMessage.isInstance(m) && m.name === 'delegate_capability');
     assert.ok(receipt?.id);
     assert.equal(entry.messageId, receipt.id);
-    assert.deepEqual(JSON.parse(receipt.text), { ...entry.result, message_id: receipt.id });
+    const { delivery, ...acknowledgement } = entry.result;
+    assert.deepEqual(JSON.parse(receipt.text), { ...acknowledgement, message_id: receipt.id });
     assert.equal(ledger.length, 3);
-    assert.equal(entry.result.status, deliver ? 'returned' : 'missing_deliverable');
+    assert.equal(entry.result.status, 'returned');
+    assert.equal(entry.result.stopReason, undefined);
     assert.equal(entry.result.deliverables?.length, 1);
     const published: BaseMessage[] = values.messages.filter(evidence);
-    assert.equal(published.length, deliver ? 1 : 0);
-    if (!deliver) return;
+    assert.deepEqual(published.map(m => m.type), deliver ? ['ai', 'tool', 'ai'] : ['ai', 'tool']);
+    assert.deepEqual(act.inputs[2].filter(evidence).map(m => m.id), published.map(m => m.id));
     const issued = subagent.inputs.at(-1)!.filter(AIMessage.isInstance)
       .flatMap(message => message.tool_calls ?? []).filter(call => call.name === 'issue_west');
     assert.equal(issued.length, 3);
     assert.equal(issued[0].id, 'reused');
     assert.ok(issued[1].id);
     assert.equal(new Set(issued.map(call => call.id)).size, 3);
-    const [note] = published;
-    assert.ok(HumanMessage.isInstance(note));
-    assert.equal(JSON.parse(note.text).kind, 'progress');
-    const { delivery } = entry.result;
+    const [note, resultMessage, tail] = published;
+    assert.ok(AIMessage.isInstance(note) && ToolMessage.isInstance(resultMessage));
+    assert.equal(note.text, progress);
+    assert.equal(note.tool_calls?.[0].id, issued[1].id);
+    assert.equal(resultMessage.tool_call_id, issued[1].id);
+    assert.deepEqual(resultMessage.text.match(/WH-[A-F0-9]{8}/g), [ledger[1].code]);
+    if (!deliver) {
+      assert.equal(delivery, null);
+      return;
+    }
     assert.ok(delivery);
+    assert.equal(tail.text, delivery.text);
     assert.ok(!('id' in delivery));
     assert.notEqual(note.id, entry.messageId);
-    assert.deepEqual(note.text.match(/WH-[A-F0-9]{8}/g), [ledger[1].code]);
     assert.ok(values.messages.some((m: BaseMessage) => AIMessage.isInstance(m)
       && m.tool_calls?.some(c => c.name === lookup && c.args.text_search === ledger[1].code)));
     const results = act.inputs.at(-2)!.filter(m => ToolMessage.isInstance(m) && m.name === lookup);
@@ -99,7 +107,7 @@ for (const deliver of [true, false]) {
   });
 }
 
-test('Root: a new delivery cannot publish a note inherited from an unfinished delegation', async () => {
+test('Root: a new delivery cannot republish an inherited note from a textless delegation', async () => {
   const ledger: Effect[] = [];
   const act = new Script([plan(), dispatch('west'), dispatch('west'), new AIMessage('Reported.')]);
   const subagent = new Script([issue('Taking action.'), new AIMessage(''), new AIMessage('Issued.')]);
@@ -112,13 +120,19 @@ test('Root: a new delivery cannot publish a note inherited from an unfinished de
   const { values } = await graph.getState({ configurable: { thread_id: threadId, registry } });
   const [first, next] = readCapabilityExecutions(values.messages);
   assert.equal(ledger.length, 1);
-  assert.equal(first.result.status, 'missing_deliverable');
+  assert.equal(first.result.status, 'returned');
+  assert.equal(first.result.delivery, null);
   assert.equal(next.result.status, 'returned');
   assert.equal(first.execution.workItemId, next.execution.workItemId);
   assert.notEqual(first.execution.delegationId, next.execution.delegationId);
   assert.notEqual(first.messageId, next.messageId);
   const inherited = subagent.inputs.at(-1)!;
   assert.ok(inherited.some(m => ToolMessage.isInstance(m) && m.text.includes(ledger[0].code!)));
-  assert.ok(!values.messages.some(evidence));
+  const published: BaseMessage[] = values.messages.filter(evidence);
+  assert.deepEqual(published.map(getAgentMessageDelegationId),
+    [first.execution.delegationId, first.execution.delegationId, next.execution.delegationId]);
+  assert.deepEqual(published.map(m => m.type), ['ai', 'tool', 'ai']);
+  assert.equal(published[0].text, 'Taking action.');
+  assert.ok(published[1].text.includes(ledger[0].code!));
   assert.equal(next.result.delivery?.text, 'Issued.');
 });

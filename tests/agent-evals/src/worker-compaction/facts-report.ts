@@ -56,7 +56,7 @@ for (const arm of factArms) {
     let previous: Transfer | undefined;
     for (const name of ['partial', 'late', 'done']) {
       const row = load<Transfer>(name, r => r.digest!);
-      assert.deepEqual([row.scenario, row.policy, row.window, row.firstStatus], [name, 'tail', 13000, 'missing_deliverable']);
+      assert.deepEqual([row.scenario, row.policy, row.window, row.firstStatus], [name, 'tail', 13000, 'stopped']);
       assert.equal(row.initialWrites, name === 'partial' ? 2 : 3);
       if (name === 'partial') previous = row;
       if (name === 'late') {

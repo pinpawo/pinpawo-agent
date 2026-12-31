@@ -10,7 +10,7 @@ import { tool, type ToolRuntime } from '@langchain/core/tools';
 import { z } from 'zod';
 import { getAgentMessageLane } from '../../../../packages/pet-agent/src/agent/messages';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
-import type { EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
+import { readPublishedNotes, type EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/orchestrator/registry';
 import type { SubagentRuntimeContext } from '../../../../packages/pet-agent/src/types/subagent';
 import type { AgentChannelSetup } from '../../../../services/host/src/agent/agentChannel';
@@ -140,7 +140,7 @@ for (const [path, change, parallel, expectedOutcomes] of [
     assert.equal(east.inputs.at(-1)!.find(m => ToolMessage.isInstance(m) && m.name === location.name)?.text, read);
     const response = act.inputs.at(-2)!.find(m => ToolMessage.isInstance(m) && m.name === query);
     assert.ok(response && ToolMessage.isInstance(response) && response.status !== 'error');
-    const published: EvidenceRecord[] = messages.filter(m => getAgentMessageLane(m) === 'evidence').map(m => JSON.parse(m.text));
+    const published: EvidenceRecord[] = readPublishedNotes(messages);
     assert.ok(published.every(r => r.kind === 'progress'));
     const queried: (EvidenceRecord & { period: string; message_id: string })[] = JSON.parse(response.text).records;
     assert.ok(queried.every(record => record.period === 'previous'));

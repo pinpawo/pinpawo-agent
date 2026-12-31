@@ -3569,7 +3569,7 @@ test('execution without a deliverable returns an error result to Supervisor with
     runSupervisorRunner: { invoke: async (input) => {
       if (input.mode === 'boundary') {
         boundaries += 1;
-        assert.equal(readCapabilityExecutions(input.messages).at(-1)?.result?.status, 'missing_deliverable');
+        assert.deepEqual(readCapabilityExecutions(input.messages).at(-1)?.result, { status: 'returned', delivery: null });
         return { reply: 'No new deliverable was produced.' };
       }
       return { name: 'update_plan', delegate: 0, args: { add: [{ capability: 'general', objective: 'Inspect files.' }] } };

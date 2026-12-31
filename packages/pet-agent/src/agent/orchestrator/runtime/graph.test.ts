@@ -1,4 +1,4 @@
-import { queryAgentMessages } from '../../messages';
+import { queryAgentMessages, setAgentMessageMetadata } from '../../messages';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
@@ -144,6 +144,19 @@ for (const withHook of [false, true]) {
     assert.deepEqual((await run.graph.getState(config)).next, []);
   });
 }
+
+test('a same-named Worker tool cannot mask the main delegation input usage', async () => {
+  const receipt = (id: string) => new ToolMessage({ name: 'delegate_capability', tool_call_id: id, content: 'Done' });
+  const messages = [
+    setAgentMessageMetadata(receipt('main'), { runId: 'r', capabilityInitialInputTokens: 123 }),
+    setAgentMessageMetadata(receipt('worker'), { runId: 'r', lane: 'evidence' }),
+  ];
+  const boundary = createDelegationBoundary(async (_state, _config, initial) => {
+    assert.equal(initial, 123);
+    return {};
+  });
+  await boundary({ runId: 'r', messages } as OrchestratorStateType);
+});
 
 test('delegation boundary checks cancellation before invoking and after awaiting its Host hook', async () => {
   const state = {} as OrchestratorStateType;

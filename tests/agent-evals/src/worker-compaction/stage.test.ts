@@ -4,6 +4,7 @@ import test from 'node:test';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import './eval';
 const { Script, call } = await import('../queue-root-fixture');
+const { getAgentMessageLane, getAgentMessageDelegationId } = await import('../../../../packages/pet-agent/src/agent/messages');
 const { isDelegationBriefingMessage } = await import('../../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing');
 const { fixture } = await import('./fixture');
 const { runStage } = await import('./stage');
@@ -66,7 +67,9 @@ for (const arm of ['C', 'D'] as const) {
     for (const [i, note] of notes.entries()) {
       const [handoff, summary, next] = worker.inputs.slice(3 * i + 1);
       assert.ok(handoff.some(tool('runtime_budget_status')));
-      assert.ok(sees(supervisor.inputs[i + 2].filter(tool('delegate_capability')), issued[i].receipt));
+      const batch = supervisor.inputs[i + 2].filter(m => getAgentMessageDelegationId(m) === ids[i]);
+      assert.equal(batch.filter(tool('delegate_capability')).length, 1);
+      assert.deepEqual(batch.filter(m => getAgentMessageLane(m) === 'evidence').map(m => m.text), [rows[i]]);
       assert.ok(!supervisor.inputs.some(input => sees(input, note) || input.some(tool('register_shipment'))));
       assert.ok(sees(summary.filter(tool('register_shipment')), issued[i].receipt));
       assert.ok(sees(summary.filter(isDelegationBriefingMessage), briefs[i]));

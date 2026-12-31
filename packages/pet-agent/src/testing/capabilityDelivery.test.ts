@@ -23,7 +23,7 @@ test('delivery fixtures use the supplied work identity or default to their deleg
 test('an empty execution briefing keeps only the item in native arguments', () => {
   const message = createCapabilityExecutionMessage({ callId: 'call', metadata: { runId: 'run' },
     execution: { workItemId: 'item', delegationId: 'delegation', capability: 'general', task: 'Inspect.', briefing: '' },
-    result: { status: 'missing_deliverable', delivery: null } });
+    result: { status: 'returned', delivery: null } });
   const [pair] = readCapabilityExecutionPairs(withDeliveryCalls([message]));
   assert.deepEqual(pair.call.args, { item: 'item' });
 });

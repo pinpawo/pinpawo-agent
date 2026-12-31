@@ -50,7 +50,7 @@ test('a resumed Worker publishes a replaced receipt only with its original deleg
   const pending = reducer('current')(original, [note('second')]);
   const resumed = reducer('current')(pending, [receipt('one', 'Corrected'), receipt('two', 'Second')]);
   const results = (delegationId: string) => collectWorkerEvidence(resumed, { ...scope, delegationId })
-    .map(record => record.results[0].content);
-  assert.deepEqual(results('previous'), ['Corrected']);
-  assert.deepEqual(results('current'), ['Second']);
+    .filter(ToolMessage.isInstance).map(message => [message.id, message.text]);
+  assert.deepEqual(results('previous'), [['one', 'Corrected']]);
+  assert.deepEqual(results('current'), [['two', 'Second']]);
 });

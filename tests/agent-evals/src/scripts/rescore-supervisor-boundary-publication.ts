@@ -40,7 +40,7 @@ const capturedPhase = z.object({
     capability: id,
     objective: id,
     briefing: z.string(),
-    status: z.enum(['returned', 'missing_deliverable']),
+    status: z.enum(['returned', 'stopped']),
     delivery: z.string().optional(),
   }).transform(execution => ({ ...execution, delivery: execution.delivery }))),
   plan: reportedPlanSchema,

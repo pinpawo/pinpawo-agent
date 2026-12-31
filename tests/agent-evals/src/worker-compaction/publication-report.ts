@@ -126,7 +126,7 @@ const results = cases.flatMap(scenario => Array.from({ length: repeats }, (_, i)
       const receipt = log.flatMap(e => e.role === 'root' && e.turn === 2 ? e.messages ?? [] : [])
         .find(m => m.delegationId === p.id && m.type === 'tool' && m.name === 'delegate_capability');
       assert.ok(receipt);
-      assert.deepEqual(JSON.parse(receipt.content).delivery.evidence, p.selected);
+      assert.deepEqual(JSON.parse(receipt.content).worker_progress, p.selected);
     }
     const id = hash(root + '/' + key).slice(0, 10);
     const card = { id, scenario, objective: r.objective, request: r.request,

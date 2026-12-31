@@ -15,7 +15,7 @@ import { systemPromptMiddleware } from '../../../prompts/systemPrompt';
 import { mergeCapabilityDisclosure } from './capabilityDisclosure';
 import { createSupervisorCapabilityDetailsTool } from './tools/detailsTool';
 import { createCapabilityRoutingManifest } from './routingManifest';
-import { fitQueryResults, supervisorWorkMessages } from './workMessages';
+import { fitSupervisorInput, supervisorWorkMessages } from './workMessages';
 import { selectSupervisorMessages } from '../messageViews';
 import { createWorkQueue } from '../../workQueue/queue';
 import { supervisorAgentStateSchema } from './state';
@@ -80,8 +80,8 @@ export function createRunSupervisorAgent(params: {
                 id: `supervisor-progress:${input.inputId}`,
                 content: 'Work items: ' + JSON.stringify({ items: createWorkQueue(request.state.workQueue).list() }),
               })];
-              if (workTools.queryAgentMessages && params.inputBudgetTokens) {
-                fitQueryResults(messages, request, params.inputBudgetTokens);
+              if (params.inputBudgetTokens) {
+                fitSupervisorInput(messages, request, params.inputBudgetTokens);
               }
               return handler({ ...request, messages });
             },

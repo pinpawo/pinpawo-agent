@@ -61,7 +61,7 @@ for (const mode of room ? ['fixed', 'room'] : ['fixed']) {
     const sample = subset.filter(r => r.policy === policy && (r.scenario === scenario
       || scenario === 'stopped' && r.disposition === 'stopped' && r.scenario !== 'fits'));
     return {
-      mode, scenario, policy, ...metrics(sample), noDelivery: sample.filter(r => r.secondStatus === 'missing_deliverable').length,
+      mode, scenario, policy, ...metrics(sample), noDelivery: sample.filter(r => r.secondStatus !== 'interrupted' && !r.answer).length,
       carried: sample.filter(r => r.summaryCarried).length, issued: sum(sample.map(r => r.initialWrites)),
       visible: sum(sample.map(r => r.visible)), reported: sum(sample.map(r => r.originalReported)),
       reads: sum(sample.map(r => r.nextReads)),
@@ -70,7 +70,7 @@ for (const mode of room ? ['fixed', 'room'] : ['fixed']) {
 }
 console.table(policies.map(policy => {
   const sample = live.filter(r => r.policy === policy);
-  const missingFirst = sample.filter(r => r.executions[0]?.status === 'missing_deliverable');
+  const missingFirst = sample.filter(r => r.executions.length && !r.executions[0].delivery);
   return {
     policy, ...metrics(sample), multiple: sample.filter(r => r.delegations > 1).length,
     sawSummary: sample.filter(r => r.inputs!.some(i => i.carried)).length,

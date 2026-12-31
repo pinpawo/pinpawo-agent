@@ -1,7 +1,7 @@
-import { HumanMessage, SystemMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, SystemMessage, type BaseMessage } from '@langchain/core/messages';
 import { toJsonSchema } from '@langchain/core/utils/json_schema';
 import { z } from 'zod';
-import { readEvidenceRecord } from '../../../packages/pet-agent/src/agent/messages/evidence';
+import { readPublishedNotes } from '../../../packages/pet-agent/src/agent/messages/evidence';
 import {
   ENTRY_ROUTING_LANE,
   EVIDENCE_LANE,
@@ -122,6 +122,9 @@ export type LifecycleCompositionInvariant = {
 
 export function evaluateLifecycleLaneIsolation(messages: readonly BaseMessage[]): LifecycleCompositionInvariant {
   const retainedLaneMessages = messages.filter(message => getAgentMessageLane(message) !== null);
+  const progress = readPublishedNotes(retainedLaneMessages.filter(m => getAgentMessageLane(m) === EVIDENCE_LANE));
+  const notes = new Set(progress.map(r => r.message_id));
+  const receipts = new Set(progress.flatMap(r => r.results.map(t => r.scope.delegationId + ':' + t.tool_call_id)));
   const unexpected = retainedLaneMessages.filter((message) => {
     const lane = getAgentMessageLane(message);
     const runId = getAgentMessageRunId(message);
@@ -131,12 +134,10 @@ export function evaluateLifecycleLaneIsolation(messages: readonly BaseMessage[])
     }
     if (lane === ENTRY_ROUTING_LANE || lane === 'supervisor') return !runId;
     if (lane === EVIDENCE_LANE) {
-      try {
-        readEvidenceRecord(message);
-        return false;
-      } catch {
-        return true;
-      }
+      const { workItemId, delegationId, capability, task } = getAgentMessageMetadata(message);
+      if (!runId || !message.id || !workItemId || !delegationId || !capability || !task) return true;
+      if (ToolMessage.isInstance(message)) return !receipts.has(delegationId + ':' + message.tool_call_id);
+      return !AIMessage.isInstance(message) || !message.text.trim() || (!!message.tool_calls?.length && !notes.has(message.id));
     }
     // Raw Worker tool history belongs to the child graph.
     return true;

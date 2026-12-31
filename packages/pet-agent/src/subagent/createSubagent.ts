@@ -20,12 +20,11 @@ import type {
   SubagentRuntimeContext,
 } from '../types/subagent';
 import { createAgent, type AnyAgentMiddleware } from 'langchain';
-import { readSubagentGuardStopReason } from './guardStop';
+import { readInvocationOutput, readSubagentGuardStopReason } from './guardStop';
 import { StateSchema, type AnyStateSchema } from '@langchain/langgraph';
 import { emitRuntimeEventToStreamWriter } from '../utils/streamWriterEvents';
 import { SUBAGENT_GOVERNING_PROMPT } from './prompts/templates/governing.prompt';
 import { createSubagentBudgetMiddleware, fitsContinuedHistory } from './budgetMiddleware';
-import { messageHasToolCalls } from '../utils/messages';
 import { createDelegationContinuation, readSubagentMessages } from './continuation';
 import {
   subagentRuntimeContextSchema,
@@ -57,14 +56,6 @@ function ensureSubagentMessageIds(messages: BaseMessage[]) {
   for (const message of messages) {
     if (!message.id) message.id = randomUUID();
   }
-}
-
-function readInvocationOutput(message: BaseMessage | undefined): string | null {
-  if (!AIMessage.isInstance(message) || readSubagentGuardStopReason(message) || messageHasToolCalls(message)) {
-    return null;
-  }
-  const text = message.text;
-  return text.trim() ? text : null;
 }
 
 function writeSubagentRuntimeEvent(name: string, data: unknown) {
@@ -195,11 +186,14 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   const firstResponse = invocationMessages.find(message => AIMessage.isInstance(message)
     && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget');
   const initialInputTokens = firstResponse ? readLatestProviderInputTokens([firstResponse]) : null;
+  const tail = invocationMessages.at(-1);
+  const stopReason = tail && readSubagentGuardStopReason(tail);
   return {
     state: result,
     messages: latestMessages, tokenUsage,
     ...(settlement && { continuation: settlement }),
     ...(initialInputTokens !== null ? { initialInputTokens } : {}),
-    output: readInvocationOutput(invocationMessages.at(-1)),
+    ...(stopReason && { stopReason }),
+    output: readInvocationOutput(tail),
   };
 }

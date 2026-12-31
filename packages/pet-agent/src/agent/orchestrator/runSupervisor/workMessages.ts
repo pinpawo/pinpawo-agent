@@ -1,30 +1,69 @@
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { countTokensApproximately, type ModelRequest } from 'langchain';
-import { SUPERVISOR_LANE, setAgentMessageMetadata } from '../../messages';
+import { EVIDENCE_LANE, SUPERVISOR_LANE, getAgentMessageLane, setAgentMessageMetadata } from '../../messages';
+import { preview } from '../../messages/evidence/preview';
+import { messageHasToolCalls } from '../../../utils/messages';
 import { QUERY_AGENT_MESSAGES } from './tools/queryAgentMessages';
 import { capabilityDetailsWorkRecord } from './tools/detailsTool';
 
 function isQueryResult(message: BaseMessage): message is ToolMessage {
-  return ToolMessage.isInstance(message) && message.name === QUERY_AGENT_MESSAGES && message.status !== 'error';
+  return ToolMessage.isInstance(message) && getAgentMessageLane(message) !== EVIDENCE_LANE
+    && message.name === QUERY_AGENT_MESSAGES && message.status !== 'error';
 }
 
-// Parallel Workers can each fit their own window while their combined results
-// overflow Supervisor's. Only replace lookup bodies in this fresh projection,
-// oldest first, leaving deliveries, tool IDs and Worker history intact.
-export function fitQueryResults(
+// Several Worker outputs can exceed the shared input budget together. Work
+// only on the transient request. Keep native pairs intact and the full text
+// available in the checkpoint for a narrower lookup.
+export function fitSupervisorInput(
   messages: BaseMessage[], request: Pick<ModelRequest, 'systemMessage' | 'tools'>, budget: number,
 ) {
-  if (!messages.some(isQueryResult)) return;
-  let excess = countTokensApproximately([request.systemMessage, ...messages], request.tools) - budget;
+  const evidence = (message: BaseMessage) => getAgentMessageLane(message) === EVIDENCE_LANE;
+  if (!messages.some(m => evidence(m) || isQueryResult(m))) return;
+  // LangChain counts parsed calls only. A provider can also send raw-only
+  // calls, for example malformed JSON followed by a tool error.
+  const estimate = (rows: BaseMessage[]) => countTokensApproximately(rows) + rows.reduce((total, row) => {
+    if (!AIMessage.isInstance(row) || row.tool_calls?.length || !row.additional_kwargs.tool_calls?.length) return total;
+    return total + countTokensApproximately([new AIMessage(JSON.stringify(row.additional_kwargs.tool_calls))]);
+  }, 0);
+  let excess = estimate(messages) + countTokensApproximately([request.systemMessage], request.tools) - budget;
+  if (excess <= 0) return;
+  // An oversized lookup that cannot fit even by itself should not evict
+  // the native records that prompted it.
+  const removable = estimate(messages.filter(evidence));
   for (const [index, message] of messages.entries()) {
-    if (excess <= 0) break;
+    if (excess <= removable) break;
     if (!isQueryResult(message)) continue;
-    const notice = new ToolMessage({ name: message.name, tool_call_id: message.tool_call_id, status: 'error',
+    const notice = new ToolMessage({ id: message.id, name: message.name, tool_call_id: message.tool_call_id, status: 'error',
       content: 'Lookup omitted to fit the context window. Try compact detail, a smaller limit, or a single message_id.' });
     const saved = countTokensApproximately([message]) - countTokensApproximately([notice]);
     if (saved <= 0) continue;
     messages[index] = notice;
     excess -= saved;
+  }
+  // Prefer the requested lookup to a second full copy of a long report or result.
+  for (const [index, message] of messages.entries()) {
+    if (excess <= 0) return;
+    if (!evidence(message) || !(ToolMessage.isInstance(message) || AIMessage.isInstance(message))) continue;
+    const content = preview(message.text);
+    if (content === message.text) continue;
+    const compact = ToolMessage.isInstance(message)
+      ? new ToolMessage({ ...message, content }) : new AIMessage({ ...message, content });
+    messages[index] = compact;
+    excess -= countTokensApproximately([message]) - countTokensApproximately([compact]);
+  }
+  // If previews still overflow, retire older batches first, then stand-alone
+  // reports. Never separate a call from any of its receipts.
+  for (const batch of [true, false]) {
+    for (let i = 0; excess > 0 && i < messages.length;) {
+      const message = messages[i];
+      if (!evidence(message) || !AIMessage.isInstance(message) || messageHasToolCalls(message) !== batch) {
+        i++;
+        continue;
+      }
+      let end = i + 1;
+      while (end < messages.length && evidence(messages[end]) && ToolMessage.isInstance(messages[end])) end++;
+      excess -= estimate(messages.splice(i, end - i));
+    }
   }
 }
 

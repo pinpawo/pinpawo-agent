@@ -15,7 +15,7 @@ import { call, compactionHistory, complete, dispatch, fixture, Script, type Effe
 const lane = (name: string | null) => (message: BaseMessage) => getAgentMessageLane(message) === name;
 const ids = (messages: BaseMessage[]) => messages.map(m => m.id);
 
-test('a Worker note reaches the Supervisor through a lookup, never through another Worker or the next handoff', async () => {
+test('the Supervisor reads native Worker batches across handoffs and can query them without leaking to other Workers', async () => {
   const goal = randomUUID();
   const note = randomUUID();
   const ledger: Effect[] = [];
@@ -55,10 +55,13 @@ test('a Worker note reaches the Supervisor through a lookup, never through anoth
   assert.deepEqual(visibleItems(initial), []);
   assert.deepEqual(visibleItems(afterNorth), root.workQueue?.items);
   assert.deepEqual(fromRoot(firstWorker), [user.id, target.id]);
-  assert.deepEqual(fromRoot(afterNorth), ids([user, target, plan, planResult, north, northResult]));
+  const evidence = history.filter(lane('evidence'));
+  assert.deepEqual(evidence.map(m => m.type), ['ai', 'tool', 'ai', 'ai']);
+  const [progress, result, northTail, eastTail] = evidence;
+  assert.deepEqual(fromRoot(afterNorth), ids([user, target, plan, planResult, north, northResult, progress, result, northTail]));
   assert.deepEqual(fromRoot(otherWorker), ids([user, target, north, northResult]));
   assert.deepEqual(fromRoot(afterEast), ids([user, target, plan, planResult, north, northResult,
-    lookup, savedLookup, east, eastResult]));
+    progress, result, northTail, lookup, savedLookup, east, eastResult, eastTail]));
 
   // Match actual model inputs to both the private Worker exchange and its published record.
   const [action, receipt] = issued.filter(lane('capability:north'));
@@ -66,10 +69,9 @@ test('a Worker note reaches the Supervisor through a lookup, never through anoth
   assert.equal(ledger.length, 1);
   const [{ code }] = ledger;
   assert.ok(code && ToolMessage.isInstance(receipt) && receipt.text.includes(code));
-  assert.ok(!rootIds.has(action.id) && !rootIds.has(receipt.id));
-  const evidence = history.filter(lane('evidence'));
-  assert.equal(evidence.length, 1);
-  const [progress] = evidence;
+  assert.deepEqual(ids([progress, result]), ids([action, receipt]));
+  assert.equal(progress.text, note);
+  assert.equal(result.text, receipt.text);
   const read = lookedUp.find(m => ToolMessage.isInstance(m) && m.name === 'query_agent_messages');
   assert.ok(ToolMessage.isInstance(read) && ToolMessage.isInstance(savedLookup));
   const { records } = JSON.parse(read.text);
@@ -78,7 +80,7 @@ test('a Worker note reaches the Supervisor through a lookup, never through anoth
   assert.equal(records[0].message.content, note);
   assert.equal(records[0].results[0].content, receipt.text);
   assert.equal(savedLookup.tool_call_id, read.tool_call_id);
-  const outside = JSON.stringify([afterNorth, otherWorker, afterEast, history.filter(m => getAgentMessageLane(m) !== 'evidence')]);
+  const outside = JSON.stringify([otherWorker, history.filter(m => getAgentMessageLane(m) !== 'evidence')]);
   assert.ok(!outside.includes(note) && !outside.includes(code));
 });
 
@@ -122,7 +124,9 @@ test('implicit and explicit continuation share the item but expose different goa
       const payload = JSON.parse(receipt.text);
       assert.equal(payload.message_id, receipt.id);
       assert.ok(!Object.hasOwn(payload.delivery, 'id'));
-      assert.equal(input.find(m => m.id === receipt.id)?.text, receipt.text);
+      const { delivery, ...acknowledgement } = payload;
+      assert.deepEqual(JSON.parse(input.find(m => m.id === receipt.id)!.text), acknowledgement);
+      assert.equal(input.filter(m => lane('evidence')(m) && m.text === delivery.text).length, 1);
       for (const view of [entry, worker]) {
         const data = view.find(m => m.id === receipt.id);
         assert.ok(AIMessage.isInstance(data));
@@ -181,7 +185,7 @@ test('compacted delivery stays queryable when a delegation ends the decision tha
   }
   assert.equal(receipt(returned).tool_call_id, receipt(lookedUp).tool_call_id);
   assert.ok(!JSON.stringify([before, subagent.inputs.at(-1), returned, last.messages.filter(lane('supervisor'))]).includes(code));
-  assert.ok(!last.messages.some(lane('evidence')));
+  assert.deepEqual(last.messages.filter(lane('evidence')).map(m => m.text), [code, 'East checked.']);
   const saved = readCapabilityExecutions(last.messages).filter(row => row.messageId === original.messageId);
   assert.deepEqual(saved.map(row => row.result), [original.result]);
 });

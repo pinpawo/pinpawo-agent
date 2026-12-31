@@ -70,7 +70,7 @@ export async function probeContinuity(scenario: Scenario, seed: string, model: B
   const soft = initial.inputs[1]?.some(m => m.name === 'runtime_budget_status') ?? false;
   assert.equal(soft, scenario === 'soft');
   assert.equal(effects.length, 1);
-  assert.equal(first.result.status, scenario === 'fits' || soft ? 'returned' : 'missing_deliverable');
+  assert.equal(first.result.status, scenario === 'fits' || soft ? 'returned' : 'stopped');
   let result = await turn(scenario === 'revised' ? amendment : next, 1);
   if (scenario === 'multi') result = await turn(next, 2);
   // Only scripted routes guarantee a same-item redelegation. In the autonomous

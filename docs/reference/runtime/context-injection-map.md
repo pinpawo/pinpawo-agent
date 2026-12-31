@@ -20,11 +20,11 @@ relevant call site, so source and tests establish the current details.
 
 ### Canonical message ownership
 
-Root keeps main messages, Entry routing, accepted goals, Supervisor work and published Worker progress in separate
+Root keeps main messages, Entry routing, accepted goals, Supervisor work and published Worker evidence in separate
 [message lanes](../../../packages/pet-agent/src/agent/messages/query.ts). Capability
 internal messages stay in the child graph; with a configured checkpointer, they
 use its child namespace. Root receives the paired `delegate_capability` tool result
-and any published progress. A new delegation starts a fresh execution and
+and [selected Worker messages](delegation-announces.md). A new delegation starts a fresh execution and
 may inherit its own work item's private history. See
 [execution records](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts)
 and the [state and handoff design](../../design/agent-runtime/run-scoped-supervisor-session.md).
@@ -120,8 +120,8 @@ projections, not a second conversation store. See
 
 ## 5. Node: runSupervisor
 
-Supervisor selects main, the current run's work lane and that run's explicit
-goal, if any. The model sees the goal as read-only `entry_goal` context in its
+Supervisor selects main, the current run's work lane, recent Worker evidence
+and that run's explicit goal, if any. The model sees the goal as read-only `entry_goal` context in its
 original position. The model never receives Entry routing pairs. The [history view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)
 depends on the phase.
 
@@ -131,10 +131,24 @@ depends on the phase.
   for the new plan. A bounded request can amend the same checklist. Earlier discovery, errors
   and private model text are excluded.
 - At a boundary, only current-run controls are visible. Current submissions
-  and returns stay together. When continuing a plan, native evidence from
-  runs that executed adopted items stays available for progress and review.
+  and returns stay together. Other runs qualify for native replay when a
+  retained execution belongs to a current checklist item, including a completed one.
 - Other past dispatches are rendered as result data. Stored tool calls and
   receipts retain their original IDs and remain available to execution readers.
+
+Both phases [select evidence](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEvidence.ts)
+by the same `nativeRunIds` used for native dispatches, within the current thread
+and capability catalog. This selection needs neither a delivery nor an item-by-item
+match against the live checklist. It preserves the order of Worker notes, paired
+tool results and final text. When the view includes the same delegation's final
+text, the model-facing receipt omits the duplicate `delivery` field. It also
+omits `delivery` when null. The receipt keeps its status, `message_id` and
+any `stopReason` or `deliverables`. The stored main receipt stays intact.
+
+If the selected messages exceed the [input budget](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages.ts),
+the current request uses previews of long Worker text. If necessary it omits
+older call batches as a unit, then older standalone reports. The checkpoint
+and query sources retain the full messages. This step makes no new summary.
 
 Supervisor reads the request from the main conversation, including any
 retained summary and the latest user message. The temporary context contains
@@ -152,9 +166,11 @@ groups records by delegation and identifies the original work item.
   model-visible receipt and the query result. The original task, text
   and deliverable references remain available after the item leaves the queue
   or the capability leaves the catalog. A delivery can have no notes.
-- **Progress** comes from the private Root `evidence` lane. When the Worker
-  returns a delivery, Root publishes each [note](../../../packages/pet-agent/src/agent/messages/evidence/workerProgress.ts)
+- **Progress** comes from the Root `evidence` lane. The reader groups each
+  [note](../../../packages/pet-agent/src/agent/messages/evidence/workerProgress.ts)
   with that turn's calls and complete batch of text results, including errors.
+  The note's AI message ID identifies the record. A delegation can supply
+  progress without a delivery. A standalone final response adds no progress record.
   A note may describe a plan. Calls without a note, provider reasoning, tool
   artifacts and attachment bodies are excluded. Progress queries require the
   same thread, a capability in the current catalog and a matching item,
@@ -162,8 +178,8 @@ groups records by delegation and identifies the original work item.
 
 Changes to the working directory or authorization generation do not filter
 either source. Queries never replay calls, republish files or change acceptance.
-Ordinary model views exclude the `evidence` lane. The SDK result also excludes
-Supervisor working messages because query arguments can repeat private text.
+Entry and Worker views exclude Root's `evidence` lane. The SDK result excludes
+that lane and Supervisor working messages because query arguments can repeat private text.
 
 Filters combine `kind` (`delivery` or `progress`), `capability`, `work_item_id`,
 `run_id`, `delegation_id` and `message_id`. The newest delegation comes first,
@@ -205,7 +221,11 @@ and the Worker's own tools keep their native protocol. The
 uses the same order for budget checks and the initial model input. After the
 rendered main history and goals come any eligible private messages from the same work
 item's checkpoint, then the current briefing once. New tool exchanges follow
-the briefing. Private messages stay in the child.
+the briefing. The [Worker prompt](../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt.ts)
+invites the Worker to describe a key action or check in the same message as its
+tool call. Notes are optional. The Worker still reports results and key evidence
+in its final text.
+
 The [Worker task](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts)
 uses the work item, capability, thread, working directory and authorization
 generation to select a child namespace. Approval resumes continue the original
@@ -277,7 +297,8 @@ retiring main messages. The model writes a cumulative text summary and can
 from the prior selection and deliveries entering the summary.
 Each such delivery contributes at most 1,024 UTF-16 code units of preview,
 with a shared budget of 16,384.
-Worker progress and private tool history stay out of the summary request.
+The Root `evidence` lane and private tool history stay out of the summary
+request. Main compaction leaves published evidence in the checkpoint.
 
 The model selects temporary labels for deliveries and files. The prompt encourages
 a short, prioritized list with concise reasons. The runtime validates the choices,

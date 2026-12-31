@@ -82,8 +82,10 @@ const inspect = defineCapability({
 ```
 
 代码形式适合内建 Capability 和 Host 在启动时组装的定义。需要编码实现的动作由
-Toolkit 提供。Worker 返回后，执行器直接使用本次 `output` 作为交付正文。缺少有效文本
-时返回 `missing_deliverable`。
+Toolkit 提供。Worker 自然结束时返回 `returned`，执行器用本次有效的 `output`
+作为交付正文。没有有效正文时 `delivery` 为 `null`，仍可带回阶段性记录和
+Toolkit 发布的附件。预算保护终止执行时返回 `stopped` 并记录原因。
+详见[委派回执与交付](../runtime/delegation-announces.md)。
 
 ### 2.3 目录定义
 

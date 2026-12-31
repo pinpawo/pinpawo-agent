@@ -62,7 +62,8 @@ test('production comparison keeps identical deliveries without the experimental 
     const request: Event = events.find(e => e.seq === firstSeq);
     const receipt = request.messages!.find(m => m.name === 'delegate_capability')!;
     const payload = JSON.parse(receipt.content);
-    payload.delivery.id = payload.message_id;
+    assert.ok(!Object.hasOwn(payload, 'delivery'));
+    payload.delivery = { id: payload.message_id };
     receipt.content = JSON.stringify(payload);
     assert.throws(audit, /Unexpected delivery.id/);
     return digest;

@@ -1,10 +1,8 @@
 import type { BaseMessage } from '@langchain/core/messages';
 import { z } from 'zod';
 import { getAgentMessageMetadata } from '../metadata';
-import { queryAgentMessages } from '../query';
 import { preview } from './preview';
-import { readEvidenceRecord, type EvidenceRecord, type MainExecution } from './records';
-import { deliveryIndex } from './references';
+import { readPublishedNotes, type EvidenceRecord, type MainExecution, type PublishedNote } from './records';
 
 const FULL_DELIVERY_LIMIT = 16_384;
 const TEXT_PAGE_SIZE = 4096;
@@ -89,63 +87,64 @@ function project(record: EvidenceRecord, filter: HistoryQuery) {
  * when the work is retired, edited or no longer in the capability catalog. */
 export function createEvidenceReader(scope: EvidenceScope) {
   const { messages, runId, threadId, executions, capabilityNames } = scope;
-  const deliveries = [...deliveryIndex(executions).values()].reverse();
-  if (!deliveries.length) return;
+  if (!executions.length) return;
   const latest = new Map(executions.map(({ execution }) => [execution.workItemId, execution.delegationId]));
-  const grouped = new Map(deliveries.map(source =>
-    [source.execution.delegationId, { source, notes: [] as BaseMessage[] }]));
-  const progress = queryAgentMessages(messages).evidence(message => {
+  const grouped = new Map([...executions].reverse().map(source =>
+    [source.execution.delegationId, { source, notes: [] as PublishedNote[] }]));
+  const progress = readPublishedNotes(messages, message => {
     const meta = getAgentMessageMetadata(message);
     return threadId !== undefined && meta.threadId === threadId
       && typeof meta.capability === 'string' && capabilityNames.includes(meta.capability);
-  }).select().messages;
+  });
   for (const note of progress) {
-    const meta = getAgentMessageMetadata(note);
-    const group = typeof meta.delegationId === 'string' && grouped.get(meta.delegationId);
+    const group = grouped.get(note.scope.delegationId);
     if (!group) continue;
-    const { execution, delivery } = group.source;
-    if (meta.workItemId === execution.workItemId && meta.runId === delivery.scope.runId
-      && meta.capability === execution.capability && meta.task === execution.task) group.notes.push(note);
+    const { execution, metadata } = group.source;
+    if (note.work_item_id === execution.workItemId && note.scope.runId === metadata.runId
+      && note.capability === execution.capability && note.task === execution.task) group.notes.push(note);
   }
+  if (![...grouped.values()].some(({ source, notes }) => source.result.delivery || notes.length)) return;
 
-  type Entry = { source: typeof deliveries[number]; note?: BaseMessage };
+  type Entry = { source: MainExecution; note?: PublishedNote };
   return {
     query(filter: HistoryQuery, visibleWork?: VisibleWork) {
       // Newest delegation first. Recheck the live plan on every read and
-      // preserve batch order without decoding notes outside the requested page.
+      // preserve batch order within each delegation.
       const selected: Entry[] = [];
       const includeNotes = filter.kind !== 'delivery' && filter.text_offset === undefined && filter.text_search === undefined;
       for (const { source, notes } of grouped.values()) {
         const { workItemId, capability, task, delegationId } = source.execution;
-        const { delivery } = source;
+        const { delivery } = source.result;
         if ((filter.capability && filter.capability !== capability)
-          || (filter.run_id && filter.run_id !== delivery.scope.runId)
+          || (filter.run_id && filter.run_id !== source.metadata.runId)
           || (filter.work_item_id && filter.work_item_id !== workItemId)
           || (filter.delegation_id && filter.delegation_id !== delegationId)) continue;
 
         const item = includeNotes && notes.length ? visibleWork?.(workItemId) : undefined;
         if (item?.capability === capability && item.objective === task) {
           for (const note of notes) {
-            if (!filter.message_id || note.id === filter.message_id) selected.push({ source, note });
+            if (!filter.message_id || note.message_id === filter.message_id) selected.push({ source, note });
           }
         }
-        if (filter.kind !== 'progress' && (!filter.message_id || filter.message_id === source.messageId)) {
+        if (delivery && filter.kind !== 'progress' && (!filter.message_id || filter.message_id === source.messageId)) {
           selected.push({ source });
         }
       }
       const { offset = 0, limit = 8 } = filter;
       const read = ({ source, note }: Entry) => {
-        const { execution, delivery, deliverables } = source;
-        const body = project(note ? readEvidenceRecord(note) : {
+        const { execution, result: { delivery, deliverables } } = source;
+        const record: EvidenceRecord | null = note ?? (delivery && {
           kind: 'delivery', status: 'returned', scope: delivery.scope, delivery,
           ...(deliverables?.length && { deliverables }),
-        }, filter);
+        });
+        if (!record) return [];
+        const body = project(record, filter);
         if (!body) return [];
         const { workItemId, capability, task, delegationId } = execution;
-        const current = runId === delivery.scope.runId && latest.get(workItemId) === delegationId;
+        const current = runId === body.scope.runId && latest.get(workItemId) === delegationId;
         return [{
           ...body,
-          message_id: note ? note.id! : source.messageId, work_item_id: workItemId, capability, task,
+          message_id: note?.message_id ?? source.messageId, work_item_id: workItemId, capability, task,
           period: current ? 'current' : 'previous',
         }];
       };

@@ -12,6 +12,7 @@ import { prompts } from './recheck-prompts';
 import { arms, digest, runBoundary, snapshot } from './supervisor-boundary';
 import { cut } from './supervisor-cut';
 import { traceSample } from './trace';
+import { archivedHandoffFixture } from './archived-handoff-fixture';
 import { runViewRoot } from './worker-view-root';
 
 async function recorded(t: TestContext) {
@@ -26,7 +27,9 @@ async function recorded(t: TestContext) {
   const script = new Script([call('update_plan', { add: [{ capability: 'general', objective: '登记并交付明细' }] }),
     dispatch('general'), ...calls, new AIMessage(rows()), new AIMessage('future response')]);
   const record = await traceSample(dir, key, () => runViewRoot('roomy', 'live-0', script));
-  writeFileSync(join(dir, key + '.json'), JSON.stringify({ ...record, key }));
+  assert.ok(record.trace);
+  const trace = archivedHandoffFixture(dir, record.trace);
+  writeFileSync(join(dir, key + '.json'), JSON.stringify({ ...record, trace, key }));
   // Model the archived input format while generating the rest of the trace live.
   async function replay(scenario: 'complete' | 'correction') {
     const sample = await cut(key, scenario, dir);

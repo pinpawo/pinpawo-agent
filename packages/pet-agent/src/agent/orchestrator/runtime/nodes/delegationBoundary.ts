@@ -19,6 +19,7 @@ export function createDelegationBoundary(compactContext: ReturnType<typeof creat
 
     const settled = [...state.messages].reverse().find(message => ToolMessage.isInstance(message)
       && message.name === DELEGATE_CAPABILITY_TOOL_NAME
+      && !getAgentMessageMetadata(message).lane
       && getAgentMessageMetadata(message).runId === state.runId);
     const tokens = settled && getAgentMessageMetadata(settled).capabilityInitialInputTokens;
     return compactContext(state, config, typeof tokens === 'number' ? tokens : undefined);

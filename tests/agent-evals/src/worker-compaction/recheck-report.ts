@@ -98,7 +98,7 @@ export function recheckReport(scenario: Scenario, r: Result, events: Event[]) {
     newWrites: r.effects.length - initialWrites, duplicates: r.duplicates.length, missing: r.missing.length,
     invalidRows: r.invalidRows.length, mentionsDecoy: +r.mentionsDecoy,
     interrupted: +r.interrupted, hardStops: r.stops.length,
-    missingDeliverables: later.filter(x => x.status === 'missing_deliverable').length,
+    missingDeliverables: later.filter(x => !x.delivery?.trim()).length,
     supervisorCalls: calls.filter(e => e.role === 'root').length, workerCalls: workers.length,
     summaries: calls.filter(e => e.role === 'summary').length, unmetered: calls.filter(e => !ends.get(e.id)).length,
     supervisorTokens, workerTokens, summaryTokens, tokens: supervisorTokens + workerTokens + summaryTokens,

@@ -12,7 +12,7 @@ export type Coverage = 'original' | 'prefix' | 'relevant';
 // Match the fields captured by trace.ts. No provider options, hidden reasoning
 // or historical model response to the decision under test enter the replay.
 type Recorded = {
-  type: string; id?: string; name?: string; content: string; source?: string; delegationId?: string;
+  type: string; id?: string; name?: string; content: string; source?: string; delegationId?: string; lane?: string;
   tool_calls?: AIMessage['tool_calls']; invalid_tool_calls?: AIMessage['invalid_tool_calls'];
   tool_call_id?: string; status?: ToolMessage['status'];
 };

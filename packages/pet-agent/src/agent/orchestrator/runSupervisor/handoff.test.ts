@@ -2,6 +2,7 @@ import { isDelegationBriefingMessage, materializeDelegation } from '../delegatio
 import { isContextCompactionMessage } from '../contextCompaction';
 import { readDelegationDeliveries, readCapabilityExecutions, readCapabilityExecutionPairs } from '../executionMessages';
 import assert from 'node:assert/strict';
+import { readPublishedNotes } from '../../messages/evidence';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
@@ -111,7 +112,9 @@ function assertFirstExecutionEvidence(messages: readonly BaseMessage[], history:
   const receipts = messages.filter(message => ToolMessage.isInstance(message) && message.tool_call_id === execution.call.id);
   assert.equal(receipts.length, 1);
   assert.equal(receipts[0].id, execution.messageId);
-  assert.deepEqual(JSON.parse(receipts[0].text), { ...execution.result, message_id: execution.messageId });
+  const { delivery, ...receipt } = execution.result;
+  const native = messages.some(m => getAgentMessageLane(m) === EVIDENCE_LANE && m.text === delivery?.text);
+  assert.deepEqual(JSON.parse(receipts[0].text), { ...(native ? receipt : execution.result), message_id: execution.messageId });
   const text = execution.result.delivery?.text;
   assert.ok(text);
   assert.equal(messages.filter(message => message.text.includes(text)).length, 1);
@@ -162,10 +165,20 @@ function outsideEvidence(messages: readonly BaseMessage[]) {
 }
 
 function publishedEvidence(messages: readonly BaseMessage[]) {
-  return messages.filter(m => getAgentMessageLane(m) === EVIDENCE_LANE).map(message => {
-    assert.ok(HumanMessage.isInstance(message) && message.id);
-    return { id: message.id, body: JSON.parse(message.text) };
-  });
+  return readPublishedNotes(messages).map(({ message_id, kind, scope, message, results }) =>
+    ({ id: message_id, body: { kind, scope, message, results } }));
+}
+
+function assertSupervisorInspection(messages: readonly BaseMessage[], inspection: ReturnType<typeof privateInspection>) {
+  const [note, result] = messages.filter(m => getAgentMessageLane(m) === EVIDENCE_LANE
+    && (m.text === inspection.marker || (AIMessage.isInstance(m) && m.tool_calls?.some(c => c.id === 'inspect-hunk'))));
+  assert.ok(AIMessage.isInstance(note) && ToolMessage.isInstance(result));
+  assert.equal(result.tool_call_id, note.tool_calls?.[0].id);
+  assert.equal(result.text, inspection.marker);
+  assert.equal(messages.indexOf(result), messages.indexOf(note) + 1);
+  assert.equal(messages.some(m => getAgentMessageMetadata(m).toolResultAttachmentCallId === 'inspect-hunk'), false);
+  assert.equal(note.additional_kwargs.reasoning_content, undefined);
+  assert.equal(result.artifact, undefined);
 }
 
 function queryRecords(model: ScriptedModel, callId: string) {
@@ -362,6 +375,8 @@ test('a fresh Once for the same objective sees the prior delivery without reopen
   assert.notEqual(current.execution.workItemId, previous.execution.workItemId);
   assert.deepEqual(next.output.workQueue?.items.map(i => i.id), [current.execution.workItemId]);
   assert.ok(next.supervisor.lookupBindings[0]);
+  assertSupervisorInspection(next.supervisor.inputs[0], inspection);
+  assert.equal(next.supervisor.inputs[0].filter(m => m.text === delivery).length, 1);
   const retired = queryRecords(next.supervisor, 'lookup-retired');
   assert.equal(retired.length, 1);
   assert.equal(retired[0].kind, 'delivery');
@@ -369,8 +384,8 @@ test('a fresh Once for the same objective sees the prior delivery without reopen
   assert.equal(retired[0].message_id, previous.messageId);
   assert.equal(retired[0].delivery.text, delivery);
   assert.equal(retired[0].period, 'previous');
-  assertInspectionHistory(next.supervisor.modelTurns[1], inspection, false);
-  for (const input of [next.answer.inputs[0], next.supervisor.inputs[0], nextWorker.inputs[0]]) {
+  assertSupervisorInspection(next.supervisor.modelTurns[1], inspection);
+  for (const input of [next.answer.inputs[0], nextWorker.inputs[0]]) {
     assert.ok(input.some(message => message.text.includes(delivery)));
     assertInspectionHistory(input, inspection, false);
   }
@@ -562,9 +577,12 @@ async function verifyContinuedPlan(changed?: 'workdir' | 'authorization' | 'thre
   }
   assertInspectionHistory(outsideEvidence(second.messages), inspection, false);
   for (const messages of [...entry.modelTurns, ...firstSupervisor.modelTurns, ...nextSupervisor.modelTurns]) {
-    // Only the explicit lookup may include a previous note, never a live Worker tool pair.
-    assertInspectionHistory(messages.filter(m => !ToolMessage.isInstance(m) || m.tool_call_id !== 'query-history'),
-      inspection, false);
+    assertInspectionHistory(outsideEvidence(messages).filter(m =>
+      !ToolMessage.isInstance(m) || m.tool_call_id !== 'query-history'), inspection, false);
+  }
+  for (const turn of nextSupervisor.modelTurns) {
+    if (changed === 'thread') assertInspectionHistory(turn, inspection, false);
+    else assertSupervisorInspection(turn, inspection);
   }
   // The Worker sees Entry's clarification independently of the task briefing.
   const briefing = executor.inputs[0].find(isDelegationBriefingMessage);
@@ -787,7 +805,7 @@ test('Supervisor can query a published batch across invoke, stream and a change 
       tool_calls: [{ id: 'inspect-hunk', name: 'inspect_patch', args: { file: 'parser.ts' } }] },
     results: [{ type: 'tool', name: 'inspect_patch', tool_call_id: 'inspect-hunk', content: inspection.marker }],
   };
-  assert.deepEqual(progress.body, body);
+  assert.deepEqual(JSON.parse(JSON.stringify(progress.body)), body);
   const record = { ...body, message_id: progress.id, work_item_id: workId,
     capability: task.capability, task: task.objective };
   assert.deepEqual(queryRecords(supervisor, 'query-current'), [{ ...record, period: 'current' }]);
@@ -807,7 +825,7 @@ test('Supervisor can query a published batch across invoke, stream and a change 
   assertInspectionHistory(outsideEvidence(first.messages), inspection, false);
   assertInspectionHistory(entry.modelTurns[1], inspection, false);
   assertInspectionHistory(worker.modelTurns.at(-1)!, inspection, false);
-  assertInspectionHistory(resumed.modelTurns.at(-1)!, inspection, false);
+  assertSupervisorInspection(resumed.modelTurns.at(-1)!, inspection);
   for await (const tuple of checkpoint.list({ configurable: { thread_id: options.configurable.thread_id } })) {
     const namespace = tuple.config.configurable?.checkpoint_ns ?? '';
     if (namespace.startsWith('capability|worker-')) continue;
@@ -1176,7 +1194,7 @@ test('Identical objectives on items A → B → A isolates B and restores A priv
   assert.equal(output.workQueueRunId, settled.workQueueRunId);
 });
 
-test('missing delivery checkpoints an error result, leaves the plan untouched and lets Supervisor retry', async () => {
+test('a textless return keeps the plan pending and lets Supervisor choose a second delegation', async () => {
   const { config } = setup();
   const supervisor = new ScriptedModel([
     [call('update_plan', { add: [task] }, 'plan-missing'),
@@ -1194,21 +1212,21 @@ test('missing delivery checkpoints an error result, leaves the plan untouched an
   });
   const dispatched = await graph.getState(options);
   await graph.invoke(null, { ...options, interruptBefore: ['runSupervisor'] });
-  const failed = await graph.getState(options);
-  assert.deepEqual(failed.values.workQueue, dispatched.values.workQueue);
-  assert.equal(failed.values.workQueueRunId, dispatched.values.workQueueRunId);
-  assert.equal(failed.values.runPendingDelegation, null);
-  assert.equal(failed.values.runIterationCount, 1);
-  assert.equal(failed.values.runTerminalError, null);
-  assert.equal('sessionDelegationResults' in failed.values, false);
-  assert.equal('taskPauseInterrupt' in failed.values, false);
-  const failedMessage = failed.values.messages.at(-1) as ToolMessage;
-  assert.equal(failedMessage.status, 'error');
-  assert.equal(failedMessage.tool_call_id, readCapabilityCall(dispatched.values).id);
-  assert.equal(readCapabilityExecutions(failed.values.messages).at(-1)?.result?.status, 'missing_deliverable');
+  const settled = await graph.getState(options);
+  assert.deepEqual(settled.values.workQueue, dispatched.values.workQueue);
+  assert.equal(settled.values.workQueueRunId, dispatched.values.workQueueRunId);
+  assert.equal(settled.values.runPendingDelegation, null);
+  assert.equal(settled.values.runIterationCount, 1);
+  assert.equal(settled.values.runTerminalError, null);
+  assert.equal('sessionDelegationResults' in settled.values, false);
+  assert.equal('taskPauseInterrupt' in settled.values, false);
+  const receipt = settled.values.messages.at(-1) as ToolMessage;
+  assert.equal(receipt.status, 'success');
+  assert.equal(receipt.tool_call_id, readCapabilityCall(dispatched.values).id);
+  assert.deepEqual(readCapabilityExecutions(settled.values.messages).at(-1)?.result, { status: 'returned', delivery: null });
   const output = await graph.invoke(null, options);
   const executions = readCapabilityExecutions(output.messages);
-  assert.deepEqual(executions.map(({ result }) => result?.status), ['missing_deliverable', 'returned']);
+  assert.deepEqual(executions.map(({ result }) => result?.status), ['returned', 'returned']);
   assert.notEqual(executions[0].call.id, executions[1].call.id);
   assert.notEqual(executions[0].execution.delegationId, executions[1].execution.delegationId);
   assert.equal(output.workQueue?.items[0].status, 'completed');
@@ -1539,7 +1557,9 @@ test('a Plan retry can supply a briefing specific to that execution', async () =
   assert.equal(executor.inputs[1].filter(message => AIMessage.isInstance(message) && message.text === 'Source verified.').length, 1);
   assert.equal(executions[1].result.delivery?.text, 'Comparison complete.');
   assert.ok(supervisor.inputs[1].some(message => ToolMessage.isInstance(message)
-    && message.name === 'delegate_capability' && JSON.parse(message.text).delivery.text === 'Source verified.'));
+    && message.name === 'delegate_capability' && !('delivery' in JSON.parse(message.text))));
+  assert.ok(supervisor.inputs[1].some(message => AIMessage.isInstance(message)
+    && getAgentMessageLane(message) === EVIDENCE_LANE && message.text === 'Source verified.'));
   assert.equal(output.workQueue?.items[0].status, 'completed');
 });
 

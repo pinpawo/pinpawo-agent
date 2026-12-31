@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import {
   ENTRY_ROUTING_LANE,
+  EVIDENCE_LANE,
   setAgentMessageMetadata,
 } from '../../../packages/pet-agent/src/agent/messages/index.ts';
 import { orchestratorLifecycleCompositionDataset } from './datasets/orchestrator-lifecycle-composition.ts';
@@ -140,6 +141,21 @@ test('Root keeps private Entry and Supervisor records and excludes private Worke
   ]) {
     assert.equal(evaluateLifecycleLaneIsolation([main, entry, supervisor, invalid]).passed, false);
   }
+});
+
+test('Root evidence can contain a complete native Note batch and a separate final answer', () => {
+  const owner = { lane: EVIDENCE_LANE, runId: 'run', delegationId: 'attempt', workItemId: 'item',
+    capability: 'analysis', task: 'Check deployment.' };
+  const note = setAgentMessageMetadata(new AIMessage({ id: 'note', content: 'Checking deployment.',
+    tool_calls: [{ id: 'check', name: 'read_deployment', args: {} }] }), owner);
+  const result = setAgentMessageMetadata(new ToolMessage({ id: 'result', name: 'read_deployment',
+    tool_call_id: 'check', content: 'Ready' }), owner);
+  const tail = setAgentMessageMetadata(new AIMessage({ id: 'tail', content: 'Deployment ready.' }), owner);
+  assert.ok(evaluateLifecycleLaneIsolation([note, result, tail]).passed);
+  assert.ok(evaluateLifecycleLaneIsolation([note, result]).passed);
+  assert.ok(evaluateLifecycleLaneIsolation([tail]).passed);
+  assert.ok(!evaluateLifecycleLaneIsolation([note, tail]).passed);
+  assert.ok(!evaluateLifecycleLaneIsolation([result, tail]).passed);
 });
 
 test('a text-only claim cannot earn delivery credit without the requested applied effect', async () => {

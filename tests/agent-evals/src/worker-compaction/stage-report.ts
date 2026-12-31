@@ -13,7 +13,7 @@ type Result = ReturnType<ReturnType<typeof fixture>['score']> & {
 type Item = { id: string; objective: string; capability: string; status: string };
 type Event = {
   seq: number; time?: number; event: string; id?: string; sample?: string; role?: string; name?: string;
-  messages?: { id?: string; name?: string; delegationId?: string; source?: string; content?: string }[];
+  messages?: { id?: string; name?: string; lane?: string; delegationId?: string; source?: string; content?: string }[];
   responses?: { content?: string }[];
   usage?: { totalTokens: number };
   output?: { name?: string; status?: string; content: string };
@@ -65,7 +65,8 @@ export function stageReport(scenario: string, r: Result, events: Event[]) {
   const summaries = calls.filter(e => e.role === 'summary');
   const owner = (e: Event) => e.messages?.find(m => m.source === 'delegation_briefing')?.delegationId;
   const visible = (e: Event, prior: Execution) => !!prior.delivery && e.messages?.some(m =>
-    m.name === 'delegate_capability' && m.delegationId === prior.id && m.content?.includes(JSON.stringify(prior.delivery)));
+    m.delegationId === prior.id && (m.lane === 'evidence' ? m.content === prior.delivery
+      : m.name === 'delegate_capability' && m.content?.includes(JSON.stringify(prior.delivery))));
   const latest = new Map<string, Execution>();
   const executions = r.executions.map(x => {
     const prior = latest.get(x.item);
@@ -99,7 +100,7 @@ export function stageReport(scenario: string, r: Result, events: Event[]) {
   const lastWorker = workers.at(-1);
   const returned = later.length && lastWorker ? supervisors.find(e => e.seq > lastWorker.seq) : undefined;
   const hardStops = r.stops?.length ?? 0;
-  const missingDeliverables = executions.filter(x => x.status === 'missing_deliverable').length;
+  const missingDeliverables = executions.filter(x => !x.delivery?.trim()).length;
   const tokens = (group: Event[]) => group.reduce((n, e) => n + (ends.get(e.id)?.usage?.totalTokens ?? 0), 0);
   const seen = (group: Event[]) => executions.filter(x => x.stage && group.some(e => visible(e, x))).length;
   const metered = [...supervisors, ...workers, ...summaries];

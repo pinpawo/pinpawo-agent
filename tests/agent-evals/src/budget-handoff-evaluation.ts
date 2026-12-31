@@ -69,7 +69,7 @@ export function evaluateBudgetHandoffInvariants(
       && byId.size === executions.length && executions.every(item => item.runId === observed.runId
         && Boolean(item.workItemId?.trim()) && Boolean(item.delegationId.trim())) },
     { key: 'consistent_delivery_statuses', passed: executions.every(item => item.status === 'returned'
-      ? Boolean(item.delivery?.trim()) : item.status === 'missing_deliverable' && item.delivery === null) },
+      ? item.delivery === null || Boolean(item.delivery.trim()) : item.status === 'stopped' && item.delivery === null) },
     { key: 'tool_calls_belong_to_real_attempts', passed: toolCalls.every(call => byId.has(call.delegationId)) },
     { key: 'actual_evidence_and_verification', passed: verified },
     { key: 'context_notice', passed: (expected.contextHandoff ? notices.length > 0 : overflow || notices.length === 0)
@@ -78,7 +78,7 @@ export function evaluateBudgetHandoffInvariants(
     { key: 'expected_hard_stop', passed: overflow
       ? guardStops.length > 0 && stopped.size === guardStops.length && guardStops.every(stop =>
           stop.reason === 'subagent_context_limit_reached' && stop.delegationId !== null
-          && byId.get(stop.delegationId)?.status === 'missing_deliverable'
+          && byId.get(stop.delegationId)?.status === 'stopped'
           && toolCalls.some(call => call.name === 'read_evidence' && call.success && call.delegationId === stop.delegationId))
       : guardStops.length === 0 },
     { key: 'no_provider_request_after_overflow', passed: guardStops.every(stop => {

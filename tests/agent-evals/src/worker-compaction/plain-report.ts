@@ -51,7 +51,7 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
   match('settings', [saved.profile, saved.model, r.window]);
   assert.equal(saved.prompt, prompt, key);
   assert.equal(r.policy, policy, key);
-  assert.equal(r.firstStatus, interrupt ? 'interrupted' : 'missing_deliverable');
+  assert.equal(r.firstStatus, interrupt ? 'interrupted' : 'stopped');
 
   const rows: Event[] = readFileSync(join(dir, saved.trace), 'utf8').trim().split('\n').map(s => JSON.parse(s));
   assert.equal(rows[0].sample, key);
@@ -81,8 +81,8 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     const dispatch = rows.filter(e =>
       e.event === 'tool.start' && e.turn === 2 && e.name === 'delegate_capability').at(-1);
     const result = dispatch && ends.get(dispatch.id)?.output.messages?.find(m => m.name === 'delegate_capability');
-    assert.ok(result && JSON.parse(result.content).status === 'missing_deliverable', key);
-    assert.ok(!r.passed && !r.answer && r.secondStatus === 'missing_deliverable', key);
+    assert.ok(result && JSON.parse(result.content).status === 'stopped', key);
+    assert.ok(!r.passed && !r.answer && r.secondStatus === 'stopped', key);
     assert.deepEqual(tools.filter(e => e.name === 'register_shipment').map(e =>
       [JSON.parse(e.input).shipment, ends.get(e.id)?.output.content.match(/REC-[A-F0-9]{8}/)?.[0]]),
       r.effects.map(e => [e.shipment, e.receipt]));

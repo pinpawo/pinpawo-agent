@@ -16,7 +16,7 @@ function completed(scenario: 'live' | 'gap' | 'correction') {
 test('normal scoring depends on the delivered facts even after a missed handoff or a different route', () => {
   const result = completed('gap');
   const recovered = { ...result, passed: false, targetRead: false, rereads: 10, summaries: 2,
-    executions: [{ status: 'missing_deliverable' }, { status: 'returned' }] };
+    executions: [{ status: 'stopped' }, { status: 'returned' }] };
   const direct = { ...result, executions: [], rereads: 0 };
   const score = budgetOutcome('normal', 'gap', recovered);
   assert.equal(score.passed, true);

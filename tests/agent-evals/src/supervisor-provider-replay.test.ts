@@ -48,9 +48,12 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     reply(receiptA),
     (request: ProviderRequest) => toolTurn('complete-a', 'update_plan', { complete: [assigned(request, 0)] }),
     (request: ProviderRequest) => {
-      const prior = request.messages.find(message => message.role === 'tool' && message.tool_call_id === 'delegate-a');
-      assert.ok(prior);
-      const delivery = JSON.parse(String(prior.content)).delivery.text;
+      const prior = request.messages.findIndex(message => message.role === 'tool' && message.tool_call_id === 'delegate-a');
+      assert.ok(prior >= 0);
+      const report = request.messages[prior + 1];
+      assert.equal(report.role, 'assistant');
+      const delivery = report.content;
+      assert.equal(delivery, receiptA);
       return toolTurn('delegate-b', 'delegate_capability', { item: assigned(request, 1), briefing: `Publish the receipt confirmed by the inspection. ${delivery}` });
     },
     reply(receiptB),
@@ -171,13 +174,22 @@ test('Host provider and Root share the confirmed delegation and its paired recei
     assert.ok(receipt?.id);
     assert.equal(record.messageId, receipt.id);
     assert.ok(record.result.delivery && !('id' in record.result.delivery));
-    for (const { messages } of requests) {
+    for (const request of requests) {
+      const { messages } = request;
       const call = messages.findIndex(m => m.tool_calls?.some(c => c.id === record.call.id));
       if (call < 0) continue;
       const paired = messages[call + 1];
       assert.equal(paired.role, 'tool');
       assert.equal(paired.tool_call_id, record.call.id);
-      assert.deepEqual(JSON.parse(String(paired.content)), { ...record.result, message_id: receipt.id });
+      if (supervisorRequests.includes(request)) {
+        const { delivery, ...ack } = record.result;
+        assert.deepEqual(JSON.parse(String(paired.content)), { ...ack, message_id: receipt.id });
+        assert.equal(messages[call + 2].role, 'assistant');
+        assert.equal(messages[call + 2].content, delivery.text);
+        assert.equal(messages.filter(m => m.role === 'assistant' && m.content === delivery.text).length, 1);
+      } else {
+        assert.deepEqual(JSON.parse(String(paired.content)), { ...record.result, message_id: receipt.id });
+      }
     }
   }
   // The next Entry receives the same payloads as read-only history, without native calls.

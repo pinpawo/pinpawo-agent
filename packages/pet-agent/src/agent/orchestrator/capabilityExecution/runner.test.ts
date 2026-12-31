@@ -9,6 +9,7 @@ import type { Deliverable } from '@pinpawo/agent-contracts';
 import { z } from 'zod';
 import { z as stateZod } from 'zod/v4';
 import { createSubagent } from '../../../subagent/createSubagent';
+import { markSubagentGuardStop } from '../../../subagent/guardStop';
 import type { AgentModels } from '../../../types/agent';
 import { defineInstructionDocument } from '../../../types/capability';
 import { defineToolkit, type AgentToolkit } from '../../../types/toolkit';
@@ -144,7 +145,8 @@ for (const output of ['Finished', null]) {
     } });
     const result = await execute(request, hostContext());
     assert.deepEqual(result.deliverables, refs);
-    assert.equal(result.status, output ? 'returned' : 'missing_deliverable');
+    assert.equal(result.status, 'returned');
+    assert.equal(result.delivery?.text ?? null, output);
   });
 }
 
@@ -241,12 +243,36 @@ for (const output of ['', '  ']) {
   test(`blank Worker output (${JSON.stringify(output)}) yields no delivery`, async () => {
     const execute = createCapabilityExecutor({ models, runSubagent: async run => deliver(run, output) });
     const result = await execute(input(), hostContext());
-    assert.equal(result.status, 'missing_deliverable');
+    assert.equal(result.status, 'returned');
+    assert.equal(result.stopReason, undefined);
     assert.equal(result.delivery, null);
   });
 }
 
-for (const outcome of ['missing_deliverable', 'error', 'aborted'] as const) {
+for (const stopReason of [undefined, 'subagent_iteration_limit_reached', 'subagent_context_limit_reached'] as const) {
+  test(`executor retains a completed tool batch and Toolkit references without final text (${stopReason ?? 'returned'})`, async () => {
+    const deliverables = [{ uri: 'artifact://current/report.txt' }];
+    const request = input('d1', [resultToolkit('reports', () => ({ deliverables }))]);
+    const scope = messageScope(request);
+    const execute = createCapabilityExecutor({ models, runSubagent: async run => {
+      const note = new AIMessage({ id: 'note', content: 'Publishing the report.',
+        tool_calls: [{ id: 'call', name: 'publish', args: {} }] });
+      const receipt = new ToolMessage({ id: 'receipt', name: 'publish', tool_call_id: 'call', content: 'Published.' });
+      const tail = new AIMessage({ id: 'tail', content: stopReason ? 'Budget reached.' : '' });
+      if (stopReason) markSubagentGuardStop(tail, stopReason);
+      const messages = [...run.messages, ...[note, receipt, tail].map(m => setAgentMessageMetadata(m, scope))];
+      return { state: { messages }, messages, output: null, stopReason };
+    } });
+    const result = await execute(request, hostContext());
+    assert.equal(result.status, stopReason ? 'stopped' : 'returned');
+    assert.equal(result.stopReason, stopReason);
+    assert.equal(result.delivery, null);
+    assert.deepEqual(result.deliverables, deliverables);
+    assert.deepEqual(result.evidence.map(message => message.id), ['note', 'receipt']);
+  });
+}
+
+for (const outcome of ['error', 'aborted'] as const) {
   test(`${outcome} preserves the outcome`, async () => {
     const toolkit = staticToolkit();
     const request = input('d1', [toolkit]);
@@ -254,20 +280,10 @@ for (const outcome of ['missing_deliverable', 'error', 'aborted'] as const) {
     const controller = new AbortController();
     const execute = createCapabilityExecutor({ models, runSubagent: async (run) => {
       if (outcome === 'error') throw failure;
-      if (outcome === 'aborted') {
-        controller.abort(failure);
-        run.signal?.throwIfAborted();
-      }
-      const messages = [...run.messages, new AIMessage({ id: 'partial', content: 'Partial work' })];
-      return { state: { messages }, messages, output: null };
+      controller.abort(failure);
+      return deliver(run);
     } });
-    if (outcome === 'error' || outcome === 'aborted') {
-      await assert.rejects(execute(request, { ...hostContext(), runnableConfig: { signal: controller.signal } }), (error) => error === failure);
-    } else {
-      const result = await execute(request, hostContext());
-      assert.equal(result.status, 'missing_deliverable');
-      assert.equal(result.delivery, null);
-    }
+    await assert.rejects(execute(request, { ...hostContext(), runnableConfig: { signal: controller.signal } }), (error) => error === failure);
   });
 }
 

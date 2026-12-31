@@ -7,7 +7,7 @@ import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/o
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { getAgentMessageLane, isSyntheticAgentMessage, queryAgentMessages } from '../../../../packages/pet-agent/src/agent/messages';
-import { readEvidenceRecord, type ProgressRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
+import { readPublishedNotes, type ProgressRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import type { AgentChannelSetup } from '../../../../services/host/src/agent/agentChannel';
 import { HostGraphService } from '../../../../services/host/src/agent/agentGraphService';
@@ -126,11 +126,11 @@ function inspect(messages: BaseMessage[], expected: string[], continued = false)
   assert.deepEqual(deliveries.map(r => r.execution.capability).sort(), expected);
   const evidence = messages.filter(m => getAgentMessageLane(m) === 'evidence');
   assert.equal(new Set(evidence.map(m => m.id)).size, evidence.length);
-  assert.ok(evidence.every(isSyntheticAgentMessage));
+  assert.ok(evidence.every(m => !isSyntheticAgentMessage(m)));
   noCodes(messages.filter(m => getAgentMessageLane(m) !== 'evidence'));
   noCodes(queryAgentMessages(messages).main().select().messages);
   noCodes(readTuiCheckpointMessages(messages));
-  const progress = evidence.map(readEvidenceRecord);
+  const progress = readPublishedNotes(evidence);
   assert.ok(progress.every(r => r.kind === 'progress'));
   const manifestPublished = progress.flatMap(r => JSON.stringify(r).match(manifestCode) ?? []);
   const published = progress.flatMap(r => JSON.stringify(r).match(privateCode) ?? []);
@@ -185,7 +185,15 @@ if (phase !== 'start' && decision === 'reject') {
   const east = readCapabilityExecutions(state.messages).find(r => r.execution.capability === 'east');
   assert.equal(east?.result.delivery?.text, 'Manifest checked. Permit not issued.');
 }
-if (act.inputs.length) noCodes(act.inputs[0]);
+if (act.inputs.length) {
+  const first = act.inputs[0];
+  noCodes(first.filter(m => getAgentMessageLane(m) !== 'evidence'));
+  if (phase !== 'start') {
+    const direct = readPublishedNotes(first);
+    assert.deepEqual(direct.flatMap(r => JSON.stringify(r).match(privateCode) ?? []).sort(), [...published].sort());
+    assert.deepEqual(direct.flatMap(r => JSON.stringify(r).match(manifestCode) ?? []), manifestPublished);
+  }
+}
 if (phase === 'continue') assert.ok(act.inputs.length);
 const hits: string[] = [];
 const manifestHits: string[] = [];

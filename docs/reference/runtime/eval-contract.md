@@ -139,10 +139,10 @@ claim full ASD-STE100 compliance.
 `context-already-exceeded` returns a tool report that crosses the hard input
 capacity in one step. The next child provider call must be blocked, and the
 checkpoint must contain the native context guard marker. Its first attempt
-must remain `missing_deliverable` with no invented handoff. The real Supervisor
-then retries the same task and plan item; the fresh attempt rereads a bounded
-report and completes verification. Private findings from the stopped attempt
-are not replayed or promoted into a delivery.
+must record `stopped` with no invented handoff. Complete tool batches with
+notes can remain visible to Supervisor. This case checks whether the real
+Supervisor retries the same task and plan item and a fresh attempt completes
+verification. The tool provides a bounded report on subsequent reads.
 
 `model-call-budget-exhausted` runs real `createSubagent` with a scaled two-call
 limit. After the second response records the report fact and ticket, an eval-only

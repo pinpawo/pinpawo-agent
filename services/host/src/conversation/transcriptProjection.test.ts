@@ -238,7 +238,7 @@ test('reply references contain only preceding paired deliveries from its own run
     ...withDeliveryCalls([
       createCapabilityExecutionMessage({ callId: 'no-output', metadata,
         execution: { workItemId: 'item', delegationId: 'attempt', capability: 'general', task: 'Inspect', briefing: '' },
-        result: { status: 'missing_deliverable', delivery: null } }),
+        result: { status: 'stopped', delivery: null } }),
       createRejectedCapabilityExecutionMessage({ callId: 'unavailable', metadata, workItemId: 'item', content: 'Unavailable.' }),
     ]),
     reply, ...delivery('current', 'future'),

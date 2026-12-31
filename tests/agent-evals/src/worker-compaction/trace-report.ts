@@ -56,7 +56,7 @@ function inspect(key: string) {
   assert.deepEqual(actual, new Map(result.effects.slice(result.initialWrites).map(e => [e.receipt, e.shipment])));
   const hits = (e: Event) => prior.filter(p => text(e).includes(p.receipt)).length;
   return { passed: +result.passed, repeated: +!!result.duplicates.length, extra: result.duplicates.length,
-    missed: +!!result.missing.length, noDelivery: +(result.secondStatus === 'missing_deliverable'),
+    missed: +!!result.missing.length, noDelivery: +(result.secondStatus !== 'interrupted' && !result.answer),
     workers: workers.length, allPriorVisible: workers.filter(e => hits(e) === prior.length).length,
     inheritedSummary: workers.filter(e => e.messages.some(m => m.content === result.summary)).length,
     summaries: summaries.length, recaps: recaps.length, recappedSamples: +!!recaps.length,

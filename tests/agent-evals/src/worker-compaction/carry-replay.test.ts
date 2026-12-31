@@ -23,7 +23,7 @@ test('only complete post-summary exchanges expose a late registration on the nex
     ...Array.from({ length: 3 }, () => new AIMessage('no details'))]);
   for (const policy of ['base', 'summary', 'tail'] as const) {
     const r = await probeCarry(seed, 'late', policy, model, snapshot);
-    assert.equal(r.firstStatus, 'missing_deliverable');
+    assert.equal(r.firstStatus, 'stopped');
     assert.equal(r.inSummary, 2);
     assert.equal(r.summaryCarried, policy !== 'base');
     assert.equal(r.visible, { base: 0, summary: 2, tail: 3 }[policy]);

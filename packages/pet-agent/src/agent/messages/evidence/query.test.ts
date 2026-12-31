@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { createCapabilityExecutionMessage, readCapabilityExecutions } from '../../orchestrator/executionMessages';
-import { setAgentMessageMetadata } from '../metadata';
+import { markSubagentGuardStop } from '../../../subagent/guardStop';
+import { getAgentMessageLane, setAgentMessageMetadata } from '../metadata';
 import { queryAgentMessages } from '../query';
-import { collectWorkerEvidence, createEvidenceReader, evidenceMessages, historyQuerySchema } from './index';
+import { collectWorkerEvidence, createEvidenceReader, evidenceMessages, historyQuerySchema, readPublishedNotes } from './index';
 
 const threadId = 'thread';
 const selection = { threadId, runId: 'next', capabilityNames: ['verify'] };
@@ -22,7 +23,10 @@ function example(n: number, steps: string[] = [], text = 'Delivered') {
   const rows = [...steps.flatMap(step => [
     new AIMessage({ content: step, tool_calls: [{ name: 'inspect', args: {}, id: 'same' }] }),
     new ToolMessage({ name: 'inspect', tool_call_id: 'same', content: 'result for ' + step }),
-  ]), new AIMessage(text)].map(row => setAgentMessageMetadata(row, scope));
+  ]), new AIMessage(text)].map((row, index) => {
+    row.id = 'worker-' + n + '-' + index;
+    return setAgentMessageMetadata(row, scope);
+  });
   const result = { status: 'returned' as const, delivery, deliverables: [{ uri: 'artifact://demo/result' }],
     evidence: collectWorkerEvidence(rows, scope) };
   const metadata = { runId: scope.runId, source: 'supervisor' };
@@ -37,15 +41,18 @@ function example(n: number, steps: string[] = [], text = 'Delivered') {
 }
 
 test('notes are independently addressable without severing their receipts or publishing them on main', () => {
-  const { messages, result, receipt, notes: published } = example(1, ['inspect', 'change', 'verify']);
-  assert.equal(published.length, 3);
-  assert.equal(new Set(published.map(m => m.id)).size, 3);
+  const { messages, result, receipt, rows, notes: published } = example(1, ['inspect', 'change', 'verify']);
+  assert.deepEqual(published.map(m => [m.id, m.type, m.text]), rows.map(m => [m.id, m.type, m.text]));
+  assert.ok(published.every(m => getAgentMessageLane(m) === 'evidence'));
+  assert.ok(rows.every(m => getAgentMessageLane(m) === 'capability:verify'));
+  assert.equal(readPublishedNotes(messages).length, 3);
   assert.deepEqual(queryAgentMessages(messages).main().select().messages, messages.slice(0, 2));
   const history = lookup(messages);
   const notes = history.query({ kind: 'progress', delegation_id: 'batch-1', work_item_id: 'work-1' }, visibleWork);
   assert.equal(notes.total, 3);
   assert.deepEqual(notes.records.map(r => r.kind === 'progress' && r.message.content), ['inspect', 'change', 'verify']);
   const id = notes.records[2].message_id!;
+  assert.equal(id, rows[4].id);
   const one = history.query({ message_id: id, detail: 'full' }, visibleWork);
   assert.equal(one.total, 1);
   const [record] = one.records;
@@ -243,25 +250,57 @@ test('text_search requires a short nonblank literal and one receipt message ID',
   }
 });
 
-test('only progress is published and notes cannot cross a thread or be reassigned to another item', () => {
-  const { messages, input, result, notes, receipt } = example(0, ['first', 'second']);
-  assert.equal(notes.length, 2);
-  assert.deepEqual(notes.map(m => JSON.parse(m.text).kind), ['progress', 'progress']);
-  assert.deepEqual(evidenceMessages(input, threadId, { ...result, delivery: null, status: 'missing_deliverable' }), []);
+test('neither a note nor its receipt can cross thread, run or item boundaries', () => {
+  const { messages, notes, receipt } = example(0, ['first', 'second']);
   const executions = readCapabilityExecutions(messages);
   const reader = (id: string) => createEvidenceReader({ ...selection, messages, executions, threadId: id })!;
   assert.deepEqual(reader('other').query({}, visibleWork).records.map(r => r.kind), ['delivery']);
   setAgentMessageMetadata(notes[0], { workItemId: 'different' });
-  assert.deepEqual(reader(threadId).query({}, visibleWork).records.map(r => r.message_id), [notes[1].id, receipt.id]);
+  assert.deepEqual(reader(threadId).query({}, visibleWork).records.map(r => r.message_id), [notes[2].id, receipt.id]);
+  setAgentMessageMetadata(notes[3], { runId: 'different' });
+  assert.deepEqual(reader(threadId).query({}, visibleWork).records.map(r => r.message_id), [receipt.id]);
 });
 
-test('publication and lookup reject mismatched scopes without reading unrelated pages', () => {
-  const { input, result, messages, notes } = example(0, ['first']);
+test('publication requires the original message IDs and matching delegation', () => {
+  const { input, result } = example(0, ['first']);
   assert.throws(() => evidenceMessages({ ...input, delegationId: 'other' }, threadId, result));
-  notes[0].content = JSON.stringify({ ...JSON.parse(notes[0].text), scope: { ...result.delivery.scope, runId: 'other' } });
-  messages.push(...example(1).messages);
-  const history = lookup(messages);
-  assert.equal(history.query({ limit: 1 }, visibleWork).records[0].message_id, 'receipt-1');
-  assert.throws(() => history.query({ message_id: notes[0].id }, visibleWork), /Mismatched Worker progress/);
-  assert.deepEqual(history.query({ delegation_id: 'other' }, visibleWork).records, []);
+  assert.throws(() => evidenceMessages({ ...input, task: 'different' }, threadId, result));
+  setAgentMessageMetadata(result.evidence[1], { runId: 'other' });
+  assert.throws(() => evidenceMessages(input, threadId, { ...result, delivery: null }));
+  setAgentMessageMetadata(result.evidence[1], result.delivery.scope);
+  result.evidence[1].id = undefined;
+  assert.throws(() => evidenceMessages(input, threadId, result), /Missing message identity/);
+});
+
+test('an invalid tail cannot turn an earlier message into a final report or suppress complete notes', () => {
+  const { input, rows, result } = example(1, ['first'], 'intermediate');
+  const { scope } = result.delivery;
+  for (const tail of [
+    new AIMessage(' '),
+    new AIMessage({ content: 'calling', tool_calls: [{ name: 'inspect', id: 'pending', args: {} }] }),
+    markSubagentGuardStop(new AIMessage('stopped'), 'subagent_context_limit_reached'),
+    new ToolMessage({ name: 'inspect', content: 'not a report', tool_call_id: 'orphan' }),
+  ]) {
+    const evidence = collectWorkerEvidence([...rows, setAgentMessageMetadata(tail, scope)], scope);
+    const published = evidenceMessages(input, threadId, { ...result, delivery: null, evidence });
+    assert.deepEqual(published.map(m => m.id), [rows[0].id, rows[1].id]);
+  }
+});
+
+test('a private final message only publishes its public text, keeping its native address', () => {
+  const { input, result } = example(0);
+  const tail = setAgentMessageMetadata(new AIMessage({
+    id: 'native-final', content: [{ type: 'text', text: 'Delivered' }],
+    additional_kwargs: { reasoning_content: 'secret' }, response_metadata: { internal: 'secret' },
+    usage_metadata: { input_tokens: 10, output_tokens: 4, total_tokens: 14 },
+  }), result.delivery.scope);
+  const evidence = collectWorkerEvidence([tail], result.delivery.scope);
+  const [published] = evidenceMessages(input, threadId, { ...result, evidence });
+  assert.ok(AIMessage.isInstance(published));
+  assert.equal(published.id, tail.id);
+  assert.equal(published.text, 'Delivered');
+  assert.equal(published.usage_metadata, undefined);
+  assert.doesNotMatch(JSON.stringify(published), /secret/);
+  assert.equal(readPublishedNotes([published]).length, 0);
+  assert.equal(getAgentMessageLane(tail), result.delivery.scope.lane);
 });

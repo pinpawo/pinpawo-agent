@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { countTokensApproximately } from 'langchain';
 import { convertToOpenAITool } from '@langchain/core/utils/function_calling';
 import {
   queryAgentMessages, setAgentMessageMetadata, type DelegationMessageScope,
@@ -8,7 +9,7 @@ import {
 import { createWorkQueue, type WorkQueue } from '../../../workQueue/queue';
 import { createCapabilityExecutionMessage, createRejectedCapabilityExecutionMessage } from '../../executionMessages';
 import { collectWorkerEvidence, evidenceMessages, type HistoryQuery, type ProgressRecord } from '../../../messages/evidence';
-import { fitQueryResults } from '../workMessages';
+import { fitSupervisorInput } from '../workMessages';
 import { createHistoryTools } from './queryAgentMessages';
 
 const scope: DelegationMessageScope = { lane: 'capability:review', runId: 'run', delegationId: 'inspect' };
@@ -30,14 +31,16 @@ function history(current: BaseMessage[], text = 'Done.') {
     { name: 'delegate_capability', id: 'dispatch', args: { item: item.id } },
   ] }), { runId, source: 'supervisor' });
   const execution = { workItemId: item.id, delegationId, capability: item.capability, task: item.objective, briefing: '' };
-  const delivery = { task: 'Review', text, scope };
+  const delivery = text ? { task: 'Review', text, scope } : null;
   const receipt = createCapabilityExecutionMessage({
     callId: 'dispatch', metadata: { runId }, execution,
     result: { status: 'returned', delivery },
   });
-  const rows = current.map(m => setAgentMessageMetadata(m, scope));
-  const evidence = collectWorkerEvidence([...rows, setAgentMessageMetadata(new AIMessage(text),
-    scope)], scope);
+  const rows = [...current, new AIMessage(text)].map((m, i) => {
+    m.id = 'native-' + i;
+    return setAgentMessageMetadata(m, scope);
+  });
+  const evidence = collectWorkerEvidence(rows, scope);
   const published = evidenceMessages(execution, 'thread', { status: 'returned', delivery, deliverables: [], evidence });
   const input = { runId, threadId: 'thread', messages: [request, receipt, ...published],
     catalog: { capabilityNames: ['review'], entries: [], registryDigest: 'registry' } };
@@ -81,7 +84,7 @@ test('an oversized delivery can be read by message_id within the Supervisor look
   const request = { systemMessage: new SystemMessage('Inspect a receipt.'), tools: [] };
   for (const content of [text, first, middle, hit]) {
     const messages = [new ToolMessage({ content, tool_call_id: 'read', name: tool.name })];
-    fitQueryResults(messages, request, 4096);
+    fitSupervisorInput(messages, request, 4096);
     assert.equal(messages[0].status === 'error', content === text);
   }
 });
@@ -192,7 +195,24 @@ test('the same lookup recomputes visible pages after reassignment and keeps matc
   assert.deepEqual(await first(), page);
 });
 
-test('a missing delivery supersedes prior evidence for period classification, a rejected dispatch does not', async () => {
+test('a complete batch remains queryable on a normal return with no final text', async () => {
+  const { input, published, query, queue, item } = history([
+    new AIMessage({ content: 'Checking', tool_calls: [inspect('A', '1')] }), body('A', '1'),
+  ], '');
+  assert.deepEqual(published.map(m => m.id), ['native-0', 'native-1']);
+  const page = JSON.parse(await query({ work_item_id: item.id, run_id: input.runId }));
+  assert.equal(page.total, 1);
+  assert.equal(page.records[0].period, 'current');
+  assert.equal(page.records[0].message_id, 'native-0');
+  assert.equal(page.records[0].results[0].content, 'A');
+  assert.equal(JSON.parse(await query({ kind: 'delivery' })).total, 0);
+  assert.equal(JSON.parse(await query({ message_id: 'native-1' })).total, 0);
+  assert.deepEqual(createHistoryTools({ ...input, threadId: 'other' }), {});
+  queue.apply({ remove: [item.id] });
+  assert.equal(JSON.parse(await query({})).total, 0);
+});
+
+test('a textless return supersedes prior evidence for period classification, a rejected dispatch does not', async () => {
   const { input, queue, item } = history([
     new AIMessage({ content: 'Checking', tool_calls: [inspect('A', '1')] }), body('A', '1'),
   ]);
@@ -208,7 +228,7 @@ test('a missing delivery supersedes prior evidence for period classification, a 
     callId, metadata,
     execution: { workItemId: item.id, delegationId: 'retry-attempt', capability: item.capability,
       task: item.objective, briefing: '' },
-    result: { status: 'missing_deliverable', delivery: null },
+    result: { status: 'returned', delivery: null },
   });
   async function periods(receipt: ToolMessage, runId = input.runId) {
     const messages = [...input.messages, request, receipt];
@@ -234,4 +254,47 @@ test('exclude other delegations, synthetic notices and mismatched receipts', () 
   ].map(m => setAgentMessageMetadata(m, scope));
   rows.push(...[call(), body('A', '1')].map(m => setAgentMessageMetadata(m, { ...scope, delegationId: 'old' })));
   assert.deepEqual(collectWorkerEvidence(rows, scope), []);
+});
+
+
+test('the Supervisor budget applies to long native reports and whole note batches only in this request', async () => {
+  const long = 'large entry '.repeat(4000);
+  const { published, query } = history([
+    new AIMessage({ content: 'Check two files', tool_calls: [inspect(long, 'a'), inspect('b', 'b')] }),
+    body('one', 'a'), body('two', 'b'),
+  ], long);
+  const input = [...published];
+  const request = { systemMessage: new SystemMessage('Review'), tools: [] };
+  fitSupervisorInput(input, request, 4096);
+  assert.equal(input.length, 1);
+  assert.equal(input[0].id, published.at(-1)?.id);
+  assert.ok(countTokensApproximately(input) < 4096);
+  assert.equal(published.length, 4);
+  assert.equal(published.at(-1)?.text, long);
+  const { records } = JSON.parse(await query({ kind: 'progress', detail: 'full' }));
+  assert.equal(records[0].message.tool_calls[0].args.file, long);
+  assert.equal(records[0].results.length, 2);
+});
+
+test('a raw-only Worker call and its error leave an over-budget request together', () => {
+  const note = new AIMessage('Check');
+  note.additional_kwargs.tool_calls = [{ id: 'invalid', type: 'function',
+    function: { name: 'inspect', arguments: '{' + 'x'.repeat(48000) } }];
+  const { published } = history([note, new ToolMessage({
+    name: 'inspect', tool_call_id: 'invalid', content: 'Invalid JSON', status: 'error',
+  })]);
+  const messages = [...published];
+  assert.equal(messages.length, 3);
+  fitSupervisorInput(messages, { systemMessage: new SystemMessage('Review'), tools: [] }, 4096);
+  assert.deepEqual(messages, [published[2]]);
+});
+
+test('an unrenderable lookup does not also evict native Worker evidence', () => {
+  const { published, tool } = history([]);
+  const messages = [...published, new ToolMessage({ id: 'lookup', name: tool.name,
+    tool_call_id: 'query', content: 'x'.repeat(48000) })];
+  fitSupervisorInput(messages, { systemMessage: new SystemMessage('Review'), tools: [] }, 4096);
+  assert.equal(messages[0], published[0]);
+  assert.equal(messages[1].id, 'lookup');
+  assert.ok(ToolMessage.isInstance(messages[1]) && messages[1].status === 'error');
 });

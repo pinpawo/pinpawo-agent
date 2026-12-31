@@ -270,14 +270,15 @@ can summarize that history for its own model input.
 A `stop` outcome is applied by its position:
 
 - The last permitted model call can still produce a [delivery](delegation-announces.md).
-  If `subagent_iteration_limit` blocks another call, the framework appends a
-  marked stop message. That message ends the invocation with
-  `missing_deliverable`. Earlier replies stay in the Worker transcript.
-  See [subagent output extraction](../../../packages/pet-agent/src/subagent/createSubagent.ts)
-  and [Capability execution](../../../packages/pet-agent/src/agent/orchestrator/capabilityExecution/runner.ts).
-- Orchestrator `run_iteration_limit`: the Supervisor node returns a notice that
-  the task has not been accepted and ends the run, preserving plan state for a
-  later explicit continuation. See [Supervisor node](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/runSupervisor.ts).
+  When the framework [marks a guard stop](../../../packages/pet-agent/src/subagent/guardStop.ts),
+  the Worker returns `stopped` with `stopReason` set to
+  `subagent_iteration_limit_reached` or `subagent_context_limit_reached`.
+  The stop message supplies no delivery. Completed tool batches with notes
+  can still enter Root evidence. A natural return without final text has
+  status `returned` and no guard reason.
+- At the Root execution limit, the [Supervisor node](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/runSupervisor.ts)
+  passes the exhausted budget to Supervisor. Further [delegations](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool.ts)
+  are rejected.
 
 The subagent model-call budget uses LangChain's `modelCallLimitMiddleware`
 checkpoint state. Its counter records a logical model round before Toolkit
@@ -320,7 +321,7 @@ oversized request or fabricating a handoff. The model-call limit guard remains
 the fallback.
 
 Supervisor can use `update_plan` to record progress across several items.
-A returned delivery leaves the item pending until Supervisor updates it.
+A Worker return leaves the item pending until Supervisor updates it.
 A new `delegate_capability` call can select the same pending ID with a fresh
 briefing, delegation identity and budget. At the Root execution limit the
 Supervisor may still use the last result to update the checklist and reply.

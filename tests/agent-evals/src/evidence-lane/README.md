@@ -1,4 +1,4 @@
-# 交付时发布执行凭据
+# Worker 执行凭据与交付回查
 
 ## 主会话压缩后的交付回查
 
@@ -109,6 +109,12 @@ PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash EVAL_OUTPUT_TOKENS=4096 PROMPT_EVAL_REP
 ## 当前生产回归
 
 [批次提取](./batches.test.ts)、[SDK 与交付](./delivery.test.ts)、[压缩与跨轮](./compaction.test.ts)和[并行与审批](./note-delivery.test.ts)直接使用现行实现。脚本固定模型决策，调用真实工具与 Root 图。Host 从工作区包加载，分别启动三个进程完成首次执行、重启后回答审批、再次重启后继续。
+
+Root 的 `evidence` lane 保留 Worker 写有 Note 的原生 AIMessage、同批 ToolMessage 和有效的末条答复。即使 Worker 没有写最后的答复，完整的 Note 批次仍可发布。main 里的委派调用和回执继续配对，附件随回执保留。Supervisor 在当前选定的轮次和输入预算内直接读这些消息。可见的末条答复在收据里省去重复正文，主动查询仍可通过原 `message_id` 回查。
+
+[评阅脚本](./report-notes.ts)把直读登记编号和温度（`directReceipt`、`directSensor`）与查询返回这两项（`lookedUp`、`sensorVisible`）分开统计。两组可同时命中，不能直接把重复看见同一内容判为无效查询。
+
+### 引入直接读取前的基线
 
 [官网 DeepSeek V4.1 Flash](https://api-docs.deepseek.com/updates/) 在[48 份受控样本](./production-results.json)中都交付了当前有效的回执编号和实测温度。每个样本只有一次实际登记，没有误报额外登记。下表中的必要回查包含申请尚未生效、旧回执作废换号两类。评分看新编号是否查实并采纳，不要求特定工具或委派方式。
 

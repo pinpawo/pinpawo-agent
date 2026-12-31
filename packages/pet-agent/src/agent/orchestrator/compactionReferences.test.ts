@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
 import { defineInstructionDocument } from '../../types/capability';
 import type { OrchestratorGraph } from '../createAgentRuntime';
-import { createEvidenceReader, evidenceMessages, type DeliveryReference } from '../messages/evidence';
+import { collectWorkerEvidence, createEvidenceReader, evidenceMessages, type DeliveryReference } from '../messages/evidence';
 import { getAgentMessageMetadata, setAgentMessageMetadata } from '../messages';
 import { runAgent } from '../runAgent';
 import { compactOrchestratorMessages, isContextCompactionMessage } from './contextCompaction';
@@ -40,10 +40,10 @@ function history(n = 1, text = 'North issued.') {
   ] }), metadata);
   const receipt = createCapabilityExecutionMessage({ callId, execution, result, metadata, messageId: 'receipt-' + n });
   const published = evidenceMessages(execution, threadId, {
-    ...result, evidence: [{
-      message: { type: 'ai', content: 'Private progress', tool_calls: [{ id: 'check', name: 'read', args: {} }] },
-      results: [{ type: 'tool', tool_call_id: 'check', name: 'read', content: 'Private result', status: 'success' }],
-    }],
+    ...result, evidence: collectWorkerEvidence([
+      new AIMessage({ id: 'note-' + n, content: 'Private progress', tool_calls: [{ id: 'check', name: 'read', args: {} }] }),
+      new ToolMessage({ id: 'tool-' + n, tool_call_id: 'check', name: 'read', content: 'Private result', status: 'success' }),
+    ].map(message => setAgentMessageMetadata(message, scope)), scope),
   });
   return [call, receipt, ...published];
 }

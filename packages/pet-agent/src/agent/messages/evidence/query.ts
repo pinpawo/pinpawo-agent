@@ -39,7 +39,7 @@ type EvidenceScope = {
   capabilityNames: readonly string[];
 };
 
-type VisibleWork = (workItemId: string) => { capability: string; objective: string } | undefined;
+type VisibleWork = (workItemId: string) => { capability: string } | undefined;
 
 // JS indexes strings in UTF-16. Walk only code point boundaries for a literal match.
 function searchStart(text: string, term: string, from: number) {
@@ -113,7 +113,7 @@ export function createEvidenceReader(scope: EvidenceScope) {
       const selected: Entry[] = [];
       const includeNotes = filter.kind !== 'delivery' && filter.text_offset === undefined && filter.text_search === undefined;
       for (const { source, notes } of grouped.values()) {
-        const { workItemId, capability, task, delegationId } = source.execution;
+        const { workItemId, capability, delegationId } = source.execution;
         const { delivery } = source.result;
         if ((filter.capability && filter.capability !== capability)
           || (filter.run_id && filter.run_id !== source.metadata.runId)
@@ -121,7 +121,7 @@ export function createEvidenceReader(scope: EvidenceScope) {
           || (filter.delegation_id && filter.delegation_id !== delegationId)) continue;
 
         const item = includeNotes && notes.length ? visibleWork?.(workItemId) : undefined;
-        if (item?.capability === capability && item.objective === task) {
+        if (item?.capability === capability) {
           for (const note of notes) {
             if (!filter.message_id || note.message_id === filter.message_id) selected.push({ source, note });
           }

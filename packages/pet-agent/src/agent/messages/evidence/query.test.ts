@@ -9,7 +9,7 @@ import { collectWorkerEvidence, createEvidenceReader, evidenceMessages, historyQ
 
 const threadId = 'thread';
 const selection = { threadId, runId: 'next', capabilityNames: ['verify'] };
-const visibleWork = (id: string) => id === 'work-1' ? { capability: 'verify', objective: 'Check' } : undefined;
+const visibleWork = (id: string) => id === 'work-1' ? { capability: 'verify' } : undefined;
 
 function lookup(messages: BaseMessage[]) {
   return createEvidenceReader({ ...selection, messages, executions: readCapabilityExecutions(messages) })!;
@@ -259,6 +259,13 @@ test('neither a note nor its receipt can cross thread, run or item boundaries', 
   assert.deepEqual(reader(threadId).query({}, visibleWork).records.map(r => r.message_id), [notes[2].id, receipt.id]);
   setAgentMessageMetadata(notes[3], { runId: 'different' });
   assert.deepEqual(reader(threadId).query({}, visibleWork).records.map(r => r.message_id), [receipt.id]);
+});
+
+test('a note batch must still match the task recorded at delegation', () => {
+  const { messages, notes } = example(0, ['first']);
+  for (const message of notes.slice(0, 2)) setAgentMessageMetadata(message, { task: 'different' });
+  assert.equal(readPublishedNotes(messages).length, 1);
+  assert.equal(lookup(messages).query({ kind: 'progress' }, visibleWork).total, 0);
 });
 
 test('publication requires the original message IDs and matching delegation', () => {

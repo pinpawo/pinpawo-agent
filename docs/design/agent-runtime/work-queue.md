@@ -62,6 +62,8 @@ node --import tsx/esm --test packages/pet-agent/src/agent/workQueue/*.test.ts
 
 [最初的接入方案](https://github.com/pinpawo/pinpawo-agent/issues/1172)曾考虑为不同目标保存多份计划。同一会话现在通过主消息共享执行结果，用一份清单跟踪工作。Supervisor 自行决定何时登记完成或移除失效工作。[Root 在新一轮开始时](run-scoped-supervisor-session.md#入口与当前工作)只保留待办。长期等待确认的工作可以保留，期间已登记完成的插单会逐轮退出。单次委派结束、主消息压缩和正常回复都不会自动登记完成。
 
+本轮 Entry 成功选择 `continue` 时，[Supervisor 视图](run-scoped-supervisor-session.md#角色视图)按当前清单曾分配的全部工单 ID 从 Root 原始执行记录中选取轮次，直读这些轮次的 Evidence。已完成的插单和执行后移除的工单仍可贡献执行记录。本轮 Worker 返回后继续沿用这一范围。读取历史不会把旧工单放回待办。
+
 [Supervisor](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts) 从 Root 快照恢复队列，通过同一套工具读写当前工作。模型请求末尾展示最新清单，包含稳定的 ID 和状态。已知 ID 时可以直接派工。工具回执和临时视图都不追加旧的整体目标。
 
 [Root 对照评测](../../../tests/agent-evals/src/queue-root.md)基于实际执行和回复核对跨轮继续、压缩与目标变更。[多轮回归](../../../tests/agent-evals/src/queue-root.test.ts)用 `independentOnce` 检查三次独立请求。另用 `pausedOnce` 和 `pausedOnceCompressed` 在东仓待办期间连续签发访客证，最后只说“继续”，核对实际签发与编号、持久化清单、模型可见项和工单身份。生产中的能力目录、审批、持久化和附件归属由运行图处理。

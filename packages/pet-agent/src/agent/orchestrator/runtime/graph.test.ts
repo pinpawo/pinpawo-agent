@@ -329,6 +329,8 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
   const proofread = { capability: 'general', objective: 'Proofread the report.' };
   const inspect = { capability: 'general', objective: 'Check the report’s branch.' };
   const workerOutputs = ['Report draft.', 'Current branch: fixture-main.', 'Proofread report.'];
+  const evidence = (messages: BaseMessage[]) =>
+    queryAgentMessages(messages).evidence(() => true).select().messages.map(m => m.text);
   const briefings: string[] = [];
   const observedTools: string[][] = [];
   const entry = new Scripted([
@@ -349,10 +351,14 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
       const goals = queryAgentMessages(messages).goals('all').select().messages;
       assert.equal(goals.length, explicit ? 1 : 0);
       if (explicit) assert.ok(goals[0].text.includes(proofread.objective));
+      assert.deepEqual(evidence(messages), workerOutputs.slice(0, 2));
       return call('proofread', 'delegate_capability', planWorkForFixture(messages, proofread));
     },
     messages => call('finished-proofreading', 'update_plan', { complete: [planWorkForFixture(messages, proofread).item] }),
-    new AIMessage(workerOutputs[2]),
+    messages => {
+      assert.deepEqual(evidence(messages), workerOutputs);
+      return new AIMessage(workerOutputs[2]);
+    },
   ], names => observedTools.push(names));
   const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
     name: 'general', description: 'Carry out the current objective.', uses: [],
@@ -392,8 +398,8 @@ for (const explicit of [true, false]) test(`delegate_once revises one checklist 
   assert.deepEqual(records.map(record => record.result.delivery?.text), workerOutputs);
   assert.deepEqual(records.map(record => record.execution.workItemId), [initial[0].id, revised[2].id, initial[2].id]);
   assert.ok(observedTools.length >= 3);
-  // The earlier completed work has now left the adopted checklist.
-  assert.deepEqual([...observedTools.at(-1)!].sort(), [...tools, 'query_agent_messages'].sort());
+  // The two completed items left the pending snapshot, but their reports are still in view.
+  assert.deepEqual([...observedTools.at(-1)!].sort(), tools);
 });
 
 for (const decision of ['approve', 'reject', 'stop'] as const) {

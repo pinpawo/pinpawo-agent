@@ -16,14 +16,14 @@ test('the Root comparison isolates optional lookup without replacing the real Ho
     subagentContextWindowTokens: 1_000_000, subagentGenerationReserveTokens: 384_000 };
   const seed = 'root-query';
   const { task } = petCase('gap', seed);
-  const [proof] = task.reviseEvidence('gap').required;
+  const { request, required: [proof] } = task.reviseEvidence('gap');
   const rows = await Promise.all((['A', 'B'] as const).map(async arm => {
     const state: Trial = { arm, bindings: [] };
     const action = call('read_manifest', { cursor: task.cursors[5] });
     action.content = 'Checking the revised manifest page.';
     // Close the old work and run a separate check. Entry still sees it natively,
     // while the next boundary can search the retired deliveries.
-    const model = new Script([call('continue'), ids => call('update_plan', {
+    const model = new Script([call('plan_request', { goal: request }), ids => call('update_plan', {
       remove: [ids.manifest, ids.registry], add: [{ capability: 'manifest', objective: 'Check the revision.' }],
     }), dispatch('manifest'), action,
       new AIMessage(proof), ...(arm === 'B' ? [call('query_agent_messages', { kind: 'delivery', detail: 'full' })] : []),

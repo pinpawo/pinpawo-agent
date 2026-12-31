@@ -107,7 +107,7 @@ function project(messages: BaseMessage[], allowedCapabilityNames?: string[], dir
   return buildRunSupervisorContextInput({
     catalog, messages, inputId: 'input', runId: 'new', mode: 'entry',
     workQueue: { idPrefix: 'item', items: [east] }, capabilityDisclosure: createCapabilityDisclosureState({ catalog }),
-  }, [], createCapabilityRoutingManifest({ catalog }), supervisorHistory(messages, directReadRunIds));
+  }, [], createCapabilityRoutingManifest({ catalog }), supervisorHistory(readCapabilityExecutions(messages), directReadRunIds));
 }
 
 test('main references survive catalog changes and disappear when the original receipt is absent', async () => {

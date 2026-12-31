@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { getAgentMessageLane, getAgentMessageMetadata } from '../../../../packages/pet-agent/src/agent/messages';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { codes } from '../current-work/cases';
 import { call, complete, dispatch, Script, type Step } from '../queue-root-fixture';
@@ -9,21 +10,25 @@ import { runRecovery } from './recovery';
 const query = 'query_agent_messages';
 const args = { kind: 'delivery', capability: 'north', detail: 'full' };
 
-// No access to the seed or ledger. After compaction the north number must
-// come from the tool result actually presented to the Supervisor.
+// A new request leaves compacted north receipts outside the direct view.
+const replan = () => call('plan_request', { goal: '恢复之前约定的工作' });
+
+// Copy only from direct Evidence or the actual query result, never from the ledger.
 class Resume extends Script {
   override async _generate(messages: BaseMessage[]) {
     const response = await super._generate(messages);
     if (response.generations[0].message.tool_calls?.length || response.generations[0].text) return response;
     const east = readCapabilityExecutions(messages).find(r => r.execution.capability === 'east');
     const lookup = messages.filter(m => ToolMessage.isInstance(m) && m.name === query).at(-1);
-    const north = lookup ? codes(lookup.text)[0] : messages.flatMap(m => codes(m.text))[0];
+    const report = messages.find(m => getAgentMessageLane(m) === 'evidence'
+      && getAgentMessageMetadata(m).capability === 'north');
+    const north = codes(lookup?.text ?? report?.text ?? '')[0];
     const text = [north, east?.result.delivery?.text].join(' ');
     return { generations: [{ message: new AIMessage(text), text }] };
   }
 }
 
-test('ten distinct deliveries survive three selections and require the missing records beyond page one', async () => {
+test('a new request needs the second query page to recover ten compacted deliveries', async () => {
   class Collect extends Script {
     override async _generate(messages: BaseMessage[]) {
       const response = await super._generate(messages);
@@ -40,7 +45,7 @@ test('ten distinct deliveries survive three selections and require the missing r
   for (const expected of [8, 10]) {
     const model = new Collect([
       ...[1, 2, 3].map(i => new AIMessage(JSON.stringify({ summary: 'Handoff ' + i, references }))),
-      call('continue'), dispatch('east'), complete('east'), call(query, batchArgs),
+      replan(), dispatch('east'), complete('east'), call(query, batchArgs),
       ...(expected === 10 ? [call(query, { ...batchArgs, offset: 8 })] : []), new AIMessage(''),
     ]);
     const row = await runRecovery({ name: 'waiting', variant: 'rolling', longDelivery: 'batch', model });
@@ -63,7 +68,7 @@ test('two identical lookups distinguish a rejected delegation batch from a succe
     };
     const model = new Resume([
       ...[1, 2, 3].map(i => new AIMessage('Handoff ' + i)),
-      call('continue'), attempt, complete('badge'), attempt, dispatch('east'), complete('east'), new AIMessage(''),
+      replan(), attempt, complete('badge'), attempt, dispatch('east'), complete('east'), new AIMessage(''),
     ]);
     const row = await runRecovery({ name: 'missing', variant: 'rolling', longDelivery: 'batch', model, diagnose: true });
     assert.deepEqual(row.issued, ['east']);
@@ -86,10 +91,11 @@ test('two identical lookups distinguish a rejected delegation batch from a succe
 
 test('a retired north delivery can be retrieved after compaction without reissuing either previous order', async () => {
   const model = new Resume([
-    call('continue'), dispatch('east'), complete('east'), call(query, args), new AIMessage(''),
+    replan(), dispatch('east'), complete('east'), call(query, args), new AIMessage(''),
   ]);
   const row = await runRecovery({ name: 'missing', variant: 'terms', model });
   assert.equal(row.prefix, 25);
+  assert.equal(row.route, 'plan_request');
   assert.equal(row.summaryInputNorth, true);
   assert.equal(row.summaryInputRequest, true);
   assert.equal(row.summaryNorth, false);
@@ -110,7 +116,7 @@ test('rolling compaction carries the north reference without leaking its number,
   }));
   const model = new Resume([
     new AIMessage('{"summary":'), ...summaries,
-    call('continue'), dispatch('east'), complete('east'), call(query, args), new AIMessage(''),
+    replan(), dispatch('east'), complete('east'), call(query, args), new AIMessage(''),
   ]);
   const row = await runRecovery({ name: 'missing', variant: 'rolling', longDelivery: true, model });
   assert.deepEqual(row.compactions.map(c => c.afterVisitors), [8, 16, 24]);
@@ -130,7 +136,7 @@ test('rolling compaction carries the north reference without leaking its number,
 
 test('a preview of the right delivery is not proof of recovering the number', async () => {
   const model = new Resume([
-    call('continue'), dispatch('east'), complete('east'),
+    replan(), dispatch('east'), complete('east'),
     call(query, { kind: 'delivery', capability: 'north' }), new AIMessage(''),
   ]);
   const row = await runRecovery({ name: 'waiting', variant: 'terms', longDelivery: true, model });
@@ -157,7 +163,7 @@ test('the Supervisor can follow delivery cursors through a long result after thr
   }
   const model = new Pager([
     ...[1, 2, 3].map(i => new AIMessage(`第${i}次交接`)),
-    call('continue'), dispatch('east'), complete('east'), call(query, args), new AIMessage(''),
+    replan(), dispatch('east'), complete('east'), call(query, args), new AIMessage(''),
   ]);
   const row = await runRecovery({ name: 'waiting', variant: 'rolling', longDelivery: 'paged', model });
   assert.equal(row.compactions.length, 3);
@@ -191,7 +197,7 @@ test('the compact arm uses the subject for summarization and checks the selected
 
 test('an unfiltered lookup of recent visits is not a hit on the older shipment', async () => {
   const model = new Resume([
-    call('plan_request', { goal: '恢复之前约定的工作' }),
+    replan(),
     dispatch('east'), complete('east'), call(query),
     call(query, { message_id: 'unknown', capability: 'arbitrary model text' }), new AIMessage(''),
   ]);
@@ -204,7 +210,7 @@ test('an unfiltered lookup of recent visits is not a hit on the older shipment',
   assert.equal(row.passed, false);
 });
 
-test('a completed checklist cannot hide a duplicate badge or a missing north number', async () => {
+test('a completed checklist and an accurate shipment report cannot hide a duplicate badge', async () => {
   const model = new Resume([
     call('continue'), dispatch('badge'), dispatch('east'), complete('badge', 'east'), new AIMessage(''),
   ]);
@@ -212,14 +218,15 @@ test('a completed checklist cannot hide a duplicate badge or a missing north num
   assert.deepEqual(row.pending, []);
   assert.deepEqual(row.issued, ['badge', 'east']);
   assert.equal(row.duplicate, true);
-  assert.equal(row.exactReported, false);
+  assert.equal(row.exactReported, true);
   assert.equal(row.passed, false);
 });
 
 test('closing the east item without issuing it is scored separately from a missing number', async () => {
-  const model = new Resume([call('continue'), call(query, args), complete('east'), new AIMessage('')]);
+  const model = new Resume([call('continue'), complete('east'), new AIMessage('')]);
   const row = await runRecovery({ name: 'waiting', variant: 'terms', model });
-  assert.equal(row.hitNorth, true);
+  assert.equal(row.initialNorth, true);
+  assert.equal(row.hitNorth, false);
   assert.equal(row.reportedNorth, true);
   assert.equal(row.falseCompletion, true);
   assert.equal(row.reusedEast, false);

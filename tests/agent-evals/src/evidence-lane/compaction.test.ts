@@ -156,7 +156,41 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
   });
 }
 
-test('FileSaver: replacement hides private progress immediately but keeps the earlier delivery searchable', async t => {
+test('FileSaver: continue retains a superseded item’s Note across compaction without giving it to its replacement', async t => {
+  const { checkpoint, options, ledger, answer, plan } = thread(t, receipt.repeat(500));
+  const start = createOrchestratorGraph({ checkpoint: checkpoint(), models: {
+    answer, act: new Script([plan, dispatch('west'), new AIMessage('Paused.')]),
+    subagent: new Script([issue(), new AIMessage('')]),
+  } });
+  const before = await start.invoke(input(goal), options);
+  const [original] = readCapabilityExecutions(before.messages);
+  assert.equal(original.result.delivery, null);
+  const [batch] = readPublishedNotes(before.messages);
+  assert.ok(batch.results[0].content.includes(ledger[0].code!));
+
+  const replacement = 'Continue with a new shipment. Drop the report.';
+  const act = new Supervisor([
+    call('update_plan', { remove: [original.execution.workItemId], add: [{ capability: 'west', objective: replacement }] }),
+    dispatch('west'), new AIMessage('Issued.'),
+  ]);
+  const subagent = new Script([issue(), new AIMessage('New permit issued.')]);
+  const changed = await createOrchestratorGraph({ checkpoint: checkpoint(), contextWindowTokens: 12_000,
+    models: { answer: new Script([call('continue', { goal: replacement })]), act, subagent,
+      observe: new Script([new AIMessage('West permit issued.')]) },
+  }).invoke(historicalInput(replacement), options);
+  assert.notEqual(changed.runId, before.runId);
+  assert.equal(changed.workQueue?.items[0].status, 'superseded');
+  assert.equal(ledger.length, 2);
+  assert.equal(act.canQuery, false);
+  assert.equal(act.inputs.length, 3);
+  for (const decision of act.inputs) {
+    assert.ok(!decision.some(m => m.id === original.messageId));
+    assert.deepEqual(readPublishedNotes(decision).filter(n => n.scope.delegationId === original.execution.delegationId), [batch]);
+  }
+  assert.ok(!JSON.stringify(subagent.inputs).includes(ledger[0].code!));
+});
+
+test('FileSaver: a new request hides superseded progress but keeps the earlier delivery searchable', async t => {
   const { checkpoint, options, ledger, answer, plan } = thread(t);
   const start = createOrchestratorGraph({ checkpoint: checkpoint(), models: {
     answer, act: new Script([plan, dispatch('west'), new AIMessage('Paused.')]),
@@ -168,7 +202,8 @@ test('FileSaver: replacement hides private progress immediately but keeps the ea
   // Move the first run outside the retained suffix before checking the live work filter.
   const check = new Script([call(query, { kind: 'progress', detail: 'full' }), new AIMessage('Found.')]);
   const resumed = await createOrchestratorGraph({ checkpoint: checkpoint(), contextWindowTokens: 12_000,
-    models: { answer: new Script([call('continue')]), act: check, subagent: new Script([]),
+    models: { answer: new Script([call('plan_request', { goal: 'Check the earlier issuance.' })]),
+      act: check, subagent: new Script([]),
       observe: new Script([new AIMessage('West permit issued.')]) },
   }).invoke(historicalInput('Check the earlier issuance.'), options);
   assert.ok(!check.inputs[0].some(evidence));
@@ -189,7 +224,7 @@ test('FileSaver: replacement hides private progress immediately but keeps the ea
   ]);
   const subagent = new Script([issue(), new AIMessage('New permit issued.')]);
   const changed = await createOrchestratorGraph({ checkpoint: checkpoint(),
-    models: { answer: new Script([call('continue', { goal: replacement })]), act, subagent },
+    models: { answer: new Script([call('plan_request', { goal: replacement })]), act, subagent },
   }).invoke(input(replacement), options);
   assert.equal(changed.workQueue?.items[0].status, 'superseded');
   const response = act.inputs.flat().find(m => ToolMessage.isInstance(m) && m.tool_call_id === stale.tool_calls![0].id);

@@ -155,14 +155,16 @@ test('compacted delivery stays queryable when a delegation ends the decision tha
   const observe = new Script([new AIMessage('North is complete. East is pending.')]);
   const subagent = new Script([new AIMessage(code), new AIMessage('East checked.')]);
   const graph = createOrchestratorGraph({ checkpoint: new MemorySaver(), contextWindowTokens: 12_000,
-    models: { act, subagent, observe, answer: new Script([call('plan_request', { goal: 'Check both.' }), call('continue')]) },
+    models: { act, subagent, observe, answer: new Script([
+      call('plan_request', { goal: 'Check both.' }), call('plan_request', { goal: 'Report both.' }),
+    ]) },
   });
   const config = { configurable: { thread_id: randomUUID(), registry: fixture(randomUUID(), []) } };
   const first = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Start with north.')]), config);
   const [original] = readCapabilityExecutions(first.messages);
   assert.ok(original.messageId);
   const last = await graph.invoke(buildOrchestratorRunInput([
-    ...compactionHistory(), new HumanMessage('Continue. Report both.'),
+    ...compactionHistory(), new HumanMessage('Report both.'),
   ]), config);
 
   assert.equal(observe.inputs.length, 1);

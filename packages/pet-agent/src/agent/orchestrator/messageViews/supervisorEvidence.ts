@@ -4,7 +4,8 @@ import {
   EVIDENCE_LANE, getAgentMessageDelegationId, getAgentMessageLane,
   getAgentMessageMetadata, getAgentMessageRunId,
 } from '../../messages';
-import { readCapabilityExecutionRecord, readCapabilityExecutions } from '../executionMessages';
+import type { MainExecution } from '../../messages/evidence';
+import { readCapabilityExecutionRecord } from '../executionMessages';
 import type { RunSupervisorInput } from '../runSupervisor/runner';
 
 // The phase already chose the runs to replay. A Worker can publish a complete
@@ -19,8 +20,8 @@ export function supervisorEvidence(input: RunSupervisorInput, directReadRunIds: 
 }
 
 // Use the same phase boundary for summary references and the history tool.
-export function supervisorHistory(messages: readonly BaseMessage[], directReadRunIds: ReadonlySet<string>) {
-  return readCapabilityExecutions(messages).filter(({ metadata }) =>
+export function supervisorHistory(executions: readonly MainExecution[], directReadRunIds: ReadonlySet<string>) {
+  return executions.filter(({ metadata }) =>
     typeof metadata.runId === 'string' && !directReadRunIds.has(metadata.runId));
 }
 

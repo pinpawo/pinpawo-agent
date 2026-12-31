@@ -35,7 +35,9 @@ for (const deliver of [true, false]) {
     const progress = 'Issuing the second receipt.';
     const subagent = new Script([issue(), issue(progress), issue(), new AIMessage(deliver ? 'Issued.' : '')]);
     const graph = createOrchestratorGraph({ checkpoint: new MemorySaver(), contextWindowTokens: 12_000, models: {
-      act, subagent, answer: new Script([call('plan_request', { goal }), call('continue')]),
+      act, subagent, answer: new Script([
+        call('plan_request', { goal }), call('plan_request', { goal: 'Check the earlier issuance.' }),
+      ]),
       observe: new Script([new AIMessage('Three issued.')]),
     } });
     const result = await runAgent(graph, { threadId, messages: [new HumanMessage(goal)] }, { registry });

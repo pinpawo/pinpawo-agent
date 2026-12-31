@@ -25,26 +25,31 @@ node --import tsx/esm src/evidence-lane/recovery.eval.ts --variants rolling --wo
 node --import tsx/esm src/evidence-lane/recovery.eval.ts --variants rolling --worker live --ten-deliveries
 ```
 
-### 续办时对照整份清单的历史
+### 续办时直读整份清单的 Evidence
 
-[离线对照](./whole-queue.test.ts)并发运行两个相同的 `waiting / terms` 场景，北仓的长报告已从主线模型输入中退出，固定摘要没有编号。两组都用脚本模型读取实际收到的消息，只允许补签一次东仓，并核对最终两个编号。
+当前轮成功路由为 `continue` 时，[生产逻辑](../../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorBoundary.ts)从原始委派对识别当前 WorkQueue 历次执行的轮次。按清单前缀、规范序号和已分配范围确认归属，包含已完成、已被替换和已退出清单的工单。Supervisor 在续办和 Worker 返回时都能直读这些轮次的 Evidence 全文，主线已压缩的调用对和旧控制记录仍留在视图外。评测直接运行生产图，不切换策略。
 
-| 观察项 | 运行时范围 | 整份清单实验 |
-| --- | --- | --- |
-| 历史轮次来源 | 当前工单仍可见的执行对 | 同一清单历次已执行委派，含主线已压缩的记录 |
-| 续办和 Worker 返回时直读 | 无北仓和访客证报告 | 北仓 1 份、访客证 24 份 |
-| 本例的历史查询 | 绑定工具，脚本查询北仓原文 | 没有范围外候选，工具不绑定 |
+[离线回归](./whole-queue.test.ts)从实际收到的 Evidence 中抄取编号，核对是否只补签一次东仓以及答复有无夹带访客证编号。脚本固定了选择，无法据此判断真实模型能否自主选对。
 
-实验只在当前轮成功路由为 `continue` 时生效。[评测代码](./whole-queue.ts)按清单前缀、规范序号和分配进度识别旧工单，包含已退出清单的插单。它只替换选择轮次的步骤，不恢复已压缩的主线调用对或旧控制记录。若能力已退出目录，扩大范围可能排除可查的旧交付，又没有对应的 Evidence 可直读。脚本只验证输入和工具绑定，不能推断模型自主选择或答复质量。
+- `waiting / terms` 的北仓长报告已退出主线输入，固定摘要没有编号。Supervisor 在委派前、回程和完成登记后都收到同一份北仓原文及 24 份访客证报告。没有范围外候选，历史工具未绑定。
+- `waiting / rolling` 的 10 份北仓报告经过三次主线压缩，首次和末次 Supervisor 输入都包含 10 个编号，无需查询或翻页。
+- `missing / terms` 仍有一张访客证待办。脚本准确报出两个仓库编号后故意多报一个访客证编号，评测判为失败。
+- [FileSaver 回归](./compaction.test.ts)重开检查点并替换工单。旧 Worker 没有末条答复，Supervisor 仍能看到完整 Note、调用和同批结果，新工单的 Worker 不继承这些内容。
 
-在 `tests/agent-evals` 下运行。两条命令分别做离线回放和列出实验配置。去掉 `--list` 会调用真实模型并产生费用，去掉 `--whole-queue` 则沿用生产范围。结果行的 `scope` 只记录分组（`production` 或 `wholeQueue`）。分析直读范围时，先核对 `route` 是否为 `continue`，再看 `initialNorth` 判断首次输入是否已包含北仓编号。
+分析时先看 `route`。在首例中，`initialNorth` 和 `finalNorth` 都为真，`hitNorth` 为假，表示编号始终可见且未通过查询取回。[查询回归](./recovery.test.ts)另用 `plan_request`，让已压缩的北仓记录留在直读范围外，继续验证历史查询、分页、批次拒绝和回执占位。
+
+在 `tests/agent-evals` 下运行，分别执行离线回归和列出配置。去掉 `--list` 会调用真实模型并产生费用。
 
 ```sh
-node --import ../support/isolateSessions.mjs --import tsx/esm --test src/evidence-lane/whole-queue.test.ts
-node --import tsx/esm src/evidence-lane/recovery.eval.ts --list --cases waiting --variants terms --long-delivery --whole-queue
+node --import ../support/isolateSessions.mjs --import tsx/esm --test src/evidence-lane/whole-queue.test.ts src/evidence-lane/compaction.test.ts
+node --import tsx/esm src/evidence-lane/recovery.eval.ts --list --cases waiting --variants terms --long-delivery
 ```
 
-### #1200 取消引用硬上限后的复测
+### 续办直读整份清单之前的历史评测
+
+以下 #1200 和 #1197 记录保留当时的查询结果。当前运行同一命令时，`continue` 已能直接读取同一清单的 Evidence，不能沿用当时的查询次数或命中率评判。
+
+#### #1200 取消引用硬上限后的复测
 
 [DeepSeek 官方 `deepseek-flash` 复测记录](./recovery-soft-results.json)中，原有 8 个场景全部通过，每例只运行一次。模型均沿用东仓工单，只补签东仓并准确汇报两张凭证。2,016 字的 `missing` 在第一次和第三次压缩时各触发一次内部摘要重试。
 
@@ -69,7 +74,7 @@ node --import tsx/esm src/evidence-lane/recovery.eval.ts --list --cases waiting 
 
 [离线回放](./recovery.test.ts)使用复测中记录的北仓查询参数（`kind: delivery`、`detail: full`、`limit: 12`），单独调用能读到前 8 份，翻页可读到全部 10 份。正文上限可以解释分页，无法单独解释零命中。记录未包含失败查询的原始错误或完整摘要，无法确定失败原因。样本也不足以归因于遗留的访客证待办或软性引导。
 
-### 逐次检查摘要与查询
+#### 逐次检查摘要与查询
 
 下面两次使用同一 `missing` 场景和官方模型重新采集。原先两次失败的记录只统计了具体编号和引用，无法据此判断汇总要求是否仍在。新运行使用 `--diagnose` 检查每次被采用的合成摘要、末轮模型输入和工具回执。复现命令会产生模型费用，输出仅供本地诊断。
 
@@ -91,7 +96,7 @@ PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash EVAL_OUTPUT_TOKENS=4096 PROMPT_EVAL_REP
 
 [控制工具校验](../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlMiddleware.ts)在执行工具前拒绝委派与其他工具混用的整批调用。工具收到的是错误回执，查询没有执行。[对照测试](./recovery.test.ts)用原记录的北仓查询参数调用两次，同批委派时均失败，单独调用时两次均返回前 8 份。两次读同一页仍只有 8 个唯一编号。[委派后](../../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workMessages.ts)历史中成功回执的正文会替换为占位信息。诊断中的 `records` 表示当次模型实际可读的记录数，`null` 表示没有可解析的结果页。
 
-### #1200 早期连续压缩和长交付评测
+#### #1200 早期连续压缩和长交付评测
 
 下列线上评测在取消摘要引用硬上限之前完成。调整后的[离线回归](../../../../packages/pet-agent/src/agent/orchestrator/compactionReferences.test.ts)验证超过原有条数和长度上限的引用能完整保存、展示并参与下一轮选择。
 
@@ -112,7 +117,7 @@ PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash EVAL_OUTPUT_TOKENS=4096 PROMPT_EVAL_REP
 
 开发中曾观察到模型跳读长文漏掉中间编号，以及摘要 JSON 无法解析。现支持单条交付内检索和一次摘要格式修复。样本用于检查恢复路径，无法估计线上成功率，也不能据此断言交付引用是恢复的必要条件。
 
-### #1197 开发期间的盲测
+#### #1197 开发期间的盲测
 
 在 #1200 改动前，对 `long`、`compact`、`terms`、`omit` 四组和两种清单状态的 8 个组合各运行一次。每个组合用独立的 Codex 会话根据运行图提供的消息和工具定义依次做 Entry 和 Supervisor 决策，签发员使用脚本。`compact` 的摘要由另一个独立会话生成。没有给决策会话评分目标或预期路径。这次盲测只观察模型在合成场景中的选择，样本量不足以推断线上成功率。
 
@@ -129,7 +134,7 @@ PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash EVAL_OUTPUT_TOKENS=4096 PROMPT_EVAL_REP
 
 [批次提取](./batches.test.ts)、[SDK 与交付](./delivery.test.ts)、[压缩与跨轮](./compaction.test.ts)和[并行与审批](./note-delivery.test.ts)直接使用现行实现。脚本固定模型决策，调用真实工具与 Root 图。Host 从工作区包加载，分别启动三个进程完成首次执行、重启后回答审批、再次重启后继续。
 
-Root 的 `evidence` lane 保留 Worker 写有 Note 的原生 AIMessage、同批 ToolMessage 和有效的末条答复。即使 Worker 没有写最后的答复，完整的 Note 批次仍可发布。main 里的委派调用和回执继续配对，附件随回执保留。Supervisor 按当前阶段的 `directReadRunIds` 全文读取这些消息。末条答复已在视图内时，委派回执省去重复正文，保留原 `message_id`。同一工单跨轮续做时，仍在直读范围内的旧轮也直接读取。
+Root 的 `evidence` lane 保留 Worker 写有 Note 的原生 AIMessage、同批 ToolMessage 和有效的末条答复。即使 Worker 没有写最后的答复，完整的 Note 批次仍可发布。main 里的委派调用和回执继续配对，附件随回执保留。Supervisor 按当前阶段的 `directReadRunIds` 全文读取这些消息，`continue` 包含整份清单历次执行的轮次。末条答复已在视图内时，委派回执省去重复正文，保留原 `message_id`。
 
 只有范围外的历史记录才进入 `query_agent_messages`。没有历史候选时不绑定工具。历史交付可按原回执 ID 读取，历史 Note 仍按当前工单匹配。[并行大回执测试](../parallel-root.test.ts)检查本轮两份回执同时超过输入预算时仍保持全文，以及这些记录退出原生范围后，历史查询过大时可缩小请求。该测试使用脚本模型，不代表服务商会接受超窗输入。
 

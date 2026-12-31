@@ -120,7 +120,7 @@ projections, not a second conversation store. See
 
 ## 5. Node: runSupervisor
 
-Supervisor selects main, the current run's work lane, recent Worker evidence
+Supervisor selects main, the current run's work lane, Worker evidence from selected runs
 and that run's explicit goal, if any. The model sees the goal as read-only `entry_goal` context in its
 original position. The model never receives Entry routing pairs. The [history view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)
 derives two sets of Root run IDs for each invocation. `controlRunIds` selects
@@ -134,11 +134,20 @@ neither is saved on the checklist.
   a successful `plan_request` adds a one-time instruction to review that work
   for the new plan. A bounded request can amend the same checklist. Earlier discovery, errors
   and private model text are excluded.
-- At a boundary, only current-run controls are visible. A retained execution
-  for a pending or completed item on the current checklist qualifies its run
-  for direct reading. A Worker return and a `continue` handoff apply the same
-  rule. Sharing a checklist prefix alone does not qualify a past run.
-- Other past dispatches are rendered as result data. Stored tool calls and
+- At a [boundary](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorBoundary.ts),
+  only current-run controls are visible. When the current run's latest
+  `entry_routing` message confirms `continue`, Supervisor reads evidence from
+  the entire adopted checklist at handoff and after every Worker return in that run.
+  The view checks [Root's original executions](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts)
+  against the [item IDs allocated by this queue](../../../packages/pet-agent/src/agent/workQueue/queue.ts).
+  The prefix must match and the serial must fall in the allocated range.
+  Executions for completed items, items cancelled later and intervening
+  requests can all qualify their runs,
+  even when the items have left the checklist or a summary covers the dispatches.
+  The original dispatches covered by the summary stay out of model input.
+- After a Worker returns on other routes, a past run qualifies only if a
+  visible execution belongs to a pending or completed item on the current checklist.
+- Other visible past dispatches are rendered as result data. Stored tool calls and
   receipts retain their original IDs and remain available to execution readers.
 
 Both phases [select evidence](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEvidence.ts)
@@ -162,8 +171,10 @@ that window.
 Supervisor reads the request from the main conversation, including any
 retained summary and the latest user message. The temporary context contains
 an optional hint, routing information and disclosed documents.
-Each request includes the latest [visible items](../../../packages/pet-agent/src/agent/workQueue/queue.ts)
-with stable IDs. Queue tools return the items without an extra goal. Supervisor
+Each request ends with a temporary `HumanMessage` containing the latest
+[visible items](../../../packages/pet-agent/src/agent/workQueue/queue.ts) with stable IDs,
+even when the preceding `update_plan` receipt shows the same items.
+Queue tools return the items without an extra goal. Supervisor
 can select any pending ID. The original tool arguments stay intact.
 
 For facts missing from this view, Supervisor can use
@@ -176,9 +187,10 @@ groups records by delegation and identifies the original work item.
 
 - **Delivery** comes from the [paired main receipt](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts).
   Root exposes the receipt's `ToolMessage.id` as `message_id` in both the
-  model-visible receipt and the query result. The original task, text
-  and deliverable references remain available after the item leaves the queue
-  or the capability leaves the catalog. A delivery can have no notes.
+  model-visible receipt and the query result. For runs outside the direct read
+  range, the original task, text and deliverable references remain available
+  after the item leaves the queue or the capability leaves the catalog.
+  A delivery can have no notes.
 - **Progress** comes from the Root `evidence` lane. The reader groups each
   [note](../../../packages/pet-agent/src/agent/messages/evidence/workerProgress.ts)
   with that turn's calls and complete batch of text results, including errors.
@@ -188,6 +200,10 @@ groups records by delegation and identifies the original work item.
   artifacts and attachment bodies are excluded. Progress queries require the
   same thread, a capability in the current catalog and a matching item,
   capability and objective on the live queue. Removed items are excluded.
+
+If a capability leaves the catalog, its evidence is filtered out even for
+selected runs. Those runs remain outside the query tool's scope. If the
+summary also covers the main receipt, Supervisor may lack the original text.
 
 Changes to the working directory or authorization generation do not filter
 either source. Queries never replay calls, republish files or change acceptance.
@@ -280,7 +296,8 @@ from `plan_request.goal`, `delegate_once.objective` or an explicit
 `continue.goal`. If the trimmed argument matches the user message, Entry
 preserves the original formatting. Direct answers, failed routes and
 `continue({})` leave the goal history unchanged. On an implicit continuation,
-Supervisor relies on the latest user input, main conversation and pending items.
+Supervisor sees the latest user input, main conversation, pending items and
+evidence from the adopted checklist's execution history.
 The most recent side request stays in the history of its own turn.
 
 [Role views](../../../packages/pet-agent/src/agent/orchestrator/messageViews/selection.ts)
@@ -293,7 +310,9 @@ public conversation, Toolkit history and the Worker's private evidence.
 
 Root keeps original main messages in order, including native delegation pairs.
 It marks messages covered by the summary. Later model requests and compaction
-skip those originals. Session projection and delivery queries can still read them.
+skip those originals. Session projection can still read them. On `continue`,
+the original executions still identify runs for direct evidence reading.
+Delivery queries can read the original receipts from outside the selected runs.
 
 Root evaluates the watermark before Entry and after delegation. The
 [model view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/retention.ts) keeps

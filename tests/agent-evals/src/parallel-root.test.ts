@@ -244,7 +244,9 @@ test('parallel receipts stay complete in the current run and a smaller historica
       return { generations: [{ message, text: message.text }] };
     }
   }
-  const answer = new Script([call('plan_request', { goal: 'Issue two west tickets.' }), call('continue')]);
+  const answer = new Script([
+    call('plan_request', { goal: 'Issue two west tickets.' }), call('plan_request', { goal: 'Check both.' }),
+  ]);
   const add = ['First ticket', 'Second ticket'].map(objective => ({ capability: 'west', objective }));
   const act: Script = new Script([
     call('update_plan', { add }),

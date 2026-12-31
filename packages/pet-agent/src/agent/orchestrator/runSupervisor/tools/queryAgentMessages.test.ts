@@ -22,7 +22,7 @@ const inspect = (file: string, id: string) => ({ name: 'inspect', args: { file }
 const body = (file: string, id: string) => new ToolMessage({ name: 'inspect', tool_call_id: id, content: file });
 
 function historyTools(input: Parameters<typeof createHistoryTools>[0], directReadRunIds = new Set([input.runId])) {
-  return createHistoryTools(input, supervisorHistory(input.messages, directReadRunIds));
+  return createHistoryTools(input, supervisorHistory(readCapabilityExecutions(input.messages), directReadRunIds));
 }
 
 function bindHistory(input: Parameters<typeof createHistoryTools>[0], queue: WorkQueue, directReadRunIds?: Set<string>) {

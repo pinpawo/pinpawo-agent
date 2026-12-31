@@ -21,12 +21,12 @@ const scope: DelegationMessageScope = { lane: 'capability:review', runId: 'run',
 const inspect = (file: string, id: string) => ({ name: 'inspect', args: { file }, id });
 const body = (file: string, id: string) => new ToolMessage({ name: 'inspect', tool_call_id: id, content: file });
 
-function historyTools(input: Parameters<typeof createHistoryTools>[0], nativeRunIds = new Set([input.runId])) {
-  return createHistoryTools(input, supervisorHistory(input.messages, nativeRunIds));
+function historyTools(input: Parameters<typeof createHistoryTools>[0], directReadRunIds = new Set([input.runId])) {
+  return createHistoryTools(input, supervisorHistory(input.messages, directReadRunIds));
 }
 
-function bindHistory(input: Parameters<typeof createHistoryTools>[0], queue: WorkQueue, nativeRunIds?: Set<string>) {
-  const { queryAgentMessages: tool } = historyTools(input, nativeRunIds);
+function bindHistory(input: Parameters<typeof createHistoryTools>[0], queue: WorkQueue, directReadRunIds?: Set<string>) {
+  const { queryAgentMessages: tool } = historyTools(input, directReadRunIds);
   assert.ok(tool);
   const query = (filter: HistoryQuery) => tool.invoke(filter, { configurable: {}, state: { workQueue: queue.snapshot() } });
   return { tool, query };

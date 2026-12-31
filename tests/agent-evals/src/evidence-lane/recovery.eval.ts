@@ -2,7 +2,6 @@
 // --worker live uses the subject for the final Worker as well as Entry and Supervisor.
 // --ten-deliveries puts ten distinct north receipts before the 24 visitors.
 import { parseArgs } from 'node:util';
-import { runRecovery, scenarios, variants } from './recovery';
 
 process.env.LANGSMITH_TRACING = process.env.LANGCHAIN_TRACING_V2 = 'false';
 const { values } = parseArgs({ options: {
@@ -11,8 +10,14 @@ const { values } = parseArgs({ options: {
   'paged-delivery': { type: 'boolean', default: false },
   'ten-deliveries': { type: 'boolean', default: false },
   diagnose: { type: 'boolean', default: false },
+  'whole-queue': { type: 'boolean', default: false },
   worker: { type: 'string', default: 'issuer' }, seed: { type: 'string', default: 'pr1198-waiting' },
 } });
+
+// The ordinary command loads the unmodified graph without any eval hooks.
+const comparison = values['whole-queue'] ? await import('./whole-queue-hooks') : undefined;
+const { runRecovery, scenarios, variants } = await import('./recovery');
+const scope = comparison ? 'wholeQueue' : 'production';
 
 function select<T extends string>(all: readonly T[], names?: string) {
   if (!names) return all;
@@ -32,7 +37,7 @@ const repeats = Number(process.env.PROMPT_EVAL_REPEATS ?? '1');
 if (!Number.isInteger(repeats) || repeats < 1 || repeats > 10) throw new Error('Expected 1–10 repeats.');
 if (!['issuer', 'live'].includes(values.worker)) throw new Error('Choose --worker issuer or live.');
 if (values.list) {
-  console.log(JSON.stringify({ scenarios: selected, variants: arms, repeats, worker: values.worker, longDelivery }));
+  console.log(JSON.stringify({ scenarios: selected, variants: arms, scope, repeats, worker: values.worker, longDelivery }));
   process.exit(0);
 }
 
@@ -47,9 +52,10 @@ let errors = 0, passed = 0;
 for (let repeat = 1; repeat <= repeats; repeat++) {
   for (const variant of arms) for (const name of selected) {
     try {
-      const row = await runRecovery({ name, variant, model, seed: values.seed, longDelivery, diagnose: values.diagnose,
+      const run = () => runRecovery({ name, variant, model, seed: values.seed, longDelivery, diagnose: values.diagnose,
         worker: values.worker === 'live' ? model : undefined });
-      console.log(JSON.stringify({ repeat, ...row }));
+      const row = await (comparison ? comparison.wholeQueue.run(true, run) : run());
+      console.log(JSON.stringify({ scope, repeat, ...row }));
       if (row.passed) passed++;
     } catch (error) {
       // Provider messages may include sensitive request details.
@@ -58,7 +64,7 @@ for (let repeat = 1; repeat <= repeats; repeat++) {
         : message.startsWith('Context compaction produced') ? 'compaction'
         : message.startsWith('Expected one summary') || message.startsWith('Unexpected summary') ? 'summary-observation'
         : message.startsWith('Unexpected recovery setup') ? 'prefix' : undefined;
-      console.log(JSON.stringify({ name, variant, repeat, stage, error: error instanceof Error ? error.name : 'UnknownError' }));
+      console.log(JSON.stringify({ scope, name, variant, repeat, stage, error: error instanceof Error ? error.name : 'UnknownError' }));
       errors++;
     }
   }

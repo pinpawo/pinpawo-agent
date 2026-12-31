@@ -114,7 +114,7 @@ Worker 在预算允许的最后一次模型调用仍可阶段性交付。若下�
 
 Root [写入](../../../packages/pet-agent/src/agent/messages/evidence/records.ts)这些原生消息时保留各自的消息 ID 和工具调用配对，标明会话、轮次、工单、能力、任务和委派。工具回执只带公开文本与调用信息、状态，私有推理、用量和工具 `artifact` 留在子图。
 
-Supervisor 优先使用[当前视图](#角色视图)中已提供的证据。只有本次视图的 `nativeRunIds` 之外还有历史交付或笔录候选时，才绑定 [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)。指定 `message_id` 也无法通过该工具重读范围内的执行。[查询器](../../../packages/pet-agent/src/agent/messages/evidence/query.ts)按工单和委派关联两类历史记录。
+Supervisor 优先使用[当前视图](#角色视图)中已提供的证据。只有本次视图的 `directReadRunIds` 之外还有历史交付或笔录候选时，才绑定 [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)。指定 `message_id` 也无法通过该工具重读范围内的执行。[查询器](../../../packages/pet-agent/src/agent/messages/evidence/query.ts)按工单和委派关联两类历史记录。
 
 - **Delivery** 从主会话中已配对的 [`delegate_capability` 回执](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts)读取。Root 在构造回执时确定 `ToolMessage.id`，并行返回时保留该 ID。模型看到的执行回执和查询记录都用顶层 `message_id` 表示这个消息 ID。Supervisor 可以据此找回当时的任务、交付正文和产出物引用。即使没有 Note、原工单已退出清单或本轮已不提供该能力，仍可回查交付。
 - **Note** 从 `evidence` 中的原生调用对还原为 `progress` 查询记录，`message_id` 取 Note 的消息 ID。独立的最终文本不重复计入 `progress`。查询限于本会话中本轮仍可用的能力。每次主动查询时，工单须仍在清单中、未被移除，能力和目标都与当时一致。
@@ -144,11 +144,19 @@ Supervisor 工作历史只保留查询的简短回执。已发布的记录随 Ro
 
 Supervisor 分为[入口](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEntry.ts)和[边界](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorBoundary.ts)两个视图。
 两阶段都选择 main、本轮 `supervisor` lane 和 `.goals({ runId })`，保留本轮提交、派发及回执。裸 `continue({})` 没有本轮目标消息，Supervisor 不会把最后一次临时请求当作继续目标。
-首次派发前按 runId 追加最近至多四轮有配套控制步骤的执行示例，包括成功的清单变更。
-旧的能力查询、失败尝试和私有文本不参加回放。回程及 `continue` 不选旧控制步骤。
-在仍可见的历史中，与当前清单的待办或已完成项关联的执行所在轮次使用原生调用对，其余旧派发只呈现结果数据。隐藏的工具调用仍占用其 ID。
 
-两阶段都按各自保留原生调用对的轮次集合 `nativeRunIds` [直接读取证据](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEvidence.ts)。集合始终包含本轮。同一会话、能力仍可用的 `evidence` 消息按原顺序全文进入模型输入，无需再逐条匹配清单或主线回执。Supervisor 不另做预览或移除整批证据。多次委派的全文叠加后仍可能超出共享输入窗口。
+[每次构造 Supervisor 视图时](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)，Supervisor 都从 Root 已有的 `runId` 中选择本次直读的执行轮次（`directReadRunIds`）。这个范围同时决定哪些可见委派保留原生调用对、哪些 Evidence 直接读全文、哪些执行留给历史查询。范围外仍可能看到主线对话、摘要和投影为结果数据的旧委派。内部控制消息另用 `controlRunIds` 选择。两个范围都包含本轮，不写入清单或检查点。
+
+| 阶段 | 除本轮外，哪些轮次进入直读范围 | 旧 Supervisor 控制消息 |
+| --- | --- | --- |
+| 入口 | 最近至多四轮具有配套控制步骤的完整示例（`exampleRunIds`） | 仅示例中的成功清单变更 |
+| Worker 回程或 `continue` | 当前清单中待办或已完成工单仍有可见执行对的轮次 | 无 |
+
+`continue` 采用已有清单，与 Worker 回程使用同一条选择规则。`workQueueRunId` 记录最近采用清单的轮次。清单前缀和采用轮次都不能单独决定直读范围。
+
+例如，北仓已签发，东仓还在等用户确认。下轮只保留东仓待办。若此前只派发过北仓，续办时不会直读北仓那轮的 Evidence，仍可按需查询旧交付。若同轮也派发过东仓且执行对仍可见，整轮都能直读。隐藏的工具调用仍占用其 ID。
+
+两阶段都按 `directReadRunIds` [直接读取证据](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEvidence.ts)。同一会话、能力仍可用的 `evidence` 消息按原顺序全文进入模型输入，无需再逐条匹配清单或主线回执。Supervisor 不另做预览或移除整批证据。多次委派的全文叠加后仍可能超出共享输入窗口。
 
 若已选中同次委派的相同最终文本，Supervisor 模型看到的原生委派回执省去重复的 `delivery`，没有文本时也省去空值。回执仍保留 `message_id`、执行状态、停止原因和文件引用。主线原件不变，Entry 和 Worker 仍可从回执读取有效的文本交付。
 

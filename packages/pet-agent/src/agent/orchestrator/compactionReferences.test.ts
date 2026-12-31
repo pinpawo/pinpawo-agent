@@ -102,12 +102,12 @@ test('retired sources can support a different pending item, then be reselected i
   assert.equal(east.status, 'pending');
 });
 
-function project(messages: BaseMessage[], allowedCapabilityNames?: string[], nativeRunIds = new Set(['new'])) {
+function project(messages: BaseMessage[], allowedCapabilityNames?: string[], directReadRunIds = new Set(['new'])) {
   const catalog = createCapabilityCatalog({ registry, allowedCapabilityNames });
   return buildRunSupervisorContextInput({
     catalog, messages, inputId: 'input', runId: 'new', mode: 'entry',
     workQueue: { idPrefix: 'item', items: [east] }, capabilityDisclosure: createCapabilityDisclosureState({ catalog }),
-  }, [], createCapabilityRoutingManifest({ catalog }), supervisorHistory(messages, nativeRunIds));
+  }, [], createCapabilityRoutingManifest({ catalog }), supervisorHistory(messages, directReadRunIds));
 }
 
 test('main references survive catalog changes and disappear when the original receipt is absent', async () => {

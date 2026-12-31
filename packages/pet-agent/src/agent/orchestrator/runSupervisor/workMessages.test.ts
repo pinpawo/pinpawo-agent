@@ -67,7 +67,7 @@ test('only successful paired controls preceding settled work make a historical d
     ...pair('update_plan', 'bad', 'error'), ...pair('unknown', 'other')];
   const messages = [...noise, ...submit, ...run.messages, ...review];
   const selected = previousSupervisorWork(messages, 'fresh');
-  assert.deepEqual(selected.runIds, [run.runId]);
+  assert.deepEqual(selected.exampleRunIds, [run.runId]);
   assert.deepEqual([...selected.controls], [...submit, ...review]);
   assert.equal(previousSupervisorWork(messages, run.runId).controls.size, 0);
   assert.equal(previousSupervisorWork([...run.messages, ...submit], 'fresh').controls.size, 0);

@@ -9,19 +9,19 @@ import type { RunSupervisorInput } from '../runSupervisor/runner';
 
 // The phase already chose the runs to replay. A Worker can publish a complete
 // batch without returning any final text or having a matching item on today's list.
-export function supervisorEvidence(input: RunSupervisorInput, nativeRunIds: ReadonlySet<string>) {
+export function supervisorEvidence(input: RunSupervisorInput, directReadRunIds: ReadonlySet<string>) {
   return (message: BaseMessage) => {
     const { threadId, capability } = getAgentMessageMetadata(message);
     const runId = getAgentMessageRunId(message);
-    return !!runId && nativeRunIds.has(runId) && input.threadId !== undefined && threadId === input.threadId
+    return !!runId && directReadRunIds.has(runId) && input.threadId !== undefined && threadId === input.threadId
       && typeof capability === 'string' && input.catalog.capabilityNames.includes(capability);
   };
 }
 
 // Use the same phase boundary for summary references and the history tool.
-export function supervisorHistory(messages: readonly BaseMessage[], nativeRunIds: ReadonlySet<string>) {
+export function supervisorHistory(messages: readonly BaseMessage[], directReadRunIds: ReadonlySet<string>) {
   return readCapabilityExecutions(messages).filter(({ metadata }) =>
-    typeof metadata.runId === 'string' && !nativeRunIds.has(metadata.runId));
+    typeof metadata.runId === 'string' && !directReadRunIds.has(metadata.runId));
 }
 
 // Keep the native main pair and its message identity. Elide the report only

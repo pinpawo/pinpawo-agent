@@ -25,6 +25,25 @@ node --import tsx/esm src/evidence-lane/recovery.eval.ts --variants rolling --wo
 node --import tsx/esm src/evidence-lane/recovery.eval.ts --variants rolling --worker live --ten-deliveries
 ```
 
+### 续办时对照整份清单的历史
+
+[离线对照](./whole-queue.test.ts)并发运行两个相同的 `waiting / terms` 场景，北仓的长报告已从主线模型输入中退出，固定摘要没有编号。两组都用脚本模型读取实际收到的消息，只允许补签一次东仓，并核对最终两个编号。
+
+| 观察项 | 运行时范围 | 整份清单实验 |
+| --- | --- | --- |
+| 历史轮次来源 | 当前工单仍可见的执行对 | 同一清单历次已执行委派，含主线已压缩的记录 |
+| 续办和 Worker 返回时直读 | 无北仓和访客证报告 | 北仓 1 份、访客证 24 份 |
+| 本例的历史查询 | 绑定工具，脚本查询北仓原文 | 没有范围外候选，工具不绑定 |
+
+实验只在当前轮成功路由为 `continue` 时生效。[评测代码](./whole-queue.ts)按清单前缀、规范序号和分配进度识别旧工单，包含已退出清单的插单。它只替换选择轮次的步骤，不恢复已压缩的主线调用对或旧控制记录。若能力已退出目录，扩大范围可能排除可查的旧交付，又没有对应的 Evidence 可直读。脚本只验证输入和工具绑定，不能推断模型自主选择或答复质量。
+
+在 `tests/agent-evals` 下运行。两条命令分别做离线回放和列出实验配置。去掉 `--list` 会调用真实模型并产生费用，去掉 `--whole-queue` 则沿用生产范围。结果行的 `scope` 只记录分组（`production` 或 `wholeQueue`）。分析直读范围时，先核对 `route` 是否为 `continue`，再看 `initialNorth` 判断首次输入是否已包含北仓编号。
+
+```sh
+node --import ../support/isolateSessions.mjs --import tsx/esm --test src/evidence-lane/whole-queue.test.ts
+node --import tsx/esm src/evidence-lane/recovery.eval.ts --list --cases waiting --variants terms --long-delivery --whole-queue
+```
+
 ### #1200 取消引用硬上限后的复测
 
 [DeepSeek 官方 `deepseek-flash` 复测记录](./recovery-soft-results.json)中，原有 8 个场景全部通过，每例只运行一次。模型均沿用东仓工单，只补签东仓并准确汇报两张凭证。2,016 字的 `missing` 在第一次和第三次压缩时各触发一次内部摘要重试。
@@ -110,7 +129,7 @@ PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash EVAL_OUTPUT_TOKENS=4096 PROMPT_EVAL_REP
 
 [批次提取](./batches.test.ts)、[SDK 与交付](./delivery.test.ts)、[压缩与跨轮](./compaction.test.ts)和[并行与审批](./note-delivery.test.ts)直接使用现行实现。脚本固定模型决策，调用真实工具与 Root 图。Host 从工作区包加载，分别启动三个进程完成首次执行、重启后回答审批、再次重启后继续。
 
-Root 的 `evidence` lane 保留 Worker 写有 Note 的原生 AIMessage、同批 ToolMessage 和有效的末条答复。即使 Worker 没有写最后的答复，完整的 Note 批次仍可发布。main 里的委派调用和回执继续配对，附件随回执保留。Supervisor 按当前阶段的 `nativeRunIds` 全文读取这些消息。末条答复已在视图内时，委派回执省去重复正文，保留原 `message_id`。同一工单跨轮续做时，仍在原生范围内的旧轮也直接读取。
+Root 的 `evidence` lane 保留 Worker 写有 Note 的原生 AIMessage、同批 ToolMessage 和有效的末条答复。即使 Worker 没有写最后的答复，完整的 Note 批次仍可发布。main 里的委派调用和回执继续配对，附件随回执保留。Supervisor 按当前阶段的 `directReadRunIds` 全文读取这些消息。末条答复已在视图内时，委派回执省去重复正文，保留原 `message_id`。同一工单跨轮续做时，仍在直读范围内的旧轮也直接读取。
 
 只有范围外的历史记录才进入 `query_agent_messages`。没有历史候选时不绑定工具。历史交付可按原回执 ID 读取，历史 Note 仍按当前工单匹配。[并行大回执测试](../parallel-root.test.ts)检查本轮两份回执同时超过输入预算时仍保持全文，以及这些记录退出原生范围后，历史查询过大时可缩小请求。该测试使用脚本模型，不代表服务商会接受超窗输入。
 

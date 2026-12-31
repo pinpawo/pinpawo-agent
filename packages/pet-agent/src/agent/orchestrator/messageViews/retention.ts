@@ -49,7 +49,7 @@ export function previousSupervisorWork(history: readonly BaseMessage[], currentR
   }
   const recent = [...runs].filter(([, run]) => run.complete).slice(-HISTORY_RUN_LIMIT);
   return {
-    runIds: recent.map(([runId]) => runId),
+    exampleRunIds: recent.map(([runId]) => runId),
     controls: new Set(recent.flatMap(([, run]) => run.controls)),
   };
 }

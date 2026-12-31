@@ -123,21 +123,26 @@ projections, not a second conversation store. See
 Supervisor selects main, the current run's work lane, recent Worker evidence
 and that run's explicit goal, if any. The model sees the goal as read-only `entry_goal` context in its
 original position. The model never receives Entry routing pairs. The [history view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)
-depends on the phase.
+derives two sets of Root run IDs for each invocation. `controlRunIds` selects
+Supervisor controls. `directReadRunIds` selects which retained dispatches stay
+native and which runs supply Evidence in full. Main conversation and summaries
+can remain visible outside this range. Both sets include the current run and
+neither is saved on the checklist.
 
-- At entry, up to four recent runs can supply examples of paired, successful
+- At entry, up to four recent runs (`exampleRunIds`) can supply examples of paired, successful
   controls alongside the native dispatches they explain. With pending work,
   a successful `plan_request` adds a one-time instruction to review that work
   for the new plan. A bounded request can amend the same checklist. Earlier discovery, errors
   and private model text are excluded.
-- At a boundary, only current-run controls are visible. Current submissions
-  and returns stay together. Other runs qualify for native replay when a
-  retained execution belongs to a current checklist item, including a completed one.
+- At a boundary, only current-run controls are visible. A retained execution
+  for a pending or completed item on the current checklist qualifies its run
+  for direct reading. A Worker return and a `continue` handoff apply the same
+  rule. Sharing a checklist prefix alone does not qualify a past run.
 - Other past dispatches are rendered as result data. Stored tool calls and
   receipts retain their original IDs and remain available to execution readers.
 
 Both phases [select evidence](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEvidence.ts)
-by the same `nativeRunIds` used for native dispatches, within the current thread
+by the same `directReadRunIds` used for native dispatches, within the current thread
 and capability catalog. This selection needs neither a delivery nor an item-by-item
 match against the live checklist. The set always includes the current run.
 Supervisor reads selected Worker notes, tool calls, paired results and final
@@ -160,7 +165,7 @@ can select any pending ID. The original tool arguments stay intact.
 
 For facts missing from this view, Supervisor can use
 [`query_agent_messages`](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/queryAgentMessages.ts)
-to search runs outside this phase's `nativeRunIds`. Even an exact `message_id`
+to search runs outside this phase's `directReadRunIds`. Even an exact `message_id`
 cannot retrieve an execution inside that set. The tool is available only
 when at least one historical delivery or note qualifies as a candidate.
 The [reader](../../../packages/pet-agent/src/agent/messages/evidence/query.ts)
@@ -313,7 +318,7 @@ deduplicates labels and resolves original IDs and file URIs. It saves valid refe
 in summary metadata without fixed limits on count, total size or purpose length.
 Each summary replaces the prior selection. The shared model, Toolkit and SDK views omit reference metadata,
 including after checkpoint reload. Supervisor receives references to runs
-outside the current `nativeRunIds` in a
+outside the current `directReadRunIds` in a
 [separate read-only block](../../../packages/pet-agent/src/agent/orchestrator/prompts/runSupervisorAgent.ts).
 The runtime checks message IDs and file URIs against the main receipts.
 A related item can differ from the source item.

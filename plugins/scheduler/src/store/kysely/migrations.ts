@@ -32,5 +32,15 @@ export function schedulerMigrations(dialect: StudioStorageDialect): StudioMigrat
           .execute();
       },
     },
+    '0002_schedule_management': {
+      async up(db: Kysely<unknown>) {
+        await db.schema.alterTable('schedules').addColumn('creation_key', 'text').execute();
+        await db.schema.alterTable('schedules').addColumn('creation_hash', 'text').execute();
+        await db.schema.createIndex('schedules_creation_key').unique().on('schedules').column('creation_key').execute();
+        await db.schema.alterTable('schedules').addColumn('outcome_unknown', 'integer', column => column.notNull().defaultTo(0)).execute();
+        await sql`update schedules set outcome_unknown = 1
+          where status = 'failed' and note = 'dispatch outcome unknown after restart'`.execute(db);
+      },
+    },
   };
 }

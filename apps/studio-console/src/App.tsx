@@ -9,13 +9,15 @@ import React, {
 import { appendDispatchRecord, dispatchLabel, dispatchRecordFromEvent, markObservationLost, type DispatchRecord } from './dispatchActivity';
 import { observeStudioEvents } from './studioEvents';
 import { ChannelPanel } from './ChannelPanel';
-import { readChannelPages, type ChannelRow } from './channelData';
+import { Automations } from './automations/Automations';
+import { messageFact, type MessageFact } from './automations/evidence';
+import type { Scope } from './automations/model';
 import { Bell, BookOpen, CalendarClock, MessagesSquare, Plug, Zap, type LucideIcon } from 'lucide-react';
 import logoMark from '../../../assets/brand/pinpawo-primary-white.svg';
 
 const KnowledgeDocument = React.lazy(() => import('./KnowledgeDocument').then(m => ({default:m.KnowledgeDocument})));
 
-type Page = 'channel' | 'scheduler' | 'notice' | 'trigger' | 'knowledge';
+type Page = 'channel' | 'automations' | 'scheduler' | 'notice' | 'trigger' | 'knowledge';
 const pageItems: { page: Page; label: string; Icon: LucideIcon }[] = [
   { page: 'channel', label: 'Channel', Icon: MessagesSquare },
   { page: 'scheduler', label: 'Scheduler', Icon: CalendarClock },
@@ -25,10 +27,6 @@ const pageItems: { page: Page; label: string; Icon: LucideIcon }[] = [
 ];
 type ConnectionState = 'idle' | 'connecting' | 'reconnecting' | 'connected' | 'error';
 type Pet = { petId: string; channelId: string; name: string; role?: string | null; serviceSummary?: string | null };
-type Schedule = {
-  scheduleId: string; petId: string; channelId: string; request: string; runAt: string;
-  status: 'scheduled' | 'dispatching' | 'dispatched' | 'failed' | 'cancelled'; note?: string;
-};
 type Notice = {
   noticeId: string;
   ruleId: string;
@@ -39,27 +37,6 @@ type Notice = {
   payload?: unknown;
   occurredAt: string;
 };
-type TriggerDefinition = {
-  triggerId: string;
-  target: { kind: 'pet'; petId: string } | { kind: 'event_payload'; path: string; allowedPetIds?: string[] };
-  request: string | { template: string; context?: string[] };
-  source: {
-    kind: string;
-    eventSource?: string;
-    type?: string;
-    typePrefix?: string;
-    event?: string;
-    action?: string;
-  };
-};
-type Delivery = {
-  deliveryId: string; triggerId: string; idempotencyKey: string;
-  status: 'dispatching' | 'accepted' | 'failed'; note?: string; occurredAt: string;
-};
-type HistoryEvent = {
-  sequence: number; eventType: string; occurredAt: string; note?: string;
-  scheduleId?: string; deliveryId?: string; triggerId?: string; status?: string;
-};
 type ProjectDocumentSummary = {
   path: string; title: string; size: number; modifiedAt: string;
 };
@@ -67,20 +44,6 @@ type ProjectDocument = ProjectDocumentSummary & { content: string };
 
 type Resource<T> = { value: T | null; unavailable: boolean; error?: string };
 const empty = <T,>(): Resource<T> => ({ value: null, unavailable: false });
-
-function triggerSourceLabel(source: TriggerDefinition['source']): string {
-  if (source.kind === 'studio_event') {
-    return `${source.eventSource}:${source.type ?? source.typePrefix ?? '*'}`;
-  }
-  if (source.kind === 'github') {
-    return `github:${source.event ?? '*'}${source.action ? `/${source.action}` : ''}`;
-  }
-  return source.kind;
-}
-
-function triggerRequestLabel(request: TriggerDefinition['request']): string {
-  return typeof request === 'string' ? request : request.template;
-}
 
 function noticeDetail(notice: Notice): string {
   if (!notice.payload || typeof notice.payload !== 'object' || Array.isArray(notice.payload)) {
@@ -135,17 +98,16 @@ export function App() {
   const [petsReady, setPetsReady] = useState(false);
   const [channelVersion, setChannelVersion] = useState(0);
   const [channelFailures, setChannelFailures] = useState<{ channelId: string; petId?: string; error: string }[]>([]);
-  const [schedules, setSchedules] = useState<Resource<Schedule[]>>(empty);
+  const [automationScope, setAutomationScope] = useState<Scope>({ channelId: '' });
+  const [automationVersion, setAutomationVersion] = useState(0);
+  const [messageFacts, setMessageFacts] = useState<MessageFact[]>([]);
   const [notices, setNotices] = useState<Resource<Notice[]>>(empty);
-  const [triggers, setTriggers] = useState<Resource<{ triggers: TriggerDefinition[]; deliveries: Delivery[] }>>(empty);
   const [knowledge, setKnowledge] = useState<Resource<ProjectDocumentSummary[]>>(empty);
   const [selectedDocument, setSelectedDocument] = useState<ProjectDocument | null>(null);
   const [knowledgeAnchor, setKnowledgeAnchor] = useState('');
   const knowledgeRequest = useRef(0);
   const knowledgeListRequest = useRef(0);
   const [dispatches, setDispatches] = useState<DispatchRecord[]>([]);
-  const [schedulerHistory, setSchedulerHistory] = useState<HistoryEvent[]>([]);
-  const [triggerHistory, setTriggerHistory] = useState<HistoryEvent[]>([]);
   const [dispatchPet, setDispatchPet] = useState('');
   const [dispatchGoal, setDispatchGoal] = useState('');
   const [dispatchDrawerOpen, setDispatchDrawerOpen] = useState(false);
@@ -154,15 +116,6 @@ export function App() {
   const refreshRef = useRef<() => Promise<void>>(async () => undefined);
   const observationEpoch = useRef(0);
   const [retryingInvocationId, setRetryingInvocationId] = useState('');
-  const [retryingDeliveryId, setRetryingDeliveryId] = useState('');
-  const [schedulePet, setSchedulePet] = useState('');
-  const [scheduleChannels, setScheduleChannels] = useState<ChannelRow[]>([]);
-  const [scheduleChannel, setScheduleChannel] = useState('');
-  // The Pets of the chosen Channel: a schedule can only target one of them. Null while unknown.
-  const [scheduleChannelPets, setScheduleChannelPets] = useState<string[] | null>(null);
-  const [scheduleRequest, setScheduleRequest] = useState('');
-  const [scheduleRunAt, setScheduleRunAt] = useState('');
-
   const normalizedUrl = useMemo(() => baseUrl.trim().replace(/\/$/, ''), [baseUrl]);
   const activeHost = useRef(normalizedUrl);
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}` }), [token]);
@@ -188,27 +141,16 @@ export function App() {
         return;
       }
       const listRequest = ++knowledgeListRequest.current;
-      const [scheduler, notice, trigger, projectFiles, schedulerEvents, triggerEvents] = await Promise.all([
-        read<{ schedules: Schedule[] }>('/scheduler').catch((error) => ({ value: null, unavailable: false, error: String(error) })),
+      const [notice, projectFiles] = await Promise.all([
         read<{ notices: Notice[] }>('/notices').catch((error) => ({ value: null, unavailable: false, error: String(error) })),
-        read<{ triggers: TriggerDefinition[]; deliveries: Delivery[] }>('/triggers').catch((error) => ({ value: null, unavailable: false, error: String(error) })),
         read<{ documents: ProjectDocumentSummary[] }>('/knowledge').catch((error) => ({ value: null, unavailable: false, error: String(error) })),
-        read<{ events: HistoryEvent[] }>('/scheduler/events').catch(() => ({ value: null, unavailable: true })),
-        read<{ events: HistoryEvent[] }>('/triggers/events').catch(() => ({ value: null, unavailable: true })),
       ]);
-      // A schedule runs its Pet in a Channel; without the Channel Plugin there is none to pick.
-      const channels = await readChannelPages<ChannelRow>(async (path) => (await read(path)).value, '/channels', 'channels')
-        .catch(() => []);
       if (abort.signal.aborted) return;
       const nextPets = petResponse.value?.pets ?? [];
       setPets(nextPets);
       setPetsReady(true);
       setDispatchPet((current) => nextPets.some(({ petId }) => petId === current) ? current : nextPets[0]?.petId || '');
-      setScheduleChannels(channels);
-      setScheduleChannel((current) => channels.some(({ channelId }) => channelId === current) ? current : channels[0]?.channelId || '');
-      setSchedules({ ...scheduler, value: scheduler.value?.schedules ?? null });
       setNotices({ ...notice, value: notice.value?.notices ?? null });
-      setTriggers(trigger);
       if (listRequest === knowledgeListRequest.current) {
         setKnowledge({ ...projectFiles, value: projectFiles.value?.documents ?? null });
         setSelectedDocument((current) => (
@@ -217,8 +159,6 @@ export function App() {
             : null
         ));
       }
-      setSchedulerHistory(schedulerEvents.value?.events ?? []);
-      setTriggerHistory(triggerEvents.value?.events ?? []);
     };
     // Refreshing domain snapshots must never replace the live observation stream.
     let refreshPending: Promise<void> | undefined;
@@ -258,7 +198,14 @@ export function App() {
       onEvent: (event) => {
         const record = dispatchRecordFromEvent(event);
         if (record) setDispatches((current) => appendDispatchRecord(current, record));
-        if (['scheduler', 'notice', 'trigger'].includes(event.source)
+        const fact = messageFact(event);
+        if (fact) setMessageFacts(current => [...current.slice(-399), fact]);
+        if (['scheduler', 'trigger'].includes(event.source)
+          || (event.source === 'studio' && event.type.startsWith('pet.'))
+          || (event.source === 'channel' && /^channel\.(created|updated|dissolved|member\.)/.test(event.type))) {
+          setAutomationVersion(value => value + 1);
+        }
+        if (event.source === 'notice'
           || (event.source === 'studio' && event.type.startsWith('pet.'))
           || (event.source === 'channel' && (event.type === 'channel.created' || event.type === 'channel.updated'))) refreshInBackground();
         if (event.source === 'studio' && event.type.startsWith('pet.')) setChannelVersion(value => value + 1);
@@ -338,26 +285,24 @@ export function App() {
     knowledgeRequest.current++;
     knowledgeListRequest.current++;
     activeHost.current = nextUrl;
+    setIdentity(null);
+    setMessageFacts([]);
     if (nextUrl !== normalizedUrl || nextToken !== token) {
+      setAutomationScope({ channelId: '' });
+      if (page === 'automations') setPage('channel');
       setKnowledge(empty());
       setSelectedDocument(null);
       setKnowledgeAnchor('');
-    }
-    if (nextUrl !== normalizedUrl) {
       setPets([]);
       setChannelFailures([]);
-      setSchedules(empty());
       setNotices(empty());
-      setTriggers(empty());
-      setSchedulerHistory([]);
-      setTriggerHistory([]);
       setDispatchGoal('');
     }
     sessionStorage.setItem('studio.url', nextUrl);
     sessionStorage.setItem('studio.token', nextToken);
     setBaseUrl(nextUrl);
     setToken(nextToken);
-    setDispatches((current) => nextUrl === normalizedUrl ? markObservationLost(current) : []);
+    setDispatches((current) => nextUrl === normalizedUrl && nextToken === token ? markObservationLost(current) : []);
     setConnectionState('connecting');
     setConnectionError('');
     setConnectionKey((current) => current + 1);
@@ -457,58 +402,6 @@ export function App() {
     }
   };
 
-  useEffect(() => {
-    if (page !== 'scheduler' || !token) return undefined;
-    if (!scheduleChannel) { setScheduleChannelPets([]); return undefined; }
-    const abort = new AbortController();
-    setScheduleChannelPets(null);
-    void fetch(`${normalizedUrl}/channels/members?channelId=${encodeURIComponent(scheduleChannel)}`, { headers, signal: abort.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`Channel members failed (${response.status.toString()}).`);
-        const { members } = await response.json() as { members: { kind: string; id: string }[] };
-        if (!abort.signal.aborted) setScheduleChannelPets(members.filter(({ kind }) => kind === 'pet').map(({ id }) => id));
-      })
-      .catch((error) => {
-        if (abort.signal.aborted) return;
-        setScheduleChannelPets([]);
-        setNotice(error instanceof Error ? error.message : String(error));
-      });
-    return () => abort.abort();
-    // channelVersion moves on every Channel event, membership changes included.
-  }, [page, token, normalizedUrl, headers, scheduleChannel, channelVersion]);
-  const schedulePets = useMemo(
-    () => pets.filter(({ petId }) => scheduleChannelPets?.includes(petId)),
-    [pets, scheduleChannelPets],
-  );
-  useEffect(() => {
-    setSchedulePet((current) => schedulePets.some(({ petId }) => petId === current) ? current : schedulePets[0]?.petId ?? '');
-  }, [schedulePets]);
-  const scheduleBlocked = !scheduleChannel
-    ? 'Create a Channel first: a schedule runs its Pet in a Channel.'
-    : scheduleChannelPets !== null && schedulePets.length === 0 ? 'This Channel has no Pet member to schedule.' : '';
-
-  const submitSchedule = (event: FormEvent) => {
-    event.preventDefault();
-    try {
-      const runAt = new Date(scheduleRunAt);
-      if (scheduleBlocked) throw new Error(scheduleBlocked);
-      if (!schedulePets.some(({ petId }) => petId === schedulePet) || !scheduleRequest.trim() || !Number.isFinite(runAt.getTime())) {
-        throw new Error('Schedule requires a Pet of the Channel, a goal, and a valid time.');
-      }
-      void post('/scheduler', {
-        petId: schedulePet,
-        channelId: scheduleChannel,
-        request: scheduleRequest,
-        runAt: runAt.toISOString(),
-      }).then(() => {
-        setScheduleRequest('');
-        setScheduleRunAt('');
-      }).catch((error) => setNotice(String(error)));
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : String(error));
-    }
-  };
-
   const openDispatch = () => {
     setDispatchGoal('');
     setDispatchPet(pets[0]?.petId ?? '');
@@ -579,24 +472,6 @@ export function App() {
     });
   };
 
-  const retryTriggerDelivery = (deliveryId: string) => {
-    setRetryingDeliveryId(deliveryId);
-    void post('/triggers/control', { action: 'retry', deliveryId }).then(() => {
-      setNotice(`Trigger delivery ${deliveryId} was retried.`);
-    }).catch((error) => {
-      setNotice(connectionErrorMessage(error));
-    }).finally(() => setRetryingDeliveryId(''));
-  };
-
-  const redeliverTriggerDelivery = (deliveryId: string) => {
-    setRetryingDeliveryId(deliveryId);
-    void post('/triggers/control', { action: 'redeliver', deliveryId }).then(() => {
-      setNotice(`Trigger delivery ${deliveryId} was redelivered.`);
-    }).catch((error) => {
-      setNotice(connectionErrorMessage(error));
-    }).finally(() => setRetryingDeliveryId(''));
-  };
-
   const unavailable = (resource: Resource<unknown>, name: string) => (
     <div className="empty-state">
       <strong>{name} Plugin unavailable</strong>
@@ -609,7 +484,7 @@ export function App() {
       <aside className="rail">
         <div className="rail-brand" title="PinPawo Studio Console"><img src={logoMark} alt="PinPawo" width={24} height={24} /></div>
         <nav aria-label="Studio pages">
-          {pageItems.filter(item => !clientMode || item.page === 'channel').map(({ page: item, label, Icon }) => (
+          {pageItems.filter(item => identity?.scope === 'studio' || item.page === 'channel').map(({ page: item, label, Icon }) => (
             <button className={'rail-item' + (page === item ? ' active' : '')} aria-current={page === item ? 'page' : undefined}
               aria-label={label} data-tip={label} key={item} onClick={() => setPage(item)} type="button"><Icon size={19} strokeWidth={1.75} aria-hidden /></button>
           ))}
@@ -626,25 +501,22 @@ export function App() {
             active={page === 'channel'} connected={connectionState === 'connected'} refreshVersion={channelVersion} pets={pets} petsReady={petsReady}
             dispatches={dispatches} failures={channelFailures} clientMode={clientMode}
             onPetsChanged={() => { void refreshRef.current().catch(reason => setNotice(connectionErrorMessage(reason))); }}
+            onOpenAutomations={identity?.scope === 'studio' ? (channelId, petId) => {
+              setAutomationScope({ channelId, petId });
+              setPage('automations');
+            } : undefined}
             onOpenKnowledge={identity?.scope === 'studio' ? () => setPage('knowledge') : undefined} />
         </div>
         {connectionError && <div className="connection-alert" role="alert">
           <strong>Connection failed</strong>
           <span>{connectionError}</span>
         </div>}
-        {page === 'scheduler' && (schedules.value ? <>
-          <div className="section-title"><span>One-shot schedules</span><b>{schedules.value.length}</b></div>
-          <form className="composer scheduler" onSubmit={submitSchedule}>
-            <select aria-label="Schedule Channel" onChange={(event) => setScheduleChannel(event.target.value)} value={scheduleChannel}>{scheduleChannels.length === 0 && <option value="">No Channel yet</option>}{scheduleChannels.map((channel) => <option key={channel.channelId} value={channel.channelId}>{channel.title}</option>)}</select>
-            <select aria-label="Schedule Pet" disabled={schedulePets.length === 0} onChange={(event) => setSchedulePet(event.target.value)} value={schedulePet}>{schedulePets.length === 0 && <option value="">No Pet</option>}{schedulePets.map((pet) => <option key={pet.petId} value={pet.petId}>{pet.petId}</option>)}</select>
-            <input onChange={(event) => setScheduleRequest(event.target.value)} placeholder="Scheduled goal…" value={scheduleRequest} />
-            <input onChange={(event) => setScheduleRunAt(event.target.value)} type="datetime-local" value={scheduleRunAt} />
-            <button disabled={Boolean(scheduleBlocked) || !schedulePet}>Schedule</button>
-          </form>
-          {scheduleBlocked && <div className="compact-empty" role="status">{scheduleBlocked}</div>}
-          <div className="rows">{schedules.value.map((schedule) => <div className="row" key={schedule.scheduleId}><em className={schedule.status}>{schedule.status}</em><time>{new Date(schedule.runAt).toLocaleString()}</time><strong>{schedule.request}</strong><span>{schedule.petId} in {scheduleChannels.find(({ channelId }) => channelId === schedule.channelId)?.title ?? schedule.channelId}{schedule.note ? ` · ${schedule.note}` : ''}{schedule.status === 'scheduled' && <button className="inline-action" onClick={() => { void post('/scheduler/control', { action: 'cancel', scheduleId: schedule.scheduleId }).catch((error) => setNotice(String(error))); }} type="button">cancel</button>}</span></div>)}</div>
-          <History title="Scheduler history" events={schedulerHistory} />
-        </> : unavailable(schedules, 'Scheduler'))}
+        {identity?.scope === 'studio' && (page === 'automations' || page === 'scheduler' || page === 'trigger') &&
+          <Automations key={connectionKey + page} url={normalizedUrl} headers={headers} connected={connectionState === 'connected'}
+            version={automationVersion} dispatches={dispatches} messages={messageFacts}
+            initialScope={page === 'automations' ? automationScope : { channelId: '' }}
+            initialTab={page === 'scheduler' ? 'Schedules' : page === 'trigger' ? 'Triggers' : 'Overview'}
+            onBack={() => setPage('channel')} />}
         {page === 'notice' && (notices.value ? <>
           <div className="section-title"><span>Notices</span><b>{notices.value.length}</b></div>
           {notices.value.length > 0
@@ -656,14 +528,6 @@ export function App() {
             </div>)}</div>
             : <div className="compact-empty">No notices have been recorded.</div>}
         </> : unavailable(notices, 'Notice'))}
-        {page === 'trigger' && (triggers.value ? <>
-          <div className="section-title"><span>Triggers</span><b>{triggers.value.triggers.length}</b></div>
-          <div className="rows">{triggers.value.triggers.map((trigger) => <div className="row" key={trigger.triggerId}><code>{trigger.triggerId}</code><strong>{triggerRequestLabel(trigger.request)}</strong><span>{triggerSourceLabel(trigger.source)} → {trigger.target.kind === 'pet' ? trigger.target.petId : trigger.target.path}</span></div>)}</div>
-          <div className="hint">POST /triggers/invoke · Authorization: Trigger &lt;secret&gt; · body: triggerId, idempotencyKey, payload</div>
-          <div className="section-title"><span>Deliveries</span><b>{triggers.value.deliveries.length}</b></div>
-          <div className="rows">{triggers.value.deliveries.map((delivery) => <div className="row" key={delivery.deliveryId}><em className={delivery.status}>{delivery.status}</em><code>{delivery.triggerId}</code><strong>{delivery.idempotencyKey}</strong><span>{delivery.note ?? new Date(delivery.occurredAt).toLocaleString()}{delivery.status === 'failed' && <button className="inline-action" disabled={retryingDeliveryId === delivery.deliveryId} onClick={() => retryTriggerDelivery(delivery.deliveryId)} type="button">{retryingDeliveryId === delivery.deliveryId ? 'retrying…' : 'retry'}</button>}{delivery.status === 'accepted' && <button aria-label={`Redeliver ${delivery.deliveryId}`} className="inline-action" disabled={retryingDeliveryId === delivery.deliveryId} onClick={() => redeliverTriggerDelivery(delivery.deliveryId)} title="Send this accepted request again. Use only when its execution did not start or was interrupted." type="button">{retryingDeliveryId === delivery.deliveryId ? 'redelivering…' : 'redeliver'}</button>}</span></div>)}</div>
-          <History title="Trigger history" events={triggerHistory} />
-        </> : unavailable(triggers, 'Trigger'))}
         {page === 'knowledge' && (knowledge.value ? <>
           <div className="section-title"><span>Project Wiki</span><span><button className="title-action" onClick={() => { void reloadKnowledge(); }} type="button">Refresh</button><b>{knowledge.value.length}</b></span></div>
           <div className="knowledge-layout">
@@ -761,18 +625,4 @@ export function App() {
       </footer>
     </main>
   );
-}
-
-function History({ title, events }: { title: string; events: HistoryEvent[] }) {
-  return <>
-    <div className="section-title"><span>{title}</span><b>{events.length}</b></div>
-    <div className="rows event-rows">{events.slice().reverse().map((event) => (
-      <div className="row" key={`${title}-${event.sequence.toString()}`}>
-        <time>{new Date(event.occurredAt).toLocaleTimeString()}</time>
-        <code>#{event.sequence.toString()}</code>
-        <strong>{event.eventType}</strong>
-        <span>{event.scheduleId ?? event.deliveryId ?? event.triggerId ?? event.status ?? event.note ?? '—'}</span>
-      </div>
-    ))}</div>
-  </>;
 }

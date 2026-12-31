@@ -1,17 +1,32 @@
 import type { Kysely, Selectable } from 'kysely';
 import type {
-  TriggerDelivery, TriggerDeliveryEvent, TriggerDeliveryStatus, TriggerDeliveryTransition, TriggerStore,
+  ManagedTriggerRule, TriggerDelivery, TriggerDeliveryEvent, TriggerDeliveryStatus, TriggerDeliveryTransition,
+  TriggerRuleStore, TriggerStore,
 } from '../triggerStore';
 import type { TriggerDatabase } from './schema';
+
+function ruleRow(record: Selectable<TriggerDatabase['trigger_rules']>): ManagedTriggerRule {
+  return {
+    triggerId: record.trigger_id,
+    channelId: record.channel_id,
+    petId: record.pet_id,
+    source: record.source,
+    request: record.request,
+    enabled: record.enabled === 1,
+    revision: record.revision,
+  };
+}
 
 function deliveryRow(record: Selectable<TriggerDatabase['trigger_deliveries']>): TriggerDelivery {
   return {
     deliveryId: record.delivery_id,
     triggerId: record.trigger_id,
     idempotencyKey: record.idempotency_key,
+    ...(record.channel_id === null ? {} : { channelId: record.channel_id }),
     ...(record.target_pet_id === null ? {} : { targetPetId: record.target_pet_id }),
     ...(record.request === null ? {} : { request: record.request }),
     status: record.status,
+    ...(record.outcome_unknown === 1 ? { outcomeUnknown: true } : {}),
     ...(record.note === null ? {} : { note: record.note }),
     ...(record.invocation_id === null ? {} : {
       receipt: { invocationId: record.invocation_id, ...(record.session_id === null ? {} : { sessionId: record.session_id }) },
@@ -37,6 +52,38 @@ function eventRow(record: Selectable<TriggerDatabase['trigger_delivery_events']>
 export class KyselyTriggerStore implements TriggerStore {
   constructor(private readonly db: Kysely<TriggerDatabase>) {}
 
+  readonly rules: TriggerRuleStore = {
+    get: async triggerId => {
+      const record = await this.db.selectFrom('trigger_rules').selectAll()
+        .where('trigger_id', '=', triggerId).executeTakeFirst();
+      return record && ruleRow(record);
+    },
+    list: async scope => {
+      let query = this.db.selectFrom('trigger_rules').selectAll();
+      if (scope) {
+        query = query.where('enabled', '=', 1).where('channel_id', '=', scope.channelId)
+          .where('source', '=', scope.source);
+      }
+      return (await query.orderBy('trigger_id').execute()).map(ruleRow);
+    },
+    save: async (rule, expectedRevision) => {
+      const values = {
+        channel_id: rule.channelId,
+        pet_id: rule.petId,
+        source: rule.source,
+        request: rule.request,
+        enabled: rule.enabled ? 1 : 0,
+      };
+      const record = expectedRevision === undefined
+        ? await this.db.insertInto('trigger_rules').values({ trigger_id: rule.triggerId, ...values, revision: 1 })
+          .onConflict(conflict => conflict.column('trigger_id').doNothing()).returningAll().executeTakeFirst()
+        : await this.db.updateTable('trigger_rules').set({ ...values, revision: expectedRevision + 1 })
+          .where('trigger_id', '=', rule.triggerId).where('revision', '=', expectedRevision)
+          .returningAll().executeTakeFirst();
+      return record && ruleRow(record);
+    },
+  };
+
   transaction<T>(work: (store: TriggerStore) => Promise<T>): Promise<T> {
     if (this.db.isTransaction) return work(this);
     return this.db.transaction().execute(trx => work(new KyselyTriggerStore(trx)));
@@ -47,10 +94,12 @@ export class KyselyTriggerStore implements TriggerStore {
       delivery_id: delivery.deliveryId,
       trigger_id: delivery.triggerId,
       idempotency_key: delivery.idempotencyKey,
+      channel_id: delivery.channelId ?? null,
       target_pet_id: delivery.targetPetId ?? null,
       request: delivery.request ?? null,
       status: delivery.status,
       note: delivery.note ?? null,
+      outcome_unknown: delivery.outcomeUnknown ? 1 : 0,
       invocation_id: delivery.receipt?.invocationId ?? null,
       session_id: delivery.receipt?.sessionId ?? null,
       occurred_at: delivery.occurredAt,
@@ -81,12 +130,16 @@ export class KyselyTriggerStore implements TriggerStore {
   }
 
   async transition(deliveryId: string, change: TriggerDeliveryTransition): Promise<boolean> {
-    const result = await this.db.updateTable('trigger_deliveries').set({
+    let query = this.db.updateTable('trigger_deliveries').set({
       status: change.status,
       note: change.note ?? null,
+      outcome_unknown: change.outcomeUnknown ? 1 : 0,
       updated_at: change.updatedAt,
       ...(change.receipt ? { invocation_id: change.receipt.invocationId, session_id: change.receipt.sessionId ?? null } : {}),
-    }).where('delivery_id', '=', deliveryId).where('status', '=', change.from).executeTakeFirst();
+    }).where('delivery_id', '=', deliveryId).where('status', '=', change.from);
+    // A concurrent attempt may have returned to failed with an uncertain outcome.
+    if (change.from === 'failed') query = query.where('outcome_unknown', '=', 0);
+    const result = await query.executeTakeFirst();
     return Number(result.numUpdatedRows) === 1;
   }
 

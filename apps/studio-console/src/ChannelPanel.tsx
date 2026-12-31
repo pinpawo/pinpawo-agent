@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState, lazy, Suspense, type FormEvent } from 'react';
+import { Zap } from 'lucide-react';
 import type { DispatchRecord } from './dispatchActivity';
 import { ChannelTimeline } from './ChannelConversation';
 import { useChannelBreakpoint, useChannelDialogFocus } from './channelFocus';
@@ -17,6 +18,7 @@ type Props = {
   /** A client key or JWT: no dispatch queues or Pet sessions, which are the local token's. */
   clientMode?: boolean;
   /** Open the local project's existing Wiki; not available to Channel-only clients. */
+  onOpenAutomations?: (channelId: string, petId?: string) => void;
   onOpenKnowledge?: () => void;
   onPetsChanged?: () => void;
   active?: boolean;
@@ -41,7 +43,7 @@ export function ChannelDispatchFailures({ channelId, dispatches, pets, petsReady
 const ChannelMessageInput = lazy(() => import('./ChannelMessageInput').then(m => ({default:m.ChannelMessageInput})));
 const PetSessionView = lazy(() => import('./PetSessionView').then(m => ({default:m.PetSessionView})));
 
-export function ChannelPanel({ url, token, connected, refreshVersion, active = true, pets, petsReady = true, dispatches = [], failures = [], clientMode = false, onOpenKnowledge, onPetsChanged }: Props) {
+export function ChannelPanel({ url, token, connected, refreshVersion, active = true, pets, petsReady = true, dispatches = [], failures = [], clientMode = false, onOpenAutomations, onOpenKnowledge, onPetsChanged }: Props) {
   const [channels, setChannels] = useState<ChannelRow[]>([]);
   const [selected, setSelected] = useState('');
   const [context, setContext] = useState<OpenChannel | null>(null);
@@ -369,6 +371,9 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
           onClick={() => { setActivityOpen(false); setNavigationOpen(true); }}>☰</button>}
         <div className="channel-heading"><h2>{selectedChannel?.title ?? 'Channel workspace'}</h2>
           <p title={selectedChannel?.description}>{selectedChannel?.description ?? 'A shared conversation between people and Pets.'}</p></div>
+        {onOpenAutomations && !clientMode && <button className="channel-panel-toggle channel-automations" type="button"
+          aria-label="Automations" title="Automations" disabled={!selected || !connected || selectedChannel?.channelId !== selected}
+          onClick={() => onOpenAutomations(selected)}><Zap size={15} aria-hidden /><span>Automations</span></button>}
         {onOpenKnowledge && !clientMode && <button className="channel-panel-toggle channel-wiki-link" type="button"
           aria-label="View project Wiki" onClick={onOpenKnowledge}>Wiki</button>}
         <button className="channel-panel-toggle activity-toggle" type="button" aria-label={activityOpen ? 'Hide Channel details' : 'Show Channel details'}
@@ -475,6 +480,11 @@ export function ChannelPanel({ url, token, connected, refreshVersion, active = t
                 <code title={member.participantId}>{member.participantId}</code>
               </div>
               <div className="channel-member-actions">
+                {onOpenAutomations && member.kind === 'pet' && !clientMode && <button type="button" disabled={!connected || pending}
+                  aria-label={'Automations for ' + name} onClick={() => {
+                    if (activityDrawer) setActivityOpen(false);
+                    onOpenAutomations(selected, member.id);
+                  }}>Automate</button>}
                 {session && !clientMode && <button type="button" disabled={!connected} aria-label="View session" onClick={() => viewSession(session)}>Session</button>}
                 {member.kind === 'pet' && !session && <span>No session yet</span>}
                 {member.kind === 'pet' && !clientMode && <button type="button" disabled={!connected || pending} aria-label={'Close Pet ' + name}

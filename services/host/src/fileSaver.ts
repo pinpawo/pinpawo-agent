@@ -63,6 +63,22 @@ type ChannelValueRef =
   | { kind: 'object'; hash: string }
   | { kind: 'array'; itemHashes: string[] };
 
+// LangGraph merges getTuple().config.configurable into updateState's put.
+// Both implicit and addressed updates then carry checkpoint_id. A copy or
+// bulk update also passes each put result to its next step. Distinguish those
+// steps from selecting a snapshot without persisting flags in graph state.
+const CHECKPOINT_ORIGIN = Symbol('FileSaver.checkpointOrigin');
+
+function checkpointOrigin(config: RunnableConfig) {
+  const fields = config.configurable as { [CHECKPOINT_ORIGIN]?: 'selected' | 'step' } | undefined;
+  return fields?.[CHECKPOINT_ORIGIN];
+}
+
+type NamespaceRef = {
+  latest: string;
+  forkHeads: string[];
+};
+
 const ROOT_NAMESPACE_SEGMENT = '__root__';
 const HASHED_PATH_SEGMENT_PREFIX = '__sha256__';
 // Refs are written through an atomic temporary sibling whose pid/UUID suffix
@@ -253,12 +269,10 @@ function isProcessAlive(pid: number): boolean {
  * content hash. Refs are updated only after the referenced manifest and objects
  * are safely written, so a failed write leaves the previous ref readable.
  *
- * Only the latest checkpoint of each namespace is retained. Nothing in the
- * Host reads checkpoint history (no time travel or state history), and every
- * graph step re-serializes state that can be megabytes, so older manifests and
- * their pending writes are removed once a newer ref is published; the objects
- * they alone referenced are reclaimed by the thread's next GC (after each run
- * via `collectThreadGarbage`, and at Host startup).
+ * A namespace ref names the live checkpoint on its first line and previous
+ * branch heads on subsequent lines. Ordinary steps replace only the live head.
+ * Publishing the ref commits both decisions atomically. Pruning applies the
+ * same retention to pending writes, and thread GC collects unreferenced blobs.
  */
 export class FileSaver extends BaseCheckpointSaver {
   private _loadedThreadCount = 0;
@@ -707,13 +721,17 @@ export class FileSaver extends BaseCheckpointSaver {
     }
   }
 
-  private readLatestCheckpointId(threadId: string, namespace: string) {
+  private readNamespaceRef(path: string): NamespaceRef | undefined {
+    let contents: string;
     try {
-      const checkpointId = readFileSync(this.refPath(threadId, namespace), 'utf-8').trim();
-      return checkpointId || undefined;
-    } catch {
-      return undefined;
+      contents = readFileSync(path, 'utf-8');
+    } catch (error) {
+      if (isMissingPathError(error)) return undefined;
+      throw error;
     }
+    const [latest, ...forkHeads] = contents.split('\n');
+    if (!latest || forkHeads.some(id => !id)) throw new Error(`Invalid checkpoint ref: ${path}`);
+    return { latest, forkHeads };
   }
 
   private checkpointTupleBytes(manifest: CheckpointManifest): SerializedCheckpointTuple {
@@ -826,22 +844,31 @@ export class FileSaver extends BaseCheckpointSaver {
     namespace: string,
     checkpointId: string,
     tuple: SerializedCheckpointTuple,
+    fork: boolean,
   ) {
     // Advancing this ref can prune only this namespace. Validate its existing
     // manifests and objects before publishing, without rereading unrelated
     // completed subgraphs on every checkpoint. Startup and GC still validate
     // the entire thread before they mutate it.
-    this.collectReachableObjectHashes(this.threadDir(threadId), encodePathSegment(namespace));
-    mkdirSync(this.casRootDir, { recursive: true });
+    const threadDir = this.threadDir(threadId);
+    const namespaceSegment = encodePathSegment(namespace);
+    const refPath = this.refPath(threadId, namespace);
+    this.collectReachableObjectHashes(threadDir, namespaceSegment);
+    const previous = this.readNamespaceRef(refPath);
+    const forkHeads = previous?.forkHeads ?? [];
+    // A second fork from A advances B -> C. Protect B even when the graph
+    // names A (or A's parent) as the parent of the new checkpoint.
+    const fromHistory = tuple[2] !== undefined && forkHeads.includes(tuple[2]);
+    if (previous && (fork || fromHistory) && previous.latest !== checkpointId) forkHeads.push(previous.latest);
     const manifest = this.buildCheckpointManifest(threadId, namespace, checkpointId, tuple);
     atomicWriteFile(this.manifestPath(threadId, namespace, checkpointId), JSON.stringify(manifest));
-    atomicWriteFile(this.refPath(threadId, namespace), checkpointId);
-    this.pruneNamespace(this.threadDir(threadId), encodePathSegment(namespace), checkpointId);
+    atomicWriteFile(refPath, [checkpointId, ...forkHeads].join('\n'));
+    this.pruneNamespace(threadDir, namespaceSegment, { latest: checkpointId, forkHeads });
   }
 
   /**
    * Remove the manifests and writes manifests in a namespace that the published
-   * `latestCheckpointId` supersedes. Called only after that ref is published.
+   * live head supersedes, except for retained forks. Run only after publication.
    *
    * Only older checkpoints are removed. Under LangGraph's async durability only
    * `put` calls are queued behind each other; `putWrites` for a newer
@@ -849,8 +876,8 @@ export class FileSaver extends BaseCheckpointSaver {
    * publishes, and those writes must survive until their own checkpoint does.
    * Like `list()`'s `before`, this relies on checkpoint ids sorting by time.
    */
-  private pruneNamespace(threadDir: string, namespaceSegment: string, latestCheckpointId: string) {
-    const keep = `${encodePathSegment(latestCheckpointId)}.json`;
+  private pruneNamespace(threadDir: string, namespaceSegment: string, ref: NamespaceRef) {
+    const keep = new Set(ref.forkHeads);
     const obsolete: string[] = [];
     for (const kind of ['manifests', 'writes']) {
       const namespaceDir = join(threadDir, kind, namespaceSegment);
@@ -858,33 +885,19 @@ export class FileSaver extends BaseCheckpointSaver {
         if (!fileName.endsWith('.json')) continue;
         const path = join(namespaceDir, fileName);
         const manifest = kind === 'manifests' ? this.readManifest(path) : this.readWritesManifestForGc(path);
-        if (fileName !== keep && manifest.checkpointId < latestCheckpointId) obsolete.push(path);
+        if (manifest.checkpointId < ref.latest && !keep.has(manifest.checkpointId)) obsolete.push(path);
       }
     }
     for (const path of obsolete) rmSync(path, { force: true });
   }
 
-  /**
-   * Startup pass that applies the latest-only retention to stores written
-   * before it existed (or left a stale writes manifest behind a late putWrites
-   * for an already superseded checkpoint).
-   * A namespace whose ref is missing or unreadable is left untouched.
-   */
+  // Repeat publication-time pruning for stale files left by a crash or a
+  // late putWrites. A namespace without a published ref is left untouched.
   private pruneThreadHistory(threadDir: string) {
     for (const namespaceSegment of readDirForGc(join(threadDir, 'refs'))) {
-      // Leftover atomic-write temp files are dot-prefixed; they are not refs.
       if (namespaceSegment.startsWith('.')) continue;
-      let latestCheckpointId: string;
-      try {
-        latestCheckpointId = readFileSync(join(threadDir, 'refs', namespaceSegment), 'utf-8').trim();
-      } catch {
-        continue;
-      }
-      if (!latestCheckpointId) continue;
-      if (!existsSync(join(threadDir, 'manifests', namespaceSegment, `${encodePathSegment(latestCheckpointId)}.json`))) {
-        continue;
-      }
-      this.pruneNamespace(threadDir, namespaceSegment, latestCheckpointId);
+      const ref = this.readNamespaceRef(join(threadDir, 'refs', namespaceSegment));
+      if (ref) this.pruneNamespace(threadDir, namespaceSegment, ref);
     }
   }
 
@@ -946,17 +959,20 @@ export class FileSaver extends BaseCheckpointSaver {
     const threadId = config.configurable?.thread_id;
     if (threadId === undefined) return undefined;
     const checkpointNamespace = config.configurable?.checkpoint_ns ?? '';
-    const checkpointId = getCheckpointId(config) || this.readLatestCheckpointId(threadId, checkpointNamespace);
+    const requested = getCheckpointId(config);
+    const checkpointId = requested || this.readNamespaceRef(this.refPath(threadId, checkpointNamespace))?.latest;
     if (!checkpointId) return undefined;
     const manifestPath = this.manifestPath(threadId, checkpointNamespace, checkpointId);
     if (!existsSync(manifestPath)) return undefined;
     const manifest = this.readManifest(manifestPath);
 
+    const selected = requested && checkpointOrigin(config) !== 'step';
     return this.tupleFromManifest(manifest, {
       configurable: {
         thread_id: threadId,
         checkpoint_ns: checkpointNamespace,
         checkpoint_id: checkpointId,
+        ...(selected ? { [CHECKPOINT_ORIGIN]: 'selected' } : {}),
       },
     });
   }
@@ -1035,6 +1051,8 @@ export class FileSaver extends BaseCheckpointSaver {
         throw new Error(`FileSaver's latest-only retention cannot persist DeltaChannel "${channel}" without a snapshot. Use a full-history saver or ensure this channel is snapshotted in every checkpoint.`);
       }
     }
+    if (!checkpoint.id || /[\r\n]/.test(checkpoint.id)) throw new Error('Invalid checkpoint ID');
+    const fork = metadata.source === 'fork' || (metadata.source === 'update' && checkpointOrigin(config) === 'selected');
     const preparedCheckpoint = copyCheckpoint(checkpoint);
     const [[, serializedCheckpoint], [, serializedMetadata]] = await Promise.all([
       this.serde.dumpsTyped(preparedCheckpoint),
@@ -1045,7 +1063,7 @@ export class FileSaver extends BaseCheckpointSaver {
         serializedCheckpoint,
         serializedMetadata,
         config.configurable?.checkpoint_id,
-      ]);
+      ], fork);
       this.noteThread(threadId);
     });
     return {
@@ -1053,6 +1071,7 @@ export class FileSaver extends BaseCheckpointSaver {
         thread_id: threadId,
         checkpoint_ns: checkpointNamespace,
         checkpoint_id: checkpoint.id,
+        ...(metadata.source === 'update' || metadata.source === 'fork' ? { [CHECKPOINT_ORIGIN]: 'step' } : {}),
       },
     };
   }
@@ -1144,9 +1163,17 @@ export class FileSaver extends BaseCheckpointSaver {
   private collectReachableObjectHashes(threadDir: string, onlyNamespaceSegment?: string) {
     const hashes = new Set<string>();
     const manifestsDir = join(threadDir, 'manifests');
-    for (const namespaceSegment of onlyNamespaceSegment === undefined
-      ? readSubdirsForGc(manifestsDir) : [onlyNamespaceSegment]) {
+    // A whole manifests directory can be missing while its ref is still live.
+    const namespaces = onlyNamespaceSegment === undefined
+      ? new Set([
+        ...readSubdirsForGc(manifestsDir),
+        ...readDirForGc(join(threadDir, 'refs')).filter(name => !name.startsWith('.')),
+      ])
+      : [onlyNamespaceSegment];
+    for (const namespaceSegment of namespaces) {
       const namespaceDir = join(manifestsDir, namespaceSegment);
+      const ref = this.readNamespaceRef(join(threadDir, 'refs', namespaceSegment));
+      const missing = new Set(ref ? [ref.latest, ...ref.forkHeads] : []);
       for (const fileName of readDirForGc(namespaceDir)) {
         if (!fileName.endsWith('.json')) continue;
         const manifest = this.readManifest(join(namespaceDir, fileName));
@@ -1155,6 +1182,7 @@ export class FileSaver extends BaseCheckpointSaver {
           || `${encodePathSegment(manifest.checkpointId)}.json` !== fileName) {
           throw new Error(`checkpoint manifest identity does not match its path: ${join(namespaceDir, fileName)}`);
         }
+        missing.delete(manifest.checkpointId);
         hashes.add(manifest.checkpointShellHash);
         hashes.add(manifest.metadataHash);
         for (const ref of Object.values(manifest.channelValueRefs)) {
@@ -1168,6 +1196,7 @@ export class FileSaver extends BaseCheckpointSaver {
           }
         }
       }
+      if (missing.size) throw new Error(`Missing checkpoint manifest in ${namespaceDir}: ${[...missing].join(', ')}`);
     }
     const writesDir = join(threadDir, 'writes');
     for (const namespaceSegment of onlyNamespaceSegment === undefined

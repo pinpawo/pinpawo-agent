@@ -183,7 +183,9 @@ superstep, or functional tasks under Send/error-handler paths whose identities
 changed. That boundary is separate from this PR's newly checkpointed Review policy.
 It does not make every old checkpoint incompatible.
 
-FileSaver still retains only the latest checkpoint per namespace. It rejects
+Ordinary approval resume advances the live FileSaver checkpoint. An explicit
+[fork](../host/workspace-runtime-config.md) also retains the prior branch head.
+Intermediate steps can still be pruned, so FileSaver rejects
 unsnapshotted Delta checkpoints before publishing/pruning, and explicitly rejects
 requests for missing ancestor delta history, instead of silently rebuilding empty
 state. A DeltaChannel works only when its snapshot is actually present in every

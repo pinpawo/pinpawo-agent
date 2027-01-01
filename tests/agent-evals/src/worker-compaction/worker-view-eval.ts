@@ -13,7 +13,7 @@ process.env.LANGSMITH_TRACING = process.env.LANGCHAIN_TRACING_V2 = 'false';
 registerHooks({
   resolve(name, context, next) {
     if (context.parentURL?.endsWith('/subagent/createSubagent.ts')
-      && (name === './continuation' || name === '../prompts/systemPrompt')) {
+      && (name === './workerHistory' || name === '../prompts/systemPrompt')) {
       return { url: new URL('./worker-view-adapter.ts', import.meta.url).href, shortCircuit: true };
     }
     return next(name, context);

@@ -92,8 +92,9 @@ can re-announce that form. Only a Stop addressed to the current form can end tha
 
 A later message enters Entry as a new run. Supervisor can use the current
 checklist and actual deliveries, change the work, or delegate again. The same
-work item can retain its [private Worker history](../../../packages/pet-agent/src/subagent/continuation.ts)
-within the existing scope. An external write that has no recorded receipt
+work item can retain its [private Worker history](run-scoped-supervisor-session.md#worker-work-item-context)
+within the existing scope. A new delegation resets Toolkit state and the
+model-call count. An external write that has no recorded receipt
 can still be repeated. Disconnection or shutdown alone does not express a
 user decision and may leave a genuine review pending.
 

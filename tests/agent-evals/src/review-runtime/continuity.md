@@ -82,7 +82,7 @@
 
 1. 显式停止并完成收尾后，C 组验证了无需在新一轮再次手动搬运北仓回执。[Root 入口](https://github.com/pinpawo/pinpawo-agent/blob/5e77a40a/packages/pet-agent/src/agent/orchestrator/runtime/graph.ts#L96)中输入包装相关约 13 行可以重新评估。若进程在收尾前退出，仍需要保护已完成的分支，不能仅据此删除所有新输入保护。
 2. [Host 停止后重新发起审批的分支](https://github.com/pinpawo/pinpawo-agent/blob/5e77a40a/services/host/src/agent/serverChatHandler.ts#L358)约 12 行，用户明确停止时可避开。关机、失联、提交失败等场景共用的逻辑需要分别处理。约 25 行是候选调整范围，需扣除新的收尾代码，尚无实测净删行数。
-3. 另跑 [连续审批对照](eval.ts)。东仓合法发起第二批时，保留过滤的两种中间件在两种存储上均只展示东仓新审核，共 4/4。停用[当时的分支识别](https://github.com/pinpawo/pinpawo-agent/blob/5e77a40a/packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts#L80)后 2/2 又混入北仓旧审批。现在由 [Root 的已答记录](answer-filters.md)识别旧审批。Worker 侧的[历史选择](../../../../packages/pet-agent/src/subagent/continuation.ts#L77)和正常审批恢复仍然保留。
+3. 另跑 [连续审批对照](eval.ts)。东仓合法发起第二批时，保留过滤的两种中间件在两种存储上均只展示东仓新审核，共 4/4。停用[当时的分支识别](https://github.com/pinpawo/pinpawo-agent/blob/5e77a40a/packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts#L80)后 2/2 又混入北仓旧审批。现在由 [Root 的已答记录](answer-filters.md)识别旧审批。Worker 侧的[历史选择](../../../../packages/pet-agent/src/subagent/workerHistory.ts)和正常审批恢复仍然保留。
 4. 公开接口仍有收尾成本。B 组 22 个主动停止样本中，有 16 个已完成并行分支的样本在第一次 END 后仍排着 joinParallel，实验再结束一次并检查没有待执行任务。单独委派的 2 例清空了执行任务，但旧 runPendingDelegation 字段直到下轮才重置，Host 在此期间仍可能显示活动中。这项展示问题未计入执行结果得分。
 
 ## 复现

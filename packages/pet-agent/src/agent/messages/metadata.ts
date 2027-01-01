@@ -131,6 +131,11 @@ export function delegationMessageScopesEqual(
     && left.delegationId === right.delegationId;
 }
 
+export function belongsToDelegation(message: BaseMessage, scope: DelegationMessageScope) {
+  const owner = getAgentMessageDelegationScope(message);
+  return owner !== null && delegationMessageScopesEqual(owner, scope);
+}
+
 export function stampAgentMessageCreatedAt(
   message: BaseMessage,
   createdAt = new Date().toISOString(),

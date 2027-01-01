@@ -921,7 +921,7 @@ test('Capability interrupt resumes the original Worker namespace after a directo
     && message.name === 'delegate_capability').length, 1);
 });
 
-test('retrying the same Plan item preserves Worker state and requires approval for changed tool args',
+test('retrying the same item retains private messages, resets Toolkit state and reviews changed arguments',
   () => verifyReviewedWorkerRetry(true));
 
 test('a later Worker delegation cannot reuse one-time approval for a removed tool call',
@@ -1009,7 +1009,7 @@ async function verifyReviewedWorkerRetry(retainExchange: boolean) {
     interruptId: secondReview.interruptId, value: { decisions: [{ reviewId: secondSpec.id, selectedOptionId: 'approve' }] },
   }), options);
   assert.deepEqual(inspections, [{ path: 'published.md', priorReport: null, priorOutput: false },
-    { path: 'review-only.md', priorReport: deliverable.uri, priorOutput: true }]);
+    { path: 'review-only.md', priorReport: null, priorOutput: true }]);
   const [initial, retried] = readCapabilityExecutions(result.messages);
   assert.equal(initial.execution.workItemId, retried.execution.workItemId);
   assert.deepEqual(initial.result.deliverables, [deliverable]);
@@ -1114,7 +1114,9 @@ test('a third delegation restores the new private tool exchange after the Worker
   const inspection = privateInspection([{ tool: refresh }]);
   const replacement = call('refresh_patch', {}, 'fresh-hunk');
   const worker = new ScriptedModel([inspection.call, new AIMessage('Inspected.'), replacement,
-    new AIMessage('Refreshed.'), new AIMessage('Verified.')]);
+    // A fresh write after removal belongs to this delegation even if its ID was in the initial history.
+    new AIMessage({ id: inspection.attachment.id, content: 'Refreshed.',
+      usage_metadata: { input_tokens: 8, output_tokens: 3, total_tokens: 11 } }), new AIMessage('Verified.')]);
   const supervisor = new ScriptedModel([
     call('update_plan', { add: [task] }, 'plan'),
     ...['first', 'second', 'third'].map(id => call('delegate_capability', { item: 0 }, id)), new AIMessage('Done.'),
@@ -1126,6 +1128,11 @@ test('a third delegation restores the new private tool exchange after the Worker
   const records = readCapabilityExecutions(output.messages);
   assert.deepEqual(records.map(({ call, execution }) => [call.id, execution.workItemId]),
     ['first', 'second', 'third'].map(id => [id, output.workQueue?.items[0].id]));
+  assert.equal(records[1].result.delivery?.text, 'Refreshed.');
+  const delivery = output.messages.find(m => m.id === records[1].messageId)!;
+  assert.deepEqual(getAgentMessageMetadata(delivery).capabilityTokenUsage, {
+    inputTokens: 8, outputTokens: 3, totalTokens: 11,
+  });
   assertInspectionHistory(worker.inputs[2], inspection, true);
   const third = worker.inputs[4];
   assertInspectionHistory(third, inspection, false);

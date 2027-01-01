@@ -114,6 +114,18 @@ test('subagent rejects state fields owned by the framework before calling the mo
   assert.equal(modelCalls, 0);
 });
 
+test('delegation fields cannot shadow middleware control actions or history selection', async () => {
+  const briefing = new HumanMessage('Review the report.');
+  const scope = { lane: 'capability:review' as const, runId: 'run', delegationId: 'review' };
+  for (const field of ['type', 'includeWorkerHistory']) {
+    await assert.rejects(createSubagent({
+      model: new FakeToolCallingModel(), tools: [], messages: [briefing], promptSections: [],
+      delegation: { scope, modelHistory: [], briefing },
+      stateSchema: nativeState({ [field]: z.string().default('collision') }),
+    }), (error: unknown) => error instanceof Error && error.message.includes('"' + field + '"'));
+  }
+});
+
 for (const [kind, stateSchema] of [
   ['Zod', z.object({ progress: z.number().default(0) })],
   ['StateSchema', nativeState({ progress: z.number().default(0) })],
@@ -130,7 +142,8 @@ for (const [kind, stateSchema] of [
 }
 
 test('Capability uses controls state assembly and registry snapshots its field definitions', async () => {
-  const fields = { marker: z.string().default('initial') };
+  const marker = (value: string) => z.string().default(value).transform(text => text + '!');
+  const fields = { marker: marker('initial') };
   const selected = stateToolkit('selected', nativeState(fields));
   const unused = stateToolkit('unused', nativeState({ hidden: z.boolean().default(true) }));
   let returnedState: Readonly<Record<string, unknown>> | undefined;
@@ -141,7 +154,7 @@ test('Capability uses controls state assembly and registry snapshots its field d
       instructions: defineInstructionDocument({ content: 'Complete the task.' }),
     }],
   });
-  fields.marker = z.string().default('changed after compilation');
+  fields.marker = marker('changed after compilation');
   const execute = createCapabilityExecutor({
     runSubagent: async input => {
       const result = await createSubagent(input);
@@ -162,7 +175,7 @@ test('Capability uses controls state assembly and registry snapshots its field d
     }, { review: { authorizations: [] }, runnableConfig: getConfig() }));
   const result = await workflow.invoke(true, { configurable: { thread_id: threadId } });
   assert.equal(result.status, 'returned');
-  assert.equal(returnedState?.marker, 'initial');
+  assert.equal(returnedState?.marker, 'initial!', 'apply the default transform exactly once');
   assert.equal(Object.hasOwn(returnedState!, 'hidden'), false);
 });
 

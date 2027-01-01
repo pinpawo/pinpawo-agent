@@ -2,12 +2,11 @@
 import assert from 'node:assert/strict';
 import { composeSystemPrompt as compose, createSystemPromptMiddleware as middleware }
   from '../../../../packages/pet-agent/src/prompts/systemPrompt';
-import { createDelegationContinuation as native } from '../../../../packages/pet-agent/src/subagent/continuation';
+import { createWorkerHistory as native } from '../../../../packages/pet-agent/src/subagent/workerHistory';
 import { governing, historyView, nativeHistory, viewArm } from './worker-view';
 
 export { resolveSystemPromptSections }
   from '../../../../packages/pet-agent/src/prompts/systemPrompt';
-export { readSubagentMessages } from '../../../../packages/pet-agent/src/subagent/continuation';
 
 // Match the frozen replay inputs: an unwrapped role before Host and Capability
 // sections. Use the same layout for inheritance checks and actual model calls.
@@ -27,14 +26,14 @@ export function createSystemPromptMiddleware(...[sections]: Parameters<typeof mi
   } satisfies typeof base;
 }
 
-export function createDelegationContinuation(...[input, ids, fits]: Parameters<typeof native>) {
+export function createWorkerHistory(...[input, fits]: Parameters<typeof native>) {
   const arm = viewArm.getStore() ?? 'A';
-  if (nativeHistory(arm)) return native(input, ids, fits);
+  if (nativeHistory(arm)) return native(input, fits);
   const render = (messages: Parameters<typeof fits>[0]) => historyView(messages, arm, input.messages);
-  const continuation = native(input, ids, messages => fits(render(messages)));
-  if (!continuation) return;
-  const wrap = continuation.modelInput.wrapModelCall!;
-  continuation.modelInput.wrapModelCall = (request, handler) =>
+  const worker = native(input, messages => fits(render(messages)));
+  if (!worker) return;
+  const wrap = worker.wrapModelCall!;
+  worker.wrapModelCall = (request, handler) =>
     wrap(request, next => handler({ ...next, messages: render(next.messages) }));
-  return continuation;
+  return worker;
 }

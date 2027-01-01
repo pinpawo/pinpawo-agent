@@ -132,10 +132,11 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
   const { arm, workers, cuts, model, brief } = experiment;
   const id = options.invocationId;
   const index = workers.push(id) - 1;
-  // Only input estimation should ignore measurements from a larger, retired
-  // view. The original set also drives delivery accounting and stays untouched.
-  const anchors = new Set<string>();
-  const budget = production({ ...options, inputMessageIds: anchors });
+  // Ignore only the usage anchors retired by this experiment's own cuts.
+  const retired = new Set<string>();
+  const budget = production({
+    ...options, isCurrentMessage: message => options.isCurrentMessage(message) && !retired.has(message.id!),
+  });
   if (experiment.carry) {
     const after = budget.handoff.afterModel!;
     const original = typeof after === 'function' ? after : after.hook;
@@ -149,7 +150,6 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
   let projection: { view: BaseMessage[]; length: number } | undefined;
   let latest: string | undefined;
   budget.handoff.wrapModelCall = async (request, handler) => {
-    for (const input of options.inputMessageIds) anchors.add(input);
     const raw = request.messages;
     const messages = projection ? [...projection.view, ...raw.slice(projection.length)] : raw;
     // Render the selected private history for the summarizer and optionally
@@ -265,7 +265,7 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
     if (after >= before) return step;
     latest = independent;
     projection = { view, length: raw.length };
-    for (const m of raw) if (AIMessage.isInstance(m) && m.id) anchors.add(m.id);
+    for (const m of raw) if (AIMessage.isInstance(m) && m.id) retired.add(m.id);
     cuts.push({ id, iteration: JSON.parse(notice.text).iteration, before, after, summary: reduced.summary });
     if (experiment.carry) {
       // Let the child's normal reducer stamp the owner. Commit before the next

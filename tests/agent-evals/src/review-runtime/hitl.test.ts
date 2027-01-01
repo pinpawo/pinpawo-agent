@@ -51,9 +51,9 @@ async function observe(arm: 'current' | 'native', scenario: 'approve' | 'reject'
       });
       const worker = await createSubagent({
         model, tools, messages: [...messages, briefing], promptSections: [], middleware: [review], runnableConfig,
-        continuation: {
+        delegation: {
           scope: { lane: 'capability:permits', runId: 'run', delegationId: 'worker' },
-          modelHistory, briefing, readDeliverableUris: () => [],
+          modelHistory, briefing,
         },
       });
       return { messages: worker.messages };

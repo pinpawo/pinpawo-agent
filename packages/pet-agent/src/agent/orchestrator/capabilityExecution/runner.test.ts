@@ -407,7 +407,7 @@ test('Worker receives prior results in model history and a separate current brie
   const execute = createCapabilityExecutor({ models, runSubagent: async run => {
     assert.deepEqual(run.promptSections.map(section => section.id), ['capability:general']);
     assert.ok(run.messages.includes(prior) && run.messages.includes(orphan));
-    const { modelHistory: view, briefing } = run.continuation!;
+    const { modelHistory: view, briefing } = run.delegation!;
     const result = view.find(message => message.id === prior.id);
     assert.ok(AIMessage.isInstance(result) && result.text.includes(prior.text));
     assert.ok(!view.some(message => message.id === orphan.id || ToolMessage.isInstance(message)));

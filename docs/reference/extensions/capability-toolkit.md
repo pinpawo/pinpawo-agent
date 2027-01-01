@@ -153,8 +153,10 @@ type ToolDefinition = {
 - `instructions`：工具族的使用规则或共享上下文指引，会进入使用该 Toolkit 的
   subagent system prompt。仅提供说明不会授予文件读取或其他工具能力。
 - `stateSchema`：LangGraph 原生 `StateSchema`，声明工具执行所用的字段、默认值与
-  reducer。Capability 按 `uses` 组合字段；工具通过 `ToolRuntime.state` 读取、
-  `Command` 更新，调用方从 `SubagentResult.state` 读取原生执行结果。
+  reducer。Capability 按 `uses` 组合字段。每次新委派都初始化这些字段，审批恢复时保留原值。
+  字段需声明默认值或允许 `undefined`。委派中间件保留 `type` 和 `includeWorkerHistory`。
+  工具通过 `ToolRuntime.state` 读取字段，用 `Command` 更新。调用方从
+  `SubagentResult.state` 读取原生执行结果。
   字段重名或占用框架字段时装配报错，详见 [Toolkit 执行状态](../../design/toolkits/execution-state.md)。
 - `getResult`：可选的同步结果提取函数，负责将 Toolkit 自身 state 转为公共结果。
   pet-agent 按 `uses` 顺序校验、汇总引用并按 URI 保留首次；缺省函数贡献为空，

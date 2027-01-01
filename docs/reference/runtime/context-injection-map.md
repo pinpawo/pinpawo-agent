@@ -250,7 +250,7 @@ stable message IDs. The Worker and Entry
 share the same rendering of earlier runs' dispatches. The model sees each
 paired result and its status as `previous_execution` data. Current-run pairs
 and the Worker's own tools keep their native protocol. The
-[continuation middleware](../../../packages/pet-agent/src/subagent/continuation.ts)
+[Worker](../../../packages/pet-agent/src/subagent/workerHistory.ts)
 uses the same order for budget checks and the initial model input. After the
 rendered main history and goals come any eligible private messages from the same work
 item's checkpoint, then the current briefing once. New tool exchanges follow
@@ -261,26 +261,27 @@ in its final text.
 
 The [Worker task](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts)
 uses the work item, capability, thread, working directory and authorization
-generation to select a child namespace. Approval resumes continue the original
-task. The [Worker view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)
+generation to select a child namespace. Each new delegation starts with fresh
+[Toolkit state](../../design/toolkits/execution-state.md) and a new model-call budget.
+Resuming an approval preserves the Toolkit fields, model-call count and initial
+history selection for the original delegation.
+
+The [Worker view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)
 uses `workerHistory(lane)` only inside the isolated work-item checkpoint and
 `delegation(scope)` for new messages. Replies, tool exchanges and attachments
 retain their original lane, run and delegation. On fresh delegation,
 the [private summary](../../../packages/pet-agent/src/subagent/workerSummary.ts)
 can replace the model-visible prefix when the composed request would reach
-the handoff threshold or private tool IDs conflict with Root. The summarizer sees
-the previous summary, matching earlier briefs and new private records. It uses
-the Worker model without tools and processes oversized text in order.
-The child retains original records. A failed cut leaves them available for
-the next delegation. No summary is scheduled at delivery or on approval resume.
-The invocation's input ID
-snapshot separates inherited records from new writes across approval pauses.
-Toolkit state, ID checks
-and checkpoint storage retain the native input. The briefing metadata and
-execution scope carry the current delegation ID. Historical deliveries appear
-in the results without a separate directory in the system prompt. See the
-[Capability runner](../../../packages/pet-agent/src/agent/orchestrator/capabilityExecution/runner.ts)
-and [subagent construction](../../../packages/pet-agent/src/subagent/createSubagent.ts).
+the handoff threshold. The summarizer sees the previous summary, matching
+earlier briefs and new private records. It uses the Worker model without tools
+and processes oversized text in order. The child checkpoint retains original
+records, so the next delegation can retry a failed summary. Delivery and
+approval resumption do not trigger summarization.
+
+A summary or history gap created for this delegation precedes the briefing.
+Summary usage counts toward this delegation. The briefing carries the
+delegation ID but has no Worker lane. The [Capability runner](../../../packages/pet-agent/src/agent/orchestrator/capabilityExecution/runner.ts)
+reads the selected Toolkits' results for this delegation when the Worker returns.
 
 ## 7. Current node: answer
 

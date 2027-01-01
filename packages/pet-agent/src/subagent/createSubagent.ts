@@ -20,7 +20,7 @@ import type {
 } from '../types/subagent';
 import { createAgent, type AnyAgentMiddleware } from 'langchain';
 import { readInvocationOutput, readSubagentGuardStopReason } from './guardStop';
-import { StateSchema, type AnyStateSchema } from '@langchain/langgraph';
+import { StateSchema } from '@langchain/langgraph';
 import { emitRuntimeEventToStreamWriter } from '../utils/streamWriterEvents';
 import { SUBAGENT_GOVERNING_PROMPT } from './prompts/templates/governing.prompt';
 import { createSubagentBudgetMiddleware, fitsWorkerInput } from './budgetMiddleware';
@@ -62,7 +62,7 @@ function writeSubagentRuntimeEvent(name: string, data: unknown) {
 }
 
 function assertSubagentStateSchema(
-  stateSchema: AnyStateSchema | undefined,
+  { stateSchema, delegation }: SubagentRunInput,
   middleware: AnyAgentMiddleware[],
 ) {
   if (stateSchema === undefined) return;
@@ -72,6 +72,7 @@ function assertSubagentStateSchema(
   const owners = new Map([
     'messages', 'jumpTo', 'structuredResponse', ...Object.getOwnPropertyNames(Object.prototype),
   ].map(field => [field, 'the agent framework']));
+  if (delegation) owners.set('type', 'LangChain middleware control actions');
   for (const item of middleware) {
     const schema = item.stateSchema;
     const fields = StateSchema.isInstance(schema) ? Object.keys(schema.fields)
@@ -133,7 +134,7 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     budget.counter,
     budget.handoff,
   ];
-  assertSubagentStateSchema(input.stateSchema, middleware);
+  assertSubagentStateSchema(input, middleware);
 
   const agent = createAgent({
     model: input.model,

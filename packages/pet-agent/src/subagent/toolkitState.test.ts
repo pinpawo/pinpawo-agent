@@ -114,6 +114,18 @@ test('subagent rejects state fields owned by the framework before calling the mo
   assert.equal(modelCalls, 0);
 });
 
+test('delegation fields cannot shadow middleware control actions or history selection', async () => {
+  const briefing = new HumanMessage('Review the report.');
+  const scope = { lane: 'capability:review' as const, runId: 'run', delegationId: 'review' };
+  for (const field of ['type', 'includeWorkerHistory']) {
+    await assert.rejects(createSubagent({
+      model: new FakeToolCallingModel(), tools: [], messages: [briefing], promptSections: [],
+      delegation: { scope, modelHistory: [], briefing },
+      stateSchema: nativeState({ [field]: z.string().default('collision') }),
+    }), (error: unknown) => error instanceof Error && error.message.includes('"' + field + '"'));
+  }
+});
+
 for (const [kind, stateSchema] of [
   ['Zod', z.object({ progress: z.number().default(0) })],
   ['StateSchema', nativeState({ progress: z.number().default(0) })],

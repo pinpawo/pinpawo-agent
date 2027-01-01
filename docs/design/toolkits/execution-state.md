@@ -60,6 +60,8 @@ Capability uses
 
 每个字段由一个 Toolkit 声明。所选 Toolkit 之间出现字段重名时，装配报错并指出字段与所属 Toolkit；字段占用框架保留字段（如 `messages`、`jumpTo`、`structuredResponse`、对象原型字段）或已装配 middleware 的状态字段时，子代理创建报错。
 
+委派初始化通过 LangChain 中间件写入状态。中间件用 `type` 表示控制指令，用 `includeWorkerHistory` 记录是否带入历史，Toolkit 不能占用这两个字段。
+
 声明为空的 Toolkit 使用现有子代理状态。组合范围由本次选中的 Toolkit 决定。
 
 ## 工具更新

@@ -123,13 +123,39 @@ directory per workdir (see [Workdir configuration](../../reference/runtime/workd
 The runtime config keeps `.json` checkpoint anchor names, while `FileSaver`
 maps them to extensionless content-addressed directories. The runtime reads only
 the current manifest/object/ref/writes layout and does not scan legacy monolith
-or shard checkpoint files. Only the latest checkpoint of each thread namespace
-is kept: publishing a new ref removes the older manifests and pending writes of
-that namespace. Objects live inside each thread directory, so deleting a
-session removes its directory, and garbage collection reads only that thread:
-the Host collects a thread's unreferenced objects when a run on it settles, and
-startup maintenance prunes and collects every thread. Nothing reads checkpoint
-history (no time travel or state history). The `capability-v7` suffix is the explicit checkpoint contract boundary: a
+or shard checkpoint files.
+
+Each thread namespace has one live checkpoint. Ordinary steps, an
+`updateState` without an explicit checkpoint ID (including Host compaction),
+and approval resume replace that head. An explicit LangGraph fork preserves
+the head it displaces. The same rule applies to `updateState` from a selected
+snapshot, including `updateState(snapshot.config, values, START)` followed by
+`invoke(null, ...)`. Passing an update result directly into the next step
+continues the same branch, including the steps of a bulk update or a native
+copy followed by an edit. LangGraph 1.5.1 passes both kinds of update to the
+saver with a checkpoint ID. FileSaver tracks the origin in the in-memory
+configuration only.
+
+When B and C both start from A, C becomes the live head and the graph can
+still read A and B by ID. The [subgraph regression](../../../services/host/src/fileSaverFork.test.ts)
+covers this sequence through an approval and restart. Worker execution and
+its choice of private history stay unchanged.
+
+The namespace ref publishes the live ID on the first line and retained heads
+on subsequent lines in one atomic replacement. After F forks, a settled
+namespace keeps at most F + 1 snapshots and their pending writes until thread
+deletion. Each ordinary step prunes superseded manifests and writes after
+publication. Async writes for a newer checkpoint can arrive before its manifest
+and survive that pass. Each checkpoint advance validates retained objects in
+its namespace. Storage and validation cost grow with distinct retained data.
+There is no fixed byte limit.
+
+Objects are shared within a thread. The Host collects unreferenced objects
+when a run settles. Startup maintenance validates the store, repeats pruning
+and collects every thread. A missing referenced manifest stops cleanup.
+Deleting the thread removes its entire directory, including retained heads.
+
+The `capability-v7` suffix is the explicit checkpoint contract boundary: a
 contract change (v2: unified `capability:<name>` lanes; v3: required Supervisor
 `runId`; v4: typed delegation execution records; v5: per-thread objects;
 v6: removal of legacy artifact result fields; v7: work item identity on Plan and independent

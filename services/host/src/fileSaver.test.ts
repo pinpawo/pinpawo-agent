@@ -421,7 +421,7 @@ test('FileSaver rejects stored checkpoints older than v4', async (t) => {
   );
 });
 
-test('FileSaver keeps only the latest checkpoint and its writes per namespace', async (t) => {
+test('FileSaver keeps only the latest checkpoint and its writes per namespace on ordinary steps', async (t) => {
   const root = createTempDir(t);
   const filePath = join(root, 'checkpoints.json');
   const saver = new FileSaver(filePath);
@@ -474,6 +474,87 @@ test('FileSaver keeps only the latest checkpoint and its writes per namespace', 
   const pendingOneHash = createHash('sha256').update(JSON.stringify('pending-one')).digest('hex');
   assert.equal(objects.has(oneHash), false, 'GC reclaims values only the pruned checkpoint referenced');
   assert.equal(objects.has(pendingOneHash), false, 'GC reclaims writes of the pruned checkpoint');
+});
+
+test('FileSaver retains a single head per native copy and no extra heads for implicit updates', async (t) => {
+  const saver = new FileSaver(join(createTempDir(t), 'checkpoints.json'));
+  const config = { configurable: { thread_id: 'thread-1' } };
+  const State = Annotation.Root({ value: Annotation<string>() });
+  const graph = new StateGraph(State)
+    .addNode('work', ({ value }) => ({ value: value + '!' }))
+    .addEdge(START, 'work').addEdge('work', END).compile({ checkpointer: saver });
+
+  await graph.invoke({ value: 'start' }, config);
+  const initial = await graph.getState(config);
+  await graph.getState(initial.config); // Reading by ID must not pin a future implicit update.
+  await graph.bulkUpdateState(config, ['edit', 'edited'].map(value => ({
+    updates: [{ values: { value }, asNode: 'work' }],
+  })));
+  const edited = await graph.getState(config);
+  assert.equal(await saver.getTuple(initial.config), undefined);
+
+  // LangGraph 1.5.1 emits a fork and an update in the same copy operation.
+  const branch = await graph.updateState(edited.config, [[{ value: 'copy' }, START]], '__copy__');
+  await graph.invoke(null, branch);
+  assert.equal((await graph.getState(config)).values.value, 'copy!');
+  await graph.updateState(config, { value: 'latest' }, 'work');
+  const history = [];
+  for await (const state of graph.getStateHistory(config)) history.push(state.values.value);
+  assert.deepEqual(history, ['latest', 'edited']);
+});
+
+test('FileSaver keeps fork writes, prunes intermediate writes and reclaims their objects', async (t) => {
+  const root = createTempDir(t);
+  const path = join(root, 'checkpoints.json');
+  const saver = new FileSaver(path);
+  const config = { configurable: { thread_id: 'thread-1' } };
+  const a = await saver.put(config, checkpoint('cp-1', { value: 'A' }), { source: 'loop', step: 1, parents: {} });
+  await saver.putWrites(a, [['__interrupt__', [{ value: 'approve A' }]]], 'review');
+  const start = await saver.put(config, checkpoint('cp-2', { value: 'start B' }), { source: 'fork', step: 2, parents: {} });
+  await saver.putWrites(start, [['result', 'temporary']], 'task');
+  const b = await saver.put(start, checkpoint('cp-3', { value: 'B' }), { source: 'loop', step: 3, parents: {} });
+  await saver.putWrites(b, [['result', 'finished B']], 'task');
+  await saver.put(a, checkpoint('cp-4', { value: 'C' }), { source: 'update', step: 2, parents: {} });
+  await saver.putWrites(start, [['result', 'late']], 'task');
+
+  const reopened = new FileSaver(path);
+  reopened.acquireHostWriterLease('test-host');
+  t.after(() => reopened.releaseHostWriterLease());
+  await reopened.runHostStartupMaintenance();
+  assert.equal((await reopened.getTuple(config))?.checkpoint.channel_values.value, 'C');
+  assert.deepEqual((await reopened.getTuple(a))?.pendingWrites, [['review', '__interrupt__', [{ value: 'approve A' }]]]);
+  assert.deepEqual((await reopened.getTuple(b))?.pendingWrites, [['task', 'result', 'finished B']]);
+  assert.equal(await reopened.getTuple(start), undefined);
+  const objects = snapshotObjectFiles(root);
+  for (const value of ['start B', 'temporary', 'late']) {
+    const hash = createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    assert.equal(objects.has(`${hash.slice(0, 2)}/${hash.slice(2)}`), false);
+  }
+  await reopened.deleteThread('thread-1');
+  assert.equal(existsSync(join(root, 'checkpoints', 'threads', 'thread-1')), false);
+});
+
+test('FileSaver fails before advancing or sweeping if a retained manifest disappears', async (t) => {
+  const root = createTempDir(t);
+  const saver = new FileSaver(join(root, 'checkpoints.json'));
+  const config = { configurable: { thread_id: 'thread-1' } };
+  const a = await saver.put(config, checkpoint('cp-1', { value: 'original' }), { source: 'loop', step: 1, parents: {} });
+  await saver.put(a, checkpoint('cp-2', { value: 'copy' }), { source: 'fork', step: 2, parents: {} });
+  const thread = join(root, 'checkpoints', 'threads', 'thread-1');
+  const dir = join(thread, 'manifests', '__root__');
+  const ref = join(thread, 'refs', '__root__');
+  const before = readFileSync(ref);
+  const objects = snapshotObjectFiles(root);
+  rmSync(join(dir, 'cp-1.json'));
+  await assert.rejects(saver.put(config, checkpoint('cp-3', {}), { source: 'loop', step: 3, parents: {} }),
+    /Missing checkpoint manifest/);
+  assert.deepEqual(readFileSync(ref), before);
+  saver.acquireHostWriterLease('test-host');
+  t.after(() => saver.releaseHostWriterLease());
+  await assert.rejects(saver.runHostStartupMaintenance(), /Missing checkpoint manifest/);
+  rmSync(dir, { recursive: true });
+  await assert.rejects(saver.collectThreadGarbage('thread-1'), /Missing checkpoint manifest/);
+  assert.deepEqual(snapshotObjectFiles(root), objects);
 });
 
 test('FileSaver keeps pending writes of a newer checkpoint that is not yet published', async (t) => {

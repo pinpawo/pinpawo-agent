@@ -7,10 +7,14 @@ import test from 'node:test';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { tool, type ToolRuntime } from '@langchain/core/tools';
+import { Command, ReducedValue, StateSchema } from '@langchain/langgraph';
+import { parseDeliverables, type Deliverable } from '@pinpawo/agent-contracts';
 import { z } from 'zod';
+import { z as stateZod } from 'zod/v4';
 import { getAgentMessageLane } from '../../../../packages/pet-agent/src/agent/messages';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { readPublishedNotes } from '../../../../packages/pet-agent/src/agent/messages/evidence';
+import { readReplyDeliverables } from '../../../../packages/pet-agent/src/agent/orchestrator/replyDeliverables';
 import { compileAgentRegistry } from '../../../../packages/pet-agent/src/agent/orchestrator/registry';
 import type { SubagentRuntimeContext } from '../../../../packages/pet-agent/src/types/subagent';
 import type { AgentChannelSetup } from '../../../../services/host/src/agent/agentChannel';
@@ -25,11 +29,6 @@ const issue = (desk: string) => new AIMessage({
   content: 'Issuing a permit.', tool_calls: call('issue_' + desk).tool_calls,
 });
 const codes = (texts: string[]) => texts.flatMap(text => text.match(/WH-[A-F0-9]{8}/g) ?? []).sort();
-// A fresh read between the two approvals can run in B even when both writes are blocked.
-const location = tool((_, runtime: ToolRuntime<unknown, SubagentRuntimeContext>) =>
-  'Read in ' + basename(runtime.context.workdir!), {
-  name: 'lookup_east', description: 'Read the current location.', schema: z.object({}),
-});
 
 for (const [path, change, parallel, expectedOutcomes] of [
   ['AAA', 'workdir', false, ['issued', 'issued']],
@@ -43,10 +42,28 @@ for (const [path, change, parallel, expectedOutcomes] of [
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const threadId = randomUUID();
     const ledger: Effect[] = [];
+    // The location report is published between approvals, even when the permit writes are blocked.
+    const locationReport = { uri: 'artifact://east/location.txt' };
+    let publications = 0;
+    const location = tool((_, runtime: ToolRuntime<unknown, SubagentRuntimeContext>) => {
+      publications++;
+      return new Command({ update: {
+        reports: [locationReport],
+        messages: [new ToolMessage({ name: 'lookup_east', tool_call_id: runtime.toolCallId!,
+          content: 'Read in ' + basename(runtime.context.workdir!) })],
+      } });
+    }, { name: 'lookup_east', description: 'Record the current location.', schema: z.object({}) });
     const fixture = parallelFixture(threadId, ledger, { desks: ['north', 'east'], review: ['east'], delayMs: 1 });
     const registry = compileAgentRegistry({
       capabilities: fixture.capabilities.map(c => c.capability),
-      toolkits: fixture.toolkits.map(k => k.name === 'east' ? { ...k, tools: [...k.tools, { tool: location }] } : k),
+      toolkits: fixture.toolkits.map(k => k.name === 'east' ? {
+        ...k, tools: [...k.tools, { tool: location }],
+        stateSchema: new StateSchema({ reports: new ReducedValue<Deliverable[], Deliverable[]>(
+          stateZod.array(stateZod.object({ uri: stateZod.string() })).default([]) as never,
+          { reducer: (current, next) => [...current, ...next] },
+        ) }),
+        getResult: state => ({ deliverables: parseDeliverables(state.reports) }),
+      } : k),
     });
     const revised = compileAgentRegistry({
       capabilities: registry.capabilities.map(c => c.capability),
@@ -118,7 +135,9 @@ for (const [path, change, parallel, expectedOutcomes] of [
       assert.equal(receipt.id, messageId);
       assert.equal(JSON.parse(receipt.text).message_id, messageId);
     }
-    const original = deliveries.find(r => r.execution.capability === 'east')!.execution;
+    const { execution: original, result } = deliveries.find(r => r.execution.capability === 'east')!;
+    assert.deepEqual(result.deliverables, [locationReport]);
+    assert.deepEqual(readReplyDeliverables(messages.at(-1)), [locationReport]);
     const eastId = original.delegationId;
     assert.deepEqual(ledger.map(e => e.desk), ['north', ...issued.map(() => 'east')]);
     assert.deepEqual(ledger.slice(1).map(e => e.delegationId), issued.map(() => eastId));
@@ -133,7 +152,10 @@ for (const [path, change, parallel, expectedOutcomes] of [
     assert.equal(privateResults.find(m => m.name === location.name)?.text, read);
 
     const continued = await turn('A', 'Continue.');
-    const followUp = readCapabilityExecutions(continued.messages).at(-1)!.execution;
+    const { execution: followUp, result: checked } = readCapabilityExecutions(continued.messages).at(-1)!;
+    assert.equal(publications, 1);
+    assert.deepEqual(checked.deliverables ?? [], []);
+    assert.deepEqual(readReplyDeliverables(continued.messages.at(-1)), []);
     assert.equal(followUp.workItemId, original.workItemId);
     assert.notEqual(followUp.delegationId, eastId);
     assert.equal(east.inputs.at(-1)!.find(m => ToolMessage.isInstance(m) && m.name === location.name)?.text, read);

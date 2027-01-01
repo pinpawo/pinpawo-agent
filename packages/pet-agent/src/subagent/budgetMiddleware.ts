@@ -17,7 +17,7 @@ type BudgetOptions = {
   invocationId: string;
   contextWindowTokens?: number;
   generationReserveTokens?: number;
-  inputMessageIds: ReadonlySet<string>;
+  isCurrentMessage: (message: BaseMessage) => boolean;
 };
 
 type HandoffNotice = {
@@ -51,11 +51,11 @@ function contextNotice(messages: BaseMessage[], invocationId: string): HandoffNo
 }
 
 /** Include the final composed system and tools, not only persisted chat messages. */
-function estimateInputTokens(request: ModelRequest, inputMessageIds: ReadonlySet<string>): number {
+function estimateInputTokens(request: ModelRequest, isCurrentMessage: BudgetOptions['isCurrentMessage']): number {
   let estimate = countTokensApproximately([request.systemMessage, ...request.messages], request.tools);
   for (let index = request.messages.length - 1; index >= 0; index -= 1) {
     const message = request.messages[index];
-    if (!AIMessage.isInstance(message) || inputMessageIds.has(message.id!)
+    if (!AIMessage.isInstance(message) || !isCurrentMessage(message)
       || getAgentMessageMetadata(message).runtimeNotice === 'subagent_budget') continue;
     // Parent history can use another model/window. Use this invocation's latest
     // known provider input size, adding all subsequent growth. Missing usage on
@@ -115,7 +115,7 @@ function contextBudget(window: number | undefined, generationReserveTokens: numb
 }
 
 /** Check the initial composed input before inherited evidence can consume the new attempt's budget. */
-export function fitsContinuedHistory(
+export function fitsWorkerInput(
   messages: BaseMessage[], tools: ModelRequest['tools'],
   options: Pick<BudgetOptions, 'contextWindowTokens' | 'generationReserveTokens'>,
 ) {
@@ -192,7 +192,7 @@ export function createSubagentBudgetMiddleware(options: BudgetOptions) {
       const iteration = request.state.runModelCallCount + 1;
       const remainingModelCalls = runLimit === undefined ? undefined : runLimit - request.state.runModelCallCount;
       const estimatedInputTokens = triggerTokens === undefined ? undefined
-        : estimateInputTokens(request, options.inputMessageIds);
+        : estimateInputTokens(request, options.isCurrentMessage);
       if (estimatedInputTokens !== undefined && estimatedInputTokens >= inputBudgetTokens!) {
         return stopForContext(`Subagent input estimate (${estimatedInputTokens} tokens) exceeds its usable input budget (${inputBudgetTokens}); reduce the delegation input or tool output before continuing.`);
       }

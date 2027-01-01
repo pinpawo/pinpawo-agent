@@ -95,7 +95,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
           if (!deliverables.has(reference.uri)) deliverables.set(reference.uri, reference);
         }
       }
-      return deliverables;
+      return [...deliverables.values()];
     }
     const subagentInput: SubagentRunInput = {
       model: options.models.subagent ?? options.models.act,
@@ -117,12 +117,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       ],
       operations: collectToolkitOperations(usedResolvedToolkitExecution.toolkits),
       messages,
-      continuation: {
-        scope,
-        modelHistory,
-        briefing,
-        readDeliverableUris: state => [...readDeliverables(state).keys()],
-      },
+      delegation: { scope, modelHistory, briefing },
       maxIterations: CAPABILITY_SUBAGENT_MAX_ITERATIONS,
       contextWindowTokens: subagentContextWindowTokens,
       generationReserveTokens: subagentGenerationReserveTokens,
@@ -141,9 +136,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
     };
     const result = await runSubagent(subagentInput);
     signal?.throwIfAborted();
-    const priorDeliverableUris = new Set(result.continuation?.priorDeliverableUris);
-    const deliverables = [...readDeliverables(result.state).values()]
-      .filter(({ uri }) => !priorDeliverableUris.has(uri));
+    const deliverables = readDeliverables(result.state);
     signal?.throwIfAborted();
 
     const { output, stopReason } = result;

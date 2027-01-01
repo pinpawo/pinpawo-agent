@@ -6,13 +6,12 @@ import { stageHistory } from './stage-history';
 import {
   getAgentMessageMetadata, queryAgentMessages, toolProtocolSafeMessages, type DelegationMessageScope,
 } from '../../../../packages/pet-agent/src/agent/messages';
-import { createDelegationContinuation as native } from '../../../../packages/pet-agent/src/subagent/continuation';
+import { selectWorkerHistory } from '../../../../packages/pet-agent/src/agent/orchestrator/messageViews';
+import { createWorkerHistory as native, initialToolkitState } from '../../../../packages/pet-agent/src/subagent/workerHistory';
 import { isSubagentGuardStopMessage } from '../../../../packages/pet-agent/src/subagent/guardStop';
 import { readMessageToolCallIds } from '../../../../packages/pet-agent/src/utils/messages';
 import { xmlTextBlock } from '../../../../packages/pet-agent/src/prompts/xml';
 import { isPrivateSummary, shorten, trial, type CarryPolicy, type Trial } from './budget';
-
-export { readSubagentMessages } from '../../../../packages/pet-agent/src/subagent/continuation';
 
 export function compactHistory(inherited: BaseMessage[], scope: DelegationMessageScope, policy: Exclude<CarryPolicy, 'plain'>,
   fits: (evidence: BaseMessage[]) => boolean, reserved: Set<string>) {
@@ -60,16 +59,20 @@ async function refreshSummary(messages: BaseMessage[], scope: DelegationMessageS
   return [new HumanMessage({ id: prior.id, content, additional_kwargs: prior.additional_kwargs })];
 }
 
-export function createDelegationContinuation(...args: Parameters<typeof native>) {
-  const continuation = native(...args);
+export function createWorkerHistory(...[input, fits]: Parameters<typeof native>) {
+  const middleware = native(input, fits);
   const experiment = trial.getStore();
-  // Historical trials own the compression policy in every arm, including the control.
-  if (experiment && continuation) continuation.history.beforeAgent = undefined;
-  if (!experiment?.carry || !continuation) return continuation;
+  if (!experiment || !middleware) return middleware;
+  const { scope, modelHistory, briefing } = input.delegation!;
+  const withoutSummaries = (messages: BaseMessage[]) => messages.filter(m => !isPrivateSummary(m));
+  // The historical arms choose whether to carry a summary only after checking raw history.
+  middleware.beforeAgent = state => ({
+    ...initialToolkitState(input.stateSchema),
+    includeWorkerHistory: fits([...modelHistory, ...selectWorkerHistory(withoutSummaries(state.messages), scope), briefing]),
+  });
+  if (!experiment.carry) return middleware;
   const { carry: policy, neutralResultId } = experiment;
-  const [input, inputIds, fits] = args;
-  const { scope, modelHistory, briefing } = input.continuation!;
-  const wrap = continuation.modelInput.wrapModelCall!;
+  const wrap = middleware.wrapModelCall!;
   // Only change the Worker's rendering of this prior absence of delivery.
   // Keep the Root receipt, tool status and history selection intact.
   const history = neutralResultId ? modelHistory.map(m => m.id === neutralResultId && AIMessage.isInstance(m)
@@ -77,7 +80,7 @@ export function createDelegationContinuation(...args: Parameters<typeof native>)
       content: xmlTextBlock('previous_execution', JSON.stringify({ delivery: null, message_id: m.id }), ' role="data"') })
     : m) : modelHistory;
   let fallback: BaseMessage[] | undefined;
-  continuation.modelInput.wrapModelCall = async (request, handler) => {
+  middleware.wrapModelCall = async (request, handler) => {
     if (!fallback && experiment.stage) {
       const record = await stageHistory(request.state.messages, scope, experiment, request.runtime.signal);
       fallback = record ? [record] : [];
@@ -85,7 +88,6 @@ export function createDelegationContinuation(...args: Parameters<typeof native>)
     }
     // Keep all arms' raw-history fit checks identical. Current summaries are
     // already in the budget adapter's view, never inject them a second time.
-    const withoutSummaries = (messages: BaseMessage[]) => messages.filter(m => !isPrivateSummary(m));
     const state = { ...request.state, messages: withoutSummaries(request.state.messages) };
     return wrap({ ...request, state, messages: withoutSummaries(request.messages) }, async next => {
       if (policy === 'plain') {
@@ -97,8 +99,7 @@ export function createDelegationContinuation(...args: Parameters<typeof native>)
       if (!fallback) {
         const rawIncluded = next.messages[modelHistory.length]?.id !== briefing.id;
         fallback = rawIncluded ? [] : compactHistory(
-          request.state.messages.filter(m => inputIds.has(m.id!) || isPrivateSummary(m)
-            && getAgentMessageMetadata(m).delegationId !== scope.delegationId),
+          request.state.messages.filter(m => getAgentMessageMetadata(m).delegationId !== scope.delegationId),
           scope, policy, evidence => fits([...modelHistory, ...evidence, briefing]),
           new Set(input.messages.flatMap(readMessageToolCallIds)),
         );
@@ -107,5 +108,5 @@ export function createDelegationContinuation(...args: Parameters<typeof native>)
       return handler({ ...next, messages: [...history, ...fallback, ...next.messages.slice(modelHistory.length)] });
     });
   };
-  return continuation;
+  return middleware;
 }

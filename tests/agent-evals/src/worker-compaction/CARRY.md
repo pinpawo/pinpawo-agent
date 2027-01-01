@@ -6,7 +6,7 @@
 
 ## 选择方式
 
-三组都先复用生产的[原始历史选择](../../../../packages/pet-agent/src/subagent/continuation.ts)，沿用完整系统提示、工具和输入预算的计算。原文能带入时不再带摘要，公开交付始终按原规则可见。
+三组都先复用当时生产的[原始历史选择](https://github.com/pinpawo/pinpawo-agent/blob/b2ee570df399e715da36bf69b486b40832393f7e/packages/pet-agent/src/subagent/continuation.ts)，沿用完整系统提示、工具和输入预算的计算。原文能带入时不再带摘要，公开交付始终按原规则可见。
 
 | 组 | 未能带入原始私有历史时 |
 | --- | --- |

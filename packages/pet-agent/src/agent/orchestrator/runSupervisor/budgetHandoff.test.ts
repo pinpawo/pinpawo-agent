@@ -14,6 +14,7 @@ import { ReviewPolicies } from '../../../autoReview/reviewPolicies';
 import { SUBAGENT_BUDGET_HANDOFF_EVENT } from '../../../subagent/createSubagent';
 import { getAgentMessageDelegationScope, queryAgentMessages } from '../../messages';
 import { readMessagesTokenUsage } from '../../tokenUsage';
+import { isDelegationBriefingMessage } from '../delegation';
 import { readCapabilityExecutions } from '../executionMessages';
 import { buildReviewCommand, readPendingInterrupt } from '../interrupt';
 import { compileAgentRegistry } from '../registry';
@@ -230,7 +231,7 @@ function probeRegistry(probe: () => string, ...extra: ToolDefinition[]) {
 }
 
 async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retained-history',
-  privateContext: 'available' | 'over-budget' = 'available') {
+  privateContext: 'available' | 'reused-id' | 'over-budget' = 'available') {
   const compact = mode !== 'disabled';
   const useSmallerWindowOnRetry = privateContext === 'over-budget';
   const probeEvidence = useSmallerWindowOnRetry ? privateEvidence.repeat(2_000) : privateEvidence;
@@ -248,7 +249,8 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
     call('update_plan', { complete: [0] }, 'context-accept'),
     new AIMessage('Done.'),
   ]);
-  const probe = call('probe', {}, 'context-probe');
+  const reuseId = privateContext === 'reused-id';
+  const probe = call('probe', {}, reuseId ? 'context-second' : 'context-probe');
   const tokens = useSmallerWindowOnRetry ? 77_000 : 11_000;
   probe.usage_metadata = { input_tokens: tokens, output_tokens: 10, total_tokens: tokens + 10 };
   const executor = new ContextBudgetExecutor([
@@ -309,7 +311,7 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   assert.equal(privateProbe.text, probeEvidence);
   assert.ok(executor.inputs[1].some(message => AIMessage.isInstance(message)
     && message.tool_calls?.some(call => call.id === privateProbe.tool_call_id && call.name === 'probe')));
-  assert.ok(workerContextSaved, 'the first Worker wrote to its native continuation namespace');
+  assert.ok(workerContextSaved, 'the first delegation wrote to the work item checkpoint');
   const retryGraph = useSmallerWindowOnRetry
     ? createOrchestratorGraph({ ...graphConfig, subagentContextWindowTokens: 12_000 }) : graph;
   const output = await retryGraph.invoke(null, options);
@@ -318,6 +320,7 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   assert.deepEqual(executions.map(({ result }) => result.status), ['returned', 'returned']);
   assert.equal(executions[0].execution.workItemId, output.workQueue?.items[0].id);
   assert.equal(executions[1].execution.workItemId, executions[0].execution.workItemId);
+  if (reuseId) assert.equal(executions[1].call.id, privateProbe.tool_call_id);
   assert.notEqual(executions[0].execution.delegationId, executions[1].execution.delegationId);
   assert.equal(output.workQueue?.items[0].status, 'completed');
   assert.equal(executor.inputs.length, 3);
@@ -344,7 +347,7 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   assert.ok(retryInput.some(message => AIMessage.isInstance(message)
     && message.tool_calls?.some(call => call.id === prior.tool_call_id && call.name === 'delegate_capability')));
   const priorProbe = retryInput.find(message => ToolMessage.isInstance(message) && message.name === 'probe');
-  if (privateContext === 'available') {
+  if (!useSmallerWindowOnRetry) {
     assert.equal(executor.summaries.length, 0);
     assert.ok(ToolMessage.isInstance(priorProbe));
     assert.equal(priorProbe.text, privateEvidence);
@@ -364,8 +367,8 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   assert.deepEqual(noticePhases(retryInput), []);
 }
 
-test('context handoff uses a fresh delegation for the same pending plan item',
-  () => verifyContextHandoff('disabled'));
+test('same-item handoff keeps private results when a new Root dispatch reuses a private call ID',
+  () => verifyContextHandoff('disabled', 'reused-id'));
 test('Supervisor reuses main compaction after a context-heavy handoff',
   () => verifyContextHandoff('fresh-history'));
 
@@ -447,7 +450,9 @@ test('a single oversized tool result survives a missed handoff and stays private
   assert.equal(readMessagesTokenUsage(output.messages)?.totalTokens, 22 * summaryCalls, 'summary cost is counted once');
   const [, beforeApproval, afterApproval, other, report] = executor.inputs;
   for (const input of [beforeApproval, afterApproval, report]) {
-    assert.equal(input.filter(message => message.text.includes(privateSummary)).length, 1);
+    const summaries = input.filter(message => message.text.includes(privateSummary));
+    assert.equal(summaries.length, 1);
+    assert.ok(input.indexOf(summaries[0]) < input.findIndex(isDelegationBriefingMessage));
     assert.ok(!input.some(message => message.text.includes(padding) || message.text.includes(privateEvidence)));
     assert.deepEqual(noticePhases(input), []);
     const delta = input.filter(m => ToolMessage.isInstance(m) && m.text === fresh);

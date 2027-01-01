@@ -130,7 +130,8 @@ for (const [kind, stateSchema] of [
 }
 
 test('Capability uses controls state assembly and registry snapshots its field definitions', async () => {
-  const fields = { marker: z.string().default('initial') };
+  const marker = (value: string) => z.string().default(value).transform(text => text + '!');
+  const fields = { marker: marker('initial') };
   const selected = stateToolkit('selected', nativeState(fields));
   const unused = stateToolkit('unused', nativeState({ hidden: z.boolean().default(true) }));
   let returnedState: Readonly<Record<string, unknown>> | undefined;
@@ -141,7 +142,7 @@ test('Capability uses controls state assembly and registry snapshots its field d
       instructions: defineInstructionDocument({ content: 'Complete the task.' }),
     }],
   });
-  fields.marker = z.string().default('changed after compilation');
+  fields.marker = marker('changed after compilation');
   const execute = createCapabilityExecutor({
     runSubagent: async input => {
       const result = await createSubagent(input);
@@ -162,7 +163,7 @@ test('Capability uses controls state assembly and registry snapshots its field d
     }, { review: { authorizations: [] }, runnableConfig: getConfig() }));
   const result = await workflow.invoke(true, { configurable: { thread_id: threadId } });
   assert.equal(result.status, 'returned');
-  assert.equal(returnedState?.marker, 'initial');
+  assert.equal(returnedState?.marker, 'initial!', 'apply the default transform exactly once');
   assert.equal(Object.hasOwn(returnedState!, 'hidden'), false);
 });
 

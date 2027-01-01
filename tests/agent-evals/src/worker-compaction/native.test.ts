@@ -46,7 +46,7 @@ async function replay(mode: 'control' | 'summarize' | 'clear' | 'exclude-public'
   const run = entrypoint({ name: 'native-edits', checkpointer: new MemorySaver() }, async (_start: true) =>
     createSubagent({
       model: worker, tools: [read], messages: [...modelHistory, briefing], promptSections: [], middleware,
-      continuation: { scope, modelHistory, briefing, readDeliverableUris: () => [] }, runnableConfig: getConfig(),
+      delegation: { scope, modelHistory, briefing }, runnableConfig: getConfig(),
     }));
   const result = await run.invoke(true, { configurable: { thread_id: mode } });
   assert.deepEqual(iterations, [1, 2, 3]);

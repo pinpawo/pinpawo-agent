@@ -82,7 +82,7 @@ done
 
 ## Review 记录
 
-以下为独立离线故障注入，未计入上述真实模型统计。两项均留作后续观察，不阻塞本次合并。
+以下为当时实现上的独立离线故障注入，未计入上述真实模型统计。两项均留作后续观察，不阻塞本次合并。
 
 1. [摘要接收](../../../../packages/pet-agent/src/subagent/workerSummary.ts#L99)会接受部分非空异常响应。[私有视图](../../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts#L43)从这条摘要开始，后续委派不再看到被覆盖的成功回执。使用 Host 的 DeepSeek 适配器和内存流，正常预算下首次登记，第二次构造工具调用 ID 冲突触发摘要，第三次消除冲突。明确返回 `length` 时第三次能重新看到原回执。只收到一段文字就结束且缺少完成标记时，第三次仍只看到半句话。Anthropic 适配器模拟的带文字 `stop_reason=refusal` 也被接纳。
-2. **可单独跟进。** [私有历史选择](../../../../packages/pet-agent/src/subagent/continuation.ts#L79)在刚保存摘要、Worker 首次回复前中断、再续派时主线增长的组合下，可能略去唯一一份放不下的摘要，也没有显示本可容纳的缺口提示。缩小输入后原摘要再次可见。没有删除原始记录。
+2. **可单独跟进。** [私有历史选择](https://github.com/pinpawo/pinpawo-agent/blob/32c60d849b59f86a31f7d9a2eef882c4f639d604/packages/pet-agent/src/subagent/continuation.ts#L79)在刚保存摘要、Worker 首次回复前中断、再续派时主线增长的组合下，可能略去唯一一份放不下的摘要，也没有显示本可容纳的缺口提示。缩小输入后原摘要再次可见。没有删除原始记录。

@@ -67,7 +67,7 @@ type Deliverable = { uri: string; title?: string };
 5. 执行记录保存委派状态、文字交付和已汇总的引用：`{ status, delivery: { text }, deliverables }`。
 6. Supervisor 围绕用户请求编排工作、汇总交付。Entry 与 Supervisor 按既有流程答复用户，正文用文件名指代附件，内部引用保留在附件元数据中。
 
-artifacts Toolkit 按 [Toolkit 执行状态](../toolkits/execution-state.md) 声明 `publishedRefs`，默认值为空数组，并定义自己的结果提取函数。文件快照由 store 保存，引用在本次子代理 state 中累计，消息按 Agent 既有上下文策略压缩。发布结果与委派状态分别记录；拒绝或取消委派后，已保存的快照仍可读取。
+artifacts Toolkit 按 [Toolkit 执行状态](../toolkits/execution-state.md) 声明 `publishedRefs`。每次新委派从空数组开始，审批恢复保留本次委派已发布的引用。若首次委派发布文件、第二次只复核，第二次仍可读取历史回执，交付的附件列表为空。文件快照由 store 保存，拒绝或取消委派后仍可读取。
 
 ### 文件选择与发布指引
 
@@ -93,7 +93,7 @@ publish_artifact 成功回执 ArtifactRef
 ```
 
 - Capability 执行函数整理子代理文字结果和发布引用，`delegate_capability` 将同一次执行结果写入父层 ToolMessage。
-- 最终回复汇集当前 run 中已验收计划项的最新交付与成功返回的独立项交付，按 `uri` 去重并保持发布顺序。上下文压缩保留这些交付的原生调用和回执，直到本轮回复。
+- [最终回复](../../../packages/pet-agent/src/agent/orchestrator/replyDeliverables.ts)只取本轮每个工单最后一次实际执行正常返回的附件，按 `uri` 去重。工单 ID 和能力须与本轮清单中的待办或已完成项一致。
 - Entry 与 Supervisor 将选定引用写入最终回复的结构化元数据，Host 据此生成 `message.completed.deliverables` 和 snapshot。
 - Channel 消息使用 `deliverables: [{ uri, title? }]` 表达这条消息交付的引用；人发的消息也可以携带该字段。
 - Console / TUI 展示结构化交付物，并支持正文中的 `artifact://` 链接。

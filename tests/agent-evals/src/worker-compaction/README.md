@@ -159,7 +159,7 @@
 
 [原生对照](./native.test.ts) 使用项目安装的 LangChain JS 1.5.14、脚本模型、真实 `createSubagent` 和相同的初始历史。对照用消息数触发，以隔离分词差异。[LangChain 文档](https://docs.langchain.com/oss/javascript/langchain/middleware/built-in)描述了两种不同的处理方式。
 
-1. `summarizationMiddleware` 能切分工具交换、调用摘要模型和保留近期上下文。直接挂载会重写整段子图历史，生成的摘要沿用首条 Root 消息 ID。[Worker 的输入筛选](../../../../packages/pet-agent/src/subagent/continuation.ts)把它当成继承输入，模型未看到摘要。四次模拟请求的累计输入从 1,000 变成 900，首轮输入从 100 变成 200，调用计数仍然连续。B、D 复用原生摘要逻辑，仅将结果投影到模型视图，给摘要独立 ID。
+1. `summarizationMiddleware` 能切分工具交换、调用摘要模型和保留近期上下文。直接挂载会重写整段子图历史，生成的摘要沿用首条 Root 消息 ID。[Worker 的输入筛选](https://github.com/pinpawo/pinpawo-agent/blob/32017d5d5441e36743528c6419ac2fe734eac030/packages/pet-agent/src/subagent/continuation.ts)把它当成继承输入，模型未看到摘要。四次模拟请求的累计输入从 1,000 变成 900，首轮输入从 100 变成 200，调用计数仍然连续。B、D 复用原生摘要逻辑，仅将结果投影到模型视图，给摘要独立 ID。
 2. `contextEditingMiddleware` 保留原始历史和计数，默认可能把历史 `delegate_capability` 的公开交付也清掉。排除该工具后能保留公开交付。C 进一步把编辑限定在私有读取结果。清空结果没有保留其中的业务事实，回查负担可能很高。
 
 ## 复跑

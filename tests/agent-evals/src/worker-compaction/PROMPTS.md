@@ -57,7 +57,7 @@
 
 ## 单独验证跨委派可见性
 
-[独立实验](./visibility.ts)在真实 Root、Worker、MemorySaver 上跨轮继续同一工单。首轮脚本调用实际的合成工具，登记三票，共享同一份 D 摘要和摘要输入校验值。三个独立种子每个做六种对照。首轮窗口设为 20,000，通过模拟用量触发一次压缩和指定的硬停。第二轮只改变窗口，让生产的[原始私有历史选择逻辑](../../../../packages/pet-agent/src/subagent/continuation.ts)自然判定能否带入。路由固定为独立复核，第二次 Worker 使用 Flash 自行选择工具，登记工具仍可用。
+[独立实验](./visibility.ts)在真实 Root、Worker、MemorySaver 上跨轮继续同一工单。首轮脚本调用实际的合成工具，登记三票，共享同一份 D 摘要和摘要输入校验值。三个独立种子每个做六种对照。首轮窗口设为 20,000，通过模拟用量触发一次压缩和指定的硬停。第二轮只改变窗口，让当时生产的[原始私有历史选择逻辑](https://github.com/pinpawo/pinpawo-agent/blob/bc5e7ebb09ba7fefd5a18d15b8f47d603dca1fa4/packages/pet-agent/src/subagent/continuation.ts)自然判定能否带入。路由固定为独立复核，第二次 Worker 使用 Flash 自行选择工具，登记工具仍可用。
 
 | 首次公开交付 | 第二轮窗口 | 首次请求中的原始工具回执 | 公开回执 | 正确复核 |
 | --- | ---: | ---: | ---: | ---: |

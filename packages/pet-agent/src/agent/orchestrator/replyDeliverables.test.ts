@@ -112,7 +112,7 @@ test('Entry commits selected references on the final reply and ignores model-aut
 
 test('delegated execution delivers accepted references through the Supervisor final reply and budget exit', async () => {
   const uris = ['artifact://thread/rejected/report', 'artifact://thread/accepted/report'];
-  let published = 0;
+  const previousRefs: Deliverable[][] = [];
   const toolkit = defineToolkit({ name: 'artifacts', description: 'Publish files.',
     stateSchema: new StateSchema({ publishedRefs: new ReducedValue<Deliverable[], Deliverable[]>(
       stateZod.array(stateZod.object({ uri: stateZod.string() })).default([]) as never,
@@ -120,10 +120,14 @@ test('delegated execution delivers accepted references through the Supervisor fi
     ) }),
     getResult: state => ({ deliverables: parseDeliverables(state.publishedRefs) }),
     tools: [{ tool: tool(
-      async (_args, runtime: ToolRuntime) => new Command({ update: {
-        publishedRefs: [{ uri: uris[published++] }],
-        messages: [new ToolMessage({ name: 'publish_artifact', tool_call_id: runtime.toolCallId, content: 'Published' })],
-      } }),
+      async (_args, runtime: ToolRuntime<{ publishedRefs: Deliverable[] }>) => {
+        const uri = uris[previousRefs.length];
+        previousRefs.push([...runtime.state.publishedRefs]);
+        return new Command({ update: {
+          publishedRefs: [{ uri }],
+          messages: [new ToolMessage({ name: 'publish_artifact', tool_call_id: runtime.toolCallId, content: 'Published' })],
+        } });
+      },
       { name: 'publish_artifact', description: 'Publish.', schema: z.object({}) },
     ) }],
   });
@@ -148,7 +152,7 @@ test('delegated execution delivers accepted references through the Supervisor fi
     }),
   });
   const result = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Prepare report')]), { configurable: { thread_id: threadId, registry } });
-  assert.equal(published, 2);
+  assert.deepEqual(previousRefs, [[], []]);
   assert.equal(result.messages.at(-1)?.text, 'Report complete.');
   assert.deepEqual(readCapabilityExecutions(result.messages).map(record => record.result.deliverables),
     uris.map(uri => [{ uri }]));

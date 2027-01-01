@@ -58,7 +58,7 @@
 | [Entry](../../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts) | 主历史、本轮路由纠错和只读工作清单。plan_request 新建空清单，delegate_once 沿用清单，continue 认领仍有待办的清单 | 对照用户原话、接受的路由和本轮解析请求。直接澄清时尚无 Supervisor 决策 |
 | [Supervisor 初次进入](../../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEntry.ts) | 最近一条目标，及近期最多四个符合条件的历史轮次的原始委派对和成功更新记录 | 清空待办后，旧交付仍可能来自主历史、示例或摘要 |
 | [Supervisor 回程](../../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorBoundary.ts) | 保留最近一条目标和本轮控制消息，按未被替换的工作项找回匹配轮次的原始委派，其他旧委派投影为结果。continue 可直接进入该视图 | 对照清单、实际派工和回复。一个历史轮次内可包含多个工作项 |
-| [Worker](../../../../packages/pet-agent/src/subagent/continuation.ts) | 主历史、按原顺序选择的全部目标、可容纳的同工单私有证据和选中任务 | 对照真实工具结果和交付。换工单、调用 ID 冲突或预算不足时，不能假定私有证据仍可见 |
+| [Worker](../../../../packages/pet-agent/src/subagent/workerHistory.ts) | 主历史、按原顺序选择的全部目标、可容纳的同工单私有证据和选中任务 | 对照真实工具结果和交付。换工单时隔离私有历史，同工单历史放不下时可能只看到摘要或缺口提示 |
 
 当前图通过 [queryAgentMessages](../../../../packages/pet-agent/src/agent/messages/query.ts) 选择目标。只有成功交接的显式目标会写入独立消息。评测记录的 `resolvedRequest` 取成功交接时可见的最近目标。直接回复时记为空，空参数继续时可以沿用之前的目标。原始用户消息、目标与实际工作项应分开核对。历史样本中的 `runUserRequest` 字段仅描述当时的实现。
 

@@ -81,13 +81,12 @@ export type SubagentInputState = {
 export type SubagentRunInput = SubagentInputState & {
   model: BaseChatModel;
   tools: StructuredTool[];
-  /** A delegation in a native scope that retains the Subagent state. */
-  continuation?: {
+  /** Current assignment within the private history of a work item. */
+  delegation?: {
     scope: DelegationMessageScope;
     /** Rendered Root history. Native records remain in checkpoint state. */
     modelHistory: readonly BaseMessage[];
     briefing: HumanMessage;
-    readDeliverableUris: (state: Readonly<Record<string, unknown>>) => string[];
   };
   /** Native state fields assembled from the selected Toolkits. */
   stateSchema?: AnyStateSchema;
@@ -101,8 +100,6 @@ export type SubagentRunInput = SubagentInputState & {
 export type SubagentResult = {
   /** The native agent.invoke result, including Toolkit execution state. */
   state: Readonly<Record<string, unknown>>;
-  /** Existing deliverables before this invocation started. */
-  continuation?: { priorDeliverableUris: readonly string[] };
   /** Usage reported by this invocation, independent of transcript storage. */
   tokenUsage?: ProviderTokenUsage | null;
   /** Measured first model request, before this invocation adds its own tool history. */

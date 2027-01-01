@@ -1,6 +1,12 @@
-// Negative control. Leave the current invocation, briefing and main history
-// untouched, withholding only the previous Worker evidence at model input.
-import { selectWorkerMessages as select } from '../../../../packages/pet-agent/src/agent/orchestrator/messageViews';
+// Negative control. Keep the saved Worker history and the current delegation
+// intact, withholding earlier private evidence only at model input.
+import { createWorkerHistory as native } from '../../../../packages/pet-agent/src/subagent/workerHistory';
 
-export * from '../../../../packages/pet-agent/src/agent/orchestrator/messageViews';
-export const selectWorkerMessages: typeof select = (...args) => ({ ...select(...args), priorEvidence: [] });
+export function createWorkerHistory(...args: Parameters<typeof native>) {
+  const worker = native(...args);
+  if (!worker) return;
+  const wrap = worker.wrapModelCall!;
+  worker.wrapModelCall = (request, handler) =>
+    wrap({ ...request, state: { ...request.state, includeWorkerHistory: false } }, handler);
+  return worker;
+}

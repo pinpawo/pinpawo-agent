@@ -1,10 +1,10 @@
 import type { BaseMessage } from '@langchain/core/messages';
 import { DeltaValue, Overwrite, ReducedValue, type AnyStateSchema } from '@langchain/langgraph';
-import { getAgentMessageMetadata, setAgentMessageDelegationScope } from '../agent/messages';
+import { setAgentMessageDelegationScope } from '../agent/messages';
 import { isDelegationBriefingMessage } from '../agent/orchestrator/delegation';
-import { isWorkerHistoryNote, selectWorkerHistory } from '../agent/orchestrator/messageViews';
+import { selectWorkerHistory } from '../agent/orchestrator/messageViews';
 import type { SubagentRunInput } from '../types/subagent';
-import { summarizeWorkerHistory } from './workerSummary';
+import { isWorkerSummary, summarizeWorkerHistory } from './workerSummary';
 
 // A fresh delegation shares messages with the work item, but starts with each
 // Toolkit's own defaults. Appending an empty array would keep the old results.
@@ -29,18 +29,21 @@ export async function prepareWorkerMessages(
   const { scope, modelHistory, briefing } = input.delegation!;
   const withHistory = (history: BaseMessage[]) => [...modelHistory, ...history, briefing];
   const fits = (history: BaseMessage[]) => fitsModelInput(withHistory(history));
-  const history = selectWorkerHistory(previous, scope);
-  // Keep earlier task boundaries for a later summary, outside the model view.
-  const briefs = previous.filter(isDelegationBriefingMessage);
-  if (!history.length || fits(history)) return { messages: withHistory(history), deferred: briefs };
+  const history = selectWorkerHistory(previous, scope.lane);
+  const messages = withHistory(history);
+  if (!history.length || fitsModelInput(messages)) {
+    return { messages, deferred: previous.filter(isDelegationBriefingMessage) };
+  }
 
   // A gap covers nothing. Refer back to the source checkpoint even when
   // the warning itself would exceed this delegation's budget.
-  if (!fits([]) || (history.length === 1 && isWorkerHistoryNote(history[0]))) {
+  if (!fits([]) || (history.length === 1 && isWorkerSummary(history[0]))) {
     return { messages: withHistory([]), deferred: [], retry: true };
   }
-  const note = await summarizeWorkerHistory(input, history, briefs, fits, input.signal ?? input.runnableConfig?.signal);
+  const note = await summarizeWorkerHistory(input, history, previous, fits, input.signal ?? input.runnableConfig?.signal);
   setAgentMessageDelegationScope(note, scope);
-  if (!fits([note])) return { messages: withHistory([]), deferred: [note], retry: true };
-  return { messages: withHistory([note]), deferred: [], retry: getAgentMessageMetadata(note).source !== 'worker_summary' };
+  // A successful summary already passed the budget check. Only a gap needs one.
+  const retry = !isWorkerSummary(note);
+  if (retry && !fits([note])) return { messages: withHistory([]), deferred: [note], retry };
+  return { messages: withHistory([note]), deferred: [], retry };
 }

@@ -79,8 +79,9 @@ Host 为 Root 会话提供 LangGraph checkpointer 和线程 ID，具体 saver �
 - 再次委派时，Worker 指定上次的检查点 ID，用 `updateState(config, fresh, START)` 建立分支，再用返回的分支 ID 调用 `invoke(null, branchConfig)`。旧分支的原始记录保留在先前的快照中。
 - 审批恢复沿用原委派的分支、消息、Toolkit 字段和调用计数。恢复时不再分支或重新生成摘要。
 
-Worker [写入消息](../../../packages/pet-agent/src/agent/messages/worker.ts)时为回复、工具调用、回执和附件记录 `lane`、`runId` 和 `delegationId`。主会话输入和 briefing 不带 Worker lane。
-[消息视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)在该工单的子图内用 `workerHistory(lane)` 选择私有历史。交付和用量按本次委派的完整作用域结算。
+新委派只从同一工单的旧分支按能力 lane [选取私有历史](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)，跳过旧的历史缺口提示、预算通知和停止消息。摘要成功后，新分支保留摘要和后续记录，原件仍在旧快照中。
+
+Worker 用 `Overwrite` 直接初始化分支消息，保留输入消息的归属。主会话输入和 briefing 不带 Worker lane。此后，[消息 reducer](../../../packages/pet-agent/src/agent/messages/worker.ts) 给新增消息标记本次委派的 `lane`、`runId` 和 `delegationId`，替换消息沿用原归属。交付和用量按本次委派的完整作用域结算。
 
 恢复时，[审批中间件](../../../packages/pet-agent/src/agent/orchestrator/toolkitReviewMiddleware.ts)复核待执行的操作。例如[工作目录从 A 切到 B 再切回 A](../../../tests/agent-evals/src/evidence-lane/resume.test.ts)时，两次跨目录批准的操作都收到 `policy_block`。Worker 仍可交付，Supervisor 可以回查与 Note 配对的拦截回执。同一委派的历史结果可能来自不同目录，不能据此推断当前目录的状态。
 
@@ -90,13 +91,13 @@ Worker [写入消息](../../../packages/pet-agent/src/agent/messages/worker.ts)�
 
 Worker 在预算允许的最后一次模型调用仍可阶段性交付。若下一次调用触发[步数或上下文保护](../../reference/runtime/guards.md#stop-semantics)，执行状态为 `stopped`，主线工具回执为 `error`，`stopReason` 记录具体原因，`delivery` 为 `null`。已写入子图的执行记录仍可供同单续办。Supervisor 结合实际结果和已发布的执行记录决定是否再委派、调整目标或答复用户。
 
-[准备新委派](../../../packages/pet-agent/src/subagent/workerHistory.ts)时，Worker 从最近一份有效摘要起选取私有历史，连同主会话视图、当前 briefing、系统提示和工具定义估算输入长度。预算内直接带入历史。若加入历史会达到交接阈值，而其余输入仍有余量，Worker 可生成[私有摘要](../../../packages/pet-agent/src/subagent/workerSummary.ts)。超大返回按顺序分段处理。预算允许时，摘要或历史缺口提示放在本次 briefing 前。摘要用量计入本次委派。
+[准备新委派](../../../packages/pet-agent/src/subagent/workerHistory.ts)时，Worker 估算私有历史、主会话视图、当前 briefing、系统提示和工具定义的总长度。预算内直接带入历史。若加入历史会达到交接阈值，而其余输入仍有余量，Worker 可生成[私有摘要](../../../packages/pet-agent/src/subagent/workerSummary.ts)。超大返回按顺序分段处理。预算允许时，摘要或历史缺口提示放在本次 briefing 前。摘要用量计入本次委派。
 
 直接带入历史时，`deferredWorkerHistory` 在模型输入之外保留对应的旧 briefing，供后续摘要使用。摘要成功后清空。若摘要失败或本次无法带入历史，`deferredWorkerHistory.retryFrom` 指向来源检查点。下次委派可沿检查点 ID 找回连续多次遗漏的记录，与之后的工作合并，再决定是否压缩。若缺口提示也超出预算，则仅保留它用于用量结算。见 [FileSaver 重载测试](../../../services/host/src/agent/workerHistoryFork.test.ts)和[私有摘要设计](https://github.com/pinpawo/pinpawo-agent/issues/1183)。
 
 ### 消息归属
 
-[Agent Messages](../../../packages/pet-agent/src/agent/messages/index.ts) 统一管理消息归属、作用域、按原始时序选择、工具协议和选择诊断。Root 和 Worker 子图仍由各自的 reducer 写入检查点。[角色视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)决定读哪些 lane、哪些轮次保留原生调用对，以及如何呈现目标和旧委派。模型调用侧再组装清单、briefing 和本次工具交互。
+[Agent Messages](../../../packages/pet-agent/src/agent/messages/index.ts) 统一管理消息归属、作用域、按原始时序选择、工具协议和选择诊断。Root 和 Worker 子图各自保存消息。[角色视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)决定读哪些 lane、哪些轮次保留原生调用对，以及如何呈现目标和旧委派。
 
 | 消息 | 可见范围 |
 | --- | --- |

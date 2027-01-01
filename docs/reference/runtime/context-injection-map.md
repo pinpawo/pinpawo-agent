@@ -263,11 +263,19 @@ with the new ID. Approval resumes use the same branch, preserving its
 [Toolkit state](../../design/toolkits/execution-state.md),
 model-call count and messages.
 
-The Worker initializes `messages` with the rendered Root view, selected
-[private history](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)
-and current briefing. It appends replies, tool exchanges and attachments
-with their lane, run and delegation. The briefing carries the delegation ID
-but has no Worker lane. The [Worker prompt](../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt.ts)
+The Worker selects [private history](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)
+from earlier branches of the same work item by capability lane. It skips
+old gap notices, budget notices and guard stops. A successful summary
+already replaces the records it covers in that branch.
+
+`Overwrite` initializes `messages` with the rendered Root view, private
+history and current briefing, bypassing the [message reducer](../../../packages/pet-agent/src/agent/messages/worker.ts).
+The briefing carries the delegation ID but has no Worker lane. The reducer
+tags new messages with the current lane, run and delegation. Replacements
+retain the original ownership. Delivery and usage count only messages
+belonging to this delegation.
+
+The [Worker prompt](../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt.ts)
 encourages a note alongside a key tool call. Notes are optional. The Worker
 reports results and key evidence in its final text. The [Capability runner](../../../packages/pet-agent/src/agent/orchestrator/capabilityExecution/runner.ts)
 reads the selected Toolkits' results when the Worker returns.

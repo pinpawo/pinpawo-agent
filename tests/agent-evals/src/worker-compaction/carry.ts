@@ -84,7 +84,7 @@ export async function prepareWorkerMessages(...[input, previous, fits]: Paramete
   } else if (policy === 'plain') {
     chosen = await refreshSummary(previous, scope, experiment, { signal });
   } else {
-    const raw = selectWorkerHistory(previous.filter(m => !isPrivateSummary(m)), scope);
+    const raw = selectWorkerHistory(previous.filter(m => !isPrivateSummary(m)), scope.lane);
     chosen = accepts(raw) ? raw : compactHistory(previous, scope, policy ?? 'base', accepts,
       new Set(input.messages.flatMap(readMessageToolCallIds)));
   }

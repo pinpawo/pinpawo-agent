@@ -59,6 +59,12 @@ function ensureSubagentMessageIds(messages: BaseMessage[]) {
   }
 }
 
+// Standalone Subagents have no delegation scope to identify their outputs.
+function excludeInputMessages(messages: BaseMessage[]) {
+  const ids = new Set(messages.map(message => message.id));
+  return (message: BaseMessage) => !ids.has(message.id);
+}
+
 function writeSubagentRuntimeEvent(name: string, data: unknown) {
   emitRuntimeEventToStreamWriter({ event: 'on_runtime_event', name, data });
 }
@@ -114,11 +120,9 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   const systemPromptSections = resolveSystemPromptSections(runtimeContext, executionSections);
   const systemPrompt = new SystemMessage('');
   const scope = input.delegation?.scope;
-  const injected = input.delegation ? [...input.delegation.modelHistory, input.delegation.briefing] : input.messages;
-  const injectedIds = new Set(injected.map(message => message.id));
   const isCurrentMessage = scope
     ? (message: BaseMessage) => belongsToDelegation(message, scope)
-    : (message: BaseMessage) => !injectedIds.has(message.id);
+    : excludeInputMessages(input.messages);
   const budget = createSubagentBudgetMiddleware({
     maxIterations,
     invocationId: scope?.delegationId ?? runtimeContext.executionScope?.delegationId
@@ -144,7 +148,7 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     contextSchema: subagentRuntimeContextSchema,
     ...(scope && { checkpointer: true as const }),
     stateSchema: scope ? new StateSchema({
-      ...input.stateSchema?.fields, messages: workerMessages(scope, injectedIds),
+      ...input.stateSchema?.fields, messages: workerMessages(scope),
       deferredWorkerHistory: z.custom<DeferredWorkerHistory>().optional(),
     }) : input.stateSchema,
     middleware,

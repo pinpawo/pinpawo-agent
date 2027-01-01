@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { isGraphBubbleUp } from '@langchain/langgraph';
-import { getAgentMessageDelegationId, setAgentMessageMetadata } from '../agent/messages';
+import { getAgentMessageDelegationId, getAgentMessageMetadata, setAgentMessageMetadata } from '../agent/messages';
 import { isDelegationBriefingMessage } from '../agent/orchestrator/delegation/briefing';
-import { isWorkerHistoryNote } from '../agent/orchestrator/messageViews';
 import { readMessagesTokenUsage } from '../agent/tokenUsage';
 import { xmlTextBlock } from '../prompts/xml';
 import type { SubagentRunInput } from '../types/subagent';
@@ -16,6 +15,11 @@ const instruction = [
   'exact existing references and their uses, corrections, open questions and next steps.',
 ].join(' ');
 
+export function isWorkerSummary(message: BaseMessage) {
+  const meta = getAgentMessageMetadata(message);
+  return HumanMessage.isInstance(message) && meta.synthetic === true && meta.source === 'worker_summary';
+}
+
 // Render only the private view and the briefs that produced it. A request
 // without a receipt is not evidence that a tool ran.
 function renderHistory(history: BaseMessage[], messages: BaseMessage[]) {
@@ -25,7 +29,7 @@ function renderHistory(history: BaseMessage[], messages: BaseMessage[]) {
   const records: string[] = [];
   let previous: string | null = null;
   for (const message of history) {
-    if (isWorkerHistoryNote(message)) {
+    if (isWorkerSummary(message)) {
       records.push(message.text);
       continue;
     }

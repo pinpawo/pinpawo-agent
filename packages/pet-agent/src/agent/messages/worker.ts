@@ -4,7 +4,7 @@ import { getAgentMessageDelegationScope, setAgentMessageDelegationScope, type De
 
 // Use the native merge for chunks, replacements and removals. Stamp new child
 // writes here so tool errors, attachments and interrupted reviews share one rule.
-export function workerMessages(scope: DelegationMessageScope, injectedIds: ReadonlySet<string | undefined>) {
+export function workerMessages(scope: DelegationMessageScope) {
   return new ReducedValue(MessagesValue.valueSchema, {
     inputSchema: MessagesValue.inputSchema,
     jsonSchemaExtra: MessagesValue.jsonSchemaExtra,
@@ -13,9 +13,9 @@ export function workerMessages(scope: DelegationMessageScope, injectedIds: Reado
       const original = new Map(previous.map(message => [message.id, message]));
       for (const [index, message] of merged.entries()) {
         const prior = original.get(message.id);
-        // Only injected Root messages and the briefing bypass Worker attribution.
-        if (prior === message || injectedIds.has(message.id)) continue;
-        // Replacements stay in the delegation that first wrote the message.
+        if (prior === message) continue;
+        // Overwrite initializes the branch outside this reducer. Replacements
+        // retain their original owner, including no owner for Root and briefing.
         const delegation = prior ? getAgentMessageDelegationScope(prior) : scope;
         if (!delegation) continue;
         // Keep the provider/tool's original instance free of checkpoint metadata.

@@ -148,6 +148,42 @@ test('a forbidden final tool call cannot execute, and an empty final answer is n
   await assert.rejects(createSubagent({ model: empty, tools: [noop], middleware: [failing], promptSections: [], messages: [new HumanMessage('work')], maxIterations: 1 }), /model unavailable/);
 });
 
+for (const [reason, input, budget] of [
+  ['subagent_iteration_limit_reached', 'work', { maxIterations: 1 }],
+  ['subagent_context_limit_reached', 'x'.repeat(44_000), { contextWindowTokens: 12_000 }],
+] as const) {
+  test(`a final response with conflicting tool calls stops at ${reason} without execution`, async () => {
+    let effects = 0;
+    const record = tool(() => { effects++; return 'ok'; }, {
+      name: 'record', description: 'Record a value', schema: z.object({ value: z.number() }),
+    });
+    const model = new RecordingModel(() => new AIMessage({
+      content: '',
+      tool_calls: [
+        { id: 'same', name: 'record', args: { value: 1 } },
+        { id: 'same', name: 'record', args: { value: 2 } },
+      ],
+      usage_metadata: { input_tokens: 100, output_tokens: 20, total_tokens: 120 },
+    }));
+    const probe = createMiddleware({
+      name: 'FinalResponseProbe', wrapModelCall: async (request, handler) => {
+        const response = await handler(request);
+        if (AIMessage.isInstance(response)) assert.equal(readSubagentGuardStopReason(response), reason);
+        return response;
+      },
+    });
+    const result = await createSubagent({
+      model, tools: [record], middleware: [probe], promptSections: [], messages: [new HumanMessage(input)], ...budget,
+    });
+    assert.deepEqual(model.calls.map(entry => entry.toolChoice), ['none']);
+    assert.equal(effects, 0);
+    assert.equal(result.output, null);
+    assert.equal(result.stopReason, reason);
+    assert.equal(result.tokenUsage?.totalTokens, 120);
+    assert.deepEqual(makeToolProtocolSafe(result.messages).removedMessageIds, []);
+  });
+}
+
 test('context budget counts composed system sections and tool schemas and reserves generation space', async () => {
   const noop = tool(() => 'unused', {
     name: 'noop', description: 'schema details '.repeat(900), schema: z.object({}),

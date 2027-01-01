@@ -20,7 +20,7 @@ import { createRunSupervisorAgent } from './runSupervisor/agent';
 import { selectSupervisorMessages } from './messageViews';
 
 import {
-  assignToolCallIds,
+  prepareModelResponse,
   invokeOrchestratorModel,
   toolProtocolMiddleware,
 } from './modelInvocation';
@@ -240,20 +240,27 @@ test('parallel native file results and an unrelated tool retain linkage under pr
   }
 });
 
-test('tool call IDs are settled once, keeping provider IDs that are already unique', () => {
+test('same-batch validation precedes the existing history guard', () => {
   const unique = new AIMessage({ content: '', tool_calls: [{ id: 'call-A', name: 'read', args: {} }] });
-  assert.equal(assignToolCallIds(unique, []), unique);
+  assert.equal(prepareModelResponse(unique, []), unique);
 
   const history = [new AIMessage({ content: '', tool_calls: [{ id: 'functions.read:0', name: 'read', args: {} }] })];
   const repeated = new AIMessage({ content: '', tool_calls: [
     { id: 'functions.read:0', name: 'read', args: { path: 'a' } },
     { id: '', name: 'read', args: { path: 'b' } },
     { id: 'call-B', name: 'read', args: { path: 'c' } },
+    { id: 'call-B', name: 'read', args: { path: 'c' } },
+  ] });
+  const ids = prepareModelResponse(repeated, history).tool_calls!.map((call) => call.id!);
+  assert.equal(ids.length, 3);
+  assert.equal(new Set([...ids, 'functions.read:0']).size, 4);
+  assert.equal(ids[2], 'call-B');
+
+  const conflict = new AIMessage({ content: '', tool_calls: [
+    ...repeated.tool_calls!.slice(0, 3),
     { id: 'call-B', name: 'read', args: { path: 'd' } },
   ] });
-  const ids = assignToolCallIds(repeated, history).tool_calls!.map((call) => call.id!);
-  assert.equal(new Set([...ids, 'functions.read:0']).size, 5);
-  assert.equal(ids[2], 'call-B');
+  assert.throws(() => prepareModelResponse(conflict, history), { name: 'ToolCallProtocolError' });
 });
 
 test('a streamed response keeps one copy of each call after its ID is settled', () => {
@@ -264,7 +271,7 @@ test('a streamed response keeps one copy of each call after its ID is settled', 
     additional_kwargs: { tool_calls: [{ id: call.id, type: 'function', function: { name: call.name, arguments: '{"goal":"x"}' } }] },
     response_metadata: { output_version: 'v1' },
   });
-  const settled = assignToolCallIds(streamed, [new AIMessage({ content: '', tool_calls: [call] })]);
+  const settled = prepareModelResponse(streamed, [new AIMessage({ content: '', tool_calls: [call] })]);
   const rebuilt = new AIMessage({ ...settled });
   assert.equal(rebuilt.tool_calls?.length, 1);
   assert.notEqual(rebuilt.tool_calls![0].id, call.id);
@@ -280,7 +287,7 @@ test('native tool_use IDs stay paired after a provider reuses a history ID', () 
     content: [{ type: 'text', text: 'Looking up' }, { type: 'tool_use', id: call.id, name: call.name, input: call.args }],
     tool_calls: [call],
   });
-  const settled = assignToolCallIds(response, [response]);
+  const settled = prepareModelResponse(response, [response]);
   assert.notEqual(settled.tool_calls![0].id, call.id);
   const blocks = settled.content as Array<{ type: string; id?: string; input?: unknown }>;
   assert.equal(blocks[1].id, settled.tool_calls![0].id);

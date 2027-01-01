@@ -17,11 +17,11 @@ Toolkit 可以为工具执行声明状态字段。Capability 通过 `uses` 选�
 | pet-agent | 组合 schema，校验字段归属，创建子代理，汇总 Toolkit 明确返回的公共结果 |
 | LangChain / LangGraph | 执行原生 state 更新和 reducer |
 
-Toolkit 字段的作用域是一次委派。同一工单再次委派时，Worker 沿用[子图中的私有消息和摘要](../agent-runtime/run-scoped-supervisor-session.md#worker-work-item-context)，并按 schema [重新初始化](../../../packages/pet-agent/src/subagent/workerHistory.ts)所选 Toolkit 的字段。审批中断后恢复原委派时，字段保留暂停前的值。
+Toolkit 字段的作用域是一次委派。首次委派直接使用子图的初始状态。同一工单再次委派时，Worker 从[上次的检查点建立分支](../agent-runtime/run-scoped-supervisor-session.md#worker-work-item-context)，带入选定的私有历史，并[重置](../../../packages/pet-agent/src/subagent/workerHistory.ts)所选 Toolkit 的字段。审批恢复沿用原分支，保留暂停前的字段值。
 
 ## 声明
 
-`AgentToolkit` 增加可选的 `stateSchema`，类型为 LangGraph 原生 `StateSchema`。每次新委派通过 `undefined` 初始化字段，由字段的 schema 应用默认值或接受空值。例如，可用 `.default([])` 初始化列表，用 `.optional()` 表示尚未赋值。仅声明必填类型且未提供默认值的字段会在初始化时校验失败。需要累计或合并的字段使用 `ReducedValue`。
+`AgentToolkit` 增加可选的 `stateSchema`，类型为 LangGraph 原生 `StateSchema`。建立新分支时，Worker 以 `undefined` 重置字段，由字段的 schema 应用默认值或接受 `undefined`。例如，可用 `.default([])` 初始化列表，用 `.optional()` 表示尚未赋值。必填字段若未提供默认值，重置时会校验失败。需要累计或合并的字段使用 `ReducedValue`。
 
 ```ts
 import { StateSchema, ReducedValue } from '@langchain/langgraph';
@@ -60,7 +60,7 @@ Capability uses
 
 每个字段由一个 Toolkit 声明。所选 Toolkit 之间出现字段重名时，装配报错并指出字段与所属 Toolkit；字段占用框架保留字段（如 `messages`、`jumpTo`、`structuredResponse`、对象原型字段）或已装配 middleware 的状态字段时，子代理创建报错。
 
-委派初始化通过 LangChain 中间件写入状态。中间件用 `type` 表示控制指令，用 `includeWorkerHistory` 记录是否带入历史，Toolkit 不能占用这两个字段。
+委派还保留 `type` 和 `deferredWorkerHistory` 两个字段，分别用于 LangChain 中间件控制指令和 Worker 后续恢复或摘要私有历史。
 
 声明为空的 Toolkit 使用现有子代理状态。组合范围由本次选中的 Toolkit 决定。
 
@@ -90,7 +90,7 @@ function recordPath(path: string, toolCallId: string) {
 
 ## 结果
 
-`SubagentResult.state` 保存原生 `agent.invoke` 的返回值，类型为只读的 `Record<string, unknown>`。原有 `messages`、`output`、用量与审核结果字段继续表达各自的结果。
+`SubagentResult.state` 保存子图的原生返回值，类型为只读的 `Record<string, unknown>`。原有 `messages`、`output`、用量与审核结果字段继续表达各自的结果。
 
 Toolkit 通过可选的同步 `getResult(state)` 解释自己的状态，并返回公共结果贡献：
 

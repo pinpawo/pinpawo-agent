@@ -138,8 +138,14 @@ configuration only.
 
 When B and C both start from A, C becomes the live head and the graph can
 still read A and B by ID. The [subgraph regression](../../../services/host/src/fileSaverFork.test.ts)
-covers this sequence through an approval and restart. Worker execution and
-its choice of private history stay unchanged.
+covers this sequence through an approval and restart.
+
+Within a [Worker namespace](../agent-runtime/run-scoped-supervisor-session.md#worker-work-item-context),
+the first delegation starts directly. Each subsequent delegation forks from
+the latest checkpoint. Approval resumes advance the existing branch. The
+[Worker restart test](../../../services/host/src/agent/workerHistoryFork.test.ts)
+checks that earlier records remain readable by ID after a failed summary,
+approval, restart and garbage collection.
 
 The namespace ref publishes the live ID on the first line and retained heads
 on subsequent lines in one atomic replacement. After F forks, a settled

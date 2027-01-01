@@ -117,7 +117,7 @@ test('subagent rejects state fields owned by the framework before calling the mo
 test('delegation fields cannot shadow middleware control actions or history selection', async () => {
   const briefing = new HumanMessage('Review the report.');
   const scope = { lane: 'capability:review' as const, runId: 'run', delegationId: 'review' };
-  for (const field of ['type', 'includeWorkerHistory']) {
+  for (const field of ['type', 'deferredWorkerHistory']) {
     await assert.rejects(createSubagent({
       model: new FakeToolCallingModel(), tools: [], messages: [briefing], promptSections: [],
       delegation: { scope, modelHistory: [], briefing },

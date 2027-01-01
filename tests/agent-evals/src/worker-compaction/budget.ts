@@ -276,6 +276,8 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
         additional_kwargs: latest ? { evalHandoff: latest } : {} }), {
         synthetic: true, source: 'worker_summary', ...(retained && { retainedFrom: retained.id }),
       });
+      // Skip the appended record on the next call. Its summary is already in the projection.
+      projection.length++;
       return new Command({ update: { messages: [record] } });
     }
     // D keeps the original notice. On re-entry it sees the reduced view

@@ -84,7 +84,7 @@ export type SubagentRunInput = SubagentInputState & {
   /** Current assignment within the private history of a work item. */
   delegation?: {
     scope: DelegationMessageScope;
-    /** Rendered Root history. Native records remain in checkpoint state. */
+    /** Rendered Worker input. Root retains the original dispatches and receipts. */
     modelHistory: readonly BaseMessage[];
     briefing: HumanMessage;
   };

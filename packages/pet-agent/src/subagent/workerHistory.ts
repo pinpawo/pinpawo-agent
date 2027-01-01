@@ -1,8 +1,7 @@
 import type { BaseMessage } from '@langchain/core/messages';
 import { DeltaValue, Overwrite, ReducedValue, type AnyStateSchema } from '@langchain/langgraph';
-import { createMiddleware } from 'langchain';
-import { z } from 'zod';
-import { queryAgentMessages } from '../agent/messages';
+import { getAgentMessageMetadata, setAgentMessageDelegationScope } from '../agent/messages';
+import { isDelegationBriefingMessage } from '../agent/orchestrator/delegation';
 import { isWorkerHistoryNote, selectWorkerHistory } from '../agent/orchestrator/messageViews';
 import type { SubagentRunInput } from '../types/subagent';
 import { summarizeWorkerHistory } from './workerSummary';
@@ -16,32 +15,32 @@ export function initialToolkitState(schema?: AnyStateSchema) {
   ]));
 }
 
-export function createWorkerHistory(input: SubagentRunInput, fitsModelInput: (messages: BaseMessage[]) => boolean) {
-  if (!input.delegation) return;
-  const { scope, modelHistory, briefing } = input.delegation;
+export type DeferredWorkerHistory = {
+  // Earlier briefings for the next summary, or a gap kept only for accounting.
+  messages: BaseMessage[];
+  retryFrom?: string;
+};
+
+// Prepare one branch. The message channel is the actual Worker view, so the
+// model and tools can append normally without reconstructing it per request.
+export async function prepareWorkerMessages(
+  input: SubagentRunInput, previous: BaseMessage[], fitsModelInput: (messages: BaseMessage[]) => boolean,
+) {
+  const { scope, modelHistory, briefing } = input.delegation!;
   const withHistory = (history: BaseMessage[]) => [...modelHistory, ...history, briefing];
   const fits = (history: BaseMessage[]) => fitsModelInput(withHistory(history));
+  const history = selectWorkerHistory(previous, scope);
+  // Keep earlier task boundaries for a later summary, outside the model view.
+  const briefs = previous.filter(isDelegationBriefingMessage);
+  if (!history.length || fits(history)) return { messages: withHistory(history), deferred: briefs };
 
-  return createMiddleware({
-    name: 'WorkerHistory',
-    stateSchema: z.object({ includeWorkerHistory: z.boolean().optional() }),
-    // LangGraph skips this hook on review resume, preserving both the original
-    // context decision and any Toolkit writes made before the interrupt.
-    beforeAgent: async (state, runtime) => {
-      const initial = initialToolkitState(input.stateSchema);
-      const history = selectWorkerHistory(state.messages, scope);
-      if (!history.length || fits(history)) return { ...initial, includeWorkerHistory: true };
-      if (!fits([]) || (history.length === 1 && isWorkerHistoryNote(history[0]))) {
-        return { ...initial, includeWorkerHistory: false };
-      }
-      const summary = await summarizeWorkerHistory(input, history, state.messages, fits, runtime.signal);
-      return { ...initial, messages: [summary], includeWorkerHistory: fits([summary]) };
-    },
-    wrapModelCall: (request, handler) => {
-      const history = request.state.includeWorkerHistory ? selectWorkerHistory(request.state.messages, scope) : [];
-      const current = queryAgentMessages(request.messages).delegation(scope).select().messages;
-      // A summary written by this delegation is background, before its briefing.
-      return handler({ ...request, messages: withHistory(history).concat(current.filter(m => !isWorkerHistoryNote(m))) });
-    },
-  });
+  // A gap covers nothing. Refer back to the source checkpoint even when
+  // the warning itself would exceed this delegation's budget.
+  if (!fits([]) || (history.length === 1 && isWorkerHistoryNote(history[0]))) {
+    return { messages: withHistory([]), deferred: [], retry: true };
+  }
+  const note = await summarizeWorkerHistory(input, history, briefs, fits, input.signal ?? input.runnableConfig?.signal);
+  setAgentMessageDelegationScope(note, scope);
+  if (!fits([note])) return { messages: withHistory([]), deferred: [note], retry: true };
+  return { messages: withHistory([note]), deferred: [], retry: getAgentMessageMetadata(note).source !== 'worker_summary' };
 }

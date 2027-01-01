@@ -2,9 +2,10 @@
 import assert from 'node:assert/strict';
 import { composeSystemPrompt as compose, createSystemPromptMiddleware as middleware }
   from '../../../../packages/pet-agent/src/prompts/systemPrompt';
-import { createWorkerHistory as native } from '../../../../packages/pet-agent/src/subagent/workerHistory';
+import { prepareWorkerMessages as native } from '../../../../packages/pet-agent/src/subagent/workerHistory';
 import { governing, historyView, nativeHistory, viewArm } from './worker-view';
 
+export { initialToolkitState } from '../../../../packages/pet-agent/src/subagent/workerHistory';
 export { resolveSystemPromptSections }
   from '../../../../packages/pet-agent/src/prompts/systemPrompt';
 
@@ -26,14 +27,10 @@ export function createSystemPromptMiddleware(...[sections]: Parameters<typeof mi
   } satisfies typeof base;
 }
 
-export function createWorkerHistory(...[input, fits]: Parameters<typeof native>) {
+export async function prepareWorkerMessages(...[input, previous, fits]: Parameters<typeof native>) {
   const arm = viewArm.getStore() ?? 'A';
-  if (nativeHistory(arm)) return native(input, fits);
+  if (nativeHistory(arm)) return native(input, previous, fits);
   const render = (messages: Parameters<typeof fits>[0]) => historyView(messages, arm, input.messages);
-  const worker = native(input, messages => fits(render(messages)));
-  if (!worker) return;
-  const wrap = worker.wrapModelCall!;
-  worker.wrapModelCall = (request, handler) =>
-    wrap(request, next => handler({ ...next, messages: render(next.messages) }));
-  return worker;
+  const prepared = await native(input, previous, messages => fits(render(messages)));
+  return { ...prepared, messages: render(prepared.messages) };
 }

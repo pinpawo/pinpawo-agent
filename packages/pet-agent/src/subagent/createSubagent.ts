@@ -1,6 +1,6 @@
 import { belongsToDelegation, getAgentMessageMetadata } from '../agent/messages/metadata';
 import { workerMessages } from '../agent/messages/worker';
-import { toolProtocolMiddleware } from '../agent/orchestrator/modelInvocation';
+import { createToolProtocolMiddleware, toolProtocolMiddleware } from '../agent/orchestrator/modelInvocation';
 import { readLatestProviderInputTokens, readMessagesTokenUsage } from '../agent/tokenUsage';
 import { AIMessage, SystemMessage, type BaseMessage } from '@langchain/core/messages';
 import { getInteropZodObjectShape, isInteropZodObject } from '@langchain/core/utils/types';
@@ -20,11 +20,13 @@ import type {
 } from '../types/subagent';
 import { createAgent, type AnyAgentMiddleware } from 'langchain';
 import { readInvocationOutput, readSubagentGuardStopReason } from './guardStop';
-import { StateSchema } from '@langchain/langgraph';
+import { Overwrite, START, StateSchema } from '@langchain/langgraph';
+import { z } from 'zod';
+import { readMessageToolCallIds } from '../utils/messages';
 import { emitRuntimeEventToStreamWriter } from '../utils/streamWriterEvents';
 import { SUBAGENT_GOVERNING_PROMPT } from './prompts/templates/governing.prompt';
 import { createSubagentBudgetMiddleware, fitsWorkerInput } from './budgetMiddleware';
-import { createWorkerHistory } from './workerHistory';
+import { initialToolkitState, prepareWorkerMessages, type DeferredWorkerHistory } from './workerHistory';
 import {
   subagentRuntimeContextSchema,
 } from './runtimeContext';
@@ -72,7 +74,10 @@ function assertSubagentStateSchema(
   const owners = new Map([
     'messages', 'jumpTo', 'structuredResponse', ...Object.getOwnPropertyNames(Object.prototype),
   ].map(field => [field, 'the agent framework']));
-  if (delegation) owners.set('type', 'LangChain middleware control actions');
+  if (delegation) {
+    owners.set('type', 'LangChain middleware control actions');
+    owners.set('deferredWorkerHistory', 'Worker history');
+  }
   for (const item of middleware) {
     const schema = item.stateSchema;
     const fields = StateSchema.isInstance(schema) ? Object.keys(schema.fields)
@@ -109,7 +114,8 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   const systemPromptSections = resolveSystemPromptSections(runtimeContext, executionSections);
   const systemPrompt = new SystemMessage('');
   const scope = input.delegation?.scope;
-  const injectedIds = new Set(input.messages.map(message => message.id));
+  const injected = input.delegation ? [...input.delegation.modelHistory, input.delegation.briefing] : input.messages;
+  const injectedIds = new Set(injected.map(message => message.id));
   const isCurrentMessage = scope
     ? (message: BaseMessage) => belongsToDelegation(message, scope)
     : (message: BaseMessage) => !injectedIds.has(message.id);
@@ -121,15 +127,10 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     generationReserveTokens: input.generationReserveTokens,
     isCurrentMessage,
   });
-  const history = createWorkerHistory(input, messages =>
-    fitsWorkerInput([
-      composeSystemPrompt(systemPrompt, runtimeContext, executionSections, renderWorkerSection), ...messages,
-    ], input.tools, input));
   const middleware: AnyAgentMiddleware[] = [
-    ...(history ? [history] : []),
     budget.guard,
     ...(input.middleware ?? []),
-    toolProtocolMiddleware,
+    scope ? createToolProtocolMiddleware(input.messages.flatMap(readMessageToolCallIds)) : toolProtocolMiddleware,
     createSystemPromptMiddleware(executionSections, renderWorkerSection),
     budget.counter,
     budget.handoff,
@@ -144,6 +145,7 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     ...(scope && { checkpointer: true as const }),
     stateSchema: scope ? new StateSchema({
       ...input.stateSchema?.fields, messages: workerMessages(scope, injectedIds),
+      deferredWorkerHistory: z.custom<DeferredWorkerHistory>().optional(),
     }) : input.stateSchema,
     middleware,
   });
@@ -166,18 +168,48 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     signal: input.signal ?? input.runnableConfig?.signal,
     recursionLimit: SUBAGENT_HARD_RECURSION_LIMIT,
   };
-  const agentInput = { messages: input.messages };
-  // The ReactAgent convenience invocation merges saved Toolkit fields into new graph input.
-  // A stopped Worker can skip afterAgent. LangGraph applies fresh input only on
-  // a new delegation, so an approval resume keeps its existing call count.
-  const result = scope
-    ? await agent.graph.invoke({ ...agentInput, runModelCallCount: 0 }, config)
-    : await agent.invoke(agentInput, config);
+
+  async function invokeWorker(briefing: BaseMessage) {
+    const graph = agent.graph;
+    // Keep the parent task's callbacks, runtime and inherited checkpointer.
+    const at = (checkpoint_id: string) => ({ ...config, configurable: { ...config.configurable, checkpoint_id } });
+    const { values, config: saved } = await graph.getState(config);
+    const id = saved.configurable?.checkpoint_id;
+    const previous: BaseMessage[] = values.messages ?? [];
+    // An approval resumes the existing branch, including Toolkit writes and counters.
+    if (id && previous.some(message => message.id === briefing.id)) return graph.invoke(null, config);
+
+    // Follow only gaps. A successful summary or a complete view ends the chain.
+    let source = values;
+    const records = [...(source.deferredWorkerHistory?.messages ?? []), ...previous];
+    while (source.deferredWorkerHistory?.retryFrom) {
+      const { retryFrom } = source.deferredWorkerHistory;
+      source = (await graph.getState(at(retryFrom))).values;
+      if (!source.messages) throw new Error(`Missing Worker history checkpoint ${retryFrom}`);
+      records.unshift(...(source.deferredWorkerHistory?.messages ?? []), ...source.messages);
+    }
+    const { messages, deferred, retry } = await prepareWorkerMessages(input, records, history =>
+      fitsWorkerInput([
+        composeSystemPrompt(systemPrompt, runtimeContext, executionSections, renderWorkerSection), ...history,
+      ], input.tools, input));
+    const fresh = {
+      ...initialToolkitState(id ? input.stateSchema : undefined),
+      runModelCallCount: 0, messages: new Overwrite(messages),
+      deferredWorkerHistory: { messages: deferred, retryFrom: retry ? id : undefined },
+    };
+    if (!id) return graph.invoke(fresh, config);
+    const branch = await graph.updateState(at(id), fresh, START);
+    return graph.invoke(null, at(branch.configurable?.checkpoint_id));
+  }
+  const result = input.delegation
+    ? await invokeWorker(input.delegation.briefing)
+    : await agent.invoke({ messages: input.messages }, config);
   const latestMessages: BaseMessage[] = result.messages ?? input.messages;
   ensureSubagentMessageIds(latestMessages);
   const invocationMessages = latestMessages.filter(isCurrentMessage);
   // The summary is input to this Worker, but its cost belongs to this delegation.
-  const tokenUsage = readMessagesTokenUsage(invocationMessages);
+  const deferred: BaseMessage[] = scope ? result.deferredWorkerHistory?.messages ?? [] : [];
+  const tokenUsage = readMessagesTokenUsage([...deferred.filter(isCurrentMessage), ...invocationMessages]);
   const firstResponse = invocationMessages.find(message => AIMessage.isInstance(message)
     && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget');
   const initialInputTokens = firstResponse ? readLatestProviderInputTokens([firstResponse]) : null;

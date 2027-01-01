@@ -434,8 +434,12 @@ test('projected dispatch IDs remain reserved for Worker tools and native history
       assert.ok(ToolMessage.isInstance(receipt) && receipt.tool_call_id);
       assert.notEqual(receipt.tool_call_id, prior.tool_call_id);
       assert.equal(receipt.text, 'ok');
-      assert.ok(result.messages.some(message => ToolMessage.isInstance(message) && message.id === prior.id
-        && message.tool_call_id === prior.tool_call_id));
+      const projected = result.messages.find(message => message.id === prior.id);
+      assert.ok(AIMessage.isInstance(projected) && projected.text.includes(prior.text));
+      assert.equal(getAgentMessageDelegationScope(projected), null);
+      const original = run.messages.find(message => message.id === prior.id);
+      assert.ok(ToolMessage.isInstance(original) && original.tool_call_id === prior.tool_call_id);
+      assert.equal(original, prior);
       return result;
     },
   });

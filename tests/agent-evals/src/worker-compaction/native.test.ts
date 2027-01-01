@@ -54,11 +54,15 @@ async function replay(mode: 'control' | 'summarize' | 'clear' | 'exclude-public'
   const view = worker.inputs[2];
   assert.equal(receipts(view).at(-1)?.tool_call_id, calls[1].tool_calls![0].id);
   assert.equal(receipts(view).at(-1)?.text, 'report-2');
+  assert.equal(delivery.text, 'public-receipt');
   return { result, view, summarizer };
 }
 
-test('native summarization replaces Worker state but its reused Root ID hides the summary from the Worker', async () => {
+test('native summarization exposes the replacement summary to the Worker even with the reused Root ID', async () => {
   const control = await replay('control');
+  const original = receipts(control.result.messages);
+  assert.deepEqual(original.map(m => m.text), ['public-receipt', 'report-1', 'report-2', 'report-3']);
+  assert.deepEqual(getAgentMessageDelegationScope(original[1]), scope);
   const { result, view, summarizer } = await replay('summarize');
   assert.equal(summarizer.inputs.length, 1);
   assert.ok(summarizer.inputs[0].some(message => message.text.includes('report-1')));
@@ -66,22 +70,24 @@ test('native summarization replaces Worker state but its reused Root ID hides th
   assert.equal(summary?.id, 'root');
   assert.ok(summary.text.includes('summary-marker'));
   assert.equal(getAgentMessageDelegationScope(summary), null);
-  assert.equal(view.some(m => m.text.includes('summary-marker')), false);
-  assert.deepEqual(receipts(view).map(m => m.text), ['public-receipt', 'report-2']);
+  assert.equal(view.find(m => m.id === summary.id)?.text, summary.text);
+  assert.deepEqual(receipts(view).map(m => m.text), ['report-2']);
   assert.deepEqual([control.result.initialInputTokens, control.result.tokenUsage?.inputTokens], [100, 1000]);
   assert.deepEqual([result.initialInputTokens, result.tokenUsage?.inputTokens], [200, 900]);
 });
 
-test('native context editing preserves raw Worker receipts but public deliveries need exclusion', async () => {
+test('native context editing rewrites branch receipts and preserves public deliveries only with exclusion', async () => {
   for (const mode of ['clear', 'exclude-public'] as const) {
     const { result, view } = await replay(mode);
-    const raw = receipts(result.messages);
+    const saved = receipts(result.messages);
     const edited = receipts(view);
-    assert.deepEqual(raw.map(m => m.text), ['public-receipt', 'report-1', 'report-2', 'report-3']);
-    assert.deepEqual(edited.map(m => m.tool_call_id), raw.slice(0, 3).map(m => m.tool_call_id));
-    assert.equal(edited[0].text === raw[0].text, mode === 'exclude-public');
-    assert.notEqual(edited[1].text, raw[1].text);
-    assert.deepEqual(getAgentMessageDelegationScope(raw[1]), scope);
+    const first = mode === 'exclude-public' ? 'public-receipt' : '[cleared]';
+    assert.deepEqual(saved.map(m => m.text), [first, '[cleared]', '[cleared]', 'report-3']);
+    assert.deepEqual(edited.map(m => m.tool_call_id), saved.slice(0, 3).map(m => m.tool_call_id));
+    assert.deepEqual(edited.map(m => m.text), [first, '[cleared]', 'report-2']);
+    // ClearToolUsesEdit replaces the entries in request.messages in place.
+    assert.equal(getAgentMessageDelegationScope(saved[1]), null);
+    assert.deepEqual(getAgentMessageDelegationScope(saved.at(-1)!), scope);
     assert.deepEqual([result.initialInputTokens, result.tokenUsage?.inputTokens], [100, 1000]);
   }
 });

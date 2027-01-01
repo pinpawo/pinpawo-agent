@@ -73,10 +73,14 @@ Host 为 Root 会话提供 LangGraph checkpointer 和线程 ID，具体 saver �
 
 同一会话线程中，[具名任务](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts)按工单 ID、能力、工作目录和 Toolkit 授权版本隔离子图。Supervisor 再次委派同一范围内的工单时，新的 Worker 可读取该子图保留的私有消息和摘要。即使使用同一能力，不同工单也不共享这些记录。
 
-每次委派都有独立的 `delegationId`。新委派开始时，Worker 初始化 [Toolkit 执行状态](../toolkits/execution-state.md)和模型调用计数。审批恢复接回同一次委派，保留这两项状态及首次选择私有历史的决定。
+每次委派都有独立的 `delegationId`。[Worker](../../../packages/pet-agent/src/subagent/createSubagent.ts) 用 `getState` 读取该子图的最新检查点。每次新委派只准备一次消息视图、[Toolkit 执行状态](../toolkits/execution-state.md)和模型调用计数。
+
+- 首次委派没有旧检查点，直接用准备好的输入调用子图。
+- 再次委派时，Worker 指定上次的检查点 ID，用 `updateState(config, fresh, START)` 建立分支，再用返回的分支 ID 调用 `invoke(null, branchConfig)`。旧分支的原始记录保留在先前的快照中。
+- 审批恢复沿用原委派的分支、消息、Toolkit 字段和调用计数。恢复时不再分支或重新生成摘要。
 
 Worker [写入消息](../../../packages/pet-agent/src/agent/messages/worker.ts)时为回复、工具调用、回执和附件记录 `lane`、`runId` 和 `delegationId`。主会话输入和 briefing 不带 Worker lane。
-[消息视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)在该工单的子图内用 `workerHistory(lane)` 选择私有历史，用 `delegation(scope)` 识别本次委派的消息。本次生成的摘要或历史缺口提示放在 briefing 之前，摘要用量计入本次委派。
+[消息视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)在该工单的子图内用 `workerHistory(lane)` 选择私有历史。交付和用量按本次委派的完整作用域结算。
 
 恢复时，[审批中间件](../../../packages/pet-agent/src/agent/orchestrator/toolkitReviewMiddleware.ts)复核待执行的操作。例如[工作目录从 A 切到 B 再切回 A](../../../tests/agent-evals/src/evidence-lane/resume.test.ts)时，两次跨目录批准的操作都收到 `policy_block`。Worker 仍可交付，Supervisor 可以回查与 Note 配对的拦截回执。同一委派的历史结果可能来自不同目录，不能据此推断当前目录的状态。
 
@@ -86,9 +90,9 @@ Worker [写入消息](../../../packages/pet-agent/src/agent/messages/worker.ts)�
 
 Worker 在预算允许的最后一次模型调用仍可阶段性交付。若下一次调用触发[步数或上下文保护](../../reference/runtime/guards.md#stop-semantics)，执行状态为 `stopped`，主线工具回执为 `error`，`stopReason` 记录具体原因，`delivery` 为 `null`。已写入子图的执行记录仍可供同单续办。Supervisor 结合实际结果和已发布的执行记录决定是否再委派、调整目标或答复用户。
 
-同一工单收到新委派时，[`beforeAgent`](../../../packages/pet-agent/src/subagent/workerHistory.ts) 估算主会话视图、私有历史、当前 briefing、系统提示和工具定义的总长度。预算内直接使用私有历史。若加入历史会达到交接阈值，而其余输入仍有余量，Worker 可用[私有摘要](../../../packages/pet-agent/src/subagent/workerSummary.ts)保留此前委派的工作事实、判断依据、未决事项和已有产出物引用。超大返回按顺序分段处理。当前任务由最新 briefing 给出。
+[准备新委派](../../../packages/pet-agent/src/subagent/workerHistory.ts)时，Worker 从最近一份有效摘要起选取私有历史，连同主会话视图、当前 briefing、系统提示和工具定义估算输入长度。预算内直接带入历史。若加入历史会达到交接阈值，而其余输入仍有余量，Worker 可生成[私有摘要](../../../packages/pet-agent/src/subagent/workerSummary.ts)。超大返回按顺序分段处理。预算允许时，摘要或历史缺口提示放在本次 briefing 前。摘要用量计入本次委派。
 
-后续读取从最近一份有效摘要开始，带上此后新增的工作记录。原始记录仍留在子图。摘要失败或被截断时，在可用空间内向当前 Worker 标明历史缺口，下次委派仍可从原记录重试。没有续派就没有私有压缩，工具回合和审批恢复也不会触发另一次压缩。设计见 [#1183](https://github.com/pinpawo/pinpawo-agent/issues/1183)。
+直接带入历史时，`deferredWorkerHistory` 在模型输入之外保留对应的旧 briefing，供后续摘要使用。摘要成功后清空。若摘要失败或本次无法带入历史，`deferredWorkerHistory.retryFrom` 指向来源检查点。下次委派可沿检查点 ID 找回连续多次遗漏的记录，与之后的工作合并，再决定是否压缩。若缺口提示也超出预算，则仅保留它用于用量结算。见 [FileSaver 重载测试](../../../services/host/src/agent/workerHistoryFork.test.ts)和[私有摘要设计](https://github.com/pinpawo/pinpawo-agent/issues/1183)。
 
 ### 消息归属
 
@@ -164,7 +168,7 @@ Supervisor 分为[入口](../../../packages/pet-agent/src/agent/orchestrator/mes
 
 [Capability](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts) 的模型视图选择主会话视图和全部保留的目标，单独传递本次 briefing。
 Worker 与 Entry 共用历史派发的结果视图，旧 run 的完整调用对只显示带状态的 `previous_execution`，本轮已配对的派发及 Worker 自己的工具交互保留原生形式。
-[Worker](../../../packages/pet-agent/src/subagent/createSubagent.ts) 按主会话视图、可用的私有历史、本次 briefing 和本次工具交互的顺序组装模型输入。检查点和[工具协议检查](../../../packages/pet-agent/src/agent/orchestrator/modelInvocation.ts)仍使用选中的原始记录。
+Root 保留主会话原件。Worker 分支的 `messages` 依次写入渲染后的主会话视图、可用的私有历史和本次 briefing，后续工具交互直接追加。[工具协议检查](../../../packages/pet-agent/src/agent/orchestrator/modelInvocation.ts)为新调用分配 ID 时仍保留所选主会话原件中的调用 ID，包括仅以数据呈现的旧委派。
 Worker 的系统提示省去当前委派 ID、历史交付目录及查找说明。当前身份保留在 briefing 元数据和执行上下文中，历史交付随回执展示。
 四个视图共用[选择诊断](../../../packages/pet-agent/src/agent/messages/projection.ts)，每次选择记录工具协议过滤后可见的 Root 历史 ID、排除原因和转为数据的调用与结果 ID。临时上下文、工具循环新增消息及 Worker 私有历史不计入这个范围。字段见[上下文注入图](../../reference/runtime/context-injection-map.md#history-selected-for-each-role)。
 

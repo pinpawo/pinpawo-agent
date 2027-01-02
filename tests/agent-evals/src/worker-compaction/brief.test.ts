@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { AIMessage, type BaseMessage } from '@langchain/core/messages';
+import { modelReceipt } from '../delegation-receipt';
 import './eval';
 const { Script, call } = await import('../queue-root-fixture');
 const { briefCase } = await import('./brief');
@@ -89,9 +90,19 @@ test('a receipt issued after the cut is visible to refresh but cannot leak into 
   assert.equal(result.passed, false);
 });
 
-test('an oversized summary stopping the second delegation counts as a missing delivery', async () => {
+test('an oversized summary stopping the second delegation counts as a missing delivery', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'worker-handoff-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { run } = sample('B', 'current', [partial, partial, partial, complete, 'record '.repeat(12000)]);
-  const result = await run();
+  const { result, trace } = await traceSample(dir, seed, run);
+  assert.ok(trace);
+  const events = readFileSync(join(dir, trace), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const receipts = events.filter(e => e.event === 'delegation.receipt');
+  assert.deepEqual(receipts.map(e => e.turn), [1, 2]);
+  const [receipt] = receipts[1].output.messages;
+  assert.equal(modelReceipt(receipt)?.status, 'stopped');
+  assert.ok(!('artifact' in receipt));
+  assert.ok(!events.some(e => e.event === 'model.start' && e.turn === 2 && e.role === 'worker'));
   assert.equal(result.secondStatus, 'stopped');
   assert.ok(!result.passed);
   assert.equal(result.effects.length, 3);

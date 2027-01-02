@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage, ToolMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { setAgentMessageMetadata } from '../messages';
 import {
   createCapabilityExecutionMessage,
@@ -78,6 +78,28 @@ test('the same provider call ID in two runs never crosses execution receipts', (
   assert.notEqual(first.id, next.id);
   assert.deepEqual(readCapabilityExecutions(messages).map(({ result }) => result.delivery?.text),
     ['Report prepared.', 'New result']);
+});
+
+test('same-run retries settle only the immediately preceding delegation, including rejection', () => {
+  const first = invocation();
+  const retry = invocation();
+  const done = createCapabilityExecutionMessage({ callId: 'call', execution, result, metadata });
+  const refused = createRejectedCapabilityExecutionMessage({ callId: 'call', workItemId: execution.workItemId,
+    content: 'Unavailable.', metadata: { runId: metadata.runId } });
+  for (const [a, b] of [[done, refused], [refused, done]]) {
+    const pending = readCapabilityExecutionPairs([first, a, retry]);
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].callMessage, first);
+    const pairs = readCapabilityExecutionPairs([first, a, retry, b]);
+    assert.deepEqual(pairs.map(pair => pair.resultMessage), [a, b]);
+  }
+  const afterOrphan = readCapabilityExecutionPairs([first, retry, done]);
+  assert.equal(afterOrphan.length, 1);
+  assert.equal(afterOrphan[0].callMessage, retry);
+  assert.deepEqual(readCapabilityExecutionPairs([done, first]), []);
+  assert.deepEqual(readCapabilityExecutionPairs([first, new HumanMessage('Next'), done]), []);
+  const privateResult = setAgentMessageMetadata(refused, { lane: 'supervisor' });
+  assert.deepEqual(readCapabilityExecutionPairs([first, privateResult, done]), []);
 });
 
 test('executed work can have an empty internal briefing even when the native call omits briefing', () => {

@@ -10,10 +10,9 @@ export class CapabilityUnavailableError extends Error {
   }
 }
 
-/** Recover only correctable tool errors; other failures use Root termination. */
+/** A selected capability can become unavailable between planning and execution. */
 export function recoverCapabilityError(state: CapabilityTask, { error }: NodeError, config: LangGraphRunnableConfig = {}) {
-  // Invalid Root tool arguments are an invariant failure: model inputs were
-  // validated by Supervisor before the normalized handoff.
+  // A malformed handoff is an invariant failure and goes through Root termination.
   if (!(error instanceof CapabilityUnavailableError)) return;
   const message = state.messages.at(-1);
   if (!AIMessage.isInstance(message) || message.tool_calls?.length !== 1) return;

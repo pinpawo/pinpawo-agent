@@ -8,6 +8,7 @@ import { createWorkQueue } from '../../workQueue/queue';
 import { selectDelegation } from '../runSupervisor/tools/delegateCapabilityTool';
 import type { OrchestratorStateType } from '../state';
 import { ORCHESTRATOR_MAX_ITERATIONS } from './constants';
+import { delegationIdForCall } from './delegationHandoff';
 
 /** Each Send gets the same pre-dispatch history and only its own selection.
  * Publish one self-contained native call/receipt pair per completed task so
@@ -31,8 +32,9 @@ export function dispatchParallel(state: OrchestratorStateType) {
     }
     ids.add(call.id);
     seen.add(item);
+    const delegationId = delegationIdForCall(state.runId, state.runIterationCount, call.id);
     const request = new AIMessage({
-      id: identity('parallel-request', state.runId, call.id), content: '', tool_calls: [call],
+      id: identity('parallel-request', delegationId), content: '', tool_calls: [call],
       additional_kwargs: { reasoning_content: '' },
     });
     setAgentMessageMetadata(request, { runId: state.runId, source: 'supervisor' });

@@ -43,7 +43,7 @@ class FailedRouteModel extends BaseChatModel {
   }
 }
 
-/** Use the graph's own ToolNode feedback and preserve the exact Root history. */
+/** Use Entry's routing feedback and preserve the exact Root history. */
 export async function buildFailedRouteHistory(name: Route) {
   const registry = compileAgentRegistry({ toolkits: [], capabilities: [{
     name: 'general', description: '核对库存文件。', uses: [],

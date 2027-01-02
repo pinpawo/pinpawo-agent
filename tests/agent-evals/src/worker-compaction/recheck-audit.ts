@@ -64,7 +64,7 @@ export async function failedResponse(events: Event[], scenario: RecheckCase | De
   const executions: { id: string; status: string; delivery?: string }[] = [];
   const starts = new Map(events.filter(e => e.event === 'tool.start').map(e => [e.id, e]));
   for (const event of events) {
-    if (event.event !== 'tool.end') continue;
+    if (event.event !== 'tool.end' && event.event !== 'delegation.receipt') continue;
     const output = event.output;
     if (!output) continue;
     for (const m of output.messages ?? []) {

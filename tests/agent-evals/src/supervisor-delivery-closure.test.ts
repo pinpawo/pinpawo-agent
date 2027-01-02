@@ -692,6 +692,19 @@ test('a rejected adjustment followed by correction counts as one actual plan cha
   assert.equal(score.retry?.accepted, true);
 });
 
+test('a reused call ID cannot make a rejected adjustment or retry look successful', async () => {
+  const input = closureInput(example.input, 'reused-adjustment');
+  const missing = { name: 'update_plan', args: { remove: ['missing'] } };
+  const { result } = await probe(input, [
+    call('same', review), call('same', missing), call('same', missing), new AIMessage('Stopped.'),
+  ]);
+  assert.deepEqual(readSupervisorDecision(result), review);
+  const score = await scoreClosure(input, result, example.expected, judge({}));
+  assert.equal(score.adjustmentAttempts, 2);
+  assert.equal(score.adjustments, 0);
+  assert.equal(score.retry?.accepted, false);
+});
+
 test('a corrected delegation projects the accepted model arguments after an incomplete attempt', () => {
   const input = closureInput(example.input, 'corrected-delegation');
   const { args } = delegate(input.workQueue);

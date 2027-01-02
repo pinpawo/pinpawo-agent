@@ -15,7 +15,7 @@ import { buildReviewSpec } from '../../../types/reviewSpec';
 import { createRunSupervisorAgent } from '../runSupervisor/agent';
 import { buildAgentRunnableConfig } from '../../runAgent';
 import { isDelegationBriefingMessage, materializeDelegation } from '../delegation';
-import { readCapabilityExecutions } from '../executionMessages';
+import { readCapabilityExecutionPairs, readCapabilityExecutions } from '../executionMessages';
 import { buildReviewCommand, readPendingInterrupt } from '../interrupt';
 import { compileAgentRegistry } from '../registry';
 import type { RunSupervisorInput } from '../runSupervisor/runner';
@@ -258,6 +258,40 @@ function verificationProbe() {
     return 'Verified.';
   }, { name: 'verify', description: 'Verify the evidence.', schema: z.object({}) });
   return { verify, calls };
+}
+
+for (const [route, count] of [['direct', 1], ['parallel', 2]] as const) {
+  test(`Root executes a ${route} handoff without invoking the delegation tool again`, async () => {
+    const items = Array.from({ length: count }, (_, i) => ({ capability: 'general', objective: `Inspect ${i}.` }));
+    const { verify, calls } = verificationProbe();
+    const registry = compileAgentRegistry({
+      capabilities: [{ name: 'general', description: 'Inspect.', uses: ['checks'],
+        instructions: defineInstructionDocument({ content: 'Inspect.' }) }],
+      toolkits: [{ name: 'checks', description: 'Checks.', tools: [{ tool: verify }] }],
+    });
+    const worker = (messages: BaseMessage[]) => ToolMessage.isInstance(messages.at(-1))
+      ? new AIMessage('Verified.') : call('check', 'verify', {});
+    const graph = dispatchGraph(items, new Scripted(Array(2 * count).fill(worker)));
+    const config = { configurable: { registry, thread_id: randomUUID() } };
+    // Observe only Root execution, after Supervisor has handed off the native request.
+    await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Inspect.')]), {
+      ...config, interruptBefore: ['capability'],
+    });
+    assert.deepEqual((await graph.getState(config)).next, items.map(() => 'capability'));
+    const tools: (string | undefined)[] = [];
+    const result = await graph.invoke(null, {
+      ...config, interruptBefore: ['delegationBoundary'],
+      callbacks: [{ handleToolStart(tool, _input, _id, _parent, _tags, _metadata, name) {
+        tools.push(name ?? tool.name);
+      } }],
+    });
+    assert.deepEqual(tools, items.map(() => 'verify'));
+    assert.equal(calls.length, count);
+    assert.equal(result.runIterationCount, count);
+    assert.equal(result.runPendingDelegation, null);
+    assert.deepEqual(readCapabilityExecutionPairs(result.messages).map(({ call, resultMessage }) =>
+      [call.id, resultMessage.tool_call_id]), items.map((_, i) => [`dispatch-${i}`, `dispatch-${i}`]));
+  });
 }
 
 test('ending a pending review gives the next delegation a fresh budget and preserves sibling delivery and private evidence', async () => {

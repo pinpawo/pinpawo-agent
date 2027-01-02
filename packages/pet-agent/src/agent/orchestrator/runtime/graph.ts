@@ -14,8 +14,7 @@ import {
   readSubagentContextWindowTokens,
   readSubagentGenerationReserveTokens,
 } from './config';
-import { createExecuteSelectedWorkTool } from './executeSelectedWorkTool';
-import { ToolNode } from '@langchain/langgraph/prebuilt';
+import { createSelectedWorkExecutor } from './executeSelectedWork';
 import { recoverCapabilityError } from './capabilityError';
 import { createRunSupervisorNode } from './nodes/runSupervisor';
 import { createEntryAnswerSubgraph } from './nodes/entryAnswer';
@@ -37,13 +36,12 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
   const subagentGenerationReserveTokens = readSubagentGenerationReserveTokens(config);
   const prepare = createPrepareNode();
   const compactContext = createCompactContextNode({ config });
-  const executeSelectedWork = createExecuteSelectedWorkTool({
+  const executeSelectedWork = createSelectedWorkExecutor({
     models: config.models, modelInputModalities: config.modelInputModalities,
     subagentContextWindowTokens, subagentGenerationReserveTokens,
   });
   const runSupervisor = createRunSupervisorNode(config);
   const runTermination = createRunTerminationHandlers();
-  const executor = new ToolNode<typeof OrchestratorState.State>([executeSelectedWork], { handleToolErrors: false });
 
   const entryAnswer = createEntryAnswerSubgraph(config);
 
@@ -69,7 +67,7 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
     // namespace. Reuse this node when an item switches between batch and solo.
     .addNode('capability', async (state: CapabilityTask, config) => {
       try {
-        return await executor.invoke(state, config);
+        return await executeSelectedWork(state, config);
       } catch (cause) {
         // Let the caller settle an explicit stop after the stream closes.
         // A node-level error handler would schedule a failure during cleanup.

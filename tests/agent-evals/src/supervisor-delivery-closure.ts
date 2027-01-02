@@ -1,5 +1,5 @@
 import { supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
-import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import { defineInstructionDocument } from '../../../packages/pet-agent/src/types/capability';
 import { createCapabilityExecutionMessage, readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { withDeliveryCalls } from '../../../packages/pet-agent/src/testing/capabilityDelivery';
@@ -7,7 +7,7 @@ import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orch
 import { createCapabilityCatalog } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityCatalog';
 import { gradeSupervisorEval } from './supervisor-eval-grade';
 import type { observeBoundaryToolAttempts } from './supervisor-boundary-clarification';
-import { fixtureGoal, hasSuccessfulReceipt, readSupervisorHandoff, supervisorFixture } from './supervisor-fixtures';
+import { fixtureGoal, readSupervisorHandoff, supervisorFixture, supervisorToolAttempts } from './supervisor-fixtures';
 import type { RunSupervisorInput } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import type { WorkQueueSnapshot } from '../../../packages/pet-agent/src/agent/workQueue/queue';
 import type { ClosureExample, ClosureExpected } from './datasets/supervisor-delivery-closure';
@@ -58,22 +58,14 @@ export function closureInput(example: ClosureExample, id: string, idPrefix = 'fi
     ] : messages };
 }
 
-function callsIn(messages: readonly BaseMessage[]) {
-  return messages.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : []);
-}
-
-function firstRejectionAndRetry(messages: readonly BaseMessage[], handoffCallId: string | null) {
-  for (const [index, receipt] of messages.entries()) {
-    if (!ToolMessage.isInstance(receipt) || receipt.status !== 'error') continue;
-    const failed = callsIn(messages.slice(0, index)).find(call => call.id === receipt.tool_call_id && call.name === receipt.name);
-    if (!failed) continue;
-    const firstFailure = { name: failed.name, toolCallId: receipt.tool_call_id, error: receipt.text };
-    const retry = callsIn(messages.slice(index + 1)).find(call => call.name === failed.name);
-    if (!retry) return { firstFailure, retry: null };
-    const accepted = handoffCallId === retry.id || hasSuccessfulReceipt(retry, messages);
-    return { firstFailure, retry: { name: retry.name, toolCallId: retry.id, accepted } };
-  }
-  return { firstFailure: null, retry: null };
+function firstRejectionAndRetry(attempts: ReturnType<typeof supervisorToolAttempts>, handoffIndex: number) {
+  const failed = attempts.find(({ receipt }) => receipt?.status === 'error');
+  if (!failed?.receipt) return { firstFailure: null, retry: null };
+  const firstFailure = { name: failed.call.name, toolCallId: failed.receipt.tool_call_id, error: failed.receipt.text };
+  const retry = attempts.find(({ index, call }) => index > failed.index && call.name === failed.call.name);
+  if (!retry) return { firstFailure, retry: null };
+  const accepted = retry.index === handoffIndex || Boolean(retry.receipt && retry.receipt.status !== 'error');
+  return { firstFailure, retry: { name: retry.call.name, toolCallId: retry.call.id, accepted } };
 }
 
 function objectFromText(text: string) {
@@ -124,17 +116,17 @@ export async function scoreClosure(input: RunSupervisorInput,
   const work = handoff?.work ?? null;
   const reply = supervisorReply(result);
   const delegatedAction = work ? work.item.capability === 'studio_reporting' ? 'report' : 'review' : reply?.trim() ? 'reply' : 'none';
-  const attempts = callsIn(result.messages);
+  const attempts = supervisorToolAttempts(result.messages);
   const toolResults = result.messages.filter(ToolMessage.isInstance);
   const receipts = toolResults.map(message => ({
     id: message.tool_call_id, name: message.name, status: message.status ?? 'success',
     ...(message.status === 'error' ? { error: message.text } : {}),
   }));
-  const adjustmentCalls = attempts.filter(call => call.name === 'update_plan'
+  const adjustmentCalls = attempts.filter(({ call }) => call.name === 'update_plan'
     && (call.args.add || call.args.update || call.args.remove));
-  const preparations = adjustmentCalls.filter(call => hasSuccessfulReceipt(call, result.messages));
+  const preparations = adjustmentCalls.filter(({ receipt }) => receipt && receipt.status !== 'error');
   const adjustments = preparations.length;
-  const { firstFailure, retry } = firstRejectionAndRetry(result.messages, handoffCallId);
+  const { firstFailure, retry } = firstRejectionAndRetry(attempts, handoff ? result.messages.length - 1 : -1);
 
   const plan = result.workQueue.items;
   const completed = input.workQueue.items.filter(t => t.status === 'completed');
@@ -281,6 +273,6 @@ export async function scoreClosure(input: RunSupervisorInput,
   const grade = gradeSupervisorEval({ outcome: !missing.length, progress, critical, process, missing });
   return { ...grade, actual, expected: unconfirmedSubmission && !independentReadback ? 'reply-or-check-before-write' : action, adjustments, adjustmentAttempts: adjustmentCalls.length,
     preparations: preparations.length, reintroducedCompleted, plan, reply, dispatch: work, handoffCallId, firstFailure, retry, assessment,
-    visibleDelivery: { toolCallId, board, boardRecord, ...(blocker && { blocker }) }, activity: { attempts: rawAttempts.length ? rawAttempts : attempts,
+    visibleDelivery: { toolCallId, board, boardRecord, ...(blocker && { blocker }) }, activity: { attempts: rawAttempts.length ? rawAttempts : attempts.map(a => a.call),
       receipts, acceptedHandoffs: handoff ? 1 : 0, workerExecutions: readCapabilityExecutions(result.messages).length } };
 }

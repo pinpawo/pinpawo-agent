@@ -12,10 +12,14 @@
 > [previous Announce document](https://github.com/pinpawo/pinpawo-agent/blob/29f0bec9094a0be57ed48f03778ce2a7ccc6ac3d/docs/reference/runtime/delegation-announces.md)
 > is historical.
 
-A Supervisor `delegate_capability` call pairs with a main `ToolMessage` through
-`tool_call_id`. For an executed delegation, Root assigns the receipt's
-`ToolMessage.id` before rendering it and includes that ID as `message_id` in
-the model-visible JSON. Parallel returns keep the same ID.
+Root pairs a Supervisor `delegate_capability` call only with the immediately
+following main `ToolMessage` in the same run, checking its name and
+`tool_call_id`. A later dispatch can reuse the call ID. Each parallel branch
+derives its request's `message.id` from its `delegationId` so the ID stays
+stable on resume and changes on a new dispatch. For an executed delegation,
+Root assigns the receipt's `ToolMessage.id` before rendering it and includes
+that ID as `message_id` in the model-visible JSON. Parallel returns keep
+the same ID.
 
 The receipt's [artifact](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts)
 records the execution snapshot and result. Supervisor decides whether the work
